@@ -200,6 +200,7 @@ fn worker(id: u32, status: WorkerStatus) -> Worker {
         connected_since: None,
         display_name: None,
         version: None,
+        vpn_down: false,
         clock_skewed: false,
         cpu_permille: None,
         dht: DhtPin::Auto,

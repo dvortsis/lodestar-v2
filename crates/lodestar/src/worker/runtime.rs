@@ -556,6 +556,7 @@ impl Runtime {
         ];
         if let Some(guard) = &shared.config.vpn {
             tasks.push(tokio::spawn(follow_vpn(shared.clone(), guard.subscribe())));
+            tasks.push(tokio::spawn(report_vpn(shared.clone(), guard.subscribe())));
         }
         // The DHT's task isn't aborted with the others: a stop (or a drop)
         // closes its `want`, and it ends after stopping its node, which
@@ -1665,6 +1666,52 @@ async fn follow_vpn(
         s.refresh_pause();
         if state.changed().await.is_err() {
             return;
+        }
+    }
+}
+
+/// Tells the coordinator when the crawl interface goes down or comes back
+/// (X-vpn-worker-status, protocol minor 3), so its Workers list says why
+/// this worker, still connected, finds nothing. A session starts as up on
+/// the coordinator's side: a new one is told only while the interface is
+/// down, then on each change. A send that didn't go through is tried again
+/// on the next change, the next session or within `stats_every`. A
+/// coordinator older than minor 3 is told nothing (the session's own
+/// check).
+async fn report_vpn(
+    s: Arc<Shared>,
+    mut state: watch::Receiver<lodestar_network_policy::iface::State>,
+) {
+    let mut sessions = s.session.subscribe();
+    let mut retry = tokio::time::interval(s.config.stats_every);
+    retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // The session last told, and whether it was told down.
+    let mut told: Option<(SessionHandle, bool)> = None;
+    loop {
+        let down = !state.borrow_and_update().is_up();
+        let session = sessions
+            .borrow_and_update()
+            .clone()
+            .filter(|h| !h.is_closed());
+        // A handle keeps its session's commands open, so the session told
+        // last is let go as soon as it's no longer the current one: held,
+        // it would keep an ended session's task (and its link) alive.
+        if !told
+            .as_ref()
+            .is_some_and(|(t, _)| session.as_ref().is_some_and(|h| t.same_session(h)))
+        {
+            told = None;
+        }
+        if let Some(h) = session {
+            let was = told.as_ref().is_some_and(|(t, d)| *d && t.same_session(&h));
+            if down != was && h.crawl_interface(down).await.is_ok() {
+                told = Some((h, down));
+            }
+        }
+        tokio::select! {
+            changed = state.changed() => if changed.is_err() { return },
+            changed = sessions.changed() => if changed.is_err() { return },
+            _ = retry.tick() => {}
         }
     }
 }
@@ -2999,6 +3046,61 @@ pub(crate) mod tests {
         assert!(rt.test_would_claim(InfoHash([3; 20])));
         assert_eq!(rt.counts().vpn_downs.load(Ordering::Relaxed), 1);
         assert_eq!(rt.counts().vpn_ups.load(Ordering::Relaxed), 1);
+        rt.shutdown().await;
+    }
+
+    /// The coordinator's next `CrawlInterface` words up to and including
+    /// `want`, skipping every other message; fails after [`DEADLINE`].
+    #[cfg(any(target_os = "linux", windows))]
+    async fn told_until(coord: &mut lodestar_cluster::CoordinatorLink, want: bool) -> Vec<bool> {
+        let start = Instant::now();
+        let mut said = Vec::new();
+        while said.last() != Some(&want) {
+            let left = DEADLINE.saturating_sub(start.elapsed());
+            match tokio::time::timeout(left, coord.recv()).await {
+                Ok(Ok(Some(ToCoordinator::CrawlInterface { down }))) => said.push(down),
+                Ok(Ok(Some(_))) => {}
+                other => panic!("waiting for down = {want}, said {said:?}: {other:?}"),
+            }
+        }
+        said
+    }
+
+    /// X-vpn-worker-status: the coordinator is told once when the crawl
+    /// interface goes down and once when it's back, nothing while it's up
+    /// from the start, and a new session is told at once while it's down.
+    #[cfg(any(target_os = "linux", windows))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_coordinator_is_told_when_the_interface_goes_and_comes_back() {
+        use super::super::dht::tests::{switch, switched};
+        let (guard, on) = switched(true);
+        let mut rt = Runtime::start(Config {
+            vpn: Some(guard.clone()),
+            stats_every: Duration::from_millis(50),
+            ..config(Arc::new(MapFetch::default()))
+        });
+        let (mut coord, session) = session_pair().await;
+        rt.connected(session.handle());
+
+        switch(&guard, &on, false).await;
+        assert_eq!(
+            told_until(&mut coord, true).await,
+            [true],
+            "up said nothing"
+        );
+        switch(&guard, &on, true).await;
+        assert_eq!(told_until(&mut coord, false).await, [false], "said once");
+        switch(&guard, &on, false).await;
+        assert_eq!(told_until(&mut coord, true).await, [true]);
+
+        // Reconnected while down: the new session starts as up there.
+        rt.disconnected();
+        let (mut again, newer) = session_pair().await;
+        rt.connected(newer.handle());
+        assert_eq!(told_until(&mut again, true).await, [true]);
+        switch(&guard, &on, true).await;
+        assert_eq!(told_until(&mut again, false).await, [false]);
+        drop(session);
         rt.shutdown().await;
     }
 

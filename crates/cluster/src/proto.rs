@@ -20,6 +20,7 @@
 //! | W → C | [`ToCoordinator::Drained`] | the drain finished |
 //! | W → C | [`ToCoordinator::Holding`] / C → W [`ToWorker::Reconciled`] | the leases a worker still holds, in parts, after a replay with drift (minor 1, WK-11b) |
 //! | W → C | [`ToCoordinator::About`] | the worker's app version, once, right after `Welcome` (minor 2, X-worker-facts) |
+//! | W → C | [`ToCoordinator::CrawlInterface`] | the worker's crawl interface (VPN) went down or came back (minor 3, X-vpn-worker-status) |
 //!
 //! Every v1 message exists (WK-0). The payloads other slices define stay
 //! opaque bytes here: `Assign`'s (WK-5), `Results` and `Counters` (WK-6),
@@ -41,9 +42,10 @@ use crate::JoinGrant;
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// Minor 1 (WK-11b): the coordinator takes [`ToCoordinator::Holding`].
 /// Minor 2 (X-worker-facts): it takes [`ToCoordinator::About`].
+/// Minor 3 (X-vpn-worker-status): it takes [`ToCoordinator::CrawlInterface`].
 /// A minor version only adds messages a peer sends when the other side's
 /// minor says it knows them, so peers of any minor work together.
-pub const PROTOCOL_MINOR: u16 = 2;
+pub const PROTOCOL_MINOR: u16 = 3;
 /// The first minor whose coordinator takes [`ToCoordinator::Holding`]: a
 /// worker sends it only when `Welcome.minor` is at least this.
 pub const MINOR_HOLDING: u16 = 1;
@@ -51,6 +53,10 @@ pub const MINOR_HOLDING: u16 = 1;
 /// worker sends it only when `Welcome.minor` is at least this, and a
 /// coordinator takes it only from a worker whose `Hello.minor` is.
 pub const MINOR_ABOUT: u16 = 2;
+/// The first minor whose coordinator takes [`ToCoordinator::CrawlInterface`]:
+/// a worker sends it only when `Welcome.minor` is at least this, and a
+/// coordinator takes it only from a worker whose `Hello.minor` is.
+pub const MINOR_CRAWL_INTERFACE: u16 = 3;
 /// Bytes in an [`ToCoordinator::About`] version: the most a build stamps
 /// (`LODESTAR_BUILD_VERSION`, strict semver of at most 64).
 pub const MAX_VERSION: usize = 64;
@@ -520,6 +526,15 @@ pub enum ToCoordinator {
     About {
         version: String,
     },
+    /// Minor 3: the worker's crawl interface (its VPN) went down (`down`)
+    /// or came back, so its crawl is paused or running again
+    /// (X-vpn-bind-worker). Sent on each change, and once right after
+    /// `Welcome` while it's down, and only to a coordinator whose
+    /// `Welcome.minor` is at least [`MINOR_CRAWL_INTERFACE`]. A new session
+    /// starts as up. Shown to the operator; never trusted.
+    CrawlInterface {
+        down: bool,
+    },
 }
 
 /// `Debug` is written out below: the opaque payloads show only their
@@ -619,9 +634,10 @@ impl ToCoordinator {
     pub fn validate(&self) -> bool {
         match self {
             ToCoordinator::Hello(h) => h.capabilities.external_ips.len() <= MAX_EXTERNAL_IPS,
-            ToCoordinator::Heartbeat(_) | ToCoordinator::Renew { .. } | ToCoordinator::Drained => {
-                true
-            }
+            ToCoordinator::Heartbeat(_)
+            | ToCoordinator::Renew { .. }
+            | ToCoordinator::Drained
+            | ToCoordinator::CrawlInterface { .. } => true,
             ToCoordinator::Claim(c) => {
                 c.batch != 0
                     && !c.items.is_empty()
@@ -657,6 +673,7 @@ impl ToCoordinator {
             ToCoordinator::Reverified(r) => r.payload.len(),
             ToCoordinator::Holding(h) => h.leases.0.len() * 32,
             ToCoordinator::About { version } => version.len(),
+            ToCoordinator::CrawlInterface { .. } => 0,
         }
     }
 }
@@ -875,6 +892,7 @@ mod tests {
             version: "0.5.0".into(),
         };
         assert_eq!(tag(&about), 11);
+        assert_eq!(tag(&ToCoordinator::CrawlInterface { down: true }), 12);
         let reply = ToWorker::Reconciled(Reconciled {
             round: 1,
             answer: ReconcileAnswer::Refused,
@@ -925,6 +943,51 @@ mod tests {
                 decode_to_coordinator(&encode(bad)),
                 Err(FrameError::Invalid),
                 "{bad:?}"
+            );
+        }
+    }
+
+    /// The crawl interface's message is a tag and one byte that must be a
+    /// bool. Any other byte, a missing or extra byte, or a tag past the
+    /// last variant is refused before anything reads it.
+    #[test]
+    fn a_crawl_interface_message_decodes_only_as_a_bool() {
+        let plain = |body: &[u8]| {
+            let mut f = vec![0];
+            f.extend_from_slice(body);
+            f
+        };
+        for down in [false, true] {
+            let msg = ToCoordinator::CrawlInterface { down };
+            let body = postcard::to_allocvec(&msg).unwrap();
+            assert_eq!(body, [12, u8::from(down)]);
+            assert!(body.len() <= msg.approx_size());
+            assert_eq!(decode_to_coordinator(&plain(&body)).unwrap(), msg);
+            assert_eq!(
+                decode_to_coordinator(&frame::encode(&msg).unwrap()),
+                Ok(msg)
+            );
+        }
+        for byte in 2..=u8::MAX {
+            assert_eq!(
+                decode_to_coordinator(&plain(&[12, byte])),
+                Err(FrameError::Decode),
+                "{byte}"
+            );
+        }
+        assert_eq!(
+            decode_to_coordinator(&plain(&[12])),
+            Err(FrameError::Decode)
+        );
+        assert_eq!(
+            decode_to_coordinator(&plain(&[12, 1, 0])),
+            Err(FrameError::Trailing)
+        );
+        for tag in [13, 0x7f] {
+            assert_eq!(
+                decode_to_coordinator(&plain(&[tag, 1])),
+                Err(FrameError::Decode),
+                "{tag}"
             );
         }
     }

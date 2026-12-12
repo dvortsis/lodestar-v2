@@ -445,6 +445,7 @@ impl WorkerSession {
             commands: self.commands.clone(),
             leases: self.leases.clone(),
             reply_timeout: self.reply_timeout,
+            minor: self.welcome.minor,
         }
     }
 
@@ -585,6 +586,8 @@ pub struct SessionHandle {
     commands: mpsc::Sender<Command>,
     leases: Arc<AtomicU32>,
     reply_timeout: Duration,
+    /// The coordinator's minor (`Welcome`): which messages it knows.
+    minor: u16,
 }
 
 impl SessionHandle {
@@ -654,6 +657,25 @@ impl SessionHandle {
     /// Whether the session has ended.
     pub fn is_closed(&self) -> bool {
         self.commands.is_closed()
+    }
+
+    /// Whether `other` is a handle to the same session.
+    pub fn same_session(&self, other: &SessionHandle) -> bool {
+        self.commands.same_channel(&other.commands)
+    }
+
+    /// Tells the coordinator the crawl interface (the VPN) went down
+    /// (`down`) or came back ([`ToCoordinator::CrawlInterface`]). Returns
+    /// once it's on the wire. `Ok(false)`, nothing sent, when the
+    /// coordinator's minor predates [`MINOR_CRAWL_INTERFACE`]: an older one
+    /// would stop the session over a message it doesn't know.
+    pub async fn crawl_interface(&self, down: bool) -> Result<bool, ClientError> {
+        if self.minor < MINOR_CRAWL_INTERFACE {
+            return Ok(false);
+        }
+        self.ask(|tx| Command::Send(ToCoordinator::CrawlInterface { down }, tx))
+            .await
+            .map(|()| true)
     }
 }
 

@@ -28350,7 +28350,8 @@
           "quarantine",
           "spool_bytes",
           "status",
-          "version"
+          "version",
+          "vpn_down"
         ],
         "properties": {
           "budget": {
@@ -28507,6 +28508,10 @@
               "null"
             ],
             "description": "The app version the worker reported when it connected, kept while\nit's offline; its own word. Null for a worker that hasn't reported\none (a build older than 0.5.0's protocol minor 2)."
+          },
+          "vpn_down": {
+            "type": "boolean",
+            "description": "The worker said its VPN, the one network interface it crawls\nthrough, is down: it stays connected but crawls nothing until the\ninterface is back. Its own word; false while it's offline, and for\na worker that never says (a build older than protocol minor 3)."
           }
         }
       },

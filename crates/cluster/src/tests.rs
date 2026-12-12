@@ -2050,4 +2050,159 @@ mod queues {
         assert_eq!(version(&server), None);
         server.shutdown();
     }
+
+    fn vpn_down(server: &ClusterServer) -> bool {
+        server
+            .snapshot()
+            .workers
+            .first()
+            .is_some_and(|w| w.vpn_down)
+    }
+
+    /// X-vpn-worker-status: a worker of minor 3 says its crawl interface
+    /// went down and came back; the coordinator shows it while that
+    /// session lasts, and a new session, or none, starts as up.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_worker_s_crawl_interface_shows_while_its_session_lasts() {
+        let authority = Arc::new(LeaseAuthority::new(1, 600, Arc::new(NoEvents)));
+        let config = ServerConfig {
+            auto_tick: false,
+            ..ServerConfig::default()
+        };
+        let server = server(config, authority);
+        let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(super::T0 * 1000));
+        let worker = WorkerConfig {
+            auto_heartbeat: false,
+            ..WorkerConfig::default()
+        };
+        let s = WorkerSession::start(
+            server.connect_local(),
+            Hello::new(0, Capabilities::default()),
+            clock.clone(),
+            worker.clone(),
+        )
+        .await
+        .unwrap();
+        let h = s.handle();
+        s.heartbeat().await.unwrap();
+        assert!(server.snapshot().workers[0].connected);
+        assert!(!vpn_down(&server), "a session starts as up");
+
+        assert!(h.crawl_interface(true).await.unwrap());
+        // Every message sent before a heartbeat is handled once it's acked.
+        s.heartbeat().await.unwrap();
+        assert!(vpn_down(&server));
+        assert!(h.crawl_interface(false).await.unwrap());
+        s.heartbeat().await.unwrap();
+        assert!(!vpn_down(&server));
+        assert!(h.crawl_interface(true).await.unwrap());
+        s.heartbeat().await.unwrap();
+        assert!(vpn_down(&server));
+
+        // The session ends: the word goes with it.
+        drop(h);
+        drop(s);
+        until("disconnected and up", || {
+            let w = &server.snapshot().workers[0];
+            !w.connected && !w.vpn_down
+        })
+        .await;
+
+        // Down again, then replaced by a new session that says nothing.
+        let s = WorkerSession::start(
+            server.connect_local(),
+            Hello::new(0, Capabilities::default()),
+            clock.clone(),
+            worker,
+        )
+        .await
+        .unwrap();
+        assert!(s.handle().crawl_interface(true).await.unwrap());
+        s.heartbeat().await.unwrap();
+        assert!(vpn_down(&server));
+        let first = server.snapshot().workers[0].session;
+        let _newer = raw(&server, PROTOCOL_MINOR).await;
+        until("the new session took over, up", || {
+            let w = &server.snapshot().workers[0];
+            w.session.is_some() && w.session != first && !w.vpn_down
+        })
+        .await;
+        drop(s);
+        server.shutdown();
+    }
+
+    /// A worker of minor 3 sends no `CrawlInterface` to a coordinator of
+    /// minor 2, which would stop the session over a message it doesn't
+    /// know.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_older_coordinator_gets_no_crawl_interface() {
+        let (mut coordinator, worker) = local_pair(8);
+        let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(super::T0 * 1000));
+        let config = WorkerConfig {
+            auto_heartbeat: false,
+            ..WorkerConfig::default()
+        };
+        let (session, ()) = tokio::join!(
+            WorkerSession::start(
+                worker,
+                Hello::new(0, Capabilities::default()),
+                clock,
+                config
+            ),
+            async {
+                assert!(matches!(
+                    coordinator.recv().await,
+                    Ok(Some(ToCoordinator::Hello(_)))
+                ));
+                coordinator
+                    .send(ToWorker::Welcome(Welcome {
+                        major: PROTOCOL_MAJOR,
+                        minor: MINOR_CRAWL_INTERFACE - 1,
+                        worker: 0,
+                        heartbeat_ms: 5000,
+                        lease_ttl_secs: 600,
+                        renew_now: false,
+                    }))
+                    .await
+                    .unwrap();
+            }
+        );
+        let session = session.unwrap();
+        assert!(
+            !session.handle().crawl_interface(true).await.unwrap(),
+            "nothing sent"
+        );
+        let beat = tokio::spawn(async move { session.heartbeat().await.map(|_| session) });
+        // The first message after `Hello` is the heartbeat.
+        match tokio::time::timeout(WAIT, coordinator.recv())
+            .await
+            .unwrap()
+        {
+            Ok(Some(ToCoordinator::Heartbeat(_))) => {}
+            other => panic!("{other:?}"),
+        }
+        drop(coordinator);
+        let _ = beat.await;
+    }
+
+    /// `CrawlInterface` from a worker that said minor 2 in `Hello` stops
+    /// the session as a protocol error, and shows nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_crawl_interface_from_an_older_worker_is_refused() {
+        let authority = Arc::new(LeaseAuthority::new(1, 600, Arc::new(NoEvents)));
+        let config = ServerConfig {
+            auto_tick: false,
+            ..ServerConfig::default()
+        };
+        let server = server(config, authority);
+        let mut link = raw(&server, MINOR_CRAWL_INTERFACE - 1).await;
+        let before = server.snapshot().protocol_errors;
+        link.send(ToCoordinator::CrawlInterface { down: true })
+            .await
+            .unwrap();
+        assert_eq!(stopped(&mut link).await, StopReason::Protocol);
+        assert_eq!(server.snapshot().protocol_errors, before + 1);
+        assert!(!vpn_down(&server));
+        server.shutdown();
+    }
 }
