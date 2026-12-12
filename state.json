@@ -11500,6 +11500,13 @@
       "merge": "bfacbb22",
       "at": "2026-12-12T14:15Z",
       "by": "duet"
+    },
+    {
+      "pr": 1429,
+      "slice": "X-results-regex-off-settle",
+      "merge": "ecae144c",
+      "at": "2026-12-12T15:35Z",
+      "by": "duet"
     }
   ],
   "active_sessions": {
@@ -11820,7 +11827,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-12T12:20Z",
+    "updated": "2026-12-12T15:40Z",
     "items": [
       {
         "slot": 1,
@@ -11832,15 +11839,19 @@
       },
       {
         "slot": 2,
-        "slice": "X-vpn-bind-win-proof",
+        "slice": "X-facets-regex-off-settle",
         "role": "build",
         "agent": "duet builder",
-        "doing": "held: #1409 draft, close or correct after #1425",
-        "since": "2026-12-12T01:13Z"
+        "doing": "building",
+        "since": "2026-12-12T15:40Z"
       },
       {
         "slot": 3,
-        "status": "idle"
+        "slice": "X-flake-overview-teardown",
+        "role": "build",
+        "agent": "duet builder",
+        "doing": "building",
+        "since": "2026-12-12T15:40Z"
       },
       {
         "slot": 4,
@@ -13113,7 +13124,8 @@
     "X-discover-adult-arrival-scroll": "run after the Adult tab arrives still scrolls back a user-scrolled strip; gate on the user-scroll flag; Discover route has 0 B headroom",
     "X-vpn-down-help-text": "pipeline.vpn_down log event help still says only missing or down",
     "X-host-model-comment": "host_model.rs comment wording polish after #1425",
-    "X-results-regex-off-settle": "after a pattern-off refusal the results store treats the query as settled, so it cannot be re-run in place after the setting is turned on; facet rail keeps old counts with no banner; load-more footer shows generic text",
-    "X-vpn-logs-ip-marker": "leak check matches ip:port; use an unused documentation address and match the ip alone"
+    "X-vpn-logs-ip-marker": "leak check matches ip:port; use an unused documentation address and match the ip alone",
+    "X-facets-regex-off-settle": "facets store still settles a regex_off refusal; rail can go blank after Show more with focus lost; results README says only retry reloads",
+    "X-flake-overview-teardown": "OverviewScreen.test.ts can throw EnvironmentTeardownError from a lazy keys import after teardown"
   }
 }
