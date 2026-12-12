@@ -24,6 +24,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_dht_bootstrap_names_skipped_n,
 		m.settings_logging_ev_dht_bootstrap_names_skipped_h
 	],
+	'dht.state_other_interface': [
+		m.settings_logging_ev_dht_state_other_interface_n,
+		m.settings_logging_ev_dht_state_other_interface_h
+	],
 	'dht.bootstrap_unreachable': [
 		m.settings_logging_ev_dht_bootstrap_unreachable_n,
 		m.settings_logging_ev_dht_bootstrap_unreachable_h

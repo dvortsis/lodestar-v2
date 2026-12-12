@@ -29,6 +29,18 @@ lodestar_log::catalogue! {
         message: "DHT bootstrap names skipped: no lookups outside the crawl's interface",
         fields: { skipped: Size },
     }
+    /// X-vpn-logs: the saved `dht-state.bin` was made on another crawl
+    /// interface binding (none then one, one then another, or one then
+    /// none), so this start doesn't use it: fresh node ids, no saved
+    /// address and no saved nodes (X-vpn-node-id-reset). A fixed message
+    /// with no fields: never the interface's name or its digest.
+    STATE_OTHER_INTERFACE {
+        id: "dht.state_other_interface",
+        component: Dht,
+        level: Info,
+        message: "Saved DHT state is from another crawl interface: starting with a fresh node id",
+        fields: {},
+    }
     /// No configured bootstrap router could be queried or answered in a
     /// bootstrap round: `configured` names, `resolved` addresses, and of
     /// the last attempt's, `refused` by the outbound policy or the socket
@@ -111,5 +123,15 @@ mod tests {
         let e = &super::KEY_HARVESTED::EVENT;
         assert_eq!(e.level, lodestar_log::Level::Trace);
         assert!(!e.default_on);
+    }
+
+    /// X-vpn-logs: the dropped-state line carries nothing but its fixed
+    /// message, so no interface name or digest can reach the log.
+    #[test]
+    fn the_other_interface_line_has_no_fields() {
+        let e = &super::STATE_OTHER_INTERFACE::EVENT;
+        assert!(e.fields.is_empty());
+        assert_eq!(e.level, lodestar_log::Level::Info);
+        assert!(e.default_on);
     }
 }
