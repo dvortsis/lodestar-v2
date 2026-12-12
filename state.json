@@ -11514,6 +11514,13 @@
       "merge": "d94a7ca7",
       "at": "2026-12-12T17:15Z",
       "by": "duet"
+    },
+    {
+      "pr": 1431,
+      "slice": "X-flake-overview-teardown",
+      "merge": "f9b887c3",
+      "at": "2026-12-12T18:20Z",
+      "by": "duet"
     }
   ],
   "active_sessions": {
@@ -11834,7 +11841,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-12T17:20Z",
+    "updated": "2026-12-12T18:25Z",
     "items": [
       {
         "slot": 1,
@@ -11849,16 +11856,16 @@
         "slice": "X-facetshost-resubmit",
         "role": "build",
         "agent": "duet builder",
-        "doing": "building",
+        "doing": "#1432 reviewed; merged main in, CI running",
         "since": "2026-12-12T17:20Z"
       },
       {
         "slot": 3,
-        "slice": "X-flake-overview-teardown",
+        "slice": "X-facets-live-stale-count",
         "role": "build",
         "agent": "duet builder",
-        "doing": "#1431 reviewed; merged main in, CI running",
-        "since": "2026-12-12T15:40Z"
+        "doing": "building",
+        "since": "2026-12-12T18:25Z"
       },
       {
         "slot": 4,
@@ -13132,8 +13139,7 @@
     "X-vpn-down-help-text": "pipeline.vpn_down log event help still says only missing or down",
     "X-host-model-comment": "host_model.rs comment wording polish after #1425",
     "X-vpn-logs-ip-marker": "leak check matches ip:port; use an unused documentation address and match the ip alone",
-    "X-flake-overview-teardown": "OverviewScreen.test.ts can throw EnvironmentTeardownError from a lazy keys import after teardown",
-    "X-facetshost-resubmit": "x-large rail stays empty after a refused Show more when the same query is resubmitted (FacetsHost effect does not re-run); rail root focus target has no name and the default ring; Retry before any counts loses focus; sheet Show N results counts the last staged query after a refusal",
-    "X-overview-test-guard": "OverviewScreen wait relies on screens without iconLoad; pin with a one-line guard"
+    "X-overview-test-guard": "OverviewScreen wait relies on screens without iconLoad; pin with a one-line guard",
+    "X-facets-live-stale-count": "sheet Show N results still uses live counts from the previous query after a live facets failure; decisions headings for #1429, #1430, #1432 lack PR numbers"
   }
 }
