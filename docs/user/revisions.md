@@ -2,6 +2,7 @@
 
 | Version | Date | Change |
 |---|---|---|
+| 3.22 | 2026-12-12T07:30:00Z | Chapter 2 and the project README: a security notice for v0.5.1. A security release is being prepared; until then, keep the web page (port 8090) on your home network and use a VPN to reach it from outside. |
 | 3.21 | 2026-12-09T17:50:00Z | Section 5.1 says "alert", the app's one word for a search Lodestar keeps running, in place of "saved search". |
 | 3.20 | 2026-12-06T11:00:00Z | Newer than v0.5.1. Section 4.8: **Roll back** by hand on the MSI service: when it's offered, what it restores and removes, and the update helper's Warning (event 901) when it won't roll back. The portable ZIP has no Roll back yet. |
 | 3.19 | 2026-12-06T00:00:00Z | Newer than v0.5.1. Section 4.8: Windows installs updates by itself under **Install automatically**, for the MSI service and the portable ZIP. **Install automatically** with **Fixes only** and **Always install security fixes** on is now the recommended setting. New part "Choose what installs by itself": the levels, security fixes, days to wait and the install window, and the releases that never install by themselves (manual steps, and on the MSI service one that couldn't be rolled back). A pause, and a shutdown during an automatic install. A problem row for an update that didn't install by itself. Appendix B: the three update rows. Glossary: install window. |

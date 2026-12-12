@@ -12,6 +12,9 @@
 
 **v0.5.1 is available.** [Download the release](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.5.1) · [Release notes](docs/releases/v0.5.1.md) · [Documentation](docs/README.md).
 
+> [!WARNING]
+> **Security notice (2026-12-12):** v0.5.1 has security problems that are fixed in development but not released yet. A security release is being prepared. Until it's out, keep Lodestar's web page (port 8090) on your home network. Don't forward that port on your router or open it to the internet. Use a VPN to reach Lodestar when you're away from home. This lowers the risk but doesn't remove it.
+
 Lodestar is a from-scratch BitTorrent DHT crawler and torrent-metadata search engine. It ships as one Rust binary with an embedded Svelte web UI and runs on Unraid, Docker, Windows and Linux.
 
 <picture>

@@ -19,7 +19,7 @@ Read these in order before changing anything:
 | Code, docs, decisions, plans | `main` | Everything merged. **The final word on what's done** |
 | The slice graph | `runner/slices.yaml` on `main` | Ids, deps, owned paths, `ext:` conditions |
 | Live slice state, briefs, runbooks | branch `runner-state`: `state.json`, `briefs/`, `notes/` (v0.5.1 cut runbook, owner steps, delta draft) | What's running, who's on it, review rounds, owner checklist |
-| Releases | v0.5.1: branch `release/v0.5.1`, tag `v0.5.1` (published 2026-11-07). v0.5.2: branch `release/v0.5.2`, frozen and never released; the next public release is 1.0 (owner-decisions §2.93) | Release notes, cut decisions |
+| Releases | v0.5.1: branch `release/v0.5.1`, tag `v0.5.1` (published 2026-11-07). v0.5.2: branch `release/v0.5.2`, frozen and never released (owner-decisions §2.93). One security release is cut from `main` before 1.0 (R-sec-cut, §2.107); the next feature release is 1.0 | Release notes, cut decisions |
 | Soak and run evidence | `docs/soak/` (reports, `evidence/`, collector and analyzer in `tools/`) | Measured numbers |
 | What the roadmap dashboard shows beyond GitHub | `runner/dashboard.yaml` on `main`: workstreams, outside conditions and whether they hold, owner queue, gates, notes | Anything the dashboard says about the plan's shape. Slice PRs edit only their own `placement` and `gates` entries; the runner edits the rest (CLAUDE.md) |
 | Decisions after 2026-10-22 | `docs/decisions/<date>-<slice>.md`, one file per PR | Why things are the way they are |

@@ -1040,6 +1040,7 @@ placement:
 - ws: ws-m8-release
   match:
   - R-v1-cut
+  - R-sec-cut
   - G-v1*
 - ws: ws-review-fixes
   match:
@@ -1602,7 +1603,7 @@ roadmap:
     override: done
   - id: v052
     label: v0.5.2 cut, not released
-    plain: 'Superseded (your answer of 2026-11-28, §2.93): there is no public v0.5.2, and the next public release is 1.0. The release/v0.5.2 branch was cut and stays untagged.'
+    plain: 'Superseded (your answer of 2026-11-28, §2.93): there is no public v0.5.2. The release/v0.5.2 branch was cut and stays untagged. One security release cut from main comes before 1.0 (your call of 2026-12-12, §2.107; R-sec-cut).'
     col: 3
     row: 2
     members:
@@ -2241,9 +2242,9 @@ owner_queue:
   when: After 1.0
 - n: 20
   type: action
-  action: 'Open draft security advisories for the held findings, then delete the branches on the runner''s list. The runner gives you the list and the advisories'' text directly'
+  action: 'Delete the branches on the runner''s list first, then send GitHub Support the request the runner drafted, then open draft security advisories for the held findings. The runner gives you the list, the request and the advisories'' text directly'
   unblocks: Disclosure records for the held findings, and their detail off the repository
-  when: Any time; the advisories before the fixes ship
+  when: The branches now (your call, 2026-12-12, §2.107); the advisories before the fixes ship
 - n: 24
   type: action
   action: Run operator-apply.yml again from the Actions tab on main. `OWNER_USER_ID` and `OPERATOR_STOP` are set (§2.67)
@@ -2278,7 +2279,7 @@ owner_queue:
   type: action
   action: 'Set up the 10M benchmark runner early: docs/operations/bench-runner.md steps 1 to 4, then a smoke-only run from the Actions tab. While it is registered, approve no workflow runs from forks. On the ruleset screen, check that the release patterns read release/v*.* and release/v*.*.*. The runner also recommends adding runner-guard to the main ruleset''s required checks (step 3)'
   unblocks: The 1.0 10M gate (G-v1-10m) without a wait for the runner after the cut
-  when: Before the 1.0 cut (the estimate is 2026-12-05)
+  when: Before the 1.0 cut. You chose it over a cloud 10M run (2026-12-12, §2.107, item 70)
 - n: 54
   type: action
   action: 'Open draft security advisories for S8-28 to S8-42, the held findings from the store and host review (M8-SEC-8, #1201). The runner gives you their detail directly when you say "advisories", as items 20 and 38 do for the earlier ones'
@@ -2304,31 +2305,6 @@ owner_queue:
   action: 'Allow AF_NETLINK in the Linux service unit''s RestrictAddressFamilies? The runner recommends yes, AF_NETLINK only: it reads routing information for the VPN interface setting and qBittorrent''s interface list, and the unit still refuses raw packet sockets'
   unblocks: The VPN interface setting and qBittorrent's interface list under the systemd unit (X-systemd-netlink if yes)
   when: Before 1.0
-- n: 66
-  type: decision
-  action: 'The crawler gate: what if round 1 misses 100 a minute? Day 1 counts, and day 2 ends about 2026-12-12T16:20Z; the Balanced and Aggressive arms are both judged on the two days. Today the only rule if neither reaches 100 is that you re-decide the number. The runner recommends: if day 2 is invalid, one repeat of day 2 under CR-SPEC-R1''s repeat rule; let the 1.0 cut go ahead on its other dependencies now, with the crawler re-measured on the release candidate (G-v1-crawler), which still has to pass; and if neither arm reaches 100, a second round on the better arm while the cut proceeds, then you choose between shipping 1.0 at the measured rate (100 a minute moves to 1.1) and holding 1.0. Cloud results stay provisional (§2.82), and lodestar-host stays the host of record (D2)'
-  unblocks: A 1.0 path that doesn't wait on one run (audit 2026-12-12, F-001)
-  when: Before day 2's result, about 2026-12-12T17:00Z
-- n: 67
-  type: decision
-  action: 'What to do for v0.5.1 users until 1.0? v0.5.1 is the only release. The runner tells you directly whether any fixed finding affects it. Choose: (a) a security-only v0.5.x; (b) a short public notice in the README and the guide, with no detail, that v0.5.1 has unreleased security fixes and its web page should stay on your home network; (c) record that you accept the risk until 1.0. The runner recommends (b) now, plus (a) if the runner finds a blocking one that does'
-  unblocks: Users of the current release know where they stand (audit 2026-12-12, F-002)
-  when: Soon; the runner sends the map first
-- n: 68
-  type: decision
-  action: 'Notifications: 1.0 shows alert channels whose only working action is "Send test" until X-notify-dispatch lands. The runner recommends that 1.0 ships delivery if X-notify-dispatch merges before the cut, and otherwise hides the channels and the "Get alerts on your phone" step until 1.1. With no answer by the cut, they are hidden'
-  unblocks: X-aud-inactive-cta's alerts part (audit 2026-12-12, F-008)
-  when: Before the 1.0 cut
-- n: 69
-  type: decision
-  action: 'Three planned features are not built: the low-resource mode you set (owner-decisions §1.6.3; only its trigram switch exists, X-trigram-switch), and scheduled backups and the off/all file-index modes from the architecture (§10, §8). 1.0 or 1.1? The runner recommends 1.1 for all three, with 1.0 documenting the command-line backup and its help text corrected (X-aud-backup-truthful, X-aud-inactive-cta). Moving the low-resource mode to 1.1 also takes its figures out of the 1.0 10M gate (G-v1-10m) and M8-PERF-1'
-  unblocks: Slices for them, or a recorded deferral (audit 2026-12-12, F-007, F-009)
-  when: Before the 1.0 cut
-- n: 70
-  type: decision
-  action: 'No §3 budget has been measured at 10 million torrents yet; the bench-10m runs were cancelled with no runner registered. Either set up the bench runner (item 52), or approve one cloud 10M run within the $295 AWS stop as an early, non-gating check (never on lodestar-host during round 1). The runner recommends item 52, because G-v1-10m needs that runner anyway'
-  unblocks: Early warning on the 10M budgets (audit 2026-12-12, F-005)
-  when: Before the 1.0 cut
 - n: 71
   type: action
   action: 'On the repository''s Rules page: add runner-guard to the main ruleset''s required checks now, and unsafe-policy-guard once item 64 is done; add a ruleset for the release branches (release/v*.* and release/v*.*.*) that blocks deletion and force pushes. Only the main ruleset exists today'
@@ -2553,12 +2529,14 @@ soak:
   start: '2026-11-06T13:12:25Z'
   end: '2026-11-06T13:12:25Z'
 notes:
-  updated: '2026-12-12T02:00Z'
+  updated: '2026-12-12T07:30Z'
   now:
+  - label: Your answers (2026-12-12, §2.107)
+    text: 'You took the runner''s recommendation on items 66 to 71. The 1.0 cut no longer waits on round 1; the crawler is re-measured on the release candidate and must still pass. A short security notice is in the README and the guide, and one security release cut from main comes before 1.0 (R-sec-cut), once the open blocking fixes merge. Alerts ship in 1.0 only if their delivery lands before the cut. Scheduled backups, the low-resource mode and the file-index modes move to 1.1. Still yours: the branch deletions and the advisories (item 20), the benchmark runner (item 52) and the rulesets (item 71).'
   - label: Duet builds; the runner keeps round 1 (your call, 2026-12-08)
     text: 'Claude Duet''s builder runs up to four build slots and merges their pull requests (§2.106). The runner keeps round 1 on lodestar-host, main''s health checks and the held security detail. Round 1: day 1 counts (its second repeat, 2026-12-09 to 12-10); day 2 started 2026-12-11T15:13Z and ends about 2026-12-12T16:20Z.'
   - label: An audit of main (2026-12-12)
-    text: 'You had the audit''s report passed to the runner. It found 32 items: no new P0 and no new blocking security flaw. The runner placed 15 fix slices (the X-aud-* ids, most of them before the 1.0 cut) and put six questions to you (items 66 to 71). The rest is recorded in docs/decisions/2026-12-12-runner-records-r50.md.'
+    text: 'You had the audit''s report passed to the runner. It found 32 items: no new P0 and no new blocking security flaw. The runner placed 15 fix slices (the X-aud-* ids, most of them before the 1.0 cut) and put six questions to you (items 66 to 71, answered on 2026-12-12, §2.107). The rest is recorded in docs/decisions/2026-12-12-runner-records-r50.md.'
   - label: No start wait (§2.77)
     text: 'CR-0w (#1134, merged 2026-11-27) removes the sampling wait after any start and the gate a restart carried, and turns safe restart on by default. X-split-resume-gate (#1118) had already shortened the sampler split''s hold after a restart. Round 1 observes a clean restart of each candidate after day 2 (plan §6.6). The Legal Notice''s safe-restart line is corrected, with a new notice version, by your 2026-11-27 answer (§2.87; X-legal-safe-restart).'
   - label: The runner decides the owner queue, except the filters (§2.69)
