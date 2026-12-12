@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { PAGE_BODY_FULL, PAGE_FRAME } from '$lib/ui/layout/classes';
 	import type { Snippet } from 'svelte';
-	import { onMount } from 'svelte';
+	import { onMount, setContext } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { m } from '$lib/paraglide/messages.js';
@@ -37,12 +37,40 @@
 	const overview = $derived(page.url.pathname.replace(/\/$/, '') === '/settings');
 	const finding = $derived(Panel !== undefined && query.trim() !== '');
 	const href = (path: string) => resolve(withDensity(path, page.url.searchParams) as Route);
+	// Below 1024 px the Overview lists the screens after Needs attention and Start here (§10.10.2): it
+	// renders this navigation there, and the aside's copy shows from 1024 px only.
+	setContext('settings-nav', nav);
 </script>
+
+{#snippet nav()}
+	{#if !finding}
+		<nav class="flex flex-col gap-6" aria-label={m.settings_shell_navigation()}>
+			{#each groups as group (group.id)}
+				{@const members = screens.filter((screen) => screen.group === group.id)}
+				{#if members.length}
+					<div class="flex flex-col gap-2">
+						<h2 class="text-small text-muted-text">{group.label()}</h2>
+						{#each members as screen (screen.id)}
+							<a
+								class="settings-link ls-focus flex items-center gap-2 rounded-field px-3 py-2"
+								href={href(`/settings/${screen.id}`)}
+								aria-current={page.params.section === screen.id ? 'page' : undefined}
+							>
+								<NavIcon {screen} {icons} />{screen.title()}
+							</a>
+						{/each}
+					</div>
+				{/if}
+			{/each}
+		</nav>
+	{/if}
+{/snippet}
 
 <div class={PAGE_FRAME} data-page-frame="">
 	<div class={PAGE_BODY_FULL}>
-		<div class="settings-shell" class:settings-overview={overview}>
-			<aside class="settings-navigation flex flex-col gap-6">
+		<div class="settings-shell grid gap-8 x-large:items-start">
+			<!-- Below 1024 px the list shows on the Overview alone; a screen opens full width. -->
+			<aside class="settings-navigation flex-col gap-6 x-large:flex {overview ? 'flex' : 'hidden'}">
 				<a
 					class="ls-focus text-title font-semibold"
 					href={href('/settings')}
@@ -64,31 +92,11 @@
 				{#if Panel && input}
 					<Panel {input} bind:query clear={() => (query = '')} />
 				{/if}
-				{#if !finding}
-					<nav class="flex flex-col gap-6" aria-label={m.settings_shell_navigation()}>
-						{#each groups as group (group.id)}
-							{@const members = screens.filter((screen) => screen.group === group.id)}
-							{#if members.length}
-								<div class="flex flex-col gap-2">
-									<h2 class="text-small text-muted-text">{group.label()}</h2>
-									{#each members as screen (screen.id)}
-										<a
-											class="settings-link ls-focus flex items-center gap-2 rounded-field px-3 py-2"
-											href={href(`/settings/${screen.id}`)}
-											aria-current={page.params.section === screen.id ? 'page' : undefined}
-										>
-											<NavIcon {screen} {icons} />{screen.title()}
-										</a>
-									{/each}
-								</div>
-							{/if}
-						{/each}
-					</nav>
-				{/if}
+				<div class="hidden flex-col x-large:flex">{@render nav()}</div>
 			</aside>
-			<div class="settings-content flex min-w-0 flex-col gap-6">
+			<div class="flex w-full max-w-(--manuscript-width) min-w-0 flex-col gap-6">
 				{#if !overview}<a
-						class="settings-back ls-focus text-primary underline"
+						class="ls-focus text-primary underline x-large:hidden"
 						href={href('/settings')}>{m.settings_shell_back()}</a
 					>{/if}
 				{@render children()}
@@ -98,20 +106,6 @@
 </div>
 
 <style>
-	.settings-shell {
-		display: grid;
-		gap: calc(var(--spacing) * 8);
-	}
-	.settings-navigation {
-		display: none;
-	}
-	.settings-overview .settings-navigation {
-		display: flex;
-	}
-	.settings-content {
-		width: 100%;
-		max-width: var(--manuscript-width);
-	}
 	.settings-link[aria-current='page'] {
 		background: var(--color-selected);
 		font-weight: 600;
@@ -119,15 +113,10 @@
 	@media (min-width: 1024px) {
 		.settings-shell {
 			grid-template-columns: minmax(12rem, 16rem) minmax(0, 1fr);
-			align-items: start;
 		}
 		.settings-navigation {
-			display: flex;
 			position: sticky;
 			top: calc(var(--spacing) * 6);
-		}
-		.settings-back {
-			display: none;
 		}
 	}
 </style>
