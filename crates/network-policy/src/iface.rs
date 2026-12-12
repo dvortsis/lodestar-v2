@@ -15,10 +15,12 @@
 //!   and without it the pin fails, so the crawl stays down.
 //! - **Windows:** the socket binds to the interface's own address, and
 //!   `IP_UNICAST_IF` / `IPV6_UNICAST_IF` (the interface's index) pins its
-//!   sends to that interface, which closes the weak-host send path an
-//!   adapter with forwarding or Internet Connection Sharing would leave
-//!   open ([`set_unicast_if`], X-vpn-bind-win). A failure to set it is a
-//!   refused pin.
+//!   sends to that interface ([`set_unicast_if`], X-vpn-bind-win). A
+//!   failure to set it is a refused pin. The option doesn't close the
+//!   weak-host send path: with weak-host send or forwarding on, a pinned
+//!   socket can still leave by the default route, so the check counts
+//!   either setting as down ([`crate::host_model`],
+//!   X-vpn-weak-host-check).
 //! - **Elsewhere:** unsupported; every pin fails, so the crawl stays down.
 //!
 //! **The socket is the safety, not the probe.** A probe that wrongly says
@@ -178,7 +180,7 @@ fn pin_os(
         PinLink::Seen(link) => link,
         PinLink::Down => return Err(while_down()),
         PinLink::Look => {
-            looked = windows_link(iface).map_err(Down::into_io)?;
+            looked = check_os(iface).map_err(Down::into_io)?;
             &looked
         }
     };
@@ -515,7 +517,9 @@ fn usable_addrs(mine: &[if_addrs::Interface]) -> Vec<IpAddr> {
 ///   WireGuard tunnel with no live peer still reads up: the kernel can't
 ///   tell; its packets still go nowhere else.
 ///   Its addresses come from the system's list (`getifaddrs`).
-/// - **Windows:** an adapter with that friendly name, operationally up.
+/// - **Windows:** an adapter with that friendly name, operationally up,
+///   and weak-host send and forwarding off on every connected interface
+///   of the families it has addresses of ([`crate::host_model`]).
 ///
 /// An interface with no usable address is down (`no_address`): a socket
 /// pinned to it would send with another interface's source address.
@@ -562,9 +566,13 @@ fn check_os(iface: &Interface) -> Result<Link, Down> {
     })
 }
 
+/// Windows: the adapter's link, then the host model
+/// ([`crate::host_model`]): with weak-host send or forwarding on, a
+/// pinned socket could still leave by another route, so the interface is
+/// unusable until they're off.
 #[cfg(windows)]
 fn check_os(iface: &Interface) -> Result<Link, Down> {
-    windows_link(iface)
+    crate::host_model::checked(windows_link(iface)?, crate::host_model::read)
 }
 
 #[cfg(windows)]

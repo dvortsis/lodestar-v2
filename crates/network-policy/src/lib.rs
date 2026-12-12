@@ -4,6 +4,7 @@
 //! are excluded even when a special-purpose subrange is globally reachable.
 //! This policy is for outbound discovery, not inbound protocol replies.
 
+pub mod host_model;
 pub mod iface;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};

@@ -307,6 +307,7 @@ placement:
   - X-vpn-bind-win
   - X-vpn-companions
   - X-vpn-bind-win-proof
+  - X-vpn-weak-host-check
   - D-vpn-guide
   - D-vpn-guide-followups
 - ws: ws-filters
