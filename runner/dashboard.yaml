@@ -302,6 +302,7 @@ placement:
   - X-vpn-worker-flag
   - X-unraid-no-empty-dht-interface
   - X-svc-config-reason-log
+  - X-vpn-node-id-reset
   - X-vpn-bind-win
   - X-vpn-companions
   - X-vpn-bind-win-proof

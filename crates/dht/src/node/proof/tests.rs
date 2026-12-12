@@ -85,6 +85,7 @@ fn state() -> State {
         ids: ids(),
         external_ip: None,
         nodes: Vec::new(),
+        iface: None,
     }
 }
 
