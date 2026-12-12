@@ -1001,11 +1001,11 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
      - **Item 70, the 10M budgets:** the benchmark runner (item 52) is set up, not a cloud 10M run.
      - **Item 71 and held detail:** the owner adds runner-guard to the main ruleset's required checks now and unsafe-policy-guard after item 64, and adds a ruleset for `release/v*.*` and `release/v*.*.*` that blocks deletion and force pushes. The owner deletes the branches on the runner's list now, before the draft advisories, and sends the follow-up request the runner drafted (item 20). These need the owner's own account.
 
-108. **A second Windows-only `unsafe` call, to read the network settings the VPN guard depends on: "Build the check"** (owner, 2026-12-12T07:33:56Z, in the owner's main chat, Claude Duet, choosing the first of three options the builder put; "Add the check" in the builder's thread at 07:34:20Z).
-    - **The exception.** `crates/network-policy` may hold one more Windows-only `unsafe` block: a `GetIpInterfaceTable` read, freed with `FreeMibTable`, that tells the VPN guard whether weak-host send or forwarding is on. It's built like §2.90: the crate's lint stays `deny`, the `allow` sits on the smallest block with a `// SAFETY:` comment, and the only runtime dependency is `windows-sys` at `=0.61.2`, already locked.
-    - **The bar:** a read failure counts as VPN down, so the crawl pauses rather than falls back. The slice, X-vpn-weak-host-check (#1425), had a fresh Opus review and a security review before merge. It changes the unsafe-code guard list, so the owner merges it.
-    - **With it:** the user guide warns Windows users about the two settings while the check is built (#1424).
-    - **Unchanged:** any other `unsafe` still needs the owner (§2.35).
+108. **One more Windows-only `unsafe` call in `crates/network-policy`, to read the network settings the VPN guard depends on: "Build the check"** (owner, 2026-12-12T07:33:56Z, in the owner's main chat, Claude Duet, choosing the first of three options the builder put; "Add the check" in the builder's thread at 07:34:20Z).
+     - **The exception.** `crates/network-policy` may hold one more Windows-only `unsafe` block: a `GetIpInterfaceTable` read, freed with `FreeMibTable`, that tells the VPN guard whether weak-host send or forwarding is on. It's built like §2.90: the crate's lint stays `deny`, and the `allow` sits on the smallest block with a `// SAFETY:` comment. It adds no dependency: `windows-sys` stays at `=0.61.2`, already locked, and gains only the features the call needs, with `Cargo.lock` unchanged.
+     - **The bar:** a read failure counts as VPN down, so the crawl pauses rather than falls back. The slice, X-vpn-weak-host-check (#1425), had a fresh Opus security review before it went to the owner. It changes the unsafe-code guard list, so the owner merges it.
+     - **With it:** the user guide warns Windows users about the two settings while the check is built (#1424).
+     - **Unchanged:** any other `unsafe` still needs the owner (§2.35).
 
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.
