@@ -10,6 +10,7 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 import validate
 
@@ -175,13 +176,18 @@ class TheWorkersCrawlInterface(unittest.TestCase):
 
     def test_a_main_template_with_the_blank_variable_is_refused_by_name(self):
         for name in self.MAIN:
-            for value, default in (("", ""), ("  ", ""), ("", "wg0"), ("wg0", "")):
+            # The message names what is blank: the Default, the value or both.
+            for value, default, blank in (("", "", "with an empty Default and value,"),
+                                          ("  ", "", "with an empty Default and value,"),
+                                          ("", "wg0", "with an empty value,"),
+                                          ("wg0", "", "with an empty Default,"),
+                                          ("wg0", "  ", "with an empty Default,")):
                 errors = self.errors(name, with_field(self.text(name), interface_field(value, default)))
                 found = [e for e in errors if "LODESTAR_DHT_INTERFACE" in e]
                 self.assertEqual(len(found), 1, (name, value, default, errors))
                 message = found[0]
                 self.assertIn(f"but {name} runs the main Lodestar", message)
-                self.assertIn("with an empty value", message)
+                self.assertIn(f"declares LODESTAR_DHT_INTERFACE {blank}", message)
                 self.assertIn("refuses to start", message)
                 # How the option is had instead: the main Lodestar's setting, and on a worker the
                 # variable a user adds by hand.
@@ -197,7 +203,7 @@ class TheWorkersCrawlInterface(unittest.TestCase):
             errors = self.errors(name, with_field(self.text(name), interface_field("wg0")))
             self.assertEqual(len(errors), 1, (name, errors))
             self.assertIn("declares LODESTAR_DHT_INTERFACE,", errors[0])
-            self.assertNotIn("empty value", errors[0])
+            self.assertNotIn("with an empty", errors[0])
 
     def test_a_main_template_running_serve_by_name_is_refused(self):
         text = self.text("lodestar.xml").replace("<PostArgs/>", "<PostArgs>serve</PostArgs>", 1)
@@ -213,6 +219,43 @@ class TheWorkersCrawlInterface(unittest.TestCase):
             errors = self.errors(name, put)
             self.assertTrue(any(e.startswith("ExtraParams sets LODESTAR_DHT_INTERFACE") and name in e
                                 for e in errors), (name, errors))
+
+    def with_post_args(self, name: str, post_args: str) -> str:
+        """The template with its PostArgs set, and the blank interface variable declared."""
+        text = re.sub(r"<PostArgs\s*/>|<PostArgs>.*?</PostArgs>",
+                      lambda _: f"<PostArgs>{escape(post_args)}</PostArgs>", self.text(name), count=1, flags=re.S)
+        self.assertIn("<PostArgs>", text, name)
+        return with_field(text, interface_field(""))
+
+    def test_the_worker_command_is_found_after_lodestars_options(self):
+        # lodestar's only option before its subcommand that takes a value is --config PATH
+        # (crates/lodestar/src/cli/mod.rs); either form runs the worker.
+        for post_args in ("worker", "--config /x worker", "--config=/x worker", "  worker  ",
+                          '--config "/a b" worker', "--config=/x --config /y worker", "worker --config /x"):
+            self.assertTrue(validate.runs_worker(post_args), post_args)
+            for name in validate.TEMPLATES:
+                errors = self.errors(name, self.with_post_args(name, post_args))
+                self.assertFalse(any("LODESTAR_DHT_INTERFACE" in e for e in errors), (name, post_args, errors))
+
+    def test_anything_else_is_a_main_template(self):
+        cases = [
+            "", "serve", "--config /x serve", "--config=/x", "--config /x",
+            # Fails safe: lodestar refuses each of these or runs no worker, and the stricter rule applies.
+            "--verbose worker",          # an option lodestar doesn't have
+            "-c /x worker",              # no short form either
+            "--config",                  # --config without its value
+            "--config -x worker",        # lodestar reads -x as an option and refuses
+            "-- worker",                 # after --, lodestar takes no subcommand
+            "--help worker",             # prints help and exits
+            '--config "/x worker',       # can't be split
+            "workers", "Worker",
+        ]
+        for post_args in cases:
+            self.assertFalse(validate.runs_worker(post_args), post_args)
+            errors = self.errors("lodestar-worker.xml", self.with_post_args("lodestar-worker.xml", post_args))
+            found = [e for e in errors if "LODESTAR_DHT_INTERFACE" in e]
+            self.assertEqual(len(found), 1, (post_args, errors))
+            self.assertIn("but lodestar-worker.xml runs the main Lodestar", found[0])
 
     def test_the_worker_template_may_declare_it_blank(self):
         # The worker reads a blank value as unset (X-vpn-bind-worker).
@@ -231,8 +274,8 @@ class TheWorkersCrawlInterface(unittest.TestCase):
             with contextlib.redirect_stdout(out):
                 code = validate.main(Path(d))
         self.assertEqual(code, 1)
-        self.assertIn("lodestar.xml: Config 'VPN interface' declares LODESTAR_DHT_INTERFACE with an empty value",
-                      out.getvalue())
+        self.assertIn("lodestar.xml: Config 'VPN interface' declares LODESTAR_DHT_INTERFACE with an empty Default "
+                      "and value, but lodestar.xml runs the main Lodestar", out.getvalue())
         self.assertIn("lodestar.xml: FAIL", out.getvalue())
         self.assertIn("lodestar-gluetun.xml: ok", out.getvalue())
 

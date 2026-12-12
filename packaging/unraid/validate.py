@@ -5,6 +5,7 @@ Run: python3 packaging/unraid/validate.py
 Each template must be well-formed XML and carry the fields CA requires.
 """
 import re
+import shlex
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -31,6 +32,55 @@ WORKER_INTERFACE_HOWTO = (
     "worker container a user adds it with Add another Path, Port, Variable, Label or Device: a "
     "Variable with key LODESTAR_DHT_INTERFACE and the interface's name as its value, such as wg0."
 )
+
+
+# lodestar's own options before its subcommand (`Cli` in crates/lodestar/src/cli/mod.rs, and
+# `lodestar --help`): --config PATH, the only one that takes a value, given as `--config PATH` or
+# `--config=PATH`. The others, -h, --help, -V and --version, print and exit, so no command runs.
+OPTIONS_WITH_A_VALUE = {"--config"}
+
+
+def runs_worker(post_args: str) -> bool:
+    """Whether a template's PostArgs runs `lodestar worker`: its first word that isn't an option
+    or --config's value is `worker`. An empty PostArgs runs the image's default, serve.
+
+    Fails safe: an option lodestar doesn't have, a value lodestar would read as an option, `--`
+    (after it lodestar takes no subcommand) or PostArgs that can't be split is read as the main
+    template, so the stricter rule applies. PostArgs goes on the docker command line Unraid runs,
+    so it is split as a shell splits it.
+    """
+    try:
+        words = shlex.split(post_args)
+    except ValueError:
+        return False
+    i = 0
+    while i < len(words):
+        word = words[i]
+        if not word.startswith("-"):
+            return word == "worker"
+        name = word.split("=", 1)[0]
+        if name not in OPTIONS_WITH_A_VALUE:
+            return False
+        if "=" not in word:
+            i += 1
+            # lodestar reads a value that starts with "-" as an option and refuses to start.
+            if i >= len(words) or words[i].startswith("-"):
+                return False
+        i += 1
+    return False
+
+
+def blank_parts(config: ET.Element) -> str:
+    """Which of a Config's Default and value are blank, for a message: "" when neither is."""
+    default = not (config.get("Default") or "").strip()
+    value = not (config.text or "").strip()
+    if default and value:
+        return " with an empty Default and value"
+    if default:
+        return " with an empty Default"
+    if value:
+        return " with an empty value"
+    return ""
 
 
 def check(path: Path, rules: dict) -> list[str]:
@@ -99,16 +149,15 @@ def check(path: Path, rules: dict) -> list[str]:
         # on the Peers (TCP) port is fine: that port is mapped for the peer listener.)
         if "not used yet" in (c.get("Description") or "").lower():
             errors.append(f"Config {c.get('Name')!r} is described as not used yet; remove the field")
-    # A main template runs serve (PostArgs empty or serve); only the worker template runs `worker`.
-    post = (root.findtext("PostArgs") or "").split()
-    if post[:1] != ["worker"]:
+    # A main template runs serve (PostArgs empty, serve, or anything but the worker command);
+    # only the worker template runs `worker`.
+    if not runs_worker(root.findtext("PostArgs") or ""):
         for c in configs:
             if (c.get("Target") or "").strip() != WORKER_INTERFACE:
                 continue
-            blank = not (c.get("Default") or "").strip() or not (c.text or "").strip()
             errors.append(
                 f"Config {c.get('Name')!r} declares {WORKER_INTERFACE}"
-                f"{' with an empty value' if blank else ''}, but {path.name} runs the main Lodestar, "
+                f"{blank_parts(c)}, but {path.name} runs the main Lodestar, "
                 f"which refuses to start while it is set, even empty, and Unraid passes every declared "
                 f"variable, blank ones included. {WORKER_INTERFACE_HOWTO}")
         if WORKER_INTERFACE in extra:
