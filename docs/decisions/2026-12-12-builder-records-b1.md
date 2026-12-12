@@ -1,4 +1,4 @@
-# Builder records b1 decisions (#PR)
+# Builder records b1 decisions (#1435)
 
 Records kept by the Duet builder, which runs the build under `docs/owner-decisions.md` §2.106.
 
