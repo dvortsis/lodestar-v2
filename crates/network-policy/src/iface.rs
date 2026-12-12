@@ -572,7 +572,7 @@ fn check_os(iface: &Interface) -> Result<Link, Down> {
 /// unusable until they're off.
 #[cfg(windows)]
 fn check_os(iface: &Interface) -> Result<Link, Down> {
-    crate::host_model::checked(windows_link(iface)?, crate::host_model::read)
+    crate::host_model::checked(windows_link(iface)?, crate::host_model::read_for_check)
 }
 
 #[cfg(windows)]

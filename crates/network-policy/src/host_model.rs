@@ -69,7 +69,7 @@ impl HostModel {
 /// Whether Windows' host model lets a socket pinned to `link` leave by
 /// another interface: any connected interface of a family `link` has an
 /// address of, with weak-host send or forwarding enabled. Weak-host send
-/// is named first when both are. A table that couldn't be read
+/// is named first when both are on, in any families. A table that couldn't be read
 /// ([`HostModel::Unreadable`]) or has no row of a family the link uses
 /// fails closed too: the loopback interface always has one.
 pub fn judge(link: &Link, rows: &io::Result<Vec<IpInterface>>) -> Result<(), HostModel> {
@@ -77,18 +77,18 @@ pub fn judge(link: &Link, rows: &io::Result<Vec<IpInterface>>) -> Result<(), Hos
         return Err(HostModel::Unreadable);
     };
     let used = |v6: bool| link.addrs.iter().any(|a| a.is_ipv6() == v6);
-    for v6 in [false, true].into_iter().filter(|v6| used(*v6)) {
-        let family: Vec<_> = rows.iter().filter(|r| r.v6 == v6).collect();
-        if family.is_empty() {
-            return Err(HostModel::Unreadable);
-        }
-        let on = family.iter().filter(|r| r.connected);
-        if on.clone().any(|r| r.weak_host_send) {
-            return Err(HostModel::WeakHostSend);
-        }
-        if on.clone().any(|r| r.forwarding) {
-            return Err(HostModel::Forwarding);
-        }
+    if [false, true]
+        .into_iter()
+        .any(|v6| used(v6) && !rows.iter().any(|r| r.v6 == v6))
+    {
+        return Err(HostModel::Unreadable);
+    }
+    let on = || rows.iter().filter(|r| r.connected && used(r.v6));
+    if on().any(|r| r.weak_host_send) {
+        return Err(HostModel::WeakHostSend);
+    }
+    if on().any(|r| r.forwarding) {
+        return Err(HostModel::Forwarding);
     }
     Ok(())
 }
@@ -103,6 +103,18 @@ pub fn checked(
 ) -> Result<Link, Down> {
     judge(&link, &read()).map_err(HostModel::down)?;
     Ok(link)
+}
+
+/// The table as the guard's Windows check reads it: [`read`], or in this
+/// crate's tests the rows a test set on its own thread ([`tests::FAKE`]),
+/// so a test can show the check reads it.
+#[cfg(windows)]
+pub(crate) fn read_for_check() -> io::Result<Vec<IpInterface>> {
+    #[cfg(test)]
+    if let Some(rows) = tests::FAKE.with(|f| f.borrow().clone()) {
+        return Ok(rows);
+    }
+    read()
 }
 
 /// Every row of Windows' IP interface table, both families
@@ -167,6 +179,13 @@ mod tests {
     use super::*;
     use crate::iface::{Guard, Interface, State};
     use std::sync::{Arc, Mutex};
+
+    thread_local! {
+        /// Rows the guard's Windows check reads on this thread instead of
+        /// Windows' table ([`read_for_check`]); `None` reads the real one.
+        pub(super) static FAKE: std::cell::RefCell<Option<Vec<IpInterface>>> =
+            const { std::cell::RefCell::new(None) };
+    }
 
     fn v4_link() -> Link {
         Link {
@@ -301,6 +320,14 @@ mod tests {
         assert_eq!(judge(&v4_link(), &Ok(rows)), Err(HostModel::WeakHostSend));
     }
 
+    #[test]
+    fn weak_host_send_is_named_first_across_families() {
+        let mut rows = strong();
+        rows[0].forwarding = true;
+        rows[4].weak_host_send = true;
+        assert_eq!(judge(&dual_link(), &Ok(rows)), Err(HostModel::WeakHostSend));
+    }
+
     /// Through the guard, as the Windows check composes it: each setting
     /// pauses the crawl at the next poll and turning it off resumes it,
     /// under a new generation, without a restart.
@@ -336,6 +363,70 @@ mod tests {
         set(Ok(strong()));
         assert_eq!(guard.poll(), State::Up { generation: 4 }, "readable: up");
         assert_eq!(guard.trips(), 3);
+    }
+
+    /// Windows: the interface check and a pin that looks the interface up
+    /// both read the host model. An adapter the check finds usable is
+    /// down while a connected interface forwards or sends weak-host, and
+    /// a pin to it is refused.
+    #[cfg(windows)]
+    #[test]
+    fn windows_check_and_pin_read_the_host_model() {
+        use crate::iface::{check, is_refused, pin};
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                FAKE.with(|f| *f.borrow_mut() = None);
+            }
+        }
+        let _reset = Reset;
+        let fake = |rows: Vec<IpInterface>| FAKE.with(|f| *f.borrow_mut() = Some(rows));
+        fake(strong());
+        // An adapter this check finds usable with every setting off,
+        // IPv4 (loopback, at least, on CI's runner).
+        let (iface, link) = if_addrs::get_if_addrs()
+            .expect("the adapter list")
+            .into_iter()
+            .filter_map(|i| Interface::parse(&i.name).ok())
+            .find_map(|iface| {
+                let link = check(&iface).ok()?;
+                link.addrs
+                    .iter()
+                    .any(|a| a.is_ipv4())
+                    .then_some((iface, link))
+            })
+            .expect("an adapter with an IPv4 address the check finds usable");
+        for (what, row) in [
+            (
+                "weak-host send",
+                IpInterface {
+                    v6: false,
+                    connected: true,
+                    weak_host_send: true,
+                    forwarding: false,
+                },
+            ),
+            (
+                "forwarding",
+                IpInterface {
+                    v6: false,
+                    connected: true,
+                    weak_host_send: false,
+                    forwarding: true,
+                },
+            ),
+        ] {
+            let mut rows = strong();
+            rows[1] = row;
+            fake(rows);
+            assert_eq!(check(&iface), Err(Down::Down), "{what}: {iface}");
+            let socket =
+                socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None).unwrap();
+            let e = pin(&socket, &iface, "0.0.0.0:0".parse().unwrap()).unwrap_err();
+            assert!(is_refused(&e), "{what}: {e}");
+        }
+        fake(strong());
+        assert_eq!(check(&iface), Ok(link), "every setting off again");
     }
 
     /// Windows: the real table reads, with an IPv4 row at least (the
