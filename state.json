@@ -11486,6 +11486,20 @@
       "merge": "e8c843f7",
       "at": "2026-12-12T12:20Z",
       "by": "duet"
+    },
+    {
+      "pr": 1427,
+      "slice": "X-vpn-logs-polish",
+      "merge": "cb4ff273",
+      "at": "2026-12-12T15:10Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1428,
+      "slice": "X-results-retry-regex-off",
+      "merge": "bfacbb22",
+      "at": "2026-12-12T15:10Z",
+      "by": "duet"
     }
   ],
   "active_sessions": {
@@ -13094,12 +13108,12 @@
     "X-unraid-worker-detect": "validate.py worker detection: first non-flag PostArgs arg (a '--config PATH worker' template is refused); 'empty value' wording when only Default is blank; from #1416 review",
     "X-trigram-guide-polish": "05-use-lodestar.md: 'Lodestar reads Torznab searches as plain words'; from #1419 re-review",
     "X-vpn-exit-change": "same interface name, new VPN exit address: ids carry over until the address vote; no home link; recorded in X-vpn-node-id-reset decisions; revisit only if the owner wants",
-    "X-results-retry-regex-off": "hide Retry when the search refusal is regex_off; facets and live search may still show generic text",
-    "X-vpn-logs-polish": "unique test marker instead of a documentation address in service.rs; worker_interface_hint output wait gets a deadline; cleaner config load path",
     "X-vpn-guide-reason-row": "VPN guide reason table gains the host-model row once #1425 lands",
     "X-upd-guide-polish": "copy-path Error text in the update notice guide",
     "X-discover-adult-arrival-scroll": "run after the Adult tab arrives still scrolls back a user-scrolled strip; gate on the user-scroll flag; Discover route has 0 B headroom",
     "X-vpn-down-help-text": "pipeline.vpn_down log event help still says only missing or down",
-    "X-host-model-comment": "host_model.rs comment wording polish after #1425"
+    "X-host-model-comment": "host_model.rs comment wording polish after #1425",
+    "X-results-regex-off-settle": "after a pattern-off refusal the results store treats the query as settled, so it cannot be re-run in place after the setting is turned on; facet rail keeps old counts with no banner; load-more footer shows generic text",
+    "X-vpn-logs-ip-marker": "leak check matches ip:port; use an unused documentation address and match the ip alone"
   }
 }
