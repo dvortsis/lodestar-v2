@@ -11507,6 +11507,13 @@
       "merge": "ecae144c",
       "at": "2026-12-12T15:35Z",
       "by": "duet"
+    },
+    {
+      "pr": 1430,
+      "slice": "X-facets-regex-off-settle",
+      "merge": "d94a7ca7",
+      "at": "2026-12-12T17:15Z",
+      "by": "duet"
     }
   ],
   "active_sessions": {
@@ -11827,7 +11834,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-12T15:40Z",
+    "updated": "2026-12-12T17:20Z",
     "items": [
       {
         "slot": 1,
@@ -11839,18 +11846,18 @@
       },
       {
         "slot": 2,
-        "slice": "X-facets-regex-off-settle",
+        "slice": "X-facetshost-resubmit",
         "role": "build",
         "agent": "duet builder",
         "doing": "building",
-        "since": "2026-12-12T15:40Z"
+        "since": "2026-12-12T17:20Z"
       },
       {
         "slot": 3,
         "slice": "X-flake-overview-teardown",
         "role": "build",
         "agent": "duet builder",
-        "doing": "building",
+        "doing": "#1431 reviewed; merged main in, CI running",
         "since": "2026-12-12T15:40Z"
       },
       {
@@ -13125,7 +13132,8 @@
     "X-vpn-down-help-text": "pipeline.vpn_down log event help still says only missing or down",
     "X-host-model-comment": "host_model.rs comment wording polish after #1425",
     "X-vpn-logs-ip-marker": "leak check matches ip:port; use an unused documentation address and match the ip alone",
-    "X-facets-regex-off-settle": "facets store still settles a regex_off refusal; rail can go blank after Show more with focus lost; results README says only retry reloads",
-    "X-flake-overview-teardown": "OverviewScreen.test.ts can throw EnvironmentTeardownError from a lazy keys import after teardown"
+    "X-flake-overview-teardown": "OverviewScreen.test.ts can throw EnvironmentTeardownError from a lazy keys import after teardown",
+    "X-facetshost-resubmit": "x-large rail stays empty after a refused Show more when the same query is resubmitted (FacetsHost effect does not re-run); rail root focus target has no name and the default ring; Retry before any counts loses focus; sheet Show N results counts the last staged query after a refusal",
+    "X-overview-test-guard": "OverviewScreen wait relies on screens without iconLoad; pin with a one-line guard"
   }
 }
