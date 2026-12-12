@@ -1162,6 +1162,7 @@ pub struct ConfigRefusal(&'static str);
 
 impl ConfigRefusal {
     /// The reason, as the console prints it after `config: `.
+    #[cfg(test)]
     pub const fn text(self) -> &'static str {
         self.0
     }
