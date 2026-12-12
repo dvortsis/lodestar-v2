@@ -300,6 +300,7 @@ placement:
   - X-vpn-bind-worker
   - X-vpn-serve-env
   - X-vpn-worker-flag
+  - X-unraid-no-empty-dht-interface
   - X-vpn-bind-win
   - X-vpn-companions
   - X-vpn-bind-win-proof

@@ -140,6 +140,103 @@ class RequiresAndOverview(unittest.TestCase):
         self.assertTrue(any("<Overview> missing or empty" in e for e in errors), errors)
 
 
+def interface_field(value: str, default: str | None = None) -> str:
+    """The worker's crawl interface variable as an Unraid Config, value and Default as given."""
+    default = value if default is None else default
+    return (
+        f'  <Config Name="VPN interface" Target="LODESTAR_DHT_INTERFACE" Default="{default}" Mode="rw" '
+        'Description="Crawl only through this interface." Type="Variable" Display="advanced" '
+        f'Required="false" Mask="false">{value}</Config>\n'
+    )
+
+
+def with_field(text: str, field: str) -> str:
+    """Puts a Config in just before the closing tag."""
+    put = text.replace("</Container>", field + "</Container>", 1)
+    assert put != text
+    return put
+
+
+class TheWorkersCrawlInterface(unittest.TestCase):
+    """serve refuses LODESTAR_DHT_INTERFACE, even blank (X-vpn-serve-env), and Unraid passes every
+    declared variable, blank ones included: no main template may declare it."""
+
+    MAIN = ("lodestar.xml", "lodestar-gluetun.xml")
+
+    def errors(self, name: str, text: str) -> list[str]:
+        return ValidateTemplates.check_text(self, name, text)
+
+    def text(self, name: str) -> str:
+        return (HERE / name).read_text(encoding="utf-8")
+
+    def test_no_shipped_template_declares_it(self):
+        for name in validate.TEMPLATES:
+            self.assertNotIn("LODESTAR_DHT_INTERFACE", self.text(name), name)
+
+    def test_a_main_template_with_the_blank_variable_is_refused_by_name(self):
+        for name in self.MAIN:
+            for value, default in (("", ""), ("  ", ""), ("", "wg0"), ("wg0", "")):
+                errors = self.errors(name, with_field(self.text(name), interface_field(value, default)))
+                found = [e for e in errors if "LODESTAR_DHT_INTERFACE" in e]
+                self.assertEqual(len(found), 1, (name, value, default, errors))
+                message = found[0]
+                self.assertIn(f"but {name} runs the main Lodestar", message)
+                self.assertIn("with an empty value", message)
+                self.assertIn("refuses to start", message)
+                # How the option is had instead: the main Lodestar's setting, and on a worker the
+                # variable a user adds by hand.
+                self.assertIn("crawler.interface", message)
+                self.assertIn("Settings, Crawler", message)
+                self.assertIn("Add another Path, Port, Variable, Label or Device", message)
+                # Nothing else is wrong with the template.
+                self.assertEqual(len(errors), 1, (name, errors))
+
+    def test_a_main_template_with_a_value_is_refused_too(self):
+        # serve refuses any value, so a filled-in default breaks the start just the same.
+        for name in self.MAIN:
+            errors = self.errors(name, with_field(self.text(name), interface_field("wg0")))
+            self.assertEqual(len(errors), 1, (name, errors))
+            self.assertIn("declares LODESTAR_DHT_INTERFACE,", errors[0])
+            self.assertNotIn("empty value", errors[0])
+
+    def test_a_main_template_running_serve_by_name_is_refused(self):
+        text = self.text("lodestar.xml").replace("<PostArgs/>", "<PostArgs>serve</PostArgs>", 1)
+        self.assertIn("<PostArgs>serve</PostArgs>", text)
+        errors = self.errors("lodestar.xml", with_field(text, interface_field("")))
+        self.assertTrue(any("LODESTAR_DHT_INTERFACE" in e for e in errors), errors)
+
+    def test_setting_it_in_extra_params_is_refused(self):
+        for name in self.MAIN:
+            text = self.text(name)
+            put = text.replace("<ExtraParams>", "<ExtraParams>-e LODESTAR_DHT_INTERFACE= ", 1)
+            self.assertNotEqual(put, text)
+            errors = self.errors(name, put)
+            self.assertTrue(any(e.startswith("ExtraParams sets LODESTAR_DHT_INTERFACE") and name in e
+                                for e in errors), (name, errors))
+
+    def test_the_worker_template_may_declare_it_blank(self):
+        # The worker reads a blank value as unset (X-vpn-bind-worker).
+        name = "lodestar-worker.xml"
+        for value in ("", "wg0"):
+            self.assertEqual(self.errors(name, with_field(self.text(name), interface_field(value))), [], value)
+
+    def test_the_whole_run_fails_on_a_main_template_with_the_blank_variable(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name in validate.TEMPLATES:
+                text = self.text(name)
+                if name == "lodestar.xml":
+                    text = with_field(text, interface_field(""))
+                (Path(d) / name).write_text(text, encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = validate.main(Path(d))
+        self.assertEqual(code, 1)
+        self.assertIn("lodestar.xml: Config 'VPN interface' declares LODESTAR_DHT_INTERFACE with an empty value",
+                      out.getvalue())
+        self.assertIn("lodestar.xml: FAIL", out.getvalue())
+        self.assertIn("lodestar-gluetun.xml: ok", out.getvalue())
+
+
 class EveryTemplateIsChecked(unittest.TestCase):
     def test_the_real_folder_passes_as_a_whole(self):
         self.assertEqual(validate.unlisted(HERE), [])
