@@ -45,6 +45,8 @@ const discoverCalls = () =>
 	get.mock.calls.filter(([p]) => p === '/discover').map(([, o]) => o?.query ?? {});
 const mount = (search = '') => render(DiscoverPage, { search: new URLSearchParams(search) });
 const apiError = (status: number, code: string) => new ApiError(status, code, code);
+/** A deadline for waits on the page's own async work, long enough for a slow CI runner. */
+const WAIT = { timeout: 10_000 };
 
 describe('tabs and URL state', () => {
 	it('asks for every type when type is absent, and marks All current', async () => {
@@ -175,6 +177,69 @@ describe('tabs and URL state', () => {
 			mount('type=tv');
 			await screen.findByTestId('discover-newest-total');
 			expect(scrollBy).not.toHaveBeenCalled();
+		});
+
+		describe('when the Adult tab arrives after the strip was shown', () => {
+			// The settings answer waits until a test calls `answer`.
+			let answer: (value: unknown) => void;
+			beforeEach(() => {
+				settings = new Promise((done) => (answer = done));
+			});
+			const adultArrives = async () => {
+				answer({ fields: { show_adult: { value: true } } });
+				await screen.findByTestId('discover-tab-adult', {}, WAIT);
+				await tick();
+			};
+
+			it("keeps the user's scroll when the user scrolled the strip first", async () => {
+				mount('type=other');
+				await screen.findByTestId('discover-newest-total', {}, WAIT);
+				expect(scrollBy).toHaveBeenCalledTimes(1);
+				strip().scrollLeft = 0; // the user scrolls back to the start
+				await adultArrives();
+				expect(scrollBy).toHaveBeenCalledTimes(1);
+				expect(left).toBe(0);
+			});
+
+			it('still shows the current tab on a strip the user left alone', async () => {
+				mount('type=other');
+				await screen.findByTestId('discover-newest-total', {}, WAIT);
+				expect(scrollBy).toHaveBeenCalledTimes(1);
+				width = 80; // the tabs widen before the answer: the 12th tab now ends at 960 px
+				await adultArrives();
+				await waitFor(() => expect(scrollBy).toHaveBeenCalledTimes(2), WAIT);
+				expect(left).toBeGreaterThanOrEqual(960 - 320);
+			});
+
+			it('shows a link to the Adult tab once it arrives, even after the user scrolled', async () => {
+				mount('type=adult'); // the 13th tab: 840 to 910 px
+				await screen.findByTestId('discover-newest-total', {}, WAIT);
+				strip().scrollLeft = 30;
+				await adultArrives();
+				await waitFor(() => expect(scrollBy).toHaveBeenCalledTimes(1), WAIT);
+				expect(left).toBeGreaterThanOrEqual(910 - 320);
+			});
+		});
+
+		it('shows a new current tab even after the user scrolled the strip', async () => {
+			const { rerender } = mount('type=tv');
+			await screen.findByTestId('discover-newest-total', {}, WAIT);
+			strip().scrollLeft = 30; // the user scrolls a little; TV stays in view
+			await rerender({ search: new URLSearchParams('type=other') });
+			await waitFor(() => expect(scrollBy).toHaveBeenCalledTimes(1), WAIT);
+			expect(left).toBeGreaterThanOrEqual(840 - 320);
+		});
+
+		it('still skips the font check after showing a new tab once the user has scrolled', async () => {
+			const { rerender } = mount('type=tv');
+			await screen.findByTestId('discover-newest-total', {}, WAIT);
+			strip().scrollLeft = 30;
+			await rerender({ search: new URLSearchParams('type=other') });
+			await waitFor(() => expect(scrollBy).toHaveBeenCalledTimes(1), WAIT);
+			const shown = left;
+			await fontsSwapIn(80); // Other would now end at 960 px, past the edge
+			expect(scrollBy).toHaveBeenCalledTimes(1);
+			expect(left).toBe(shown);
 		});
 
 		describe('once the web fonts load', () => {

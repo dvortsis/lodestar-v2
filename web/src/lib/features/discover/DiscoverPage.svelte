@@ -77,9 +77,12 @@
 	// (the strip's scroll padding is the fade's width).
 	let strip = $state<HTMLElement>();
 	// Where the page itself last left the strip's scroll. Found anywhere else, the user has scrolled
-	// the strip, and from then on the check after the fonts load is skipped: it would undo that.
+	// the strip, and from then on only a new current tab moves it: the run after the Adult tab
+	// arrives and the check after the fonts load are skipped, since they would undo that.
 	let left = 0;
 	let userScrolled = false;
+	// The current tab the page last showed.
+	let shown: Tab | undefined;
 	const showCurrent = () => {
 		const s = strip;
 		const cur = s?.querySelector('[aria-current]');
@@ -97,6 +100,9 @@
 		// Before this run moves the strip: a scroll between two runs (say, before the Adult tab
 		// arrived) is the user's too.
 		userScrolled ||= strip?.scrollLeft !== left;
+		// The same tab again (the Adult tab arrived) keeps the user's scroll; a new tab is shown.
+		if (userScrolled && tab === shown) return;
+		shown = tab;
 		showCurrent();
 		// The web fonts swap in late and change the tabs' widths: check again once they're in,
 		// unless the user has scrolled the strip by then.
