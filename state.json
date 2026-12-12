@@ -11451,6 +11451,41 @@
       "merge": "7fe49d76",
       "at": "2026-12-12T05:50Z",
       "by": "duet"
+    },
+    {
+      "pr": 1421,
+      "slice": "X-upd-notice-owners-guide",
+      "merge": "17a0cc66",
+      "at": "2026-12-12T12:20Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1422,
+      "slice": "X-search-pattern-refused-message",
+      "merge": "fdf3dd8d",
+      "at": "2026-12-12T12:20Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1423,
+      "slice": "X-vpn-logs",
+      "merge": "aa234502",
+      "at": "2026-12-12T12:20Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1424,
+      "slice": "D-vpn-weak-host-warning",
+      "merge": "d1c86634",
+      "at": "2026-12-12T12:20Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1426,
+      "slice": "X-discover-tabs-font-test",
+      "merge": "e8c843f7",
+      "at": "2026-12-12T12:20Z",
+      "by": "duet"
     }
   ],
   "active_sessions": {
@@ -11771,39 +11806,31 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-12T05:55Z",
+    "updated": "2026-12-12T12:20Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-vpn-bind-win-proof",
+        "slice": "X-vpn-weak-host-check",
         "role": "build",
         "agent": "duet builder",
-        "doing": "held: #1409 draft, privacy finding, waiting on the owner's call",
-        "since": "2026-12-12T01:13Z"
+        "doing": "#1425 reviewed and green; waits on the owner to merge (guard file)",
+        "since": "2026-12-12T12:20Z"
       },
       {
         "slot": 2,
-        "slice": "X-vpn-logs",
+        "slice": "X-vpn-bind-win-proof",
         "role": "build",
         "agent": "duet builder",
-        "doing": "building",
-        "since": "2026-12-12T05:55Z"
+        "doing": "held: #1409 draft, close or correct after #1425",
+        "since": "2026-12-12T01:13Z"
       },
       {
         "slot": 3,
-        "slice": "X-search-pattern-refused-message",
-        "role": "build",
-        "agent": "duet builder",
-        "doing": "building",
-        "since": "2026-12-12T05:55Z"
+        "status": "idle"
       },
       {
         "slot": 4,
-        "slice": "X-upd-notice-owners-guide",
-        "role": "build",
-        "agent": "duet builder",
-        "doing": "building",
-        "since": "2026-12-12T05:55Z"
+        "status": "idle"
       }
     ]
   },
@@ -13066,6 +13093,13 @@
     "X-workers-vpn-icon": "Workers 'VPN down' uses the Paused icon; glossary says not Paused; optional distinct icon; from #1420 review",
     "X-unraid-worker-detect": "validate.py worker detection: first non-flag PostArgs arg (a '--config PATH worker' template is refused); 'empty value' wording when only Default is blank; from #1416 review",
     "X-trigram-guide-polish": "05-use-lodestar.md: 'Lodestar reads Torznab searches as plain words'; from #1419 re-review",
-    "X-vpn-exit-change": "same interface name, new VPN exit address: ids carry over until the address vote; no home link; recorded in X-vpn-node-id-reset decisions; revisit only if the owner wants"
+    "X-vpn-exit-change": "same interface name, new VPN exit address: ids carry over until the address vote; no home link; recorded in X-vpn-node-id-reset decisions; revisit only if the owner wants",
+    "X-results-retry-regex-off": "hide Retry when the search refusal is regex_off; facets and live search may still show generic text",
+    "X-vpn-logs-polish": "unique test marker instead of a documentation address in service.rs; worker_interface_hint output wait gets a deadline; cleaner config load path",
+    "X-vpn-guide-reason-row": "VPN guide reason table gains the host-model row once #1425 lands",
+    "X-upd-guide-polish": "copy-path Error text in the update notice guide",
+    "X-discover-adult-arrival-scroll": "run after the Adult tab arrives still scrolls back a user-scrolled strip; gate on the user-scroll flag; Discover route has 0 B headroom",
+    "X-vpn-down-help-text": "pipeline.vpn_down log event help still says only missing or down",
+    "X-host-model-comment": "host_model.rs comment wording polish after #1425"
   }
 }
