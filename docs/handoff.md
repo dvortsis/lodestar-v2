@@ -19,7 +19,7 @@ Read these in order before changing anything:
 | Code, docs, decisions, plans | `main` | Everything merged. **The final word on what's done** |
 | The slice graph | `runner/slices.yaml` on `main` | Ids, deps, owned paths, `ext:` conditions |
 | Live slice state, briefs, runbooks | branch `runner-state`: `state.json`, `briefs/`, `notes/` (v0.5.1 cut runbook, owner steps, delta draft) | What's running, who's on it, review rounds, owner checklist |
-| Releases | v0.5.1: branch `release/v0.5.1`, tag `v0.5.1` (published 2026-11-07). v0.5.2: branch `release/v0.5.2`, not yet tagged | Release notes, cut decisions |
+| Releases | v0.5.1: branch `release/v0.5.1`, tag `v0.5.1` (published 2026-11-07). v0.5.2: branch `release/v0.5.2`, frozen and never released (owner-decisions §2.93). One security release is cut from `main` before 1.0 (R-sec-cut, §2.107); the next feature release is 1.0 | Release notes, cut decisions |
 | Soak and run evidence | `docs/soak/` (reports, `evidence/`, collector and analyzer in `tools/`) | Measured numbers |
 | What the roadmap dashboard shows beyond GitHub | `runner/dashboard.yaml` on `main`: workstreams, outside conditions and whether they hold, owner queue, gates, notes | Anything the dashboard says about the plan's shape. Slice PRs edit only their own `placement` and `gates` entries; the runner edits the rest (CLAUDE.md) |
 | Decisions after 2026-10-22 | `docs/decisions/<date>-<slice>.md`, one file per PR | Why things are the way they are |
@@ -103,14 +103,14 @@ Each comes from `CLAUDE.md`, the owner's decisions or the runner's standards.
 - **Tests wait for conditions with a deadline of at least 10 s.** A fixed sleep is a blocking review finding.
 - **UI:** no hex colours or arbitrary Tailwind values in components; use the tokens (`docs/design-tokens.md`). Spacing uses the §10.2 ramp.
 - **Bundle budgets:** fix size-limit failures by code splitting. A changed limit needs a recorded §2.26 decision.
-- **Crawler:** never tune away BEP 51 intervals, per-IP limits or the §18 politeness caps. New behaviour goes behind a switch, default off, until a live A/B shows it wins. No live runs on the soak PC.
+- **Crawler:** performance first, politeness second (owner-decisions §2.85); private infohashes never reach `get_peers`, the VPN leak protection and content filters stay, no fake node identities, and one crawler per public IP (§2.86). New behaviour goes behind a switch, default off, until a live A/B shows it wins. No live runs on the soak PC.
 - **Git:** fetch before pushing (shallow clones). Push once per round of fixes (each push starts ~37 CI jobs). No Git LFS (the proxy blocks it; brand assets are plain files checked by `SHA256SUMS.txt`).
 - **History:** CI fails any branch containing the old lineage (root `15620683`, tip `2d5e761d`). Branch only from today's `main`.
 - **Commits:** imperative subject ≤ 72 characters, a body that explains why, no model identifiers in commits, PRs or code.
 - **Soak evidence:** commit aggregates and hourly snapshots only, with personal paths, machine names, IPs and tokens scrubbed.
 
 ## 7. Owner queue and gates
-The owner's open decisions are in [build-plan §0.3](build-plan.md#03-owner-queue), ordered by what they unblock. The gates (v0.5.2, the crawler's v0.6 gate, import scale, workers, companions, M6, v0.7, v0.8, 1.0) are in [§0.4](build-plan.md#04-v051-gate-and-v052) and [§0.6](build-plan.md#06-gates-added-by-this-plan). When you need an owner answer, ask once with your recommendation and keep working on everything else.
+The owner's open decisions are in [build-plan §0.3](build-plan.md#03-owner-queue), ordered by what they unblock. The gates (the crawler's v0.6 gate, import scale, workers, companions, M6, v0.7, v0.8, 1.0) are in [§0.4](build-plan.md#04-v051-gate-and-v052) and [§0.6](build-plan.md#06-gates-added-by-this-plan). When you need an owner answer, ask once with your recommendation and keep working on everything else.
 
 ## 8. In flight
 This page no longer keeps a dated list: it was out of date within a day. For what's running now, read, in this order:
