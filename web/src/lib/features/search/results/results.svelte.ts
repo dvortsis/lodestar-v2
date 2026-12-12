@@ -181,11 +181,12 @@ export function createResults() {
 		} catch (e) {
 			if (isAbort(e)) return; // a newer query owns the state
 			const err = e instanceof ApiError ? e : new ApiError(0, 'unknown', String(e));
+			settledKey = key;
 			// Not settled when pattern searches are off: the same query again, once the setting is
 			// back on, is the only way to run it again without editing it (see the header). The API
 			// sends reason `regex_off` only with `query_syntax`, so the reason alone is checked here:
 			// matching it under another code would only let a resubmit run again, never hide anything.
-			settledKey = err.reason === 'regex_off' ? null : key;
+			if (err.reason === 'regex_off') settledKey = null;
 			error = err;
 			if (hits.length === 0) status = 'error';
 		} finally {
@@ -216,6 +217,9 @@ export function createResults() {
 				await run(q, true);
 				return;
 			}
+			// Pattern searches turned off since the first page: the footer offers no Retry, so the same
+			// query submitted again (once the setting is back on) runs again from the top.
+			if (err.reason === 'regex_off') settledKey = null;
 			moreError = err;
 		} finally {
 			if (current === q) loadingMore = false;

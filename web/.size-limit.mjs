@@ -2030,10 +2030,10 @@ export default [
 	// en and zh message that names the trigram setting when the API refuses a pattern search (`regex_off`).
 	// X-results-retry-regex-off (runner §2.26, 2026-12-12): 45,489 → 45,524 B, measured 45,524 B (+35 B): the
 	// results banner offers no Retry when the API refuses a pattern search because the setting is off.
-	// X-results-regex-off-settle (runner §2.26 grant, 2026-12-12): 45,524 → 45,584 B, measured 45,584 B
-	// (+60 B): that refusal isn't settled, so the same query submitted again runs again, and the load-more
+	// X-results-regex-off-settle (runner §2.26 grant, 2026-12-12): 45,524 → 45,590 B, measured 45,590 B
+	// (+66 B): that refusal isn't settled, so the same query submitted again runs again, and the load-more
 	// footer says pattern searches are off, with no Retry and focus on its words.
-	entry('Search results (lazy)', resultsFirst, '45584 B'),
+	entry('Search results (lazy)', resultsFirst, '45590 B'),
 	// RX-2 (runner §2.26): the query bar's lazy part (Live, the editor and the tokenizer, and what only
 	// they load), gated from now on at measured + 32 B: 22,517 B on main, 22,875 B with the pattern token,
 	// the caret-in-a-pattern check autocomplete and the error line share, and the held error (+358 B).

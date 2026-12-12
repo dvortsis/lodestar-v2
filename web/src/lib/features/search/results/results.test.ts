@@ -284,6 +284,31 @@ describe('the results store', () => {
 		expect(r.hits.map((h) => h.id)).toEqual([2]);
 	});
 
+	// The load-more footer offers no Retry for that refusal either: the same query again starts over.
+	it('runs the query again from the top after a page refused because pattern searches are off', async () => {
+		const r = createResults();
+		post.mockResolvedValueOnce(page([1], { next_cursor: 'c1' }));
+		await r.load(query('/a/'));
+		post.mockRejectedValueOnce(
+			new ApiError(400, 'query_syntax', 'Anything.', { reason: 'regex_off' })
+		);
+		await r.loadMore();
+		expect(r.moreError?.reason).toBe('regex_off');
+		expect(r.hasMore).toBe(false);
+		post.mockResolvedValueOnce(page([1, 2], { next_cursor: 'c2' }));
+		await r.load(query('/a/'));
+		expect(post).toHaveBeenCalledTimes(3);
+		expect(sent(2).cursor).toBeNull();
+		expect(r.moreError).toBeNull();
+		expect(r.hits.map((h) => h.id)).toEqual([1, 2]);
+		expect(r.hasMore).toBe(true);
+		// Any other failed page still waits for its Retry.
+		post.mockRejectedValueOnce(new ApiError(503, 'unavailable', 'down'));
+		await r.loadMore();
+		await r.load(query('/a/'));
+		expect(post).toHaveBeenCalledTimes(4);
+	});
+
 	it('still waits for Retry after any other refusal of the query', async () => {
 		for (const err of [
 			new ApiError(400, 'query_syntax', 'Unexpected end of query.', { field: 'q' }),
