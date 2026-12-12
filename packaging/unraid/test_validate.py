@@ -252,6 +252,27 @@ class TheWorkersCrawlInterface(unittest.TestCase):
             "--help worker",             # prints help and exits
             '--config "/x worker',       # can't be split
             "workers", "Worker",
+            "--config - worker",         # deliberately stricter: lodestar's parser takes a lone "-"
+            # Shell syntax: shlex doesn't split it as a shell does, so it reads as a main template.
+            "--config /x; worker",       # the shell runs serve, then a command named worker
+            "--config=/x; worker",
+            "--config /x\nworker",
+            "--config /x\rworker",
+            "--config /x & worker",
+            "--config /x | worker",
+            "--config /x && worker",
+            "--config /x > /y worker",
+            "--config /x < /y worker",
+            "--config $(echo) worker",
+            "--config `echo` worker",
+            "--config $X worker",
+            "--config /x #c worker",     # the shell drops everything after the comment
+            "--config (x) worker",
+            "--config {/a,/b} worker",
+            "--config /x* worker",
+            "--config /x? worker",
+            "--config /[x] worker",
+            '--config "/a;b" worker',    # even quoted: the check doesn't parse quotes
         ]
         for post_args in cases:
             self.assertFalse(validate.runs_worker(post_args), post_args)

@@ -38,17 +38,30 @@ WORKER_INTERFACE_HOWTO = (
 # `lodestar --help`): --config PATH, the only one that takes a value, given as `--config PATH` or
 # `--config=PATH`. The others, -h, --help, -V and --version, print and exit, so no command runs.
 OPTIONS_WITH_A_VALUE = {"--config"}
+# Characters that make a shell do more than split words: command separators and newlines
+# (`--config /x; worker` runs serve, then a command named worker), redirections, substitutions
+# (`$(...)`, backticks, `$VAR`), comments, subshells and braces, and globs. shlex doesn't treat
+# them as a shell does, so PostArgs holding any of them reads as a main template.
+SHELL_SYNTAX = frozenset(";&|<>$`\n\r*?[#(){}")
 
 
 def runs_worker(post_args: str) -> bool:
     """Whether a template's PostArgs runs `lodestar worker`: its first word that isn't an option
     or --config's value is `worker`. An empty PostArgs runs the image's default, serve.
 
-    Fails safe: an option lodestar doesn't have, --config twice, an empty value or one lodestar
-    would read as an option, `--` (after it lodestar takes no subcommand) or PostArgs that can't
-    be split is read as the main template, so the stricter rule applies. PostArgs goes on the docker command line Unraid runs,
-    so it is split as a shell splits it.
+    Fails safe: an option lodestar doesn't have, --config twice, an empty value or one that
+    starts with "-", `--` (after it lodestar takes no subcommand), PostArgs that can't be split
+    and PostArgs with any shell syntax (SHELL_SYNTAX) is read as the main template, so the stricter
+    rule applies. A lone "-" as --config's value is refused too, though lodestar's parser takes
+    it: deliberately stricter, as no template needs it.
+
+    PostArgs goes on the docker command line Unraid runs through a shell. `shlex` splits only
+    plain words with quotes and backslashes as a shell does; it doesn't know separators,
+    redirections, substitutions, comments or globs, so any of those characters, even quoted,
+    makes the PostArgs a main template's.
     """
+    if any(ch in SHELL_SYNTAX for ch in post_args):
+        return False
     try:
         words = shlex.split(post_args)
     except ValueError:
@@ -66,7 +79,8 @@ def runs_worker(post_args: str) -> bool:
         seen.add(name)
         if not eq:
             i += 1
-            # lodestar reads a value that starts with "-" as an option and refuses to start.
+            # lodestar reads a value that starts with "-" as an option and refuses to start. Its
+            # parser takes a lone "-"; refusing that too is deliberately stricter.
             if i >= len(words) or words[i].startswith("-"):
                 return False
             value = words[i]
