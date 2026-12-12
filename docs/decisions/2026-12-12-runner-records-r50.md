@@ -6,7 +6,7 @@ The runner session's records from 2026-12-09 to 2026-12-12, after r49 (#1385). B
 **The owner decided:** "Pass the report to the agent runner to update the project plan." (2026-12-12, relayed by the audit session). The audit read `main` at 963f4fa8 against a 58-area framework. It found 32 items: 3 P1, 7 P2, 17 P3 and 5 P4, with no new P0 and no new blocking or important code-level security flaw. The runner treats it as review input, not as owner decisions. It checked these claims against `main` before placing them:
 - `disk_free_bytes` is hard-coded `None`;
 - search sends `tz: null`;
-- the fuzz directory holds 59 targets;
+- the fuzz directory holds 58 targets;
 - Insights' `top_queries` is always `None`;
 - the Settings Overview's backup row leads to General;
 - `ci-ok` doesn't need the search-latency or filter-budget jobs;
@@ -29,11 +29,21 @@ The runner session's records from 2026-12-09 to 2026-12-12, after r49 (#1385). B
 | F-019 | X-aud-disk-free | fill work |
 | F-018 | X-aud-snapshot-space | fill work |
 
-The slices named "yes" are new dependencies of R-v1-cut. They fix wrong results, upgrade safety or release hygiene that a 1.0 user would meet, and none needs the crawler. The rest is fill work: what hasn't merged by the cut moves to 1.1, like Track U. **Flagged to the owner (§2.19).**
+The slices named "yes" are new dependencies of R-v1-cut. They fix wrong results, upgrade safety or release hygiene that a 1.0 user would meet, and none needs the crawler. The rest is fill work: what hasn't merged by the cut moves to 1.1, like Track U. **Flagged to the owner (§2.19)**, with two costs:
+- X-aud-e2e-nightly's seven green nights add at least a week before the cut once its fixes land;
+- X-aud-inactive-cta's alerts part follows item 68, and hides the alerts step if there's no answer by the cut.
+
+Corrections from the review of this PR:
+- X-aud-filters-gb keeps stored rules in `Units::Stored` (X-units-typed, §10.12), so existing content-safety rules keep their match set; only what the user types reads like the search bar.
+- X-aud-search-tz sends the UTC offset in minutes, the API's form.
+- X-aud-unraid-pin addresses the `:latest` image tag, not only `TemplateURL`, and leaves the 1.0 notes to M8-DOC-4.
+- X-aud-backup-truthful records its row as a §10 deviation pending item 69.
+- Slices that share files say "one at a time with" each other.
+- X-logscrub-11 is also a dependency of G-v1-security.
 
 ### Plan changes
-- **M8-SEC-2 no longer waits on WK-G (F-006).** It reviews current `main`, and the workers API that lands after it is covered by G-v1-security's delta review to the RC. **Flagged (§2.19).**
-- **M8-SEC-1's title** reads 59 fuzz targets, not 27.
+- **M8-SEC-2 no longer waits on WK-G (F-006).** It reviews current `main`. The workers API stays in M8-SEC-6, which still waits on WK-G, and the Workers screen is in G-v1-security's delta review to the RC. **Flagged (§2.19).**
+- **M8-SEC-1's title** reads 58 fuzz targets, not 27.
 - **`docs/build-plan.md` §0.0 and `docs/handoff.md` (F-014).** A dated current-state block is added, and the stale lines are marked as superseded:
   - politeness is second to throughput (§2.85), and the safety rules are unchanged;
   - v0.5.2 is not released, and the next public release is 1.0 (§2.93);
@@ -44,12 +54,12 @@ The slices named "yes" are new dependencies of R-v1-cut. They fix wrong results,
 
 ### To the owner queue
 - Item 66: round 1's decision tree (F-001).
-- Item 67: what to do for v0.5.1 users until 1.0 (F-002). The runner maps privately which fixed findings affect v0.5.1 and gives the map to the owner directly.
+- Item 67: what to do for v0.5.1 users until 1.0 (F-002). The runner checks privately whether any fixed finding affects v0.5.1 and tells the owner directly.
 - Item 68: notifications in 1.0 (F-008).
 - Item 69: scheduled backups, the low-resource mode and the file-index modes, 1.0 or 1.1 (F-007, F-009).
 - Item 70: the 10M measurement (F-005).
 - Item 71: rulesets (F-013).
-- Item 20 is reworded (F-003): the runner checked origin, the branch list has grown, and the list goes to the owner directly.
+- Item 20 is reworded (F-003); the runner gives the owner the list directly.
 
 ### Corrected or not placed
 - **F-001's status:** round 1 has a valid day 1 (below), and day 2 is running. The audit's evidence ended at r49.
