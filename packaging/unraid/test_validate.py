@@ -289,6 +289,16 @@ class TheWorkersCrawlInterface(unittest.TestCase):
         errors = self.errors(name, text)
         self.assertTrue(any("declares LODESTAR_DHT_INTERFACE" in e for e in errors), errors)
 
+    def test_a_worker_with_shell_syntax_in_extra_params_is_a_main_template(self):
+        # Unraid puts ExtraParams unquoted before the image and PostArgs, so shell syntax there
+        # can drop `worker` from the command line and start serve.
+        name = "lodestar-worker.xml"
+        for extra in ("ghcr.io/dvortsis/lodestar-v2:latest #", "ghcr.io/dvortsis/lodestar-v2:latest;",
+                      "ghcr.io/dvortsis/lodestar-v2:latest &amp;&amp; true"):
+            text = self.with_post_args(name, "worker").replace("<ExtraParams>", f"<ExtraParams>{extra} ", 1)
+            errors = self.errors(name, text)
+            self.assertTrue(any("declares LODESTAR_DHT_INTERFACE" in e for e in errors), (extra, errors))
+
     def test_the_worker_template_may_declare_it_blank(self):
         # The worker reads a blank value as unset (X-vpn-bind-worker).
         name = "lodestar-worker.xml"

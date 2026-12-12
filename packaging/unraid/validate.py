@@ -173,7 +173,10 @@ def check(path: Path, rules: dict) -> list[str]:
     # A main template runs serve (PostArgs empty, serve, or anything but the worker command);
     # only the worker template runs `worker`.
     # With its own entrypoint, PostArgs goes to another program: read as a main template too.
-    if "--entrypoint" in extra or not runs_worker(root.findtext("PostArgs") or ""):
+    # So is ExtraParams with shell syntax: Unraid puts it unquoted on the same command line, before
+    # the image and PostArgs, so a `#`, `;` or `&&` there can drop `worker` and start serve.
+    if ("--entrypoint" in extra or any(ch in SHELL_SYNTAX for ch in extra)
+            or not runs_worker(root.findtext("PostArgs") or "")):
         for c in configs:
             if (c.get("Target") or "").strip() != WORKER_INTERFACE:
                 continue
