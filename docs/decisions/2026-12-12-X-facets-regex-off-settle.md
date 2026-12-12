@@ -1,4 +1,4 @@
-# X-facets-regex-off-settle decisions
+# X-facets-regex-off-settle decisions (#1430)
 
 Follow-up from the review of X-results-regex-off-settle (`docs/decisions/2026-12-12-X-results-regex-off-settle.md`). That slice stopped the results store from settling a pattern search refused because `search.trigram` is off (code `query_syntax`, reason `regex_off`), and made the facet rail show no counts for that refusal. The facets store still settled it, so once the rail emptied this way it stayed empty after the setting was back on, and focus on the control that asked (a facet's Show more) went to the page. Architecture §10.4 (the rail), §10.14 (what happened, then what to do).
 

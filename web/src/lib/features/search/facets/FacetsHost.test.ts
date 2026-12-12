@@ -100,14 +100,17 @@ describe('FacetsHost: the x-large rail after a refusal (pattern searches off)', 
 });
 
 describe('FacetsHost: the bottom sheet’s Show N results', () => {
-	it('shows no count for a staged query that was refused, not the last staged one’s', async () => {
-		// Below the large breakpoint: the bottom sheet, which stages its clicks.
+	// Below the large breakpoint: the bottom sheet, which stages its clicks.
+	const narrow = () =>
 		vi.stubGlobal('matchMedia', (query: string) => ({
 			matches: false,
 			media: query,
 			addEventListener: () => {},
 			removeEventListener: () => {}
 		}));
+
+	it('shows no count for a staged query that was refused, not the last staged one’s', async () => {
+		narrow();
 		post.mockResolvedValueOnce(response());
 		render(FacetsHost);
 		await fireEvent.click(screen.getByTestId('facet-open'));
@@ -131,5 +134,73 @@ describe('FacetsHost: the bottom sheet’s Show N results', () => {
 			WAIT
 		);
 		expect(bodies()[2].ast).not.toEqual(bodies()[1].ast);
+	});
+
+	it.each([
+		[
+			'were refused (pattern searches off)',
+			off,
+			() => expect(screen.queryByTestId('facet-type-movie-count')).toBeNull()
+		],
+		[
+			'failed (a 503)',
+			() => new ApiError(503, 'unavailable', 'down'),
+			() => expect(screen.getByTestId('facet-error')).toBeTruthy()
+		]
+	])(
+		'shows no count when the shown query’s counts %s, not the last query’s',
+		async (_, failure, landed) => {
+			narrow();
+			post.mockResolvedValueOnce(response());
+			render(FacetsHost);
+			await fireEvent.click(screen.getByTestId('facet-open'));
+			await waitFor(
+				() =>
+					expect(screen.getByTestId('facet-show').textContent?.trim()).toBe('Show 1,284 results'),
+				WAIT
+			);
+			await fireEvent.click(screen.getByRole('button', { name: 'Close filters' }));
+			// A new query's rows answered; its counts fail on the next open. The live store still holds
+			// the last query's (1,284).
+			parsed(word('harbour'), 'harbour');
+			answered(word('harbour'), 'L2');
+			post.mockRejectedValueOnce(failure());
+			await fireEvent.click(screen.getByTestId('facet-open'));
+			await waitFor(() => expect(post).toHaveBeenCalledTimes(2), WAIT);
+			expect(bodies()[1]).toMatchObject({ ast: word('harbour'), lease: 'L2' });
+			// The failure has landed (not just the loading placeholder) before the label is read.
+			await waitFor(landed, WAIT);
+			await waitFor(
+				() => expect(screen.getByTestId('facet-show').textContent?.trim()).toBe('Show … results'),
+				WAIT
+			);
+			// Silent: the live region speaks only for a staged query's count.
+			expect(document.querySelector('[aria-live="polite"]')?.textContent).toBe('');
+		}
+	);
+
+	it('shows the shown query’s count once its counts are in', async () => {
+		narrow();
+		post.mockResolvedValueOnce(response({ total: 884 }));
+		render(FacetsHost);
+		await fireEvent.click(screen.getByTestId('facet-open'));
+		await waitFor(
+			() => expect(screen.getByTestId('facet-show').textContent?.trim()).toBe('Show 884 results'),
+			WAIT
+		);
+		expect(document.querySelector('[aria-live="polite"]')?.textContent).toBe('');
+		// After a failure, a Retry that answers brings the count back.
+		await fireEvent.click(screen.getByRole('button', { name: 'Close filters' }));
+		parsed(word('harbour'), 'harbour');
+		answered(word('harbour'), 'L2');
+		post.mockRejectedValueOnce(new ApiError(503, 'unavailable', 'down'));
+		await fireEvent.click(screen.getByTestId('facet-open'));
+		await waitFor(() => expect(screen.getByTestId('facet-error')).toBeTruthy(), WAIT);
+		post.mockResolvedValueOnce(response({ total: 42 }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+		await waitFor(
+			() => expect(screen.getByTestId('facet-show').textContent?.trim()).toBe('Show 42 results'),
+			WAIT
+		);
 	});
 });
