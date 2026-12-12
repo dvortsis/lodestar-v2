@@ -105,6 +105,8 @@
 	"settings_updates_notice_install_blocked": "The update is waiting",
 	"settings_updates_notice_install_blocked_body": "Windows wouldn't start the Lodestar service at the end of the install, so the update wasn't installed. Nothing changed. Lodestar tries again the next time Windows starts, unless you switch updates off or pause them first.",
 	"settings_updates_notice_install_blocked_off_body": "Windows wouldn't start the Lodestar service at the end of the install, so the update wasn't installed. Nothing changed. Lodestar tries again the next time Windows starts, even with updates Off. To cancel that, set updates to Check and notify, then back to Off.",
+	"settings_updates_notice_install_refused_owners": "Lodestar didn't install the update",
+	"settings_updates_notice_install_refused_owners_body": "Nothing was installed or changed. Before it installs, Lodestar makes sure no program is still running under the Lodestar service's Windows account. It couldn't confirm which account owns some running programs, so it stopped. Select Install now to try again. If this keeps happening, open Event Viewer, then Windows Logs → Application, and look for an Error from the source Lodestar update helper, event ID 900. It says how many running programs it couldn't confirm.",
 	"settings_updates_notice_revoked_key": "Installed under a revoked signing key",
 	"settings_updates_notice_revoked_key_body": "The key that signed this version has been revoked. Install a newer release as soon as one is offered.",
 	"settings_updates_notice_trust_damaged": "Update trust data is damaged",

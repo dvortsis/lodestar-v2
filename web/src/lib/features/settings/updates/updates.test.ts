@@ -231,6 +231,15 @@ describe('logic', () => {
 		s.notices = [];
 		expect(noticesOf(s as never)).toEqual(['held_in_process']);
 	});
+	it('lists the refusal for unconfirmed owners as a notice it words, in its place', () => {
+		const s = base();
+		s.notices = ['something_new', 'rollback_unavailable', 'install_refused_owners'];
+		expect(noticesOf(s as never)).toEqual([
+			'install_refused_owners',
+			'rollback_unavailable',
+			'something_new'
+		]);
+	});
 	it('lists the no-way-back notice', () => {
 		const s = base();
 		s.notices = ['something_new', 'rollback_unavailable'];
@@ -700,6 +709,42 @@ describe('the Updates screen', () => {
 		expect(banner.textContent).toContain('set updates to Check and notify, then back to Off');
 		expect(banner.textContent).not.toContain('switch updates off or pause them');
 		expect(banner.textContent).not.toContain('install_blocked_off');
+	});
+
+	it('words install_refused_owners as its own notice, with the next step, as status text', async () => {
+		status.notices = ['install_refused_owners'];
+		render(UpdatesScreen);
+		const words = await screen.findByTestId('updates-notice-install_refused_owners');
+		const banner = words.closest('[role="status"]');
+		expect(banner).not.toBeNull();
+		const t = banner?.textContent ?? '';
+		expect(t).toContain('Warning');
+		expect(t).toContain("Lodestar didn't install the update");
+		expect(t).toContain('Nothing was installed or changed');
+		expect(t).toContain("couldn't confirm which account owns some running programs");
+		expect(t).toContain('Select Install now to try again');
+		expect(t).toContain('Windows Logs → Application');
+		expect(t).toContain('Lodestar update helper, event ID 900');
+		expect(t).not.toContain('install_refused_owners');
+		expect(t).not.toContain('owners_unconfirmed');
+		expect(t).not.toContain('no explanation');
+		expect(t).not.toContain('msiexec.log');
+		expect(screen.queryByTestId('updates-notice-install_failed')).toBeNull();
+	});
+
+	it('words install_refused_owners in Chinese', async () => {
+		initLocale('zh');
+		status.notices = ['install_refused_owners'];
+		render(UpdatesScreen);
+		const words = await screen.findByTestId('updates-notice-install_refused_owners');
+		const t = words.closest('[role="status"]')?.textContent ?? '';
+		expect(t).toContain('警告');
+		expect(t).toContain('Lodestar 没有安装此更新');
+		expect(t).toContain('没有安装或更改任何内容');
+		expect(t).toContain('请选择“立即安装”再试一次');
+		expect(t).toContain('事件 ID 为 900');
+		expect(t).not.toContain('install_refused_owners');
+		expect(t).not.toContain("Lodestar didn't install the update");
 	});
 
 	it('still shows a notice code it has no words for, in general words', async () => {
