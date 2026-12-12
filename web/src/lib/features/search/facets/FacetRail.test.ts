@@ -304,35 +304,41 @@ describe('FacetRail', () => {
 
 		it('moves from a refused Show more to the rail', async () => {
 			const view = render(FacetRail, props({ more: new Set(['ext']) }));
-			const more = screen.getByTestId('facet-ext-more');
-			more.focus();
-			expect(document.activeElement).toBe(more);
-			await view.rerender(props({ more: new Set(['ext']), error: await offError() }));
-			await tick();
-			expect(screen.queryByTestId('facet-ext-more')).toBeNull();
-			expect(document.activeElement).toBe(screen.getByTestId('facet-rail'));
-			view.unmount();
+			try {
+				const more = screen.getByTestId('facet-ext-more');
+				more.focus();
+				expect(document.activeElement).toBe(more);
+				await view.rerender(props({ more: new Set(['ext']), error: await offError() }));
+				await tick();
+				expect(screen.queryByTestId('facet-ext-more')).toBeNull();
+				expect(document.activeElement).toBe(screen.getByTestId('facet-rail'));
+			} finally {
+				view.unmount();
+			}
 		});
 
 		it('stays on the control while the rail keeps its counts, and leaves focus outside alone', async () => {
 			const { ApiError } = await import('$lib/api/client');
 			const view = render(FacetRail, props({ more: new Set(['ext']) }));
-			const more = screen.getByTestId('facet-ext-more');
-			more.focus();
-			await view.rerender(
-				props({ more: new Set(['ext']), error: new ApiError(503, 'unavailable', 'down') })
-			);
-			await tick();
-			expect(document.activeElement).toBe(more);
-			// Focus outside the rail: an emptying rail doesn't take it.
 			const outside = document.createElement('button');
-			document.body.append(outside);
-			outside.focus();
-			await view.rerender(props({ more: new Set(['ext']), error: await offError() }));
-			await tick();
-			expect(document.activeElement).toBe(outside);
-			outside.remove();
-			view.unmount();
+			try {
+				const more = screen.getByTestId('facet-ext-more');
+				more.focus();
+				await view.rerender(
+					props({ more: new Set(['ext']), error: new ApiError(503, 'unavailable', 'down') })
+				);
+				await tick();
+				expect(document.activeElement).toBe(more);
+				// Focus outside the rail: an emptying rail doesn't take it.
+				document.body.append(outside);
+				outside.focus();
+				await view.rerender(props({ more: new Set(['ext']), error: await offError() }));
+				await tick();
+				expect(document.activeElement).toBe(outside);
+			} finally {
+				outside.remove();
+				view.unmount();
+			}
 		});
 	});
 });
