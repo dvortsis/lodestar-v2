@@ -55,7 +55,7 @@ test.describe('Logs at 390 px', () => {
 		});
 		// A web font that swaps in late moves text by a pixel on any page; this counts the list's own shifts.
 		await page.route('**/fonts/**', (route) => route.abort());
-		await liveLogs(page);
+		const stream = await liveLogs(page);
 		mock.on('getLogHistory', history([logLine(1), logLine(2, { level: 'warn' })]));
 		mock.on('getLogCatalog', {
 			status: 403,
@@ -90,6 +90,15 @@ test.describe('Logs at 390 px', () => {
 		await chip.click();
 		await expect(chip).toHaveAttribute('aria-pressed', 'true');
 		await expect(chip.locator('svg')).toHaveCount(1);
+		// A chip is a server filter: 300 ms later the list starts over. It empties (Copy and Download
+		// disable) and refills (they enable and fade back in), then the stream reopens with the
+		// filter. Wait for that reopen, so the fade below is the restart's and not still to come.
+		await expect
+			.poll(async () => (await stream.urls()).some((u) => u.includes('components=dht')), {
+				timeout: 10_000,
+				message: 'the list did not start over with the dht filter'
+			})
+			.toBe(true);
 
 		// Turning wrapping off by hand sticks.
 		await page.getByRole('button', { name: 'Wrap lines' }).click();
@@ -99,7 +108,7 @@ test.describe('Logs at 390 px', () => {
 		);
 		await expect(page.locator('.logs-line.logs-one')).toHaveCount(2);
 
-		// The toolbar buttons fade as they enable; axe must not sample a half-faded colour.
+		// The toolbar buttons fade as they enable after the restart; axe must not sample a half-faded colour.
 		await expect(page.getByRole('button', { name: 'Copy visible' })).toBeEnabled();
 		await expect
 			.poll(
