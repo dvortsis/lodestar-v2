@@ -86,6 +86,12 @@ const INTERFACE_FLAG_BLANK: &str = "--interface is blank: give the network inter
      such as wg0, or leave the flag out to use LODESTAR_DHT_INTERFACE or dht.interface (or to \
      crawl by any route when neither is set)";
 
+/// Why an [`INTERFACE_ENV`] that isn't valid text refuses the start: read
+/// as unset, it would crawl by any route. The value is never quoted.
+const INTERFACE_ENV_NOT_TEXT: &str = "LODESTAR_DHT_INTERFACE isn't valid text, so the crawl \
+     can't be limited to it: set it to the network interface's name, such as wg0, or remove it \
+     to crawl by any route";
+
 /// Said when `--interface` wins over a set variable or file, so a flag in
 /// a script never replaces the container's setting without a word.
 const INTERFACE_ENV_OVERRIDDEN: &str =
@@ -352,10 +358,7 @@ fn process_env(
     var_os: impl Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Result<impl Fn(&str) -> Option<String>, Failure> {
     if var_os(INTERFACE_ENV).is_some_and(|v| v.to_str().is_none()) {
-        return Err(Failure::Failed(format!(
-            "{INTERFACE_ENV} isn't valid text, so the crawl can't be limited to it: set it to \
-             the network interface's name, such as wg0, or remove it to crawl by any route"
-        )));
+        return Err(Failure::Failed(INTERFACE_ENV_NOT_TEXT.to_owned()));
     }
     Ok(move |k: &str| var_os(k).and_then(|v| v.into_string().ok()))
 }
@@ -895,6 +898,58 @@ fn crawl_interface(
     Ok(iface)
 }
 
+/// X-vpn-logs: the worker's own crawl interface refusals, word for word as
+/// it gives them, for the Windows service's log
+/// (`windows::service::fixed_config_refusals`): a variable that isn't text,
+/// a blank `--interface`, and for each source (`--interface`,
+/// [`INTERFACE_ENV`], `dht.interface`) a name this platform's rule refuses
+/// and a specific `dht.bind` address with an interface. Every one is a
+/// fixed text: each is made by [`crawl_interface`] itself from made-up
+/// settings, so it follows any change to the wording, and none of them
+/// holds the value it refused.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn fixed_refusals() -> Vec<String> {
+    // A newline is refused by Linux's rule and Windows' alike.
+    const BAD: &str = "wg\n0";
+    let specific = || {
+        let mut c = Config::default();
+        c.dht.bind = vec![std::net::SocketAddr::from(([127, 0, 0, 1], 6881))];
+        c
+    };
+    let refused = |flag: Option<&str>, config: &Config, var: Option<&str>| match crawl_interface(
+        flag,
+        config,
+        &|k: &str| {
+            (k == INTERFACE_ENV)
+                .then(|| var.map(str::to_owned))
+                .flatten()
+        },
+    ) {
+        Err(Failure::Failed(why)) => Some(why),
+        _ => None,
+    };
+    let plain = Config::default();
+    let mut file = Config::default();
+    file.dht.interface = Some(BAD.to_owned());
+    let mut file_specific = specific();
+    file_specific.dht.interface = Some("wg0".to_owned());
+    let mut texts = vec![INTERFACE_ENV_NOT_TEXT.to_owned()];
+    texts.extend(
+        [
+            refused(Some(" "), &plain, None),
+            refused(Some(BAD), &plain, None),
+            refused(Some("wg0"), &specific(), None),
+            refused(None, &plain, Some(BAD)),
+            refused(None, &specific(), Some("wg0")),
+            refused(None, &file, None),
+            refused(None, &file_specific, None),
+        ]
+        .into_iter()
+        .flatten(),
+    );
+    texts
+}
+
 #[cfg(test)]
 mod tests {
     use clap::Parser;
@@ -1241,11 +1296,52 @@ mod tests {
             panic!("an undecodable interface read as unset");
         };
         assert!(why.starts_with(INTERFACE_ENV), "{why}");
+        // X-vpn-logs: word for word one of the texts the service may log.
+        assert!(fixed_refusals().contains(&why), "{why}");
         let env = process_env(with("LODESTAR_JOIN", bad)).expect("another variable");
         assert_eq!(env("LODESTAR_JOIN"), None);
         let env = process_env(with(INTERFACE_ENV, "wg0".into())).expect("a valid name");
         assert_eq!(env(INTERFACE_ENV).as_deref(), Some("wg0"));
         assert_eq!(env("LODESTAR_JOIN"), None);
+    }
+
+    /// X-vpn-logs: the worker's fixed crawl interface refusals are the ones
+    /// it really gives, one per refusal and source, and none holds the
+    /// value it refused, so the service may log them word for word.
+    #[test]
+    fn the_fixed_refusals_are_the_real_ones_and_hold_no_value() {
+        let fixed = fixed_refusals();
+        assert_eq!(fixed.len(), 8, "{fixed:?}");
+        let unique: std::collections::HashSet<&String> = fixed.iter().collect();
+        assert_eq!(unique.len(), fixed.len(), "{fixed:?}");
+        for text in &fixed {
+            for value in ["wg\n0", "127.0.0.1", "192.0.2.5"] {
+                assert!(!text.contains(value), "{text}");
+            }
+            assert!(!text.contains('\n'), "{text}");
+        }
+        // Refusals made from other values than the made-up ones read the
+        // same: the value never shows.
+        let var = |v: &'static str| move |k: &str| (k == INTERFACE_ENV).then(|| v.to_owned());
+        let real = |flag: Option<&str>, config: &Config, env: &dyn Fn(&str) -> Option<String>| {
+            match crawl_interface(flag, config, env) {
+                Err(Failure::Failed(why)) => why,
+                other => panic!("not refused: {other:?}"),
+            }
+        };
+        let none = |_: &str| None;
+        let mut specific = Config::default();
+        specific.dht.bind = vec!["192.0.2.5:6881".parse().unwrap()];
+        for why in [
+            real(Some(""), &Config::default(), &none),
+            real(Some("a\tb"), &Config::default(), &none),
+            real(Some("tun7"), &specific, &none),
+            real(None, &Config::default(), &var("a\u{1}b")),
+            real(None, &specific, &var("tun7")),
+        ] {
+            assert!(fixed.contains(&why), "{why}");
+        }
+        assert!(fixed.contains(&INTERFACE_FLAG_BLANK.to_owned()));
     }
 
     /// `lodestar worker --help` says how to limit the crawl to one
