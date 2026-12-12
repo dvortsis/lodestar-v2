@@ -1140,6 +1140,7 @@ where
             data: None,
             rotate_key: false,
             join_only: false,
+            interface: None,
         })) => Role::Worker,
         _ => return None,
     };
@@ -1978,6 +1979,7 @@ mod scm {
             data: None,
             rotate_key: false,
             join_only: false,
+            interface: None,
         };
         let mut stop = stop;
         let stopping = async move { stopped(&mut stop).await };

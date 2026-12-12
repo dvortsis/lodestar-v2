@@ -287,6 +287,7 @@ placement:
   - X-settings-leave-guard-split
   - X-settings-find
   - X-field-layout
+  - X-overview-order-narrow
   - X-setup-token-boot
   - X-setup-token-nits
   - X-first-run
@@ -298,6 +299,7 @@ placement:
   - X-vpn-bind-ui
   - X-vpn-bind-worker
   - X-vpn-serve-env
+  - X-vpn-worker-flag
   - X-vpn-bind-win
   - X-vpn-companions
   - X-vpn-bind-win-proof

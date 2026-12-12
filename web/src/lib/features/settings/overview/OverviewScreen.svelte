@@ -3,7 +3,7 @@
 	// by the route. Reads `/system`, the network check, `/workers` and every section's values; the
 	// decisions are in `logic.ts`.
 	import { resolve } from '$app/paths';
-	import { tick } from 'svelte';
+	import { getContext, tick, type Snippet } from 'svelte';
 	import { formatCount } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
 	import type { Route } from '$lib/shell/nav';
@@ -42,6 +42,12 @@
 	let changedFailed = $state(false);
 	let attempt = $state(0);
 	let status = $state<HTMLElement>();
+	// The shell's list of screens (SettingsShell.svelte). Below 1024 px it goes after Start here, so
+	// the page reads search, Needs attention, Start here, the list, then Changed from default
+	// (§10.10.2). It's the same navigation, rendered here in DOM order rather than moved by CSS, so
+	// reading and Tab order match what's seen. This copy is hidden from 1024 px, where the aside's
+	// copy is the left pane.
+	const nav = getContext<Snippet | undefined>('settings-nav');
 
 	// Sections no screen lists (`content`, `preferences`) belong to Appearance.
 	const SCREEN_OF: Record<string, string> = { content: 'appearance', preferences: 'appearance' };
@@ -276,6 +282,8 @@
 	{/if}
 </section>
 
+<div class="overview-nav mt-6 x-large:hidden">{@render nav?.()}</div>
+
 <section aria-labelledby="overview-changed" class="mt-6 flex flex-col gap-3">
 	<h2 id="overview-changed" class="text-body-lg font-semibold">
 		{m.settings_overview_changed()}
@@ -335,3 +343,10 @@
 		{/each}
 	{/if}
 </section>
+
+<style>
+	/* While a search shows its results instead of the list, the empty wrapper takes no space. */
+	.overview-nav:empty {
+		display: none;
+	}
+</style>

@@ -19,12 +19,14 @@
 //! worker has joined the variable is ignored, with a warning to remove
 //! it. Its value is never printed.
 //!
-//! **Crawl interface** (X-vpn-bind-worker): `LODESTAR_DHT_INTERFACE`, or
-//! `dht.interface` in the worker's own `config.toml`, limits its crawl
-//! (DHT and peer connections) to one network interface, as the setting
-//! does for the main process (X-vpn-bind): its sockets are pinned to it,
-//! and while it's missing or down crawling pauses, never falling back to
-//! the normal route. The connection to the coordinator keeps its route.
+//! **Crawl interface** (X-vpn-bind-worker, X-vpn-worker-flag):
+//! `--interface <name>`, `LODESTAR_DHT_INTERFACE` or `dht.interface` in the
+//! worker's own `config.toml` (the first one given wins, in that order)
+//! limits its crawl (DHT and peer connections) to one network interface,
+//! as the setting does for the main process (X-vpn-bind): its sockets are
+//! pinned to it, and while it's missing or down crawling pauses, never
+//! falling back to the normal route. The connection to the coordinator
+//! keeps its route.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -55,25 +57,50 @@ pub struct WorkerArgs {
     pub data: Option<PathBuf>,
     /// Seal the saved credentials under a new secrets key, then retire the
     /// old key (worker stopped)
-    #[arg(long, conflicts_with_all = ["join", "token_file", "join_only"])]
+    #[arg(long, conflicts_with_all = ["join", "token_file", "join_only", "interface"])]
     pub rotate_key: bool,
     /// Join, save the credentials and exit without running the worker.
     /// Refuses if this folder has already joined
-    #[arg(long, requires = "token_file")]
+    #[arg(long, requires = "token_file", conflicts_with = "interface")]
     pub join_only: bool,
+    /// Crawl only through this network interface, such as wg0 (on Windows
+    /// the adapter's name). Wins over LODESTAR_DHT_INTERFACE and
+    /// dht.interface (see below)
+    #[arg(long, value_name = "NAME")]
+    pub interface: Option<String>,
 }
 
 /// The variable that limits the worker's crawl to one network interface.
-/// It wins over `dht.interface` in the worker's `config.toml`; blank
-/// counts as unset.
+/// [`INTERFACE_FLAG`] wins over it, and it wins over `dht.interface` in
+/// the worker's `config.toml`; blank counts as unset.
 pub const INTERFACE_ENV: &str = "LODESTAR_DHT_INTERFACE";
 
+/// The flag that limits the worker's crawl to one network interface
+/// (X-vpn-worker-flag). It wins over [`INTERFACE_ENV`] and the file; an
+/// empty or blank value refuses the start.
+const INTERFACE_FLAG: &str = "--interface";
+
+/// Why an empty or blank `--interface` refuses the start: unlike the
+/// variable, a flag given empty is a mistake, not "unset".
+const INTERFACE_FLAG_BLANK: &str = "--interface is blank: give the network interface's name, \
+     such as wg0, or leave the flag out to use LODESTAR_DHT_INTERFACE or dht.interface (or to \
+     crawl by any route when neither is set)";
+
+/// Said when `--interface` wins over a set variable or file, so a flag in
+/// a script never replaces the container's setting without a word.
+const INTERFACE_ENV_OVERRIDDEN: &str =
+    "LODESTAR_DHT_INTERFACE is ignored: --interface was given, and it wins.";
+const INTERFACE_FILE_OVERRIDDEN: &str =
+    "dht.interface in config.toml is ignored: --interface was given, and it wins.";
+
 /// `lodestar worker --help`'s note on the crawl interface.
-const INTERFACE_HELP: &str = "VPN interface: set LODESTAR_DHT_INTERFACE (or dht.interface in \
-     this worker's config.toml) to a network interface's name, such as wg0 or tun0 (on Windows \
-     the adapter's name), and the worker crawls only through it. While it's missing or down, \
-     crawling pauses (the log says \"Crawling paused\") and nothing goes out by the normal \
-     route. The connection to the coordinator keeps its usual route.";
+const INTERFACE_HELP: &str = "VPN interface: give --interface, or set LODESTAR_DHT_INTERFACE \
+     (or dht.interface in this worker's config.toml), to a network interface's name, such as wg0 \
+     or tun0 (on Windows the adapter's name), and the worker crawls only through it. The flag \
+     wins over the variable, and the variable over config.toml. While the interface is missing \
+     or down, crawling pauses (the log says \"Crawling paused\") and nothing goes out by the \
+     normal route. The connection to the coordinator keeps its usual route. The Windows \
+     service's worker takes the variable or config.toml, not the flag.";
 
 /// What to tell the user to run to join again.
 const JOIN_AGAIN: &str = "make a new join token in Settings → Workers → Add worker, then run \
@@ -570,7 +597,10 @@ fn run_with(
     }
     // Before a join: a bad crawl interface would only fail the run after
     // the token was spent.
-    let vpn = crawl_interface(config, env)?;
+    let vpn = crawl_interface(args.interface.as_deref(), config, env)?;
+    for w in interface_overridden(args.interface.as_deref(), config, env) {
+        report(w);
+    }
     let join_only = args.join_only;
     // Before anything else is read or created: a joined folder is refused
     // even if its key can't be read. The name is shown only if the key
@@ -813,18 +843,46 @@ fn fetch_options(
 }
 
 /// X-vpn-bind-worker: the network interface the worker's crawl is limited
-/// to, `None` for any route. [`INTERFACE_ENV`] wins over `dht.interface`
-/// (which the config's load already checked). The same rules as `serve`'s
-/// (`config.rs`): the platform's name rule, and only the unspecified
-/// `dht.bind` addresses with an interface.
+/// to, `None` for any route. `--interface` (`flag`) wins over
+/// [`INTERFACE_ENV`], which wins over `dht.interface` (which the config's
+/// load already checked); an empty or blank flag refuses
+/// (X-vpn-worker-flag). The same rules as `serve`'s (`config.rs`): the
+/// platform's name rule, and only the unspecified `dht.bind` addresses
+/// with an interface.
+/// The sources `--interface` wins over, as lines to report: the variable
+/// and the file, each only when it's set (non-blank). They name the
+/// source, never a value.
+fn interface_overridden(
+    flag: Option<&str>,
+    config: &Config,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Vec<&'static str> {
+    let set = |v: Option<String>| v.is_some_and(|v| !v.trim().is_empty());
+    let mut lines = Vec::new();
+    if flag.is_some() {
+        if set(env(INTERFACE_ENV)) {
+            lines.push(INTERFACE_ENV_OVERRIDDEN);
+        }
+        if set(config.dht.interface.clone()) {
+            lines.push(INTERFACE_FILE_OVERRIDDEN);
+        }
+    }
+    lines
+}
+
 fn crawl_interface(
+    flag: Option<&str>,
     config: &Config,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Option<lodestar_network_policy::iface::Interface>, Failure> {
+    if flag.is_some_and(|v| v.trim().is_empty()) {
+        return Err(Failure::Failed(INTERFACE_FLAG_BLANK.to_owned()));
+    }
     let from_env = env(INTERFACE_ENV).filter(|v| !v.trim().is_empty());
-    let (name, from) = match &from_env {
-        Some(v) => (Some(v.as_str()), INTERFACE_ENV),
-        None => (config.dht.interface.as_deref(), "dht.interface"),
+    let (name, from) = match (flag, &from_env) {
+        (Some(v), _) => (Some(v), INTERFACE_FLAG),
+        (None, Some(v)) => (Some(v.as_str()), INTERFACE_ENV),
+        (None, None) => (config.dht.interface.as_deref(), "dht.interface"),
     };
     let iface = crate::config::crawl_interface_name(name)
         .map_err(|e| Failure::Failed(format!("{from}: {e}")))?;
@@ -853,7 +911,7 @@ mod tests {
         let none = |_: &str| None;
         let var = |v: &'static str| move |k: &str| (k == INTERFACE_ENV).then(|| v.to_owned());
         let name = |config: &Config, env: &dyn Fn(&str) -> Option<String>| {
-            crawl_interface(config, env)
+            crawl_interface(None, config, env)
                 .unwrap()
                 .map(|i| i.name().to_owned())
         };
@@ -886,7 +944,7 @@ mod tests {
     fn a_bad_crawl_interface_fails_the_start() {
         let var = |v: &'static str| move |k: &str| (k == INTERFACE_ENV).then(|| v.to_owned());
         let failed = |config: &Config, env: &dyn Fn(&str) -> Option<String>| match crawl_interface(
-            config, env,
+            None, config, env,
         ) {
             Err(Failure::Failed(why)) => why,
             other => panic!("started: {other:?}"),
@@ -911,10 +969,231 @@ mod tests {
         // Without an interface a specific bind is fine, as before.
         specific.dht.interface = None;
         assert!(
-            crawl_interface(&specific, &|_: &str| None)
+            crawl_interface(None, &specific, &|_: &str| None)
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// X-vpn-worker-flag: `--interface` wins over the variable and the
+    /// file, and a blank variable under it changes nothing.
+    #[test]
+    fn the_interface_flag_wins_over_the_variable_and_the_file() {
+        let none = |_: &str| None;
+        let var = |v: &'static str| move |k: &str| (k == INTERFACE_ENV).then(|| v.to_owned());
+        let name = |flag: Option<&str>, config: &Config, env: &dyn Fn(&str) -> Option<String>| {
+            crawl_interface(flag, config, env)
+                .unwrap()
+                .map(|i| i.name().to_owned())
+        };
+        let mut config = Config::default();
+        assert_eq!(name(Some("wg1"), &config, &none).as_deref(), Some("wg1"));
+        assert_eq!(
+            name(Some("wg1"), &config, &var("wg0")).as_deref(),
+            Some("wg1"),
+            "the flag wins over the variable"
+        );
+        config.dht.interface = Some("tun0".into());
+        assert_eq!(
+            name(Some("wg1"), &config, &none).as_deref(),
+            Some("wg1"),
+            "the flag wins over the file"
+        );
+        assert_eq!(
+            name(Some("wg1"), &config, &var("wg0")).as_deref(),
+            Some("wg1"),
+            "the flag wins over both"
+        );
+        assert_eq!(
+            name(Some("wg1"), &config, &var(" ")).as_deref(),
+            Some("wg1")
+        );
+        // Without the flag, the order is as before.
+        assert_eq!(name(None, &config, &var("wg0")).as_deref(), Some("wg0"));
+        assert_eq!(name(None, &config, &none).as_deref(), Some("tun0"));
+    }
+
+    /// An empty or blank `--interface` refuses the start, even with the
+    /// variable or the file set: a flag given empty is a mistake, never
+    /// "any route" or a fall back to the others. A bad name, or a specific
+    /// `dht.bind` with the flag, fails naming the flag; a name is never
+    /// trimmed into a valid one.
+    #[test]
+    fn a_blank_or_bad_interface_flag_refuses_the_start() {
+        let none = |_: &str| None;
+        let var = |k: &str| (k == INTERFACE_ENV).then(|| "wg0".to_owned());
+        let failed = |flag: &str, config: &Config, env: &dyn Fn(&str) -> Option<String>| {
+            match crawl_interface(Some(flag), config, env) {
+                Err(Failure::Failed(why)) => why,
+                other => panic!("{flag:?} started: {other:?}"),
+            }
+        };
+        let mut config = Config::default();
+        for blank in ["", " ", "\t"] {
+            assert_eq!(failed(blank, &config, &none), INTERFACE_FLAG_BLANK);
+            assert_eq!(failed(blank, &config, &var), INTERFACE_FLAG_BLANK);
+        }
+        config.dht.interface = Some("tun0".into());
+        assert_eq!(failed("", &config, &var), INTERFACE_FLAG_BLANK);
+        // Bad on every platform: a control character.
+        let why = failed("wg\u{1}0", &config, &var);
+        assert!(why.starts_with("--interface: "), "{why}");
+        #[cfg(not(windows))]
+        {
+            // Linux's rule (`dev_valid_name`): no space, at most 15 bytes.
+            assert!(failed(" wg0", &config, &var).starts_with("--interface: "));
+            assert!(failed("an-interface-name", &config, &var).starts_with("--interface: "));
+        }
+        let mut specific = Config::default();
+        specific.dht.bind = vec!["192.0.2.1:6881".parse().unwrap()];
+        let why = failed("wg0", &specific, &none);
+        assert!(
+            why.starts_with("--interface: ") && why.contains(crate::config::BIND_WITH_INTERFACE),
+            "{why}"
+        );
+    }
+
+    /// `--interface` parses into the worker's arguments; a value that isn't
+    /// valid Unicode refuses at parse time (never read as unset), and a
+    /// rotation, which crawls nothing, refuses the flag.
+    #[test]
+    fn the_interface_flag_parses_and_refuses_what_it_cant_use() {
+        let cli = parse(&["worker", "--interface", "wg0"]).unwrap();
+        let Some(Command::Worker(a)) = cli.command else {
+            panic!("not a worker command");
+        };
+        assert_eq!(a.interface.as_deref(), Some("wg0"));
+        let cli = parse(&["worker", "--interface", ""]).unwrap();
+        let Some(Command::Worker(a)) = cli.command else {
+            panic!("not a worker command");
+        };
+        assert_eq!(a.interface.as_deref(), Some(""), "refused at the start");
+        assert!(parse(&["worker", "--interface"]).is_err());
+        assert!(parse(&["worker", "--rotate-key", "--interface", "wg0"]).is_err());
+        // A join-only run saves no interface, so the flag would be dropped
+        // for the runs after it: refused rather than ignored.
+        assert!(
+            parse(&[
+                "worker",
+                "--join",
+                "https://c:8091",
+                "--token-file",
+                "t",
+                "--join-only",
+                "--interface",
+                "wg0",
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                "worker",
+                "--join",
+                "https://c:8091",
+                "--token-file",
+                "t",
+                "--interface",
+                "wg0"
+            ])
+            .is_ok()
+        );
+        #[cfg(unix)]
+        let bad = {
+            use std::os::unix::ffi::OsStrExt;
+            std::ffi::OsStr::from_bytes(b"wg\xff0").to_owned()
+        };
+        #[cfg(windows)]
+        let bad = {
+            use std::os::windows::ffi::OsStringExt;
+            // An unpaired surrogate.
+            std::ffi::OsString::from_wide(&[0x77, 0x67, 0xD800, 0x30])
+        };
+        assert!(bad.to_str().is_none());
+        let args: Vec<std::ffi::OsString> = vec![
+            "lodestar".into(),
+            "worker".into(),
+            "--interface".into(),
+            bad,
+        ];
+        assert!(Cli::try_parse_from(args).is_err());
+    }
+
+    /// When `--interface` wins over a set variable or file, the worker says
+    /// so, naming the source and never a value; nothing is said without the
+    /// flag or with the others unset or blank.
+    #[test]
+    fn the_interface_flag_says_what_it_overrides() {
+        let none = |_: &str| None;
+        let var = |v: &'static str| move |k: &str| (k == INTERFACE_ENV).then(|| v.to_owned());
+        let mut config = Config::default();
+        assert!(interface_overridden(Some("wg1"), &config, &none).is_empty());
+        assert!(interface_overridden(Some("wg1"), &config, &var(" ")).is_empty());
+        assert!(interface_overridden(None, &config, &var("wg0")).is_empty());
+        assert_eq!(
+            interface_overridden(Some("wg1"), &config, &var("wg0")),
+            vec![INTERFACE_ENV_OVERRIDDEN]
+        );
+        config.dht.interface = Some("tun0".into());
+        assert!(interface_overridden(None, &config, &var("wg0")).is_empty());
+        assert_eq!(
+            interface_overridden(Some("wg1"), &config, &none),
+            vec![INTERFACE_FILE_OVERRIDDEN]
+        );
+        assert_eq!(
+            interface_overridden(Some("wg1"), &config, &var("wg0")),
+            vec![INTERFACE_ENV_OVERRIDDEN, INTERFACE_FILE_OVERRIDDEN]
+        );
+        for line in [INTERFACE_ENV_OVERRIDDEN, INTERFACE_FILE_OVERRIDDEN] {
+            assert!(!line.contains("wg") && !line.contains("tun0"), "{line}");
+        }
+    }
+
+    /// A blank `--interface` refuses before a join, so a one-time token
+    /// isn't spent (nor even read) for a worker that can't run.
+    #[test]
+    fn a_blank_interface_flag_refuses_before_the_join() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::load(None, |_| None).unwrap();
+        let args = WorkerArgs {
+            join: Some("https://127.0.0.1:1".into()),
+            token_file: Some(dir.path().join("no-such-token")),
+            data: Some(dir.path().to_path_buf()),
+            rotate_key: false,
+            join_only: false,
+            interface: Some(" ".into()),
+        };
+        let Err(Failure::Failed(m)) = run_with(
+            &config,
+            args,
+            &|_| None,
+            std::future::pending(),
+            quiet(),
+            Exits::Printed,
+        ) else {
+            panic!("not refused");
+        };
+        assert_eq!(m, INTERFACE_FLAG_BLANK);
+        // Nothing joined, and no key made for a join.
+        assert!(!Layout::new(dir.path()).is_joined());
+        assert!(!dir.path().join("secrets.key").exists());
+    }
+
+    /// The Windows service runs only a plain `worker` command line, so its
+    /// worker takes the crawl interface from the variable or config.toml:
+    /// `worker --interface` isn't a service command line.
+    #[test]
+    fn a_service_worker_takes_no_interface_flag() {
+        let role = |args: &[&str]| {
+            crate::windows::service::service_command(
+                std::iter::once("lodestar").chain(args.iter().copied()),
+            )
+            .map(|c| c.role)
+        };
+        assert_eq!(
+            role(&["worker"]),
+            Some(crate::windows::service::Role::Worker)
+        );
+        assert_eq!(role(&["worker", "--interface", "wg0"]), None);
     }
 
     /// The worker's dials carry the crawl interface's guard, and its
@@ -979,6 +1258,15 @@ mod tests {
         let help = e.to_string();
         assert!(help.contains(INTERFACE_ENV), "{help}");
         assert!(help.contains("dht.interface"), "{help}");
+        assert!(help.contains("--interface <NAME>"), "{help}");
+        // Clap may wrap the note: compare its words.
+        let words = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        for said in [
+            "The flag wins over the variable, and the variable over config.toml.",
+            "The Windows service's worker takes the variable or config.toml, not the flag.",
+        ] {
+            assert!(words.contains(said), "{help}");
+        }
     }
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
@@ -996,6 +1284,7 @@ mod tests {
                 data: None,
                 rotate_key: false,
                 join_only: false,
+                interface: None,
             }))
         );
         // No flag takes the token itself.
@@ -1021,6 +1310,7 @@ mod tests {
             data: None,
             rotate_key: false,
             join_only: false,
+            interface: None,
         }
     }
 
@@ -1110,6 +1400,7 @@ mod tests {
             data: Some(dir.path().to_path_buf()),
             rotate_key: false,
             join_only: false,
+            interface: None,
         });
         let (config, _) = crate::cli::load_config(
             &worker,
@@ -1177,6 +1468,7 @@ mod tests {
             data: Some(dir.path().to_path_buf()),
             rotate_key: true,
             join_only: false,
+            interface: None,
         };
         assert!(matches!(
             run_with(
@@ -1251,6 +1543,7 @@ mod tests {
             data: Some(dir.path().to_path_buf()),
             rotate_key: false,
             join_only: true,
+            interface: None,
         };
         let Err(Failure::Refused(m)) = run_with(
             &config,
@@ -1286,6 +1579,7 @@ mod tests {
             data: Some(dir.path().to_path_buf()),
             rotate_key: false,
             join_only: false,
+            interface: None,
         };
         let Err(Failure::Failed(m)) = run_with(
             &config,
@@ -1442,6 +1736,7 @@ mod tests {
             data: Some(dir.path().to_path_buf()),
             rotate_key: true,
             join_only: false,
+            interface: None,
         };
         assert!(matches!(run(&config, args), Err(Failure::Refused(_))));
         assert!(!dir.path().join("secrets.key").exists());
