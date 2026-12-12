@@ -9,7 +9,9 @@
 // - Paging follows `next_cursor`. An expired or unreadable cursor starts the query again from the top,
 //   keeping the rows while it does, and says so once (`expired`).
 // - The same query again is not a new request: W5 sets `ast` before it writes the URL, and any URL
-//   change (density, a resubmit of the same text) re-runs the panel's effect. Only `retry` reloads.
+//   change (density, a resubmit of the same text) re-runs the panel's effect. Only `retry` reloads,
+//   except after a pattern search refused because pattern searches are off (`query_syntax`,
+//   `regex_off`): the banner offers no Retry for it, so the same query submitted again runs again.
 import { untrack } from 'svelte';
 import { ApiError, api, isAbort, latest } from '$lib/api/client';
 import type { components } from '$lib/api/schema';
@@ -178,8 +180,14 @@ export function createResults() {
 			status = 'ready';
 		} catch (e) {
 			if (isAbort(e)) return; // a newer query owns the state
+			const err = e instanceof ApiError ? e : new ApiError(0, 'unknown', String(e));
 			settledKey = key;
-			error = e instanceof ApiError ? e : new ApiError(0, 'unknown', String(e));
+			// Not settled when pattern searches are off: the same query again, once the setting is
+			// back on, is the only way to run it again without editing it (see the header). The API
+			// sends reason `regex_off` only with `query_syntax`, so the reason alone is checked here:
+			// matching it under another code would only let a resubmit run again, never hide anything.
+			if (err.reason === 'regex_off') settledKey = null;
+			error = err;
 			if (hits.length === 0) status = 'error';
 		} finally {
 			if (current === q) {
@@ -209,6 +217,9 @@ export function createResults() {
 				await run(q, true);
 				return;
 			}
+			// Pattern searches turned off since the first page: the footer offers no Retry, so the same
+			// query submitted again (once the setting is back on) runs again from the top.
+			if (err.reason === 'regex_off') settledKey = null;
 			moreError = err;
 		} finally {
 			if (current === q) loadingMore = false;

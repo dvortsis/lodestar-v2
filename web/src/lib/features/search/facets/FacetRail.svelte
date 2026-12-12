@@ -141,6 +141,8 @@
 	}
 	let histogram = $state<HTMLElement>();
 	let custom = $state(false);
+	// A pattern search refused because pattern searches are off (the API's stable code and reason).
+	const off = $derived(error?.code === 'query_syntax' && error.reason === 'regex_off');
 </script>
 
 {#snippet term(name: string)}
@@ -174,9 +176,9 @@
 {/snippet}
 
 <div class="fr" data-testid="facet-rail">
-	<!-- A pattern search refused because pattern searches are off (the API's stable code and reason):
-	     the results banner already names the setting, and Retry would fail again, so none here. -->
-	{#if error && !(error.code === 'query_syntax' && error.reason === 'regex_off')}
+	<!-- Pattern searches off: the results banner already names the setting, and Retry would fail
+	     again, so no banner here; and no counts, which would be the last query's, not this one's. -->
+	{#if error && !off}
 		<Banner kind="error" title={m.search_facets_error()}>
 			<span data-testid="facet-error">{m.search_facets_error_body()}</span>
 			{#snippet action()}
@@ -184,7 +186,7 @@
 			{/snippet}
 		</Banner>
 	{/if}
-	{#if data}
+	{#if data && !off}
 		{#if data.sampled}
 			<p class="fr-note" data-testid="facet-sampled">
 				<Info class="fr-note-icon" aria-hidden="true" />{m.sampled_note()}

@@ -615,8 +615,11 @@
 	}
 </script>
 
+<!-- The banners' Retry, the footer's too (`retry` reloads the next page after a failed one). -->
 {#snippet retry()}
-	<Button dense onclick={() => void results.retry()}>{m.search_query_retry()}</Button>
+	<Button dense data-results-retry onclick={() => void results.retry()}
+		>{m.search_query_retry()}</Button
+	>
 {/snippet}
 
 <section
@@ -815,13 +818,13 @@
 					{/if}
 				</div>
 				{#if results.moreError}
-					<Banner kind="error" class="rp-banner">
-						{m.search_results_more_error()}
-						{#snippet action()}
-							<Button dense data-results-retry onclick={() => void results.retry()}
-								>{m.search_query_retry()}</Button
-							>
-						{/snippet}
+					{@const off = patternOff(results.moreError)}
+					<!-- Pattern searches turned off since the first page: the results banner's message,
+					     and no Retry, which would fail again; focus moves to the message instead. -->
+					<Banner kind="error" class="rp-banner" action={off ? undefined : retry}>
+						<span tabindex="-1" data-results-retry={off || null}
+							>{off ? m.search_results_error_pattern_off() : m.search_results_more_error()}</span
+						>
 					</Banner>
 				{/if}
 			</div>

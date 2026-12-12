@@ -253,6 +253,78 @@ describe('the results store', () => {
 		expect(r.status).toBe('ready');
 	});
 
+	// X-results-regex-off-settle: the banner offers no Retry for a pattern search refused while
+	// pattern searches are off, so submitting the same query again (once the setting is back on) runs
+	// it again, with rows kept from an earlier answer or without.
+	it('runs a query refused because pattern searches are off again when it comes again', async () => {
+		const off = () => new ApiError(400, 'query_syntax', 'Anything.', { reason: 'regex_off' });
+		const r = createResults();
+		post.mockRejectedValueOnce(off());
+		await r.load(query('/a/'));
+		expect(r.status).toBe('error');
+		post.mockRejectedValueOnce(off());
+		await r.load(query('/a/')); // still off: refused again, and shown again
+		expect(post).toHaveBeenCalledTimes(2);
+		expect(r.error?.reason).toBe('regex_off');
+		post.mockResolvedValueOnce(page([1]));
+		await r.load(query('/a/')); // turned back on
+		expect(post).toHaveBeenCalledTimes(3);
+		expect(r.status).toBe('ready');
+		expect(r.error).toBeNull();
+		await r.load(query('/a/')); // answered: the same query again is no new request
+		expect(post).toHaveBeenCalledTimes(3);
+		// A reload of the rows shown, refused: the same query again runs, and the rows stay meanwhile.
+		post.mockRejectedValueOnce(off());
+		await r.reload();
+		expect(r.hits.map((h) => h.id)).toEqual([1]);
+		expect(r.error?.reason).toBe('regex_off');
+		post.mockResolvedValueOnce(page([2]));
+		await r.load(query('/a/'));
+		expect(post).toHaveBeenCalledTimes(5);
+		expect(r.hits.map((h) => h.id)).toEqual([2]);
+	});
+
+	// The load-more footer offers no Retry for that refusal either: the same query again starts over.
+	it('runs the query again from the top after a page refused because pattern searches are off', async () => {
+		const r = createResults();
+		post.mockResolvedValueOnce(page([1], { next_cursor: 'c1' }));
+		await r.load(query('/a/'));
+		post.mockRejectedValueOnce(
+			new ApiError(400, 'query_syntax', 'Anything.', { reason: 'regex_off' })
+		);
+		await r.loadMore();
+		expect(r.moreError?.reason).toBe('regex_off');
+		expect(r.hasMore).toBe(false);
+		post.mockResolvedValueOnce(page([1, 2], { next_cursor: 'c2' }));
+		await r.load(query('/a/'));
+		expect(post).toHaveBeenCalledTimes(3);
+		expect(sent(2).cursor).toBeNull();
+		expect(r.moreError).toBeNull();
+		expect(r.hits.map((h) => h.id)).toEqual([1, 2]);
+		expect(r.hasMore).toBe(true);
+		// Any other failed page still waits for its Retry.
+		post.mockRejectedValueOnce(new ApiError(503, 'unavailable', 'down'));
+		await r.loadMore();
+		await r.load(query('/a/'));
+		expect(post).toHaveBeenCalledTimes(4);
+	});
+
+	it('still waits for Retry after any other refusal of the query', async () => {
+		for (const err of [
+			new ApiError(400, 'query_syntax', 'Unexpected end of query.', { field: 'q' }),
+			new ApiError(400, 'query_syntax', 'x', { reason: 'something_else' }),
+			new ApiError(504, 'search_timeout', 'slow')
+		]) {
+			post.mockReset();
+			const r = createResults();
+			post.mockRejectedValueOnce(err);
+			await r.load(query('/a/'));
+			await r.load(query('/a/'));
+			expect(post).toHaveBeenCalledTimes(1);
+			expect(r.error).toBe(err);
+		}
+	});
+
 	it('names the query the rows answer', async () => {
 		const r = createResults();
 		post.mockResolvedValueOnce(page([1]));
