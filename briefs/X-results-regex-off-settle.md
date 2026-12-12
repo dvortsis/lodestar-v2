@@ -14,7 +14,7 @@ Since #1428 the results banner hides Retry for the pattern-off refusal (code `qu
 3. The load-more footer shows the same specific message as #1422's banner and no Retry for this refusal, if that costs little; otherwise leave it and say why.
 4. Vitest cases that fail on main; no fixed sleeps.
 
-## Runner grant (2026-12-12T15:10Z)
+## Runner grant (2026-12-12T14:15Z)
 §2.26: up to +80 B in total over 'Search results (lazy)' and 'Facet rail (lazy)', at the measured values. `web/.size-limit.mjs` joins owns for those two entries only, each with a comment naming this slice. More than that: stop and report with measurements. Record the size calls in the decisions file.
 
 5. Web set: npm run check, npx vitest run, npm run build, npm run size:ci.
