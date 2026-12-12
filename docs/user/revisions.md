@@ -2,7 +2,7 @@
 
 | Version | Date | Change |
 |---|---|---|
-| 3.24 | 2026-12-12T07:30:00Z | Chapter 2 and the project README: a security notice for v0.5.1. A security release is being prepared; until then, keep the web page (port 8090) on your home network and use a VPN to reach it from outside. |
+| 3.24 | 2026-12-12T07:30:00Z | Chapter 2 and the project README: a security notice for v0.5.1. A security release is being prepared; until then, keep the web page (port 8090 by default) on your home network and use a VPN to your home network, such as WireGuard or Tailscale, to reach it from outside. |
 | 3.23 | 2026-12-12T05:50:00Z | Newer than v0.5.1. Section 4.8: the notice "Lodestar didn't install the update" on the MSI service: the update helper couldn't confirm which account owns some running programs, so nothing was installed or changed. Select **Install now** to try again; if it keeps happening, the Error 900 from **Lodestar update helper** in Event Viewer gives the count. A row for it under "Fix update problems". |
 | 3.22 | 2026-12-12T03:15:00Z | Newer than v0.5.1. Section 5.1: new part on the **Trigram index** switch in **Settings → Search & ranking**: what pattern searches need it for, its disk cost, the recommendation to leave it on, what off does to pattern searches, exports and alerts with a pattern, how to free the space already used, and what happens while it's added back after you turn it on. Appendix B: Search settings, Trigram index. |
 | 3.21 | 2026-12-09T17:50:00Z | Section 5.1 says "alert", the app's one word for a search Lodestar keeps running, in place of "saved search". |

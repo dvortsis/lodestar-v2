@@ -63,13 +63,13 @@ Corrections from the review of this PR:
 
 ### The owner's answers (2026-12-12, `docs/owner-decisions.md` §2.107)
 The owner took the runner's recommendation on items 66 to 71. Items 66 to 70 leave the queue; item 71 and item 20 stay, because only the owner's account can do them. What changed:
-- **R-v1-cut** drops G-v06-crawler. **G-v1-crawler** depends on CR-COMB in place of G-v06-crawler, keeps G-v06-crawler's thresholds and still has to pass on the release candidate.
+- **R-v1-cut** drops G-v06-crawler, and so do M8-SEC-1 and M8-DOC-3a, which reached the cut through it. **G-v1-crawler** depends on CR-COMB in place of G-v06-crawler, keeps G-v06-crawler's thresholds and still has to pass on the release candidate; CR-COMB reaches `release/v1.0` before it runs, and promotes the better arm if none qualifies.
 - **A security notice** goes into `README.md` and chapter 2 of the guide (revision 3.22). It names no finding, and it tells readers to keep the web page on the home network and use a VPN from outside.
-- **R-sec-cut** (new gate, placement `ws-m8-release`): one security release for v0.5.1 users, cut from `main` once X-update01-store01-fix and X-aud-upgrade-v051 merge. It carries P-v052-cut's checks (manifest, upgrade smoke, rollback check) plus a 24 h Linux soak on lodestar-host when it's free. The version is chosen at the cut under §2.98; `release/v0.5.2` stays frozen. The notice comes off when it ships.
+- **R-sec-cut** (new gate, placement `ws-m8-release`): one security release for v0.5.1 users, cut from `main` once every held-finding fix slice open on 2026-12-12 and X-aud-upgrade-v051 merge (the runner's reading of §2.98's bar of no open held findings; the list says nothing about which findings touch v0.5.1). It carries P-v052-cut's checks (manifest, upgrade smoke, rollback check) plus a 24 h Linux soak on lodestar-host when it's free. The version is chosen at the cut under §2.98; `release/v0.5.2` stays frozen. The notice comes off when it ships.
 - **Alerts** (X-notify-dispatch, X-aud-inactive-cta): delivered in 1.0 only if X-notify-dispatch merges before the cut; otherwise hidden until 1.1.
 - **To 1.1:** the low-resource mode, scheduled backups and the file-index modes. G-v1-10m's title and M8-PERF-1's notes drop the low-resource figures for 1.0.
 - **Item 52** (the benchmark runner) is the route to the 10M numbers; no cloud 10M run.
-- **Item 20:** the owner deletes the runner's branch list first, then sends GitHub Support the runner's request, then opens the advisories.
+- **Item 20:** the owner deletes the runner's branch list first, then sends the runner's follow-up request, then opens the advisories.
 
 ### Corrected or not placed
 - **F-001's status:** round 1 has a valid day 1 (below), and day 2 is running. The audit's evidence ended at r49.

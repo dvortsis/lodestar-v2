@@ -2250,7 +2250,7 @@ owner_queue:
   when: After 1.0
 - n: 20
   type: action
-  action: 'Delete the branches on the runner''s list first, then send GitHub Support the request the runner drafted, then open draft security advisories for the held findings. The runner gives you the list, the request and the advisories'' text directly'
+  action: 'Delete the branches on the runner''s list first, then send the follow-up request the runner drafted, then open draft security advisories for the held findings. The runner gives you the list, the request and the advisories'' text directly'
   unblocks: Disclosure records for the held findings, and their detail off the repository
   when: The branches now (your call, 2026-12-12, §2.107); the advisories before the fixes ship
 - n: 24
