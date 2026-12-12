@@ -2085,7 +2085,10 @@ export default [
 	// banner already says so).
 	// X-results-regex-off-settle (runner §2.26 grant, 2026-12-12): 20,704 → 20,717 B, measured 20,717 B
 	// (+13 B): no counts either for that refusal, since the rail still holds the last query's.
-	entry('Facet rail (lazy)', facetsLazy, '20717 B'),
+	// X-facets-regex-off-settle (runner §2.26 grant, 2026-12-12): 20,717 → 20,775 B, measured 20,775 B
+	// (+58 B): the facets store doesn't settle that refusal either, so the next request for the same
+	// query runs again, and focus on a control in the rail moves to the rail when the rail empties for it.
+	entry('Facet rail (lazy)', facetsLazy, '20775 B'),
 	// runner, 2026-10-31, S-search-5: +0.2 KB for the View and Select controls and their messages;
 	// still under the 45 KB per-view cap (§10.1).
 	// runner, 2026-10-31, X-build-stable-name (§2.26): SHA in version literal varies gzip ±few B; was 4,593–4,603 B on main

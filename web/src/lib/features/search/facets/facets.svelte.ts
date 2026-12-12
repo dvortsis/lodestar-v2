@@ -2,7 +2,9 @@
 // index snapshot as the rows (`lease`, the results' first `next_cursor`). Counts are the server's,
 // never computed here. One store follows the results (the rail); the staged bottom sheet makes
 // its own for the query it hasn't applied yet.
-// - Latest wins; the same request is never sent twice (see results.svelte.ts).
+// - Latest wins; the same request is never sent twice (see results.svelte.ts), except after a
+//   pattern search refused because pattern searches are off (`regex_off`): the rail shows no counts
+//   and no Retry for it, so the next request for the same query runs again.
 // - While a new request is out, the last counts stay (the rail doesn't blank between queries).
 // - An expired or unfitting lease falls back to the index serving now.
 import { untrack } from 'svelte';
@@ -90,12 +92,13 @@ export function createFacets() {
 			// The lease expired (10 minutes idle) or no longer fits (a setting changed): count the
 			// index serving now instead, rather than failing on every Retry.
 			if (q.lease !== null && (err.code === 'cursor_expired' || err.code === 'bad_cursor')) {
-				if (inflightKey === key) inflightKey = null;
 				deadLease = q.lease;
 				return run({ ...q, lease: null }, true);
 			}
-			settledKey = key;
+			// Not settled when pattern searches are off (as the results store): the API sends reason
+			// `regex_off` only with `query_syntax`, so the reason alone is checked here.
 			error = err;
+			settledKey = err.reason === 'regex_off' ? null : key;
 		} finally {
 			if (inflightKey === key) {
 				inflightKey = null;
