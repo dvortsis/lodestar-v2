@@ -231,7 +231,7 @@ class TheWorkersCrawlInterface(unittest.TestCase):
         # lodestar's only option before its subcommand that takes a value is --config PATH
         # (crates/lodestar/src/cli/mod.rs); either form runs the worker.
         for post_args in ("worker", "--config /x worker", "--config=/x worker", "  worker  ",
-                          '--config "/a b" worker', "--config=/x --config /y worker", "worker --config /x"):
+                          '--config "/a b" worker', "worker --config /x"):
             self.assertTrue(validate.runs_worker(post_args), post_args)
             for name in validate.TEMPLATES:
                 errors = self.errors(name, self.with_post_args(name, post_args))
@@ -245,6 +245,9 @@ class TheWorkersCrawlInterface(unittest.TestCase):
             "-c /x worker",              # no short form either
             "--config",                  # --config without its value
             "--config -x worker",        # lodestar reads -x as an option and refuses
+            "--config=/x --config /y worker",  # refuses --config given twice
+            "--config= worker",          # refuses an empty value
+            '--config "" worker',
             "-- worker",                 # after --, lodestar takes no subcommand
             "--help worker",             # prints help and exits
             '--config "/x worker',       # can't be split
@@ -256,6 +259,14 @@ class TheWorkersCrawlInterface(unittest.TestCase):
             found = [e for e in errors if "LODESTAR_DHT_INTERFACE" in e]
             self.assertEqual(len(found), 1, (post_args, errors))
             self.assertIn("but lodestar-worker.xml runs the main Lodestar", found[0])
+
+    def test_a_worker_with_its_own_entrypoint_is_a_main_template(self):
+        # PostArgs then goes to another program, so `worker` there says nothing about lodestar.
+        name = "lodestar-worker.xml"
+        text = self.with_post_args(name, "worker").replace("<ExtraParams>", "<ExtraParams>--entrypoint=/bin/sh ", 1)
+        self.assertIn("--entrypoint=/bin/sh", text)
+        errors = self.errors(name, text)
+        self.assertTrue(any("declares LODESTAR_DHT_INTERFACE" in e for e in errors), errors)
 
     def test_the_worker_template_may_declare_it_blank(self):
         # The worker reads a blank value as unset (X-vpn-bind-worker).

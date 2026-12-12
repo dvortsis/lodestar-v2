@@ -44,28 +44,35 @@ def runs_worker(post_args: str) -> bool:
     """Whether a template's PostArgs runs `lodestar worker`: its first word that isn't an option
     or --config's value is `worker`. An empty PostArgs runs the image's default, serve.
 
-    Fails safe: an option lodestar doesn't have, a value lodestar would read as an option, `--`
-    (after it lodestar takes no subcommand) or PostArgs that can't be split is read as the main
-    template, so the stricter rule applies. PostArgs goes on the docker command line Unraid runs,
+    Fails safe: an option lodestar doesn't have, --config twice, an empty value or one lodestar
+    would read as an option, `--` (after it lodestar takes no subcommand) or PostArgs that can't
+    be split is read as the main template, so the stricter rule applies. PostArgs goes on the docker command line Unraid runs,
     so it is split as a shell splits it.
     """
     try:
         words = shlex.split(post_args)
     except ValueError:
         return False
+    seen = set()
     i = 0
     while i < len(words):
         word = words[i]
         if not word.startswith("-"):
             return word == "worker"
-        name = word.split("=", 1)[0]
-        if name not in OPTIONS_WITH_A_VALUE:
+        name, eq, value = word.partition("=")
+        # lodestar refuses an option it doesn't have, and --config given twice.
+        if name not in OPTIONS_WITH_A_VALUE or name in seen:
             return False
-        if "=" not in word:
+        seen.add(name)
+        if not eq:
             i += 1
             # lodestar reads a value that starts with "-" as an option and refuses to start.
             if i >= len(words) or words[i].startswith("-"):
                 return False
+            value = words[i]
+        # It refuses an empty value too (`--config=`, `--config ""`).
+        if not value:
+            return False
         i += 1
     return False
 
@@ -151,7 +158,8 @@ def check(path: Path, rules: dict) -> list[str]:
             errors.append(f"Config {c.get('Name')!r} is described as not used yet; remove the field")
     # A main template runs serve (PostArgs empty, serve, or anything but the worker command);
     # only the worker template runs `worker`.
-    if not runs_worker(root.findtext("PostArgs") or ""):
+    # With its own entrypoint, PostArgs goes to another program: read as a main template too.
+    if "--entrypoint" in extra or not runs_worker(root.findtext("PostArgs") or ""):
         for c in configs:
             if (c.get("Target") or "").strip() != WORKER_INTERFACE:
                 continue
