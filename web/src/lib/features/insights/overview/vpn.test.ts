@@ -39,6 +39,20 @@ describe('vpnDownText', () => {
 		expect(vpnDownText(down('unsupported'))).toContain("this system can't limit crawling");
 	});
 
+	it('names the Windows network settings that pause a pinned crawl', () => {
+		for (const code of ['weak_host_send', 'forwarding']) {
+			const text = vpnDownText(down(code))!;
+			expect(text).toContain('VPN down');
+			expect(text).toContain('weak-host send or forwarding');
+			expect(text).toContain('outside the VPN');
+			expect(text).toContain('resumes on its own');
+			expect(text).not.toContain("can't be used");
+		}
+		const unreadable = vpnDownText(down('host_model_unreadable'))!;
+		expect(unreadable).toContain("Lodestar couldn't read Windows' network settings");
+		expect(unreadable).not.toContain("can't be used");
+	});
+
 	it('words a reason it does not know, or none, without failing', () => {
 		expect(vpnDownText(down('something_new'))).toContain("wg0 can't be used");
 		expect(vpnDownText(down(null))).toContain("wg0 can't be used");
