@@ -143,6 +143,11 @@
 	let custom = $state(false);
 	// A pattern search refused because pattern searches are off (the API's stable code and reason).
 	const off = $derived(error?.code === 'query_syntax' && error.reason === 'regex_off');
+	// The rail empties for that refusal while one of its controls has focus (a facet's Show more):
+	// focus moves to the rail itself before the control goes, rather than to the page.
+	$effect.pre(() => {
+		if (off) document.querySelector<HTMLElement>('.fr:focus-within')?.focus();
+	});
 </script>
 
 {#snippet term(name: string)}
@@ -175,7 +180,7 @@
 	</section>
 {/snippet}
 
-<div class="fr" data-testid="facet-rail">
+<div class="fr" tabindex="-1" data-testid="facet-rail">
 	<!-- Pattern searches off: the results banner already names the setting, and Retry would fail
 	     again, so no banner here; and no counts, which would be the last query's, not this one's. -->
 	{#if error && !off}
