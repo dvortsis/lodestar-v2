@@ -1,5 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { m } from '$lib/paraglide/messages.js';
+import { setLocale } from '$lib/paraglide/runtime.js';
 import { CHAPTER_ORDER, CHAPTERS } from './chapters';
 import HelpChapter from './HelpChapter.svelte';
 import HelpIndex from './HelpIndex.svelte';
@@ -94,9 +96,27 @@ describe('help topics', () => {
 		expect(TERMS.update_fix.text()).toMatch(/bug and security fixes only/);
 		expect(TERMS.update_fix.text()).toMatch(/never migrate your data/);
 		expect(TERMS.torznab_key.label()).toBe('Torznab key');
-		expect(TERMS.torznab_key.text()).toMatch(/Torznab scope only/);
+		expect(TERMS.torznab_key.text()).toMatch(/Torznab access only/);
 		expect(TERMS.torznab_key.text()).toMatch(/shown once; Lodestar keeps only a hash/);
 	});
+});
+
+describe('the Torznab key term', () => {
+	afterEach(() => setLocale('en', { reload: false }));
+
+	// X-help-term-polish: the app calls what a Torznab key needs "Torznab access" (Settings → Outputs),
+	// not "scope", so the popover uses the app's own words in both locales.
+	for (const [locale, words] of [
+		['en', 'Torznab access'],
+		['zh', 'Torznab 权限']
+	] as const) {
+		it(`names Torznab access as Settings → Outputs does (${locale})`, () => {
+			setLocale(locale, { reload: false });
+			expect(m.settings_outputs_keys_wider_help()).toContain(words);
+			expect(TERMS.torznab_key.text()).toContain(words);
+			expect(TERMS.torznab_key.text()).not.toMatch(/scope|范围/i);
+		});
+	}
 });
 
 describe('TermHelp', () => {

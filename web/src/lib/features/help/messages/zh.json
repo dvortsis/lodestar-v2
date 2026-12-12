@@ -124,7 +124,7 @@
 	"help_term_update_fix_label": "仅修复",
 	"help_term_update_fix": "只包含错误修复和安全修复的更新。它们从不迁移你的数据、重建搜索索引或更改配置。",
 	"help_term_torznab_key_label": "Torznab 密钥",
-	"help_term_torznab_key": "让一个应用（例如 Sonarr）搜索你的索引的 API 密钥。只给它 Torznab 范围。密钥只显示一次；Lodestar 只保存它的哈希。",
+	"help_term_torznab_key": "让一个应用（例如 Sonarr）搜索你的索引的 API 密钥。只给它 Torznab 权限。密钥只显示一次；Lodestar 只保存它的哈希。",
 	"help_cmd": "帮助：打开主题",
 	"help_link_alerts": "帮助",
 	"help_link_alert": "帮助",

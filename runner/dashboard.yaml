@@ -429,6 +429,7 @@ placement:
   - X-shell-home-help-link
   - X-field-note-describedby
   - X-help-terms
+  - X-help-term-polish
   - X-help-estimate-note
   - X-help-preauth
   - X-glossary-drift
