@@ -304,11 +304,13 @@ placement:
   - X-unraid-no-empty-dht-interface
   - X-svc-config-reason-log
   - X-vpn-node-id-reset
+  - X-vpn-logs
   - X-vpn-bind-win
   - X-vpn-companions
   - X-vpn-bind-win-proof
   - D-vpn-guide
   - D-vpn-guide-followups
+  - D-vpn-weak-host-warning
 - ws: ws-filters
   match:
   - M-filters-dialogs
@@ -859,6 +861,7 @@ placement:
   - RX-2
   - X-trigram-switch
   - X-trigram-switch-guide
+  - X-search-pattern-refused-message
   - X-regex-lazy-verify
   - X-regex-percolate-scope
   - X-regex-permit
@@ -1039,6 +1042,7 @@ placement:
   - M8-DR
   - M8-DR-a
   - X-dra-*
+  - X-discover-tabs-font-test
   - X-shell-pill-width
   - X-first-view-headroom
 - ws: ws-m8-docs

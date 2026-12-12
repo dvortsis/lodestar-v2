@@ -1181,11 +1181,15 @@ impl lodestar_log::PlainError for ConfigRefusal {}
 /// may show it: `serve` refusing the worker's crawl interface variable
 /// (X-vpn-serve-env), and the crawl interface refusals (a name this
 /// platform's rule refuses, a specific `dht.bind` address with an
-/// interface; X-vpn-bind), each with its hint on resetting a saved value.
-/// The last two are made by the config's own check from made-up settings,
-/// so they read exactly as the console's and follow any change to it. A
-/// refusal that carries a value never equals one of these, unless the
-/// value is the made-up one.
+/// interface; X-vpn-bind), each with its hint on resetting a saved value
+/// for `serve` and with the worker's own hint for the worker role
+/// ([`loaded_for`], X-vpn-logs). These are made by the config's own check
+/// from made-up settings, so they read exactly as the console's and
+/// follow any change to it. Then the worker's own crawl interface
+/// refusals (`LODESTAR_DHT_INTERFACE` and `dht.interface` as `cli/worker.rs`
+/// checks them; X-vpn-logs), made by the worker's own check the same way
+/// ([`crate::cli::worker::fixed_refusals`]). A refusal that carries a
+/// value never equals one of these, unless the value is the made-up one.
 fn fixed_config_refusals() -> &'static [String] {
     static TEXTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     TEXTS.get_or_init(|| {
@@ -1201,10 +1205,32 @@ fn fixed_config_refusals() -> &'static [String] {
         };
         let mut texts = vec![crate::config::SERVE_REFUSES_WORKER_INTERFACE.to_owned()];
         // A newline is refused by Linux's rule and Windows' alike.
-        texts.extend(refused("wg\n0", "0.0.0.0:6881"));
-        texts.extend(refused("wg0", "127.0.0.1:6881"));
+        let config = [
+            refused("wg\n0", "0.0.0.0:6881"),
+            refused("wg0", "127.0.0.1:6881"),
+        ];
+        texts.extend(config.iter().flatten().cloned());
+        texts.extend(
+            config
+                .iter()
+                .flatten()
+                .map(|why| crate::config::for_worker(why)),
+        );
+        texts.extend(crate::cli::worker::fixed_refusals());
         texts
     })
+}
+
+/// X-vpn-logs: the service's config load as `role` reports it. The
+/// worker's crawl interface refusal ends with the worker's own hint
+/// ([`crate::config::for_worker`]), as `lodestar worker` prints it, not the
+/// one on resetting a value saved in the app, which a worker has none of.
+/// Only the text changes: the load refuses exactly as before.
+pub fn loaded_for(role: Role, loaded: Result<Config, String>) -> Result<Config, String> {
+    match role {
+        Role::Serve => loaded,
+        Role::Worker => loaded.map_err(|why| crate::config::for_worker(&why)),
+    }
 }
 
 /// The fixed reason of a config refusal anywhere in `e`'s chain (at most
@@ -1754,6 +1780,7 @@ mod scm {
                         );
                     }
                     let role = ROLE.get().copied().unwrap_or(super::Role::Serve);
+                    let config = super::loaded_for(role, config);
                     match config.map_err(BoxError::from).and_then(|c| match role {
                         super::Role::Serve => serve(&c, stop_rx),
                         super::Role::Worker => worker(&c, stop_rx),
@@ -4186,11 +4213,90 @@ mod tests {
         );
 
         let fixed = fixed_config_refusals();
-        assert_eq!(fixed.len(), 3, "{fixed:?}");
-        for text in &fixed[1..] {
+        let worker = crate::cli::worker::fixed_refusals();
+        // `serve`'s variable, the config's two for `serve` and for the
+        // worker (X-vpn-logs), then the worker's own.
+        assert_eq!(fixed.len(), 5 + worker.len(), "{fixed:?}");
+        assert_eq!(fixed[5..], worker[..]);
+        for text in &fixed[1..5] {
             assert!(text.starts_with("dht.interface: "), "{text}");
             assert!(!text.contains("wg\n0") && !text.contains("wg0"), "{text}");
             assert!(!text.contains("127.0.0.1"), "{text}");
         }
+        // The worker's hint replaces the app's, nothing else.
+        for (serve, worker) in fixed[1..3].iter().zip(&fixed[3..5]) {
+            assert_eq!(*worker, crate::config::for_worker(serve));
+            assert_ne!(serve, worker);
+        }
+    }
+
+    /// X-vpn-logs: the worker role's config refusal of a crawl interface
+    /// carries the worker's own hint (its config.toml), as `lodestar
+    /// worker` prints it, and its `service.failed` line shows that text;
+    /// `serve`'s keeps the hint on a value saved in the app. Only the text
+    /// differs: both refuse.
+    #[test]
+    fn a_workers_config_refusal_logs_the_workers_hint() {
+        crate::test_log::install();
+        let dir = tempfile::tempdir().unwrap();
+        for toml in [
+            "[dht]\ninterface = \"bad\\tname\"\n",
+            "[dht]\ninterface = \"wg0\"\nbind = [\"192.0.2.5:6881\"]\n",
+        ] {
+            let why = load_error(toml, &[]).to_string();
+            let as_serve = loaded_for(Role::Serve, Err(why.clone())).unwrap_err();
+            assert_eq!(as_serve, why, "serve's is unchanged");
+            let as_worker = loaded_for(Role::Worker, Err(why.clone())).unwrap_err();
+            assert!(
+                as_worker.starts_with("config: dht.interface: "),
+                "{as_worker}"
+            );
+            assert!(
+                as_worker.ends_with(crate::config::WORKER_INTERFACE_HINT)
+                    || as_worker.ends_with(crate::config::WORKER_BIND_HINT),
+                "{as_worker}"
+            );
+            assert!(!as_worker.contains("saved in the app"), "{as_worker}");
+            let e: crate::services::BoxError = as_worker.clone().into();
+            let reason = config_refusal(&*e).expect("a fixed reason");
+            assert_eq!(format!("config: {reason}"), as_worker);
+            log_failed(&*e, "worker", dir.path());
+            assert!(!failed_lines(&format!("ConfigRefusal: {reason}")).is_empty());
+            assert!(!crate::test_log::text().contains("192.0.2.5"));
+        }
+        // A config error that isn't a crawl interface refusal is the same
+        // for both roles.
+        let other = load_error("", &[("LODESTAR_HTTP_BIND", "nope")]).to_string();
+        assert_eq!(
+            loaded_for(Role::Worker, Err(other.clone())).unwrap_err(),
+            other
+        );
+    }
+
+    /// X-vpn-logs: the worker's own crawl interface refusals (its variable
+    /// as `cli/worker.rs` checks it) log their fixed reason in
+    /// `service.failed`, as the service's worker reports them (the
+    /// message alone), where before they logged the kind only.
+    #[test]
+    fn a_workers_own_interface_refusal_logs_its_reason() {
+        crate::test_log::install();
+        let dir = tempfile::tempdir().unwrap();
+        for why in crate::cli::worker::fixed_refusals() {
+            // As `scm::worker` hands the run's failure on.
+            let e: crate::services::BoxError = why.clone().into();
+            assert_eq!(
+                config_refusal(&*e).map(ConfigRefusal::text),
+                Some(why.as_str())
+            );
+            log_failed(&*e, "worker", dir.path());
+            assert!(
+                !failed_lines(&format!("error=ConfigRefusal: {why}")).is_empty(),
+                "{why}"
+            );
+        }
+        // With anything more, it's the kind alone, as before.
+        let why = format!("{} wg7", crate::cli::worker::fixed_refusals()[0]);
+        let e: crate::services::BoxError = why.into();
+        assert_eq!(config_refusal(&*e), None);
     }
 }

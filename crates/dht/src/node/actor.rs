@@ -747,7 +747,15 @@ async fn run_with(
     // X-vpn-node-id-reset: a state saved on another binding (no interface,
     // or another one) isn't used at all: its ids were made for the other
     // route's address, so this run starts cold, with fresh ids.
-    let saved = saved.filter(|s| s.fits(cfg.guard.as_deref().map(|g| g.interface())));
+    // X-vpn-logs: said once, in a fixed line that never names the
+    // interface or its digest.
+    let saved = match saved {
+        Some(s) if !s.fits(cfg.guard.as_deref().map(|g| g.interface())) => {
+            lodestar_log::log_event!(crate::log_events::STATE_OTHER_INTERFACE);
+            None
+        }
+        saved => saved,
+    };
     let (recv, sockets): (Vec<RecvSocket>, Vec<SendSocket>) = sockets.into_iter().unzip();
     let local_addrs = recv.iter().filter_map(|s| s.local_addr().ok()).collect();
     // A stop while the names are looked up ends the run at once: with no
@@ -6880,7 +6888,12 @@ mod stop_tests {
             ("pinned, then unpinned", pin("wg0"), None, false),
             ("an older file, then pinned", None, Some("wg0"), false),
         ];
+        // X-vpn-logs: each start that drops the state says so once. The
+        // count is process-wide; no other test in this binary loads a
+        // state saved on another binding.
+        let dropped = || crate::log_events::STATE_OTHER_INTERFACE::EVENT.count();
         for (case, was, now, kept) in cases {
+            let logged = dropped();
             let root = dir("iface-reset");
             let path = root.join("dht-state.bin");
             let before = State {
@@ -6959,6 +6972,11 @@ mod stop_tests {
                 after.iface,
                 now.and_then(pin),
                 "{case}: saved as this run's"
+            );
+            assert_eq!(
+                dropped() - logged,
+                u64::from(!kept),
+                "{case}: the dropped state is logged once, a kept one never"
             );
             drop(commands);
             let _ = std::fs::remove_dir_all(&root);

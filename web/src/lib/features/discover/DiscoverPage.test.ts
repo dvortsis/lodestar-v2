@@ -98,29 +98,59 @@ describe('tabs and URL state', () => {
 	});
 
 	describe('the current tab past the edge of a narrow strip (DR-a-17)', () => {
-		// jsdom has no layout: the strip is 320 px wide and each tab 70 px, one after another.
+		// jsdom has no layout: the strip is 320 px wide and its tabs `width` px each, one after
+		// another, moved left by the strip's scroll position `left`. scrollBy moves it.
 		const scrollBy = vi.fn();
 		let rects: ReturnType<typeof vi.spyOn>;
+		let width: number;
+		let left: number;
+		// The web fonts: `document.fonts.ready` resolves when a test calls `fontsLoaded`.
+		let fontsLoaded: () => void;
+		let ready: Promise<void>;
 		beforeEach(() => {
+			width = 70;
+			left = 0;
+			ready = new Promise<void>((done) => (fontsLoaded = done));
+			Object.defineProperty(document, 'fonts', { configurable: true, value: { ready } });
 			scrollBy.mockReset();
+			scrollBy.mockImplementation((to: { left: number }) => (left += to.left));
 			Object.defineProperty(HTMLElement.prototype, 'scrollBy', {
 				configurable: true,
 				value: scrollBy
 			});
+			Object.defineProperty(HTMLElement.prototype, 'scrollLeft', {
+				configurable: true,
+				get(this: Element) {
+					return this.tagName === 'NAV' ? left : 0;
+				},
+				set(this: Element, to: number) {
+					if (this.tagName === 'NAV') left = to;
+				}
+			});
 			rects = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
 				this: Element
 			) {
-				const at = (left: number, width: number) => new DOMRect(left, 0, width, 44);
+				const at = (x: number, w: number) => new DOMRect(x, 0, w, 44);
 				if (this.tagName === 'NAV') return at(0, 320);
 				const id = this.getAttribute('data-testid')?.replace('discover-tab-', '');
 				const i = [null, ...TYPES].indexOf(id === 'all' ? null : (id as ContentType));
-				return i >= 0 && id ? at(i * 70, 70) : at(0, 0);
+				return i >= 0 && id ? at(i * width - left, width) : at(0, 0);
 			});
 		});
 		afterEach(() => {
 			rects.mockRestore();
 			delete (HTMLElement.prototype as { scrollBy?: unknown }).scrollBy;
+			delete (HTMLElement.prototype as { scrollLeft?: unknown }).scrollLeft;
+			delete (document as { fonts?: unknown }).fonts;
 		});
+		const strip = () => screen.getByRole('navigation', { name: 'Type' });
+		/** The fonts swap in, widening the tabs, and every check waiting on them has run. */
+		const fontsSwapIn = async (w: number) => {
+			width = w;
+			fontsLoaded();
+			await ready; // the page's own check was queued on `ready` first, so it has run
+			await tick();
+		};
 
 		it('scrolls the strip so the tab shows whole and clear of the fade', async () => {
 			mount('type=other'); // the 12th tab: 770 to 840 px
@@ -145,6 +175,64 @@ describe('tabs and URL state', () => {
 			mount('type=tv');
 			await screen.findByTestId('discover-newest-total');
 			expect(scrollBy).not.toHaveBeenCalled();
+		});
+
+		describe('once the web fonts load', () => {
+			it('checks again and scrolls the wider tab into view', async () => {
+				mount('type=other');
+				await screen.findByTestId('discover-newest-total');
+				expect(scrollBy).toHaveBeenCalledTimes(1);
+				await fontsSwapIn(80); // the 12th tab now ends at 960 px
+				expect(scrollBy).toHaveBeenCalledTimes(2);
+				expect(left).toBeGreaterThanOrEqual(960 - 320);
+			});
+
+			it("skips the check once the user has scrolled the strip, keeping the user's scroll", async () => {
+				mount('type=other');
+				await screen.findByTestId('discover-newest-total');
+				expect(scrollBy).toHaveBeenCalledTimes(1);
+				strip().scrollLeft = 0; // the user scrolls back to the start
+				await fontsSwapIn(80);
+				expect(scrollBy).toHaveBeenCalledTimes(1);
+				expect(left).toBe(0);
+			});
+
+			it('checks again after the Adult tab arrives', async () => {
+				settings = { fields: { show_adult: { value: true } } };
+				mount('type=adult');
+				await screen.findByTestId('discover-tab-adult');
+				await waitFor(() => expect(scrollBy).toHaveBeenCalledTimes(1));
+				await fontsSwapIn(80); // the 13th tab now ends at 1040 px
+				expect(scrollBy).toHaveBeenCalledTimes(2);
+				expect(left).toBeGreaterThanOrEqual(1040 - 320);
+			});
+
+			it('skips the check after the Adult tab arrives once the user has scrolled', async () => {
+				settings = { fields: { show_adult: { value: true } } };
+				mount('type=adult');
+				await screen.findByTestId('discover-tab-adult');
+				await waitFor(() => expect(scrollBy).toHaveBeenCalledTimes(1));
+				strip().scrollLeft = 0;
+				await fontsSwapIn(80);
+				expect(scrollBy).toHaveBeenCalledTimes(1);
+				expect(left).toBe(0);
+			});
+
+			it('skips the check when the user scrolled before the Adult tab arrived', async () => {
+				// The settings answer comes after the user's scroll; the strip checks again when the
+				// Adult tab arrives, and that run must not take the user's position as its own.
+				let answer!: (value: unknown) => void;
+				settings = new Promise((done) => (answer = done));
+				mount('type=tv'); // the 3rd tab (TV): 140 to 210 px, in view
+				await screen.findByTestId('discover-newest-total');
+				expect(scrollBy).not.toHaveBeenCalled();
+				strip().scrollLeft = 30; // the user scrolls a little; TV stays in view
+				answer({ fields: { show_adult: { value: true } } });
+				await screen.findByTestId('discover-tab-adult');
+				await fontsSwapIn(120); // TV would now end at 360 − 30 = 330 px, past the edge
+				expect(scrollBy).not.toHaveBeenCalled();
+				expect(left).toBe(30);
+			});
 		});
 	});
 });

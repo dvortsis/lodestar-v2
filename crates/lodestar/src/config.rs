@@ -402,6 +402,48 @@ pub fn refuse_worker_interface(
 const RESET_SAVED_INTERFACE: &str = " (if it was saved in the app as the VPN interface, \
      `lodestar settings reset crawler.interface` removes it)";
 
+/// X-vpn-logs: `lodestar worker`'s hints in place of
+/// [`RESET_SAVED_INTERFACE`]. A worker has no settings saved in the app:
+/// its `dht.interface` and `dht.bind` are its own config file's, and the
+/// load refuses them there before `LODESTAR_DHT_INTERFACE` (or the
+/// flag) is read. For a name the platform refuses: fix it or remove it.
+pub const WORKER_INTERFACE_HINT: &str =
+    " (fix or remove interface under [dht] in this worker's config file)";
+
+/// For a specific `dht.bind` with an interface: fix the address, and keep
+/// the interface, since removing it would crawl by any route.
+pub const WORKER_BIND_HINT: &str = " (fix bind under [dht] in this worker's config file, and \
+     keep interface so the crawl stays limited to it)";
+
+/// X-vpn-logs: a config refusal as `lodestar worker` gives it. A crawl
+/// interface refusal ([`Dht::crawl_interface`]) ends with the worker's
+/// hint ([`WORKER_BIND_HINT`] for a specific `dht.bind`, else
+/// [`WORKER_INTERFACE_HINT`]) in place of the hint on resetting a value
+/// saved in the app; any other message is returned as it is. Only the
+/// hint changes: the refusal itself, and when it happens, are `serve`'s.
+pub fn for_worker(message: &str) -> String {
+    match message.strip_suffix(RESET_SAVED_INTERFACE) {
+        Some(why) if why.ends_with(BIND_WITH_INTERFACE) => format!("{why}{WORKER_BIND_HINT}"),
+        Some(why) => format!("{why}{WORKER_INTERFACE_HINT}"),
+        None => message.to_owned(),
+    }
+}
+
+/// Set when this process is `lodestar worker` ([`load_for_worker`]).
+static LOADS_FOR_WORKER: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+/// X-vpn-logs: says, once and before the config is read, that this
+/// process is `lodestar worker` (`main`'s worker path), so
+/// [`Config::load`] words a crawl interface refusal for a worker
+/// ([`for_worker`]). The load and its message are the shared CLI's
+/// (`cli::run`), outside the worker's own code, so this flag stands in
+/// for the command there: every config this process loads is the
+/// worker's. The Windows service's worker never runs `main`'s worker
+/// path, so it maps its load's error itself (`windows::service::loaded_for`).
+pub fn load_for_worker() {
+    let _ = LOADS_FOR_WORKER.set(());
+}
+
 /// The crawler switches' effective values (X-dht-switch-identity), one per
 /// `[dht]` switch, in a fixed order with names from code. The serving
 /// process exports them once at start as `lodestar_dht_switch{switch}`.
@@ -1113,7 +1155,13 @@ impl Config {
         if let Some(v) = watch_dir {
             config.watch.folder = v;
         }
-        config.dht.crawl_interface()?;
+        config
+            .dht
+            .crawl_interface()
+            .map_err(|e| match LOADS_FOR_WORKER.get() {
+                Some(()) => ConfigError(for_worker(&e.0)),
+                None => e,
+            })?;
         config.ranking.check()?;
         config.updates.check()?;
         config.cluster.check()?;
@@ -1475,6 +1523,63 @@ mod tests {
         assert!(e.to_string().contains("unspecified"), "{e}");
         // Without an interface a specific bind is fine, as before.
         assert!(dht(None, "192.168.1.5:6881").crawl_interface().is_ok());
+    }
+
+    /// X-vpn-logs: a worker's crawl interface refusal ends with its own
+    /// hint (its config.toml) instead of the one on resetting a value
+    /// saved in the app, which a worker has none of. The refusal before
+    /// the hint is word for word `serve`'s, and any other message is left
+    /// as it is.
+    #[test]
+    fn a_worker_gets_its_own_hint_for_a_refused_crawl_interface() {
+        let refused = |interface: &str, bind: &str| {
+            Dht {
+                interface: Some(interface.to_owned()),
+                bind: vec![bind.parse().unwrap()],
+                ..Dht::default()
+            }
+            .crawl_interface()
+            .unwrap_err()
+            .0
+        };
+        for (serve, hint) in [
+            (refused("wg\n0", "0.0.0.0:6881"), WORKER_INTERFACE_HINT),
+            // The bind's hint never says to remove the interface.
+            (refused("wg0", "192.0.2.5:6881"), WORKER_BIND_HINT),
+        ] {
+            assert!(serve.ends_with(RESET_SAVED_INTERFACE), "{serve}");
+            let worker = for_worker(&serve);
+            let why = serve.strip_suffix(RESET_SAVED_INTERFACE).unwrap();
+            assert_eq!(worker, format!("{why}{hint}"));
+            assert!(!worker.contains("saved in the app"), "{worker}");
+            assert!(!worker.contains("lodestar settings"), "{worker}");
+            assert!(
+                !worker.contains("--interface"),
+                "the service takes no flag: {worker}"
+            );
+            assert!(worker.contains("this worker's config file"), "{worker}");
+            // As the services' load gives it, `config: ` first.
+            assert_eq!(
+                for_worker(&format!("config: {serve}")),
+                format!("config: {worker}")
+            );
+            // Mapped once is mapped for good.
+            assert_eq!(for_worker(&worker), worker);
+        }
+        for other in [
+            SERVE_REFUSES_WORKER_INTERFACE.to_owned(),
+            "LODESTAR_HTTP_BIND: can't parse \"x\"".to_owned(),
+            String::new(),
+        ] {
+            assert_eq!(for_worker(&other), other);
+        }
+        // `serve`'s own load keeps its hint: nothing in this test binary
+        // says it's a worker ([`load_for_worker`] is `main`'s).
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[dht]\ninterface = \"wg\\n0\"\n").unwrap();
+        let e = Config::load(Some(&path), no_env).unwrap_err().0;
+        assert!(e.ends_with(RESET_SAVED_INTERFACE), "{e}");
     }
 
     fn no_env(_: &str) -> Option<String> {

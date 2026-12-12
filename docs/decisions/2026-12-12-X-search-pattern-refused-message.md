@@ -1,0 +1,12 @@
+# X-search-pattern-refused-message decisions
+
+Follow-up from #1419 (`docs/decisions/2026-12-11-X-trigram-switch.md`): with `search.trigram` off, the API refuses a `/…/` term, but the Search screen showed the generic "Lodestar couldn't run this search. Change the query, then try again.", so people kept editing a valid query. Architecture §8 and §10.14.
+
+- **The panel matches the API's stable code and reason, never its English message.** The refusal is a 400 problem with code `query_syntax` and reason `regex_off` (`crates/api/src/search.rs` and `search_live.rs`; the OpenAPI text of every search, facets and export route names that reason). `ResultsPanel`'s `errorText` maps exactly that pair to its own message; `query_syntax` with no reason or any other reason keeps the generic advice. The server's message (`REGEX_OFF_MESSAGE`) can change wording or language without breaking the match, and the screen shows its own en or zh words.
+- **The message names the app's own labels:** "Pattern searches are turned off in Settings → Search & ranking (Advanced → Trigram index). Other searches still work." The labels are the settings screen's (`settings_shell_search`, the Advanced group, `settings_search_trigram_label`), in zh too (搜索与排序, 高级, 三元组索引). It shows in the same error banner as every other refusal: the same `alert` role, the error kind in words and its icon.
+- **The message ships in the results chunk, not loaded on demand.** Lazy-loading it would mount the banner first and then change its text when the chunk arrived, and an `alert` region announces each change, so a screen reader would hear the alert twice (the generic text, then the specific one). Rejected for that.
+- **Size: 'Search results (lazy)' goes from 45,286 B to 45,489 B (+203 B), the measured size, a runner call under §2.26, flagged to the owner (§2.19).** The bytes are the en and zh message and the code and reason check; no other limit changes (`npm run size:ci`).
+- **The user guide's sentence follows** (`docs/user/05-use-lodestar.md`, the result of turning the index off): it quotes the new message in place of the generic one.
+
+## Tests
+- `ResultsPanel.query.test.ts` `says pattern searches are off, and where, when the trigram index is off`: a `query_syntax` refusal with reason `regex_off` (and a message the panel must ignore) shows the new text in the error banner, with its role, kind and icon; the same code with no reason or another reason shows the generic text. It fails on `main`.
