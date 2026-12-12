@@ -1,0 +1,12 @@
+# X-results-retry-regex-off decisions
+
+Follow-up from the review of X-search-pattern-refused-message (`docs/decisions/2026-12-12-X-search-pattern-refused-message.md`): a pattern search refused because `search.trigram` is off showed its specific message, but the results banner still offered Retry, which can only fail again until the setting changes. Architecture §10.14 (what happened, then what to do).
+
+- **The results banner offers no Retry for this refusal only.** `ResultsPanel` matches the same stable pair the earlier slice uses, code `query_syntax` with reason `regex_off`, never the English message. Every other error keeps Retry: `query_syntax` with no reason or another reason, timeouts, busy and unavailable, with or without rows kept from the last query. The message is unchanged; it already says what to do (turn the setting on in Settings).
+- **The facet rail shows no error banner for this refusal (runner, option 2).** `/facets` refuses the same query with the same pair, and the rail showed its generic "Couldn't load the filters" banner with a Retry that fails again. The rail now shows nothing for that pair; every other facets error keeps its banner and Retry. Option 1, the specific message in the rail too (+227 B), was declined by the runner: it repeats what the results banner already says. The bottom sheet on a narrow screen uses the same rail, so it also shows no banner for this refusal while the results banner, under the sheet, names the setting.
+- **Live search is unchanged.** It shows nothing when a live request fails, for this refusal as for any other, so there is no generic text to replace.
+- **Sizes, runner calls under §2.26:** 'Search results (lazy)' goes from 45,489 B to 45,524 B (+35 B) and 'Facet rail (lazy)' from 20,669 B to 20,704 B (+35 B), the sizes `npm run size:ci` measured. No other limit changes.
+
+## Tests
+- `ResultsPanel.query.test.ts` `offers no Retry when pattern searches are off, and Retry for every other error`: the refusal shows its message with no button in the banner, with no rows and with rows kept; `query_syntax` with no reason or another reason, and a 503, keep Retry. It fails on `main`.
+- `FacetRail.test.ts` `shows no error banner when pattern searches are off, and one for every other error`: the refusal shows no banner and no Retry; `query_syntax` with no reason or another reason, and `regex_off` under another code, keep the banner and Retry. It fails on `main`.

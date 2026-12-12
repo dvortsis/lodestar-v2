@@ -2028,7 +2028,9 @@ export default [
 	// row's actions on the dense control token and 44 px tall under a coarse pointer (I23, P8).
 	// X-search-pattern-refused-message (runner §2.26, 2026-12-12): 45,286 → 45,489 B, measured 45,489 B (+203 B): the
 	// en and zh message that names the trigram setting when the API refuses a pattern search (`regex_off`).
-	entry('Search results (lazy)', resultsFirst, '45489 B'),
+	// X-results-retry-regex-off (runner §2.26, 2026-12-12): 45,489 → 45,524 B, measured 45,524 B (+35 B): the
+	// results banner offers no Retry when the API refuses a pattern search because the setting is off.
+	entry('Search results (lazy)', resultsFirst, '45524 B'),
 	// RX-2 (runner §2.26): the query bar's lazy part (Live, the editor and the tokenizer, and what only
 	// they load), gated from now on at measured + 32 B: 22,517 B on main, 22,875 B with the pattern token,
 	// the caret-in-a-pattern check autocomplete and the error line share, and the held error (+358 B).
@@ -2075,7 +2077,10 @@ export default [
 	// X-charts (runner §2.26, flagged to the owner §2.19): 20,266 → 20,669 B, measured 20,669 B (+403 B): the
 	// Discovered histogram's "Earlier" edge bin (`leadIsEdge`) and the shared tick picker that keeps edge
 	// labels apart, with the label's en and zh text. First view unchanged.
-	entry('Facet rail (lazy)', facetsLazy, '20669 B'),
+	// X-results-retry-regex-off (runner §2.26, 2026-12-12): 20,669 → 20,704 B, measured 20,704 B (+35 B): no
+	// facets error banner when the API refuses a pattern search because the setting is off (the results
+	// banner already says so).
+	entry('Facet rail (lazy)', facetsLazy, '20704 B'),
 	// runner, 2026-10-31, S-search-5: +0.2 KB for the View and Select controls and their messages;
 	// still under the 45 KB per-view cap (§10.1).
 	// runner, 2026-10-31, X-build-stable-name (§2.26): SHA in version literal varies gzip ±few B; was 4,593–4,603 B on main
