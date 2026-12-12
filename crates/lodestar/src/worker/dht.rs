@@ -134,6 +134,19 @@ impl DhtCounts {
     }
 }
 
+/// The address the last run voted, from its saved state; only from a run
+/// on the same crawl interface (none counts as one), as the node itself
+/// only reuses such a state (X-vpn-node-id-reset): another route's address
+/// isn't this worker's.
+fn saved_external_ip(base: &dht::Config) -> Option<std::net::IpAddr> {
+    let state = lodestar_dht::state::State::load(base.state_path.as_deref()?).ok()??;
+    if state.fits(base.guard.as_deref().map(Guard::interface)) {
+        state.external_ip
+    } else {
+        None
+    }
+}
+
 /// The running node's shard, `None` while none runs.
 pub type Running = watch::Receiver<Option<ShardSpec>>;
 
@@ -149,11 +162,7 @@ pub fn spawn(
 ) -> (tokio::task::JoinHandle<()>, Running) {
     let (running, rx) = watch::channel(None);
     // The address the last run voted, so the first `Hello` can carry it.
-    if let Some(path) = &base.state_path
-        && let Ok(Some(state)) = lodestar_dht::state::State::load(path)
-    {
-        counts.set_external_ip(state.external_ip);
-    }
+    counts.set_external_ip(saved_external_ip(&base));
     let task = tokio::spawn(
         Driver {
             base,
@@ -639,6 +648,47 @@ pub(crate) mod tests {
             intensity: Intensity::Balanced,
             sample_scale: 1,
         })
+    }
+
+    /// X-vpn-node-id-reset: the address the last run voted is offered to
+    /// the coordinator only when it was saved on this run's crawl interface
+    /// (none counts as one), as the node only reuses such a state. (A
+    /// private or reserved one is then still dropped by `set_external_ip`:
+    /// `runtime`'s `hello_reports_the_saved_public_address_and_the_memory`.)
+    #[test]
+    fn the_saved_address_is_reported_only_from_the_same_interface() {
+        use lodestar_dht::state::{Binding, State as Saved};
+        let ip: std::net::IpAddr = "203.0.113.7".parse().unwrap();
+        let wg = |name: &str| Interface::parse(name).unwrap();
+        let guard = |name: &str| Guard::with_probe(wg(name), |_| Err(Down::Missing));
+        // (saved under, this run's interface, reported)
+        let cases = [
+            (None, None, true),
+            (None, Some("wg0"), false),
+            (Some("wg0"), Some("wg0"), true),
+            (Some("wg0"), Some("wg1"), false),
+            (Some("wg0"), None, false),
+        ];
+        for (was, now, reported) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("dht-state.bin");
+            Saved {
+                external_ip: Some(ip),
+                iface: was.map(|n| Binding::of(&wg(n))),
+                ..Default::default()
+            }
+            .save(&path)
+            .unwrap();
+            let base = dht::Config {
+                state_path: Some(path),
+                guard: now.map(guard),
+                ..dht::Config::default()
+            };
+            let want = reported.then_some(ip);
+            assert_eq!(saved_external_ip(&base), want, "{was:?} then {now:?}");
+        }
+        // No state, or none kept: nothing to report.
+        assert_eq!(saved_external_ip(&dht::Config::default()), None);
     }
 
     /// X-vpn-bind-worker, fail closed: a crawl interface whose sockets

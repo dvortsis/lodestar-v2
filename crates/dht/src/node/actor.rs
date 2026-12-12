@@ -744,6 +744,10 @@ async fn run_with(
         Some(path) => State::load(path).unwrap_or_default(),
         None => None,
     };
+    // X-vpn-node-id-reset: a state saved on another binding (no interface,
+    // or another one) isn't used at all: its ids were made for the other
+    // route's address, so this run starts cold, with fresh ids.
+    let saved = saved.filter(|s| s.fits(cfg.guard.as_deref().map(|g| g.interface())));
     let (recv, sockets): (Vec<RecvSocket>, Vec<SendSocket>) = sockets.into_iter().unzip();
     let local_addrs = recv.iter().filter_map(|s| s.local_addr().ok()).collect();
     // A stop while the names are looked up ends the run at once: with no
@@ -3939,6 +3943,11 @@ impl Actor {
             ids: self.ids.clone(),
             external_ip: self.external.current,
             nodes,
+            iface: self
+                .cfg
+                .guard
+                .as_deref()
+                .map(|g| crate::state::Binding::of(g.interface())),
         }
     }
 
@@ -6689,6 +6698,7 @@ mod stop_tests {
                 id: NodeId([9; 20]),
                 addr: unbound(false, UNBOUND),
             }],
+            iface: None,
         }
     }
 
@@ -6834,6 +6844,125 @@ mod stop_tests {
         assert_eq!(s.peer_permit_returns[PermitReturn::Shutdown as usize], 2);
         assert_eq!(s.peer_capacity_rejections_by_ask, [0; Ask::ALL.len()]);
         drop(commands);
+    }
+
+    /// X-vpn-node-id-reset: a run on another crawl interface than the one
+    /// its state was saved under (none counts as one) doesn't reuse the
+    /// saved ids, address or nodes: they were learned on the other route,
+    /// and a BEP 42 id made for that route's address would tie the two
+    /// together. The same interface keeps them. The run saves under its own
+    /// binding either way.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_state_from_another_crawl_interface_is_not_reused() {
+        use crate::state::Binding;
+        use lodestar_network_policy::iface::{Guard, Interface, Link};
+
+        let up = |name: &str| {
+            Guard::with_probe(Interface::parse(name).unwrap(), |_| {
+                Ok(Link {
+                    index: None,
+                    addrs: vec![IpAddr::from([127, 0, 0, 1])],
+                })
+            })
+        };
+        let pin = |name: &str| Some(Binding::of(&Interface::parse(name).unwrap()));
+        // An address the saved ids are valid for, so a kept state would be
+        // used as saved.
+        let ip = IpAddr::from([203, 0, 113, 7]);
+        let mut rng = <StdRng as rand::SeedableRng>::seed_from_u64(7);
+        let ids = secure_id::virtual_ids(&ip, 1, &mut rng);
+        // (case, saved under, this run's interface, kept)
+        let cases: [(&str, Option<Binding>, Option<&str>, bool); 6] = [
+            ("unpinned, then pinned", None, Some("wg0"), false),
+            ("unpinned, then unpinned", None, None, true),
+            ("pinned, then the same pin", pin("wg0"), Some("wg0"), true),
+            ("pin A, then pin B", pin("wg0"), Some("wg1"), false),
+            ("pinned, then unpinned", pin("wg0"), None, false),
+            ("an older file, then pinned", None, Some("wg0"), false),
+        ];
+        for (case, was, now, kept) in cases {
+            let root = dir("iface-reset");
+            let path = root.join("dht-state.bin");
+            let before = State {
+                ids: ids.clone(),
+                external_ip: Some(ip),
+                iface: was,
+                ..saved()
+            };
+            if case.starts_with("an older file") {
+                // Byte for byte what a version without bindings wrote.
+                let mut old = b"d3:ids20:".to_vec();
+                old.extend(ids[0].0);
+                old.extend(b"2:ip4:");
+                old.extend([203, 0, 113, 7]);
+                old.extend(b"5:nodes0:6:nodes60:1:vi1ee");
+                std::fs::write(&path, &old).unwrap();
+                assert_eq!(State::load(&path).unwrap().unwrap().ids, ids, "{case}");
+            } else {
+                before.save(&path).unwrap();
+            }
+            let cfg = Config {
+                bind: vec![SocketAddr::from(([127, 0, 0, 1], 0))],
+                bootstrap: Vec::new(),
+                state_path: Some(path.clone()),
+                virtual_ids: 1,
+                allow_private: true,
+                guard: now.map(up),
+                ..Config::default()
+            };
+            let (recv, send) = super::super::bind(cfg.bind[0], None).unwrap();
+            let sockets = vec![(RecvSocket::Udp(recv), SendSocket::Udp(send))];
+            let (snap_tx, snap_rx) = oneshot::channel();
+            let (commands, command_rx) = mpsc::channel(8);
+            commands.try_send(Command::Snapshot(snap_tx)).unwrap();
+            let (stop, stop_rx) = watch::channel(false);
+            let lookup: Arc<LookupFn> = Arc::new(|_: &str| Err(std::io::Error::other("none")));
+            let task = tokio::spawn(run_with(
+                cfg,
+                sockets,
+                <StdRng as rand::SeedableRng>::seed_from_u64(1),
+                Arc::new(Stats::default()),
+                command_rx,
+                stop_rx,
+                None,
+                lookup,
+                Duration::from_secs(1),
+            ));
+            let snap = tokio::time::timeout(Duration::from_secs(10), snap_rx)
+                .await
+                .expect("the run answers a snapshot")
+                .unwrap();
+            stop.send(true).unwrap();
+            tokio::time::timeout(Duration::from_secs(10), task)
+                .await
+                .expect("the run ends at the stop")
+                .unwrap()
+                .unwrap();
+            let after = State::load(&path).unwrap().expect("the state is saved");
+            if kept {
+                assert_eq!(snap.ids, ids, "{case}: the saved id is used");
+                assert_eq!(snap.external_ip, Some(ip), "{case}");
+                assert_eq!(after.ids, ids, "{case}");
+                assert_eq!(
+                    after.nodes,
+                    saved().nodes,
+                    "{case}: the saved nodes are kept"
+                );
+            } else {
+                assert_ne!(snap.ids, ids, "{case}: a fresh id");
+                assert_eq!(snap.external_ip, None, "{case}: no saved address");
+                assert_ne!(after.ids, ids, "{case}");
+                assert_eq!(after.external_ip, None, "{case}");
+                assert!(after.nodes.is_empty(), "{case}: no saved nodes");
+            }
+            assert_eq!(
+                after.iface,
+                now.and_then(pin),
+                "{case}: saved as this run's"
+            );
+            drop(commands);
+            let _ = std::fs::remove_dir_all(&root);
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
