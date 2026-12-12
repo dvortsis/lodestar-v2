@@ -39,8 +39,10 @@ async function iconsLoaded(container: Element) {
 	const gear = render(IconGear).container.querySelector('svg')!.innerHTML;
 	const lists = [...container.querySelectorAll('nav')];
 	expect(lists).toHaveLength(2);
-	// With no such screen the wait below would pass at once and the teardown flake (#1431) return.
-	expect(screens.filter((s) => !s.icon).length).toBeGreaterThan(0);
+	// One screen of each kind, or the wait below skips that import and the teardown flake (#1431)
+	// returns unnoticed: one whose icon comes from find-keys, and one with its own `iconLoad`.
+	const kinds = screens.filter((s) => !s.icon).map((s) => (s.iconLoad ? 'iconLoad' : 'find-keys'));
+	expect(new Set(kinds)).toEqual(new Set(['find-keys', 'iconLoad']));
 	await until(() => {
 		const gears = lists.flatMap((nav) => {
 			const links = [...nav.querySelectorAll('a')];

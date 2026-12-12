@@ -4250,10 +4250,17 @@ mod tests {
         let bind = format!("{ip}:47613");
         // The address alone, in any form a line could hold it: the
         // dotted quad (bare, with a port, in brackets, or v4-mapped as
-        // Rust prints it) and the v4-mapped address's last two groups in
-        // hex (`::ffff:c633:64ad`, compressed or not).
+        // Rust prints it), the v4-mapped address's last two groups in
+        // hex (`::ffff:c633:64ad`, compressed or not), and the address
+        // as one number, in hex and in decimal.
         let [.., hi, lo] = ip.to_ipv6_mapped().segments();
-        let forms = [ip.to_string(), format!("{hi:x}:{lo:x}")];
+        let n = u32::from(ip);
+        let forms = [
+            ip.to_string(),
+            format!("{hi:x}:{lo:x}"),
+            format!("{n:x}"),
+            n.to_string(),
+        ];
         for toml in [
             format!("[dht]\ninterface = \"{marker}\\tm\"\n"),
             format!("[dht]\ninterface = \"{marker}-m\"\nbind = [\"{bind}\"]\n"),
