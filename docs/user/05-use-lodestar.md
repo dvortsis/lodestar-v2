@@ -7,6 +7,7 @@ Once you create the admin password, Lodestar opens to **Search** while the [DHT]
 > - Filter results with the facet rail or query tokens on **Search**.
 > - Inspect a torrent's file tree and copy its magnet link in the detail drawer.
 > - Browse newest discoveries on **Discover** and check pipeline health on **Insights**.
+> - Choose whether to keep pattern searches, or save disk on a small server.
 
 ## 5.1 Search and filter
 <!-- index: Search; facets; query syntax; composition bar -->
@@ -21,6 +22,50 @@ The **Search** screen pairs a query bar with a left-hand facet rail for type, di
 Select any value in the facet rail to include it, or select the minus button beside a count to exclude it. Select **Syntax** beside the search box to view operators such as `res:1080p`, `type:movie` or `ext:mkv`.
 
 `verified:imported` finds torrents that came from another [indexer](glossary.md#indexer)'s database, such as a Magnetico or [bitmagnet](glossary.md#bitmagnet) import. Lodestar shows them by default, but hasn't checked their file lists against the torrent's hash, so `verified:yes` leaves them out (newer than v0.5.1). An alert made with **Show unverified** before this version leaves imports out until you turn **Show unverified** off and on again.
+
+### Keep pattern search on, or turn it off to save disk (newer than v0.5.1)
+
+A pattern search matches part of a name: you put a pattern between slashes, such as `/S0[1-9]E\d+/` for episodes of seasons 1 to 9. **Syntax** lists it as **Names matching a pattern**.
+
+To find the few names a pattern could match, Lodestar keeps a trigram index: the three-character pieces of each torrent's name. Lodestar checks only the names that have the pattern's pieces, so a pattern search stays fast.
+
+The **Trigram index** switch in **Settings → Search & ranking** turns that index on or off. It's on by default. The index costs disk space. In Lodestar's size test on 50,000 made-up torrents, it took about 47 bytes per torrent. The whole search index, for torrent names and file lists, took roughly 1,340 bytes per torrent.
+
+**Recommended:** leave it on. Turn it off only on a small server that is short on disk space, where nobody uses pattern searches.
+
+| Choice | Pattern searches and exports | Other searches | Alerts with a pattern | Disk |
+|---|---|---|---|---|
+| **On** (recommended) | Run, within their 2-second limit | Unchanged | Run as usual | The index keeps the pieces of every name |
+| **Off** | Refused | The same results, in the same order | Mostly wait, then catch up once you turn it back on | Saved on torrents indexed from then on. The space already used comes back only after you rebuild the index |
+
+Apps that use [Torznab](glossary.md#torznab), such as Prowlarr, send words only, never a pattern, so the switch doesn't affect them.
+
+#### Turn the trigram index off
+
+1. Open **Settings → Search & ranking**. Below **Enable search**, open **Advanced**.
+2. Turn **Trigram index** off.
+
+   A warning under it says what changes after the restart. Pattern searches are refused, and alerts that use one wait. Disk is saved only on torrents indexed from then on.
+3. Select **Save changes**.
+
+   **Result:** Lodestar shows **Saved · applies after restart**.
+4. Restart Lodestar. On Unraid, select the **Lodestar** icon on the Docker tab, then **Restart**. With Compose, run `docker compose restart lodestar`. On Windows, see [Restart Lodestar yourself](04-install-on-windows-and-linux.md#restart-lodestar-yourself); on Linux, the service commands in [section 4.5](04-install-on-windows-and-linux.md#45-install-on-linux).
+
+   **Result:** other searches work as before. A pattern search on **Search** shows **Couldn't load torrents**: "Lodestar couldn't run this search. Change the query, then try again." An app that uses Lodestar's API gets a message that names the setting.
+5. Optional: to free the space the index already uses, [rebuild the search index](03-keep-lodestar-safe.md#rebuild-the-search-index). On Unraid, use the image tag you run in place of `0.5.1`. Lodestar must be stopped for it, and search results fill in again while the new index builds.
+
+Your alerts keep their text while the index is off. An alert with a pattern mostly waits until you turn the index back on. Then it catches up on the torrents found in the meantime. You can still create an alert with a pattern while the index is off: Lodestar accepts it, and it waits like the others.
+
+One exception: Lodestar sometimes verifies a torrent that another source told it about. It still checks that one torrent against your patterns, and can alert on it.
+
+#### Turn the trigram index back on
+
+1. In **Settings → Search & ranking**, below **Enable search**, open **Advanced** and turn **Trigram index** on.
+2. Select **Save changes**, then restart Lodestar as in [step 4 above](#turn-the-trigram-index-off).
+
+   **Result:** Lodestar adds the pieces to every torrent it already has, in the background. You don't need to rebuild the index, and search keeps working.
+
+Until that finishes, a pattern search checks every name, so it's slower. It may stop at its 2-second limit and show **Stopped after 2 s** with what matched so far. The more torrents you have, the longer it takes.
 
 ## 5.2 Inspect a torrent
 <!-- index: detail drawer; magnet link; file tree -->
@@ -77,6 +122,7 @@ When the pill says **Stalled**, open **Insights**. A banner there says the crawl
 > - Combine text queries with facet checkboxes or `field:value` tokens on **Search**.
 > - Select any row to inspect its file list and copy a magnet link.
 > - Open **Insights** to check whether the DHT crawler and index are healthy.
+> - Leave **Trigram index** on unless disk is short and nobody uses pattern searches.
 
 <!-- nav:start -->
 ---
