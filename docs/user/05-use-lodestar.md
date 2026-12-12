@@ -38,7 +38,7 @@ The **Trigram index** switch in **Settings → Search & ranking** turns that ind
 | **On** (recommended) | Run, within their 2-second limit | Unchanged | Run as usual | The index keeps the pieces of every name |
 | **Off** | Refused | The same results, in the same order | Mostly wait, then catch up once you turn it back on | Saved on torrents indexed from then on. The space already used comes back only after you rebuild the index |
 
-Apps that use [Torznab](glossary.md#torznab), such as Prowlarr, send words only, never a pattern, so the switch doesn't affect them.
+Lodestar reads the search text from an app that uses [Torznab](glossary.md#torznab), such as Prowlarr, as plain words. Text between slashes is read as words too, never as a pattern, so the switch doesn't affect those apps.
 
 #### Turn the trigram index off
 
