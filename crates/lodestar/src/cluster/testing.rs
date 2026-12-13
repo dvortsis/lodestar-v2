@@ -152,6 +152,8 @@ use crate::worker::session::{Exit, Settings, Tcp, Work, Worker, sleep};
 // binary with no library target, so a test binary there couldn't link the
 // runtime. That folder has no `main.rs` on purpose, so cargo doesn't build
 // it as a test target of its own; don't add one.
+#[path = "../../tests/cluster_gate/gate.rs"]
+mod gate;
 #[path = "../../tests/cluster_chaos/scenarios.rs"]
 mod scenarios;
 
