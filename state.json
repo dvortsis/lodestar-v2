@@ -11932,15 +11932,15 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-13T16:29:48Z",
+    "updated": "2026-12-13T16:56Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-update01-store01-fix",
+        "slice": "X-aud-upgrade-v051",
         "role": "build",
         "agent": "session_01MMjhnCBgiP6J9DjssxFPfC",
-        "doing": "step 0",
-        "since": "2026-12-13T16:29:48Z"
+        "doing": "step 0: fixture and upgrade-path plan",
+        "since": "2026-12-13T16:56Z"
       },
       {
         "slot": 2,
