@@ -112,7 +112,8 @@ struct Window {
 /// Waits until 99% of `torrents` are stored and indexed, and measures
 /// the rate from the 10% mark to there, so the start-up isn't in it.
 async fn timed(pipeline: &Pipeline, serving: &Serving, torrents: u64) -> Window {
-    let deadline = Instant::now() + Duration::from_secs(900);
+    // Scaled to the run: a stall in a smoke fails in a minute, not 15.
+    let deadline = Instant::now() + Duration::from_secs((torrents / 100).clamp(60, 900));
     let mut from = None;
     loop {
         let stored = pipeline.writer_stats().stored.load(Ordering::Relaxed);
@@ -322,10 +323,21 @@ async fn remote(torrents: u64) -> Ingest {
     // The workers' sessions, all at once; a batch refused for now
     // (backpressure) is sent again, as a worker's retry tick does. The
     // pause only paces the resend (standards §2).
+    // A batch refused for longer than RESEND fails the run: backpressure
+    // passes; a permanent refusal is a bug.
+    const RESEND: Duration = Duration::from_secs(30);
     let feeder = tokio::spawn(async move {
         let mut queue: std::collections::VecDeque<_> = batches.into();
+        let mut refused_since: Option<Instant> = None;
         while let Some((w, p)) = queue.pop_front() {
-            if !sink.results(w, p.clone()) {
+            if sink.results(w, p.clone()) {
+                refused_since = None;
+            } else {
+                let since = *refused_since.get_or_insert_with(Instant::now);
+                assert!(
+                    since.elapsed() < RESEND,
+                    "the intake refused every batch for {RESEND:?}"
+                );
                 queue.push_back((w, p));
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
@@ -506,11 +518,12 @@ async fn cluster_ingest_smoke() {
     let off = local(400, false).await;
     let on = local(400, true).await;
     assert!(off.torrents >= 396 && on.torrents >= 396);
+    // The local runs are too short for a rate window: not measured.
     println!(
-        "smoke: remote {:.0}/s, local off {:.0}/s, on {:.0}/s",
+        "smoke: remote {:.0}/s; local off {} and on {} stored (rates not measured)",
         r.per_sec(),
-        off.per_sec(),
-        on.per_sec()
+        off.torrents,
+        on.torrents
     );
 }
 
@@ -538,15 +551,23 @@ async fn coordinator_ingest_budget() {
 }
 
 /// §19.8 single-machine parity: five interleaved pairs of 20,000 torrents
-/// through the built-in worker in one sitting (off, on, off, on, …): with
-/// workers off, and with them on and none joined. The figure is the
-/// median of the five on/off ratios; the runner's gate is at least 95%.
+/// through the built-in worker in one sitting, with workers off and with
+/// them on and none joined. The order alternates (off then on in odd
+/// pairs, on then off in even ones), so an effect of run order doesn't
+/// land on one arm every time. The figure is the median of the five
+/// on/off ratios; the runner's gate is at least 95%.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "a measurement; run in release"]
 async fn single_machine_parity() {
     let mut ratios = Vec::new();
     for pair in 1..=5 {
-        let (off, on) = (local(20_000, false).await, local(20_000, true).await);
+        let (off, on) = if pair % 2 == 1 {
+            let off = local(20_000, false).await;
+            (off, local(20_000, true).await)
+        } else {
+            let on = local(20_000, true).await;
+            (local(20_000, false).await, on)
+        };
         off.covered(20_000);
         on.covered(20_000);
         let (off, on) = (off.per_sec(), on.per_sec());

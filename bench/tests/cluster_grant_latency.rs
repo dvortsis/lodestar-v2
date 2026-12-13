@@ -11,9 +11,10 @@
 //! is each claim's round trip, from the batch leaving the worker to its
 //! answer arriving.
 //!
-//! `grant_latency_smoke` runs in the workspace run and checks only that
-//! claims are answered. The measurement is ignored there: run it in
-//! release, where the budget applies:
+//! Every answer is checked, key by key: each new key granted, each stored
+//! one denied as stored, nothing busy. `grant_latency_smoke` runs in the
+//! workspace run with those checks and no timing assert. The measurement
+//! is ignored there: run it in release, where the budget applies:
 //!
 //! ```text
 //! cargo test --release -p lodestar-bench --test cluster_grant_latency -- --ignored --nocapture
@@ -177,23 +178,36 @@ async fn measure(stored: usize, rounds: usize) -> Vec<Duration> {
                         }
                     })
                     .collect();
+                // What each key should get: new keys (even places) a grant,
+                // stored ones (odd places) a "stored" denial.
+                let asked: Vec<([u8; 20], bool)> = items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| (c.key, i % 2 == 0))
+                    .collect();
                 let sent = Instant::now();
                 let grants = tokio::time::timeout(WAIT, session.claim(items))
                     .await
                     .expect("a claim answered in time")
                     .expect("answered");
                 out.push(sent.elapsed());
-                // A real answer, not a fast refusal: every new key granted,
-                // every stored one denied as stored, nothing busy.
+                // A real answer, key by key, not a fast refusal: in the
+                // order asked, every new key granted, every stored one
+                // denied as stored, nothing busy.
+                assert_eq!(grants.len(), asked.len(), "one answer per key");
                 let (mut granted, mut stored) = (0, 0);
-                for g in &grants {
+                for (g, &(key, new)) in grants.iter().zip(&asked) {
+                    assert_eq!(g.key(), key, "answers in the order asked");
                     match g {
-                        GrantItem::Granted { .. } => granted += 1,
+                        GrantItem::Granted { .. } if new => granted += 1,
                         GrantItem::Denied {
                             reason: DenyReason::Stored,
                             ..
-                        } => stored += 1,
-                        other => panic!("{other:?}"),
+                        } if !new => stored += 1,
+                        other => panic!(
+                            "{} key answered {other:?}",
+                            if new { "a new" } else { "a stored" }
+                        ),
                     }
                 }
                 assert_eq!(
