@@ -11605,6 +11605,13 @@
       "merge": "42e649f9",
       "at": "2026-12-13T04:22Z",
       "by": "duet, on the owner go-ahead"
+    },
+    {
+      "pr": 1443,
+      "slice": "X-aud-snapshot-space",
+      "merge": "811e8ce8",
+      "at": "2026-12-13T04:48:40Z",
+      "by": "duet builder"
     }
   ],
   "active_sessions": {
@@ -11925,15 +11932,11 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-13T04:32Z",
+    "updated": "2026-12-13T04:48:40Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-aud-snapshot-space",
-        "role": "build",
-        "agent": "duet builder",
-        "doing": "#1443 reviewed (fix round done), CI running; handing to the runner if not merged",
-        "since": "2026-12-13T01:05Z"
+        "status": "idle"
       },
       {
         "slot": 2,
@@ -13215,7 +13218,7 @@
     "X-sources-bind-held": "HELD (private, detail sent to the runner by cross-session message only): a related Windows gap in the sources egress; reuse #1425 check, no new unsafe; private brief; fresh Opus security review"
   },
   "builder": {
-    "state": "handing back to the runner on the owner direction of 2026-12-13T02:54Z",
+    "state": "handed back to the runner at 2026-12-13T04:48:40Z; Duet builds paused on the owner's word (2026-12-13T02:54Z)",
     "at": "2026-12-13T04:32Z"
   }
 }
