@@ -11584,6 +11584,27 @@
       "merge": "26c486f2",
       "at": "2026-12-12T23:51Z",
       "by": "duet"
+    },
+    {
+      "pr": 1441,
+      "slice": "X-aud-disk-free",
+      "merge": "9924a23a",
+      "at": "2026-12-13T03:17Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1442,
+      "slice": "X-aud-search-tz",
+      "merge": "cfc49b38",
+      "at": "2026-12-13T03:18Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1425,
+      "slice": "X-vpn-weak-host-check",
+      "merge": "42e649f9",
+      "at": "2026-12-13T04:22Z",
+      "by": "duet, on the owner go-ahead"
     }
   ],
   "active_sessions": {
@@ -11904,39 +11925,27 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-13T01:54Z",
+    "updated": "2026-12-13T04:32Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-vpn-weak-host-check",
-        "role": "build",
-        "agent": "duet builder",
-        "doing": "#1425 reviewed and green; waits on the owner to merge (guard file)",
-        "since": "2026-12-12T12:20Z"
-      },
-      {
-        "slot": 2,
-        "slice": "X-aud-disk-free",
-        "role": "build",
-        "agent": "duet builder",
-        "doing": "#1441 review: retitle and two metrics.md lines",
-        "since": "2026-12-12T23:52Z"
-      },
-      {
-        "slot": 3,
-        "slice": "X-aud-search-tz",
-        "role": "build",
-        "agent": "duet builder",
-        "doing": "#1442 green, in review",
-        "since": "2026-12-12T23:52Z"
-      },
-      {
-        "slot": 4,
         "slice": "X-aud-snapshot-space",
         "role": "build",
         "agent": "duet builder",
-        "doing": "dependency granted (fs4, already locked); finishing",
+        "doing": "#1443 reviewed (fix round done), CI running; handing to the runner if not merged",
         "since": "2026-12-13T01:05Z"
+      },
+      {
+        "slot": 2,
+        "status": "idle"
+      },
+      {
+        "slot": 3,
+        "status": "idle"
+      },
+      {
+        "slot": 4,
+        "status": "idle"
       }
     ]
   },
@@ -13198,6 +13207,15 @@
     "X-dra-companions-nav": "parked by the builder 2026-12-13: hiding the entry costs about +90 B on nine Settings first views, +20 B on Settings find, an e2e default mock and a fixture baseline; cheaper once an answer the shell already reads says whether companions are on (a core API slice)",
     "X-search-day-tz": "core follow-up from X-aud-search-tz: calendar-day filters (discovered:YYYY-MM-DD) are fixed as UTC days at parse; reading them in the user zone needs an API/parser change",
     "X-disk-free-log-and-projection": "from #1441: a debug log event when the free-space read fails (needs a catalogue event), and projection_days (needs a growth-rate method)",
-    "X-free-space-one-reader": "from X-aud-snapshot-space: system/info.rs free_bytes becomes a call to lodestar_store::space::free_bytes; a failure_kind store_no_space_for_snapshot in main.rs; a user-guide line on the snapshot space refusal and the cap of 3"
+    "X-free-space-one-reader": "from X-aud-snapshot-space: system/info.rs free_bytes becomes a call to lodestar_store::space::free_bytes; a failure_kind store_no_space_for_snapshot in main.rs; a user-guide line on the snapshot space refusal and the cap of 3",
+    "X-query-language-tz-doc": "from #1442 review: docs/query-language.md:429 still says the app does not send the zone; clauses.ts:427 comment stale; zone.ts comment on Safari < 15.4 fallback",
+    "X-snapshot-name-canonical": "from #1443 review polish: parse_name accepts leading zeros and .0; require canonical; cap failures silent (a log event later); updater reads bin.dir volume, snapshot on the store volume",
+    "X-vpn-weak-host-followups": "after #1425: glossary vpn_down lists the host-model cause and Settings -> Workers; VPN guide reason row; pipeline.vpn_down log help text; host_model.rs comment; existing Windows tests depend on real machine settings; #1425 decisions file does not record its security review",
+    "X-vpn-bind-win-proof-close": "#1409 (draft) states the opposite claim to #1425: close it or correct its decisions file",
+    "X-sources-bind-held": "HELD (private, detail sent to the runner by cross-session message only): a related Windows gap in the sources egress; reuse #1425 check, no new unsafe; private brief; fresh Opus security review"
+  },
+  "builder": {
+    "state": "handing back to the runner on the owner direction of 2026-12-13T02:54Z",
+    "at": "2026-12-13T04:32Z"
   }
 }
