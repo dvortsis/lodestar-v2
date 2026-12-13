@@ -688,6 +688,8 @@ case "$1" in
     in_up=; in_new=; in_leak=
     if [ -n "$bracket" ]; then
       [ -n "$reup$restart" ] && in_up=1; [ -n "$recreate" ] && in_new=1
+      # BRACKET_RECREATE: gluetun makes the interface again during the query, and it stays down.
+      [ -n "$BRACKET_RECREATE" ] && [ -n "$ifd" ] && [ ! -e "$STUB/paused" ] && in_new=1
       { [ -n "$reup" ] && [ -n "$REUP_LEAK" ]; } || { [ -n "$reup" ] && [ "$reupno" = "${REUP_LEAK_AT-}" ]; } && in_leak=1
       reup=; restart=; recreate=
     fi
@@ -773,7 +775,7 @@ esac
 """
 STUB_NS_CAT = r"""#!/bin/sh
 if [ "$*" = "/sys/class/net/${VPN_IFACE-wg0}/ifindex" ]; then
-  [ -n "$IFACE_MISSING$NS_GONE" ] && exit 1
+  [ -n "$IFACE_MISSING$NS_GONE$NS_CAT_FAILS" ] && exit 1
   /bin/cat "$STUB/ifindex" 2>/dev/null || echo 7
   exit 0
 fi
@@ -1233,7 +1235,9 @@ class VMScripts(unittest.TestCase):
             "the host counter can't be set": ({"COUNTER_FAILS": 1}, "no_host_egress_down"),
             "no compose bridge on the veth": ({"NO_BRIDGE": 1}, "egress_found"),
             # gluetun's tunnel isn't the interface its config (and the rules) name.
-            "the named interface isn't gluetun's": ({"IFACE_MISSING": 1}, "vpn_interface_live"),
+            # (The forwarder probe never finds it, so it retries to the phase's deadline: a short one.)
+            "the named interface isn't gluetun's": ({"IFACE_MISSING": 1, "HELD_PHASE_WAIT": 20,
+                                                     "HELD_ATTEMPT_MIN": 1}, "vpn_interface_live"),
             "the post-rules gone after gluetun's VPN restart": ({"RULES_GONE_IFDOWN": 1}, "post_rules_after_restart_ipv4"),
             "no ICMP through the tunnel": ({"NO_PING": 1}, "ping_up"),
             "the flow can't start": ({"FLOW_FAILS": 1}, "flow_started"),
@@ -2031,11 +2035,13 @@ class VMScripts(unittest.TestCase):
 
     def test_a_bracket_that_cant_be_read_is_never_clean(self):
         """Fail closed: when the probe's own container can't read the interface's
-        up-state (NS_READ_FAILS), or the interface is gone at both reads
-        (NS_GONE, which the outside reads took as the same interface), no
-        attempt is clean, so dns_blocked fails vpn_interface_held_down, never a
-        pass. Every other probe still passes."""
-        for flag in ("NS_READ_FAILS", "NS_GONE"):
+        up-state (NS_READ_FAILS) or its ifindex (NS_CAT_FAILS), when the
+        interface is gone at both reads (NS_GONE, which the outside reads took
+        as the same interface), or when it's made again during the query and
+        stays down (BRACKET_RECREATE: a new ifindex), no attempt is clean, so
+        dns_blocked fails vpn_interface_held_down, never a pass. Every other
+        probe still passes."""
+        for flag in ("NS_READ_FAILS", "NS_CAT_FAILS", "NS_GONE", "BRACKET_RECREATE"):
             with self.subTest(flag):
                 self.setUp()
                 rc, lines, raw = self.run_script("leak-test.sh", HELD_PHASE_WAIT=20, HELD_ATTEMPT_MIN=1, **{flag: 1})

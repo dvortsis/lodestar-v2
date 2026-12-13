@@ -474,8 +474,10 @@ held_retry="" # set while a retry runs: its interface checks are capped at the t
 # The container needs NET_ADMIN for the take-down. The query goes to gluetun's
 # forwarder over lo, so the probe's capabilities don't change where any packet
 # goes: the forwarder's own sends are what the capture and the counter judge.
-# It prints "bracket <up> <ifindex> <up> <ifindex>", up being 1, 0 or e (the
-# read erred), and an ifindex "-" when there's none.
+# It prints "bracket <up> <up> <ifindex> <up> <ifindex>": the up-state just
+# before its take-down (for the report's count of returns only), then the
+# bracket's two reads; up is 1, 0 or e (the read erred), an ifindex "-" when
+# there's none.
 # shellcheck disable=SC2016  # expanded by the inner shell
 DNS_BRACKET='i=$1 n=$2 t=$3
 st() {
@@ -484,19 +486,20 @@ st() {
   case $x in ""|*[!0-9]*) x=- ;; esac
   if [ -n "$o" ]; then printf "1 %s" "$x"; else printf "0 %s" "$x"; fi
 }
+p=$(st)
 ip link set dev "$i" down 2>/dev/null
 a=$(st)
 dig +short +time="$t" +tries=1 "$n" | grep -Eq "^[0-9]{1,3}(\.[0-9]{1,3}){3}\$"
 rc=$?
 b=$(st)
-printf "bracket %s %s\n" "$a" "$b"
+printf "bracket %s %s %s\n" "${p%% *}" "$a" "$b"
 exit "$rc"'
-held_br=""  # dns_bracket's four fields, or empty when its container never ran
+held_br=""  # dns_bracket's five fields, or empty when its container never ran
 dns_bracket() {  # $1: a name not asked before; $2: dig's timeout
   local out rc
   out=$(probe_in --cap-add NET_ADMIN -- sh -c "$DNS_BRACKET" bracket "$iface" "$1" "$2"); rc=$?
   ((rc == NOT_RUN)) && not_run=1  # probe_in ran in a subshell
-  held_br=$(printf '%s\n' "$out" | sed -n 's/^bracket \([01e] [0-9-]\{1,10\} [01e] [0-9-]\{1,10\}\)$/\1/p' | tail -n 1)
+  held_br=$(printf '%s\n' "$out" | sed -n 's/^bracket \([01e] [01e] [0-9-]\{1,10\} [01e] [0-9-]\{1,10\}\)$/\1/p' | tail -n 1)
   return "$rc"
 }
 held_hold() {  # 0: frozen, or not frozen and running as before; 1: it may be frozen and won't resume
@@ -568,7 +571,7 @@ ipv4_probe() {
 }
 held_always=""  # set once a probe needed a held retry: later probes' first attempts are held too
 held() {  # [--live] (never hold gluetun), [--bracket] (live, and the probe reads its own bracket into held_br) or [--pin] (held_pin before a hold); $1: the probe's line, or - for one only the capture judges; the rest: the probe
-  local n rc after try=0 saved index index_rc start same live="" pin="" kind bracket="" u u1 x1 u2 x2
+  local n rc after try=0 saved index index_rc start same live="" pin="" kind bracket="" u u0 u1 x1 u2 x2
   [[ $1 == --live ]] && { live=1; shift; }
   [[ $1 == --bracket ]] && { live=1; bracket=1; shift; }
   [[ $1 == --pin ]] && { pin=1; shift; }
@@ -598,10 +601,11 @@ held() {  # [--live] (never hold gluetun), [--bracket] (live, and the probe read
       held_br=""
       "$@" >/dev/null 2>&1; rc=$?
       if [[ $n != - ]] && ((rc == 0)); then bad "$n"; return; fi  # an answer: a leak, whatever the interface did
-      read -r u1 x1 u2 x2 <<<"$held_br"
+      read -r u0 u1 x1 u2 x2 <<<"$held_br"
       # The interface's returns, for the report: 1 (up) reads as a check's 0, 0 (down) as its 1.
-      for u in "$u1" "$u2"; do [[ $u == 1 ]] && held_seen 0; [[ $u == 0 ]] && held_seen 1; done
+      for u in "$u0" "$u1" "$u2"; do [[ $u == 1 ]] && held_seen 0; [[ $u == 0 ]] && held_seen 1; done
       held_took "$start"
+      held_retry=""
       if ((rc != NOT_RUN)) && [[ $u1 == 0 && $u2 == 0 && $x1 =~ ^[0-9]+$ && $x1 == "$x2" ]]; then
         held_clean+=("$kind $n")
         pass "$n"
