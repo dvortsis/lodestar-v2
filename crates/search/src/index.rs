@@ -1596,13 +1596,16 @@ impl SearchIndex {
         let buckets = self.bucket_terms_ready(snapshot);
         let mut clauses = Vec::new();
         compile::search_file_clauses(node, buckets, &mut clauses);
+        // One for the query: its file clauses (alive until it returns)
+        // and the torrent index's compile.
+        let phrases = compile::PhraseLimits::new();
         let mut sets = compile::FileSets::new();
         // Read before the file searcher is taken, so it holds at least
         // the files these say it does ([`PopView::last_ids`]).
         let files_caught_up = self.files_caught_up();
         let files_searcher = self.files.reader.searcher();
-        for of in &clauses {
-            let key = format!("{of:?}");
+        for (of, negated) in &clauses {
+            let key = compile::file_set_key(of, *negated);
             cancel.check()?;
             // A clause of extensions less rare words: the bad torrents
             // only, read through the words (X-search-files-6).
@@ -1634,7 +1637,7 @@ impl SearchIndex {
                     }
                 }
             }
-            let query = files::compile(of, &self.files.fields);
+            let query = files::compile(of, &self.files.fields, &phrases, *negated);
             // Tests swap in a query that cancels partway (`testing`).
             #[cfg(test)]
             let query = crate::testing::FILE_QUERY
@@ -1677,6 +1680,8 @@ impl SearchIndex {
             regex_deadline,
             regex_shared,
             regex_permits: &self.regex_permits,
+            phrases: &phrases,
+            negated: false,
         };
         // The parser refuses more than `MAX_REGEX_CLAUSES`; a stored node
         // over it isn't trusted, and matches nothing, verifying nothing
@@ -2000,8 +2005,9 @@ impl SearchIndex {
         compile::file_clauses(node, &mut clauses);
         let searcher = self.files.reader.searcher();
         let torrent = self.files.fields.torrent;
-        for of in &clauses {
-            let Some(q) = files::compile(of, &self.files.fields) else {
+        let phrases = compile::PhraseLimits::new();
+        for (of, negated) in &clauses {
+            let Some(q) = files::compile(of, &self.files.fields, &phrases, *negated) else {
                 continue;
             };
             let page = tantivy::query::TermSetQuery::new(
@@ -2888,8 +2894,8 @@ impl Indexer {
                 if files_due {
                     files.writer.delete_term(file_term);
                     if let Some(t) = &t {
-                        for d in files::file_docs(id as u64, &t.tree) {
-                            files.writer.add_document(d.to_document(ff))?;
+                        for d in files::file_documents(id as u64, &t.tree, ff) {
+                            files.writer.add_document(d)?;
                         }
                     }
                 }
@@ -2985,8 +2991,8 @@ impl Indexer {
                 let w = &mut self.files.writer;
                 w.delete_term(Term::from_field_u64(ff.torrent, id as u64));
                 if let Some(t) = &t {
-                    for d in files::file_docs(id as u64, &t.tree) {
-                        w.add_document(d.to_document(&ff))?;
+                    for d in files::file_documents(id as u64, &t.tree, &ff) {
+                        w.add_document(d)?;
                     }
                 }
             }
@@ -3041,10 +3047,8 @@ impl Indexer {
             }
             if id > self.files.last_id {
                 if let Some(t) = &t {
-                    for d in files::file_docs(id as u64, &t.tree) {
-                        self.files
-                            .writer
-                            .add_document(d.to_document(&self.index.files.fields))?;
+                    for d in files::file_documents(id as u64, &t.tree, &self.index.files.fields) {
+                        self.files.writer.add_document(d)?;
                     }
                 }
                 self.files.last_id = id;

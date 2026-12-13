@@ -17,8 +17,9 @@
 //!   optional download later, §11).
 //!
 //! The same function tokenizes queries, so both sides always agree.
-//! Input is untrusted: output is bounded and offsets always land on char
-//! boundaries of the original text.
+//! Input is untrusted: output is bounded, the work is bounded by a
+//! [`Budget`], and offsets always land on char boundaries of the original
+//! text.
 
 use unicode_normalization::char::{canonical_combining_class, compose, is_combining_mark};
 use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
@@ -28,6 +29,81 @@ pub const MAX_TOKEN_BYTES: usize = 64;
 /// Words longer than this (in chars) aren't split into parts: they're
 /// hashes or junk, and their parts would only bloat the index.
 const MAX_SPLIT_CHARS: usize = 24;
+
+/// Work units a char costs when it folds as it is (ASCII, CJK). A unit is
+/// about the same time whatever the text (measured, X-sec-S2-01-10).
+const FAST_CHAR: usize = 1;
+/// Work units a char costs when it takes the composing or decomposing
+/// path.
+const SLOW_CHAR: usize = 8;
+/// Work units each normalized char costs.
+const NORMALIZED_CHAR: usize = 1;
+/// Work units each decomposed char past one per char read costs on top,
+/// whether it's kept or, as a combining mark, dropped.
+const EXPANDED_CHAR: usize = 7;
+
+/// What normalizing `read` chars costs on the `slow` path or not, when
+/// they decompose into `decomposed` chars and `made` normalized chars are
+/// kept.
+const fn units(read: usize, decomposed: usize, made: usize, slow: bool) -> usize {
+    let per = if slow { SLOW_CHAR } else { FAST_CHAR };
+    read * per + made * NORMALIZED_CHAR + decomposed.saturating_sub(read) * EXPANDED_CHAR
+}
+
+/// The longest text any parser hands the tokenizer, in bytes: a decoded
+/// torrent name (`lodestar_pipeline::wire::results::MAX_NAME`). Paths,
+/// titles and queries are shorter.
+pub const MAX_TEXT_BYTES: usize = 16 << 10;
+/// The most work units one byte of text can cost, whatever the char:
+/// `every_char_fits_the_text_budget` checks it against every char.
+const MAX_UNITS_PER_BYTE: usize = 49;
+/// The work one text may take ([`tokenize_into`], [`tokenize`],
+/// [`NameTokenizer`]): enough for every text up to [`MAX_TEXT_BYTES`],
+/// so their tokens never depend on it.
+pub const MAX_TEXT_WORK: usize = MAX_TEXT_BYTES * MAX_UNITS_PER_BYTE;
+
+/// How much tokenizing work may still be done, in units: each char read
+/// and each normalized char costs some. Once it runs out, normalizing
+/// stops at a char boundary, and the text is tokenized as far as it got:
+/// its tokens are a prefix of the whole text's. Within the budget, the
+/// tokens are exactly what an unlimited tokenizer makes.
+///
+/// One budget can be shared across many texts ([`tokenize_budgeted`]),
+/// which bounds the work for all of them together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Budget {
+    left: usize,
+}
+
+impl Budget {
+    pub const fn new(units: usize) -> Self {
+        Self { left: units }
+    }
+
+    /// The units left.
+    pub const fn left(&self) -> usize {
+        self.left
+    }
+
+    pub const fn is_spent(&self) -> bool {
+        self.left == 0
+    }
+
+    /// Takes `n` units if there are that many; otherwise empties the
+    /// budget and returns `false`.
+    pub fn take(&mut self, n: usize) -> bool {
+        match self.left.checked_sub(n) {
+            Some(left) => {
+                self.left = left;
+                true
+            }
+            None => {
+                self.left = 0;
+                false
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokKind {
@@ -129,18 +205,53 @@ fn expand(c: char) -> Option<&'static str> {
     })
 }
 
-fn normalize(text: &str) -> Vec<NChar> {
+/// The longest prefix of `text`, cut at a char boundary, that is at most
+/// `bytes` long.
+fn prefix(text: &str, bytes: usize) -> &str {
+    if text.len() <= bytes {
+        return text;
+    }
+    let mut end = bytes;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// `text`'s normalized chars, as far as `budget` reaches (a char, or a
+/// composing run, is either normalized whole or not at all), and whether
+/// that's the whole text.
+fn normalize(text: &str, budget: &mut Budget) -> (Vec<NChar>, bool) {
+    // Every char costs at least one unit and is at most four bytes, so
+    // nothing past this prefix can be reached.
+    let whole = text.len();
+    let text = prefix(text, budget.left().saturating_mul(4));
+    let cut = text.len() < whole;
     let mut out = Vec::with_capacity(text.len());
     // Composed text (nearly every name) skips the composing pass: ASCII at
     // once, the rest after a quick NFC check.
+    let ascii_work = text.len().saturating_mul(units(1, 1, 1, false));
+    if text.is_ascii() && budget.left() >= ascii_work {
+        // Each ASCII char folds to itself: the same work as char by char.
+        budget.take(ascii_work);
+        for (from, ch) in text.char_indices() {
+            fold(ch, from, from + 1, &mut out);
+        }
+        return (out, !cut);
+    }
     if text.is_ascii()
         || (is_nfc_quick(text.chars()) == IsNormalized::Yes
             && !text.chars().any(is_half_width_kana))
     {
         for (from, ch) in text.char_indices() {
-            fold(ch, from, from + ch.len_utf8(), &mut out);
+            let before = out.len();
+            let (decomposed, slow) = fold(ch, from, from + ch.len_utf8(), &mut out);
+            if !budget.take(units(1, decomposed, out.len() - before, slow)) {
+                out.truncate(before);
+                return (out, false);
+            }
         }
-        return out;
+        return (out, !cut);
     }
     // Composed before classifying (SEARCH-04): a name stored decomposed
     // (macOS file names often are) must give the same chars as the
@@ -152,7 +263,9 @@ fn normalize(text: &str) -> Vec<NChar> {
     let mut last = None;
     for (from, ch) in text.char_indices() {
         if !last.is_some_and(|prev| attaches(prev, ch)) && !run.is_empty() {
-            compose_run(&run, start, from, &mut out);
+            if !compose_run_within(&run, start, from, &mut out, budget) {
+                return (out, false);
+            }
             run.clear();
         }
         if run.is_empty() {
@@ -161,10 +274,30 @@ fn normalize(text: &str) -> Vec<NChar> {
         run.push(ch);
         last = Some(ch);
     }
-    if !run.is_empty() {
-        compose_run(&run, start, text.len(), &mut out);
+    let done = run.is_empty() || compose_run_within(&run, start, text.len(), &mut out, budget);
+    (out, done && !cut)
+}
+
+/// [`compose_run`] if `budget` pays for it, returning whether it did.
+fn compose_run_within(
+    run: &str,
+    from: usize,
+    to: usize,
+    out: &mut Vec<NChar>,
+    budget: &mut Budget,
+) -> bool {
+    let read = run.chars().count();
+    if !budget.take(units(read, 0, 0, true)) {
+        return false;
     }
-    out
+    let before = out.len();
+    let decomposed = compose_run(run, from, to, out);
+    let made = out.len() - before;
+    if !budget.take(units(read, decomposed, made, true) - units(read, 0, 0, true)) {
+        out.truncate(before);
+        return false;
+    }
+    true
 }
 
 /// Half-width katakana and its voiced marks: compatibility forms that
@@ -195,16 +328,19 @@ fn attaches(prev: char, ch: char) -> bool {
 /// Composes `run` (bytes `from..to` of the text) and folds what it gives.
 /// Half-width katakana takes the compatibility composition, so `ｶﾞ` is
 /// `ガ` rather than `カ` with its mark dropped.
-fn compose_run(run: &str, from: usize, to: usize, out: &mut Vec<NChar>) {
+/// Returns how many chars [`fold`] decomposed them into.
+fn compose_run(run: &str, from: usize, to: usize, out: &mut Vec<NChar>) -> usize {
     if run.chars().any(is_half_width_kana) {
-        run.nfkc().for_each(|c| fold(c, from, to, out));
+        run.nfkc().map(|c| fold(c, from, to, out).0).sum()
     } else {
-        run.nfc().for_each(|c| fold(c, from, to, out));
+        run.nfc().map(|c| fold(c, from, to, out).0).sum()
     }
 }
 
-/// Folds one char that came from bytes `from..to` of the text.
-fn fold(ch: char, from: usize, to: usize, out: &mut Vec<NChar>) {
+/// Folds one char that came from bytes `from..to` of the text, and
+/// returns how many chars it decomposed into, the combining marks it
+/// dropped included, and whether it took the decomposing path.
+fn fold(ch: char, from: usize, to: usize, out: &mut Vec<NChar>) -> (usize, bool) {
     let mut push = |c: char| {
         out.push(NChar {
             c,
@@ -215,14 +351,16 @@ fn fold(ch: char, from: usize, to: usize, out: &mut Vec<NChar>) {
     };
     if let Some(s) = expand(ch) {
         s.chars().for_each(&mut push);
-        return;
+        return (s.chars().count(), true);
     }
     // NFKD would split Hangul syllables into jamo; CJK needs no folding.
     if ch.is_ascii() || is_cjk(ch) {
         push(ch);
-        return;
+        return (1, false);
     }
+    let mut decomposed = 0;
     for c in std::iter::once(ch).nfkd() {
+        decomposed += 1;
         if !is_combining_mark(c) {
             match expand(c) {
                 Some(s) => s.chars().for_each(&mut push),
@@ -230,6 +368,7 @@ fn fold(ch: char, from: usize, to: usize, out: &mut Vec<NChar>) {
             }
         }
     }
+    (decomposed, true)
 }
 
 /// A run of letters and digits, or of CJK chars.
@@ -295,9 +434,79 @@ fn joins(a: &[NChar], sep: char, b: &[NChar]) -> bool {
 
 /// Appends the tokens of `text` to `out`, numbering positions from
 /// `position`, and returns the next free position. Stops after `max`
-/// tokens in total in `out`.
+/// tokens in total in `out`, or when the text's [`MAX_TEXT_WORK`] runs
+/// out.
 pub fn tokenize_into(text: &str, position: usize, out: &mut Vec<Tok>, max: usize) -> usize {
-    let chars = normalize(text);
+    tokenize_budgeted(text, position, out, max, &mut Budget::new(MAX_TEXT_WORK))
+}
+
+/// At least the work normalizing `text` takes when it's tokenized, or
+/// `at_most` if that's less (it stops counting there), and never more
+/// than [`MAX_TEXT_WORK`], which bounds it anyway. Cheap to work out, for
+/// a budget shared by texts that are tokenized elsewhere (the file
+/// index's fields, in Tantivy's writer).
+pub fn normalizing_work(text: &str, at_most: usize) -> usize {
+    let at_most = at_most.min(MAX_TEXT_WORK);
+    if text.is_ascii() {
+        return text
+            .len()
+            .saturating_mul(units(1, 1, 1, false))
+            .min(at_most);
+    }
+    // As in `normalize`: only composed text folds ASCII and CJK as it is.
+    let composed =
+        is_nfc_quick(text.chars()) == IsNormalized::Yes && !text.chars().any(is_half_width_kana);
+    let mut work = 0;
+    for c in text.chars() {
+        work += if composed && (c.is_ascii() || is_cjk(c)) {
+            units(1, 1, 1, false)
+        } else {
+            let mut n = 0;
+            unicode_normalization::char::decompose_compatible(c, |_| n += 1);
+            let n = n.max(expand(c).map_or(0, |s| s.chars().count()));
+            // A decomposed char can expand again, to at most two.
+            units(1, n, 2 * n, true)
+        };
+        if work >= at_most {
+            return at_most;
+        }
+    }
+    work
+}
+
+/// [`tokenize_into`] that also spends `budget`, so one budget bounds the
+/// work for many texts. The text's own [`MAX_TEXT_WORK`] still applies.
+pub fn tokenize_budgeted(
+    text: &str,
+    position: usize,
+    out: &mut Vec<Tok>,
+    max: usize,
+    budget: &mut Budget,
+) -> usize {
+    let mut own = Budget::new(budget.left().min(MAX_TEXT_WORK));
+    let start = own.left();
+    let next = tokenize_within(text, position, out, max, &mut own);
+    budget.left -= start - own.left();
+    next
+}
+
+fn tokenize_within(
+    text: &str,
+    position: usize,
+    out: &mut Vec<Tok>,
+    max: usize,
+    budget: &mut Budget,
+) -> usize {
+    let (mut chars, whole) = normalize(text, budget);
+    if !whole {
+        // Cut short: its last word may be cut too, and would give other
+        // tokens than the whole word. What's left ends at a separator.
+        let end = chars
+            .iter()
+            .rposition(|n| n.class == Class::Sep)
+            .map_or(0, |i| i + 1);
+        chars.truncate(end);
+    }
     let mut atoms = Vec::new();
     let mut i = 0;
     while i < chars.len() {
@@ -626,5 +835,129 @@ mod tests {
         }
         let toks = tokenize(s);
         assert_eq!(&s[toks[0].from..toks[0].to], "Amélie");
+    }
+
+    /// The units tokenizing `text` takes, and its tokens, with `budget`.
+    fn spend(text: &str, budget: usize) -> (usize, Vec<Tok>) {
+        let mut b = Budget::new(budget);
+        let mut out = Vec::new();
+        tokenize_within(text, 0, &mut out, MAX_NAME_TOKENS, &mut b);
+        (budget - b.left(), out)
+    }
+
+    /// Each char's normalizing work, whichever path it takes, is within
+    /// [`MAX_UNITS_PER_BYTE`] of its bytes, so every text up to
+    /// [`MAX_TEXT_BYTES`] fits [`MAX_TEXT_WORK`] and its tokens never
+    /// depend on it: a text of that length made of the char that costs
+    /// the most still keeps its last word.
+    #[test]
+    fn every_char_fits_the_text_budget() {
+        let mut most = 0.0f64;
+        let mut at = 'a';
+        for c in (0..=0x10FFFF).filter_map(char::from_u32) {
+            let mut b = Budget::new(usize::MAX);
+            let mut buf = [0; 4];
+            let text = c.encode_utf8(&mut buf);
+            let _ = normalize(text, &mut b);
+            let spent = usize::MAX - b.left();
+            assert!(spent <= normalizing_work(text, usize::MAX), "{c:?}");
+            let per = spent as f64 / c.len_utf8() as f64;
+            assert!(per <= MAX_UNITS_PER_BYTE as f64, "{c:?}: {per}");
+            if per > most {
+                (most, at) = (per, c);
+            }
+        }
+        assert!(
+            most > (MAX_UNITS_PER_BYTE - 1) as f64,
+            "no tighter bound: {most}"
+        );
+        assert_eq!(MAX_TEXT_WORK, MAX_TEXT_BYTES * MAX_UNITS_PER_BYTE);
+        for fill in [at.to_string(), format!("{at} ")] {
+            let word = " lastword";
+            let mut text = fill.repeat((MAX_TEXT_BYTES - word.len()) / fill.len());
+            text.push_str(word);
+            assert!(text.len() <= MAX_TEXT_BYTES);
+            let toks = tokenize(&text);
+            assert_eq!(toks.last().map(|t| t.text.as_str()), Some("lastword"));
+        }
+    }
+
+    /// A text tokenized within a budget gives a prefix of its tokens, and
+    /// all of them once the budget covers its whole work.
+    #[test]
+    fn budgeted_tokens_match_unbudgeted_within_budget() {
+        for text in [
+            "Show.Name.S01E02.1080p.WEB-DL.DD+5.1.x265-GROUP",
+            "千と千尋の神隠し 한국어 Drama",
+            "ｶﾞﾝﾀﾞﾑ e\u{301}te\u{301} Straße Ærø",
+            "ﬁle №5 ① ㍻ Ⅻ ¼ x\u{301}\u{301}",
+        ] {
+            let (whole, all) = spend(text, MAX_TEXT_WORK);
+            assert!(whole < MAX_TEXT_WORK);
+            assert_eq!(spend(text, whole), (whole, all.clone()), "{text}");
+            for budget in 0..whole {
+                let (spent, some) = spend(text, budget);
+                assert!(spent <= budget, "{text} at {budget}");
+                assert!(all.starts_with(&some), "{text} at {budget}: {some:?}");
+                for t in &some {
+                    assert!(text.is_char_boundary(t.from) && text.is_char_boundary(t.to));
+                }
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn any_text_within_budget_is_tokenized_whole(
+            text in "\\PC{0,60}",
+            cut in 0usize..400,
+        ) {
+            let (whole, all) = spend(&text, MAX_TEXT_WORK);
+            proptest::prop_assert!(whole <= text.len() * MAX_UNITS_PER_BYTE);
+            proptest::prop_assert!(whole <= normalizing_work(&text, usize::MAX));
+            let (spent, some) = spend(&text, cut);
+            proptest::prop_assert!(spent <= cut);
+            proptest::prop_assert!(all.starts_with(&some));
+            if cut >= whole {
+                proptest::prop_assert_eq!(some, all);
+            }
+        }
+    }
+
+    /// One budget spends across texts: what the first takes, the second
+    /// doesn't get.
+    #[test]
+    fn budget_spends_across_texts() {
+        let (first, _) = spend("alpha beta", MAX_TEXT_WORK);
+        let mut b = Budget::new(first);
+        let mut out = Vec::new();
+        tokenize_budgeted("alpha beta", 0, &mut out, 100, &mut b);
+        assert!(b.is_spent());
+        tokenize_budgeted("gamma", 2, &mut out, 100, &mut b);
+        let texts: Vec<_> = out.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(texts, ["alpha", "beta"]);
+    }
+
+    /// One text's work is bounded whatever its length and chars: what it
+    /// reads and makes stays within [`MAX_TEXT_WORK`], however much more
+    /// the text holds.
+    #[test]
+    fn text_work_is_bounded() {
+        let every: String = (0..=0x10FFFF).filter_map(char::from_u32).collect();
+        let blank = "-.".repeat(MAX_TEXT_WORK);
+        for text in [every.clone(), every.repeat(2), blank] {
+            let mut b = Budget::new(MAX_TEXT_WORK);
+            let (made, whole) = normalize(&text, &mut b);
+            assert!(!whole);
+            // Each normalized char and each char read costs at least one
+            // unit, and a char is at most four bytes.
+            assert!(made.len() <= MAX_TEXT_WORK);
+            let read = made.last().map_or(0, |n| n.to);
+            assert!(read <= 4 * MAX_TEXT_WORK);
+            assert!(read < text.len(), "stops short of the end");
+            let mut out = Vec::new();
+            tokenize_into(&text, 0, &mut out, usize::MAX);
+            assert!(out.iter().all(|t| t.to <= read));
+        }
     }
 }

@@ -41,7 +41,9 @@ use tantivy::{
     TantivyDocument, Term,
 };
 
-use crate::compile::{ABSENT, folded_word, parts_query, units, word_query};
+use crate::compile::{
+    ABSENT, PhraseLimits, folded_word, near_units, parts_query, units, word_query,
+};
 use crate::doc::extension;
 use crate::prefix::PrefixQuery;
 use crate::query::{Node, NumField, TextField};
@@ -150,6 +152,41 @@ pub struct FileDoc {
     /// From the extension; [`Category::Other`] without one.
     pub category: Category,
     pub pieces_root: Option<[u8; 32]>,
+}
+
+/// The normalizing work one torrent's file names and folders may take
+/// ([`tokenizer::normalizing_work`]): about 32 MiB of ASCII names and
+/// folders, 14 MiB of Cyrillic or 69 MiB of Japanese (measured,
+/// X-sec-S2-01-10). Past it, a file's document keeps its other fields
+/// without the name or folder words the budget didn't reach.
+pub const MAX_FILES_WORK: usize = 64 << 20;
+
+/// The documents of the files of `torrent` that smart coverage indexes
+/// ([`file_docs`]), their names and folders within one
+/// [`MAX_FILES_WORK`].
+pub fn file_documents(torrent: u64, tree: &FileTree, f: &FileFields) -> Vec<TantivyDocument> {
+    let mut docs = file_docs(torrent, tree);
+    within(&mut docs, &mut tokenizer::Budget::new(MAX_FILES_WORK));
+    docs.iter().map(|d| d.to_document(f)).collect()
+}
+
+/// Keeps `docs`' names and folders, in file order, while `budget` pays
+/// for their normalizing work, and empties the rest: those files are
+/// indexed without their name or folder words.
+fn within(docs: &mut [FileDoc], budget: &mut tokenizer::Budget) {
+    for d in docs {
+        for text in std::iter::once(&mut d.name).chain(d.dirs.iter_mut()) {
+            // Counting stops past what's left, and once nothing is.
+            let fits = !budget.is_spent()
+                && budget.take(tokenizer::normalizing_work(
+                    text,
+                    budget.left().saturating_add(1),
+                ));
+            if !fits {
+                text.clear();
+            }
+        }
+    }
 }
 
 impl FileDoc {
@@ -452,8 +489,17 @@ fn any_of(targets: Vec<(Field, bool)>, build: impl Fn(Field, bool) -> Q) -> Q {
 /// clause that constrains nothing. A clause the torrent index answers
 /// ([`crate::compile::file_exts`]) comes back as [`TorrentLevel`]: its
 /// matched files are still read here, but its torrents aren't.
-pub fn compile(node: &Node, f: &FileFields) -> Option<Q> {
-    let q = compile_node(node, f)?;
+///
+/// `phrases` is the query's: its file clauses and the torrent index's
+/// compile share it. `negated`: the clause sits under an odd number of
+/// negations.
+pub(crate) fn compile(
+    node: &Node,
+    f: &FileFields,
+    phrases: &PhraseLimits,
+    negated: bool,
+) -> Option<Q> {
+    let q = compile_within(node, f, phrases, negated)?;
     Some(match crate::compile::file_exts(node) {
         Some(_) => Box::new(TorrentLevel(q)),
         None => q,
@@ -480,6 +526,12 @@ impl Query for TorrentLevel {
 }
 
 fn compile_node(node: &Node, f: &FileFields) -> Option<Q> {
+    compile_within(node, f, &PhraseLimits::new(), false)
+}
+
+/// [`compile_node`] within one query's [`PhraseLimits`], `negated` under
+/// an odd number of negations.
+fn compile_within(node: &Node, f: &FileFields, phrases: &PhraseLimits, negated: bool) -> Option<Q> {
     Some(match node {
         Node::All => Box::new(AllQuery),
         Node::And { of } => {
@@ -487,12 +539,12 @@ fn compile_node(node: &Node, f: &FileFields) -> Option<Q> {
             for n in of {
                 match n {
                     Node::Not { of } => {
-                        if let Some(q) = compile_node(of, f) {
+                        if let Some(q) = compile_within(of, f, phrases, !negated) {
                             clauses.push((Occur::MustNot, q));
                         }
                     }
                     n => {
-                        if let Some(q) = compile_node(n, f) {
+                        if let Some(q) = compile_within(n, f, phrases, negated) {
                             clauses.push((Occur::Must, q));
                         }
                     }
@@ -506,7 +558,7 @@ fn compile_node(node: &Node, f: &FileFields) -> Option<Q> {
         Node::Or { of } => {
             let clauses: Vec<(Occur, Q)> = of
                 .iter()
-                .filter_map(|n| compile_node(n, f))
+                .filter_map(|n| compile_within(n, f, phrases, negated))
                 .map(|q| (Occur::Should, q))
                 .collect();
             if clauses.is_empty() {
@@ -515,14 +567,16 @@ fn compile_node(node: &Node, f: &FileFields) -> Option<Q> {
             Box::new(BooleanQuery::new(clauses))
         }
         Node::Not { of } => {
-            let q = compile_node(of, f)?;
+            let q = compile_within(of, f, phrases, !negated)?;
             Box::new(BooleanQuery::new(vec![
                 (Occur::Must, Box::new(AllQuery) as Q),
                 (Occur::MustNot, q),
             ]))
         }
         Node::Word { field, word } => {
-            let toks = tokenizer::tokenize(word);
+            let Some(toks) = phrases.word(word, tokenizer::tokenize(word), negated) else {
+                return Some(Box::new(EmptyQuery));
+            };
             if toks.is_empty() {
                 return None;
             }
@@ -531,7 +585,11 @@ fn compile_node(node: &Node, f: &FileFields) -> Option<Q> {
             })
         }
         Node::Phrase { field, text } => {
-            let parts = units(&tokenizer::tokenize(text));
+            let Some(parts) =
+                phrases.parts(text.as_ptr(), units(&tokenizer::tokenize(text)), negated)
+            else {
+                return Some(Box::new(EmptyQuery));
+            };
             if parts.is_empty() {
                 return None;
             }
@@ -540,13 +598,10 @@ fn compile_node(node: &Node, f: &FileFields) -> Option<Q> {
             })
         }
         Node::Near { field, words, slop } => {
-            let mut parts = Vec::new();
-            let mut next = 0;
-            for w in words {
-                let mut toks = Vec::new();
-                next = tokenizer::tokenize_into(w, next, &mut toks, 512);
-                parts.extend(units(&toks));
-            }
+            let Some(parts) = phrases.parts(words.as_ptr().cast(), near_units(words), negated)
+            else {
+                return Some(Box::new(EmptyQuery));
+            };
             if parts.is_empty() {
                 return None;
             }
@@ -2397,6 +2452,23 @@ fn bad_torrents_at(
     if f.torrent == ABSENT || f.ext == ABSENT {
         return Ok(None);
     }
+    // Words that compiling would cut short (one over the phrase limit, or
+    // all of them over the query's) take the whole clause's path, where
+    // they compile with the query's other phrases. Here they compile
+    // whole.
+    let positions: Vec<usize> = neg
+        .words
+        .iter()
+        .filter_map(crate::compile::phrase_units)
+        .filter(|&n| n > 1)
+        .collect();
+    if positions
+        .iter()
+        .any(|&n| n > crate::query::MAX_PHRASE_POSITIONS)
+        || positions.iter().sum::<usize>() > crate::query::MAX_QUERY_PHRASE_POSITIONS
+    {
+        return Ok(None);
+    }
     let ext = Node::Ext {
         any: neg.exts.clone(),
     };
@@ -2810,6 +2882,83 @@ mod tests {
             Some(&[7u8; 32][..])
         );
         assert!(docs[1].to_document(&f).get_first(f.pieces_root).is_none());
+    }
+
+    /// Within the budget, a torrent's files index as [`file_docs`] gives
+    /// them, every name and folder whole.
+    #[test]
+    fn file_docs_index_as_before() {
+        let (_, f) = schema();
+        let nfd: String = unicode_normalization::UnicodeNormalization::nfd("ガンダム").collect();
+        let odd = format!("Amélie Straße/{nfd} e\u{301}te.srt");
+        let long = format!("{}/{}.bin", "x".repeat(300), "a b ".repeat(600));
+        let t = tree(&[
+            (
+                "Show S01/Show.S01E02.1080p.WEB-DL.DD+5.1.x265-GROUP.mkv",
+                1 << 30,
+                FileAttrs::empty(),
+            ),
+            (
+                "千と千尋の神隠し/한국어 Drama ｶﾞﾝﾀﾞﾑ.mp4",
+                1 << 30,
+                FileAttrs::empty(),
+            ),
+            (&odd, 1 << 30, FileAttrs::empty()),
+            (&long, 1 << 30, FileAttrs::empty()),
+        ]);
+        let docs = file_docs(1, &t);
+        let mut kept = docs.clone();
+        within(&mut kept, &mut tokenizer::Budget::new(MAX_FILES_WORK));
+        assert_eq!(kept, docs);
+        let want: Vec<_> = docs.iter().map(|d| d.to_document(&f)).collect();
+        assert_eq!(file_documents(1, &t, &f), want);
+    }
+
+    /// A torrent's file names and folders are indexed within one budget,
+    /// however many files and however long their names: past it, files
+    /// keep their other fields.
+    #[test]
+    fn a_torrents_file_work_is_bounded() {
+        let mut files: Vec<String> = (0..100).map(|i| format!("d{i}/file{i}.mkv")).collect();
+        files.push("last/last.file.mkv".into());
+        let refs: Vec<(&str, u64, FileAttrs)> = files
+            .iter()
+            .map(|p| (p.as_str(), 1u64 << 30, FileAttrs::empty()))
+            .collect();
+        let docs = file_docs(7, &tree(&refs));
+        for budget in [0, 100, 1_000] {
+            let mut some = docs.clone();
+            let mut b = tokenizer::Budget::new(budget);
+            within(&mut some, &mut b);
+            assert!(b.is_spent(), "{budget}");
+            assert_eq!(some.len(), docs.len());
+            let last = some.last().unwrap();
+            assert!(last.name.is_empty() && last.dirs.iter().all(String::is_empty));
+            assert_eq!(last.ext.as_deref(), Some("mkv"));
+            assert_eq!((last.torrent, last.size), (7, 1 << 30));
+        }
+    }
+
+    /// A torrent's file documents come within its files budget: past
+    /// about 32 MiB of ASCII names, later files have no name.
+    #[test]
+    fn file_documents_are_within_the_torrents_budget() {
+        use tantivy::schema::document::Value;
+        let (_, f) = schema();
+        let name = "a".repeat(4000);
+        let n = MAX_FILES_WORK / (2 * name.len()) + 10;
+        let paths: Vec<String> = (0..n).map(|i| format!("{i}{name}.mkv")).collect();
+        let refs: Vec<(&str, u64, FileAttrs)> = paths
+            .iter()
+            .map(|p| (p.as_str(), 1u64 << 30, FileAttrs::empty()))
+            .collect();
+        let docs = file_documents(3, &tree(&refs), &f);
+        assert_eq!(docs.len(), n);
+        let name_of =
+            |d: &TantivyDocument| d.get_first(f.name).and_then(|v| v.as_str()).map(str::len);
+        assert_eq!(name_of(&docs[0]), Some(paths[0].len()));
+        assert_eq!(name_of(docs.last().unwrap()), Some(0));
+        assert!(docs.last().unwrap().get_first(f.ext).is_some());
     }
 
     #[test]
@@ -3337,12 +3486,12 @@ mod scan_tests {
             lo,
             hi,
         };
-        let q = compile(&range(Some(5), None), &f).unwrap();
+        let q = compile(&range(Some(5), None), &f, &PhraseLimits::new(), false).unwrap();
         let r = q.downcast_ref::<SizeRange>().expect("a SizeRange");
         assert_eq!(r.range, 5..=u64::MAX);
-        let q = compile(&range(None, Some(9)), &f).unwrap();
+        let q = compile(&range(None, Some(9)), &f, &PhraseLimits::new(), false).unwrap();
         assert_eq!(q.downcast_ref::<SizeRange>().unwrap().range, 0..=9);
-        let q = compile(&range(Some(9), Some(5)), &f).unwrap();
+        let q = compile(&range(Some(9), Some(5)), &f, &PhraseLimits::new(), false).unwrap();
         assert!(q.downcast_ref::<EmptyQuery>().is_some());
     }
 
@@ -4012,7 +4161,7 @@ mod bucket_props {
                 .map(|(id, _)| id)
                 .collect();
             let node = Node::Range { field: NumField::Size, lo, hi };
-            let q = compile(&node, &f).unwrap();
+            let q = compile(&node, &f, &PhraseLimits::new(), false).unwrap();
             let scan = SizeRange { field: f.size, bucket: ABSENT, range: r.clone() };
             let nested = |q: Q| -> Q {
                 Box::new(BooleanQuery::new(vec![
@@ -4050,7 +4199,7 @@ mod bucket_props {
                 .collect();
             let ext = Node::Ext { any: vec!["bin".into()] };
             let and = Node::And { of: vec![ext.clone(), node.clone()] };
-            let compiled = compile(&and, &f).unwrap();
+            let compiled = compile(&and, &f, &PhraseLimits::new(), false).unwrap();
             // An empty range compiles to nothing to check.
             prop_assert_eq!(
                 compiled.downcast_ref::<SizeChecked>().is_some(),
@@ -4138,7 +4287,7 @@ mod bucket_props {
                     "matched files, ratio {}", ratio
                 );
             }
-            let not = compile(&Node::Not { of: Box::new(node) }, &f).unwrap();
+            let not = compile(&Node::Not { of: Box::new(node) }, &f, &PhraseLimits::new(), false).unwrap();
             prop_assert_eq!(&ids(&searcher, not.as_ref(), piece_docs), &outside, "negated");
         }
     }
@@ -4374,7 +4523,7 @@ mod bucket_props {
         let ext = Node::Ext {
             any: vec!["bin".into()],
         };
-        let q = compile(&ext, &f).unwrap();
+        let q = compile(&ext, &f, &PhraseLimits::new(), false).unwrap();
         assert!(q.downcast_ref::<TorrentLevel>().is_some());
         let cache = FileSetCache::default();
         let set = torrent_ids(
@@ -4398,7 +4547,7 @@ mod bucket_props {
                 },
             ],
         };
-        let q = compile(&and, &f).unwrap();
+        let q = compile(&and, &f, &PhraseLimits::new(), false).unwrap();
         assert!(q.downcast_ref::<TorrentLevel>().is_none());
         assert_eq!(ids(&searcher, q.as_ref(), PIECE_DOCS), vec![1]);
     }
@@ -4671,7 +4820,7 @@ mod negated_props {
             let mut of = vec![Node::Ext { any: neg.exts.clone() }];
             of.extend(words.into_iter().map(|w| Node::Not { of: Box::new(w) }));
             let whole = Node::And { of };
-            let q = compile(&whole, &f).unwrap();
+            let q = compile(&whole, &f, &PhraseLimits::new(), false).unwrap();
             let found = torrent_ids(&searcher, q.as_ref(), "whole", &FileSetCache::default(), &crate::CancelToken::new())
                 .unwrap()
                 .to_vec();

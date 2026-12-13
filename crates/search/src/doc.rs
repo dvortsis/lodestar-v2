@@ -11,11 +11,16 @@ use tantivy::tokenizer::PreTokenizedString;
 use crate::population::Generations;
 use crate::query::{Network, TagKey, Verified};
 use crate::schema::Fields;
-use crate::tokenizer::{self, MAX_NAME_TOKENS};
+use crate::tokenizer::{self, MAX_NAME_TOKENS, Tok};
 
 /// Path tokens per torrent. Huge packs keep their first files' paths; the
 /// file index (M3) covers the rest.
 pub const MAX_PATH_TOKENS: usize = 20_000;
+/// The tokenizing work one torrent's paths may take, for its `path` and
+/// `text` fields together ([`tokenizer::Budget`]): about 8 MiB of ASCII
+/// paths, far past the point where [`MAX_PATH_TOKENS`] stops a torrent of
+/// typical ones.
+pub const MAX_PATHS_WORK: usize = 16 << 20;
 const MAX_EXT_BYTES: usize = 10;
 /// Distinct extensions indexed per torrent: the first this many, in file
 /// order. A torrent's files can each have their own. `ext:` and a lone
@@ -470,11 +475,13 @@ impl TorrentDoc {
             d.add_bytes(f.hash, &h.0);
         }
         d.add_text(f.name, &self.name);
-        d.add_pre_tokenized_text(f.path, paths_tokens(&self.path_entries));
-        let all: Vec<String> = std::iter::once(self.name.clone())
-            .chain(self.path_entries.iter().cloned())
-            .collect();
-        d.add_pre_tokenized_text(f.text, paths_tokens(&all));
+        let (path, text) = path_fields(
+            &self.name,
+            &self.path_entries,
+            &mut tokenizer::Budget::new(MAX_PATHS_WORK),
+        );
+        d.add_pre_tokenized_text(f.path, path);
+        d.add_pre_tokenized_text(f.text, text);
         for e in &self.exts {
             d.add_text(f.ext, e);
         }
@@ -708,35 +715,92 @@ pub fn extension(name: &str) -> Option<String> {
         .then(|| ext.to_ascii_lowercase())
 }
 
-/// Every path entry in one token stream (the field has no positions, so
-/// they're only numbered for Tantivy's sake). The text is the entries
-/// joined by newlines; offsets point into it.
-fn paths_tokens(paths: &[String]) -> PreTokenizedString {
-    let mut text = String::new();
-    let mut tokens = Vec::new();
+/// The `path` and `text` fields' token streams (neither field has
+/// positions, so they're only numbered for Tantivy's sake):
+/// - `path`: every path entry's tokens, the entries joined by newlines;
+/// - `text`: the name's tokens, then the entries' tokens, joined the same
+///   way.
+///
+/// Each entry is tokenized once, under `budget`, and `text` reuses its
+/// tokens moved past the name's: the same tokens as tokenizing `text`'s
+/// entries again. Offsets point into each stream's text.
+fn path_fields(
+    name: &str,
+    paths: &[String],
+    budget: &mut tokenizer::Budget,
+) -> (PreTokenizedString, PreTokenizedString) {
+    struct Entry {
+        start: usize,
+        toks: std::ops::Range<usize>,
+    }
+    let mut path_text = String::new();
     let mut toks = Vec::new();
+    let mut entries = Vec::new();
     let mut position = 0;
+    // Past the budget the loop goes on, adding no tokens, so each field's
+    // text stays whole.
     for p in paths {
         if toks.len() >= MAX_PATH_TOKENS {
             break;
         }
-        let base = text.len();
-        if base > 0 {
+        if !path_text.is_empty() {
+            path_text.push('\n');
+        }
+        let start = path_text.len();
+        path_text.push_str(p);
+        let before = toks.len();
+        let cap = MAX_PATH_TOKENS.min(before + MAX_NAME_TOKENS);
+        position = tokenizer::tokenize_budgeted(p, position, &mut toks, cap, budget);
+        entries.push(Entry {
+            start,
+            toks: before..toks.len(),
+        });
+    }
+
+    let mut text = name.to_owned();
+    let mut text_toks = Vec::new();
+    let shift = tokenizer::tokenize_into(
+        name,
+        0,
+        &mut text_toks,
+        MAX_PATH_TOKENS.min(MAX_NAME_TOKENS),
+    );
+    for (p, entry) in paths.iter().zip(&entries) {
+        if text_toks.len() >= MAX_PATH_TOKENS {
+            break;
+        }
+        if !text.is_empty() {
             text.push('\n');
         }
         let start = text.len();
         text.push_str(p);
-        let before = toks.len();
-        let cap = MAX_PATH_TOKENS.min(before + MAX_NAME_TOKENS);
-        let next = tokenizer::tokenize_into(p, position, &mut toks, cap);
-        for t in &mut toks[before..] {
-            t.from += start;
-            t.to += start;
-        }
-        position = next;
+        // The entry's tokens up to the cap `text` reaches first: tokenizing
+        // with a lower cap gives a prefix of the same tokens.
+        let room = MAX_NAME_TOKENS.min(MAX_PATH_TOKENS - text_toks.len());
+        let take = entry.toks.len().min(room);
+        text_toks.extend(
+            toks[entry.toks.start..entry.toks.start + take]
+                .iter()
+                .map(|t| Tok {
+                    from: t.from + start,
+                    to: t.to + start,
+                    position: t.position + shift,
+                    ..t.clone()
+                }),
+        );
     }
-    tokens.extend(toks.into_iter().map(tokenizer::to_tantivy));
-    PreTokenizedString { text, tokens }
+
+    for entry in &entries {
+        for t in &mut toks[entry.toks.clone()] {
+            t.from += entry.start;
+            t.to += entry.start;
+        }
+    }
+    let stream = |text: String, toks: Vec<Tok>| PreTokenizedString {
+        text,
+        tokens: toks.into_iter().map(tokenizer::to_tantivy).collect(),
+    };
+    (stream(path_text, toks), stream(text, text_toks))
 }
 
 /// The `flag:` keywords. Names are part of the query language.
@@ -949,18 +1013,124 @@ mod tests {
         assert!(got.contains(&"x1024".to_string()) && !got.contains(&"x0".to_string()));
     }
 
+    fn paths(paths: &[&str]) -> Vec<String> {
+        paths.iter().map(|p| p.to_string()).collect()
+    }
+
     #[test]
     fn path_offsets_slice_the_joined_text() {
-        let p = paths_tokens(&["Season 1".into(), "E01.WEB-DL.mkv".into()]);
+        let (p, t) = path_fields(
+            "Show",
+            &paths(&["Season 1", "E01.WEB-DL.mkv"]),
+            &mut tokenizer::Budget::new(MAX_PATHS_WORK),
+        );
         assert_eq!(p.text, "Season 1\nE01.WEB-DL.mkv");
-        for t in &p.tokens {
-            let slice = &p.text[t.offset_from..t.offset_to];
-            assert!(
-                tokenizer::tokenize(slice).iter().any(|x| x.text == t.text),
-                "{t:?} from {slice:?}"
-            );
+        assert_eq!(t.text, "Show\nSeason 1\nE01.WEB-DL.mkv");
+        for s in [&p, &t] {
+            for t in &s.tokens {
+                let slice = &s.text[t.offset_from..t.offset_to];
+                assert!(
+                    tokenizer::tokenize(slice).iter().any(|x| x.text == t.text),
+                    "{t:?} from {slice:?}"
+                );
+            }
+            assert!(s.tokens.iter().any(|t| t.text == "webdl"));
         }
-        assert!(p.tokens.iter().any(|t| t.text == "webdl"));
+    }
+
+    /// The build [`path_fields`] replaced: each stream tokenized on its
+    /// own, `text`'s entries a second time.
+    fn tokenized_separately(paths: &[String]) -> PreTokenizedString {
+        let mut text = String::new();
+        let mut toks = Vec::new();
+        let mut position = 0;
+        for p in paths {
+            if toks.len() >= MAX_PATH_TOKENS {
+                break;
+            }
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            let start = text.len();
+            text.push_str(p);
+            let before = toks.len();
+            let cap = MAX_PATH_TOKENS.min(before + MAX_NAME_TOKENS);
+            position = tokenizer::tokenize_into(p, position, &mut toks, cap);
+            for t in &mut toks[before..] {
+                t.from += start;
+                t.to += start;
+            }
+        }
+        PreTokenizedString {
+            text,
+            tokens: toks.into_iter().map(tokenizer::to_tantivy).collect(),
+        }
+    }
+
+    fn same_as_separately(name: &str, entries: &[String]) {
+        let (p, t) = path_fields(name, entries, &mut tokenizer::Budget::new(MAX_PATHS_WORK));
+        assert_eq!(p, tokenized_separately(entries));
+        let all: Vec<String> = std::iter::once(name.to_owned())
+            .chain(entries.iter().cloned())
+            .collect();
+        assert_eq!(t, tokenized_separately(&all));
+    }
+
+    /// Near and past the token caps: the name's tokens move where `text`
+    /// stops, and an entry can be cut by either cap.
+    #[test]
+    fn path_and_text_tokens_are_unchanged_at_the_caps() {
+        let word = |i: usize| format!("w{i}x a{i} ");
+        let entry = |n: usize, k: usize| (0..n).map(|i| word(i * 7 + k)).collect::<String>();
+        for name_words in [0, 1, 37, 200, 400] {
+            let name = entry(name_words, 1);
+            for per in [1, 100, 170, 171, 300] {
+                let entries: Vec<String> = (0..80).map(|k| entry(per, k)).collect();
+                same_as_separately(&name, &entries);
+            }
+        }
+        same_as_separately("", &paths(&["", "a", "", "b c"]));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn path_and_text_tokens_are_unchanged(
+            name in "[a-zA-Z0-9 ._\\-+日本ｶﾞ\u{301}]{0,40}",
+            entries in proptest::collection::vec("[a-zA-Z0-9 ._\\-+/日本ｶﾞ\u{301}]{0,60}", 0..20),
+        ) {
+            same_as_separately(&name, &entries);
+        }
+    }
+
+    /// A torrent's paths are tokenized within one budget, however many
+    /// and however long: what's past it adds no tokens to either field.
+    #[test]
+    fn a_torrents_path_work_is_bounded() {
+        // Every entry spends it.
+        let mut entries: Vec<String> = (0..100)
+            .map(|i| {
+                if i % 2 == 0 {
+                    "-.-/_".repeat(9)
+                } else {
+                    format!("{}{i}", "y".repeat(80))
+                }
+            })
+            .collect();
+        entries.push("last.entry".into());
+        let (_, all) = path_fields(
+            "name",
+            &entries,
+            &mut tokenizer::Budget::new(MAX_PATHS_WORK),
+        );
+        assert!(all.tokens.iter().any(|t| t.text == "last"));
+        for budget in [0, 100, 1_000] {
+            let mut b = tokenizer::Budget::new(budget);
+            let (p, t) = path_fields("name", &entries, &mut b);
+            assert!(b.is_spent(), "{budget}");
+            for s in [&p, &t] {
+                assert!(!s.tokens.iter().any(|t| t.text == "last"), "{budget}");
+            }
+        }
     }
 
     #[test]
@@ -1129,6 +1299,40 @@ mod trigram_switch {
         "size:>100KB",
         "open movie spring",
     ];
+
+    /// A document's `path` and `text` tokens come within the torrent's
+    /// paths budget: past about 8 MiB of ASCII paths, later entries add
+    /// none.
+    #[test]
+    fn a_documents_paths_are_tokenized_within_its_budget() {
+        use tantivy::schema::document::{ReferenceValue, ReferenceValueLeaf, Value};
+        let (_, f) = crate::schema::build();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut store = store(tmp.path());
+        let row = store.torrent(1).unwrap().unwrap();
+        let mut doc = TorrentDoc::new(&row, &store.files(1).unwrap().unwrap());
+        let entry = "a".repeat(4096);
+        let past = MAX_PATHS_WORK / (2 * entry.len()) + 10;
+        doc.path_entries = vec![entry; past];
+        doc.path_entries.push("last.entry".into());
+        let d = doc.to_document(&f);
+        for field in [f.path, f.text] {
+            let toks = match d.get_first(field).map(|v| v.as_value()) {
+                Some(ReferenceValue::Leaf(ReferenceValueLeaf::PreTokStr(p))) => p.tokens.clone(),
+                other => panic!("{other:?}"),
+            };
+            assert!(!toks.iter().any(|t| t.text == "last"));
+        }
+        // Within it, the last entry counts.
+        doc.path_entries.drain(..past - 10);
+        let d = doc.to_document(&f);
+        let Some(ReferenceValue::Leaf(ReferenceValueLeaf::PreTokStr(p))) =
+            d.get_first(f.path).map(|v| v.as_value())
+        else {
+            panic!("no path field");
+        };
+        assert!(p.tokens.iter().any(|t| t.text == "last"));
+    }
 
     #[test]
     fn a_document_has_grams_only_while_the_producer_is_on() {
