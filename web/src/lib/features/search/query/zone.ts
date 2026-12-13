@@ -13,8 +13,9 @@ import { untrack } from 'svelte';
 export function searchTz(): number | null {
 	const at = new Date();
 	// Through the formatters' hook (`i18n/locale.svelte.ts`): importing that module here would move
-	// it between chunks and cost routes size, as `format/shared.ts` notes.
-	const zone = untrack(() => globalThis.lodestarZone?.());
+	// it between chunks and cost routes size, as `format/shared.ts` notes. Typed here as `app.d.ts`
+	// declares it, since the e2e typecheck reaches this file without `app.d.ts`.
+	const zone = untrack(() => (globalThis as { lodestarZone?: () => string }).lodestarZone?.());
 	let east = -at.getTimezoneOffset();
 	if (zone && zone !== Intl.DateTimeFormat().resolvedOptions().timeZone) {
 		try {
