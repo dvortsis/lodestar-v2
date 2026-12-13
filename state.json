@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-13T15:40:45Z",
+  "updated_at": "2026-12-13T16:28:29Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -12093,10 +12093,10 @@
       6
     ],
     "lifted": {
-      "at": "2026-12-08T18:55Z",
-      "by": "owner, Claude Duet chat 2026-12-08T17:00:39Z: \"Take over as builder. Manage 4 build slices.\"",
-      "scope": "slots 1-4 only, run by the Duet builder (session in slots[].session); slots 5-6 stay paused",
-      "runner_ack": "runner stood down from building 2026-12-08T18:43Z (resume reminder disabled; heartbeat bumps time fields only)"
+      "at": "2026-12-13T16:28:29Z",
+      "by": "owner, in the runner session 2026-12-13: \"Continue as the orchestrator with up to 4 slots\"",
+      "scope": "slots 1-4, run by the runner session; slots 5-6 stay paused",
+      "previous": "Duet builder ran slots 1-4 from 2026-12-08T18:55Z (owner \u00a72.106) and handed back after #1443"
     },
     "rule": "slots 5-6 stay paused until the owner says otherwise"
   },
