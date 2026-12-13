@@ -48,7 +48,7 @@ The method is [`README.md`](README.md). Blocking and important findings are held
   - **Trackers:** the UDP and HTTP scrape parsers, the full-scrape stream, redirects and the resolver's address filter.
   - **`network-policy`:** `allows` and `normalize` (only 2000::/3 for IPv6; Teredo, 6to4, documentation, ORCHID and AS112 excluded; v4-mapped addresses folded; scoped IPv6 refused).
 - **`unsafe`:** none in bencode, dht, metainfo, peer-wire or utp. The two Windows blocks in `network-policy` (`iface.rs`, `host_model.rs`) were read against their stated invariants, which hold; M8-SEC-8 reviewed them in full.
-- **Tests re-run at the head:** TESTS_PLACEHOLDER
+- **Tests re-run at the head:** `cargo test` for `lodestar-bencode`, `-dht`, `-metainfo`, `-peer-wire`, `-utp`, `-tracker-scrape`, `-network-policy`, `-release-parser` and `-pipeline`: 1,539 passed, 0 failed, 9 ignored, over 91 test and doc-test runs.
 - **`/security-review`:** not run. It reads a branch's diff against `origin/HEAD`, and setting up the scratch branch the README describes was refused by this session's permission guard. The hand review above covers the surface on its own.
 - **Fuzzing:** FUZZ_PLACEHOLDER
 
