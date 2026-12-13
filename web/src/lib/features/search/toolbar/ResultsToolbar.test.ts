@@ -305,3 +305,24 @@ describe('the account density preference', () => {
 		});
 	});
 });
+
+// F-023: "N hidden" counts `time:` in the request's `tz`, the hours the rows match.
+describe('the hidden count’s UTC offset', () => {
+	let spy: ReturnType<typeof vi.spyOn> | undefined;
+	afterEach(() => spy?.mockRestore());
+
+	it.each([
+		['east of UTC (UTC+1)', -60, 60],
+		['west of UTC (UTC-5)', 300, -300],
+		['at UTC', 0, 0]
+	])('goes as tz, %s', async (_, west, east) => {
+		// `getTimezoneOffset()` is minutes WEST of UTC; the API's `tz` is minutes east.
+		spy = vi.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(west);
+		post.mockResolvedValue({ hidden_total: 3 });
+		results.query = { ast: { op: 'term', value: 'lantern' }, hidden: false };
+		render(ResultsToolbar);
+		const asked = () => post.mock.calls.filter(([path]) => path === '/search/hidden');
+		await waitFor(() => expect(asked()).toHaveLength(1), WAIT);
+		expect(asked()[0]![1].body.tz).toBe(east);
+	});
+});

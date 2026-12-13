@@ -79,7 +79,12 @@ it('registers the query shown, and releases the previous id when it changes', as
 	registers('a1');
 	await live.follow(q);
 	expect(liveCalls()).toHaveLength(1);
-	expect(liveCalls()[0]![1].body).toEqual({ ast: q.ast, q: null, hidden: false, tz: null });
+	expect(liveCalls()[0]![1].body).toEqual({
+		ast: q.ast,
+		q: null,
+		hidden: false,
+		tz: expect.any(Number) // the browser's offset: see the test below
+	});
 	await live.follow(q); // the same query: nothing to do
 	expect(liveCalls()).toHaveLength(1);
 	registers('b2');
@@ -383,5 +388,30 @@ it('the probe says nothing when a pattern ran out of time (RX-2): its count can 
 		expect(s.live.fresh).toBe(4);
 	} finally {
 		vi.useRealTimers();
+	}
+});
+
+// F-023: the live count and the probe read `time:` in the request's `tz`, as the rows do.
+it.each([
+	['east of UTC (UTC+1)', -60, 60],
+	['west of UTC (UTC-5)', 300, -300],
+	['at UTC', 0, 0]
+])('registers and probes with the browser’s UTC offset, %s', async (_, west, east) => {
+	// `getTimezoneOffset()` is minutes WEST of UTC; the API's `tz` is minutes east.
+	const spy = vi.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(west);
+	try {
+		const s = setup();
+		post.mockImplementation(async (path: string) => {
+			if (path === '/search/live') throw new Error('429'); // the probe takes over
+			return answer(10);
+		});
+		await s.live.follow(q);
+		expect(liveCalls()[0]![1].body.tz).toBe(east);
+		await s.live.check();
+		const probes = post.mock.calls.filter(([p]) => p === '/search');
+		expect(probes).toHaveLength(1);
+		expect(probes[0]![1].body.tz).toBe(east);
+	} finally {
+		spy.mockRestore();
 	}
 });
