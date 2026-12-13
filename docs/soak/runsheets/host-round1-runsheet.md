@@ -59,7 +59,7 @@ L2c is only for the attempt after an L3 attempt, when B is out (A goes on as the
 | Leak tests | each arm's own, before the day's starts and after the coordinator has stopped everything | §5.2 item 3 |
 | A failed leak test | stops crawling on that arm (all arms if the cause is on the host) until it's repaired and a re-test passes. Before the day's start it's a note, and the day runs after the passing re-test; after the start, the day is repeated | §6.3; the runner's ruling |
 | Shutdown | the coordinator's, at the latest final boundary + 2 min. Never stop an arm yourself | §5.2 item 11 |
-| Retry budget | at most two repeated days in the round | §6.3 |
+| Retry budget | at most two repeated days in the round, plus the owner's one repeat of day 2 (owner-decisions §2.107, item 66) | §6.3 |
 | Never stitch | one process, one window | rule 6.7 |
 
 **Never stop because of what the data shows.** The collector shows no rates while a window is open; don't go looking.

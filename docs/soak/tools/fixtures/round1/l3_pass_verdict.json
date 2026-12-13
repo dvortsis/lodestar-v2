@@ -116,6 +116,7 @@
    "earlier_attempts": [],
    "layout": "L3",
    "memory": "pass",
+   "owner_extra_repeats": 0,
    "product_failure": false,
    "reasons": [],
    "replaced_days": [],
@@ -242,6 +243,7 @@
    "earlier_attempts": [],
    "layout": "L3",
    "memory": "pass",
+   "owner_extra_repeats": 0,
    "product_failure": false,
    "reasons": [],
    "replaced_days": [],
@@ -381,6 +383,7 @@
    "earlier_attempts": [],
    "layout": "L3",
    "memory": "pass",
+   "owner_extra_repeats": 0,
    "product_failure": false,
    "reasons": [
     "not_authorized"

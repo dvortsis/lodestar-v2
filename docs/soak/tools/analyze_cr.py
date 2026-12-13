@@ -1811,6 +1811,11 @@ EXIT_LABELS = ("X", "Y", "Z")
 SELECTION_ORDER = ["B", "A"]  # O2: B Balanced first, A Aggressive the authorized fallback
 DIAGNOSES = (None, "pending", "product", "infrastructure")  # an event's diagnosis (§6.3)
 RETRY_BUDGET = 2  # §6.3: repeated days per round, not counting a solo confirmation's own
+# Repeats the owner allowed beyond that budget, as {(round, attempt, day): n}: n more
+# repeated days, counted only while repeats of that attempt's day make them up (owner,
+# 2026-12-12, docs/owner-decisions.md §2.107 item 66: one repeat of round 1's day 2 if it
+# was invalid; day 2 was r1-a1's).
+OWNER_EXTRA_REPEATS = {(1, "r1-a1", 2): 1}
 # An attempt's recorded end (the manifest's attempt_ends `reason`, comma-separated tokens)
 # names the arms that dropped out of it: `rehearsal_drop:<arm>` before its first day, or
 # `product_failure:<arm>` after a class 2 failure there (CR-SPEC-R1 §5, X-cr-round1-spec-fixes).
@@ -2552,7 +2557,10 @@ def judge_candidate(cand, inputs):
     for d in inputs["days"]:
         top[(d["attempt"], d["day"])] = max(top.get((d["attempt"], d["day"]), 0), d["repeat"])
     repeats = sum(top.values())
-    out["retry_budget_exhausted"] = repeats > RETRY_BUDGET
+    extra = sum(min(n, top.get((att, day_no), 0))
+                for (rnd, att, day_no), n in OWNER_EXTRA_REPEATS.items() if rnd == decl["round"])
+    out["owner_extra_repeats"] = extra
+    out["retry_budget_exhausted"] = repeats > RETRY_BUDGET + extra
     if out["retry_budget_exhausted"]:
         reasons.append("retry_budget_exhausted")
     out["days"] = judged
