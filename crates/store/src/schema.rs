@@ -1388,7 +1388,9 @@ fn migrate_with(
     path: Option<&Path>,
     migrations: &[(i64, &str)],
 ) -> Result<()> {
-    migrate_creating(conn, path, migrations, None, &crate::space::free_bytes)
+    // The free space is the tests' own (`migrate_reading`), so these
+    // tests don't depend on the disk they run on.
+    migrate_creating(conn, path, migrations, None, &|_| None)
 }
 
 /// Kept free on the store's disk beyond a pre-migration snapshot's size
@@ -1447,12 +1449,14 @@ fn migrate_creating(
     // through a second connection while this one holds the lock: nothing
     // has been written yet, and nobody else can write. Without room for
     // it the store isn't opened (nothing is written), rather than fill
-    // the disk.
+    // the disk. A crashed snapshot's `.tmp` goes first, so the space it
+    // held counts as free.
     let mut taken = None;
     if current > 0
         && let Some(path) = path
     {
         let reader = crate::open::open_beside(path, BUSY_TIMEOUT)?;
+        remove_stale_tmp(path);
         room_for_snapshot(&reader, path, free)?;
         taken = Some(take_snapshot(&reader, path, current + 1)?);
     }
@@ -1518,9 +1522,9 @@ pub fn latest_schema_version() -> i64 {
 /// INTO <snapshot>.tmp`, fsync it, rename it to its `pre-v<N>[.<k>].db`
 /// name, fsync the directory. A crash leaves only a `.tmp`, which the next
 /// migration removes, never a partial snapshot under a snapshot's name:
-/// B-update's rollback restores whatever a `pre-v` name holds.
+/// B-update's rollback restores whatever a `pre-v` name holds. The
+/// caller has removed those `.tmp` files ([`remove_stale_tmp`]).
 fn take_snapshot(conn: &Connection, db: &Path, version: i64) -> Result<std::path::PathBuf> {
-    remove_stale_tmp(db);
     let backup = snapshot_path(db, version);
     let mut name = backup.clone().into_os_string();
     name.push(".tmp");
@@ -3207,6 +3211,22 @@ mod tests {
         assert_eq!(version(&conn), 2);
         assert_eq!(snapshot_names(dir.path()), ["t.pre-v2.db"]);
 
+        // A crashed snapshot's `.tmp` is gone before the free space is
+        // read, so the space it held counts.
+        let path = dir.path().join("w.db");
+        let mut conn = Connection::open(&path).unwrap();
+        migrate_with(&mut conn, Some(&path), &FAKE[..1]).unwrap();
+        let stale = dir.path().join("w.pre-v2.db.tmp");
+        std::fs::write(&stale, b"half a snapshot").unwrap();
+        let seen = std::sync::Mutex::new(None);
+        migrate_reading(&mut conn, &path, FAKE, |_| {
+            *seen.lock().unwrap() = Some(stale.exists());
+            None
+        })
+        .unwrap();
+        assert_eq!(*seen.lock().unwrap(), Some(false));
+        assert_eq!(version(&conn), 2);
+
         // A free space that can't be read makes no check.
         let other = dir.path().join("u.db");
         let mut conn = Connection::open(&other).unwrap();
@@ -3240,8 +3260,8 @@ mod tests {
 
     /// X-aud-snapshot-space: once a migration commits, it leaves at most
     /// [`crate::snapshots::KEEP_PRE_MIGRATION`] pre-migration snapshots,
-    /// the oldest going first and the one it took kept; a migration that
-    /// fails removes none.
+    /// superseded repeats and then the oldest going first, and the one it
+    /// took kept; a migration that fails removes none.
     #[test]
     fn a_migration_keeps_only_the_newest_snapshots() {
         assert_eq!(crate::snapshots::KEEP_PRE_MIGRATION, 3);
@@ -3249,17 +3269,17 @@ mod tests {
         let path = dir.path().join("t.db");
         let mut conn = Connection::open(&path).unwrap();
         migrate_with(&mut conn, Some(&path), &FAKE[..1]).unwrap();
-        // Earlier migrations' snapshots, oldest first by time (not name).
+        // Earlier migrations' snapshots.
         let older = [
-            ("t.pre-v1.1.db", 100),
-            ("t.pre-v1.db", 200),
+            ("t.pre-v1.db", 100),
+            ("t.pre-v1.1.db", 200),
             ("t.pre-v2.db", 300),
         ];
         for (name, at) in older {
             std::fs::write(dir.path().join(name), b"older snapshot").unwrap();
             set_time(&dir.path().join(name), at);
         }
-        std::fs::write(dir.path().join("t.pre-v1.1.db-wal"), b"side").unwrap();
+        std::fs::write(dir.path().join("t.pre-v1.db-wal"), b"side").unwrap();
 
         let broken: &[(i64, &str)] = &[FAKE[0], (2, "CREATE TABLE a (x);")];
         assert!(migrate_with(&mut conn, Some(&path), broken).is_err());
@@ -3268,8 +3288,8 @@ mod tests {
             snapshot_names(dir.path()),
             [
                 "t.pre-v1.1.db",
-                "t.pre-v1.1.db-wal",
                 "t.pre-v1.db",
+                "t.pre-v1.db-wal",
                 "t.pre-v2.1.db",
                 "t.pre-v2.db"
             ],
@@ -3278,11 +3298,13 @@ mod tests {
 
         migrate_with(&mut conn, Some(&path), FAKE).unwrap();
         assert_eq!(version(&conn), 2);
-        // Four older, the new one: the two oldest go (`t.pre-v2.1.db`, the
-        // failed try's, was taken just now, so it's newer than the rest).
+        // Four older, the new one: two go. All but `t.pre-v1.1.db` are
+        // superseded by a later repeat of their migration, so the two
+        // oldest of those go, side file and all; `t.pre-v2.1.db`, the
+        // failed try's, was taken just now, so it's newer than the rest.
         assert_eq!(
             snapshot_names(dir.path()),
-            ["t.pre-v2.1.db", "t.pre-v2.2.db", "t.pre-v2.db"]
+            ["t.pre-v1.1.db", "t.pre-v2.1.db", "t.pre-v2.2.db"]
         );
         let taken = Connection::open(dir.path().join("t.pre-v2.2.db")).unwrap();
         assert_eq!(version(&taken), 1);

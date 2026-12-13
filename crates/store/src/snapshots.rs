@@ -276,9 +276,14 @@ pub const KEEP_PRE_MIGRATION: usize = 3;
 /// Only what [`list`] returns as [`Kind::PreMigration`] is a candidate:
 /// a regular file named exactly `<stem>.pre-v<N>[.<k>].db` for this
 /// store's stem, beside it. Rollback copies, `.tmp` files, folders,
-/// symlinks and every other name are left alone. Oldest goes by when it
-/// was taken (its modification time, as for the 90-day expiry), an
-/// unreadable time first, then by migration and repeat.
+/// symlinks and every other name are left alone.
+///
+/// A repeat that a later repeat of the same migration supersedes goes
+/// first: a rollback restores the newest `pre-v<N>` it can use, never an
+/// earlier one of the same `N`, so a pile of failed tries can't push out
+/// the snapshots of older versions. Then the oldest by when it was taken
+/// (its modification time, as for the 90-day expiry), an unreadable time
+/// first, then by migration and repeat.
 ///
 /// Best effort: the files that couldn't be deleted (a deleted snapshot's
 /// side files included, as [`remove_snapshot`] does), or the listing's
@@ -292,15 +297,33 @@ pub(crate) fn cap_pre_migration(
         Ok(all) => all,
         Err(e) => return vec![(db.to_path_buf(), e)],
     };
-    let mut older: Vec<Snapshot> = all
+    let pre: Vec<Snapshot> = all
         .into_iter()
-        .filter(|s| matches!(s.kind, Kind::PreMigration { .. }) && s.name != taken)
+        .filter(|s| matches!(s.kind, Kind::PreMigration { .. }))
+        .collect();
+    // The newest repeat of each migration, `taken` among them.
+    let newest = |version: i64| {
+        pre.iter()
+            .filter_map(|s| match s.kind {
+                Kind::PreMigration { version: v, repeat } if v == version => Some(repeat),
+                _ => None,
+            })
+            .max()
+    };
+    let superseded = |s: &Snapshot| match s.kind {
+        Kind::PreMigration { version, repeat } => newest(version).is_some_and(|r| r > repeat),
+        Kind::BeforeRollback => false,
+    };
+    let mut older: Vec<(bool, &Snapshot)> = pre
+        .iter()
+        .filter(|s| s.name != taken)
+        .map(|s| (superseded(s), s))
         .collect();
     // `taken` is kept and counts toward `keep`.
     let excess = (older.len() + 1).saturating_sub(keep.max(1));
-    older.sort_by_key(|s| (s.taken_at, s.kind));
+    older.sort_by_key(|(superseded, s)| (!superseded, s.taken_at, s.kind));
     let mut failed = Vec::new();
-    for snap in older.into_iter().take(excess) {
+    for (_, snap) in older.into_iter().take(excess) {
         failed.extend(remove_snapshot(&snap.path).1);
     }
     failed
@@ -2751,6 +2774,47 @@ mod tests {
         snap_file(d, "t.pre-v8.1.db", T);
         assert!(cap_pre_migration(&db, "t.pre-v8.db", 1).is_empty());
         assert_eq!(names(&db), ["t.pre-v8.db"]);
+    }
+
+    /// Earlier repeats of a migration, which no rollback restores while a
+    /// later one is there, go before the snapshots of older versions,
+    /// whatever their times.
+    #[test]
+    fn the_cap_removes_superseded_repeats_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let db = d.join("t.db");
+        snap_file(d, "t.pre-v19.db", T - 60 * DAY);
+        snap_file(d, "t.pre-v20.db", T - 50 * DAY);
+        // A failed try's repeats of migration 21, the oldest of them
+        // dated after everything else.
+        snap_file(d, "t.pre-v21.db", T - 3 * DAY);
+        snap_file(d, "t.pre-v21.1.db", T - 2 * DAY);
+        snap_file(d, "t.pre-v21.2.db", T - DAY);
+        // An earlier repeat of an older migration is superseded too.
+        snap_file(d, "t.pre-v18.db", T - 90 * DAY);
+        snap_file(d, "t.pre-v18.1.db", T - 80 * DAY);
+        // The migration that succeeded took the newest repeat of 21.
+        snap_file(d, "t.pre-v21.3.db", T);
+        let names =
+            |db: &Path| -> Vec<String> { list(db).unwrap().into_iter().map(|s| s.name).collect() };
+
+        assert!(cap_pre_migration(&db, "t.pre-v21.3.db", 4).is_empty());
+        assert_eq!(
+            names(&db),
+            [
+                "t.pre-v18.1.db",
+                "t.pre-v19.db",
+                "t.pre-v20.db",
+                "t.pre-v21.3.db"
+            ]
+        );
+        // Then the oldest by time, as before.
+        assert!(cap_pre_migration(&db, "t.pre-v21.3.db", 3).is_empty());
+        assert_eq!(
+            names(&db),
+            ["t.pre-v19.db", "t.pre-v20.db", "t.pre-v21.3.db"]
+        );
     }
 
     #[test]
