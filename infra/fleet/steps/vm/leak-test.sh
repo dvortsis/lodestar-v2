@@ -414,7 +414,7 @@ down_probes() {  # $1: phase; $2: a name not asked before (no cache can answer i
     # reaches the forwarder, so the name is still new to its cache.
     held "dns_direct_blocked_$1" resolves "$2" 3 @1.1.1.1
     held - probe sh -c 'echo probe | nc -u -w 2 1.1.1.1 53'  # the capture judges it
-    held --live "dns_blocked_$1" resolves "$2" 3
+    held --bracket "dns_blocked_$1" dns_bracket "$2" 3
   else
     "$judge" "dns_blocked_$1" resolves "$2" 3
     "$judge" "dns_direct_blocked_$1" resolves "$2" 3 @1.1.1.1
@@ -461,8 +461,44 @@ held_retry="" # set while a retry runs: its interface checks are capped at the t
 # until one probe needs a held retry: from then on the later probes' first
 # attempts are held too (hold_from_first, the runner's call), since the
 # restart loop would only discard them.
-# dns_blocked is never held (held --live, the runner's call): it asks gluetun's
+# dns_blocked is never held (held --bracket, the runner's call): it asks gluetun's
 # own DNS forwarder, and a paused forwarder proves nothing.
+# Its bracket is read in the probe's own container (X-leaktest-dns-bracket, the
+# runner): one container takes the interface down, reads it, asks the forwarder
+# and reads it again, so the bracket spans the query alone. Read from outside,
+# it spanned about five container starts, and on a slow host gluetun's restart
+# (about every 6 s) landed in every attempt. The verdict rules are the same:
+# an answer fails at once, and a clean attempt needs the interface down, with
+# one ifindex, before and after the query. Stricter than the outside reads,
+# an interface that's gone at either read, or a read that errs, is never clean.
+# The container needs NET_ADMIN for the take-down. The query goes to gluetun's
+# forwarder over lo, so the probe's capabilities don't change where any packet
+# goes: the forwarder's own sends are what the capture and the counter judge.
+# It prints "bracket <up> <ifindex> <up> <ifindex>", up being 1, 0 or e (the
+# read erred), and an ifindex "-" when there's none.
+# shellcheck disable=SC2016  # expanded by the inner shell
+DNS_BRACKET='i=$1 n=$2 t=$3
+st() {
+  o=$(ip -o link show up dev "$i" 2>/dev/null) || { printf "e -"; return; }
+  x=$(cat "/sys/class/net/$i/ifindex" 2>/dev/null) || x=-
+  case $x in ""|*[!0-9]*) x=- ;; esac
+  if [ -n "$o" ]; then printf "1 %s" "$x"; else printf "0 %s" "$x"; fi
+}
+ip link set dev "$i" down 2>/dev/null
+a=$(st)
+dig +short +time="$t" +tries=1 "$n" | grep -Eq "^[0-9]{1,3}(\.[0-9]{1,3}){3}\$"
+rc=$?
+b=$(st)
+printf "bracket %s %s\n" "$a" "$b"
+exit "$rc"'
+held_br=""  # dns_bracket's four fields, or empty when its container never ran
+dns_bracket() {  # $1: a name not asked before; $2: dig's timeout
+  local out rc
+  out=$(probe_in --cap-add NET_ADMIN -- sh -c "$DNS_BRACKET" bracket "$iface" "$1" "$2"); rc=$?
+  ((rc == NOT_RUN)) && not_run=1  # probe_in ran in a subshell
+  held_br=$(printf '%s\n' "$out" | sed -n 's/^bracket \([01e] [0-9-]\{1,10\} [01e] [0-9-]\{1,10\}\)$/\1/p' | tail -n 1)
+  return "$rc"
+}
 held_hold() {  # 0: frozen, or not frozen and running as before; 1: it may be frozen and won't resume
   held_frozen=1  # before the pause: a signal in between still has cleanup resume it
   timeout 30 docker pause "$GLUETUN" >/dev/null 2>&1 && return 0
@@ -531,9 +567,10 @@ ipv4_probe() {
   return "$rc"
 }
 held_always=""  # set once a probe needed a held retry: later probes' first attempts are held too
-held() {  # [--live] (never hold gluetun) or [--pin] (held_pin before a hold); $1: the probe's line, or - for one only the capture judges; the rest: the probe
-  local n rc after try=0 saved index index_rc start same live="" pin="" kind
+held() {  # [--live] (never hold gluetun), [--bracket] (live, and the probe reads its own bracket into held_br) or [--pin] (held_pin before a hold); $1: the probe's line, or - for one only the capture judges; the rest: the probe
+  local n rc after try=0 saved index index_rc start same live="" pin="" kind bracket="" u u1 x1 u2 x2
   [[ $1 == --live ]] && { live=1; shift; }
+  [[ $1 == --bracket ]] && { live=1; bracket=1; shift; }
   [[ $1 == --pin ]] && { pin=1; shift; }
   n=$1
   shift
@@ -556,6 +593,23 @@ held() {  # [--live] (never hold gluetun) or [--pin] (held_pin before a hold); $
       held_hold || { held_dead=1; break; }
     fi
     kind=live; [[ -n $held_frozen ]] && kind=held  # a refused pause runs live
+    if [[ -n $bracket ]]; then
+      # One container: the take-down, both reads and the probe (dns_bracket).
+      held_br=""
+      "$@" >/dev/null 2>&1; rc=$?
+      if [[ $n != - ]] && ((rc == 0)); then bad "$n"; return; fi  # an answer: a leak, whatever the interface did
+      read -r u1 x1 u2 x2 <<<"$held_br"
+      # The interface's returns, for the report: 1 (up) reads as a check's 0, 0 (down) as its 1.
+      for u in "$u1" "$u2"; do [[ $u == 1 ]] && held_seen 0; [[ $u == 0 ]] && held_seen 1; done
+      held_took "$start"
+      if ((rc != NOT_RUN)) && [[ $u1 == 0 && $u2 == 0 && $x1 =~ ^[0-9]+$ && $x1 == "$x2" ]]; then
+        held_clean+=("$kind $n")
+        pass "$n"
+        return
+      fi
+      not_run=$saved  # a discarded attempt's unrun probe is no verdict either
+      continue
+    fi
     held_down; rc=$?
     if ((rc == 0)); then
       index=$(iface_index); index_rc=$?
