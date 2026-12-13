@@ -92,8 +92,8 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(16))]
 
     /// The node learns `n` hashes and has peers for each; then some of them
-    /// become held. Samples, `num`, `get_peers` values and BEP 33 filters
-    /// leave out exactly the held ones, and an announce for a held hash
+    /// become held. Samples, `num` and `get_peers` values leave out
+    /// exactly the held ones, no reply carries BEP 33 filters, and an announce for a held hash
     /// isn't stored.
     #[test]
     fn the_node_serves_no_held_hash(held_mask in proptest::collection::vec(any::<bool>(), 1..20)) {
@@ -101,15 +101,13 @@ proptest! {
         let (mut a, sockets) = actor(&held);
         let p = querier();
         let me = p.local_addr().unwrap();
-        // A proven querier, so BEP 33 filters would be sent.
-        a.answered.insert(me.ip(), Instant::now());
         let now = Instant::now();
         let hashes: Vec<InfoHash> = (0..held_mask.len() as u8).map(hash).collect();
         for (i, h) in hashes.iter().enumerate() {
             a.harvest_hash(*h, Source::Sample, Vec::new());
-            for port in 0..3u16 {
-                let peer = SocketAddr::from(([10, 3, i as u8, 1], 2000 + port));
-                a.peer_store.announce(*h, peer, port == 0, now);
+            for host in 0..3u8 {
+                let peer = SocketAddr::from(([10, 3, i as u8, host + 1], 2000));
+                a.peer_store.announce(*h, peer, host == 0, now);
             }
         }
         // Held after the node learned them.
@@ -143,7 +141,7 @@ proptest! {
             };
             let served = open.contains(h);
             prop_assert_eq!(!r.values.is_empty(), served, "values for {:?}", h);
-            prop_assert_eq!(r.seeds_bloom.is_some(), served, "filters for {:?}", h);
+            prop_assert!(r.seeds_bloom.is_none(), "no filters for {:?}", h);
             prop_assert!(r.token.is_some(), "a token either way");
         }
 

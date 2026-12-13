@@ -79,6 +79,10 @@ async fn every_harvested_torrent_is_searchable_within_five_seconds() {
 
     // The network and an install, ready before any peer serves.
     let net = Network::start(NODES).await;
+    // The nodes closest to each hash look it up before the clock starts, so their BEP 51
+    // samples list it.
+    let listed: Vec<InfoHash> = known.iter().chain([&forged, &orphan]).map(hash).collect();
+    net.look_up(&listed).await;
     let prepared = App::prepare();
 
     let started = Instant::now();
@@ -104,7 +108,7 @@ async fn every_harvested_torrent_is_searchable_within_five_seconds() {
     client
         .announce(&net, hash(&forged), liar.addr().port())
         .await;
-    // Asked about, so the network lists it, but nobody has it.
+    // Looked up, so the network lists it, but nobody has it.
     client.ask_only(&net, hash(&orphan)).await;
     // The crawler starts once the swarms are announced: a node it had
     // already sampled would wait out its BEP 51 interval (at least 60 s)

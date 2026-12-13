@@ -1,14 +1,12 @@
-//! Per-source limits on inbound traffic: address blocks, a bounded table of
-//! per-block token buckets, and the addresses that have answered our
-//! queries. One source (a host or a block of hosts) gets a share of what
+//! Per-source limits on inbound traffic: address blocks and a bounded
+//! table of per-block token buckets. One source (a host or a block of hosts) gets a share of what
 //! the node does for others, never all of it.
 
 use std::net::IpAddr;
-use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::transport::{Map, Set};
+use super::transport::Map;
 
 /// An address block: an IPv4 /24 or an IPv6 /64, the unit one operator
 /// usually controls.
@@ -123,65 +121,11 @@ impl SourceBuckets<Network> {
     }
 }
 
-/// Addresses that answered a query of ours: a reply carrying an id we
-/// chose came back from them, so they aren't a forged source. Two
-/// generations of at most `cap / 2` each, turned over when the current one
-/// fills or, at the next insert, once [`Answered::GENERATION`] has passed:
-/// an address is remembered up to about an hour, less when many answer.
-#[derive(Debug)]
-pub(crate) struct Answered {
-    current: Set<IpAddr>,
-    previous: Set<IpAddr>,
-    started: Instant,
-    cap: usize,
-}
-
-impl Answered {
-    pub const GENERATION: Duration = Duration::from_secs(30 * 60);
-
-    pub fn new(cap: usize, now: Instant) -> Self {
-        Answered {
-            current: Set::default(),
-            previous: Set::default(),
-            started: now,
-            cap: cap.max(2),
-        }
-    }
-
-    fn turn_over_if_due(&mut self, now: Instant) {
-        if self.current.len() >= self.cap / 2
-            || now.saturating_duration_since(self.started) >= Self::GENERATION
-        {
-            self.previous = std::mem::take(&mut self.current);
-            self.started = now;
-        }
-    }
-
-    pub fn insert(&mut self, ip: IpAddr, now: Instant) {
-        let ip = ip.to_canonical();
-        if self.current.contains(&ip) {
-            return;
-        }
-        self.turn_over_if_due(now);
-        self.previous.remove(&ip);
-        self.current.insert(ip);
-    }
-
-    pub fn contains(&self, ip: IpAddr) -> bool {
-        let ip = ip.to_canonical();
-        self.current.contains(&ip) || self.previous.contains(&ip)
-    }
-
-    #[cfg(test)]
-    pub fn len(&self) -> usize {
-        self.current.len() + self.previous.len()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use proptest::prelude::*;
+    use std::time::Duration;
 
     #[test]
     fn a_bucket_gives_its_burst_then_its_rate() {
@@ -217,37 +161,17 @@ mod tests {
         assert_eq!((0..5).filter(|_| b.try_take(other, t0)).count(), 3);
     }
 
-    #[test]
-    fn answered_remembers_for_a_generation_and_forgets_after_two() {
-        let t0 = Instant::now();
-        let mut a = Answered::new(1000, t0);
-        let ip: IpAddr = "192.0.2.7".parse().unwrap();
-        assert!(!a.contains(ip));
-        a.insert(ip, t0);
-        assert!(a.contains(ip));
-        assert!(a.contains("::ffff:192.0.2.7".parse().unwrap()));
-        let other: IpAddr = "192.0.2.8".parse().unwrap();
-        a.insert(other, t0 + Answered::GENERATION);
-        assert!(a.contains(ip), "still in the previous generation");
-        a.insert(other, t0 + Answered::GENERATION * 2);
-        a.insert("192.0.2.9".parse().unwrap(), t0 + Answered::GENERATION * 2);
-        assert!(!a.contains(ip));
-    }
-
     proptest! {
-        /// However many keys pass through, both tables stay within their
+        /// However many keys pass through, the table stays within its
         /// bound.
         #[test]
         fn tables_stay_bounded(keys in proptest::collection::vec(any::<u32>(), 1..3000)) {
             let t0 = Instant::now();
             let cap = 64;
             let mut b = SourceBuckets::new(0.0, 2.0, cap);
-            let mut a = Answered::new(cap, t0);
             for k in keys {
                 b.try_take(k, t0);
-                a.insert(IpAddr::from(k.to_be_bytes()), t0);
                 prop_assert!(b.len() <= cap);
-                prop_assert!(a.len() <= cap);
             }
         }
 

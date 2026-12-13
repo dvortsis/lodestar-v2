@@ -203,23 +203,34 @@ async fn bep51_sampling_harvests_hashes_other_nodes_hold() {
                 .unwrap(),
         );
     }
-    // One node learns 15 hashes from passive get_peers traffic; BEP 51
-    // replies offer recently seen hashes.
+    // One node looks up 15 hashes; BEP 51 replies offer recently looked-up
+    // hashes. A hash it only heard asked about isn't offered.
     let holder = others[3].local_addrs()[0];
     let mut client = Client::new().await;
+    let asked = hash(200);
+    client
+        .ask(
+            holder,
+            Method::GetPeers {
+                info_hash: asked,
+                want: Default::default(),
+                scrape: false,
+                noseed: false,
+            },
+        )
+        .await;
     for i in 0..15 {
-        client
-            .ask(
-                holder,
-                Method::GetPeers {
-                    info_hash: hash(i),
-                    want: Default::default(),
-                    scrape: false,
-                    noseed: false,
-                },
-            )
-            .await;
+        assert!(others[3].get_peers(hash(i)));
     }
+    assert!(
+        wait_for(
+            async || others[3].stats().lookups_completed >= 15,
+            Duration::from_secs(15)
+        )
+        .await,
+        "the holder's lookups finished: {}",
+        others[3].stats().lookups_completed
+    );
 
     let (tx, mut rx) = mpsc::channel(256);
     let crawler = Node::start(config(vec![seed_addr]), Some(tx))
@@ -239,6 +250,10 @@ async fn bep51_sampling_harvests_hashes_other_nodes_hold() {
         want.is_subset(&got),
         "missing {} hashes",
         want.difference(&got).count()
+    );
+    assert!(
+        !got.contains(&asked),
+        "a hash only asked about isn't offered"
     );
     let s = crawler.stats();
     assert!(s.samples_sent > 0);

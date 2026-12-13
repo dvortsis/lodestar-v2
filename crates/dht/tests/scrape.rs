@@ -1,6 +1,6 @@
-//! BEP 33 scrapes against real nodes on loopback. Announcers bind distinct
-//! loopback addresses (127.0.0.2, …), because the filters count IPs, not
-//! ports.
+//! BEP 33 on loopback: the node's replies carry no filters, and its own
+//! scrapes combine the filters other nodes send. Announcers bind distinct
+//! loopback addresses (127.0.0.2, …), because entries are kept per IP.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
@@ -105,48 +105,6 @@ impl Client {
         }
     }
 
-    /// Makes the node count this client as proven: a query that isn't
-    /// read-only, so the node pings back, and an answer to that ping.
-    async fn prove(&mut self, to: SocketAddr) {
-        self.tid += 1;
-        let tid = self.tid.to_be_bytes();
-        let msg = Message {
-            transaction_id: &tid,
-            version: None,
-            ip: None,
-            read_only: false,
-            body: Body::Query(Query {
-                id: NodeId([0xcd; 20]),
-                method: Method::Ping,
-            }),
-        };
-        self.socket.send_to(&msg.encode(), to).await.unwrap();
-        let mut buf = vec![0u8; 2048];
-        loop {
-            let (n, from) = tokio::time::timeout(wait::DEADLINE, self.socket.recv_from(&mut buf))
-                .await
-                .expect("the node's ping in time")
-                .unwrap();
-            let Ok(m) = krpc::parse(&buf[..n]) else {
-                continue;
-            };
-            if from == to && matches!(m.body, Body::Query(_)) {
-                let pong = Message {
-                    transaction_id: m.transaction_id,
-                    version: None,
-                    ip: None,
-                    read_only: false,
-                    body: Body::Response(Response {
-                        id: NodeId([0xcd; 20]),
-                        ..Default::default()
-                    }),
-                };
-                self.socket.send_to(&pong.encode(), to).await.unwrap();
-                return;
-            }
-        }
-    }
-
     /// get_peers for a token, then announce_peer.
     async fn announce(&mut self, to: SocketAddr, h: InfoHash, seed: bool) {
         let reply = self.ask(to, get_peers(h, false, false)).await;
@@ -190,7 +148,7 @@ fn hash(i: u8) -> InfoHash {
 }
 
 #[tokio::test]
-async fn answers_scrapes_only_when_asked_and_only_for_stored_hashes() {
+async fn replies_carry_no_scrape_filters_and_noseed_still_applies() {
     if !extra_loopback() {
         return;
     }
@@ -203,24 +161,12 @@ async fn answers_scrapes_only_when_asked_and_only_for_stored_hashes() {
     leech.announce(addr, h, false).await;
 
     let mut asker = Client::on(4).await;
-    let plain = asker.ask(addr, get_peers(h, false, false)).await;
-    let r = response(&plain);
-    assert!(r.seeds_bloom.is_none() && r.peers_bloom.is_none());
-    assert_eq!(r.values.len(), 2);
-
-    // Filters go only to an address that has answered the node.
-    let unproven = asker.ask(addr, get_peers(h, true, false)).await;
-    assert!(response(&unproven).seeds_bloom.is_none());
-    asker.prove(addr).await;
-
-    let scraped = asker.ask(addr, get_peers(h, true, false)).await;
-    let r = response(&scraped);
-    let sd = Bloom(*r.seeds_bloom.expect("BFsd"));
-    let pe = Bloom(*r.peers_bloom.expect("BFpe"));
-    assert_eq!((sd.count(), pe.count()), (1, 1));
-    let mut expect = Bloom::default();
-    expect.insert(IpAddr::from([127, 0, 0, 2]));
-    assert_eq!(sd, expect, "BFsd holds the seed's IP");
+    for scrape in [false, true] {
+        let raw = asker.ask(addr, get_peers(h, scrape, false)).await;
+        let r = response(&raw);
+        assert!(r.seeds_bloom.is_none() && r.peers_bloom.is_none());
+        assert_eq!(r.values.len(), 2);
+    }
 
     // noseed leaves the seed out of `values`.
     let r = asker.ask(addr, get_peers(h, false, true)).await;
@@ -228,67 +174,87 @@ async fn answers_scrapes_only_when_asked_and_only_for_stored_hashes() {
         response(&r).values,
         [SocketAddr::from(([127, 0, 0, 3], 6881))]
     );
-
-    // A hash the node doesn't store gets no filters.
-    let none = asker.ask(addr, get_peers(hash(2), true, false)).await;
-    assert!(response(&none).seeds_bloom.is_none());
     node.shutdown().await.unwrap();
+}
+
+/// A scripted node on 127.0.0.1: it answers every query with its id and
+/// a token, and a `get_peers` for `swarm` with `scrape=1` with the given
+/// filters.
+fn responder(id: u8, swarm: InfoHash, seeds: Bloom, peers: Bloom) -> SocketAddr {
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = socket.local_addr().unwrap();
+    let socket = UdpSocket::from_std({
+        socket.set_nonblocking(true).unwrap();
+        socket
+    })
+    .unwrap();
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 2048];
+        while let Ok((n, from)) = socket.recv_from(&mut buf).await {
+            let Ok(m) = krpc::parse(&buf[..n]) else {
+                continue;
+            };
+            let Body::Query(q) = &m.body else { continue };
+            let scraped = matches!(
+                q.method,
+                Method::GetPeers { info_hash, scrape: true, .. } if info_hash == swarm
+            );
+            let reply = Message {
+                transaction_id: m.transaction_id,
+                version: None,
+                ip: None,
+                read_only: false,
+                body: Body::Response(Response {
+                    id: NodeId([id; 20]),
+                    token: Some(b"tk"),
+                    seeds_bloom: scraped.then_some(&seeds.0),
+                    peers_bloom: scraped.then_some(&peers.0),
+                    ..Default::default()
+                }),
+            };
+            let _ = socket.send_to(&reply.encode(), from).await;
+        }
+    });
+    addr
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn scrape_lookup_estimates_the_swarm() {
-    if !extra_loopback() {
-        return;
-    }
-    let seed_node = Node::start(config(vec![]), None).await.unwrap();
-    let seed_addr = seed_node.local_addrs()[0].to_string();
-    let mut others = Vec::new();
-    for _ in 0..6 {
-        others.push(
-            Node::start(config(vec![seed_addr.clone()]), None)
-                .await
-                .unwrap(),
-        );
-    }
-    // 4 seeds and 7 leechers, each announcing to every node, as real
-    // peers announce to the K closest.
+    // 4 seeds and 7 leechers, as each scripted node reports them.
     let h = hash(7);
-    let addrs: Vec<SocketAddr> = others.iter().map(|n| n.local_addrs()[0]).collect();
+    let (mut seeds, mut peers) = (Bloom::default(), Bloom::default());
     for i in 0..11u8 {
-        let mut c = Client::on(10 + i).await;
-        for a in &addrs {
-            c.announce(*a, h, i < 4).await;
+        let ip = IpAddr::from([127, 0, 0, 10 + i]);
+        if i < 4 {
+            seeds.insert(ip);
+        } else {
+            peers.insert(ip);
         }
     }
+    let ids: Vec<u8> = (0x21..0x27).collect();
+    let addrs: Vec<String> = ids
+        .iter()
+        .map(|id| responder(*id, h, seeds, peers).to_string())
+        .collect();
 
-    let mut cfg = config(vec![seed_addr]);
+    let mut cfg = config(addrs);
     cfg.harvest.sample = false;
     let crawler = Node::start(cfg, None).await.unwrap();
-    // Ask once it has joined: its table holds every node of the swarm, so
-    // the scrape can reach them all.
-    let mut swarm = Vec::new();
-    for n in &others {
-        swarm.push(n.snapshot().await.unwrap().ids[0]);
-    }
+    // Ask once it has joined: its table holds every scripted node, so the
+    // scrape can reach them all.
     let joined = wait_for(
         async || {
             let s = crawler.snapshot().await.unwrap();
-            swarm.iter().all(|id| s.nodes.iter().any(|n| n.id == *id))
+            ids.iter()
+                .all(|id| s.nodes.iter().any(|n| n.id == NodeId([*id; 20])))
         },
         wait::DEADLINE,
     )
     .await;
-    if !joined {
-        let s = crawler.snapshot().await.unwrap();
-        let held = swarm
-            .iter()
-            .filter(|id| s.nodes.iter().any(|n| n.id == **id))
-            .count();
-        panic!(
-            "the crawler's table didn't hold all {} nodes of the swarm within 10 s: it held {held}",
-            swarm.len()
-        );
-    }
+    assert!(
+        joined,
+        "the crawler's table didn't hold every scripted node within 10 s"
+    );
     let handle = crawler.handle();
     let est = tokio::time::timeout(Duration::from_secs(20), handle.scrape(h))
         .await
@@ -297,7 +263,7 @@ async fn scrape_lookup_estimates_the_swarm() {
     assert_eq!((est.seeds, est.peers), (4, 7), "{est:?}");
     assert!(est.responders >= 1, "{est:?}");
 
-    // A hash nobody stores: no responders, which means "unknown".
+    // A hash nobody reports: no responders, which means "unknown".
     let unknown = handle.scrape(hash(8)).await.expect("answered");
     assert_eq!(unknown, DhtEstimate::default());
 
@@ -309,8 +275,4 @@ async fn scrape_lookup_estimates_the_swarm() {
 
     crawler.shutdown().await.unwrap();
     assert!(handle.scrape(h).await.is_none(), "stopped node");
-    for n in others {
-        n.shutdown().await.unwrap();
-    }
-    seed_node.shutdown().await.unwrap();
 }

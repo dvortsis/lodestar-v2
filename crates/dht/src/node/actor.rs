@@ -16,7 +16,7 @@ use lodestar_metainfo::InfoHash;
 
 use super::hints::{self, Hint, Hints};
 use super::ledger::{self, HintOutcome, LedgerEnd, QueryPurpose};
-use super::limits::{Answered, Network, SourceBuckets, network, source};
+use super::limits::{Network, SourceBuckets, network, source};
 use super::lookup::{Lookup, MAX_VALUES, SentBy, Values};
 use super::peers::PeerStore;
 use super::prefixes::Prefixes;
@@ -124,8 +124,6 @@ const PASSIVE_PER_NETWORK_RATE: f64 = 4.0;
 const PASSIVE_PER_NETWORK_BURST: f64 = 100.0;
 /// Blocks remembered by each per-source table ([`SourceBuckets`]).
 const SOURCE_TABLE: usize = 4096;
-/// Addresses remembered as having answered us ([`Answered`]).
-const ANSWERED_TABLE: usize = 65_536;
 /// IPs we sent to (queries, replies, errors), remembered so a query from
 /// them isn't counted as unsolicited. One generation lasts at least ~3
 /// minutes at Aggressive even if every packet went to a new IP (1000
@@ -585,8 +583,6 @@ struct Actor {
     sample_sources: SourceBuckets<Network>,
     /// ...and of passive harvest and announce storage.
     passive_sources: SourceBuckets<Network>,
-    /// Addresses that answered a query of ours.
-    answered: Answered,
     /// Pings to queriers draw on this before the query rate, so inbound
     /// traffic never spends more than its share of it.
     verify_rate: TokenBucket,
@@ -1135,6 +1131,15 @@ struct Resolve {
     next: Option<Instant>,
 }
 
+/// Whether a datagram's source could be a node at all: a port, and a
+/// unicast address outside IPv4's 0/8 and 240/4.
+fn source_usable(from: SocketAddr) -> bool {
+    let from = lodestar_network_policy::normalize(from);
+    let ip = from.ip();
+    let reserved_v4 = matches!(ip, IpAddr::V4(v4) if matches!(v4.octets()[0], 0 | 240..=255));
+    from.port() != 0 && !ip.is_unspecified() && !ip.is_multicast() && !reserved_v4
+}
+
 fn endpoint_allowed(cfg: &Config, addr: SocketAddr) -> bool {
     let addr = lodestar_network_policy::normalize(addr);
     lodestar_network_policy::allows(addr, cfg.allow_private)
@@ -1176,7 +1181,6 @@ impl Actor {
             passive_rate: passive_bucket(cfg.intensity, now),
             sample_sources: sample_sources(),
             passive_sources: passive_sources(),
-            answered: Answered::new(ANSWERED_TABLE, now),
             verify_rate: verify_bucket(cfg.intensity, now),
             verify_tids: Set::default(),
             soft_tids: Set::default(),
@@ -1423,7 +1427,7 @@ impl Actor {
             return false;
         }
         let new = self.seen.insert(&hash);
-        if new && !self.held(&hash) {
+        if new && matches!(source, Source::Sample | Source::Lookup) && !self.held(&hash) {
             if self.recent.len() == RECENT_SAMPLES {
                 self.recent.pop_front();
             }
@@ -1526,12 +1530,15 @@ impl Actor {
         Stats::inc(&self.stats.hint_first_marked);
     }
 
+    /// Sends one message. A failed send trips the interface guard only
+    /// when `may_trip` is set.
     fn send(
         &mut self,
         sockets: &[SendSocket],
         family: usize,
         to: SocketAddr,
         msg: &Message<'_>,
+        may_trip: bool,
     ) -> Sent {
         if self.cfg.deny.as_ref().is_some_and(|d| d.denies(to.ip())) {
             Stats::inc(&self.stats.denied);
@@ -1553,7 +1560,7 @@ impl Actor {
             Err(e) => {
                 Stats::inc(&self.stats.send_errors);
                 // X-vpn-bind: a pinned socket whose interface went away.
-                if let Some(guard) = &self.cfg.guard {
+                if may_trip && let Some(guard) = &self.cfg.guard {
                     guard.trip(&e);
                 }
                 Sent::Failed
@@ -1639,7 +1646,7 @@ impl Actor {
     ) -> Result<u64, Sent> {
         let now = Instant::now();
         self.admit_query(family, to, now)?;
-        self.send_admitted(sockets, family, to, node, method, purpose, false, now)
+        self.send_admitted(sockets, family, to, node, method, purpose, false, true, now)
     }
 
     /// Whether a query to `to` may go out now: the right family, room under
@@ -1661,7 +1668,8 @@ impl Actor {
 
     /// Sends a query [`admit_query`](Self::admit_query) let through, and
     /// returns its transaction id. The query rate's token is spent whether
-    /// or not the packet leaves.
+    /// or not the packet leaves. A failed send trips the interface guard
+    /// only when `may_trip` is set.
     #[allow(clippy::too_many_arguments)]
     fn send_admitted(
         &mut self,
@@ -1672,6 +1680,7 @@ impl Actor {
         method: Method<'_>,
         purpose: Purpose,
         hinted: bool,
+        may_trip: bool,
         now: Instant,
     ) -> Result<u64, Sent> {
         // Never reuse a wire token in this process, even after success,
@@ -1700,7 +1709,7 @@ impl Actor {
             read_only: self.cfg.read_only,
             body: Body::Query(Query { id, method }),
         };
-        let sent = self.send(sockets, family, to, &msg);
+        let sent = self.send(sockets, family, to, &msg, may_trip);
         if sent != Sent::Yes {
             if matches!(purpose, Purpose::Sample) {
                 self.sampler.abort(to, tid);
@@ -1799,7 +1808,7 @@ impl Actor {
 
     fn on_packet(&mut self, sockets: &[SendSocket], family: usize, data: &[u8], from: SocketAddr) {
         Stats::inc(&self.stats.packets_in);
-        if self.cfg.deny.as_ref().is_some_and(|d| d.denies(from.ip())) {
+        if self.cfg.deny.as_ref().is_some_and(|d| d.denies(from.ip())) || !source_usable(from) {
             Stats::inc(&self.stats.denied);
             return;
         }
@@ -1827,23 +1836,17 @@ impl Actor {
         }
     }
 
-    /// Closest nodes for a reply, honouring BEP 32 `want`.
-    fn nodes_for(&self, family: usize, target: &NodeId, want: Want) -> (Vec<u8>, Vec<u8>) {
-        let now = self.now_secs();
-        let (mut v4, mut v6) = (Vec::new(), Vec::new());
-        let socket_v6 = self.families[family].ipv6;
-        let want_v4 = want.v4 || (!want.v4 && !want.v6 && !socket_v6);
-        let want_v6 = want.v6 || (!want.v4 && !want.v6 && socket_v6);
-        for f in &self.families {
-            let closest = f.table.closest(target, crate::routing::K, now);
-            if !f.ipv6 && want_v4 {
-                v4 = compact::encode_nodes(&closest, false);
-            }
-            if f.ipv6 && want_v6 {
-                v6 = compact::encode_nodes(&closest, true);
-            }
+    /// Closest nodes for a reply: the socket's own family only, whatever
+    /// BEP 32 `want` asks.
+    fn nodes_for(&self, family: usize, target: &NodeId) -> (Vec<u8>, Vec<u8>) {
+        let f = &self.families[family];
+        let closest = f.table.closest(target, crate::routing::K, self.now_secs());
+        let nodes = compact::encode_nodes(&closest, f.ipv6);
+        if f.ipv6 {
+            (Vec::new(), nodes)
+        } else {
+            (nodes, Vec::new())
         }
-        (v4, v6)
     }
 
     /// Pings a querier, within the share of the query rate and of the
@@ -1886,6 +1889,7 @@ impl Actor {
             Method::Ping,
             Purpose::Ping,
             false,
+            false,
             now,
         ) {
             self.verify_tids.insert(tid);
@@ -1900,6 +1904,10 @@ impl Actor {
         q: &Query<'_>,
         from: SocketAddr,
     ) {
+        if !endpoint_allowed(&self.cfg, from) {
+            Stats::inc(&self.stats.denied);
+            return;
+        }
         let now = self.now_secs();
         if !msg.read_only {
             let node = NodeInfo {
@@ -1940,9 +1948,8 @@ impl Actor {
         self.passive_harvest(q, from, announced, now_i);
     }
 
-    /// Answers a query. Data that only helps the querier's own address
-    /// (BEP 33 filters, nodes of the other family) goes only to addresses
-    /// that have answered a query of ours, so a forged source gets little.
+    /// Answers a query, with nodes of the socket's own family only and no
+    /// BEP 33 filters.
     #[allow(clippy::too_many_arguments)]
     fn reply(
         &mut self,
@@ -1954,25 +1961,13 @@ impl Actor {
         announced: bool,
         now_i: Instant,
     ) {
-        let proven = self.answered.contains(from.ip());
         let id = self.id_for(&q.id);
         let target = match &q.method {
             Method::FindNode { target, .. } | Method::SampleInfohashes { target, .. } => *target,
             Method::GetPeers { info_hash, .. } => NodeId(info_hash.0),
             _ => q.id,
         };
-        // BEP 32: an unproven querier gets its own family's nodes only.
-        let want = match &q.method {
-            Method::FindNode { want, .. }
-            | Method::GetPeers { want, .. }
-            | Method::SampleInfohashes { want, .. }
-                if proven =>
-            {
-                *want
-            }
-            _ => Want::default(),
-        };
-        let (v4, v6) = self.nodes_for(family, &target, want);
+        let (v4, v6) = self.nodes_for(family, &target);
         let token;
         let values = match &q.method {
             Method::GetPeers {
@@ -1987,16 +1982,6 @@ impl Actor {
                 v
             }
             _ => Vec::new(),
-        };
-        // BEP 33: filters only when asked, only for a hash we store, and
-        // only to a proven querier.
-        let blooms = match &q.method {
-            Method::GetPeers {
-                info_hash,
-                scrape: true,
-                ..
-            } if proven && !self.held(info_hash) => self.peer_store.blooms(info_hash, now_i),
-            _ => None,
         };
         let samples: Vec<u8> = match &q.method {
             Method::SampleInfohashes { .. } => self
@@ -2026,8 +2011,6 @@ impl Actor {
                     nodes6: CompactNodes::v6(&v6).unwrap_or_default(),
                     token: Some(&token),
                     values: values.clone(),
-                    seeds_bloom: blooms.as_ref().map(|(sd, _)| &sd.0),
-                    peers_bloom: blooms.as_ref().map(|(_, pe)| &pe.0),
                     ..Response::default()
                 })
             }
@@ -2065,7 +2048,7 @@ impl Actor {
             read_only: false,
             body,
         };
-        self.send(sockets, family, from, &reply);
+        self.send(sockets, family, from, &reply, false);
     }
 
     /// Passive harvest and announce storage, under their own limits rather
@@ -2153,9 +2136,6 @@ impl Actor {
             .outstanding
             .store(self.pending.len() as u64, Ordering::Relaxed);
         let now = self.now_secs();
-        // It carried an id only the address we asked could know.
-        self.answered.insert(from.ip(), Instant::now());
-
         if let Some(ip) = msg.ip {
             self.on_external_ip(from.ip(), ip);
         }
@@ -2726,7 +2706,9 @@ impl Actor {
         let sent_at = Instant::now();
         let sent = self.admit_query(family, to, sent_at).and_then(|()| {
             let purpose = Purpose::Lookup(lid);
-            self.send_admitted(sockets, family, to, None, method, purpose, true, sent_at)
+            self.send_admitted(
+                sockets, family, to, None, method, purpose, true, true, sent_at,
+            )
         });
         match sent {
             Ok(_) => {}
@@ -5642,7 +5624,7 @@ mod tests {
                 ..Default::default()
             }),
         };
-        assert_eq!(a.send(&sockets, 0, to, &msg), Sent::Yes);
+        assert_eq!(a.send(&sockets, 0, to, &msg, true), Sent::Yes);
         assert_eq!(a.stats.snapshot().packets_out, 1);
     }
 
@@ -6651,6 +6633,10 @@ mod verify_tests;
 #[cfg(test)]
 #[path = "limit_tests.rs"]
 mod limit_tests;
+
+#[cfg(test)]
+#[path = "reply_tests.rs"]
+mod reply_tests;
 
 #[cfg(test)]
 #[path = "ledger_tests.rs"]
