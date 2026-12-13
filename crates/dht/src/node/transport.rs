@@ -14,6 +14,9 @@ pub(crate) enum SendSocket {
     Udp(std::net::UdpSocket),
     #[cfg(feature = "testing")]
     Sim(super::testing::SimSend),
+    /// Every send fails with this error (unit tests only).
+    #[cfg(test)]
+    Failing(io::ErrorKind),
 }
 
 impl SendSocket {
@@ -22,6 +25,8 @@ impl SendSocket {
             SendSocket::Udp(s) => s.send_to(buf, to),
             #[cfg(feature = "testing")]
             SendSocket::Sim(s) => s.send_to(buf, to),
+            #[cfg(test)]
+            SendSocket::Failing(kind) => Err(io::Error::from(*kind)),
         }
     }
 }

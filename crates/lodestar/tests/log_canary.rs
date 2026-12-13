@@ -174,6 +174,15 @@ impl Server {
             .env("LODESTAR_HTTP_BIND", common::ANY_PORT)
             .env("LODESTAR_DHT_PORT", dht.unwrap_or(0).to_string())
             .env("LODESTAR_DHT_ENABLED", dht.is_some().to_string())
+            // TEST ONLY (debug builds): the DHT answers this loopback client.
+            .env(
+                "LODESTAR_DHT_TEST",
+                if dht.is_some() {
+                    r#"{"allow_private":true}"#
+                } else {
+                    "{}"
+                },
+            )
             // Safe restart stays on, the default since CR-0w, so the
             // canary covers it; its witness goes to a temp dir, not $HOME.
             .env("LODESTAR_DHT_WITNESS_DIR", witness.path())

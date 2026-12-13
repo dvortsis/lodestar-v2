@@ -22,9 +22,11 @@ fn loopback() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 0))
 }
 
-/// A network node: it answers, stores announces and lists what it has
-/// seen in BEP 51 samples, but walks nothing itself, so the only sampler
-/// is the crawler.
+/// A network node: it answers, stores announces and lists in BEP 51
+/// samples the hashes it looked up ([`Network::look_up`]), but samples
+/// nothing itself, so the only sampler is the crawler. Passive harvest is
+/// off: it would mark a hash seen when another node's lookup asks about
+/// it, and a node lists only hashes it hadn't seen.
 fn node_config(bootstrap: Vec<String>) -> Config {
     Config {
         bind: vec![loopback()],
@@ -39,7 +41,7 @@ fn node_config(bootstrap: Vec<String>) -> Config {
         tick: Duration::from_millis(50),
         harvest: lodestar_dht::node::HarvestConfig {
             sample: false,
-            passive: true,
+            passive: false,
         },
         ..Config::default()
     }
@@ -99,6 +101,41 @@ impl Network {
         let mut ids = self.ids.clone();
         ids.sort_by_key(|(id, _)| id.distance(&target));
         ids.into_iter().take(k).map(|(_, a)| a).collect()
+    }
+
+    /// Has the nodes closest to each hash look it up, and waits until
+    /// every lookup has finished. A node offers in its BEP 51 samples only
+    /// hashes it found itself, so this is how the network comes to list
+    /// them.
+    pub async fn look_up(&self, hashes: &[InfoHash]) {
+        let mut expect = vec![0u64; self.nodes.len()];
+        for (i, node) in self.nodes.iter().enumerate() {
+            expect[i] = node.stats().lookups_completed;
+        }
+        for hash in hashes {
+            for to in self.closest(*hash, ANNOUNCE_TO) {
+                let i = self.ids.iter().position(|(_, a)| *a == to).expect("a node");
+                assert!(self.nodes[i].get_peers(*hash), "lookup queued");
+                expect[i] += 1;
+            }
+        }
+        let nodes = &self.nodes;
+        let expect = &expect;
+        until(
+            "the network's lookups to finish",
+            Duration::from_secs(30),
+            async || {
+                let short = nodes
+                    .iter()
+                    .zip(expect)
+                    .filter(|(n, want)| n.stats().lookups_completed < **want)
+                    .count();
+                (short == 0)
+                    .then_some(())
+                    .ok_or(format!("{short} nodes still looking up"))
+            },
+        )
+        .await;
     }
 
     /// BEP 51 harvests the network's own nodes made: always 0, as they
@@ -180,8 +217,7 @@ impl Client {
         panic!("no reply from {to}");
     }
 
-    /// A `get_peers` for `hash`: the node sees the hash (a passive
-    /// harvest) and hands out an announce token.
+    /// A `get_peers` for `hash`: the node hands out an announce token.
     async fn get_peers(&mut self, to: SocketAddr, hash: InfoHash) -> Vec<u8> {
         let reply = self
             .ask(

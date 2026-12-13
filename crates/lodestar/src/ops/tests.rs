@@ -132,6 +132,7 @@ async fn fixture_with(count_gate: Option<lodestar_pipeline::FillGate>) -> Fixtur
         bootstrap: Vec::new(),
         tick: Duration::from_millis(50),
         paused: crawler.paused,
+        allow_private: true,
         ..lodestar_dht::node::Config::default()
     }));
     settings::crawler::follow_intensity(registry.subscribe(), dht.node_handle());

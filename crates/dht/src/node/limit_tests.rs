@@ -283,9 +283,9 @@ fn a_get_peers_reply_lists_a_bounded_number_of_peers() {
     let (mut a, sockets, _rx) = actor();
     let h = InfoHash([0x55; 20]);
     let now = Instant::now();
-    for i in 0..50u16 {
+    for i in 1..=50u8 {
         a.peer_store
-            .announce(h, SocketAddr::from(([10, 1, 1, 1], 1000 + i)), false, now);
+            .announce(h, SocketAddr::from(([10, 1, 1, i], 1000)), false, now);
     }
     assert!(a.peer_store.peers(&h, false, false, now).len() > VALUES_PER_REPLY);
     let raw = ask(
@@ -302,24 +302,6 @@ fn a_get_peers_reply_lists_a_bounded_number_of_peers() {
         panic!("a response");
     };
     assert_eq!(r.values.len(), VALUES_PER_REPLY);
-}
-
-#[test]
-fn an_address_counts_as_proven_once_it_answers_a_query() {
-    let (mut a, sockets, _rx) = actor();
-    let from = src(3, 3);
-    assert!(!a.answered.contains(from.ip()));
-    // A reply to a query we didn't send to it proves nothing.
-    let tid = pretend_sent(&mut a, src(3, 4), Purpose::Ping);
-    let r = Response {
-        id: NodeId([7; 20]),
-        ..Default::default()
-    };
-    respond(&mut a, &sockets, from, tid, &r);
-    assert!(!a.answered.contains(from.ip()));
-    let tid = pretend_sent(&mut a, from, Purpose::Ping);
-    respond(&mut a, &sockets, from, tid, &r);
-    assert!(a.answered.contains(from.ip()));
 }
 
 #[test]
@@ -377,10 +359,10 @@ fn a_valid_announce_is_stored_when_its_reply_is_dropped() {
     assert_eq!(drain(&mut rx), 1);
 }
 
-/// BEP 32: a querier that hasn't answered us gets its own family's nodes
-/// only, whatever it asks for; once it has answered, it gets both.
+/// A reply carries the nodes of its socket's family only, whatever the
+/// query asks for and whoever asks.
 #[test]
-fn the_other_familys_nodes_go_only_to_a_proven_querier() {
+fn a_reply_carries_its_own_familys_nodes() {
     let (mut a, sockets, _rx) = actor();
     a.families.push(Family {
         table: RoutingTable::new(a.ids[0], true),
@@ -408,15 +390,19 @@ fn the_other_familys_nodes_go_only_to_a_proven_querier() {
         (r.nodes.len(), r.nodes6.len())
     };
     let raw = ask(&mut a, &sockets, find());
-    assert_eq!(
-        nodes(&raw),
-        (1, 0),
-        "an unproven querier gets its own family's"
-    );
-    a.answered
-        .insert("127.0.0.1".parse().unwrap(), Instant::now());
+    assert_eq!(nodes(&raw), (1, 0));
+    // Whatever the querier's history with the node.
+    let peer: SocketAddr = "127.0.0.1:9".parse().unwrap();
+    let tid = pretend_sent(&mut a, peer, Purpose::Ping);
+    let r = Response {
+        id: NodeId([7; 20]),
+        ..Default::default()
+    };
+    respond(&mut a, &sockets, peer, tid, &r);
     let raw = ask(&mut a, &sockets, find());
-    assert_eq!(nodes(&raw), (1, 1), "a proven one gets what it asked for");
+    // Its reply put it in the table: more nodes of this family, none of
+    // the other.
+    assert_eq!(nodes(&raw), (2, 0));
 }
 
 /// The actor's queries carry keyed ids on the wire: the ids the peers

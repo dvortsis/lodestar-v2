@@ -1211,6 +1211,7 @@ impl Config {
             target_prefixes: self.dht.target_prefixes,
             sampler_cooldown_split: self.dht.sampler_cooldown_split,
             sample_backoff_escalate: self.dht.sample_backoff_escalate,
+            allow_private: dht_test::allow_private(),
             ..dht::Config::default()
         }
     }
@@ -2582,5 +2583,63 @@ mod tests {
         let missing = dir.path().join("not-there").to_string_lossy().into_owned();
         let env = |k: &str| (k == "LODESTAR_WATCH_DIR").then(|| missing.clone());
         assert_eq!(Config::load(None, env).unwrap().watch.folder, missing);
+    }
+}
+
+/// TEST ONLY: a debug-only DHT override (`LODESTAR_DHT_TEST`, JSON), for
+/// `tests/log_canary.rs` on the real binary, on the pattern of
+/// `update::testing`. `allow_private` is read only under
+/// `cfg(debug_assertions)`; release builds ignore the variable and keep
+/// it off.
+mod dht_test {
+    #[derive(Debug, Default, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Overrides {
+        #[serde(default)]
+        allow_private: bool,
+    }
+
+    /// Read only by the debug build; release builds ignore it.
+    #[cfg(debug_assertions)]
+    const ENV: &str = "LODESTAR_DHT_TEST";
+
+    /// TEST ONLY: whether the DHT may use private and loopback addresses.
+    #[cfg(debug_assertions)]
+    pub(super) fn allow_private() -> bool {
+        parse(std::env::var(ENV).ok().as_deref())
+    }
+
+    #[cfg(not(debug_assertions))]
+    pub(super) fn allow_private() -> bool {
+        false
+    }
+
+    /// The override's `allow_private`; off when unset or unreadable.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    fn parse(text: Option<&str>) -> bool {
+        let Some(text) = text else { return false };
+        match serde_json::from_str::<Overrides>(text) {
+            Ok(o) => o.allow_private,
+            Err(e) => {
+                eprintln!("LODESTAR_DHT_TEST: {e}");
+                false
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::parse;
+
+        #[test]
+        fn the_dht_override_is_off_unless_set_exactly() {
+            assert!(!parse(None));
+            assert!(!parse(Some("")));
+            assert!(!parse(Some("{}")));
+            assert!(!parse(Some(r#"{"allow_private":false}"#)));
+            assert!(!parse(Some(r#"{"allow_private":true,"other":1}"#)));
+            assert!(!parse(Some(r#"{"allow_private":"yes"}"#)));
+            assert!(parse(Some(r#"{"allow_private":true}"#)));
+        }
     }
 }
