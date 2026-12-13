@@ -138,8 +138,8 @@ pub struct StatsResponse {
     /// Bytes the data directory holds (database, index, state).
     #[schema(required = true)]
     pub data_bytes: Option<u64>,
-    /// Bytes free on the data directory's volume; null where this build
-    /// can't measure it.
+    /// Bytes free on the data directory's volume; null where it can't be
+    /// read.
     #[schema(required = true)]
     pub disk_free_bytes: Option<u64>,
     /// Info dicts fetched per hour, over the last 5 minutes; null in the
