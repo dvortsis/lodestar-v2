@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-13T16:28:29Z",
+  "updated_at": "2026-12-13T16:29:48Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,23 +11932,39 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-13T04:48:40Z",
+    "updated": "2026-12-13T16:29:48Z",
     "items": [
       {
         "slot": 1,
-        "status": "idle"
+        "slice": "X-update01-store01-fix",
+        "role": "build",
+        "agent": "session_01MMjhnCBgiP6J9DjssxFPfC",
+        "doing": "step 0",
+        "since": "2026-12-13T16:29:48Z"
       },
       {
         "slot": 2,
-        "status": "idle"
+        "slice": "WK-G",
+        "role": "build",
+        "agent": "session_01MMjhnBWfwmvk2RarjNQv37",
+        "doing": "step 0",
+        "since": "2026-12-13T16:29:48Z"
       },
       {
         "slot": 3,
-        "status": "idle"
+        "slice": "M8-SEC-1",
+        "role": "build",
+        "agent": "session_01MMjhn9qT186PoqSqwPA4hh",
+        "doing": "step 0",
+        "since": "2026-12-13T16:29:48Z"
       },
       {
         "slot": 4,
-        "status": "idle"
+        "slice": "M8-SEC-2",
+        "role": "build",
+        "agent": "session_01MMjhn8TxektpcCawquCQco",
+        "doing": "step 0",
+        "since": "2026-12-13T16:29:48Z"
       }
     ]
   },
