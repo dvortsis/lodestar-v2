@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '$lib/api/client';
 import type { Ast } from '$lib/state/search.svelte';
 import { response, term } from './fixtures';
@@ -213,5 +213,35 @@ describe('a stale lease', () => {
 		expect(post.mock.calls.map((c) => c[1].body.lease)).toEqual(['L1', null, null, null]);
 		await f.load(query('lantern', { lease: 'L2' }));
 		expect(post.mock.calls.at(-1)![1].body.lease).toBe('L2');
+	});
+});
+
+// F-023: `time:` counts the hours in the request's `tz`, as the results' rows do.
+describe('the browser’s UTC offset', () => {
+	/** `getTimezoneOffset()` is minutes WEST of UTC; the API's `tz` is minutes east. */
+	const zone = (west: number) =>
+		vi.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(west);
+	let spy: ReturnType<typeof zone> | undefined;
+	afterEach(() => spy?.mockRestore());
+
+	it.each([
+		['east of UTC (UTC+1)', -60, 60],
+		['west of UTC (UTC-5)', 300, -300],
+		['at UTC', 0, 0]
+	])('goes as tz with the counts, %s', async (_, west, east) => {
+		spy = zone(west);
+		post.mockResolvedValue(response());
+		await createFacets().load(query());
+		expect(post.mock.calls[0]![1].body.tz).toBe(east);
+	});
+
+	it('is read for each request, so a daylight-saving change applies to the next one', async () => {
+		spy = zone(-60);
+		post.mockResolvedValue(response());
+		const f = createFacets();
+		await f.load(query('lantern'));
+		spy.mockReturnValue(-120);
+		await f.load(query('harbour'));
+		expect(post.mock.calls.map((c) => c[1].body.tz)).toEqual([60, 120]);
 	});
 });
