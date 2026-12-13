@@ -1544,9 +1544,14 @@ impl Engine {
         pin: &lodestar_update::Pin,
         release: &lodestar_update::Release,
     ) -> Result<(), &'static str> {
-        let snapshot = release
-            .migrates
-            .then(|| std::fs::metadata(&self.inner.ctx.db).map_or(0, |m| m.len()));
+        // The store's file and its WAL: the store sizes its snapshot by
+        // the pages in use, the WAL's included.
+        let snapshot = release.migrates.then(|| {
+            let len = |p: &std::path::Path| std::fs::metadata(p).map_or(0, |m| m.len());
+            let mut wal = self.inner.ctx.db.clone().into_os_string();
+            wal.push("-wal");
+            len(&self.inner.ctx.db).saturating_add(len(std::path::Path::new(&wal)))
+        });
         let need = room_needed(pin.size, release.reindex_bytes, snapshot);
         // The store's own reading (X-aud-snapshot-space); one that can't
         // be read refuses, as before.

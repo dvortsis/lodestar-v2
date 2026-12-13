@@ -278,12 +278,17 @@ pub const KEEP_PRE_MIGRATION: usize = 3;
 /// store's stem, beside it. Rollback copies, `.tmp` files, folders,
 /// symlinks and every other name are left alone.
 ///
-/// A repeat that a later repeat of the same migration supersedes goes
-/// first: a rollback restores the newest `pre-v<N>` it can use, never an
-/// earlier one of the same `N`, so a pile of failed tries can't push out
-/// the snapshots of older versions. Then the oldest by when it was taken
-/// (its modification time, as for the 90-day expiry), an unreadable time
-/// first, then by migration and repeat.
+/// A snapshot that a later one of the same migration supersedes goes
+/// first, so a pile of failed tries can't push out the snapshots of older
+/// versions: the updater's rollback on Unix restores the newest
+/// `pre-v<N>` taken since the install, the Windows ones the earliest
+/// (which, before a success, a failed try's repeat duplicates), and
+/// `lodestar rollback v<N>` asks for a file name while there are several.
+/// Later means taken later (its modification time, the repeat number on a
+/// tie), with `taken` the latest of its migration: a repeat's number
+/// isn't its age, since a new snapshot takes the first free number.
+/// Then the oldest by when it was taken (as for the 90-day expiry), an
+/// unreadable time first, then by migration and repeat.
 ///
 /// Best effort: the files that couldn't be deleted (a deleted snapshot's
 /// side files included, as [`remove_snapshot`] does), or the listing's
@@ -301,17 +306,16 @@ pub(crate) fn cap_pre_migration(
         .into_iter()
         .filter(|s| matches!(s.kind, Kind::PreMigration { .. }))
         .collect();
-    // The newest repeat of each migration, `taken` among them.
-    let newest = |version: i64| {
+    // The latest snapshot of each migration: `taken` for its own, else
+    // by time and then repeat.
+    let latest = |version: i64| {
         pre.iter()
-            .filter_map(|s| match s.kind {
-                Kind::PreMigration { version: v, repeat } if v == version => Some(repeat),
-                _ => None,
-            })
-            .max()
+            .filter(|s| matches!(s.kind, Kind::PreMigration { version: v, .. } if v == version))
+            .max_by_key(|s| (s.name == taken, s.taken_at, s.kind))
+            .map(|s| s.name.as_str())
     };
     let superseded = |s: &Snapshot| match s.kind {
-        Kind::PreMigration { version, repeat } => newest(version).is_some_and(|r| r > repeat),
+        Kind::PreMigration { version, .. } => latest(version) != Some(s.name.as_str()),
         Kind::BeforeRollback => false,
     };
     let mut older: Vec<(bool, &Snapshot)> = pre
@@ -2814,6 +2818,22 @@ mod tests {
         assert_eq!(
             names(&db),
             ["t.pre-v19.db", "t.pre-v20.db", "t.pre-v21.3.db"]
+        );
+
+        // A repeat's number isn't its age: a later snapshot of migration
+        // 21 took the free `t.pre-v21.db`, so `t.pre-v21.3.db` is the one
+        // superseded, and goes first.
+        snap_file(d, "t.pre-v21.db", T + DAY);
+        snap_file(d, "t.pre-v22.db", T + 2 * DAY);
+        assert!(cap_pre_migration(&db, "t.pre-v22.db", 4).is_empty());
+        assert_eq!(
+            names(&db),
+            [
+                "t.pre-v19.db",
+                "t.pre-v20.db",
+                "t.pre-v21.db",
+                "t.pre-v22.db"
+            ]
         );
     }
 
