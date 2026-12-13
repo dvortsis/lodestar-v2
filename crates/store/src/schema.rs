@@ -1301,7 +1301,13 @@ fn wal_took(conn: &Connection, mode: String) -> Result<()> {
 /// newer version, and snapshots an existing database before changing it
 /// (architecture §12).
 pub(crate) fn migrate(conn: &mut Connection, path: Option<&Path>) -> Result<()> {
-    migrate_creating(conn, path, MIGRATIONS, Some(CREATED))?;
+    migrate_creating(
+        conn,
+        path,
+        MIGRATIONS,
+        Some(CREATED),
+        &crate::space::free_bytes,
+    )?;
     repair_v12(conn)
 }
 
@@ -1373,7 +1379,7 @@ const CREATED: &str = "INSERT OR IGNORE INTO settings (key, value) VALUES ('pack
 /// the same code that migrates a store, with no snapshot: how
 /// [`crate::schema_check`] builds the schema each version defines.
 pub(crate) fn migrate_to(conn: &mut Connection, migrations: &[(i64, &str)]) -> Result<()> {
-    migrate_creating(conn, None, migrations, None)
+    migrate_creating(conn, None, migrations, None, &|_| None)
 }
 
 #[cfg(test)]
@@ -1382,11 +1388,23 @@ fn migrate_with(
     path: Option<&Path>,
     migrations: &[(i64, &str)],
 ) -> Result<()> {
-    migrate_creating(conn, path, migrations, None)
+    migrate_creating(conn, path, migrations, None, &crate::space::free_bytes)
 }
 
+/// Kept free on the store's disk beyond a pre-migration snapshot's size
+/// before the snapshot is taken (X-aud-snapshot-space): room for the
+/// migration's own writes to the WAL and the hours of writes after it.
+/// Four times the 64 MiB below which a start reads an I/O error as a
+/// full disk.
+pub const SNAPSHOT_MARGIN: u64 = 256 << 20;
+
+/// A directory's free bytes, if known: [`crate::space::free_bytes`], or
+/// the tests' reading.
+type FreeSpace<'a> = &'a dyn Fn(&Path) -> Option<u64>;
+
 /// [`migrate_with`], running `created` in the first migration's
-/// transaction when the store had no schema.
+/// transaction when the store had no schema, and reading the store's free
+/// space with `free`.
 ///
 /// One `BEGIN IMMEDIATE` transaction holds the write lock from reading the
 /// version to the last migration (X-store-migrate-race): connections that
@@ -1398,6 +1416,7 @@ fn migrate_creating(
     path: Option<&Path>,
     migrations: &[(i64, &str)],
     created: Option<&str>,
+    free: FreeSpace<'_>,
 ) -> Result<()> {
     let tx = crate::begin_write(conn)?;
     tx.execute_batch(
@@ -1426,12 +1445,16 @@ fn migrate_creating(
     }
     // `VACUUM INTO` can't run inside a transaction, so the snapshot is read
     // through a second connection while this one holds the lock: nothing
-    // has been written yet, and nobody else can write.
+    // has been written yet, and nobody else can write. Without room for
+    // it the store isn't opened (nothing is written), rather than fill
+    // the disk.
+    let mut taken = None;
     if current > 0
         && let Some(path) = path
     {
         let reader = crate::open::open_beside(path, BUSY_TIMEOUT)?;
-        take_snapshot(&reader, path, current + 1)?;
+        room_for_snapshot(&reader, path, free)?;
+        taken = Some(take_snapshot(&reader, path, current + 1)?);
     }
     let mut first = current == 0;
     for (version, sql) in migrations.iter().filter(|(v, _)| *v > current) {
@@ -1447,7 +1470,43 @@ fn migrate_creating(
         )?;
     }
     tx.commit()?;
+    // Only once the migration has committed, so a failed one never costs
+    // an older snapshot. Best effort: the next migration tries again.
+    if let (Some(path), Some(taken)) = (path, taken)
+        && let Some(name) = taken.file_name().and_then(|n| n.to_str())
+    {
+        let _ =
+            crate::snapshots::cap_pre_migration(path, name, crate::snapshots::KEEP_PRE_MIGRATION);
+    }
     Ok(())
+}
+
+/// Refuses a pre-migration snapshot of the store at `db` (read through
+/// `conn`) without room for it: its size, the store's pages less its free
+/// pages (what `VACUUM INTO` copies, and no more), plus
+/// [`SNAPSHOT_MARGIN`], free on the disk that holds `db`. A free space
+/// that can't be read doesn't refuse.
+fn room_for_snapshot(conn: &Connection, db: &Path, free: FreeSpace<'_>) -> Result<()> {
+    let pragma = |name: &str| -> Result<u64> {
+        let n: i64 = conn.pragma_query_value(None, name, |r| r.get(0))?;
+        Ok(u64::try_from(n).unwrap_or(0))
+    };
+    let pages = pragma("page_count")?.saturating_sub(pragma("freelist_count")?);
+    let needed = pages
+        .saturating_mul(pragma("page_size")?)
+        .saturating_add(SNAPSHOT_MARGIN);
+    let dir = match db.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    match free(dir) {
+        Some(free) if free < needed => Err(Error::NoSpaceForSnapshot {
+            dir: dir.to_path_buf(),
+            needed,
+            free,
+        }),
+        _ => Ok(()),
+    }
 }
 
 /// The newest schema version this build reads and writes.
@@ -1460,7 +1519,7 @@ pub fn latest_schema_version() -> i64 {
 /// name, fsync the directory. A crash leaves only a `.tmp`, which the next
 /// migration removes, never a partial snapshot under a snapshot's name:
 /// B-update's rollback restores whatever a `pre-v` name holds.
-fn take_snapshot(conn: &Connection, db: &Path, version: i64) -> Result<()> {
+fn take_snapshot(conn: &Connection, db: &Path, version: i64) -> Result<std::path::PathBuf> {
     remove_stale_tmp(db);
     let backup = snapshot_path(db, version);
     let mut name = backup.clone().into_os_string();
@@ -1486,12 +1545,12 @@ fn take_snapshot(conn: &Connection, db: &Path, version: i64) -> Result<()> {
                 .map_err(|e| io("syncing", e))
         })
         .and_then(|()| std::fs::rename(&tmp, &backup).map_err(|e| io("renaming", e)));
-    if written.is_err() {
+    if let Err(e) = written {
         let _ = std::fs::remove_file(&tmp);
-        return written;
+        return Err(e);
     }
     sync_dir(&backup);
-    Ok(())
+    Ok(backup)
 }
 
 /// Removes `<stem>.pre-v….db.tmp` files a crash mid-snapshot left.
@@ -1594,7 +1653,10 @@ mod tests {
         // A crash after the first migration committed: the marker is
         // already there, so the next start still sees a fresh store.
         let mut crashed = Connection::open_in_memory().unwrap();
-        migrate_creating(&mut crashed, None, &MIGRATIONS[..1], Some(CREATED)).unwrap();
+        migrate_creating(&mut crashed, None, &MIGRATIONS[..1], Some(CREATED), &|_| {
+            None
+        })
+        .unwrap();
         assert_eq!(fresh_marker(&crashed).as_deref(), Some("1"));
         migrate(&mut crashed, None).unwrap();
         assert_eq!(fresh_marker(&crashed).as_deref(), Some("1"));
@@ -1610,7 +1672,7 @@ mod tests {
             1,
             "CREATE TABLE settings (key TEXT PRIMARY KEY, value ANY NOT NULL) STRICT; SELECT nope();",
         )];
-        assert!(migrate_creating(&mut failed, None, bad, Some(CREATED)).is_err());
+        assert!(migrate_creating(&mut failed, None, bad, Some(CREATED), &|_| None).is_err());
         let tables: i64 = failed
             .query_row(
                 "SELECT count(*) FROM sqlite_master WHERE name = 'settings'",
@@ -3053,6 +3115,177 @@ mod tests {
         );
         let backup = Connection::open(dir.path().join("t.pre-v2.1.db")).unwrap();
         assert_eq!(version(&backup), 1);
+    }
+
+    /// [`migrate_with`] with the free space read by `free`.
+    fn migrate_reading(
+        conn: &mut Connection,
+        path: &Path,
+        migrations: &[(i64, &str)],
+        free: impl Fn(&Path) -> Option<u64>,
+    ) -> Result<()> {
+        migrate_creating(conn, Some(path), migrations, None, &free)
+    }
+
+    /// The bytes `VACUUM INTO` copies from `conn`'s store.
+    fn snapshot_size(conn: &Connection) -> u64 {
+        let pragma = |name: &str| -> u64 {
+            conn.pragma_query_value(None, name, |r| r.get::<_, i64>(0))
+                .unwrap()
+                .try_into()
+                .unwrap()
+        };
+        (pragma("page_count") - pragma("freelist_count")) * pragma("page_size")
+    }
+
+    fn snapshot_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.contains(".pre-v"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn set_time(path: &Path, secs: u64) {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+            .unwrap();
+    }
+
+    /// X-aud-snapshot-space: with less free than the snapshot and the
+    /// margin, the migration refuses with both figures and writes nothing;
+    /// with exactly that much, or a free space that can't be read, it
+    /// migrates. The reading is of the store's own folder.
+    #[test]
+    fn a_migration_without_room_for_its_snapshot_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let mut conn = Connection::open(&path).unwrap();
+        migrate_with(&mut conn, Some(&path), &FAKE[..1]).unwrap();
+        conn.execute_batch("INSERT INTO a (x) VALUES (1), (2), (3);")
+            .unwrap();
+        let needed = snapshot_size(&conn) + SNAPSHOT_MARGIN;
+        assert!(needed > SNAPSHOT_MARGIN);
+
+        let asked = std::sync::Mutex::new(Vec::new());
+        let err = migrate_reading(&mut conn, &path, FAKE, |d| {
+            asked.lock().unwrap().push(d.to_path_buf());
+            Some(needed - 1)
+        })
+        .unwrap_err();
+        assert_eq!(*asked.lock().unwrap(), [dir.path().to_path_buf()]);
+        match &err {
+            Error::NoSpaceForSnapshot {
+                dir: d,
+                needed: n,
+                free,
+            } => {
+                assert_eq!(d, dir.path());
+                assert_eq!((*n, *free), (needed, needed - 1));
+            }
+            other => panic!("{other:?}"),
+        }
+        let text = err.to_string();
+        assert!(
+            text.contains(&format!("{} MiB free", needed.div_ceil(1 << 20)))
+                && text.contains(&format!("which has {} MiB", (needed - 1) >> 20))
+                && text.contains(&dir.path().display().to_string()),
+            "{text}"
+        );
+        assert_eq!(version(&conn), 1, "nothing migrated");
+        assert!(
+            snapshot_names(dir.path()).is_empty(),
+            "no snapshot, no .tmp"
+        );
+
+        migrate_reading(&mut conn, &path, FAKE, |_| Some(needed)).unwrap();
+        assert_eq!(version(&conn), 2);
+        assert_eq!(snapshot_names(dir.path()), ["t.pre-v2.db"]);
+
+        // A free space that can't be read makes no check.
+        let other = dir.path().join("u.db");
+        let mut conn = Connection::open(&other).unwrap();
+        migrate_with(&mut conn, Some(&other), &FAKE[..1]).unwrap();
+        migrate_reading(&mut conn, &other, FAKE, |_| None).unwrap();
+        assert_eq!(version(&conn), 2);
+    }
+
+    /// The store's free pages aren't copied by `VACUUM INTO`, so they
+    /// aren't counted.
+    #[test]
+    fn a_snapshot_needs_room_for_the_pages_in_use_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let mut conn = Connection::open(&path).unwrap();
+        migrate_with(&mut conn, Some(&path), &FAKE[..1]).unwrap();
+        conn.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
+             INSERT INTO a (x) SELECT i FROM n;
+             DELETE FROM a;",
+        )
+        .unwrap();
+        let free_pages: i64 = conn
+            .pragma_query_value(None, "freelist_count", |r| r.get(0))
+            .unwrap();
+        assert!(free_pages > 10, "{free_pages}");
+        let needed = snapshot_size(&conn) + SNAPSHOT_MARGIN;
+        migrate_reading(&mut conn, &path, FAKE, |_| Some(needed)).unwrap();
+        assert_eq!(version(&conn), 2);
+    }
+
+    /// X-aud-snapshot-space: once a migration commits, it leaves at most
+    /// [`crate::snapshots::KEEP_PRE_MIGRATION`] pre-migration snapshots,
+    /// the oldest going first and the one it took kept; a migration that
+    /// fails removes none.
+    #[test]
+    fn a_migration_keeps_only_the_newest_snapshots() {
+        assert_eq!(crate::snapshots::KEEP_PRE_MIGRATION, 3);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let mut conn = Connection::open(&path).unwrap();
+        migrate_with(&mut conn, Some(&path), &FAKE[..1]).unwrap();
+        // Earlier migrations' snapshots, oldest first by time (not name).
+        let older = [
+            ("t.pre-v1.1.db", 100),
+            ("t.pre-v1.db", 200),
+            ("t.pre-v2.db", 300),
+        ];
+        for (name, at) in older {
+            std::fs::write(dir.path().join(name), b"older snapshot").unwrap();
+            set_time(&dir.path().join(name), at);
+        }
+        std::fs::write(dir.path().join("t.pre-v1.1.db-wal"), b"side").unwrap();
+
+        let broken: &[(i64, &str)] = &[FAKE[0], (2, "CREATE TABLE a (x);")];
+        assert!(migrate_with(&mut conn, Some(&path), broken).is_err());
+        assert_eq!(version(&conn), 1);
+        assert_eq!(
+            snapshot_names(dir.path()),
+            [
+                "t.pre-v1.1.db",
+                "t.pre-v1.1.db-wal",
+                "t.pre-v1.db",
+                "t.pre-v2.1.db",
+                "t.pre-v2.db"
+            ],
+            "a failed migration removes nothing"
+        );
+
+        migrate_with(&mut conn, Some(&path), FAKE).unwrap();
+        assert_eq!(version(&conn), 2);
+        // Four older, the new one: the two oldest go (`t.pre-v2.1.db`, the
+        // failed try's, was taken just now, so it's newer than the rest).
+        assert_eq!(
+            snapshot_names(dir.path()),
+            ["t.pre-v2.1.db", "t.pre-v2.2.db", "t.pre-v2.db"]
+        );
+        let taken = Connection::open(dir.path().join("t.pre-v2.2.db")).unwrap();
+        assert_eq!(version(&taken), 1);
     }
 
     /// Opens `path` from `n` threads at once (a barrier lines them up),

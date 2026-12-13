@@ -6,6 +6,11 @@
 //! - `<db>.before-rollback-<time>.db`, the copy of the store a rollback
 //!   keeps before restoring a snapshot over it.
 //!
+//! A migration takes its snapshot only with room for it on the store's
+//! disk ([`SNAPSHOT_MARGIN`](crate::schema::SNAPSHOT_MARGIN)), and once it
+//! has committed leaves at most [`KEEP_PRE_MIGRATION`] pre-migration
+//! snapshots, the one it took always among them ([`cap_pre_migration`]).
+//!
 //! Each is a full copy of the store, so it would keep what the live store
 //! later purges: sealed quarantine names, deleted torrents (owner
 //! decisions §2.16, §2.17). On the writer's hourly purge tick,
@@ -252,6 +257,51 @@ pub fn remove_stale_stages(db: &Path) -> Vec<(PathBuf, std::io::Error)> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => failed.push((entry.path(), e)),
         }
+    }
+    failed
+}
+
+/// How many pre-migration snapshots a migration leaves (X-aud-snapshot-space,
+/// a runner's call under owner decisions §2.26): the one it just took,
+/// which a rollback of the version that migrated restores, and the two
+/// newest before it, for `lodestar rollback` further back. Each is a full
+/// copy of the store.
+pub const KEEP_PRE_MIGRATION: usize = 3;
+
+/// After a migration took the snapshot named `taken` (a file name, as
+/// [`list`] gives it): deletes the oldest pre-migration snapshots of the
+/// store at `db` until at most `keep` are left, `taken` counted. `taken`
+/// is never deleted, whatever its time.
+///
+/// Only what [`list`] returns as [`Kind::PreMigration`] is a candidate:
+/// a regular file named exactly `<stem>.pre-v<N>[.<k>].db` for this
+/// store's stem, beside it. Rollback copies, `.tmp` files, folders,
+/// symlinks and every other name are left alone. Oldest goes by when it
+/// was taken (its modification time, as for the 90-day expiry), an
+/// unreadable time first, then by migration and repeat.
+///
+/// Best effort: the files that couldn't be deleted (a deleted snapshot's
+/// side files included, as [`remove_snapshot`] does), or the listing's
+/// error. The next migration tries again.
+pub(crate) fn cap_pre_migration(
+    db: &Path,
+    taken: &str,
+    keep: usize,
+) -> Vec<(PathBuf, std::io::Error)> {
+    let all = match list(db) {
+        Ok(all) => all,
+        Err(e) => return vec![(db.to_path_buf(), e)],
+    };
+    let mut older: Vec<Snapshot> = all
+        .into_iter()
+        .filter(|s| matches!(s.kind, Kind::PreMigration { .. }) && s.name != taken)
+        .collect();
+    // `taken` is kept and counts toward `keep`.
+    let excess = (older.len() + 1).saturating_sub(keep.max(1));
+    older.sort_by_key(|s| (s.taken_at, s.kind));
+    let mut failed = Vec::new();
+    for snap in older.into_iter().take(excess) {
+        failed.extend(remove_snapshot(&snap.path).1);
     }
     failed
 }
@@ -2543,6 +2593,164 @@ mod tests {
         ] {
             assert_eq!(parse_name("lodestar", bad), None, "{bad}");
         }
+    }
+
+    /// Every file and folder name in `dir`, and one level below, sorted.
+    fn tree(dir: &Path) -> Vec<String> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(dir).unwrap() {
+            let e = e.unwrap();
+            let name = e.file_name().into_string().unwrap();
+            if e.file_type().unwrap().is_dir() {
+                for f in std::fs::read_dir(e.path()).unwrap() {
+                    out.push(format!(
+                        "{name}/{}",
+                        f.unwrap().file_name().to_str().unwrap()
+                    ));
+                }
+            }
+            out.push(name);
+        }
+        out.sort();
+        out
+    }
+
+    /// Writes `name` in `dir`, taken at `at`.
+    fn snap_file(dir: &Path, name: &str, at: i64) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, name.as_bytes()).unwrap();
+        set_modified(&path, at).unwrap();
+        path
+    }
+
+    /// X-aud-snapshot-space: the cap deletes only the oldest of this
+    /// store's own pre-migration snapshots (with their side files), and
+    /// nothing else in the folder, whatever its name or age.
+    #[test]
+    fn the_cap_removes_only_the_oldest_of_lodestars_own_snapshots() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let db = d.join("lodestar.db");
+        std::fs::write(&db, b"live").unwrap();
+        snap_file(d, "lodestar.pre-v13.db", T - 40 * DAY);
+        snap_file(d, "lodestar.pre-v13.db-wal", T - 40 * DAY);
+        snap_file(d, "lodestar.pre-v13.db-shm", T - 40 * DAY);
+        snap_file(d, "lodestar.pre-v14.db", T - 30 * DAY);
+        snap_file(d, "lodestar.pre-v15.db", T - 20 * DAY);
+        snap_file(d, "lodestar.pre-v16.db", T - 10 * DAY);
+        snap_file(d, "lodestar.pre-v17.db", T);
+        // Not snapshots this build made for this store: all older.
+        let old = T - 300 * DAY;
+        let others = [
+            "lodestar.before-rollback-20260101-000000.db",
+            "lodestar.rollback-20260101-000000.tmp",
+            "lodestar.pre-v12.db.tmp",
+            "lodestar.pre-v12.db.bak",
+            "lodestar.pre-v12.db-journal",
+            "lodestar.pre-v.db",
+            "lodestar.pre-vx.db",
+            "lodestar.PRE-V12.db",
+            "lodestar.db.pre-v12.db",
+            "lodestarx.pre-v12.db",
+            "other.pre-v12.db",
+            "lodestar.pre-v12",
+            "lodestar.db-wal",
+            "notes.txt",
+        ];
+        for name in others {
+            snap_file(d, name, old);
+        }
+        // A folder with a snapshot's name, and an unrelated folder.
+        std::fs::create_dir(d.join("lodestar.pre-v11.db")).unwrap();
+        snap_file(&d.join("lodestar.pre-v11.db"), "inside", old);
+        std::fs::create_dir(d.join("keep")).unwrap();
+        snap_file(&d.join("keep"), "lodestar.pre-v10.db", old);
+        let before = tree(d);
+
+        let failed = cap_pre_migration(&db, "lodestar.pre-v17.db", 3);
+        assert!(failed.is_empty(), "{failed:?}");
+        let gone: Vec<&str> = before
+            .iter()
+            .map(String::as_str)
+            .filter(|n| !tree(d).iter().any(|m| m == n))
+            .collect();
+        assert_eq!(
+            gone,
+            [
+                "lodestar.pre-v13.db",
+                "lodestar.pre-v13.db-shm",
+                "lodestar.pre-v13.db-wal",
+                "lodestar.pre-v14.db"
+            ]
+        );
+        assert_eq!(
+            paths(&list(&db).unwrap())
+                .iter()
+                .map(|p| p.file_name().unwrap().to_str().unwrap().to_string())
+                .collect::<Vec<_>>(),
+            [
+                "lodestar.pre-v15.db",
+                "lodestar.pre-v16.db",
+                "lodestar.pre-v17.db",
+                "lodestar.before-rollback-20260101-000000.db"
+            ]
+        );
+        assert_eq!(std::fs::read(&db).unwrap(), b"live");
+
+        // At or under the cap, nothing goes.
+        let now = tree(d);
+        assert!(cap_pre_migration(&db, "lodestar.pre-v17.db", 3).is_empty());
+        assert!(cap_pre_migration(&db, "lodestar.pre-v17.db", 9).is_empty());
+        assert_eq!(tree(d), now);
+    }
+
+    /// A symlink with a snapshot's name isn't one, and its target is never
+    /// touched.
+    #[cfg(unix)]
+    #[test]
+    fn the_cap_leaves_a_symlink_and_its_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let db = d.join("lodestar.db");
+        let target = snap_file(outside.path(), "precious.db", T - 300 * DAY);
+        std::os::unix::fs::symlink(&target, d.join("lodestar.pre-v2.db")).unwrap();
+        snap_file(d, "lodestar.pre-v3.db", T - 20 * DAY);
+        snap_file(d, "lodestar.pre-v4.db", T);
+        assert!(cap_pre_migration(&db, "lodestar.pre-v4.db", 1).is_empty());
+        assert!(d.join("lodestar.pre-v2.db").symlink_metadata().is_ok());
+        assert_eq!(std::fs::read(&target).unwrap(), b"precious.db");
+        assert!(!d.join("lodestar.pre-v3.db").exists());
+        assert!(d.join("lodestar.pre-v4.db").exists());
+    }
+
+    /// The snapshot the migration just took, which a rollback of this
+    /// version restores, is kept even when its time reads oldest (a clock
+    /// set back) or can't be read, and even with a cap of 0.
+    #[test]
+    fn the_cap_always_keeps_the_rollback_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let db = d.join("t.db");
+        snap_file(d, "t.pre-v5.db", T - 50 * DAY);
+        snap_file(d, "t.pre-v6.db", T - 40 * DAY);
+        snap_file(d, "t.pre-v7.db", T - 30 * DAY);
+        // The one just taken, dated before all of them.
+        snap_file(d, "t.pre-v8.db", T - 90 * DAY);
+        let names =
+            |db: &Path| -> Vec<String> { list(db).unwrap().into_iter().map(|s| s.name).collect() };
+
+        assert!(cap_pre_migration(&db, "t.pre-v8.db", 2).is_empty());
+        assert_eq!(names(&db), ["t.pre-v7.db", "t.pre-v8.db"]);
+        assert!(cap_pre_migration(&db, "t.pre-v8.db", 1).is_empty());
+        assert_eq!(names(&db), ["t.pre-v8.db"]);
+        assert!(cap_pre_migration(&db, "t.pre-v8.db", 0).is_empty());
+        assert_eq!(names(&db), ["t.pre-v8.db"]);
+
+        // A repeat snapshot of the same migration is told apart by name.
+        snap_file(d, "t.pre-v8.1.db", T);
+        assert!(cap_pre_migration(&db, "t.pre-v8.db", 1).is_empty());
+        assert_eq!(names(&db), ["t.pre-v8.db"]);
     }
 
     #[test]
