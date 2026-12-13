@@ -12,6 +12,7 @@
 	import { m } from '$lib/paraglide/messages.js';
 	import { DEFAULT_SORT, search } from '$lib/state/search.svelte';
 	import { ensureSearchPath } from '../query/path';
+	import { searchTz } from '../query/zone';
 	import { results } from '../results/results.svelte';
 	import { selection } from '../bulk/selection.svelte';
 	import { SORTS, VIEWS, sortValue, viewHref } from './toolbar';
@@ -102,8 +103,9 @@
 		const frame = requestAnimationFrame(() =>
 			api
 				.post('/search/hidden', {
-					// The rest of a search's body is left unset (the server ignores it here).
-					body: { ast: q.ast, hidden: false } as Body,
+					// `tz` so `time:` counts the hours the rows match; the rest of a search's body is left
+					// unset (the server ignores it here).
+					body: { ast: q.ast, hidden: false, tz: searchTz() } as Body,
 					signal: ctl.signal
 				})
 				.then((r) => {

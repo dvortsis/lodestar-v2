@@ -619,20 +619,25 @@ async fn stats_match_the_metrics() {
         stats["uptime_s"].as_i64().unwrap(),
         stats["updated_at"].as_i64().unwrap() - metric("start_time_seconds") as i64
     );
-    // Not measurable here: no index, under a minute of samples, and no
-    // free-space call in this build.
+    // Not measurable here: no index, and under a minute of samples.
     for null in [
         "searchable_torrents",
         "index_lag_s",
         "harvested_per_hour",
         "fetched_per_hour",
-        "disk_free_bytes",
     ] {
         assert_eq!(stats[null], Value::Null, "{null}");
     }
     assert!(
         stats["data_bytes"].as_u64().unwrap() > 0,
         "the database is there"
+    );
+    // Free space is read on the data folder's volume (X-aud-disk-free),
+    // where Unix and Windows can read it; it was always null before.
+    #[cfg(any(unix, windows))]
+    assert!(
+        stats["disk_free_bytes"].as_u64().is_some_and(|b| b > 0),
+        "{stats}"
     );
     // The running node, a legacy one (no `state_path`, so no restart
     // proof), samples at once (owner §2.77, CR-0w): once it has reported,
@@ -989,6 +994,61 @@ fn dir_size_counts_nested_files() {
     std::fs::write(dir.path().join("sub/b"), [0u8; 5]).unwrap();
     assert_eq!(dir_size(dir.path()), Some(15));
     assert_eq!(dir_size(&dir.path().join("missing")), None);
+}
+
+#[test]
+fn the_disk_is_measured_on_a_real_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("lodestar.db"), [0u8; 12]).unwrap();
+    let disk = measure_disk(dir.path());
+    assert_eq!(disk.data_bytes, Some(12));
+    #[cfg(any(unix, windows))]
+    assert!(disk.free_bytes.is_some_and(|b| b > 0), "{disk:?}");
+}
+
+#[test]
+fn a_failed_free_space_read_is_none() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("lodestar.db"), [0u8; 7]).unwrap();
+    // The reading failed: unknown, and the size is still measured.
+    let disk = measure_disk_with(dir.path(), |_| None);
+    assert_eq!(
+        disk,
+        Disk {
+            data_bytes: Some(7),
+            free_bytes: None
+        }
+    );
+    // A folder that isn't there can't be asked on Unix (`statvfs` needs
+    // the path; Windows' volume lookup reads it as text, so it isn't
+    // checked there).
+    #[cfg(unix)]
+    assert_eq!(
+        measure_disk(&dir.path().join("missing")),
+        Disk {
+            data_bytes: None,
+            free_bytes: None
+        }
+    );
+}
+
+#[test]
+fn the_disk_is_reused_until_it_is_older_than_the_ttl() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a"), [0u8; 10]).unwrap();
+    let cache = Mutex::new(None);
+    let hour = Duration::from_secs(3600);
+    assert_eq!(cached_disk(&cache, dir.path(), hour).data_bytes, Some(10));
+    std::fs::write(dir.path().join("b"), [0u8; 5]).unwrap();
+    assert_eq!(
+        cached_disk(&cache, dir.path(), hour).data_bytes,
+        Some(10),
+        "reused within the TTL"
+    );
+    let fresh = cached_disk(&cache, dir.path(), Duration::ZERO);
+    assert_eq!(fresh.data_bytes, Some(15), "measured again once stale");
+    #[cfg(any(unix, windows))]
+    assert!(fresh.free_bytes.is_some());
 }
 
 #[test]

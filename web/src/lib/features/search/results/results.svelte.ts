@@ -17,6 +17,7 @@ import { ApiError, api, isAbort, latest } from '$lib/api/client';
 import type { components } from '$lib/api/schema';
 import type { Ast } from '$lib/state/search.svelte';
 import type { SearchHit } from './ResultRow.svelte';
+import { searchTz } from '../query/zone';
 
 type Notice = components['schemas']['SearchNotice'];
 type Recovery = components['schemas']['SearchRecovery'];
@@ -99,7 +100,7 @@ export function createResults() {
 		cursor: after,
 		hidden: q.hidden,
 		exact: q.exact,
-		tz: null,
+		tz: searchTz(),
 		// Not in the POST body's generated type (GS-3 left it out of the schema); the server reads it.
 		...((q.collapse ? { collapse: 'group' } : {}) as object)
 	});

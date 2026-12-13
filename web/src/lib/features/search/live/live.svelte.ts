@@ -8,6 +8,7 @@ import { untrack } from 'svelte';
 import { api, isAbort, latest } from '$lib/api/client';
 import { events } from '$lib/state/events.svelte';
 import type { ResultsQuery } from '../results/results.svelte';
+import { searchTz } from '../query/zone';
 
 export const INTERVAL_MS = 30_000;
 const DRIFT_MS = 1_000;
@@ -87,7 +88,7 @@ export function createLive(deps: LiveDeps) {
 						cursor: null,
 						hidden: q.hidden,
 						exact: q.exact,
-						tz: null
+						tz: searchTz()
 					},
 					signal
 				})
@@ -127,7 +128,7 @@ export function createLive(deps: LiveDeps) {
 		if (!q?.ast) return;
 		try {
 			const r = await api.post('/search/live', {
-				body: { ast: q.ast, q: null, hidden: q.hidden, tz: null }
+				body: { ast: q.ast, q: null, hidden: q.hidden, tz: searchTz() }
 			});
 			if (mine !== reg) return release(r.id);
 			id = r.id;

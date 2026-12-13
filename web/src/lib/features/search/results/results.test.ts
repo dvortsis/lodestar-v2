@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '$lib/api/client';
 import type { Ast } from '$lib/state/search.svelte';
 import { page } from './fixtures';
@@ -455,5 +455,39 @@ describe('grouping versions (GS-5)', () => {
 		expect(r.grouped.collapse_unavailable).toBe('group_key_not_ready');
 		await r.load({ ...query(), ast: null });
 		expect(r.grouped).toEqual({});
+	});
+});
+
+// F-023: `time:` reads the hour in the request's `tz`, so the rows match the times the page shows.
+describe('the browser’s UTC offset', () => {
+	/** `getTimezoneOffset()` is minutes WEST of UTC; the API's `tz` is minutes east. */
+	const zone = (west: number) =>
+		vi.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(west);
+	let spy: ReturnType<typeof zone> | undefined;
+	afterEach(() => spy?.mockRestore());
+
+	it.each([
+		['east of UTC (UTC+1)', -60, 60],
+		['west of UTC (UTC-5)', 300, -300],
+		['at UTC', 0, 0]
+	])('goes as tz with the first page and the next, %s', async (_, west, east) => {
+		spy = zone(west);
+		const r = createResults();
+		post.mockResolvedValueOnce(page([1], { next_cursor: 'c1' }));
+		await r.load(query());
+		post.mockResolvedValueOnce(page([2]));
+		await r.loadMore();
+		expect(sent(0).tz).toBe(east);
+		expect(sent(1).tz).toBe(east);
+	});
+
+	it('is read for each request, so a daylight-saving change applies to the next one', async () => {
+		spy = zone(-60);
+		const r = createResults();
+		post.mockResolvedValue(page([1]));
+		await r.load(query('lantern'));
+		spy.mockReturnValue(-120);
+		await r.load(query('harbour'));
+		expect([sent(0).tz, sent(1).tz]).toEqual([60, 120]);
 	});
 });

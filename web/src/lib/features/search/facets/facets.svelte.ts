@@ -11,6 +11,7 @@ import { untrack } from 'svelte';
 import { ApiError, api, isAbort, latest } from '$lib/api/client';
 import type { components } from '$lib/api/schema';
 import { rememberGroups } from '../query/group-labels.svelte';
+import { searchTz } from '../query/zone';
 type Ast = components['schemas']['AstNode'];
 
 export type FacetsResponse = components['schemas']['FacetsResponse'];
@@ -68,7 +69,7 @@ export function createFacets() {
 						q: null,
 						sort: q.sort,
 						hidden: q.hidden,
-						tz: null,
+						tz: searchTz(),
 						lease: q.lease,
 						limits: q.limits ?? {}
 					},
