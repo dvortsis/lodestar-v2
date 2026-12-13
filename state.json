@@ -11904,7 +11904,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-13T01:05Z",
+    "updated": "2026-12-13T02:10Z",
     "items": [
       {
         "slot": 1,
@@ -11919,7 +11919,7 @@
         "slice": "X-aud-disk-free",
         "role": "build",
         "agent": "duet builder",
-        "doing": "#1441 open, CI then review",
+        "doing": "#1441 review: retitle and two metrics.md lines",
         "since": "2026-12-12T23:52Z"
       },
       {
@@ -11927,7 +11927,7 @@
         "slice": "X-aud-search-tz",
         "role": "build",
         "agent": "duet builder",
-        "doing": "size raise granted; finishing",
+        "doing": "#1442 green, in review",
         "since": "2026-12-12T23:52Z"
       },
       {
@@ -11935,7 +11935,7 @@
         "slice": "X-aud-snapshot-space",
         "role": "build",
         "agent": "duet builder",
-        "doing": "building",
+        "doing": "dependency granted (fs4, already locked); finishing",
         "since": "2026-12-13T01:05Z"
       }
     ]
@@ -13197,6 +13197,7 @@
     "X-leak-check-octets": "optional: #1440 leak check could also match octets Debug form; or say \"any text form\"; from #1440 review polish",
     "X-dra-companions-nav": "parked by the builder 2026-12-13: hiding the entry costs about +90 B on nine Settings first views, +20 B on Settings find, an e2e default mock and a fixture baseline; cheaper once an answer the shell already reads says whether companions are on (a core API slice)",
     "X-search-day-tz": "core follow-up from X-aud-search-tz: calendar-day filters (discovered:YYYY-MM-DD) are fixed as UTC days at parse; reading them in the user zone needs an API/parser change",
-    "X-disk-free-log-and-projection": "from #1441: a debug log event when the free-space read fails (needs a catalogue event), and projection_days (needs a growth-rate method)"
+    "X-disk-free-log-and-projection": "from #1441: a debug log event when the free-space read fails (needs a catalogue event), and projection_days (needs a growth-rate method)",
+    "X-free-space-one-reader": "from X-aud-snapshot-space: system/info.rs free_bytes becomes a call to lodestar_store::space::free_bytes; a failure_kind store_no_space_for_snapshot in main.rs; a user-guide line on the snapshot space refusal and the cap of 3"
   }
 }
