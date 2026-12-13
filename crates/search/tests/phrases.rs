@@ -151,6 +151,8 @@ fn negated_long_phrases_compile_within_limits() {
         format!("w0 -{}", words(0, n + 8, ".")),
         format!("w0 -(nothere | \"{long}\")"),
         format!("file:(w0 -\"{long}\")"),
+        format!("w0 -file:(\"{long}\")"),
+        format!("w0 -file:({})", words(0, n + 8, ".")),
     ] {
         let got = found(&index, &q);
         assert!(got.contains(&names[1]), "{q}: {got:?}");
@@ -158,6 +160,26 @@ fn negated_long_phrases_compile_within_limits() {
     // Twice negated, it's cut short as usual.
     let got = found(&index, &format!("w0 -(-\"{long}\")"));
     assert!(got.contains(&names[1]), "{got:?}");
+}
+
+/// A `file:(…)` clause of an extension less words, whose words together
+/// pass the query's limit, still finds every torrent the whole words
+/// would let through.
+#[test]
+fn negated_file_words_compile_within_limits() {
+    let n = MAX_PHRASE_POSITIONS;
+    let mut names: Vec<String> = (0..40).map(|i| format!("filler{i}.mkv")).collect();
+    names.push("e0 zzz.mkv".into());
+    let index = corpus(&names);
+    let negated: Vec<String> = ["a", "b", "c", "d", "e"]
+        .iter()
+        .map(|p| {
+            let w: Vec<String> = (0..n).map(|i| format!("{p}{i}")).collect();
+            format!("-{}", w.join("."))
+        })
+        .collect();
+    let q = format!("file:(ext:mkv {})", negated.join(" "));
+    assert_eq!(found(&index, &q).len(), names.len(), "{q}");
 }
 
 /// A typed query over either limit is refused, with a reason; stored

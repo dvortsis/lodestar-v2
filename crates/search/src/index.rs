@@ -1604,8 +1604,8 @@ impl SearchIndex {
         // the files these say it does ([`PopView::last_ids`]).
         let files_caught_up = self.files_caught_up();
         let files_searcher = self.files.reader.searcher();
-        for of in &clauses {
-            let key = format!("{of:?}");
+        for (of, negated) in &clauses {
+            let key = compile::file_set_key(of, *negated);
             cancel.check()?;
             // A clause of extensions less rare words: the bad torrents
             // only, read through the words (X-search-files-6).
@@ -1637,7 +1637,7 @@ impl SearchIndex {
                     }
                 }
             }
-            let query = files::compile(of, &self.files.fields, &phrases);
+            let query = files::compile(of, &self.files.fields, &phrases, *negated);
             // Tests swap in a query that cancels partway (`testing`).
             #[cfg(test)]
             let query = crate::testing::FILE_QUERY
@@ -2006,8 +2006,8 @@ impl SearchIndex {
         let searcher = self.files.reader.searcher();
         let torrent = self.files.fields.torrent;
         let phrases = compile::PhraseLimits::new();
-        for of in &clauses {
-            let Some(q) = files::compile(of, &self.files.fields, &phrases) else {
+        for (of, negated) in &clauses {
+            let Some(q) = files::compile(of, &self.files.fields, &phrases, *negated) else {
                 continue;
             };
             let page = tantivy::query::TermSetQuery::new(

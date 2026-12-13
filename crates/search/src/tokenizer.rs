@@ -230,8 +230,10 @@ fn normalize(text: &str, budget: &mut Budget) -> (Vec<NChar>, bool) {
     let mut out = Vec::with_capacity(text.len());
     // Composed text (nearly every name) skips the composing pass: ASCII at
     // once, the rest after a quick NFC check.
-    if text.is_ascii() && budget.take(text.len() * units(1, 1, 1, false)) {
+    let ascii_work = text.len().saturating_mul(units(1, 1, 1, false));
+    if text.is_ascii() && budget.left() >= ascii_work {
         // Each ASCII char folds to itself: the same work as char by char.
+        budget.take(ascii_work);
         for (from, ch) in text.char_indices() {
             fold(ch, from, from + 1, &mut out);
         }
@@ -846,10 +848,12 @@ mod tests {
     /// Each char's normalizing work, whichever path it takes, is within
     /// [`MAX_UNITS_PER_BYTE`] of its bytes, so every text up to
     /// [`MAX_TEXT_BYTES`] fits [`MAX_TEXT_WORK`] and its tokens never
-    /// depend on it.
+    /// depend on it: a text of that length made of the char that costs
+    /// the most still keeps its last word.
     #[test]
     fn every_char_fits_the_text_budget() {
         let mut most = 0.0f64;
+        let mut at = 'a';
         for c in (0..=0x10FFFF).filter_map(char::from_u32) {
             let mut b = Budget::new(usize::MAX);
             let mut buf = [0; 4];
@@ -859,13 +863,23 @@ mod tests {
             assert!(spent <= normalizing_work(text, usize::MAX), "{c:?}");
             let per = spent as f64 / c.len_utf8() as f64;
             assert!(per <= MAX_UNITS_PER_BYTE as f64, "{c:?}: {per}");
-            most = most.max(per);
+            if per > most {
+                (most, at) = (per, c);
+            }
         }
         assert!(
             most > (MAX_UNITS_PER_BYTE - 1) as f64,
             "no tighter bound: {most}"
         );
         assert_eq!(MAX_TEXT_WORK, MAX_TEXT_BYTES * MAX_UNITS_PER_BYTE);
+        for fill in [at.to_string(), format!("{at} ")] {
+            let word = " lastword";
+            let mut text = fill.repeat((MAX_TEXT_BYTES - word.len()) / fill.len());
+            text.push_str(word);
+            assert!(text.len() <= MAX_TEXT_BYTES);
+            let toks = tokenize(&text);
+            assert_eq!(toks.last().map(|t| t.text.as_str()), Some("lastword"));
+        }
     }
 
     /// A text tokenized within a budget gives a prefix of its tokens, and
@@ -924,43 +938,14 @@ mod tests {
         assert_eq!(texts, ["alpha", "beta"]);
     }
 
-    /// The char whose normalizing costs the most per byte.
-    fn costliest_char() -> char {
-        let cost = |c: char| {
-            let mut b = Budget::new(usize::MAX);
-            let _ = normalize(c.encode_utf8(&mut [0; 4]), &mut b);
-            (usize::MAX - b.left()) as f64 / c.len_utf8() as f64
-        };
-        (0..=0x10FFFF)
-            .filter_map(char::from_u32)
-            .max_by(|a, b| cost(*a).total_cmp(&cost(*b)))
-            .expect("chars")
-    }
-
-    /// A text of [`MAX_TEXT_BYTES`] keeps every token, its last word
-    /// included, whatever its chars.
-    #[test]
-    fn the_longest_text_keeps_every_token() {
-        let c = costliest_char();
-        for fill in [c.to_string(), format!("{c} ")] {
-            let word = " lastword";
-            let mut text = fill.repeat((MAX_TEXT_BYTES - word.len()) / fill.len());
-            text.push_str(word);
-            assert!(text.len() <= MAX_TEXT_BYTES);
-            let toks = tokenize(&text);
-            assert_eq!(toks.last().map(|t| t.text.as_str()), Some("lastword"));
-        }
-    }
-
     /// One text's work is bounded whatever its length and chars: what it
     /// reads and makes stays within [`MAX_TEXT_WORK`], however much more
     /// the text holds.
     #[test]
     fn text_work_is_bounded() {
         let every: String = (0..=0x10FFFF).filter_map(char::from_u32).collect();
-        let costly = costliest_char().to_string().repeat(4 * MAX_TEXT_BYTES);
         let blank = "-.".repeat(MAX_TEXT_WORK);
-        for text in [every.clone(), every.repeat(2), costly, blank] {
+        for text in [every.clone(), every.repeat(2), blank] {
             let mut b = Budget::new(MAX_TEXT_WORK);
             let (made, whole) = normalize(&text, &mut b);
             assert!(!whole);

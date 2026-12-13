@@ -737,6 +737,8 @@ fn path_fields(
     let mut toks = Vec::new();
     let mut entries = Vec::new();
     let mut position = 0;
+    // Past the budget the loop goes on, adding no tokens, so each field's
+    // text stays whole.
     for p in paths {
         if toks.len() >= MAX_PATH_TOKENS {
             break;
@@ -1104,7 +1106,7 @@ mod tests {
     /// and however long: what's past it adds no tokens to either field.
     #[test]
     fn a_torrents_path_work_is_bounded() {
-        // Entries with no tokens at all spend it too.
+        // Every entry spends it.
         let mut entries: Vec<String> = (0..100)
             .map(|i| {
                 if i % 2 == 0 {
@@ -1297,6 +1299,40 @@ mod trigram_switch {
         "size:>100KB",
         "open movie spring",
     ];
+
+    /// A document's `path` and `text` tokens come within the torrent's
+    /// paths budget: past about 8 MiB of ASCII paths, later entries add
+    /// none.
+    #[test]
+    fn a_documents_paths_are_tokenized_within_its_budget() {
+        use tantivy::schema::document::{ReferenceValue, ReferenceValueLeaf, Value};
+        let (_, f) = crate::schema::build();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut store = store(tmp.path());
+        let row = store.torrent(1).unwrap().unwrap();
+        let mut doc = TorrentDoc::new(&row, &store.files(1).unwrap().unwrap());
+        let entry = "a".repeat(4096);
+        let past = MAX_PATHS_WORK / (2 * entry.len()) + 10;
+        doc.path_entries = vec![entry; past];
+        doc.path_entries.push("last.entry".into());
+        let d = doc.to_document(&f);
+        for field in [f.path, f.text] {
+            let toks = match d.get_first(field).map(|v| v.as_value()) {
+                Some(ReferenceValue::Leaf(ReferenceValueLeaf::PreTokStr(p))) => p.tokens.clone(),
+                other => panic!("{other:?}"),
+            };
+            assert!(!toks.iter().any(|t| t.text == "last"));
+        }
+        // Within it, the last entry counts.
+        doc.path_entries.drain(..past - 10);
+        let d = doc.to_document(&f);
+        let Some(ReferenceValue::Leaf(ReferenceValueLeaf::PreTokStr(p))) =
+            d.get_first(f.path).map(|v| v.as_value())
+        else {
+            panic!("no path field");
+        };
+        assert!(p.tokens.iter().any(|t| t.text == "last"));
+    }
 
     #[test]
     fn a_document_has_grams_only_while_the_producer_is_on() {

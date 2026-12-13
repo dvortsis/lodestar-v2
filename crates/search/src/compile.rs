@@ -210,22 +210,40 @@ impl Cx<'_> {
 
     fn ids(&self, of: &Node) -> Arc<IdSet> {
         self.files
-            .get(&format!("{of:?}"))
+            .get(&file_set_key(of, self.negated))
             .cloned()
             .unwrap_or_default()
     }
 }
 
-/// Every `file:(…)` clause's inner node, in order.
-pub(crate) fn file_clauses(node: &Node, out: &mut Vec<Node>) {
+/// The [`FileSets`] key of a `file:(…)` clause's set: the clause, and
+/// whether it sits under an odd number of negations, which its phrases
+/// compile by ([`PhraseLimits`]).
+pub(crate) fn file_set_key(of: &Node, negated: bool) -> String {
+    if negated {
+        format!("{of:?}@negated")
+    } else {
+        format!("{of:?}")
+    }
+}
+
+/// Every `file:(…)` clause's inner node, in order, with whether it sits
+/// under an odd number of negations.
+pub(crate) fn file_clauses(node: &Node, out: &mut Vec<(Node, bool)>) {
+    file_clauses_in(node, false, out);
+}
+
+/// [`file_clauses`], each with whether it sits under an odd number of
+/// negations, starting from `negated`.
+fn file_clauses_in(node: &Node, negated: bool, out: &mut Vec<(Node, bool)>) {
     match node {
         Node::And { of } | Node::Or { of } => {
             for n in of {
-                file_clauses(n, out);
+                file_clauses_in(n, negated, out);
             }
         }
-        Node::Not { of } => file_clauses(of, out),
-        Node::File { of } => out.push((**of).clone()),
+        Node::Not { of } => file_clauses_in(of, !negated, out),
+        Node::File { of } => out.push(((**of).clone(), negated)),
         _ => {}
     }
 }
@@ -265,18 +283,24 @@ pub(crate) fn file_exts(of: &Node) -> Option<Vec<String>> {
 /// [`file_clauses`], except that a [`bucket_clause`] the torrent index
 /// answers (when `buckets`) needs only its edge buckets' files, and none
 /// when its range is whole buckets ([`bucket_edges`]).
-pub(crate) fn search_file_clauses(node: &Node, buckets: bool, out: &mut Vec<Node>) {
+pub(crate) fn search_file_clauses(node: &Node, buckets: bool, out: &mut Vec<(Node, bool)>) {
+    search_file_clauses_in(node, buckets, false, out);
+}
+
+/// [`search_file_clauses`], each with whether it sits under an odd
+/// number of negations, starting from `negated`.
+fn search_file_clauses_in(node: &Node, buckets: bool, negated: bool, out: &mut Vec<(Node, bool)>) {
     match node {
         Node::And { of } | Node::Or { of } => {
             for n in of {
-                search_file_clauses(n, buckets, out);
+                search_file_clauses_in(n, buckets, negated, out);
             }
         }
-        Node::Not { of } => search_file_clauses(of, buckets, out),
+        Node::Not { of } => search_file_clauses_in(of, buckets, !negated, out),
         Node::File { of } if buckets && bucket_clause(of).is_some() => {
-            out.extend(bucket_edges(of));
+            out.extend(bucket_edges(of).map(|e| (e, negated)));
         }
-        Node::File { of } => out.push((**of).clone()),
+        Node::File { of } => out.push(((**of).clone(), negated)),
         _ => {}
     }
 }
