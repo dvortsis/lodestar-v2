@@ -946,9 +946,9 @@ class ValidityTests(RoundBase):
         self.assertNotIn("retry_budget_exhausted", self.cand(v)["reasons"])
 
     def test_the_owners_extra_repeat_is_one_day_two_repeat_only(self):
-        """It's one more repeat, and only of day 2 in round 1: a third day-1 repeat, a
-        second day-2 repeat on top of day 1's two, or the same history under an allowance
-        for another round still runs out of retries."""
+        """It's one more repeat, and only of r1-a1's day 2 in round 1: a third day-1
+        repeat, a second day-2 repeat on top of day 1's two, or the same history under an
+        allowance for another round or another attempt still runs out of retries."""
         cases = {"day 1 three times": [(1, 1), (1, 2), (1, 3)],
                  "day 1 twice, day 2 twice": [(1, 1), (1, 2), (2, 1), (2, 2)]}
         for name, reps in cases.items():
@@ -959,9 +959,9 @@ class ValidityTests(RoundBase):
                 v = self.gate(a)
                 self.assertNotJudged(v, "retry_budget_exhausted")
                 self.assertEqual(v["selection"]["trail"][0]["disposition"], "out_of_retries")
-        # The allowance is keyed by round: the same history, with the allowance for another
-        # round (or another day) only, runs out of retries.
-        for extra in ({(2, 2): 1}, {(1, 1): 0}):
+        # The allowance is keyed by round and attempt: the same history, with the allowance
+        # for another round or another attempt only, runs out of retries.
+        for extra in ({(2, "r1-a1", 2): 1}, {(1, "r1-a2", 2): 1}):
             with self.subTest(allowance=str(extra)):
                 a = mk.archive("L3")
                 for d, k in [(1, 1), (1, 2), (2, 1)]:
