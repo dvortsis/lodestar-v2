@@ -93,8 +93,8 @@ proptest! {
 
     /// The node learns `n` hashes and has peers for each; then some of them
     /// become held. Samples, `num` and `get_peers` values leave out
-    /// exactly the held ones, no reply carries BEP 33 filters, and an announce for a held hash
-    /// isn't stored.
+    /// exactly the held ones, no reply carries BEP 33 filters, and an
+    /// announce for a held hash isn't stored.
     #[test]
     fn the_node_serves_no_held_hash(held_mask in proptest::collection::vec(any::<bool>(), 1..20)) {
         let held: Shared = Arc::default();

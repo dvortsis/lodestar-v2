@@ -1795,7 +1795,7 @@ impl Actor {
         if let Some(utp) = &self.cfg.utp
             && lodestar_utp::classify(data) == lodestar_utp::Protocol::Utp
         {
-            if self.cfg.deny.as_ref().is_some_and(|d| d.denies(from.ip())) {
+            if self.cfg.deny.as_ref().is_some_and(|d| d.denies(from.ip())) || !source_usable(from) {
                 Stats::inc(&self.stats.denied);
             } else {
                 Stats::inc(&self.stats.utp_in);
@@ -1819,6 +1819,10 @@ impl Actor {
         match &msg.body {
             Body::Query(q) => {
                 Stats::inc(&self.stats.queries_in);
+                if !endpoint_allowed(&self.cfg, from) {
+                    Stats::inc(&self.stats.denied);
+                    return;
+                }
                 if !self.contacted.contains(&contact_key(from.ip())) {
                     Stats::inc(&self.stats.queries_in_unsolicited);
                     self.unsolicited_from.note(from.ip(), Instant::now());
@@ -1896,6 +1900,8 @@ impl Actor {
         }
     }
 
+    /// Handles a query from a source [`on_packet`](Self::on_packet) has
+    /// already let through.
     fn on_query(
         &mut self,
         sockets: &[SendSocket],
@@ -1904,10 +1910,6 @@ impl Actor {
         q: &Query<'_>,
         from: SocketAddr,
     ) {
-        if !endpoint_allowed(&self.cfg, from) {
-            Stats::inc(&self.stats.denied);
-            return;
-        }
         let now = self.now_secs();
         if !msg.read_only {
             let node = NodeInfo {

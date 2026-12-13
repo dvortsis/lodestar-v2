@@ -107,6 +107,7 @@ fn a_query_from_a_private_source_gets_no_answer_by_default() {
         a.on_packet(&sockets, 0, &encoded(Method::Ping, false), from);
         assert_eq!(outcome(&a), before, "{from}");
     }
+    assert_eq!(a.stats.snapshot().queries_in_unsolicited, 0);
     let from: SocketAddr = "10.9.0.1:6881".parse().unwrap();
     let token = a.tokens.issue(&from.ip());
     let announce = Method::AnnouncePeer {

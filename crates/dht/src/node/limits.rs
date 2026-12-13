@@ -1,6 +1,6 @@
 //! Per-source limits on inbound traffic: address blocks and a bounded
-//! table of per-block token buckets. One source (a host or a block of hosts) gets a share of what
-//! the node does for others, never all of it.
+//! table of per-block token buckets. One source (a host or a block of
+//! hosts) gets a share of what the node does for others, never all of it.
 
 use std::net::IpAddr;
 

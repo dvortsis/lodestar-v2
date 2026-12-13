@@ -26,12 +26,32 @@ const MAX_PER_NETWORK: usize = 256;
 
 #[derive(Debug, Default)]
 pub(crate) struct PeerStore {
+    limits: Limits,
     map: Map<InfoHash, Vec<Entry>>,
     /// Each stored hash's most recent announce, in both directions.
     latest: Map<InfoHash, Instant>,
     by_latest: BTreeSet<(Instant, InfoHash)>,
     /// Entries held per source network.
     per_network: Map<(u8, u64), usize>,
+}
+
+/// The store's bounds: [`MAX_HASHES`], [`MAX_PEERS`] and
+/// [`MAX_PER_NETWORK`], or smaller ones a test sets.
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    hashes: usize,
+    peers: usize,
+    per_network: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            hashes: MAX_HASHES,
+            peers: MAX_PEERS,
+            per_network: MAX_PER_NETWORK,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -69,14 +89,14 @@ impl PeerStore {
             return;
         }
         let net = source_network(ip);
-        if self.per_network.get(&net).copied().unwrap_or(0) >= MAX_PER_NETWORK {
+        if self.per_network.get(&net).copied().unwrap_or(0) >= self.limits.per_network {
             return;
         }
-        if !self.map.contains_key(&hash) && self.map.len() >= MAX_HASHES {
+        if !self.map.contains_key(&hash) && self.map.len() >= self.limits.hashes {
             self.evict_stalest_hash();
         }
         let peers = self.map.entry(hash).or_default();
-        if peers.len() < MAX_PEERS {
+        if peers.len() < self.limits.peers {
             peers.push(entry);
         } else if let Some(oldest) = peers.iter_mut().min_by_key(|e| e.at) {
             let gone = source_network(oldest.peer.ip());
@@ -175,7 +195,7 @@ mod tests {
         fn check(&self) {
             let mut counted: Map<(u8, u64), usize> = Map::default();
             for (hash, peers) in &self.map {
-                assert!(!peers.is_empty() && peers.len() <= MAX_PEERS);
+                assert!(!peers.is_empty() && peers.len() <= self.limits.peers);
                 let newest = peers.iter().map(|e| e.at).max().unwrap();
                 assert_eq!(self.latest.get(hash), Some(&newest));
                 for e in peers {
@@ -183,22 +203,27 @@ mod tests {
                 }
             }
             assert_eq!(counted, self.per_network);
-            assert!(counted.values().all(|n| *n <= MAX_PER_NETWORK));
+            assert!(counted.values().all(|n| *n <= self.limits.per_network));
             assert_eq!(self.latest.len(), self.map.len());
             assert_eq!(self.by_latest.len(), self.map.len());
-            assert!(self.map.len() <= MAX_HASHES);
+            assert!(self.map.len() <= self.limits.hashes);
         }
     }
 
     proptest! {
         /// Under any sequence of announces, refreshes, expiries and time
-        /// steps, every network's count matches its entries and stays
-        /// within its share.
+        /// steps, every network's count matches its entries, and the store
+        /// stays within its bounds. The bounds are small here, so a run
+        /// reaches all three: the per-network share, the per-hash cap and
+        /// eviction across hashes.
         #[test]
         fn counts_match_entries(
-            ops in proptest::collection::vec((0u8..4, 0u8..3, 0u8..4, 0u16..3, any::<bool>(), 0u64..900), 1..400)
+            ops in proptest::collection::vec((0u8..3, 0u8..6, 0u8..6, 0u16..3, any::<bool>(), 0u64..120), 1..400)
         ) {
-            let mut s = PeerStore::default();
+            let mut s = PeerStore {
+                limits: Limits { hashes: 3, peers: 2, per_network: 3 },
+                ..PeerStore::default()
+            };
             let mut now = Instant::now();
             for (net, host, h, port, v6, step) in ops {
                 now += Duration::from_secs(step);
@@ -211,7 +236,7 @@ mod tests {
                     SocketAddr::from(([10, 0, net, host], port + 1))
                 };
                 s.announce(InfoHash([h; 20]), peer, port == 0, now);
-                if step > 600 {
+                if step > 100 {
                     s.expire(now);
                 }
                 s.check();
