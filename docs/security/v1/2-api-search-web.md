@@ -100,7 +100,7 @@ The Surface column names the part of this review's surface a finding is in.
 
 **Code-review findings still present at this head** (no new id): APISEC-01 (important, API keys) and APIFEAT-05 (important, collections), both for `X-crfix-api-keys`, which hasn't merged; and APIFEAT-04 (important, digest), whose sending moved to `X-notify-dispatch`, which hasn't merged. Their detail is with the runner.
 
-**Existing held findings seen again** were sent to the runner and got no new id. APISEC-02 (important, API and auth) was seen again; this review's notes on it, its severity included, are with the runner.
+**Existing held findings seen again** were sent to the runner and got no new id. APISEC-02 (important, API and auth) was seen again; the notes are with the runner.
 
 **Suggested fix grouping**, by component, for the runner's `X-*` slices:
 1. `crates/search`: S2-01 and S2-10.
