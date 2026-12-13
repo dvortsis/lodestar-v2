@@ -919,6 +919,62 @@ class ValidityTests(RoundBase):
         self.assertNotJudged(v, "retry_budget_exhausted")
         self.assertEqual(v["selection"]["trail"][0]["disposition"], "out_of_retries")
 
+    def repeat_day(self, a, day, k, valid=False):
+        """Append repeat k of `day` to archive `a`: a copy of the day, faulted unless `valid`."""
+        again = json.loads(json.dumps(self.day(a, day)))
+        again.update(repeat=k)
+        again["archive"]["events"] = [] if valid else [{"class": "infrastructure", "arms": []}]
+        for r in again["reports"].values():
+            r["binding"]["placement"]["repeat"] = k
+            r["binding"]["run_id"] += f"-repeat{k}"
+        a["days"].append(again)
+
+    def test_the_owners_extra_day_two_repeat_is_round_ones_third(self):
+        """§2.107 item 66 (owner): round 1's day 2 may be repeated once more than §6.3's
+        budget. Day 1 twice and day 2 once is round 1's real history: judged, not out of
+        retries, and the verdict says the owner's repeat was used."""
+        a = mk.archive("L3")
+        for d in (1, 2):
+            self.day(a, d)["archive"]["events"] = [{"class": "infrastructure", "arms": []}]
+        self.repeat_day(a, 1, 1)
+        self.repeat_day(a, 1, 2, valid=True)
+        self.repeat_day(a, 2, 1, valid=True)
+        v = self.gate(a)
+        self.assertEqual(self.cand(v)["crawler"], "pass")
+        self.assertFalse(self.cand(v)["retry_budget_exhausted"])
+        self.assertEqual(self.cand(v)["owner_extra_repeats"], 1)
+        self.assertNotIn("retry_budget_exhausted", self.cand(v)["reasons"])
+
+    def test_the_owners_extra_repeat_is_one_day_two_repeat_only(self):
+        """It's one more repeat, and only of day 2 in round 1: a third day-1 repeat, a
+        second day-2 repeat on top of day 1's two, or the same history under an allowance
+        for another round still runs out of retries."""
+        cases = {"day 1 three times": [(1, 1), (1, 2), (1, 3)],
+                 "day 1 twice, day 2 twice": [(1, 1), (1, 2), (2, 1), (2, 2)]}
+        for name, reps in cases.items():
+            with self.subTest(name):
+                a = mk.archive("L3")
+                for d, k in reps:
+                    self.repeat_day(a, d, k)
+                v = self.gate(a)
+                self.assertNotJudged(v, "retry_budget_exhausted")
+                self.assertEqual(v["selection"]["trail"][0]["disposition"], "out_of_retries")
+        # The allowance is keyed by round: the same history, with the allowance for another
+        # round (or another day) only, runs out of retries.
+        for extra in ({(2, 2): 1}, {(1, 1): 0}):
+            with self.subTest(allowance=str(extra)):
+                a = mk.archive("L3")
+                for d, k in [(1, 1), (1, 2), (2, 1)]:
+                    self.repeat_day(a, d, k)
+                saved = analyze_cr.OWNER_EXTRA_REPEATS
+                analyze_cr.OWNER_EXTRA_REPEATS = extra
+                try:
+                    v = self.gate(a)
+                finally:
+                    analyze_cr.OWNER_EXTRA_REPEATS = saved
+                self.assertTrue(self.cand(v)["retry_budget_exhausted"])
+                self.assertEqual(self.cand(v)["owner_extra_repeats"], 0)
+
 
 def add_attempt(a, layout, attempt, fresh=None, later=None):
     """Append a fresh attempt (from make_archive, or `later`) to archive `a`, with distinct

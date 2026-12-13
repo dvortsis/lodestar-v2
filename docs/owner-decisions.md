@@ -881,6 +881,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
       - Until the owner classes it, the X-test-vm Aggressive (A) screen counts as a CPU load test, so it never runs at night.
       - Because the uplink is shared, it also never runs during a measured window on the box: the comparator, the rehearsal, CR-R1's days 1 and 2, and the drills. That leaves the gap after the rehearsal, outside the night hours, ending at least 60 min before day 1.
       - The runner schedules this itself. It doesn't change any owner number.
+    - *The night hours were cancelled by §2.109 (2026-12-13). The uplink point stands.*
 
 90. **A Windows-only `unsafe` call for the VPN binding: "Yes"** (owner, 2026-11-28T17:30Z, in the runner session, answering "1. Windows VPN binding").
     - **The exception.** `crates/network-policy` may hold one small, Windows-only `unsafe` `setsockopt` that sets `IP_UNICAST_IF` / `IPV6_UNICAST_IF` on crawl sockets. It closes Windows' weak-host send path that `docs/decisions/2026-11-28-X-vpn-bind.md` describes. It's built like §2.35's store exception (runner's reading of "like the store exception"): the crate's lint is `deny` instead of `forbid`, the `allow` sits on the smallest block with a `// SAFETY:` comment, and nothing else in that crate or any other crate is covered.
@@ -1006,6 +1007,10 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
      - **The bar:** a read failure counts as VPN down, so the crawl pauses rather than falls back. The slice, X-vpn-weak-host-check (#1425), had a fresh Opus security review before it went to the owner. It changes the unsafe-code guard list, so the owner merges it.
      - **With it:** the user guide warns Windows users about the two settings while the check is built (#1424).
      - **Unchanged:** any other `unsafe` still needs the owner (§2.35).
+
+109. **The night hours for CPU load tests are cancelled** (owner, 2026-12-13, about 06:48Z, relayed to the runner through the owner desk: "I cancelled the no-cpu window going forward. It is no longer needed.").
+     - **What ends:** §2.89's night hours (06:00Z–15:00Z, or 05:00Z–14:00Z in its summer-time window). From now on, CPU load tests may start and run at any hour, and the later entries that carry them over (§2.94's night rule for Duet, and the "unchanged" lists of §2.101, §2.102 and §2.106) no longer hold them.
+     - **What stays, as the runner reads it:** §2.89's uplink point. The test VM shares the owner's internet connection, so the X-test-vm Aggressive screen still never runs during a measured window on the box (round 1's days, the drills). That rule comes from the shared uplink, not the night hours. Flagged to the owner under §2.19.
 
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.
