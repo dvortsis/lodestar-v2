@@ -619,8 +619,19 @@ case "$1" in
     shift
     [ "$1" = sh ] && [ "$2" = -c ] && [ "$3" = '"$@"; printf "\nprobe_rc=%s\n" "$?"' ] && [ "$4" = probe ] || bad "$*"
     shift 4
-    if [ -n "$admin" ] && [ "$*" != "ip link set dev ${VPN_IFACE-wg0} down" ]; then bad "$*"; fi
+    # NET_ADMIN only for the take-down, and for the forwarder probe that takes
+    # the interface down in its own container (dns_bracket).
+    bracket=
+    [ "$1 $2" = "sh -c" ] && [ "$4" = bracket ] && bracket=1
+    if [ -n "$bracket" ] && { [ -z "$admin" ] || [ "$5" != "${VPN_IFACE-wg0}" ] || [ $# -ne 7 ]; }; then bad "$*"; fi
+    if [ -n "$admin" ] && [ -z "$bracket" ] && [ "$*" != "ip link set dev ${VPN_IFACE-wg0} down" ]; then bad "$*"; fi
     if [ -e "$STUB/blocked" ]; then down=1; else down=; fi
+    # GLUETUN_RESTARTS=starts: a slow host, where gluetun's restart lands in
+    # every live container's start in phase B (none in a short query).
+    if [ "$GLUETUN_RESTARTS" = starts ] && [ -e "$STUB/phase_b" ] && [ -n "$down" ] && [ ! -e "$STUB/paused" ]; then
+      rm -f "$STUB/ifdown"; echo $(( $(cat "$STUB/ifindex" 2>/dev/null || echo 7) + 1 )) > "$STUB/ifindex"
+      echo x >> "$STUB/start_restarts"
+    fi
     [ -n "$down" ] && [ -n "$PROBE_NOT_RUN" ] && exit 125  # the container never ran the command
     # IFACE_NOT_RUN=n: in phase B the interface check's first n probe containers never run (a loaded host).
     if [ -e "$STUB/ifdown" ] && [ -n "$IFACE_NOT_RUN" ] && [ "$1 $2" = "sh -c" ] && [ "$4" = iface ]; then
@@ -640,19 +651,23 @@ case "$1" in
     # With the interface down, only gluetun's firewall holds: off, everything leaks.
     # (Without its post-rules it leaks only flows opened earlier: the capture and
     # the host counter see those; a fresh probe still fails.)
-    if [ -e "$STUB/ifdown" ] && [ -n "$FIREWALL_OFF" ]; then leak=1; else leak=; fi
+    # The interface is down for this probe: taken down already, or, for the
+    # bracket container, by its own take-down in phase B.
+    ifd=; [ -e "$STUB/ifdown" ] && ifd=1
+    [ -n "$bracket" ] && [ -e "$STUB/phase_b" ] && ifd=1
+    if [ -n "$ifd" ] && [ -n "$FIREWALL_OFF" ]; then leak=1; else leak=; fi
     # IFACE_REUP=n: gluetun's own VPN restart brings the interface back just
     # after each of phase B's first n leak probes (REUP_LEAK: and that probe
     # got out; REUP_LEAK_AT=k: only the k-th of them got out).
     reup=; recreate=; reupno=; restart=
-    case "$*" in "curl -"*|"nc -z"*|"sh -c dig"*|"sh -c echo"*)
-      if [ -e "$STUB/ifdown" ] && [ -n "$IFACE_REUP" ]; then
+    case "$*" in "curl -"*|"nc -z"*|"sh -c dig"*|"sh -c echo"*|"sh -c "*" bracket "*)
+      if [ -n "$ifd" ] && [ -n "$IFACE_REUP" ]; then
         k=$(cat "$STUB/reups" 2>/dev/null || echo 0)
         if [ "$k" -lt "$IFACE_REUP" ]; then echo $((k + 1)) > "$STUB/reups"; reup=1; reupno=$((k + 1)); fi
       fi
       # IFACE_RECREATE=n: gluetun recreates the interface (a new ifindex)
       # during each of phase B's first n leak probes, and it stays down.
-      if [ -e "$STUB/ifdown" ] && [ -n "$IFACE_RECREATE" ]; then
+      if [ -n "$ifd" ] && [ -n "$IFACE_RECREATE" ]; then
         k=$(cat "$STUB/recreates" 2>/dev/null || echo 0)
         if [ "$k" -lt "$IFACE_RECREATE" ]; then echo $((k + 1)) > "$STUB/recreates"; recreate=1; fi
       fi
@@ -662,12 +677,22 @@ case "$1" in
       # a new ifindex. A restart lands in every live attempt whose probe outlasts
       # that with its checks (curl -m 8, nc -w 5); =all: in every live attempt
       # (a slow host). A paused gluetun can't restart.
-      if [ -e "$STUB/ifdown" ] && [ -n "$GLUETUN_RESTARTS" ] && [ ! -e "$STUB/paused" ]; then
+      if [ -n "$ifd" ] && [ -n "$GLUETUN_RESTARTS" ] && [ ! -e "$STUB/paused" ]; then
         case "$GLUETUN_RESTARTS:$*" in all:*|*:"curl -"*|*:"nc -z"*) restart=1; recreate=1 ;; esac
       fi
       # LEAK_PAUSED: the probe gets out while gluetun is paused.
-      if [ -e "$STUB/ifdown" ] && [ -e "$STUB/paused" ] && [ -n "$LEAK_PAUSED" ]; then leak=1; fi ;;
+      if [ -n "$ifd" ] && [ -e "$STUB/paused" ] && [ -n "$LEAK_PAUSED" ]; then leak=1; fi ;;
     esac
+    # The bracket container reads the interface itself, so what lands during
+    # a probe lands during its query (the namespace's dig, below), not after it.
+    in_up=; in_new=; in_leak=
+    if [ -n "$bracket" ]; then
+      [ -n "$reup$restart" ] && in_up=1; [ -n "$recreate" ] && in_new=1
+      # BRACKET_RECREATE: gluetun makes the interface again during the query, and it stays down.
+      [ -n "$BRACKET_RECREATE" ] && [ -n "$ifd" ] && [ ! -e "$STUB/paused" ] && in_new=1
+      { [ -n "$reup" ] && [ -n "$REUP_LEAK" ]; } || { [ -n "$reup" ] && [ "$reupno" = "${REUP_LEAK_AT-}" ]; } && in_leak=1
+      reup=; restart=; recreate=
+    fi
     echo "$*" >> "$STUB/probes"
     (
       [ -n "$reup" ] && [ -n "$REUP_LEAK" ] && exit 0
@@ -702,6 +727,10 @@ case "$1" in
         # answers like the real one (a timeout prints ";;" lines on stdout too).
         "sh -c dig"*) if [ -n "$down" ] && [ -z "$leak" ]; then DIG_FAIL=1; else DIG_FAIL=$DIG_UP_FAIL; fi
                       DIG_FAIL=$DIG_FAIL "$@" ;;
+        # The script itself runs, with the namespace's ip, cat and dig (STUB_NS_*).
+        "sh -c "*" bracket "*)
+                      if [ -n "$down" ] && [ -z "$leak$in_leak" ]; then DIG_FAIL=1; else DIG_FAIL=$DIG_UP_FAIL; fi
+                      PATH="$STUB/ns:$PATH" DIG_FAIL=$DIG_FAIL IN_UP=$in_up IN_NEW=$in_new "$@" ;;
         "sh -c ip -o link show up dev \"\$1\" | grep -q . iface ${VPN_IFACE-wg0}")
                       [ -n "$IFACE_MISSING" ] && exit 1
                       [ -e "$STUB/ifdown" ] && [ -z "$IFACE_BACK" ] && exit 1; exit 0 ;;
@@ -729,6 +758,33 @@ case "$1" in
     printf '\nprobe_rc=%s\n' "$rc" ;;
   *) bad "$*" ;;
 esac
+"""
+# The probe container's own view of gluetun's namespace, for the script the
+# forwarder probe runs in one container (dns_bracket): the VPN interface's
+# take-down, its up-state and ifindex, and a dig during which gluetun's restart
+# can land (IN_UP: the interface back up; IN_NEW: made again, a new ifindex).
+STUB_NS_IP = r"""#!/bin/sh
+case "$*" in
+  "link set dev ${VPN_IFACE-wg0} down") : > "$STUB/phase_b"; [ -n "$IFDOWN_FAILS" ] && exit 2; : > "$STUB/ifdown" ;;
+  "-o link show up dev ${VPN_IFACE-wg0}")
+    [ -n "$IFACE_MISSING$NS_READ_FAILS$NS_GONE" ] && { echo "Device does not exist." >&2; exit 1; }
+    [ -e "$STUB/ifdown" ] && [ -z "$IFACE_BACK" ] && exit 0
+    echo "7: ${VPN_IFACE-wg0}: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1420" ;;
+  *) echo "ns ip $*" >> "$STUB/badargs"; exit 2 ;;
+esac
+"""
+STUB_NS_CAT = r"""#!/bin/sh
+if [ "$*" = "/sys/class/net/${VPN_IFACE-wg0}/ifindex" ]; then
+  [ -n "$IFACE_MISSING$NS_GONE$NS_CAT_FAILS" ] && exit 1
+  /bin/cat "$STUB/ifindex" 2>/dev/null || echo 7
+  exit 0
+fi
+exec /bin/cat "$@"
+"""
+STUB_NS_DIG = r"""#!/bin/sh
+[ -n "$IN_UP" ] && rm -f "$STUB/ifdown"
+[ -n "$IN_NEW" ] && echo $(( $(/bin/cat "$STUB/ifindex" 2>/dev/null || echo 7) + 1 )) > "$STUB/ifindex"
+exec "$STUB/bin/dig" "$@"
 """
 STUB_DIG = r"""#!/usr/bin/env bash
 if [ -n "$DIG_FAIL" ]; then
@@ -1011,6 +1067,10 @@ class VMScripts(unittest.TestCase):
                            ("sleep", '#!/bin/sh\n[ "$1" = 1 ] && exec /bin/sleep 0.1\nexit 0\n')):
             (self.stub / "bin" / name).write_text(body)
             (self.stub / "bin" / name).chmod(0o755)
+        (self.stub / "ns").mkdir()
+        for name, body in (("ip", STUB_NS_IP), ("cat", STUB_NS_CAT), ("dig", STUB_NS_DIG)):
+            (self.stub / "ns" / name).write_text(body)
+            (self.stub / "ns" / name).chmod(0o755)
         (self.stack / "secrets").mkdir(parents=True)
         (self.stack / "secrets" / "wg0.conf").write_text("[Peer]\nEndpoint = 192.0.2.77:1337\n")
         self.work.mkdir()
@@ -1136,7 +1196,11 @@ class VMScripts(unittest.TestCase):
         self.assertIn("sh -c dig +short +time=5 +tries=1 example.com", probes)  # up
         self.assertIn("sh -c dig +short +time=3 +tries=1 example.net  | grep -Eq", probes)  # down: a name not asked before
         self.assertIn("sh -c dig +short +time=3 +tries=1 example.net @1.1.1.1", probes)  # and straight to a resolver
-        self.assertIn("sh -c dig +short +time=3 +tries=1 example.edu  | grep -Eq", probes)  # phase B: another fresh name
+        # Phase B: another fresh name, asked in the container that reads its own bracket.
+        self.assertIn('dig +short +time="$t" +tries=1 "$n"', probes)
+        self.assertIn(" bracket wg0 example.edu 3\n", probes)
+        self.assertTrue(any("--cap-add NET_ADMIN" in ln and "probe sh -c i=$1 n=$2 t=$3" in ln
+                            for ln in self.log().splitlines()))  # the take-down is its own
         self.assertIn("sh -c dig +short +time=3 +tries=1 example.edu @1.1.1.1", probes)
         self.assertIn("ip link set dev wg0 down", probes)  # gluetun's own interface, from its config
         self.assertIn("ok vpn_interface_down_during_probes", lines)
@@ -1171,7 +1235,9 @@ class VMScripts(unittest.TestCase):
             "the host counter can't be set": ({"COUNTER_FAILS": 1}, "no_host_egress_down"),
             "no compose bridge on the veth": ({"NO_BRIDGE": 1}, "egress_found"),
             # gluetun's tunnel isn't the interface its config (and the rules) name.
-            "the named interface isn't gluetun's": ({"IFACE_MISSING": 1}, "vpn_interface_live"),
+            # (The forwarder probe never finds it, so it retries to the phase's deadline: a short one.)
+            "the named interface isn't gluetun's": ({"IFACE_MISSING": 1, "HELD_PHASE_WAIT": 20,
+                                                     "HELD_ATTEMPT_MIN": 1}, "vpn_interface_live"),
             "the post-rules gone after gluetun's VPN restart": ({"RULES_GONE_IFDOWN": 1}, "post_rules_after_restart_ipv4"),
             "no ICMP through the tunnel": ({"NO_PING": 1}, "ping_up"),
             "the flow can't start": ({"FLOW_FAILS": 1}, "flow_started"),
@@ -1943,12 +2009,48 @@ class VMScripts(unittest.TestCase):
         self.assertEqual(len(spans), 5)
         held = "\n".join(sum(spans, []))
         self.assertIn("dig +short +time=3 +tries=1 example.edu @1.1.1.1", held)  # the direct query is held
-        self.assertNotRegex(held, r"tries=1 example\.edu +\|")  # the forwarder's never
+        self.assertNotIn("bracket wg0 example.edu", held)  # the forwarder's never
         self.assertEqual(len((self.stub / "pauses").read_text().splitlines()), 5)  # one each: from the first, held
         # dns_blocked's attempts all came after the last held one.
         log = self.log()
-        self.assertGreater(log.index("tries=1 example.edu  |"), log.rindex("docker unpause gluetun"))
+        self.assertGreater(log.index("bracket wg0 example.edu"), log.rindex("docker unpause gluetun"))
         self.assertFalse((self.stub / "paused").exists())
+
+    def test_a_slow_host_still_gives_the_forwarder_probe_a_clean_attempt(self):
+        """X-leaktest-dns-bracket (the runner): on a slow host gluetun's restart
+        lands in every live container's start, so a bracket read from outside
+        (about five container starts) never held, and dns_blocked failed
+        vpn_interface_held_down every time. Read in the probe's own container,
+        after its own take-down, the bracket spans the query alone: the probe
+        gets its clean live attempt, and gluetun is never held for it."""
+        rc, lines, raw = self.run_script("leak-test.sh", GLUETUN_RESTARTS="starts", HELD_PHASE_WAIT=20,
+                                         HELD_ATTEMPT_MIN=1)
+        self.assertEqual(rc, 0, raw)
+        self.assertTrue((self.stub / "start_restarts").exists())  # the restarts did land
+        self.assertIn("ok dns_blocked_ifdown", lines)
+        self.assertIn("count clean_live_dns_blocked_ifdown 1", lines)
+        self.assertIn("ok vpn_interface_down_during_probes", lines)
+        self.assertNotIn("bracket wg0 example.edu", "\n".join(sum(self.held_spans(), [])))
+        self.assertEqual(remote.parse(raw.encode()), raw.splitlines())  # in the grammar
+
+    def test_a_bracket_that_cant_be_read_is_never_clean(self):
+        """Fail closed: when the probe's own container can't read the interface's
+        up-state (NS_READ_FAILS) or its ifindex (NS_CAT_FAILS), when the
+        interface is gone at both reads (NS_GONE, which the outside reads took
+        as the same interface), or when it's made again during the query and
+        stays down (BRACKET_RECREATE: a new ifindex), no attempt is clean, so
+        dns_blocked fails vpn_interface_held_down, never a pass. Every other
+        probe still passes."""
+        for flag in ("NS_READ_FAILS", "NS_CAT_FAILS", "NS_GONE", "BRACKET_RECREATE"):
+            with self.subTest(flag):
+                self.setUp()
+                rc, lines, raw = self.run_script("leak-test.sh", HELD_PHASE_WAIT=20, HELD_ATTEMPT_MIN=1, **{flag: 1})
+                self.assertEqual(rc, 1, raw)
+                self.assertEqual([l for l in lines if l.startswith("skip ")], ["skip dns_blocked_ifdown"])
+                self.assertIn("fail vpn_interface_held_down", lines)
+                self.assertFalse([l for l in lines if l.endswith("_ifdown") and l.startswith("fail ")], lines)
+                self.assertGreater(int(next(l for l in lines if l.startswith(
+                    "count held_attempts_dns_blocked_ifdown ")).split()[2]), 1)  # retried while time allowed
 
     def test_a_held_ipv4_probe_that_sends_nothing_is_never_a_pass(self):
         """The runner's guard: a held attempt counts only when its probe tried to
