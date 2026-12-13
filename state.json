@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-13T21:38:35Z",
+    "updated": "2026-12-13T22:02:53Z",
     "items": [
       {
         "slot": 1,
@@ -11944,11 +11944,11 @@
       },
       {
         "slot": 2,
-        "slice": "WK-G-bench",
+        "slice": "X-sec-S1-24",
         "role": "build",
         "agent": "session_01MMjhnBWfwmvk2RarjNQv37",
-        "doing": "bench PR #1450 in CI",
-        "since": "2026-12-13T20:28:45Z"
+        "doing": "step 0",
+        "since": "2026-12-13T22:02:53Z"
       },
       {
         "slot": 3,
