@@ -13,3 +13,9 @@ Results, facets and live search send `tz: null`, so the server reads time and da
 2. Send the offset everywhere the search request is built, in one place if the code allows.
 3. Tests: vitest cases with a mocked offset (positive, negative, zero) that fail on main; no fixed sleeps, deadline waits of at least 10 s.
 4. Web set: npm run check, npx vitest run, npm run build, npm run size:ci (a raise needs the builder first: stop and report with measurements), Playwright for any touched e2e spec.
+
+## Runner grant and decisions (builder as acting runner, 2026-12-13T01:05Z, §2.26)
+- **Send the display time zone's offset**, not only the browser's: the page shows dates in the display zone setting (§10.12), so the filter must use the same zone. Keep the committed version (Automatic = browser offset; a saved zone through Intl; an unknown zone falls back as the date formatters do).
+- **Size grant:** `web/.size-limit.mjs` joins this slice's owns for these entries only, each raised to the measured size and no more, with a comment naming the slice: Search results (lazy) up to +230 B; Results toolbar (lazy) up to +6 B over its limit; Facet rail (lazy) up to +10 B; Search index-state banners up to +2 B.
+- **Title:** `X-aud-search-tz: Search sends the display time zone's offset, so time-of-day filters match what the page shows` (update the slices.yaml entry's title to match).
+- **Day filters** stay UTC days (the server fixes them at parse); the decisions file says so. The builder records a core follow-up for calendar days in the user's zone.

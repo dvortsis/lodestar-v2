@@ -11904,7 +11904,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-13T00:00Z",
+    "updated": "2026-12-13T01:05Z",
     "items": [
       {
         "slot": 1,
@@ -11919,24 +11919,24 @@
         "slice": "X-aud-disk-free",
         "role": "build",
         "agent": "duet builder",
-        "doing": "building",
-        "since": "2026-12-13T00:00Z"
+        "doing": "#1441 open, CI then review",
+        "since": "2026-12-12T23:52Z"
       },
       {
         "slot": 3,
         "slice": "X-aud-search-tz",
         "role": "build",
         "agent": "duet builder",
-        "doing": "building",
-        "since": "2026-12-13T00:00Z"
+        "doing": "size raise granted; finishing",
+        "since": "2026-12-12T23:52Z"
       },
       {
         "slot": 4,
-        "slice": "X-dra-companions-nav",
+        "slice": "X-aud-snapshot-space",
         "role": "build",
         "agent": "duet builder",
         "doing": "building",
-        "since": "2026-12-13T00:00Z"
+        "since": "2026-12-13T01:05Z"
       }
     ]
   },
@@ -13194,6 +13194,9 @@
     "X-vpn-down-help-text": "pipeline.vpn_down log event help still says only missing or down",
     "X-host-model-comment": "host_model.rs comment wording polish after #1425",
     "X-discover-scroll-flag": "optional: clear the sticky user-scroll flag when a new tab is shown, and a small tolerance on the scroll compare; from #1438 review; Discover route has 8 B of grant left",
-    "X-leak-check-octets": "optional: #1440 leak check could also match octets Debug form; or say \"any text form\"; from #1440 review polish"
+    "X-leak-check-octets": "optional: #1440 leak check could also match octets Debug form; or say \"any text form\"; from #1440 review polish",
+    "X-dra-companions-nav": "parked by the builder 2026-12-13: hiding the entry costs about +90 B on nine Settings first views, +20 B on Settings find, an e2e default mock and a fixture baseline; cheaper once an answer the shell already reads says whether companions are on (a core API slice)",
+    "X-search-day-tz": "core follow-up from X-aud-search-tz: calendar-day filters (discovered:YYYY-MM-DD) are fixed as UTC days at parse; reading them in the user zone needs an API/parser change",
+    "X-disk-free-log-and-projection": "from #1441: a debug log event when the free-space read fails (needs a catalogue event), and projection_days (needs a growth-rate method)"
   }
 }
