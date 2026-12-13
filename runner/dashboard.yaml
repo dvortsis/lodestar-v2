@@ -2389,7 +2389,7 @@ gates:
 - id: G-chaos
   name: Remote workers chaos gates
   plain: "First pass (v0.6): workers survive crashes, partitions and restarts. The 1.0 re-run is G-v1-chaos."
-  slice: WK-G
+  slice: WK-G-bench
   measure: ''
   target: architecture 19.8
   where: docs/plan/2026-11-06-v06-workers.md

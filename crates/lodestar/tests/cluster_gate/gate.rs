@@ -6,9 +6,10 @@
 //! worker runtimes over mutual TLS. Where a §19.8 item is already pinned
 //! by a lower-level test, that test is cited in the decisions file
 //! (`docs/decisions/2026-12-13-WK-G.md`) and not repeated here; these add
-//! what only the whole fleet shows. The four budgets are benches:
-//! `bench/tests/cluster_ingest.rs`, `bench/tests/cluster_grant_latency.rs`
-//! and `crates/lodestar/tests/worker_rss.rs`.
+//! what only the whole fleet shows. The four budgets are benches, added
+//! by WK-G-bench: `bench/tests/cluster_ingest.rs`,
+//! `bench/tests/cluster_grant_latency.rs` and
+//! `crates/lodestar/tests/worker_rss.rs`.
 //!
 //! Compiled into the binary's tests as a child of `src/cluster/testing.rs`
 //! (`#[path]`), like `cluster_chaos/scenarios.rs`, so it can reach the
@@ -380,6 +381,88 @@ async fn stale_outcomes_and_results_never_touch_the_new_lease() {
     h.shutdown().await;
 }
 
+/// §19.8 fencing by token, not only by holder: a worker's lease expires
+/// and the key is granted to the same worker again under a new token.
+/// That worker's late outcome and result under the old token change
+/// nothing: the new lease stands and nothing is stored. Its result under
+/// the new token is then stored, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stale_token_from_the_same_holder_changes_nothing() {
+    // No harness workers: the scripted one is the only worker, so the
+    // re-grant can only go back to it.
+    let h = Harness::start(Options::workers(0)).await;
+    let a = Scripted::join(&h, "same-holder").await;
+    let key = h.swarm.add("Gate same holder");
+    let s = a.session(&h).await;
+    let t1 = claim_all(&s, &h, &[key]).await[0];
+    // It goes silent; its lease expires and waits for a re-grant.
+    drop(s);
+    h.advance(h.lease_ttl() + Duration::from_secs(1));
+    h.wait("the lease expired, waiting", DEADLINE, || {
+        h.server().lease(&key).is_none() && h.fleet().pending == 1
+    })
+    .await;
+
+    // Back on a new session, it is given the key again, under a new token.
+    let mut s = a.session(&h).await;
+    let regrant = async {
+        loop {
+            match s.next_event().await {
+                Some(WorkerEvent::Regranted(items)) => {
+                    if let Some(t) = items.iter().find_map(|g| match *g {
+                        GrantItem::Granted { key: k, token, .. } if k == key.0 => Some(token),
+                        _ => None,
+                    }) {
+                        return t;
+                    }
+                }
+                Some(WorkerEvent::Ended(r)) => panic!("session ended: {r:?}"),
+                None => panic!("session closed"),
+                _ => {}
+            }
+        }
+    };
+    let t2 = tokio::time::timeout(DEADLINE, regrant)
+        .await
+        .expect("re-granted in time");
+    assert_ne!(t2, t1);
+    let lease = h.server().lease(&key).expect("leased again");
+    assert_eq!((lease.holder, lease.token.0), (a.worker(), t2));
+
+    // Its late outcome and result under the old token.
+    let (reports, results) = (h.fleet().stale_reports, stale(&h));
+    s.report(vec![OutcomeItem {
+        key: key.0,
+        token: t1,
+        outcome: Outcome::Lost { reason: 0 },
+    }])
+    .await
+    .unwrap();
+    send_results(&s, 1, &[sealed(&h, key, t1, a.worker(), false)]).await;
+    wait_accepted(&mut s, 1).await;
+    h.wait(
+        "the old token's outcome and result ignored",
+        DEADLINE,
+        || h.fleet().stale_reports > reports && stale(&h) > results,
+    )
+    .await;
+    assert_eq!(h.server().lease(&key), Some(lease), "the new lease stands");
+    assert_eq!(h.stored(&[key]), 0, "a stale result was stored");
+
+    // Under the new token, its result is stored, once.
+    send_results(&s, 2, &[sealed(&h, key, t2, a.worker(), false)]).await;
+    wait_accepted(&mut s, 2).await;
+    h.wait_stored(&[key]).await;
+    let f = h.wait_reconciled(|f| f.in_flight == 0).await;
+    assert_eq!(
+        (f.harvested, f.stored, f.lost, f.late),
+        (1, 1, 0, 0),
+        "{f:?}"
+    );
+    drop(s);
+    h.shutdown().await;
+}
+
 // ── Global politeness and placement ─────────────────────────────────────
 
 /// §19.8 global politeness and placement, as plan Q9 checks them in v1.
@@ -645,7 +728,6 @@ async fn the_cluster_port_answers_nothing_but_the_protocol() {
     let h = Harness::start(Options::workers(0)).await;
     let w = Scripted::join(&h, "prober").await;
     let addr = h.coord().addr();
-    let sessions = h.fleet().sessions;
     let upgrade = |path: &str| {
         format!(
             "GET {path} HTTP/1.1\r\nHost: {}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
@@ -688,7 +770,6 @@ async fn the_cluster_port_answers_nothing_but_the_protocol() {
         sessions_after_control,
         "no session came of the probes"
     );
-    let _ = sessions;
     h.shutdown().await;
 }
 
