@@ -4,12 +4,24 @@
 
 use std::path::Path;
 
-/// Bytes free to this process on the volume that holds `dir`; `None`
-/// where that can't be read.
-///
-/// PENDING (step 0): reading it needs a dependency the store doesn't have
-/// yet; until it's granted this answers `None`, which makes no check.
+/// Bytes free to this process on the volume that holds `dir` (`statvfs`'s
+/// available blocks on Unix, `GetDiskFreeSpaceExW` on Windows); `None`
+/// where that can't be read. What a caller does without a reading is its
+/// own call: a snapshot makes no check, the updater refuses.
 pub fn free_bytes(dir: &Path) -> Option<u64> {
-    let _ = dir;
-    None
+    fs4::available_space(dir).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_has_a_reading() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(free_bytes(dir.path()).is_some());
+        // Windows reads a missing folder's volume; Unix can't stat it.
+        #[cfg(unix)]
+        assert_eq!(free_bytes(&dir.path().join("missing")), None);
+    }
 }

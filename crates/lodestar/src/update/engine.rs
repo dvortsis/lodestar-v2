@@ -1554,9 +1554,9 @@ impl Engine {
             .saturating_add(release.reindex_bytes)
             .saturating_add(snapshot)
             .saturating_add(SPACE_MARGIN);
-        let free = rustix::fs::statvfs(bin.dir())
-            .map(|s| s.f_bavail.saturating_mul(s.f_frsize))
-            .map_err(|_| "no_space")?;
+        // The store's own reading (X-aud-snapshot-space); one that can't
+        // be read refuses, as before.
+        let free = lodestar_store::space::free_bytes(bin.dir()).ok_or("no_space")?;
         if free < need {
             return Err("no_space");
         }

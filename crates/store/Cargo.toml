@@ -11,6 +11,10 @@ repository.workspace = true
 [dependencies]
 lodestar-classify.workspace = true
 lodestar-metainfo.workspace = true
+# Free space on the store's volume before a pre-migration snapshot, read
+# for the updater too (X-aud-snapshot-space), at the version and features
+# the lock already has through tantivy, lodestar and search.
+fs4 = { version = "=0.13.1", default-features = false, features = ["sync"] }
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 sha2 = "0.11.0"
 zstd = "0.14.3"
