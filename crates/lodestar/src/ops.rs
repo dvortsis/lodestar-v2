@@ -52,12 +52,20 @@ fn editable(config: bool) -> Vec<String> {
 // The API's input bound and the stored bound are one number.
 const _: () = assert!(lodestar_api::ops::MAX_WINDOWS == control::MAX_WINDOWS);
 const _: () = assert!(lodestar_api::ops::MAX_CONFIG_BYTES == control::MAX_CONFIG_BYTES);
-/// How long the data directory's size is reused before it's measured
-/// again (it walks the directory).
+/// How long the data directory's size and its volume's free space are
+/// reused before they're measured again (the size walks the directory).
 const SIZE_TTL: Duration = Duration::from_secs(30);
 
-/// The data directory's last measured size, and when it was measured.
-type SizeCache = Arc<Mutex<Option<(Instant, Option<u64>)>>>;
+/// The data directory's size and its volume's free space, as `/stats`
+/// reports them: `None` where either couldn't be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Disk {
+    pub data_bytes: Option<u64>,
+    pub free_bytes: Option<u64>,
+}
+
+/// The last [`Disk`] measured, and when.
+type SizeCache = Arc<Mutex<Option<(Instant, Disk)>>>;
 /// The DHT source's last stats report (`None` until its first), and its
 /// node while it runs: a report outlives a node that stopped or never
 /// started.
@@ -136,33 +144,22 @@ impl Ops {
         self
     }
 
-    /// The data directory's size, measured at most every [`SIZE_TTL`]
-    /// (blocking: it walks the directory).
-    fn data_bytes(&self) -> impl FnOnce() -> Option<u64> + Send + 'static {
+    /// The data directory's size and its volume's free space, measured at
+    /// most every [`SIZE_TTL`] (blocking: it walks the directory and asks
+    /// the file system).
+    fn disk(&self) -> impl FnOnce() -> Disk + Send + 'static {
         let (size, dir) = (self.size.clone(), self.data_dir.clone());
-        move || {
-            let mut cached = size.lock().expect("size lock");
-            if let Some((at, bytes)) = *cached
-                && at.elapsed() < SIZE_TTL
-            {
-                return bytes;
-            }
-            let bytes = dir_size(&dir);
-            *cached = Some((Instant::now(), bytes));
-            bytes
-        }
+        move || cached_disk(&size, &dir, SIZE_TTL)
     }
 
-    /// Everything but `data_bytes` and `index_lag_s`, which
-    /// [`OpsApi::stats`] reads off the async runtime.
+    /// Everything but `data_bytes`, `disk_free_bytes` and `index_lag_s`,
+    /// which [`OpsApi::stats`] reads off the async runtime.
     fn stats_now(&self) -> StatsResponse {
         let now = crate::unix_now();
         let get = |a: &std::sync::atomic::AtomicU64| a.load(Ordering::Relaxed);
         let (harvested, fetched) = self.control.rates();
         StatsResponse {
             data_bytes: None,
-            // std can't ask for a volume's free space; the crate that can
-            // (fs4) is a new dependency, which needs the owner's approval.
             disk_free_bytes: None,
             fetched_per_hour: fetched,
             harvested_per_hour: harvested,
@@ -203,6 +200,36 @@ fn index_lag(now: u64, max_id: i64, watermark: i64, index_commit: u64) -> Option
         None
     } else {
         Some(now.saturating_sub(index_commit))
+    }
+}
+
+/// `dir`'s [`Disk`], reused from `cache` while it's younger than `ttl`.
+/// Blocking: call it off the async runtime.
+fn cached_disk(cache: &Mutex<Option<(Instant, Disk)>>, dir: &Path, ttl: Duration) -> Disk {
+    let mut cached = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, disk)) = *cached
+        && at.elapsed() < ttl
+    {
+        return disk;
+    }
+    let disk = measure_disk(dir);
+    *cached = Some((Instant::now(), disk));
+    disk
+}
+
+/// `dir`'s size, and the bytes free to this user on the volume that holds
+/// it (where the store lives), read as the data folder's sizes read it
+/// (`system::info::free_bytes`). Either is `None` when it can't be read,
+/// so Insights shows "—" rather than a wrong number.
+pub(crate) fn measure_disk(dir: &Path) -> Disk {
+    measure_disk_with(dir, crate::system::info::free_bytes)
+}
+
+/// [`measure_disk`] with the free-space reading given, for the tests.
+fn measure_disk_with(dir: &Path, free: impl FnOnce(&Path) -> Option<u64>) -> Disk {
+    Disk {
+        data_bytes: dir_size(dir),
+        free_bytes: free(dir),
     }
 }
 
@@ -650,10 +677,12 @@ impl OpsApi for Ops {
 
     fn stats(&self) -> BoxFuture<'_, StatsResponse> {
         Box::pin(async move {
-            let data_bytes = tokio::task::spawn_blocking(self.data_bytes())
+            let disk = tokio::task::spawn_blocking(self.disk())
                 .await
-                .ok()
-                .flatten();
+                .unwrap_or(Disk {
+                    data_bytes: None,
+                    free_bytes: None,
+                });
             let index_lag_s = match &self.search {
                 Some(s) => {
                     let control = self.control.clone();
@@ -673,7 +702,8 @@ impl OpsApi for Ops {
                 None => None,
             };
             StatsResponse {
-                data_bytes,
+                data_bytes: disk.data_bytes,
+                disk_free_bytes: disk.free_bytes,
                 index_lag_s,
                 ..self.stats_now()
             }

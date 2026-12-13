@@ -422,7 +422,7 @@ samples of those counters every 10 s. All **main** (B14).
 | `stats.queue_depth` | integer | no | Keys queued or in flight in the fetch pool (`lodestar_fetch_pending`) | `formatCount` | Snapshot |
 | `stats.index_lag_s` | integer (s) | yes: null when search is off, or the index is behind and hasn't committed since the start (a backlog after a restart) | 0 when everything stored is searchable (the index watermark ≥ the store's highest torrent id); while behind, seconds since the index last committed (the indexer's `last_commit`), so a stalled index shows a growing lag | `formatSpan` | Snapshot |
 | `stats.data_bytes` | integer (bytes) | yes: null when the directory can't be read | Bytes in the data directory (database, index, state), measured at most every 30 s | `formatBytes` | Snapshot |
-| `stats.disk_free_bytes` | integer (bytes) | yes: **always null in this build** (std has no free-space call; see §16 B14) | Free bytes on the data directory's volume | `formatBytes` | Snapshot |
+| `stats.disk_free_bytes` | integer (bytes) | yes: where the volume's free space can't be read (X-aud-disk-free) | Free bytes to Lodestar's user on the data directory's volume, measured at most every 30 s | `formatBytes` | Snapshot |
 | `stats.sampling_blocked` | `{reason: string, remaining_s: integer}` | yes: null = the DHT samples, hasn't reported yet, or is off or not running | Why the running DHT holds back its samples after a start: since CR-0w only an on-run's start hold, at most 10 s while its restart lock and start work land, or the crash-loop guard, at most 60 s after a run that lived under a minute (`dirty`), so it's null almost always. `reason` is `dht_sample_suppression_reason`'s label; `remaining_s` is `dht_sample_suppression_seconds`. While it's set the pill can say "Starting" (when nothing else wins and nothing is flowing) | `formatSpan` | Snapshot |
 | `stats.uptime_s` | integer (s) | no | Seconds since the pipeline started (`lodestar_start_time_seconds`) | `formatSpan` | Snapshot |
 | `stats.paused`, `crawler.paused` | boolean | no | The crawler is paused | — | Snapshot |
@@ -565,7 +565,7 @@ per-type list while hidden (totals count it, as on the overview).
 | Understand | `kpi.blocked`, `trend[].blocked` | metric 14, `Lost` × `Blocked` (counts only) | Event time |
 | Understand | `kpi.newly_searchable`, `by_content_type[]`, `by_group[]` | metric 10, key 0: crawled only (IMP-5) | Event time |
 | Understand | `kpi.parser_confidence`, `.junk_distribution`, `.resolution_rate`, `.recent_corrections` | **null** until confidence and junk rollups, a resolution counter and a corrections counter | — |
-| Index | `kpi.searchable`, `.index_lag_s`, `.data_bytes`, `.disk_free_bytes` (always null), `.rebuild` (`building`/`finishing`/`swapping`/`failed`, null with none) | `/stats`; the serving handle | Snapshot |
+| Index | `kpi.searchable`, `.index_lag_s`, `.data_bytes`, `.disk_free_bytes` (null where it can't be read), `.rebuild` (`building`/`finishing`/`swapping`/`failed`, null with none) | `/stats`; the serving handle | Snapshot |
 | Index | `kpi.new_searchable`, `kpi.removed`, `removed_by_type[]`; `trend[].new_searchable`, `.removed` | metrics 10 (key 0: crawled only), 15 (removals of imports included; an `import_removed` annotation explains them) | Event time |
 | Index | `kpi.new_searchable_imported`, `trend[].new_searchable_imported` | metric 10, key 1 (IMP-5) | Event time |
 | Index | `trend[].searchable` | metric 13, the bucket's last snapshot (null with none) | Snapshot per bucket |

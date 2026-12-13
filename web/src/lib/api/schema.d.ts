@@ -6441,7 +6441,8 @@ export interface components {
             data_bytes: number | null;
             /**
              * Format: int64
-             * @description Free bytes on its volume: always null in this build.
+             * @description Free bytes on its volume (as `/stats`); null where it can't be
+             *     read. Snapshot.
              */
             disk_free_bytes: number | null;
             /**

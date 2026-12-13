@@ -258,7 +258,8 @@ impl Sizes {
 
 /// Bytes free to this user on `dir`'s volume: `statvfs` on Unix, and
 /// `GetDiskFreeSpaceExW` through `fs4` on Windows (which honours quotas);
-/// unknown elsewhere.
+/// unknown elsewhere, or when the call fails. `/stats` reads it too
+/// (`ops::measure_disk`), so Insights and the data folder agree.
 pub(crate) fn free_bytes(dir: &Path) -> Option<u64> {
     #[cfg(unix)]
     {

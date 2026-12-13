@@ -986,7 +986,8 @@ pub struct IndexKpi {
     /// Bytes in the data directory. Snapshot.
     #[schema(required = true)]
     pub data_bytes: Option<u64>,
-    /// Free bytes on its volume: always null in this build.
+    /// Free bytes on its volume (as `/stats`); null where it can't be
+    /// read. Snapshot.
     #[schema(required = true)]
     pub disk_free_bytes: Option<u64>,
     /// File-index coverage (smart mode). Null until measured.
