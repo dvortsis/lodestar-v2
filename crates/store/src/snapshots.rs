@@ -7,7 +7,7 @@
 //!   keeps before restoring a snapshot over it.
 //!
 //! A migration takes its snapshot only with room for it on the store's
-//! disk ([`SNAPSHOT_MARGIN`](crate::schema::SNAPSHOT_MARGIN)), and once it
+//! disk ([`SNAPSHOT_MARGIN`](crate::SNAPSHOT_MARGIN)), and once it
 //! has committed leaves at most [`KEEP_PRE_MIGRATION`] pre-migration
 //! snapshots, the one it took always among them ([`cap_pre_migration`]).
 //!

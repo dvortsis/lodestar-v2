@@ -1,5 +1,5 @@
 //! The free space on a volume: what a pre-migration snapshot checks before
-//! it's taken ([`crate::schema`]), and what the updater checks before an
+//! it's taken, and what the updater checks before an
 //! install (X-aud-snapshot-space). One reading for both.
 
 use std::path::Path;
