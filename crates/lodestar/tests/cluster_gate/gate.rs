@@ -1357,9 +1357,9 @@ fn variant(m: &ToCoordinator) -> String {
         ToCoordinator::Claim(_) => "Claim",
         ToCoordinator::Outcome(o) => {
             for i in &o.items {
-                let _ = match i.outcome {
-                    Outcome::Fetched | Outcome::PeerFound { .. } | Outcome::Lost { .. } => (),
-                };
+                match i.outcome {
+                    Outcome::Fetched | Outcome::PeerFound { .. } | Outcome::Lost { .. } => {}
+                }
             }
             "Outcome"
         }
