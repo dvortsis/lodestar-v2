@@ -14747,7 +14747,10 @@
                   "down",
                   "no_address",
                   "bind_failed",
-                  "unsupported"
+                  "unsupported",
+                  "weak_host_send",
+                  "forwarding",
+                  "host_model_unreadable"
                 ]
               }
             ],
@@ -14784,7 +14787,7 @@
               "string",
               "null"
             ],
-            "description": "Why it's down: `missing`, `down`, `no_address`, `bind_failed` or\n`unsupported`. Null while it's up."
+            "description": "Why it's down: `missing`, `down`, `no_address`, `bind_failed`,\n`unsupported`, or on Windows `weak_host_send`, `forwarding` or\n`host_model_unreadable`. Null while it's up."
           },
           "state": {
             "type": "string",

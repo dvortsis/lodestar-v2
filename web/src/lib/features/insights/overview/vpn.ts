@@ -9,7 +9,11 @@ const reasons: Record<string, (p: { interface: string }) => string> = {
 	down: (p) => m.insights_overview_vpn_reason_down(p),
 	no_address: (p) => m.insights_overview_vpn_reason_no_address(p),
 	bind_failed: (p) => m.insights_overview_vpn_reason_bind_failed(p),
-	unsupported: () => m.insights_overview_vpn_reason_unsupported()
+	unsupported: () => m.insights_overview_vpn_reason_unsupported(),
+	// X-vpn-weak-host-check: Windows settings that could send pinned crawl traffic off the VPN.
+	weak_host_send: () => m.insights_overview_vpn_reason_host_model(),
+	forwarding: () => m.insights_overview_vpn_reason_host_model(),
+	host_model_unreadable: () => m.insights_overview_vpn_reason_host_model_unreadable()
 };
 
 /** The sentence for a crawl held by its VPN interface; null while the crawl isn't held by it. */

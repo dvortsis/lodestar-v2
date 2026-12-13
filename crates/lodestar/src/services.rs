@@ -2133,6 +2133,7 @@ mod tests {
     /// `iface::Down` variant fails to compile here until it's mapped.
     #[test]
     fn every_vpn_reason_reaches_the_stream_as_itself() {
+        use lodestar_network_policy::host_model::HostModel;
         use lodestar_network_policy::iface::Down;
         for d in [
             Down::Missing,
@@ -2140,13 +2141,19 @@ mod tests {
             Down::NoAddress,
             Down::BindFailed,
             Down::Unsupported,
+            Down::HostModel(HostModel::WeakHostSend),
+            Down::HostModel(HostModel::Forwarding),
+            Down::HostModel(HostModel::Unreadable),
         ] {
             match d {
                 Down::Missing
                 | Down::Down
                 | Down::NoAddress
                 | Down::BindFailed
-                | Down::Unsupported => {}
+                | Down::Unsupported
+                | Down::HostModel(
+                    HostModel::WeakHostSend | HostModel::Forwarding | HostModel::Unreadable,
+                ) => {}
             }
             assert_eq!(
                 serde_json::to_value(vpn_reason(d.code())).unwrap(),

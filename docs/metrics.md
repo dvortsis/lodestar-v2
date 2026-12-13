@@ -428,7 +428,7 @@ samples of those counters every 10 s. All **main** (B14).
 | `stats.paused`, `crawler.paused` | boolean | no | The crawler is paused | — | Snapshot |
 | `stats.updated_at` | integer | no | When the numbers were read | `formatDateTime` | — |
 | `crawler.state` | string | no | `running` / `paused` / `vpn_down` (icon + text, glossary). `vpn_down` wins over `paused`: the crawl's interface is down, so nothing is crawled whatever the setting says (X-vpn-bind) | — | Snapshot |
-| `crawler.interface` | `{interface: string, state: "up"\|"down", reason: string\|null}` | yes: null = any route (no interface set) | The network interface the crawl is limited to, as this start applied it, and whether it's usable. `reason` (null while up): `missing`, `down`, `no_address`, `bind_failed`, `unsupported` (X-vpn-bind). Its gauge is `lodestar_crawl_interface_up` | Text + icon (glossary) | Snapshot |
+| `crawler.interface` | `{interface: string, state: "up"\|"down", reason: string\|null}` | yes: null = any route (no interface set) | The network interface the crawl is limited to, as this start applied it, and whether it's usable. `reason` (null while up): `missing`, `down`, `no_address`, `bind_failed`, `unsupported` (X-vpn-bind), and on Windows `weak_host_send`, `forwarding`, `host_model_unreadable` (X-vpn-weak-host-check). Its gauge is `lodestar_crawl_interface_up` | Text + icon (glossary) | Snapshot |
 | `crawler.since` | integer | no | Last pause or resume; the start when running since then | `formatRelative` | — |
 | `crawler.intensity` | string | no | `low` / `balanced` / `aggressive` (`/settings/crawler`'s `intensity`) | — | Snapshot |
 | `crawler.intensity_env` | string | yes: null = editable | The variable that sets it | — | — |

@@ -43,6 +43,8 @@
 	"insights_overview_vpn_reason_down": "{interface} is down",
 	"insights_overview_vpn_reason_no_address": "{interface} has no address yet",
 	"insights_overview_vpn_reason_bind_failed": "Lodestar can't attach to {interface}. This usually needs Linux 5.7 or later",
+	"insights_overview_vpn_reason_host_model": "a Windows network setting (weak-host send or forwarding) could let crawl traffic leave outside the VPN",
+	"insights_overview_vpn_reason_host_model_unreadable": "Lodestar couldn't read Windows' network settings",
 	"insights_overview_vpn_reason_unsupported": "this system can't limit crawling to one interface",
 	"insights_overview_vpn_reason_unknown": "{interface} can't be used",
 	"insights_overview_intensity_label": "Crawler intensity",

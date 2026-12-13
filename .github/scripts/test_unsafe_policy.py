@@ -305,6 +305,7 @@ class Tree(unittest.TestCase):
             {
                 "crates/store/src/memstats.rs": 2,
                 "crates/network-policy/src/iface.rs": 1,
+                "crates/network-policy/src/host_model.rs": 1,
                 "crates/winfs/src/windows.rs": 2,
             },
         )
