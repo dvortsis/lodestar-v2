@@ -435,8 +435,7 @@ pub struct Stats {
     pub spoofed: AtomicU64,
     /// Gauge: nodes across routing tables.
     pub routing_nodes: AtomicU64,
-    /// Gauge: those of them that are good by BEP 5 (answered us within 15
-    /// minutes, or answered before and queried us within 15 minutes).
+    /// Gauge: those of them that are good (answered us within 15 minutes).
     pub routing_good_nodes: AtomicU64,
     /// Gauge: queries awaiting an answer.
     pub outstanding: AtomicU64,

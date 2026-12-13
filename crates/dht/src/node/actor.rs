@@ -2490,7 +2490,7 @@ impl Actor {
             let old = std::mem::replace(&mut f.table, RoutingTable::new(self.ids[0], f.ipv6));
             for e in old.entries() {
                 if e.status(now) != Status::Bad {
-                    f.table.insert(e.info, Contact::Response, now);
+                    f.table.reinsert(e, now);
                 }
             }
         }
@@ -3592,7 +3592,7 @@ impl Actor {
                 self.stats.ledger.hint(HintOutcome::Unanswered);
             }
             if let Some(id) = p.id {
-                self.families[p.family].table.failed(&id, now);
+                self.families[p.family].table.failed(&id, p.to, now);
             }
             if let Purpose::Sample = p.purpose {
                 Stats::inc(&self.stats.sample_failures);
@@ -4151,7 +4151,7 @@ mod tests {
         assert_eq!(gauges(&a), (3, 3));
 
         for _ in 0..crate::routing::MAX_FAILURES {
-            a.families[0].table.failed(&nodes[0].id, now);
+            a.families[0].table.failed(&nodes[0].id, nodes[0].addr, now);
         }
         a.maintain(&sockets);
         assert_eq!(gauges(&a), (3, 2), "bad keeps its slot, but isn't good");

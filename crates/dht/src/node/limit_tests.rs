@@ -440,3 +440,42 @@ fn queries_on_the_wire_carry_keyed_ids() {
     assert!(wire.iter().all(|t| *t < super::super::tids::LIMIT));
     assert!(wire[0].abs_diff(wire[1]) > 1, "{wire:?}");
 }
+
+/// A query that times out counts against the routing entry only when the
+/// entry lives at the address the query went to.
+#[test]
+fn a_timeout_counts_only_against_the_address_queried() {
+    let (mut a, sockets, _rx) = actor();
+    let now = a.now_secs();
+    let n = NodeInfo {
+        id: NodeId([0x81; 20]),
+        addr: src(5, 1),
+    };
+    assert_eq!(
+        a.families[0].table.insert(n, Contact::Response, now),
+        Inserted::Added
+    );
+    let expire = |a: &mut Actor, to: SocketAddr| {
+        let tid = a.tids.next_id().unwrap();
+        a.pending.insert(
+            tid,
+            Pending {
+                to,
+                id: Some(n.id),
+                sent: Instant::now(),
+                family: 0,
+                purpose: Purpose::Ping,
+                hinted: false,
+            },
+        );
+        *a.pending_addrs.entry(to).or_default() += 1;
+        a.cfg.query_timeout = Duration::ZERO;
+        a.maintain(&sockets);
+    };
+    for _ in 0..3 {
+        expire(&mut a, src(5, 2));
+    }
+    assert_eq!(a.families[0].table.get(&n.id).unwrap().failures, 0);
+    expire(&mut a, n.addr);
+    assert_eq!(a.families[0].table.get(&n.id).unwrap().failures, 1);
+}
