@@ -1,4 +1,4 @@
-# X-aud-upgrade-v051 decisions (PR pending)
+# X-aud-upgrade-v051 decisions (#1447)
 
 From the 2026-12-12 audit (F-011, runner records r50): R-sec-cut must upgrade a real v0.5.1 data folder safely, so one test now starts this build on a data folder the released v0.5.1 binary wrote. Decided by the runner, 2026-12-13.
 
@@ -15,16 +15,18 @@ From the 2026-12-12 audit (F-011, runner records r50): R-sec-cut must upgrade a 
 
 ## The test drives the first start a user makes
 - **`a_v051_data_folder_upgrades_and_its_torrents_are_found`:**
-  - copies the fixture, checking each file against `SHA256SUMS`, and runs this build's `lodestar serve` on it, with the DHT and scrape off and loopback on any port;
+  - copies the fixture, checking `SHA256SUMS` against its sha256 in the test and each file against `SHA256SUMS`, and runs this build's `lodestar serve` on it, with the DHT and scrape off and loopback on any port;
   - signs in with the password v0.5.1's setup set. The newer Legal Notice (v0.5.1 accepted 3) is asked for first, as for any user after a notice change, and accepted;
   - searches: `fixture` finds all six torrents, `quokka` both quokka ones, `pangolin ext:flac` only the FLAC one, and `size:>1.5GB` and `quokka size:<1.5GB` split torrents on either side of the bound;
   - stops it with SIGTERM and checks the clean stop (on Windows, where a console run has no stop signal a test can send, it's ended instead);
-  - checks the store is at this build's schema, and the snapshot taken before the first migration holds v0.5.1's schema 12;
-  - starts again: the account signs in with the notice already accepted, all six torrents are found, and nothing is rebuilt.
+  - checks the store is at this build's schema, and the snapshot taken before the first migration holds v0.5.1's schema 12. The rebuilt index's folder (`IndexVersion::CURRENT`) is there, and v0.5.1's `v5-t1` is gone;
+  - starts again on the rebuilt index as it is on disk: the account signs in with the notice already accepted, the same queries find the same torrents, and nothing is rebuilt.
+  - A start whose swap logged but left readers on v0.5.1's index fails this test (a local mutation of the swap, checked for #1447).
 
   One start does the migration from 12 to the latest schema and the index rebuild (v0.5.1's index serves until the rebuilt one swaps in).
 - **`a_damaged_v051_store_is_refused_and_left_as_it_was`:**
   - **The behaviour asserted is what `main` does, checked first:** a store that can't be read stops the start with exit status 1 ("failed", as `lodestar --help` documents) and `app.command_failed`. The start never serves or panics, the store's bytes are unchanged, and no snapshot is taken.
-  - It covers four kinds of damage, each with SQLite's own words in the log: the `settings` and `torrent_files` root pages overwritten and a truncated file ("malformed"), and the header overwritten ("not a database").
+  - It covers four kinds of damage, each with SQLite's own words in the log: the `settings` and `torrent_files` root pages overwritten (read from `sqlite_schema`) and a truncated file ("malformed"), and the header overwritten ("not a database").
+  - **The refusal comes from SQLite reading those pages at start, not from an integrity check,** so damage deeper in the store isn't covered here. The runner tracks that as a follow-up.
 - **Every wait is a condition with a 90 s deadline.** The test runs on every OS; paths are joined by component, and the fixture's bytes don't change on a Windows checkout.
 - **The per-migration tests are unchanged.**

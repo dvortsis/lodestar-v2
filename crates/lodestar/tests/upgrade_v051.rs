@@ -27,6 +27,10 @@ mod common;
 /// slowest runner.
 const DEADLINE: Duration = Duration::from_secs(90);
 
+/// The sha256 of the fixture's `SHA256SUMS`, which lists every file in
+/// it: this pins the whole fixture (its README gives the same).
+const SHA256SUMS_SHA256: &str = "1ff19a04261811de273e24e46026f76a2bb1b666c576893273575b3210377cab";
+
 /// The schema v0.5.1 wrote.
 const V051_SCHEMA: i64 = 12;
 
@@ -61,6 +65,11 @@ fn sha256(bytes: &[u8]) -> String {
 /// `lodestar.db`.
 fn copy_fixture(to: &Path) {
     let sums = std::fs::read_to_string(fixture().join("SHA256SUMS")).unwrap();
+    assert_eq!(
+        sha256(sums.as_bytes()),
+        SHA256SUMS_SHA256,
+        "SHA256SUMS isn't the committed fixture's"
+    );
     let mut copied = 0;
     for line in sums.lines().filter(|l| !l.trim().is_empty()) {
         let (want, name) = line.split_once("  ").expect("`<sha256>  <path>`");
@@ -340,6 +349,25 @@ fn wait_found(server: &mut Server, port: u16, cookie: &str, q: &str, want: &[&st
     }
 }
 
+/// The fixture's torrents, by name and by filters.
+fn check_queries(server: &mut Server, port: u16, cookie: &str) {
+    for (q, hashes) in [
+        ("fixture", &ALL[..]),
+        ("quokka", &[QUOKKA_1080, QUOKKA_720][..]),
+        ("pangolin ext:flac", &[PANGOLIN_FLAC][..]),
+        // 1.07 GB and 2.15 GB on either side of the bound, 3.22 GB above.
+        ("size:>1.5GB", &[QUOKKA_1080, NARWHAL_ISO][..]),
+        ("quokka size:<1.5GB", &[QUOKKA_720][..]),
+    ] {
+        assert_eq!(
+            search(port, cookie, q),
+            Some(sorted(hashes)),
+            "{q}:\n{}",
+            server.drain()
+        );
+    }
+}
+
 #[test]
 fn a_v051_data_folder_upgrades_and_its_torrents_are_found() {
     let dir = tempfile::tempdir().unwrap();
@@ -378,21 +406,7 @@ fn a_v051_data_folder_upgrades_and_its_torrents_are_found() {
     server.wait_for("the swap to the rebuilt index", |log| {
         log.contains("search.swapped").then_some(())
     });
-    for (q, hashes) in [
-        ("fixture", &ALL[..]),
-        ("quokka", &[QUOKKA_1080, QUOKKA_720][..]),
-        ("pangolin ext:flac", &[PANGOLIN_FLAC][..]),
-        // 1.07 GB and 2.15 GB on either side of the bound, 3.22 GB above.
-        ("size:>1.5GB", &[QUOKKA_1080, NARWHAL_ISO][..]),
-        ("quokka size:<1.5GB", &[QUOKKA_720][..]),
-    ] {
-        assert_eq!(
-            search(port, &cookie, q),
-            Some(sorted(hashes)),
-            "{q}:\n{}",
-            server.drain()
-        );
-    }
+    check_queries(&mut server, port, &cookie);
     server.stop();
 
     // That one start did the whole upgrade: the store is at this build's
@@ -411,6 +425,14 @@ fn a_v051_data_folder_upgrades_and_its_torrents_are_found() {
         })
         .unwrap_or_else(|| panic!("no snapshot before the first migration: {snaps:?}"));
     assert_eq!(schema_of(&first.path), V051_SCHEMA);
+    // The rebuilt index replaced v0.5.1's on disk.
+    let index = data.join("index");
+    let current = lodestar_search::IndexVersion::CURRENT.dir_name();
+    assert!(index.join(&current).is_dir(), "no index/{current}");
+    assert!(
+        !index.join("v5-t1").exists(),
+        "v0.5.1's index is still there"
+    );
 
     // The next start opens the upgraded store and the rebuilt index as
     // they are: nothing is rebuilt again.
@@ -419,6 +441,7 @@ fn a_v051_data_folder_upgrades_and_its_torrents_are_found() {
     let cookie = login(port);
     assert!(!notice_required(port, &cookie));
     wait_found(&mut server, port, &cookie, "fixture", &ALL);
+    check_queries(&mut server, port, &cookie);
     assert!(
         !server.drain().contains("search.rebuild_started"),
         "{}",
@@ -431,19 +454,43 @@ fn a_v051_data_folder_upgrades_and_its_torrents_are_found() {
 fn a_damaged_v051_store_is_refused_and_left_as_it_was() {
     /// Damages the store file at the path.
     type Damage = fn(&Path);
-    /// Overwrites the 16 KiB page `page` (1-based, as SQLite counts).
-    fn overwrite(db: &Path, page: u64) {
+    /// Overwrites the root page of `table` (`None`: page 1, the header).
+    fn overwrite(db: &Path, table: Option<&str>) {
+        use lodestar_store::rusqlite::{Connection, OpenFlags};
+        let (page, size): (i64, i64) = {
+            let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+            let page = match table {
+                None => 1,
+                Some(t) => conn
+                    .query_row(
+                        "SELECT rootpage FROM sqlite_schema WHERE type = 'table' AND name = ?1",
+                        [t],
+                        |r| r.get(0),
+                    )
+                    .unwrap(),
+            };
+            let size = conn
+                .query_row("PRAGMA page_size", [], |r| r.get(0))
+                .unwrap();
+            (page, size)
+        };
         let mut f = std::fs::OpenOptions::new().write(true).open(db).unwrap();
-        std::io::Seek::seek(&mut f, std::io::SeekFrom::Start((page - 1) * 16_384)).unwrap();
-        f.write_all(&[0xde; 16_384]).unwrap();
+        std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(((page - 1) * size) as u64)).unwrap();
+        f.write_all(&vec![0xde; size as usize]).unwrap();
     }
     // Each with what SQLite says of it.
     let damage: [(&str, Damage, &str); 4] = [
-        // Page 4 is the `settings` table's root in the fixture.
-        ("settings page", |db| overwrite(db, 4), "malformed"),
-        // Page 11 is the `torrent_files` table's root.
-        ("torrent_files page", |db| overwrite(db, 11), "malformed"),
-        ("header", |db| overwrite(db, 1), "not a database"),
+        (
+            "settings root page",
+            |db| overwrite(db, Some("settings")),
+            "malformed",
+        ),
+        (
+            "torrent_files root page",
+            |db| overwrite(db, Some("torrent_files")),
+            "malformed",
+        ),
+        ("header", |db| overwrite(db, None), "not a database"),
         (
             "truncated",
             |db| {
