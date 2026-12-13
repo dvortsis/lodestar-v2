@@ -1544,19 +1544,18 @@ impl Engine {
         pin: &lodestar_update::Pin,
         release: &lodestar_update::Release,
     ) -> Result<(), &'static str> {
-        let snapshot = if release.migrates {
-            std::fs::metadata(&self.inner.ctx.db).map_or(0, |m| m.len())
-        } else {
-            0
-        };
-        let need = pin
-            .size
-            .saturating_add(release.reindex_bytes)
-            .saturating_add(snapshot)
-            .saturating_add(SPACE_MARGIN);
-        let free = rustix::fs::statvfs(bin.dir())
-            .map(|s| s.f_bavail.saturating_mul(s.f_frsize))
-            .map_err(|_| "no_space")?;
+        // The store's file and its WAL: the store sizes its snapshot by
+        // the pages in use, the WAL's included.
+        let snapshot = release.migrates.then(|| {
+            let len = |p: &std::path::Path| std::fs::metadata(p).map_or(0, |m| m.len());
+            let mut wal = self.inner.ctx.db.clone().into_os_string();
+            wal.push("-wal");
+            len(&self.inner.ctx.db).saturating_add(len(std::path::Path::new(&wal)))
+        });
+        let need = room_needed(pin.size, release.reindex_bytes, snapshot);
+        // The store's own reading (X-aud-snapshot-space); one that can't
+        // be read refuses, as before.
+        let free = lodestar_store::space::free_bytes(bin.dir()).ok_or("no_space")?;
         if free < need {
             return Err("no_space");
         }
@@ -1788,6 +1787,23 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
         Ok(v) => v,
         Err(e) => std::panic::resume_unwind(e.into_panic()),
     }
+}
+
+/// What an install needs free: the binary, the release's index rebuild
+/// and, when it migrates, the store's snapshot (`snapshot`, its size),
+/// plus a margin. A migrating release keeps the store's own margin for
+/// its snapshot ([`lodestar_store::SNAPSHOT_MARGIN`], X-aud-snapshot-space)
+/// where that is the larger, so an install this check allows isn't
+/// refused at the new version's first start for want of room.
+fn room_needed(binary: u64, reindex: u64, snapshot: Option<u64>) -> u64 {
+    let margin = match snapshot {
+        Some(_) => SPACE_MARGIN.max(lodestar_store::SNAPSHOT_MARGIN),
+        None => SPACE_MARGIN,
+    };
+    binary
+        .saturating_add(reindex)
+        .saturating_add(snapshot.unwrap_or(0))
+        .saturating_add(margin)
 }
 
 /// Whether `dir` is on a `noexec` mount; `None` when `statvfs` fails.
@@ -3002,6 +3018,20 @@ mod tests {
         e.engine.run_check().await.unwrap();
         install_fails_with(&e, "no_space").await;
         assert!(e.downloads.asked.lock().unwrap().is_empty());
+    }
+
+    /// A migrating release needs room for the store's snapshot with the
+    /// store's own margin for it, the larger, so the new version's first
+    /// start isn't refused for room the install was allowed.
+    #[test]
+    fn a_migrating_install_needs_the_stores_margin_for_its_snapshot() {
+        const MIB: u64 = 1 << 20;
+        assert_eq!(SPACE_MARGIN, 64 * MIB);
+        assert_eq!(lodestar_store::SNAPSHOT_MARGIN, 256 * MIB);
+        assert_eq!(room_needed(10, 20, None), 30 + 64 * MIB);
+        assert_eq!(room_needed(10, 20, Some(5)), 35 + 256 * MIB);
+        assert_eq!(room_needed(10, 0, Some(0)), 10 + 256 * MIB);
+        assert_eq!(room_needed(u64::MAX, 1, Some(1)), u64::MAX);
     }
 
     /// Once a switch is asked for, nothing installs, checks or stages

@@ -45,6 +45,7 @@ mod schema_check;
 mod settings;
 pub mod snapshots;
 mod sources;
+pub mod space;
 mod subscriptions;
 mod swarm;
 pub mod unverified;
@@ -94,7 +95,7 @@ pub use rusqlite;
 pub use saved::{
     Alert, PromotedDue, SavedSearch, SavedSearchInput, SavedSearchSummary, SearchHits,
 };
-pub use schema::{PACKS_DEFAULTS_KEY, PACKS_FRESH_KEY, latest_schema_version};
+pub use schema::{PACKS_DEFAULTS_KEY, PACKS_FRESH_KEY, SNAPSHOT_MARGIN, latest_schema_version};
 pub use settings::RawSetting;
 pub use sources::{MAX_SOURCES, QueuedKey, SourceId, SourceRow, SourceSetting, SourceState};
 pub use subscriptions::{NewSubscription, Refresh, Subscription};
@@ -198,6 +199,15 @@ pub enum Error {
     /// build's migrations don't define for its schema version, or lacks
     /// one they do; says which kind. The store refuses to open it.
     SchemaMismatch(&'static str),
+    /// A migration's snapshot wouldn't fit: `needed` bytes (the snapshot
+    /// and [`SNAPSHOT_MARGIN`]) on the disk that holds `dir`, which has
+    /// `free`. The store refuses to open, with nothing written, rather
+    /// than fill the disk.
+    NoSpaceForSnapshot {
+        dir: std::path::PathBuf,
+        needed: u64,
+        free: u64,
+    },
 }
 
 impl fmt::Display for Error {
@@ -233,6 +243,16 @@ impl fmt::Display for Error {
                 f,
                 "the database's schema isn't this build's (an unexpected or missing {kind}); \
                  it was not opened"
+            ),
+            Error::NoSpaceForSnapshot { dir, needed, free } => write!(
+                f,
+                "this version migrates the store, and keeps a copy of it first so the update \
+                 can be rolled back: that needs {} MiB free on the disk that holds {}, which \
+                 has {} MiB. Nothing was changed. Free up space on that disk, then start \
+                 Lodestar again",
+                needed.div_ceil(1 << 20),
+                dir.display(),
+                free >> 20
             ),
         }
     }
