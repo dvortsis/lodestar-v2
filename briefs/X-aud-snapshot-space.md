@@ -16,7 +16,7 @@ Before a schema migration the store takes a snapshot of the data folder without 
 5. Rust set: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test` for the touched crates (`-p`), with CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_TARGET_DIR=/home/user/cargo-target. The disk is shared: don't build release.
 6. Run `/security-review`-style care: this code deletes files. Say in the report exactly what the deletion matches.
 
-## Runner grant (builder as acting runner, 2026-12-13T02:10Z; standards §1 "a new dependency needs the brief's explicit approval")
+## Runner grant (builder as acting runner, 2026-12-13T01:54Z; standards §1 "a new dependency needs the brief's explicit approval")
 - `crates/store/Cargo.toml` joins owns for one line: `fs4 = { version = "=0.13.1", default-features = false, features = ["sync"] }`. It is already in Cargo.lock (through tantivy and lodestar) at that version, so no new crate enters the build and its licence is already on the allowlist; Cargo.lock may change only to record the new edge. Say so in the decisions file and the PR body.
 - `crates/lodestar/src/update/engine.rs` `room_for` may call `lodestar_store::space::free_bytes` in place of its inline statvfs, with the same refuse-when-unreadable behaviour.
 - Margin 256 MiB and cap 3 accepted as runner calls (§2.26); the decisions file names them for the owner flag (§2.19).
