@@ -11932,14 +11932,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-13T16:56Z",
+    "updated": "2026-12-13T17:58Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-aud-upgrade-v051",
         "role": "build",
         "agent": "session_01MMjhnCBgiP6J9DjssxFPfC",
-        "doing": "step 0: fixture and upgrade-path plan",
+        "doing": "PR open, in review",
         "since": "2026-12-13T16:56Z"
       },
       {
@@ -11960,11 +11960,11 @@
       },
       {
         "slot": 4,
-        "slice": "M8-SEC-2",
+        "slice": "X-sec-S2-01-10",
         "role": "build",
         "agent": "session_01MMjhn8TxektpcCawquCQco",
         "doing": "step 0",
-        "since": "2026-12-13T16:29:48Z"
+        "since": "2026-12-13T17:58Z"
       }
     ]
   },
