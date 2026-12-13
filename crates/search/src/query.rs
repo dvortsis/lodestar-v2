@@ -53,6 +53,12 @@ pub const REGEX_TOO_MANY: &str = "regex_too_many";
 const MAX_NEAR: u32 = 50;
 /// Most words in one NEAR chain.
 pub const MAX_NEAR_WORDS: usize = 16;
+/// Most positions one phrase, word or NEAR chain keeps when it's compiled,
+/// and the most a typed one may hold.
+pub const MAX_PHRASE_POSITIONS: usize = 32;
+/// Most positions a query's phrases, words and NEAR chains keep in all
+/// when it's compiled, and the most a typed query's may hold.
+pub const MAX_QUERY_PHRASE_POSITIONS: usize = 128;
 
 /// How `size:` and `largest:` read `KB`, `MB`, `GB` and `TB` (§10.12, UI
 /// review U12). The caller picks it by where the text comes from; there
@@ -917,7 +923,43 @@ pub fn parse_with(text: &str, units: Units) -> Result<Node, ParseError> {
     if let Some(t) = p.toks.get(p.pos) {
         return err("unexpected ')'", t.start, t.end);
     }
+    if units == Units::Typed
+        && let Err(message) = phrase_positions(&node, &mut 0)
+    {
+        return err(message, 0, text.len());
+    }
     Ok(node)
+}
+
+/// Checks a typed query's phrases, words and NEAR chains against what
+/// compiling keeps ([`MAX_PHRASE_POSITIONS`] each,
+/// [`MAX_QUERY_PHRASE_POSITIONS`] in all), so a typed query is refused
+/// rather than cut short. Stored text isn't checked: it's never refused
+/// for this, and compiling keeps its first positions.
+fn phrase_positions(node: &Node, total: &mut usize) -> Result<(), String> {
+    match node {
+        Node::And { of } | Node::Or { of } => {
+            of.iter().try_for_each(|n| phrase_positions(n, total))
+        }
+        Node::Not { of } | Node::File { of } => phrase_positions(of, total),
+        n => match crate::compile::phrase_units(n) {
+            Some(units) if units > 1 => {
+                if units > MAX_PHRASE_POSITIONS {
+                    return Err(format!(
+                        "a phrase or word holds at most {MAX_PHRASE_POSITIONS} words"
+                    ));
+                }
+                *total += units;
+                if *total > MAX_QUERY_PHRASE_POSITIONS {
+                    return Err(format!(
+                        "phrases and words hold at most {MAX_QUERY_PHRASE_POSITIONS} words in all"
+                    ));
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        },
+    }
 }
 
 impl Parser<'_> {

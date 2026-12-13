@@ -1,5 +1,7 @@
 //! Query AST → Tantivy query (architecture §8).
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ops::Bound;
 use std::sync::{Arc, Mutex};
 
@@ -17,7 +19,8 @@ use crate::files::{IdSet, IdsQuery};
 use crate::filter::{CheckQuery, FastRange};
 use crate::prefix::PrefixQuery;
 use crate::query::{
-    DateField, Network, Node, NumField, ShareBy, TagKey, TextField, Verified, When,
+    DateField, MAX_PHRASE_POSITIONS, MAX_QUERY_PHRASE_POSITIONS, Network, Node, NumField, ShareBy,
+    TagKey, TextField, Verified, When,
 };
 use crate::regex_verify::{Kept, ScopeItem};
 use crate::schema::{Fields, NAME_BOOST, PATH_BOOST, STEM_SCORE, TITLE_BOOST, share_field};
@@ -79,6 +82,111 @@ pub(crate) struct Cx<'a> {
     /// The verify permits a `/…/` clause's verifies take
     /// ([`crate::regex_permit`]).
     pub regex_permits: &'a Arc<crate::regex_permit::Permits>,
+    /// The positions the query's phrases may still take, one per query.
+    pub phrases: &'a PhraseLimits,
+    /// Whether the clause being compiled sits under an odd number of
+    /// negations ([`Cx::exact`] flips it).
+    pub negated: bool,
+}
+
+/// The positions a compile's phrase-like clauses (a phrase, a word of
+/// several parts, a NEAR chain) keep: each at most
+/// [`MAX_PHRASE_POSITIONS`], and all of them together at most
+/// [`MAX_QUERY_PHRASE_POSITIONS`], in the order compiling meets them, but
+/// each at least one. A clause cut short keeps its first positions, so it
+/// matches more, never less; under a negation, where that would make the
+/// query match less, it matches nothing instead. Either way the query
+/// matches more, never less. A clause compiled twice keeps the same.
+///
+/// Clauses are told apart by where their text lives, so every node
+/// compiled within one `PhraseLimits` must stay alive as long as it does.
+pub(crate) struct PhraseLimits {
+    left: Cell<usize>,
+    kept: RefCell<HashMap<usize, usize>>,
+}
+
+impl PhraseLimits {
+    pub(crate) fn new() -> Self {
+        Self {
+            left: Cell::new(MAX_QUERY_PHRASE_POSITIONS),
+            kept: RefCell::new(HashMap::new()),
+        }
+    }
+
+    /// How many of its `units` the clause whose text starts at `key`
+    /// keeps.
+    fn keep(&self, key: *const u8, units: usize) -> usize {
+        if units <= 1 {
+            return units;
+        }
+        let key = key as usize;
+        if let Some(&kept) = self.kept.borrow().get(&key) {
+            return kept;
+        }
+        let kept = units.min(MAX_PHRASE_POSITIONS).min(self.left.get()).max(1);
+        self.left.set(self.left.get().saturating_sub(kept));
+        self.kept.borrow_mut().insert(key, kept);
+        kept
+    }
+
+    /// A word's tokens with its units cut to what it keeps. Its compounds
+    /// all stay: each is a term of its own. `None`: a word cut short
+    /// under a negation, which then matches nothing.
+    pub(crate) fn word(&self, word: &str, toks: Vec<Tok>, negated: bool) -> Option<Vec<Tok>> {
+        let parts = units(&toks);
+        let keep = self.keep(word.as_ptr(), parts.len());
+        let Some(cut) = parts.get(keep).map(|t| t.position) else {
+            return Some(toks);
+        };
+        if negated {
+            return None;
+        }
+        Some(
+            toks.into_iter()
+                .filter(|t| t.kind == TokKind::Compound || t.position < cut)
+                .collect(),
+        )
+    }
+
+    /// A phrase's or NEAR chain's units, cut to what it keeps. `None`: a
+    /// clause cut short under a negation, which then matches nothing.
+    pub(crate) fn parts(
+        &self,
+        key: *const u8,
+        mut parts: Vec<Tok>,
+        negated: bool,
+    ) -> Option<Vec<Tok>> {
+        let keep = self.keep(key, parts.len());
+        if keep < parts.len() && negated {
+            return None;
+        }
+        parts.truncate(keep);
+        Some(parts)
+    }
+}
+
+/// How many positions a phrase-like clause holds (a phrase, a word, a
+/// NEAR chain), as compiling counts them; `None` for any other node.
+pub(crate) fn phrase_units(node: &Node) -> Option<usize> {
+    Some(match node {
+        Node::Word { word, .. } => units(&tokenizer::tokenize(word)).len(),
+        Node::Phrase { text, .. } => units(&tokenizer::tokenize(text)).len(),
+        Node::Near { words, .. } => near_units(words).len(),
+        _ => return None,
+    })
+}
+
+/// A NEAR chain's units: units per word (offsets restart in each word),
+/// positions running on across words.
+pub(crate) fn near_units(words: &[String]) -> Vec<Tok> {
+    let mut parts = Vec::new();
+    let mut next = 0;
+    for w in words {
+        let mut toks = Vec::new();
+        next = tokenizer::tokenize_into(w, next, &mut toks, 512);
+        parts.extend(units(&toks));
+    }
+    parts
 }
 
 impl std::ops::Deref for Cx<'_> {
@@ -95,6 +203,7 @@ impl Cx<'_> {
     fn exact(&self) -> Self {
         Cx {
             stems: false,
+            negated: !self.negated,
             ..*self
         }
     }
@@ -557,7 +666,9 @@ fn conjunction(mut clauses: Vec<(Occur, Q)>) -> Q {
 /// An unfielded word: required on `text` (or by its stem in the title),
 /// plus its boosts on `name` and `title`.
 fn any_word(word: &str, f: &Cx<'_>) -> Option<(Q, Q)> {
-    let toks = tokenizer::tokenize(word);
+    let Some(toks) = f.phrases.word(word, tokenizer::tokenize(word), f.negated) else {
+        return Some((Box::new(EmptyQuery), Box::new(EmptyQuery)));
+    };
     if toks.is_empty() {
         return None;
     }
@@ -1053,7 +1164,9 @@ fn compile_in(node: &Node, f: &Cx<'_>, now: i64, scope: &[ScopeItem]) -> Option<
             ]))
         }
         Node::Word { field, word } => {
-            let toks = tokenizer::tokenize(word);
+            let Some(toks) = f.phrases.word(word, tokenizer::tokenize(word), f.negated) else {
+                return Some(Box::new(EmptyQuery));
+            };
             if toks.is_empty() {
                 return None;
             }
@@ -1067,7 +1180,12 @@ fn compile_in(node: &Node, f: &Cx<'_>, now: i64, scope: &[ScopeItem]) -> Option<
             }
         }
         Node::Phrase { field, text } => {
-            let parts = units(&tokenizer::tokenize(text));
+            let Some(parts) =
+                f.phrases
+                    .parts(text.as_ptr(), units(&tokenizer::tokenize(text)), f.negated)
+            else {
+                return Some(Box::new(EmptyQuery));
+            };
             if parts.is_empty() {
                 return None;
             }
@@ -1076,15 +1194,12 @@ fn compile_in(node: &Node, f: &Cx<'_>, now: i64, scope: &[ScopeItem]) -> Option<
             })
         }
         Node::Near { field, words, slop } => {
-            // Units per word (offsets restart in each word), positions
-            // running on across words.
-            let mut parts = Vec::new();
-            let mut next = 0;
-            for w in words {
-                let mut toks = Vec::new();
-                next = tokenizer::tokenize_into(w, next, &mut toks, 512);
-                parts.extend(units(&toks));
-            }
+            let Some(parts) = f
+                .phrases
+                .parts(words.as_ptr().cast(), near_units(words), f.negated)
+            else {
+                return Some(Box::new(EmptyQuery));
+            };
             if parts.is_empty() {
                 return None;
             }

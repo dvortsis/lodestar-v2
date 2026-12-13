@@ -541,7 +541,12 @@ fn titles(
             field: TextField::Title,
             text: text.clone(),
         };
-        if query::parse(&insert).ok().as_ref() != Some(&node) {
+        // Read as typed: a suggestion the query bar would refuse isn't one.
+        if query::parse_with(&insert, query::Units::Typed)
+            .ok()
+            .as_ref()
+            != Some(&node)
+        {
             continue;
         }
         let Some((count, count_approx)) =

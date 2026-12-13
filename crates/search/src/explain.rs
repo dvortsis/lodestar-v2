@@ -226,12 +226,13 @@ fn boost_words(node: &Node) -> Vec<Vec<tokenizer::Tok>> {
         Node::And { of } => of.iter().collect(),
         n => vec![n],
     };
+    let phrases = compile::PhraseLimits::new();
     of.into_iter()
         .filter_map(|n| match n {
             Node::Word {
                 field: TextField::Any,
                 word,
-            } => Some(tokenizer::tokenize(word)),
+            } => phrases.word(word, tokenizer::tokenize(word), false),
             _ => None,
         })
         .filter(|t| !t.is_empty())
