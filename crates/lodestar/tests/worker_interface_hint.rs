@@ -4,16 +4,25 @@
 //! is `serve`'s, word for word, and still stops the start (exit code 1).
 #![cfg(unix)]
 
+use std::io::Read;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// How long the worker may take to refuse its config and exit. The
+/// refusal comes before it starts anything, so this only bounds a start
+/// that went wrong.
+const EXIT_WITHIN: Duration = Duration::from_secs(30);
 
 /// Runs `lodestar worker --data <dir>` with `config_toml` as that folder's
-/// config.toml and returns its exit code and stderr.
+/// config.toml and returns its exit code and stderr. A worker still
+/// running after [`EXIT_WITHIN`] is killed and the test fails with what
+/// it wrote so far.
 fn worker(config_toml: &str) -> (Option<i32>, String) {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("w");
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join("config.toml"), config_toml).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_lodestar"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lodestar"))
         .arg("worker")
         .arg("--data")
         .arg(&dir)
@@ -21,12 +30,31 @@ fn worker(config_toml: &str) -> (Option<i32>, String) {
         .env_remove("LODESTAR_TOKEN")
         .env_remove("LODESTAR_DHT_INTERFACE")
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap();
-    (
-        out.status.code(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    )
+    // Read stderr as it comes, so a full pipe can't hold the worker up.
+    let mut pipe = child.stderr.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = pipe.read_to_end(&mut text);
+        String::from_utf8_lossy(&text).into_owned()
+    });
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed() > EXIT_WITHIN {
+            let _ = child.kill();
+            let _ = child.wait();
+            let stderr = reader.join().unwrap();
+            panic!("the worker didn't exit within {EXIT_WITHIN:?}: {stderr}");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    (status.code(), reader.join().unwrap())
 }
 
 #[test]

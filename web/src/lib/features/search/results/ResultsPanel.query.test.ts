@@ -146,6 +146,27 @@ describe('ResultsPanel with a query', () => {
 		await waitFor(() => expect(results.hits).toHaveLength(3), WAIT);
 	});
 
+	// X-results-regex-off-settle: pattern searches turned off after the first page. The footer says so
+	// as the results banner would, offers no Retry (it would fail again), and focus moves to the words.
+	it('a page refused because pattern searches are off says so, with no Retry', async () => {
+		const { ApiError } = await import('$lib/api/client');
+		api.post
+			.mockResolvedValueOnce(page([1, 2], { total: 9, next_cursor: 'c1' }))
+			.mockRejectedValueOnce(
+				new ApiError(400, 'query_syntax', 'Anything.', { reason: 'regex_off' })
+			);
+		render(ResultsPanel, { focusBar: () => {} });
+		const more = await screen.findByRole('button', { name: 'Load more torrents' }, WAIT);
+		more.focus();
+		more.click();
+		const words = await screen.findByText(/^Pattern searches are turned off/, {}, WAIT);
+		expect(words.closest('[role="alert"]')!.querySelector('button')).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+		expect(screen.queryByText("Couldn't load more torrents")).toBeNull();
+		await waitFor(() => expect(document.activeElement).toBe(words), WAIT);
+		expect(screen.getAllByRole('row')).toHaveLength(2);
+	});
+
 	it('drops the old rows on unmount: a failed request after a remount shows none of them', async () => {
 		api.post.mockResolvedValue(page([1, 2]));
 		const first = render(ResultsPanel, { focusBar: () => {} });
@@ -238,5 +259,54 @@ describe('ResultsPanel with a query', () => {
 			);
 			again.unmount();
 		}
+	});
+
+	// X-results-retry-regex-off: Retry can only fail again until the setting changes, so the banner
+	// offers it for every refusal but this one, with or without rows kept from the last query.
+	it('offers no Retry when pattern searches are off, and Retry for every other error', async () => {
+		const { ApiError } = await import('$lib/api/client');
+		const off = () => new ApiError(400, 'query_syntax', 'Anything.', { reason: 'regex_off' });
+		const banner = () => screen.getByTestId('results-error').closest('[role="alert"]')!;
+		const pattern = /^Pattern searches are turned off/;
+		// No rows: the refusal alone.
+		api.post.mockRejectedValue(off());
+		const first = render(ResultsPanel, { focusBar: () => {} });
+		await waitFor(
+			() => expect(screen.getByTestId('results-error').textContent).toMatch(pattern),
+			WAIT
+		);
+		expect(banner().querySelector('button')).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+		first.unmount();
+		for (const err of [
+			new ApiError(400, 'query_syntax', 'Unexpected end of query.', { field: 'q' }),
+			new ApiError(400, 'query_syntax', 'x', { reason: 'something_else' }),
+			new ApiError(503, 'unavailable', 'down')
+		]) {
+			api.post.mockRejectedValue(err);
+			const again = render(ResultsPanel, { focusBar: () => {} });
+			await waitFor(() => expect(screen.getByTestId('results-error')).toBeTruthy(), WAIT);
+			expect(banner().querySelector('button')?.textContent?.trim()).toBe('Retry');
+			again.unmount();
+		}
+		// Rows kept from the last answer: the same banner above them, still without Retry.
+		api.post.mockResolvedValue(page([1, 2]));
+		render(ResultsPanel, { focusBar: () => {} });
+		await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(2), WAIT);
+		api.post.mockRejectedValue(off());
+		void results.reload();
+		await waitFor(
+			() => expect(screen.getByTestId('results-error').textContent).toMatch(pattern),
+			WAIT
+		);
+		expect(screen.getAllByRole('row')).toHaveLength(2);
+		expect(banner().querySelector('button')).toBeNull();
+		api.post.mockRejectedValue(new ApiError(503, 'unavailable', 'down'));
+		void results.reload();
+		await waitFor(
+			() => expect(banner().querySelector('button')?.textContent?.trim()).toBe('Retry'),
+			WAIT
+		);
+		expect(screen.getAllByRole('row')).toHaveLength(2);
 	});
 });

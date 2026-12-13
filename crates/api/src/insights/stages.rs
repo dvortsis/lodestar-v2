@@ -727,6 +727,9 @@ fn index(c: &Ctx<'_>) -> lodestar_store::Result<(IndexKpi, Vec<IndexPoint>, Vec<
         .collect();
     by_type.sort_by(|a, b| b.removed.cmp(&a.removed).then(a.key.cmp(&b.key)));
     let kpi = IndexKpi {
+        // The snapshot values (sizes, free space, lag, searchable, rebuild)
+        // are read fresh for every request and set by `apply` from
+        // `/stats`; the cached page leaves them empty.
         data_bytes: None,
         disk_free_bytes: None,
         file_index_coverage: None,
@@ -1399,5 +1402,69 @@ mod tests {
         };
         assert_eq!(failed_only.total(), 4);
         assert_eq!(failed_only.zero_result_rate(), None);
+    }
+
+    /// The Index page's snapshot values come from `/stats` on every
+    /// request, free space included (X-aud-disk-free), and an unknown one
+    /// stays null.
+    #[test]
+    fn the_index_page_takes_free_space_from_stats() {
+        let page = |disk_free_bytes| {
+            let mut page = StagePage::Index(IndexResponse {
+                kpi: IndexKpi {
+                    data_bytes: None,
+                    disk_free_bytes: None,
+                    file_index_coverage: None,
+                    index_lag_s: None,
+                    merges: None,
+                    new_searchable: 0,
+                    new_searchable_imported: 0,
+                    projection_days: None,
+                    rebuild: None,
+                    removed: 0,
+                    scrape_coverage: None,
+                    scrape_freshness_s: None,
+                    searchable: None,
+                    segments: None,
+                    sizes: None,
+                },
+                previous: None,
+                range: crate::dto::insights::InsightsRange {
+                    bucket: crate::dto::insights::Bucket::Hour,
+                    from: 0,
+                    to: 3600,
+                    tz: "UTC".into(),
+                },
+                removed_by_type: Vec::new(),
+                stale: None,
+                trackers: None,
+                trend: Vec::new(),
+                updated_at: 0,
+            });
+            apply(
+                &mut page,
+                Snap {
+                    now: 3600,
+                    stale: None,
+                    searchable: Some(10),
+                    index_lag_s: Some(0),
+                    data_bytes: Some(4096),
+                    disk_free_bytes,
+                    queue_depth: 0,
+                    in_flight: 0,
+                    dht_nodes: None,
+                    reply_ratio: None,
+                    rebuild: None,
+                },
+            );
+            match page {
+                StagePage::Index(r) => r.kpi,
+                _ => unreachable!(),
+            }
+        };
+        let kpi = page(Some(52_000_000_000));
+        assert_eq!(kpi.disk_free_bytes, Some(52_000_000_000));
+        assert_eq!(kpi.data_bytes, Some(4096));
+        assert_eq!(page(None).disk_free_bytes, None, "unknown stays null");
     }
 }

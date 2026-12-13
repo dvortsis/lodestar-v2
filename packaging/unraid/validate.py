@@ -5,6 +5,7 @@ Run: python3 packaging/unraid/validate.py
 Each template must be well-formed XML and carry the fields CA requires.
 """
 import re
+import shlex
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -31,6 +32,76 @@ WORKER_INTERFACE_HOWTO = (
     "worker container a user adds it with Add another Path, Port, Variable, Label or Device: a "
     "Variable with key LODESTAR_DHT_INTERFACE and the interface's name as its value, such as wg0."
 )
+
+
+# lodestar's own options before its subcommand (`Cli` in crates/lodestar/src/cli/mod.rs, and
+# `lodestar --help`): --config PATH, the only one that takes a value, given as `--config PATH` or
+# `--config=PATH`. The others, -h, --help, -V and --version, print and exit, so no command runs.
+OPTIONS_WITH_A_VALUE = {"--config"}
+# Characters that make a shell do more than split words: command separators and newlines
+# (`--config /x; worker` runs serve, then a command named worker), redirections, substitutions
+# (`$(...)`, backticks, `$VAR`), comments, subshells and braces, and globs. shlex doesn't treat
+# them as a shell does, so PostArgs holding any of them reads as a main template.
+SHELL_SYNTAX = frozenset(";&|<>$`\n\r*?[#(){}")
+
+
+def runs_worker(post_args: str) -> bool:
+    """Whether a template's PostArgs runs `lodestar worker`: its first word that isn't an option
+    or --config's value is `worker`. An empty PostArgs runs the image's default, serve.
+
+    Fails safe: an option lodestar doesn't have, --config twice, an empty value or one that
+    starts with "-", `--` (after it lodestar takes no subcommand), PostArgs that can't be split
+    and PostArgs with any shell syntax (SHELL_SYNTAX) is read as the main template, so the stricter
+    rule applies. A lone "-" as --config's value is refused too, though lodestar's parser takes
+    it: deliberately stricter, as no template needs it.
+
+    PostArgs goes on the docker command line Unraid runs through a shell. `shlex` splits only
+    plain words with quotes and backslashes as a shell does; it doesn't know separators,
+    redirections, substitutions, comments or globs, so any of those characters, even quoted,
+    makes the PostArgs a main template's.
+    """
+    if any(ch in SHELL_SYNTAX for ch in post_args):
+        return False
+    try:
+        words = shlex.split(post_args)
+    except ValueError:
+        return False
+    seen = set()
+    i = 0
+    while i < len(words):
+        word = words[i]
+        if not word.startswith("-"):
+            return word == "worker"
+        name, eq, value = word.partition("=")
+        # lodestar refuses an option it doesn't have, and --config given twice.
+        if name not in OPTIONS_WITH_A_VALUE or name in seen:
+            return False
+        seen.add(name)
+        if not eq:
+            i += 1
+            # lodestar reads a value that starts with "-" as an option and refuses to start. Its
+            # parser takes a lone "-"; refusing that too is deliberately stricter.
+            if i >= len(words) or words[i].startswith("-"):
+                return False
+            value = words[i]
+        # It refuses an empty value too (`--config=`, `--config ""`).
+        if not value:
+            return False
+        i += 1
+    return False
+
+
+def blank_parts(config: ET.Element) -> str:
+    """Which of a Config's Default and value are blank, for a message: "" when neither is."""
+    default = not (config.get("Default") or "").strip()
+    value = not (config.text or "").strip()
+    if default and value:
+        return " with an empty Default and value"
+    if default:
+        return " with an empty Default"
+    if value:
+        return " with an empty value"
+    return ""
 
 
 def check(path: Path, rules: dict) -> list[str]:
@@ -99,16 +170,19 @@ def check(path: Path, rules: dict) -> list[str]:
         # on the Peers (TCP) port is fine: that port is mapped for the peer listener.)
         if "not used yet" in (c.get("Description") or "").lower():
             errors.append(f"Config {c.get('Name')!r} is described as not used yet; remove the field")
-    # A main template runs serve (PostArgs empty or serve); only the worker template runs `worker`.
-    post = (root.findtext("PostArgs") or "").split()
-    if post[:1] != ["worker"]:
+    # A main template runs serve (PostArgs empty, serve, or anything but the worker command);
+    # only the worker template runs `worker`.
+    # With its own entrypoint, PostArgs goes to another program: read as a main template too.
+    # So is ExtraParams with shell syntax: Unraid puts it unquoted on the same command line, before
+    # the image and PostArgs, so a `#`, `;` or `&&` there can drop `worker` and start serve.
+    if ("--entrypoint" in extra or any(ch in SHELL_SYNTAX for ch in extra)
+            or not runs_worker(root.findtext("PostArgs") or "")):
         for c in configs:
             if (c.get("Target") or "").strip() != WORKER_INTERFACE:
                 continue
-            blank = not (c.get("Default") or "").strip() or not (c.text or "").strip()
             errors.append(
                 f"Config {c.get('Name')!r} declares {WORKER_INTERFACE}"
-                f"{' with an empty value' if blank else ''}, but {path.name} runs the main Lodestar, "
+                f"{blank_parts(c)}, but {path.name} runs the main Lodestar, "
                 f"which refuses to start while it is set, even empty, and Unraid passes every declared "
                 f"variable, blank ones included. {WORKER_INTERFACE_HOWTO}")
         if WORKER_INTERFACE in extra:

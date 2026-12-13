@@ -18261,7 +18261,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Free bytes on its volume: always null in this build.",
+            "description": "Free bytes on its volume (as `/stats`); null where it can't be\nread. Snapshot.",
             "minimum": 0
           },
           "file_index_coverage": {
@@ -25936,7 +25936,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Bytes free on the data directory's volume; null where this build\ncan't measure it.",
+            "description": "Bytes free on the data directory's volume; null where it can't be\nread.",
             "minimum": 0
           },
           "fetched_per_hour": {

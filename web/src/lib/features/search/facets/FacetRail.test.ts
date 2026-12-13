@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import type { Ast } from '$lib/state/search.svelte';
 import FacetRail from './FacetRail.svelte';
 import { response, term } from './fixtures';
@@ -246,5 +247,132 @@ describe('FacetRail', () => {
 		render(FacetRail, props({ data: null, error: new ApiError(503, 'unavailable', 'x'), onretry }));
 		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
 		expect(onretry).toHaveBeenCalled();
+	});
+
+	// X-results-retry-regex-off: the results banner names the setting and offers no Retry, which
+	// could only fail again, so the rail adds no second banner for this refusal (runner, option 2).
+	it('shows no error banner when pattern searches are off, and one for every other error', async () => {
+		const { ApiError } = await import('$lib/api/client');
+		const off = new ApiError(400, 'query_syntax', 'Anything.', { reason: 'regex_off' });
+		const first = render(FacetRail, props({ data: null, error: off }));
+		expect(screen.queryByTestId('facet-error')).toBeNull();
+		expect(screen.queryByRole('alert')).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+		first.unmount();
+		for (const err of [
+			new ApiError(400, 'query_syntax', 'Unexpected end of query.', { field: 'q' }),
+			new ApiError(400, 'query_syntax', 'x', { reason: 'something_else' }),
+			new ApiError(400, 'bad_request', 'x', { reason: 'regex_off' })
+		]) {
+			const again = render(FacetRail, props({ data: null, error: err }));
+			expect(screen.getByTestId('facet-error')).toBeTruthy();
+			expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+			again.unmount();
+		}
+	});
+
+	// X-results-regex-off-settle: the counts the rail still holds are the last query's, so for this
+	// refusal it shows none of them; every other error keeps them under its banner.
+	it('shows no counts when pattern searches are off, and keeps them for every other error', async () => {
+		const { ApiError } = await import('$lib/api/client');
+		const off = new ApiError(400, 'query_syntax', 'Anything.', { reason: 'regex_off' });
+		const first = render(FacetRail, props({ error: off }));
+		expect(screen.queryByTestId('facet-type-movie-count')).toBeNull();
+		expect(screen.queryByTestId('facet-more')).toBeNull();
+		expect(screen.getByTestId('facet-rail').textContent?.trim()).toBe('');
+		first.unmount();
+		for (const err of [
+			null,
+			new ApiError(400, 'query_syntax', 'Unexpected end of query.', { field: 'q' }),
+			new ApiError(400, 'query_syntax', 'x', { reason: 'something_else' }),
+			new ApiError(400, 'bad_request', 'x', { reason: 'regex_off' }),
+			new ApiError(503, 'unavailable', 'down')
+		]) {
+			const again = render(FacetRail, props({ error: err }));
+			expect(screen.getByTestId('facet-type-movie-count').textContent).toContain('812');
+			again.unmount();
+		}
+	});
+
+	// X-facets-regex-off-settle: when the rail empties under a control that has focus, focus moves to
+	// the rail itself, not to the page.
+	describe('focus when the rail empties', () => {
+		const offError = async () => {
+			const { ApiError } = await import('$lib/api/client');
+			return new ApiError(400, 'query_syntax', 'Anything.', { reason: 'regex_off' });
+		};
+
+		it('moves from a refused Show more to the rail', async () => {
+			const view = render(FacetRail, props({ more: new Set(['ext']) }));
+			try {
+				const more = screen.getByTestId('facet-ext-more');
+				more.focus();
+				expect(document.activeElement).toBe(more);
+				await view.rerender(props({ more: new Set(['ext']), error: await offError() }));
+				await tick();
+				expect(screen.queryByTestId('facet-ext-more')).toBeNull();
+				expect(document.activeElement).toBe(screen.getByTestId('facet-rail'));
+			} finally {
+				view.unmount();
+			}
+		});
+
+		// X-facetshost-resubmit: the rail focus lands on is named, with the token focus ring.
+		it('lands on a group named Filters, with the token focus ring', async () => {
+			const view = render(FacetRail, props({ more: new Set(['ext']) }));
+			try {
+				screen.getByTestId('facet-ext-more').focus();
+				await view.rerender(props({ more: new Set(['ext']), error: await offError() }));
+				await tick();
+				const rail = screen.getByRole('group', { name: 'Filters' });
+				expect(document.activeElement).toBe(rail);
+				expect(rail.classList.contains('ls-focus')).toBe(true);
+			} finally {
+				view.unmount();
+			}
+		});
+
+		// X-facetshost-resubmit: Retry before any counts clears the error while its request is out, so
+		// the banner and its Retry go with nothing left in the rail.
+		it('moves from Retry to the rail when Retry goes before any counts', async () => {
+			const { ApiError } = await import('$lib/api/client');
+			const down = new ApiError(503, 'unavailable', 'down');
+			const view = render(FacetRail, props({ data: null, error: down }));
+			try {
+				const retry = screen.getByRole('button', { name: 'Retry' });
+				retry.focus();
+				expect(document.activeElement).toBe(retry);
+				await view.rerender(props({ data: null, error: null }));
+				await tick();
+				expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+				expect(document.activeElement).toBe(screen.getByRole('group', { name: 'Filters' }));
+			} finally {
+				view.unmount();
+			}
+		});
+
+		it('stays on the control while the rail keeps its counts, and leaves focus outside alone', async () => {
+			const { ApiError } = await import('$lib/api/client');
+			const view = render(FacetRail, props({ more: new Set(['ext']) }));
+			const outside = document.createElement('button');
+			try {
+				const more = screen.getByTestId('facet-ext-more');
+				more.focus();
+				await view.rerender(
+					props({ more: new Set(['ext']), error: new ApiError(503, 'unavailable', 'down') })
+				);
+				await tick();
+				expect(document.activeElement).toBe(more);
+				// Focus outside the rail: an emptying rail doesn't take it.
+				document.body.append(outside);
+				outside.focus();
+				await view.rerender(props({ more: new Set(['ext']), error: await offError() }));
+				await tick();
+				expect(document.activeElement).toBe(outside);
+			} finally {
+				outside.remove();
+				view.unmount();
+			}
+		});
 	});
 });

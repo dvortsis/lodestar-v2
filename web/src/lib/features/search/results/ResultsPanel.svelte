@@ -496,14 +496,18 @@
 			void tick().then(() => list?.moveTo(rows.findIndex((x) => G?.keyOf(x) === back)));
 	}
 
+	/**
+	 * A `/…/` term while the server's trigram index is off: the API's stable code and reason, never
+	 * its English message. Retry can only fail again until the setting changes, so it isn't offered.
+	 */
+	const patternOff = (e: ApiError) => e.code === 'query_syntax' && e.reason === 'regex_off';
+
 	/** §10.14: what happened, then what to do. */
 	function errorText(e: ApiError): string {
 		// A search past its budget: retrying it as it is won't help (SEARCH-05).
 		if (e.code === 'search_timeout') return m.search_results_error_timeout();
-		// A `/…/` term while the server's trigram index is off: the API's stable reason, never its
-		// English message, so the person learns which setting refused it.
-		if (e.code === 'query_syntax' && e.reason === 'regex_off')
-			return m.search_results_error_pattern_off();
+		// Names the setting that refused it.
+		if (patternOff(e)) return m.search_results_error_pattern_off();
 		if (e.status === 429 || e.status === 503)
 			return e.retryAfter
 				? m.search_results_error_busy({ seconds: formatCount(e.retryAfter, locale) })
@@ -611,6 +615,13 @@
 	}
 </script>
 
+<!-- The banners' Retry, the footer's too (`retry` reloads the next page after a failed one). -->
+{#snippet retry()}
+	<Button dense data-results-retry onclick={() => void results.retry()}
+		>{m.search_query_retry()}</Button
+	>
+{/snippet}
+
 <section
 	class="rp"
 	aria-labelledby="rp-label"
@@ -652,19 +663,23 @@
 			{/if}
 		</div>
 	{:else if results.status === 'error' && results.error}
-		<Banner kind="error" title={m.search_results_error()} class="rp-banner">
+		<Banner
+			kind="error"
+			title={m.search_results_error()}
+			class="rp-banner"
+			action={patternOff(results.error) ? undefined : retry}
+		>
 			<span data-testid="results-error">{errorText(results.error)}</span>
-			{#snippet action()}
-				<Button dense onclick={() => void results.retry()}>{m.search_query_retry()}</Button>
-			{/snippet}
 		</Banner>
 	{:else}
 		{#if results.error}
-			<Banner kind="error" title={m.search_results_error()} class="rp-banner">
+			<Banner
+				kind="error"
+				title={m.search_results_error()}
+				class="rp-banner"
+				action={patternOff(results.error) ? undefined : retry}
+			>
 				<span data-testid="results-error">{errorText(results.error)}</span>
-				{#snippet action()}
-					<Button dense onclick={() => void results.retry()}>{m.search_query_retry()}</Button>
-				{/snippet}
 			</Banner>
 		{/if}
 		{#if results.expired}
@@ -803,13 +818,13 @@
 					{/if}
 				</div>
 				{#if results.moreError}
-					<Banner kind="error" class="rp-banner">
-						{m.search_results_more_error()}
-						{#snippet action()}
-							<Button dense data-results-retry onclick={() => void results.retry()}
-								>{m.search_query_retry()}</Button
-							>
-						{/snippet}
+					{@const off = patternOff(results.moreError)}
+					<!-- Pattern searches turned off since the first page: the results banner's message,
+					     and no Retry, which would fail again; focus moves to the message instead. -->
+					<Banner kind="error" class="rp-banner" action={off ? undefined : retry}>
+						<span tabindex="-1" data-results-retry={off || null}
+							>{off ? m.search_results_error_pattern_off() : m.search_results_more_error()}</span
+						>
 					</Banner>
 				{/if}
 			</div>

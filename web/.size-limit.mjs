@@ -1602,6 +1602,8 @@ export default [
 	// runner §2.26, X-illustrations: §10.19 requires illustrations off for the toggle and Save-Data; the
 	// StateScene check costs ~80 B on this route.
 	// runner §2.26, X-discover-headroom: measured 42.4 KB after the keys moved on demand.
+	// runner §2.26, X-discover-adult-arrival-scroll: limit 35.35 → 35.366 KB (+16 B), the measured
+	// size (35349 → 35366 B, +17 B): the tab strip keeps a user's scroll when the Adult tab arrives.
 	// Don't import the key registry (`$lib/keys`) or `./commands` statically; j/k register after mount.
 	routeEntry(
 		'Discover route (own JS + CSS)',
@@ -1609,7 +1611,7 @@ export default [
 			onDemand: [/^chunk:keys$/, /features\/discover\/commands\.ts$/],
 			byChunk: true
 		}),
-		'35.35 KB'
+		'35.366 KB'
 	),
 	// Logs (S-logs-1): the live log's own JS + CSS, with the virtual list, the stream client and
 	// both languages' messages. Limit = measured + 10% (measured 35.97 KB).
@@ -2028,7 +2030,15 @@ export default [
 	// row's actions on the dense control token and 44 px tall under a coarse pointer (I23, P8).
 	// X-search-pattern-refused-message (runner §2.26, 2026-12-12): 45,286 → 45,489 B, measured 45,489 B (+203 B): the
 	// en and zh message that names the trigram setting when the API refuses a pattern search (`regex_off`).
-	entry('Search results (lazy)', resultsFirst, '45489 B'),
+	// X-results-retry-regex-off (runner §2.26, 2026-12-12): 45,489 → 45,524 B, measured 45,524 B (+35 B): the
+	// results banner offers no Retry when the API refuses a pattern search because the setting is off.
+	// X-results-regex-off-settle (runner §2.26 grant, 2026-12-12): 45,524 → 45,590 B, measured 45,590 B
+	// (+66 B): that refusal isn't settled, so the same query submitted again runs again, and the load-more
+	// footer says pattern searches are off, with no Retry and focus on its words.
+	// X-aud-search-tz (runner §2.26 grant, 2026-12-13): 45,590 → 45,819 B, measured 45,819 B (+229 B): every
+	// search request sends the display time zone's UTC offset as `tz` (query/zone.ts, read per request),
+	// so `time:` matches the hours the rows show (audit F-023).
+	entry('Search results (lazy)', resultsFirst, '45819 B'),
 	// RX-2 (runner §2.26): the query bar's lazy part (Live, the editor and the tokenizer, and what only
 	// they load), gated from now on at measured + 32 B: 22,517 B on main, 22,875 B with the pattern token,
 	// the caret-in-a-pattern check autocomplete and the error line share, and the held error (+358 B).
@@ -2057,7 +2067,9 @@ export default [
 	// 4,395 + 32 B before the zh wording changed).
 	// X-dra-search-toolbar (runner §2.26, 2026-12-06): 4,427 → 4,637 B, measured 4,637 B (+210 B):
 	// the banner's "in all" and its full screen-reader sentence (en, zh), DR-a-05.
-	entry('Search index-state banners (on demand)', indexStateLazy, '4637 B'),
+	// X-aud-search-tz (runner §2.26 grant, 2026-12-13): 4,637 → 4,639 B, measured 4,639 B (+2 B): the
+	// shared search modules' change for the display zone's offset as `tz` (no banner code changed).
+	entry('Search index-state banners (on demand)', indexStateLazy, '4639 B'),
 	entry('Search Block settle (on demand)', settleLazy, '0.6 KB'),
 	// X-zero-rescue: measured 2,162 B (the chunk with the modules only it reaches), rounded up to 0.01 KB.
 	entry('Search zero-result rescue (on demand)', rescueLazy, '2.17 KB'),
@@ -2075,7 +2087,24 @@ export default [
 	// X-charts (runner §2.26, flagged to the owner §2.19): 20,266 → 20,669 B, measured 20,669 B (+403 B): the
 	// Discovered histogram's "Earlier" edge bin (`leadIsEdge`) and the shared tick picker that keeps edge
 	// labels apart, with the label's en and zh text. First view unchanged.
-	entry('Facet rail (lazy)', facetsLazy, '20669 B'),
+	// X-results-retry-regex-off (runner §2.26, 2026-12-12): 20,669 → 20,704 B, measured 20,704 B (+35 B): no
+	// facets error banner when the API refuses a pattern search because the setting is off (the results
+	// banner already says so).
+	// X-results-regex-off-settle (runner §2.26 grant, 2026-12-12): 20,704 → 20,717 B, measured 20,717 B
+	// (+13 B): no counts either for that refusal, since the rail still holds the last query's.
+	// X-facets-regex-off-settle (runner §2.26 grant, 2026-12-12): 20,717 → 20,775 B, measured 20,775 B
+	// (+58 B): the facets store doesn't settle that refusal either, so the next request for the same
+	// query runs again, and focus on a control in the rail moves to the rail when the rail empties for it.
+	// X-facetshost-resubmit (runner §2.26 grant, 2026-12-12): 20,775 → 20,843 B, measured 20,843 B
+	// (+68 B): a resubmit of the shown query asks again for counts refused that way, the rail focus
+	// lands on is a group named Filters with the token ring (also after a Retry before any counts),
+	// and the bottom sheet's Show N results shows no count for a refused staged query.
+	// X-facets-live-stale-count (runner §2.26 grant, 2026-12-12): 20,843 → 20,848 B, measured 20,848 B
+	// (+5 B): Show N results counts the live counts too only once they're in with no error, so it
+	// never shows another query's total.
+	// X-aud-search-tz (runner §2.26 grant, 2026-12-13): 20,848 → 20,858 B, measured 20,858 B (+10 B): the
+	// facets request sends the display time zone's UTC offset as `tz`.
+	entry('Facet rail (lazy)', facetsLazy, '20858 B'),
 	// runner, 2026-10-31, S-search-5: +0.2 KB for the View and Select controls and their messages;
 	// still under the 45 KB per-view cap (§10.1).
 	// runner, 2026-10-31, X-build-stable-name (§2.26): SHA in version literal varies gzip ±few B; was 4,593–4,603 B on main
@@ -2095,7 +2124,9 @@ export default [
 	// count from wrapping the toolbar where the drawer narrows it.
 	// X-dra-search-toolbar (runner §2.26, 2026-12-06): 5.66 KB → 5,808 B, measured 5,808 B (+148 B):
 	// the toolbar row's button-height rule (DR-a-02) and the two-line layout below 360 px (DR-a-08).
-	entry('Results toolbar (lazy)', toolbarLazy, '5808 B'),
+	// X-aud-search-tz (runner §2.26 grant, 2026-12-13): 5,808 → 5,814 B, measured 5,814 B (+6 B): the
+	// hidden count's request sends the display time zone's UTC offset as `tz`.
+	entry('Results toolbar (lazy)', toolbarLazy, '5814 B'),
 	// X-ui-guards (runner §2.26): 2,938 → 2,576 B with Bold icons (its glyphs moved to the results
 	// chunk); the limit falls to the measured size, rounded up at 0.01 kB, so the bytes aren't respent.
 	// GS-5 (runner §2.26): +1 B of shared-chunk noise (no live-banner code changed), rounded up to 0.01 KB.

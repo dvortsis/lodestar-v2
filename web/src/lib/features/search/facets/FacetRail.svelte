@@ -141,6 +141,14 @@
 	}
 	let histogram = $state<HTMLElement>();
 	let custom = $state(false);
+	// A pattern search refused because pattern searches are off (the API's stable code and reason).
+	const off = $derived(error?.code === 'query_syntax' && error.reason === 'regex_off');
+	// The rail empties while one of its controls has focus: for that refusal (a facet's Show more),
+	// or on a Retry before any counts (the banner goes while the request is out). Focus moves to the
+	// rail itself, named "Filters", before the control goes, rather than to the page.
+	$effect.pre(() => {
+		if (off || !(error || data)) document.querySelector<HTMLElement>('.fr:focus-within')?.focus();
+	});
 </script>
 
 {#snippet term(name: string)}
@@ -173,8 +181,16 @@
 	</section>
 {/snippet}
 
-<div class="fr" data-testid="facet-rail">
-	{#if error}
+<div
+	class="fr ls-focus"
+	role="group"
+	aria-label={m.search_facets_label()}
+	tabindex="-1"
+	data-testid="facet-rail"
+>
+	<!-- Pattern searches off: the results banner already names the setting, and Retry would fail
+	     again, so no banner here; and no counts, which would be the last query's, not this one's. -->
+	{#if error && !off}
 		<Banner kind="error" title={m.search_facets_error()}>
 			<span data-testid="facet-error">{m.search_facets_error_body()}</span>
 			{#snippet action()}
@@ -182,7 +198,7 @@
 			{/snippet}
 		</Banner>
 	{/if}
-	{#if data}
+	{#if data && !off}
 		{#if data.sampled}
 			<p class="fr-note" data-testid="facet-sampled">
 				<Info class="fr-note-icon" aria-hidden="true" />{m.sampled_note()}
