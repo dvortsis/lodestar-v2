@@ -11,13 +11,21 @@
 //! re-judging each record, the coordinator's own enrichment (it never
 //! keeps a worker's), the store's commit and the live search index
 //! following it. The rate is taken from 10% to 99% stored and indexed,
-//! so the start-up isn't in it: the sustained rate.
+//! so the start-up isn't in it: the sustained rate. **Each run starts
+//! from an empty store and index**, so it measures the commit path, not
+//! a coordinator already holding a corpus (bigger B-trees, index merges):
+//! M8-PERF-3 re-measures at scale in `bench-10m`.
 //!
 //! **Parity** (§19.8 "single-machine parity", plan WK-G): the built-in
 //! worker's own path (pool, fetch, prepare, writer, index) with
 //! `remote_workers` on and no worker joined, against workers off, in
 //! five interleaved pairs in one sitting. The runner's threshold
 //! (2026-12-13): the median of the five on/off ratios is at least 95%.
+//! "On" here is the pipeline's side of "Allow workers"
+//! (`PipelineConfig::remote_workers`: the remote intake, Q7's late-result
+//! record, re-verification's refetch). The binary's cluster module (the
+//! bound `ClusterServer`, its ticks, the have-filter observer) isn't in
+//! the arm: a bench can't link the bin-only `lodestar` crate.
 //!
 //! The ≤ 3 KB median record size is gated on its golden corpus by
 //! `crates/pipeline/tests/wire.rs` (`results_median_is_at_most_3_kb_on_the_golden_corpus`); the
@@ -92,10 +100,18 @@ fn open_serving(dir: &std::path::Path, store: &mut Store) -> (Serving, Arc<HotCo
     (serving, hot)
 }
 
-/// Waits until `torrents` are stored and indexed. Returns the seconds
-/// `torrents` take at the rate measured from 10% to 99% of them (the
-/// sustained rate, start-up left out), and the stored count.
-async fn timed(pipeline: &Pipeline, serving: &Serving, torrents: u64) -> (f64, u64) {
+/// The sustained rate: how many torrents were stored and indexed between
+/// the 10% and 99% marks, and how long that took.
+struct Window {
+    /// Torrents per second over the window.
+    rate: f64,
+    /// Torrents stored and indexed within it.
+    counted: u64,
+}
+
+/// Waits until 99% of `torrents` are stored and indexed, and measures
+/// the rate from the 10% mark to there, so the start-up isn't in it.
+async fn timed(pipeline: &Pipeline, serving: &Serving, torrents: u64) -> Window {
     let deadline = Instant::now() + Duration::from_secs(900);
     let mut from = None;
     loop {
@@ -107,8 +123,11 @@ async fn timed(pipeline: &Pipeline, serving: &Serving, torrents: u64) -> (f64, u
         }
         if done >= torrents * 99 / 100 {
             let (t, n) = from.unwrap();
-            let secs = t.elapsed().as_secs_f64().max(1e-3);
-            return (secs * torrents as f64 / (done - n).max(1) as f64, stored);
+            let counted = done - n;
+            return Window {
+                rate: counted as f64 / t.elapsed().as_secs_f64().max(1e-3),
+                counted,
+            };
         }
         assert!(
             Instant::now() < deadline,
@@ -241,13 +260,25 @@ fn encode(next: &mut u64, sealed: Vec<SealedRecord>) -> Vec<Payload> {
 }
 
 struct Ingest {
-    secs: f64,
+    /// The sustained rate ([`timed`]).
+    window: Window,
+    /// Torrents stored by the end.
     torrents: u64,
 }
 
 impl Ingest {
     fn per_sec(&self) -> f64 {
-        self.torrents as f64 / self.secs
+        self.window.rate
+    }
+
+    /// For a measurement: the window covered at least half the run, so
+    /// the rate isn't from a handful of polls.
+    fn covered(&self, torrents: u64) {
+        assert!(
+            self.window.counted >= torrents / 2,
+            "the window counted only {} of {torrents}",
+            self.window.counted
+        );
     }
 }
 
@@ -301,18 +332,41 @@ async fn remote(torrents: u64) -> Ingest {
         }
         sink
     });
-    let (secs, stored) = timed(&pipeline, &serving, total).await;
+    let window = timed(&pipeline, &serving, total).await;
     drop(feeder.await.unwrap());
-    let refused = pipeline
-        .monitor()
-        .remote()
-        .stats
-        .refused
-        .load(Ordering::Relaxed);
-    assert_eq!(refused, 0, "records refused");
+    // Every record landed, not 99%: all stored and indexed, each one
+    // taken and committed, none dropped for any reason.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let stats = pipeline.monitor().remote().stats.clone();
+    let n = |a: &std::sync::atomic::AtomicU64| a.load(Ordering::Relaxed);
+    loop {
+        let stored = pipeline.writer_stats().stored.load(Ordering::Relaxed);
+        let indexed = serving.stats().indexed.load(Ordering::Relaxed);
+        if stored >= total && indexed >= total && n(&stats.committed) >= total {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "not all landed: {stored} stored, {indexed} indexed, {} committed of {total}",
+            n(&stats.committed)
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let dropped = [
+        ("stale", n(&stats.stale)),
+        ("late_refused", n(&stats.late_refused)),
+        ("purged", n(&stats.purged)),
+        ("clear", n(&stats.clear)),
+        ("unopened", n(&stats.unopened)),
+        ("refused", n(&stats.refused)),
+        ("undecodable", n(&stats.undecodable)),
+    ];
+    assert!(dropped.iter().all(|(_, c)| *c == 0), "dropped: {dropped:?}");
+    assert_eq!((n(&stats.records), n(&stats.committed)), (total, total));
+    let stored = pipeline.writer_stats().stored.load(Ordering::Relaxed);
     drop(pipeline.shutdown().await.unwrap());
     Ingest {
-        secs,
+        window,
         torrents: stored,
     }
 }
@@ -419,10 +473,11 @@ async fn local(torrents: u64, remote_workers: bool) -> Ingest {
     serving
         .commit_hook()
         .add(move |c| gate.searchable(c.max_torrent_id, c.at as i64));
-    let (secs, stored) = timed(&pipeline, &serving, torrents).await;
+    let window = timed(&pipeline, &serving, torrents).await;
+    let stored = pipeline.writer_stats().stored.load(Ordering::Relaxed);
     drop(pipeline.shutdown().await.unwrap());
     Ingest {
-        secs,
+        window,
         torrents: stored,
     }
 }
@@ -440,8 +495,9 @@ fn median(v: &[f64]) -> f64 {
 
 // ── Tests ───────────────────────────────────────────────────────────────
 
-/// Everything the workers send lands, committed and indexed, with no
-/// record refused; and both parity arms store everything. No timing is
+/// Everything the workers send lands: every record taken and committed,
+/// all of them stored and indexed, none dropped for any reason (checked
+/// inside `remote`). Both parity arms store at least 99%. No timing is
 /// asserted (debug builds, shared runners).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cluster_ingest_smoke() {
@@ -467,11 +523,12 @@ async fn coordinator_ingest_budget() {
     let mut rates = Vec::new();
     for run in 1..=3 {
         let r = remote(100_000).await;
+        r.covered(100_000);
         println!(
-            "remote run {run}: {} torrents in {:.2} s sustained, {:.0}/s",
+            "remote run {run}: {} stored; {:.0}/s sustained over {} of them",
             r.torrents,
-            r.secs,
-            r.per_sec()
+            r.per_sec(),
+            r.window.counted
         );
         rates.push(r.per_sec());
     }
@@ -489,8 +546,10 @@ async fn coordinator_ingest_budget() {
 async fn single_machine_parity() {
     let mut ratios = Vec::new();
     for pair in 1..=5 {
-        let off = local(20_000, false).await.per_sec();
-        let on = local(20_000, true).await.per_sec();
+        let (off, on) = (local(20_000, false).await, local(20_000, true).await);
+        off.covered(20_000);
+        on.covered(20_000);
+        let (off, on) = (off.per_sec(), on.per_sec());
         let ratio = on / off;
         println!(
             "parity pair {pair}: off {off:.0}/s, on {on:.0}/s, ratio {:.1}%",

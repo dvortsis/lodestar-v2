@@ -190,7 +190,7 @@ async fn worker_rss_at_defaults_and_the_owners_corpus() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let worker = Worker(child);
+    let mut worker = Worker(child);
     let pid = worker.0.id();
     let connected = || {
         server
@@ -371,6 +371,9 @@ async fn worker_rss_at_defaults_and_the_owners_corpus() {
     let mut peak = 0;
     let mut samples = 0;
     while start.elapsed() < WINDOW {
+        if let Some(status) = worker.0.try_wait().unwrap() {
+            panic!("the worker exited mid-window: {status}");
+        }
         peak = peak.max(rss(pid));
         samples += 1;
         tokio::time::sleep(Duration::from_millis(200)).await;
