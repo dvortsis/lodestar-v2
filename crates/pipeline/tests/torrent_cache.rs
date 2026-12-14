@@ -890,8 +890,23 @@ mod wired {
         feed.send(fetched(key, raw)).await.unwrap();
         until("stored", || n(&stats(&pipeline).torrent_cache.stored) == 1).await;
         drop(feed);
+        let u = &stats(&pipeline).unverified;
+        let counts = format!(
+            "promoted {}, dropped {}, held {}, refiled {}, sweeps {}, mismatches {}",
+            n(&u.promoted),
+            n(&u.dropped),
+            n(&u.held),
+            n(&u.refiled),
+            n(&u.sweeps),
+            n(&u.mismatches),
+        );
         let store = pipeline.shutdown().await.unwrap();
-        assert_eq!(store.find(&key).unwrap(), Some(item));
+        let left = store.unverified(Network::Bt, &key.0).unwrap().map(|i| i.id);
+        assert_eq!(
+            store.find(&key).unwrap(),
+            Some(item),
+            "{counts}; item left {left:?}"
+        );
         // The writer judged it through the always-adult mask: a clean name
         // from an always-adult source's item is stored Adult.
         assert_eq!(
