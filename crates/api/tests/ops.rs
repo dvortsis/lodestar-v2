@@ -311,6 +311,9 @@ impl OpsApi for FakeOps {
         confirmed: bool,
     ) -> BoxFuture<'_, Result<Source, OpsError>> {
         Box::pin(async move {
+            if patch.config.is_some() {
+                self.calls.lock().unwrap().push(format!("config {id}"));
+            }
             let mut sources = self.sources.lock().unwrap();
             let s = sources
                 .iter_mut()
@@ -863,7 +866,9 @@ async fn sources() {
             "PATCH",
             "/api/v1/sources/1/credentials",
             c,
-            Some(r#"{"credentials":{"api_key":"hunter2-value","old":null}}"#),
+            Some(
+                r#"{"credentials":{"api_key":"hunter2-value","old":null},"password":"correct horse battery"}"#,
+            ),
         ),
     )
     .await;
@@ -915,6 +920,154 @@ async fn sources() {
         req("PATCH", "/api/v1/sources/0", c, Some(r#"{"weight":7}"#)),
     )
     .await;
+}
+
+/// An `account` source's settings, and storing any source's credential,
+/// are confirmed with the admin password: missing is `428`, wrong is
+/// `401`, right goes through. Other classes' settings, and removing a
+/// credential, need none.
+#[tokio::test]
+async fn source_patch_confirmations() {
+    let f = fixture();
+    let cookie = session(&f).await;
+    let c = Some(cookie.as_str());
+    f.ops.sources.lock().unwrap()[1].consent = ConsentClass::Account;
+    let pw = "correct horse battery";
+    let code = |body: &str| -> Value {
+        serde_json::from_str::<Value>(body).unwrap()["error"]["code"].clone()
+    };
+
+    // An `account` source's settings.
+    let config = r#""config":{"url":"https://indexer.example"}"#;
+    let (status, body) = send(
+        &f,
+        req(
+            "PATCH",
+            "/api/v1/sources/1",
+            c,
+            Some(&format!("{{{config}}}")),
+        ),
+    )
+    .await;
+    assert_eq!(status, 428, "{body}");
+    assert_eq!(code(&body), json!("confirm_required"));
+    assert!(
+        !f.ops.calls.lock().unwrap().iter().any(|c| c == "config 1"),
+        "the patch reached the source without the password"
+    );
+    let (status, body) = send(
+        &f,
+        req(
+            "PATCH",
+            "/api/v1/sources/1",
+            c,
+            Some(&format!(r#"{{{config},"password":"{pw}"}}"#)),
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(f.ops.calls.lock().unwrap().iter().any(|c| c == "config 1"));
+    // Another class's settings need none.
+    let (status, body) = send(
+        &f,
+        req(
+            "PATCH",
+            "/api/v1/sources/0",
+            c,
+            Some(&format!("{{{config}}}")),
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+
+    // Storing a credential, on any source.
+    for id in [0, 1] {
+        let path = format!("/api/v1/sources/{id}/credentials");
+        let store = r#""credentials":{"egress.socks5.password":"v"}"#;
+        let (status, body) = send(&f, req("PATCH", &path, c, Some(&format!("{{{store}}}")))).await;
+        assert_eq!(status, 428, "{body}");
+        assert_eq!(code(&body), json!("confirm_required"));
+        if id == 1 {
+            // One wrong try: the password's attempts are rate-limited.
+            let (status, body) = send(
+                &f,
+                req(
+                    "PATCH",
+                    &path,
+                    c,
+                    Some(&format!(r#"{{{store},"password":"wrong"}}"#)),
+                ),
+            )
+            .await;
+            assert_eq!(status, 401, "{body}");
+        }
+        assert!(
+            !f.ops.sources.lock().unwrap()[id]
+                .credentials
+                .iter()
+                .any(|n| n == "egress.socks5.password"),
+            "stored without the password"
+        );
+        let (status, body) = send(
+            &f,
+            req(
+                "PATCH",
+                &path,
+                c,
+                Some(&format!(r#"{{{store},"password":"{pw}"}}"#)),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        // Removing needs none.
+        let (status, body) = send(
+            &f,
+            req(
+                "PATCH",
+                &path,
+                c,
+                Some(r#"{"credentials":{"egress.socks5.password":null}}"#),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+    }
+    // A password sent with a removal is checked all the same: refused
+    // (wrong, or past the rate limit), and nothing is removed.
+    let path = "/api/v1/sources/1/credentials";
+    let store = format!(r#"{{"credentials":{{"api_key":"v"}},"password":"{pw}"}}"#);
+    let (status, body) = send(&f, req("PATCH", path, c, Some(&store))).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = send(
+        &f,
+        req(
+            "PATCH",
+            path,
+            c,
+            Some(r#"{"credentials":{"api_key":null},"password":"wrong"}"#),
+        ),
+    )
+    .await;
+    assert!(status == 401 || status == 429, "{status} {body}");
+    assert!(
+        f.ops.sources.lock().unwrap()[1]
+            .credentials
+            .iter()
+            .any(|n| n == "api_key"),
+        "removed with a refused password"
+    );
+    // A password that isn't a string is refused as a malformed body.
+    let (status, body) = send(
+        &f,
+        req(
+            "PATCH",
+            "/api/v1/sources/0/credentials",
+            c,
+            Some(r#"{"credentials":{"egress.socks5.password":null},"password":1}"#),
+        ),
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
 }
 
 #[tokio::test]

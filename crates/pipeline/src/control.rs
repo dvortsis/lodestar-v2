@@ -1444,7 +1444,9 @@ impl Control {
                         .sum()
                 };
                 SourceView {
-                    state: row.map_or(SourceState::Enabled, |r| r.state),
+                    // A source with no state row is off: nothing records
+                    // it as turned on.
+                    state: row.map_or(SourceState::Disabled, |r| r.state),
                     version: row.map_or_else(String::new, |r| r.version.clone()),
                     priority: priorities
                         .get(&status.id)
@@ -1527,11 +1529,15 @@ impl Control {
         let rt = tokio::runtime::Handle::current();
         let disabled = tokio::task::spawn_blocking(move || {
             let mut store = this.inner.store.lock().expect("store lock");
+            // A source with no state row can't be switched on or off:
+            // there's nothing to record the change in. Refused before
+            // anything is written.
             let current = store
                 .sources()?
                 .into_iter()
                 .find(|r| r.id == id)
-                .map_or(SourceState::Enabled, |r| r.state);
+                .ok_or(SourceError::Unknown)?
+                .state;
             let mut ack = None;
             let state = match change.enabled {
                 Some(true) if current != SourceState::Enabled => {

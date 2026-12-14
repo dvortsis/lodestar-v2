@@ -785,9 +785,10 @@ pub struct SourcePatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub consent_version: Option<String>,
-    /// The admin password, to enable a `restricted` or `overlay` source
-    /// (`428 confirm_required` without it). Asked every time; never
-    /// stored, logged or serialized.
+    /// The admin password, to enable a `restricted` or `overlay` source,
+    /// to change any source's `egress`, or to change an `account`
+    /// source's `config` (`428 confirm_required` without it). Asked every
+    /// time; never stored, logged or serialized.
     #[serde(default, skip_serializing)]
     #[schema(nullable = false, write_only)]
     pub password: Option<String>,
@@ -855,13 +856,18 @@ impl std::fmt::Debug for SourcePatch {
 /// `a-z`, `0-9` and `_`, or `egress.socks5.username` and
 /// `egress.socks5.password` for the source's SOCKS5 proxy; values are
 /// 1–4096 bytes; a source holds at most 16. Values are never returned,
-/// logged or exported.
+/// logged or exported. Storing a value needs the admin `password`
+/// (`428 confirm_required`); a change that only removes doesn't.
 #[derive(Clone, Default, PartialEq, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-#[schema(example = json!({ "credentials": { "api_key": "…", "old_token": null } }))]
+#[schema(example = json!({ "credentials": { "api_key": "…", "old_token": null }, "password": "…" }))]
 pub struct CredentialsPatch {
     #[schema(value_type = std::collections::BTreeMap<String, Option<String>>, write_only)]
     pub credentials: std::collections::BTreeMap<String, Option<String>>,
+    /// The admin password, when the change stores a value.
+    #[serde(default)]
+    #[schema(write_only)]
+    pub password: Option<String>,
 }
 
 impl std::fmt::Debug for CredentialsPatch {

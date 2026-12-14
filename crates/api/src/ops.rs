@@ -122,7 +122,8 @@ pub trait OpsApi: Send + Sync + fmt::Debug {
     /// `password_confirmed` says the route checked `patch.password`; the
     /// implementation refuses to enable a Restricted or Overlay source,
     /// or to change any source's egress, without it
-    /// ([`OpsError::PasswordRequired`]).
+    /// ([`OpsError::PasswordRequired`]). The route itself asks for it
+    /// before an Account source's `config` changes.
     fn patch_source(
         &self,
         id: u8,
@@ -130,7 +131,8 @@ pub trait OpsApi: Send + Sync + fmt::Debug {
         password_confirmed: bool,
     ) -> BoxFuture<'_, Result<Source, OpsError>>;
     /// Stores (`Some`) or removes (`None`) the source's credentials,
-    /// sealed. Never returns, logs or quotes a value.
+    /// sealed. Never returns, logs or quotes a value. The route checked
+    /// the admin password when any value is stored.
     fn patch_source_credentials(
         &self,
         id: u8,
@@ -748,7 +750,9 @@ fn check_settings(body: &mut SourcePatch) -> ApiResult<()> {
 /// route_unavailable`). `config` sets the source's settings, for a source
 /// whose `editable` lists it: a JSON object of at most 16 KiB, shaped by
 /// its `config_schema`, that the source's own rules check (`400
-/// invalid_config` names the rule, never a value). It applies at the next
+/// invalid_config` names the rule, never a value). Changing an `account`
+/// source's `config` needs the admin `"password"` (`428
+/// confirm_required`, `401` when it's wrong). It applies at the next
 /// start; a torrent cache whose new list holds an address its
 /// acknowledgement doesn't is switched off there. A purge isn't a field:
 /// it's `POST /sources/{id}/purge` (`409 not_editable` here).
@@ -779,13 +783,16 @@ pub(crate) async fn patch_source(
         .field(field));
     }
     check_settings(&mut body)?;
-    // The password is checked before anything is read or written. A
-    // route change always needs it: the route is what keeps a source's
-    // traffic on the VPN. With an enable, whether the source needs it
+    // The password is checked before anything is written. A route
+    // change always needs it: the route is what keeps a source's traffic
+    // on the VPN. So does a settings change on an `account` source. With
+    // an enable, whether the source needs it
     // (Account, Restricted and Overlay, every time) is the implementation's to
     // decide.
     let password = body.password.take();
+    let account_config = body.config.is_some() && is_account(ops.as_ref(), id).await?;
     let needs_check = body.egress.is_some()
+        || account_config
         || (body.enabled == Some(true) && password.as_deref().is_some_and(|p| !p.is_empty()));
     if needs_check {
         auth::confirm_fresh_password(&s.auth, ip, password).await?;
@@ -794,12 +801,24 @@ pub(crate) async fn patch_source(
     Ok(Json(ops.patch_source(id, body, confirmed).await?))
 }
 
+/// Whether source `id` is of the `account` class. An unknown id is
+/// `false`: the patch itself answers `404` for it.
+async fn is_account(ops: &dyn OpsApi, id: u8) -> ApiResult<bool> {
+    Ok(ops
+        .sources()
+        .await?
+        .iter()
+        .any(|s| s.id == id && s.consent == ConsentClass::Account))
+}
+
 /// Stores or removes a source's credentials: each name maps to a value
 /// (stored, sealed with the install's key) or `null` (removed). A value
 /// is stored only under a name the source's `credential_spec` lists, or
 /// one of the two SOCKS5 names; any name can be removed. Values are never
-/// returned: the response lists the names stored. Removing what an
-/// enabled `account` source needs disables it. `400 invalid_credentials`
+/// returned: the response lists the names stored. Storing a value needs
+/// the admin `"password"` (`428 confirm_required`, `401` when it's
+/// wrong); removing one doesn't. Removing what an enabled `account`
+/// source needs disables it. `400 invalid_credentials`
 /// names the rule a change broke, never a name or a value.
 #[utoipa::path(
     operation_id = "patchSourceCredentials",
@@ -812,19 +831,30 @@ pub(crate) async fn patch_source(
 )]
 pub(crate) async fn patch_source_credentials(
     State(s): State<ApiState>,
+    ClientIp(ip): ClientIp,
     headers: HeaderMap,
     Path(id): Path<u8>,
     JsonBody(body): JsonBody<Value>,
 ) -> ApiResult<Json<Source>> {
     same_origin_json(&headers)?;
     let ops = ops(&s)?;
-    let changes = credential_changes(body)?;
+    let (changes, password) = credential_changes(body)?;
+    // Storing a value needs the admin password; removing one doesn't. A
+    // password sent with a removal is checked all the same. Checked
+    // before anything is read or written.
+    let stores = changes.iter().any(|(_, v)| v.is_some());
+    if stores || password.as_deref().is_some_and(|p| !p.is_empty()) {
+        auth::confirm_fresh_password(&s.auth, ip, password).await?;
+    }
     Ok(Json(ops.patch_source_credentials(id, changes).await?))
 }
 
-/// The changes in a `CredentialsPatch` body, read by hand so a refusal
-/// never quotes a value (serde's messages can).
-fn credential_changes(body: Value) -> ApiResult<Vec<(String, Option<Secret>)>> {
+/// A credential change: a name and its new value, or `None` to remove it.
+type CredentialChange = (String, Option<Secret>);
+
+/// The changes and the `password` in a `CredentialsPatch` body, read by
+/// hand so a refusal never quotes a value (serde's messages can).
+fn credential_changes(body: Value) -> ApiResult<(Vec<CredentialChange>, Option<String>)> {
     let shape = || {
         ApiError::bad_request(
             "invalid_credentials",
@@ -838,16 +868,23 @@ fn credential_changes(body: Value) -> ApiResult<Vec<(String, Option<Secret>)>> {
     let Some(Value::Object(map)) = top.remove("credentials") else {
         return Err(shape());
     };
+    let password = match top.remove("password") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(p)) => Some(p),
+        Some(_) => return Err(shape()),
+    };
     if !top.is_empty() {
         return Err(shape());
     }
-    map.into_iter()
+    let changes = map
+        .into_iter()
         .map(|(name, v)| match v {
             Value::String(v) => Ok((name, Some(Secret::new(v)))),
             Value::Null => Ok((name, None)),
             _ => Err(shape()),
         })
-        .collect()
+        .collect::<ApiResult<_>>()?;
+    Ok((changes, password))
 }
 
 /// `POST /sources/{id}/purge`, beside `/jobs`, whose registry it shares.
