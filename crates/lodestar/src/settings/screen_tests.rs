@@ -1794,6 +1794,10 @@ fn checks_see_the_whole_patch() {
 fn import_leaves_settings_confirmed_in_the_app() {
     let dir = tempfile::tempdir().unwrap();
     let r = registry(dir.path(), &config(dir.path(), None, &[]));
+    // A folder that exists, outside the data directory.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let elsewhere = toml_of(&Value::from(elsewhere.path().to_str().unwrap()));
+    let soon = crate::logging::unix_now() + 3600;
     // An ordinary setting in the same file imports.
     let mut text = String::from("lodestar_settings = 1\n[crawler]\nintensity = \"low\"\n");
     let mut same = String::from("lodestar_settings = 1\n");
@@ -1815,11 +1819,23 @@ fn import_leaves_settings_confirmed_in_the_app() {
         for (f, now, _, _) in fields {
             same.push_str(&format!("{} = {}\n", f.name, toml_of(&now)));
             count += 1;
-            // Any value other than the current one.
-            let other = match now {
-                Value::Bool(b) => (!b).to_string(),
-                _ => "\"another value\"".to_string(),
+            // A valid value other than the current one, so that the
+            // section's own checks accept the file.
+            let other = match (s.name(), f.name, &now) {
+                (_, _, Value::Bool(b)) => (!b).to_string(),
+                ("logging", "data", _) => "\"full\"".to_string(),
+                ("logging", "data_until", _) => "-1".to_string(),
+                ("logging", "kinds", _) => "{ name = -1 }".to_string(),
+                ("logging", "peer_activity_until" | "change_details_until", _) => soon.to_string(),
+                ("logging", "console_detail", _) => "\"file\"".to_string(),
+                _ if f.path => elsewhere.clone(),
+                _ => panic!(
+                    "{}.{}: add a valid value other than {now} here",
+                    s.name(),
+                    f.name
+                ),
             };
+            assert_ne!(toml_of(&now), other, "{}.{}", s.name(), f.name);
             text.push_str(&format!("{} = {other}\n", f.name));
             expected.push(format!("{}.{} confirm_in_app", s.name(), f.name));
         }
@@ -1890,17 +1906,55 @@ fn toml_of(v: &Value) -> String {
 fn folder_settings_are_marked() {
     let dir = tempfile::tempdir().unwrap();
     let r = registry(dir.path(), &config(dir.path(), None, &[]));
+    let names_a_folder = |name: &str| {
+        [
+            "folder",
+            "dir",
+            "path",
+            "directory",
+            "location",
+            "root",
+            "file",
+        ]
+        .iter()
+        .any(|end| name == *end || name.ends_with(&format!("_{end}")))
+    };
+    // Every property name in a schema, nested ones included.
+    fn names(schema: &Value, out: &mut Vec<String>) {
+        match schema {
+            Value::Object(m) => {
+                if let Some(Value::Object(props)) = m.get("properties") {
+                    out.extend(props.keys().cloned());
+                }
+                m.values().for_each(|v| names(v, out));
+            }
+            Value::Array(a) => a.iter().for_each(|v| names(v, out)),
+            _ => {}
+        }
+    }
+    let index = r.index();
     for s in &r.sections {
+        let schema = &index
+            .sections
+            .iter()
+            .find(|x| x.section == s.name())
+            .unwrap()
+            .schema;
         for (f, ..) in s.current() {
-            let names_a_folder = ["folder", "dir", "path", "directory", "location", "root"]
-                .iter()
-                .any(|end| f.name == *end || f.name.ends_with(&format!("_{end}")));
-            if names_a_folder {
+            let mut nested = Vec::new();
+            names(&schema["properties"][f.name], &mut nested);
+            let at = format!("{}.{}", s.name(), f.name);
+            if names_a_folder(f.name) {
                 assert!(
                     f.path || f.read_only,
-                    "{}.{} names a folder: mark it `.path()`",
-                    s.name(),
-                    f.name
+                    "{at} names a folder: mark it `.path()`"
+                );
+            }
+            // A field with a folder inside it: import must leave it alone.
+            for n in nested.iter().filter(|n| names_a_folder(n)) {
+                assert!(
+                    f.path || f.read_only || f.holds_secret(),
+                    "{at} holds {n}, a folder: mark it `.path()`"
                 );
             }
         }
