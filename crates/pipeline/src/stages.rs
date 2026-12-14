@@ -57,6 +57,15 @@ pub const OUTBOUND_BYTES: usize = 8 << 20;
 /// prepared, on a remote worker. Their prepared rows (up to about 3× a
 /// dict: each file becomes a `FileInfo`) count in plan Q5's "prepare ≤ 40".
 pub const FETCHED_BYTES: usize = 4 << 20;
+/// Cap on the coordinator's fetched info dicts once out of the pool's
+/// channel, waiting to be prepared or being prepared ([`Queues::local`]).
+pub const LOCAL_FETCHED_BYTES: usize = 64 << 20;
+/// Cap on the coordinator's prepared results, from the moment one is
+/// prepared, through the writer's queue, until the writer has written the
+/// batch it's in. A remote worker's batch counts as a whole once it's
+/// decoded; one larger than the budget counts as the whole budget, held by
+/// its last results, until the last of them is written.
+pub const RESULTS_BYTES: usize = 64 << 20;
 
 /// How a worker reports a lease's terminal loss. The coordinator counts
 /// it once, under the lease's current token (§19.3).
@@ -129,32 +138,91 @@ impl Weigh for FetchedKey {
 
 impl Weigh for Results {
     fn weigh(&self) -> usize {
-        let t = &self.torrent;
-        let vec = |v: &Option<Vec<u8>>| v.as_ref().map_or(0, Vec::capacity);
-        let files: usize = self.files.capacity() * size_of::<lodestar_classify::FileInfo>()
-            + self
-                .files
-                .iter()
-                .map(|f| {
-                    f.path.capacity() * size_of::<String>()
-                        + f.path.iter().map(String::capacity).sum::<usize>()
-                })
-                .sum::<usize>();
-        size_of::<Self>()
-            + t.name.capacity()
-            + t.name_raw.as_ref().map_or(0, |(v, _)| v.capacity())
-            + t.files.data.capacity()
-            + vec(&t.extra)
-            + vec(&t.raw)
-            + t.enrichment
-                .as_ref()
-                .map_or(0, |e| e.comp.capacity() + e.data.capacity())
-            + files
-            // The classification's, verdict's and trail's heap: a few
-            // hundred bytes, independent of the torrent's size.
-            + 512
+        size_of::<Self>() + prepared_weight(&self.torrent, &self.files, &self.class, &self.verdict)
     }
 }
+
+/// At most what one heap allocation of `cap` bytes takes from the
+/// allocator: its size rounded up to 16, plus 32 for the allocator's own
+/// bookkeeping and the gaps short-lived neighbours leave between small
+/// allocations (`tests/parse_reserve.rs` measures it). None for an empty
+/// buffer.
+pub fn alloc(cap: usize) -> usize {
+    if cap == 0 {
+        0
+    } else {
+        cap.div_ceil(16) * 16 + 32
+    }
+}
+
+/// The heap a prepared torrent holds with what the worker made of it:
+/// its file list, classification and verdict, every buffer by [`alloc`],
+/// plus [`TRAIL_HEAP`] for the judgment's trail.
+pub fn prepared_weight(
+    t: &lodestar_store::Prepared,
+    files: &Vec<lodestar_classify::FileInfo>,
+    class: &lodestar_classify::Classification,
+    verdict: &lodestar_filter::Verdict,
+) -> usize {
+    let vec = |v: &Option<Vec<u8>>| v.as_ref().map_or(0, |v| alloc(v.capacity()));
+    let string = |s: &Option<String>| s.as_ref().map_or(0, |s| alloc(s.capacity()));
+    let files: usize = buf(files)
+        + files
+            .iter()
+            .map(|f| buf(&f.path) + f.path.iter().map(|p| alloc(p.capacity())).sum::<usize>())
+            .sum::<usize>();
+    let title = &class.title;
+    let r = &title.release;
+    let class = alloc(r.title.capacity())
+        + buf(&r.alt_titles)
+        + r.alt_titles
+            .iter()
+            .map(|a| alloc(a.capacity()))
+            .sum::<usize>()
+        + buf(&r.hdr)
+        + buf(&r.audio)
+        + buf(&r.languages)
+        + buf(&r.subtitles)
+        + buf(&r.editions)
+        + buf(&r.flags)
+        + buf(&r.platforms)
+        + buf(&r.arch)
+        + [&r.group, &r.artist, &r.album, &r.author, &r.version]
+            .into_iter()
+            .map(string)
+            .sum::<usize>()
+        + string(&title.resolved_from);
+    let decisions =
+        |d: &[lodestar_filter::Decision]| -> usize { d.iter().map(|d| buf(&d.evidence)).sum() };
+    let verdict = buf(&verdict.shadow)
+        + decisions(&verdict.shadow)
+        + verdict
+            .decision
+            .as_ref()
+            .map_or(0, |d| decisions(std::slice::from_ref(d)));
+    alloc(t.name.capacity())
+        + t.name_raw.as_ref().map_or(0, |(v, _)| alloc(v.capacity()))
+        + alloc(t.files.data.capacity())
+        + vec(&t.extra)
+        + vec(&t.raw)
+        + t.enrichment
+            .as_ref()
+            .map_or(0, |e| alloc(e.comp.capacity()) + alloc(e.data.capacity()))
+        + files
+        + class
+        + 2 * verdict
+        + TRAIL_HEAP
+}
+
+/// The heap a `Vec`'s buffer takes ([`alloc`]).
+fn buf<T>(v: &Vec<T>) -> usize {
+    alloc(v.capacity() * size_of::<T>())
+}
+
+/// What a judgment's trail holds on the heap, but for the decisions it
+/// repeats (counted twice above): its readings, a fixed few hundred bytes
+/// per layer whatever the torrent.
+pub const TRAIL_HEAP: usize = 4 << 10;
 
 /// A queue capped by the bytes its items hold ([`Weigh`]) as well as by
 /// count. A sender waits for room; an item larger than the whole cap
@@ -204,16 +272,96 @@ impl<T> Clone for ByteSender<T> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Closed;
 
-impl<T: Weigh + Send> ByteSender<T> {
-    /// Waits for room, then queues `item`.
-    pub async fn send(&self, item: T) -> Result<(), Closed> {
-        let n = item.weigh().clamp(1, self.cap) as u32;
-        let permit = self
+/// Bytes taken from an [`Outbox`]'s budget for an item not sent yet,
+/// counted from the moment the item is made. Dropped unsent, they go back.
+#[derive(Debug)]
+pub struct Charge {
+    permit: Option<OwnedSemaphorePermit>,
+    /// No bytes of its own, but counted: part of a larger charge
+    /// ([`Charge::take`]) already holds them.
+    covered: bool,
+}
+
+impl Charge {
+    /// For an outbox with no byte budget.
+    pub fn none() -> Charge {
+        Charge {
+            permit: None,
+            covered: false,
+        }
+    }
+
+    fn of(permit: OwnedSemaphorePermit) -> Charge {
+        Charge {
+            permit: Some(permit),
+            covered: true,
+        }
+    }
+
+    /// One item's part of a charge taken for several at once: `bytes` of
+    /// it, or all that's left when that's less. Once this charge is used
+    /// up (it was clamped to the budget), an item gets no bytes of its
+    /// own. Hand the parts out from the last item back: the queue is
+    /// written in order, so the later items' parts still count the
+    /// earlier ones until those are written.
+    pub fn take(&mut self, bytes: usize) -> Charge {
+        let n = bytes.clamp(1, u32::MAX as usize);
+        let part = match &mut self.permit {
+            Some(p) if p.num_permits() > n => p.split(n),
+            _ => self.permit.take(),
+        };
+        Charge {
+            permit: part,
+            covered: self.covered,
+        }
+    }
+}
+
+impl<T> ByteSender<T> {
+    fn permits(&self, bytes: usize) -> u32 {
+        bytes.clamp(1, self.cap) as u32
+    }
+
+    /// `bytes` of the budget now, or `None` while there isn't room. An
+    /// item larger than the whole budget takes all of it.
+    pub fn try_charge(&self, bytes: usize) -> Result<Option<Charge>, Closed> {
+        match self
             .budget
             .clone()
-            .acquire_many_owned(n)
+            .try_acquire_many_owned(self.permits(bytes))
+        {
+            Ok(p) => Ok(Some(Charge::of(p))),
+            Err(tokio::sync::TryAcquireError::NoPermits) => Ok(None),
+            Err(tokio::sync::TryAcquireError::Closed) => Err(Closed),
+        }
+    }
+
+    /// Waits for `bytes` of the budget.
+    pub async fn charge(&self, bytes: usize) -> Result<Charge, Closed> {
+        let p = self
+            .budget
+            .clone()
+            .acquire_many_owned(self.permits(bytes))
             .await
             .map_err(|_| Closed)?;
+        Ok(Charge::of(p))
+    }
+
+    /// Queues `item` under bytes already charged for it ([`try_charge`],
+    /// [`charge`], or a part of one, [`Charge::take`]). Given
+    /// [`Charge::none`] (from an outbox with no budget), it charges
+    /// `bytes` here first.
+    ///
+    /// [`try_charge`]: Self::try_charge
+    /// [`charge`]: Self::charge
+    pub async fn send_charged(&self, item: T, charge: Charge, bytes: usize) -> Result<(), Closed> {
+        let permit = match charge {
+            Charge {
+                permit: None,
+                covered: false,
+            } => self.charge(bytes).await?.permit,
+            c => c.permit,
+        };
         self.tx
             .send(Held {
                 item,
@@ -221,6 +369,29 @@ impl<T: Weigh + Send> ByteSender<T> {
             })
             .await
             .map_err(|_| Closed)
+    }
+
+    /// Items queued now.
+    pub fn len(&self) -> usize {
+        self.tx.max_capacity() - self.tx.capacity()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The most items the queue holds.
+    pub fn max_len(&self) -> usize {
+        self.tx.max_capacity()
+    }
+}
+
+impl<T: Weigh + Send> ByteSender<T> {
+    /// Waits for room, then queues `item`.
+    pub async fn send(&self, item: T) -> Result<(), Closed> {
+        let n = item.weigh();
+        let charge = self.charge(n).await?;
+        self.send_charged(item, charge, n).await
     }
 
     /// Bytes queued or held by the consumer now.
@@ -265,7 +436,7 @@ impl<T> Drop for ByteReceiver<T> {
 #[derive(Debug)]
 pub struct Held<T> {
     item: T,
-    _permit: OwnedSemaphorePermit,
+    _permit: Option<OwnedSemaphorePermit>,
 }
 
 impl<T> Held<T> {
@@ -276,6 +447,18 @@ impl<T> Held<T> {
     /// The item; its bytes leave the queue's count.
     pub fn into_inner(self) -> T {
         self.item
+    }
+
+    /// The item, and its bytes, which stay counted until the [`Charge`] is
+    /// dropped.
+    pub fn into_parts(self) -> (T, Charge) {
+        (
+            self.item,
+            Charge {
+                permit: self._permit,
+                covered: true,
+            },
+        )
     }
 }
 
@@ -320,6 +503,25 @@ impl<T: Send + 'static> Inbox for ByteReceiver<T> {
 /// Waiting here passes the receiver's backpressure on to the pool.
 pub trait Outbox<T>: Send + Sync + 'static {
     fn send(&self, item: T) -> impl Future<Output = Result<(), Closed>> + Send;
+    /// Takes `bytes` of the budget for an item not sent yet, if there's
+    /// room now (`Ok(None)`: wait with [`charge`](Self::charge)). An
+    /// outbox with no byte budget always has room.
+    fn try_charge(&self, _bytes: usize) -> Result<Option<Charge>, Closed> {
+        Ok(Some(Charge::none()))
+    }
+    /// Waits for `bytes` of the budget.
+    fn charge(&self, _bytes: usize) -> impl Future<Output = Result<Charge, Closed>> + Send {
+        std::future::ready(Ok(Charge::none()))
+    }
+    /// Sends an item whose bytes are charged already.
+    fn send_charged(
+        &self,
+        item: T,
+        _charge: Charge,
+        _bytes: usize,
+    ) -> impl Future<Output = Result<(), Closed>> + Send {
+        self.send(item)
+    }
 }
 
 impl<T: Send + 'static> Outbox<T> for mpsc::Sender<T> {
@@ -333,15 +535,32 @@ impl<T: Weigh + Send + 'static> Outbox<T> for ByteSender<T> {
     fn send(&self, item: T) -> impl Future<Output = Result<(), Closed>> + Send {
         ByteSender::send(self, item)
     }
+    fn try_charge(&self, bytes: usize) -> Result<Option<Charge>, Closed> {
+        ByteSender::try_charge(self, bytes)
+    }
+    fn charge(&self, bytes: usize) -> impl Future<Output = Result<Charge, Closed>> + Send {
+        ByteSender::charge(self, bytes)
+    }
+    fn send_charged(
+        &self,
+        item: T,
+        charge: Charge,
+        bytes: usize,
+    ) -> impl Future<Output = Result<(), Closed>> + Send {
+        ByteSender::send_charged(self, item, charge, bytes)
+    }
 }
 
 /// The queues between the pool and the prepare stage, and its batches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Queues {
     /// Fetched info dicts waiting to be prepared: a channel of this many,
-    /// or with `fetched_bytes`, at most one in the pool's channel and the
-    /// rest in a [`byte_queue`] of this many items.
+    /// or with `fetched_bytes`, at most `pool_out` in the pool's channel and
+    /// the rest in a [`byte_queue`] of this many items.
     pub fetched: usize,
+    /// With `fetched_bytes`, the pool's output channel: what's in it
+    /// counts to the pool's own byte budget until it's taken.
+    pub pool_out: usize,
     /// Caps fetched info dicts, waiting or being prepared, by bytes.
     pub fetched_bytes: Option<usize>,
     /// Info dicts prepared together, off the async threads.
@@ -350,11 +569,14 @@ pub struct Queues {
 }
 
 impl Queues {
-    /// The built-in worker's, as before WK-7.
+    /// The built-in worker's: fetched info dicts capped at
+    /// [`LOCAL_FETCHED_BYTES`] once out of the pool's channel, whether
+    /// waiting or being prepared; in it, the pool's own budget counts them.
     pub const fn local() -> Queues {
         Queues {
             fetched: 64,
-            fetched_bytes: None,
+            pool_out: 64,
+            fetched_bytes: Some(LOCAL_FETCHED_BYTES),
             batch_max: 64,
             batch_wait: Duration::from_millis(20),
         }
@@ -365,6 +587,7 @@ impl Queues {
     pub const fn worker() -> Queues {
         Queues {
             fetched: 64,
+            pool_out: 1,
             fetched_bytes: Some(FETCHED_BYTES),
             batch_max: 64,
             batch_wait: Duration::from_millis(20),
@@ -445,7 +668,7 @@ impl WorkerStages {
     ) -> Running {
         let q = self.queues;
         let fetched = if q.fetched_bytes.is_some() {
-            1
+            q.pool_out
         } else {
             q.fetched
         };

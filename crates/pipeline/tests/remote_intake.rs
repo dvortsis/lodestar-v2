@@ -984,7 +984,8 @@ async fn path_components_are_budgeted_per_record_and_per_batch() {
         600,
         Arc::new(lodestar_cluster::NoEvents),
     ));
-    let (writer, _w) = tokio::sync::mpsc::channel(8);
+    let (writer, _w) =
+        lodestar_pipeline::stages::byte_queue(lodestar_pipeline::stages::RESULTS_BYTES, 8);
     let (pool, _p) = tokio::sync::mpsc::channel(8);
     let intake = RemoteIntake::new(RemoteParts {
         authority: authority.clone(),
@@ -1042,6 +1043,84 @@ async fn path_components_are_budgeted_per_record_and_per_batch() {
         intake.take(W, &three, &parts, now()).unwrap().results.len(),
         1
     );
+}
+
+/// A remote batch is charged to the writer's byte budget as a whole once
+/// it's decoded, and still passes when the budget is smaller than one of
+/// its results: every result reaches the writer's queue within the
+/// deadline, the results still waiting stay counted as the first ones are
+/// done, and the budget comes back only once the last one is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_batch_passes_a_budget_smaller_than_it() {
+    use lodestar_pipeline::remote::{NoStanding, Prior, RemoteParts};
+    const BUDGET: usize = 1024;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("c.db"), StoreConfig::default()).unwrap();
+    let epoch = (now() as u32).wrapping_sub(10);
+    let authority = Arc::new(LeaseAuthority::new(
+        epoch,
+        600,
+        Arc::new(lodestar_cluster::NoEvents),
+    ));
+    let (writer, mut queue) = lodestar_pipeline::stages::byte_queue(BUDGET, 8);
+    let budget = writer.clone();
+    let (pool, _p) = tokio::sync::mpsc::channel(8);
+    let intake = Arc::new(RemoteIntake::new(RemoteParts {
+        authority: authority.clone(),
+        writer,
+        pool,
+        rollups: Arc::new(lodestar_pipeline::Rollups::default()),
+        epoch,
+        prior: Prior::default(),
+        private_sources: 0,
+        leases: Arc::new(lodestar_pipeline::stages::WorkerLeases::default()),
+        refusals: None,
+    }));
+    let sink = intake.sink(SinkParts {
+        preparer: Mutex::new(store.preparer()),
+        standing: Arc::new(NoStanding),
+        keys: test_keys(),
+        stored: Arc::new(Reader(Mutex::new(store))),
+        clocks: Arc::new(Offset(0)),
+        hints_allow_private: false,
+    });
+    let ws = Store::open(dir.path().join("w.db"), StoreConfig::default()).unwrap();
+    let records: Vec<ResultRecord> = (0..3)
+        .map(|i| {
+            let t = prepared(&ws, &info(&format!("Budget.Film.{i}.2024.mkv"), 1 << 30));
+            let c = Claim {
+                key: t.info_hash,
+                source: src(1),
+                strategy: 0,
+                at: now(),
+            };
+            let BatchAnswer::Claimed {
+                claimed: Claimed::Granted(token),
+                ..
+            } = authority.claim_batch(W, &[c], now(), None, None)[0]
+            else {
+                panic!()
+            };
+            record(t, token)
+        })
+        .collect();
+    assert!(sink.results(W, payload(70, records)));
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        let r = tokio::time::timeout(WAIT, queue.recv())
+            .await
+            .expect("each result in time")
+            .expect("open");
+        assert!(lodestar_pipeline::stages::Weigh::weigh(r.get()) > BUDGET);
+        held.push(r);
+        assert_eq!(budget.queued_bytes(), BUDGET, "counted while held");
+    }
+    // Done in order, as the writer writes them.
+    for left in (1..=3).rev() {
+        assert_eq!(budget.queued_bytes(), BUDGET, "{left} still counted");
+        held.remove(0);
+    }
+    assert_eq!(budget.queued_bytes(), 0, "all given back");
 }
 
 /// The row's other fields are checked or rebuilt from the decoded list
@@ -1146,7 +1225,8 @@ async fn path_bytes_are_budgeted_per_batch() {
         600,
         Arc::new(lodestar_cluster::NoEvents),
     ));
-    let (writer, _w) = tokio::sync::mpsc::channel(8);
+    let (writer, _w) =
+        lodestar_pipeline::stages::byte_queue(lodestar_pipeline::stages::RESULTS_BYTES, 8);
     let (pool, _p) = tokio::sync::mpsc::channel(8);
     let intake = RemoteIntake::new(RemoteParts {
         authority: authority.clone(),
@@ -1232,7 +1312,8 @@ async fn a_blob_that_fails_to_decode_still_spends_the_batch() {
         600,
         Arc::new(lodestar_cluster::NoEvents),
     ));
-    let (writer, _w) = tokio::sync::mpsc::channel(8);
+    let (writer, _w) =
+        lodestar_pipeline::stages::byte_queue(lodestar_pipeline::stages::RESULTS_BYTES, 8);
     let (pool, _p) = tokio::sync::mpsc::channel(8);
     let intake = RemoteIntake::new(RemoteParts {
         authority: authority.clone(),
@@ -1626,7 +1707,8 @@ async fn no_lease_is_granted_while_the_have_filter_fills() {
         600,
         Arc::new(lodestar_cluster::NoEvents),
     ));
-    let (writer, _hold) = tokio::sync::mpsc::channel(8);
+    let (writer, _hold) =
+        lodestar_pipeline::stages::byte_queue(lodestar_pipeline::stages::RESULTS_BYTES, 8);
     let (pool, _p) = tokio::sync::mpsc::channel(8);
     let intake = Arc::new(RemoteIntake::new(RemoteParts {
         authority,
@@ -1673,7 +1755,8 @@ async fn backpressure_bounds_the_writer_queue() {
         Arc::new(lodestar_cluster::NoEvents),
     ));
     // A writer that never reads, with a high-water mark of 6.
-    let (writer, _hold) = tokio::sync::mpsc::channel(8);
+    let (writer, _hold) =
+        lodestar_pipeline::stages::byte_queue(lodestar_pipeline::stages::RESULTS_BYTES, 8);
     let (pool, _p) = tokio::sync::mpsc::channel(8);
     let intake = Arc::new(RemoteIntake::new(RemoteParts {
         authority: authority.clone(),
@@ -1754,7 +1837,8 @@ async fn a_tree_over_the_components_left_is_over_the_budget() {
         600,
         Arc::new(lodestar_cluster::NoEvents),
     ));
-    let (writer, _w) = tokio::sync::mpsc::channel(8);
+    let (writer, _w) =
+        lodestar_pipeline::stages::byte_queue(lodestar_pipeline::stages::RESULTS_BYTES, 8);
     let (pool, _p) = tokio::sync::mpsc::channel(8);
     let intake = RemoteIntake::new(RemoteParts {
         authority: authority.clone(),
@@ -1861,7 +1945,8 @@ fn copies_of_a_late_result_taken_at_once_are_rebuilt_once() {
         600,
         Arc::new(lodestar_cluster::NoEvents),
     ));
-    let (writer, _w) = tokio::sync::mpsc::channel(8);
+    let (writer, _w) =
+        lodestar_pipeline::stages::byte_queue(lodestar_pipeline::stages::RESULTS_BYTES, 8);
     let (pool, _p) = tokio::sync::mpsc::channel(8);
     let intake = RemoteIntake::new(RemoteParts {
         authority,
@@ -1941,7 +2026,8 @@ fn keys_handed_back_go_to_the_built_in_worker() {
         600,
         Arc::new(lodestar_cluster::NoEvents),
     ));
-    let (writer, _w) = tokio::sync::mpsc::channel(8);
+    let (writer, _w) =
+        lodestar_pipeline::stages::byte_queue(lodestar_pipeline::stages::RESULTS_BYTES, 8);
     let (pool, mut to_pool) = tokio::sync::mpsc::channel(2);
     let held = Arc::new(lodestar_filter::HeldSet::default());
     let (private, public, blocked, extra) = (
@@ -2022,7 +2108,8 @@ fn a_refusal_in_the_race_window_is_remembered_as_blocked() {
         Arc::new(lodestar_cluster::NoEvents),
     ));
     authority.serve_remote();
-    let (writer, _w) = tokio::sync::mpsc::channel(8);
+    let (writer, _w) =
+        lodestar_pipeline::stages::byte_queue(lodestar_pipeline::stages::RESULTS_BYTES, 8);
     let (pool, mut to_pool) = tokio::sync::mpsc::channel(2);
     let held = Arc::new(lodestar_filter::HeldSet::default());
     let key = InfoHash([7; 20]);
@@ -2083,7 +2170,8 @@ fn a_key_handed_back_carries_nothing_from_the_report() {
         600,
         Arc::new(lodestar_cluster::NoEvents),
     ));
-    let (writer, _w) = tokio::sync::mpsc::channel(8);
+    let (writer, _w) =
+        lodestar_pipeline::stages::byte_queue(lodestar_pipeline::stages::RESULTS_BYTES, 8);
     let (pool, mut to_pool) = tokio::sync::mpsc::channel(2);
     let held = Arc::new(lodestar_filter::HeldSet::default());
     let (key, refused) = (InfoHash([5; 20]), InfoHash([6; 20]));
@@ -2145,7 +2233,8 @@ fn parked_keys_keep_their_privacy_and_refusals() {
         600,
         Arc::new(lodestar_cluster::NoEvents),
     ));
-    let (writer, _w) = tokio::sync::mpsc::channel(8);
+    let (writer, _w) =
+        lodestar_pipeline::stages::byte_queue(lodestar_pipeline::stages::RESULTS_BYTES, 8);
     let (pool, mut to_pool) = tokio::sync::mpsc::channel(8);
     let held = Arc::new(lodestar_filter::HeldSet::default());
     let (private, public, blocked, floored) = (

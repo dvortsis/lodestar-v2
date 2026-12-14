@@ -308,7 +308,7 @@ impl Prior {
 pub struct RemoteParts {
     pub authority: Arc<LeaseAuthority>,
     /// The writer's input, shared with the built-in worker.
-    pub writer: mpsc::Sender<Results>,
+    pub writer: crate::stages::ByteSender<Results>,
     /// The built-in worker's pool, for hints a remote worker found.
     pub pool: mpsc::Sender<Discovery>,
     pub rollups: Arc<Rollups>,
@@ -360,7 +360,7 @@ impl std::fmt::Debug for RemoteParts {
 pub struct RemoteIntake {
     authority: Arc<LeaseAuthority>,
     /// `None` once the pipeline is stopping, so the writer's input closes.
-    writer: RwLock<Option<mpsc::Sender<Results>>>,
+    writer: RwLock<Option<crate::stages::ByteSender<Results>>>,
     pool: RwLock<Option<mpsc::Sender<Discovery>>>,
     rollups: Arc<Rollups>,
     epoch: u32,
@@ -446,7 +446,7 @@ pub enum Refusal {
 
 impl RemoteIntake {
     pub fn new(p: RemoteParts) -> RemoteIntake {
-        let high_water = p.writer.max_capacity() * 3 / 4;
+        let high_water = p.writer.max_len() * 3 / 4;
         RemoteIntake {
             authority: p.authority,
             writer: RwLock::new(Some(p.writer)),
@@ -564,7 +564,14 @@ impl RemoteIntake {
 
     /// Writer-queue entries waiting now (the built-in worker's included).
     pub fn writer_fill(&self) -> usize {
-        self.writer().map_or(0, |w| w.max_capacity() - w.capacity())
+        self.writer().map_or(0, |w| w.len())
+    }
+
+    /// The writer's byte budget is three-quarters used or more (the
+    /// built-in worker's results included): new leases wait (§19.5).
+    pub fn writer_bytes_high(&self) -> bool {
+        self.writer()
+            .is_some_and(|w| w.queued_bytes() >= w.cap() / 4 * 3)
     }
 
     /// Adds one `Counters` payload to the rollups, under [`Admit`]'s
@@ -716,7 +723,7 @@ impl RemoteIntake {
         Started::Fetching
     }
 
-    fn writer(&self) -> Option<mpsc::Sender<Results>> {
+    fn writer(&self) -> Option<crate::stages::ByteSender<Results>> {
         self.writer
             .read()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1252,8 +1259,23 @@ async fn feed(
         let Some(writer) = intake.writer() else {
             return;
         };
-        for r in taken.results {
-            if writer.send(r).await.is_err() {
+        // The whole batch counts from here, before any of it waits on the
+        // writer's queue: one charge, clamped to the budget, so a batch
+        // larger than the budget waits for it to empty and then passes.
+        // Its last results take their parts first, so what's charged is
+        // given back only as the end of the batch is written.
+        let weights: Vec<usize> = taken
+            .results
+            .iter()
+            .map(crate::stages::Weigh::weigh)
+            .collect();
+        let Ok(mut charge) = writer.charge(weights.iter().sum()).await else {
+            return;
+        };
+        let mut parts: Vec<_> = weights.iter().rev().map(|&n| charge.take(n)).collect();
+        parts.reverse();
+        for ((r, n), part) in taken.results.into_iter().zip(weights).zip(parts) {
+            if writer.send_charged(r, part, n).await.is_err() {
                 return;
             }
         }
@@ -1290,6 +1312,7 @@ impl GrantAdmission for RemoteSink {
     fn admit(&self, _worker: WorkerId, wanted: usize) -> usize {
         if self.intake.filling()
             || self.intake.writer_fill() >= self.intake.high_water
+            || self.intake.writer_bytes_high()
             || self.queue.capacity() == 0
         {
             self.intake

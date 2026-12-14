@@ -931,8 +931,10 @@ impl Pipeline {
             max_kib: unverified::CLAIMS_BUDGET_KIB,
             weigh: unverified::claims_kib,
         };
-        // Small: each entry holds a whole prepared row.
-        let (results_tx, results_rx) = mpsc::channel(64);
+        // Small: each entry holds a whole prepared row. Capped by count and
+        // by bytes ([`stages::RESULTS_BYTES`]), from the moment a result is
+        // prepared until the writer has committed it.
+        let (results_tx, results_rx) = stages::byte_queue(stages::RESULTS_BYTES, 64);
         let (queue_tx, queue_rx) = mpsc::channel(1);
         let (finish_tx, finish_rx) = oneshot::channel();
 
