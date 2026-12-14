@@ -838,7 +838,11 @@ impl TorrentCache {
     /// When every listed cache is backing off or blocked (its host or its
     /// own unit), the earliest time one is ready again; `None` while any
     /// cache could be asked now.
-    pub fn held_until(&self, http: &Client, now: tokio::time::Instant) -> Option<tokio::time::Instant> {
+    pub fn held_until(
+        &self,
+        http: &Client,
+        now: tokio::time::Instant,
+    ) -> Option<tokio::time::Instant> {
         let until = |s: HostState| match s {
             HostState::Ready => None,
             HostState::BackingOff { until, .. } | HostState::Blocked { until } => Some(until),

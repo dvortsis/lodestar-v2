@@ -348,7 +348,10 @@ async fn a_restart_does_not_poll_early() {
         .as_secs()
         - 60;
     ctx.state
-        .set(&lodestar_sources::http::poll_key("feed"), ago.to_string().into_bytes())
+        .set(
+            &lodestar_sources::http::poll_key("feed"),
+            ago.to_string().into_bytes(),
+        )
         .await
         .unwrap();
     let start = tokio::time::Instant::now();

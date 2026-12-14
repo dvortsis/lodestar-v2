@@ -12,8 +12,8 @@ use lodestar_sources::http::{WaitReason, backoff_delay};
 use lodestar_sources::testing::{Exchange, FakeCtx, Replayer, wait_for};
 use lodestar_sources::{
     Backoff, BoxFuture, Caps, Claims, Consent, Distribution, EMPTY_SCHEMA, Found, HostLimiter,
-    HostRate, HttpError, Kind, Limits, Manifest, Network, PluginError, Policy, Priority, Request,
-    PluginState, Risk, Schedule, SourceCtx, SourcePlugin, UserLimits, Window,
+    HostRate, HttpError, Kind, Limits, Manifest, Network, PluginError, PluginState, Policy,
+    Priority, Request, Risk, Schedule, SourceCtx, SourcePlugin, UserLimits, Window,
 };
 use lodestar_store::SourceId;
 use proptest::prelude::*;

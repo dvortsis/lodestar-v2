@@ -52,8 +52,8 @@ use lodestar_sources::consent::{CredentialKind, CredentialSpec};
 use lodestar_sources::http::host_key;
 use lodestar_sources::{
     Backoff, BoxFuture, Caps, Client, ConfigRefusal, Consent, Distribution, Emitter, Endpoints,
-    Found, HostRate, HttpError, Kind, Manifest, Network, PluginError, Policy, Priority, Request,
-    PluginState, Risk, Schedule, SourceCtx, SourcePlugin,
+    Found, HostRate, HttpError, Kind, Manifest, Network, PluginError, PluginState, Policy,
+    Priority, Request, Risk, Schedule, SourceCtx, SourcePlugin,
 };
 use lodestar_sources_feeds::torznab::{self, Item, LIMITS, Limits};
 use quick_xml::Reader;
@@ -884,8 +884,9 @@ impl Job {
         let (now, wall) = (tokio::time::Instant::now(), unix_now());
         let ok = match read {
             Ok(None) => true,
-            Ok(Some(v)) => std::str::from_utf8(&v)
-                .is_ok_and(|s| self.usenet_polls().restore(id, s, now, wall)),
+            Ok(Some(v)) => {
+                std::str::from_utf8(&v).is_ok_and(|s| self.usenet_polls().restore(id, s, now, wall))
+            }
             Err(_) => false,
         };
         if !ok {
@@ -905,7 +906,11 @@ impl Job {
         let Some(v) = self.usenet_polls().encode(id, now, wall) else {
             return;
         };
-        let ok = self.state.set(&usenet_key(id), v.into_bytes()).await.is_ok();
+        let ok = self
+            .state
+            .set(&usenet_key(id), v.into_bytes())
+            .await
+            .is_ok();
         self.http.note_saved(&usenet_key(id), ok);
     }
 
@@ -1836,7 +1841,10 @@ mod usenet_saved_tests {
         assert!(q.restore("7", &saved, now, WALL));
         assert_eq!(q.encode("7", now, WALL).unwrap(), format!("-;{WALL}"));
         for bad in ["", "x;1", "-;1,y", "nope"] {
-            assert!(!UsenetPolls::default().restore("7", bad, now, WALL), "{bad}");
+            assert!(
+                !UsenetPolls::default().restore("7", bad, now, WALL),
+                "{bad}"
+            );
         }
     }
 

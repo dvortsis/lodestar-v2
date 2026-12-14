@@ -1198,9 +1198,9 @@ impl<F: Fetch> Client<F> {
     /// the client was built ([`note_saved`](Self::note_saved)); 0 without
     /// state.
     pub fn failed_saves(&self) -> u64 {
-        self.saved.as_ref().map_or(0, |s| {
-            s.failed.load(std::sync::atomic::Ordering::Relaxed)
-        })
+        self.saved
+            .as_ref()
+            .map_or(0, |s| s.failed.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     /// Where a failed save of a unit's poll time is told
@@ -2694,7 +2694,12 @@ mod saved_poll_tests {
     #[test]
     fn a_poll_key_holds_no_unit_text_and_always_fits() {
         let long = "x".repeat(4096);
-        for unit in ["feed", "indexer/secret-id", "https://t.test/a/passkey/announce", &long] {
+        for unit in [
+            "feed",
+            "indexer/secret-id",
+            "https://t.test/a/passkey/announce",
+            &long,
+        ] {
             let k = poll_key(unit);
             assert!(k.len() <= crate::state::MAX_KEY, "{k}");
             assert!(k.starts_with("poll#") && !k.contains(unit), "{k}");
@@ -2761,13 +2766,19 @@ mod saved_poll_tests {
         let ahead = crate::plugin::unix_now() + 10 * 24 * 3600;
         state.set(&poll_key("feed"), secs(ahead)).await.unwrap();
         let waited = poll_after(&client(state), "feed").await;
-        assert!(waited >= INTERVAL && waited <= INTERVAL + POLL_JITTER, "{waited:?}");
+        assert!(
+            waited >= INTERVAL && waited <= INTERVAL + POLL_JITTER,
+            "{waited:?}"
+        );
     }
 
     #[tokio::test(start_paused = true)]
     async fn an_unparsable_saved_poll_waits_a_whole_interval() {
         let state = Arc::new(MemoryState::new());
-        state.set(&poll_key("feed"), b"soon".to_vec()).await.unwrap();
+        state
+            .set(&poll_key("feed"), b"soon".to_vec())
+            .await
+            .unwrap();
         let waited = poll_after(&client(state), "feed").await;
         assert!(waited >= INTERVAL, "{waited:?}");
     }
@@ -2788,7 +2799,11 @@ mod saved_poll_tests {
             self.inner.get(key)
         }
 
-        fn set<'a>(&'a self, key: &'a str, value: Vec<u8>) -> BoxFuture<'a, Result<(), StateError>> {
+        fn set<'a>(
+            &'a self,
+            key: &'a str,
+            value: Vec<u8>,
+        ) -> BoxFuture<'a, Result<(), StateError>> {
             if self.writes {
                 return Box::pin(async { Err(StateError::Full) });
             }
@@ -2827,7 +2842,9 @@ mod saved_poll_tests {
         });
         let told = Arc::new(Mutex::new(Vec::<String>::new()));
         let t = told.clone();
-        let c = client(state).on_unsaved(Arc::new(move |u: &str| t.lock().unwrap().push(u.to_owned())));
+        let c = client(state).on_unsaved(Arc::new(move |u: &str| {
+            t.lock().unwrap().push(u.to_owned())
+        }));
         let mut waits = Vec::new();
         for _ in 0..3 {
             waits.push(poll_after(&c, "feed").await);
