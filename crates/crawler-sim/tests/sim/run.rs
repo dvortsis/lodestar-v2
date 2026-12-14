@@ -534,6 +534,10 @@ impl Leg {
 }
 
 pub async fn run(s: &Scenario) -> Report {
+    // The node runs on this thread's runtime, so the guard covers it.
+    let _lifted = s
+        .lift_lookup_limits
+        .then(lodestar_dht::node::testing::LiftLookupLimits::set);
     let start = Instant::now();
     let mut seeds = Rng::new(s.seed);
     let (net_seed, node_seed, fetch_seed) = (seeds.next_u64(), seeds.next_u64(), seeds.next_u64());

@@ -34,7 +34,7 @@ use crate::scenario::{Restart, Scenario};
 /// `dht.sample_backoff_escalate` on, a node's first failure in a row cools
 /// for the first failure's backoff instead (a KRPC 204 still for the
 /// ceiling).
-const COOLDOWN_FLOOR: Duration = testing::SAMPLE_MIN_INTERVAL;
+const COOLDOWN_FLOOR: Duration = testing::SAMPLE_MIN_REPORTED_INTERVAL;
 const COOLDOWN_CEILING: Duration = testing::SAMPLE_MAX_INTERVAL;
 const FIRST_FAILURE: Duration = testing::SAMPLE_FIRST_FAILURE_BACKOFF;
 
@@ -568,7 +568,7 @@ mod tests {
         // An interval below the floor, in range, and above the ceiling.
         assert_eq!(
             earliest_resample(&ask(1, t, Some((at, Some(10)))), None, stop, None),
-            at + S(60)
+            at + COOLDOWN_FLOOR
         );
         assert_eq!(
             earliest_resample(&ask(1, t, Some((at, Some(900)))), None, stop, None),

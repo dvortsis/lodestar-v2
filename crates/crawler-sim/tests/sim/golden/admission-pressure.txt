@@ -8,65 +8,65 @@ pool: sockets=400 per_ip=2 max_pending=20000 max_lookups=256 lookup_wait=30s ret
 
 # per minute: counter deltas; gauges sampled each second as mean/max
 min admitted rejected completed peers_found fetch_started fetched stored harvested dht_active dht_queued pool_lookups pool_active
-  1 306 38345 262 43 90 36 36 27083 27/32 0/0 28/32 4/10
-  2 297 45726 267 33 90 31 31 21888 30/32 0/0 31/32 4/9
-  3 296 43857 284 37 77 28 28 17352 30/32 0/0 31/32 4/9
-  4 286 43909 272 27 70 21 21 13475 30/32 0/0 31/32 3/8
-  5 310 43349 304 32 70 30 30 11712 29/32 0/0 31/32 3/6
-  6 300 42347 296 36 92 30 30 10332 30/32 0/0 31/32 5/8
-  7 303 44949 293 27 66 27 27 8640 29/32 0/0 31/32 3/11
-  8 298 44029 294 37 95 31 31 7453 30/32 0/0 31/32 4/7
-  9 287 42383 279 35 70 31 31 6569 30/32 0/0 31/32 3/8
- 10 307 44007 300 43 124 33 33 5863 30/32 0/0 31/33 6/10
-steady (after 3 warmup min), per min: admitted=298.7 rejected=43567.6 completed=291.1 fetched=29.0 stored=29.0
+  1 275 6941 247 29 61 23 23 4218 28/32 0/0 29/32 2/7
+  2 271 5963 277 17 42 14 14 157 29/32 0/0 30/32 1/4
+  3 295 5646 288 16 36 13 13 0 29/32 0/0 31/32 1/5
+  4 277 14180 275 23 58 20 20 5140 30/32 0/0 31/33 2/5
+  5 292 14555 293 28 59 20 20 547 30/32 0/0 31/32 2/5
+  6 305 14749 303 21 57 19 19 19 30/32 0/0 31/33 3/7
+  7 286 23330 286 27 64 20 20 5387 30/32 0/0 31/34 3/6
+  8 291 24337 291 16 38 17 17 749 30/32 0/0 32/34 2/4
+  9 282 25550 282 22 40 17 17 472 30/32 0/0 31/33 1/5
+ 10 272 33835 269 23 53 15 15 5603 30/32 0/0 36/123 2/6
+steady (after 3 warmup min), per min: admitted=286.4 rejected=21505.1 completed=285.6 fetched=18.3 stored=18.3
 
 # DHT node stats at the end (node::StatsSnapshot), one per line
-packets_in=49238
-packets_out=57514
+packets_in=42564
+packets_out=50514
 malformed_in=0
 queries_in=0
-responses_in=48823
-errors_in=415
-queries_out=57514
-timeouts=8099
-throttled=97
+responses_in=42177
+errors_in=387
+queries_out=50514
+timeouts=7889
+throttled=96
 send_errors=0
 spoofed=0
 routing_nodes=72
-outstanding=70
-harvested_sample=130367
+outstanding=57
+harvested_sample=22292
 harvest_dropped=0
-lookups_completed=2851
-samples_sent=11523
-sample_failures=981
-sample_cooling=1820
-sample_inflight=4
+lookups_completed=2811
+samples_sent=6022
+sample_failures=739
+sample_cooling=1946
+sample_inflight=0
 sample_stale=0
 sample_frontier=0
 sample_deferred=0
-peer_admitted=2990
-peer_rejected=432901
-peer_rejected_capacity=432901
+peer_admitted=2846
+peer_rejected=169086
+peer_rejected_capacity=169086
 peer_rejected_paused=0
 peer_rejected_caller_closed=0
 peer_ack_failed=0
-peer_command_full=34108
+peer_command_full=40547
 peer_command_closed=0
-peer_cancelled=99
-peer_queued_dropped_caller_closed=8
+peer_cancelled=3
+peer_queued_dropped_caller_closed=0
 peer_queued_dropped_paused=0
-peer_active=30
+peer_active=31
 peer_queued=0
 lookup_scheduled=38
 lookup_deadlines=0
 denied=0
 
 # fetch pool stats at the end (PoolStats)
-pending=19998 active=5 waiting=19993 lookups=32 lookup_backlog=0
-fetched=298 duplicates=0 finder_full=0 finder_closed=0 lookup_unaccepted=466951 retry_unaccepted=336490
-failures: Unreachable=288 TimedOut=123 Refused=130 EncryptionFailed=0 Invalid=0 Oversize=0 HashMismatch=0
-lost: NoPeers=0 TimedOut=0 Refused=0 EncryptionFailed=0 Oversize=0 Invalid=0 Blocked=0 Evicted=110071 GaveUp=0 Unreachable=0
-evicted_service: unaccepted=108350 lookup=1688 peers=0 fetch=33
+pending=20000 active=4 waiting=19996 lookups=32 lookup_backlog=0
+fetched=178 duplicates=0 finder_full=0 finder_closed=0 lookup_unaccepted=209633 retry_unaccepted=183374
+failures: Unreachable=171 TimedOut=61 Refused=94 EncryptionFailed=0 Invalid=0 Oversize=0 HashMismatch=0
+lost: NoPeers=0 TimedOut=0 Refused=0 EncryptionFailed=0 Oversize=0 Invalid=0 Blocked=0 Evicted=2114 GaveUp=0 Unreachable=0
+evicted_service: unaccepted=1986 lookup=125 peers=0 fetch=3
 admission_waits=0
 admission_wait_cancelled=0
 admission_wakeups=0
@@ -87,12 +87,12 @@ dht_stream_seen_full=0
 dht_stream_terminals=0
 dht_stream_first_batches=0
 dht_stream_first_batch_millis=0
-funnel: Harvested=130367 PeerFound=350 Fetched=298 Lost=0
+funnel: Harvested=22292 PeerFound=222 Fetched=178 Lost=0
 
 # scripted network
-queries=57514 ping=0 find_node=7914 get_peers=38077 sample=11523 other=0
-to_dead=6183 to_unknown=0 lost=2091 rate_limited=0 errors=266 unsupported=155 sample_early=0 replies=49240 values_replies=2434
-discoveries_dropped=0 pool_queue_at_end=19998
+queries=50514 ping=0 find_node=7695 get_peers=36797 sample=6022 other=0
+to_dead=6134 to_unknown=0 lost=1812 rate_limited=0 errors=234 unsupported=156 sample_early=0 replies=42568 values_replies=1711
+discoveries_dropped=0 pool_queue_at_end=20000
 
-outcome_log events=131509 fnv64=ebc8cb4010e892d5
-fingerprint=46f48dd88fa75670
+outcome_log events=22978 fnv64=67d12c2f1e0544f7
+fingerprint=8b571279f0cf8e4c

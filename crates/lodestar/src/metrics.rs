@@ -1670,7 +1670,7 @@ fn render_sample_cooling(o: &mut Out, d: &StatsSnapshot) {
     o.one(
         "dht_sample_failures_total",
         "counter",
-        "BEP 51 samples that failed: timeouts, error replies (204 included) and inconsistent replies.",
+        "BEP 51 samples that failed: timeouts and error replies (204 included).",
         d.sample_failures,
     );
 }

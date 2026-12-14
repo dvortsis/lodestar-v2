@@ -48,6 +48,9 @@ pub(crate) const MAX_PER_V6_NETWORK: u32 = 16;
 pub(crate) const MAX_PER_V6_ALLOCATION: u32 = 64;
 pub(crate) const UNSUPPORTED_BACKOFF: Duration = Duration::from_secs(6 * 3600);
 pub const MIN_INTERVAL: Duration = Duration::from_secs(60);
+/// The shortest interval a node's own answer sets before it's sampled
+/// again; [`MIN_INTERVAL`] still bounds a failure's backoff.
+pub const MIN_REPORTED_INTERVAL: Duration = Duration::from_secs(180);
 pub const MAX_INTERVAL: Duration = Duration::from_secs(6 * 3600);
 /// CR-SAMPLE-BACKOFF-ESCALATE (`dht.sample_backoff_escalate`): the cooldown
 /// after a node's first failed sample in a row; every later failure in a
@@ -666,8 +669,8 @@ impl Sampler {
         true
     }
 
-    /// A sample failed: it timed out, or the reply was an error or
-    /// inconsistent. With escalation off it cools for `backoff`, as
+    /// A sample failed: it timed out, or the reply was an error. With
+    /// escalation off it cools for `backoff`, as
     /// [`complete`](Self::complete) does. With escalation on, a node's
     /// first failure in a row cools for [`FIRST_FAILURE_BACKOFF`] (when
     /// `backoff` is longer) and starts a streak that lasts until the
@@ -681,8 +684,8 @@ impl Sampler {
         self.fail_as(addr, token, backoff, CoolingReason::Timeout, now)
     }
 
-    /// [`fail`](Self::fail) for an error reply (not a 204) or an
-    /// inconsistent one ([`CoolingReason::Error`]).
+    /// [`fail`](Self::fail) for an error reply other than a 204
+    /// ([`CoolingReason::Error`]).
     pub fn fail_reply(
         &mut self,
         addr: SocketAddr,
