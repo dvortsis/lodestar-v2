@@ -38,6 +38,7 @@ Common environment variables (the update settings have their own `LODESTAR_UPDAT
 | `LODESTAR_DHT_ENABLED` | `true` or `false` | `true` |
 | `LODESTAR_INTENSITY` | `low`, `balanced` or `aggressive` | `balanced` |
 | `LODESTAR_SCRAPE_ENABLED` | Tracker and DHT scrapes (§9): `true` or `false` | `true` |
+| `LODESTAR_HTTP_ALLOWED_HOSTS` | Extra names the web UI and API answer to, comma-separated (same as `http.allowed_hosts`); replaces the file's list; read at start. Others get 421. See the [guide](user/03-keep-lodestar-safe.md#open-lodestar-by-a-name-newer-than-v051) | empty |
 | `LODESTAR_SECURE_COOKIES` | `true` when Lodestar sits behind a TLS reverse proxy (same as `http.secure_cookies`) | `false` |
 | `LODESTAR_LOG` | `error`, `warn`, `info`, `debug` or a `tracing` filter. While it's set, **Settings → Logging** is read-only; leave it unset to change logging in the app | `info` |
 | `LODESTAR_WATCH_DIR` | Newer than v0.5.1. The watch folder for `.torrent` files, as a full path (inside the container in Docker), the same as `[watch] folder` in `config.toml`. Use a folder of its own outside the data directory; one that is the data directory, inside it or holds it is never read. While it's set, the watch folder setting in the app is read-only; empty counts as unset. A relative path stops Lodestar at start; a missing folder pauses the watch until it's there. Setup: user guide [section 2.4](user/02-install-lodestar-on-unraid-and-docker.md#add-a-watch-folder-optional-newer-than-v051) | Unset (off) |
@@ -500,7 +501,7 @@ a fault in the new version.
 
 **The web UI doesn't load.** Work through [I can't reach the UI](#i-cant-reach-the-ui)
 below. Behind a TLS reverse proxy, set `LODESTAR_SECURE_COOKIES=true` (or
-`http.secure_cookies = true` in `config.toml`).
+`http.secure_cookies = true` in `config.toml`). The proxy must forward the original `Host` header (nginx: `proxy_set_header Host $http_host;`), or sign-in fails with "Cross-origin requests aren't allowed"; add the name it serves to `LODESTAR_HTTP_ALLOWED_HOSTS` if it isn't a local name.
 
 **Slow disk, or SQLite "database is locked".** Check the data path. If it is
 under `/mnt/user` on Unraid, move it to a pool path (§5). Lodestar warns at
