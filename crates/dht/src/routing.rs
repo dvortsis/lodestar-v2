@@ -435,6 +435,22 @@ impl RoutingTable {
         }
     }
 
+    /// Records an answer that carried no id (a KRPC error) from `addr` to a
+    /// query for `id`: it refreshes `id`'s main entry if it lives at that
+    /// address, and records nothing otherwise.
+    pub fn confirm(&mut self, id: &NodeId, addr: SocketAddr, now: u64) {
+        let idx = self.bucket_index(id);
+        let bucket = &mut self.buckets[idx];
+        if let Some(e) = bucket
+            .entries
+            .iter_mut()
+            .find(|e| e.info.id == *id && same_addr(e.info.addr, addr))
+        {
+            e.touch(Contact::Response, now);
+            bucket.last_changed = now;
+        }
+    }
+
     /// Adds a node from another table (the same node under a new own id),
     /// keeping its history: it's as good, questionable or failing as it
     /// was. The node must have answered us.
@@ -1330,6 +1346,30 @@ mod tests {
         }
     }
 
+    /// Fills the far bucket (top bit set, own id 0) and its replacement
+    /// cache with verified nodes.
+    fn fill_far_bucket(t: &mut RoutingTable, ipv6: bool) {
+        for i in 0..(2 * K) as u16 {
+            let mut x = [i as u8; 20];
+            x[0] = 0x80 | i as u8;
+            let ip: IpAddr = if ipv6 {
+                IpAddr::V6(Ipv6Addr::new(0x2001, 0x4860, i, 0, 0, 0, 0, 1))
+            } else {
+                IpAddr::from([9, 9, i as u8, 1])
+            };
+            t.insert(
+                NodeInfo {
+                    id: NodeId(x),
+                    addr: SocketAddr::new(ip, 6881),
+                },
+                Contact::Response,
+                0,
+            );
+        }
+        let far = t.bucket_index(&NodeId([0x80; 20]));
+        assert_eq!(t.buckets[far].replacements.len(), K);
+    }
+
     /// The verified entries, main and cached, with their addresses.
     fn verified(t: &RoutingTable) -> std::collections::HashSet<(NodeId, SocketAddr)> {
         t.buckets
@@ -1356,8 +1396,13 @@ mod tests {
             ip: u8,
             port: u16,
             response: bool,
+            /// An id in the far bucket, where [`fill`] puts a full cache.
+            far: bool,
         },
         Fail {
+            /// An existing entry (main or cached) by index, else this id
+            /// and address.
+            known: Option<u16>,
             id: u8,
             ip: u8,
             port: u16,
@@ -1371,10 +1416,10 @@ mod tests {
     fn op() -> impl proptest::strategy::Strategy<Value = Op> {
         use proptest::prelude::*;
         prop_oneof![
-            6 => (any::<u8>(), 0u8..60, 1u16..4, any::<bool>())
-                .prop_map(|(id, ip, port, response)| Op::Insert { id, ip, port, response }),
-            2 => (any::<u8>(), 0u8..60, 1u16..4)
-                .prop_map(|(id, ip, port)| Op::Fail { id, ip, port }),
+            6 => (any::<u8>(), 0u8..60, 1u16..4, any::<bool>(), proptest::bool::weighted(0.3))
+                .prop_map(|(id, ip, port, response, far)| Op::Insert { id, ip, port, response, far }),
+            3 => (proptest::option::weighted(0.8, any::<u16>()), any::<u8>(), 0u8..60, 1u16..4)
+                .prop_map(|(known, id, ip, port)| Op::Fail { known, id, ip, port }),
             1 => any::<u8>().prop_map(|id| Op::Remove { id }),
             1 => any::<u16>().prop_map(Op::Tick),
         ]
@@ -1414,14 +1459,22 @@ mod tests {
         #[test]
         fn invariants_hold_under_random_operations(
             ipv6 in proptest::prelude::any::<bool>(),
+            fill in proptest::prelude::any::<bool>(),
             ops in proptest::collection::vec(op(), 1..300),
         ) {
             let mut t = RoutingTable::new(NodeId([0; 20]), ipv6);
             let mut now = 0u64;
+            if fill {
+                fill_far_bucket(&mut t, ipv6);
+            }
             for op in ops {
                 match op {
-                    Op::Insert { id, ip, port, response } => {
-                        let info = NodeInfo { id: spread(id), addr: addr(ipv6, ip, port) };
+                    Op::Insert { id, ip, port, response, far } => {
+                        let mut nid = spread(id);
+                        if far {
+                            nid.0[0] |= 0x80;
+                        }
+                        let info = NodeInfo { id: nid, addr: addr(ipv6, ip, port) };
                         let contact = if response { Contact::Response } else { Contact::Query };
                         let before = verified(&t);
                         t.insert(info, contact, now);
@@ -1432,18 +1485,26 @@ mod tests {
                             );
                         }
                     }
-                    Op::Fail { id, ip, port } => {
-                        let to = addr(ipv6, ip, port);
+                    Op::Fail { known, id, ip, port } => {
                         let before = failures(&t);
-                        t.failed(&spread(id), to, now);
+                        let mut all: Vec<NodeInfo> = before.keys().copied().collect();
+                        all.sort_by_key(|n| n.id);
+                        let (fid, to) = match known {
+                            Some(k) if !all.is_empty() => {
+                                let n = all[usize::from(k) % all.len()];
+                                (n.id, n.addr)
+                            }
+                            _ => (spread(id), addr(ipv6, ip, port)),
+                        };
+                        t.failed(&fid, to, now);
                         let after = failures(&t);
                         for n in before.keys() {
-                            if n.id != spread(id) || !same_addr(n.addr, to) {
+                            if n.id != fid || !same_addr(n.addr, to) {
                                 assert!(after.contains_key(n), "a failure removed another entry");
                             }
                         }
                         for (n, count) in after {
-                            if n.id != spread(id) || !same_addr(n.addr, to) {
+                            if n.id != fid || !same_addr(n.addr, to) {
                                 assert_eq!(
                                     before.get(&n).copied().unwrap_or(count),
                                     count,

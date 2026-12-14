@@ -479,3 +479,72 @@ fn a_timeout_counts_only_against_the_address_queried() {
     expire(&mut a, n.addr);
     assert_eq!(a.families[0].table.get(&n.id).unwrap().failures, 1);
 }
+
+/// A reply records the node under the id it replied with, never under the
+/// id the query expected; an error records no node.
+#[test]
+fn only_a_replying_nodes_own_id_is_recorded() {
+    let (mut a, sockets, _rx) = actor();
+    let at = src(6, 1);
+    let expected = NodeId([0x82; 20]);
+    let error = |tid: u64| {
+        let bytes = tid.to_be_bytes();
+        Message {
+            transaction_id: &bytes,
+            version: None,
+            ip: None,
+            read_only: false,
+            body: Body::Error(ErrorBody {
+                code: error_code::METHOD_UNKNOWN,
+                message: b"Method Unknown",
+            }),
+        }
+        .encode()
+    };
+    let tid = pretend_sent(&mut a, at, Purpose::Ping);
+    a.pending.get_mut(&tid).unwrap().id = Some(expected);
+    a.on_packet(&sockets, 0, &error(tid), at);
+    assert!(a.families[0].table.get(&expected).is_none());
+    assert!(a.families[0].table.is_empty());
+    // A reply carrying an id records that id.
+    let own = NodeId([0x83; 20]);
+    let tid = pretend_sent(&mut a, at, Purpose::Ping);
+    let r = Response {
+        id: own,
+        ..Default::default()
+    };
+    respond(&mut a, &sockets, at, tid, &r);
+    assert!(a.families[0].table.get(&own).is_some());
+    // An error then refreshes it, at its own address only.
+    let before = a.families[0].table.get(&own).unwrap().last_response;
+    let tid = pretend_sent(&mut a, src(6, 2), Purpose::Ping);
+    a.pending.get_mut(&tid).unwrap().id = Some(own);
+    a.on_packet(&sockets, 0, &error(tid), src(6, 2));
+    assert_eq!(a.families[0].table.get(&own).unwrap().last_response, before);
+    assert_eq!(a.families[0].table.len(), 1);
+}
+
+/// A reply from the queried address under another id counts against the
+/// entry the query was for.
+#[test]
+fn a_reply_under_another_id_counts_against_the_expected_one() {
+    let (mut a, sockets, _rx) = actor();
+    let now = a.now_secs();
+    let n = NodeInfo {
+        id: NodeId([0x84; 20]),
+        addr: src(7, 1),
+    };
+    assert_eq!(
+        a.families[0].table.insert(n, Contact::Response, now),
+        Inserted::Added
+    );
+    let tid = pretend_sent(&mut a, n.addr, Purpose::Ping);
+    a.pending.get_mut(&tid).unwrap().id = Some(n.id);
+    let other = Response {
+        id: NodeId([0x85; 20]),
+        ..Default::default()
+    };
+    respond(&mut a, &sockets, n.addr, tid, &other);
+    assert_eq!(a.families[0].table.get(&n.id).unwrap().failures, 1);
+    assert!(a.families[0].table.get(&other.id).is_none());
+}

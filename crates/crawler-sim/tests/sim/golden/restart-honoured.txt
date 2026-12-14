@@ -8,121 +8,121 @@ fetch: unreachable=300‰ ok=450‰@900ms slow=100‰@6000ms refuse=250‰@80ms 
 pool: sockets=400 per_ip=2 max_pending=200000 max_lookups=256 lookup_wait=30s retry_backoff=120s max_attempts=4
 
 # leg 1: a first start with dht.safe_restart on, sampling at once for 20 min
-first_sample_at=1s reason_at_stop=first_start stored=976
-samples: sent=2988 answered=1942 errors=652 unanswered=394 sample_failures=1046 sealed=0 sample_stale=0
+first_sample_at=1s reason_at_stop=first_start stored=977
+samples: sent=2990 answered=1946 errors=649 unanswered=395 sample_failures=1044 sealed=0 sample_stale=0
 
 # leg 2: 120s later, dht.safe_restart on
 
 # per minute: counter deltas; gauges sampled each second as mean/max
 min admitted rejected completed peers_found fetch_started fetched stored harvested dht_active dht_queued pool_lookups pool_active
-  1 41 9140 38 15 58 10 10 20 3/32 0/0 7/256 3/11
-  2 173 42 146 91 182 63 63 1067 16/32 0/0 18/32 8/20
-  3 183 9175 201 117 323 99 99 1013 20/32 0/0 25/250 18/24
-  4 217 72 203 94 233 98 98 969 22/32 0/0 23/32 11/22
-  5 231 9242 241 107 234 95 95 1025 26/32 0/0 30/240 11/18
-  6 227 87 218 86 205 73 73 849 22/32 0/0 24/32 10/19
-  7 256 9221 259 110 246 104 104 823 26/32 0/0 31/242 12/23
-  8 267 112 257 110 235 104 104 1131 25/31 0/0 27/32 12/20
-  9 243 9332 244 88 217 82 82 630 25/32 0/0 30/256 10/19
- 10 224 93 223 81 188 80 80 671 23/31 0/0 24/32 9/15
- 11 191 9206 197 59 150 51 51 570 19/32 0/0 24/244 7/14
- 12 250 118 244 79 157 67 67 832 24/32 0/0 26/32 7/11
- 13 211 9250 217 55 161 59 59 744 23/32 0/0 27/246 8/15
- 14 247 113 244 71 157 63 63 1011 24/32 0/0 26/32 7/12
- 15 217 9238 223 79 181 75 75 745 24/32 0/0 29/250 8/15
- 16 246 80 241 76 180 65 65 723 23/32 0/0 25/32 9/14
- 17 209 9433 223 54 128 51 51 310 23/31 0/0 30/256 6/13
- 18 198 20 185 28 76 26 26 335 18/32 0/0 19/32 4/9
- 19 136 9165 151 20 51 19 19 129 15/32 0/0 23/248 3/9
- 20 119 0 103 2 3 2 2 244 11/28 0/0 11/29 0/2
- 21 103 9159 121 19 34 18 18 206 12/32 0/0 20/250 1/5
- 22 80 0 87 4 14 4 4 234 8/14 0/0 8/14 0/3
- 23 113 9122 110 18 40 14 14 285 10/32 0/0 17/244 1/9
- 24 67 0 61 4 9 5 5 157 6/14 0/0 6/15 0/2
- 25 134 9348 140 27 73 20 20 264 14/32 0/0 21/255 4/10
- 26 110 0 107 37 72 38 38 386 11/29 0/0 12/31 3/10
- 27 92 9137 97 28 55 26 26 205 9/32 0/0 17/248 2/7
- 28 30 0 32 12 25 9 9 204 3/8 0/0 3/10 1/4
- 29 78 9130 79 27 61 25 25 283 8/32 0/0 15/245 3/12
- 30 13 0 12 12 24 9 9 210 0/6 0/0 1/6 1/4
- 31 94 9105 94 37 110 31 31 265 10/32 0/0 17/251 5/14
- 32 9 0 9 8 30 12 12 168 0/4 0/0 0/4 1/4
- 33 88 9424 89 21 64 13 13 172 9/32 0/0 16/253 3/7
- 34 14 0 13 13 27 15 15 170 1/4 0/0 1/4 1/5
- 35 55 9067 57 25 57 19 19 184 4/32 0/0 12/245 3/12
- 36 19 0 19 19 36 17 17 135 2/8 0/0 2/8 1/4
- 37 83 9038 82 25 71 20 20 103 7/32 0/0 15/251 3/12
- 38 12 0 13 13 48 13 13 72 1/7 0/0 1/7 2/6
- 39 95 9005 95 19 59 17 17 78 7/32 0/0 15/250 3/9
- 40 5 0 5 4 11 5 5 68 0/2 0/0 0/2 0/2
- 41 78 9267 76 10 22 4 4 56 7/32 0/0 15/250 1/6
- 42 5 0 7 7 22 8 8 40 0/2 0/0 0/2 1/3
- 43 55 8997 54 21 56 19 19 62 4/32 0/0 12/252 2/11
- 44 36 0 28 3 3 3 3 30 2/9 0/0 2/10 0/1
- 45 111 9009 115 14 31 13 13 47 10/32 0/0 18/250 1/4
- 46 69 0 68 8 19 8 8 72 7/14 0/0 8/14 1/3
- 47 129 9005 125 16 39 15 15 69 11/32 0/0 19/244 1/10
- 48 66 0 70 6 10 6 6 59 6/10 0/0 6/10 0/2
- 49 151 9250 144 15 38 8 8 51 13/32 0/0 21/246 2/8
- 50 78 0 81 4 10 3 3 48 7/14 0/0 8/14 0/3
- 51 112 8955 116 21 38 19 19 54 10/32 0/0 17/248 1/9
- 52 81 0 73 1 1 1 1 41 7/13 0/0 7/14 0/1
- 53 117 8943 124 14 27 13 13 34 11/32 0/0 19/244 1/7
- 54 89 0 83 6 16 5 5 38 9/16 0/0 10/17 0/2
- 55 111 8932 120 5 11 4 4 28 10/32 0/0 15/240 0/4
- 56 58 0 55 2 3 2 2 10 5/9 0/0 5/10 0/1
- 57 139 9207 142 10 24 6 6 12 13/32 0/0 21/249 1/5
- 58 70 0 69 0 0 0 0 8 6/11 0/0 7/11 0/0
- 59 78 8907 82 8 18 6 6 3 9/32 0/0 16/245 0/7
- 60 20 0 17 0 0 0 0 0 1/5 0/0 1/5 0/0
-steady (after 3 warmup min), per min: admitted=116.4 rejected=4505.1 completed=116.6 fetched=27.8 stored=27.8
+  1 55 9171 55 22 60 15 15 80 4/32 0/0 8/256 2/10
+  2 176 47 148 88 194 70 70 1084 16/32 0/0 17/32 9/23
+  3 218 9221 214 109 254 90 90 1241 21/32 0/0 26/249 13/19
+  4 230 45 233 106 238 98 98 823 22/31 0/0 23/32 12/20
+  5 241 9257 240 95 214 86 86 830 25/32 0/0 30/243 10/22
+  6 196 83 208 87 206 88 88 807 20/31 0/0 21/32 11/17
+  7 218 9264 204 72 146 62 62 843 21/32 0/0 27/248 7/15
+  8 232 140 253 115 282 103 103 1182 24/32 0/0 26/32 15/27
+  9 217 9422 197 71 164 64 64 751 20/32 0/0 25/246 8/15
+ 10 222 118 245 93 222 88 88 655 24/32 0/0 25/32 10/18
+ 11 242 9236 222 86 216 77 77 638 20/32 0/0 25/244 11/20
+ 12 253 137 249 70 179 65 65 756 27/31 0/0 28/32 10/19
+ 13 253 9279 253 58 133 57 57 738 26/32 0/0 31/250 6/11
+ 14 258 125 263 78 183 71 71 934 26/32 0/0 28/32 9/17
+ 15 233 9266 228 67 165 64 64 821 24/32 0/0 29/245 7/15
+ 16 232 101 243 79 172 73 73 795 24/32 0/0 25/33 7/12
+ 17 190 9407 180 47 102 38 38 328 19/32 0/0 27/253 5/13
+ 18 191 41 212 44 116 50 50 232 21/32 0/0 21/32 6/13
+ 19 130 9175 134 16 45 14 14 125 11/32 0/0 19/248 2/9
+ 20 148 4 141 17 38 15 15 285 14/30 0/0 15/32 1/7
+ 21 122 9183 120 12 28 10 10 167 11/32 0/0 19/253 1/8
+ 22 117 0 121 6 10 5 5 245 11/22 0/0 12/22 0/2
+ 23 106 9182 111 12 22 9 9 265 11/32 0/0 19/249 1/5
+ 24 87 0 91 7 22 8 8 169 9/19 0/0 10/19 1/2
+ 25 120 9358 114 20 46 13 13 230 11/32 0/0 19/254 2/7
+ 26 80 0 82 21 36 21 21 309 9/18 0/0 9/19 1/5
+ 27 113 9163 114 43 111 35 35 332 10/32 0/0 18/251 5/15
+ 28 57 0 61 16 39 20 20 229 5/13 0/0 6/14 1/5
+ 29 81 9138 81 27 59 22 22 256 7/32 0/0 15/252 3/9
+ 30 41 0 35 15 34 16 16 252 3/11 0/0 3/11 1/4
+ 31 91 9099 97 46 115 36 36 227 8/32 0/0 16/249 5/17
+ 32 14 0 15 11 37 14 14 201 1/6 0/0 1/7 2/6
+ 33 95 9351 94 21 54 8 8 171 8/32 0/0 16/256 3/9
+ 34 19 0 20 20 45 22 22 216 1/8 0/0 1/8 2/7
+ 35 69 9070 68 32 86 31 31 133 5/32 0/0 13/250 3/13
+ 36 14 0 13 13 25 11 11 124 1/4 0/0 1/4 1/4
+ 37 74 9038 75 16 35 17 17 100 6/32 0/0 13/247 1/9
+ 38 9 0 10 9 22 9 9 109 0/3 0/0 0/3 0/3
+ 39 70 9031 68 22 62 18 18 73 6/32 0/0 14/248 3/11
+ 40 3 0 5 5 14 5 5 31 0/2 0/0 0/2 0/3
+ 41 112 9243 111 19 48 15 15 80 9/32 0/0 13/256 2/5
+ 42 4 0 5 4 4 5 5 44 0/3 0/0 0/3 0/1
+ 43 59 9028 57 14 30 12 12 35 5/32 0/0 12/248 1/7
+ 44 44 0 37 7 16 5 5 47 3/11 0/0 3/11 0/2
+ 45 140 9014 142 19 48 19 19 80 13/32 0/0 21/246 2/7
+ 46 70 0 65 7 9 6 6 55 6/10 0/0 6/12 0/1
+ 47 144 8975 144 26 52 24 24 84 13/32 0/0 21/246 2/8
+ 48 56 0 64 2 5 3 3 33 5/12 0/0 5/13 0/2
+ 49 122 9196 118 8 19 6 6 68 11/32 0/0 19/249 1/3
+ 50 83 0 80 4 6 3 3 41 8/13 0/0 8/14 0/1
+ 51 95 8969 103 10 21 11 11 44 9/32 0/0 17/250 0/5
+ 52 64 0 58 4 6 4 4 39 7/16 0/0 7/16 0/2
+ 53 131 8955 133 13 23 10 10 57 12/32 0/0 20/250 1/8
+ 54 97 0 97 7 19 7 7 52 10/18 0/0 10/20 1/5
+ 55 127 8933 126 10 22 11 11 13 12/32 0/0 20/246 0/4
+ 56 83 0 85 2 7 1 1 11 9/16 0/0 9/16 0/1
+ 57 122 9151 126 7 16 1 1 11 12/32 0/0 19/248 1/7
+ 58 62 0 58 0 0 0 0 0 6/14 0/0 7/14 0/0
+ 59 84 8907 87 9 18 8 8 1 8/32 0/0 15/242 0/7
+ 60 45 0 48 0 0 0 0 0 4/10 0/0 4/10 0/0
+steady (after 3 warmup min), per min: admitted=119.5 rejected=4510.2 completed=120.1 fetched=28.0 stored=28.0
 
 # DHT node stats at the end (node::StatsSnapshot), one per line
-packets_in=122470
-packets_out=144683
+packets_in=125348
+packets_out=147584
 malformed_in=0
 queries_in=0
-responses_in=121858
-errors_in=612
-queries_out=144683
-timeouts=22197
-throttled=0
+responses_in=124722
+errors_in=626
+queries_out=147584
+timeouts=22225
+throttled=92
 send_errors=0
 spoofed=0
 routing_nodes=69
-outstanding=14
-harvested_sample=18452
+outstanding=8
+harvested_sample=18582
 harvest_dropped=0
-lookups_completed=7029
-samples_sent=3398
-sample_failures=163
-sample_cooling=1954
+lookups_completed=7261
+samples_sent=3452
+sample_failures=136
+sample_cooling=1962
 sample_inflight=0
 sample_stale=0
 sample_frontier=0
 sample_deferred=0
-peer_admitted=7033
-peer_rejected=275146
-peer_rejected_capacity=275146
+peer_admitted=7261
+peer_rejected=275523
+peer_rejected_capacity=275523
 peer_rejected_paused=0
 peer_rejected_caller_closed=0
 peer_ack_failed=0
-peer_command_full=182721
+peer_command_full=183881
 peer_command_closed=0
 peer_cancelled=0
 peer_queued_dropped_caller_closed=0
 peer_queued_dropped_paused=0
-peer_active=3
+peer_active=0
 peer_queued=0
-lookup_scheduled=10
-lookup_deadlines=3
+lookup_scheduled=5
+lookup_deadlines=5
 denied=0
 
 # fetch pool stats at the end (PoolStats)
-pending=15958 active=0 waiting=15958 lookups=4 lookup_backlog=0
-fetched=1759 duplicates=15768 finder_full=0 finder_closed=0 lookup_unaccepted=457867 retry_unaccepted=417984
-failures: Unreachable=1329 TimedOut=761 Refused=824 EncryptionFailed=0 Invalid=0 Oversize=0 HashMismatch=0
-lost: NoPeers=925 TimedOut=35 Refused=39 EncryptionFailed=0 Oversize=0 Invalid=0 Blocked=0 Evicted=0 GaveUp=0 Unreachable=64
+pending=15936 active=0 waiting=15936 lookups=0 lookup_backlog=0
+fetched=1769 duplicates=15886 finder_full=0 finder_closed=0 lookup_unaccepted=459404 retry_unaccepted=419630
+failures: Unreachable=1341 TimedOut=705 Refused=785 EncryptionFailed=0 Invalid=0 Oversize=0 HashMismatch=0
+lost: NoPeers=980 TimedOut=39 Refused=37 EncryptionFailed=0 Oversize=0 Invalid=0 Blocked=0 Evicted=0 GaveUp=0 Unreachable=64
 evicted_service: unaccepted=0 lookup=0 peers=0 fetch=0
 admission_waits=0
 admission_wait_cancelled=0
@@ -144,21 +144,21 @@ dht_stream_seen_full=0
 dht_stream_terminals=0
 dht_stream_first_batches=0
 dht_stream_first_batch_millis=0
-funnel: Harvested=2684 PeerFound=1965 Fetched=1759 Lost=0
+funnel: Harvested=2696 PeerFound=1966 Fetched=1769 Lost=0
 
 # scripted network
-queries=210738 ping=0 find_node=64066 get_peers=140286 sample=6386 other=0
-to_dead=24459 to_unknown=0 lost=7344 rate_limited=386 errors=888 unsupported=648 sample_early=0 replies=178549 values_replies=24309
-discoveries_dropped=0 pool_queue_at_end=15958
+queries=211335 ping=0 find_node=64041 get_peers=140852 sample=6442 other=0
+to_dead=24198 to_unknown=0 lost=7336 rate_limited=307 errors=917 unsupported=649 sample_early=0 replies=179494 values_replies=24470
+discoveries_dropped=0 pool_queue_at_end=15936
 # (the network's tallies cover both legs; `sample` leaves out the samples sent while stopping)
 
 # restart: leg 2 against leg 1's restrictions
-reason=resumed restart_obligations_restored=2000 restart_obligations_pending=1046 restart_obligations_refused=639599 restart_obligations_honoured=954
-leg1_nodes_sampled=2000 restricted_at_restart=2000 expired_at_restart=0 expired_resampled=0
-expiring_in_leg2=954 resampled_after_expiry=954 delay_after_expiry_s median=13 max=226
-sampled_before_expiry=0 fresh_nodes_sampled=0 first_sample_after_start=59s
-samples: sent=3398 answered=3235 errors=17 unanswered=146 sample_failures=163 sealed=0 sample_stale=0
-restart_cost: stored in the first 20 min, fresh start=976 leg 2=1286
+reason=resumed restart_obligations_restored=1995 restart_obligations_pending=1044 restart_obligations_refused=639611 restart_obligations_honoured=951
+leg1_nodes_sampled=2000 restricted_at_restart=1995 expired_at_restart=5 expired_resampled=5
+expiring_in_leg2=951 resampled_after_expiry=951 delay_after_expiry_s median=10 max=224
+sampled_before_expiry=0 fresh_nodes_sampled=0 first_sample_after_start=46s
+samples: sent=3452 answered=3316 errors=11 unanswered=125 sample_failures=136 sealed=0 sample_stale=0
+restart_cost: stored in the first 20 min, fresh start=977 leg 2=1288
 
-outcome_log events=45695 fnv64=92bbf6f6e635b95a
-fingerprint=82f641d49e7b71bb
+outcome_log events=45762 fnv64=6b0d33d549de140c
+fingerprint=a5c3e41144fab41b
