@@ -7506,7 +7506,7 @@
         "tags": [
           "settings"
         ],
-        "summary": "Reads a file from `GET /settings/export` and reports what it would\nchange. Keys that aren't settings, read-only ones, secrets and ones an\nenvironment variable sets are listed in `skipped` and left alone.\nUnless `dry_run=true`, the changes are then saved as one batch with\n`PATCH /settings`' checks: all or nothing.",
+        "summary": "Reads a file from `GET /settings/export` and reports what it would\nchange. Keys that aren't settings, read-only ones, secrets, ones an\nenvironment variable sets, and new values for settings the app confirms\nbefore changing are listed in `skipped` and left alone.\nUnless `dry_run=true`, the changes are then saved as one batch with\n`PATCH /settings`' checks: all or nothing.",
         "operationId": "importSettings",
         "parameters": [
           {
@@ -18225,7 +18225,7 @@
           },
           "reason": {
             "type": "string",
-            "description": "`unknown` (no such setting), `read_only`, `secret` (never imported)\nor `set_by_environment`."
+            "description": "`unknown` (no such setting), `read_only`, `secret` (never imported),\n`set_by_environment`, or `confirm_in_app` (a setting the app confirms\nbefore changing, or a folder on disk: change it in the app)."
           }
         }
       },

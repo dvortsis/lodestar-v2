@@ -171,6 +171,9 @@ pub struct Field {
     /// patch leaves them out. A saved item that lacks one keeps lacking it,
     /// and an import never adds one ([`stamp_new_items`]).
     pub new_items_false: &'static [&'static str],
+    /// It names a folder on disk. A settings import never changes it
+    /// (`portable`); it's changed in the app.
+    pub path: bool,
 }
 
 impl Field {
@@ -195,6 +198,7 @@ impl Field {
             secret_keys: &[],
             new_items_false: &[],
             fail_closed: None,
+            path: false,
         }
     }
 
@@ -202,6 +206,13 @@ impl Field {
     /// sealed at rest, never shown, exported or quoted.
     pub const fn holds_secret(&self) -> bool {
         self.secret || !self.secret_keys.is_empty()
+    }
+
+    /// Whether a change to it is confirmed in the app: a `danger` tag other
+    /// than `disruptive` (whose dialog only explains the effect), or a
+    /// folder on disk. A settings import leaves such a field to the app.
+    pub const fn confirmed_in_app(&self) -> bool {
+        self.path || !matches!(self.danger, None | Some(Danger::Disruptive))
     }
 
     pub const fn file(self, path: &'static str) -> Field {
@@ -305,6 +316,11 @@ impl Field {
             danger: Some(danger),
             ..self
         }
+    }
+
+    /// A folder on disk.
+    pub const fn path(self) -> Field {
+        Field { path: true, ..self }
     }
 
     /// A credential: sealed at rest, `writeOnly`, never returned.
