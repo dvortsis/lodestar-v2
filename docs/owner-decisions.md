@@ -990,6 +990,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
      - **Unchanged:** the quality bar, the owner's numbers and security decisions, and §2.100. The owner hears only about what only they can do, or a P1 that lasts past one review.
 
 106. **The Duet builder runs the build; the runner session keeps round 1** (owner, 2026-12-08T17:00:39Z, through the Duet builder's thread: "Take over as builder. Manage 4 build slices."; the runner confirmed it and stood down at 18:40Z).
+     - *The runner session builds again from 2026-12-13 (§2.110).*
      - **The Duet builder is "the runner" for building** wherever §2.102 named the runner session: slot assignments, launches, step-0 rulings, reviews, merges of slice PRs, and runner-state's `pause` and `slots`. It lifts the 2026-12-06 pause for slots 1 to 4 only; slots 5 and 6 stay paused.
      - **The runner session keeps:** round 1 on lodestar-host and the crawler run path; the X-test-vm inbox; the owner desk; the blocker sweep and the unsafe-code guard on `main`, with findings for the builder; its records PRs; and custody of held detail. It sends each held fix session only its own part, by private message, to the session the builder names, and reviews each push of a held branch for hygiene.
      - **Unchanged:** §2.89's night hours, §2.99, §2.100 and the held-findings rule. §2.91's six slots stay the limit; four run.
@@ -1011,6 +1012,11 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
 109. **The night hours for CPU load tests are cancelled** (owner, 2026-12-13, about 06:48Z, relayed to the runner through the owner desk: "I cancelled the no-cpu window going forward. It is no longer needed.").
      - **What ends:** §2.89's night hours (06:00Z–15:00Z, or 05:00Z–14:00Z in its summer-time window). From now on, CPU load tests may start and run at any hour, and the later entries that carry them over (§2.94's night rule for Duet, and the "unchanged" lists of §2.101, §2.102 and §2.106) no longer hold them.
      - **What stays, as the runner reads it:** §2.89's uplink point. The test VM shares the owner's internet connection, so the X-test-vm Aggressive screen still never runs during a measured window on the box (round 1's days, the drills). That rule comes from the shared uplink, not the night hours. Flagged to the owner under §2.19.
+
+110. **The runner session builds again, with four slots** (owner, 2026-12-13, about 16:25Z, in the runner session: "Continue as the orchestrator with up to 4 slots"; as the runner reads it, flagged to the owner under §2.19).
+     - **The runner session is "the runner" for building** wherever §2.106 named the Duet builder: slot assignments, launches, step-0 rulings, reviews, merges of slice PRs, and runner-state's `pause` and `slots`. Slots 1 to 4 run; slots 5 and 6 stay paused.
+     - **It keeps what §2.106 left with it:** round 1 on lodestar-host and the crawler run path, the X-test-vm inbox, the owner desk, the blocker sweep and the unsafe-code guard on `main`, its records PRs, and custody of held detail.
+     - **Unchanged:** §2.99, §2.100, §2.109 and the held-findings rule. §2.91's six slots stay the limit; four run.
 
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.

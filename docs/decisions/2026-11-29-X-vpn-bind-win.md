@@ -2,6 +2,8 @@
 
 Follow-up to X-vpn-bind (`2026-11-28-X-vpn-bind.md`, #1167) and X-vpn-bind-ui (`2026-11-28-X-vpn-bind-ui.md`, #1191). The owner allowed one Windows-only `unsafe` `setsockopt` in `crates/network-policy` (`docs/owner-decisions.md` §2.90, 2026-11-28T17:30Z). This slice adds it and lifts the Windows refusal. It supersedes slice A's "Windows: refused until X-vpn-bind-win" and slice B's Windows refusal at save.
 
+*Corrected by `2026-12-12-X-vpn-weak-host-check.md` (#1425): a socket pinned with `IP_UNICAST_IF` can leave by the default route while Windows' weak-host send or forwarding is on, so that check pauses the crawl in that case (runner records r53).*
+
 ## The `unsafe` block (owner §2.90)
 - **The only `unsafe` in the crate**, in `crates/network-policy/src/iface.rs`, compiled on Windows only:
 
