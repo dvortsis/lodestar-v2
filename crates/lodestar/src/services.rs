@@ -17,7 +17,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Extension;
-use axum::serve::ListenerExt;
 use lodestar_api::dto::events::CrawlerEvent;
 use lodestar_api::events::{EventHub, EventSources, EventsConfig};
 use lodestar_filter::Sealer;
@@ -1035,6 +1034,9 @@ impl Services {
                 let _ = f.resume_requeues(crate::unix_now());
             });
         }
+        // Connections from a trusted proxy aren't held to one address's
+        // limit; the list is read as it is when each one arrives.
+        let auth = api.auth.clone();
         let app = http::router(http, api)
             .layer(Extension(events.clone()))
             .layer(Extension(logs.clone()))
@@ -1052,8 +1054,7 @@ impl Services {
         let app = match guided_api {
             Some(g) => app.layer(Extension(g)),
             None => app,
-        }
-        .into_make_service_with_connect_info::<SocketAddr>();
+        };
         // Open streams never end on their own: closing the hub ends them,
         // and closing the jobs ends open exports, so the graceful
         // shutdown doesn't wait on them.
@@ -1078,20 +1079,21 @@ impl Services {
         });
         // Dead clients' sockets are found in minutes, not the kernel's
         // quarter hour (APIFEAT-06): the API listener only.
-        let listener = listener.tap_io(|tcp| tune_api_socket(tcp, API_SOCKETS));
-        let serve = axum::serve(listener, app)
-            .with_graceful_shutdown(signal)
-            .into_future();
+        let serve = crate::serve::serve(
+            listener,
+            app,
+            crate::serve::LIMITS,
+            move |ip| auth.trusts_proxy(ip),
+            |tcp| tune_api_socket(tcp, API_SOCKETS),
+            signal,
+        );
         // A client holding a download open without reading would keep the
         // graceful shutdown waiting forever, and nothing below would run.
-        // Past the bound its connections are dropped: the tasks axum
-        // spawned for them run on, detached, until the runtime ends, and
+        // Past the bound its connections are dropped: the tasks spawned
+        // for them run on, detached, until the runtime ends, and
         // hold only the router's state, nothing `shutdown` waits on.
-        let served = bounded(serve, stopping, || kind_now().grace())
-            .await
-            .unwrap_or(Ok(()));
-        // Saved and logged whatever `serve` returned: no error skips the
-        // save or the required `app.stop`.
+        // Serving has no error of its own: a failed accept is retried.
+        bounded(serve, stopping, || kind_now().grace()).await;
         events.close();
         let stopped = handles.shutdown(kind_now()).await;
         // Required, and last: pending fold summaries are written first.
@@ -1099,9 +1101,8 @@ impl Services {
         // on and the exit stays 0 (X-stop-clean-on-save-fail).
         lodestar_log::log_event!(
             crate::logging::events::APP_STOP,
-            clean = matches!(stopped, Ok(Stop::Clean)) && served.is_ok()
+            clean = matches!(stopped, Ok(Stop::Clean))
         );
-        served?;
         stopped.map(|_| ())
     }
 }

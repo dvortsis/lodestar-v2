@@ -22,6 +22,7 @@ mod net_watch;
 mod ops;
 mod percolator;
 mod privdrop;
+mod serve;
 mod services;
 mod settings;
 mod storage;

@@ -322,6 +322,12 @@ impl Auth {
         self.state.read().expect("auth lock").proxy.config.clone()
     }
 
+    /// Whether `ip` is in the trusted-proxy list, whether or not proxy
+    /// auth is on.
+    pub fn trusts_proxy(&self, ip: IpAddr) -> bool {
+        self.state.read().expect("auth lock").proxy.trusts(ip)
+    }
+
     /// Checks, saves and applies new trusted-proxy settings, returning
     /// them in canonical form. It asks for no password: the route does
     /// ([`require_fresh_password`]), and a keep-or-revert timer restoring
