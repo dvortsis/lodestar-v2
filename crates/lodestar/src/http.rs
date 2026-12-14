@@ -75,6 +75,8 @@ pub fn router(state: AppState, api: ApiState) -> Router {
             api.clone(),
             require_session,
         ))
+        // Like every `/api/v1` answer, the refusal included.
+        .layer(axum::middleware::map_response(lodestar_api::not_stored))
         .with_state(state.clone());
     let api = match state.uploads.clone() {
         Some(u) => lodestar_api::router(api).layer(axum::Extension(u)),
@@ -501,5 +503,143 @@ mod tests {
                 "status.html still reads {stale}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod not_stored_tests {
+    use std::net::SocketAddr;
+
+    use axum::body::Body;
+    use axum::extract::ConnectInfo;
+    use axum::http::Request;
+    use lodestar_api::Auth;
+    use lodestar_metainfo::InfoHash;
+    use lodestar_peer_wire::{FailureKind, FetchStats, Fetched};
+    use lodestar_pipeline::{Pipeline, PipelineConfig};
+    use lodestar_sources::{BoxFuture, Fetcher};
+    use lodestar_store::StoreConfig;
+    use tower::ServiceExt;
+
+    use super::*;
+
+    struct NoFetch;
+
+    impl Fetcher for NoFetch {
+        fn fetch(
+            &self,
+            _peer: SocketAddr,
+            _key: InfoHash,
+        ) -> BoxFuture<'static, Result<Fetched, FailureKind>> {
+            Box::pin(async { Err(FailureKind::Unreachable) })
+        }
+    }
+
+    fn request(method: &str, uri: &str, cookie: Option<&str>, body: Body) -> Request<Body> {
+        let mut b = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(c) = cookie {
+            b = b.header(header::COOKIE, c);
+        }
+        let mut req = b.body(body).unwrap();
+        req.extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1))));
+        req
+    }
+
+    /// `/api/status` is kept by no browser or cache, signed in or out.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_status_answer_is_not_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("t.db");
+        let store = Store::open(&db, StoreConfig::default()).unwrap();
+        let pipeline =
+            Pipeline::start_with(PipelineConfig::default(), store, vec![], Arc::new(NoFetch))
+                .await
+                .unwrap();
+        let reader = || {
+            Arc::new(Mutex::new(
+                Store::open_reader(&db, StoreConfig::default()).unwrap(),
+            ))
+        };
+        let auth = Arc::new(Auth::load(&dir.path().join("auth.json"), false).unwrap());
+        let app = router(
+            AppState {
+                monitor: pipeline.monitor(),
+                dht: None,
+                fetch: Arc::new(FetchStats::default()),
+                reader: reader(),
+                search: None,
+                storage: None,
+                filter: None,
+                torrent_cache: None,
+                crawl: None,
+                cluster: None,
+                uploads: None,
+                switches: None,
+            },
+            ApiState {
+                auth: auth.clone(),
+                index: None,
+                reader: reader(),
+                filters: None,
+                settings: None,
+                ops: None,
+                user_data: None,
+                adult: Default::default(),
+                insights: None,
+                hot: None,
+                events: None,
+            },
+        );
+        let cache = |cookie: Option<String>| {
+            let app = app.clone();
+            async move {
+                let resp = app
+                    .oneshot(request(
+                        "GET",
+                        "/api/status",
+                        cookie.as_deref(),
+                        Body::empty(),
+                    ))
+                    .await
+                    .unwrap();
+                let cache = resp
+                    .headers()
+                    .get(header::CACHE_CONTROL)
+                    .map(|v| v.to_str().unwrap().to_string());
+                (resp.status(), cache)
+            }
+        };
+        let none = Some("no-store".to_string());
+        assert_eq!(cache(None).await, (StatusCode::UNAUTHORIZED, none.clone()));
+        let setup = json!({
+            "token": auth.setup_token().unwrap(),
+            "password": "correct horse battery",
+            "notice_version": lodestar_api::legal::NOTICE_VERSION,
+        });
+        let resp = app
+            .clone()
+            .oneshot(request(
+                "POST",
+                "/api/v1/setup",
+                None,
+                Body::from(setup.to_string()),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let cookie = resp.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        assert_eq!(cache(Some(cookie)).await, (StatusCode::OK, none));
+        drop(app);
+        pipeline.stop().await.unwrap();
     }
 }

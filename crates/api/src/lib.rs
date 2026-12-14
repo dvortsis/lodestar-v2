@@ -107,8 +107,8 @@ pub struct ApiState {
     pub insights: Option<Arc<dyn insights::InsightsSource>>,
 }
 
-/// The `/api/v1` routes. The server must be run with
-/// `into_make_service_with_connect_info`.
+/// The `/api/v1` routes. The server must give each request its peer's
+/// `ConnectInfo<SocketAddr>`.
 pub fn router(state: ApiState) -> Router {
     Router::new()
         // Add a module, add one line.
@@ -149,5 +149,17 @@ pub fn router(state: ApiState) -> Router {
         .method_not_allowed_fallback(error::wrong_method)
         .fallback(error::no_route)
         .layer(axum::middleware::from_fn(request_log::log))
+        // Outermost, so error and refusal answers get it too.
+        .layer(axum::middleware::map_response(not_stored))
         .with_state(state)
+}
+
+/// API answers aren't kept by the browser or a cache between it and the
+/// server: `Cache-Control: no-store`, unless the handler chose its own
+/// (the alerts feed, which feed readers poll).
+pub async fn not_stored(mut resp: axum::response::Response) -> axum::response::Response {
+    resp.headers_mut()
+        .entry(axum::http::header::CACHE_CONTROL)
+        .or_insert(axum::http::HeaderValue::from_static("no-store"));
+    resp
 }

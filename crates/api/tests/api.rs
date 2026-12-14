@@ -235,6 +235,44 @@ async fn auth_status_is_never_cached() {
     assert_eq!(cache(Some(cookie)).await.as_deref(), Some("no-store"));
 }
 
+/// Every API answer tells the browser and any cache on the way not to
+/// keep it, signed in or out, refusals and unknown routes included.
+#[tokio::test]
+async fn api_answers_are_not_stored() {
+    let f = fixture();
+    let cache = |uri: String, cookie: Option<String>| {
+        let app = f.app.clone();
+        async move {
+            let resp = app.oneshot(get(&uri, cookie.as_deref())).await.unwrap();
+            let cache = resp
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .map(|v| v.to_str().unwrap().to_string());
+            (resp.status(), cache)
+        }
+    };
+    let none = Some("no-store".to_string());
+    for uri in [
+        "/api/v1/search?q=dark",
+        "/api/v1/facets",
+        "/api/v1/no-such-route",
+    ] {
+        let (status, cache) = cache(uri.to_string(), None).await;
+        assert!(status.is_client_error(), "{uri}: {status}");
+        assert_eq!(cache, none, "{uri}");
+    }
+    let cookie = logged_in(&f).await;
+    for uri in [
+        "/api/v1/search?q=dark".to_string(),
+        "/api/v1/facets".to_string(),
+        format!("/api/v1/torrents/{}", f.hashes[0]),
+    ] {
+        let (status, cache) = cache(uri.clone(), Some(cookie.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert_eq!(cache, none, "{uri}");
+    }
+}
+
 #[tokio::test]
 async fn setup_login_and_protection() {
     let f = fixture();
