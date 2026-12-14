@@ -37,7 +37,7 @@ fn a_feed_built_from_a_notification_has_only_shareable_items() {
     ];
     let xml = render(&channel(), &items_from_notification(&n)).unwrap();
     assert_eq!(xml.matches("<item>").count(), 1);
-    assert!(xml.contains("Public.&lt;b&gt;One&lt;/b&gt; &amp; co"));
+    assert!(xml.contains("Public.\u{2039}b\u{203A}One\u{2039}/b\u{203A} &amp; co"));
     assert!(xml.contains(&format!(
         "<guid isPermaLink=\"false\">{}</guid>",
         "a".repeat(40)
@@ -67,13 +67,50 @@ fn markup_in_every_field_is_escaped() {
     assert!(!xml.contains("<script"), "{xml}");
     assert!(!xml.contains("javascript:"));
     assert!(!xml.contains("<!--"));
-    // Title (channel and item), guid and channel link-free fields escape once;
-    // descriptions twice, for readers that decode them as HTML.
-    assert_eq!(xml.matches("&lt;/title&gt;&lt;script&gt;").count(), 3);
+    // The guid escapes once; descriptions twice, for readers that decode
+    // them as HTML; titles (channel and item) carry look-alikes instead.
+    assert_eq!(xml.matches("&lt;/title&gt;&lt;script&gt;").count(), 1);
+    assert_eq!(
+        xml.matches("\u{2039}/title\u{203A}\u{2039}script\u{203A}")
+            .count(),
+        2
+    );
     assert_eq!(
         xml.matches("&amp;lt;/title&amp;gt;&amp;lt;script&amp;gt;")
             .count(),
         2
+    );
+}
+
+#[test]
+fn titles_carry_no_markup_characters() {
+    let c = RssChannel {
+        title: "<b>alert</b>".into(),
+        ..channel()
+    };
+    let item = RssItem {
+        title: "Movie <i>x</i> & y".into(),
+        link: None,
+        guid: "g".into(),
+        published: 0,
+        description: String::new(),
+        private_source: false,
+        magnet: None,
+    };
+    let xml = render(&c, &[item]).unwrap();
+    let titles: Vec<&str> = xml
+        .match_indices("<title>")
+        .map(|(at, _)| {
+            let from = at + "<title>".len();
+            &xml[from..from + xml[from..].find("</title>").unwrap()]
+        })
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            "\u{2039}b\u{203A}alert\u{2039}/b\u{203A}",
+            "Movie \u{2039}i\u{203A}x\u{2039}/i\u{203A} &amp; y"
+        ]
     );
 }
 
