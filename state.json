@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-14T21:12:28Z",
+    "updated": "2026-12-14T21:18:07Z",
     "items": [
       {
         "slot": 1,
@@ -11960,7 +11960,7 @@
       },
       {
         "slot": 4,
-        "slice": "X-sec-integ-retarget",
+        "slice": "X-sec-S7-15",
         "role": "slice",
         "agent": "session_01MMjhnA4zabAujxjGEBdeGX",
         "doing": "Step 0",
