@@ -1242,7 +1242,7 @@ placement:
   - X-wk-gate-harness-dedupe
   - X-nofile-raise
   - X-prepush-quiet
-  - X-sec-integ-retarget
+  - X-sec-S7-15
   - X-apisec01-fix
   - X-allowed-hosts-ui
   - X-sources-confirm-polish
