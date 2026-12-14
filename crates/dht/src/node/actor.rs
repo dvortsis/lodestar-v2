@@ -114,7 +114,7 @@ const NODES_PER_REPLY: usize = 16;
 const SAMPLES_PER_REPLY: usize = 100;
 /// The most peers one `get_peers` reply lists.
 const VALUES_PER_REPLY: usize = 16;
-/// Infohashes from samples one block's (/24, IPv6 /64) nodes answer that
+/// Infohashes from samples one block's (/24, IPv6 /48) nodes answer that
 /// may reach the pipeline. Per second, and at once.
 const SAMPLES_PER_NETWORK_RATE: f64 = 1.0;
 const SAMPLES_PER_NETWORK_BURST: f64 = 400.0;
@@ -5612,6 +5612,19 @@ mod tests {
                 "interval {interval}"
             );
         }
+    }
+
+    /// One public block's share of sample hashes: its burst, then one a
+    /// second.
+    #[test]
+    fn a_blocks_sample_share_is_one_per_second() {
+        let mut b = sample_sources();
+        let ip: IpAddr = "203.0.113.9".parse().unwrap();
+        let t0 = Instant::now();
+        let burst = (0..1000).take_while(|_| b.try_take_from(ip, t0)).count();
+        assert_eq!(burst, 400);
+        let t1 = t0 + Duration::from_secs(10);
+        assert_eq!((0..100).filter(|_| b.try_take_from(ip, t1)).count(), 10);
     }
 
     /// New sample hashes from all blocks share one budget; a hash already

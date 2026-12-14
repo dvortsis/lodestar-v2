@@ -137,6 +137,9 @@ pub(crate) struct Lookup {
     /// The most nodes taken from one reply, and the most live candidates
     /// one source keeps: [`K`] ([`Lookup::absorb`]).
     per_source: usize,
+    /// Candidates each source has listed over the lookup's life, failed
+    /// ones included: at most twice [`Lookup::per_source`].
+    listed: Vec<(Network, usize)>,
 }
 
 impl Lookup {
@@ -158,6 +161,7 @@ impl Lookup {
             sent: 0,
             started: Instant::now(),
             per_source: if limits_lifted() { usize::MAX } else { K },
+            listed: Vec::new(),
         }
     }
 
@@ -170,7 +174,8 @@ impl Lookup {
     }
 
     /// [`Lookup::add`] for a node a reply from source `via` listed. One
-    /// source keeps at most [`K`] live candidates in the lookup.
+    /// source keeps at most [`K`] live candidates in the lookup, and lists
+    /// at most 2[`K`] over the lookup's life.
     fn add_via(&mut self, info: NodeInfo, via: Option<Network>) {
         let key = prefix_key(info.addr.ip());
         if self.candidates.iter().any(|c| {
@@ -191,10 +196,19 @@ impl Lookup {
         {
             return;
         }
+        let listed = via.and_then(|v| self.listed.iter().position(|(n, _)| *n == v));
+        if listed.is_some_and(|i| self.listed[i].1 >= self.per_source.saturating_mul(2)) {
+            return;
+        }
         let distance = info.id.distance(&self.target);
         let pos = self.candidates.partition_point(|c| c.distance < distance);
         if pos >= CAP {
             return;
+        }
+        match (listed, via) {
+            (Some(i), _) => self.listed[i].1 += 1,
+            (None, Some(v)) => self.listed.push((v, 1)),
+            (None, None) => {}
         }
         self.candidates.insert(
             pos,
@@ -1153,6 +1167,29 @@ mod tests {
         // A failed candidate gives its source's place up.
         l.absorb(responder(3), std::iter::once(public(0xF0)), &[]);
         assert!(l.candidates.iter().any(|c| c.info.id == NodeId([0xF0; 20])));
+    }
+
+    #[test]
+    fn one_source_lists_a_bounded_number_of_candidates_over_a_lookup() {
+        let mut l = Lookup::new(NodeId([0; 20]), 0);
+        let mut queried = 0;
+        // Hosts of one source answer round after round; what they list
+        // doesn't answer.
+        for round in 0..6u8 {
+            let listed = (1..=K as u8).map(|b| public(round * K as u8 + b));
+            l.absorb(responder(round + 1), listed, &[]);
+            loop {
+                let next = l.next();
+                if next.is_empty() {
+                    break;
+                }
+                for c in next {
+                    queried += 1;
+                    l.on_failure(&c.id);
+                }
+            }
+        }
+        assert!(queried <= 2 * K, "{queried} from one source");
     }
 
     #[test]
