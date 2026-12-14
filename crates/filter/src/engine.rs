@@ -606,7 +606,14 @@ impl Engine {
         if self.class_rules.is_empty() {
             return None;
         }
-        self.class_rules.decide(&Doc::new(item, facts))
+        let doc = Doc::new(item, facts);
+        // Every judgment holds a torrent too large to judge (CS-0a)
+        // whatever its class, before any rule reads its text, so no rule
+        // reads it here either.
+        if doc.too_large() {
+            return None;
+        }
+        self.class_rules.decide(&doc)
     }
 
     /// [`Engine::judge`] plus your classification rules (§20.9), sharing
@@ -1058,7 +1065,9 @@ impl Engine {
         for (o, p) in self.overrides.prepared() {
             if o.expires_at.is_some_and(|t| clock.reached(t))
                 || !rules::override_matches(o, p, item, doc, reading)
-                || o.scope.as_ref().is_some_and(|q| !doc.matches(q, &[]))
+                || o.scope
+                    .as_ref()
+                    .is_some_and(|q| !doc.matches_within(q, &[]))
             {
                 continue;
             }
@@ -1291,8 +1300,8 @@ impl Engine {
         // neutralized word absent (`-"amber beacon"`) releases nothing
         // more than it did.
         if self.allow.iter().any(|a| {
-            doc.matches(&a.query, neutral_words)
-                && (neutral_words.is_empty() || doc.matches(&a.query, &[]))
+            doc.matches_within(&a.query, neutral_words)
+                && (neutral_words.is_empty() || doc.matches_within(&a.query, &[]))
         }) {
             return settle(rec, None, shadow);
         }
@@ -1546,7 +1555,7 @@ impl Engine {
         let applied = match self.pack_overrides.effect(r) {
             None => applied,
             Some(e) => overrides::apply(e, applied, !pv.state(r).unaccepted.is_empty(), |u| {
-                doc.matches(u, &[])
+                doc.matches_within(u, &[])
             }),
         };
         applied.map(|action| Decision {
@@ -2142,6 +2151,167 @@ mod tests {
                 // A change after the first judgment is honoured.
                 e.overrides.extend(more.iter().cloned());
                 e.overrides.retain(|o| o.id % 3 != 0);
+            }
+        }
+    }
+
+    /// The engine's core with stand-in terms (`rolea` a child role,
+    /// `lexa` a sexual term, as in `tests/judged_whole.rs`).
+    fn stand_in_engine(class: &[(&str, bool)]) -> Engine {
+        let lists = Lists {
+            sexual: TermSet::of(&["lexa"]),
+            child_roles: TermSet::of(&["rolea"]),
+            codes: TermSet::of(&["codex"]),
+        };
+        let mut e = Engine::new(Core::new(lists, CsList::default(), Switches::default()));
+        e.class_rules = ClassRules::new(
+            class
+                .iter()
+                .enumerate()
+                .map(|(n, &(q, adult))| crate::ClassRule {
+                    id: n as u32 + 1,
+                    query: lodestar_search::parse(q).unwrap(),
+                    adult,
+                })
+                .collect(),
+        );
+        e
+    }
+
+    /// A torrent the core holds as too large to judge.
+    fn past_budget_files() -> Vec<FileInfo> {
+        let long = "plain words ".repeat(400);
+        (0..1_000)
+            .map(|i| FileInfo::new(vec![format!("d{i}"), long.clone()], 1))
+            .collect()
+    }
+
+    fn facts_for<'a>(
+        class: &'a lodestar_classify::Classification,
+        files: &[FileInfo],
+    ) -> Facts<'a> {
+        Facts {
+            class,
+            size: files.iter().map(|f| f.size).sum(),
+            piece_len: 1 << 20,
+            flags: 0,
+            discovered_at: 1_000_000,
+            now: 1_000_000,
+        }
+    }
+
+    /// Classification rules don't read a torrent too large to judge: they
+    /// say nothing, and the work stays within the core's own read.
+    #[test]
+    fn class_rules_skip_a_torrent_too_large_to_judge() {
+        let files = past_budget_files();
+        let it = Item {
+            hashes: &[[5; 20]],
+            name: "kalo",
+            files: &files,
+            content_type: ContentType::Other,
+        };
+        for rules in [
+            &[("kalo", true)][..],
+            &[("kalo", false)],
+            &[("-zzzz", true)],
+            &[("path:zzzz", false), ("-zzzz", true)],
+        ] {
+            let e = stand_in_engine(rules);
+            assert!(Doc::new(&it, None).too_large());
+            assert!(crate::core::too_large(&it));
+            let (said, work) = crate::work::counted(|| e.class_correction(&it, None));
+            assert_eq!(said, None, "{rules:?}");
+            assert!(work <= 1_000, "{rules:?}: {work}");
+        }
+    }
+
+    /// A query matches nothing in a torrent too large to judge, a negated
+    /// one included, and doesn't read its text.
+    #[test]
+    fn a_query_reads_no_torrent_too_large_to_judge() {
+        let files = past_budget_files();
+        let it = Item {
+            hashes: &[[5; 20]],
+            name: "kalo",
+            files: &files,
+            content_type: ContentType::Other,
+        };
+        for q in ["kalo", "-zzzz", "path:zzzz", "-path:zzzz", "name:kalo"] {
+            let node = lodestar_search::parse(q).unwrap();
+            let doc = Doc::new(&it, None);
+            let (m, work) = crate::work::counted(|| doc.matches(&node, &[]));
+            assert!(!m, "{q}");
+            assert!(work <= 1_000, "{q}: {work}");
+        }
+    }
+
+    /// A torrent with a core term and text past the budget is held as too
+    /// large to judge on every judgment, whatever the classification rules
+    /// say; without that text the core's own rule holds it.
+    #[test]
+    fn a_core_term_past_the_budget_is_held() {
+        let e = stand_in_engine(&[("rolea", false), ("-zzzz", false)]);
+        let name = "rolea lexa";
+        let padded = past_budget_files();
+        let plain = vec![FileInfo::new(vec!["rolea lexa.mkv".into()], 1 << 30)];
+        for (files, too_large) in [(&padded, true), (&plain, false)] {
+            let class = lodestar_classify::classify(name, files);
+            let facts = facts_for(&class, files);
+            let it = Item {
+                hashes: &[[6; 20]],
+                name,
+                files,
+                content_type: class.content_type,
+            };
+            // The engine's check and the core's agree.
+            assert_eq!(Doc::new(&it, None).too_large(), too_large);
+            assert_eq!(crate::core::too_large(&it), too_large);
+            let verdicts = [
+                e.judge(&it, Some(&facts), facts.now),
+                e.judge_classified(&it, Some(&facts), facts.now).0,
+                e.judge_at_commit(&it, &facts, facts.now, AtCommit::default(), false),
+                e.judge_at_commit(&it, &facts, facts.now, AtCommit::default(), true),
+            ];
+            for v in verdicts {
+                let d = v.decision.expect("held");
+                let RuleRef::Core(rule) = d.rule else {
+                    panic!("{:?}", d.rule)
+                };
+                assert_eq!(rule == CoreRule::Cs0a, too_large, "{rule:?}");
+                assert!(
+                    d.action >= Action::Quarantine || !too_large,
+                    "{:?}",
+                    d.action
+                );
+            }
+        }
+    }
+
+    proptest! {
+        /// Within the budget, classification rules and queries read the
+        /// torrent's text.
+        #[test]
+        fn within_the_budget_rules_read_the_torrent(
+            name in "[a-z ]{0,12}",
+            paths in proptest::collection::vec("[a-z]{1,6}(/[a-z ]{1,8}){0,2}", 0..6),
+            rules in proptest::collection::vec((0usize..6, any::<bool>()), 0..4),
+        ) {
+            const QUERIES: [&str; 6] = ["a", "-b", "path:c", "name:de*", "\"a b\"", "file:(e)"];
+            let files: Vec<FileInfo> = paths
+                .iter()
+                .map(|p| FileInfo::new(p.split('/').map(str::to_owned).collect(), 1))
+                .collect();
+            let it = Item { hashes: &[[7; 20]], name: &name, files: &files, content_type: ContentType::Other };
+            let class: Vec<(&str, bool)> = rules.iter().map(|&(q, a)| (QUERIES[q], a)).collect();
+            let e = stand_in_engine(&class);
+            let doc = Doc::new(&it, None);
+            prop_assert!(!doc.too_large());
+            prop_assert!(!crate::core::too_large(&it));
+            prop_assert_eq!(e.class_correction(&it, None), e.class_rules.decide(&doc));
+            for q in QUERIES {
+                let node = lodestar_search::parse(q).unwrap();
+                prop_assert_eq!(doc.matches(&node, &[]), doc.matches_within(&node, &[]), "{}", q);
             }
         }
     }

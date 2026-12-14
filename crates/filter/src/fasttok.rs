@@ -115,6 +115,12 @@ impl Text {
 
 /// The tokens [`tokenize`] produces for `text`.
 pub(crate) fn tokens(text: &str) -> Text {
+    let out = tokens_of(text);
+    crate::work::tick(out.toks.len());
+    out
+}
+
+fn tokens_of(text: &str) -> Text {
     let mut out = Text::default();
     if !text.is_ascii() {
         for t in tokenize(text) {
