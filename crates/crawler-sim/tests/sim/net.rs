@@ -206,7 +206,10 @@ impl Net {
                 let bep51 = alive && rng.chance(cfg.bep51_permille);
                 let held = if bep51 && !catalogue.is_empty() {
                     (0..cfg.held_per_node)
-                        .map(|_| rng.below(catalogue.len() as u64) as u32)
+                        .map(|_| {
+                            u32::try_from(rng.below(catalogue.len() as u64))
+                                .expect("a catalogue under 2³² hashes")
+                        })
                         .collect()
                 } else {
                     Vec::new()
@@ -702,15 +705,15 @@ mod tests {
         let pos = n.rank(&target);
         let near = pos.min(n.nodes.len() - 1);
         let far = (pos + n.nodes.len() / 2) % n.nodes.len();
-        let live = |r: &[NodeInfo]| r.iter().filter(|x| n.by_addr.contains_key(&x.addr)).count();
+        let in_net = |r: &[NodeInfo]| r.iter().filter(|x| n.by_addr.contains_key(&x.addr)).count();
         let off = n.closer(&target, near);
         assert_eq!(off.len(), K);
-        assert_eq!(live(&off), K, "off: live nodes only");
+        assert_eq!(in_net(&off), K, "off: no stale contacts");
         n.cfg.stale_permille = 1_750;
         let reply = n.closer(&target, near);
         assert_eq!(reply, n.closer(&target, near), "fixed per node");
         assert_eq!(reply.len(), K, "at most K");
-        assert!(live(&reply) < K, "stale contacts displace live nodes");
+        assert!(in_net(&reply) < K, "stale contacts displace live nodes");
         let dist: Vec<_> = reply.iter().map(|x| xor(&x.id.0, &target)).collect();
         assert!(dist.is_sorted(), "closest first");
         let lo = pos.saturating_sub(WINDOW);
@@ -725,7 +728,7 @@ mod tests {
             }
         }
         assert!(far.abs_diff(pos) > WINDOW);
-        assert_eq!(live(&n.closer(&target, far)), K, "far replies list none");
+        assert_eq!(in_net(&n.closer(&target, far)), K, "far replies list none");
     }
 
     /// With every table whole, every responder near a target lists the
@@ -781,11 +784,13 @@ mod tests {
     #[tokio::test]
     async fn holders_list_nodes_with_values_when_asked() {
         let mut n = net();
-        let (hash, i) = n
-            .swarms
-            .keys()
-            .find_map(|h| n.closest(&h.0).first().map(|&i| (*h, i)))
+        // Catalogue order, not the swarms map's: the same pick every run.
+        let hash = *n
+            .catalogue
+            .iter()
+            .find(|h| n.swarms.contains_key(*h))
             .expect("a live hash");
+        let i = n.closest(&hash.0)[0];
         let ask = |n: &mut Net| {
             let reply = n.answer(
                 i,

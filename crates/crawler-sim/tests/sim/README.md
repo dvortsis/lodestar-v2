@@ -155,7 +155,8 @@ removed the testing-only lift that `live-lookup` used before).
   the target's neighbourhood with 15% (`near_known_permille`), fixed per
   responder. Each closer responder lists contacts the lookup hasn't met,
   so most lookups run to the 25 s deadline, as live. With whole tables
-  every responder lists the same K, and lookups end in about 13 s.
+  every responder lists the same K: on the 5,000-node network used
+  during calibration, `W` was then 13.1 s.
 - **A full sampler table:** 40,000 nodes and a sampler table bound of
   20,000 (`Scenario::sampler_capacity`, the `testing::SamplerCapacity`
   seam). CR-0 ran at its 200,000 bound for 90% of the baseline, with far

@@ -1182,9 +1182,7 @@ fn soft_timeout_runs_deterministically() {
     assert!(a.dht.soft_timeouts > 0, "queries went soft");
     assert!(a.dht.soft_timeout_late > 0, "the 3 s replies answered late");
     assert!(a.dht.soft_timeout_late <= a.dht.soft_timeouts);
-    let off = simulate(&Scenario {
-        ..scenario::live_lookup()
-    });
+    let off = simulate(&scenario::live_lookup());
     assert_eq!((off.dht.soft_timeouts, off.dht.soft_timeout_late), (0, 0));
 }
 
