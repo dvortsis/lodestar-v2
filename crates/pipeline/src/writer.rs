@@ -188,7 +188,9 @@ impl WriteFailures {
 }
 
 pub(crate) struct WriterIo {
-    pub results: mpsc::Receiver<Results>,
+    /// Prepared results, byte-capped ([`crate::stages::RESULTS_BYTES`]):
+    /// each one's bytes stay counted until the batch it's in is committed.
+    pub results: crate::stages::ByteReceiver<Results>,
     pub touches: mpsc::Receiver<Discovery>,
     /// Periodic snapshots of the fetch queue, to persist.
     pub queues: mpsc::Receiver<Vec<QueuedKey>>,
@@ -721,9 +723,15 @@ impl Writer {
                 }
                 first = io.results.recv(), if open => {
                     let Some(first) = first else { break };
-                    let batch =
+                    // Gathers for at most `batch_wait`, so a batch the
+                    // budget keeps short is committed, never waited on.
+                    let held =
                         collect(first, &mut io.results, self.cfg.batch_max, self.cfg.batch_wait).await;
+                    let (batch, charges): (Vec<Results>, Vec<_>) =
+                        held.into_iter().map(crate::stages::Held::into_parts).unzip();
                     self.commit(batch, Vec::new(), Vec::new(), Vec::new(), &io.retry).await;
+                    // Their bytes stay counted until they're written.
+                    drop(charges);
                 }
                 Some(first) = io.touches.recv(), if open => {
                     let mut touches = vec![first];
@@ -5442,7 +5450,7 @@ mod tests {
         w.candidates.done = true;
         w.backfill().await;
         assert!(!w.backfill_ready());
-        let (results_tx, results) = mpsc::channel(1);
+        let (results_tx, results) = crate::stages::byte_queue(crate::stages::RESULTS_BYTES, 1);
         let (touches_tx, touches) = mpsc::channel(1);
         let (queues_tx, queues) = mpsc::channel(1);
         let (swarm_tx, swarm) = mpsc::channel(1);
@@ -5476,7 +5484,7 @@ mod tests {
     async fn a_stop_names_its_failed_saves_and_records_no_stop_event() {
         use lodestar_store::QueuedKey;
         async fn stop(w: Writer, queue: Vec<QueuedKey>) -> Stopped {
-            let (results_tx, results) = mpsc::channel(1);
+            let (results_tx, results) = crate::stages::byte_queue(crate::stages::RESULTS_BYTES, 1);
             let (touches_tx, touches) = mpsc::channel(1);
             let (queues_tx, queues) = mpsc::channel(1);
             let (swarm_tx, swarm) = mpsc::channel(1);
@@ -5966,7 +5974,7 @@ mod tests {
             });
             w.sweep = unverified::Sweep::default();
             let stats = w.stats.clone();
-            let (results_tx, results) = mpsc::channel(1);
+            let (results_tx, results) = crate::stages::byte_queue(crate::stages::RESULTS_BYTES, 1);
             let (touches_tx, touches) = mpsc::channel(1);
             let (queues_tx, queues) = mpsc::channel(1);
             let (swarm_tx, swarm) = mpsc::channel(1);
@@ -6260,7 +6268,7 @@ mod tests {
             let coordinator = Arc::new(Coordinator::new(1, 600, funnel));
             let (store, _) = with_item([0x11; 20]);
             let w = writer(store, coordinator, Arc::new(GateStats::new(0)));
-            let (results_tx, results) = mpsc::channel(1);
+            let (results_tx, results) = crate::stages::byte_queue(crate::stages::RESULTS_BYTES, 1);
             let (touches_tx, touches) = mpsc::channel(1);
             let (queues_tx, queues) = mpsc::channel(1);
             let (swarm_tx, swarm) = mpsc::channel(1);
@@ -8949,7 +8957,7 @@ mod tests {
         }
 
         struct Io {
-            results: mpsc::Sender<Results>,
+            results: crate::stages::ByteSender<Results>,
             touches: mpsc::Sender<Discovery>,
             queues: mpsc::Sender<Vec<QueuedKey>>,
             swarm: mpsc::Sender<Vec<SwarmUpdate>>,
@@ -8960,9 +8968,14 @@ mod tests {
         }
 
         /// Runs `w`, its results on a channel of `capacity`.
-        fn run(mut w: Writer, capacity: usize) -> Io {
+        fn run(w: Writer, capacity: usize) -> Io {
+            run_within(w, capacity, crate::stages::RESULTS_BYTES)
+        }
+
+        /// [`run`] with a results budget of `bytes`.
+        fn run_within(mut w: Writer, capacity: usize, bytes: usize) -> Io {
             w.cfg.flush_every = Duration::from_millis(20);
-            let (results_tx, results) = mpsc::channel(capacity);
+            let (results_tx, results) = crate::stages::byte_queue(bytes, capacity);
             let (touches_tx, touches) = mpsc::channel(1);
             let (queues_tx, queues) = mpsc::channel(1);
             let (swarm_tx, swarm) = mpsc::channel(1);
@@ -9002,6 +9015,49 @@ mod tests {
             }
         }
 
+        /// With a results budget smaller than a full batch, the writer still
+        /// commits what it holds instead of waiting to fill the batch: every
+        /// result is stored, the producer never stays blocked, and the
+        /// budget is all given back.
+        #[tokio::test]
+        async fn every_result_commits_within_a_small_budget() {
+            use crate::stages::Weigh;
+            let (w, c, _gate, _retry) = parts();
+            let stats = w.stats.clone();
+            let one = leased(&c, results_named("Budget Film 0")).weigh();
+            let io = run_within(w, 64, one * 3);
+            let results = io.results.clone();
+            let mut sent = Vec::new();
+            for i in 1..=20 {
+                sent.push(leased(&c, results_named(&format!("Budget Film {i}"))));
+            }
+            let producer = tokio::spawn(async move {
+                for r in sent {
+                    results.send(r).await.unwrap();
+                }
+            });
+            until("all twenty stored", Duration::from_secs(30), || {
+                stats.stored.load(Ordering::Relaxed) == 20
+            })
+            .await;
+            tokio::time::timeout(Duration::from_secs(10), producer)
+                .await
+                .expect("the producer finished")
+                .unwrap();
+            until("the budget given back", Duration::from_secs(10), || {
+                io.results.queued_bytes() == 0
+            })
+            .await;
+            io.stop.send(true).unwrap();
+            drop((io.results, io.touches, io.queues, io.swarm, io.claims));
+            io.finish.send(Vec::new()).unwrap();
+            let stopped = tokio::time::timeout(Duration::from_secs(10), io.run)
+                .await
+                .expect("the stop ends")
+                .unwrap();
+            assert!(stopped.failed.is_empty(), "{:?}", stopped.failed);
+        }
+
         /// While a batch waits to be written again, the writer reads no new
         /// results: their channel stays full, so the fetch pool upstream
         /// starts no fetch. Once the write lands, it reads them again.
@@ -9026,7 +9082,11 @@ mod tests {
                 stats.errors.load(Ordering::Relaxed) >= 2
             })
             .await;
-            assert_eq!(io.results.capacity(), 0, "nothing more was read");
+            assert_eq!(
+                io.results.len(),
+                io.results.max_len(),
+                "nothing more was read"
+            );
             assert_eq!(stats.stored.load(Ordering::Relaxed), 0);
             on.store(false, Ordering::SeqCst);
             until("all three stored", Duration::from_secs(30), || {
@@ -9080,7 +9140,11 @@ mod tests {
             for _ in 0..10 {
                 tokio::task::yield_now().await;
             }
-            assert_eq!(io.results.capacity(), 0, "the results channel is full");
+            assert_eq!(
+                io.results.len(),
+                io.results.max_len(),
+                "the results channel is full"
+            );
             assert_eq!(io.swarm.capacity(), 0, "the scrape channel is full");
             assert!(
                 !blocked.is_finished() && !scrapes.is_finished(),

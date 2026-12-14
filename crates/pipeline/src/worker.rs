@@ -13,7 +13,7 @@
 //!   content filter (§20.4) into [`Results`], so the writer only commits.
 
 use std::borrow::Borrow;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -31,7 +31,7 @@ use tokio::time::{Instant, timeout_at};
 
 use crate::gate::{Excluded, GateStats};
 use crate::parse::{Parses, Refused};
-use crate::stages::{Inbox, Outbox, Reports};
+use crate::stages::{Charge, Closed, Inbox, Outbox, Reports};
 use crate::unix_now;
 use crate::writer::WriterStats;
 
@@ -487,98 +487,155 @@ impl PrepareStage {
     /// Runs until the pool's output closes. Waiting on `out` passes the
     /// writer's (or the link's) backpressure on to the pool. An item from
     /// a byte-capped queue keeps its bytes until its result is sent.
+    ///
+    /// Each result is charged to `out`'s byte budget as soon as it's
+    /// prepared: a batch stops preparing when the budget has no room,
+    /// sends what it has, and waits for room for the one prepared since,
+    /// so the results this stage holds are within the budget but for that
+    /// one.
     pub async fn run<I, O>(mut self, mut fetched: I, out: O)
     where
         I: Inbox,
         I::Item: Borrow<FetchedKey>,
         O: Outbox<Results>,
     {
+        let out = Arc::new(out);
         while let Some(first) = fetched.recv().await {
-            let batch = collect(first, &mut fetched, self.batch_max, self.batch_wait).await;
-            let preparer = self.preparer;
-            let engine = self.filter.current();
-            let adult = self.adult;
-            let parses = self.parses.clone();
-            let (preparer, done) = tokio::task::spawn_blocking(move || {
-                let mut preparer = preparer;
-                let done: Vec<_> = batch
-                    .into_iter()
-                    .map(|item| {
+            let mut pending: VecDeque<I::Item> =
+                collect(first, &mut fetched, self.batch_max, self.batch_wait)
+                    .await
+                    .into();
+            while !pending.is_empty() {
+                let preparer = self.preparer;
+                let engine = self.filter.current();
+                let adult = self.adult;
+                let parses = self.parses.clone();
+                let budget = Arc::clone(&out);
+                let (preparer, done, waiting, rest) = tokio::task::spawn_blocking(move || {
+                    let mut preparer = preparer;
+                    let mut done = Vec::new();
+                    let mut waiting = None;
+                    while let Some(item) = pending.pop_front() {
                         let fk: &FetchedKey = item.borrow();
                         let source_adult = adult.any(fk.sources);
-                        let r = prepare_one(&mut preparer, &engine, &parses, fk, source_adult);
-                        (item, r)
-                    })
-                    .collect();
-                (preparer, done)
-            })
-            .await
-            .expect("prepare task");
-            self.preparer = preparer;
-            for (item, result) in done {
-                let fk: &FetchedKey = item.borrow();
-                // A result carries its lease out (in one step, so the
-                // worker's own claim meanwhile is known for what it is);
-                // a loss ends it here.
-                let token = if result.is_ok() {
-                    self.leases.send_out(&fk.key)
-                } else {
-                    self.leases.take(&fk.key)
-                };
-                let Some(token) = token else {
-                    lodestar_log::log_event!(
-                        crate::log_events::LEASE_MISSING,
-                        key = lodestar_log::Torrent(&fk.key.0),
-                        stage = "fetched"
-                    );
-                    continue;
-                };
-                match result {
-                    Ok(done) => {
-                        let r = Results {
-                            key: fk.key,
-                            token,
-                            worker: self.worker,
-                            torrent: done.torrent,
-                            sources: fk.sources,
-                            metadata_at: unix_now(),
-                            files: done.files,
-                            class: done.class,
-                            verdict: done.verdict,
-                            version: done.version,
-                            trail: done.trail,
-                            fix: done.fix,
-                            private_source: fk.private_source,
-                            source_adult: done.source_adult,
-                        };
-                        let (key, token) = (r.key, r.token);
-                        let sent = out.send(r).await;
-                        drop(item);
-                        if sent.is_err() {
-                            // Never sent: nothing will finish it.
-                            self.leases.done(&key, token);
-                            return;
+                        match prepare_one(&mut preparer, &engine, &parses, fk, source_adult) {
+                            Ok(d) => {
+                                let n = d.weigh();
+                                match budget.try_charge(n) {
+                                    Ok(Some(charge)) => done.push((item, Ok((d, charge, n)))),
+                                    // No room: send what's charged first.
+                                    Ok(None) => {
+                                        waiting = Some((item, d, n));
+                                        break;
+                                    }
+                                    // Closed: the send below fails and ends the stage.
+                                    Err(Closed) => {
+                                        done.push((item, Ok((d, Charge::none(), n))));
+                                    }
+                                }
+                            }
+                            Err(loss) => done.push((item, Err(loss))),
                         }
                     }
-                    // Too large to read here: a funnel loss as a fetch's
-                    // oversize is, which a remote worker's coordinator hands
-                    // back to the main node.
-                    Err(Loss::Oversize) => {
-                        self.reports.lost(&fk.key, token, Loss::Oversize);
+                    (preparer, done, waiting, pending)
+                })
+                .await
+                .expect("prepare task");
+                self.preparer = preparer;
+                pending = rest;
+                for (item, result) in done {
+                    if !self.deliver(&*out, item, result).await {
+                        return;
                     }
-                    Err(loss) => {
-                        let (counter, excluded) = match loss {
-                            Loss::Blocked => (&self.stats.blocked, Excluded::Filtered),
-                            _ => (&self.stats.invalid, Excluded::InvalidMetainfo),
-                        };
-                        counter.fetch_add(1, Ordering::Relaxed);
-                        if self.reports.lost(&fk.key, token, loss) {
-                            self.gate.exclude(excluded, 1);
-                        }
+                }
+                if let Some((item, d, n)) = waiting {
+                    // This stage's own results can drain meanwhile: the
+                    // wait is for the writer (or the link), never for us.
+                    let result = match out.charge(n).await {
+                        Ok(charge) => Ok((d, charge, n)),
+                        Err(Closed) => Ok((d, Charge::none(), n)),
+                    };
+                    if !self.deliver(&*out, item, result).await {
+                        return;
                     }
                 }
             }
         }
+    }
+
+    /// Sends one prepared result under its charge, or reports its loss.
+    /// False once `out` is closed: the stage ends.
+    async fn deliver<T, O>(
+        &self,
+        out: &O,
+        item: T,
+        result: Result<(Done, Charge, usize), Loss>,
+    ) -> bool
+    where
+        T: Borrow<FetchedKey>,
+        O: Outbox<Results>,
+    {
+        let fk: &FetchedKey = item.borrow();
+        // A result carries its lease out (in one step, so the worker's own
+        // claim meanwhile is known for what it is); a loss ends it here.
+        let token = if result.is_ok() {
+            self.leases.send_out(&fk.key)
+        } else {
+            self.leases.take(&fk.key)
+        };
+        let Some(token) = token else {
+            lodestar_log::log_event!(
+                crate::log_events::LEASE_MISSING,
+                key = lodestar_log::Torrent(&fk.key.0),
+                stage = "fetched"
+            );
+            return true;
+        };
+        match result {
+            Ok((done, charge, n)) => {
+                let r = Results {
+                    key: fk.key,
+                    token,
+                    worker: self.worker,
+                    torrent: done.torrent,
+                    sources: fk.sources,
+                    metadata_at: unix_now(),
+                    files: done.files,
+                    class: done.class,
+                    verdict: done.verdict,
+                    version: done.version,
+                    trail: done.trail,
+                    fix: done.fix,
+                    private_source: fk.private_source,
+                    source_adult: done.source_adult,
+                };
+                let (key, token) = (r.key, r.token);
+                let sent = out.send_charged(r, charge, n).await;
+                drop(item);
+                if sent.is_err() {
+                    // Never sent: nothing will finish it.
+                    self.leases.done(&key, token);
+                    return false;
+                }
+            }
+            // Too large to read here: a funnel loss as a fetch's oversize
+            // is, which a remote worker's coordinator hands back to the
+            // main node.
+            Err(Loss::Oversize) => {
+                self.reports.lost(&fk.key, token, Loss::Oversize);
+            }
+            Err(loss) => {
+                let (counter, excluded) = match loss {
+                    Loss::Blocked => (&self.stats.blocked, Excluded::Filtered),
+                    _ => (&self.stats.invalid, Excluded::InvalidMetainfo),
+                };
+                counter.fetch_add(1, Ordering::Relaxed);
+                if self.reports.lost(&fk.key, token, loss) {
+                    self.gate.exclude(excluded, 1);
+                }
+            }
+        }
+        true
     }
 }
 
@@ -592,6 +649,14 @@ struct Done {
     trail: Trail,
     fix: Option<bool>,
     source_adult: bool,
+}
+
+impl Done {
+    /// What its [`Results`] will weigh ([`crate::stages::Weigh`]).
+    fn weigh(&self) -> usize {
+        size_of::<Results>()
+            + crate::stages::prepared_weight(&self.torrent, &self.files, &self.class, &self.verdict)
+    }
 }
 
 /// Parses, prepares, enriches and judges one fetched info dict. A key in
@@ -1079,6 +1144,152 @@ mod tests {
             .into_iter()
             .collect(),
         ))
+    }
+
+    /// The child half of [`prepared_work_stays_within_its_budget`]: set in
+    /// its environment, it runs the stage and prints what the peak grew.
+    const HELD_SHAPE: &str = "LODESTAR_PREPARE_PEAK_CHILD";
+
+    fn vm(key: &str) -> Option<usize> {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let line = status.lines().find(|l| l.starts_with(key))?;
+        Some(line.split_whitespace().nth(1)?.parse::<usize>().ok()? * 1024)
+    }
+
+    /// What the prepare stage holds between fetching and the writer stays
+    /// within its output's byte budget, but for the one result waiting for
+    /// room and the parse under way, whatever the torrents: with the
+    /// output never read, the process's peak grows by no more than that.
+    /// Linux only (`/proc/self`); measured in a process of its own, this
+    /// test binary run again.
+    #[test]
+    fn prepared_work_stays_within_its_budget() {
+        if std::env::var(HELD_SHAPE).is_ok() {
+            prepared_work_child();
+            return;
+        }
+        if std::fs::metadata("/proc/self/clear_refs").is_err() {
+            return;
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "worker::tests::prepared_work_stays_within_its_budget",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(HELD_SHAPE, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{stdout}");
+        let line = stdout
+            .lines()
+            .find_map(|l| l.find("GREW ").map(|i| &l[i..]))
+            .unwrap_or_else(|| panic!("{stdout}"));
+        let n: Vec<usize> = line
+            .split_whitespace()
+            .filter_map(|w| w.parse().ok())
+            .collect();
+        let (grew, bound) = (n[0], n[1]);
+        assert!(
+            grew <= bound,
+            "grew {} MiB, bound {} MiB",
+            grew >> 20,
+            bound >> 20
+        );
+    }
+
+    fn prepared_work_child() {
+        use crate::parse::tests::dict;
+        use crate::stages::Weigh;
+        const KEYS: usize = 24;
+        const BUDGET: usize = 1 << 20;
+        /// The allocator's and the runtime's own growth.
+        const SLACK: usize = 16 << 20;
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let funnel = Arc::new(FunnelCounts::default());
+            let coordinator = Arc::new(Coordinator::new(1, 600, funnel));
+            let leases = Arc::new(WorkerLeases::default());
+            // Same-shaped torrents with distinct names, so any one's
+            // result weighs what the first delivered does.
+            let keys: Vec<FetchedKey> = (0..KEYS)
+                .map(|i| {
+                    let raw = dict(20_000, 4, 1, 8 + i, 20);
+                    FetchedKey {
+                        key: InfoHash(lodestar_peer_wire::testing::Seed::v1(raw.clone()).info_hash),
+                        fetched: Fetched {
+                            info: raw,
+                            v2: false,
+                            encrypted: false,
+                            pex: Vec::new(),
+                            client: None,
+                        },
+                        source: SourceId::new(1).unwrap(),
+                        sources: 2,
+                        cohort: 0,
+                        strategy: 0,
+                        discovered_at: 0,
+                        private_source: false,
+                    }
+                })
+                .collect();
+            for k in &keys {
+                let claim = Claim {
+                    key: k.key,
+                    source: k.source,
+                    strategy: 0,
+                    at: 0,
+                };
+                let Claimed::Granted(token) = coordinator.claim(WorkerId::LOCAL, claim, 0) else {
+                    panic!("granted")
+                };
+                leases.insert(k.key, token);
+            }
+            let parses = Parses::main(16 << 20);
+            let reserve = crate::parse::reserve(parses.limits(), keys[0].fetched.info.len());
+            let store = Store::open_in_memory(StoreConfig::default()).unwrap();
+            let stage = PrepareStage {
+                parses,
+                worker: WorkerId::LOCAL,
+                preparer: store.preparer(),
+                filter: Arc::new(crate::default_filter()),
+                reports: coordinator.clone(),
+                leases,
+                stats: Arc::new(WriterStats::default()),
+                gate: Arc::new(GateStats::new(0)),
+                adult: AdultSources::default(),
+                batch_max: 64,
+                batch_wait: Duration::from_millis(50),
+            };
+            let (in_tx, in_rx) = mpsc::channel(KEYS);
+            for k in keys {
+                in_tx.send(k).await.unwrap();
+            }
+            let (out_tx, mut out_rx) = crate::stages::byte_queue::<Results>(BUDGET, 64);
+            let before = vm("VmRSS:").unwrap();
+            assert!(std::fs::write("/proc/self/clear_refs", "5").is_ok());
+            let task = tokio::spawn(stage.run(in_rx, out_tx));
+            // The first result arrives once the stage has prepared all it
+            // will before waiting for room: the rest wait unprepared.
+            let first = tokio::time::timeout(Duration::from_secs(60), out_rx.recv())
+                .await
+                .expect("a result in time")
+                .expect("a result");
+            let grew = vm("VmHWM:").unwrap().saturating_sub(before);
+            let one = first.get().weigh();
+            // The budget, the result waiting for room, one more just
+            // prepared, and the parse under way.
+            let bound = BUDGET + 2 * one + reserve + SLACK;
+            println!("GREW {grew} BOUND {bound}");
+            drop((first, out_rx, in_tx));
+            task.abort();
+        });
     }
 
     /// A fetched dict is parsed under this node's limits: one over the

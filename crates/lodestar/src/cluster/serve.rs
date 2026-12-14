@@ -3643,7 +3643,8 @@ mod tests {
     /// with the writer's and the pool's ends (kept open by the caller).
     fn intake(authority: &Arc<LeaseAuthority>) -> (Arc<RemoteIntake>, Box<dyn std::any::Any>) {
         use lodestar_pipeline::remote::{Prior, RemoteParts};
-        let (writer, w) = mpsc::channel(8);
+        let (writer, w) =
+            lodestar_pipeline::stages::byte_queue(lodestar_pipeline::stages::RESULTS_BYTES, 8);
         let (pool, p) = mpsc::channel(8);
         let intake = Arc::new(RemoteIntake::new(RemoteParts {
             authority: authority.clone(),
