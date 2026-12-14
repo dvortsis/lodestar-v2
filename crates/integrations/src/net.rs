@@ -42,6 +42,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use lodestar_network_policy::iface;
 use reqwest::header::{HeaderMap, HeaderName, LOCATION};
 use reqwest::{Method, Request, Response, Url};
 
@@ -444,6 +445,9 @@ struct GuardResolver {
     /// A bind-address route binds one address family only; the other
     /// family's sockets would connect unbound, so its answers are dropped.
     family: Option<Family>,
+    /// An interface route's link: only answers in an address family the
+    /// interface has a usable address in are kept ([`OnLink`]).
+    link: Option<OnLink>,
     /// The ports this client's requests send each name to now, for the
     /// loopback gate's check of each new connection.
     pending: Arc<Pending>,
@@ -462,11 +466,47 @@ impl Family {
     }
 }
 
+/// Reads an interface's link at call time: [`iface::check`], the crawl
+/// interface's own check (tests give a fixed link).
+pub(crate) type LinkCheck = fn(&iface::Interface) -> Result<iface::Link, iface::Down>;
+
+/// An interface route's link, read for each new connection. Connections
+/// go only to destinations in an address family the interface has a
+/// usable address in, as the crawl interface's do
+/// ([`iface::Guard::has_family`]); a link the check finds unusable fails
+/// the connection.
+#[derive(Clone)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct OnLink {
+    iface: iface::Interface,
+    check: LinkCheck,
+}
+
+impl OnLink {
+    /// The link as the check reads it, on the blocking pool (it reads
+    /// sysfs and the system's address list).
+    async fn read(&self) -> Result<iface::Link, NetError> {
+        let (iface, check) = (self.iface.clone(), self.check);
+        tokio::task::spawn_blocking(move || check(&iface))
+            .await
+            .map_err(|_| NetError::Connect)?
+            .map_err(|_| NetError::Connect)
+    }
+}
+
+/// Whether `link` has a usable address in `ip`'s address family. An
+/// IPv4-mapped IPv6 address counts as the IPv4 address it carries.
+fn link_has_family(link: &iface::Link, ip: IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    link.addrs.iter().any(|a| a.is_ipv6() == ip.is_ipv6())
+}
+
 impl reqwest::dns::Resolve for GuardResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let inner = Arc::clone(&self.inner);
         let policy = self.policy;
         let family = self.family;
+        let link = self.link.clone();
         let pending = Arc::clone(&self.pending);
         Box::pin(async move {
             // A SOCKS5 route with local DNS hands IP literals here too.
@@ -495,6 +535,16 @@ impl reqwest::dns::Resolve for GuardResolver {
             }
             if let Some(family) = family {
                 addrs.retain(|ip| Family::of(*ip) == family);
+                if addrs.is_empty() {
+                    return Err(Box::new(NetError::Resolve) as Box<dyn StdError + Send + Sync>);
+                }
+            }
+            if let Some(link) = link {
+                let seen = link
+                    .read()
+                    .await
+                    .map_err(|e| Box::new(e) as Box<dyn StdError + Send + Sync>)?;
+                addrs.retain(|ip| link_has_family(&seen, *ip));
                 if addrs.is_empty() {
                     return Err(Box::new(NetError::Resolve) as Box<dyn StdError + Send + Sync>);
                 }
@@ -713,6 +763,10 @@ pub struct GuardedClient {
     remote_dns: bool,
     /// The only address family a bind-address route can connect to.
     family: Option<Family>,
+    /// An interface route's link ([`OnLink`]).
+    link: Option<OnLink>,
+    /// How [`local_only`](Self::local_only) reads the link again.
+    link_check: LinkCheck,
     /// The resolver, also asked by the loopback gate's check.
     resolver: Arc<dyn Resolve>,
     /// Shared with the resolver hook ([`GuardResolver::pending`]).
@@ -773,6 +827,20 @@ impl GuardedClient {
         route: &Route,
         roots: Option<Arc<rustls::RootCertStore>>,
     ) -> Result<GuardedClient, RouteError> {
+        GuardedClient::with_route_checking(policy, timeout, resolver, route, roots, iface::check)
+    }
+
+    /// [`with_route_trusting`](Self::with_route_trusting), with an
+    /// interface route's link read by `link_check` (tests give a fixed
+    /// link).
+    pub(crate) fn with_route_checking(
+        policy: NetPolicy,
+        timeout: Duration,
+        resolver: Arc<dyn Resolve>,
+        route: &Route,
+        roots: Option<Arc<rustls::RootCertStore>>,
+        link_check: LinkCheck,
+    ) -> Result<GuardedClient, RouteError> {
         // The workspace's TLS provider (§16). Only the first install wins,
         // and one installed by the host process is fine too.
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -780,6 +848,17 @@ impl GuardedClient {
             Route::BindAddress(ip) => Some(Family::of(*ip)),
             _ => None,
         };
+        // An interface route reads its link for each new connection.
+        let link = match route {
+            #[cfg(target_os = "linux")]
+            Route::Interface(name) => Some(OnLink {
+                iface: iface::Interface::parse(name).map_err(|_| RouteError::InvalidInterface)?,
+                check: link_check,
+            }),
+            _ => None,
+        };
+        #[cfg(not(target_os = "linux"))]
+        let _ = link_check;
         // `no_proxy` first: it clears the proxy list, and turns system
         // proxies (and `NO_PROXY`) off.
         let pending = Arc::new(Pending::default());
@@ -791,6 +870,7 @@ impl GuardedClient {
                 inner: Arc::clone(&resolver),
                 policy,
                 family,
+                link: link.clone(),
                 pending: Arc::clone(&pending),
             }))
             .connect_timeout(timeout.min(Duration::from_secs(10)))
@@ -849,6 +929,8 @@ impl GuardedClient {
             policy,
             remote_dns,
             family,
+            link,
+            link_check,
             resolver,
             pending,
             gated: true,
@@ -863,12 +945,13 @@ impl GuardedClient {
     /// loopback addresses this client's policy allows, as resolved and
     /// connected. For a request that would send a credential unencrypted.
     pub fn local_only(&self) -> Result<GuardedClient, NetError> {
-        let mut client = GuardedClient::with_route_trusting(
+        let mut client = GuardedClient::with_route_checking(
             self.policy.local_only(),
             self.timeout,
             Arc::clone(&self.resolver),
             &self.route,
             self.roots.clone(),
+            self.link_check,
         )
         .map_err(|_| NetError::Http)?;
         client.gated = self.gated;
@@ -960,12 +1043,29 @@ impl GuardedClient {
         // Literal IP hosts never reach the resolver, so check them here.
         check_url(req.url(), self.policy)?;
         self.check_route(req.url())?;
+        self.check_link(req.url()).await?;
         // Held until the request is sent, so the resolver can check each
         // connection it makes.
         let _entered = self.gate(req.url()).await?;
         #[allow(clippy::disallowed_methods)] // the one checked call site
         let sent = self.http.execute(req).await;
         sent.map_err(map_reqwest)
+    }
+
+    /// What an interface route adds for a literal IP host, which never
+    /// reaches the resolver: the interface must have a usable address in
+    /// its address family ([`OnLink`]).
+    async fn check_link(&self, url: &Url) -> Result<(), NetError> {
+        let (Some(link), Some(ip)) = (&self.link, literal_ip(url)) else {
+            return Ok(());
+        };
+        if link_has_family(&link.read().await?, ip) {
+            Ok(())
+        } else {
+            Err(NetError::InvalidUrl(
+                "the interface can't reach that address family",
+            ))
+        }
     }
 
     /// What the route adds to [`check_url`]: a literal of the other family
@@ -1521,9 +1621,12 @@ pub async fn connect_tcp_routed(
     }
     check_route(route)?;
     let work = async {
-        tokio::time::timeout(timeout, connect_on(resolver, host, port, policy, route))
-            .await
-            .map_err(|_| TcpRouteError::Net(NetError::Timeout))?
+        tokio::time::timeout(
+            timeout,
+            connect_on(resolver, host, port, policy, route, iface::check),
+        )
+        .await
+        .map_err(|_| TcpRouteError::Net(NetError::Timeout))?
     };
     let stream = match kill {
         None => work.await?,
@@ -1579,7 +1682,10 @@ async fn connect_on(
     port: u16,
     policy: NetPolicy,
     route: &Route,
+    link_check: LinkCheck,
 ) -> Result<tokio::net::TcpStream, TcpRouteError> {
+    #[cfg(not(target_os = "linux"))]
+    let _ = link_check;
     let socket_for = |addr: SocketAddr| {
         if addr.is_ipv4() {
             tokio::net::TcpSocket::new_v4()
@@ -1611,7 +1717,13 @@ async fn connect_on(
         }
         #[cfg(target_os = "linux")]
         Route::Interface(name) => {
-            for addr in resolve_tcp(resolver, host, port, policy).await? {
+            let link = OnLink {
+                iface: iface::Interface::parse(name).map_err(|_| RouteError::InvalidInterface)?,
+                check: link_check,
+            };
+            let seen = link.read().await?;
+            let addrs = resolve_tcp(resolver, host, port, policy).await?;
+            for addr in addrs.into_iter().filter(|a| link_has_family(&seen, a.ip())) {
                 let Ok(sock) = socket_for(addr) else { continue };
                 if sock.bind_device(Some(name.as_bytes())).is_err() {
                     break;
@@ -2906,6 +3018,7 @@ pub(crate) mod tests {
             inner: inner.clone(),
             policy: NetPolicy::notification(false),
             family: None,
+            link: None,
             pending: Arc::default(),
         };
         let name = |s: &str| s.parse::<reqwest::dns::Name>().unwrap();
@@ -2927,6 +3040,7 @@ pub(crate) mod tests {
             inner: inner.clone(),
             policy: NetPolicy::notification(false),
             family: Some(Family::V6),
+            link: None,
             pending: Arc::default(),
         };
         assert!(guard.resolve(name("8.8.8.8")).await.is_err());
@@ -2947,6 +3061,196 @@ pub(crate) mod tests {
         ] {
             let text = format!("{e} {e:?}");
             assert!(!text.contains("http://") && !text.contains("https://"));
+        }
+    }
+
+    /// A link with one usable IPv4 address and no IPv6 one.
+    fn v4_link(_: &iface::Interface) -> Result<iface::Link, iface::Down> {
+        Ok(iface::Link {
+            index: Some(7),
+            addrs: vec!["10.8.0.2".parse().unwrap()],
+        })
+    }
+
+    /// A link with one usable address of each family.
+    fn dual_link(_: &iface::Interface) -> Result<iface::Link, iface::Down> {
+        Ok(iface::Link {
+            index: Some(7),
+            addrs: vec!["10.8.0.2".parse().unwrap(), "fd00::2".parse().unwrap()],
+        })
+    }
+
+    /// A link the check finds unusable.
+    fn no_address_link(_: &iface::Interface) -> Result<iface::Link, iface::Down> {
+        Err(iface::Down::NoAddress)
+    }
+
+    fn on_link(check: LinkCheck) -> Option<OnLink> {
+        Some(OnLink {
+            iface: iface::Interface::parse("wg0").unwrap(),
+            check,
+        })
+    }
+
+    #[test]
+    fn link_family_follows_the_links_addresses() {
+        let v4 = v4_link(&iface::Interface::parse("wg0").unwrap()).unwrap();
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        assert!(link_has_family(&v4, ip("8.8.8.8")));
+        assert!(!link_has_family(&v4, ip("2606:4700:4700::1111")));
+        // A mapped address is the IPv4 address it carries.
+        assert!(link_has_family(&v4, ip("::ffff:8.8.8.8")));
+        let dual = dual_link(&iface::Interface::parse("wg0").unwrap()).unwrap();
+        assert!(link_has_family(&dual, ip("2606:4700:4700::1111")));
+        let none = iface::Link::default();
+        assert!(!link_has_family(&none, ip("8.8.8.8")));
+        assert!(!link_has_family(&none, ip("2606:4700:4700::1111")));
+    }
+
+    #[tokio::test]
+    async fn interface_route_keeps_answers_in_the_links_families() {
+        use reqwest::dns::Resolve as _;
+        let inner = ScriptedResolver::new(&[
+            ("both.example", &[&["8.8.8.8", "2606:4700:4700::1111"]]),
+            ("v6.example", &[&["2606:4700:4700::1111"]]),
+        ]);
+        let guard = |check| GuardResolver {
+            inner: inner.clone(),
+            policy: NetPolicy::notification(false),
+            family: None,
+            link: on_link(check),
+            pending: Arc::default(),
+        };
+        let name = |s: &str| s.parse::<reqwest::dns::Name>().unwrap();
+        let got: Vec<_> = guard(v4_link)
+            .resolve(name("both.example"))
+            .await
+            .unwrap()
+            .collect();
+        assert_eq!(got, vec!["8.8.8.8:0".parse::<SocketAddr>().unwrap()]);
+        assert!(guard(v4_link).resolve(name("v6.example")).await.is_err());
+        assert!(
+            guard(v4_link)
+                .resolve(name("[2606:4700:4700::1111]"))
+                .await
+                .is_err()
+        );
+        let got: Vec<_> = guard(dual_link)
+            .resolve(name("both.example"))
+            .await
+            .unwrap()
+            .collect();
+        assert_eq!(got.len(), 2, "{got:?}");
+    }
+
+    #[tokio::test]
+    async fn interface_route_refuses_while_the_link_is_unusable() {
+        use reqwest::dns::Resolve as _;
+        let inner =
+            ScriptedResolver::new(&[("both.example", &[&["8.8.8.8", "2606:4700:4700::1111"]])]);
+        let guard = GuardResolver {
+            inner,
+            policy: NetPolicy::notification(false),
+            family: None,
+            link: on_link(no_address_link),
+            pending: Arc::default(),
+        };
+        let name = |s: &str| s.parse::<reqwest::dns::Name>().unwrap();
+        assert!(guard.resolve(name("both.example")).await.is_err());
+        assert!(guard.resolve(name("8.8.8.8")).await.is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn interface_route_checks_literal_hosts_against_the_link() {
+        let client = |check| {
+            GuardedClient::with_route_checking(
+                NetPolicy::notification(false),
+                Duration::from_secs(10),
+                ScriptedResolver::new(&[]),
+                &Route::Interface("wg0".into()),
+                None,
+                check,
+            )
+            .unwrap()
+        };
+        let url = |s: &str| Url::parse(s).unwrap();
+        let v4 = client(v4_link);
+        assert_eq!(v4.check_link(&url("https://8.8.8.8/")).await, Ok(()));
+        assert!(matches!(
+            v4.check_link(&url("https://[2606:4700:4700::1111]/")).await,
+            Err(NetError::InvalidUrl(_))
+        ));
+        // A request to such a literal fails before anything is sent.
+        let req = v4
+            .request(Method::GET, url("https://[2606:4700:4700::1111]/"))
+            .build()
+            .unwrap();
+        assert!(matches!(v4.send(req).await, Err(NetError::InvalidUrl(_))));
+        // The narrower client reads the same link.
+        let local = v4.local_only().unwrap();
+        assert!(local.check_link(&url("https://[fd00::1]/")).await.is_err());
+        let dual = client(dual_link);
+        assert_eq!(
+            dual.check_link(&url("https://[2606:4700:4700::1111]/"))
+                .await,
+            Ok(())
+        );
+        let none = client(no_address_link);
+        assert_eq!(
+            none.check_link(&url("https://8.8.8.8/")).await,
+            Err(NetError::Connect)
+        );
+    }
+
+    /// A link with one usable IPv6 address and no IPv4 one.
+    #[cfg(target_os = "linux")]
+    fn v6_link(_: &iface::Interface) -> Result<iface::Link, iface::Down> {
+        Ok(iface::Link {
+            index: Some(1),
+            addrs: vec!["fd00::2".parse().unwrap()],
+        })
+    }
+
+    /// On the loopback device, against an IPv4 listener: a link with an
+    /// IPv4 address connects, and a link with only an IPv6 address
+    /// connects to nothing. Kernels before 5.7 refuse the device without
+    /// CAP_NET_RAW; the test then has nothing to show and returns.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn interface_route_reaches_only_the_links_families_on_loopback() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let resolver = ScriptedResolver::new(&[]);
+        let lo = Route::Interface("lo".into());
+        let policy = NetPolicy::download_client();
+        let reach = |check| connect_on(&*resolver, "127.0.0.1", port, policy, &lo, check);
+        if reach(v4_link).await.is_err() {
+            return;
+        }
+        assert_eq!(
+            reach(v6_link).await.err(),
+            Some(TcpRouteError::Net(NetError::Connect))
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn interface_route_connects_only_in_the_links_families() {
+        let resolver = ScriptedResolver::new(&[("v6.example", &[&["2606:4700:4700::1111"]])]);
+        let route = Route::Interface("wg0".into());
+        let policy = NetPolicy::notification(false);
+        for (host, check) in [
+            ("v6.example", v4_link as LinkCheck),
+            ("2606:4700:4700::1111", v4_link),
+            ("8.8.8.8", no_address_link),
+        ] {
+            let got = connect_on(&*resolver, host, 443, policy, &route, check).await;
+            assert_eq!(
+                got.err(),
+                Some(TcpRouteError::Net(NetError::Connect)),
+                "{host}"
+            );
         }
     }
 }
