@@ -271,7 +271,7 @@ async fn poll(http: &Client, state: &dyn PluginState, emitter: &Emitter, now: fn
                 found.push(f);
             }
         });
-        crate::report_parse(report, &info.summary);
+        crate::report_parse(report, &info.summary, None);
         for f in found {
             if emitter.emit(f).await.is_err() {
                 return Poll::Closed;

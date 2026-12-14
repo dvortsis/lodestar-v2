@@ -111,9 +111,16 @@ impl Credentials for StaticCredentials {
 
 /// Reports a parsed page to the source's health (SRC-06): its counts and
 /// why it ended early, as a fixed code. Nothing from the page itself.
+///
+/// `xml_body` is an RSS or Torznab page's body. When the parse kept and
+/// skipped nothing and the page has no `<channel>` element, it isn't a
+/// feed at all (an HTML maintenance, challenge or login page that parses
+/// cleanly as XML), and is reported as [`Failure::NotAFeed`]
+/// (`lodestar_sources::health::Failure`). A whole, empty feed has one.
 pub(crate) fn report_parse(
     report: &lodestar_sources::Report,
     summary: &lodestar_sources_feeds::archive_org::Summary,
+    xml_body: Option<&[u8]>,
 ) {
     use lodestar_sources_feeds::archive_org::Stop;
     let stop = summary.stop.map(|s| match s {
@@ -126,5 +133,10 @@ pub(crate) fn report_parse(
         Stop::Malformed => "malformed",
         Stop::Namespaces => "namespaces",
     });
-    report.parsed(summary.kept, summary.skipped.total(), stop);
+    let skipped = summary.skipped.total();
+    report.parsed(summary.kept, skipped, stop);
+    let channel = |b: &[u8]| b.windows(8).any(|w| w.eq_ignore_ascii_case(b"<channel"));
+    if summary.kept == 0 && skipped == 0 && xml_body.is_some_and(|b| !channel(b)) {
+        report.failed(lodestar_sources::health::Failure::NotAFeed);
+    }
 }

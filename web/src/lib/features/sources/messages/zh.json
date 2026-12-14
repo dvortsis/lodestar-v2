@@ -49,6 +49,7 @@
 	"sources_failure_transport": "来源没有响应。",
 	"sources_failure_egress": "连接线路已断开。",
 	"sources_failure_no_items": "页面上没有可用的内容。",
+	"sources_failure_not_a_feed": "返回的内容不是订阅（登录或验证页面，或页面不完整）。",
 	"sources_failure_api_error": "服务报告了错误。",
 	"sources_failure_state_unsaved": "无法保存检查时间，重启后可能会过早检查。",
 	"sources_found": "24 小时内独立发现 {count} 个",

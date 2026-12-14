@@ -74,6 +74,7 @@ describe('status', () => {
 			'egress',
 			'setup',
 			'no_items',
+			'not_a_feed',
 			'api_error',
 			'state_unsaved'
 		])

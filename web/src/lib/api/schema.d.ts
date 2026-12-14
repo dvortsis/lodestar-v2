@@ -10325,7 +10325,11 @@ export interface components {
              *     it hasn't polled. `http_status`: an answer other than a page.
              *     `blocked`: the source refused it (401, 403, or a `Retry-After`), so
              *     nothing was sent. `transport`: no answer. `egress`: its egress is
-             *     down. `no_items`: a page whose every item was skipped. `api_error`:
+             *     down. `setup`: nothing was sent because it can't reach the source
+             *     yet (an address it can't use, a companion not ready). `no_items`: a
+             *     page whose every item was skipped. `not_a_feed`: an answer that
+             *     isn't a feed (an HTML challenge or login page, a body cut short).
+             *     `api_error`:
              *     the service answered with an error. `state_unsaved`: its poll times
              *     can't be saved, so a restart may poll early.
              */
@@ -10377,7 +10381,7 @@ export interface components {
                  *     indexer, is held. False when only some are (one indexer of several
                  *     rate-limiting it) and the rest are still asked; false when `ready`.
                  */
-                all?: boolean;
+                all: boolean;
                 /** @enum {string} */
                 state: "ready" | "backing_off" | "blocked";
                 /**

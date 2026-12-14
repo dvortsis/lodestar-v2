@@ -418,7 +418,7 @@ fn every_request_is_built_from_the_configured_base() {
             // These send nothing: they report to the source's health (SRC-06).
             &"self.http.report().answered(&res);",
             &"self.http",
-            &"crate::report_parse(self.http.report(), &summary);",
+            &"crate::report_parse(self.http.report(), &summary, Some(&body));",
             &"let res = self.http.poll(&unit, &self.page_request(ix)).await;",
             &"self.http.report().answered(&res);",
             // Sends nothing: notes whether a Usenet entry's save landed.

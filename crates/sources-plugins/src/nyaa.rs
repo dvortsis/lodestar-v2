@@ -250,7 +250,7 @@ async fn poll(http: &Client, emitter: &Emitter, feed: &str, adult: bool) -> Poll
             found.push(f);
         }
     });
-    crate::report_parse(report, &summary);
+    crate::report_parse(report, &summary, Some(&body));
     for f in found {
         if emitter.emit(f).await.is_err() {
             return Poll::Closed;

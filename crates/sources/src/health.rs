@@ -27,6 +27,9 @@ pub enum Failure {
     /// A page came back, but every item on it was skipped (no key, a bad
     /// key, a field over a cap).
     NoItems,
+    /// A 200 came back that isn't a feed: the parser stopped with nothing
+    /// read (an HTML challenge or login page, a body cut short).
+    NotAFeed,
     /// The service answered with an API error (a Torznab error code).
     ApiError,
     /// Nothing was sent: the plugin isn't set up to reach the source yet
@@ -45,6 +48,7 @@ impl Failure {
             Failure::Transport => "transport",
             Failure::Egress => "egress",
             Failure::NoItems => "no_items",
+            Failure::NotAFeed => "not_a_feed",
             Failure::ApiError => "api_error",
             Failure::Setup => "setup",
             Failure::StateUnsaved => "state_unsaved",
@@ -92,8 +96,10 @@ impl Report {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A page was parsed. Clears the last failure, unless every item was
-    /// skipped ([`Failure::NoItems`]).
+    /// A page was parsed. Clears the last failure, unless it kept nothing
+    /// and either skipped every item ([`Failure::NoItems`]) or stopped
+    /// early ([`Failure::NotAFeed`]: an HTML challenge or login page, a
+    /// body cut short). A whole, empty feed is no failure.
     pub fn parsed(&self, kept: u32, skipped: u32, stop: Option<&'static str>) {
         let mut r = self.lock();
         r.parsed = Some(Parsed {
@@ -102,7 +108,11 @@ impl Report {
             skipped,
             stop,
         });
-        r.failure = (kept == 0 && skipped > 0).then_some(Failure::NoItems);
+        r.failure = match (kept, skipped, stop) {
+            (0, 1.., _) => Some(Failure::NoItems),
+            (0, 0, Some(_)) => Some(Failure::NotAFeed),
+            _ => None,
+        };
     }
 
     /// A poll failed.
@@ -248,6 +258,15 @@ mod tests {
         assert_eq!(h.last_failure, Some(Failure::NoItems));
         let p = h.last_parse.unwrap();
         assert_eq!((p.kept, p.skipped, p.stop), (0, 5, Some("items")));
+        // Nothing read and the parse stopped: not a feed.
+        c.report().parsed(0, 0, Some("doctype"));
+        assert_eq!(
+            Probe::new(c.clone()).health().last_failure,
+            Some(Failure::NotAFeed)
+        );
+        // A whole feed with nothing in it is no failure.
+        c.report().parsed(0, 0, None);
+        assert_eq!(Probe::new(c.clone()).health().last_failure, None);
         // A page with something kept clears it.
         c.report().parsed(3, 5, None);
         assert_eq!(Probe::new(c).health().last_failure, None);

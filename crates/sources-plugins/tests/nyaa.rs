@@ -461,3 +461,27 @@ async fn a_page_with_no_usable_item_shows_in_health() {
     assert_eq!(h.last_failure, Some(Failure::NoItems));
     running.stop_within().await.unwrap();
 }
+
+/// SRC-06: a 200 that isn't a feed (an HTML page, as a challenge or a
+/// login wall sends) reads as a failure, not as a healthy empty poll.
+#[tokio::test(start_paused = true)]
+async fn an_html_page_instead_of_the_feed_shows_in_health() {
+    use lodestar_sources::health::Failure;
+    let p = Arc::new(Nyaa::new());
+    let replayer = Arc::new(Replayer::load(&fixture("nyaa_html")).unwrap());
+    let mut ctx = FakeCtx::with_fetch(&*p, SourceId::new(6).unwrap(), replayer.clone());
+    let probe = ctx.probe();
+    let running = ctx.start(p.clone());
+    wait_for("the failure to be reported", || {
+        probe.health().last_failure.is_some()
+    })
+    .await;
+    let h = probe.health();
+    assert_eq!(h.last_failure, Some(Failure::NotAFeed), "{h:?}");
+    let parsed = h.last_parse.unwrap();
+    // It parses cleanly as XML, with no `<channel>`: nothing kept or
+    // skipped, and no stop either. (A page the parser stops on, a doctype
+    // or a cut body, is the unit test's case in `health.rs`.)
+    assert_eq!((parsed.kept, parsed.skipped, parsed.stop), (0, 0, None));
+    running.stop_within().await.unwrap();
+}

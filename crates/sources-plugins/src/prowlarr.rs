@@ -884,7 +884,7 @@ impl Job {
                 .report()
                 .failed(lodestar_sources::health::Failure::ApiError);
         } else {
-            crate::report_parse(self.http.report(), &summary);
+            crate::report_parse(self.http.report(), &summary, Some(&body));
         }
         if matches!(summary.error, Some(100..=102)) {
             return Err(Failure::Refused);

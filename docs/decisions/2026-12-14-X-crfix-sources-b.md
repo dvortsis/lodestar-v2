@@ -15,12 +15,13 @@ SRC-06 and WEBFEAT-03 (important, sources), from the 2026-11-13 full code review
     - `http_status`, `blocked`, `transport`, `egress`;
     - `setup`: nothing was sent because the plugin can't reach the source yet (an address it can't use, a companion not ready);
     - `no_items`: a page whose every item was skipped;
+    - `not_a_feed`: a 200 that isn't a feed (runner's review). Either the parse kept and skipped nothing and stopped early (a doctype, a body cut short or malformed), or an RSS or Torznab page kept and skipped nothing and has no `<channel>` element (an HTML maintenance, challenge or login page that parses cleanly). A whole, empty feed is no failure;
     - `api_error`;
     - `state_unsaved`: a poll time or Usenet entry couldn't be saved. Part 1 counted this; it shows while any such save still fails, and only when no poll failure is showing.
   - Nothing in health holds a URL, a status line, a body, a key or a unit's text: only counts, times and fixed codes.
 - **How a plugin reports.** The plugin's client carries a shared `Report` (`Client::report`).
   - `Report::answered(&result)` records a failed answer.
-  - `Report::parsed(kept, skipped, stop)` records a page and clears the last failure, unless every item was skipped.
+  - `Report::parsed(kept, skipped, stop)` records a page and clears the last failure, unless it kept nothing and either skipped every item or stopped early. The plugins' shared `report_parse` adds the `<channel>` check for RSS and Torznab bodies.
   - `Report::failed(Failure)` covers the rest.
   - One `Report` serves the whole source, so `last_failure` and `last_parse` are its most recent poll's outcome across all its feeds. With several Prowlarr indexers, one indexer's failure is cleared by the next indexer's good page, and one indexer's all-skipped page shows `no_items` until another's page clears it. The pacing line (with `all`) is what shows a hold that lasts.
   - Nyaa and Sukebei, Academic Torrents, Internet Archive and Prowlarr (its list and each torrent indexer's page) report this way instead of discarding non-200 answers and parser summaries.
@@ -65,11 +66,11 @@ SRC-06 and WEBFEAT-03 (important, sources), from the 2026-11-13 full code review
 ## Tests
 Each fails with its part of the change taken out.
 - `crates/sources/src/health.rs`:
-  - `a_page_whose_every_item_was_skipped_is_a_failure`, `each_failed_answer_has_its_code`;
+  - `a_page_whose_every_item_was_skipped_is_a_failure` (with a stopped parse that kept nothing: `not_a_feed`; and a whole, empty feed: no failure), `each_failed_answer_has_its_code`;
   - `a_403_shows_blocked_until_its_end_in_wall_clock_time`, `a_5xx_shows_backing_off_and_a_block_wins_over_it`;
   - `one_indexer_rate_limited_of_two_is_a_partial_hold`;
   - `a_transport_failure_is_its_own_class_and_a_block_never_sent_none`, `a_save_still_failing_shows_as_state_unsaved`, `the_last_poll_is_the_grant_in_unix_seconds`.
-- `crates/sources-plugins/tests/nyaa.rs`: `a_429_shows_in_health`, and `a_page_with_no_usable_item_shows_in_health` (a page of two items without a hash: `kept` 0, `skipped` 2, `no_items`). In `archive_org.rs`: `a_5xx_shows_in_health`.
+- `crates/sources-plugins/tests/nyaa.rs`: `a_429_shows_in_health`, `an_html_page_instead_of_the_feed_shows_in_health` (the `nyaa_html` fixture: a 200 with a maintenance page reads `not_a_feed`), and `a_page_with_no_usable_item_shows_in_health` (a page of two items without a hash: `kept` 0, `skipped` 2, `no_items`). In `archive_org.rs`: `a_5xx_shows_in_health`.
 - `crates/sources-plugins/tests/prowlarr_usenet.rs`: `a_usenet_hit_is_saved_before_its_request_is_answered`. Indexer 7's page never answers, and its hit is in the plugin's state meanwhile. `prowlarr.rs`'s `a_request_never_sent_isnt_a_hit` now counts at the grant and gives a refusal's hit back.
 - `crates/api/src/dto/ops.rs`: `a_config_with_a_secret_comes_back_without_it`, `what_isnt_a_saved_object_is_none`, `ordinary_names_are_kept`. `crates/api/tests/sources_spec.rs` checks that `config` and the new health fields are always sent.
 - `web/src/lib/features/sources`:

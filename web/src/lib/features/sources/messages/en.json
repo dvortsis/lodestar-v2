@@ -49,6 +49,7 @@
 	"sources_failure_transport": "no answer from the source.",
 	"sources_failure_egress": "its connection route is down.",
 	"sources_failure_no_items": "nothing on the page could be used.",
+	"sources_failure_not_a_feed": "the answer wasn't a feed (a login or challenge page, or a page cut short).",
 	"sources_failure_api_error": "the service reported an error.",
 	"sources_failure_state_unsaved": "check times can't be saved, so a restart may check too early.",
 	"sources_found": "{count} unique finds in 24 h",
