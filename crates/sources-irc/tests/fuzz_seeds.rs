@@ -33,6 +33,7 @@ name = Fixed
 network = irc.example.net
 channel = #announce
 announcer = Announcer
+announcer-host-check = off
 pattern = ^New: (?P<name>.+?) \\[(?P<category>[^\\]]*)\\] (?P<size>\\S+ ?\\S*) id=(?P<id>\\S+)$
 pattern = (?P<name>.*?)(?: id=(?P<id>\\S*))?$
 torrent-url = https://example.net/dl/{id}/{passkey}/{name}

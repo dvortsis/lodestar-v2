@@ -1,4 +1,4 @@
-ì# Template for a Lodestar announce definition (format 1).
+ù# Template for a Lodestar announce definition (format 1).
 #
 # This file describes a fictional tracker. It is parsed by the tests, so
 # the format shown here always works. Copy it, then fill in what the
@@ -23,10 +23,16 @@ channel = #example-announce
 # The nick that posts announces (repeat the line for more, at most 8).
 announcer = ExampleBot
 
-# Optionally, the host its messages must come from (the part after "@"
-# in nick!user@host), where the network lets anyone take an unused nick
-# (repeat the line for more, at most 8).
-# announcer-host = services.example-tracker.test
+# The host its messages must come from: the part after "@" in
+# nick!user@host (repeat the line for more, at most 8). A line from the
+# announcer's nick with any other host is ignored. Required, unless you
+# add "announcer-host-check = off", which accepts any host.
+announcer-host = services.example-tracker.test
+
+# Optionally, a status the announcer must hold in the channel: "voice"
+# (voice or higher) or "op" (operator or higher). The default, "any",
+# checks no status.
+# announcer-status = voice
 
 # How an announce reads: a regular expression with named captures.
 # "name" is required; "size", "category" and "id" are optional. Repeat

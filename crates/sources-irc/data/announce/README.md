@@ -20,7 +20,9 @@ A UTF-8 text file of at most 16 KiB (a byte-order mark at the start is ignored).
 | `network` | once | the IRC server's host name |
 | `channel` | 1 to 8 | a channel name (`#`, `&`, `+` or `!`, then 1 to 49 more bytes; no space, comma or `:`) |
 | `announcer` | 1 to 8 | an RFC 2812 nick (letters, digits and ``[]\`_^{|}-``, at most 30) |
-| `announcer-host` | 0 to 8 | the host an announcer's messages come from (the part after `@` in `nick!user@host`: a host name, address or the network's cloak such as `user/announcer`), matched exactly, ignoring case (no wildcards): at most 253 printable ASCII bytes with no `!`, `@` or `*` |
+| `announcer-host` | 1 to 8, or 0 with `announcer-host-check = off` | the host an announcer's messages come from (the part after `@` in `nick!user@host`: a host name, address or the network's cloak such as `user/announcer`), matched exactly, ignoring case (no wildcards): at most 253 printable ASCII bytes with no `!`, `@` or `*` |
+| `announcer-host-check` | 0 or 1 | `required` (the default) or `off` |
+| `announcer-status` | 0 or 1 | `any` (the default), `voice` or `op` |
 | `pattern` | 1 to 4 | a regular expression (Rust `regex` syntax), at most 1,024 bytes |
 | `torrent-url` | 0 or 1 | an `https://` URL template, at most 512 bytes |
 
@@ -38,4 +40,8 @@ A UTF-8 text file of at most 16 KiB (a byte-order mark at the start is ignored).
 - Placeholders: `{id}`, `{name}` and `{passkey}` (at most once). Each value is percent-encoded. A template that uses `{id}` needs every pattern to capture `id`. No URL is made for an announce whose `{id}` or `{name}` value is only dots, since it would climb the path.
 
 ### Announcers
-A line is an announce only when it's a message (not CTCP) to one of the definition's channels from one of its announcer nicks. Where the network lets anyone take a nick that isn't in use, add `announcer-host` lines: the message's host must then be one of them too (compared ignoring case).
+A line is an announce only when all of these hold:
+
+- **Channel and nick.** It's a message (not CTCP) to one of the definition's channels from one of its announcer nicks. Names are compared the way the server says it compares them (its `CASEMAPPING`).
+- **Host** (`announcer-host`, `announcer-host-check`). The message's host must be one of the `announcer-host` values, compared ignoring case. A definition must name at least one. To accept any host, leave them out and set `announcer-host-check = off`; a definition with neither is refused.
+- **Status** (`announcer-status`). With `voice`, the announcer must hold voice (`+v`) or a higher status in that channel when the line arrives; with `op`, operator (`+o`) or higher. "Higher" follows the server's own ranking; on a server without that status, the check is never met. With `any`, the default, no status is checked.

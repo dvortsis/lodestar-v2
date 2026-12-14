@@ -38,8 +38,15 @@
 //! captured field go through [`line::clean_text`] (mIRC formatting,
 //! control and format characters removed) before anything is matched or
 //! returned, as IRC-0's decisions require of every consumer of `Events`.
-//! The matcher keeps no per-message state: it holds only its compiled
-//! definitions, so it adds nothing to a client's event-queue budget.
+//!
+//! **Who counts as an announcer** is checked on every line: the channel
+//! and nick, compared under the server's `CASEMAPPING`; the host, which
+//! must be one the definition names unless it turns that check off
+//! (`announcer-host-check = off`); and, when the definition asks, a
+//! channel status (`announcer-status`). The matcher's state is the
+//! server's ISUPPORT values and one status entry per (channel, announcer)
+//! pair the definitions name, so it's bounded by the definitions and adds
+//! nothing to a client's event-queue budget.
 
 use std::fmt;
 
@@ -47,8 +54,9 @@ use lodestar_integrations::Secret;
 use regex::{Regex, RegexBuilder};
 use zeroize::Zeroizing;
 
+use crate::client::Event;
 use crate::client::{valid_channel, valid_nick};
-use crate::line::{self, Message, irc_eq};
+use crate::line::{self, CaseMapping, Message, irc_eq};
 
 /// The format version a definition declares on its first line.
 pub const FORMAT_VERSION: u32 = 1;
@@ -136,6 +144,8 @@ pub enum DefinitionError {
     /// digits that may hold `-`, that looks like a passkey (use
     /// `{passkey}`).
     LiteralSecret,
+    /// No `announcer-host`, and `announcer-host-check` isn't `off`.
+    NoAnnouncerHost,
 }
 
 impl fmt::Display for DefinitionError {
@@ -157,6 +167,10 @@ impl fmt::Display for DefinitionError {
             DefinitionError::LiteralSecret => write!(
                 f,
                 "`torrent-url` looks like it holds a passkey; use `{{passkey}}` instead"
+            ),
+            DefinitionError::NoAnnouncerHost => f.write_str(
+                "`announcer-host` is missing: name the host the announcer's messages come \
+                 from, or set `announcer-host-check = off`",
             ),
         }
     }
@@ -200,6 +214,19 @@ enum Part {
     Passkey,
 }
 
+/// The channel status an announcer must hold for its lines to count
+/// (`announcer-status`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Status {
+    /// No status needed.
+    #[default]
+    Any,
+    /// Voice (`+v`) or any status the server ranks above it.
+    Voice,
+    /// Operator (`+o`) or any status the server ranks above it.
+    Op,
+}
+
 /// A tracker's announce definition, validated and compiled.
 #[derive(Clone)]
 pub struct Definition {
@@ -209,6 +236,9 @@ pub struct Definition {
     channels: Vec<String>,
     announcers: Vec<String>,
     announcer_hosts: Vec<String>,
+    /// Whether an announcer's host must be one of `announcer_hosts`.
+    host_check: bool,
+    status: Status,
     patterns: Vec<Regex>,
     url: Option<Template>,
 }
@@ -231,6 +261,8 @@ impl fmt::Debug for Definition {
             .field("channels", &self.channels.len())
             .field("announcers", &self.announcers.len())
             .field("announcer_hosts", &self.announcer_hosts.len())
+            .field("host_check", &self.host_check)
+            .field("status", &self.status)
             .field("patterns", &self.patterns.len())
             .field("torrent_url", &self.url.is_some())
             .finish()
@@ -252,6 +284,8 @@ impl Definition {
         let mut channels: Vec<String> = Vec::new();
         let mut announcers: Vec<String> = Vec::new();
         let mut announcer_hosts: Vec<String> = Vec::new();
+        let mut host_check: Option<bool> = None;
+        let mut status: Option<Status> = None;
         let mut patterns: Vec<Regex> = Vec::new();
         // A byte-order mark, as some editors save one.
         let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
@@ -329,6 +363,27 @@ impl Definition {
                         announcer_hosts.push(value.to_owned());
                     }
                 }
+                "announcer-host-check" => {
+                    if host_check.is_some() {
+                        return Err(DefinitionError::Repeated("announcer-host-check"));
+                    }
+                    host_check = Some(match value {
+                        "required" => true,
+                        "off" => false,
+                        _ => return Err(DefinitionError::Invalid("announcer-host-check")),
+                    });
+                }
+                "announcer-status" => {
+                    if status.is_some() {
+                        return Err(DefinitionError::Repeated("announcer-status"));
+                    }
+                    status = Some(match value {
+                        "any" => Status::Any,
+                        "voice" => Status::Voice,
+                        "op" => Status::Op,
+                        _ => return Err(DefinitionError::Invalid("announcer-status")),
+                    });
+                }
                 "pattern" => {
                     if patterns.len() == MAX_PATTERNS {
                         return Err(DefinitionError::TooMany("pattern"));
@@ -361,6 +416,15 @@ impl Definition {
         if patterns.is_empty() {
             return Err(DefinitionError::Missing("pattern"));
         }
+        // The host check is on unless the definition turns it off, and
+        // then it can't also name hosts.
+        let host_check = host_check.unwrap_or(true);
+        if host_check && announcer_hosts.is_empty() {
+            return Err(DefinitionError::NoAnnouncerHost);
+        }
+        if !host_check && !announcer_hosts.is_empty() {
+            return Err(DefinitionError::Invalid("announcer-host-check"));
+        }
         // A template that uses `{id}` needs every pattern to capture it,
         // or some announces could never be fetched.
         if let Some(t) = &url
@@ -378,6 +442,8 @@ impl Definition {
             channels,
             announcers,
             announcer_hosts,
+            host_check,
+            status: status.unwrap_or_default(),
             patterns,
             url,
         })
@@ -408,10 +474,22 @@ impl Definition {
         &self.announcers
     }
 
-    /// The hosts an announcer's messages must come from; empty when the
-    /// definition names none, and any host will do.
+    /// The hosts an announcer's messages must come from; empty only when
+    /// the definition turns the host check off.
     pub fn announcer_hosts(&self) -> &[String] {
         &self.announcer_hosts
+    }
+
+    /// Whether an announcer's messages must come from one of
+    /// [`Definition::announcer_hosts`]: always, unless the definition
+    /// says `announcer-host-check = off`.
+    pub fn announcer_host_check(&self) -> bool {
+        self.host_check
+    }
+
+    /// The channel status an announcer must hold.
+    pub fn announcer_status(&self) -> Status {
+        self.status
     }
 
     /// Whether the definition has a `torrent-url`.
@@ -485,6 +563,8 @@ fn static_key(key: &str) -> Option<&'static str> {
         "channel",
         "announcer",
         "announcer-host",
+        "announcer-host-check",
+        "announcer-status",
         "pattern",
         "torrent-url",
     ]
@@ -788,9 +868,132 @@ impl std::error::Error for MatcherError {}
 
 /// Reads one connection's messages against the definitions for its
 /// network.
+///
+/// It follows the connection's server state that decides who an announcer
+/// is: the `CASEMAPPING`, `PREFIX` and `CHANMODES` the server announces,
+/// and, for a definition that asks for an `announcer-status`, the status
+/// each of its announcers holds in each of its channels. That table is
+/// one entry per (channel, announcer) pair the definitions name, so its
+/// size is fixed by the definitions, never by the channel. Feed it every
+/// event of one connection, in order ([`Matcher::read_event`]).
 #[derive(Debug, Clone)]
 pub struct Matcher {
     defs: Vec<Definition>,
+    server: Server,
+    /// Per definition, one entry per (channel, announcer): the bits of the
+    /// [`Server::prefix`] statuses held there. Empty for a definition with
+    /// [`Status::Any`].
+    held: Vec<Vec<u16>>,
+    /// Channels whose `NAMES` reply is being read (`353` until `366`).
+    names: Vec<String>,
+    /// The client's own nick, from the welcome and its `NICK` changes.
+    me: Option<String>,
+}
+
+/// The server's ISUPPORT values the matcher needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Server {
+    map: CaseMapping,
+    /// The prefix modes and their symbols, highest first.
+    prefix: Vec<(char, char)>,
+    /// `CHANMODES` groups A to D: list modes, modes that always take an
+    /// argument, modes that take one only when set, and modes that never
+    /// do.
+    chanmodes: [String; 4],
+}
+
+/// The most prefix modes followed; a server with more has none followed.
+const MAX_PREFIX: usize = 16;
+
+impl Default for Server {
+    /// RFC 1459's case mapping, `PREFIX=(ov)@+` and RFC 2811's modes:
+    /// what a server that announces nothing is taken to use.
+    fn default() -> Server {
+        Server {
+            map: CaseMapping::Rfc1459,
+            prefix: vec![('o', '@'), ('v', '+')],
+            chanmodes: ["beI".into(), "k".into(), "l".into(), "aimnqpsrt".into()],
+        }
+    }
+}
+
+/// `PREFIX=(modes)symbols`. Anything malformed, or over [`MAX_PREFIX`],
+/// follows no status at all.
+fn parse_prefix(v: &str) -> Vec<(char, char)> {
+    let parsed = (|| {
+        if v.is_empty() {
+            return Some(Vec::new());
+        }
+        let (modes, symbols) = v.strip_prefix('(')?.split_once(')')?;
+        let (m, s): (Vec<char>, Vec<char>) = (modes.chars().collect(), symbols.chars().collect());
+        let ok = |c: &char| c.is_ascii_graphic() && !matches!(c, '(' | ')');
+        if m.len() != s.len() || m.len() > MAX_PREFIX || !m.iter().chain(&s).all(ok) {
+            return None;
+        }
+        let distinct = |v: &[char]| v.iter().enumerate().all(|(i, c)| !v[..i].contains(c));
+        (distinct(&m) && distinct(&s)).then(|| m.into_iter().zip(s).collect())
+    })();
+    parsed.unwrap_or_default()
+}
+
+/// How a channel mode letter reads its argument.
+enum ModeKind {
+    /// A prefix mode: the argument is a nick, and the index its status.
+    Prefix(usize),
+    Always,
+    OnSet,
+    Never,
+    Unknown,
+}
+
+impl Server {
+    fn mode(&self, c: char) -> ModeKind {
+        if let Some(i) = self.prefix.iter().position(|&(m, _)| m == c) {
+            return ModeKind::Prefix(i);
+        }
+        match self.chanmodes.iter().position(|g| g.contains(c)) {
+            Some(0 | 1) => ModeKind::Always,
+            Some(2) => ModeKind::OnSet,
+            Some(_) => ModeKind::Never,
+            None => ModeKind::Unknown,
+        }
+    }
+
+    /// Takes one ISUPPORT token; `true` when it changes how names compare
+    /// or which statuses exist; what was followed is then forgotten.
+    fn set(&mut self, key: &str, value: Option<&str>) -> bool {
+        match key {
+            "CASEMAPPING" | "-CASEMAPPING" => {
+                let map = match value {
+                    Some(v) if key == "CASEMAPPING" => CaseMapping::from_token(v),
+                    None if key == "CASEMAPPING" => CaseMapping::from_token(""),
+                    _ => CaseMapping::default(),
+                };
+                if map != self.map {
+                    self.map = map;
+                    return true;
+                }
+            }
+            "PREFIX" | "-PREFIX" => {
+                let prefix = match value {
+                    Some(v) => parse_prefix(v),
+                    None if key == "PREFIX" => Vec::new(),
+                    None => Server::default().prefix,
+                };
+                if prefix != self.prefix {
+                    self.prefix = prefix;
+                    return true;
+                }
+            }
+            "CHANMODES" => {
+                let mut groups = value.unwrap_or("").split(',');
+                self.chanmodes = std::array::from_fn(|_| groups.next().unwrap_or("").to_owned());
+            }
+            "-CHANMODES" => self.chanmodes = Server::default().chanmodes,
+            _ => {}
+        }
+        false
+    }
 }
 
 impl Matcher {
@@ -809,7 +1012,20 @@ impl Matcher {
                 return Err(MatcherError::DuplicateId);
             }
         }
-        Ok(Matcher { defs })
+        let held = defs
+            .iter()
+            .map(|d| match d.status {
+                Status::Any => Vec::new(),
+                _ => vec![0; d.channels.len() * d.announcers.len()],
+            })
+            .collect();
+        Ok(Matcher {
+            defs,
+            server: Server::default(),
+            held,
+            names: Vec::new(),
+            me: None,
+        })
     }
 
     /// The definitions, in the order given.
@@ -822,11 +1038,26 @@ impl Matcher {
         self.defs.iter().find(|d| d.id == id)
     }
 
+    /// Reads one event of the connection. A [`Event::Gap`] forgets every
+    /// status followed; they're learnt again from the next `NAMES` reply
+    /// or mode change.
+    pub fn read_event(&mut self, event: &Event) -> Outcome {
+        match event {
+            Event::Message(m) => self.read(m),
+            Event::Gap => {
+                self.forget_all();
+                Outcome::Ignored
+            }
+        }
+    }
+
     /// Reads one message. Only a `PRIVMSG` or `NOTICE` to a definition's
     /// channel from one of its announcers can be an announce; the first
-    /// such definition, and its first matching pattern, decides.
-    pub fn read(&self, msg: &Message) -> Outcome {
+    /// such definition, and its first matching pattern, decides. Every
+    /// other message only updates the server state the matcher follows.
+    pub fn read(&mut self, msg: &Message) -> Outcome {
         if msg.command != "PRIVMSG" && msg.command != "NOTICE" {
+            self.observe(msg);
             return Outcome::Ignored;
         }
         if msg.ctcp().is_some() {
@@ -837,22 +1068,25 @@ impl Matcher {
             return Outcome::Ignored;
         };
         // An announcer is an RFC 2812 nick, which has no dot, so a server
-        // name can never pass for one. A definition that names hosts also
-        // needs the message's host (the part after `@`) to equal one of
-        // them, ignoring case.
+        // name can never pass for one. Its host (the part after `@`) must
+        // equal one of the definition's, ignoring case, unless the
+        // definition turns that check off; and it must hold the status the
+        // definition asks for.
         let host = msg
             .source
             .as_deref()
             .and_then(|s| s.split_once('@'))
             .map(|(_, h)| h);
-        let Some(def) = self.defs.iter().find(|d| {
-            d.channels.iter().any(|c| irc_eq(c, target))
-                && d.announcers.iter().any(|a| irc_eq(a, nick))
-                && (d.announcer_hosts.is_empty()
-                    || host.is_some_and(|h| {
-                        d.announcer_hosts.iter().any(|a| a.eq_ignore_ascii_case(h))
-                    }))
-        }) else {
+        let map = self.server.map;
+        let found = self.defs.iter().enumerate().find_map(|(di, d)| {
+            let ci = d.channels.iter().position(|c| map.same(c, target))?;
+            let ai = d.announcers.iter().position(|a| map.same(a, nick))?;
+            let host_ok = !d.host_check
+                || host
+                    .is_some_and(|h| d.announcer_hosts.iter().any(|a| a.eq_ignore_ascii_case(h)));
+            (host_ok && self.holds(di, ci, ai)).then_some(d)
+        });
+        let Some(def) = found else {
             return Outcome::Ignored;
         };
         let text = line::clean_text(text);
@@ -862,6 +1096,211 @@ impl Matcher {
             }
         }
         Outcome::NoMatch
+    }
+
+    /// Whether announcer `ai` holds definition `di`'s status in its
+    /// channel `ci`.
+    fn holds(&self, di: usize, ci: usize, ai: usize) -> bool {
+        let d = &self.defs[di];
+        let need = match d.status {
+            Status::Any => return true,
+            Status::Voice => 'v',
+            Status::Op => 'o',
+        };
+        let Some(rank) = self.server.prefix.iter().position(|&(m, _)| m == need) else {
+            return false;
+        };
+        let bits = self.held[di][ci * d.announcers.len() + ai];
+        bits & ((2u32 << rank) - 1) as u16 != 0
+    }
+
+    /// Whether any definition follows statuses in `chan`.
+    fn follows(&self, chan: &str) -> bool {
+        let map = self.server.map;
+        self.defs
+            .iter()
+            .any(|d| d.status != Status::Any && d.channels.iter().any(|c| map.same(c, chan)))
+    }
+
+    /// Applies `f` to the status bits of every followed pair that matches:
+    /// `chan` (or every channel, for `None`) and `nick` (or every
+    /// announcer, for `None`).
+    fn update(&mut self, chan: Option<&str>, nick: Option<&str>, f: impl Fn(u16) -> u16) {
+        let map = self.server.map;
+        for (d, held) in self.defs.iter().zip(&mut self.held) {
+            if held.is_empty() {
+                continue;
+            }
+            let n = d.announcers.len();
+            for (ci, c) in d.channels.iter().enumerate() {
+                if chan.is_some_and(|x| !map.same(c, x)) {
+                    continue;
+                }
+                for (ai, a) in d.announcers.iter().enumerate() {
+                    if nick.is_some_and(|x| !map.same(a, x)) {
+                        continue;
+                    }
+                    held[ci * n + ai] = f(held[ci * n + ai]);
+                }
+            }
+        }
+    }
+
+    fn forget_all(&mut self) {
+        self.update(None, None, |_| 0);
+        self.names.clear();
+    }
+
+    /// Follows the messages that change who holds which status.
+    fn observe(&mut self, msg: &Message) {
+        let nick = msg.nick();
+        match msg.command.as_str() {
+            // A new registration starts afresh.
+            "001" => {
+                self.server = Server::default();
+                self.forget_all();
+                self.me = msg.param(0).map(str::to_owned);
+            }
+            "005" => {
+                let mut changed = false;
+                for (k, v) in line::isupport(msg) {
+                    changed |= self.server.set(k, v);
+                }
+                if changed {
+                    self.forget_all();
+                }
+            }
+            "353" => self.on_names(msg),
+            "366" => {
+                if let Some(chan) = msg.param(1) {
+                    let map = self.server.map;
+                    self.names.retain(|c| !map.same(c, chan));
+                }
+            }
+            // The client's own join, part or kick starts its channel afresh.
+            "JOIN" | "PART" => {
+                let mine = self.is_me(nick);
+                for chan in msg.param(0).unwrap_or("").split(',') {
+                    self.update(Some(chan), if mine { None } else { nick }, |_| 0);
+                }
+            }
+            "KICK" => {
+                for chan in msg.param(0).unwrap_or("").split(',') {
+                    for who in msg.param(1).unwrap_or("").split(',') {
+                        let who = if self.is_me(Some(who)) {
+                            None
+                        } else {
+                            Some(who)
+                        };
+                        self.update(Some(chan), who, |_| 0);
+                    }
+                }
+            }
+            // A nick that leaves, or changes, holds nothing under its new
+            // nick until the server says so.
+            "QUIT" => self.update(None, nick, |_| 0),
+            "NICK" => {
+                self.update(None, nick, |_| 0);
+                if let Some(new) = msg.param(0) {
+                    self.update(None, Some(new), |_| 0);
+                    if self.is_me(nick) {
+                        self.me = Some(new.to_owned());
+                    }
+                }
+            }
+            "MODE" => self.on_mode(msg),
+            _ => {}
+        }
+    }
+
+    fn is_me(&self, nick: Option<&str>) -> bool {
+        let map = self.server.map;
+        nick.zip(self.me.as_deref())
+            .is_some_and(|(a, b)| map.same(a, b))
+    }
+
+    /// A `353` line: `[nick] [=*@] channel :names`. The first line of a
+    /// reply forgets the channel's statuses, so a rejoin starts afresh.
+    fn on_names(&mut self, msg: &Message) {
+        let n = msg.params.len();
+        if n < 3 {
+            return;
+        }
+        let (chan, list) = (msg.params[n - 2].as_str(), msg.params[n - 1].as_str());
+        if !self.follows(chan) {
+            return;
+        }
+        let map = self.server.map;
+        if !self.names.iter().any(|c| map.same(c, chan)) {
+            self.update(Some(chan), None, |_| 0);
+            self.names.push(chan.to_owned());
+        }
+        for entry in list.split(' ').filter(|e| !e.is_empty()) {
+            let mut bits = 0u16;
+            let mut rest = entry;
+            while let Some(c) = rest.chars().next() {
+                let Some(i) = self.server.prefix.iter().position(|&(_, s)| s == c) else {
+                    break;
+                };
+                bits |= 1 << i;
+                rest = &rest[c.len_utf8()..];
+            }
+            let who = rest.split('!').next().unwrap_or(rest);
+            self.update(Some(chan), Some(who), |_| bits);
+        }
+    }
+
+    /// A channel `MODE`: each prefix mode sets or clears that status for
+    /// its nick. A letter the server never described, or one whose
+    /// argument is missing, can't be read past, so the channel's statuses
+    /// are forgotten.
+    fn on_mode(&mut self, msg: &Message) {
+        let Some(chan) = msg.param(0) else { return };
+        if !self.follows(chan) {
+            return;
+        }
+        let modes = msg.param(1).unwrap_or("");
+        // A long line's last parameter holds the rest of it, spaces and
+        // all; no mode argument has a space, so split them all.
+        let mut args = msg
+            .params
+            .iter()
+            .skip(2)
+            .flat_map(|p| p.split(' '))
+            .filter(|a| !a.is_empty());
+        let mut adding = true;
+        for c in modes.chars() {
+            match c {
+                '+' => adding = true,
+                '-' => adding = false,
+                c => match self.server.mode(c) {
+                    ModeKind::Prefix(i) => {
+                        let Some(who) = args.next() else {
+                            self.update(Some(chan), None, |_| 0);
+                            return;
+                        };
+                        let bit = 1u16 << i;
+                        if adding {
+                            self.update(Some(chan), Some(who), |b| b | bit);
+                        } else {
+                            self.update(Some(chan), Some(who), |b| b & !bit);
+                        }
+                    }
+                    k @ (ModeKind::Always | ModeKind::OnSet) => {
+                        let takes = adding || matches!(k, ModeKind::Always);
+                        if takes && args.next().is_none() {
+                            self.update(Some(chan), None, |_| 0);
+                            return;
+                        }
+                    }
+                    ModeKind::Never => {}
+                    ModeKind::Unknown => {
+                        self.update(Some(chan), None, |_| 0);
+                        return;
+                    }
+                },
+            }
+        }
     }
 }
 
@@ -1015,6 +1454,7 @@ name = Example Tracker
 network = irc.example.net
 channel = #announce
 announcer = Announcer
+announcer-host = h
 pattern = ^New: (?P<name>.+?) \\[(?P<category>[^\\]]+)\\] (?P<size>[0-9.,]+ ?[KMGT]i?B) id=(?P<id>[0-9]+)$
 torrent-url = https://example.net/dl/{id}/{passkey}/{name}.torrent
 ";

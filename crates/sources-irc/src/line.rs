@@ -657,20 +657,78 @@ pub fn clean_text(text: &str) -> String {
 
 /// Whether two nicks or channel names are equal under RFC 1459 case
 /// mapping (`A-Z` and `[]\~` fold to `a-z` and `{}|^`), the default when a
-/// server doesn't say otherwise.
+/// server doesn't say otherwise. Where the server has said, compare with
+/// its [`CaseMapping`] instead.
 pub fn irc_eq(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).all(|(x, y)| fold(x) == fold(y))
+    CaseMapping::Rfc1459.same(a, b)
 }
 
-fn fold(b: u8) -> u8 {
-    match b {
-        b'A'..=b'Z' => b + 32,
-        b'[' => b'{',
-        b']' => b'}',
-        b'\\' => b'|',
-        b'~' => b'^',
-        b => b,
+/// How a server compares nicks and channel names: its ISUPPORT
+/// `CASEMAPPING` token ([`CaseMapping::from_token`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CaseMapping {
+    /// Only `A-Z` fold, to `a-z`.
+    Ascii,
+    /// `A-Z` and `[]\~` fold to `a-z` and `{}|^`: the default when a
+    /// server doesn't say.
+    #[default]
+    Rfc1459,
+    /// `A-Z` and `[]\` fold to `a-z` and `{}|`; `~` and `^` stay apart.
+    StrictRfc1459,
+}
+
+impl CaseMapping {
+    /// The mapping a `CASEMAPPING` value names. A value this client
+    /// doesn't know reads as [`CaseMapping::Ascii`], which folds the
+    /// fewest characters, so two names it calls equal are equal under
+    /// any mapping.
+    pub fn from_token(value: &str) -> CaseMapping {
+        if value.eq_ignore_ascii_case("rfc1459") {
+            CaseMapping::Rfc1459
+        } else if value.eq_ignore_ascii_case("strict-rfc1459") {
+            CaseMapping::StrictRfc1459
+        } else {
+            CaseMapping::Ascii
+        }
     }
+
+    /// Whether `a` and `b` name the same nick or channel.
+    pub fn same(self, a: &str, b: &str) -> bool {
+        a.len() == b.len()
+            && a.bytes()
+                .zip(b.bytes())
+                .all(|(x, y)| self.fold(x) == self.fold(y))
+    }
+
+    fn fold(self, b: u8) -> u8 {
+        match (self, b) {
+            (_, b'A'..=b'Z') => b + 32,
+            (CaseMapping::Ascii, b) => b,
+            (_, b'[') => b'{',
+            (_, b']') => b'}',
+            (_, b'\\') => b'|',
+            (CaseMapping::Rfc1459, b'~') => b'^',
+            (_, b) => b,
+        }
+    }
+}
+
+/// The `KEY` or `KEY=value` tokens of an `RPL_ISUPPORT` (`005`) reply,
+/// as `(key, value)`; a negated `-KEY` comes as `("-KEY", None)`. The
+/// first parameter (the client's nick) and the last (the trailing text)
+/// are skipped. Nothing else is read, so the work is bounded by the
+/// line's [`MAX_PARAMS`].
+pub fn isupport(msg: &Message) -> impl Iterator<Item = (&str, Option<&str>)> {
+    let n = msg.params.len();
+    let tokens = if msg.command == "005" && n >= 3 {
+        &msg.params[1..n - 1]
+    } else {
+        &[][..]
+    };
+    tokens.iter().map(|t| match t.split_once('=') {
+        Some((k, v)) => (k, Some(v)),
+        None => (t.as_str(), None),
+    })
 }
 
 #[cfg(test)]
@@ -947,6 +1005,44 @@ mod tests {
     }
 
     #[test]
+    fn server_case_mapping_is_honoured() {
+        use CaseMapping::{Ascii, Rfc1459, StrictRfc1459};
+        assert_eq!(CaseMapping::default(), Rfc1459);
+        assert_eq!(CaseMapping::from_token("ascii"), Ascii);
+        assert_eq!(CaseMapping::from_token("RFC1459"), Rfc1459);
+        assert_eq!(CaseMapping::from_token("strict-rfc1459"), StrictRfc1459);
+        // Unknown values fold the least.
+        assert_eq!(CaseMapping::from_token("rfc7613"), Ascii);
+        assert_eq!(CaseMapping::from_token(""), Ascii);
+        for m in [Ascii, StrictRfc1459, Rfc1459] {
+            assert!(m.same("#Chan", "#chan"), "{m:?}");
+            assert!(!m.same("#a", "#aa"), "{m:?}");
+        }
+        assert!(!Ascii.same("Bot[1]", "bot{1}"));
+        assert!(!Ascii.same("a\\", "A|"));
+        assert!(StrictRfc1459.same("Bot[1]\\", "bot{1}|"));
+        assert!(!StrictRfc1459.same("Bot~", "bot^"));
+        assert!(Rfc1459.same("Bot[1]~", "bot{1}^"));
+    }
+
+    #[test]
+    fn isupport_tokens() {
+        let m = p(":s 005 lode CASEMAPPING=ascii PREFIX=(ov)@+ -EXCEPTS NICKLEN=30 :are supported");
+        let got: Vec<_> = isupport(&m).collect();
+        assert_eq!(
+            got,
+            [
+                ("CASEMAPPING", Some("ascii")),
+                ("PREFIX", Some("(ov)@+")),
+                ("-EXCEPTS", None),
+                ("NICKLEN", Some("30")),
+            ]
+        );
+        assert_eq!(isupport(&p(":s 005 lode :only text")).count(), 0);
+        assert_eq!(isupport(&p(":s 004 lode A=b :x")).count(), 0);
+    }
+
+    #[test]
     fn formatting_is_stripped() {
         assert_eq!(
             strip_formatting("\u{2}New\u{2}: \u{3}04,01Red\u{3} \u{3}9x \u{3},5y"),
@@ -1080,6 +1176,23 @@ mod tests {
             prop_assert!(out.len() <= s.len());
             let codes = ['\u{2}', '\u{3}', '\u{4}', '\u{f}'];
             prop_assert!(!out.contains(codes));
+        }
+
+        /// Each mapping is an equivalence, and a narrower mapping never
+        /// calls equal what a wider one keeps apart.
+        #[test]
+        fn case_mappings_nest(a in "[A-Za-z\\[\\]\\\\{}|~^#]{0,6}", b in "[A-Za-z\\[\\]\\\\{}|~^#]{0,6}") {
+            use CaseMapping::{Ascii, Rfc1459, StrictRfc1459};
+            for m in [Ascii, StrictRfc1459, Rfc1459] {
+                prop_assert!(m.same(&a, &a));
+                prop_assert_eq!(m.same(&a, &b), m.same(&b, &a));
+            }
+            if Ascii.same(&a, &b) {
+                prop_assert!(StrictRfc1459.same(&a, &b));
+            }
+            if StrictRfc1459.same(&a, &b) {
+                prop_assert!(Rfc1459.same(&a, &b));
+            }
         }
     }
 }
