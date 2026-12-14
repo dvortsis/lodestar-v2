@@ -549,11 +549,13 @@ fn source(v: SourceView, companion: CompanionState) -> Source {
             last_status: h.last_status.map(|c| c.as_str().to_owned()),
             pacing: match h.pacing {
                 Pacing::Ready => SourcePacing::default(),
-                Pacing::BackingOff { until } => SourcePacing {
+                Pacing::BackingOff { until, all } => SourcePacing {
+                    all,
                     state: PacingState::BackingOff,
                     until: Some(until),
                 },
-                Pacing::Blocked { until } => SourcePacing {
+                Pacing::Blocked { until, all } => SourcePacing {
+                    all,
                     state: PacingState::Blocked,
                     until: Some(until),
                 },

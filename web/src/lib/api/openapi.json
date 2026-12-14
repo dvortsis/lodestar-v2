@@ -25648,6 +25648,10 @@
                   "until"
                 ],
                 "properties": {
+                  "all": {
+                    "type": "boolean",
+                    "description": "The hold covers everything it asks: every host, or every feed or\nindexer, is held. False when only some are (one indexer of several\nrate-limiting it) and the rest are still asked; false when `ready`."
+                  },
                   "state": {
                     "type": "string",
                     "enum": [
@@ -25768,6 +25772,7 @@
                 "last_run": 1792677600,
                 "last_status": null,
                 "pacing": {
+                  "all": false,
                   "state": "ready",
                   "until": null
                 },

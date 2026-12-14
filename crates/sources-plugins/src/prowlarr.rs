@@ -972,6 +972,10 @@ impl Job {
             Err(UsenetPage::Refused) => return Err(Failure::Refused),
             Err(UsenetPage::TooBig) => return Err(Failure::Other),
         };
+        // A Usenet page counts as a parsed page, so it clears a failure as a
+        // torrent page does; its skipped items aren't counted.
+        let kept = u32::try_from(found.len()).unwrap_or(u32::MAX);
+        self.http.report().parsed(kept, 0, None);
         for u in found {
             let Some(f) = u.into_found() else { continue };
             if !take_one(&self.usenet_left) {

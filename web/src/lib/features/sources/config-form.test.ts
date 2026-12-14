@@ -181,6 +181,21 @@ describe('values and checks', () => {
 });
 
 describe('toConfig', () => {
+	it('sends back a saved setting the form does not show (WEBFEAT-03)', () => {
+		const f = parseSchema(prowlarr)!;
+		const saved = { url: 'http://old', manager: 'prowlarr', agents: 2, usenet: true };
+		const v = { ...initialValues(f, saved), agents: '3' };
+		expect(toConfig(f, v, saved)).toEqual({
+			url: 'http://old',
+			manager: 'prowlarr',
+			agents: 3,
+			verbose: true,
+			usenet: true
+		});
+		// A setting the form shows is never taken from what was saved.
+		expect(toConfig(f, { ...v, url: 'http://new' }, saved).url).toBe('http://new');
+	});
+
 	it('types the values and leaves blank optional ones out', () => {
 		const f = parseSchema(prowlarr)!;
 		const v = { ...initialValues(f), url: ' http://x ', agents: '' };

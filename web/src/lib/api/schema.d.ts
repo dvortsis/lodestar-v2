@@ -10372,6 +10372,12 @@ export interface components {
             last_status: string | null;
             /** @description Whether it may send now ("blocked by source" and back-off, §18.1). */
             pacing: {
+                /**
+                 * @description The hold covers everything it asks: every host, or every feed or
+                 *     indexer, is held. False when only some are (one indexer of several
+                 *     rate-limiting it) and the rest are still asked; false when `ready`.
+                 */
+                all?: boolean;
                 /** @enum {string} */
                 state: "ready" | "backing_off" | "blocked";
                 /**
@@ -10455,6 +10461,7 @@ export interface components {
          *             "last_run": 1792677600,
          *             "last_status": null,
          *             "pacing": {
+         *               "all": false,
          *               "state": "ready",
          *               "until": null
          *             },

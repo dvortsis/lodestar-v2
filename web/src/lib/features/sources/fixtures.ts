@@ -33,7 +33,7 @@ export const source = (over: Partial<Source> & { id: number; name: string }): So
 		last_poll: null,
 		last_run: null,
 		last_status: null,
-		pacing: { state: 'ready', until: null },
+		pacing: { all: false, state: 'ready', until: null },
 		running: false,
 		stored_24h: 0,
 		unverified: 0
@@ -68,7 +68,7 @@ export const dht = source({
 		last_poll: null,
 		last_run: 1792677600,
 		last_status: null,
-		pacing: { state: 'ready', until: null },
+		pacing: { all: false, state: 'ready', until: null },
 		running: true,
 		stored_24h: 30115,
 		unverified: 0
@@ -108,7 +108,7 @@ export const prowlarr = source({
 		last_poll: null,
 		last_run: 1,
 		last_status: null,
-		pacing: { state: 'ready', until: null },
+		pacing: { all: false, state: 'ready', until: null },
 		running: false,
 		stored_24h: 0,
 		unverified: 0

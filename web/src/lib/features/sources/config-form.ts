@@ -247,9 +247,19 @@ function toScalar(f: ScalarField, v: string | boolean): unknown {
 	return f.kind === 'integer' || f.kind === 'number' ? Number(t) : t;
 }
 
-/** The `config` body: typed values, blank optional settings and blank list rows left out. */
-export function toConfig(fields: Field[], values: Values): Json {
+/**
+ * The `config` body: typed values, blank optional settings and blank list rows left out. A saved
+ * setting the schema doesn't describe (Prowlarr's `usenet`) is sent back as it was saved, so a save
+ * replaces only what the form shows.
+ */
+export function toConfig(
+	fields: Field[],
+	values: Values,
+	saved?: Record<string, unknown> | null
+): Json {
+	const known = new Set(fields.map((f) => f.name));
 	const out: Json = {};
+	for (const [k, v] of Object.entries(saved ?? {})) if (!known.has(k)) out[k] = v as Json[string];
 	for (const f of fields) {
 		if (f.kind === 'unsupported') continue;
 		const v = values[f.name];

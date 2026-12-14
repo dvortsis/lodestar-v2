@@ -29,6 +29,9 @@ pub enum Failure {
     NoItems,
     /// The service answered with an API error (a Torznab error code).
     ApiError,
+    /// Nothing was sent: the plugin isn't set up to reach the source yet
+    /// (an address it can't use, a companion that isn't ready).
+    Setup,
     /// A poll time or a plugin's own cap couldn't be saved, so a restart
     /// may poll early. Shown while any such save is still failing.
     StateUnsaved,
@@ -43,6 +46,7 @@ impl Failure {
             Failure::Egress => "egress",
             Failure::NoItems => "no_items",
             Failure::ApiError => "api_error",
+            Failure::Setup => "setup",
             Failure::StateUnsaved => "state_unsaved",
         }
     }
@@ -54,6 +58,7 @@ impl Failure {
             Ok(_) => Some(Failure::HttpStatus),
             Err(HttpError::Blocked { .. }) => Some(Failure::Blocked),
             Err(HttpError::Transport(_)) => Some(Failure::Transport),
+            Err(HttpError::BadUrl | HttpError::NotReady(_)) => Some(Failure::Setup),
             Err(_) => Some(Failure::Egress),
         }
     }
@@ -117,17 +122,22 @@ impl Report {
     }
 }
 
-/// A limiter's worst state, in wall-clock time.
+/// A limiter's worst state, in wall-clock time. `all`: every host, or
+/// every polled unit, is held; `false` when only some are and the rest
+/// are still asked ([`HostLimiter::worst`](crate::http::HostLimiter::worst)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pacing {
     Ready,
     /// Backing off after failures until this unix second.
     BackingOff {
         until: i64,
+        all: bool,
     },
-    /// Blocked by the source until this unix second.
+    /// Blocked by the source, or holding for its own limits (a quota, a
+    /// `Retry-After`), until this unix second.
     Blocked {
         until: i64,
+        all: bool,
     },
 }
 
@@ -173,9 +183,15 @@ impl Probe {
             wall.saturating_add(i64::try_from(left).unwrap_or(i64::MAX))
         };
         let pacing = match self.http.limiter().worst(now) {
-            HostState::Ready => Pacing::Ready,
-            HostState::BackingOff { until, .. } => Pacing::BackingOff { until: at(until) },
-            HostState::Blocked { until } => Pacing::Blocked { until: at(until) },
+            (HostState::Ready, _) => Pacing::Ready,
+            (HostState::BackingOff { until, .. }, all) => Pacing::BackingOff {
+                until: at(until),
+                all,
+            },
+            (HostState::Blocked { until }, all) => Pacing::Blocked {
+                until: at(until),
+                all,
+            },
         };
         let r = self.http.report().lock();
         // A poll's own failure first; else a save still failing.
@@ -264,7 +280,7 @@ mod tests {
         let now = Instant::now();
         c.limiter().record("h.test", &answer(403), now);
         let h = Probe::new(c).health();
-        let Pacing::Blocked { until } = h.pacing else {
+        let Pacing::Blocked { until, all: true } = h.pacing else {
             panic!("{h:?}");
         };
         // The back-off ceiling (an hour) from now, give or take a second.
@@ -281,11 +297,48 @@ mod tests {
         let probe = Probe::new(c.clone());
         assert!(matches!(probe.health().pacing, Pacing::BackingOff { .. }));
         assert_eq!(probe.health().last_status, Some(StatusClass::S5xx));
+        // One of two hosts held: only some.
+        c.limiter().record("b.test", &answer(200), now);
+        assert!(matches!(
+            probe.health().pacing,
+            Pacing::BackingOff { all: false, .. }
+        ));
         c.limiter().record("b.test", &answer(401), now);
-        assert!(matches!(probe.health().pacing, Pacing::Blocked { .. }));
+        assert!(matches!(
+            probe.health().pacing,
+            Pacing::Blocked { all: true, .. }
+        ));
         // Both over: ready again.
         tokio::time::advance(Duration::from_secs(2 * 3600)).await;
         assert_eq!(probe.health().pacing, Pacing::Ready);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_indexer_rate_limited_of_two_is_a_partial_hold() {
+        let c = client();
+        let now = Instant::now();
+        let limited = Ok(Response {
+            status: 429,
+            headers: vec![("Retry-After".into(), "600".into())],
+            body: vec![],
+        });
+        c.limiter()
+            .record_poll("m.test", "indexer/1", &limited, now);
+        c.limiter()
+            .record_poll("m.test", "indexer/2", &answer(200), now);
+        let h = Probe::new(c.clone()).health();
+        assert!(
+            matches!(h.pacing, Pacing::Blocked { all: false, .. }),
+            "{h:?}"
+        );
+        // Both: all of it.
+        c.limiter()
+            .record_poll("m.test", "indexer/2", &limited, now);
+        let h = Probe::new(c).health();
+        assert!(
+            matches!(h.pacing, Pacing::Blocked { all: true, .. }),
+            "{h:?}"
+        );
     }
 
     #[tokio::test(start_paused = true)]

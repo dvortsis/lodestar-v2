@@ -331,6 +331,11 @@ pub struct SourceParse {
 /// Whether a source may send now, the worst of its hosts and feeds.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
 pub struct SourcePacing {
+    /// The hold covers everything it asks: every host, or every feed or
+    /// indexer, is held. False when only some are (one indexer of several
+    /// rate-limiting it) and the rest are still asked; false when `ready`.
+    #[serde(default)]
+    pub all: bool,
     #[schema(inline)]
     pub state: PacingState,
     /// Unix seconds the hold ends; null when `ready`.
@@ -346,8 +351,9 @@ pub enum PacingState {
     Ready,
     /// Waiting after failures (a 5xx, a 429, no answer).
     BackingOff,
-    /// Blocked by the source (a 401 or 403, or a `Retry-After`): nothing
-    /// is sent until `until`.
+    /// Blocked by the source (a 401 or 403, or a `Retry-After`), or
+    /// waiting for the source's own limit (a quota): nothing is sent to
+    /// what's held until `until`.
     Blocked,
 }
 
@@ -726,7 +732,7 @@ pub struct Source {
             "last_poll": null,
             "last_run": 1792677600,
             "last_status": null,
-            "pacing": { "state": "ready", "until": null },
+            "pacing": { "all": false, "state": "ready", "until": null },
             "running": true,
             "stored_24h": 30115,
             "unverified": 0
@@ -967,7 +973,9 @@ pub struct NetworkCheck {
 
 /// Setting names that are left out of [`Source::config`] wherever they
 /// appear, as credential-shaped (WEBFEAT-03): compared lower-cased, with
-/// `-` read as `_`, against the whole name or any `_`-separated part.
+/// `-` and a camelCase step read as `_`, against the whole name or any
+/// `_`-separated part (so `key` covers `api_key`, `privateKey`,
+/// `sessionKey`).
 pub const SECRET_NAMES: &[&str] = &[
     "apikey",
     "api_key",
@@ -981,10 +989,24 @@ pub const SECRET_NAMES: &[&str] = &[
     "cookie",
     "auth",
     "authorization",
+    "key",
 ];
 
 fn secret_name(name: &str, credentials: &[&str]) -> bool {
-    let n = name.to_ascii_lowercase().replace('-', "_");
+    // camelCase splits as `_` does: `accessToken` reads `access_token`.
+    let mut n = String::with_capacity(name.len() + 4);
+    let mut prev_lower = false;
+    for c in name.chars() {
+        if c.is_ascii_uppercase() && prev_lower {
+            n.push('_');
+        }
+        prev_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
+        n.push(if c == '-' {
+            '_'
+        } else {
+            c.to_ascii_lowercase()
+        });
+    }
     credentials.iter().any(|c| c.eq_ignore_ascii_case(name))
         || SECRET_NAMES
             .iter()
@@ -1097,6 +1119,8 @@ mod public_config_tests {
             "usenet",
             "author",
             "tokenizer",
+            "keyboard",
+            "monkey",
         ] {
             assert!(!secret_name(name, &[]), "{name}");
         }
@@ -1107,6 +1131,12 @@ mod public_config_tests {
             "user_password",
             "session_cookie",
             "auth",
+            "accessToken",
+            "authToken",
+            "userPassword",
+            "privateKey",
+            "access_key",
+            "sessionKey",
         ] {
             assert!(secret_name(name, &[]), "{name}");
         }

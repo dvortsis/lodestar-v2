@@ -76,9 +76,10 @@ export function statusOf(s: Source): Status {
 	if (s.enabled) {
 		if (s.health.last_error !== null && !s.health.running) return 'error';
 		if (!s.health.running) return 'waiting';
-		// SRC-06: running, but held by the source's answers.
-		if (s.health.pacing.state === 'blocked') return 'blocked';
-		if (s.health.pacing.state === 'backing_off') return 'backing_off';
+		// SRC-06: running, but everything it asks is held by the source's answers. A hold on only
+		// some of its feeds is a note in the row (HealthNote), not its status.
+		if (s.health.pacing.all && s.health.pacing.state === 'blocked') return 'blocked';
+		if (s.health.pacing.all && s.health.pacing.state === 'backing_off') return 'backing_off';
 		return 'running';
 	}
 	if (setupNeed(s) !== null) return 'needs_setup';
@@ -189,6 +190,8 @@ export function matches(s: Source, query: string): boolean {
 export function needsAttention(s: Source): boolean {
 	return (
 		statusOf(s) === 'error' ||
+		statusOf(s) === 'blocked' ||
+		statusOf(s) === 'backing_off' ||
 		s.restart_required ||
 		s.purge_pending ||
 		(s.enabled && s.companion_need !== null)
@@ -228,18 +231,3 @@ export const consentHelp = (c: Source['consent']): string =>
 		restricted: m.sources_legend_restricted,
 		overlay: m.sources_legend_overlay
 	})[c]();
-
-/** Why a source's last poll gave nothing (SRC-06), worded; null for none or a code this build doesn't know. */
-export function failureText(code: string | null): string | null {
-	const t: Record<string, () => string> = {
-		http_status: m.sources_failure_http_status,
-		blocked: m.sources_failure_blocked,
-		transport: m.sources_failure_transport,
-		egress: m.sources_failure_egress,
-		no_items: m.sources_failure_no_items,
-		api_error: m.sources_failure_api_error,
-		state_unsaved: m.sources_failure_state_unsaved
-	};
-	const word = code === null ? undefined : t[code];
-	return word ? word() : null;
-}

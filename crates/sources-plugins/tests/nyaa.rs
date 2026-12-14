@@ -438,19 +438,26 @@ async fn a_429_shows_in_health() {
 #[tokio::test(start_paused = true)]
 async fn a_page_with_no_usable_item_shows_in_health() {
     use lodestar_sources::health::Failure;
+    use lodestar_sources::testing::parse_exchange;
+    let head = "GET https://nyaa.si/?page=rss\n\
+                Accept: application/rss+xml, application/xml;q=0.9\n\n\
+                HTTP 200\nContent-Type: application/xml; charset=utf-8\n";
+    // Two items, neither with a hash or a magnet.
+    let body = b"<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><title>t</title>\
+        <item><title>one</title><guid>https://nyaa.si/view/1</guid></item>\
+        <item><title>two</title><guid>https://nyaa.si/view/2</guid></item>\
+        </channel></rss>"
+        .to_vec();
+    let exchange = parse_exchange(head, body, Vec::new()).unwrap();
     let p = Arc::new(Nyaa::new());
-    let replayer = Arc::new(Replayer::load(&fixture("nyaa_no_hash")).unwrap());
+    let replayer = Arc::new(Replayer::new(vec![exchange]));
     let mut ctx = FakeCtx::with_fetch(&*p, SourceId::new(6).unwrap(), replayer.clone());
     let probe = ctx.probe();
     let running = ctx.start(p.clone());
     wait_for("the first parse", || probe.health().last_parse.is_some()).await;
     let h = probe.health();
     let parsed = h.last_parse.unwrap();
-    assert!(parsed.skipped > 0, "{parsed:?}");
-    if parsed.kept == 0 {
-        assert_eq!(h.last_failure, Some(Failure::NoItems));
-    } else {
-        assert_eq!(h.last_failure, None);
-    }
+    assert_eq!((parsed.kept, parsed.skipped), (0, 2), "{parsed:?}");
+    assert_eq!(h.last_failure, Some(Failure::NoItems));
     running.stop_within().await.unwrap();
 }

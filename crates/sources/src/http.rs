@@ -976,9 +976,27 @@ impl HostLimiter {
     /// tracks: blocked over backing off over ready, and between two of the
     /// same, the one that lasts longer. What a source's health shows
     /// (SRC-06). At most [`MAX_HOSTS`] entries are read.
-    pub fn worst(&self, now: Instant) -> HostState {
+    ///
+    /// With it, whether the hold covers everything the plugin asks:
+    /// every host it tracks is held, or every polled unit is. `false`
+    /// when only some are (one indexer of several rate-limiting us, one
+    /// cache of two backing off), so the rest are still asked.
+    pub fn worst(&self, now: Instant) -> (HostState, bool) {
         let hosts = self.lock();
         let mut worst = HostState::Ready;
+        // (held, tracked) for hosts and for units.
+        let (mut host_n, mut unit_n) = ((0usize, 0usize), (0usize, 0usize));
+        for (key, h) in &hosts.map {
+            let held = h.hold(now).is_some();
+            let n = if key.starts_with("unit ") {
+                &mut unit_n
+            } else {
+                &mut host_n
+            };
+            n.1 += 1;
+            n.0 += usize::from(held);
+        }
+        let all = (host_n.1 > 0 && host_n.0 == host_n.1) || (unit_n.1 > 0 && unit_n.0 == unit_n.1);
         for h in hosts.map.values() {
             let state = match h.hold(now) {
                 None => continue,
@@ -1000,7 +1018,7 @@ impl HostLimiter {
                 worst = state;
             }
         }
-        worst
+        (worst, all)
     }
 
     /// The host answered normally: back-off resets.
@@ -1288,9 +1306,6 @@ impl<F: Fetch> Client<F> {
         self
     }
 
-    /// Saves of a unit's poll time or a plugin's own cap that failed since
-    /// the client was built ([`note_saved`](Self::note_saved)); 0 without
-    /// state.
     /// Keys whose last save failed and hasn't landed since
     /// ([`note_saved`](Self::note_saved)); 0 without state.
     pub fn unsaved(&self) -> usize {
@@ -1309,6 +1324,9 @@ impl<F: Fetch> Client<F> {
         &self.report
     }
 
+    /// Saves of a unit's poll time or a plugin's own cap that failed since
+    /// the client was built ([`note_saved`](Self::note_saved)); 0 without
+    /// state.
     pub fn failed_saves(&self) -> u64 {
         self.saved
             .as_ref()

@@ -75,7 +75,7 @@
 		problem = '';
 		busy = true;
 		try {
-			await onsave(toConfig(fields, values));
+			await onsave(toConfig(fields, values, s.config));
 			open = false;
 		} catch (err) {
 			if (!(err instanceof ApiError) || err.status === 0) problem = m.sources_error_network();

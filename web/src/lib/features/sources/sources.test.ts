@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '$lib/api/client';
 import { dht, nyaa, nyaaAcked, prowlarr, source } from './fixtures';
+import { failureText } from './health-note';
 import {
 	CONSENT_CLASSES,
 	consentHelp,
 	consentName,
-	failureText,
 	group,
 	matches,
 	needsAttention,
@@ -41,7 +41,7 @@ describe('status', () => {
 	});
 
 	it('shows a running source the source is holding back (SRC-06)', () => {
-		const held = (state: 'blocked' | 'backing_off' | 'ready', running = true) =>
+		const held = (state: 'blocked' | 'backing_off' | 'ready', running = true, all = true) =>
 			source({
 				id: 6,
 				name: 'a',
@@ -50,7 +50,11 @@ describe('status', () => {
 				health: {
 					...dht.health,
 					running,
-					pacing: { state, until: state === 'ready' ? null : 1792680000 }
+					pacing: {
+						all: all && state !== 'ready',
+						state,
+						until: state === 'ready' ? null : 1792680000
+					}
 				}
 			});
 		expect(statusOf(held('blocked'))).toBe('blocked');
@@ -58,6 +62,8 @@ describe('status', () => {
 		expect(statusOf(held('ready'))).toBe('running');
 		// Not running: its pacing says nothing.
 		expect(statusOf(held('blocked', false))).toBe('waiting');
+		// Only some of its feeds held: still running (the row says the rest).
+		expect(statusOf(held('blocked', true, false))).toBe('running');
 	});
 
 	it('words each failure code, and none for an unknown one', () => {
@@ -66,6 +72,7 @@ describe('status', () => {
 			'blocked',
 			'transport',
 			'egress',
+			'setup',
 			'no_items',
 			'api_error',
 			'state_unsaved'
@@ -73,6 +80,8 @@ describe('status', () => {
 			expect(failureText(code)).toBeTruthy();
 		expect(failureText(null)).toBeNull();
 		expect(failureText('from_a_later_build')).toBeNull();
+		expect(failureText('toString')).toBeNull();
+		expect(failureText('__proto__')).toBeNull();
 	});
 
 	it('names what setup a disabled source still needs, from the API `needs`', () => {
