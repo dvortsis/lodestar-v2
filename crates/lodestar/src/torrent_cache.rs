@@ -31,7 +31,7 @@
 //!
 //! Nothing here logs a hash.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -56,9 +56,50 @@ pub const PAGE_EVERY: Duration = Duration::from_secs(60);
 pub const INTEREST_QUEUE: usize = 256;
 
 /// Interest keys remembered as already queued, so the top of a search
-/// that's run again doesn't queue them twice. Forgotten all at once when
-/// full: the plugin's own lane is the real bound.
+/// that's run again doesn't queue them twice. When full, the expired are
+/// forgotten first, then the oldest: the plugin's own lane is the real
+/// bound.
 pub const INTEREST_SEEN: usize = 4096;
+
+/// How long an interest key stays remembered as queued ([`INTEREST_SEEN`]).
+/// A queued lookup waits for a ready cache rather than being dropped
+/// (SRC-05), so it is asked; opening the torrent again after this asks
+/// again, which covers an ask that failed.
+pub const SEEN_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// Interest keys queued within [`SEEN_FOR`], at most [`INTEREST_SEEN`].
+#[derive(Debug, Default)]
+pub struct Seen(HashMap<[u8; 20], tokio::time::Instant>);
+
+impl Seen {
+    /// Whether `key` was queued less than [`SEEN_FOR`] before `now`.
+    pub fn fresh(&self, key: &[u8; 20], now: tokio::time::Instant) -> bool {
+        self.0
+            .get(key)
+            .is_some_and(|at| now.duration_since(*at) < SEEN_FOR)
+    }
+
+    /// Remembers `key` as queued at `now`.
+    pub fn insert(&mut self, key: [u8; 20], now: tokio::time::Instant) {
+        if !self.0.contains_key(&key) && self.0.len() >= INTEREST_SEEN {
+            self.0.retain(|_, at| now.duration_since(*at) < SEEN_FOR);
+            if self.0.len() >= INTEREST_SEEN
+                && let Some(oldest) = self.0.iter().min_by_key(|(_, at)| **at).map(|(k, _)| *k)
+            {
+                self.0.remove(&oldest);
+            }
+        }
+        self.0.insert(key, now);
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
 
 /// The plugin as the host builds it, and what the host keeps of it.
 pub struct Built {
@@ -184,7 +225,7 @@ pub fn run(w: Wiring, mut stop: watch::Receiver<bool>) -> JoinHandle<()> {
             page_every,
         } = w;
         let mut cursor = Cursor::default();
-        let mut seen: HashSet<[u8; 20]> = HashSet::new();
+        let mut seen = Seen::default();
         // The first page a whole interval after the start, then one per
         // interval.
         let mut tick =
@@ -209,7 +250,7 @@ pub fn run(w: Wiring, mut stop: watch::Receiver<bool>) -> JoinHandle<()> {
                     .await;
                     // A store error or an unknown id: nothing is looked up.
                     let Ok(Ok(Some(i))) = found else { continue };
-                    if seen.contains(&i.key.0) {
+                    if seen.fresh(&i.key.0, tokio::time::Instant::now()) {
                         continue;
                     }
                     // `None` for a private key: never queued (§18.7).
@@ -218,10 +259,7 @@ pub fn run(w: Wiring, mut stop: watch::Receiver<bool>) -> JoinHandle<()> {
                     if let Some(l) = Lookup::new(i.key, Why::Interest, i.private_source)
                         && queue.push(l)
                     {
-                        if seen.len() >= INTEREST_SEEN {
-                            seen.clear();
-                        }
-                        seen.insert(i.key.0);
+                        seen.insert(i.key.0, tokio::time::Instant::now());
                     }
                 }
                 _ = tick.tick() => {
@@ -278,6 +316,7 @@ pub fn stats_json(s: &Stats, c: &torrent_cache::CacheStats) -> serde_json::Value
         "failed": s.failed.load(Relaxed),
         "missed": s.missed.load(Relaxed),
         "skipped": s.skipped.load(Relaxed),
+        "held": s.held.load(Relaxed),
         "dropped": s.dropped.load(Relaxed),
         "withheld": s.withheld.load(Relaxed),
         "stored": c.stored.load(Relaxed),
@@ -641,5 +680,48 @@ mod tests {
             consent::need_in(&store, again.plugin.manifest()).unwrap(),
             Some(consent::Need::Endpoints)
         );
+    }
+}
+
+#[cfg(test)]
+mod seen_tests {
+    //! SRC-05: an interest key is remembered as queued for [`SEEN_FOR`]
+    //! only, so opening a torrent again later asks again.
+    use tokio::time::Instant;
+
+    use super::*;
+
+    #[test]
+    fn an_interest_key_is_asked_again_after_seen_expires() {
+        let t0 = Instant::now();
+        let mut seen = Seen::default();
+        seen.insert([1; 20], t0);
+        assert!(seen.fresh(&[1; 20], t0 + SEEN_FOR - Duration::from_secs(1)));
+        assert!(!seen.fresh(&[1; 20], t0 + SEEN_FOR));
+        assert!(!seen.fresh(&[2; 20], t0));
+    }
+
+    #[test]
+    fn a_full_set_forgets_the_expired_then_the_oldest() {
+        let t0 = Instant::now();
+        let mut seen = Seen::default();
+        for i in 0..INTEREST_SEEN {
+            let mut k = [0u8; 20];
+            k[..8].copy_from_slice(&(i as u64).to_le_bytes());
+            seen.insert(k, t0 + Duration::from_millis(i as u64));
+        }
+        assert_eq!(seen.len(), INTEREST_SEEN);
+        // None expired: only the oldest goes, and the rest stay.
+        let now = t0 + Duration::from_secs(60);
+        seen.insert([0xff; 20], now);
+        assert_eq!(seen.len(), INTEREST_SEEN);
+        assert!(!seen.fresh(&[0; 20], now));
+        let mut second = [0u8; 20];
+        second[..8].copy_from_slice(&1u64.to_le_bytes());
+        assert!(seen.fresh(&second, now));
+        // All expired: they all go at the next insert.
+        let later = t0 + SEEN_FOR + Duration::from_secs(60);
+        seen.insert([0xfe; 20], later);
+        assert_eq!(seen.len(), 1);
     }
 }

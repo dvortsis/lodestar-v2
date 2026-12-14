@@ -857,3 +857,28 @@ async fn a_floor_inside_the_lookback_window_is_where_the_poll_starts() {
     let floor = cursor - LOOKBACK + 1000;
     start_with_floor("floor_inside", floor, floor).await;
 }
+
+/// SRC-04: a poll saved a minute before a restart is waited out: the
+/// first request comes no earlier than the rest of the interval.
+#[tokio::test(start_paused = true)]
+async fn a_restart_does_not_poll_early() {
+    let p = Arc::new(ArchiveOrg::new());
+    let replayer = Arc::new(Replayer::load(&fixture("archive_empty")).unwrap());
+    let mut ctx = FakeCtx::with_fetch(&*p, SourceId::new(6).unwrap(), replayer.clone());
+    let ago = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        - 60;
+    ctx.state
+        .set(&lodestar_sources::http::poll_key("search"), ago.to_string().into_bytes())
+        .await
+        .unwrap();
+    let start = tokio::time::Instant::now();
+    let running = ctx.start(p.clone());
+    wait_for("the first request", || !replayer.requests().is_empty()).await;
+    let waited = replayer.requests()[0].0 - start;
+    // The wall clock may tick a second or two meanwhile.
+    assert!(waited >= POLL - Duration::from_secs(62), "{waited:?}");
+    running.stop_within().await.unwrap();
+}

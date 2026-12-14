@@ -17,7 +17,7 @@
 //! All times are `tokio::time::Instant`, so tests run on paused time.
 
 use std::collections::hash_map::RandomState;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::BuildHasher;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,6 +26,7 @@ use tokio::time::{Instant, sleep_until, timeout_at};
 
 use crate::manifest::{Backoff, Limits};
 use crate::plugin::BoxFuture;
+use crate::state::PluginState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
@@ -895,6 +896,28 @@ impl HostLimiter {
         Ok(())
     }
 
+    /// Holds `unit`'s next poll until at least `until`: what a poll saved
+    /// before a restart still asks for ([`Client::with_state`]). Never
+    /// brings a poll forward. With the table full ([`MAX_HOSTS`]) it holds
+    /// nothing, and [`try_poll`](Self::try_poll) paces as before.
+    pub fn seed_poll(&self, unit: &str, until: Instant) {
+        let mut hosts = self.lock();
+        if let Some(next) = hosts.polls.get_mut(unit) {
+            *next = (*next).max(until);
+        } else if hosts.polls.len() < MAX_HOSTS {
+            hosts.polls.insert(unit.to_owned(), until);
+        }
+    }
+
+    /// A uniform wait in `[0, max]`, from the limiter's jitter source.
+    fn jitter(&self, max: Duration) -> Duration {
+        let ms = u64::try_from(max.as_millis()).unwrap_or(u64::MAX);
+        if ms == 0 {
+            return Duration::ZERO;
+        }
+        Duration::from_millis(self.lock().entropy() % (ms + 1))
+    }
+
     /// The host answered normally: back-off resets.
     pub fn success(&self, host: &str) {
         if let Some(h) = self.lock().map.get_mut(host) {
@@ -1068,11 +1091,62 @@ fn unit_key(unit: &str) -> String {
     format!("unit {unit}")
 }
 
+/// The most start-up jitter a unit's first poll waits
+/// ([`Client::with_state`]), and never more than half its poll interval.
+pub const POLL_JITTER: Duration = Duration::from_secs(30);
+
+/// The plugin-state key a unit's last poll is saved under: a hash of the
+/// unit, so no unit's text (an indexer id, a tracker address) is kept,
+/// and every key fits [`MAX_KEY`](crate::state::MAX_KEY). FNV-1a, which
+/// is stable across builds. Two units sharing a key only pace each other
+/// more, never less.
+pub fn poll_key(unit: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in unit.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("poll#{h:016x}")
+}
+
+/// A saved time: decimal unix seconds.
+pub(crate) fn parse_secs(v: &[u8]) -> Option<i64> {
+    std::str::from_utf8(v).ok()?.parse().ok()
+}
+
+/// What a failed save of a unit's poll time is told to, once per unit
+/// until a save of it succeeds again. Gets the unit.
+pub type OnUnsaved = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Where a [`Client`] keeps each unit's last poll ([`Client::with_state`]).
+#[derive(Clone)]
+struct Saved {
+    state: Arc<dyn PluginState>,
+    units: Arc<Mutex<SavedUnits>>,
+    on_unsaved: Option<OnUnsaved>,
+}
+
+#[derive(Debug, Default)]
+struct SavedUnits {
+    /// Units whose saved poll was read this run.
+    seeded: HashSet<String>,
+    /// Units whose last save failed: told once, not at every poll.
+    unsaved: HashSet<String>,
+}
+
+impl Saved {
+    fn units(&self) -> std::sync::MutexGuard<'_, SavedUnits> {
+        // Every update is a single insert, remove or clear.
+        self.units.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 /// A [`Fetch`] behind a [`HostLimiter`]: the only way a plugin sends HTTP.
 #[derive(Clone)]
 pub struct Client<F = Arc<dyn Fetch>> {
     fetch: F,
     limiter: HostLimiter,
+    saved: Option<Saved>,
 }
 
 impl<F> std::fmt::Debug for Client<F> {
@@ -1085,7 +1159,44 @@ impl<F> std::fmt::Debug for Client<F> {
 
 impl<F: Fetch> Client<F> {
     pub fn new(fetch: F, limiter: HostLimiter) -> Client<F> {
-        Client { fetch, limiter }
+        Client {
+            fetch,
+            limiter,
+            saved: None,
+        }
+    }
+
+    /// The same client, keeping each unit's last poll in `state` as
+    /// wall-clock time, so a restart doesn't poll early (SRC-04). Every
+    /// poll ([`poll`](Self::poll), [`poll_stream`](Self::poll_stream))
+    /// saves the time it was granted, under [`poll_key`]. The first poll
+    /// of a unit in this run first reads what was saved and waits out
+    /// the rest of the poll interval, plus a start-up jitter of up to
+    /// [`POLL_JITTER`] (half the interval at most), so plugins started
+    /// together don't all poll in the same second.
+    ///
+    /// - A saved time that can't be read, or doesn't parse, waits a whole
+    ///   interval: the cap can't be shown to hold.
+    /// - A saved time ahead of the clock counts as just now.
+    /// - A save that fails (the plugin's keys are full, the store is
+    ///   busy) leaves the in-memory gate as it was before this, and is
+    ///   told to `on_unsaved` once per unit.
+    pub fn with_state(mut self, state: Arc<dyn PluginState>) -> Client<F> {
+        self.saved = Some(Saved {
+            state,
+            units: Arc::default(),
+            on_unsaved: None,
+        });
+        self
+    }
+
+    /// Where a failed save of a unit's poll time is told
+    /// ([`with_state`](Self::with_state)); nothing without state.
+    pub fn on_unsaved(mut self, f: OnUnsaved) -> Client<F> {
+        if let Some(s) = &mut self.saved {
+            s.on_unsaved = Some(f);
+        }
+        self
     }
 
     pub fn limiter(&self) -> &HostLimiter {
@@ -1213,11 +1324,19 @@ impl<F: Fetch> Client<F> {
     /// The gates in front of a poll ([`poll`](Self::poll)): the poll
     /// interval, then the unit's own hold, then the host's token.
     async fn gate_poll(&self, unit: &str, host: &str) -> Result<(), HttpError> {
+        if let Some(saved) = &self.saved {
+            self.seed(saved, unit).await;
+        }
         loop {
             match self.limiter.try_poll(unit, Instant::now()) {
                 Ok(()) => break,
                 Err(w) => sleep_until(w.until).await,
             }
+        }
+        // Saved at the grant, before anything is sent: a poll cut short
+        // or failed still counts after a restart.
+        if let Some(saved) = &self.saved {
+            self.save(saved, unit).await;
         }
         // After the poll is taken, so the poll interval paces a plugin
         // that retries a blocked unit at once.
@@ -1232,6 +1351,68 @@ impl<F: Fetch> Client<F> {
             }
         }
         self.limiter.acquire(host).await
+    }
+
+    /// The first poll of `unit` this run: holds it for what its saved
+    /// poll still asks, plus the start-up jitter ([`with_state`]).
+    ///
+    /// [`with_state`]: Self::with_state
+    async fn seed(&self, saved: &Saved, unit: &str) {
+        if saved.units().seeded.contains(unit) {
+            return;
+        }
+        let interval = self.limiter.limits().poll_interval;
+        let wait = match saved.state.get(&poll_key(unit)).await {
+            Ok(None) => Duration::ZERO,
+            Ok(Some(v)) => match parse_secs(&v) {
+                Some(at) => {
+                    let ago = crate::plugin::unix_now().saturating_sub(at).max(0);
+                    interval.saturating_sub(Duration::from_secs(ago.unsigned_abs()))
+                }
+                None => interval,
+            },
+            Err(_) => interval,
+        };
+        let jitter = self.limiter.jitter(POLL_JITTER.min(interval / 2));
+        self.limiter
+            .seed_poll(unit, later(later(Instant::now(), wait), jitter));
+        let mut units = saved.units();
+        // Units are few (one per feed, indexer or cache); past the cap a
+        // unit is read again, which only ever holds it longer.
+        if units.seeded.len() >= MAX_HOSTS {
+            units.seeded.clear();
+        }
+        units.seeded.insert(unit.to_owned());
+    }
+
+    /// Saves the time `unit`'s poll was granted.
+    async fn save(&self, saved: &Saved, unit: &str) {
+        let now = crate::plugin::unix_now().to_string().into_bytes();
+        let ok = saved.state.set(&poll_key(unit), now).await.is_ok();
+        self.note_saved(unit, ok);
+    }
+
+    /// Whether a save of what paces `what` (a unit's poll time, a plugin's
+    /// own cap) landed. The first failure of each is told to
+    /// [`on_unsaved`](Self::on_unsaved), and no other until a save of it
+    /// succeeds again. Nothing happens without state.
+    pub fn note_saved(&self, what: &str, ok: bool) {
+        let Some(saved) = &self.saved else { return };
+        let first_failure = {
+            let mut units = saved.units();
+            if ok {
+                units.unsaved.remove(what);
+                false
+            } else {
+                if units.unsaved.len() >= MAX_HOSTS {
+                    units.unsaved.clear();
+                }
+                units.unsaved.insert(what.to_owned())
+            }
+        };
+        if first_failure && let Some(f) = &saved.on_unsaved {
+            f(what);
+        }
     }
 
     /// Waits for the host's token, sends, and records the answer. A
@@ -1299,6 +1480,7 @@ impl<F: Fetch + Clone + 'static> Client<F> {
                 admit,
             }),
             limiter: self.limiter.clone(),
+            saved: self.saved.clone(),
         }
     }
 }
@@ -2426,5 +2608,217 @@ mod tests {
         }
         let streamed = StreamResponse::buffered(res);
         assert!(!format!("{streamed:?}").contains("SECRET"));
+    }
+}
+
+#[cfg(test)]
+mod saved_poll_tests {
+    //! SRC-04: a unit's last poll is kept in the plugin's state, so a
+    //! restart waits out the rest of the interval.
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::manifest::HostRate;
+    use crate::state::{MemoryState, StateError};
+
+    const INTERVAL: Duration = Duration::from_secs(60);
+
+    fn limits() -> Limits {
+        Limits {
+            poll_interval: INTERVAL,
+            per_host: HostRate {
+                interval: Duration::ZERO,
+                burst: 1,
+            },
+            max_full_scrapes_per_day: 1,
+            backoff: Backoff {
+                base: Duration::from_secs(1),
+                max: Duration::from_secs(60),
+            },
+        }
+    }
+
+    struct Ok200;
+
+    impl Fetch for Ok200 {
+        fn fetch<'a>(&'a self, _: &'a Request) -> BoxFuture<'a, Result<Response, HttpError>> {
+            Box::pin(async {
+                Ok(Response {
+                    status: 200,
+                    headers: vec![],
+                    body: vec![],
+                })
+            })
+        }
+    }
+
+    /// A fresh client (as after a restart) keeping its polls in `state`.
+    fn client(state: Arc<dyn PluginState>) -> Client<Ok200> {
+        Client::new(Ok200, HostLimiter::with_seed(limits(), 7)).with_state(state)
+    }
+
+    /// How long a poll of `unit` took to be granted and answered.
+    async fn poll_after(c: &Client<Ok200>, unit: &str) -> Duration {
+        let start = Instant::now();
+        c.poll(unit, &Request::get("http://h.test/feed"))
+            .await
+            .unwrap();
+        start.elapsed()
+    }
+
+    fn secs(v: i64) -> Vec<u8> {
+        v.to_string().into_bytes()
+    }
+
+    #[test]
+    fn a_poll_key_holds_no_unit_text_and_always_fits() {
+        let long = "x".repeat(4096);
+        for unit in ["feed", "indexer/secret-id", "https://t.test/a/passkey/announce", &long] {
+            let k = poll_key(unit);
+            assert!(k.len() <= crate::state::MAX_KEY, "{k}");
+            assert!(k.starts_with("poll#") && !k.contains(unit), "{k}");
+            assert_eq!(k, poll_key(unit), "stable");
+        }
+        assert_ne!(poll_key("feed"), poll_key("search"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_restart_waits_out_the_saved_poll() {
+        let state = Arc::new(MemoryState::new());
+        let first = client(state.clone());
+        poll_after(&first, "feed").await;
+        assert!(state.get(&poll_key("feed")).await.unwrap().is_some());
+        // Restarted: a new client and limiter over the same state.
+        let again = client(state.clone());
+        let waited = poll_after(&again, "feed").await;
+        // The wall clock may have ticked a second since the save.
+        assert!(waited >= INTERVAL - Duration::from_secs(2), "{waited:?}");
+        assert!(waited <= INTERVAL + POLL_JITTER, "{waited:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_old_saved_poll_waits_only_the_start_up_jitter() {
+        let state = Arc::new(MemoryState::new());
+        let ago = crate::plugin::unix_now() - 3600;
+        state.set(&poll_key("feed"), secs(ago)).await.unwrap();
+        let waited = poll_after(&client(state), "feed").await;
+        // Half the interval at most.
+        assert!(waited <= INTERVAL / 2, "{waited:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_start_up_jitter_spreads_first_polls() {
+        // Units started together don't all poll in the same instant.
+        let c = client(Arc::new(MemoryState::new()));
+        let mut waits = Vec::new();
+        for unit in ["a", "b", "c", "d", "e", "f"] {
+            let start = Instant::now();
+            c.poll(unit, &Request::get("http://h.test/feed"))
+                .await
+                .unwrap();
+            waits.push(start.elapsed());
+        }
+        assert!(waits.iter().all(|w| *w <= INTERVAL / 2), "{waits:?}");
+        assert!(waits.iter().any(|w| !w.is_zero()), "{waits:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_saved_poll_ahead_of_the_clock_waits_one_interval() {
+        let state = Arc::new(MemoryState::new());
+        let ahead = crate::plugin::unix_now() + 10 * 24 * 3600;
+        state.set(&poll_key("feed"), secs(ahead)).await.unwrap();
+        let waited = poll_after(&client(state), "feed").await;
+        assert!(waited >= INTERVAL && waited <= INTERVAL + POLL_JITTER, "{waited:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unparsable_saved_poll_waits_a_whole_interval() {
+        let state = Arc::new(MemoryState::new());
+        state.set(&poll_key("feed"), b"soon".to_vec()).await.unwrap();
+        let waited = poll_after(&client(state), "feed").await;
+        assert!(waited >= INTERVAL, "{waited:?}");
+    }
+
+    /// State whose reads or writes fail.
+    #[derive(Debug, Default)]
+    struct Broken {
+        reads: bool,
+        writes: bool,
+        inner: MemoryState,
+    }
+
+    impl PluginState for Broken {
+        fn get<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Vec<u8>>, StateError>> {
+            if self.reads {
+                return Box::pin(async { Err(StateError::Store("busy".into())) });
+            }
+            self.inner.get(key)
+        }
+
+        fn set<'a>(&'a self, key: &'a str, value: Vec<u8>) -> BoxFuture<'a, Result<(), StateError>> {
+            if self.writes {
+                return Box::pin(async { Err(StateError::Full) });
+            }
+            self.inner.set(key, value)
+        }
+
+        fn remove<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<(), StateError>> {
+            self.inner.remove(key)
+        }
+
+        fn compare_and_set<'a>(
+            &'a self,
+            key: &'a str,
+            expected: Option<&'a [u8]>,
+            new: Option<Vec<u8>>,
+        ) -> BoxFuture<'a, Result<bool, StateError>> {
+            self.inner.compare_and_set(key, expected, new)
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unreadable_saved_poll_waits_a_whole_interval() {
+        let state = Arc::new(Broken {
+            reads: true,
+            ..Broken::default()
+        });
+        let waited = poll_after(&client(state), "feed").await;
+        assert!(waited >= INTERVAL, "{waited:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_save_is_told_once_per_unit_and_polls_as_before() {
+        let state = Arc::new(Broken {
+            writes: true,
+            ..Broken::default()
+        });
+        let told = Arc::new(Mutex::new(Vec::<String>::new()));
+        let t = told.clone();
+        let c = client(state).on_unsaved(Arc::new(move |u: &str| t.lock().unwrap().push(u.to_owned())));
+        let mut waits = Vec::new();
+        for _ in 0..3 {
+            waits.push(poll_after(&c, "feed").await);
+        }
+        // The in-memory gate still spaces the polls.
+        assert!(waits[1..].iter().all(|w| *w == INTERVAL), "{waits:?}");
+        poll_after(&c, "search").await;
+        assert_eq!(*told.lock().unwrap(), ["feed", "search"]);
+        // A save that lands clears it, so a later failure is told again.
+        c.note_saved("feed", true);
+        c.note_saved("feed", false);
+        assert_eq!(told.lock().unwrap().len(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_without_state_neither_saves_nor_jitters() {
+        let c = Client::new(Ok200, HostLimiter::with_seed(limits(), 7));
+        assert!(poll_after(&c, "feed").await.is_zero());
+        let n = Arc::new(AtomicUsize::new(0));
+        let k = n.clone();
+        let c = c.on_unsaved(Arc::new(move |_: &str| {
+            k.fetch_add(1, Ordering::Relaxed);
+        }));
+        c.note_saved("feed", false);
+        assert_eq!(n.load(Ordering::Relaxed), 0);
     }
 }

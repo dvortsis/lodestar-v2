@@ -529,6 +529,10 @@ pub struct Stats {
     /// Lookups the host's check ([`Recheck`]) refused right before a
     /// request: nothing was sent for them.
     pub withheld: AtomicU64,
+    /// Times the plugin waited because every listed cache was backing off
+    /// or blocked: its lookups stayed queued until one was ready again,
+    /// rather than each failing at once (SRC-05).
+    pub held: AtomicU64,
 }
 
 /// The host's check, run right before each request is built: whether
@@ -693,6 +697,9 @@ pub enum Miss {
     /// ([`Recheck`]), or no check is installed: nothing was sent, and no
     /// other cache is asked.
     Withheld,
+    /// Every cache was backing off or blocked, so none was asked: the
+    /// lookup is tried again once one is ready.
+    Held,
 }
 
 /// The torrent-cache plugin.
@@ -805,6 +812,7 @@ impl TorrentCache {
         lookup: &Lookup,
     ) -> Result<Verified, Miss> {
         let mut last = Miss::NotFound;
+        let mut asked = false;
         for cache in &self.config.caches {
             // A cache backing off or blocked is passed over, not waited
             // out: one cache's six-hour back-off mustn't hold up every
@@ -815,16 +823,38 @@ impl TorrentCache {
                 || held(http.limiter().unit_state(&cache.host, now))
             {
                 self.stats.skipped.fetch_add(1, Ordering::Relaxed);
-                last = Miss::Failed;
                 continue;
             }
+            asked = true;
             match self.ask(http, parses, cache, lookup).await {
                 Ok(v) => return Ok(v),
                 Err(m @ (Miss::EgressDown | Miss::Withheld)) => return Err(m),
                 Err(m) => last = m,
             }
         }
-        Err(last)
+        Err(if asked { last } else { Miss::Held })
+    }
+
+    /// When every listed cache is backing off or blocked (its host or its
+    /// own unit), the earliest time one is ready again; `None` while any
+    /// cache could be asked now.
+    pub fn held_until(&self, http: &Client, now: tokio::time::Instant) -> Option<tokio::time::Instant> {
+        let until = |s: HostState| match s {
+            HostState::Ready => None,
+            HostState::BackingOff { until, .. } | HostState::Blocked { until } => Some(until),
+        };
+        let mut earliest: Option<tokio::time::Instant> = None;
+        for cache in &self.config.caches {
+            let host = until(http.limiter().state(&cache.host, now));
+            let unit = until(http.limiter().unit_state(&cache.host, now));
+            // Ready once both its host and its unit are.
+            let ready_at = match (host, unit) {
+                (None, None) => return None,
+                (a, b) => a.max(b)?,
+            };
+            earliest = Some(earliest.map_or(ready_at, |e| e.min(ready_at)));
+        }
+        earliest
     }
 
     async fn ask(
@@ -1082,15 +1112,36 @@ impl TorrentCache {
             _ = shutdown.requested() => return Ok(()),
             l = self.lanes.lock() => l,
         };
+        // A lookup no cache could be asked for, tried first once one is
+        // ready again.
+        let mut pending: Option<Lookup> = None;
         loop {
-            let lookup = tokio::select! {
-                _ = shutdown.requested() => return Ok(()),
-                l = lanes.next() => l,
+            // Every cache held: wait for the first to be ready, taking
+            // nothing from the lanes meanwhile, so queued lookups wait
+            // rather than each failing at once, and the feeders see no
+            // room and page nothing (SRC-05).
+            if let Some(until) = self.held_until(&kit.http, tokio::time::Instant::now()) {
+                self.stats.held.fetch_add(1, Ordering::Relaxed);
+                tokio::select! {
+                    _ = shutdown.requested() => return Ok(()),
+                    () = tokio::time::sleep_until(until) => {}
+                }
+                continue;
+            }
+            let lookup = match pending.take() {
+                Some(l) => l,
+                None => {
+                    let next = tokio::select! {
+                        _ = shutdown.requested() => return Ok(()),
+                        l = lanes.next() => l,
+                    };
+                    let Some(l) = next else {
+                        return Ok(());
+                    };
+                    self.stats.lookups.fetch_add(1, Ordering::Relaxed);
+                    l
+                }
             };
-            let Some(lookup) = lookup else {
-                return Ok(());
-            };
-            self.stats.lookups.fetch_add(1, Ordering::Relaxed);
             let found = tokio::select! {
                 _ = shutdown.requested() => return Ok(()),
                 r = self.lookup(&kit.http, &kit.parses, &lookup) => r,
@@ -1106,6 +1157,8 @@ impl TorrentCache {
                 Err(Miss::NotFound) => {
                     self.stats.missed.fetch_add(1, Ordering::Relaxed);
                 }
+                // Kept, and tried again once a cache is ready.
+                Err(Miss::Held) => pending = Some(lookup),
                 // The egress paces its own refusals (SRC-14b), and each
                 // cache's poll gate spaces the next try.
                 Err(_) => {}
