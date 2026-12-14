@@ -4,7 +4,7 @@
 //! - A secret the form leaves out (secrets are write-only, so it never has
 //!   the saved one) is the saved one, but only while the address points
 //!   where the saved one does ([`SettingsApi::saved_secret`]): a test
-//!   can't carry a saved password to another server.
+//!   can't carry a saved password anywhere else.
 //! - A notification test sends one message, labelled as a test, with one
 //!   attempt and no retries.
 //! - The result is fixed-shape. Its message is this crate's or the

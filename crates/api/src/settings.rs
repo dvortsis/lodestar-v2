@@ -145,8 +145,8 @@ pub trait SettingsApi: Send + Sync + fmt::Debug {
     /// field (`torznab_api_key`) or a list item's secret
     /// (`clients.<id>.password`). It's given only when `endpoints` (each
     /// field that says where the secret goes, with the value on screen)
-    /// point where the saved values do, so a test can't send it to another
-    /// server; `None` otherwise, or when none is saved.
+    /// point where the saved values do, so a test can't send it anywhere
+    /// else; `None` otherwise, or when none is saved.
     fn saved_secret(
         &self,
         _section: &str,

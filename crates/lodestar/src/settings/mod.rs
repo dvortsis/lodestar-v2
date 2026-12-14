@@ -409,9 +409,10 @@ fn secrets_set(field: &Field, value: &Value) -> Vec<String> {
 }
 
 /// Where an endpoint value points, for telling whether a kept secret
-/// would follow it elsewhere: a URL's scheme, host and port; any other
-/// value as it is (an SMTP host name, a port).
-fn endpoint(url: bool, v: Option<&Value>) -> Option<String> {
+/// would follow it elsewhere: a URL's scheme, host and port; with
+/// `whole`, the whole URL as it parses (an equivalent spelling compares
+/// equal); any other value as it is (an SMTP host name, a port).
+fn endpoint(url: bool, whole: bool, v: Option<&Value>) -> Option<String> {
     let v = v?;
     let Some(s) = v.as_str() else {
         return Some(v.to_string());
@@ -422,12 +423,19 @@ fn endpoint(url: bool, v: Option<&Value>) -> Option<String> {
         && matches!(u.scheme(), "http" | "https")
         && let Some(host) = u.host_str()
     {
+        if whole {
+            return Some(u.as_str().to_string());
+        }
         return Some(format!(
             "{}://{}:{}",
             u.scheme(),
             host.to_ascii_lowercase(),
             u.port_or_known_default().unwrap_or_default()
         ));
+    }
+    if whole {
+        // Not an address that parses: compared as written.
+        return Some(s.to_string());
     }
     // A host name, an address (`fd00::25`), a port or a kind: the value
     // itself, never parsed as a URL.
@@ -439,6 +447,8 @@ fn endpoint(url: bool, v: Option<&Value>) -> Option<String> {
 pub enum Endpoint {
     /// An `http(s)` URL, by its scheme, host and port.
     Url(&'static str),
+    /// An `http(s)` URL, whole: the secret goes to that address only.
+    Address(&'static str),
     /// Any other value (an SMTP host, a port, a security mode), whole.
     Value(&'static str),
 }
@@ -446,20 +456,25 @@ pub enum Endpoint {
 impl Endpoint {
     fn field(self) -> &'static str {
         match self {
-            Endpoint::Url(f) | Endpoint::Value(f) => f,
+            Endpoint::Url(f) | Endpoint::Address(f) | Endpoint::Value(f) => f,
         }
     }
 
     fn key(self, v: Option<&Value>) -> Option<String> {
-        endpoint(matches!(self, Endpoint::Url(_)), v)
+        endpoint(
+            !matches!(self, Endpoint::Value(_)),
+            matches!(self, Endpoint::Address(_)),
+            v,
+        )
     }
 }
 
 /// A patched list's items with the secrets they don't re-send: an item
 /// whose `id` matches one in `old` keeps that item's secret when the
 /// patch leaves the key out or sends `null`, as long as its `kind` and its
-/// `url`'s origin are unchanged (a secret never follows an item to another
-/// server unless it's sent again); `""` removes it.
+/// `url` are unchanged, an equivalent spelling of the address included (a
+/// secret never follows an item to another address unless it's sent
+/// again); `""` removes it.
 fn keep_secrets(field: &Field, old: Option<&Value>, new: &mut Value) {
     if field.secret_keys.is_empty() {
         return;
@@ -481,8 +496,8 @@ fn keep_secrets(field: &Field, old: Option<&Value>, new: &mut Value) {
                     .filter(|p| {
                         Endpoint::Value("kind").key(p.get("kind"))
                             == Endpoint::Value("kind").key(item.get("kind"))
-                            && Endpoint::Url("url").key(p.get("url"))
-                                == Endpoint::Url("url").key(item.get("url"))
+                            && Endpoint::Address("url").key(p.get("url"))
+                                == Endpoint::Address("url").key(item.get("url"))
                     })
                     .and_then(|p| p.get(*k))
                 {
@@ -1471,7 +1486,7 @@ impl<T: Section> Erased for Entry<T> {
                 .iter()
                 .filter_map(Value::as_object)
                 .find(|i| i.get("id").and_then(Value::as_str) == Some(id))?;
-            if !same(&[Endpoint::Url("url"), Endpoint::Value("kind")], &|n| {
+            if !same(&[Endpoint::Address("url"), Endpoint::Value("kind")], &|n| {
                 item.get(n).cloned()
             }) {
                 return None;
