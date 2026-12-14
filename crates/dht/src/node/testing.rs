@@ -17,6 +17,9 @@ use tokio::sync::{Mutex, mpsc};
 use super::transport::{RecvSocket, SendSocket};
 use super::{Config, Harvest, Node, NodeHandle, StatsSnapshot};
 
+/// While this guard lives, lookups made on this thread take every node a
+/// reply lists.
+pub use super::lookup::LiftLookupLimits;
 /// While this guard lives, samplers made on this thread hold at most the
 /// given number of records (X-escalate-full-table's full-table screen).
 pub use super::sampler::TestCapacity as SamplerCapacity;
@@ -24,7 +27,7 @@ pub use super::sampler::TestCapacity as SamplerCapacity;
 /// track the sampler's own rules.
 pub use super::sampler::{
     FIRST_FAILURE_BACKOFF as SAMPLE_FIRST_FAILURE_BACKOFF, MAX_INTERVAL as SAMPLE_MAX_INTERVAL,
-    MIN_INTERVAL as SAMPLE_MIN_INTERVAL,
+    MIN_INTERVAL as SAMPLE_MIN_INTERVAL, MIN_REPORTED_INTERVAL as SAMPLE_MIN_REPORTED_INTERVAL,
 };
 
 /// A datagram the node sent: destination and bytes.

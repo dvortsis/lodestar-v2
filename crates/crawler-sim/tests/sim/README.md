@@ -72,7 +72,7 @@ The run asserts, and the report's last sections show:
 - **No node is sampled before its restored obligation expires.** Each
   node's earliest re-sample is computed from its last leg-1 sample with
   the sampler's rules: the reply's arrival plus its interval, clamped to
-  the 60 s floor and the 6 h ceiling; the ceiling for an error reply; and
+  the 180 s floor and the 6 h ceiling; the ceiling for an error reply; and
   the send plus the ceiling when no reply arrived before the stop (a
   timeout cools from later than that, a sealed sample from the stop).
   That's a lower bound on the real deadline, so any earlier leg-2 sample

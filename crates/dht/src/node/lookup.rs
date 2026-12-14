@@ -21,6 +21,47 @@ pub(crate) use values::{MAX_VALUES, SentBy, Values};
 pub(crate) const ALPHA: usize = 3;
 /// Candidates kept per lookup; the far tail is never queried anyway.
 const CAP: usize = 64;
+
+#[cfg(feature = "testing")]
+thread_local! {
+    static LIMITS_LIFTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The simulator's seam (feature `testing`, never in a production build):
+/// lookups made on this thread while the guard lives take every node a
+/// reply lists, with no per-source share ([`Lookup::absorb`]). The
+/// simulator runs the node on its own current-thread runtime, on the
+/// test's thread.
+#[cfg(feature = "testing")]
+#[derive(Debug)]
+#[must_use = "the limits stay lifted only while the guard lives"]
+pub struct LiftLookupLimits(bool);
+
+#[cfg(feature = "testing")]
+impl LiftLookupLimits {
+    pub fn set() -> LiftLookupLimits {
+        LiftLookupLimits(LIMITS_LIFTED.with(|c| c.replace(true)))
+    }
+}
+
+#[cfg(feature = "testing")]
+impl Drop for LiftLookupLimits {
+    fn drop(&mut self) {
+        LIMITS_LIFTED.with(|c| c.set(self.0));
+    }
+}
+
+/// Whether [`LiftLookupLimits`] holds on this thread; never in production.
+fn limits_lifted() -> bool {
+    #[cfg(feature = "testing")]
+    {
+        LIMITS_LIFTED.with(std::cell::Cell::get)
+    }
+    #[cfg(not(feature = "testing"))]
+    {
+        false
+    }
+}
 /// The most queries one lookup sends, to candidates and outside the list
 /// together. A lookup in crawler-sim sends at most 35 (2026-12-04), so
 /// an ordinary lookup rarely reaches it.
@@ -47,6 +88,9 @@ struct Candidate {
     state: State,
     /// BEP 33 `(BFsd, BFpe)` from a scrape answer.
     blooms: Option<Box<(Bloom, Bloom)>>,
+    /// The [`source`] of the reply that listed it; `None` for one from a
+    /// routing table, or listed by an exempt address.
+    via: Option<Network>,
 }
 
 impl Candidate {
@@ -90,6 +134,9 @@ pub(crate) struct Lookup {
     /// Queries sent for this lookup, to candidates and outside the list.
     pub sent: usize,
     pub started: Instant,
+    /// The most nodes taken from one reply, and the most live candidates
+    /// one source keeps: [`K`] ([`Lookup::absorb`]).
+    per_source: usize,
 }
 
 impl Lookup {
@@ -110,6 +157,7 @@ impl Lookup {
             bootstrap: false,
             sent: 0,
             started: Instant::now(),
+            per_source: if limits_lifted() { usize::MAX } else { K },
         }
     }
 
@@ -118,6 +166,12 @@ impl Lookup {
     /// address, an IPv6 /64), the first one heard of; a failed candidate
     /// gives its prefix up. Exempt addresses are unlimited.
     pub fn add(&mut self, info: NodeInfo) {
+        self.add_via(info, None);
+    }
+
+    /// [`Lookup::add`] for a node a reply from source `via` listed. One
+    /// source keeps at most [`K`] live candidates in the lookup.
+    fn add_via(&mut self, info: NodeInfo, via: Option<Network>) {
         let key = prefix_key(info.addr.ip());
         if self.candidates.iter().any(|c| {
             c.info.id == info.id
@@ -125,6 +179,16 @@ impl Lookup {
                     && c.state != State::Failed
                     && prefix_key(c.info.addr.ip()) == key)
         }) {
+            return;
+        }
+        if via.is_some()
+            && self
+                .candidates
+                .iter()
+                .filter(|c| c.via == via && c.state != State::Failed)
+                .count()
+                >= self.per_source
+        {
             return;
         }
         let distance = info.id.distance(&self.target);
@@ -139,6 +203,7 @@ impl Lookup {
                 distance,
                 state: State::Fresh,
                 blooms: None,
+                via,
             },
         );
         // Drop the farthest candidates whose queries aren't out, so a
@@ -288,19 +353,23 @@ impl Lookup {
     }
 
     /// Takes a reply's nodes (by their own XOR distance) and peers without
-    /// settling any candidate: for a query outside the candidate list. The
-    /// peers are filed under `from`'s [`source`], which gets its share of
-    /// the leg's [`MAX_VALUES`] ([`Values`]).
+    /// settling any candidate: for a query outside the candidate list. At
+    /// most [`K`] nodes are taken from one reply, and `from`'s [`source`]
+    /// keeps at most [`K`] live candidates ([`Lookup::add_via`]); an exempt
+    /// address's source isn't limited, as in [`Lookup::add`]. The peers are
+    /// filed under `from`'s source, which gets its share of the leg's
+    /// [`MAX_VALUES`] ([`Values`]).
     pub fn absorb(
         &mut self,
         from: SocketAddr,
         nodes: impl Iterator<Item = NodeInfo>,
         peers: &[SocketAddr],
     ) {
-        for n in nodes {
-            self.add(n);
-        }
         let net = source(from.ip());
+        let via = prefix_key(from.ip()).map(|_| net);
+        for n in nodes.take(self.per_source) {
+            self.add_via(n, via);
+        }
         for peer in peers {
             self.peers.insert(net, *peer);
         }
@@ -435,6 +504,12 @@ impl Lookup {
         // CR-SOFT-TIMEOUT: with slow queries out, only K answers are a
         // closest set (as in [`Lookup::is_done`]).
         seen.len() >= networks && (self.slow == 0 || answered >= K)
+    }
+
+    /// Candidates held, in any state.
+    #[cfg(test)]
+    pub fn candidate_count(&self) -> usize {
+        self.candidates.len()
     }
 
     /// The closest nodes that answered.
@@ -1015,5 +1090,83 @@ mod tests {
         assert_eq!(l.next(), q, "asked again on the next drive");
         l.on_response(&q[0].id, FROM, std::iter::empty(), &[]);
         assert!(l.is_done());
+    }
+
+    /// A public node in its own /24 (`203.0.<b>.1`).
+    fn public(b: u8) -> NodeInfo {
+        NodeInfo {
+            id: NodeId([b; 20]),
+            addr: SocketAddr::from(([203, 0, b, 1], 1)),
+        }
+    }
+
+    /// A public responder at `198.51.100.<host>`: one source for any host.
+    fn responder(host: u8) -> SocketAddr {
+        SocketAddr::from(([198, 51, 100, host], 1))
+    }
+
+    #[test]
+    fn a_reply_adds_at_most_k_nodes() {
+        let mut l = Lookup::new(NodeId([0; 20]), 0);
+        let listed = (1..=3 * K as u8).map(public);
+        l.on_response(&NodeId([0xF0; 20]), responder(1), listed, &[]);
+        assert_eq!(l.candidates.len(), K);
+    }
+
+    #[test]
+    fn one_source_holds_a_bounded_share_of_candidates() {
+        let mut l = Lookup::new(NodeId([0; 20]), 0);
+        let honest = NodeInfo {
+            id: NodeId([0x80; 20]),
+            addr: SocketAddr::from(([192, 0, 2, 7], 1)),
+        };
+        l.add(honest);
+        // Two hosts of one source list K nodes each.
+        l.absorb(responder(1), (1..=K as u8).map(public), &[]);
+        l.absorb(responder(2), (K as u8 + 1..=2 * K as u8).map(public), &[]);
+        let listed_by = |c: &&Candidate| c.info.addr.ip().to_string().starts_with("203.0.");
+        let from_source = l.candidates.iter().filter(listed_by).count();
+        assert_eq!(from_source, K, "one source's share of the candidates");
+        // A node another source lists still joins.
+        let other = SocketAddr::from(([192, 0, 2, 1], 1));
+        let listed = NodeInfo {
+            id: NodeId([0x40; 20]),
+            addr: SocketAddr::from(([192, 0, 2, 40], 1)),
+        };
+        l.absorb(other, std::iter::once(listed), &[]);
+        assert!(l.candidates.iter().any(|c| c.info.id == NodeId([0x40; 20])));
+        // The lookup ends with the closest answering candidates.
+        while !l.is_done() {
+            let next = l.next();
+            assert!(!next.is_empty(), "no candidate to ask before the end");
+            for c in next {
+                if c.addr.ip().to_string().starts_with("203.0.") {
+                    l.on_failure(&c.id);
+                } else {
+                    l.on_response(&c.id, other, std::iter::empty(), &[]);
+                }
+            }
+        }
+        let closest: Vec<_> = l.closest().map(|n| n.id).collect();
+        assert!(closest.contains(&honest.id), "{closest:?}");
+        assert!(closest.contains(&NodeId([0x40; 20])), "{closest:?}");
+        // A failed candidate gives its source's place up.
+        l.absorb(responder(3), std::iter::once(public(0xF0)), &[]);
+        assert!(l.candidates.iter().any(|c| c.info.id == NodeId([0xF0; 20])));
+    }
+
+    #[test]
+    fn an_exempt_senders_reply_adds_at_most_k_nodes() {
+        let mut l = Lookup::new(NodeId([0; 20]), 0);
+        l.absorb(FROM, (1..=3 * K as u8).map(spread), &[]);
+        assert_eq!(l.candidates.len(), K);
+    }
+
+    #[test]
+    fn exempt_sources_are_not_capped() {
+        let mut l = Lookup::new(NodeId([0; 20]), 0);
+        l.absorb(FROM, (1..=K as u8).map(spread), &[]);
+        l.absorb(FROM, (K as u8 + 1..=2 * K as u8).map(spread), &[]);
+        assert_eq!(l.candidates.len(), 2 * K);
     }
 }

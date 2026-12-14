@@ -116,7 +116,7 @@ const SAMPLES_PER_REPLY: usize = 100;
 const VALUES_PER_REPLY: usize = 16;
 /// Infohashes from samples one block's (/24, IPv6 /64) nodes answer that
 /// may reach the pipeline. Per second, and at once.
-const SAMPLES_PER_NETWORK_RATE: f64 = 4.0;
+const SAMPLES_PER_NETWORK_RATE: f64 = 1.0;
 const SAMPLES_PER_NETWORK_BURST: f64 = 400.0;
 /// Get_peers and announces from one block's hosts that may be harvested
 /// or stored. Per second, and at once.
@@ -203,6 +203,14 @@ fn sample_sources() -> SourceBuckets<Network> {
         SAMPLES_PER_NETWORK_BURST,
         SOURCE_TABLE,
     )
+}
+
+/// New infohashes from samples, from all blocks together, that may reach
+/// the pipeline: a quarter of the query rate per second, and a minute of
+/// that at once.
+fn sample_bucket(intensity: Intensity, now: Instant) -> TokenBucket {
+    let rate = f64::from(intensity.queries_per_sec()) / 4.0;
+    TokenBucket::with_burst(rate, rate * 60.0, now)
 }
 
 fn passive_sources() -> SourceBuckets<Network> {
@@ -583,6 +591,8 @@ struct Actor {
     sample_sources: SourceBuckets<Network>,
     /// ...and of passive harvest and announce storage.
     passive_sources: SourceBuckets<Network>,
+    /// New sample infohashes from all blocks ([`sample_bucket`]).
+    sample_rate: TokenBucket,
     /// Pings to queriers draw on this before the query rate, so inbound
     /// traffic never spends more than its share of it.
     verify_rate: TokenBucket,
@@ -1180,6 +1190,7 @@ impl Actor {
             reply_sources: reply_sources(cfg.intensity),
             passive_rate: passive_bucket(cfg.intensity, now),
             sample_sources: sample_sources(),
+            sample_rate: sample_bucket(cfg.intensity, now),
             passive_sources: passive_sources(),
             verify_rate: verify_bucket(cfg.intensity, now),
             verify_tids: Set::default(),
@@ -1341,6 +1352,7 @@ impl Actor {
                 self.passive_rate = passive_bucket(intensity, now);
                 self.verify_rate = verify_bucket(intensity, now);
                 self.scrape_rate = scrape_bucket(intensity, now);
+                self.sample_rate = sample_bucket(intensity, now);
             }
             Command::GetPeers(hash) => {
                 if self.get_peers_queue.len() + self.active_get_peers < self.peer_slots {
@@ -2142,8 +2154,9 @@ impl Actor {
             self.on_external_ip(from.ip(), ip);
         }
         // A node that answers under a different id than the one we queried
-        // is suspicious: don't route to it and don't trust its answer. The
-        // entry we expected there didn't answer as itself.
+        // is suspicious: don't route to it or take its nodes. The entry we
+        // expected there didn't answer as itself. (A sample answer still
+        // counts by its transaction, below.)
         let consistent = match (pending.id, r) {
             (Some(expected), Some(r)) => expected == r.id,
             _ => true,
@@ -2217,8 +2230,11 @@ impl Actor {
 
         if let Purpose::Sample = pending.purpose {
             let now_i = Instant::now();
-            match (r, consistent) {
-                (Some(r), true) => {
+            // The transaction id and address settle whose answer this is,
+            // so its samples count under any id; an id other than the one
+            // asked for kept it out of the table above.
+            match r {
+                Some(r) => {
                     // A reply without any BEP 51 field means "not supported".
                     let supported =
                         r.samples.is_some() && r.interval.is_some_and(|i| i <= SAMPLE_INTERVAL);
@@ -2233,6 +2249,13 @@ impl Actor {
                         .take(SAMPLES_PER_REPLY)
                     {
                         if !self.sample_sources.try_take_from(from.ip(), now_i) {
+                            break;
+                        }
+                        // A hash already seen costs nothing downstream.
+                        if !self.paused
+                            && !self.seen.contains(&h)
+                            && !self.sample_rate.try_take(now_i)
+                        {
                             break;
                         }
                         let t1 = !decided
@@ -2252,10 +2275,12 @@ impl Actor {
                     // share times over; a failure or no support isn't.
                     let completed = if supported {
                         let secs = r.interval.unwrap_or(SAMPLE_INTERVAL);
+                        let wait = Duration::from_secs(u64::from(secs))
+                            .max(sampler::MIN_REPORTED_INTERVAL);
                         self.sampler.complete_scaled(
                             from,
                             tid,
-                            Duration::from_secs(u64::from(secs)),
+                            wait,
                             self.cfg.sample_interval_scale,
                             now_i,
                         )
@@ -2267,13 +2292,12 @@ impl Actor {
                         Stats::inc(&self.stats.sample_stale);
                     }
                 }
-                _ => {
+                None => {
                     Stats::inc(&self.stats.sample_failures);
                     // KRPC 204: the node doesn't know the method. Asking
                     // again soon only gets the same answer, so it cools in
-                    // full at once; any other error or an inconsistent
-                    // reply may pass, so it escalates
-                    // (CR-SAMPLE-BACKOFF-ESCALATE).
+                    // full at once; any other error may pass, so it
+                    // escalates (CR-SAMPLE-BACKOFF-ESCALATE).
                     let unknown = matches!(&msg.body,
                         Body::Error(e) if e.code == error_code::METHOD_UNKNOWN);
                     if unknown {
@@ -4713,6 +4737,54 @@ mod tests {
         assert_eq!(a.families[0].table.len(), 0);
     }
 
+    /// A lookup runs on one address family and takes up to K nodes of that
+    /// family from a reply; the other family's list never counts against
+    /// it.
+    #[test]
+    fn a_reply_gives_each_family_its_own_k_nodes() {
+        let router: SocketAddr = "198.18.0.7:6881".parse().unwrap();
+        let (mut a, sockets) = public_fixture(vec![router]);
+        let tid = pretend_seed_sent(&mut a, router);
+        let lid = match a.pending[&tid].purpose {
+            Purpose::Lookup(lid) => lid,
+            _ => unreachable!(),
+        };
+        let v4: Vec<NodeInfo> = (1..=K as u8)
+            .map(|b| NodeInfo {
+                id: NodeId([b; 20]),
+                addr: SocketAddr::from(([8, 8, b, 8], 6881)),
+            })
+            .collect();
+        let v6: Vec<NodeInfo> = (1..=K as u8)
+            .map(|b| NodeInfo {
+                id: NodeId([0x80 | b; 20]),
+                addr: SocketAddr::from((
+                    std::net::Ipv6Addr::new(0x2001, 0x4860, u16::from(b), 0, 0, 0, 0, 1),
+                    6881,
+                )),
+            })
+            .collect();
+        // The IPv6 list first, so a shared count would leave no room.
+        let raw4 = compact::encode_nodes(&v4, false);
+        let raw6 = compact::encode_nodes(&v6, true);
+        let response = Response {
+            id: NodeId([0x30; 20]),
+            nodes6: CompactNodes::v6(&raw6).unwrap(),
+            nodes: CompactNodes::v4(&raw4).unwrap(),
+            ..Default::default()
+        };
+        let bytes = tid.to_be_bytes();
+        let msg = Message {
+            transaction_id: &bytes,
+            version: None,
+            ip: None,
+            read_only: false,
+            body: Body::Response(response.clone()),
+        };
+        a.on_response(&sockets, 0, &msg, Some(&response), router);
+        assert_eq!(a.lookups[&lid].candidate_count(), K);
+    }
+
     #[test]
     fn every_refused_or_silent_router_warns_once_per_outage() {
         use crate::log_events::BOOTSTRAP_UNREACHABLE;
@@ -5421,6 +5493,152 @@ mod tests {
         }
     }
 
+    /// Offers `remote` to sampling under `asked`, sends it a sample and
+    /// answers it with `response`. Returns the times around the answer.
+    fn sample_answered(
+        a: &mut Actor,
+        sockets: &[SendSocket],
+        remote: SocketAddr,
+        asked: NodeId,
+        response: &Response<'_>,
+    ) -> (Instant, Instant, usize) {
+        let now = Instant::now();
+        assert!(a.sampler.offer(
+            NodeInfo {
+                id: asked,
+                addr: remote
+            },
+            now
+        ));
+        a.sample_tick(sockets, now);
+        let tid = a
+            .pending
+            .iter()
+            .find(|(_, p)| matches!(p.purpose, Purpose::Sample) && p.to == remote)
+            .map(|(t, _)| *t)
+            .expect("a sample sent");
+        let tid_bytes = tid.to_be_bytes();
+        let msg = Message {
+            transaction_id: &tid_bytes,
+            version: None,
+            ip: None,
+            read_only: false,
+            body: Body::Response(response.clone()),
+        };
+        let frontier = a.sampler.frontier_len();
+        let before = Instant::now();
+        a.on_response(sockets, 0, &msg, Some(response), remote);
+        (before, Instant::now(), frontier)
+    }
+
+    /// `n` distinct infohashes from `first`, as a reply's raw samples.
+    fn sample_hashes(first: u32, n: u32) -> Vec<u8> {
+        (first..first + n)
+            .flat_map(|i| {
+                let mut h = [0x5A; 20];
+                h[..4].copy_from_slice(&i.to_be_bytes());
+                h
+            })
+            .collect()
+    }
+
+    fn cooling_until(a: &Actor, remote: SocketAddr, after: Instant) -> Instant {
+        a.sampler
+            .restrictions(after)
+            .find(|(x, _)| *x == remote)
+            .map(|(_, u)| u)
+            .expect("cooling")
+    }
+
+    /// A sample answer from the address asked, under the transaction sent,
+    /// is taken whatever id it gives: its hashes count and the node cools
+    /// for its interval. The id that doesn't match keeps it out of the
+    /// routing table.
+    #[test]
+    fn a_sample_reply_is_taken_by_its_transaction() {
+        use super::super::CoolingReason as R;
+        let (mut a, sockets) = fixture();
+        a.on_command(Command::SetSampleScale(1));
+        let remote = SocketAddr::from(([127, 0, 0, 9], 7000));
+        let raw = sample_hashes(0, 3);
+        let listed = compact::encode_nodes(
+            &[NodeInfo {
+                id: NodeId([0x77; 20]),
+                addr: SocketAddr::from(([127, 0, 0, 77], 7000)),
+            }],
+            false,
+        );
+        let response = Response {
+            id: NodeId([0xEE; 20]),
+            samples: crate::krpc::Samples::new(&raw),
+            interval: Some(7200),
+            nodes: CompactNodes::v4(&listed).unwrap(),
+            ..Default::default()
+        };
+        let (before, after, frontier) =
+            sample_answered(&mut a, &sockets, remote, NodeId([42; 20]), &response);
+        assert_eq!(a.stats.snapshot().harvested_sample, 3);
+        assert_eq!(a.sampler.frontier_len(), frontier, "no node offered");
+        let by = a.sampler.cooling_by_reason();
+        assert_eq!(by[R::Interval as usize], 1, "{by:?}");
+        assert_eq!(by.iter().sum::<usize>(), 1, "{by:?}");
+        let until = cooling_until(&a, remote, after);
+        let wait = Duration::from_secs(7200);
+        assert!(until >= before + wait && until <= after + wait);
+        assert!(a.families[0].table.get(&NodeId([0xEE; 20])).is_none());
+        assert!(a.families[0].table.get(&NodeId([42; 20])).is_none());
+    }
+
+    /// A node's own interval is waited no less than
+    /// [`sampler::MIN_REPORTED_INTERVAL`].
+    #[test]
+    fn a_short_reported_interval_waits_the_floor() {
+        for interval in [0, 1, 59, 179] {
+            let (mut a, sockets) = fixture();
+            a.on_command(Command::SetSampleScale(1));
+            let remote = SocketAddr::from(([127, 0, 0, 9], 7000));
+            let response = Response {
+                id: NodeId([42; 20]),
+                samples: Some(crate::krpc::Samples::default()),
+                interval: Some(interval),
+                ..Default::default()
+            };
+            let (before, after, _) =
+                sample_answered(&mut a, &sockets, remote, NodeId([42; 20]), &response);
+            let until = cooling_until(&a, remote, after);
+            let wait = sampler::MIN_REPORTED_INTERVAL;
+            assert!(
+                until >= before + wait && until <= after + wait,
+                "interval {interval}"
+            );
+        }
+    }
+
+    /// New sample hashes from all blocks share one budget; a hash already
+    /// seen doesn't spend it.
+    #[test]
+    fn sample_hashes_share_an_overall_budget() {
+        let (mut a, sockets) = fixture();
+        let now = Instant::now();
+        let preset = sample_bucket(Intensity::Balanced, now);
+        assert_eq!((preset.rate, preset.burst), (50.0, 3000.0));
+        a.sample_rate = TokenBucket::with_burst(0.0, 150.0, now);
+        // Each reply from its own block, 100 hashes each: new, the same
+        // again, new, new.
+        for (block, first) in [(1u8, 0), (2, 0), (3, 100), (4, 200)] {
+            let raw = sample_hashes(first, 100);
+            let response = Response {
+                id: NodeId([block; 20]),
+                samples: crate::krpc::Samples::new(&raw),
+                interval: Some(7200),
+                ..Default::default()
+            };
+            let remote = SocketAddr::from(([127, block, 0, 9], 7000));
+            sample_answered(&mut a, &sockets, remote, NodeId([block; 20]), &response);
+        }
+        assert_eq!(a.stats.snapshot().harvested_sample, 150);
+    }
+
     /// WK-10e: with a scale of N, a node that answers with interval I isn't
     /// sampled again for N × I, and a changed scale applies from the next
     /// answer; a failure isn't scaled.
@@ -5481,8 +5699,6 @@ mod tests {
         enum Failure {
             Timeout,
             Error(i64),
-            /// A reply under another id than the one asked.
-            Inconsistent,
         }
         // A 204 completes in full; every other failure starts a streak.
         let failure_streaks = |f: Failure| !matches!(f, Failure::Error(error_code::METHOD_UNKNOWN));
@@ -5494,7 +5710,7 @@ mod tests {
                 Failure::Error(error_code::METHOD_UNKNOWN) => R::Unsupported,
                 _ if wait == sampler::FIRST_FAILURE_BACKOFF => R::FirstFailure,
                 Failure::Timeout => R::Timeout,
-                Failure::Error(_) | Failure::Inconsistent => R::Error,
+                Failure::Error(_) => R::Error,
             }
         };
         let counted = |a: &Actor, want: super::super::CoolingReason| {
@@ -5509,8 +5725,6 @@ mod tests {
             (true, Failure::Error(error_code::SERVER), short, full),
             (true, Failure::Error(error_code::GENERIC), short, full),
             (true, Failure::Error(error_code::METHOD_UNKNOWN), full, full),
-            (true, Failure::Inconsistent, short, full),
-            (false, Failure::Inconsistent, full, full),
             (false, Failure::Timeout, full, full),
             (false, Failure::Error(error_code::SERVER), full, full),
             (
@@ -5553,23 +5767,6 @@ mod tests {
                             }),
                         };
                         a.on_response(&sockets, 0, &msg, None, remote);
-                    }
-                    Failure::Inconsistent => {
-                        let tid_bytes = tid.to_be_bytes();
-                        let response = Response {
-                            id: NodeId([0xEE; 20]),
-                            samples: Some(crate::krpc::Samples::default()),
-                            interval: Some(600),
-                            ..Default::default()
-                        };
-                        let msg = Message {
-                            transaction_id: &tid_bytes,
-                            version: None,
-                            ip: None,
-                            read_only: false,
-                            body: Body::Response(response.clone()),
-                        };
-                        a.on_response(&sockets, 0, &msg, Some(&response), remote);
                     }
                 }
                 let after = Instant::now();

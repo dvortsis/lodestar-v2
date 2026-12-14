@@ -23,6 +23,10 @@ pub struct Scenario {
     /// Print the capacity ledger (`W`, `q`, `y`, occupancy) in the report.
     /// Off in the baselines, whose goldens predate it.
     pub ledger: bool,
+    /// The node's lookups take every node a reply lists, with no
+    /// per-source share (`testing::LiftLookupLimits`). Off everywhere
+    /// but `live_lookup`.
+    pub lift_lookup_limits: bool,
 }
 
 /// CR-SIM-restart: leg 1 starts fresh with `dht.safe_restart` on, samples
@@ -257,6 +261,7 @@ pub fn base(name: &'static str) -> Scenario {
         switches: Switches::default(),
         restart: None,
         ledger: false,
+        lift_lookup_limits: false,
     }
 }
 
@@ -333,6 +338,10 @@ pub fn live_lookup() -> Scenario {
     let mut s = base("live-lookup");
     s.minutes = 12;
     s.ledger = true;
+    // Lifts the per-reply and per-source lookup limits until
+    // X-sim-recalibrate gives this scenario realistic replies; the limits
+    // have their own tests.
+    s.lift_lookup_limits = true;
     s.net.nodes = 5_000;
     s.net.dead_permille = 30;
     s.net.loss_permille = 5;

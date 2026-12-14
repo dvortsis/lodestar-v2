@@ -865,8 +865,7 @@ pub enum CoolingReason {
     Unsupported,
     /// No reply: the full backoff.
     Timeout,
-    /// An error reply other than 204, or an inconsistent one: the full
-    /// backoff.
+    /// An error reply other than 204: the full backoff.
     Error,
     /// A first failure's short backoff, a timeout or an error
     /// (`dht.sample_backoff_escalate` on only).

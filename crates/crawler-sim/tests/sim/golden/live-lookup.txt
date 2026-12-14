@@ -9,88 +9,88 @@ pool: sockets=400 per_ip=2 max_pending=200000 max_lookups=256 lookup_wait=30s re
 
 # per minute: counter deltas; gauges sampled each second as mean/max
 min admitted rejected completed peers_found fetch_started fetched stored harvested dht_active dht_queued pool_lookups pool_active
-  1 101 51448 69 50 146 6 6 54637 29/32 0/0 31/32 13/37
-  2 65 1314 65 45 317 16 16 1383 24/32 0/0 25/32 32/43
-  3 68 74656 68 42 329 20 20 29120 30/32 0/0 31/32 34/42
-  4 73 10308 73 42 318 13 13 9138 30/32 0/0 31/32 32/43
-  5 93 82948 93 57 349 15 15 14857 30/32 0/0 31/32 37/45
-  6 79 22577 79 48 327 9 9 12387 30/32 0/0 31/32 35/44
-  7 76 89482 76 36 312 16 16 9328 30/32 0/0 31/32 34/41
-  8 78 30868 78 36 216 17 17 8339 30/32 0/0 32/33 23/30
-  9 81 96488 81 42 256 8 8 8311 30/32 0/0 31/32 26/33
- 10 77 37344 77 35 301 10 10 6550 30/32 0/0 31/32 30/35
- 11 76 101244 76 50 290 12 12 5463 30/32 0/0 31/32 29/34
- 12 82 42349 82 47 342 11 11 5049 30/32 0/0 31/32 36/44
-steady (after 3 warmup min), per min: admitted=79.4 rejected=57067.6 completed=79.4 fetched=12.3 stored=12.3
+  1 102 5762 70 48 146 6 6 5919 29/32 0/0 31/32 13/35
+  2 72 991 72 45 323 14 14 1063 25/32 0/0 26/32 33/45
+  3 76 5517 76 52 355 10 10 456 30/32 0/0 31/32 36/47
+  4 71 6822 71 47 422 22 22 5868 30/32 0/0 31/32 44/56
+  5 86 8031 86 56 397 16 16 2559 30/32 0/0 31/32 40/50
+  6 79 8864 79 43 262 12 12 2178 30/32 0/0 32/32 27/38
+  7 76 12271 76 46 309 10 10 4263 30/32 0/0 31/33 32/45
+  8 78 11803 78 49 360 25 25 2984 30/32 0/0 31/32 36/44
+  9 90 15112 90 44 277 9 9 2999 30/32 0/0 32/32 29/37
+ 10 75 14790 75 36 284 13 13 3016 30/32 0/0 31/32 30/38
+ 11 78 18037 78 50 337 13 13 3001 30/32 0/0 31/32 34/42
+ 12 79 17491 79 40 285 13 13 2710 30/32 0/0 31/32 30/35
+steady (after 3 warmup min), per min: admitted=79.1 rejected=12580.1 completed=79.1 fetched=14.8 stored=14.8
 
 # capacity ledger after 3 warmup min, named after CR-LEDGER's metrics (README, "The calibrated scenario")
-lookup_slots_occupied=30.86  (L: peer_active each second, of lookup_slots_capacity=32)
-peer_admitted_per_s=1.324  (λ)
-W_little=23.31s  (L / λ, CR-0's method)
-lookup_residence_seconds_total/lookup_ended_total=23.03s  (W per ended lookup, every reason)
-queries_sent_total{purpose=peer_lookup|hint}/lookup_ended_total=24.5  (q)
-queries_out_total/admitted=58.2  (q_all)
-stored/admitted=0.155  (y: what reached the writer)
-fetches/admitted=3.79  (peers tried)
-peers_found/admitted=0.550  (lookups that found peers)
-stored/min=12.33
-queries_out_total/s=77.0
-outstanding=151.7  (mean, each second)
-timeouts/queries_out=0.385  (unanswered)
-lookup_deadlines/completed=1.23  (includes find_node and non-owned get_peers lookups)
+lookup_slots_occupied=30.85  (L: peer_active each second, of lookup_slots_capacity=32)
+peer_admitted_per_s=1.319  (λ)
+W_little=23.40s  (L / λ, CR-0's method)
+lookup_residence_seconds_total/lookup_ended_total=23.13s  (W per ended lookup, every reason)
+queries_sent_total{purpose=peer_lookup|hint}/lookup_ended_total=24.4  (q)
+queries_out_total/admitted=53.5  (q_all)
+stored/admitted=0.187  (y: what reached the writer)
+fetches/admitted=4.12  (peers tried)
+peers_found/admitted=0.577  (lookups that found peers)
+stored/min=14.78
+queries_out_total/s=70.5
+outstanding=145.6  (mean, each second)
+timeouts/queries_out=0.411  (unanswered)
+lookup_deadlines/completed=1.22  (includes find_node and non-owned get_peers lookups)
 lookup_ended_total{reason=values}=0.131  (share of ends)
-lookup_ended_total{reason=no_values}=0.062  (share of ends)
-lookup_ended_total{reason=deadline}=0.807  (share of ends)
+lookup_ended_total{reason=no_values}=0.053  (share of ends)
+lookup_ended_total{reason=deadline}=0.816  (share of ends)
 lookup_ended_total{reason=query_cap}=0.000  (share of ends)
 lookup_ended_total{reason=cancelled}=0.000  (share of ends)
 lookup_ended_total{reason=shutdown}=0.000  (share of ends)
 lookup_ended_total{reason=enough_values}=0.000  (share of ends)
 
 # DHT node stats at the end (node::StatsSnapshot), one per line
-packets_in=35904
-packets_out=58636
+packets_in=30703
+packets_out=53058
 malformed_in=0
 queries_in=0
-responses_in=34250
-errors_in=1654
-queries_out=58636
-timeouts=21768
-throttled=16
+responses_in=29081
+errors_in=1622
+queries_out=53058
+timeouts=21422
+throttled=12
 send_errors=0
 spoofed=0
 routing_nodes=79
-outstanding=146
-harvested_sample=164562
+outstanding=111
+harvested_sample=37016
 harvest_dropped=0
-lookups_completed=917
-samples_sent=24728
-sample_failures=7477
-sample_cooling=10013
-sample_inflight=19
+lookups_completed=930
+samples_sent=19571
+sample_failures=7225
+sample_cooling=10098
+sample_inflight=10
 sample_stale=0
 sample_frontier=0
 sample_deferred=0
-peer_admitted=949
-peer_rejected=641026
-peer_rejected_capacity=641026
+peer_admitted=962
+peer_rejected=125491
+peer_rejected_capacity=125491
 peer_rejected_paused=0
 peer_rejected_caller_closed=0
 peer_ack_failed=0
-peer_command_full=86724
+peer_command_full=4577
 peer_command_closed=0
 peer_cancelled=0
 peer_queued_dropped_caller_closed=0
 peer_queued_dropped_paused=0
-peer_active=32
+peer_active=30
 peer_queued=0
-lookup_scheduled=48
+lookup_scheduled=46
 lookup_deadlines=1105
 denied=0
 
 # fetch pool stats at the end (PoolStats)
-pending=164409 active=37 waiting=164372 lookups=32 lookup_backlog=0
-fetched=153 duplicates=0 finder_full=0 finder_closed=0 lookup_unaccepted=727750 retry_unaccepted=562912
-failures: Unreachable=457 TimedOut=2479 Refused=377 EncryptionFailed=0 Invalid=0 Oversize=0 HashMismatch=0
+pending=36853 active=26 waiting=36827 lookups=32 lookup_backlog=0
+fetched=163 duplicates=0 finder_full=0 finder_closed=0 lookup_unaccepted=130068 retry_unaccepted=92721
+failures: Unreachable=530 TimedOut=2642 Refused=396 EncryptionFailed=0 Invalid=0 Oversize=0 HashMismatch=0
 lost: NoPeers=0 TimedOut=0 Refused=0 EncryptionFailed=0 Oversize=0 Invalid=0 Blocked=0 Evicted=0 GaveUp=0 Unreachable=0
 evicted_service: unaccepted=0 lookup=0 peers=0 fetch=0
 admission_waits=0
@@ -113,12 +113,12 @@ dht_stream_seen_full=0
 dht_stream_terminals=0
 dht_stream_first_batches=0
 dht_stream_first_batch_millis=0
-funnel: Harvested=164562 PeerFound=530 Fetched=153 Lost=0
+funnel: Harvested=37016 PeerFound=556 Fetched=163 Lost=0
 
 # scripted network
-queries=58636 ping=0 find_node=10753 get_peers=23155 sample=24728 other=0
-to_dead=568 to_unknown=21798 lost=349 rate_limited=0 errors=185 unsupported=1479 sample_early=0 replies=35921 values_replies=4320
-discoveries_dropped=0 pool_queue_at_end=164409
+queries=53058 ping=0 find_node=10374 get_peers=23113 sample=19571 other=0
+to_dead=544 to_unknown=21493 lost=308 rate_limited=0 errors=153 unsupported=1479 sample_early=0 replies=30713 values_replies=4545
+discoveries_dropped=0 pool_queue_at_end=36853
 
-outcome_log events=168218 fnv64=dec1bb535c28a9b4
-fingerprint=7847d60f5285578f
+outcome_log events=40936 fnv64=5338c34fea44d430
+fingerprint=4b3a38c145c5f3b4
