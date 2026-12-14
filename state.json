@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-14T07:20:02Z",
+  "updated_at": "2026-12-14T08:12:33Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,14 +11932,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-14T07:20:02Z",
+    "updated": "2026-12-14T08:12:33Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-sec-PIPE-01",
         "role": "build",
         "agent": "session_01MMjhnADZmjHsM1hY5Gza9j",
-        "doing": "PR in CI and review",
+        "doing": "review fixes",
         "since": "2026-12-14T07:13:14Z"
       },
       {
@@ -11947,23 +11947,23 @@
         "slice": "X-sec-S2-11",
         "role": "build",
         "agent": "session_01MMjhnBCpuZhVG3CKW8jTxR",
-        "doing": "step 0",
+        "doing": "building",
         "since": "2026-12-14T07:13:14Z"
       },
       {
         "slot": 3,
-        "slice": "M8-SEC-1",
+        "slice": "X-sim-recalibrate",
         "role": "build",
-        "agent": "session_01MMjhn9qT186PoqSqwPA4hh",
-        "doing": "fuzzing, then report PR",
-        "since": "2026-12-13T16:29:48Z"
+        "agent": "session_01MMjhnARQQdXdWZF9xzDAN8",
+        "doing": "step 0",
+        "since": "2026-12-14T08:12:33Z"
       },
       {
         "slot": 4,
         "slice": "X-sec-S2-04-05",
         "role": "build",
         "agent": "session_01MMjhnBJF5rVM1V6NbPZP4r",
-        "doing": "step 0",
+        "doing": "PR in CI and review",
         "since": "2026-12-14T07:20:02Z"
       }
     ]
