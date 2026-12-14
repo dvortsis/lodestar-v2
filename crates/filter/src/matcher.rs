@@ -1216,7 +1216,17 @@ impl<'a> Doc<'a> {
 
     /// Whether the query matches the torrent. `neutral` words never count
     /// (CSX-5 *Neutralize term*, §20.5.5).
+    ///
+    /// A torrent too large to judge (the core can't read it within its
+    /// budget, CS-0a) matches nothing, and its text isn't read: the
+    /// engine holds it as too large before any query reads it.
     pub fn matches(&self, node: &Node, neutral: &[String]) -> bool {
+        !self.too_large() && self.matches_within(node, neutral)
+    }
+
+    /// [`Doc::matches`] without the size check, for the engine, which
+    /// reads a query only once its torrent is within the core's budget.
+    pub(crate) fn matches_within(&self, node: &Node, neutral: &[String]) -> bool {
         self.matches_compiled(&compiled(node), neutral)
     }
 

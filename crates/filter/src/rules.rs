@@ -62,6 +62,11 @@ impl ClassRules {
         self.adult.is_empty()
     }
 
+    /// Whether any rule is Is adult.
+    pub(crate) fn any_adult(&self) -> bool {
+        self.adult.contains(&true)
+    }
+
     /// The newest matching rule's Is adult (`true`) or Not adult (`false`).
     pub(crate) fn decide(&self, doc: &Doc) -> Option<bool> {
         if self.is_empty() {
@@ -441,7 +446,7 @@ fn matches_prepared(
         Match::Hashes(hs) => item.hashes.iter().any(|h| hs.contains(h)),
         Match::Payload(sig) => payload_sig(item.files).is_some_and(|p| p.sig == *sig),
         Match::Keyword(_) => keyword_in(keyword, keyword_split, doc, reading),
-        Match::Query(q) => doc.matches(q, &[]),
+        Match::Query(q) => doc.matches_within(q, &[]),
     }
 }
 

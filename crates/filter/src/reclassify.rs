@@ -109,7 +109,7 @@ pub fn reclassify_row(
         None => (enriched, class),
     };
     let as_adult = match engine {
-        Some(e) if class.content_type == ContentType::Adult && !was_adult => {
+        Some(e) if !was_adult => {
             let hashes = row_hashes(row);
             let facts = facts(row, &class, now);
             let item = Item {
@@ -118,7 +118,17 @@ pub fn reclassify_row(
                 files,
                 content_type: ContentType::Adult,
             };
-            Some(e.judge(&item, Some(&facts), now))
+            // Classification rules don't read a torrent too large to
+            // judge ([`Engine::class_correction`]), so where an Is adult
+            // rule might have made it adult, it's judged as adult as
+            // though one had: held as too large to judge (CS-0a).
+            let unread = || {
+                own.adult.is_none()
+                    && e.class_rules.any_adult()
+                    && crate::matcher::Doc::new(&item, None).too_large()
+            };
+            (class.content_type == ContentType::Adult || unread())
+                .then(|| e.judge(&item, Some(&facts), now))
         }
         _ => None,
     };
@@ -603,5 +613,87 @@ mod tests {
             Verdict::default(),
         );
         assert_eq!(tie.decision.unwrap().action, Action::Flag);
+    }
+
+    fn row_named(name: &str) -> TorrentRow {
+        TorrentRow {
+            id: 1,
+            info_hash: "ab".repeat(20).parse().unwrap(),
+            info_hash_v2: None,
+            name: name.into(),
+            name_raw: None,
+            size: 1 << 30,
+            piece_len: 1 << 20,
+            piece_count: 1024,
+            file_count: 1,
+            info_size: 100,
+            flags: 0,
+            discovered_at: 0,
+            metadata_at: 0,
+            last_seen_at: 0,
+            sources: 0,
+            first_source: None,
+        }
+    }
+
+    fn engine_with(class: &[(&str, bool)]) -> Engine {
+        let lists = crate::Lists {
+            sexual: crate::TermSet::default(),
+            child_roles: crate::TermSet::default(),
+            codes: crate::TermSet::default(),
+        };
+        let core = crate::Core::new(lists, crate::CsList::default(), crate::Switches::default());
+        let mut e = Engine::new(core);
+        e.class_rules = crate::ClassRules::new(
+            class
+                .iter()
+                .enumerate()
+                .map(|(n, &(q, adult))| crate::ClassRule {
+                    id: n as u32 + 1,
+                    query: lodestar_search::parse(q).unwrap(),
+                    adult,
+                })
+                .collect(),
+        );
+        e
+    }
+
+    /// A stored torrent too large to judge, reclassified where an Is adult
+    /// rule exists, is held as too large to judge; where none does, or
+    /// within the budget, reclassifying follows the rules' own result.
+    #[test]
+    fn a_stored_torrent_too_large_to_judge_is_held_on_reclassify() {
+        let long = "plain words ".repeat(400);
+        let padded: Vec<FileInfo> = (0..1_000)
+            .map(|i| FileInfo::new(vec![format!("d{i}"), long.clone()], 1))
+            .collect();
+        let plain = vec![FileInfo::new(vec!["kalo.mkv".into()], 1 << 30)];
+        let row = row_named("kalo");
+        let own = Correction::default();
+        let cs0a = |r: &Reclassified| {
+            r.as_adult
+                .as_ref()
+                .and_then(|v| v.decision.as_ref())
+                .map(|d| (d.rule, d.action))
+        };
+        let held = Some((RuleRef::Core(CoreRule::Cs0a), Action::Quarantine));
+        for rules in [&[("kalo", true)][..], &[("zzzz", true), ("kalo", false)]] {
+            let e = engine_with(rules);
+            let r = reclassify_row(&row, &padded, own, false, Some(&e), 1000);
+            assert_eq!(cs0a(&r), held, "{rules:?}");
+            assert!(!r.refilings(&row, None).is_empty(), "{rules:?}");
+            // Stored as adult already: the caller judges it.
+            let r = reclassify_row(&row, &padded, own, true, Some(&e), 1000);
+            assert!(r.as_adult.is_none(), "{rules:?}");
+        }
+        // No Is adult rule: nothing a rule could make adult.
+        let e = engine_with(&[("kalo", false)]);
+        let r = reclassify_row(&row, &padded, own, false, Some(&e), 1000);
+        assert!(r.as_adult.is_none());
+        // Within the budget the rule reads the torrent and relabels it.
+        let e = engine_with(&[("kalo", true)]);
+        let r = reclassify_row(&row, &plain, own, false, Some(&e), 1000);
+        assert!(r.relabelled);
+        assert_eq!(r.class.content_type, ContentType::Adult);
     }
 }
