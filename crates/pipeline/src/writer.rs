@@ -6680,6 +6680,7 @@ mod tests {
             RuleThenRejudge,
             RuleAtCommit,
             UnreadableThenRejudge,
+            UnreadableAtCommit,
             RuleThenReport,
             RuleThenFirstReport,
         }
@@ -6689,6 +6690,7 @@ mod tests {
             Before::RuleThenRejudge,
             Before::RuleAtCommit,
             Before::UnreadableThenRejudge,
+            Before::UnreadableAtCommit,
             Before::RuleThenReport,
             Before::RuleThenFirstReport,
         ] {
@@ -6700,7 +6702,7 @@ mod tests {
             };
             let (store, finder, cache, key, item) = found_item(claimed);
             let item = item.unwrap_or(0);
-            if let Before::UnreadableThenRejudge = before {
+            if let Before::UnreadableThenRejudge | Before::UnreadableAtCommit = before {
                 store
                     .connection()
                     .execute(
@@ -6731,7 +6733,7 @@ mod tests {
                         assert_eq!(kept.map(|i| i.id), Some(item), "the same item");
                     }
                 }
-                Before::Nothing | Before::RuleAtCommit => {}
+                Before::Nothing | Before::RuleAtCommit | Before::UnreadableAtCommit => {}
             }
             let (retry, _rx) = mpsc::channel(4);
             let c = cached(&w, "Garden Tour 2022", cache);
@@ -6739,6 +6741,10 @@ mod tests {
                 drop_rule(&w.filter, "clips");
             }
             w.commit_cache(vec![c], &retry).await;
+            if let Before::RuleAtCommit | Before::UnreadableAtCommit = before {
+                let u = &w.stats.unverified;
+                assert_eq!(u.mismatches.load(Ordering::Relaxed), 0, "{before:?}");
+            }
             let id = w.store.as_ref().unwrap().find(&key).unwrap();
             // Derived again from the stored row, as a parser or rules change
             // would.

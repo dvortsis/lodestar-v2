@@ -820,6 +820,15 @@ fn a_recorded_sighting_follows_the_items_rules() {
             .unwrap()
             .private_source
     );
+    let flags: i64 = store
+        .connection()
+        .query_row(
+            "SELECT flags FROM unverified_items WHERE key = ?1",
+            [&a[..]],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(flags & 3, 1, "private, with no claims' mark");
     store
         .put_unverified(&[NewUnverified {
             private_source: true,
