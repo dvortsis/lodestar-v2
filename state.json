@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-14T15:38:43Z",
+  "updated_at": "2026-12-14T17:58:42Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-14T17:31Z",
+    "updated": "2026-12-14T17:58:42Z",
     "items": [
       {
         "slot": 1,
@@ -11953,18 +11953,18 @@
       {
         "slot": 3,
         "slice": "X-sec-S3-01-08",
-        "role": "slice",
-        "agent": "",
-        "doing": "Waiting to launch",
-        "since": "2026-12-14T17:31Z"
+        "role": "builder",
+        "agent": "session_01MMjhn8ttqG2atCqNCLu7N7",
+        "doing": "Step 0",
+        "since": "2026-12-14T17:58:42Z"
       },
       {
         "slot": 4,
-        "slice": "X-crfix-sources",
-        "role": "build",
-        "agent": "session_01MMjhn9yZQHJ97C6W6C8R4B",
-        "doing": "Part 2",
-        "since": "2026-12-14T13:51Z"
+        "slice": "X-sec-cr-api",
+        "role": "builder",
+        "agent": "session_01MMjhn8X3w55STvrW3nNRdJ",
+        "doing": "Step 0",
+        "since": "2026-12-14T17:58:42Z"
       }
     ]
   },
