@@ -154,6 +154,7 @@ Prowlarr, Sonarr and Radarr show Lodestar's errors in their own long messages, w
 | `[429:TooManyRequests]` | The app asked too often, or this address tried too many wrong keys | Wait a few minutes. The app pauses Lodestar for a while, then tries again by itself |
 | `[503:ServiceUnavailable]` | Search is turned off in Lodestar | Turn on **Enable search** in **Settings → Search & ranking**, then restart Lodestar |
 | **timed out**, **Connection refused**, **connection failure** or **DNS** | The app can't reach Lodestar at that address | Check the address and port from the app's computer or container. Inside a container, don't use `localhost` (section 7.3) |
+| `[421:MisdirectedRequest]` (**newer than v0.5.1**) | The app reaches Lodestar by a name Lodestar doesn't know | Use Lodestar's IP address, or add the name ([section 3.1](03-keep-lodestar-safe.md#open-lodestar-by-a-name-newer-than-v051)) |
 | `[404:NotFound]` | The URL or the API Path is wrong | Set **URL** to the **Torznab address** and **API Path** to `/api` |
 | **no results** | Lodestar has nothing in those categories yet | Wait until Lodestar has indexed some shows or movies, then test again |
 
