@@ -1246,6 +1246,7 @@ placement:
   - X-apisec01-fix
   - X-allowed-hosts-ui
   - X-sources-confirm-polish
+  - X-sec-S7-15b
   - D-docker-guide-1115
 unplaced_workstream: ws-small
 pinned:
