@@ -1262,6 +1262,8 @@ async fn feed(
         // The whole batch counts from here, before any of it waits on the
         // writer's queue: one charge, clamped to the budget, so a batch
         // larger than the budget waits for it to empty and then passes.
+        // Its last results take their parts first, so what's charged is
+        // given back only as the end of the batch is written.
         let weights: Vec<usize> = taken
             .results
             .iter()
@@ -1270,8 +1272,10 @@ async fn feed(
         let Ok(mut charge) = writer.charge(weights.iter().sum()).await else {
             return;
         };
-        for (r, n) in taken.results.into_iter().zip(weights) {
-            if writer.send_charged(r, charge.take(n), n).await.is_err() {
+        let mut parts: Vec<_> = weights.iter().rev().map(|&n| charge.take(n)).collect();
+        parts.reverse();
+        for ((r, n), part) in taken.results.into_iter().zip(weights).zip(parts) {
+            if writer.send_charged(r, part, n).await.is_err() {
                 return;
             }
         }

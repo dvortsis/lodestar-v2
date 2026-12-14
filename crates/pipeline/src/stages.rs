@@ -61,9 +61,10 @@ pub const FETCHED_BYTES: usize = 4 << 20;
 /// channel, waiting to be prepared or being prepared ([`Queues::local`]).
 pub const LOCAL_FETCHED_BYTES: usize = 64 << 20;
 /// Cap on the coordinator's prepared results, from the moment one is
-/// prepared (a remote worker's batch: once it's decoded, as a whole),
-/// through the writer's queue, until the writer has written the batch
-/// it's in.
+/// prepared, through the writer's queue, until the writer has written the
+/// batch it's in. A remote worker's batch counts as a whole once it's
+/// decoded; one larger than the budget counts as the whole budget, held by
+/// its last results, until the last of them is written.
 pub const RESULTS_BYTES: usize = 64 << 20;
 
 /// How a worker reports a lease's terminal loss. The coordinator counts
@@ -299,8 +300,10 @@ impl Charge {
 
     /// One item's part of a charge taken for several at once: `bytes` of
     /// it, or all that's left when that's less. Once this charge is used
-    /// up (it was clamped to the budget), the parts already taken cover
-    /// the rest, which is then sent with no bytes of its own.
+    /// up (it was clamped to the budget), an item gets no bytes of its
+    /// own. Hand the parts out from the last item back: the queue is
+    /// written in order, so the later items' parts still count the
+    /// earlier ones until those are written.
     pub fn take(&mut self, bytes: usize) -> Charge {
         let n = bytes.clamp(1, u32::MAX as usize);
         let part = match &mut self.permit {

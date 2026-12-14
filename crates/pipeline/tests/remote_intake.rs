@@ -1048,8 +1048,8 @@ async fn path_components_are_budgeted_per_record_and_per_batch() {
 /// A remote batch is charged to the writer's byte budget as a whole once
 /// it's decoded, and still passes when the budget is smaller than one of
 /// its results: every result reaches the writer's queue within the
-/// deadline, the budget counts them while they're held, and all of it
-/// comes back once they're done.
+/// deadline, the results still waiting stay counted as the first ones are
+/// done, and the budget comes back only once the last one is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_batch_passes_a_budget_smaller_than_it() {
     use lodestar_pipeline::remote::{NoStanding, Prior, RemoteParts};
@@ -1115,7 +1115,11 @@ async fn a_batch_passes_a_budget_smaller_than_it() {
         held.push(r);
         assert_eq!(budget.queued_bytes(), BUDGET, "counted while held");
     }
-    drop(held);
+    // Done in order, as the writer writes them.
+    for left in (1..=3).rev() {
+        assert_eq!(budget.queued_bytes(), BUDGET, "{left} still counted");
+        held.remove(0);
+    }
     assert_eq!(budget.queued_bytes(), 0, "all given back");
 }
 

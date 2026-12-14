@@ -8760,6 +8760,26 @@ mod tests {
             assert_eq!(tx.queued_bytes(), 0, "given back once written");
         }
 
+        /// A kept batch that's lost (here, failing again once the stop has
+        /// begun) gives its results' bytes back with it.
+        #[tokio::test]
+        async fn a_lost_batch_gives_its_bytes_back() {
+            let (mut w, c, _gate, retry) = parts();
+            let (tx, mut rx) = crate::stages::byte_queue(crate::stages::RESULTS_BYTES, 4);
+            tx.send(leased(&c, results_named("Big Buck Bunny")))
+                .await
+                .unwrap();
+            let held = vec![rx.recv().await.expect("queued")];
+            fail(&w, "torrents");
+            w.commit_held(held, &retry).await;
+            assert!(w.retained.is_some(), "kept");
+            assert!(tx.queued_bytes() > 0, "counted while kept");
+            w.stopping = true;
+            w.retry_retained(&retry).await;
+            assert!(w.retained.is_none(), "lost");
+            assert_eq!(tx.queued_bytes(), 0, "given back with it");
+        }
+
         /// The leases are checked again on every try: a result whose lease
         /// moved on while its batch waited (a remote worker's expired) is
         /// never written, counted as the fence counts a stale result, and a
