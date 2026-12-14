@@ -17,6 +17,7 @@
 	import Select from '$lib/ui/fields/Select.svelte';
 	import Toggle from '$lib/ui/fields/Toggle.svelte';
 	import { FOCUS_RING, TARGET_MIN } from '$lib/ui/classes';
+	import HealthNote from './HealthNote.svelte';
 	import StatusPill from './StatusPill.svelte';
 	import YieldBar from './YieldBar.svelte';
 	import {
@@ -71,6 +72,10 @@
 	);
 	const found = $derived(formatCount(s.health.harvested_24h, locale()));
 	const stored = $derived(formatCount(s.health.stored_24h, locale()));
+	// SRC-06: what its own polls say, while it runs.
+	const healthNote = $derived(
+		s.health.running && (s.health.pacing.state !== 'ready' || s.health.last_failure !== null)
+	);
 	const consent = $derived(consentText(s.consent));
 	// What an acknowledgement covers, exactly as the server compares it: full addresses, so a
 	// per-user path (`/~me/`) is seen before it's accepted (SRC-13c).
@@ -189,6 +194,9 @@
 					<p class="text-muted-text">{m.sources_addresses_none()}</p>
 				{/if}
 			</div>
+		{/if}
+		{#if healthNote}
+			<HealthNote health={s.health} testid={id} />
 		{/if}
 		{#if s.health.last_error}
 			<p class="text-small text-error" data-testid="{id}-last-error">

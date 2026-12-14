@@ -224,6 +224,7 @@ enum Poll {
 }
 
 async fn poll(http: &Client, state: &dyn PluginState, emitter: &Emitter, now: fn() -> i64) -> Poll {
+    let report = http.report();
     let saved = load_time(state, CURSOR_KEY, now()).await;
     let resume = load_time(state, RESUME_KEY, now()).await;
     let floor = load_time(state, FLOOR_KEY, now()).await;
@@ -249,10 +250,11 @@ async fn poll(http: &Client, state: &dyn PluginState, emitter: &Emitter, now: fn
         } else {
             http.send(&req).await
         };
-        let body = match sent {
-            Ok(res) if res.status == 200 => res.body,
-            _ => return Poll::Done,
-        };
+        if !report.answered(&sent) {
+            return Poll::Done;
+        }
+        let Ok(res) = sent else { return Poll::Done };
+        let body = res.body;
         let (at, mut found, mut newest) = (now(), Vec::new(), cursor);
         let info = archive_org::parse_each(&body, &PAGE_LIMITS, |item| {
             // A date up to a day ahead is believed, but never moves the
@@ -269,6 +271,7 @@ async fn poll(http: &Client, state: &dyn PluginState, emitter: &Emitter, now: fn
                 found.push(f);
             }
         });
+        crate::report_parse(report, &info.summary, None);
         for f in found {
             if emitter.emit(f).await.is_err() {
                 return Poll::Closed;

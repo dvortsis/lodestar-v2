@@ -10058,6 +10058,16 @@ export interface components {
                 state: "missing" | "unhealthy";
             };
             /**
+             * @description Its saved settings, as `PATCH /sources/{id}`'s `config` last wrote
+             *     them: the settings form starts from them. Null when its settings
+             *     can't be written (see `editable`) or none are saved. Never holds a
+             *     secret: a setting the schema marks as one, or whose name is
+             *     credential-shaped, is left out (credentials are `credentials`').
+             */
+            config: {
+                [key: string]: unknown;
+            } | null;
+            /**
              * @description The JSON Schema (draft 2020-12) of its settings, as its plugin
              *     declares it: the settings form is generated from it, and `config`
              *     in `PATCH /sources/{id}` is checked against the plugin's own rules
@@ -10313,11 +10323,75 @@ export interface components {
             /** @description Why it last stopped with an error; null when it didn't. */
             last_error: string | null;
             /**
+             * @description Why its last poll gave nothing, as a code; null when it was fine or
+             *     it hasn't polled. `http_status`: an answer other than a page.
+             *     `blocked`: the source refused it (401, 403, or a `Retry-After`), so
+             *     nothing was sent. `transport`: no answer. `egress`: its egress is
+             *     down. `setup`: nothing was sent because it can't reach the source
+             *     yet (an address it can't use, a companion not ready). `no_items`: a
+             *     page whose every item was skipped. `not_a_feed`: an answer that
+             *     isn't a feed (an HTML challenge or login page, a body cut short).
+             *     `api_error`:
+             *     the service answered with an error. `state_unsaved`: its poll times
+             *     can't be saved, so a restart may poll early.
+             */
+            last_failure: string | null;
+            /** @description Its last parsed page; null before one. */
+            last_parse: null | {
+                /**
+                 * Format: int64
+                 * @description Unix seconds.
+                 */
+                at: number;
+                /**
+                 * Format: int64
+                 * @description Items it kept.
+                 */
+                kept: number;
+                /**
+                 * Format: int64
+                 * @description Items it skipped (no key, a bad key, a field over a cap).
+                 */
+                skipped: number;
+                /**
+                 * @description Why the parse stopped before the end of the page, as a code
+                 *     (`bytes`, `not_utf8`, `doctype`, `depth`, `elements`, `items`,
+                 *     `malformed`, `namespaces`); null when it read it all.
+                 */
+                stop: string | null;
+            };
+            /**
+             * Format: int64
+             * @description Unix seconds of its last poll; null before one this run.
+             */
+            last_poll: number | null;
+            /**
              * Format: int64
              * @description Unix seconds it last started; null when it hasn't run since the
              *     process started.
              */
             last_run: number | null;
+            /**
+             * @description Its last answer's class: `2xx`, `3xx`, `4xx`, `5xx`, or `transport`
+             *     for none; null before one.
+             */
+            last_status: string | null;
+            /** @description Whether it may send now ("blocked by source" and back-off, §18.1). */
+            pacing: {
+                /**
+                 * @description The hold covers everything it asks: every host, or every feed or
+                 *     indexer, is held. False when only some are (one indexer of several
+                 *     rate-limiting it) and the rest are still asked; false when `ready`.
+                 */
+                all: boolean;
+                /** @enum {string} */
+                state: "ready" | "backing_off" | "blocked";
+                /**
+                 * Format: int64
+                 * @description Unix seconds the hold ends; null when `ready`.
+                 */
+                until: number | null;
+            };
             running: boolean;
             /**
              * Format: int64
@@ -10343,6 +10417,7 @@ export interface components {
          *             "max": 1
          *           },
          *           "companion_need": null,
+         *           "config": null,
          *           "config_schema": {
          *             "$schema": "https://json-schema.org/draft/2020-12/schema",
          *             "additionalProperties": false,
@@ -10386,9 +10461,19 @@ export interface components {
          *           "health": {
          *             "harvested_24h": 1840221,
          *             "last_error": null,
+         *             "last_failure": null,
+         *             "last_parse": null,
+         *             "last_poll": null,
          *             "last_run": 1792677600,
+         *             "last_status": null,
+         *             "pacing": {
+         *               "all": false,
+         *               "state": "ready",
+         *               "until": null
+         *             },
          *             "running": true,
-         *             "stored_24h": 30115
+         *             "stored_24h": 30115,
+         *             "unverified": 0
          *           },
          *           "id": 0,
          *           "kinds": [

@@ -11,6 +11,7 @@ pub mod consent;
 pub mod egress;
 pub mod enrich;
 mod funnel;
+pub mod health;
 pub mod http;
 pub mod identify;
 mod manifest;
@@ -28,6 +29,7 @@ pub use egress::{
     PluginEgress, ProxySpec, RouteKind, RouteState, SocksDns,
 };
 pub use funnel::{Funnel, FunnelCounts, Loss, Stage};
+pub use health::{PluginHealth, Probe, Report};
 pub use http::{Client, Fetch, HostLimiter, HostState, HttpError, NoEgress, Request, Response};
 pub use manifest::{
     Backoff, Caps, Consent, Distribution, EMPTY_SCHEMA, Endpoint, HostRate, Kind, Limits, Manifest,

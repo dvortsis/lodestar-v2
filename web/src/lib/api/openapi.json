@@ -25057,6 +25057,7 @@
           "always_adult",
           "companion_need",
           "config_schema",
+          "config",
           "consent",
           "consent_required",
           "consent_version",
@@ -25148,6 +25149,17 @@
               }
             ],
             "description": "The companion it waits for before it runs (§18.10); null when it\nneeds none, or has it and it's healthy. Not the same as `needs`,\nwhich is what enabling it asks for."
+          },
+          "config": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Its saved settings, as `PATCH /sources/{id}`'s `config` last wrote\nthem: the settings form starts from them. Null when its settings\ncan't be written (see `editable`) or none are saved. Never holds a\nsecret: a setting the schema marks as one, or whose name is\ncredential-shaped, is left out (credentials are `credentials`').",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
           },
           "config_schema": {
             "type": "object",
@@ -25531,7 +25543,12 @@
         "required": [
           "harvested_24h",
           "last_error",
+          "last_failure",
+          "last_parse",
+          "last_poll",
           "last_run",
+          "last_status",
+          "pacing",
           "running",
           "stored_24h",
           "unverified"
@@ -25549,6 +25566,63 @@
             ],
             "description": "Why it last stopped with an error; null when it didn't."
           },
+          "last_failure": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why its last poll gave nothing, as a code; null when it was fine or\nit hasn't polled. `http_status`: an answer other than a page.\n`blocked`: the source refused it (401, 403, or a `Retry-After`), so\nnothing was sent. `transport`: no answer. `egress`: its egress is\ndown. `setup`: nothing was sent because it can't reach the source\nyet (an address it can't use, a companion not ready). `no_items`: a\npage whose every item was skipped. `not_a_feed`: an answer that\nisn't a feed (an HTML challenge or login page, a body cut short).\n`api_error`:\nthe service answered with an error. `state_unsaved`: its poll times\ncan't be saved, so a restart may poll early."
+          },
+          "last_parse": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "description": "A source's last parsed page: counts only.",
+                "required": [
+                  "at",
+                  "kept",
+                  "skipped",
+                  "stop"
+                ],
+                "properties": {
+                  "at": {
+                    "type": "integer",
+                    "format": "int64",
+                    "description": "Unix seconds."
+                  },
+                  "kept": {
+                    "type": "integer",
+                    "format": "int64",
+                    "description": "Items it kept."
+                  },
+                  "skipped": {
+                    "type": "integer",
+                    "format": "int64",
+                    "description": "Items it skipped (no key, a bad key, a field over a cap)."
+                  },
+                  "stop": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "Why the parse stopped before the end of the page, as a code\n(`bytes`, `not_utf8`, `doctype`, `depth`, `elements`, `items`,\n`malformed`, `namespaces`); null when it read it all."
+                  }
+                }
+              }
+            ],
+            "description": "Its last parsed page; null before one."
+          },
+          "last_poll": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix seconds of its last poll; null before one this run."
+          },
           "last_run": {
             "type": [
               "integer",
@@ -25556,6 +25630,49 @@
             ],
             "format": "int64",
             "description": "Unix seconds it last started; null when it hasn't run since the\nprocess started."
+          },
+          "last_status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its last answer's class: `2xx`, `3xx`, `4xx`, `5xx`, or `transport`\nfor none; null before one."
+          },
+          "pacing": {
+            "oneOf": [
+              {
+                "type": "object",
+                "description": "Whether a source may send now, the worst of its hosts and feeds.",
+                "required": [
+                  "all",
+                  "state",
+                  "until"
+                ],
+                "properties": {
+                  "all": {
+                    "type": "boolean",
+                    "description": "The hold covers everything it asks: every host, or every feed or\nindexer, is held. False when only some are (one indexer of several\nrate-limiting it) and the rest are still asked; false when `ready`."
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "ready",
+                      "backing_off",
+                      "blocked"
+                    ]
+                  },
+                  "until": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "format": "int64",
+                    "description": "Unix seconds the hold ends; null when `ready`."
+                  }
+                }
+              }
+            ],
+            "description": "Whether it may send now (\"blocked by source\" and back-off, §18.1)."
           },
           "running": {
             "type": "boolean"
@@ -25606,6 +25723,7 @@
                 "max": 1
               },
               "companion_need": null,
+              "config": null,
               "config_schema": {
                 "$schema": "https://json-schema.org/draft/2020-12/schema",
                 "additionalProperties": false,
@@ -25649,9 +25767,19 @@
               "health": {
                 "harvested_24h": 1840221,
                 "last_error": null,
+                "last_failure": null,
+                "last_parse": null,
+                "last_poll": null,
                 "last_run": 1792677600,
+                "last_status": null,
+                "pacing": {
+                  "all": false,
+                  "state": "ready",
+                  "until": null
+                },
                 "running": true,
-                "stored_24h": 30115
+                "stored_24h": 30115,
+                "unverified": 0
               },
               "id": 0,
               "kinds": [

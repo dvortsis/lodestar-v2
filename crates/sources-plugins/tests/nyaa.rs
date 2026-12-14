@@ -406,3 +406,82 @@ async fn a_restart_does_not_poll_early() {
     assert!(waited >= POLL - Duration::from_secs(62), "{waited:?}");
     running.stop_within().await.unwrap();
 }
+
+/// SRC-06: a 429 with `Retry-After` shows in the source's health as a
+/// failed poll and a hold until its end; it no longer reads as healthy.
+#[tokio::test(start_paused = true)]
+async fn a_429_shows_in_health() {
+    use lodestar_sources::health::{Failure, Pacing};
+    let p = Arc::new(Nyaa::new());
+    let replayer = Arc::new(Replayer::load(&fixture("nyaa_429")).unwrap());
+    let mut ctx = FakeCtx::with_fetch(&*p, SourceId::new(6).unwrap(), replayer.clone());
+    let probe = ctx.probe();
+    let running = ctx.start(p.clone());
+    wait_for("the 429", || !replayer.requests().is_empty()).await;
+    wait_for("the failure to be reported", || {
+        probe.health().last_failure.is_some()
+    })
+    .await;
+    let h = probe.health();
+    assert_eq!(h.last_failure, Some(Failure::HttpStatus));
+    assert_eq!(h.last_status.map(|c| c.as_str()), Some("4xx"));
+    assert!(h.last_poll.is_some());
+    assert!(
+        matches!(h.pacing, Pacing::Blocked { .. } | Pacing::BackingOff { .. }),
+        "{h:?}"
+    );
+    running.stop_within().await.unwrap();
+}
+
+/// SRC-06: a page whose every item is skipped reports `no_items`, with
+/// the parse's counts.
+#[tokio::test(start_paused = true)]
+async fn a_page_with_no_usable_item_shows_in_health() {
+    use lodestar_sources::health::Failure;
+    use lodestar_sources::testing::parse_exchange;
+    let head = "GET https://nyaa.si/?page=rss\n\
+                Accept: application/rss+xml, application/xml;q=0.9\n\n\
+                HTTP 200\nContent-Type: application/xml; charset=utf-8\n";
+    // Two items, neither with a hash or a magnet.
+    let body = b"<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><title>t</title>\
+        <item><title>one</title><guid>https://nyaa.si/view/1</guid></item>\
+        <item><title>two</title><guid>https://nyaa.si/view/2</guid></item>\
+        </channel></rss>"
+        .to_vec();
+    let exchange = parse_exchange(head, body, Vec::new()).unwrap();
+    let p = Arc::new(Nyaa::new());
+    let replayer = Arc::new(Replayer::new(vec![exchange]));
+    let mut ctx = FakeCtx::with_fetch(&*p, SourceId::new(6).unwrap(), replayer.clone());
+    let probe = ctx.probe();
+    let running = ctx.start(p.clone());
+    wait_for("the first parse", || probe.health().last_parse.is_some()).await;
+    let h = probe.health();
+    let parsed = h.last_parse.unwrap();
+    assert_eq!((parsed.kept, parsed.skipped), (0, 2), "{parsed:?}");
+    assert_eq!(h.last_failure, Some(Failure::NoItems));
+    running.stop_within().await.unwrap();
+}
+
+/// SRC-06: a 200 that isn't a feed (an HTML page, as a challenge or a
+/// login wall sends) reads as a failure, not as a healthy empty poll.
+#[tokio::test(start_paused = true)]
+async fn an_html_page_instead_of_the_feed_shows_in_health() {
+    use lodestar_sources::health::Failure;
+    let p = Arc::new(Nyaa::new());
+    let replayer = Arc::new(Replayer::load(&fixture("nyaa_html")).unwrap());
+    let mut ctx = FakeCtx::with_fetch(&*p, SourceId::new(6).unwrap(), replayer.clone());
+    let probe = ctx.probe();
+    let running = ctx.start(p.clone());
+    wait_for("the failure to be reported", || {
+        probe.health().last_failure.is_some()
+    })
+    .await;
+    let h = probe.health();
+    assert_eq!(h.last_failure, Some(Failure::NotAFeed), "{h:?}");
+    let parsed = h.last_parse.unwrap();
+    // It parses cleanly as XML, with no `<channel>`: nothing kept or
+    // skipped, and no stop either. (A page the parser stops on, a doctype
+    // or a cut body, is the unit test's case in `health.rs`.)
+    assert_eq!((parsed.kept, parsed.skipped, parsed.stop), (0, 0, None));
+    running.stop_within().await.unwrap();
+}

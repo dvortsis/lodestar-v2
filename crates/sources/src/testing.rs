@@ -188,6 +188,16 @@ impl FakeCtx {
         }
     }
 
+    /// What the host reads the plugin's health from (SRC-06). Before
+    /// [`take`](Self::take) or [`start`](Self::start).
+    pub fn probe(&self) -> crate::health::Probe {
+        self.ctx
+            .as_ref()
+            .expect("FakeCtx::probe called after take")
+            .kit
+            .probe()
+    }
+
     /// The context to hand the plugin. Only once.
     pub fn take(&mut self) -> SourceCtx {
         self.ctx.take().expect("FakeCtx::take called twice")

@@ -3107,6 +3107,7 @@ mod tests {
                 }),
                 auto_dns: lodestar_sources::SocksDns::Proxy,
                 config_editable: false,
+                plugin_health: lodestar_sources::PluginHealth::NONE,
             };
         let mut o = Out(String::new());
         render_egress(

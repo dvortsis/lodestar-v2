@@ -1833,7 +1833,8 @@ export default [
 						: name === 'CompanionsScreen'
 							? '33.6 KB'
 							: name === 'SourcesScreen'
-								? '34.39 KB'
+								? // X-crfix-sources-b (runner §2.26): 34.39 → 35.9 KB, measured 35.55 kB: SRC-06's pacing and failure wording and WEBFEAT-03's intro, en and zh.
+									'35.9 KB'
 								: name === 'NotificationsScreen'
 									? '46.51 KB'
 									: name === 'InsightsScreen'
@@ -1869,7 +1870,8 @@ export default [
 	entry('Filters pack impact (on demand)', filtersPackImpactLazy, '2.4 KB'),
 	// X-sources-restructure: 41.3 KB; this walk includes the screen's own chunk, so it grows with the
 	// first view above (the dialogs are unchanged). Limit = measured + ~1.2%.
-	entry('Sources dialogs (on demand)', sourcesDialogsLazy, '41.8 KB'),
+	// X-crfix-sources-b (runner §2.26): 41.8 → 43.18 KB, measured 42.75 kB: the same messages, in the shared chunk.
+	entry('Sources dialogs (on demand)', sourcesDialogsLazy, '43.18 KB'),
 	entry('Sources config dialog (on demand)', sourcesConfigLazy, '6 KB'),
 	// WK-16: a worker's drawer with its budget form, and the add, release, revoke and purge dialogs,
 	// measured 45,010 B; limit = measured + ~1%.
