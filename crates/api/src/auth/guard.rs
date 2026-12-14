@@ -179,16 +179,23 @@ async fn guard(scope: u32, mut req: Request, next: Next) -> Response {
     let (secret, forms) = match presented(&req, scope == scope::FEEDS) {
         Presented::Nothing => return login_required(&auth).into_response(),
         // Not a key, or two different ones in one request.
-        Presented::Bad => return failed(&auth, client(&auth, &req, peer), "unknown", "malformed"),
+        Presented::Bad => return malformed(&auth, client(&auth, &req, peer)),
         Presented::One(s, f) => (s, f),
     };
     let ip = client(&auth, &req, peer);
-    if let Err(wait) = auth.key_failures.check(ip) {
+    let parsed = keys::parse(&secret).map(|p| (p.kind, p.prefix.to_string(), p.hash));
+    drop(secret);
+    let writes = req.method() != Method::GET && req.method() != Method::HEAD;
+    // A well-formed key is checked even while its address is limited;
+    // anything else from a limited address is answered at once.
+    if let Err(wait) = auth.key_failures.check(ip)
+        && (writes || parsed.is_none())
+    {
         // Already limited: logged when it became so, not again per request.
         return limited_response(wait);
     }
     // After the limiter, so a limited address's writes log nothing either.
-    if req.method() != Method::GET && req.method() != Method::HEAD {
+    if writes {
         refused(ip, "unknown", "read_only");
         return ApiError::new(
             StatusCode::FORBIDDEN,
@@ -197,11 +204,9 @@ async fn guard(scope: u32, mut req: Request, next: Next) -> Response {
         )
         .into_response();
     }
-    let Some(p) = keys::parse(&secret) else {
-        return failed(&auth, ip, "unknown", "malformed");
+    let Some((kind, prefix, hash)) = parsed else {
+        return malformed(&auth, ip);
     };
-    let (kind, prefix, hash) = (p.kind, p.prefix.to_string(), p.hash);
-    drop(secret);
     let want = match kind {
         KeyKind::ApiKey => Form::Key,
         KeyKind::FeedToken => Form::Token,
@@ -293,6 +298,28 @@ fn refused(ip: IpAddr, kind: &'static str, reason: &'static str) {
     );
 }
 
+/// Not a key at all: nothing to look up and nothing it could match, so no
+/// attempt is spent. An address already out of attempts is answered as
+/// limited. Logged at most as often as failed checks are.
+fn malformed(auth: &Auth, ip: IpAddr) -> Response {
+    if let Err(wait) = auth.key_failures.check(ip) {
+        return limited_response(wait);
+    }
+    if auth.malformed_log.take(ip).is_ok() {
+        refused(ip, "unknown", "malformed");
+    }
+    bad_key()
+}
+
+fn bad_key() -> Response {
+    ApiError::new(
+        StatusCode::UNAUTHORIZED,
+        "bad_api_key",
+        "That API key or token isn't valid.",
+    )
+    .into_response()
+}
+
 /// A failed check: one answer, whatever failed, and one attempt spent.
 /// An address already out of attempts isn't logged again; the attempt
 /// that empties its bucket logs `auth.rate_limited` once.
@@ -312,12 +339,7 @@ fn failed(auth: &Auth, ip: IpAddr, kind: &'static str, reason: &'static str) -> 
             limit = "key_checks"
         );
     }
-    ApiError::new(
-        StatusCode::UNAUTHORIZED,
-        "bad_api_key",
-        "That API key or token isn't valid.",
-    )
-    .into_response()
+    bad_key()
 }
 
 fn limited(ip: IpAddr, limit: &'static str, wait: std::time::Duration) -> Response {
@@ -664,10 +686,12 @@ mod tests {
     async fn an_address_out_of_attempts_is_logged_once() {
         let b = Bench::new();
         let ip = "198.51.100.62";
+        let unknown = keys::mint(KeyKind::ApiKey).unwrap();
+        let unknown = format!("/search?apikey={}", unknown.secret.expose());
         // Ten failed checks empty the bucket; the tenth logs the limit,
         // and nothing after it logs again.
         for _ in 0..15 {
-            b.send(Method::GET, "/search?apikey=nope", &[], ip).await;
+            b.send(Method::GET, &unknown, &[], ip).await;
         }
         let lines = super::super::log_events::capture::lines(&format!("client={ip} "));
         let limited: Vec<_> = lines
@@ -688,6 +712,48 @@ mod tests {
             super::super::log_events::capture::lines(&format!("client={ip} ")).len(),
             lines.len(),
             "nothing more logged while limited"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_valid_key_passes_after_others_fail_from_its_address() {
+        let b = Bench::new();
+        let (search, _) = b.key(KeyKind::ApiKey, scope::SEARCH, None);
+        let unknown = keys::mint(KeyKind::ApiKey).unwrap();
+        let unknown = format!("/search?apikey={}", unknown.secret.expose());
+        let ip = "198.51.100.63";
+        // Anything that isn't a key spends nothing, and logs a bounded
+        // number of lines.
+        for _ in 0..30 {
+            let status = b.send(Method::GET, "/search?apikey=nope", &[], ip).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+        assert!(reasons(ip).len() <= 15, "{:?}", reasons(ip));
+        let valid = [("x-api-key", search.as_str())];
+        assert_eq!(
+            b.send(Method::GET, "/search", &valid, ip).await,
+            StatusCode::OK
+        );
+        // Well-formed misses empty the bucket...
+        for _ in 0..10 {
+            b.send(Method::GET, &unknown, &[], ip).await;
+        }
+        assert_eq!(
+            b.send(Method::GET, &unknown, &[], ip).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(
+            b.send(Method::GET, "/search?apikey=nope", &[], ip).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(
+            b.send(Method::POST, "/search", &valid, ip).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        // ...and a valid key from the same address still gets through.
+        assert_eq!(
+            b.send(Method::GET, "/search", &valid, ip).await,
+            StatusCode::OK
         );
     }
 }

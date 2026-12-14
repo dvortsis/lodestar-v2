@@ -593,14 +593,17 @@ pub(crate) async fn receive(
         // Not a guess at a token: nothing spent, nothing read.
         return unauthorized(&s.auth);
     };
-    // A well-formed guess spends from the address's failed-check bucket,
-    // which API keys share; one already empty is answered before any
-    // work.
-    if let Err(wait) = s.auth.key_failures.check(ip) {
-        return failures_limited(wait);
-    }
+    // A well-formed miss spends from the address's failed-check bucket,
+    // which API keys share. One already empty is answered without logging
+    // or spending more; a matching token is checked and let through
+    // all the same.
+    let limited_now = s.auth.key_failures.check(ip).err();
+    let miss = |reason| match limited_now {
+        Some(wait) => failures_limited(wait),
+        None => failed(&s.auth, ip, reason),
+    };
     let Some(integration) = Integration::from_name(&name) else {
-        return failed(&s.auth, ip, "unknown_integration");
+        return miss("unknown_integration");
     };
     // The hub's cached hashes: no I/O before authenticating. Unwired (no
     // hub), the store is read each time. A store that can't be read is
@@ -615,7 +618,7 @@ pub(crate) async fn receive(
     let stored = hashes[integration.index()];
     if !matches(stored.as_ref(), &token) {
         let reason = if stored.is_some() { "wrong" } else { "unset" };
-        return failed(&s.auth, ip, reason);
+        return miss(reason);
     }
     let Some(Extension(hub)) = hub else {
         return unavailable();

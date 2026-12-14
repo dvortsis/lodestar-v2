@@ -159,7 +159,7 @@ async fn it_is_off_by_default_and_changing_it_needs_the_password() {
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(
         r.body,
-        json!({ "allowed_users": [], "enabled": false, "forced_off": false, "header": "Remote-User", "trusted": [] })
+        json!({ "allowed_users": [], "enabled": false, "forced_off": false, "header": "Remote-User", "trusted": [], "trusts_gateway": false })
     );
     // The header does nothing while it's off, even from a would-be proxy.
     assert_eq!(
@@ -210,7 +210,7 @@ async fn it_is_off_by_default_and_changing_it_needs_the_password() {
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(
         r.body,
-        json!({ "allowed_users": [], "enabled": true, "forced_off": false, "header": "Remote-User", "trusted": ["172.17.0.0/16"] })
+        json!({ "allowed_users": [], "enabled": true, "forced_off": false, "header": "Remote-User", "trusted": ["172.17.0.0/16"], "trusts_gateway": true })
     );
 
     // Saved in auth.json, so a restart keeps it.
@@ -368,8 +368,7 @@ async fn the_environment_override_turns_it_off() {
     .await;
     assert_eq!(r.body["forced_off"], true);
     assert_eq!(r.body["enabled"], true, "the saved settings are kept");
-    assert_eq!(
-        auth.client_ip(at(PROXY).ip(), &Default::default()),
-        at(PROXY).ip()
-    );
+    let mut xff = axum::http::HeaderMap::new();
+    xff.insert("x-forwarded-for", "203.0.113.7".parse().unwrap());
+    assert_eq!(auth.client_ip(at(PROXY).ip(), &xff), at(PROXY).ip());
 }

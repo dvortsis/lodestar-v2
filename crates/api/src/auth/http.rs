@@ -420,6 +420,7 @@ fn proxy_settings(auth: &Auth) -> ProxySettings {
         forced_off: auth.proxy_forced_off(),
         header: c.header,
         trusted: c.trusted,
+        trusts_gateway: auth.proxy_trusts_gateway(),
     }
 }
 

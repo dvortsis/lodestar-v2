@@ -495,6 +495,8 @@
 	"settings_logging_ev_auth_proxy_settings_invalid_h": "The reverse proxy settings aren't valid.",
 	"settings_logging_ev_auth_proxy_wide_range_n": "Proxy range too wide",
 	"settings_logging_ev_auth_proxy_wide_range_h": "The trusted proxy range is very wide.",
+	"settings_logging_ev_auth_proxy_trusts_gateway_n": "Proxy trusts the gateway",
+	"settings_logging_ev_auth_proxy_trusts_gateway_h": "A trusted proxy range includes a gateway.",
 	"settings_logging_ev_auth_key_refused_n": "API key refused",
 	"settings_logging_ev_auth_key_refused_h": "A request used an API key that was refused.",
 	"settings_logging_ev_auth_key_use_unrecorded_n": "API key use not recorded",

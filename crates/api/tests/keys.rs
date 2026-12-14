@@ -770,7 +770,7 @@ async fn failed_key_checks_are_limited_per_ip() {
     let f = fixture();
     let cookie = signed_in(&f).await;
     let (_, good) = make_key(&f, &cookie, "api_key", json!(["torznab"])).await;
-    let attacker = fresh_ip();
+    let limited_ip = fresh_ip();
     let bad = keys::mint(KeyKind::ApiKey)
         .unwrap()
         .secret
@@ -780,7 +780,7 @@ async fn failed_key_checks_are_limited_per_ip() {
         let r = send(
             &f.app,
             get_with("/test/torznab", &[("x-api-key", &bad)]),
-            attacker,
+            limited_ip,
         )
         .await;
         assert_eq!(r.status, StatusCode::UNAUTHORIZED, "attempt {i}");
@@ -788,21 +788,21 @@ async fn failed_key_checks_are_limited_per_ip() {
     let r = send(
         &f.app,
         get_with("/test/torznab", &[("x-api-key", &bad)]),
-        attacker,
+        limited_ip,
     )
     .await;
     assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(r.body["error"]["code"], "rate_limited");
     let wait: u64 = r.retry_after.unwrap().parse().unwrap();
     assert!((1..=6).contains(&wait), "{wait}");
-    // Even the right key waits from there; another address doesn't.
+    // The right key works from there and from anywhere else.
     let r = send(
         &f.app,
         get_with("/test/torznab", &[("x-api-key", &good)]),
-        attacker,
+        limited_ip,
     )
     .await;
-    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(r.status, StatusCode::OK);
     let r = send(
         &f.app,
         get_with("/test/torznab", &[("x-api-key", &good)]),
@@ -819,7 +819,7 @@ async fn failed_key_checks_are_limited_per_ip() {
             None,
             Some(json!({ "password": PASSWORD })),
         ),
-        attacker,
+        limited_ip,
     )
     .await;
     assert_eq!(r.status, StatusCode::OK);

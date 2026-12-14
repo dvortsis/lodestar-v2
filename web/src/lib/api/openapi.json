@@ -21943,7 +21943,8 @@
           "enabled",
           "forced_off",
           "header",
-          "trusted"
+          "trusted",
+          "trusts_gateway"
         ],
         "properties": {
           "allowed_users": {
@@ -21969,7 +21970,11 @@
             "items": {
               "type": "string"
             },
-            "description": "The proxies whose header is believed, as canonical CIDRs."
+            "description": "The proxies whose header is believed, as canonical CIDRs. Behind\none, the forwarded client address is what sign-in and key limits\ncount, even with header sign-in off."
+          },
+          "trusts_gateway": {
+            "type": "boolean",
+            "description": "A trusted range holds a gateway (Docker's default bridge gateway,\nor this machine's default route): clients that don't come through\nthe proxy can arrive from it too. Allowed, but worth a warning."
           }
         },
         "example": {
@@ -21978,8 +21983,9 @@
           "forced_off": false,
           "header": "Remote-User",
           "trusted": [
-            "172.17.0.1/32"
-          ]
+            "172.20.0.5/32"
+          ],
+          "trusts_gateway": false
         }
       },
       "ProxyUpdate": {
