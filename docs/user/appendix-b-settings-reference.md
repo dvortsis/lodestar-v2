@@ -12,6 +12,7 @@ Every field in the Lodestar Unraid template in one table. The recommended value 
 | PGID | Group ID Lodestar runs as | `100` | Recommended: leave `100` (`users`). Never `0` (root group). |
 | TZ | Time zone | `Etc/UTC` | Log timestamps are UTC today. |
 | Intensity | Crawler effort (`LODESTAR_INTENSITY`) | `balanced` | `aggressive` can overload home routers. |
+| Allowed host names | Extra names Lodestar answers to (`LODESTAR_HTTP_ALLOWED_HOSTS`, newer than v0.5.1) | Empty | Only the names you use; no wildcards. Restart to apply ([section 3.1](03-keep-lodestar-safe.md#open-lodestar-by-a-name-newer-than-v051)). |
 | DHT port | Gluetun template only (`LODESTAR_DHT_PORT`) | `6881` | Match the port your VPN provider forwards. |
 
 ## Updates settings on Windows (newer than v0.5.1)

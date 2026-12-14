@@ -4,7 +4,7 @@ This chapter sets up Lodestar so the web page, your password and your logs stay 
 
 > [!NOTE]
 > **What you will learn**
-> - Keep the web UI off the internet and reach it remotely through a [VPN](glossary.md#vpn).
+> - Keep the web UI off the internet and reach it remotely through a [VPN](glossary.md#vpn). **(Newer than v0.5.1)** Add the names you open it by.
 > - Protect the [setup token](glossary.md#setup-token) and the admin password.
 > - Choose a VPN route, or none, and check it for leaks: a VPN [container](glossary.md#container), a system-wide VPN with **VPN interface**, or no VPN.
 > - Keep torrent details out of logs you share.
@@ -61,6 +61,41 @@ A VPS has no home router in front of it. Keep `LODESTAR_WEB_IP` unset, so the we
 
 > [!WARNING]
 > Behind a [TLS reverse proxy](glossary.md#tls-reverse-proxy), set the environment variable `LODESTAR_SECURE_COOKIES=true`. The proxy must still be reachable only over your VPN or your LAN.
+
+### Open Lodestar by a name (newer than v0.5.1)
+<!-- index: allowed host names; LODESTAR_HTTP_ALLOWED_HOSTS; http.allowed_hosts; 421; reverse proxy; Host header; Tailscale name; dynamic DNS -->
+
+**Recommended:** keep the web UI on your home network and reach it from outside through a [VPN](glossary.md#vpn). Then you never need this section, because Lodestar answers to home-network addresses and names without any setup.
+
+Lodestar answers a request only when it knows the name the request was sent to. It always answers to:
+
+- any IP address, such as `192.168.1.20`;
+- a one-word name, such as `localhost` or `tower`;
+- names ending `.localhost`, `.local`, `.lan`, `.internal` or `.home.arpa`.
+
+For any other name, Lodestar answers **421 Misdirected Request** and the page doesn't load. Add the name yourself when you open Lodestar by:
+
+- a [reverse proxy](glossary.md#tls-reverse-proxy)'s name, such as `lodestar.example.com`;
+- a dynamic DNS name;
+- a Tailscale name ending `.ts.net`;
+- the same kind of name in Sonarr, Radarr or Prowlarr. They get an error instead of a page ([section 7.5](07-connect-other-apps.md#75-read-the-apps-error-messages)).
+
+> [!WARNING]
+> List only the names you use. An entry is not a wildcard. `.example.com` covers `example.com` and every name under it, so don't write a domain that others can create names in.
+
+Set the names in one place, then restart Lodestar. It reads them only at start.
+
+- **Unraid:** open the container, select **Edit**, set **Allowed host names** (advanced view), then select **Apply**. No such field? Select **Add another Path, Port, Variable, Label or Device** and choose **Variable**. Set **Key** to `LODESTAR_HTTP_ALLOWED_HOSTS` and **Value** to your names.
+- **Docker Compose:** under `environment:` in `docker-compose.yml`, remove the `#` from the `LODESTAR_HTTP_ALLOWED_HOSTS` line and write your names, then run `docker compose up -d`.
+- **Windows and Linux:** add `allowed_hosts = ["lodestar.example.com"]` under `[http]` in `config.toml` in the data folder (`C:\ProgramData\Lodestar` on Windows, `/var/lib/lodestar` on Linux), then restart Lodestar. A service variable on Windows is lost at every update ([section 4.8](04-install-on-windows-and-linux.md#48-keep-lodestar-up-to-date-on-windows)), so use the file.
+
+Separate several names with commas in a variable, such as `lodestar.example.com,mybox.tail1234.ts.net`. A variable replaces the file's list. A name that isn't a host name, such as `*.example.com`, stops Lodestar from starting, and the log names the entry.
+
+**Result:** The page loads by that name.
+
+A reverse proxy must send Lodestar the name you typed, not its own. In nginx, add `proxy_set_header Host $host;` to the `location` block. With another proxy, check its documentation for how it passes the original `Host` header on. Without it, Lodestar sees the proxy's internal name and answers 421. Behind a proxy, also set `LODESTAR_SECURE_COOKIES=true` (see the warning above).
+
+If you still see 421, the page or app message says Lodestar doesn't answer to this name. Open Lodestar by its IP address to get in, then fix the entry.
 
 ## 3.2 Protect the setup token and the password
 <!-- index: setup token; password manager; admin password -->
@@ -875,6 +910,7 @@ If you restore an old data folder together with its old record, the two agree ag
 > [!TIP]
 > **Key takeaways**
 > - Never forward port `8090`. Use a VPN for remote access.
+> - **(Newer than v0.5.1)** Lodestar answers only to names it knows. Add the names you use, no wildcards, and restart.
 > - Forwarding `6881` over UDP is optional and shows your IP to DHT peers.
 > - A VPN is optional. Use a VPN container on Docker and Unraid, or **VPN interface** with a system-wide VPN on Windows and Linux (newer than v0.5.1). **VPN down** means Lodestar stopped crawling to keep your traffic on the VPN.
 > - Run `lodestar backup`, keep the result private and copy it off the cache pool.
