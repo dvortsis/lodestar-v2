@@ -11932,12 +11932,12 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-14T10:10:21Z",
+    "updated": "2026-12-14T10:48:29Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-sec-S1-25",
-        "role": "builder",
+        "role": "build",
         "agent": "session_01MMjhnAzs4qAbhCZKM7FRx9",
         "doing": "Step 0: checking the finding against main",
         "since": "2026-12-14T10:10:21Z"
@@ -11952,18 +11952,18 @@
       },
       {
         "slot": 3,
-        "slice": "X-sim-recalibrate",
-        "role": "build",
-        "agent": "session_01MMjhnARQQdXdWZF9xzDAN8",
-        "doing": "PR #1464: CI on the doc fixes, then merge",
-        "since": "2026-12-14T08:12:33Z"
+        "slice": "M8-SEC-3",
+        "role": "review",
+        "agent": "session_01MMjhn9ABqqnCaPupatsQ5b",
+        "doing": "Step 0: threat model",
+        "since": "2026-12-14T10:48:29Z"
       },
       {
         "slot": 4,
         "slice": "X-sec-S2-07-08-20",
         "role": "build",
         "agent": "session_01MMjhnATCZK4NXqFqgXhjUJ",
-        "doing": "building",
+        "doing": "PR #1465: review and CI",
         "since": "2026-12-14T08:42:08Z"
       }
     ]
