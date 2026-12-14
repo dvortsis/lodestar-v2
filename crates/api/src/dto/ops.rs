@@ -368,10 +368,10 @@ pub struct EgressSetting {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub proxy: Option<String>,
-    /// For `socks5`: who resolves names. Left out, it's `proxy` for a
-    /// source that only reaches its built-in sites, so lookups stay inside
-    /// the tunnel, and `local` for a source whose sites you enter, so a
-    /// public name can't reach devices on the proxy's network.
+    /// For `socks5`: who resolves names. Left out, it's `local`: names are
+    /// resolved on this machine, outside the tunnel. Choose `proxy` to keep
+    /// lookups inside the tunnel. A source that reaches a plain `http` site
+    /// always resolves with `local`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false, inline)]
     pub dns: Option<SocksDns>,

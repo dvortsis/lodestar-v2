@@ -124,19 +124,21 @@ pub fn usable_proxy(ip: IpAddr) -> bool {
     !ip.is_unspecified() && !ip.is_multicast() && ip != IpAddr::V4(std::net::Ipv4Addr::BROADCAST)
 }
 
-/// Who resolves names when the user didn't say (runner, #394 review,
-/// replacing the #380 ruling): the proxy (`socks5h`, so no lookup leaves
-/// outside the tunnel) for a plugin pinned to its manifest's hosts, where
-/// a name can't steer a request anywhere else, whatever the proxy's
-/// address. Lodestar (`socks5`, through its address checks) for a plugin
-/// whose endpoints the user enters, where a public name that the proxy
-/// resolves to its own network would otherwise reach that network.
-pub fn default_dns(endpoints: &Endpoints) -> SocksDns {
-    if endpoints.pinned {
-        SocksDns::Proxy
-    } else {
-        SocksDns::Local
+/// Who resolves names when the user didn't say: Lodestar resolves each
+/// name (`socks5`) for every plugin. The lookup leaves outside the
+/// tunnel; choose `proxy` to keep it inside.
+pub fn default_dns(_endpoints: &Endpoints) -> SocksDns {
+    SocksDns::Local
+}
+
+/// Who resolves names on a SOCKS5 route for `endpoints`, given the user's
+/// choice (`None`: [`default_dns`]). A plugin with a plain `http` origin
+/// always resolves through the guard, whatever was chosen.
+pub fn route_dns(chosen: Option<SocksDns>, endpoints: &Endpoints) -> SocksDns {
+    if endpoints.has_plain_http() {
+        return SocksDns::Local;
     }
+    chosen.unwrap_or_else(|| default_dns(endpoints))
 }
 
 /// The per-source credential store's interface for egress (SRC-4 builds
@@ -299,6 +301,14 @@ impl Endpoints {
     /// The hosts are the manifest's own, not ones the user entered.
     pub fn pinned(&self) -> bool {
         self.pinned
+    }
+
+    /// Whether a plain `http` origin is reachable: one is listed, or any
+    /// host is (no list).
+    pub fn has_plain_http(&self) -> bool {
+        self.origins
+            .as_ref()
+            .is_none_or(|o| o.iter().any(|o| o.scheme == "http"))
     }
 
     /// Checks a request's URL before anything is resolved or connected:
@@ -552,6 +562,17 @@ impl EgressFactory {
     /// gives a client whose kill switch is down for good, so the reason is
     /// visible in its status and every request is refused.
     pub async fn build(&self, plugin: &str, egress: &Egress, endpoints: Endpoints) -> PluginEgress {
+        let routed;
+        let egress = match egress {
+            Egress::Socks5 { proxy, dns } => {
+                routed = Egress::Socks5 {
+                    proxy: *proxy,
+                    dns: route_dns(Some(*dns), &endpoints),
+                };
+                &routed
+            }
+            other => other,
+        };
         if !matches!(egress, Egress::Direct) {
             // A routed client's roots are read from the OS store once, on a
             // blocking thread rather than this one.
@@ -616,7 +637,7 @@ impl EgressFactory {
         };
         let egress = Egress::Socks5 {
             proxy: SocketAddr::new(ip, spec.port),
-            dns: spec.dns.unwrap_or_else(|| default_dns(&endpoints)),
+            dns: route_dns(spec.dns, &endpoints),
         };
         (self.build(plugin, &egress, endpoints).await, Some(egress))
     }

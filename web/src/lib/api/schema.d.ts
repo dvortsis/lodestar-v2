@@ -5238,10 +5238,10 @@ export interface components {
          */
         EgressSetting: {
             /**
-             * @description For `socks5`: who resolves names. Left out, it's `proxy` for a
-             *     source that only reaches its built-in sites, so lookups stay inside
-             *     the tunnel, and `local` for a source whose sites you enter, so a
-             *     public name can't reach devices on the proxy's network.
+             * @description For `socks5`: who resolves names. Left out, it's `local`: names are
+             *     resolved on this machine, outside the tunnel. Choose `proxy` to keep
+             *     lookups inside the tunnel. A source that reaches a plain `http` site
+             *     always resolves with `local`.
              */
             dns?: "proxy" | "local";
             /**
@@ -10170,10 +10170,10 @@ export interface components {
                  */
                 setting: null | {
                     /**
-                     * @description For `socks5`: who resolves names. Left out, it's `proxy` for a
-                     *     source that only reaches its built-in sites, so lookups stay inside
-                     *     the tunnel, and `local` for a source whose sites you enter, so a
-                     *     public name can't reach devices on the proxy's network.
+                     * @description For `socks5`: who resolves names. Left out, it's `local`: names are
+                     *     resolved on this machine, outside the tunnel. Choose `proxy` to keep
+                     *     lookups inside the tunnel. A source that reaches a plain `http` site
+                     *     always resolves with `local`.
                      */
                     dns?: "proxy" | "local";
                     /**
@@ -10467,10 +10467,10 @@ export interface components {
              */
             egress?: {
                 /**
-                 * @description For `socks5`: who resolves names. Left out, it's `proxy` for a
-                 *     source that only reaches its built-in sites, so lookups stay inside
-                 *     the tunnel, and `local` for a source whose sites you enter, so a
-                 *     public name can't reach devices on the proxy's network.
+                 * @description For `socks5`: who resolves names. Left out, it's `local`: names are
+                 *     resolved on this machine, outside the tunnel. Choose `proxy` to keep
+                 *     lookups inside the tunnel. A source that reaches a plain `http` site
+                 *     always resolves with `local`.
                  */
                 dns?: "proxy" | "local";
                 /**
