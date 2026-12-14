@@ -305,12 +305,23 @@ async fn a_trusted_proxy_counts_toward_the_total_only() {
 
 #[tokio::test]
 async fn a_trusted_proxy_still_holds_a_place_in_the_total() {
-    let server = start(long(1, 1), everybody).await;
-    let first = served(server.addr).await;
-    let mut second = TcpStream::connect(server.addr).await.unwrap();
-    second.write_all(GET.as_bytes()).await.unwrap();
-    drop(first);
-    let got = read_until(&mut second, complete).await;
+    let server = start(long(2, 1), everybody).await;
+    let mut first = served(server.addr).await;
+    // A trusted connection takes the last place.
+    let trusted = served(server.addr).await;
+    let mut third = TcpStream::connect(server.addr).await.unwrap();
+    third.write_all(GET.as_bytes()).await.unwrap();
+    // The server still answers the connections it holds, and the third
+    // has had no answer by then.
+    assert!(ask(&mut first, GET).await.starts_with("HTTP/1.1 200"));
+    let mut buf = [0u8; 64];
+    assert_eq!(
+        third.try_read(&mut buf).map_err(|e| e.kind()),
+        Err(std::io::ErrorKind::WouldBlock),
+        "not answered yet"
+    );
+    drop(trusted);
+    let got = read_until(&mut third, complete).await;
     assert!(got.starts_with("HTTP/1.1 200"), "{got:?}");
 }
 

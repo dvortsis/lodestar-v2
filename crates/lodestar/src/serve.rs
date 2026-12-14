@@ -57,7 +57,7 @@ pub const LIMITS: Limits = Limits {
     body: Duration::from_secs(90),
     write: Duration::from_secs(120),
     total: 256,
-    per_address: 64,
+    per_address: 32,
 };
 
 /// Serves `app` on `listener` until `signal` resolves and every connection
@@ -87,7 +87,7 @@ pub async fn serve(
                 Ok(a) => a,
                 Err(e) => {
                     if !is_connection_error(&e) {
-                        // The listener's own error: wait a moment, as axum did.
+                        // The listener's own error: wait a moment before accepting again.
                         tokio::select! {
                             () = tokio::time::sleep(Duration::from_secs(1)) => {}
                             () = &mut signal => break,
