@@ -13,7 +13,7 @@ use lodestar_sources::testing::{Exchange, FakeCtx, Replayer, wait_for};
 use lodestar_sources::{
     Backoff, BoxFuture, Caps, Claims, Consent, Distribution, EMPTY_SCHEMA, Found, HostLimiter,
     HostRate, HttpError, Kind, Limits, Manifest, Network, PluginError, Policy, Priority, Request,
-    Risk, Schedule, SourceCtx, SourcePlugin, UserLimits, Window,
+    PluginState, Risk, Schedule, SourceCtx, SourcePlugin, UserLimits, Window,
 };
 use lodestar_store::SourceId;
 use proptest::prelude::*;
@@ -469,7 +469,16 @@ async fn feed_replays_fixtures_and_keeps_its_cursor() {
     replayer.finish().unwrap();
     let times: Vec<_> = replayer.requests().iter().map(|(t, _)| *t).collect();
     assert!(times[1].duration_since(times[0]) >= POLICY.caps.min_poll_interval);
-    assert_eq!(fake.state.len(), 1);
+    // The feed's ETag, and its last poll's time, which the client keeps
+    // (SRC-04).
+    assert_eq!(fake.state.len(), 2);
+    assert!(
+        fake.state
+            .get(&lodestar_sources::http::poll_key(URL))
+            .await
+            .unwrap()
+            .is_some()
+    );
 
     running.stop_within().await.unwrap();
     assert!(fake.drain().is_empty());
