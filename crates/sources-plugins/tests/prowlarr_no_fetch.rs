@@ -416,6 +416,8 @@ fn every_request_is_built_from_the_configured_base() {
             &"http: kit.http,",
             &"let res = self.http.poll(\"indexers\", &self.list_request()).await;",
             &"let body = answer(self.http.poll(&unit, &self.page_request(ix)).await)?;",
+            // Sends nothing: notes whether a Usenet entry's save landed.
+            &"self.http.note_saved(&usenet_key(id), ok);",
             &"match job.poll(&ix).await {",
         ],
         "src/prowlarr.rs sends a request other than the indexer list and an indexer's page"

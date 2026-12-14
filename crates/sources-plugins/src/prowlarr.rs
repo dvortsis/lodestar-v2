@@ -40,7 +40,7 @@
 //! (UN-3) is still to be designed. The poster is never read. See
 //! `docs/decisions/2026-11-12-UN-1.md`.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -52,8 +52,8 @@ use lodestar_sources::consent::{CredentialKind, CredentialSpec};
 use lodestar_sources::http::host_key;
 use lodestar_sources::{
     Backoff, BoxFuture, Caps, Client, ConfigRefusal, Consent, Distribution, Emitter, Endpoints,
-    Found, HostRate, HttpError, Kind, Manifest, Network, PluginError, Policy, Priority, Request,
-    Risk, Schedule, SourceCtx, SourcePlugin,
+    Found, HostRate, HttpError, Kind, Manifest, Network, PluginError, PluginState, Policy,
+    Priority, Request, Risk, Schedule, SourceCtx, SourcePlugin,
 };
 use lodestar_sources_feeds::torznab::{self, Item, LIMITS, Limits};
 use quick_xml::Reader;
@@ -193,6 +193,89 @@ impl UsenetPolls {
     pub(crate) fn done(&mut self, id: &str, at: tokio::time::Instant) {
         self.0.entry(id.to_owned()).or_default().done = Some(at);
     }
+
+    /// `id`'s entry as saved: `<done>;<hit>,<hit>…` in unix seconds, `-`
+    /// for no done. `wall` and `now` are the same moment on the two
+    /// clocks. `None` when it holds nothing.
+    pub(crate) fn encode(&self, id: &str, now: tokio::time::Instant, wall: i64) -> Option<String> {
+        let p = self.0.get(id)?;
+        let secs = |at: tokio::time::Instant| {
+            wall.saturating_sub(i64::try_from(now.duration_since(at).as_secs()).unwrap_or(i64::MAX))
+        };
+        let done = p.done.map_or("-".to_owned(), |d| secs(d).to_string());
+        let hits: Vec<String> = p.hits.iter().map(|h| secs(*h).to_string()).collect();
+        Some(format!("{done};{}", hits.join(",")))
+    }
+
+    /// Restores `id`'s entry from [`encode`](Self::encode)'s form, read at
+    /// `now` (`wall` on the wall clock), on top of anything this run has
+    /// recorded. A time ahead of the clock counts as now; a time a day
+    /// old or more is dropped. `false` when it doesn't parse.
+    ///
+    /// An entry that already holds hits this run is left alone: this run
+    /// saved them itself, so the saved value is no newer (and merging the
+    /// two would count each hit twice).
+    pub(crate) fn restore(
+        &mut self,
+        id: &str,
+        saved: &str,
+        now: tokio::time::Instant,
+        wall: i64,
+    ) -> bool {
+        let at = |s: &str| -> Option<Option<tokio::time::Instant>> {
+            let t: i64 = s.parse().ok()?;
+            let ago = Duration::from_secs(wall.saturating_sub(t).max(0).unsigned_abs());
+            Some((ago < DAY).then(|| now.checked_sub(ago).unwrap_or(now)))
+        };
+        let Some((done, hits)) = saved.split_once(';') else {
+            return false;
+        };
+        let done = match done {
+            "-" => None,
+            d => match at(d) {
+                Some(d) => d,
+                None => return false,
+            },
+        };
+        let mut restored = Vec::new();
+        for h in hits.split(',').filter(|h| !h.is_empty()) {
+            match at(h) {
+                Some(Some(h)) => restored.push(h),
+                Some(None) => {}
+                None => return false,
+            }
+        }
+        let p = self.0.entry(id.to_owned()).or_default();
+        if !p.hits.is_empty() {
+            return true;
+        }
+        p.done = match (p.done, done) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+        restored.extend(p.hits.drain(..));
+        restored.sort_unstable();
+        restored.truncate(USENET_DAILY_HITS);
+        p.hits = restored.into();
+        true
+    }
+
+    /// Marks `id` as asked at `now`, unless it's already held: what a
+    /// saved entry that can't be read stands for, so it waits a whole hour
+    /// (fail closed). A hold already running isn't pushed back, so a store
+    /// that keeps failing still lets the indexer be asked hourly.
+    pub(crate) fn unreadable(&mut self, id: &str, now: tokio::time::Instant) {
+        let p = self.0.entry(id.to_owned()).or_default();
+        if p.done.is_none() {
+            p.done = Some(now);
+        }
+    }
+}
+
+/// The plugin-state key of a Usenet indexer's polls and hits. An id is at
+/// most [`MAX_ID`] safe bytes, so it fits.
+fn usenet_key(id: &str) -> String {
+    format!("usenet.{id}")
 }
 
 /// Bytes in a Usenet result's GUID, the store's limit on a key part
@@ -599,6 +682,8 @@ impl Prowlarr {
             emitter,
             usenet_left: AtomicUsize::new(0),
             usenet_polled: Mutex::default(),
+            state: kit.state,
+            usenet_loaded: Mutex::default(),
         });
         loop {
             job.usenet_left.store(USENET_POLL_ITEMS, Ordering::Relaxed);
@@ -687,6 +772,10 @@ struct Job {
     usenet_left: AtomicUsize,
     /// When each Usenet indexer may be asked again ([`UsenetPolls`]).
     usenet_polled: Mutex<UsenetPolls>,
+    /// Where [`UsenetPolls`] is kept across restarts (SRC-04).
+    state: Arc<dyn PluginState>,
+    /// Usenet indexers whose saved entry was read this run.
+    usenet_loaded: Mutex<HashSet<String>>,
 }
 
 impl Job {
@@ -734,6 +823,9 @@ impl Job {
     }
 
     async fn poll(&self, ix: &Indexer) -> Result<(), Failure> {
+        if ix.usenet {
+            self.load_usenet(&ix.id).await;
+        }
         let granted = tokio::time::Instant::now();
         // A Usenet indexer is asked only when it's due, and not once the
         // poll's budget is spent: a request then would cost an API hit for
@@ -747,6 +839,7 @@ impl Job {
         let page = self.page(ix).await;
         if ix.usenet {
             self.usenet_polls().answered(&ix.id, granted, &page);
+            self.save_usenet(&ix.id).await;
         }
         let body = page.map_err(Failure::sent_or_not)?;
         let now = unix_now();
@@ -756,6 +849,7 @@ impl Job {
             // asked again on the next poll.
             if self.emit_usenet(ix, &body, now).await? {
                 self.usenet_polls().done(&ix.id, granted);
+                self.save_usenet(&ix.id).await;
             }
             return Ok(());
         }
@@ -783,6 +877,58 @@ impl Job {
 
     fn usenet_polls(&self) -> std::sync::MutexGuard<'_, UsenetPolls> {
         self.usenet_polled.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Reads `id`'s saved polls and hits once this run, so a restart keeps
+    /// its hourly gate and daily cap. An entry that doesn't parse holds the
+    /// indexer for an hour, and the next save replaces it. A store that
+    /// can't be read holds it for an hour too, and is read again at the
+    /// next poll.
+    async fn load_usenet(&self, id: &str) {
+        let loaded = |j: &Job| {
+            j.usenet_loaded
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(id)
+        };
+        if loaded(self) {
+            return;
+        }
+        let read = self.state.get(&usenet_key(id)).await;
+        let (now, wall) = (tokio::time::Instant::now(), unix_now());
+        match read {
+            Ok(None) => {}
+            Ok(Some(v)) => {
+                let parsed = std::str::from_utf8(&v)
+                    .is_ok_and(|s| self.usenet_polls().restore(id, s, now, wall));
+                if !parsed {
+                    self.usenet_polls().unreadable(id, now);
+                }
+            }
+            Err(_) => {
+                self.usenet_polls().unreadable(id, now);
+                return;
+            }
+        }
+        let mut set = self.usenet_loaded.lock().unwrap_or_else(|e| e.into_inner());
+        if set.len() >= MAX_INDEXERS {
+            set.clear();
+        }
+        set.insert(id.to_owned());
+    }
+
+    /// Saves `id`'s polls and hits as they are now.
+    async fn save_usenet(&self, id: &str) {
+        let (now, wall) = (tokio::time::Instant::now(), unix_now());
+        let Some(v) = self.usenet_polls().encode(id, now, wall) else {
+            return;
+        };
+        let ok = self
+            .state
+            .set(&usenet_key(id), v.into_bytes())
+            .await
+            .is_ok();
+        self.http.note_saved(&usenet_key(id), ok);
     }
 
     /// One Usenet indexer's page as usenet items: at most
@@ -1646,5 +1792,114 @@ mod usenet_poll_tests {
         assert!(p.due("1", t0 + 15 * MIN));
         // A day on, the old entries have aged out.
         assert!(p.due("new", t0 + 24 * 60 * MIN));
+    }
+}
+
+#[cfg(test)]
+mod usenet_saved_tests {
+    //! SRC-04: a Usenet indexer's hourly gate and daily cap survive a
+    //! restart through [`UsenetPolls::encode`] and [`UsenetPolls::restore`].
+    use tokio::time::Instant;
+
+    use super::*;
+
+    const MIN: Duration = Duration::from_secs(60);
+    const WALL: i64 = 1_800_000_000;
+
+    /// `p`'s entry for `id` as a restart sees it: saved at `now` (`WALL`),
+    /// read back into a fresh map `later` on (wall-clock seconds), at the
+    /// fresh run's `at`.
+    fn restarted(p: &UsenetPolls, id: &str, now: Instant, later: i64, at: Instant) -> UsenetPolls {
+        let saved = p.encode(id, now, WALL).unwrap();
+        let mut q = UsenetPolls::default();
+        assert!(q.restore(id, &saved, at, WALL + later));
+        q
+    }
+
+    #[test]
+    fn the_hourly_gate_survives_a_restart() {
+        let t0 = Instant::now();
+        let mut p = UsenetPolls::default();
+        assert!(p.due("7", t0));
+        p.hit("7", t0);
+        p.done("7", t0);
+        // Restarted 10 minutes later: not due until the hour (less slack).
+        let mut q = restarted(&p, "7", t0, 600, t0);
+        assert!(!q.due("7", t0));
+        // Done 10 minutes before the restart; due 52.5 minutes after it.
+        assert!(!q.due("7", t0 + 40 * MIN));
+        assert!(q.due("7", t0 + 43 * MIN));
+    }
+
+    #[test]
+    fn the_daily_cap_survives_a_restart() {
+        let t0 = Instant::now();
+        let mut p = UsenetPolls::default();
+        for i in 0..USENET_DAILY_HITS as u32 {
+            let at = t0 + i * 15 * MIN;
+            assert!(p.due("7", at), "hit {i}");
+            p.hit("7", at);
+        }
+        let last = t0 + (USENET_DAILY_HITS as u32 - 1) * 15 * MIN;
+        // Restarted at once: the cap still holds.
+        let mut q = restarted(&p, "7", last, 0, last);
+        assert!(!q.due("7", last + 15 * MIN));
+        // The first hit ages out a day after it was made.
+        let first_ages = t0 + DAY - last;
+        assert!(q.due("7", last + first_ages));
+    }
+
+    #[test]
+    fn old_hits_and_times_ahead_of_the_clock_are_read_safely() {
+        let now = Instant::now();
+        let mut q = UsenetPolls::default();
+        // A day-old hit is dropped; one ahead of the clock counts as now.
+        let saved = format!("-;{},{}", WALL - 2 * 86_400, WALL + 3_600);
+        assert!(q.restore("7", &saved, now, WALL));
+        assert_eq!(q.encode("7", now, WALL).unwrap(), format!("-;{WALL}"));
+        for bad in ["", "x;1", "-;1,y", "nope"] {
+            assert!(
+                !UsenetPolls::default().restore("7", bad, now, WALL),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unreadable_entry_waits_an_hour_and_no_longer() {
+        let now = Instant::now();
+        let mut q = UsenetPolls::default();
+        q.unreadable("7", now);
+        // Read again (and failing again) at each 15-minute poll doesn't
+        // push the hour back.
+        q.unreadable("7", now + 15 * MIN);
+        q.unreadable("7", now + 30 * MIN);
+        assert!(!q.due("7", now + 30 * MIN));
+        assert!(q.due("7", now + 60 * MIN));
+    }
+
+    #[test]
+    fn a_reread_entry_doesnt_count_this_runs_hits_twice() {
+        let now = Instant::now();
+        let mut p = UsenetPolls::default();
+        for _ in 0..30 {
+            p.hit("7", now);
+        }
+        let saved = p.encode("7", now, WALL).unwrap();
+        assert!(p.restore("7", &saved, now, WALL));
+        assert_eq!(p.encode("7", now, WALL).unwrap(), saved);
+    }
+
+    #[test]
+    fn a_saved_entry_fits_the_state_limits() {
+        let now = Instant::now();
+        let mut p = UsenetPolls::default();
+        let id = "i".repeat(MAX_ID);
+        for _ in 0..USENET_DAILY_HITS {
+            p.hit(&id, now);
+        }
+        p.done(&id, now);
+        let v = p.encode(&id, now, WALL).unwrap();
+        assert!(lodestar_sources::state::check(&usenet_key(&id), Some(v.as_bytes())).is_ok());
     }
 }
