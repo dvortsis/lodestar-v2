@@ -65,7 +65,7 @@ A VPS has no home router in front of it. Keep `LODESTAR_WEB_IP` unset, so the we
 ### Open Lodestar by a name (newer than v0.5.1)
 <!-- index: allowed host names; LODESTAR_HTTP_ALLOWED_HOSTS; http.allowed_hosts; 421; reverse proxy; Host header; Tailscale name; dynamic DNS -->
 
-**Recommended:** keep the web UI on your home network and reach it from outside through a [VPN](glossary.md#vpn). Then you never need this section, because Lodestar answers to home-network addresses and names without any setup.
+**Recommended:** keep the web UI on your home network and reach it from outside through a [VPN](glossary.md#vpn). Then you can open Lodestar by its IP address, or by a one-word name such as Tailscale's `http://mybox:8090`, with no setup. You need this section only for the dotted names below.
 
 Lodestar answers a request only when it knows the name the request was sent to. It always answers to:
 
@@ -73,27 +73,35 @@ Lodestar answers a request only when it knows the name the request was sent to. 
 - a one-word name, such as `localhost` or `tower`;
 - names ending `.localhost`, `.local`, `.lan`, `.internal` or `.home.arpa`.
 
-For any other name, Lodestar answers **421 Misdirected Request** and the page doesn't load. Add the name yourself when you open Lodestar by:
+For any other name, Lodestar answers **421 Misdirected Request**, and the page shows "Lodestar doesn't answer to this name". That includes dotted router names such as `nas.fritz.box` or `server.home`. Add the name yourself when you open Lodestar by:
 
 - a [reverse proxy](glossary.md#tls-reverse-proxy)'s name, such as `lodestar.example.com`;
 - a dynamic DNS name;
-- a Tailscale name ending `.ts.net`;
+- a Tailscale name ending `.ts.net`, the long form of its name, even over a VPN;
+- a dotted name your router gives your devices;
 - the same kind of name in Sonarr, Radarr or Prowlarr. They get an error instead of a page ([section 7.5](07-connect-other-apps.md#75-read-the-apps-error-messages)).
 
 > [!WARNING]
-> List only the names you use. An entry is not a wildcard. `.example.com` covers `example.com` and every name under it, so don't write a domain that others can create names in.
+> List only the names you use. Lodestar refuses `*`. An entry is an exact name, or a name with a leading dot, such as `.example.com`, which covers `example.com` and every name under it. Don't write a domain where other people can create names.
 
 Set the names in one place, then restart Lodestar. It reads them only at start.
 
-- **Unraid:** open the container, select **Edit**, set **Allowed host names** (advanced view), then select **Apply**. No such field? Select **Add another Path, Port, Variable, Label or Device** and choose **Variable**. Set **Key** to `LODESTAR_HTTP_ALLOWED_HOSTS` and **Value** to your names.
-- **Docker Compose:** under `environment:` in `docker-compose.yml`, remove the `#` from the `LODESTAR_HTTP_ALLOWED_HOSTS` line and write your names, then run `docker compose up -d`.
-- **Windows and Linux:** add `allowed_hosts = ["lodestar.example.com"]` under `[http]` in `config.toml` in the data folder (`C:\ProgramData\Lodestar` on Windows, `/var/lib/lodestar` on Linux), then restart Lodestar. A service variable on Windows is lost at every update ([section 4.8](04-install-on-windows-and-linux.md#48-keep-lodestar-up-to-date-on-windows)), so use the file.
+- **Unraid:** use the template field, not `config.toml`: an empty field in the template overrides the file. Open the container, select **Edit**, set **Allowed host names** (advanced view), then select **Apply**. No such field? Select **Add another Path, Port, Variable, Label or Device** and choose **Variable**. Set **Key** to `LODESTAR_HTTP_ALLOWED_HOSTS` and **Value** to your names.
+- **Docker Compose:** use the variable, not `config.toml`, once the line is on. Under `environment:` in `docker-compose.yml`, remove the `#` from the `LODESTAR_HTTP_ALLOWED_HOSTS` line and write your names, then run `docker compose up -d`.
+- **Windows and Linux:** add the lines below to `config.toml` in the data folder, then restart Lodestar. Where the file is, and how to create it, is in [section 9.3](09-add-workers.md#93-turn-on-workers-and-publish-the-cluster-port) (Step 1). Open your editor as an administrator on Windows, or use `sudo` on Linux. Restart with `Restart-Service Lodestar` in an [elevated PowerShell](glossary.md#elevated-powershell) on Windows, or `sudo systemctl restart lodestar` on Linux. A service variable on Windows is lost at every update ([section 4.8](04-install-on-windows-and-linux.md#48-keep-lodestar-up-to-date-on-windows)), so use the file. The portable ZIP keeps `config.toml` in its `data` folder.
+
+  ```toml
+  [http]
+  allowed_hosts = ["lodestar.example.com"]
+  ```
+
+  If the file already has an `[http]` heading, add only the second line under it.
 
 Separate several names with commas in a variable, such as `lodestar.example.com,mybox.tail1234.ts.net`. A variable replaces the file's list. A name that isn't a host name, such as `*.example.com`, stops Lodestar from starting, and the log names the entry.
 
 **Result:** The page loads by that name.
 
-A reverse proxy must send Lodestar the name you typed, not its own. In nginx, add `proxy_set_header Host $host;` to the `location` block. With another proxy, check its documentation for how it passes the original `Host` header on. Without it, Lodestar sees the proxy's internal name and answers 421. Behind a proxy, also set `LODESTAR_SECURE_COOKIES=true` (see the warning above).
+A reverse proxy must send Lodestar the name you typed, not its own. In nginx, add `proxy_set_header Host $host;` to the `location` block. With another proxy, check its documentation for how it passes the original `Host` header on. Without it, Lodestar sees the proxy's internal name and answers 421. Behind an HTTPS proxy, also set `LODESTAR_SECURE_COOKIES=true` (see the warning above).
 
 If you still see 421, the page or app message says Lodestar doesn't answer to this name. Open Lodestar by its IP address to get in, then fix the entry.
 
