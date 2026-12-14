@@ -635,8 +635,9 @@ pub struct ImportSkip {
     pub env: Option<String>,
     /// `section.field`, or the key as the file has it.
     pub key: String,
-    /// `unknown` (no such setting), `read_only`, `secret` (never imported)
-    /// or `set_by_environment`.
+    /// `unknown` (no such setting), `read_only`, `secret` (never imported),
+    /// `set_by_environment`, or `confirm_in_app` (a setting the app confirms
+    /// before changing, or a folder on disk: change it in the app).
     pub reason: String,
 }
 
