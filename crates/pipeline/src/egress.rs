@@ -106,6 +106,7 @@ pub fn reason_label(reason: DownReason) -> &'static str {
         DownReason::BindAddressUnsupported => "bind_address_unsupported",
         DownReason::ProxyUnresolved => "proxy_unresolved",
         DownReason::SettingUnreadable => "setting_unreadable",
+        DownReason::HostModel(why) => why.code(),
     }
 }
 
