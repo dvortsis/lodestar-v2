@@ -52,7 +52,10 @@ use crate::dto::events::{SearchLiveEvent, SearchLiveRegistration, SearchLiveRequ
 use crate::error::{ApiError, ApiResult, internal};
 use crate::events::{EventHub, session_of};
 use crate::extract::{Json, Path, Peer, same_origin_json};
-use crate::search::{AdultVisibility, Visibility, base_query, request_ast, search_error, tz_param};
+use crate::search::{
+    self, AdultVisibility, SearchFailure, SearchGate, Visibility, base_query, request_ast,
+    search_error, tz_param,
+};
 use crate::{ApiState, unix_now};
 
 /// How many live queries, for how long, and how often they're delivered.
@@ -270,6 +273,15 @@ impl LiveQueries {
     ) -> Result<SearchLiveRegistration, LiveRefused> {
         let p = self.prepare(ast, hidden);
         self.insert(session, p, utc_offset, false, since)
+    }
+
+    /// Whether [`LiveQueries::insert`] would take a registration for
+    /// `session` now: one at its per-session cap replaces its oldest,
+    /// any other needs room under the total. `insert` decides again.
+    pub fn admits(&self, session: u64) -> bool {
+        let st = self.screened(self.adult.shown());
+        let mine = st.regs.iter().filter(|r| r.session == session).count();
+        mine >= self.config.per_session.max(1) || st.regs.len() < self.config.total
     }
 
     /// Registers `p` for `session`, counting matches after `since`. One
@@ -643,7 +655,7 @@ fn not_found() -> ApiError {
             description = "Too many live queries are registered (`too_many_live_queries`).",
             headers(("Retry-After" = u32, description = "Seconds to wait."))
         ),
-        (status = 503, body = crate::dto::error::ErrorEnvelope, description = "Search is off (`search_disabled`), or live updates aren't served (`events_unavailable`)."),
+        (status = 503, body = crate::dto::error::ErrorEnvelope, description = "Search is off (`search_disabled`), live updates aren't served (`events_unavailable`), too many searches are running (`search_busy`, with `Retry-After`), the search ran past its 10 s budget (`search_timeout`: narrow it), or `search_cancelled`.", headers(("Retry-After" = u32, description = "Seconds to wait, on `search_busy`."))),
     )
 )]
 pub(crate) async fn register(
@@ -651,30 +663,38 @@ pub(crate) async fn register(
     hub: Option<Extension<Arc<EventHub>>>,
     Peer(peer): Peer,
     headers: HeaderMap,
+    gate: Option<Extension<SearchGate>>,
     Json(body): Json<SearchLiveRequest>,
-) -> ApiResult<Response> {
+) -> Result<Response, SearchFailure> {
     same_origin_json(&headers)?;
     let ast = request_ast(body.ast, body.q)?;
     let tz = tz_param(body.tz)?;
     let Some(Extension(hub)) = hub else {
-        return Err(unavailable());
+        return Err(unavailable().into());
     };
     let Some(search) = s.index.clone() else {
         return Err(ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "search_disabled",
             "Search is turned off.",
-        ));
+        )
+        .into());
     };
     let session = session_of(&s.auth, &headers, peer);
+    // Refused before any search work when there's no room for it.
+    if !hub.live().admits(session) {
+        return Ok(too_many());
+    }
     let prepared = hub.live().prepare(&ast, body.hidden.unwrap_or(false));
     let query = prepared.query.clone();
     // The tier the page's search took (§8's stem fallback, decided by the
     // count as a lease decides it), and where counting starts. A client
-    // that goes away cancels it.
+    // that goes away cancels it. It takes a search slot and the search's
+    // budget, as `/search` does (SEARCH-05).
     let cancel = CancelToken::new();
     let _guard = cancel.cancel_on_drop();
-    let (stems, since) = tokio::task::spawn_blocking(move || {
+    let gate = gate.map(|Extension(g)| g).unwrap_or_default();
+    let (stems, since) = search::guarded(&gate, &cancel, move |cancel| {
         let lease = Lease::new_at(
             search.index(),
             &query,
@@ -686,26 +706,32 @@ pub(crate) async fn register(
         Ok::<_, lodestar_search::Error>((lease.stemmed(), searchable(lease.index())?))
     })
     .await
-    .map_err(internal)?
+    .map_err(ApiError::from)?
     .map_err(|e| match e {
-        // `search.trigram` off: refused as `/search` refuses it.
-        lodestar_search::Error::RegexOff => search_error(e),
+        // `search.trigram` off: refused as `/search` refuses it; past
+        // the budget, `search_timeout`.
+        lodestar_search::Error::RegexOff
+        | lodestar_search::Error::OutOfTime
+        | lodestar_search::Error::Cancelled => search_error(e),
         e => internal(e),
     })?;
     match hub.live().insert(session, prepared, tz * 60, stems, since) {
         Ok(reg) => Ok(axum::Json(reg).into_response()),
-        Err(LiveRefused::Full) => {
-            let mut res = ApiError::new(
-                StatusCode::TOO_MANY_REQUESTS,
-                "too_many_live_queries",
-                "Too many live queries are registered; try again shortly.",
-            )
-            .into_response();
-            res.headers_mut()
-                .insert(header::RETRY_AFTER, HeaderValue::from(60u32));
-            Ok(res)
-        }
+        Err(LiveRefused::Full) => Ok(too_many()),
     }
+}
+
+/// `429 too_many_live_queries`, with `Retry-After`.
+fn too_many() -> Response {
+    let mut res = ApiError::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        "too_many_live_queries",
+        "Too many live queries are registered; try again shortly.",
+    )
+    .into_response();
+    res.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(60u32));
+    res
 }
 
 /// Releases one of this session's live queries.
@@ -790,6 +816,26 @@ pub(crate) mod tests {
             .filter(|r| r.session == session)
             .map(|r| r.id.clone())
             .collect()
+    }
+
+    /// `admits` answers as `insert` then decides, in every state: room
+    /// under the total, a session at its own cap (which replaces), and
+    /// a full table.
+    #[test]
+    fn admits_agrees_with_insert() {
+        for (total, per_session) in [(1, 1), (3, 2), (6, 4)] {
+            let (_, l) = live(LiveConfig {
+                total,
+                per_session,
+                ..LiveConfig::default()
+            });
+            for step in 0..(2 * total + 2) {
+                let session = (step % 3) as u64;
+                let admitted = l.admits(session);
+                let inserted = l.register(session, &q("x"), false, 0, 0).is_ok();
+                assert_eq!(admitted, inserted, "total {total}, step {step}");
+            }
+        }
     }
 
     #[test]

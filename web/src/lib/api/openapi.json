@@ -3165,7 +3165,17 @@
             }
           },
           "503": {
-            "description": "`search_disabled` (a query while search is off), or `shutting_down`.",
+            "description": "`search_disabled` (a query while search is off), `search_busy` (too many searches are running; with `Retry-After`), `search_timeout` (the query ran past its 10 s budget: narrow it), or `shutting_down`.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait, on `search_busy`."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -3294,7 +3304,17 @@
             }
           },
           "503": {
-            "description": "`search_disabled`, or `shutting_down`.",
+            "description": "`search_disabled`, `search_busy` (with `Retry-After`), `search_timeout`, or `shutting_down`.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait, on `search_busy`."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -7038,7 +7058,17 @@
             }
           },
           "503": {
-            "description": "Search is off (`search_disabled`), or live updates aren't served (`events_unavailable`).",
+            "description": "Search is off (`search_disabled`), live updates aren't served (`events_unavailable`), too many searches are running (`search_busy`, with `Retry-After`), the search ran past its 10 s budget (`search_timeout`: narrow it), or `search_cancelled`.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait, on `search_busy`."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {

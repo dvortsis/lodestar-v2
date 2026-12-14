@@ -147,6 +147,15 @@ pub(crate) async fn guarded<T: Send + 'static>(
     .map_err(Unguarded::Panicked)
 }
 
+impl From<Unguarded> for ApiError {
+    fn from(e: Unguarded) -> ApiError {
+        match e {
+            Unguarded::Busy => search_busy(),
+            Unguarded::Panicked(e) => internal(e),
+        }
+    }
+}
+
 /// `503 search_timeout`: the search ran out of [`SEARCH_BUDGET`].
 pub(crate) fn search_timeout() -> ApiError {
     ApiError::new(
@@ -958,10 +967,7 @@ async fn run_search(
         }))
     })
     .await
-    .map_err(|e| match e {
-        Unguarded::Busy => search_busy(),
-        Unguarded::Panicked(e) => internal(e),
-    })?
+    .map_err(ApiError::from)?
 }
 
 /// The fields `ast`'s clauses name that `index` can't fully answer for

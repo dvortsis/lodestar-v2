@@ -19,7 +19,7 @@ use axum::{Extension, Router};
 use futures_core::Stream;
 use lodestar_api::export::{ExportAdult, ExportConfig};
 use lodestar_api::jobs::Jobs;
-use lodestar_api::{AdultVisibility, ApiState, Auth, router};
+use lodestar_api::{AdultVisibility, ApiState, Auth, SearchGate, router};
 use lodestar_bencode::{OwnedValue, to_vec};
 use lodestar_classify::Correction;
 use lodestar_metainfo::Info;
@@ -2063,4 +2063,72 @@ async fn an_unsupported_method_is_still_405_with_ast_in_the_query() {
             "{method} {uri}: {body}"
         );
     }
+}
+
+/// An export of a query builds its lease in one of the search slots,
+/// as `/search` does (SEARCH-05): with every slot taken it waits the
+/// gate's wait, then is `503 search_busy` with `Retry-After`, and its
+/// job is gone. Selections never search, so they don't wait.
+#[tokio::test]
+async fn an_export_query_waits_for_a_search_slot() {
+    let f = fixture(&[t("Dark.Knight.mkv")], Opts::default());
+    let c = session(&f).await;
+    let gate = SearchGate::new(Duration::from_secs(10), Duration::from_millis(50), 1);
+    let held = gate.hold().await;
+    let app = f.app.clone().layer(Extension(gate.clone()));
+    for req in [
+        get("/api/v1/export?q=dark", Some(&c)),
+        post("/api/v1/export", Some(&c), json!({ "q": "dark" })),
+    ] {
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(resp.headers()[header::RETRY_AFTER], "2");
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"]["code"], "search_busy", "{body}");
+    }
+    let (_, list) = json_of(&app, get("/api/v1/jobs", Some(&c))).await;
+    assert_eq!(list["jobs"], json!([]), "no job is left behind");
+    let hashes = json!({ "hashes": [f.hashes[0]] });
+    let resp = app
+        .clone()
+        .oneshot(post("/api/v1/export", Some(&c), hashes))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    drop(resp);
+    // Freed, the query exports, and its slot comes back.
+    drop(held);
+    let resp = app
+        .clone()
+        .oneshot(get("/api/v1/export?q=dark", Some(&c)))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(gate.free(), 1);
+}
+
+/// An export of a query builds its lease within the search's budget:
+/// one spent before it starts is `503 search_timeout`, and no job stays.
+#[tokio::test]
+async fn an_export_query_keeps_the_search_budget() {
+    let f = fixture(&[t("Dark.Knight.mkv")], Opts::default());
+    let c = session(&f).await;
+    let app = f.app.clone().layer(Extension(SearchGate::new(
+        Duration::ZERO,
+        Duration::from_secs(10),
+        8,
+    )));
+    for req in [
+        get("/api/v1/export?q=dark", Some(&c)),
+        post("/api/v1/export", Some(&c), json!({ "q": "dark" })),
+    ] {
+        let (status, body) = json_of(&app, req).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["error"]["code"], "search_timeout");
+    }
+    let (_, list) = json_of(&app, get("/api/v1/jobs", Some(&c))).await;
+    assert_eq!(list["jobs"], json!([]));
 }

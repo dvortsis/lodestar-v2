@@ -14347,9 +14347,11 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `search_disabled` (a query while search is off), or `shutting_down`. */
+            /** @description `search_disabled` (a query while search is off), `search_busy` (too many searches are running; with `Retry-After`), `search_timeout` (the query ran past its 10 s budget: narrow it), or `shutting_down`. */
             503: {
                 headers: {
+                    /** @description Seconds to wait, on `search_busy`. */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {
@@ -14434,9 +14436,11 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `search_disabled`, or `shutting_down`. */
+            /** @description `search_disabled`, `search_busy` (with `Retry-After`), `search_timeout`, or `shutting_down`. */
             503: {
                 headers: {
+                    /** @description Seconds to wait, on `search_busy`. */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {
@@ -16684,9 +16688,11 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Search is off (`search_disabled`), or live updates aren't served (`events_unavailable`). */
+            /** @description Search is off (`search_disabled`), live updates aren't served (`events_unavailable`), too many searches are running (`search_busy`, with `Retry-After`), the search ran past its 10 s budget (`search_timeout`: narrow it), or `search_cancelled`. */
             503: {
                 headers: {
+                    /** @description Seconds to wait, on `search_busy`. */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {
