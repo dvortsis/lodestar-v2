@@ -1,4 +1,4 @@
-# X-sim-recalibrate decisions
+# X-sim-recalibrate decisions (#1464)
 
 - **`live-lookup` runs under the node's real lookup limits.** #1456 let the scenario lift the per-reply and per-source lookup limits through the testing-only `LiftLookupLimits`, because the simulated network didn't model their effect. The scenario no longer uses it. Nothing else did, so the seam is gone from `crates/dht` (runner's grant): `Lookup::per_source` is K on every build, as it was in production. The CR-0 targets and tolerances in `live_lookup_is_calibrated` are unchanged, and all 10 hold on the mean and on every seed.
 - **A simulated reply is what a real node sends.** Near a target, a reply is the responder's K XOR-closest, stale and live mixed, never more than K. Before, it listed K live nodes and then every stale contact, which the limits drop. A holder's `get_peers` reply lists nodes beside its values, as libtorrent's does (`NetConfig::nodes_with_values`, on in `live-lookup` only): with values alone, lookups for live hashes ended on reaching a holder: 20% of ends, which held `W` at 22.0 s.
