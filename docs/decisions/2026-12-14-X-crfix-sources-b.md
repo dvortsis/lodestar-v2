@@ -53,7 +53,7 @@ SRC-06 and WEBFEAT-03 (important, sources), from the 2026-11-13 full code review
 - **The sources with settings that can be written today** are Prowlarr/Jackett (`url`, `manager`, `agents`; `usenet` when it's on) and Torrent caches (`caches`, the address templates). Neither schema has a secret, and both plugins' checks refuse a user name or password in an address. Prowlarr also refuses a query. A torrent cache template's query is already shown in `endpoints`.
 - **The form starts from the saved value of each setting it can draw.** A setting missing from what was saved, or saved in another shape, starts from its default, as the server reads it. A saved list is kept as saved, even when empty.
   - The intro says "These settings start from what you saved, and saving replaces it". With nothing saved, it keeps the old sentence about defaults.
-  - Saving still replaces the whole config. A saved setting the schema doesn't describe (Prowlarr's `usenet`) is sent back as it was saved, so changing another setting no longer turns Usenet off. A setting the form shows always comes from the form.
+  - Saving still replaces the whole config. A saved setting the schema doesn't describe (Prowlarr's `usenet`) is sent back as it was saved, so changing another setting no longer turns Usenet off. A setting the form shows always comes from the form. A saved setting left out of `config` as secret-shaped can't be sent back, so a save would drop it. Neither editable plugin has one, and each plugin's check refuses fields it doesn't know.
   - The rule that turns Save off while a schema setting can't be drawn stays.
   - Runner's call (§2.19): the saved settings shown in the form.
 
