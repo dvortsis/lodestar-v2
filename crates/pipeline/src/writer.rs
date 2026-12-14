@@ -6603,6 +6603,189 @@ mod tests {
         );
     }
 
+    /// An unverified item `by` found under the key of "Garden Tour 2022",
+    /// claiming `claimed`: the store, its key and the item's id.
+    fn found_item(claimed: Option<&str>) -> (Store, SourceId, SourceId, InfoHash, Option<i64>) {
+        use lodestar_store::unverified::NewUnverified;
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let finder = store.register_source("finder", "1", 1).unwrap();
+        let cache = store.register_source("torrent_cache", "1", 1).unwrap();
+        let key = lodestar_metainfo::Info::parse(&info_named("Garden Tour 2022"))
+            .unwrap()
+            .primary_hash();
+        let Some(claimed) = claimed else {
+            return (store, finder, cache, key, None);
+        };
+        let claims = lodestar_store::claims::Claims {
+            name: Some(claimed.into()),
+            ..Default::default()
+        };
+        store
+            .put_unverified(&[NewUnverified {
+                network: Network::Bt,
+                key: &key.0,
+                source: finder,
+                private_source: false,
+                claims: Some(&claims),
+                at: 1,
+            }])
+            .unwrap();
+        let item = store.unverified(Network::Bt, &key.0).unwrap().unwrap().id;
+        (store, finder, cache, key, Some(item))
+    }
+
+    /// `source` reports `key` again, claiming `name`, through the claims
+    /// path.
+    fn report(w: &mut Writer, source: SourceId, key: InfoHash, name: &str) {
+        let found = lodestar_sources::Found::key(key, 0).with_claims(lodestar_sources::Claims {
+            name: Some(name.into()),
+            ..Default::default()
+        });
+        let d = Discovery {
+            source,
+            found,
+            at: 2,
+            reply: false,
+        };
+        let ctx = unverified::Ctx {
+            adult: w.adult,
+            ..Default::default()
+        };
+        let engine = w.filter.current();
+        let stats = unverified::UnverifiedStats::default();
+        let store = w.store.as_mut().unwrap();
+        unverified::ingest(store, &engine, ctx, &[d], &stats, 2, &|_, _| {}).unwrap();
+    }
+
+    /// Runs the writer's re-judge of unverified items to its end.
+    async fn rejudge_all(w: &mut Writer) {
+        w.sweep = unverified::Sweep::default();
+        for step in 0.. {
+            if w.sweep.done {
+                break;
+            }
+            assert!(step < 1000, "never finished: {:?}", w.sweep);
+            w.refile_unverified().await;
+        }
+    }
+
+    /// Whichever way the cache's file is stored for an item a marked source
+    /// found, the stored torrent keeps that source's classification.
+    #[tokio::test]
+    async fn a_found_items_source_carries_through_every_store_path() {
+        #[derive(Debug, Clone, Copy)]
+        enum Before {
+            Nothing,
+            RuleThenRejudge,
+            RuleAtCommit,
+            UnreadableThenRejudge,
+            RuleThenReport,
+            RuleThenFirstReport,
+        }
+        let mut wrong = Vec::new();
+        for before in [
+            Before::Nothing,
+            Before::RuleThenRejudge,
+            Before::RuleAtCommit,
+            Before::UnreadableThenRejudge,
+            Before::RuleThenReport,
+            Before::RuleThenFirstReport,
+        ] {
+            let funnel = Arc::new(FunnelCounts::default());
+            let coordinator = Arc::new(Coordinator::new(1, 600, funnel));
+            let claimed = match before {
+                Before::RuleThenFirstReport => None,
+                _ => Some("Clips"),
+            };
+            let (store, finder, cache, key, item) = found_item(claimed);
+            let item = item.unwrap_or(0);
+            if let Before::UnreadableThenRejudge = before {
+                store
+                    .connection()
+                    .execute(
+                        "UPDATE unverified_items SET claims = x'ffffffffffffffff' WHERE id = ?1",
+                        [item],
+                    )
+                    .unwrap();
+            }
+            let mut w = writer(store, coordinator, Arc::new(GateStats::new(0)));
+            w.adult = AdultSources(bit(finder));
+            w.arm_adult_mark();
+            match before {
+                Before::RuleThenRejudge => {
+                    drop_rule(&w.filter, "clips");
+                    rejudge_all(&mut w).await;
+                }
+                Before::UnreadableThenRejudge => rejudge_all(&mut w).await,
+                Before::RuleThenReport | Before::RuleThenFirstReport => {
+                    drop_rule(&w.filter, "clips");
+                    report(&mut w, finder, key, "Clips again");
+                    let s = w.store.as_ref().unwrap();
+                    let kept = s.unverified(Network::Bt, &key.0).unwrap();
+                    assert!(
+                        kept.as_ref().is_some_and(|i| i.claims.is_none()),
+                        "{before:?}: kept without its claims"
+                    );
+                    if let Before::RuleThenReport = before {
+                        assert_eq!(kept.map(|i| i.id), Some(item), "the same item");
+                    }
+                }
+                Before::Nothing | Before::RuleAtCommit => {}
+            }
+            let (retry, _rx) = mpsc::channel(4);
+            let c = cached(&w, "Garden Tour 2022", cache);
+            if let Before::RuleAtCommit = before {
+                drop_rule(&w.filter, "clips");
+            }
+            w.commit_cache(vec![c], &retry).await;
+            let store = w.store.as_ref().unwrap();
+            let id = store.find(&key).unwrap();
+            let ct = id.and_then(|id| store.content_type(id).unwrap());
+            if ct != Some(ContentType::Adult.code()) {
+                wrong.push(format!("{before:?}: stored {id:?}, content type {ct:?}"));
+            }
+            if let Before::Nothing = before {
+                assert_eq!(id, Some(item), "stored under the item's id");
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("; "));
+    }
+
+    /// Claims the core holds, from a marked source, on every path:
+    /// nothing is kept and the hash is held.
+    #[tokio::test]
+    async fn a_core_held_item_is_removed_whoever_found_it() {
+        #[derive(Debug, Clone, Copy)]
+        enum Path {
+            Rejudge,
+            Report,
+            FirstReport,
+        }
+        for path in [Path::Rejudge, Path::Report, Path::FirstReport] {
+            let funnel = Arc::new(FunnelCounts::default());
+            let coordinator = Arc::new(Coordinator::new(1, 600, funnel));
+            let claimed = match path {
+                Path::Rejudge => Some("rolea lexa"),
+                Path::Report => Some("Clips"),
+                Path::FirstReport => None,
+            };
+            let (store, finder, _, key, _) = found_item(claimed);
+            let mut w = writer(store, coordinator, Arc::new(GateStats::new(0)));
+            w.adult = AdultSources(bit(finder));
+            w.arm_adult_mark();
+            match path {
+                Path::Rejudge => rejudge_all(&mut w).await,
+                Path::Report | Path::FirstReport => report(&mut w, finder, key, "rolea lexa"),
+            }
+            let store = w.store.as_ref().unwrap();
+            assert!(
+                store.unverified(Network::Bt, &key.0).unwrap().is_none(),
+                "{path:?}: nothing kept"
+            );
+            assert_eq!(store.held_among(&[key.0]).unwrap(), [true], "{path:?}");
+        }
+    }
+
     /// A held cache file for a stored partial import removes that row in
     /// the hold's transaction; a store error is counted as the cache's.
     #[tokio::test]

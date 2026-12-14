@@ -292,6 +292,9 @@ pub struct UnverifiedRefiled {
     /// Torrents a held decision deleted: a crawled torrent under the same
     /// hash, not yet merged with the item. Logged for the search index.
     pub torrents_deleted: Vec<i64>,
+    /// Items kept without their claims
+    /// ([`refile_unverified_keeping`](Store::refile_unverified_keeping)).
+    pub kept: Vec<i64>,
 }
 
 /// What [`Store::refile_claims`] did.
@@ -560,7 +563,7 @@ impl Store {
         let mut bt_put = [(0u64, Added::default()); 64];
         let mut bt_added = Added::default();
         for (item, blob) in items.iter().zip(&blobs) {
-            let put = put_one(&tx, item, blob.as_deref(), self.adult_mark)?;
+            let put = put_one(&tx, item, blob.as_deref(), self.adult_mark, false)?;
             match (item.network, put) {
                 (Network::Usenet, Put::New(id)) => added.push(id),
                 (Network::Bt, Put::New(id)) => {
@@ -588,6 +591,50 @@ impl Store {
         }
         tx.commit()?;
         Ok((out, evicted))
+    }
+
+    /// Records that `source` found the swarm hash `key`, without claims:
+    /// as [`put_unverified`](Store::put_unverified) records a key with
+    /// claims, except that a new key is stored with none rather than
+    /// refused. Only a source the store's source mark names is recorded;
+    /// for any other, and once
+    /// BitTorrent items are at [`BT_CAP`], nothing is written (`Put::Bare`).
+    /// Its source's cap ([`BT_SOURCE_CAP`]) applies as to any write; the
+    /// network's cap doesn't, so it never evicts another source's items.
+    pub fn keep_sighting(
+        &mut self,
+        key: &[u8; 20],
+        source: SourceId,
+        private_source: bool,
+        at: i64,
+    ) -> Result<Put> {
+        let tx = begin_write(&mut self.conn)?;
+        check_running(&tx, source)?;
+        let marked = (self.adult_mark.sources as i64) & source.bit() != 0;
+        if !marked || stored_count(&tx, Network::Bt)? >= BT_CAP {
+            return Ok(Put::Bare);
+        }
+        let item = NewUnverified {
+            network: Network::Bt,
+            key,
+            source,
+            private_source,
+            claims: None,
+            at,
+        };
+        let put = put_one(&tx, &item, None, self.adult_mark, true)?;
+        let mut new = Added::default();
+        match put {
+            Put::New(id) => new.push(id),
+            Put::Existing(_) => {}
+            _ => {
+                tx.commit()?;
+                return Ok(put);
+            }
+        }
+        cap_bt_source(&tx, i64::from(source.get()), BT_SOURCE_CAP, 1, new)?;
+        tx.commit()?;
+        Ok(put)
     }
 
     /// Drops BitTorrent unverified items a source last reported more than
@@ -1046,6 +1093,19 @@ impl Store {
         refiled: &[RefiledUnverified<'_>],
         current: impl FnOnce() -> bool,
     ) -> Result<Option<UnverifiedRefiled>> {
+        self.refile_unverified_keeping(refiled, &[], current)
+    }
+
+    /// [`refile_unverified`](Store::refile_unverified), except that an
+    /// item in `keep` whose decision holds nothing keeps its row and its
+    /// sources, and loses only its claims. A
+    /// decision that holds removes it as usual.
+    pub fn refile_unverified_keeping(
+        &mut self,
+        refiled: &[RefiledUnverified<'_>],
+        keep: &[i64],
+        current: impl FnOnce() -> bool,
+    ) -> Result<Option<UnverifiedRefiled>> {
         let tx = begin_write(&mut self.conn)?;
         if !current() {
             return Ok(None);
@@ -1082,11 +1142,19 @@ impl Store {
                     }
                 }
             }
+            if keep.contains(&r.id) && r.filtered.is_none_or(|f| f.held.is_none()) {
+                tx.prepare_cached(
+                    "UPDATE unverified_items SET claims = NULL, flags = flags & ~?2 WHERE id = ?1",
+                )?
+                .execute([r.id, CLAIMS_PRIVATE])?;
+                done.kept.push(r.id);
+                continue;
+            }
             delete_item(&tx, r.id, true)?;
             done.ids.push(r.id);
         }
         tx.commit()?;
-        if !done.ids.is_empty() {
+        if !done.ids.is_empty() || !done.kept.is_empty() {
             self.scrub_wal();
         }
         Ok(Some(done))
@@ -2259,11 +2327,14 @@ fn check_state(key: &str, value: Option<&[u8]>) -> Result<()> {
     Ok(())
 }
 
+/// `keep_bare`: a new key with no claims is stored as an item without
+/// claims rather than refused ([`Store::keep_sighting`] only).
 fn put_one(
     tx: &Transaction<'_>,
     item: &NewUnverified<'_>,
     blob: Option<&[u8]>,
     adult_mark: crate::AdultMark,
+    keep_bare: bool,
 ) -> Result<Put> {
     let key = item.key;
     let bit = item.source.bit();
@@ -2316,9 +2387,9 @@ fn put_one(
             Ok(Put::Existing(id))
         }
         None => {
-            let Some(blob) = blob else {
+            if blob.is_none() && !keep_bare {
                 return Ok(Put::Bare);
-            };
+            }
             let id = crate::sources::next_id(tx)?;
             tx.prepare_cached(
                 "INSERT INTO unverified_items

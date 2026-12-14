@@ -474,7 +474,8 @@ fn a_held_refile_of_a_usenet_item_touches_no_hash() {
         store.refile_unverified(&r, || true).unwrap(),
         Some(UnverifiedRefiled {
             ids: vec![id],
-            torrents_deleted: vec![]
+            torrents_deleted: vec![],
+            kept: vec![],
         })
     );
     assert_eq!(store.unverified_count(Network::Usenet).unwrap(), 0);

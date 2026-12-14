@@ -1059,8 +1059,31 @@ pub fn ingest(
             // dropped and nothing is held (runner, #383). A torrent under
             // the hash is judged on its own verified metadata, whichever
             // arrives first.
-            drop_source_claims(store, d.found.key.0, d.source, ctx.reenrich)?;
+            drop_source_claims(store, d.found.key.0, d.source, ctx)?;
             UnverifiedStats::add(&stats.dropped, 1);
+            // For a source `ctx` marks, the sighting is kept without the
+            // claims.
+            if d.found.usenet.is_none() && ctx.adult.has(d.source) {
+                let counter = match store.keep_sighting(
+                    &d.found.key.0,
+                    d.source,
+                    d.found.private_source,
+                    d.at,
+                ) {
+                    Ok(Put::New(_)) => &stats.stored,
+                    Ok(Put::Existing(_)) => &stats.existing,
+                    Ok(Put::Torrent(id)) => {
+                        out.touched.push((id, d.at, d.source, d.found.strategy));
+                        out.adult.push(id);
+                        &stats.on_torrent
+                    }
+                    Ok(Put::Held | Put::Bare) => &stats.refused,
+                    // Stopped (SRC-1).
+                    Err(lodestar_store::Error::Invalid(_)) => &stats.refused,
+                    Err(e) => return Err(e),
+                };
+                UnverifiedStats::add(counter, 1);
+            }
             continue;
         }
         // The floor or the core on a stored torrent: every one of its
@@ -1239,7 +1262,8 @@ fn enrich_failed(stats: &UnverifiedStats, e: &lodestar_store::Error) {
 }
 
 /// Removes what `source` claimed about `key`, holding nothing: the
-/// unverified item when its claims are this source's, and this source's
+/// unverified item when its claims are this source's (kept without them
+/// when a source `ctx` marks found it), and this source's
 /// claims on a torrent stored under the key. Each removal is SRC-1's
 /// refile write with no decision. A torrent that lost a claim shaping its
 /// record starts a backfill pass at once (`reenrich`), so a held-back
@@ -1249,8 +1273,9 @@ fn drop_source_claims(
     store: &mut Store,
     key: [u8; 20],
     source: SourceId,
-    reenrich: Option<&AtomicBool>,
+    ctx: Ctx<'_>,
 ) -> Result<(), lodestar_store::Error> {
+    let reenrich = ctx.reenrich;
     if let Some(item) = store.unverified(Network::Bt, &key)?
         && item.source == source
     {
@@ -1258,7 +1283,12 @@ fn drop_source_claims(
             id: item.id,
             filtered: None,
         };
-        store.refile_unverified(&[r], || true)?;
+        let keep: &[i64] = if kept_without_claims(&item, ctx) {
+            &[item.id]
+        } else {
+            &[]
+        };
+        store.refile_unverified_keeping(&[r], keep, || true)?;
     }
     if let Some(torrent_id) = store.find(&lodestar_metainfo::InfoHash(key))? {
         let r = RefiledClaims {
@@ -1425,10 +1455,17 @@ pub fn refile_step(
             if !held.is_empty() {
                 mark(store, &held);
             }
-            let Some(done) = store.refile_unverified(&refiled, current)? else {
+            let keep: Vec<i64> = judged
+                .iter()
+                .filter(|(_, h)| h.is_none())
+                .filter_map(|(id, _)| page.iter().find(|i| i.id == *id))
+                .filter(|i| kept_without_claims(i, ctx))
+                .map(|i| i.id)
+                .collect();
+            let Some(done) = store.refile_unverified_keeping(&refiled, &keep, current)? else {
                 return Ok(rejected);
             };
-            step.removed = done.ids.len();
+            step.removed = done.ids.len() + done.kept.len();
             step.deleted = done.torrents_deleted;
             step.held = held;
             Ok(step)
@@ -1524,6 +1561,15 @@ pub fn refile_step(
             Ok(step)
         }
     }
+}
+
+/// Whether an item that loses its claims without a hold keeps its row:
+/// a swarm hash a source `ctx` marks found, so its sources stay recorded
+/// for the key.
+fn kept_without_claims(i: &UnverifiedItem, ctx: Ctx<'_>) -> bool {
+    i.network == Network::Bt
+        && i.key.len() == 20
+        && (ctx.adult.any(i.sources) || ctx.adult.has(i.source))
 }
 
 /// An item to remove, with the decision to write: `None` keeps it.

@@ -684,7 +684,8 @@ fn a_held_item_decision_deletes_a_torrent_under_its_hash() {
         store.refile_unverified(&r, || true).unwrap(),
         Some(UnverifiedRefiled {
             ids: vec![id],
-            torrents_deleted: vec![tid]
+            torrents_deleted: vec![tid],
+            kept: vec![],
         })
     );
     assert!(store.torrent(tid).unwrap().is_none());
@@ -692,6 +693,221 @@ fn a_held_item_decision_deletes_a_torrent_under_its_hash() {
         count(&store, "SELECT count(*) FROM reindex_log"),
         reindex + 1
     );
+}
+
+/// A refile that holds nothing keeps a listed item's row and sources and
+/// drops only its claims; a held decision removes it, listed or not.
+#[test]
+fn a_listed_item_keeps_its_row_without_its_claims() {
+    let mut store = mem();
+    let (_, nyaa, prowlarr) = sources(&mut store);
+    let (a, b) = ([0xA1; 20], [0xB2; 20]);
+    store
+        .put_unverified(&[item(&a, nyaa, Some(&named("first")))])
+        .unwrap();
+    store.put_unverified(&[item(&a, prowlarr, None)]).unwrap();
+    store
+        .put_unverified(&[item(&b, nyaa, Some(&named("second")))])
+        .unwrap();
+    let id_a = store.unverified(Network::Bt, &a).unwrap().unwrap().id;
+    let id_b = store.unverified(Network::Bt, &b).unwrap().unwrap().id;
+    let hashes = [b];
+    let r = [
+        RefiledUnverified {
+            id: id_a,
+            filtered: None,
+        },
+        RefiledUnverified {
+            id: id_b,
+            filtered: Some(Filtered {
+                hashes: &hashes,
+                rule: "CS-2",
+                action: 0,
+                held: Some(Held::Quarantine),
+                sealed: None,
+                evidence: &[],
+                at: T,
+                expires_at: T + 86_400,
+                adult_hold: false,
+            }),
+        },
+    ];
+    assert_eq!(
+        store
+            .refile_unverified_keeping(&r, &[id_a, id_b], || true)
+            .unwrap(),
+        Some(UnverifiedRefiled {
+            ids: vec![id_b],
+            torrents_deleted: vec![],
+            kept: vec![id_a],
+        })
+    );
+    let kept = store.unverified(Network::Bt, &a).unwrap().unwrap();
+    assert_eq!(kept.id, id_a);
+    assert!(kept.claims.is_none() && !kept.unreadable);
+    assert_eq!(kept.sources, bit(nyaa) | bit(prowlarr));
+    assert!(store.unverified(Network::Bt, &b).unwrap().is_none());
+    assert_eq!(store.held_among(&[b]).unwrap(), [true]);
+    // Rules that moved on: nothing is written.
+    assert_eq!(
+        store
+            .refile_unverified_keeping(&r, &[id_a], || false)
+            .unwrap(),
+        None
+    );
+}
+
+/// A bare sighting of a new key writes nothing, from any source. Recorded
+/// on purpose, it's kept without claims only for a source the store's
+/// mark names.
+#[test]
+fn a_bare_sighting_is_kept_only_when_recorded_for_a_marked_source() {
+    let mut store = mem();
+    let (_, nyaa, prowlarr) = sources(&mut store);
+    let (a, b) = ([0xC3; 20], [0xD4; 20]);
+    store.set_adult_mark(AdultMark {
+        sources: bit(nyaa),
+        content_type: 11,
+    });
+    // An ordinary bare sighting: nothing, marked source or not.
+    for s in [nyaa, prowlarr] {
+        assert!(matches!(
+            store.put_unverified(&[item(&a, s, None)]).unwrap()[..],
+            [Put::Bare]
+        ));
+    }
+    // Recorded for an unmarked source: nothing.
+    assert!(matches!(
+        store.keep_sighting(&b, prowlarr, false, T).unwrap(),
+        Put::Bare
+    ));
+    assert!(store.unverified(Network::Bt, &b).unwrap().is_none());
+    // Recorded for the marked one: kept, with its bit and no claims.
+    assert!(matches!(
+        store.keep_sighting(&a, nyaa, false, T).unwrap(),
+        Put::New(_)
+    ));
+    let kept = store.unverified(Network::Bt, &a).unwrap().unwrap();
+    assert!(kept.claims.is_none());
+    assert_eq!(kept.sources, bit(nyaa));
+    assert!(matches!(
+        store.keep_sighting(&a, nyaa, false, T + 1).unwrap(),
+        Put::Existing(_)
+    ));
+}
+
+/// A recorded sighting: a private one stays private, a stored torrent
+/// gains the source, a held key writes nothing, a stopped source is
+/// refused, and nothing is recorded once items are at the network's cap.
+#[test]
+fn a_recorded_sighting_follows_the_items_rules() {
+    let mut store = mem();
+    let (dht, nyaa, _) = sources(&mut store);
+    store.set_adult_mark(AdultMark {
+        sources: bit(nyaa),
+        content_type: 11,
+    });
+    // Private, new and seen again.
+    let (a, b) = ([0xE5; 20], [0xF6; 20]);
+    assert!(matches!(
+        store.keep_sighting(&a, nyaa, true, T).unwrap(),
+        Put::New(_)
+    ));
+    assert!(
+        store
+            .unverified(Network::Bt, &a)
+            .unwrap()
+            .unwrap()
+            .private_source
+    );
+    store
+        .put_unverified(&[NewUnverified {
+            private_source: true,
+            ..item(&b, nyaa, Some(&named("private find")))
+        }])
+        .unwrap();
+    assert!(matches!(
+        store.keep_sighting(&b, nyaa, true, T).unwrap(),
+        Put::Existing(_)
+    ));
+    assert!(
+        store
+            .unverified(Network::Bt, &b)
+            .unwrap()
+            .unwrap()
+            .private_source
+    );
+    // A private item kept by a refile stays private.
+    let id_b = store.unverified(Network::Bt, &b).unwrap().unwrap().id;
+    let r = [RefiledUnverified {
+        id: id_b,
+        filtered: None,
+    }];
+    store
+        .refile_unverified_keeping(&r, &[id_b], || true)
+        .unwrap();
+    let kept = store.unverified(Network::Bt, &b).unwrap().unwrap();
+    assert!(kept.private_source && kept.claims.is_none());
+    // A stored torrent gains the source's bit.
+    let p = prepared(&store, "stored meanwhile");
+    let tid = store_torrent(&mut store, &p, dht);
+    assert!(matches!(
+        store.keep_sighting(&p.info_hash.0, nyaa, false, T).unwrap(),
+        Put::Torrent(t) if t == tid
+    ));
+    assert!(
+        store
+            .unverified(Network::Bt, &p.info_hash.0)
+            .unwrap()
+            .is_none()
+    );
+    // A held key: nothing.
+    let held = [0x17; 20];
+    store
+        .put_unverified(&[item(&held, nyaa, Some(&named("held one")))])
+        .unwrap();
+    let hid = store.unverified(Network::Bt, &held).unwrap().unwrap().id;
+    let hashes = [held];
+    let hold = [RefiledUnverified {
+        id: hid,
+        filtered: Some(Filtered {
+            hashes: &hashes,
+            rule: "CS-2",
+            action: 0,
+            held: Some(Held::Quarantine),
+            sealed: None,
+            evidence: &[],
+            at: T,
+            expires_at: T + 86_400,
+            adult_hold: false,
+        }),
+    }];
+    store.refile_unverified(&hold, || true).unwrap();
+    assert!(matches!(
+        store.keep_sighting(&held, nyaa, false, T).unwrap(),
+        Put::Held
+    ));
+    assert!(store.unverified(Network::Bt, &held).unwrap().is_none());
+    // At the network's cap: nothing.
+    let full = [0x28; 20];
+    store
+        .connection()
+        .execute(
+            "UPDATE unverified_counts SET n = ?1 WHERE network = 0",
+            [lodestar_store::unverified::BT_CAP as i64],
+        )
+        .unwrap();
+    assert!(matches!(
+        store.keep_sighting(&full, nyaa, false, T).unwrap(),
+        Put::Bare
+    ));
+    assert!(store.unverified(Network::Bt, &full).unwrap().is_none());
+    // A stopped source: refused.
+    store.set_source_state(nyaa, SourceState::Disabled).unwrap();
+    assert!(matches!(
+        store.keep_sighting(&[0x39; 20], nyaa, false, T),
+        Err(Error::Invalid(_))
+    ));
 }
 
 /// A disabled or purged source can't write items or claims: a poll in
