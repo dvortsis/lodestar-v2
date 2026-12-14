@@ -862,10 +862,26 @@ async fn an_interface_route_is_unsupported_and_fails_closed() {
 
 #[tokio::test]
 async fn socks_with_proxy_dns_sends_the_name_and_resolves_nothing_locally() {
+    // The fixture speaks plain HTTP, so the TLS handshake through the
+    // tunnel fails; what the proxy was asked for is what's tested.
     let server = serve(|_| ok("tunnelled")).await;
     let names = HashMap::from([("fixture.test".to_owned(), server.addr)]);
     let socks = socks_stub(None, names).await;
     let resolver = Scripted::new(&[]);
+    let port = server.addr.port();
+    let urls = [
+        format!("https://fixture.test:{port}/"),
+        format!("https://localhost:{port}/"),
+        "https://admin.localhost/".to_owned(),
+        "https://nas.lan/".to_owned(),
+        "https://router/".to_owned(),
+        "https://printer.local./".to_owned(),
+        format!("https://127.0.0.1:{port}/"),
+        "https://169.254.169.254/".to_owned(),
+    ];
+    // Only https origins: a plain http one is resolved by Lodestar.
+    let endpoints = public_only().only_origins(&urls);
+    assert!(!endpoints.has_plain_http());
     let egress = factory(Arc::clone(&resolver))
         .build(
             "p",
@@ -873,31 +889,21 @@ async fn socks_with_proxy_dns_sends_the_name_and_resolves_nothing_locally() {
                 proxy: socks.addr,
                 dns: SocksDns::Proxy,
             },
-            public_only(),
+            endpoints,
         )
         .await;
-    let url = format!("http://fixture.test:{}/", server.addr.port());
-    let resp = egress.fetch(&Request::get(&url)).await.unwrap();
-    assert_eq!(resp.body, b"tunnelled");
+    assert_eq!(egress.status().notice, None);
+    transport(egress.fetch(&Request::get(&urls[0])).await);
     assert_eq!(
         socks.targets(),
-        vec![Target::Domain("fixture.test".into(), server.addr.port())]
+        vec![Target::Domain("fixture.test".into(), port)]
     );
     assert_eq!(resolver.lookups(), 0, "no lookup outside the tunnel");
-    assert_eq!(egress.status().state, RouteState::Up);
 
     // What the guard can still see is checked: plainly local names and
     // literals never reach the proxy under a public-only policy.
-    for url in [
-        format!("http://localhost:{}/", server.addr.port()),
-        "http://admin.localhost/".to_owned(),
-        "http://nas.lan/".to_owned(),
-        "http://router/".to_owned(),
-        "http://printer.local./".to_owned(),
-        format!("http://127.0.0.1:{}/", server.addr.port()),
-        "http://169.254.169.254/".to_owned(),
-    ] {
-        let err = transport(egress.fetch(&Request::get(&url)).await);
+    for url in &urls[1..] {
+        let err = transport(egress.fetch(&Request::get(url)).await);
         assert!(err.contains("refused"), "{url}: {err}");
     }
     assert_eq!(socks.targets().len(), 1);
@@ -1617,12 +1623,10 @@ fn pinned() -> Endpoints {
     }])
 }
 
-/// Who resolves names when the user didn't say depends on where the
-/// plugin's endpoints come from, never on where the proxy is (runner,
-/// #394): the proxy for manifest-pinned hosts, Lodestar for hosts the
-/// user entered.
+/// Who resolves names when the user didn't say: Lodestar, for every
+/// plugin and wherever the proxy is.
 #[tokio::test]
-async fn auto_dns_follows_the_endpoints_not_the_proxys_address() {
+async fn auto_dns_is_local_for_every_plugin_and_proxy() {
     let resolver = Scripted::new(&[
         ("gluetun", &[&["172.18.0.5"]]),
         ("tailnet-proxy", &[&["100.64.0.7"]]),
@@ -1646,19 +1650,119 @@ async fn auto_dns_follows_the_endpoints_not_the_proxys_address() {
         "proxy.vpn.example",
         "203.0.113.9",
     ] {
-        for (endpoints, want) in [
-            (pinned(), SocksDns::Proxy),
-            (public_only(), SocksDns::Local),
-        ] {
+        for endpoints in [pinned(), public_only()] {
+            assert_eq!(default_dns(&endpoints), SocksDns::Local, "{host}");
             let (e, route) = f.build_socks5("p", &auto(host), endpoints).await;
             match route {
-                Some(Egress::Socks5 { dns, .. }) => assert_eq!(dns, want, "{host}"),
+                Some(Egress::Socks5 { dns, .. }) => assert_eq!(dns, SocksDns::Local, "{host}"),
                 other => panic!("{host}: {other:?}"),
             }
-            let notice = (want == SocksDns::Local).then_some(DNS_OUTSIDE_ROUTE);
-            assert_eq!(e.status().notice, notice, "{host}");
+            assert_eq!(e.status().notice, Some(DNS_OUTSIDE_ROUTE), "{host}");
         }
     }
+}
+
+/// A SOCKS5 route left on `auto` for a plugin pinned to its manifest's
+/// hosts: Lodestar resolves each name, under the plugin's policy.
+#[tokio::test]
+async fn a_socks5_route_left_on_auto_resolves_on_this_machine() {
+    let socks = socks_stub(None, HashMap::new()).await;
+    let resolver = Scripted::new(&[(
+        "feed.example",
+        &[
+            &["192.168.1.20"],
+            &["127.0.0.1"],
+            &["169.254.169.254"],
+            &["100.64.0.9"],
+        ],
+    )]);
+    let spec = ProxySpec {
+        host: socks.addr.ip().to_string(),
+        port: socks.addr.port(),
+        dns: None,
+    };
+    let (egress, _) = factory(Arc::clone(&resolver))
+        .build_socks5("p", &spec, pinned())
+        .await;
+    for _ in 0..4 {
+        let err = transport(egress.fetch(&Request::get("https://feed.example/")).await);
+        assert!(err.contains("refused"), "{err}");
+    }
+    assert_eq!(resolver.lookups(), 4);
+    assert_eq!(socks.targets(), vec![], "no connection was made");
+    assert_eq!(egress.status().counters.policy_refusals, 4);
+}
+
+/// A plugin with a plain `http` origin: Lodestar resolves each name,
+/// whatever the user chose, and its route says so.
+#[tokio::test]
+async fn a_plain_http_source_resolves_on_this_machine_whatever_is_chosen() {
+    let socks = socks_stub(None, HashMap::new()).await;
+    let resolver = Scripted::new(&[("api.feed.example", &[&["10.1.2.3"]])]);
+    let endpoints = || {
+        Endpoints::manifest(&[
+            Endpoint {
+                protocol: "https",
+                host: "feed.example",
+            },
+            Endpoint {
+                protocol: "http",
+                host: "api.feed.example:8080",
+            },
+        ])
+    };
+    assert!(endpoints().has_plain_http());
+    assert!(!pinned().has_plain_http());
+    assert!(public_only().has_plain_http());
+    for chosen in [Some(SocksDns::Proxy), Some(SocksDns::Local), None] {
+        assert_eq!(route_dns(chosen, &endpoints()), SocksDns::Local);
+    }
+    assert_eq!(route_dns(Some(SocksDns::Proxy), &pinned()), SocksDns::Proxy);
+
+    let spec = ProxySpec {
+        host: socks.addr.ip().to_string(),
+        port: socks.addr.port(),
+        dns: Some(SocksDns::Proxy),
+    };
+    let f = factory(Arc::clone(&resolver));
+    let (egress, route) = f.build_socks5("p", &spec, endpoints()).await;
+    assert!(
+        matches!(
+            route,
+            Some(Egress::Socks5 {
+                dns: SocksDns::Local,
+                ..
+            })
+        ),
+        "{route:?}"
+    );
+    assert_eq!(egress.status().notice, Some(DNS_OUTSIDE_ROUTE));
+    let err = transport(
+        egress
+            .fetch(&Request::get("http://api.feed.example:8080/q"))
+            .await,
+    );
+    assert!(err.contains("refused"), "{err}");
+    assert_eq!(socks.targets(), vec![], "no connection was made");
+
+    // `build` given the route directly holds the same rule.
+    let egress = f
+        .build(
+            "p",
+            &Egress::Socks5 {
+                proxy: socks.addr,
+                dns: SocksDns::Proxy,
+            },
+            endpoints(),
+        )
+        .await;
+    assert_eq!(egress.status().notice, Some(DNS_OUTSIDE_ROUTE));
+    transport(
+        egress
+            .fetch(&Request::get("http://api.feed.example:8080/q"))
+            .await,
+    );
+    assert_eq!(socks.targets(), vec![]);
 }
 
 // Paused: each refusal waits `DOWN_DELAY_MIN` before it comes back.
@@ -1683,7 +1787,7 @@ async fn a_proxy_by_name_resolves_once_and_an_unusable_one_stays_down() {
         route,
         Some(Egress::Socks5 {
             proxy: "172.18.0.5:1080".parse().unwrap(),
-            dns: SocksDns::Proxy
+            dns: SocksDns::Local
         })
     );
     // The first usable answer is taken.

@@ -15881,7 +15881,7 @@
                 ]
               }
             ],
-            "description": "For `socks5`: who resolves names. Left out, it's `proxy` for a\nsource that only reaches its built-in sites, so lookups stay inside\nthe tunnel, and `local` for a source whose sites you enter, so a\npublic name can't reach devices on the proxy's network."
+            "description": "For `socks5`: who resolves names. Left out, it's `local`: names are\nresolved on this machine, outside the tunnel. Choose `proxy` to keep\nlookups inside the tunnel. A source that reaches a plain `http` site\nalways resolves with `local`."
           },
           "proxy": {
             "type": "string",
@@ -25323,7 +25323,7 @@
                             ]
                           }
                         ],
-                        "description": "For `socks5`: who resolves names. Left out, it's `proxy` for a\nsource that only reaches its built-in sites, so lookups stay inside\nthe tunnel, and `local` for a source whose sites you enter, so a\npublic name can't reach devices on the proxy's network."
+                        "description": "For `socks5`: who resolves names. Left out, it's `local`: names are\nresolved on this machine, outside the tunnel. Choose `proxy` to keep\nlookups inside the tunnel. A source that reaches a plain `http` site\nalways resolves with `local`."
                       },
                       "proxy": {
                         "type": "string",
@@ -25737,7 +25737,7 @@
                         ]
                       }
                     ],
-                    "description": "For `socks5`: who resolves names. Left out, it's `proxy` for a\nsource that only reaches its built-in sites, so lookups stay inside\nthe tunnel, and `local` for a source whose sites you enter, so a\npublic name can't reach devices on the proxy's network."
+                    "description": "For `socks5`: who resolves names. Left out, it's `local`: names are\nresolved on this machine, outside the tunnel. Choose `proxy` to keep\nlookups inside the tunnel. A source that reaches a plain `http` site\nalways resolves with `local`."
                   },
                   "proxy": {
                     "type": "string",

@@ -1066,7 +1066,7 @@ async fn a_source_runs_on_its_saved_egress_and_its_settings_are_checked() {
     let saved = EgressSetting::Socks5(ProxySpec {
         host: "127.0.0.1".into(),
         port: dead.port(),
-        dns: None,
+        dns: Some(SocksDns::Proxy),
     });
     let mut store = Store::open(&db, StoreConfig::default()).unwrap();
     let id = store
@@ -1126,8 +1126,7 @@ async fn a_source_runs_on_its_saved_egress_and_its_settings_are_checked() {
     );
     assert_eq!(live.status.counters.kill_switch_refusals, 1);
     assert_eq!(live.status.counters.answered, 0);
-    // Left on `auto`, a plugin pinned to its manifest's hosts lets the
-    // proxy resolve names, wherever the proxy is (runner, #394).
+    // The proxy resolves names, as chosen.
     assert_eq!(
         live.route,
         Some(Egress::Socks5 {
@@ -1138,9 +1137,17 @@ async fn a_source_runs_on_its_saved_egress_and_its_settings_are_checked() {
     assert_eq!(live.setting, Ok(saved.clone()));
     // Proxy DNS on a proxy on this machine: the trade is named.
     assert_eq!(
-        egress_warnings(&Ok(saved.clone()), Some(&live), false, SocksDns::Proxy),
+        egress_warnings(&Ok(saved.clone()), Some(&live), false, status.auto_dns),
         [lodestar_pipeline::control::WARN_LAN_PROXY_DNS]
     );
+    // Left on `auto`, Lodestar resolves names, and nothing is warned.
+    assert_eq!(status.auto_dns, SocksDns::Local);
+    let auto = EgressSetting::Socks5(ProxySpec {
+        host: "127.0.0.1".into(),
+        port: dead.port(),
+        dns: None,
+    });
+    assert!(egress_warnings(&Ok(auto), None, false, status.auto_dns).is_empty());
 
     let control = Control::start(
         pipeline.monitor(),

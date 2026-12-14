@@ -226,13 +226,13 @@ async fn the_loopback_gate_refuses_a_port_until_allowed() {
     )
     .unwrap();
     for url in [
-        format!("http://localhost:{p}/"),
-        format!("http://svc.localhost:{p}/"),
+        format!("https://localhost:{p}/"),
+        format!("https://svc.localhost:{p}/"),
     ] {
         assert_eq!(get(&socks, &url).await, Err(NetError::NotReady), "{url}");
     }
     assert_ne!(
-        get(&socks, &format!("http://svc.test:{p}/")).await,
+        get(&socks, &format!("https://svc.test:{p}/")).await,
         Err(NetError::NotReady)
     );
     // Raw TCP names and literals alike.
