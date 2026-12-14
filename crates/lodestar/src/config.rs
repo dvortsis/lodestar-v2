@@ -1039,7 +1039,7 @@ impl Config {
         // A blank variable (a container template's empty field) is unset,
         // so it neither turns the watch off nor locks the setting.
         let watch_dir = env("LODESTAR_WATCH_DIR").filter(|v| !v.trim().is_empty());
-        // A blank `LODESTAR_HTTP_ALLOWED_HOSTS` (the Unraid template's empty field) is
+        // A blank `LODESTAR_HTTP_ALLOWED_HOSTS` (a container template's empty field) is
         // unset too, so it leaves the file's list in place.
         let allowed_hosts = env("LODESTAR_HTTP_ALLOWED_HOSTS").filter(|v| !v.trim().is_empty());
         let mut file_table = toml::Table::new();
