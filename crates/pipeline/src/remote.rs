@@ -1259,8 +1259,19 @@ async fn feed(
         let Some(writer) = intake.writer() else {
             return;
         };
-        for r in taken.results {
-            if writer.send(r).await.is_err() {
+        // The whole batch counts from here, before any of it waits on the
+        // writer's queue: one charge, clamped to the budget, so a batch
+        // larger than the budget waits for it to empty and then passes.
+        let weights: Vec<usize> = taken
+            .results
+            .iter()
+            .map(crate::stages::Weigh::weigh)
+            .collect();
+        let Ok(mut charge) = writer.charge(weights.iter().sum()).await else {
+            return;
+        };
+        for (r, n) in taken.results.into_iter().zip(weights) {
+            if writer.send_charged(r, charge.take(n), n).await.is_err() {
                 return;
             }
         }

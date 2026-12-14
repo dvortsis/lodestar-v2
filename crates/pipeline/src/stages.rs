@@ -60,9 +60,10 @@ pub const FETCHED_BYTES: usize = 4 << 20;
 /// Cap on the coordinator's fetched info dicts once out of the pool's
 /// channel, waiting to be prepared or being prepared ([`Queues::local`]).
 pub const LOCAL_FETCHED_BYTES: usize = 64 << 20;
-/// Cap on the coordinator's prepared results: from the moment one is
-/// prepared, through the writer's queue, until the writer has committed
-/// the batch it's in (the built-in worker's and remote workers' alike).
+/// Cap on the coordinator's prepared results, from the moment one is
+/// prepared (a remote worker's batch: once it's decoded, as a whole),
+/// through the writer's queue, until the writer has written the batch
+/// it's in.
 pub const RESULTS_BYTES: usize = 64 << 20;
 
 /// How a worker reports a lease's terminal loss. The coordinator counts
@@ -273,12 +274,43 @@ pub struct Closed;
 /// Bytes taken from an [`Outbox`]'s budget for an item not sent yet,
 /// counted from the moment the item is made. Dropped unsent, they go back.
 #[derive(Debug)]
-pub struct Charge(Option<OwnedSemaphorePermit>);
+pub struct Charge {
+    permit: Option<OwnedSemaphorePermit>,
+    /// No bytes of its own, but counted: part of a larger charge
+    /// ([`Charge::take`]) already holds them.
+    covered: bool,
+}
 
 impl Charge {
     /// For an outbox with no byte budget.
     pub fn none() -> Charge {
-        Charge(None)
+        Charge {
+            permit: None,
+            covered: false,
+        }
+    }
+
+    fn of(permit: OwnedSemaphorePermit) -> Charge {
+        Charge {
+            permit: Some(permit),
+            covered: true,
+        }
+    }
+
+    /// One item's part of a charge taken for several at once: `bytes` of
+    /// it, or all that's left when that's less. Once this charge is used
+    /// up (it was clamped to the budget), the parts already taken cover
+    /// the rest, which is then sent with no bytes of its own.
+    pub fn take(&mut self, bytes: usize) -> Charge {
+        let n = bytes.clamp(1, u32::MAX as usize);
+        let part = match &mut self.permit {
+            Some(p) if p.num_permits() > n => p.split(n),
+            _ => self.permit.take(),
+        };
+        Charge {
+            permit: part,
+            covered: self.covered,
+        }
     }
 }
 
@@ -295,7 +327,7 @@ impl<T> ByteSender<T> {
             .clone()
             .try_acquire_many_owned(self.permits(bytes))
         {
-            Ok(p) => Ok(Some(Charge(Some(p)))),
+            Ok(p) => Ok(Some(Charge::of(p))),
             Err(tokio::sync::TryAcquireError::NoPermits) => Ok(None),
             Err(tokio::sync::TryAcquireError::Closed) => Err(Closed),
         }
@@ -309,18 +341,23 @@ impl<T> ByteSender<T> {
             .acquire_many_owned(self.permits(bytes))
             .await
             .map_err(|_| Closed)?;
-        Ok(Charge(Some(p)))
+        Ok(Charge::of(p))
     }
 
     /// Queues `item` under bytes already charged for it ([`try_charge`],
-    /// [`charge`]); a charge from elsewhere is taken here instead.
+    /// [`charge`], or a part of one, [`Charge::take`]). Given
+    /// [`Charge::none`] (from an outbox with no budget), it charges
+    /// `bytes` here first.
     ///
     /// [`try_charge`]: Self::try_charge
     /// [`charge`]: Self::charge
     pub async fn send_charged(&self, item: T, charge: Charge, bytes: usize) -> Result<(), Closed> {
-        let permit = match charge.0 {
-            Some(p) => p,
-            None => self.charge(bytes).await?.0.expect("a budget's charge"),
+        let permit = match charge {
+            Charge {
+                permit: None,
+                covered: false,
+            } => self.charge(bytes).await?.permit,
+            c => c.permit,
         };
         self.tx
             .send(Held {
@@ -396,7 +433,7 @@ impl<T> Drop for ByteReceiver<T> {
 #[derive(Debug)]
 pub struct Held<T> {
     item: T,
-    _permit: OwnedSemaphorePermit,
+    _permit: Option<OwnedSemaphorePermit>,
 }
 
 impl<T> Held<T> {
@@ -412,7 +449,13 @@ impl<T> Held<T> {
     /// The item, and its bytes, which stay counted until the [`Charge`] is
     /// dropped.
     pub fn into_parts(self) -> (T, Charge) {
-        (self.item, Charge(Some(self._permit)))
+        (
+            self.item,
+            Charge {
+                permit: self._permit,
+                covered: true,
+            },
+        )
     }
 }
 

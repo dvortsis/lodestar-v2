@@ -633,6 +633,9 @@ impl Ingest {
 /// A batch whose write failed, waiting to be tried again (PIPE-03).
 pub(crate) struct Retained {
     batch: Ingest,
+    /// Its results' bytes ([`crate::stages::RESULTS_BYTES`]), counted
+    /// until it's written or lost.
+    charges: Vec<crate::stages::Charge>,
 }
 
 /// A write that didn't land: what's left of the batch, and whether the
@@ -727,11 +730,7 @@ impl Writer {
                     // budget keeps short is committed, never waited on.
                     let held =
                         collect(first, &mut io.results, self.cfg.batch_max, self.cfg.batch_wait).await;
-                    let (batch, charges): (Vec<Results>, Vec<_>) =
-                        held.into_iter().map(crate::stages::Held::into_parts).unzip();
-                    self.commit(batch, Vec::new(), Vec::new(), Vec::new(), &io.retry).await;
-                    // Their bytes stay counted until they're written.
-                    drop(charges);
+                    self.commit_held(held, &io.retry).await;
                 }
                 Some(first) = io.touches.recv(), if open => {
                     let mut touches = vec![first];
@@ -1800,6 +1799,25 @@ impl Writer {
         stored
     }
 
+    /// Commits results from the byte-capped queue. Their bytes stay
+    /// counted until they're written: kept with the batch should its write
+    /// fail ([`Retained`]), given back once it lands or is lost.
+    async fn commit_held(
+        &mut self,
+        held: Vec<crate::stages::Held<Results>>,
+        retry: &mpsc::Sender<Discovery>,
+    ) {
+        let (batch, charges): (Vec<Results>, Vec<_>) = held
+            .into_iter()
+            .map(crate::stages::Held::into_parts)
+            .unzip();
+        self.commit(batch, Vec::new(), Vec::new(), Vec::new(), retry)
+            .await;
+        if let Some(kept) = self.retained.as_mut() {
+            kept.charges.extend(charges);
+        }
+    }
+
     /// Keeps a batch whose write failed, to try again after the backoff.
     /// It's lost at once instead, as before PIPE-03 ([`Writer::lose`]),
     /// when the error would only repeat ([`transient`]), once the stop has
@@ -1812,14 +1830,17 @@ impl Writer {
         }
         let now = unix_now();
         self.ingest_backoff.failed_within(now, INGEST_RETRY_MAX);
-        self.retained = Some(Retained { batch: *batch });
+        self.retained = Some(Retained {
+            batch: *batch,
+            charges: Vec::new(),
+        });
     }
 
     /// Tries the retained batch again. Landed, the writer reads new work
     /// again; failed, it waits longer (up to [`INGEST_RETRY_MAX`]), or is
     /// lost at once on an error that would only repeat.
     async fn retry_retained(&mut self, retry: &mpsc::Sender<Discovery>) {
-        let Some(Retained { batch }) = self.retained.take() else {
+        let Some(Retained { batch, charges }) = self.retained.take() else {
             return;
         };
         match self.write(batch, retry).await {
@@ -1827,7 +1848,10 @@ impl Writer {
             Err(Failed { batch, transient }) if transient && !self.stopping => {
                 self.ingest_backoff
                     .failed_within(unix_now(), INGEST_RETRY_MAX);
-                self.retained = Some(Retained { batch: *batch });
+                self.retained = Some(Retained {
+                    batch: *batch,
+                    charges,
+                });
             }
             Err(Failed { batch, .. }) => {
                 self.ingest_backoff.succeeded();
@@ -8704,6 +8728,36 @@ mod tests {
             assert_eq!(w.stats.stored.load(Ordering::Relaxed), 1);
             assert_eq!(gate.new_verified(Origin::Network), 1);
             assert_eq!(counted(&w), (1, 1), "the counts, once");
+        }
+
+        /// A batch whose write failed keeps its results' bytes counted
+        /// while it waits: they're given back only once a try lands.
+        #[tokio::test]
+        async fn a_kept_batch_stays_counted_until_it_lands() {
+            let (mut w, c, _gate, retry) = parts();
+            let (tx, mut rx) = crate::stages::byte_queue(crate::stages::RESULTS_BYTES, 4);
+            let r = results_named("Big Buck Bunny");
+            let key = r.key;
+            tx.send(leased(&c, r)).await.unwrap();
+            let held = vec![rx.recv().await.expect("queued")];
+            let counted = tx.queued_bytes();
+            assert!(counted > 0);
+            fail(&w, "torrents");
+            w.commit_held(held, &retry).await;
+            assert!(w.retained.is_some(), "kept");
+            assert_eq!(tx.queued_bytes(), counted, "still counted while kept");
+            w.retry_retained(&retry).await;
+            assert!(w.retained.is_some());
+            assert_eq!(
+                tx.queued_bytes(),
+                counted,
+                "still counted after a failed try"
+            );
+            clear(&w);
+            w.retry_retained(&retry).await;
+            assert!(w.retained.is_none(), "written");
+            assert!(find(&w, key).is_some(), "stored");
+            assert_eq!(tx.queued_bytes(), 0, "given back once written");
         }
 
         /// The leases are checked again on every try: a result whose lease

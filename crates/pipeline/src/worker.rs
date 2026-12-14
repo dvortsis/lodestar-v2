@@ -528,9 +528,11 @@ impl PrepareStage {
                                         waiting = Some((item, d, n));
                                         break;
                                     }
-                                    // Closed: the send below fails and ends the stage.
+                                    // Closed: the send below fails and ends
+                                    // the stage, so prepare no more.
                                     Err(Closed) => {
                                         done.push((item, Ok((d, Charge::none(), n))));
+                                        break;
                                     }
                                 }
                             }
