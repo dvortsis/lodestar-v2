@@ -1015,7 +1015,6 @@ fn lookup_end_runs_deterministically() {
             lookup_end: true,
             ..Switches::default()
         },
-        lift_lookup_limits: false,
         ..scenario::live_lookup()
     };
     let (a, b) = (simulate(&on), simulate(&on));
@@ -1032,7 +1031,6 @@ fn hint_first_marks_and_sends_deterministically() {
     let mut off = scenario::live_lookup();
     off.minutes = 4;
     off.net.samplers_hold = true;
-    off.lift_lookup_limits = false;
     let on = Scenario {
         switches: Switches {
             hint_first: true,
@@ -1176,7 +1174,6 @@ fn soft_timeout_runs_deterministically() {
             soft_timeout: Some(1),
             ..Switches::default()
         },
-        lift_lookup_limits: false,
         ..scenario::live_lookup()
     };
     let (a, b) = (simulate(&on), simulate(&on));
@@ -1186,7 +1183,6 @@ fn soft_timeout_runs_deterministically() {
     assert!(a.dht.soft_timeout_late > 0, "the 3 s replies answered late");
     assert!(a.dht.soft_timeout_late <= a.dht.soft_timeouts);
     let off = simulate(&Scenario {
-        lift_lookup_limits: false,
         ..scenario::live_lookup()
     });
     assert_eq!((off.dht.soft_timeouts, off.dht.soft_timeout_late), (0, 0));

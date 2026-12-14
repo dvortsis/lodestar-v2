@@ -535,9 +535,9 @@ impl Leg {
 
 pub async fn run(s: &Scenario) -> Report {
     // The node runs on this thread's runtime, so the guard covers it.
-    let _lifted = s
-        .lift_lookup_limits
-        .then(lodestar_dht::node::testing::LiftLookupLimits::set);
+    let _capacity = s
+        .sampler_capacity
+        .map(lodestar_dht::node::testing::SamplerCapacity::set);
     let start = Instant::now();
     let mut seeds = Rng::new(s.seed);
     let (net_seed, node_seed, fetch_seed) = (seeds.next_u64(), seeds.next_u64(), seeds.next_u64());
@@ -847,8 +847,15 @@ fn header(s: &Scenario, live: usize, held: usize, distinct: usize) -> String {
     if n.samplers_hold {
         let _ = writeln!(t, "net: samplers_hold=true");
     }
-    if n.stale_permille > 0 {
-        let _ = writeln!(t, "net: stale={}‰", n.stale_permille);
+    if n.stale_permille > 0 || n.near_known_permille < 1_000 || n.nodes_with_values {
+        let _ = writeln!(
+            t,
+            "net: stale={}‰ stale_known={}‰ near_known={}‰ nodes_with_values={}",
+            n.stale_permille, n.stale_known_permille, n.near_known_permille, n.nodes_with_values
+        );
+    }
+    if let Some(c) = s.sampler_capacity {
+        let _ = writeln!(t, "node: sampler_capacity={c}");
     }
     if n.shared_ip_permille > 0 || n.bep42_permille > 0 {
         let _ = writeln!(
