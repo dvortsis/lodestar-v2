@@ -25,13 +25,17 @@
 //!    ([`record_request`]): the id, the client's name and version, and
 //!    nothing else. At most [`DAILY_RECORDS`] a UTC day, one every
 //!    [`MIN_INTERVAL`], each id at most once in [`RECORD_TTL`];
-//! 4. the record must agree ([`choose`]): its type with the query's kind,
-//!    a title with the query's, and its years with the query's year.
+//! 4. the record's titles are kept only where the dump has the same
+//!    title, type and language for that anime ([`Index::known`]);
+//! 5. the record must agree ([`choose`]): its type with the query's kind,
+//!    a title with the query's, and its years with the query's year. The
+//!    year a match carries is the query's.
 //!
 //! Errors read the HTTP status and the parser's report only: the
 //! service's text is never kept or put in an error.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasher, RandomState};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -216,11 +220,46 @@ pub const BANNED_WAIT: Duration = Duration::from_secs(24 * 3600);
 pub const API_ERROR_WAIT: Duration = Duration::from_secs(3600);
 const BAD_URL: &str = "AniDB's address didn't build";
 
-/// Folded title → the anime it names, or [`AMBIGUOUS`].
+/// Folded title → the anime it names, or [`AMBIGUOUS`]; and the dump's
+/// main, official and synonym titles by anime, type and language.
 #[derive(Debug, Default)]
 struct Index {
     titles: HashMap<String, u32>,
+    /// A per-build keyed digest set of (anime, type, language, title),
+    /// for [`Index::known`]: 8 bytes a title rather than its text.
+    known: HashSet<u64>,
+    keys: RandomState,
     built_at: i64,
+}
+
+impl Index {
+    fn digest(&self, aid: u32, t: &anidb::Title) -> u64 {
+        self.keys
+            .hash_one((aid, kind_code(t.kind), language(&t.lang), t.text.as_str()))
+    }
+
+    /// Whether the dump holds `t` for `aid`: the same title, type and
+    /// stored language.
+    fn known(&self, aid: u32, t: &anidb::Title) -> bool {
+        matchable(t.kind) && self.known.contains(&self.digest(aid, t))
+    }
+
+    /// `a` with only the titles the dump holds for it.
+    fn keep_known(&self, mut a: Anime) -> Anime {
+        let aid = a.aid.0;
+        a.titles.retain(|t| self.known(aid, t));
+        a
+    }
+}
+
+fn kind_code(k: TitleKind) -> u8 {
+    match k {
+        TitleKind::Main => 1,
+        TitleKind::Official => 2,
+        TitleKind::Synonym => 3,
+        TitleKind::Short => 4,
+        TitleKind::Other => 5,
+    }
 }
 
 /// A folded title more than one anime has.
@@ -321,7 +360,7 @@ impl Identifier for AniDb {
                 // Not an anime title, or one several share: nothing sent.
                 _ => return Ok(Lookup::NoMatch),
             };
-            let anime = self.record(kit, aid, &client, version).await?;
+            let anime = index.keep_known(self.record(kit, aid, &client, version).await?);
             Ok(choose(query, &anime))
         })
     }
@@ -547,13 +586,20 @@ pub fn record_request(aid: Aid, client: &str, version: u16) -> Result<Request, P
         .header("User-Agent", USER_AGENT))
 }
 
-/// The index of `body`'s main, official and synonym titles, or `None`
+/// The index of `body`'s main, official and synonym titles, and the set
+/// [`Index::known`] reads, or `None`
 /// unless it's [`whole`](anidb::Page::whole). Short titles (`CotS`) and
 /// unknown types are left out: they name too many things.
 fn build_index(body: &[u8], now: i64) -> Option<Index> {
+    let mut index = Index {
+        built_at: now,
+        ..Index::default()
+    };
     let mut titles: HashMap<String, u32> = HashMap::new();
     let page = anidb::parse_titles_each(body, &DUMP_LIMITS, |a| {
         for t in a.titles.iter().filter(|t| matchable(t.kind)) {
+            let digest = index.digest(a.aid.0, t);
+            index.known.insert(digest);
             let key = fold(&t.text);
             if key.is_empty() {
                 continue;
@@ -568,10 +614,8 @@ fn build_index(body: &[u8], now: i64) -> Option<Index> {
                 .or_insert(a.aid.0);
         }
     });
-    page.whole().then_some(Index {
-        titles,
-        built_at: now,
-    })
+    index.titles = titles;
+    page.whole().then_some(index)
 }
 
 fn matchable(k: TitleKind) -> bool {
@@ -688,7 +732,7 @@ fn identification(query: &Query, a: &Anime) -> Identification {
         canonical_title: canonical,
         alt_titles,
         genres: Vec::new(),
-        year: query.year().or(a.start_year),
+        year: query.year(),
         confidence: if query.year().is_some() {
             CONFIDENCE_WITH_YEAR
         } else {
@@ -713,6 +757,38 @@ mod tests {
         assert_eq!(version_of("65535"), Some(65535));
         for bad in ["", "0", "01", "65536", "1.0", "-1", "123456"] {
             assert_eq!(version_of(bad), None, "{bad}");
+        }
+    }
+
+    fn title(kind: TitleKind, lang: &str, text: &str) -> anidb::Title {
+        anidb::Title {
+            kind,
+            lang: lang.into(),
+            text: text.into(),
+        }
+    }
+
+    /// A title is known for an anime only with the same type, stored
+    /// language and text the dump gives it there.
+    #[test]
+    fn known_titles_agree_in_anime_type_and_language() {
+        let dump = br#"<animetitles>
+<anime aid="7"><title type="main" xml:lang="x-jat">Ichi</title><title type="official" xml:lang="en">One</title><title type="short" xml:lang="en">I</title></anime>
+<anime aid="8"><title type="main" xml:lang="x-jat">Ni</title></anime>
+</animetitles>"#;
+        let i = build_index(dump, 0).unwrap();
+        assert!(i.known(7, &title(TitleKind::Main, "x-jat", "Ichi")));
+        assert!(i.known(7, &title(TitleKind::Main, "X-JAT", "Ichi")));
+        assert!(i.known(7, &title(TitleKind::Official, "en", "One")));
+        for (aid, t) in [
+            (8, title(TitleKind::Main, "x-jat", "Ichi")),
+            (7, title(TitleKind::Synonym, "x-jat", "Ichi")),
+            (7, title(TitleKind::Official, "de", "One")),
+            (7, title(TitleKind::Official, "en", "One!")),
+            (7, title(TitleKind::Short, "en", "I")),
+            (7, title(TitleKind::Official, "en", "Two")),
+        ] {
+            assert!(!i.known(aid, &t), "{aid} {t:?}");
         }
     }
 

@@ -149,8 +149,64 @@ async fn the_main_title_and_no_year_match_too() {
     let i = matched(got);
     assert_eq!(
         (i.year, i.confidence),
-        (Some(2004), anidb::CONFIDENCE_WITHOUT_YEAR)
+        (None, anidb::CONFIDENCE_WITHOUT_YEAR)
     );
+}
+
+/// The year a match carries is the query's, inside the record's run.
+#[tokio::test(start_paused = true)]
+async fn year_is_the_query_year() {
+    let (got, _) = lookup("anidb_match", &tv("Star Fragments", None)).await;
+    assert_eq!(matched(got).year, None);
+    let (got, _) = lookup("anidb_match", &tv("Star Fragments", Some(2004))).await;
+    assert_eq!(matched(got).year, Some(2004));
+}
+
+/// The record's titles reach the answer only where the titles list has
+/// the same title, type and language for that anime.
+#[tokio::test(start_paused = true)]
+async fn emitted_titles_are_those_the_titles_list_has_for_the_anime() {
+    const RECORD: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<anime id="9001" restricted="false">
+  <type>TV Series</type>
+  <startdate>2004-04-01</startdate>
+  <titles>
+    <title xml:lang="x-jat" type="main">Hoshi no Kakera Two</title>
+    <title xml:lang="en" type="official">Star Fragments</title>
+    <title xml:lang="ja" type="syn">星のかけら</title>
+    <title xml:lang="de" type="syn">Fragments of Stars</title>
+    <title xml:lang="en" type="syn">Another Name</title>
+  </titles>
+</anime>"#;
+    struct Record(Arc<Replayer>);
+    impl Fetch for Record {
+        fn fetch<'a>(&'a self, req: &'a Request) -> BoxFuture<'a, Result<Response, HttpError>> {
+            Box::pin(async move {
+                let mut res = self.0.fetch(req).await?;
+                if req.url != anidb::DUMP_URL {
+                    res.body = RECORD.as_bytes().to_vec();
+                }
+                Ok(res)
+            })
+        }
+    }
+    let r = replayer("anidb_match");
+    let got = plugin()
+        .lookup(
+            &kit(Arc::new(Record(r.clone()))),
+            &tv("Star Fragments", Some(2004)),
+        )
+        .await;
+    r.finish().unwrap();
+    let i = matched(got.map_err(|e| e.0));
+    assert_eq!(i.canonical_title, None);
+    let alts: Vec<(&str, &str)> = i
+        .alt_titles
+        .iter()
+        .map(|a| (a.language.as_str(), a.title.as_str()))
+        .collect();
+    assert_eq!(alts, [("en", "Star Fragments")]);
+    assert_eq!(i.ids[0].value, "9001");
 }
 
 /// The record must agree: a film isn't a series, a year outside its run
