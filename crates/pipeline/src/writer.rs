@@ -3811,6 +3811,8 @@ fn promote(
             }
             None => None,
         };
+        let non_core = matches!(&hold, Some(h) if !h.core);
+        let drop_claims = non_core || (hold.is_none() && item.unreadable);
         match hold {
             // The floor or the core: the hash is held, and nothing is
             // stored under it (the item goes, journalled).
@@ -3827,36 +3829,35 @@ fn promote(
                 return Ok(Promotion::Held);
             }
             // Any other hold, or claims that can't be read: the claims
-            // can't override verified metadata, so they're dropped (the
-            // item goes) and the torrent is judged on its own.
-            Some(_) => {
+            // can't override verified metadata, so they're dropped and the
+            // torrent is judged on its own. The item goes, or, for a source
+            // `promo.ctx` marks, is kept without them and promoted.
+            _ if drop_claims => {
+                let keep = unverified::kept_without_claims(&item, promo.ctx);
                 let refiled = RefiledUnverified {
                     id: item.id,
                     filtered: None,
                 };
-                store.refile_unverified(&[refiled], || true)?;
-                stats.dropped.fetch_add(1, Ordering::Relaxed);
-                continue;
+                let ids: &[i64] = if keep { &[item.id] } else { &[] };
+                store.refile_unverified_keeping(&[refiled], ids, || true)?;
+                if non_core {
+                    stats.dropped.fetch_add(1, Ordering::Relaxed);
+                }
+                if !keep {
+                    continue;
+                }
             }
-            None if item.unreadable => {
-                let refiled = RefiledUnverified {
-                    id: item.id,
-                    filtered: None,
-                };
-                store.refile_unverified(&[refiled], || true)?;
-                continue;
-            }
-            None => {}
+            _ => {}
         }
+        // Claims dropped above aren't applied.
+        let claims = item.claims.as_ref().filter(|_| !drop_claims);
         let fixed = if stale_class {
             Some(Prepared {
                 enrichment: None,
                 ..r.torrent.clone()
             })
         } else {
-            item.claims
-                .as_ref()
-                .and_then(|c| unverified::with_mismatch(&r.torrent, &r.files, c))
+            claims.and_then(|c| unverified::with_mismatch(&r.torrent, &r.files, c))
         };
         // Counted once stored under the item's own id: a merge keeps the
         // stored torrent's enrichment, so there's no mismatch recorded.
@@ -6670,7 +6671,7 @@ mod tests {
     }
 
     /// Whichever way the cache's file is stored for an item a marked source
-    /// found, the stored torrent keeps that source's classification.
+    /// found, the stored torrent carries that source's bit.
     #[tokio::test]
     async fn a_found_items_source_carries_through_every_store_path() {
         #[derive(Debug, Clone, Copy)]
@@ -6738,11 +6739,30 @@ mod tests {
                 drop_rule(&w.filter, "clips");
             }
             w.commit_cache(vec![c], &retry).await;
+            let id = w.store.as_ref().unwrap().find(&key).unwrap();
+            // Derived again from the stored row, as a parser or rules change
+            // would.
+            if let Some(id) = id {
+                w.store.as_mut().unwrap().mark_unenriched(&[id]).unwrap();
+                w.backfill_done = false;
+                for step in 0.. {
+                    if w.backfill_done {
+                        break;
+                    }
+                    assert!(step < 1000, "never finished");
+                    w.backfill().await;
+                }
+            }
             let store = w.store.as_ref().unwrap();
-            let id = store.find(&key).unwrap();
             let ct = id.and_then(|id| store.content_type(id).unwrap());
-            if ct != Some(ContentType::Adult.code()) {
-                wrong.push(format!("{before:?}: stored {id:?}, content type {ct:?}"));
+            let sources = id
+                .and_then(|id| store.torrent_any(id).unwrap())
+                .map(|r| r.sources);
+            if ct != Some(ContentType::Adult.code()) || sources.is_none_or(|s| s & bit(finder) == 0)
+            {
+                wrong.push(format!(
+                    "{before:?}: stored {id:?}, content type {ct:?}, sources {sources:?}"
+                ));
             }
             if let Before::Nothing = before {
                 assert_eq!(id, Some(item), "stored under the item's id");

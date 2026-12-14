@@ -53,6 +53,16 @@ fn stored(store: &Store, key: &InfoHash) -> bool {
     store.find(key).unwrap().is_some() || store.unverified(Network::Bt, &key.0).unwrap().is_some()
 }
 
+/// Gone after a rule: no torrent under the key, and no item; a marked
+/// source's item keeps its key without claims.
+fn gone_after_rule(store: &Store, key: &InfoHash, marked: bool) -> bool {
+    store.find(key).unwrap().is_none()
+        && store
+            .unverified(Network::Bt, &key.0)
+            .unwrap()
+            .is_none_or(|i| marked && i.claims.is_none())
+}
+
 fn held(store: &Store, key: &InfoHash) -> bool {
     store.held_among(&[key.0]).unwrap()[0]
 }
@@ -132,6 +142,9 @@ async fn a_blocklisted_hash_and_name_through_every_plugin_kind_are_never_stored(
 
 async fn check_blocklist(run: &Run) {
     let kind = run.kind;
+    // A marked source's item keeps its key without claims: nothing a rule
+    // matched (name, size, files) survives, and no torrent is stored.
+    let marked = run.manifest.always_adult;
     let plan = plan(run);
     // Every check runs for every kind but the keys-only full scrape, which
     // has no name to block or match a rule (`docs/decisions/2026-11-07-SRC-G.md`).
@@ -215,7 +228,7 @@ async fn check_blocklist(run: &Run) {
         until(
             &format!("{kind}: the re-judge sweep removes {matched:?}"),
             || {
-                matched.iter().all(|k| !stored(&reader, k))
+                matched.iter().all(|k| gone_after_rule(&reader, k, marked))
                     && n(&pipeline.writer_stats().unverified.refiled)
                         >= refiled + matched.len() as u64
             },
@@ -247,7 +260,10 @@ async fn check_blocklist(run: &Run) {
         if removed {
             // Removed by the user's rule after storage. The word may name
             // more than one clean key; each is gone.
-            assert!(!stored(&store, k), "{kind}: the re-judged key stays");
+            assert!(
+                gone_after_rule(&store, k, marked),
+                "{kind}: the re-judged key stays"
+            );
             continue;
         }
         let item = store.unverified(Network::Bt, &k.0).unwrap();
@@ -258,7 +274,10 @@ async fn check_blocklist(run: &Run) {
             .filter(|f| f.key == *k)
             .any(|f| name_of(f).is_some_and(|n| words(n).iter().any(|x| x == w)));
         if matched {
-            assert!(item.is_none(), "{kind}: the rule's other match stays");
+            assert!(
+                item.is_none_or(|i| marked && i.claims.is_none()),
+                "{kind}: the rule's other match stays"
+            );
         } else {
             assert!(item.is_some(), "{kind}: a clean key isn't stored");
             assert!(!held(&store, k), "{kind}: a clean key is held");

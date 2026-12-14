@@ -888,7 +888,8 @@ fn a_recorded_sighting_follows_the_items_rules() {
         Put::Held
     ));
     assert!(store.unverified(Network::Bt, &held).unwrap().is_none());
-    // At the network's cap: nothing.
+    // At the network's cap: a new key takes the place of the source's
+    // oldest item, and a key already present gains the source.
     let full = [0x28; 20];
     store
         .connection()
@@ -899,9 +900,21 @@ fn a_recorded_sighting_follows_the_items_rules() {
         .unwrap();
     assert!(matches!(
         store.keep_sighting(&full, nyaa, false, T).unwrap(),
-        Put::Bare
+        Put::New(_)
     ));
-    assert!(store.unverified(Network::Bt, &full).unwrap().is_none());
+    assert!(store.unverified(Network::Bt, &full).unwrap().is_some());
+    assert!(
+        store.unverified(Network::Bt, &a).unwrap().is_none(),
+        "its oldest"
+    );
+    assert!(matches!(
+        store.keep_sighting(&b, nyaa, true, T).unwrap(),
+        Put::Existing(_)
+    ));
+    assert!(matches!(
+        store.keep_sighting(&p.info_hash.0, nyaa, false, T).unwrap(),
+        Put::Torrent(t) if t == tid
+    ));
     // A stopped source: refused.
     store.set_source_state(nyaa, SourceState::Disabled).unwrap();
     assert!(matches!(

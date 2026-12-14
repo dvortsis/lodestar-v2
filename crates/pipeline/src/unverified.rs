@@ -1566,7 +1566,7 @@ pub fn refile_step(
 /// Whether an item that loses its claims without a hold keeps its row:
 /// a swarm hash a source `ctx` marks found, so its sources stay recorded
 /// for the key.
-fn kept_without_claims(i: &UnverifiedItem, ctx: Ctx<'_>) -> bool {
+pub(crate) fn kept_without_claims(i: &UnverifiedItem, ctx: Ctx<'_>) -> bool {
     i.network == Network::Bt
         && i.key.len() == 20
         && (ctx.adult.any(i.sources) || ctx.adult.has(i.source))
