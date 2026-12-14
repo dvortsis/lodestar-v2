@@ -69,7 +69,7 @@ use crate::dto::jobs::{BackgroundJobKind, ExportJob};
 use crate::error::{ApiError, ApiResult, internal};
 use crate::extract::{Json, Query, same_origin_json};
 use crate::jobs::{Finisher, Job, Jobs, Stop};
-use crate::search::{self, Visibility};
+use crate::search::{self, SearchFailure, SearchGate, Visibility};
 use crate::swarm::{self, Summary};
 use crate::{AdultVisibility, ApiState, discover, torrents};
 
@@ -205,7 +205,7 @@ fn hashes_on_get() -> ApiError {
         (status = 404, body = ErrorEnvelope, description = "`collection_not_found`."),
         (status = 422, body = ErrorEnvelope, description = "`regex_stopped`: a `/…/` term ran out of its time budget, so the file would be incomplete. Narrow the search and try again."),
         (status = 429, body = ErrorEnvelope, description = "`too_many_jobs`: four jobs are running or paused."),
-        (status = 503, body = ErrorEnvelope, description = "`search_disabled` (a query while search is off), or `shutting_down`."),
+        (status = 503, body = ErrorEnvelope, description = "`search_disabled` (a query while search is off), `search_busy` (too many searches are running; with `Retry-After`), `search_timeout` (the query ran past its 10 s budget: narrow it), `search_cancelled`, or `shutting_down`.", headers(("Retry-After" = u32, description = "Seconds to wait, on `search_busy`."))),
     )
 )]
 pub(crate) async fn export_get(
@@ -213,11 +213,14 @@ pub(crate) async fn export_get(
     Extension(jobs): Extension<Arc<Jobs>>,
     config: Option<Extension<ExportConfig>>,
     adult: Option<Extension<ExportAdult>>,
+    gate: Option<Extension<SearchGate>>,
     Query(p): Query<ExportRequest>,
-) -> ApiResult<Response> {
+) -> Result<Response, SearchFailure> {
     // `needs_post` answered any `ast` or `hashes` in the query already.
     let adult = adult.map(|a| a.0.0).unwrap_or_default();
-    start(s, jobs, config.map(|c| c.0).unwrap_or_default(), adult, p).await
+    let config = config.map(|c| c.0).unwrap_or_default();
+    let gate = gate.map(|Extension(g)| g).unwrap_or_default();
+    Ok(start(s, jobs, config, adult, gate, p).await?)
 }
 
 /// Downloads a query's results (text or AST), a selection of up to
@@ -248,7 +251,7 @@ pub(crate) async fn export_get(
         (status = 404, body = ErrorEnvelope, description = "`collection_not_found`."),
         (status = 422, body = ErrorEnvelope, description = "`regex_stopped`: a `/…/` term ran out of its time budget, so the file would be incomplete. Narrow the search and try again."),
         (status = 429, body = ErrorEnvelope, description = "`too_many_jobs`."),
-        (status = 503, body = ErrorEnvelope, description = "`search_disabled`, or `shutting_down`."),
+        (status = 503, body = ErrorEnvelope, description = "`search_disabled`, `search_busy` (with `Retry-After`), `search_timeout`, `search_cancelled`, or `shutting_down`.", headers(("Retry-After" = u32, description = "Seconds to wait, on `search_busy`."))),
     )
 )]
 pub(crate) async fn export_post(
@@ -256,12 +259,15 @@ pub(crate) async fn export_post(
     Extension(jobs): Extension<Arc<Jobs>>,
     config: Option<Extension<ExportConfig>>,
     adult: Option<Extension<ExportAdult>>,
+    gate: Option<Extension<SearchGate>>,
     headers: HeaderMap,
     Json(p): Json<ExportRequest>,
-) -> ApiResult<Response> {
+) -> Result<Response, SearchFailure> {
     same_origin_json(&headers)?;
     let adult = adult.map(|a| a.0.0).unwrap_or_default();
-    start(s, jobs, config.map(|c| c.0).unwrap_or_default(), adult, p).await
+    let config = config.map(|c| c.0).unwrap_or_default();
+    let gate = gate.map(|Extension(g)| g).unwrap_or_default();
+    Ok(start(s, jobs, config, adult, gate, p).await?)
 }
 
 /// Where an export's ids come from, and how far it has read.
@@ -352,6 +358,7 @@ async fn start(
     jobs: Arc<Jobs>,
     config: ExportConfig,
     export_adult: AdultVisibility,
+    gate: SearchGate,
     p: ExportRequest,
 ) -> ApiResult<Response> {
     let shape = shape(&p)?;
@@ -390,7 +397,7 @@ async fn start(
         jobs: jobs.clone(),
         id: Some(job.id()),
     };
-    let (source, total, approx) = resolve(&s, p, hidden, adult, &config).await?;
+    let (source, total, approx) = resolve(&s, p, hidden, adult, &config, &gate).await?;
     job.set_total(total.min(config.cap), approx);
     job.set_export(ExportJob {
         cap: config.cap,
@@ -446,6 +453,7 @@ async fn resolve(
     hidden: bool,
     adult: bool,
     config: &ExportConfig,
+    gate: &SearchGate,
 ) -> ApiResult<(Source, u64, bool)> {
     let reader = s.reader.clone();
     Ok(if let Some(list) = p.hashes {
@@ -491,12 +499,15 @@ async fn resolve(
         let ast = search::request_ast(p.ast, p.q)?;
         let sort = search::sort_param(p.sort.as_deref())?;
         let shown = search::base_query(&ast, Visibility { hidden, adult }).query();
+        // A search slot and the search's budget while the lease is
+        // built, as `/search` (SEARCH-05); the job's slot bounds the rest.
         let cancel = CancelToken::new();
         let _guard = cancel.cancel_on_drop();
-        let lease =
-            tokio::task::spawn_blocking(move || query_lease(index.index(), &shown, sort, &cancel))
-                .await
-                .map_err(internal)??;
+        let lease = search::guarded(gate, &cancel, move |cancel| {
+            query_lease(index.index(), &shown, sort, &cancel)
+        })
+        .await
+        .map_err(ApiError::from)??;
         let total = lease.total();
         (
             Source::Query {
