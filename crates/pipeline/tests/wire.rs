@@ -117,8 +117,6 @@ fn info_dict(s: &Shape) -> Vec<u8> {
         b"pieces".to_vec(),
         OwnedValue::Bytes(vec![0x5a; pieces as usize * 20]),
     );
-    // An unknown key, as many real dicts have: it goes to `torrent_extra`.
-    d.insert(b"source".to_vec(), OwnedValue::from("[invented]"));
     to_vec(&OwnedValue::Dict(d))
 }
 

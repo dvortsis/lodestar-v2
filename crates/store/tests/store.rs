@@ -152,10 +152,7 @@ fn insert_and_read_back() {
     let tree = store.files(id).unwrap().unwrap();
     assert_eq!(tree.files, info.files);
     assert_eq!(tree.encoding, TextEncoding::UTF8);
-    assert_eq!(
-        store.extra(id).unwrap().as_deref(),
-        Some(&b"d11:x_publisher7:someonee"[..])
-    );
+    assert_eq!(store.extra(id).unwrap(), None);
     // Archiving is off by default.
     assert_eq!(store.raw_info(id).unwrap(), None);
     assert_eq!(store.find(&info.primary_hash()).unwrap(), Some(id));

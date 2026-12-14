@@ -14,6 +14,7 @@
 //! writer task drives it.
 
 mod api_keys;
+mod blob_check;
 pub mod claims;
 mod collections;
 mod compress;
@@ -59,11 +60,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use lodestar_metainfo::{
-    FileAttrs, Info, InfoHash, InfoHashV2, MetaVersion, Text, TextEncoding, info_without_pieces,
+    File, FileAttrs, Info, InfoHash, InfoHashV2, MetaVersion, Text, TextEncoding, archive_forms,
+    archive_safe, info_without_pieces,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
 pub use api_keys::{ApiKey, KeyCheck, KeyKind, NewApiKey};
+pub use blob_check::BLOB_CHECK_KEY;
 pub use collections::{Collection, CollectionItem};
 pub use compress::{BlobCodec, Codec, Compressed};
 pub use filetree::{CodecError, FileTree};
@@ -526,6 +529,10 @@ impl Preparer {
         if shape.components > max_components || shape.path_bytes > max_path_bytes {
             return Err(Error::Corrupt(OVER_BUDGET));
         }
+        // A blob a local prepare couldn't have written.
+        if shape.link_depth > 0 {
+            return Err(Error::Corrupt("file tree not as prepared"));
+        }
         Ok((raw, shape))
     }
 
@@ -847,6 +854,7 @@ impl Store {
         schema::migrate(&mut conn, path)?;
         schema_check::check(&conn)?;
         let mut store = Store::load(conn, config)?;
+        blob_check::run(&mut store.conn, &mut store.codec)?;
         store.path = path.map(Path::to_path_buf);
         Ok(store)
     }
@@ -2103,12 +2111,13 @@ fn prepare(
     info: &Info,
     raw_info: Option<&[u8]>,
 ) -> Result<Prepared> {
-    let files = codec.compress(&filetree::encode(&info.files, info.path_encoding)?)?;
+    let files = codec.compress(&filetree::encode(&stored_files(info), info.path_encoding)?)?;
     let name = info.name.decode();
     let plain_name = info.name.encoding == TextEncoding::UTF8 && name.as_bytes() == info.name.raw;
     let raw = match raw_info.filter(|_| archive_raw) {
         Some(raw) => {
             Some(info_without_pieces(raw).map_err(|_| Error::Corrupt("raw info does not parse"))?)
+                .filter(|r| archive_safe(r))
         }
         None => None,
     };
@@ -2124,7 +2133,7 @@ fn prepare(
         info_size: info.info_size as u64,
         flags: derive_flags(info),
         files,
-        extra: info.extra.clone(),
+        extra: None,
         raw,
         enrichment: None,
     })
@@ -2249,12 +2258,14 @@ fn commit_one(
         }
         // An import with an incomplete file list gets the real one when
         // the info dict is fetched.
-        let upgraded =
-            t.extra_flags & flags::FILES_PARTIAL == 0 && t.verified && upgrade_partial(tx, id, t)?;
+        let upgraded = t.extra_flags & flags::FILES_PARTIAL == 0
+            && t.verified
+            && upgrade_partial(tx, codec, id, t)?;
         return Ok((Inserted::Existing(id), upgraded));
     }
     let id = insert_new(
         tx,
+        codec,
         p,
         p.flags | t.extra_flags,
         t.discovered_at,
@@ -2269,6 +2280,7 @@ fn commit_one(
 /// `discovered_at`.
 fn insert_new(
     tx: &Connection,
+    codec: &BlobCodec,
     p: &Prepared,
     flags: i64,
     discovered_at: i64,
@@ -2310,11 +2322,7 @@ fn insert_new(
         p.files.dict_id,
         p.files.data
     ])?;
-    if let Some(extra) = &p.extra {
-        tx.prepare_cached("INSERT INTO torrent_extra (torrent_id, data) VALUES (?1, ?2)")?
-            .execute(params![id, extra])?;
-    }
-    if let Some(raw) = &p.raw {
+    if let Some(raw) = kept_raw(codec, p) {
         tx.prepare_cached("INSERT INTO torrent_raw (torrent_id, data) VALUES (?1, ?2)")?
             .execute(params![id, raw])?;
     }
@@ -2363,7 +2371,12 @@ fn write_enrichment(conn: &Connection, id: i64, e: &Enriched) -> Result<()> {
 /// Replaces a `FILES_PARTIAL` torrent's file list and info-derived columns
 /// with those of a verified info dict. Does nothing to complete torrents.
 /// Returns whether it replaced them.
-fn upgrade_partial(conn: &Connection, id: i64, t: &PreparedTorrent<'_>) -> Result<bool> {
+fn upgrade_partial(
+    conn: &Connection,
+    codec: &BlobCodec,
+    id: i64,
+    t: &PreparedTorrent<'_>,
+) -> Result<bool> {
     let p = t.torrent;
     let flags_now: i64 = conn
         .prepare_cached("SELECT flags FROM torrents WHERE id = ?1")?
@@ -2413,14 +2426,7 @@ fn upgrade_partial(conn: &Connection, id: i64, t: &PreparedTorrent<'_>) -> Resul
         p.files.dict_id,
         p.files.data
     ])?;
-    if let Some(extra) = &p.extra {
-        conn.prepare_cached(
-            "INSERT INTO torrent_extra (torrent_id, data) VALUES (?1, ?2)
-             ON CONFLICT (torrent_id) DO UPDATE SET data = excluded.data",
-        )?
-        .execute(params![id, extra])?;
-    }
-    if let Some(raw) = &p.raw {
+    if let Some(raw) = kept_raw(codec, p) {
         conn.prepare_cached(
             "INSERT INTO torrent_raw (torrent_id, data) VALUES (?1, ?2)
              ON CONFLICT (torrent_id) DO UPDATE SET data = excluded.data",
@@ -2642,6 +2648,64 @@ fn derive_flags(info: &Info) -> i64 {
     set(!info.warnings.is_empty(), flags::WARNINGS);
     f
 }
+
+/// The files as [`prepare`] stores them.
+fn stored_files(info: &Info) -> std::borrow::Cow<'_, [File]> {
+    if info.files.iter().all(|f| f.symlink_target.is_none()) {
+        return std::borrow::Cow::Borrowed(&info.files);
+    }
+    let mut files = info.files.clone();
+    for f in &mut files {
+        f.symlink_target = None;
+    }
+    std::borrow::Cow::Owned(files)
+}
+
+/// The archive copy a commit may write, whoever prepared it: one
+/// [`archive_forms`] accepts, whose name is the row's and whose paths are
+/// all in the row's file tree.
+fn kept_raw<'p>(codec: &BlobCodec, p: &'p Prepared) -> Option<&'p [u8]> {
+    let raw = p.raw.as_deref()?;
+    let name = p
+        .name_raw
+        .as_ref()
+        .map_or(p.name.as_bytes(), |(raw, _)| raw.as_slice());
+    let files = &p.files;
+    raw_fits_row(codec, raw, name, files.codec, files.dict_id, &files.data).then_some(raw)
+}
+
+/// Whether `raw` may be archived beside a row named `name` (its raw bytes)
+/// with the given file-tree blob ([`kept_raw`]).
+pub(crate) fn raw_fits_row(
+    codec: &BlobCodec,
+    raw: &[u8],
+    name: &[u8],
+    files_codec: Codec,
+    dict_id: Option<i64>,
+    files: &[u8],
+) -> bool {
+    let Some(forms) = archive_forms(raw) else {
+        return false;
+    };
+    if forms.name != name {
+        return false;
+    }
+    let Ok(data) = codec.decompress_capped(files_codec, dict_id, files, KEPT_RAW_TREE_CAP) else {
+        return false;
+    };
+    let Ok(tree) = filetree::decode(&data) else {
+        return false;
+    };
+    let stored: std::collections::HashSet<&[Vec<u8>]> =
+        tree.files.iter().map(|f| f.path.as_slice()).collect();
+    forms
+        .paths
+        .iter()
+        .all(|path| stored.contains(path.as_slice()))
+}
+
+/// The largest file tree [`kept_raw`] decompresses to compare.
+const KEPT_RAW_TREE_CAP: usize = 64 << 20;
 
 fn to_i64(v: u64) -> Result<i64> {
     i64::try_from(v).map_err(|_| Error::Corrupt("integer out of SQLite range"))
@@ -2979,7 +3043,7 @@ mod tests {
                     ),
                     (b"piece length".to_vec(), OwnedValue::Int(1 << 18)),
                     (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 20 * 24])),
-                    (b"x-extra".to_vec(), OwnedValue::Int(i as i64)),
+                    (b"private".to_vec(), OwnedValue::Int(0)),
                 ]
                 .into_iter()
                 .collect(),
