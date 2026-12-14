@@ -1174,8 +1174,9 @@ impl<F: Fetch> Client<F> {
     /// saves the time it was granted, under [`poll_key`]. The first poll
     /// of a unit in this run first reads what was saved and waits out
     /// the rest of the poll interval, plus a start-up jitter of up to
-    /// [`POLL_JITTER`] (half the interval at most), so plugins started
-    /// together don't all poll in the same second.
+    /// [`POLL_JITTER`] (half the interval at most), so plugins restarted
+    /// together don't all poll in the same second. A unit never polled
+    /// before (nothing saved) polls at once, as a new source should.
     ///
     /// - A saved time that can't be read, or doesn't parse, waits a whole
     ///   interval: the cap can't be shown to hold.
@@ -1374,20 +1375,23 @@ impl<F: Fetch> Client<F> {
             return;
         }
         let interval = self.limiter.limits().poll_interval;
+        // `None`: never polled before, so this isn't a restart.
         let wait = match saved.state.get(&poll_key(unit)).await {
-            Ok(None) => Duration::ZERO,
-            Ok(Some(v)) => match parse_secs(&v) {
+            Ok(None) => None,
+            Ok(Some(v)) => Some(match parse_secs(&v) {
                 Some(at) => {
                     let ago = crate::plugin::unix_now().saturating_sub(at).max(0);
                     interval.saturating_sub(Duration::from_secs(ago.unsigned_abs()))
                 }
                 None => interval,
-            },
-            Err(_) => interval,
+            }),
+            Err(_) => Some(interval),
         };
-        let jitter = self.limiter.jitter(POLL_JITTER.min(interval / 2));
-        self.limiter
-            .seed_poll(unit, later(later(Instant::now(), wait), jitter));
+        if let Some(wait) = wait {
+            let jitter = self.limiter.jitter(POLL_JITTER.min(interval / 2));
+            self.limiter
+                .seed_poll(unit, later(later(Instant::now(), wait), jitter));
+        }
         let mut units = saved.units();
         // Units are few (one per feed, indexer or cache); past the cap a
         // unit is read again, which only ever holds it longer.
@@ -2700,6 +2704,12 @@ mod saved_poll_tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_unit_never_polled_before_polls_at_once() {
+        let c = client(Arc::new(MemoryState::new()));
+        assert!(poll_after(&c, "feed").await.is_zero());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_restart_waits_out_the_saved_poll() {
         let state = Arc::new(MemoryState::new());
         let first = client(state.clone());
@@ -2725,10 +2735,16 @@ mod saved_poll_tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_start_up_jitter_spreads_first_polls() {
-        // Units started together don't all poll in the same instant.
-        let c = client(Arc::new(MemoryState::new()));
+        // Units restarted together don't all poll in the same instant.
+        let state = Arc::new(MemoryState::new());
+        let ago = crate::plugin::unix_now() - 3600;
+        let units = ["a", "b", "c", "d", "e", "f"];
+        for unit in units {
+            state.set(&poll_key(unit), secs(ago)).await.unwrap();
+        }
+        let c = client(state);
         let mut waits = Vec::new();
-        for unit in ["a", "b", "c", "d", "e", "f"] {
+        for unit in units {
             let start = Instant::now();
             c.poll(unit, &Request::get("http://h.test/feed"))
                 .await

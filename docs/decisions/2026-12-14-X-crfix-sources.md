@@ -10,7 +10,8 @@ SRC-04 and SRC-05 (important, sources), from the 2026-11-13 full code review. Th
 - **The first poll of each unit in a run reads what was saved,** and waits out the rest of the poll interval.
   - A saved time ahead of the clock counts as just now: one interval, not until then.
   - A value that can't be read or parsed waits a whole interval (fail closed: the cap can't be shown to hold).
-- **Start-up jitter.** That first poll also waits a uniform random time of up to 30 s (`POLL_JITTER`), and never more than half the interval, so plugins started together don't all poll in the same second. Later polls have no jitter. Runner's call, flagged to the owner (§2.19).
+- **Start-up jitter.** When something was saved, that first poll also waits a uniform random time of up to 30 s (`POLL_JITTER`), and never more than half the interval, so plugins restarted together don't all poll in the same second. Later polls have no jitter. Runner's call, flagged to the owner (§2.19).
+  - A unit never polled before (nothing saved: a new source, or a first start) polls at once, with no jitter. A restart loop always finds a saved time, so the jitter covers it.
 - **The Usenet daily cap and hourly gate survive a restart.** Prowlarr keeps each Usenet indexer's hits in the last 24 h (at most 48) and its last fully sent poll under `usenet.<id>`, as unix seconds (about 600 B).
   - The entry is written at each hit and each finished poll, and read once per run before the indexer's first `due` check.
   - Hits a day old are dropped on reading. A time ahead of the clock counts as now.
@@ -35,7 +36,7 @@ SRC-04 and SRC-05 (important, sources), from the 2026-11-13 full code review. Th
 ## Tests
 Each fails with its part of the change taken out.
 - `crates/sources/src/http.rs` (`saved_poll_tests`, paused clock):
-  - `a_restart_waits_out_the_saved_poll`, `an_old_saved_poll_waits_only_the_start_up_jitter`, `the_start_up_jitter_spreads_first_polls`;
+  - `a_unit_never_polled_before_polls_at_once`, `a_restart_waits_out_the_saved_poll`, `an_old_saved_poll_waits_only_the_start_up_jitter`, `the_start_up_jitter_spreads_first_polls`;
   - `a_saved_poll_ahead_of_the_clock_waits_one_interval`, `an_unparsable_saved_poll_waits_a_whole_interval`, `an_unreadable_saved_poll_waits_a_whole_interval`;
   - `a_failed_save_is_told_once_per_unit_and_polls_as_before`, `a_client_without_state_neither_saves_nor_jitters`, `a_poll_key_holds_no_unit_text_and_always_fits`.
 - `a_restart_does_not_poll_early` in `crates/sources-plugins/tests/` `nyaa.rs`, `academic.rs`, `archive_org.rs` and `prowlarr.rs`. A poll saved a minute before the start delays the plugin's first request by the rest of its interval.
