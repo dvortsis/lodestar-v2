@@ -917,6 +917,7 @@ proptest! {
 /// first request comes no earlier than the rest of the interval.
 #[tokio::test(start_paused = true)]
 async fn a_restart_does_not_poll_early() {
+    use lodestar_sources::PluginState as _;
     let p = plugin("http://prowlarr.example:9696", Manager::Prowlarr);
     let replayer = Arc::new(Replayer::load(&fixture("prowlarr_rss")).unwrap());
     let mut ctx = FakeCtx::with_fetch(&*p, SourceId::new(6).unwrap(), replayer.clone());

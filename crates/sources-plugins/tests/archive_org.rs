@@ -862,6 +862,7 @@ async fn a_floor_inside_the_lookback_window_is_where_the_poll_starts() {
 /// first request comes no earlier than the rest of the interval.
 #[tokio::test(start_paused = true)]
 async fn a_restart_does_not_poll_early() {
+    use lodestar_sources::PluginState as _;
     let p = Arc::new(ArchiveOrg::new());
     let replayer = Arc::new(Replayer::load(&fixture("archive_empty")).unwrap());
     let mut ctx = FakeCtx::with_fetch(&*p, SourceId::new(6).unwrap(), replayer.clone());
