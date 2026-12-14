@@ -19,8 +19,9 @@
 //!   retrying into an account lock.
 //! - **Bounded everywhere:** one line's worth of read buffer
 //!   ([`LineBuffer`]), [`EVENT_QUEUE`] messages waiting for the plugin
-//!   (more are dropped and counted), [`COMMAND_QUEUE`] lines waiting to be
-//!   sent, [`OUT_QUEUE`] protocol lines, and at most one pending `PONG`.
+//!   (more are dropped and counted, and an [`Event::Gap`] marks where),
+//!   [`COMMAND_QUEUE`] lines waiting to be sent, [`OUT_QUEUE`] protocol
+//!   lines, and at most one pending `PONG`.
 //! - **Flood control:** every line goes through a token bucket ([`Flood`]).
 //! - **Reconnect** waits with exponential back-off, jitter and a cap
 //!   ([`Reconnect`]); the count resets after a connection stays up.
@@ -42,7 +43,7 @@ use std::time::Duration;
 
 use lodestar_integrations::Secret;
 use lodestar_integrations::net::{
-    KillSwitch, NetError, NetPolicy, Resolve, Route, TcpRouteError, connect_tcp_routed,
+    KillSwitch, NetError, NetPolicy, Resolve, Route, SocksDns, TcpRouteError, connect_tcp_routed,
 };
 use rustls::pki_types::{CertificateDer, ServerName};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -50,9 +51,10 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 use zeroize::Zeroizing;
 
-use crate::line::{self, EncodeError, Framed, LineBuffer, Message, irc_eq};
+use crate::line::{self, CaseMapping, EncodeError, Framed, LineBuffer, Message};
 
-/// Messages waiting for the plugin; more are dropped and counted.
+/// Messages waiting for the plugin; more are dropped and counted, and
+/// the next one is preceded by an [`Event::Gap`].
 pub const EVENT_QUEUE: usize = 256;
 /// Lines from [`Handle`] waiting to be sent.
 pub const COMMAND_QUEUE: usize = 64;
@@ -435,6 +437,9 @@ pub enum ConfigError {
     CredentialsNeedTls,
     /// TLS couldn't be set up (the platform verifier or the roots given).
     Tls,
+    /// A plaintext connection to a host name over a SOCKS5 route whose
+    /// proxy resolves names.
+    PlaintextNeedsLocalDns,
 }
 
 impl fmt::Display for ConfigError {
@@ -445,6 +450,10 @@ impl fmt::Display for ConfigError {
                 f.write_str("passwords, logins and channel keys are only sent over TLS")
             }
             ConfigError::Tls => f.write_str("TLS couldn't be set up"),
+            ConfigError::PlaintextNeedsLocalDns => f.write_str(
+                "a plaintext server given by name needs Lodestar to resolve it: use TLS, \
+                 or set the proxy route to resolve names locally",
+            ),
         }
     }
 }
@@ -544,7 +553,18 @@ fn tls_for(
             tls_connector(&config.roots, &egress.route)?,
             server_name(&config.host)?,
         )),
-        Transport::Plaintext => None,
+        Transport::Plaintext => {
+            // Plaintext to a name is refused where the proxy resolves
+            // names, as `GuardedClient` refuses plain `http` there.
+            let host = config.host.trim_start_matches('[').trim_end_matches(']');
+            if let Route::Socks5(socks) = &egress.route
+                && socks.dns == SocksDns::Proxy
+                && host.parse::<std::net::IpAddr>().is_err()
+            {
+                return Err(ConfigError::PlaintextNeedsLocalDns);
+            }
+            None
+        }
     })
 }
 
@@ -747,7 +767,20 @@ impl Stats {
 /// bidi controls and zero-width characters. Strip formatting and control
 /// characters ([`line::strip_formatting`] and a control filter) before
 /// storing, logging or showing any of it.
-pub type Events = mpsc::Receiver<Message>;
+pub type Events = mpsc::Receiver<Event>;
+
+/// One item of [`Events`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// A message from the server.
+    Message(Message),
+    /// Messages may be missing here: one or more were dropped because
+    /// the queue was full (counted in [`StatsSnapshot::events_dropped`]),
+    /// or a line was over-long or malformed, or the client reconnected.
+    /// Anything a consumer follows from the message stream may have
+    /// changed unseen.
+    Gap,
+}
 
 /// Why [`Handle`] couldn't queue a line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -917,6 +950,7 @@ pub fn spawn(config: Config, egress: Egress) -> Result<(Handle, Events), ConfigE
         state: state_tx,
         stats: Arc::clone(&stats),
         shutdown: stop_rx,
+        reconnected: false,
     };
     tokio::spawn(run(ctx));
     let handle = Handle {
@@ -933,11 +967,13 @@ struct Ctx {
     cfg: Arc<Config>,
     egress: Egress,
     tls: Option<(tokio_rustls::TlsConnector, ServerName<'static>)>,
-    events: mpsc::Sender<Message>,
+    events: mpsc::Sender<Event>,
     commands: mpsc::Receiver<Zeroizing<Vec<u8>>>,
     state: watch::Sender<State>,
     stats: Arc<Stats>,
     shutdown: watch::Receiver<bool>,
+    /// A connection has been made before: the next begins with a gap.
+    reconnected: bool,
 }
 
 /// How a session ended.
@@ -1080,6 +1116,7 @@ async fn session(ctx: &mut Ctx, registered: &mut Option<Instant>) -> End {
         state,
         stats,
         shutdown,
+        reconnected,
     } = ctx;
     let mut down = match &egress.kill {
         Some(k) => k.went_down(),
@@ -1126,6 +1163,8 @@ async fn session(ctx: &mut Ctx, registered: &mut Option<Instant>) -> End {
     let (mut rd, mut wr) = tokio::io::split(stream);
     let now = Instant::now();
     let mut proto = Proto::new(Arc::clone(cfg), tls.is_some(), now);
+    // A new connection begins with a gap.
+    proto.gap = std::mem::replace(reconnected, true);
     let mut bucket = Bucket::new(cfg.flood, now);
     let mut lines = LineBuffer::new();
     let mut chunk = vec![0u8; READ_CHUNK];
@@ -1215,7 +1254,7 @@ fn on_framed(
     f: Framed<'_>,
     proto: &mut Proto,
     now: Instant,
-    events: &mpsc::Sender<Message>,
+    events: &mpsc::Sender<Event>,
     stats: &Stats,
 ) {
     if proto.end.is_some() {
@@ -1224,6 +1263,7 @@ fn on_framed(
     let raw = match f {
         Framed::Overlong => {
             Stats::bump(&stats.overlong);
+            proto.gap = true;
             return;
         }
         Framed::Line(raw) => raw,
@@ -1233,14 +1273,25 @@ fn on_framed(
         Ok(None) => return,
         Err(_) => {
             Stats::bump(&stats.malformed);
+            proto.gap = true;
             return;
         }
     };
     Stats::bump(&stats.lines_in);
     match proto.on_message(msg, now) {
         Handled::Emit(m) => {
-            if let Err(mpsc::error::TrySendError::Full(_)) = events.try_send(m) {
+            // After a drop, the consumer hears of the gap before the next
+            // message; until it can, messages are dropped too.
+            if proto.gap {
+                if events.try_send(Event::Gap).is_err() {
+                    Stats::bump(&stats.events_dropped);
+                    return;
+                }
+                proto.gap = false;
+            }
+            if let Err(mpsc::error::TrySendError::Full(_)) = events.try_send(Event::Message(m)) {
                 Stats::bump(&stats.events_dropped);
+                proto.gap = true;
             }
         }
         Handled::Ctcp => Stats::bump(&stats.ctcp_ignored),
@@ -1400,6 +1451,10 @@ pub(crate) struct Proto {
     pong: Option<Zeroizing<Vec<u8>>>,
     last_rx: Instant,
     ping_sent: bool,
+    /// The server's `CASEMAPPING`, RFC 1459 until it says.
+    casemap: CaseMapping,
+    /// A message was dropped and the consumer hasn't been told yet.
+    pub(crate) gap: bool,
     pub(crate) end: Option<End>,
 }
 
@@ -1422,6 +1477,8 @@ impl Proto {
             pong: None,
             last_rx: now,
             ping_sent: false,
+            casemap: CaseMapping::default(),
+            gap: false,
             end: None,
         };
         p.start();
@@ -1599,6 +1656,16 @@ impl Proto {
             }
             "JOIN" | "PART" | "KICK" | "NICK" => {
                 self.on_membership(&msg);
+                Handled::Emit(msg)
+            }
+            "005" => {
+                for (k, v) in line::isupport(&msg) {
+                    match k {
+                        "CASEMAPPING" => self.casemap = CaseMapping::from_token(v.unwrap_or("")),
+                        "-CASEMAPPING" => self.casemap = CaseMapping::default(),
+                        _ => {}
+                    }
+                }
                 Handled::Emit(msg)
             }
             _ => Handled::Emit(msg),
@@ -1793,11 +1860,15 @@ impl Proto {
     }
 
     fn channel_index(&self, name: &str) -> Option<usize> {
-        self.cfg.channels.iter().position(|c| irc_eq(&c.name, name))
+        let map = self.casemap;
+        self.cfg
+            .channels
+            .iter()
+            .position(|c| map.same(&c.name, name))
     }
 
     fn is_me(&self, nick: Option<&str>) -> bool {
-        nick.is_some_and(|n| irc_eq(n, &self.nick))
+        nick.is_some_and(|n| self.casemap.same(n, &self.nick))
     }
 
     fn on_invite(&mut self, msg: &Message) {
@@ -1890,6 +1961,132 @@ mod tests {
         let mut plain = config.clone();
         plain.transport = Transport::Plaintext;
         assert!(tls_for(&plain, &egress(Route::Direct)).unwrap().is_none());
+    }
+
+    #[test]
+    fn plaintext_names_resolve_locally() {
+        use lodestar_integrations::net::{Socks5Route, SystemResolver};
+        let socks = |dns| {
+            Route::Socks5(Socks5Route {
+                proxy: (std::net::Ipv4Addr::LOCALHOST, 1080).into(),
+                dns,
+                auth: None,
+            })
+        };
+        let egress = |route| {
+            Egress::new(
+                Arc::new(SystemResolver),
+                NetPolicy::download_client(),
+                route,
+                None,
+            )
+        };
+        let plain = |host: &str| {
+            let mut c = Config::new(host, "lode");
+            c.transport = Transport::Plaintext;
+            c
+        };
+        let refused = Err(ConfigError::PlaintextNeedsLocalDns);
+        let by_name = plain("irc.example.test");
+        assert_eq!(
+            tls_for(&by_name, &egress(socks(SocksDns::Proxy))).map(|t| t.is_none()),
+            refused
+        );
+        for ok in [Route::Direct, socks(SocksDns::Local)] {
+            assert!(tls_for(&by_name, &egress(ok)).unwrap().is_none());
+        }
+        for literal in ["192.0.2.7", "[2001:db8::7]"] {
+            let c = plain(literal);
+            assert!(
+                tls_for(&c, &egress(socks(SocksDns::Proxy)))
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let tls = Config::new("irc.example.test", "lode");
+        assert!(
+            tls_for(&tls, &egress(socks(SocksDns::Proxy)))
+                .unwrap()
+                .is_some()
+        );
+        assert!(!ConfigError::PlaintextNeedsLocalDns.to_string().is_empty());
+    }
+
+    /// A message dropped on a full queue is reported, in order, by an
+    /// [`Event::Gap`] before the next message that fits.
+    #[test]
+    fn event_queue_reports_gaps() {
+        let now = Instant::now();
+        let mut p = Proto::new(cfg(|_| {}), true, now);
+        let (events, mut rx) = mpsc::channel(2);
+        let stats = Stats::default();
+        let mut lines = LineBuffer::new();
+        let mut feed = |p: &mut Proto, text: &str| {
+            let raw = format!(":n!u@h PRIVMSG #announce :{text}\r\n");
+            lines.feed(raw.as_bytes(), |f| on_framed(f, p, now, &events, &stats));
+        };
+        let text = |e: Event| match e {
+            Event::Message(m) => m.params[1].clone(),
+            Event::Gap => "gap".to_owned(),
+        };
+        let mut take = || {
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .map(text)
+                .collect::<Vec<_>>()
+        };
+        feed(&mut p, "one");
+        feed(&mut p, "two");
+        feed(&mut p, "three");
+        assert_eq!(take(), ["one", "two"]);
+        // Room again: the gap comes first.
+        feed(&mut p, "four");
+        feed(&mut p, "five");
+        assert_eq!(take(), ["gap", "four"]);
+        feed(&mut p, "six");
+        feed(&mut p, "seven");
+        assert_eq!(take(), ["gap", "six"]);
+        feed(&mut p, "eight");
+        assert_eq!(take(), ["gap", "eight"]);
+        feed(&mut p, "nine");
+        assert_eq!(take(), ["nine"]);
+        assert_eq!(stats.snapshot().events_dropped, 3);
+        // A line that can't be read leaves a gap too.
+        feed(&mut p, "bad\0byte");
+        feed(&mut p, "ten");
+        assert_eq!(take(), ["gap", "ten"]);
+
+        // Room for the gap only: the message after it is dropped too, and
+        // another gap is owed.
+        let mut p = Proto::new(cfg(|_| {}), true, now);
+        let (events, mut rx) = mpsc::channel(1);
+        let stats = Stats::default();
+        let mut feed = |p: &mut Proto, text: &str| {
+            let raw = format!(":n!u@h PRIVMSG #announce :{text}\r\n");
+            lines.feed(raw.as_bytes(), |f| on_framed(f, p, now, &events, &stats));
+        };
+        feed(&mut p, "one");
+        feed(&mut p, "two");
+        assert_eq!(rx.try_recv().map(text).ok().as_deref(), Some("one"));
+        feed(&mut p, "three");
+        assert_eq!(rx.try_recv().map(text).ok().as_deref(), Some("gap"));
+        feed(&mut p, "four");
+        assert_eq!(rx.try_recv().map(text).ok().as_deref(), Some("gap"));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(stats.snapshot().events_dropped, 3);
+    }
+
+    #[test]
+    fn the_client_follows_the_server_case_mapping() {
+        let now = Instant::now();
+        let mut p = Proto::new(cfg(|c| c.channels = vec![Channel::new("#a[1]")]), true, now);
+        p.on_message(msg(":s 001 lode :Welcome"), now);
+        p.on_message(msg(":lode!u@h JOIN #A{1}"), now);
+        assert!(p.joined[0], "RFC 1459 by default");
+        p.on_message(msg(":s 005 lode CASEMAPPING=ascii :are supported"), now);
+        p.on_message(msg(":lode!u@h PART #A{1}"), now);
+        assert!(p.joined[0], "not the same channel under ascii");
+        p.on_message(msg(":LODE!u@h PART #A[1]"), now);
+        assert!(!p.joined[0]);
     }
 
     fn cfg(f: impl FnOnce(&mut Config)) -> Arc<Config> {

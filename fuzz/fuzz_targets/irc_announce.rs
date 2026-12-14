@@ -33,6 +33,7 @@ name = Fixed
 network = irc.example.net
 channel = #announce
 announcer = Announcer
+announcer-host-check = off
 pattern = ^New: (?P<name>.+?) \\[(?P<category>[^\\]]*)\\] (?P<size>\\S+ ?\\S*) id=(?P<id>\\S+)$
 pattern = (?P<name>.*?)(?: id=(?P<id>\\S*))?$
 torrent-url = https://example.net/dl/{id}/{passkey}/{name}
@@ -42,7 +43,7 @@ fn clean(s: &str) -> bool {
     !s.chars().any(|c| c.is_control() || is_format_char(c))
 }
 
-fn read(m: &Matcher, msg: &Message) {
+fn read(m: &mut Matcher, msg: &Message) {
     let Outcome::Announce(a) = m.read(msg) else {
         return;
     };
@@ -100,11 +101,11 @@ fuzz_target!(|data: &[u8]| {
         let c = clean_text(p);
         assert!(c.len() <= p.len() && clean(&c));
     }
-    let fixed = Matcher::new(vec![Definition::parse(FIXED).expect("fixed definition")])
+    let mut fixed = Matcher::new(vec![Definition::parse(FIXED).expect("fixed definition")])
         .expect("one definition");
-    read(&fixed, &msg);
+    read(&mut fixed, &msg);
     if let Some(d) = fuzzed {
-        read(&Matcher::new(vec![d]).expect("one definition"), &msg);
+        read(&mut Matcher::new(vec![d]).expect("one definition"), &msg);
     }
     let _ = line::irc_eq("#announce", msg.param(0).unwrap_or(""));
 });

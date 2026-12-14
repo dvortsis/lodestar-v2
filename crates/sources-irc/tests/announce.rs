@@ -19,10 +19,16 @@ channel = #announce
 channel = #Announce-2
 announcer = Announcer
 announcer = Backup[bot]
+announcer-host = h
 pattern = ^New: (?P<name>.+?) \\[(?P<category>[^\\]]+)\\] (?P<size>[0-9.,]+ ?[KMGT]i?B) id=(?P<id>[0-9]+)$
 pattern = ^Fresh (?P<name>\\S+) id=(?P<id>[0-9]+)$
 torrent-url = https://example.net/dl/{id}/{passkey}/{name}.torrent
 ";
+
+/// [`DEF`] without its `announcer-host` line.
+fn no_host() -> String {
+    DEF.replace("announcer-host = h\n", "")
+}
 
 fn def() -> Definition {
     Definition::parse(DEF).expect("valid definition")
@@ -34,7 +40,7 @@ fn msg(raw: &str) -> Message {
         .expect("not empty")
 }
 
-fn announce(m: &Matcher, raw: &str) -> Announce {
+fn announce(m: &mut Matcher, raw: &str) -> Announce {
     match m.read(&msg(raw)) {
         Outcome::Announce(a) => a,
         other => panic!("not an announce: {other:?}"),
@@ -51,10 +57,10 @@ fn the_template_parses_and_matches() {
     assert_eq!(d.id(), "example-tracker");
     assert_eq!(d.network(), "irc.example-tracker.test");
     assert!(d.needs_passkey());
-    let m = Matcher::new(vec![d]).unwrap();
+    let mut m = Matcher::new(vec![d]).unwrap();
     let a = announce(
-        &m,
-        ":ExampleBot!bot@services PRIVMSG #example-announce :New Torrent: Some.Show.S01E02.1080p.WEB.h264-GRP Category: TV/HD Size: 1.37 GiB - https://example-tracker.test/torrents/12345",
+        &mut m,
+        ":ExampleBot!bot@services.example-tracker.test PRIVMSG #example-announce :New Torrent: Some.Show.S01E02.1080p.WEB.h264-GRP Category: TV/HD Size: 1.37 GiB - https://example-tracker.test/torrents/12345",
     );
     assert_eq!(a.name, "Some.Show.S01E02.1080p.WEB.h264-GRP");
     assert_eq!(a.category.as_deref(), Some("TV/HD"));
@@ -64,9 +70,9 @@ fn the_template_parses_and_matches() {
 
 #[test]
 fn reads_an_announce() {
-    let m = matcher();
+    let mut m = matcher();
     let a = announce(
-        &m,
+        &mut m,
         ":Announcer!a@h PRIVMSG #announce :New: Film.2024.2160p.UHD.BluRay-GRP [Movies/UHD] 61.2 GiB id=987",
     );
     assert_eq!(
@@ -81,7 +87,7 @@ fn reads_an_announce() {
     );
     // The second pattern; channel and nick under RFC 1459 case mapping.
     let a = announce(
-        &m,
+        &mut m,
         ":BACKUP{BOT}!b@h NOTICE #announce-2 :Fresh Some.Album-2024-GRP id=5",
     );
     assert_eq!(a.name, "Some.Album-2024-GRP");
@@ -91,7 +97,7 @@ fn reads_an_announce() {
 
 #[test]
 fn ignores_what_is_not_an_announce() {
-    let m = matcher();
+    let mut m = matcher();
     let ignored = [
         // Another nick, another channel, a private message, another
         // command, a server notice, CTCP.
@@ -116,11 +122,11 @@ fn ignores_what_is_not_an_announce() {
 
 #[test]
 fn cleans_server_text_before_matching() {
-    let m = matcher();
+    let mut m = matcher();
     // Colours, bold and a reset around the fields, a zero-width space
     // and a right-to-left override inside the name, and a bell.
     let a = announce(
-        &m,
+        &mut m,
         ":Announcer!a@h PRIVMSG #announce :\u{2}New:\u{f} \u{3}04Bad\u{200b}.Name\u{202e}.GRP\u{3} [\u{3}12TV\u{3}] 700 MB id=\u{2}42\u{2}\u{7}",
     );
     assert_eq!(a.name, "Bad.Name.GRP");
@@ -145,7 +151,7 @@ fn a_url_in_a_capture_is_refused() {
         "pattern = ^Fresh (?P<name>\\S+) id=(?P<id>[0-9]+)$",
         "pattern = ^Fresh (?P<name>\\S+) id=(?P<id>[0-9]+)$\npattern = ^Link (?P<name>.+) (?P<id>[0-9]+)$",
     );
-    let m = Matcher::new(vec![Definition::parse(&text).unwrap()]).unwrap();
+    let mut m = Matcher::new(vec![Definition::parse(&text).unwrap()]).unwrap();
     assert_eq!(
         m.read(&msg(
             ":Announcer!a@h PRIVMSG #announce :Link https://example.net/dl?passkey=abc 7"
@@ -165,10 +171,11 @@ name = Optional
 network = irc.example.net
 channel = #a
 announcer = Bot
+announcer-host = h
 pattern = ^(?P<name>\\S+)(?: id=(?P<id>[0-9]+))?$
 torrent-url = https://example.net/{id}
 ";
-    let m = Matcher::new(vec![Definition::parse(text).unwrap()]).unwrap();
+    let mut m = Matcher::new(vec![Definition::parse(text).unwrap()]).unwrap();
     assert_eq!(
         m.read(&msg(":Bot!b@h PRIVMSG #a :Name.Only")),
         Outcome::Rejected(Reject::TorrentId)
@@ -180,14 +187,14 @@ torrent-url = https://example.net/{id}
     // An id with characters a URL path can't take as they are is refused
     // too, rather than escaped into a different id.
     let text = text.replace("[0-9]+", "\\S+");
-    let m = Matcher::new(vec![Definition::parse(&text).unwrap()]).unwrap();
+    let mut m = Matcher::new(vec![Definition::parse(&text).unwrap()]).unwrap();
     assert_eq!(
         m.read(&msg(":Bot!b@h PRIVMSG #a :Name id=../../x")),
         Outcome::Rejected(Reject::TorrentId)
     );
     // Without a template, an announce needs no id.
     let text = text.replace("torrent-url = https://example.net/{id}\n", "");
-    let m = Matcher::new(vec![Definition::parse(&text).unwrap()]).unwrap();
+    let mut m = Matcher::new(vec![Definition::parse(&text).unwrap()]).unwrap();
     assert!(matches!(
         m.read(&msg(":Bot!b@h PRIVMSG #a :Name.Only")),
         Outcome::Announce(Announce {
@@ -200,7 +207,7 @@ torrent-url = https://example.net/{id}
 #[test]
 fn names_are_bounded() {
     let text = DEF.replace("(?P<name>\\S+)", "(?P<name>.*)");
-    let m = Matcher::new(vec![Definition::parse(&text).unwrap()]).unwrap();
+    let mut m = Matcher::new(vec![Definition::parse(&text).unwrap()]).unwrap();
     assert_eq!(
         m.read(&msg(":Announcer!a@h PRIVMSG #announce :Fresh    id=1")),
         Outcome::Rejected(Reject::Name),
@@ -235,9 +242,9 @@ fn names_are_bounded() {
 #[test]
 fn the_torrent_url_carries_the_passkey_only_when_asked() {
     let d = def();
-    let m = Matcher::new(vec![d.clone()]).unwrap();
+    let mut m = Matcher::new(vec![d.clone()]).unwrap();
     let a = announce(
-        &m,
+        &mut m,
         ":Announcer!a@h PRIVMSG #announce :New: Odd Name/With?Chars&More [TV] 1 GB id=77",
     );
     let key = Secret::new("s3cr3t/key+");
@@ -524,11 +531,11 @@ fn matcher_limits() {
         Matcher::new(defs).unwrap_err(),
         MatcherError::TooManyPatterns
     );
-    let m = Matcher::new(vec![with_id("a"), with_id("b")]).unwrap();
+    let mut m = Matcher::new(vec![with_id("a"), with_id("b")]).unwrap();
     assert_eq!(m.definitions().len(), 2);
     assert_eq!(m.definition("b").unwrap().id(), "b");
     // The first definition for a channel and announcer decides.
-    let a = announce(&m, ":Announcer!a@h PRIVMSG #announce :Fresh X id=1");
+    let a = announce(&mut m, ":Announcer!a@h PRIVMSG #announce :Fresh X id=1");
     assert_eq!(a.definition, "a");
 }
 
@@ -554,7 +561,7 @@ proptest! {
         size in "[0-9.,]{1,12} ?(B|KB|MB|GB|GiB|TiB|tb)?",
     ) {
         let d = Definition::parse(&DEF.replace("(?P<name>\\S+)", "(?P<name>.*)")).unwrap();
-        let m = Matcher::new(vec![d]).unwrap();
+        let mut m = Matcher::new(vec![d]).unwrap();
         for body in [format!("Fresh {text} id=1"), format!("New: {text} [{text}] {size} id=2"), text.clone()] {
             let raw = format!(":Announcer!a@h PRIVMSG #announce :{body}");
             let Ok(Some(message)) = line::parse(raw.as_bytes()) else { continue };
@@ -580,17 +587,17 @@ proptest! {
 #[test]
 fn dot_segments_never_reach_the_url() {
     let d = def();
-    let m = Matcher::new(vec![d.clone()]).unwrap();
+    let mut m = Matcher::new(vec![d.clone()]).unwrap();
     let key = Secret::new("k");
     // A name of dots would climb the path in `/{name}`.
     let text = DEF.replace("/{name}.torrent", "/{name}");
     let d2 = Definition::parse(&text).unwrap();
-    let a = announce(&m, ":Announcer!a@h PRIVMSG #announce :Fresh .. id=5");
+    let a = announce(&mut m, ":Announcer!a@h PRIVMSG #announce :Fresh .. id=5");
     assert_eq!(a.name, "..");
     assert!(d2.torrent_url(&a, Some(&key)).is_none());
     // An id of dots isn't an id.
     let text = DEF.replace("id=(?P<id>[0-9]+)", "id=(?P<id>[0-9.]+)");
-    let m = Matcher::new(vec![Definition::parse(&text).unwrap()]).unwrap();
+    let mut m = Matcher::new(vec![Definition::parse(&text).unwrap()]).unwrap();
     for id in [".", ".."] {
         assert_eq!(
             m.read(&msg(&format!(
@@ -600,7 +607,7 @@ fn dot_segments_never_reach_the_url() {
             "{id}"
         );
     }
-    let a = announce(&m, ":Announcer!a@h PRIVMSG #announce :Fresh x id=1.2");
+    let a = announce(&mut m, ":Announcer!a@h PRIVMSG #announce :Fresh x id=1.2");
     assert_eq!(a.torrent_id.as_deref(), Some("1.2"));
 }
 
@@ -608,7 +615,7 @@ fn dot_segments_never_reach_the_url() {
 fn an_overlong_name_is_refused() {
     // No parsed line is long enough; a hand-built message is.
     let text = DEF.replace("(?P<name>\\S+)", "(?P<name>.*)");
-    let m = Matcher::new(vec![Definition::parse(&text).unwrap()]).unwrap();
+    let mut m = Matcher::new(vec![Definition::parse(&text).unwrap()]).unwrap();
     let m2 = Message {
         tags: Vec::new(),
         source: Some("Announcer!a@h".into()),
@@ -631,11 +638,13 @@ fn an_overlong_name_is_refused() {
 
 #[test]
 fn announcer_hosts_narrow_who_counts() {
-    let text =
-        format!("{DEF}announcer-host = services.example.net\nannouncer-host = user/announcer\n");
+    let text = format!(
+        "{}announcer-host = services.example.net\nannouncer-host = user/announcer\n",
+        no_host()
+    );
     let d = Definition::parse(&text).unwrap();
     assert_eq!(d.announcer_hosts().len(), 2);
-    let m = Matcher::new(vec![d]).unwrap();
+    let mut m = Matcher::new(vec![d]).unwrap();
     let line = |src: &str| format!(":{src} PRIVMSG #announce :Fresh x id=1");
     for ok in [
         "Announcer!a@services.example.net",
@@ -654,13 +663,8 @@ fn announcer_hosts_narrow_who_counts() {
     ] {
         assert_eq!(m.read(&msg(&line(no))), Outcome::Ignored, "{no}");
     }
-    // Without hosts, any host will do.
-    assert!(matches!(
-        matcher().read(&msg(&line("Announcer!a@anywhere"))),
-        Outcome::Announce(_)
-    ));
     // Capped like announcers, repeats counted once.
-    let mut text = String::from(DEF);
+    let mut text = no_host();
     for i in 0..8 {
         text.push_str(&format!("announcer-host = h{i}\nannouncer-host = H{i}\n"));
     }
@@ -706,4 +710,371 @@ fn size_polish() {
     assert_eq!(parse_size("\u{a0}2 KB\u{a0}"), Some(2000));
     // Fraction digits past the ninth still count.
     assert_eq!(parse_size("0.0000000015 TB"), Some(1500));
+}
+
+#[test]
+fn announcer_identity_is_required() {
+    // No host and no explicit opt-out: refused, with an error that says
+    // what to add.
+    let e = Definition::parse(&no_host()).unwrap_err();
+    assert_eq!(e, DefinitionError::NoAnnouncerHost);
+    assert!(e.to_string().contains("announcer-host-check = off"));
+    // Turned off explicitly: accepted, and any host counts.
+    let off = format!("{}announcer-host-check = off\n", no_host());
+    let d = Definition::parse(&off).unwrap();
+    assert!(!d.announcer_host_check());
+    assert!(d.announcer_hosts().is_empty());
+    let mut m = Matcher::new(vec![d]).unwrap();
+    assert!(matches!(
+        m.read(&msg(
+            ":Announcer!a@anywhere PRIVMSG #announce :Fresh x id=1"
+        )),
+        Outcome::Announce(_)
+    ));
+    // Off with hosts named is contradictory; `required` is the default.
+    assert_eq!(
+        Definition::parse(&format!("{DEF}announcer-host-check = off\n")).unwrap_err(),
+        DefinitionError::Invalid("announcer-host-check")
+    );
+    let required = format!("{DEF}announcer-host-check = required\n");
+    assert!(Definition::parse(&required).unwrap().announcer_host_check());
+    assert!(def().announcer_host_check());
+    for bad in [
+        "announcer-host-check = maybe\n",
+        "announcer-host-check = Off\n",
+    ] {
+        assert_eq!(
+            Definition::parse(&format!("{DEF}{bad}")).unwrap_err(),
+            DefinitionError::Invalid("announcer-host-check"),
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        Definition::parse(&format!(
+            "{DEF}announcer-host-check = required\nannouncer-host-check = required\n"
+        ))
+        .unwrap_err(),
+        DefinitionError::Repeated("announcer-host-check")
+    );
+    // With the check on, a source without a host, or with another host,
+    // isn't the announcer.
+    let mut m = matcher();
+    for raw in [
+        ":Announcer PRIVMSG #announce :Fresh x id=1",
+        ":Announcer!a PRIVMSG #announce :Fresh x id=1",
+        ":Announcer!a@other PRIVMSG #announce :Fresh x id=1",
+    ] {
+        assert_eq!(m.read(&msg(raw)), Outcome::Ignored, "{raw}");
+    }
+    // The template names a host.
+    let t = Definition::parse(TEMPLATE).unwrap();
+    assert!(t.announcer_host_check());
+    assert!(!t.announcer_hosts().is_empty());
+}
+
+#[test]
+fn the_matcher_follows_the_server_case_mapping() {
+    let line = ":BACKUP{BOT}!b@h PRIVMSG #announce-2 :Fresh x id=1";
+    // RFC 1459 until the server says otherwise.
+    let mut m = matcher();
+    assert!(matches!(m.read(&msg(line)), Outcome::Announce(_)));
+    m.read(&msg(":s 005 lode CASEMAPPING=ascii :are supported"));
+    assert_eq!(m.read(&msg(line)), Outcome::Ignored);
+    // Plain letter case still folds under ascii.
+    assert!(matches!(
+        m.read(&msg(":BACKUP[BOT]!b@h PRIVMSG #ANNOUNCE-2 :Fresh x id=1")),
+        Outcome::Announce(_)
+    ));
+    // An unknown mapping folds the least; a new registration resets.
+    m.read(&msg(":s 005 lode CASEMAPPING=rfc7613 :are supported"));
+    assert_eq!(m.read(&msg(line)), Outcome::Ignored);
+    m.read(&msg(":s 001 lode :Welcome"));
+    assert!(matches!(m.read(&msg(line)), Outcome::Announce(_)));
+    m.read(&msg(
+        ":s 005 lode CASEMAPPING=strict-rfc1459 :are supported",
+    ));
+    assert!(matches!(m.read(&msg(line)), Outcome::Announce(_)));
+}
+
+fn with_status(status: &str) -> Matcher {
+    let text = format!("{DEF}announcer-status = {status}\n");
+    Matcher::new(vec![Definition::parse(&text).unwrap()]).unwrap()
+}
+
+fn counts(m: &mut Matcher, nick: &str, chan: &str) -> bool {
+    let raw = format!(":{nick}!a@h PRIVMSG {chan} :Fresh x id=1");
+    matches!(m.read(&msg(&raw)), Outcome::Announce(_))
+}
+
+#[test]
+fn channel_status_is_required_when_asked() {
+    use lodestar_sources_irc::{Event, Status};
+    assert_eq!(def().announcer_status(), Status::Any);
+    for (v, want) in [
+        ("any", Status::Any),
+        ("voice", Status::Voice),
+        ("op", Status::Op),
+    ] {
+        let text = format!("{DEF}announcer-status = {v}\n");
+        assert_eq!(Definition::parse(&text).unwrap().announcer_status(), want);
+    }
+    assert_eq!(
+        Definition::parse(&format!("{DEF}announcer-status = halfop\n")).unwrap_err(),
+        DefinitionError::Invalid("announcer-status")
+    );
+
+    // Without a status, nothing is needed.
+    let mut m = matcher();
+    assert!(counts(&mut m, "Announcer", "#announce"));
+
+    let mut m = with_status("voice");
+    assert!(!counts(&mut m, "Announcer", "#announce"), "no status yet");
+    // NAMES gives the status, per channel.
+    m.read(&msg(":s 353 lode = #announce :lode +Announcer @Other"));
+    m.read(&msg(":s 366 lode #announce :End of /NAMES list."));
+    assert!(counts(&mut m, "Announcer", "#announce"));
+    assert!(!counts(&mut m, "Announcer", "#announce-2"));
+    // Taking voice away, leaving, being kicked or quitting ends it.
+    for gone in [
+        ":op!o@h MODE #announce -v Announcer",
+        ":Announcer!a@h PART #announce :bye",
+        ":op!o@h KICK #announce Announcer :bye",
+        ":Announcer!a@h QUIT :bye",
+        ":Announcer!a@h NICK Elsewhere",
+        ":Other!a@h NICK Announcer",
+        ":Announcer!a@h JOIN #announce",
+        ":s 001 lode :Welcome",
+    ] {
+        m.read(&msg(":op!o@h MODE #announce +v Announcer"));
+        assert!(counts(&mut m, "Announcer", "#announce"), "{gone}");
+        m.read(&msg(gone));
+        assert!(!counts(&mut m, "Announcer", "#announce"), "{gone}");
+    }
+    // A gap in the events forgets every status.
+    m.read(&msg(":op!o@h MODE #announce +v Announcer"));
+    assert_eq!(m.read_event(&Event::Gap), Outcome::Ignored);
+    assert!(!counts(&mut m, "Announcer", "#announce"));
+    // A fresh NAMES reply replaces what was known for the channel.
+    m.read(&msg(":op!o@h MODE #announce +v Announcer"));
+    m.read(&msg(":s 353 lode = #announce :lode Announcer"));
+    m.read(&msg(":s 366 lode #announce :End"));
+    assert!(!counts(&mut m, "Announcer", "#announce"));
+    // Arguments of other modes are skipped by kind; an unknown letter
+    // forgets the channel.
+    m.read(&msg(":op!o@h MODE #announce +kblv key *!*@x 10 Announcer"));
+    assert!(counts(&mut m, "Announcer", "#announce"));
+    m.read(&msg(":op!o@h MODE #announce -l+Z Announcer"));
+    assert!(!counts(&mut m, "Announcer", "#announce"));
+    m.read(&msg(":op!o@h MODE #announce +v Announcer"));
+    m.read(&msg(":op!o@h MODE #announce +o"));
+    assert!(
+        !counts(&mut m, "Announcer", "#announce"),
+        "missing argument"
+    );
+    // A status above voice counts; the server's PREFIX ranks them.
+    m.read(&msg(":op!o@h MODE #announce +o Announcer"));
+    assert!(counts(&mut m, "Announcer", "#announce"));
+    m.read(&msg(
+        ":s 005 lode PREFIX=(qaohv)~&@%+ CHANMODES=beI,k,l,imnst :ok",
+    ));
+    assert!(
+        !counts(&mut m, "Announcer", "#announce"),
+        "a new PREFIX resets"
+    );
+    m.read(&msg(":s 353 lode = #announce :%Announcer!a@h"));
+    assert!(
+        counts(&mut m, "Announcer", "#announce"),
+        "half-op is above voice"
+    );
+    let mut m = with_status("op");
+    m.read(&msg(":s 005 lode PREFIX=(qaohv)~&@%+ :ok"));
+    m.read(&msg(":s 353 lode = #announce :%Announcer"));
+    assert!(
+        !counts(&mut m, "Announcer", "#announce"),
+        "half-op is below op"
+    );
+    m.read(&msg(":op!o@h MODE #announce +q Announcer"));
+    assert!(counts(&mut m, "Announcer", "#announce"));
+    // A malformed PREFIX follows no status at all.
+    m.read(&msg(":s 005 lode PREFIX=(ov)@ :ok"));
+    m.read(&msg(":s 353 lode = #announce :@Announcer"));
+    assert!(!counts(&mut m, "Announcer", "#announce"));
+    // The host check applies too.
+    let mut m = with_status("voice");
+    m.read(&msg(":s 353 lode = #announce :+Announcer"));
+    assert_eq!(
+        m.read(&msg(":Announcer!a@other PRIVMSG #announce :Fresh x id=1")),
+        Outcome::Ignored
+    );
+}
+
+#[test]
+fn long_mode_lines_are_read_in_full() {
+    let mut m = with_status("voice");
+    m.read(&msg(":op!o@h MODE #announce +v Announcer"));
+    assert!(counts(&mut m, "Announcer", "#announce"));
+    // Thirteen arguments fill the parameters; the rest share the last.
+    m.read(&msg(
+        ":op!o@h MODE #announce -vvvvvvvvvvvvvv a b c d e f g h i j k l m Announcer",
+    ));
+    assert!(!counts(&mut m, "Announcer", "#announce"));
+    m.read(&msg(
+        ":op!o@h MODE #announce +vvvvvvvvvvvvvv a b c d e f g h i j k l m Announcer",
+    ));
+    assert!(counts(&mut m, "Announcer", "#announce"));
+    // A mode that needs an argument and has none forgets the channel.
+    m.read(&msg(":op!o@h MODE #announce +b"));
+    assert!(!counts(&mut m, "Announcer", "#announce"));
+    m.read(&msg(":op!o@h MODE #announce +v Announcer"));
+    m.read(&msg(":op!o@h MODE #announce +l"));
+    assert!(!counts(&mut m, "Announcer", "#announce"));
+    // `-l` takes no argument.
+    m.read(&msg(":op!o@h MODE #announce -l+v Announcer"));
+    assert!(counts(&mut m, "Announcer", "#announce"));
+}
+
+#[test]
+fn channel_status_follows_names_and_the_client_itself() {
+    // A NAMES reply over several lines keeps every line.
+    let mut m = with_status("voice");
+    m.read(&msg(":s 001 lode :Welcome"));
+    m.read(&msg(":s 353 lode = #announce :+Announcer Other"));
+    m.read(&msg(":s 353 lode = #announce :+Backup[bot] Third"));
+    m.read(&msg(":s 366 lode #announce :End"));
+    assert!(counts(&mut m, "Announcer", "#announce"));
+    assert!(counts(&mut m, "Backup[bot]", "#announce"));
+    // A new case mapping forgets what was learnt under the old one.
+    m.read(&msg(":s 005 lode CASEMAPPING=ascii :ok"));
+    assert!(!counts(&mut m, "Backup[bot]", "#announce"));
+    assert!(!counts(&mut m, "Announcer", "#announce"));
+    // The client's own part, kick or join starts the channel afresh.
+    for own in [
+        ":lode!u@h PART #announce",
+        ":op!o@h KICK #announce lode :bye",
+        ":lode!u@h JOIN #announce",
+    ] {
+        m.read(&msg(":op!o@h MODE #announce +v Announcer"));
+        assert!(counts(&mut m, "Announcer", "#announce"), "{own}");
+        m.read(&msg(own));
+        assert!(!counts(&mut m, "Announcer", "#announce"), "{own}");
+    }
+    // Under its new nick too.
+    m.read(&msg(":lode!u@h NICK lode2"));
+    m.read(&msg(":op!o@h MODE #announce +v Announcer"));
+    m.read(&msg(":lode2!u@h PART #announce"));
+    assert!(!counts(&mut m, "Announcer", "#announce"));
+    // A server with no voice status can't satisfy `voice`.
+    let mut m = with_status("voice");
+    m.read(&msg(":s 005 lode PREFIX=(o)@ :ok"));
+    m.read(&msg(":s 353 lode = #announce :+Announcer"));
+    assert!(!counts(&mut m, "Announcer", "#announce"));
+    m.read(&msg(":s 353 lode = #announce :@Announcer"));
+    assert!(
+        !counts(&mut m, "Announcer", "#announce"),
+        "nothing ranks against voice"
+    );
+}
+
+/// One server line for [`status_matches_a_model`], and its effect on the
+/// announcer's (operator, voice) statuses.
+#[derive(Debug, Clone)]
+enum Step {
+    Mode(bool, char, &'static str),
+    Names(&'static str, &'static str),
+    EndNames,
+    Join(&'static str),
+    Part(&'static str),
+    Quit(&'static str),
+    Nick(&'static str, &'static str),
+    Ban(bool),
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    let nick = prop::sample::select(vec!["Announcer", "ANNOUNCER", "Other", "lode"]);
+    let sym = prop::sample::select(vec!["", "+", "@", "@+"]);
+    prop_oneof![
+        (
+            any::<bool>(),
+            prop::sample::select(vec!['o', 'v']),
+            nick.clone()
+        )
+            .prop_map(|(a, c, n)| Step::Mode(a, c, n)),
+        (sym, nick.clone()).prop_map(|(s, n)| Step::Names(s, n)),
+        Just(Step::EndNames),
+        nick.clone().prop_map(Step::Join),
+        nick.clone().prop_map(Step::Part),
+        nick.clone().prop_map(Step::Quit),
+        (nick.clone(), nick).prop_map(|(a, b)| Step::Nick(a, b)),
+        any::<bool>().prop_map(Step::Ban),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// The status the matcher follows agrees, after every line, with a
+    /// plain model of what the server said.
+    #[test]
+    fn status_matches_a_model(steps in proptest::collection::vec(step(), 0..32)) {
+        let mut m = with_status("voice");
+        m.read(&msg(":s 001 lode :Welcome"));
+        let is_ann = |n: &str| n.eq_ignore_ascii_case("announcer");
+        let (mut op, mut voice, mut names_open) = (false, false, false);
+        for s in &steps {
+            let raw = match *s {
+                Step::Mode(add, c, n) => {
+                    if is_ann(n) {
+                        if c == 'o' { op = add } else { voice = add }
+                    }
+                    format!(":x!o@h MODE #announce {}{c} {n}", if add { '+' } else { '-' })
+                }
+                Step::Names(sym, n) => {
+                    if !names_open {
+                        op = false;
+                        voice = false;
+                        names_open = true;
+                    }
+                    if is_ann(n) {
+                        op = sym.contains('@');
+                        voice = sym.contains('+');
+                    }
+                    format!(":s 353 lode = #announce :{sym}{n}")
+                }
+                Step::EndNames => {
+                    names_open = false;
+                    ":s 366 lode #announce :End".to_owned()
+                }
+                Step::Join(n) | Step::Part(n) | Step::Quit(n) => {
+                    if n == "lode" && matches!(s, Step::Quit(_)) {
+                        continue;
+                    }
+                    if is_ann(n) || n == "lode" {
+                        op = false;
+                        voice = false;
+                    }
+                    let cmd = match s {
+                        Step::Join(_) => "JOIN #announce",
+                        Step::Part(_) => "PART #announce",
+                        _ => "QUIT :x",
+                    };
+                    format!(":{n}!u@h {cmd}")
+                }
+                Step::Nick(a, b) => {
+                    if a == "lode" || b == "lode" {
+                        continue;
+                    }
+                    if is_ann(a) || is_ann(b) {
+                        op = false;
+                        voice = false;
+                    }
+                    format!(":{a}!u@h NICK {b}")
+                }
+                Step::Ban(add) => {
+                    format!(":x!o@h MODE #announce {}b *!*@x", if add { '+' } else { '-' })
+                }
+            };
+            prop_assert_eq!(m.read(&msg(&raw)), Outcome::Ignored);
+            prop_assert_eq!(counts(&mut m, "Announcer", "#announce"), op || voice, "{:?}", steps);
+        }
+    }
 }
