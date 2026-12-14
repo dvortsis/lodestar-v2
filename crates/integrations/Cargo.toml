@@ -17,6 +17,8 @@ lettre = { version = "=0.11.26", default-features = false, features = ["builder"
 # XML-RPC answers from rTorrent (X-clients, §16): the reader only, no serde,
 # no encodings; DTDs and entities are refused by the adapter.
 lodestar-log.workspace = true
+# The crawl's interface check, shared by the interface route (`net`).
+lodestar-network-policy.workspace = true
 quick-xml = { version = "=0.42.0", default-features = false }
 # rustls on ring, as tracker-scrape and the subscriptions fetcher use it
 # (§16): aws-lc, reqwest's default provider, is a C/CMake build.

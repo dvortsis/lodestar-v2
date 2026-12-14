@@ -1925,6 +1925,7 @@ dependencies = [
  "getrandom 0.3.4",
  "lettre",
  "lodestar-log",
+ "lodestar-network-policy",
  "proptest",
  "quick-xml",
  "reqwest",

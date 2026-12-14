@@ -46,6 +46,7 @@ use lodestar_integrations::net::{
     Socks5Route, SocksAuth, SystemResolver, TcpRouteError,
 };
 use lodestar_network_policy::host_model::{HostModel, IpInterface};
+use lodestar_network_policy::iface::{self, Down, Interface, Link};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
@@ -508,6 +509,8 @@ pub struct EgressFactory {
     roots: Roots,
     /// Where a bind address's probe reads Windows' IP interface table.
     host_model: HostModelRead,
+    /// How an interface's probe reads its link.
+    link_check: LinkCheck,
 }
 
 impl fmt::Debug for EgressFactory {
@@ -534,6 +537,7 @@ impl EgressFactory {
             timeout: DEFAULT_TIMEOUT,
             roots: Roots::Platform,
             host_model: read_host_model,
+            link_check: iface::check,
         }
     }
 
@@ -549,6 +553,13 @@ impl EgressFactory {
     #[cfg(all(test, windows))]
     fn with_host_model(mut self, read: HostModelRead) -> EgressFactory {
         self.host_model = read;
+        self
+    }
+
+    /// How an interface's probe reads its link: tests give a fixed one.
+    #[cfg(all(test, target_os = "linux"))]
+    fn with_link_check(mut self, check: LinkCheck) -> EgressFactory {
+        self.link_check = check;
         self
     }
 
@@ -584,7 +595,10 @@ impl EgressFactory {
                 ip: *ip,
                 host_model: self.host_model,
             },
-            Egress::Interface(name) => Probe::Interface(name.clone()),
+            Egress::Interface(name) => Probe::Interface {
+                name: name.clone(),
+                link_check: self.link_check,
+            },
             Egress::Socks5 { proxy, .. } => Probe::Socks(*proxy),
         };
         let policy = endpoints.policy;
@@ -758,7 +772,11 @@ enum Probe {
         ip: IpAddr,
         host_model: HostModelRead,
     },
-    Interface(String),
+    /// An interface, and how its probe reads the link.
+    Interface {
+        name: String,
+        link_check: LinkCheck,
+    },
     Socks(SocketAddr),
 }
 
@@ -780,7 +798,7 @@ impl RouteProbe for Probe {
                     let _ = host_model;
                     Ok(())
                 }
-                Probe::Interface(name) => interface_up(name),
+                Probe::Interface { name, link_check } => interface_up(name, *link_check),
                 Probe::Socks(proxy) => {
                     match tokio::time::timeout(PROBE_TIMEOUT, tokio::net::TcpStream::connect(proxy))
                         .await
@@ -797,46 +815,37 @@ impl RouteProbe for Probe {
         match self {
             Probe::Direct => None,
             Probe::Socks(_) => Some(SOCKS_PROBE_TTL),
-            Probe::Bind { .. } | Probe::Interface(_) => Some(Duration::ZERO),
+            Probe::Bind { .. } | Probe::Interface { .. } => Some(Duration::ZERO),
         }
     }
 }
 
-/// Whether the interface exists and its link is usable: administratively
-/// up (`IFF_UP` in `/sys/class/net/<name>/flags`), an operational state
-/// that isn't down (`operstate`; tunnels report `unknown`), and a carrier
-/// where the kernel reports one. A WireGuard tunnel with no live peer still
-/// reads up: the kernel can't tell. The name is checked first, so it's one
-/// path segment.
+/// Reads an interface's link at call time: [`iface::check`] (tests give a fixed
+/// link).
+type LinkCheck = fn(&Interface) -> Result<Link, Down>;
+
+/// Whether the interface is usable, by the crawl interface's own check
+/// ([`iface::check`]): it exists, its link is up (`IFF_UP`, an
+/// operational state that isn't down, a carrier where the kernel reports
+/// one), and it has a usable address. An interface with no usable
+/// address reads down, as the crawl's interface does. A WireGuard tunnel
+/// with no live peer still reads up: the kernel can't tell. The name is
+/// checked first, so it's one path segment.
 #[cfg(target_os = "linux")]
-fn interface_up(name: &str) -> Result<(), DownReason> {
+fn interface_up(name: &str, link_check: LinkCheck) -> Result<(), DownReason> {
     net::check_interface_name(name).map_err(|_| DownReason::InvalidInterface)?;
-    let flags = std::fs::read_to_string(format!("/sys/class/net/{name}/flags"))
-        .map_err(|_| DownReason::InterfaceMissing)?;
-    let flags = u32::from_str_radix(flags.trim().trim_start_matches("0x"), 16)
-        .map_err(|_| DownReason::InterfaceMissing)?;
-    const IFF_UP: u32 = 0x1;
-    if flags & IFF_UP == 0 {
-        return Err(DownReason::InterfaceDown);
-    }
-    let read = |file: &str| std::fs::read_to_string(format!("/sys/class/net/{name}/{file}"));
-    let oper = read("operstate").map_err(|_| DownReason::InterfaceMissing)?;
-    if matches!(
-        oper.trim(),
-        "down" | "lowerlayerdown" | "notpresent" | "dormant"
-    ) {
-        return Err(DownReason::InterfaceDown);
-    }
-    // `carrier` can't be read while the interface is down; it's 0 when the
-    // link has no carrier.
-    if read("carrier").is_ok_and(|c| c.trim() == "0") {
-        return Err(DownReason::InterfaceDown);
-    }
-    Ok(())
+    let iface = Interface::parse(name).map_err(|_| DownReason::InvalidInterface)?;
+    link_check(&iface).map(drop).map_err(|why| match why {
+        Down::Missing => DownReason::InterfaceMissing,
+        Down::Unsupported => DownReason::Unsupported,
+        Down::Down | Down::NoAddress | Down::BindFailed | Down::HostModel(_) => {
+            DownReason::InterfaceDown
+        }
+    })
 }
 
 #[cfg(not(target_os = "linux"))]
-fn interface_up(_: &str) -> Result<(), DownReason> {
+fn interface_up(_: &str, _: LinkCheck) -> Result<(), DownReason> {
     Err(DownReason::Unsupported)
 }
 

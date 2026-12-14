@@ -539,6 +539,68 @@ async fn a_bind_address_egress_is_refused_off_windows() {
     assert_eq!(server.conns(), 0);
 }
 
+// ---------------------------------------------------------------- interface
+
+/// A link with one usable IPv4 address.
+fn v4_link(_: &Interface) -> Result<Link, Down> {
+    Ok(Link {
+        index: Some(7),
+        addrs: vec!["10.8.0.2".parse().unwrap()],
+    })
+}
+
+fn no_address_link(_: &Interface) -> Result<Link, Down> {
+    Err(Down::NoAddress)
+}
+
+#[cfg(target_os = "linux")]
+fn missing_link(_: &Interface) -> Result<Link, Down> {
+    Err(Down::Missing)
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_interface_egress_reads_the_crawl_interfaces_check() {
+    let wg0 = Egress::Interface("wg0".into());
+    let state = |check: LinkCheck| {
+        let wg0 = wg0.clone();
+        async move {
+            factory(Scripted::new(&[]))
+                .with_link_check(check)
+                .build("p", &wg0, public_only())
+                .await
+                .check_now()
+                .await
+        }
+    };
+    assert_eq!(state(v4_link).await, RouteState::Up);
+    assert_eq!(
+        state(no_address_link).await,
+        RouteState::Down(DownReason::InterfaceDown)
+    );
+    assert_eq!(
+        state(missing_link).await,
+        RouteState::Down(DownReason::InterfaceMissing)
+    );
+}
+
+#[test]
+fn an_interface_probe_with_no_usable_address_reads_down() {
+    let want = if cfg!(target_os = "linux") {
+        Err(DownReason::InterfaceDown)
+    } else {
+        Err(DownReason::Unsupported)
+    };
+    assert_eq!(interface_up("wg0", no_address_link), want);
+    if cfg!(target_os = "linux") {
+        assert_eq!(interface_up("wg0", v4_link), Ok(()));
+        assert_eq!(
+            interface_up("../x", v4_link),
+            Err(DownReason::InvalidInterface)
+        );
+    }
+}
+
 // ---------------------------------------------------------------- host model
 
 /// One row of an IP interface table.
