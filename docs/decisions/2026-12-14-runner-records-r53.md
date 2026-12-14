@@ -7,14 +7,15 @@ The runner's calls since r52, flagged to the owner under `docs/owner-decisions.m
 
 ## Slices added to `runner/slices.yaml`
 - **The held fixes sliced from M8-SEC-1, M8-SEC-2, M8-SEC-3 and the code review since r52,** merged or running. Each is named by id, severity and surface only, with component-level `owns` (`docs/security/v1/README.md` §5).
-- **Queued:** X-sec-S3-06 (S3-06, S3-07 and S3-21), after X-sec-S1-25; X-sec-S3-20, after X-sec-S3-06; X-sec-S3-02 and X-sec-S3-03.
+- **Queued:** X-sec-S3-06 (S3-06, S3-07 and S3-21), after X-sec-S1-25; X-sec-S3-20, after X-sec-S3-06; X-sec-S3-02 (S3-02, S3-09 and S3-10) and X-sec-S3-03.
 - **Follow-ups:** X-sec-S2-11-tests, X-sim-recalibrate, X-crfix-sources-b, X-dht-worker-control-teeth, X-wk-gate-harness-dedupe, X-nofile-raise and X-prepush-quiet.
 - **`runner/dashboard.yaml`** places them all under the code-review fixes.
 
 ## The security release and the 1.0 gate
-- **R-sec-cut** waits on the blocking fixes sliced since r52 as well, following its entry's rule that a blocking held fix sliced later joins it: X-sec-S1-26-29, X-sec-S1-21-30, X-sec-S1-31-33, X-sec-S1-24, X-sec-S2-01-10, X-sec-S2-02-06, X-sec-S2-03-09 and X-sec-S3-06. X-sec-PIPE-01 joins it too, by the runner's call.
+- **R-sec-cut** waits on the blocking fixes sliced since r52 as well, following its entry's rule that a blocking held fix sliced later joins it: X-sec-S1-26-29, X-sec-S1-21-30, X-sec-S1-31-33, X-sec-S1-24, X-sec-S2-01-10, X-sec-S2-02-06, X-sec-S2-03-09 and X-sec-S3-06. X-sec-PIPE-01 joins it too, with X-pipe01-fix, the earlier PIPE-01 fix that it completes.
 - **G-v1-security** lists every fix slice added here.
-- **S3-02, S3-03 and S3-20 (important) each get a fix slice** (X-sec-S3-02, X-sec-S3-03, X-sec-S3-20), so the release meets §2.98's "no open held findings". None needs an owner answer.
+- **R-v1-cut** waits on the same fix slices.
+- **S3-02, S3-03 and S3-20 (important) each get a fix slice** (X-sec-S3-02, X-sec-S3-03, X-sec-S3-20), and the held polish findings S3-09 and S3-10 ride with S3-02, so the release meets §2.98's "no open held findings". None needs an owner answer.
 
 ## Held findings
 - **A polish finding that points at a held finding is held with it** (runner). `docs/security/v1/README.md` §5 says so. Held polish findings are listed with the held ones in M8-SEC-3's report.

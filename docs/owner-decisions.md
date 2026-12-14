@@ -1013,9 +1013,9 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
      - **What ends:** §2.89's night hours (06:00Z–15:00Z, or 05:00Z–14:00Z in its summer-time window). From now on, CPU load tests may start and run at any hour, and the later entries that carry them over (§2.94's night rule for Duet, and the "unchanged" lists of §2.101, §2.102 and §2.106) no longer hold them.
      - **What stays, as the runner reads it:** §2.89's uplink point. The test VM shares the owner's internet connection, so the X-test-vm Aggressive screen still never runs during a measured window on the box (round 1's days, the drills). That rule comes from the shared uplink, not the night hours. Flagged to the owner under §2.19.
 
-110. **The runner session builds again, with four slots** (owner, 2026-12-13, about 16:25Z, in the runner session: "Continue as the orchestrator with up to 4 slots").
+110. **The runner session builds again, with four slots** (owner, 2026-12-13, about 16:25Z, in the runner session: "Continue as the orchestrator with up to 4 slots"; as the runner reads it, flagged to the owner under §2.19).
      - **The runner session is "the runner" for building** wherever §2.106 named the Duet builder: slot assignments, launches, step-0 rulings, reviews, merges of slice PRs, and runner-state's `pause` and `slots`. Slots 1 to 4 run; slots 5 and 6 stay paused.
-     - **It keeps what §2.106 left with it:** round 1 on lodestar-host, the X-test-vm inbox, the owner desk, the blocker sweep and the unsafe-code guard on `main`, its records PRs, and custody of held detail.
+     - **It keeps what §2.106 left with it:** round 1 on lodestar-host and the crawler run path, the X-test-vm inbox, the owner desk, the blocker sweep and the unsafe-code guard on `main`, its records PRs, and custody of held detail.
      - **Unchanged:** §2.99, §2.100, §2.109 and the held-findings rule. §2.91's six slots stay the limit; four run.
 
 ## 3. Points still open (not decided by the owner)
