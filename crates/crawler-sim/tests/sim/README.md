@@ -169,9 +169,9 @@ removed the testing-only lift that `live-lookup` used before).
 - **Fetch outcomes per attempt as CR-0's:** 4.4% stored, 10.7% refused,
   14.1% unreachable, the rest timed out. 70% of hashes have a swarm of
   1–16 peers.
-- 10% of live addresses never answer us (gone, or behind NAT), 0.5% loss
-  each way. Replies take 60–460 ms (uniform), and 15% take 3 s: a mean
-  of about 0.67 s.
+- 10% of the addresses in the network never answer (gone, or behind
+  NAT), 0.5% loss each way. Replies take 60–460 ms (uniform), and 15%
+  take 3 s: a mean of about 0.67 s.
 
 ### The ledger
 
@@ -238,6 +238,7 @@ Not calibrated, and why:
 - **Reply latency:** CR-0 kept no latency histogram. The scripted distribution is constrained only through the mean hold time (outstanding over queries/s: 2.1 s live, 1.89 s here) and `W`.
 - **Lookups that return peers, and how many of the K closest answer:** CR-0 has no live figure for either. The sim reports `peers_found/admitted`, 0.49 on seed 1, so CR-LEDGER's `lookup_without_values_total` can be compared with it later. The share of hashes with a swarm (70%) is set against fetch attempts per admitted lookup, not against a live share.
 - **Fetch duration:** CR-0's attempts took about 3.8 s on average (review §3.5). Here, 70% time out at 8 s and unreachable peers fail at 4 s, about 6.3 s. That overstates fetch-socket pressure, so a CR-1c screen that leans on socket use should lower `timeout_ms` first.
+- **`sample_infohashes` failures:** about 44% fail here (18,055 of 40,893 in the golden), about half of them KRPC 204s from non-BEP 51 nodes. That's plausible against CR-0 but not calibrated: CR-0 doesn't count sample failures apart from other timeouts. They feed the unanswered and `q_all` targets indirectly.
 - **Deadlines per completed:** 0.94 here, against CR-0's 1.05. Both include non-owned lookups, and CR-0's also include IPv6 lookups, so it's reported, not matched.
 
 ### Screening a lookup-cost change on it
