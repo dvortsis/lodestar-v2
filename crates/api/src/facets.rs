@@ -44,14 +44,17 @@ pub const BUDGET: Duration = Duration::from_secs(5);
 /// The store setting that records the crawler's first run.
 const FIRST_RUN: &str = "first_run_at";
 
+/// Takes an API key with the `search` scope too (APISEC-01): its
+/// counts cover only what the key's search shows ([`Visibility::of`]).
 pub fn routes() -> Router<ApiState> {
-    auth::protected(
+    auth::key_or_session(
         Router::new().route(
             "/facets",
             get(facets_get)
                 .post(facets_post)
                 .route_layer(axum::middleware::from_fn(single_valued)),
         ),
+        crate::keys::scope::SEARCH,
     )
 }
 
@@ -227,10 +230,7 @@ async fn run_facets(
     let sort = sort_param(p.sort.as_deref())?;
     let limits = limits(&p.limits)?;
     let tz = tz_param(p.tz)?;
-    let visibility = Visibility {
-        hidden: p.hidden.unwrap_or(false),
-        adult: s.adult.shown(),
-    };
+    let visibility = Visibility::of(viewer, p.hidden.unwrap_or(false), s.adult.shown());
     let base = base_query(&ast, visibility);
     let shown = base.query();
     let cursor = p

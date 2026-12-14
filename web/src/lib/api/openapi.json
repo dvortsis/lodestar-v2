@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Lodestar API",
-    "description": "Every node is a new discovery. The JSON API under `/api/v1` (architecture §9): errors are always the `Error` envelope, and every path but the auth ones and this document needs the session cookie.",
+    "description": "Every node is a new discovery. The JSON API under `/api/v1` (architecture §9): errors are always the `Error` envelope, and every path but the auth ones and this document needs the session cookie, and the search reads also take an API key (`api_key`).",
     "version": "0.5.0"
   },
   "servers": [
@@ -3427,6 +3427,11 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "api_key": [
+              "search"
+            ]
           }
         ]
       },
@@ -6255,6 +6260,11 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "api_key": [
+              "search"
+            ]
           }
         ]
       }
@@ -6819,6 +6829,11 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "api_key": [
+              "search"
+            ]
           }
         ]
       },
@@ -8657,6 +8672,11 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "api_key": [
+              "search"
+            ]
           }
         ]
       }
@@ -8737,6 +8757,11 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "api_key": [
+              "search"
+            ]
           }
         ]
       }
@@ -29090,6 +29115,12 @@
       }
     },
     "securitySchemes": {
+      "api_key": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Api-Key",
+        "description": "An API key from Settings → Security (`lsk_…`), on the operations that list this scheme: as `X-Api-Key`, `Authorization: Bearer`, or the `apikey` query parameter. A key reads only (GET), needs the scope the operation's requirement lists (`403 key_scope` otherwise), and sees no private, hidden, unverified or Adult torrents."
+      },
       "session": {
         "type": "apiKey",
         "in": "cookie",

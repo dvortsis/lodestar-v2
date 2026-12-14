@@ -25,6 +25,17 @@ use crate::dto::error::ErrorEnvelope;
 pub const PREFIX: &str = "/api/v1";
 /// The session cookie's security scheme.
 const SESSION: &str = "session";
+/// An API key's security scheme (§12, `docs/decisions/2026-10-23-B12.md`).
+const API_KEY: &str = "api_key";
+/// The operations an API key with the `search` scope reaches besides a
+/// session (APISEC-01): reads only, since a key never writes.
+const KEY_SEARCH: [(&str, &str); 5] = [
+    ("get", "/parse"),
+    ("get", "/search"),
+    ("get", "/facets"),
+    ("get", "/torrents/{hash}"),
+    ("get", "/torrents/{hash}/files"),
+];
 /// Paths that need no session.
 const OPEN: [&str; 7] = [
     "/auth",
@@ -42,7 +53,8 @@ const OPEN: [&str; 7] = [
         title = "Lodestar API",
         description = "Every node is a new discovery. The JSON API under `/api/v1` (architecture §9): \
             errors are always the `Error` envelope, and every path but the auth ones and this \
-            document needs the session cookie.",
+            document needs the session cookie, and the search reads also take an API key \
+            (`api_key`).",
     ),
     paths(openapi_json),
     components(schemas(ErrorEnvelope)),
@@ -140,6 +152,17 @@ impl Modify for Envelope {
                 "The session cookie `/setup`, `/login` and `/password` set. HttpOnly, SameSite=Strict.",
             ))),
         );
+        components.add_security_scheme(
+            API_KEY,
+            SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::with_description(
+                "X-Api-Key",
+                "An API key from Settings → Security (`lsk_…`), on the operations that list \
+                 this scheme: as `X-Api-Key`, `Authorization: Bearer`, or the `apikey` query \
+                 parameter. A key reads only (GET), needs the scope the operation's requirement \
+                 lists (`403 key_scope` otherwise), and sees no private, hidden, \
+                 unverified or Adult torrents.",
+            ))),
+        );
         components.responses.insert(
             "Error".to_string(),
             RefOr::T(
@@ -166,37 +189,43 @@ impl Modify for Envelope {
 }
 
 /// Once every module is merged: each operation's `default` response is
-/// the error envelope, and every one outside [`OPEN`] needs a session.
+/// the error envelope, and every one outside [`OPEN`] needs a session,
+/// or, on [`KEY_SEARCH`], an API key with the `search` scope instead.
 fn finish(doc: &mut Doc) {
     for (path, item) in doc.paths.paths.iter_mut() {
         let open = OPEN.contains(&path.as_str());
-        for op in operations(item) {
+        for (method, op) in operations(item) {
             op.responses.responses.insert(
                 "default".to_string(),
                 RefOr::Ref(utoipa::openapi::Ref::from_response_name("Error")),
             );
-            op.security = Some(if open {
-                Vec::new()
-            } else {
-                vec![SecurityRequirement::new::<_, _, &str>(SESSION, [])]
-            });
+            let mut security = Vec::new();
+            if !open {
+                security.push(SecurityRequirement::new::<_, _, &str>(SESSION, []));
+            }
+            if KEY_SEARCH.contains(&(method, path.as_str())) {
+                security.push(SecurityRequirement::new(API_KEY, ["search"]));
+            }
+            op.security = Some(security);
         }
     }
 }
 
-fn operations(item: &mut utoipa::openapi::PathItem) -> impl Iterator<Item = &mut Operation> {
+fn operations(
+    item: &mut utoipa::openapi::PathItem,
+) -> impl Iterator<Item = (&'static str, &mut Operation)> {
     [
-        item.get.as_mut(),
-        item.put.as_mut(),
-        item.post.as_mut(),
-        item.delete.as_mut(),
-        item.options.as_mut(),
-        item.head.as_mut(),
-        item.patch.as_mut(),
-        item.trace.as_mut(),
+        ("get", item.get.as_mut()),
+        ("put", item.put.as_mut()),
+        ("post", item.post.as_mut()),
+        ("delete", item.delete.as_mut()),
+        ("options", item.options.as_mut()),
+        ("head", item.head.as_mut()),
+        ("patch", item.patch.as_mut()),
+        ("trace", item.trace.as_mut()),
     ]
     .into_iter()
-    .flatten()
+    .filter_map(|(m, op)| Some((m, op?)))
 }
 
 pub fn routes() -> Router<ApiState> {

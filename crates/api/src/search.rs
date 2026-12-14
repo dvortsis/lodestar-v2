@@ -233,6 +233,35 @@ pub struct Visibility {
     pub hidden: bool,
     /// Adult torrents are included ("Show adult content", §20.9).
     pub adult: bool,
+    /// The caller is an API key (APISEC-01): it sees what Torznab shows
+    /// a key, whatever the query or `hidden` asks. See [`base_query`].
+    pub public: bool,
+}
+
+impl Visibility {
+    /// A session's view: `hidden` as asked, Adult as "Show adult
+    /// content" says.
+    pub fn session(hidden: bool, adult: bool) -> Visibility {
+        Visibility {
+            hidden,
+            adult,
+            public: false,
+        }
+    }
+
+    /// `viewer`'s view. An API key ([`Viewer::Public`]) never sees
+    /// hidden or Adult torrents, whatever was asked: no output setting
+    /// covers the JSON API, so Adult fails closed.
+    pub(crate) fn of(viewer: Viewer, hidden: bool, adult: bool) -> Visibility {
+        match viewer {
+            Viewer::Admin => Visibility::session(hidden, adult),
+            Viewer::Public => Visibility {
+                hidden: false,
+                adult: false,
+                public: true,
+            },
+        }
+    }
 }
 
 /// A query as it runs against the index, with what it left out.
@@ -277,15 +306,42 @@ pub(crate) fn is_import(
     store: &lodestar_store::Store,
     row: &lodestar_store::TorrentRow,
 ) -> lodestar_store::Result<bool> {
+    Ok(stored_verified(store, row)? == lodestar_search::query::Verified::Imported)
+}
+
+/// A stored torrent's `verified:` value, read as the index reads it.
+fn stored_verified(
+    store: &lodestar_store::Store,
+    row: &lodestar_store::TorrentRow,
+) -> lodestar_store::Result<lodestar_search::query::Verified> {
     let record = if row.flags & lodestar_store::flags::IMPORTED != 0 {
         store.import_quality(row.id)?.map(|q| q.verification)
     } else {
         None
     };
-    Ok(
-        lodestar_search::stored_verified(row.flags, row.info_size, record)
-            == lodestar_search::query::Verified::Imported,
-    )
+    Ok(lodestar_search::stored_verified(
+        row.flags,
+        row.info_size,
+        record,
+    ))
+}
+
+/// Whether the stored row keeps a torrent from an API key (APISEC-01),
+/// whatever the index says (it may lag): private in any way
+/// ([`lodestar_store::flags::PRIVACY`], §18.7), hidden by a filter rule,
+/// Adult by its stored class, or unverified. Torznab's rule, which
+/// [`base_query`] applies in the index for `public`.
+pub(crate) fn withheld_from_key(
+    store: &lodestar_store::Store,
+    row: &lodestar_store::TorrentRow,
+    e: Option<&Enriched>,
+) -> lodestar_store::Result<bool> {
+    if row.flags & lodestar_store::flags::PRIVACY != 0
+        || crate::discover::withheld(row, e, false, false)
+    {
+        return Ok(true);
+    }
+    Ok(stored_verified(store, row)? == lodestar_search::query::Verified::No)
 }
 
 /// The query every count of the index runs (search, totals, exact
@@ -308,8 +364,15 @@ pub(crate) fn is_import(
 /// Facets (B6) strip their own clauses from `node`, then run
 /// `restrict(stripped)` for every pass, so `type` never counts Adult
 /// while it's hidden.
+///
+/// **An API key** (`v.public`, APISEC-01) sees what Torznab shows one,
+/// as visibility clauses the query can't widen and no facet strips:
+/// never a torrent a filter hid, an unverified one, Adult, or a private
+/// or private-source one (§18.7). Each served row is checked again on
+/// the stored row ([`withheld_from_key`]).
 pub fn base_query(ast: &Node, v: Visibility) -> BaseQuery {
-    let node = if v.hidden {
+    let (hidden, adult) = (v.hidden && !v.public, v.adult && !v.public);
+    let node = if hidden {
         ast.clone()
     } else {
         ast.clone().without_hidden()
@@ -317,7 +380,18 @@ pub fn base_query(ast: &Node, v: Visibility) -> BaseQuery {
     .without_unverified();
     let mut visibility = Vec::new();
     let mut notices = Vec::new();
-    if !v.adult {
+    if v.public {
+        for flag in ["hidden", "private", "private_source"] {
+            visibility.push(Node::Flag {
+                name: flag.into(),
+                value: false,
+            });
+        }
+        visibility.push(Node::Verified {
+            any: lodestar_search::query::Verified::SHOWN.to_vec(),
+        });
+    }
+    if !adult {
         if asks_for_adult(ast, true) {
             notices.push(SearchNotice::AdultHidden);
         }
@@ -355,19 +429,25 @@ fn asks_for_adult(node: &Node, positive: bool) -> bool {
     }
 }
 
+/// `/parse` and `/search` take an API key with the `search` scope too
+/// (APISEC-01): a key reads only, and sees what Torznab shows one
+/// ([`Visibility::of`]). The index's state and the hidden count stay
+/// the session's.
 pub fn routes() -> Router<ApiState> {
-    auth::protected(
+    auth::key_or_session(
+        Router::new().route("/parse", get(parse_query)).route(
+            "/search",
+            get(search_route)
+                .post(search_post)
+                .route_layer(axum::middleware::from_fn(ast_needs_post)),
+        ),
+        crate::keys::scope::SEARCH,
+    )
+    .merge(auth::protected(
         Router::new()
-            .route("/parse", get(parse_query))
-            .route(
-                "/search",
-                get(search_route)
-                    .post(search_post)
-                    .route_layer(axum::middleware::from_fn(ast_needs_post)),
-            )
             .route("/search/state", get(index_state))
             .route("/search/hidden", post(hidden_count)),
-    )
+    ))
 }
 
 /// What to tell the user when a natural search is refused for its size.
@@ -710,10 +790,12 @@ async fn run_search(
         .field("offset"));
     }
     let (hot, events) = (s.hot.clone(), s.events.clone());
-    let visibility = Visibility {
-        hidden: p.hidden.unwrap_or(false),
-        adult: s.adult.shown(),
-    };
+    // Discover's Newest (no viewer) is the session's own page.
+    let visibility = Visibility::of(
+        viewer.unwrap_or(Viewer::Admin),
+        p.hidden.unwrap_or(false),
+        s.adult.shown(),
+    );
     let base = base_query(&ast, visibility);
     let shown = base.query();
     let mut notices = base.notices;
@@ -867,8 +949,9 @@ async fn run_search(
         if let Some(ev) = &events {
             ev.searched(started.elapsed(), Some(total.value));
         }
-        // The first screenful is what people look at: scrape it soon.
-        if let (Some(ev), 0) = (&events, served) {
+        // The first screenful is what people look at: scrape it soon. A
+        // key's search isn't interest, as Torznab's isn't.
+        if let (Some(ev), 0, false) = (&events, served, visibility.public) {
             for h in page.hits.iter().take(INTEREST_TOP) {
                 ev.interest(h.id as i64);
             }
@@ -910,6 +993,11 @@ async fn run_search(
                 // A correction to Is adult reaches the index at the next
                 // commit; until then the stored class still keeps it out.
                 if !visibility.adult && enrichment.as_ref().is_some_and(is_adult) {
+                    continue;
+                }
+                if visibility.public
+                    && withheld_from_key(&store, &row, enrichment.as_ref()).map_err(internal)?
+                {
                     continue;
                 }
                 // Positions in the torrent's file list.
@@ -1051,10 +1139,7 @@ pub(crate) async fn hidden_count(
     };
     let ast = request_ast(p.ast, p.q)?;
     let tz = tz_param(p.tz)?;
-    let visibility = Visibility {
-        hidden: p.hidden.unwrap_or(false),
-        adult: s.adult.shown(),
-    };
+    let visibility = Visibility::session(p.hidden.unwrap_or(false), s.adult.shown());
     let cancel = CancelToken::new();
     let _guard = cancel.cancel_on_drop();
     tokio::task::spawn_blocking(move || {
@@ -1488,7 +1573,7 @@ pub(crate) fn tz_param(tz: Option<i32>) -> ApiResult<i32> {
 /// What a search may see besides its query, for the result cache's key:
 /// requests that may see different torrents never share an entry.
 pub(crate) fn scope_of(v: Visibility) -> String {
-    format!("hidden={},adult={}", v.hidden, v.adult)
+    format!("hidden={},adult={},public={}", v.hidden, v.adult, v.public)
 }
 
 /// The `explain` block for the hits served, in their order.
@@ -2119,6 +2204,7 @@ mod tests {
     const HIDDEN: Visibility = Visibility {
         hidden: true,
         adult: false,
+        public: false,
     };
 
     fn recovery(totals: &[Option<usize>]) -> SearchRecovery {
@@ -2198,10 +2284,7 @@ mod tests {
     /// their own counts, so alternating between them counts once each.
     #[test]
     fn recovery_keys_hold_limit_and_the_zone_for_time() {
-        let v = Visibility {
-            hidden: false,
-            adult: false,
-        };
+        let v = Visibility::session(false, false);
         let plain = parse("dune").unwrap();
         let timed = parse("dune time:20:00..23:00").unwrap();
         let key = |n: &Node, limit, tz| recovery_key(n, v, Sort::Relevance, limit, tz);
@@ -2297,13 +2380,7 @@ mod tests {
                 of: vec![ast.clone(), verified(), not(tag(TagKey::Type, ADULT))],
             }
         );
-        let shown = base_query(
-            &ast,
-            Visibility {
-                hidden: true,
-                adult: true,
-            },
-        );
+        let shown = base_query(&ast, Visibility::session(true, true));
         assert!(shown.visibility.is_empty());
         assert_eq!(shown.query(), users);
         assert_eq!(
@@ -2324,10 +2401,7 @@ mod tests {
     /// the same node.
     #[test]
     fn the_query_is_what_facets_hold_a_lease_to() {
-        for v in [false, true].map(|adult| Visibility {
-            hidden: false,
-            adult,
-        }) {
+        for v in [false, true].map(|adult| Visibility::session(false, adult)) {
             for ast in [
                 Node::All,
                 word("dark"),
@@ -2359,10 +2433,7 @@ mod tests {
     fn the_hidden_count_is_left_out_past_its_budget_and_with_nothing_to_offer() {
         let index = Arc::new(lodestar_search::SearchIndex::in_memory().unwrap());
         let q = lodestar_search::parse("movie").unwrap();
-        let v = Visibility {
-            hidden: false,
-            adult: false,
-        };
+        let v = Visibility::session(false, false);
         let cancel = CancelToken::new();
         let run = |ast: &Node, v, budget| {
             count_hidden(index.clone(), ast, v, (0, 0), budget, &cancel).unwrap()

@@ -498,7 +498,7 @@ async fn resolve(
         };
         let ast = search::request_ast(p.ast, p.q)?;
         let sort = search::sort_param(p.sort.as_deref())?;
-        let shown = search::base_query(&ast, Visibility { hidden, adult }).query();
+        let shown = search::base_query(&ast, Visibility::session(hidden, adult)).query();
         // A search slot and the search's budget while the lease is
         // built, as `/search` (SEARCH-05); the job's slot bounds the rest.
         let cancel = CancelToken::new();

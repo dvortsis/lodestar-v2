@@ -276,10 +276,7 @@ async fn run(
     } else {
         Sort::Relevance
     };
-    let visibility = Visibility {
-        hidden: false,
-        adult,
-    };
+    let visibility = Visibility::session(false, adult);
     let shown = search::base_query(&ast, visibility).query();
     let (reader, hot) = (s.reader.clone(), s.hot.clone());
     // Axum drops this future when the client goes away; the guard then

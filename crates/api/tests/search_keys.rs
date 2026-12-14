@@ -1,0 +1,647 @@
+//! The Search API key scope (APISEC-01) through the router: a key with
+//! `search` reaches `/parse`, `/search`, `/facets` and a torrent's detail
+//! and files, reading only, and nothing else; a key without it, or a feed
+//! token, gets the guard's existing refusal; and a key sees exactly what
+//! Torznab shows one, whatever the query, `hidden` or a facet asks: no
+//! private, private-source, remote-unverified, filter-hidden, unverified
+//! or Adult torrent, in hits, counts or detail. A session's cursor isn't
+//! a key's, nor the other way round.
+
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::http::{Method, Request, StatusCode, header};
+use lodestar_api::keys::{self, scope};
+use lodestar_api::{AdultVisibility, ApiState, Auth, router};
+use lodestar_bencode::{OwnedValue, to_vec};
+use lodestar_classify::Correction;
+use lodestar_metainfo::Info;
+use lodestar_search::SearchIndex;
+use lodestar_store::claims::Claims;
+use lodestar_store::unverified::{Network, NewUnverified};
+use lodestar_store::{KeyKind, NewApiKey, NewTorrent, SourceId, Store, StoreConfig, flags};
+use serde_json::Value;
+use tower::ServiceExt;
+
+#[path = "support/remote.rs"]
+mod remote;
+
+const PASSWORD: &str = "correct horse battery";
+
+static NEXT_IP: AtomicU32 = AtomicU32::new(1);
+
+/// A fresh address per call, so tests don't share failure buckets.
+fn fresh_ip() -> SocketAddr {
+    let n = NEXT_IP.fetch_add(1, Ordering::Relaxed);
+    SocketAddr::from(([10, 71, (n >> 8) as u8, n as u8], 40000))
+}
+
+/// One fixture torrent: its name, whether it's corrected to Adult, and
+/// its extra flags. Single-file, 1 MiB.
+#[derive(Clone)]
+struct T {
+    name: &'static str,
+    adult: bool,
+    flags: i64,
+}
+
+fn t(name: &'static str) -> T {
+    T {
+        name,
+        adult: false,
+        flags: 0,
+    }
+}
+
+fn metainfo(name: &[u8]) -> Vec<u8> {
+    let entries = vec![
+        ("name", OwnedValue::Bytes(name.to_vec())),
+        ("piece length", OwnedValue::Int(1 << 16)),
+        ("pieces", OwnedValue::Bytes(vec![0; 20])),
+        ("length", OwnedValue::Int(1 << 20)),
+    ];
+    to_vec(&OwnedValue::Dict(
+        entries
+            .into_iter()
+            .map(|(k, v)| (k.as_bytes().to_vec(), v))
+            .collect(),
+    ))
+}
+
+/// Stores and classifies `ts` in a database at `db`, with one feed's
+/// unverified claim; their info hashes, in order.
+fn build(db: &std::path::Path, ts: &[T]) -> (Store, Vec<String>) {
+    let mut store = Store::open(db, StoreConfig::default()).unwrap();
+    let raws: Vec<Vec<u8>> = ts.iter().map(|t| metainfo(t.name.as_bytes())).collect();
+    let infos: Vec<Info> = raws.iter().map(|r| Info::parse(r).unwrap()).collect();
+    let batch: Vec<NewTorrent<'_>> = infos
+        .iter()
+        .zip(&raws)
+        .zip(ts)
+        .enumerate()
+        .map(|(i, ((info, raw), t))| NewTorrent {
+            info,
+            raw_info: Some(raw),
+            discovered_at: 1_700_000_000 + i as i64,
+            metadata_at: 1_700_000_001 + i as i64,
+            extra_flags: t.flags & !flags::REMOTE_UNVERIFIED,
+            source: SourceId::new(0).unwrap(),
+        })
+        .collect();
+    let ids: Vec<i64> = store
+        .insert(&batch)
+        .unwrap()
+        .into_iter()
+        .map(|i| i.id())
+        .collect();
+    for (id, t) in ids.iter().zip(ts) {
+        if t.flags & flags::REMOTE_UNVERIFIED != 0 {
+            remote::mark_remote_unverified(&store, *id);
+        }
+    }
+    let mut enriched = Vec::new();
+    for (id, t) in ids.iter().zip(ts) {
+        let row = store.torrent(*id).unwrap().unwrap();
+        let tree = store.files(*id).unwrap().unwrap();
+        let files = lodestar_classify::file_infos(
+            &tree.files,
+            tree.encoding,
+            lodestar_store::hold_sig::layout(row.piece_len, row.flags),
+        );
+        let correction = Correction {
+            adult: t.adult.then_some(true),
+            not_junk: false,
+        };
+        let (e, _) = lodestar_filter::reclassify::enrich_corrected(&row.name, &files, correction);
+        enriched.push((*id, e));
+    }
+    store.set_enrichments(&enriched).unwrap();
+    let feed = store.register_source("nyaa", "1", 1_700_000_000).unwrap();
+    let claims = Claims {
+        name: Some("Secret Unverified Claim Thing".into()),
+        ..Claims::default()
+    };
+    store
+        .put_unverified(&[NewUnverified {
+            network: Network::Bt,
+            key: &[7; 20],
+            source: feed,
+            private_source: false,
+            claims: Some(&claims),
+            at: 1_700_000_100,
+        }])
+        .unwrap();
+    let hashes = infos
+        .iter()
+        .map(|i| {
+            i.primary_hash()
+                .0
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        })
+        .collect();
+    (store, hashes)
+}
+
+struct Fixture {
+    app: Router,
+    auth: Arc<Auth>,
+    users: Arc<Mutex<Store>>,
+    hashes: Vec<String>,
+    _dir: tempfile::TempDir,
+}
+
+/// The app over `ts`, with "Show adult content" on, so a key's view is
+/// narrower than the session's. With `stale_index`, the index is built
+/// from the same torrents with no flags and no Adult correction, as one
+/// that hasn't caught up would be: only the stored rows decide.
+fn fixture(ts: &[T], stale_index: bool) -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("t.db");
+    let (mut store, hashes) = build(&db, ts);
+    let mut twin = stale_index.then(|| {
+        let plain: Vec<T> = ts.iter().map(|x| t(x.name)).collect();
+        build(&dir.path().join("twin.db"), &plain).0
+    });
+    let index = SearchIndex::in_memory().unwrap();
+    {
+        let mut w = index.writer(15 << 20).unwrap();
+        w.catch_up(twin.as_mut().unwrap_or(&mut store), 100_000)
+            .unwrap();
+        w.commit().unwrap();
+    }
+    drop(store);
+    drop(twin);
+    let auth = Arc::new(Auth::load(&dir.path().join("auth.json"), false).unwrap());
+    let users = Arc::new(Mutex::new(
+        Store::open(&db, StoreConfig::default()).unwrap(),
+    ));
+    let app = Router::new().nest(
+        "/api/v1",
+        router(ApiState {
+            auth: auth.clone(),
+            index: Some(index.into()),
+            reader: Arc::new(Mutex::new(
+                Store::open_reader(&db, StoreConfig::default()).unwrap(),
+            )),
+            filters: None,
+            settings: None,
+            ops: None,
+            adult: AdultVisibility::follow(|| true),
+            user_data: Some(users.clone()),
+            insights: None,
+            hot: None,
+            events: None,
+        }),
+    );
+    Fixture {
+        app,
+        auth,
+        users,
+        hashes,
+        _dir: dir,
+    }
+}
+
+#[derive(Debug)]
+struct Reply {
+    status: StatusCode,
+    body: Value,
+}
+
+impl Reply {
+    fn code(&self) -> Option<&str> {
+        self.body["error"]["code"].as_str()
+    }
+}
+
+impl Fixture {
+    /// A stored secret of `kind` with `scopes`.
+    fn key(&self, kind: KeyKind, scopes: u32) -> String {
+        let m = keys::mint(kind).unwrap();
+        self.users
+            .lock()
+            .unwrap()
+            .create_api_key(
+                &NewApiKey {
+                    kind,
+                    name: "integration",
+                    prefix: &m.prefix,
+                    hash: m.hash,
+                    scopes,
+                    saved_search_id: None,
+                    expires_at: None,
+                },
+                0,
+            )
+            .unwrap();
+        m.secret.expose().to_string()
+    }
+
+    fn search_key(&self) -> String {
+        self.key(KeyKind::ApiKey, scope::SEARCH)
+    }
+
+    /// Sets up the admin, accepting the notice: the session cookie.
+    async fn session(&self) -> String {
+        let token = self.auth.setup_token().unwrap();
+        let body = serde_json::json!({
+            "token": token,
+            "password": PASSWORD,
+            "notice_version": lodestar_api::legal::NOTICE_VERSION,
+        });
+        let mut req = Request::post("/api/v1/setup")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        req.extensions_mut().insert(ConnectInfo(fresh_ip()));
+        let resp = self.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        resp.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string()
+    }
+
+    async fn send(&self, method: Method, uri: &str, headers: &[(&str, &str)]) -> Reply {
+        let mut b = Request::builder().method(method).uri(uri);
+        for (k, v) in headers {
+            b = b.header(*k, *v);
+        }
+        let mut req = b.body(Body::empty()).unwrap();
+        req.extensions_mut().insert(ConnectInfo(fresh_ip()));
+        let resp = self.app.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 24)
+            .await
+            .unwrap();
+        Reply {
+            status,
+            body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        }
+    }
+
+    /// `GET /api/v1<path>` with `X-Api-Key: key`.
+    async fn as_key(&self, key: &str, path: &str) -> Reply {
+        self.send(
+            Method::GET,
+            &format!("/api/v1{path}"),
+            &[("x-api-key", key)],
+        )
+        .await
+    }
+
+    /// `GET /api/v1<path>` with the session cookie.
+    async fn as_session(&self, cookie: &str, path: &str) -> Reply {
+        self.send(
+            Method::GET,
+            &format!("/api/v1{path}"),
+            &[("cookie", cookie)],
+        )
+        .await
+    }
+}
+
+/// The names of a search's hits.
+fn names(r: &Reply) -> Vec<String> {
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let mut out: Vec<String> = r.body["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["name"].as_str().unwrap().to_string())
+        .collect();
+    out.sort();
+    out
+}
+
+#[tokio::test]
+async fn a_search_key_reaches_the_search_reads_and_nothing_more() {
+    let f = fixture(&[t("Visible Thing.txt")], false);
+    let key = f.search_key();
+    let hash = f.hashes[0].clone();
+    for path in [
+        "/parse?q=thing".to_string(),
+        "/search?q=thing".to_string(),
+        "/facets?q=thing".to_string(),
+        format!("/torrents/{hash}"),
+        format!("/torrents/{hash}/files"),
+    ] {
+        let r = f.as_key(&key, &path).await;
+        assert_eq!(r.status, StatusCode::OK, "{path}: {}", r.body);
+    }
+    // Every way a key comes.
+    let bearer = format!("Bearer {key}");
+    for (uri, h) in [
+        (
+            "/api/v1/search?q=thing".to_string(),
+            Some(("authorization", bearer.as_str())),
+        ),
+        (format!("/api/v1/search?q=thing&apikey={key}"), None),
+    ] {
+        let headers: Vec<(&str, &str)> = h.into_iter().collect();
+        let r = f.send(Method::GET, &uri, &headers).await;
+        assert_eq!(names(&r), ["Visible Thing.txt"]);
+    }
+    // Reads only: a POST is refused before it runs.
+    for path in ["/search", "/facets"] {
+        let r = f
+            .send(
+                Method::POST,
+                &format!("/api/v1{path}"),
+                &[("x-api-key", &key), ("content-type", "application/json")],
+            )
+            .await;
+        assert_eq!(
+            (r.status, r.code()),
+            (StatusCode::FORBIDDEN, Some("key_read_only")),
+            "{path}"
+        );
+    }
+    // The index's state, the hidden count, siblings and everything else
+    // stay the session's.
+    for (method, path) in [
+        (Method::GET, "/search/state".to_string()),
+        (Method::POST, "/search/hidden".to_string()),
+        (Method::GET, format!("/torrents/{hash}/siblings")),
+        (Method::GET, "/suggest?q=thi".to_string()),
+        (Method::GET, "/discover".to_string()),
+    ] {
+        let r = f
+            .send(method, &format!("/api/v1{path}"), &[("x-api-key", &key)])
+            .await;
+        assert_eq!(
+            (r.status, r.code()),
+            (StatusCode::UNAUTHORIZED, Some("login_required")),
+            "{path}"
+        );
+    }
+    // Torznab wants its own scope.
+    let r = f
+        .send(
+            Method::GET,
+            &format!("/api/v1/torznab/api?t=search&apikey={key}"),
+            &[],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_key_without_the_scope_gets_the_existing_refusal() {
+    let f = fixture(&[t("Visible Thing.txt")], false);
+    let other = f.key(KeyKind::ApiKey, scope::TORZNAB | scope::FEEDS);
+    let token = f.key(KeyKind::FeedToken, scope::FEEDS);
+    let hash = &f.hashes[0];
+    for path in [
+        "/parse?q=thing".to_string(),
+        "/search?q=thing".to_string(),
+        "/facets?q=thing".to_string(),
+        format!("/torrents/{hash}"),
+        format!("/torrents/{hash}/files"),
+    ] {
+        let r = f.as_key(&other, &path).await;
+        assert_eq!(
+            (r.status, r.code()),
+            (StatusCode::FORBIDDEN, Some("key_scope")),
+            "{path}"
+        );
+        // A feed token is a token only on feed routes: as a key it's
+        // the wrong form, and as `?token=` it isn't read here at all.
+        let r = f.as_key(&token, &path).await;
+        assert_eq!(
+            (r.status, r.code()),
+            (StatusCode::UNAUTHORIZED, Some("bad_api_key")),
+            "{path}"
+        );
+        let sep = if path.contains('?') { '&' } else { '?' };
+        let r = f
+            .send(
+                Method::GET,
+                &format!("/api/v1{path}{sep}token={token}"),
+                &[],
+            )
+            .await;
+        assert_eq!(
+            (r.status, r.code()),
+            (StatusCode::UNAUTHORIZED, Some("login_required")),
+            "{path}"
+        );
+    }
+}
+
+/// Torznab's exclusions (`tests/torznab.rs`,
+/// `private_hidden_and_unverified_are_never_served`), plus Adult, which a
+/// key never sees: "Show adult content" is on for the session here.
+fn withheld_library() -> Vec<T> {
+    let mut ts = vec![t("Visible Thing.txt")];
+    for (name, flag) in [
+        ("Secret Private Source Thing.txt", flags::PRIVATE_SOURCE),
+        ("Secret Bep27 Private Thing.txt", flags::PRIVATE),
+        (
+            "Secret Remote Unverified Thing.txt",
+            flags::REMOTE_UNVERIFIED,
+        ),
+        ("Secret Hidden Thing.txt", flags::HIDDEN),
+    ] {
+        let mut x = t(name);
+        x.flags = flag;
+        ts.push(x);
+    }
+    let mut adult = t("Secret.Adult.Thing.XXX.mp4");
+    adult.adult = true;
+    ts.push(adult);
+    ts
+}
+
+#[tokio::test]
+async fn a_key_never_sees_what_torznab_never_serves() {
+    let f = fixture(&withheld_library(), false);
+    let key = f.search_key();
+    let cookie = f.session().await;
+    for q in [
+        "/search?q=thing",
+        "/search?q=secret",
+        "/search",
+        "/search?hidden=true",
+        "/search?q=secret&hidden=true",
+        "/search?q=verified:no",
+        "/search?q=verified:yes,imported,no+secret",
+        "/search?q=flag:hidden",
+        "/search?q=hidden:yes",
+        "/search?q=flag:private",
+        "/search?q=flag:private_source",
+        "/search?q=type:adult",
+        "/search?q=adult:scene",
+        "/search?q=secret+OR+thing&exact=true",
+        "/search?q=secret&collapse=group",
+    ] {
+        let r = f.as_key(&key, q).await;
+        assert_eq!(r.status, StatusCode::OK, "{q}: {}", r.body);
+        let text = r.body["hits"].to_string();
+        assert!(!text.contains("Secret"), "{q}: {text}");
+        // Nothing withheld is counted either, but for the remote row whose
+        // private bit isn't verified yet: the index has no term for it
+        // (as Torznab's count), and only the stored row keeps it out.
+        assert!(r.body["total"].as_u64().unwrap() <= 2, "{q}: {}", r.body);
+        if let Some(rec) = r.body["recovery"].as_object() {
+            assert!(!Value::Object(rec.clone()).to_string().contains("Secret"));
+        }
+    }
+    assert_eq!(
+        names(&f.as_key(&key, "/search?q=thing").await),
+        ["Visible Thing.txt"]
+    );
+    // The session sees them where it asks: the key's view is narrower.
+    let session = names(&f.as_session(&cookie, "/search?q=secret&hidden=true").await);
+    assert!(
+        session.contains(&"Secret Hidden Thing.txt".to_string()),
+        "{session:?}"
+    );
+    assert!(
+        session.contains(&"Secret.Adult.Thing.XXX.mp4".to_string()),
+        "{session:?}"
+    );
+    assert!(
+        session.contains(&"Secret Private Source Thing.txt".to_string()),
+        "{session:?}"
+    );
+
+    // Facets count only what the key's search shows, whatever a facet
+    // strips: `verified`, `private` and `type` never count a withheld one.
+    for q in [
+        "/facets?q=thing",
+        "/facets?q=thing&hidden=true",
+        "/facets?q=verified:no+thing",
+        "/facets?q=flag:private",
+    ] {
+        let r = f.as_key(&key, q).await;
+        assert_eq!(r.status, StatusCode::OK, "{q}: {}", r.body);
+        assert!(r.body["total"].as_u64().unwrap() <= 2, "{q}: {}", r.body);
+        let facets = &r.body["facets"];
+        let count = |facet: &str, value: &str| {
+            facets[facet]["values"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|v| v["value"] == value)
+                .map(|v| v["count"].as_u64().unwrap())
+                .sum::<u64>()
+        };
+        assert_eq!(count("verified", "no"), 0, "{q}: {facets}");
+        assert_eq!(count("private", "yes"), 0, "{q}: {facets}");
+        assert_eq!(count("type", "adult"), 0, "{q}: {facets}");
+    }
+    let session = f.as_session(&cookie, "/facets?q=thing&hidden=true").await;
+    assert!(
+        session.body["total"].as_u64().unwrap() > 2,
+        "{}",
+        session.body
+    );
+
+    // Detail and files: the same 404 as a hash nobody has, so a key can't
+    // tell one exists. The session opens each.
+    for hash in &f.hashes[1..] {
+        for path in [
+            format!("/torrents/{hash}"),
+            format!("/torrents/{hash}/files"),
+        ] {
+            let r = f.as_key(&key, &path).await;
+            assert_eq!(
+                (r.status, r.code()),
+                (StatusCode::NOT_FOUND, Some("torrent_not_found")),
+                "{path}"
+            );
+            let r = f.as_session(&cookie, &path).await;
+            assert_eq!(r.status, StatusCode::OK, "{path}: {}", r.body);
+        }
+    }
+}
+
+#[tokio::test]
+async fn stored_rows_decide_for_a_key_when_the_index_lags() {
+    let f = fixture(&withheld_library(), true);
+    let key = f.search_key();
+    // The stale index finds every one; only the visible one is served.
+    for q in [
+        "/search?q=thing",
+        "/search?q=thing&limit=1",
+        "/search?q=secret",
+    ] {
+        let r = f.as_key(&key, q).await;
+        let shown = names(&r);
+        assert!(
+            shown.is_empty() || shown == ["Visible Thing.txt"],
+            "{q}: {shown:?}"
+        );
+    }
+    assert_eq!(
+        names(&f.as_key(&key, "/search?q=thing").await),
+        ["Visible Thing.txt"]
+    );
+    for hash in &f.hashes[1..] {
+        let r = f.as_key(&key, &format!("/torrents/{hash}")).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{hash}");
+    }
+}
+
+#[tokio::test]
+async fn a_cursor_is_only_for_the_view_that_made_it() {
+    let ts = [
+        t("Paged Thing One.txt"),
+        t("Paged Thing Two.txt"),
+        t("Paged Thing Three.txt"),
+    ];
+    let f = fixture(&ts, false);
+    let key = f.search_key();
+    let cookie = f.session().await;
+    let first = |r: &Reply| r.body["next_cursor"].as_str().unwrap().to_string();
+    let by_session = first(&f.as_session(&cookie, "/search?q=paged&limit=1").await);
+    let by_key = first(&f.as_key(&key, "/search?q=paged&limit=1").await);
+    // Each reads on from its own.
+    let r = f
+        .as_session(
+            &cookie,
+            &format!("/search?q=paged&limit=1&cursor={by_session}"),
+        )
+        .await;
+    assert_eq!(names(&r).len(), 1);
+    let r = f
+        .as_key(&key, &format!("/search?q=paged&limit=1&cursor={by_key}"))
+        .await;
+    assert_eq!(names(&r).len(), 1);
+    // Neither reads the other's: the view is part of the cursor.
+    let r = f
+        .as_key(
+            &key,
+            &format!("/search?q=paged&limit=1&cursor={by_session}"),
+        )
+        .await;
+    assert_eq!(
+        (r.status, r.code()),
+        (StatusCode::BAD_REQUEST, Some("bad_cursor"))
+    );
+    let r = f
+        .as_session(&cookie, &format!("/search?q=paged&limit=1&cursor={by_key}"))
+        .await;
+    assert_eq!(
+        (r.status, r.code()),
+        (StatusCode::BAD_REQUEST, Some("bad_cursor"))
+    );
+    // Nor a facet's lease.
+    let r = f
+        .as_key(&key, &format!("/facets?q=paged&lease={by_session}"))
+        .await;
+    assert_eq!(
+        (r.status, r.code()),
+        (StatusCode::BAD_REQUEST, Some("bad_cursor"))
+    );
+}

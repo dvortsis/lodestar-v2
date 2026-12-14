@@ -282,10 +282,20 @@ fn the_document_is_well_formed() {
             responses["default"]["$ref"], "#/components/responses/Error",
             "{method} {path}"
         );
-        // The session, except on the open paths.
+        // The session, except on the open paths; the search reads take
+        // a key with the `search` scope instead (APISEC-01).
         let security = op["security"].as_array().unwrap();
         if OPEN.contains(&path.as_str()) {
             assert!(security.is_empty(), "{method} {path} should be open");
+        } else if KEY_SEARCH.contains(&(method.as_str(), path.as_str())) {
+            assert_eq!(
+                security,
+                &vec![
+                    serde_json::json!({ "session": [] }),
+                    serde_json::json!({ "api_key": ["search"] }),
+                ],
+                "{method} {path}"
+            );
         } else {
             assert_eq!(
                 security,
@@ -299,6 +309,10 @@ fn the_document_is_well_formed() {
     assert_eq!(scheme["type"], "apiKey");
     assert_eq!(scheme["in"], "cookie");
     assert_eq!(scheme["name"], lodestar_api::auth::COOKIE);
+    let scheme = &doc["components"]["securitySchemes"]["api_key"];
+    assert_eq!(scheme["type"], "apiKey");
+    assert_eq!(scheme["in"], "header");
+    assert_eq!(scheme["name"], "X-Api-Key");
     let error = &doc["components"]["responses"]["Error"]["content"]["application/json"]["schema"];
     assert_eq!(error["$ref"], "#/components/schemas/ErrorEnvelope");
 }
@@ -350,14 +364,28 @@ fn app_with_keys() -> (tempfile::TempDir, Router, Arc<Auth>, Arc<Mutex<Store>>) 
     (dir, app, auth, store)
 }
 
-/// Every route stays session-only (§12): a valid API key with every
-/// scope, or a feed token, presented every way, gets the same 401 as no
-/// credentials at all. The one exception is the feed route (B9), which a
-/// key with `feeds` reaches as a key and a feed token as `?token=` only:
-/// there they're let through (to a 404, as no search exists), and the
-/// other way round is a bad key.
+/// The routes an API key may reach besides a session, by its scope: the
+/// search reads (APISEC-01), as the OpenAPI document lists them.
+const KEY_SEARCH: [(&str, &str); 5] = [
+    ("GET", "/parse"),
+    ("GET", "/search"),
+    ("GET", "/facets"),
+    ("GET", "/torrents/{hash}"),
+    ("GET", "/torrents/{hash}/files"),
+];
+
+/// Every other route stays session-only (§12): a valid API key with
+/// every scope, or a feed token, presented every way, gets the same 401
+/// as no credentials at all. The exceptions:
+/// - the search reads ([`KEY_SEARCH`], APISEC-01), which a key with
+///   `search` reaches as a key (to whatever the route answers with no
+///   search index); a write on their paths is `403 key_read_only`, and a
+///   feed token, which is a token only on feed routes, is a bad key;
+/// - the feed route (B9), which a key with `feeds` reaches as a key and
+///   a feed token as `?token=` only: there they're let through (to a
+///   404, as no search exists), and the other way round is a bad key.
 #[tokio::test]
-async fn keys_reach_no_existing_route() {
+async fn keys_reach_only_the_routes_their_scope_opens() {
     use lodestar_api::keys::{mint, scope};
     use lodestar_store::{KeyKind, NewApiKey};
 
@@ -390,11 +418,13 @@ async fn keys_reach_no_existing_route() {
             .unwrap();
         secrets.push(m.secret.expose().to_string());
     }
-    for (method, path) in ROUTES {
-        if OPEN.contains(path) {
+    let mut sent = 0u32;
+    for (method, template) in ROUTES {
+        if OPEN.contains(template) {
             continue;
         }
-        let path = path
+        let template = *template;
+        let path = template
             .replace("{hash}", &"ab".repeat(20))
             .replace("{id}", "1")
             .replace("{section}", "crawler")
@@ -417,7 +447,18 @@ async fn keys_reach_no_existing_route() {
                 }
                 let resp = app
                     .clone()
-                    .oneshot(b.body(Body::from("{}")).unwrap())
+                    .oneshot({
+                        let mut req = b.body(Body::from("{}")).unwrap();
+                        // Its own address each, so the bad keys this
+                        // expects don't empty one failure bucket.
+                        sent += 1;
+                        let ip = std::net::SocketAddr::from((
+                            [10, 72, (sent >> 8) as u8, sent as u8],
+                            1,
+                        ));
+                        req.extensions_mut().insert(axum::extract::ConnectInfo(ip));
+                        req
+                    })
                     .await
                     .unwrap();
                 let status = resp.status();
@@ -425,9 +466,26 @@ async fn keys_reach_no_existing_route() {
                     .await
                     .unwrap();
                 let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-                let want = if path.starts_with("/feeds/") {
-                    let token = secret.starts_with("lsf_");
-                    let as_token = uri.contains("?token=");
+                let token = secret.starts_with("lsf_");
+                let as_token = uri.contains("?token=");
+                let key_path = KEY_SEARCH.iter().any(|(_, p)| *p == template);
+                let want = if key_path && !as_token && *method != "GET" {
+                    (StatusCode::FORBIDDEN, Some("key_read_only"))
+                } else if KEY_SEARCH.contains(&(*method, template)) && !as_token {
+                    if token {
+                        (StatusCode::UNAUTHORIZED, Some("bad_api_key"))
+                    } else {
+                        // Let through: no index, no torrent, or parsed.
+                        let reached = match template {
+                            "/parse" => (StatusCode::OK, None),
+                            "/search" | "/facets" => {
+                                (StatusCode::SERVICE_UNAVAILABLE, Some("search_disabled"))
+                            }
+                            _ => (StatusCode::NOT_FOUND, Some("torrent_not_found")),
+                        };
+                        reached
+                    }
+                } else if path.starts_with("/feeds/") {
                     if token == as_token {
                         (StatusCode::NOT_FOUND, Some("feed_not_found"))
                     } else {
@@ -445,8 +503,7 @@ async fn keys_reach_no_existing_route() {
         }
     }
     // A use is recorded only once a key is let through: on the feed
-    // route, which each of them reached. Every other route answered 401
-    // before any key was checked.
+    // route, which each of them reached.
     assert!(
         store
             .lock()
