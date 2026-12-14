@@ -1214,6 +1214,34 @@ placement:
   - X-filter-split-nits
   - X-filter-scratch-trim
   - X-first-run-search-gate
+  - X-sec-S1-26-29
+  - X-sec-S2-01-10
+  - X-sec-S1-21-30
+  - X-sec-S2-02-06
+  - X-sec-S1-24
+  - X-sec-S1-31-33
+  - X-sources-bind-held
+  - X-sec-S2-03-09
+  - X-sec-S2-04-05
+  - X-sec-S2-11
+  - X-sec-PIPE-01
+  - X-sec-S2-07-08-20
+  - X-sec-S3-04
+  - X-sec-S3-19
+  - X-sec-S3-05
+  - X-sec-S1-25
+  - X-sec-S2-11-tests
+  - X-sec-S3-01-08
+  - X-sec-S3-06
+  - X-sec-S3-20
+  - X-sec-S3-02
+  - X-sec-S3-03
+  - X-sim-recalibrate
+  - X-crfix-sources-b
+  - X-dht-worker-control-teeth
+  - X-wk-gate-harness-dedupe
+  - X-nofile-raise
+  - X-prepush-quiet
   - D-docker-guide-1115
 unplaced_workstream: ws-small
 pinned:
