@@ -11932,15 +11932,15 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-14T09:38:46Z",
+    "updated": "2026-12-14T10:10:21Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-sec-PIPE-01",
-        "role": "build",
-        "agent": "session_01MMjhnADZmjHsM1hY5Gza9j",
-        "doing": "PR in CI",
-        "since": "2026-12-14T07:13:14Z"
+        "slice": "X-sec-S1-25",
+        "role": "builder",
+        "agent": "session_01MMjhnAzs4qAbhCZKM7FRx9",
+        "doing": "Step 0: checking the finding against main",
+        "since": "2026-12-14T10:10:21Z"
       },
       {
         "slot": 2,
@@ -11955,7 +11955,7 @@
         "slice": "X-sim-recalibrate",
         "role": "build",
         "agent": "session_01MMjhnARQQdXdWZF9xzDAN8",
-        "doing": "building",
+        "doing": "PR #1464: CI on the doc fixes, then merge",
         "since": "2026-12-14T08:12:33Z"
       },
       {
