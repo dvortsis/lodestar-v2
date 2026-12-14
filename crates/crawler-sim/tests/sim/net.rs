@@ -11,8 +11,8 @@
 //! neighbourhood answers with the 8 XOR-closest ids it knows there. The 8
 //! closest to a live hash hold its swarm and return it as `values`.
 //!
-//! A reply carries at most K nodes, as a real node's does, and the
-//! node's lookups take at most K from one reply. Near a target:
+//! A reply carries at most K nodes, as a real node's does. Near a
+//! target:
 //! - [`NetConfig::stale_permille`] puts stale contacts in the responder's
 //!   table: addresses that never answer, with ids beside live nodes', so
 //!   they compete for the K places and, once listed, sit in a lookup's
@@ -722,9 +722,9 @@ mod tests {
             assert!((lo..hi).any(|j| n.nodes[j].id.0[..8] == s.id.0[..8]));
         }
         // Every neighbour left out is farther than the farthest listed.
-        for j in lo..hi {
-            if !reply.iter().any(|x| x.id == n.nodes[j].id) {
-                assert!(xor(&n.nodes[j].id.0, &target) > dist[K - 1]);
+        for node in &n.nodes[lo..hi] {
+            if !reply.iter().any(|x| x.id == node.id) {
+                assert!(xor(&node.id.0, &target) > dist[K - 1]);
             }
         }
         assert!(far.abs_diff(pos) > WINDOW);
