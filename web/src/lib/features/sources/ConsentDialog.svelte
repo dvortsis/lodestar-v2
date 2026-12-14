@@ -3,9 +3,10 @@
 	// verbatim, with only what the server asks for beside it: nothing (External) or the admin password
 	// (Restricted, Overlay). Submitting sends the enable the server's own row describes; the answer
 	// decides. A refusal, the X-consent-gate-052 one included, is shown here in plain words.
-	// The Account dialog (SRC-15c) adds the credential fields from `credential_spec`: secrets are
-	// write-only, never prefilled or read back, sent once to `PATCH /sources/{id}/credentials` and
-	// cleared from the component whether that worked or not. Enabling is then asked of the server,
+	// The Account dialog (SRC-15c) adds the credential fields from `credential_spec`, and the admin
+	// password: secrets are write-only, never prefilled or read back, sent once to
+	// `PATCH /sources/{id}/credentials` with the password and cleared from the component whether that
+	// worked or not. Enabling is then asked of the server,
 	// whose answer is shown as it is (the gate stays closed in v0.5.2: no client-side bypass).
 	import { tick, untrack } from 'svelte';
 	import { api, ApiError } from '$lib/api/client';
@@ -80,6 +81,7 @@
 	/** Stores what was typed, then asks the server to turn the source on; shows its answer. */
 	async function submitAccount() {
 		credErrors = {};
+		passwordError = '';
 		for (const f of spec)
 			if (f.required && !storedHas(f.name) && (creds[f.name] ?? '') === '')
 				credErrors[f.name] = m.sources_cx_credential_needed();
@@ -91,6 +93,10 @@
 			)?.focus();
 			return;
 		}
+		if (password === '') {
+			passwordError = m.sources_cx_password_needed();
+			return;
+		}
 		problem = '';
 		saved = false;
 		busy = true;
@@ -100,7 +106,7 @@
 				try {
 					await api.patch('/sources/{id}/credentials', {
 						path: { id: s.id },
-						body: { credentials: typed }
+						body: { credentials: typed, password }
 					});
 				} finally {
 					creds = {};
@@ -108,12 +114,13 @@
 				saved = true;
 				onsaved?.();
 			}
-			await onenable({});
+			await onenable({ password });
 			open = false;
 		} catch (err) {
 			// After a save the refusal is about turning on; "Nothing was changed" would contradict it.
 			const r = enableRefusal(err);
 			problem = r.text.replace(/ Nothing was changed\.$/, '');
+			if (r.password) password = '';
 			if (r.stale) {
 				stale = true;
 				onstale();

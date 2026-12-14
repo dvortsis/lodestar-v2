@@ -2224,7 +2224,9 @@ export interface paths {
          *     route_unavailable`). `config` sets the source's settings, for a source
          *     whose `editable` lists it: a JSON object of at most 16 KiB, shaped by
          *     its `config_schema`, that the source's own rules check (`400
-         *     invalid_config` names the rule, never a value). It applies at the next
+         *     invalid_config` names the rule, never a value). Changing an `account`
+         *     source's `config` needs the admin `"password"` (`428
+         *     confirm_required`, `401` when it's wrong). It applies at the next
          *     start; a torrent cache whose new list holds an address its
          *     acknowledgement doesn't is switched off there. A purge isn't a field:
          *     it's `POST /sources/{id}/purge` (`409 not_editable` here).
@@ -2250,8 +2252,10 @@ export interface paths {
          *     (stored, sealed with the install's key) or `null` (removed). A value
          *     is stored only under a name the source's `credential_spec` lists, or
          *     one of the two SOCKS5 names; any name can be removed. Values are never
-         *     returned: the response lists the names stored. Removing what an
-         *     enabled `account` source needs disables it. `400 invalid_credentials`
+         *     returned: the response lists the names stored. Storing a value needs
+         *     the admin `"password"` (`428 confirm_required`, `401` when it's
+         *     wrong); removing one doesn't. Removing what an enabled `account`
+         *     source needs disables it. `400 invalid_credentials`
          *     names the rule a change broke, never a name or a value.
          */
         patch: operations["patchSourceCredentials"];
@@ -4842,18 +4846,22 @@ export interface components {
          *     `a-z`, `0-9` and `_`, or `egress.socks5.username` and
          *     `egress.socks5.password` for the source's SOCKS5 proxy; values are
          *     1–4096 bytes; a source holds at most 16. Values are never returned,
-         *     logged or exported.
+         *     logged or exported. Storing a value needs the admin `password`
+         *     (`428 confirm_required`); a change that only removes doesn't.
          * @example {
          *       "credentials": {
          *         "api_key": "…",
          *         "old_token": null
-         *       }
+         *       },
+         *       "password": "…"
          *     }
          */
         CredentialsPatch: {
             credentials: {
                 [key: string]: string | null;
             };
+            /** @description The admin password, when the change stores a value. */
+            password?: string | null;
         };
         /**
          * @description A `data_filesystem` exception's detail: the data folder sits on a

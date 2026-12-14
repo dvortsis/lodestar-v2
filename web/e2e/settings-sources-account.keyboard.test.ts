@@ -14,6 +14,7 @@ type Source = components['schemas']['Source'];
 const expect = baseExpect.configure({ timeout: 10_000 });
 
 const SECRET = 'e2e-secret-value-1234';
+const PASSWORD = 'e2e-admin-password';
 const tracker = source({
 	id: 5,
 	name: 'Private Tracker',
@@ -38,14 +39,25 @@ test.describe('keyboard: Sources account and purge', () => {
 		enables = [];
 		const on = mock.on.bind(mock) as (id: string, f: unknown) => unknown;
 		on('listSources', () => ({ status: 200, body: { sources } }));
-		on('patchSourceCredentials', (req: { postDataJSON(): { credentials: object } }) => {
-			const body = req.postDataJSON();
-			creds.push(body);
-			sources = sources.map((s) =>
-				s.id === 5 ? ({ ...s, credentials: Object.keys(body.credentials) } as Source) : s
-			);
-			return { status: 200, body: sources.find((s) => s.id === 5) };
-		});
+		on(
+			'patchSourceCredentials',
+			(req: { postDataJSON(): { credentials: object; password?: string } }) => {
+				const body = req.postDataJSON();
+				creds.push(body);
+				// As the server answers: storing a value needs the admin password.
+				if (body.password !== PASSWORD)
+					return {
+						status: body.password ? 401 : 428,
+						body: {
+							error: { code: body.password ? 'bad_password' : 'confirm_required', message: 'x' }
+						}
+					};
+				sources = sources.map((s) =>
+					s.id === 5 ? ({ ...s, credentials: Object.keys(body.credentials) } as Source) : s
+				);
+				return { status: 200, body: sources.find((s) => s.id === 5) };
+			}
+		);
 		on('patchSource', (req: { postDataJSON(): unknown }) => {
 			enables.push(req.postDataJSON());
 			return {
@@ -99,12 +111,16 @@ test.describe('keyboard: Sources account and purge', () => {
 		await page.keyboard.type('me');
 		await key.focus();
 		await page.keyboard.type(SECRET);
+		const password = dialog.getByTestId('consent-password');
+		await expect(password).toHaveAttribute('type', 'password');
+		await password.focus();
+		await page.keyboard.type(PASSWORD);
 		await page.keyboard.press('Enter');
 		await expect(dialog.getByTestId('consent-problem')).toContainText('stays off');
 		await expect(key).toHaveValue('');
 		await expect(dialog).not.toContainText(SECRET);
 		expect(creds).toHaveLength(1);
-		expect(enables).toEqual([{ enabled: true }]);
+		expect(enables).toEqual([{ enabled: true, password: PASSWORD }]);
 		await expect(toggle).not.toBeChecked();
 		await page.keyboard.press('Escape');
 		await expect(dialog).toBeHidden();

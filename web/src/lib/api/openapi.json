@@ -8043,7 +8043,7 @@
           "crawler"
         ],
         "summary": "Enables or disables a source, or sets its priority. A priority\napplies at once; enabling or disabling at the next start.",
-        "description": "A `none` source is a toggle. A `restricted` or `overlay` source is\nturned on only when the request sends `\"consent\"` naming its class and\nthe `\"consent_version\"` `GET /sources` gives for it, exactly, unless an\nacceptance of that version is already stored, and the admin\n`\"password\"` every time: otherwise `409 consent_required` or `428\nconfirm_required`, and nothing is saved. A new consent text or address\nlist changes the version, and the source asks again. Enabling an\n`external` or `account` source is refused with `400 invalid_setting` on\n`enabled`, before its consent, acknowledgement or credentials are looked\nat, whatever the request sends: this version can't turn it on yet. A\n`\"password\"` sent with the enable is checked first (`401` when it's\nwrong). `needs` and `credential_spec` say what the source needs, and\ncredentials can be stored and removed meanwhile (`PATCH\n/sources/{id}/credentials`). Disabling works for every class.\n\nAgents, egress and the schedule apply at the next start; changing\negress needs the admin `\"password\"` (`428 confirm_required`), and the\n`interface` and `bind_address` routes are refused (`409\nroute_unavailable`). `config` sets the source's settings, for a source\nwhose `editable` lists it: a JSON object of at most 16 KiB, shaped by\nits `config_schema`, that the source's own rules check (`400\ninvalid_config` names the rule, never a value). It applies at the next\nstart; a torrent cache whose new list holds an address its\nacknowledgement doesn't is switched off there. A purge isn't a field:\nit's `POST /sources/{id}/purge` (`409 not_editable` here).",
+        "description": "A `none` source is a toggle. A `restricted` or `overlay` source is\nturned on only when the request sends `\"consent\"` naming its class and\nthe `\"consent_version\"` `GET /sources` gives for it, exactly, unless an\nacceptance of that version is already stored, and the admin\n`\"password\"` every time: otherwise `409 consent_required` or `428\nconfirm_required`, and nothing is saved. A new consent text or address\nlist changes the version, and the source asks again. Enabling an\n`external` or `account` source is refused with `400 invalid_setting` on\n`enabled`, before its consent, acknowledgement or credentials are looked\nat, whatever the request sends: this version can't turn it on yet. A\n`\"password\"` sent with the enable is checked first (`401` when it's\nwrong). `needs` and `credential_spec` say what the source needs, and\ncredentials can be stored and removed meanwhile (`PATCH\n/sources/{id}/credentials`). Disabling works for every class.\n\nAgents, egress and the schedule apply at the next start; changing\negress needs the admin `\"password\"` (`428 confirm_required`), and the\n`interface` and `bind_address` routes are refused (`409\nroute_unavailable`). `config` sets the source's settings, for a source\nwhose `editable` lists it: a JSON object of at most 16 KiB, shaped by\nits `config_schema`, that the source's own rules check (`400\ninvalid_config` names the rule, never a value). Changing an `account`\nsource's `config` needs the admin `\"password\"` (`428\nconfirm_required`, `401` when it's wrong). It applies at the next\nstart; a torrent cache whose new list holds an address its\nacknowledgement doesn't is switched off there. A purge isn't a field:\nit's `POST /sources/{id}/purge` (`409 not_editable` here).",
         "operationId": "patchSource",
         "parameters": [
           {
@@ -8095,7 +8095,7 @@
         "tags": [
           "crawler"
         ],
-        "summary": "Stores or removes a source's credentials: each name maps to a value\n(stored, sealed with the install's key) or `null` (removed). A value\nis stored only under a name the source's `credential_spec` lists, or\none of the two SOCKS5 names; any name can be removed. Values are never\nreturned: the response lists the names stored. Removing what an\nenabled `account` source needs disables it. `400 invalid_credentials`\nnames the rule a change broke, never a name or a value.",
+        "summary": "Stores or removes a source's credentials: each name maps to a value\n(stored, sealed with the install's key) or `null` (removed). A value\nis stored only under a name the source's `credential_spec` lists, or\none of the two SOCKS5 names; any name can be removed. Values are never\nreturned: the response lists the names stored. Storing a value needs\nthe admin `\"password\"` (`428 confirm_required`, `401` when it's\nwrong); removing one doesn't. Removing what an enabled `account`\nsource needs disables it. `400 invalid_credentials`\nnames the rule a change broke, never a name or a value.",
         "operationId": "patchSourceCredentials",
         "parameters": [
           {
@@ -15054,7 +15054,7 @@
       },
       "CredentialsPatch": {
         "type": "object",
-        "description": "`PATCH /sources/{id}/credentials`: credential names to values (a\nstring stores it, sealed; `null` removes it). Names are 1–64 of\n`a-z`, `0-9` and `_`, or `egress.socks5.username` and\n`egress.socks5.password` for the source's SOCKS5 proxy; values are\n1–4096 bytes; a source holds at most 16. Values are never returned,\nlogged or exported.",
+        "description": "`PATCH /sources/{id}/credentials`: credential names to values (a\nstring stores it, sealed; `null` removes it). Names are 1–64 of\n`a-z`, `0-9` and `_`, or `egress.socks5.username` and\n`egress.socks5.password` for the source's SOCKS5 proxy; values are\n1–4096 bytes; a source holds at most 16. Values are never returned,\nlogged or exported. Storing a value needs the admin `password`\n(`428 confirm_required`); a change that only removes doesn't.",
         "required": [
           "credentials"
         ],
@@ -15072,6 +15072,14 @@
               "type": "string",
               "writeOnly": true
             }
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The admin password, when the change stores a value.",
+            "writeOnly": true
           }
         },
         "additionalProperties": false,
@@ -15079,7 +15087,8 @@
           "credentials": {
             "api_key": "…",
             "old_token": null
-          }
+          },
+          "password": "…"
         }
       },
       "DataFilesystem": {

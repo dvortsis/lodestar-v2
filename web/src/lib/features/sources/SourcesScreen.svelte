@@ -164,7 +164,11 @@
 			<ConfigDialog
 				bind:open={dialogOpen}
 				source={target}
-				onsave={(config) => apply(target, { config: config as Record<string, never> })}
+				onsave={(config, password) =>
+					apply(target, {
+						config: config as Record<string, never>,
+						...(password === undefined ? {} : { password })
+					})}
 			/>
 		{/key}
 	{:else if dialog.kind === 'purge' && PurgeDialog}

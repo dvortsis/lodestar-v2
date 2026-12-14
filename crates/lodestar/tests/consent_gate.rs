@@ -343,7 +343,9 @@ fn prowlarr_is_registered_off_and_its_settings_save() {
     ] {
         let r = s.patch(
             id,
-            &format!(r#"{{"config":{{"url":"{url}","manager":"prowlarr"}}}}"#),
+            &format!(
+                r#"{{"config":{{"url":"{url}","manager":"prowlarr"}},"password":"{PASSWORD}"}}"#
+            ),
         );
         assert_eq!(status(&r), 400, "{url}: {r}");
         assert!(body(&r).contains("invalid_config"), "{r}");
@@ -352,22 +354,29 @@ fn prowlarr_is_registered_off_and_its_settings_save() {
             "{r}"
         );
     }
+    // Each change above was confirmed with the password, and confirmations
+    // are rate-limited: a fresh start (and sign-in) begins a new allowance.
+    s.stop();
+    drop(s);
+    let mut s = Server::start(dir.path(), false);
     let r = s.patch(
         id,
-        &format!(r#"{{"config":{{"url":"http://prowlarr.lan:9696","manager":"prowlarr","api_key":"{KEY}"}}}}"#),
+        &format!(r#"{{"config":{{"url":"http://prowlarr.lan:9696","manager":"prowlarr","api_key":"{KEY}"}},"password":"{PASSWORD}"}}"#),
     );
     assert_eq!(status(&r), 400, "a key isn't a setting: {r}");
     assert!(!r.contains(KEY), "{r}");
 
     let r = s.patch(
         id,
-        r#"{"config":{"url":"http://prowlarr.lan:9696/","manager":"prowlarr","agents":3}}"#,
+        &format!(
+            r#"{{"config":{{"url":"http://prowlarr.lan:9696/","manager":"prowlarr","agents":3}},"password":"{PASSWORD}"}}"#
+        ),
     );
     assert_eq!(status(&r), 200, "{r}");
     let r = s.send(
         "PATCH",
         &format!("/api/v1/sources/{id}/credentials"),
-        &format!(r#"{{"credentials":{{"api_key":"{KEY}"}}}}"#),
+        &format!(r#"{{"credentials":{{"api_key":"{KEY}"}},"password":"{PASSWORD}"}}"#),
     );
     assert_eq!(status(&r), 200, "{r}");
     assert!(!r.contains(KEY), "{r}");

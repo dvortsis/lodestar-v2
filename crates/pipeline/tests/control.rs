@@ -2370,3 +2370,41 @@ async fn a_sources_view_counts_its_unverified_items() {
     assert_eq!(count(b), 0);
     pipeline.shutdown().await.unwrap();
 }
+
+/// A source with no state row reads as off, and switching it on or off
+/// is refused as unknown, with nothing written: only a stored state can
+/// turn a source on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn source_state_cases() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("t.db");
+    let (p, ran) = probe("nyaa", Consent::None);
+    let (pipeline, control, store) = started(&db, p).await;
+    let id = pipeline.sources()[0].id;
+    store
+        .lock()
+        .unwrap()
+        .connection()
+        .execute("DELETE FROM sources WHERE id = ?1", [id.get()])
+        .unwrap();
+
+    let view = control
+        .sources()
+        .unwrap()
+        .into_iter()
+        .find(|v| v.status.id == id)
+        .unwrap();
+    assert_eq!(view.state, SourceState::Disabled);
+    for enabled in [true, false] {
+        let change = SourceChange {
+            enabled: Some(enabled),
+            ..SourceChange::default()
+        };
+        let got = control.update_source(id, change).await;
+        assert!(matches!(got, Err(SourceError::Unknown)), "{got:?}");
+    }
+    let rows = store.lock().unwrap().sources().unwrap();
+    assert!(rows.iter().all(|r| r.id != id), "a row was written");
+    assert!(!ran.load(Ordering::SeqCst), "it ran");
+    pipeline.shutdown().await.unwrap();
+}

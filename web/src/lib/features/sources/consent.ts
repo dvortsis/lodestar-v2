@@ -102,9 +102,12 @@ export function blocksFor(s: Source, cls: ConsentClass): ConsentBlocks {
 export const richParts = (text: string): { pieces: string[]; bold: boolean }[] =>
 	text.split('**').map((t, i) => ({ pieces: t.split(ADDRESSES_MARK), bold: i % 2 === 1 }));
 
-/** A restricted or overlay source is enabled with the admin password (Q13). */
+/**
+ * The dialog asks for the admin password: a restricted or overlay source is enabled with it (Q13),
+ * and an account source is enabled, and its credentials stored, with it.
+ */
 export const needsPassword = (cls: ConsentClass): boolean =>
-	cls === 'restricted' || cls === 'overlay';
+	cls === 'restricted' || cls === 'overlay' || cls === 'account';
 
 /**
  * A refusal of an enable, in §10.14 form (what happened, then what to do). The X-consent-gate-052

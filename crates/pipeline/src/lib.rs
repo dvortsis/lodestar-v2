@@ -1812,7 +1812,7 @@ fn prepare(
         .into_iter()
         .map(|r| (r.id, r.state))
         .collect();
-    let state = |id: &SourceId| states.get(id).copied().unwrap_or(SourceState::Enabled);
+    let state = |id: &SourceId| state_of(&states, id);
     let first_run = match store.setting_i64(FIRST_RUN_SETTING)? {
         Some(t) => t,
         None => {
@@ -2454,10 +2454,27 @@ fn trusted_for_hints(id: &str) -> bool {
     id == dht::MANIFEST.id
 }
 
+/// A source's state at a start, as the store has it. A source with no
+/// state row is off: nothing records it as turned on, so it never runs.
+fn state_of(states: &HashMap<SourceId, SourceState>, id: &SourceId) -> SourceState {
+    states.get(id).copied().unwrap_or(SourceState::Disabled)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use lodestar_metainfo::InfoHash;
+
+    #[test]
+    fn start_state_lookup() {
+        let on = SourceId::new(1).unwrap();
+        let off = SourceId::new(2).unwrap();
+        let missing = SourceId::new(3).unwrap();
+        let states = HashMap::from([(on, SourceState::Enabled), (off, SourceState::Disabled)]);
+        assert_eq!(state_of(&states, &on), SourceState::Enabled);
+        assert_eq!(state_of(&states, &off), SourceState::Disabled);
+        assert_eq!(state_of(&states, &missing), SourceState::Disabled);
+    }
 
     /// A store with one torrent, and the path to open it again.
     fn one_torrent_store(dir: &Path) -> PathBuf {
