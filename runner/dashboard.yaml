@@ -1242,6 +1242,10 @@ placement:
   - X-wk-gate-harness-dedupe
   - X-nofile-raise
   - X-prepush-quiet
+  - X-sec-integ-retarget
+  - X-apisec01-fix
+  - X-allowed-hosts-ui
+  - X-sources-confirm-polish
   - D-docker-guide-1115
 unplaced_workstream: ws-small
 pinned:
