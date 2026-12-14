@@ -576,13 +576,13 @@ pub enum SocksDns {
     /// so it checks what it can: literal IP hosts, and names that are
     /// plainly local (`localhost`, single labels, `.local`, `.lan`,
     /// `.home.arpa`, `.internal`) are refused unless the policy allows
-    /// loopback or private addresses. Rebinding on the proxy's side can't
-    /// be caught.
-    #[default]
+    /// loopback or private addresses, and a plain `http` URL with a name
+    /// is refused.
     Proxy,
     /// Lodestar resolves names through the guard, refuses the name if any
     /// answer is disallowed, and sends the proxy a checked address. The
-    /// lookup happens outside the tunnel.
+    /// lookup happens outside the tunnel. The default.
+    #[default]
     Local,
 }
 
@@ -989,6 +989,13 @@ impl GuardedClient {
                 // policy can't be held for any name there.
                 if !self.policy.public {
                     return Err(NetError::Blocked(AddrClass::Public));
+                }
+                // A plain `http` URL with a name needs Lodestar to resolve
+                // it.
+                if url.scheme() == "http" {
+                    return Err(NetError::InvalidUrl(
+                        "a plain http address needs Lodestar to resolve its name",
+                    ));
                 }
                 if let Some(class) = local_name_class(host) {
                     self.policy.check_class(class)?;

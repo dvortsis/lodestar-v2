@@ -711,3 +711,50 @@ async fn the_kill_switch_abandons_a_connection_in_flight() {
     assert!(started.elapsed() < DEADLINE);
     let _tx = flip.await.unwrap();
 }
+
+/// On a route whose proxy resolves names, a plain `http` URL with a name
+/// needs Lodestar to resolve it. An `https` name goes to the proxy as the
+/// name.
+#[tokio::test]
+async fn plain_http_by_name_needs_lodestar_to_resolve() {
+    use lodestar_integrations::GuardedClient;
+    let mut p = proxy(Script {
+        close: true,
+        ..Script::ok()
+    })
+    .await;
+    let dns = Table::with(&[]);
+    let route = socks(&p, SocksDns::Proxy, None);
+    let client = GuardedClient::with_route(
+        NetPolicy::notification(false),
+        DEADLINE,
+        dns.clone(),
+        &route,
+    )
+    .unwrap();
+    for url in ["http://feed.example/", "http://feed.example:8080/q"] {
+        let got = client.exchange("GET", url, &[], Vec::new(), 1024).await;
+        assert!(
+            matches!(got, Err(NetError::InvalidUrl(_))),
+            "{url}: {got:?}"
+        );
+    }
+    assert!(p.seen.try_recv().is_err(), "no connection was made");
+    assert_eq!(dns.lookups.load(Ordering::SeqCst), 0);
+
+    // The same name over https reaches the proxy, by name.
+    let _ = tokio::time::timeout(
+        DEADLINE,
+        client.exchange("GET", "https://feed.example/", &[], Vec::new(), 1024),
+    )
+    .await
+    .expect("the request ends within the deadline");
+    let seen = tokio::time::timeout(DEADLINE, p.seen.recv())
+        .await
+        .expect("the proxy was asked within the deadline")
+        .unwrap();
+    assert_eq!(
+        (seen.atyp, seen.addr, seen.port),
+        (3, b"feed.example".to_vec(), 443)
+    );
+}
