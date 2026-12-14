@@ -1305,7 +1305,7 @@ fn list_item_secrets_follow_their_item_by_id_and_never_another_server() {
         assert!(out.fields["clients"].secrets_set.is_empty(), "{moved}");
         assert_eq!(passwords(&r)[0].1, None, "{moved}");
     }
-    // The same server written differently keeps it.
+    // The same address written differently keeps it.
     r.patch(
         "integrations",
         clients(json!([client_item("a", json!({ "password": "pa" }))])),
@@ -1315,7 +1315,7 @@ fn list_item_secrets_follow_their_item_by_id_and_never_another_server() {
         "integrations",
         clients(json!([client_item(
             "a",
-            json!({ "url": "http://192.168.1.5:8080/other" })
+            json!({ "url": "HTTP://192.168.1.5:8080" })
         )])),
     )
     .unwrap();
@@ -1329,7 +1329,7 @@ fn list_item_secrets_follow_their_item_by_id_and_never_another_server() {
         assert_eq!(passwords(&r), [("a".into(), None)]);
         assert_eq!(
             r.get::<Integrations>().clients[0].url,
-            "http://192.168.1.5:8080/other"
+            "HTTP://192.168.1.5:8080"
         );
     });
     assert!(
@@ -1393,10 +1393,10 @@ fn saved_secrets_are_given_only_for_their_own_server() {
         ask(
             "integrations",
             "torznab_api_key",
-            &[("torznab_url", json!("https://prowlarr.lan/2/api"))]
+            &[("torznab_url", json!("https://PROWLARR.lan:443/1/api"))]
         ),
         Some("k1".into()),
-        "another path on the same server"
+        "the same address written differently"
     );
     assert_eq!(ask("integrations", "torznab_api_key", &[]), None);
     assert_eq!(
@@ -1424,6 +1424,174 @@ fn saved_secrets_are_given_only_for_their_own_server() {
 }
 
 #[test]
+fn a_client_secret_follows_its_exact_address() {
+    use super::integrations::Integrations;
+    let dir = tempfile::tempdir().unwrap();
+    let r = registry(dir.path(), &sealed_config(dir.path()));
+    let clients = |v: Value| patch(json!({ "clients": v }));
+    let password = |r: &Registry| {
+        r.get::<Integrations>().clients[0]
+            .password
+            .as_ref()
+            .map(|p| p.0.clone())
+    };
+    for other in [
+        "http://192.168.1.5:8080/x/",
+        "http://192.168.1.5:8080/?a=1",
+        "http://192.168.1.5:8080/#a",
+    ] {
+        r.patch(
+            "integrations",
+            clients(json!([client_item("a", json!({ "password": "pa" }))])),
+        )
+        .unwrap();
+        let out = r
+            .patch(
+                "integrations",
+                clients(json!([client_item("a", json!({ "url": other }))])),
+            )
+            .unwrap();
+        assert!(out.fields["clients"].secrets_set.is_empty(), "{other}");
+        assert_eq!(password(&r), None, "{other}");
+        // Back at the saved address, it isn't restored.
+        r.patch(
+            "integrations",
+            clients(json!([client_item("a", json!({}))])),
+        )
+        .unwrap();
+        assert_eq!(password(&r), None, "{other}");
+        // Sent with the new address, it's kept there.
+        r.patch(
+            "integrations",
+            clients(json!([client_item(
+                "a",
+                json!({ "url": other, "password": "pb" })
+            )])),
+        )
+        .unwrap();
+        assert_eq!(password(&r).as_deref(), Some("pb"), "{other}");
+        r.patch(
+            "integrations",
+            clients(json!([client_item("a", json!({ "url": other }))])),
+        )
+        .unwrap();
+        assert_eq!(password(&r).as_deref(), Some("pb"), "{other}");
+    }
+}
+
+#[test]
+fn the_torznab_key_follows_its_exact_address() {
+    use super::integrations::Integrations;
+    let dir = tempfile::tempdir().unwrap();
+    let r = registry(dir.path(), &sealed_config(dir.path()));
+    for other in [
+        "https://prowlarr.lan/2/api",
+        "https://prowlarr.lan/1/api?t=caps",
+    ] {
+        r.patch(
+            "integrations",
+            patch(json!({ "torznab_url": "https://prowlarr.lan/1/api", "torznab_api_key": "k1" })),
+        )
+        .unwrap();
+        let out = r
+            .patch("integrations", patch(json!({ "torznab_url": other })))
+            .unwrap();
+        assert_eq!(
+            out.fields["torznab_api_key"].source,
+            SettingSource::Default,
+            "{other}"
+        );
+        assert_eq!(r.get::<Integrations>().torznab_api_key.0, "", "{other}");
+        r.patch(
+            "integrations",
+            patch(json!({ "torznab_url": "https://prowlarr.lan/1/api", "torznab_api_key": "k1" })),
+        )
+        .unwrap();
+        // Sent again in the same save, it's kept.
+        r.patch(
+            "integrations",
+            patch(json!({ "torznab_url": other, "torznab_api_key": "k2" })),
+        )
+        .unwrap();
+        assert_eq!(r.get::<Integrations>().torznab_api_key.0, "k2", "{other}");
+    }
+}
+
+#[test]
+fn an_equivalent_address_keeps_the_secret() {
+    use super::integrations::Integrations;
+    let dir = tempfile::tempdir().unwrap();
+    let r = registry(dir.path(), &sealed_config(dir.path()));
+    r.patch(
+        "integrations",
+        patch(json!({
+            "clients": [client_item("a", json!({ "password": "pa" }))],
+            "torznab_url": "https://prowlarr.lan/1/api", "torznab_api_key": "k1"
+        })),
+    )
+    .unwrap();
+    for (client, torznab) in [
+        ("http://192.168.1.5:8080", "https://prowlarr.lan:443/1/api"),
+        ("HTTP://192.168.1.5:8080/", "HTTPS://PROWLARR.LAN/1/api"),
+        (" http://192.168.1.5:8080/ ", "https://prowlarr.lan/1/api"),
+    ] {
+        r.patch(
+            "integrations",
+            patch(json!({
+                "clients": [client_item("a", json!({ "url": client }))],
+                "torznab_url": torznab
+            })),
+        )
+        .unwrap_or_else(|e| panic!("{client} {torznab}: {e:?}"));
+        let s = r.get::<Integrations>();
+        let pw = s.clients[0].password.as_ref().map(|p| p.0.as_str());
+        assert_eq!(pw, Some("pa"), "{client}");
+        assert_eq!(s.torznab_api_key.0, "k1", "{torznab}");
+    }
+}
+
+#[test]
+fn a_saved_secret_is_given_for_its_own_address_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = registry(dir.path(), &sealed_config(dir.path()));
+    r.patch(
+        "integrations",
+        patch(json!({
+            "clients": [client_item("home", json!({ "password": "pa" }))],
+            "torznab_url": "https://prowlarr.lan/1/api", "torznab_api_key": "k1"
+        })),
+    )
+    .unwrap();
+    let kind = json!("qbittorrent");
+    let client = |url: &str| {
+        r.saved_secret(
+            "integrations",
+            "clients.home.password",
+            &[("url", json!(url)), ("kind", kind.clone())],
+        )
+    };
+    let key = |url: &str| {
+        r.saved_secret(
+            "integrations",
+            "torznab_api_key",
+            &[("torznab_url", json!(url))],
+        )
+    };
+    assert_eq!(client("http://192.168.1.5:8080/").as_deref(), Some("pa"));
+    assert_eq!(client("http://192.168.1.5:8080").as_deref(), Some("pa"));
+    assert_eq!(key("https://prowlarr.lan/1/api").as_deref(), Some("k1"));
+    for url in ["http://192.168.1.5:8080/x/", "http://192.168.1.5:8080/?a=1"] {
+        assert_eq!(client(url), None, "{url}");
+    }
+    for url in [
+        "https://prowlarr.lan/2/api",
+        "https://prowlarr.lan/1/api?t=caps",
+    ] {
+        assert_eq!(key(url), None, "{url}");
+    }
+}
+
+#[test]
 fn an_empty_secret_resets_and_a_moved_endpoint_drops_its_secret() {
     use super::integrations::Integrations;
     use super::notifications::Notifications;
@@ -1439,10 +1607,10 @@ fn an_empty_secret_resets_and_a_moved_endpoint_drops_its_secret() {
         patch(json!({ "torznab_url": "https://prowlarr.lan/1/api", "torznab_api_key": "k1" })),
     )
     .unwrap();
-    // Another path on the same server keeps it.
+    // The same address written differently keeps it.
     r.patch(
         "integrations",
-        patch(json!({ "torznab_url": "https://prowlarr.lan/2/api" })),
+        patch(json!({ "torznab_url": "https://Prowlarr.lan:443/1/api" })),
     )
     .unwrap();
     assert_eq!(r.get::<Integrations>().torznab_api_key.0, "k1");

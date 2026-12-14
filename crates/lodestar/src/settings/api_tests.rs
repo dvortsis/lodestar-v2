@@ -1036,3 +1036,82 @@ fn a_connection_test_logs_no_address_or_password() {
         assert!(!logged.contains(secret), "{secret} in:\n{logged}");
     }
 }
+
+#[tokio::test]
+async fn an_integration_secret_follows_its_exact_address_on_every_write_route() {
+    let f = fixture();
+    let cookie = session(&f).await;
+    let c = Some(cookie.as_str());
+    let uri = "/api/v1/settings/integrations";
+    let client = |url: &str, password: Option<&str>| {
+        let mut item = json!({ "id": "home", "name": "Home", "kind": "qbittorrent", "url": url });
+        if let Some(p) = password {
+            item["password"] = json!(p);
+        }
+        item
+    };
+    let save = |body: Value| send(&f, patch(uri, c, &body.to_string()));
+    let saved = |text: &str| {
+        let v: Value = serde_json::from_str(text).unwrap();
+        // An empty `secrets_set` is left out.
+        let set = &v["fields"]["clients"]["secrets_set"];
+        (
+            if set.is_null() {
+                json!([])
+            } else {
+                set.clone()
+            },
+            v["fields"]["torznab_api_key"]["source"].clone(),
+        )
+    };
+    let start = json!({
+        "clients": [client("http://192.168.1.5:8080/", Some("pa"))],
+        "torznab_url": "https://prowlarr.lan/1/api",
+        "torznab_api_key": "k1"
+    });
+    let (status, text) = save(start.clone()).await;
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(saved(&text), (json!(["home.password"]), json!("db")));
+    // An equivalent spelling keeps both.
+    let (status, text) = save(json!({
+        "clients": [client("HTTP://192.168.1.5:8080", None)],
+        "torznab_url": "https://prowlarr.lan:443/1/api"
+    }))
+    .await;
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(saved(&text), (json!(["home.password"]), json!("db")));
+    // Another address on the section route resets both.
+    let (status, text) = save(json!({
+        "clients": [client("http://192.168.1.5:8080/x/", None)],
+        "torznab_url": "https://prowlarr.lan/2/api"
+    }))
+    .await;
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(saved(&text), (json!([]), json!("default")));
+    // The batch route, the same.
+    assert_eq!(save(start.clone()).await.0, 200);
+    let body = json!({ "integrations": {
+        "clients": [client("http://192.168.1.5:8080/x/", None)]
+    }});
+    let (status, text) = send(&f, patch("/api/v1/settings", c, &body.to_string())).await;
+    assert_eq!(status, 200, "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    let set = &v["sections"]["integrations"]["fields"]["clients"]["secrets_set"];
+    assert!(set.is_null() || *set == json!([]), "{text}");
+    // An import, the same.
+    assert_eq!(save(start.clone()).await.0, 200);
+    let body = json!({ "toml": "lodestar_settings = 1\n[integrations]\ntorznab_url = \"https://prowlarr.lan/2/api\"\n" });
+    let (status, text) = send(&f, post("/api/v1/settings/import", c, &body.to_string())).await;
+    assert_eq!(status, 200, "{text}");
+    let (_, text) = send(&f, get(uri, c)).await;
+    assert_eq!(saved(&text).1, json!("default"), "{text}");
+    // Sent again with the new address, each is kept there.
+    let (status, text) = save(json!({
+        "clients": [client("http://192.168.1.5:8080/x/", Some("pb"))],
+        "torznab_url": "https://prowlarr.lan/2/api",
+        "torznab_api_key": "k2"
+    }))
+    .await;
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(saved(&text), (json!(["home.password"]), json!("db")));
+}

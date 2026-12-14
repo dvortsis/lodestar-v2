@@ -22,7 +22,7 @@
 //!   Each exits 3 with what to do instead. An unknown, read-only or
 //!   environment-set field, `null` (that's `reset`), or a value the API
 //!   refuses, exits 2 with the API's message.
-//! - **A secret the save resets is named.** Moving a secret's server
+//! - **A secret the save resets is named.** Changing where a secret goes
 //!   (`notifications.email_host`, `integrations.torznab_url`) resets the
 //!   saved secret, as the API does (`Section::SECRET_ENDPOINTS`); the
 //!   command says so, since it can't set the secret back.

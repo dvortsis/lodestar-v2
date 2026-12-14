@@ -5,9 +5,9 @@
 //! - **Clients** are a list, each with a stable `id` that the default and
 //!   a send name. A client's `password` (or Aria2's RPC secret) is sealed
 //!   at rest and never returned: `secrets_set` lists the clients that have
-//!   one, an item saved without it keeps the saved one, and `""` removes
-//!   it (`Field::secret_keys`).
-//! - **The Torznab API key** is a secret field.
+//!   one, an item saved without it keeps the saved one while its address
+//!   and kind stay the same, and `""` removes it (`Field::secret_keys`).
+//! - **The Torznab API key** is a secret field, kept for its address.
 //! - Addresses are checked for shape here (`http` or `https`, a host, no
 //!   user name or password in them); where they may point is the SSRF
 //!   guard's call when they're used.
@@ -186,7 +186,7 @@ impl Section for Integrations {
         Field::new("torznab_api_key").group("torznab").secret(),
     ];
     const SECRET_ENDPOINTS: &'static [(&'static str, &'static [Endpoint])] =
-        &[("torznab_api_key", &[Endpoint::Url("torznab_url")])];
+        &[("torznab_api_key", &[Endpoint::Address("torznab_url")])];
 
     /// No `config.toml` key or variable backs these (see the module docs).
     fn from_config(_: &Config) -> Self {
