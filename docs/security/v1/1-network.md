@@ -50,7 +50,68 @@ The method is [`README.md`](README.md). Blocking and important findings are held
 - **`unsafe`:** none in bencode, dht, metainfo, peer-wire or utp. The two Windows blocks in `network-policy` (`iface.rs`, `host_model.rs`) were read against their stated invariants, which hold; M8-SEC-8 reviewed them in full.
 - **Tests re-run at the head:** `cargo test` for `lodestar-bencode`, `-dht`, `-metainfo`, `-peer-wire`, `-utp`, `-tracker-scrape`, `-network-policy`, `-release-parser` and `-pipeline`: 1,539 passed, 0 failed, 9 ignored, over 91 test and doc-test runs.
 - **`/security-review`:** not run. It reads a branch's diff against `origin/HEAD`, and setting up the scratch branch the README describes was refused by this session's permission guard. The hand review above covers the surface on its own.
-- **Fuzzing:** FUZZ_PLACEHOLDER
+- **Fuzzing:** all 58 `cargo fuzz` targets in `fuzz/Cargo.toml`, built at the head with cargo-fuzz 0.13.2 on nightly (rustc 1.102.0-nightly, 2026-12-12) and run in this session's own container, never in CI. Each ran for one hour (libFuzzer `-max_total_time=3600`), four at a time, from 2026-12-13T16:38Z to 2026-12-14T07:39Z. Each started from an empty working corpus plus its `fuzz/seeds/` folder where one exists. The first batch was the 19 targets that parse network input or what the crawler fetches; the rest followed in `fuzz/Cargo.toml` order. Every target exited 0: no crash, leak, timeout or out-of-memory, so fuzzing adds no finding. 5,911,216,561 executions in all. Seconds are measured wall-clock time per run.
+
+| Target | First batch | Start (UTC) | Seconds | Executions | Result |
+|---|---|---|---:|---:|---|
+| `bencode` | yes | 2026-12-13T16:38Z | 3,602 | 9,111,711 | no crash |
+| `krpc` | yes | 2026-12-13T16:38Z | 3,603 | 47,524,038 | no crash |
+| `metainfo` | yes | 2026-12-13T16:38Z | 3,602 | 3,665,200 | no crash |
+| `filetree` | yes | 2026-12-13T16:38Z | 3,602 | 37,377,656 | no crash |
+| `utp` | yes | 2026-12-13T17:38Z | 3,603 | 34,585,461 | no crash |
+| `peer_wire` | yes | 2026-12-13T17:38Z | 3,603 | 14,207,356 | no crash |
+| `peer_fetch` | yes | 2026-12-13T17:38Z | 3,603 | 29,245,248 | no crash |
+| `mse` | yes | 2026-12-13T17:38Z | 3,602 | 376,112 | no crash |
+| `tracker_scrape` | yes | 2026-12-13T18:38Z | 3,602 | 74,314,872 | no crash |
+| `full_scrape` | yes | 2026-12-13T18:38Z | 3,602 | 194,556,860 | no crash |
+| `dht_restart` | yes | 2026-12-13T18:38Z | 3,602 | 419,690 | no crash |
+| `release` | yes | 2026-12-13T18:38Z | 3,603 | 6,668,917 | no crash |
+| `socks_reply` | yes | 2026-12-13T19:38Z | 3,602 | 876,487,386 | no crash |
+| `magnetico_row` | yes | 2026-12-13T19:38Z | 3,602 | 196,283,800 | no crash |
+| `local_torrent` | yes | 2026-12-13T19:38Z | 3,603 | 34,083,881 | no crash |
+| `torrent_cache` | yes | 2026-12-13T19:38Z | 3,602 | 18,825,791 | no crash |
+| `verified_claims` | yes | 2026-12-13T20:38Z | 3,602 | 4,887,609 | no crash |
+| `remote_blob` | yes | 2026-12-13T20:38Z | 3,602 | 9,815,681 | no crash |
+| `lists` | yes | 2026-12-13T20:38Z | 3,602 | 3,426,320 | no crash |
+| `tokenizer` |  | 2026-12-13T20:38Z | 3,602 | 6,517,553 | no crash |
+| `cluster_assign` |  | 2026-12-13T21:38Z | 3,602 | 644,796,462 | no crash |
+| `cluster_have` |  | 2026-12-13T21:38Z | 3,602 | 434,413 | no crash |
+| `cluster_frame` |  | 2026-12-13T21:38Z | 3,602 | 140,985,554 | no crash |
+| `query` |  | 2026-12-13T21:38Z | 3,604 | 412,622 | no crash |
+| `cluster_results` |  | 2026-12-13T22:38Z | 3,602 | 103,570,566 | no crash |
+| `update` |  | 2026-12-13T22:38Z | 3,602 | 4,355,979 | no crash |
+| `torznab` |  | 2026-12-13T22:38Z | 3,602 | 59,537,056 | no crash |
+| `cluster_filter_snapshot` |  | 2026-12-13T22:38Z | 3,603 | 1,750,216 | no crash |
+| `rss` |  | 2026-12-13T23:38Z | 3,602 | 13,727,459 | no crash |
+| `archive_org` |  | 2026-12-13T23:38Z | 3,602 | 124,006,451 | no crash |
+| `lemmy` |  | 2026-12-13T23:38Z | 3,602 | 134,274,386 | no crash |
+| `json` |  | 2026-12-13T23:38Z | 3,602 | 60,345,314 | no crash |
+| `claims` |  | 2026-12-14T00:38Z | 3,602 | 122,476,131 | no crash |
+| `prowlarr` |  | 2026-12-14T00:38Z | 3,602 | 43,627,057 | no crash |
+| `client_list` |  | 2026-12-14T00:38Z | 3,602 | 74,715,254 | no crash |
+| `arr_webhook` |  | 2026-12-14T00:38Z | 3,602 | 298,226,390 | no crash |
+| `tpdb` |  | 2026-12-14T01:38Z | 3,602 | 84,600,526 | no crash |
+| `wikidata` |  | 2026-12-14T01:38Z | 3,602 | 153,121,536 | no crash |
+| `musicbrainz` |  | 2026-12-14T01:38Z | 3,602 | 54,778,597 | no crash |
+| `tvdb` |  | 2026-12-14T01:38Z | 3,602 | 130,024,454 | no crash |
+| `srrdb` |  | 2026-12-14T02:38Z | 3,602 | 166,524,920 | no crash |
+| `anilist` |  | 2026-12-14T02:38Z | 3,602 | 159,203,691 | no crash |
+| `anidb` |  | 2026-12-14T02:38Z | 3,602 | 15,487,264 | no crash |
+| `openlibrary` |  | 2026-12-14T02:38Z | 3,602 | 148,378,139 | no crash |
+| `stashdb` |  | 2026-12-14T03:38Z | 3,602 | 92,266,172 | no crash |
+| `companion_archive` |  | 2026-12-14T03:38Z | 3,601 | 4,279,103 | no crash |
+| `worker_spool` |  | 2026-12-14T03:38Z | 3,602 | 468,372,130 | no crash |
+| `regex_plan` |  | 2026-12-14T03:38Z | 3,603 | 434,957 | no crash |
+| `sabnzbd_answer` |  | 2026-12-14T04:38Z | 3,602 | 41,307,258 | no crash |
+| `nzbget_answer` |  | 2026-12-14T04:38Z | 3,602 | 81,245,852 | no crash |
+| `nostr` |  | 2026-12-14T04:38Z | 3,602 | 23,841,696 | no crash |
+| `discogs` |  | 2026-12-14T04:38Z | 3,602 | 52,338,281 | no crash |
+| `predb` |  | 2026-12-14T05:38Z | 3,602 | 107,617,041 | no crash |
+| `igdb` |  | 2026-12-14T05:38Z | 3,602 | 214,456,360 | no crash |
+| `steam` |  | 2026-12-14T05:38Z | 3,602 | 255,990,552 | no crash |
+| `tmdb` |  | 2026-12-14T05:38Z | 3,602 | 210,117,183 | no crash |
+| `irc_line` |  | 2026-12-14T06:38Z | 3,602 | 14,865,070 | no crash |
+| `irc_announce` |  | 2026-12-14T06:38Z | 3,602 | 2,343,327 | no crash |
 
 ## 4. Findings
 The Surface column uses surface 1's parts (DHT routing, DHT node, DHT lookups, DHT state, peer-wire, uTP, pipeline, metainfo) and the names of README §1's surfaces. Each polish row is one backlog item, which may need more than one change.
