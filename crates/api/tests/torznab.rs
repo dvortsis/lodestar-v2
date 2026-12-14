@@ -1284,13 +1284,14 @@ async fn hostile_names_are_well_formed_xml() {
         assert!(title.starts_with("Hostile"), "{title:?}");
         assert!(!title.chars().any(char::is_control), "{title:?}");
         assert!(!title.contains(['\u{202e}', '\u{feff}']), "{title:?}");
+        assert!(!title.contains(['<', '>']), "{title:?}");
         // The magnet is one URL: its name percent-encoded.
         let link = &item.child("link").unwrap().text;
         assert!(link.bytes().all(|b| b.is_ascii_graphic()), "{link}");
     }
-    // The markup in a name stays text.
+    // The markup in a name stays text, and titles carry look-alikes.
     let text = &r.body;
-    assert!(text.contains("&lt;script&gt;") && !text.contains("<script>"));
+    assert!(text.contains("\u{2039}script\u{203A}") && !text.contains("<script>"));
     assert!(!text.contains("<![CDATA[") && !text.contains("<?pi"));
 }
 

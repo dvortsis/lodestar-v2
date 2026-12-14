@@ -441,6 +441,12 @@ fn feed(offset: usize, total: u64, items: &[Item]) -> String {
     x.finish()
 }
 
+/// A title's text with `<` and `>` written as `‹` and `›` (U+2039,
+/// U+203A), so it carries no markup characters; `&` is left as it is.
+fn title_text(s: &str) -> String {
+    s.replace('<', "\u{2039}").replace('>', "\u{203A}")
+}
+
 fn write_item(x: &mut Xml, item: &Item) {
     let link = item.magnet.as_str();
     let size = item.size.to_string();
@@ -450,7 +456,7 @@ fn write_item(x: &mut Xml, item: &Item) {
         .map(|c| c.to_string())
         .collect();
     x.open("item", &[]);
-    x.text("title", &[], &item.name);
+    x.text("title", &[], &title_text(&item.name));
     x.text("guid", &[("isPermaLink", "false")], &item.hash);
     x.text("pubDate", &[], &xml::rfc822(item.discovered_at));
     x.text("size", &[], &size);
@@ -562,6 +568,17 @@ mod tests {
         let dn = m.split("&dn=").nth(1).unwrap();
         // 128 two-byte characters, six bytes encoded each.
         assert_eq!(dn.len(), 128 * 6);
+    }
+
+    #[test]
+    fn item_titles_carry_no_markup_characters() {
+        let mut x = Xml::new();
+        write_item(&mut x, &item("A <b>x</b> & y"));
+        let doc = x.finish();
+        assert!(
+            doc.contains("<title>A \u{2039}b\u{203A}x\u{2039}/b\u{203A} &amp; y</title>"),
+            "{doc}"
+        );
     }
 
     #[test]

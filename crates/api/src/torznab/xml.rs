@@ -11,6 +11,8 @@
 //!   are the bidirectional overrides and isolates (U+202A–U+202E,
 //!   U+2066–U+2069) and the byte-order mark, so a name can't display
 //!   reversed or hide text in an *arr app;
+//! - item titles reach here with `<` and `>` already written as `‹` and
+//!   `›` (U+2039, U+203A) by `torznab::write_item`;
 //! - names arrive as Rust strings, with invalid UTF-8 already replaced by
 //!   the store, so no other character XML forbids can reach here.
 //!

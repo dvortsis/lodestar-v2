@@ -7,7 +7,7 @@
   <description>New torrents for the alert “nature”.</description>
   <lastBuildDate>Tue, 14 Nov 2023 22:21:40 GMT</lastBuildDate>
   <item>
-    <title>Tom &amp; Jerry &lt;script&gt;alert(&apos;x&apos;)&lt;/script&gt; &quot;q&quot; gnp.exe ]]&gt;</title>
+    <title>Tom &amp; Jerry ‹script›alert(&apos;x&apos;)‹/script› &quot;q&quot; gnp.exe ]]›</title>
     <link>http://lodestar.lan:8090/t/aa4ee59a2261399a32271d44f4224b1c7007ba43</link>
     <guid isPermaLink="false">aa4ee59a2261399a32271d44f4224b1c7007ba43</guid>
     <pubDate>Tue, 14 Nov 2023 22:21:40 GMT</pubDate>

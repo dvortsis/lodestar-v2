@@ -8,7 +8,7 @@
 //!   written as `&#xD;` so parsers don't fold it into a newline;
 //! - characters XML 1.0 forbids (C0 controls other than tab, newline and
 //!   carriage return, and U+FFFE and U+FFFF) are dropped. Lone surrogates
-//!   can't occur in a Rust string. Nothing else is changed;
+//!   can't occur in a Rust string. Escaping changes nothing else;
 //! - no CDATA sections. The one attribute built from input is the magnet
 //!   enclosure's `url`, which [`render`] assembles itself with the shared
 //!   builder ([`crate::clients::magnet::link`]) from the hashes and the
@@ -17,6 +17,9 @@
 //! - item titles go through `clean_line`: control characters become
 //!   spaces and bidirectional overrides are dropped, so a name can't
 //!   break a reader's list or disguise itself;
+//! - in the channel's and every item's title, `<` and `>` are written as
+//!   `‹` and `›` (U+2039, U+203A), so a title carries no markup
+//!   characters; `&` is left as it is;
 //! - an item's `description` is plain text, but RSS readers decode it as
 //!   HTML after the XML is parsed, so `&lt;img onerror=…&gt;` would become a
 //!   live tag. It is HTML-escaped first and XML-escaped second, so a reader
@@ -173,7 +176,7 @@ pub fn render(channel: &RssChannel, items: &[RssItem]) -> Result<String, RssErro
     let mut out = String::with_capacity(512 + items.len() * 384);
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     out.push_str("<rss version=\"2.0\">\n<channel>\n");
-    element(&mut out, 1, "title", &channel.title);
+    element(&mut out, 1, "title", &title_text(&channel.title));
     element(&mut out, 1, "link", &link);
     element(
         &mut out,
@@ -184,7 +187,7 @@ pub fn render(channel: &RssChannel, items: &[RssItem]) -> Result<String, RssErro
     element(&mut out, 1, "lastBuildDate", &rfc2822(channel.built_at));
     for item in items.iter().filter(|i| !i.private_source) {
         out.push_str("  <item>\n");
-        element(&mut out, 2, "title", &clean_line(&item.title));
+        element(&mut out, 2, "title", &title_text(&clean_line(&item.title)));
         if let Some(link) = item.link.as_deref().and_then(web_link) {
             element(&mut out, 2, "link", &link);
         }
@@ -206,6 +209,12 @@ pub fn render(channel: &RssChannel, items: &[RssItem]) -> Result<String, RssErro
     }
     out.push_str("</channel>\n</rss>\n");
     Ok(out)
+}
+
+/// A title's text with `<` and `>` written as `‹` and `›` (U+2039,
+/// U+203A), so it carries no markup characters; `&` is left as it is.
+fn title_text(s: &str) -> String {
+    s.replace('<', "\u{2039}").replace('>', "\u{203A}")
 }
 
 /// `s` with the characters HTML treats as markup written as entities.
@@ -335,7 +344,7 @@ mod tests {
     <description>Two new results (4.37\u{a0}GiB)</description>
   </item>
   <item>
-    <title>Tom &amp; Jerry &lt;script&gt;alert(&apos;x&apos;)&lt;/script&gt; &quot;quoted&quot;     end</title>
+    <title>Tom &amp; Jerry \u{2039}script\u{203A}alert(&apos;x&apos;)\u{2039}/script\u{203A} &quot;quoted&quot;     end</title>
     <link>http://lodestar.lan/t/aaaa</link>
     <guid isPermaLink=\"false\">aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</guid>
     <pubDate>Wed, 22 Oct 2025 12:00:01 GMT</pubDate>
@@ -662,7 +671,8 @@ mod tests {
     proptest! {
         /// Arbitrary torrent names (markup, controls, CR, bidi, `]]>`)
         /// give XML a real parser reads back with the name intact (as
-        /// `clean_line` leaves it), in the title and the magnet's `dn`,
+        /// `clean_line` leaves it) in the magnet's `dn`, and in the title
+        /// but for the look-alikes for `<` and `>`,
         /// and no element the renderer didn't write.
         #[test]
         fn hostile_names_parse_back_intact(name in hostile_name(), size in any::<u64>()) {
@@ -683,8 +693,10 @@ mod tests {
                 ["rss", "channel", "title", "link", "description", "lastBuildDate",
                  "item", "title", "link", "guid", "pubDate", "description", "enclosure"]
             );
-            let want = expected(&clean_line(&name));
+            // The title: the name with look-alikes for `<` and `>`.
+            let want = title_text(&expected(&clean_line(&name)));
             prop_assert_eq!(&parsed[7].1, &want);
+            prop_assert!(!parsed[7].1.contains(['<', '>']));
             // The description: one more HTML layer, which a reader undoes.
             prop_assert_eq!(html_unescape(&parsed[11].1), expected(&name));
             prop_assert!(!parsed[11].1.contains('<'));
@@ -854,8 +866,8 @@ mod tests {
                 let to = xml[from..].find(&format!("</{tag}>")).unwrap() + from;
                 unescape(&xml[from..to])
             };
-            prop_assert_eq!(text_of("title", 0), expected(&channel_title));
-            prop_assert_eq!(text_of("title", 1), expected(&clean_line(&title)));
+            prop_assert_eq!(text_of("title", 0), title_text(&expected(&channel_title)));
+            prop_assert_eq!(text_of("title", 1), title_text(&expected(&clean_line(&title))));
             prop_assert_eq!(text_of("guid", 0), expected(&guid));
             // A reader decodes the XML, then the HTML: both layers undone
             // give back the input.

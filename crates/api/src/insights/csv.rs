@@ -9,9 +9,9 @@
 //!   numbers, ratios 0–1, times as Unix seconds with an ISO-8601 `…_utc`
 //!   column beside them. **Null is an empty cell, never 0.**
 //! - **Spreadsheet injection:** every text cell goes through
-//!   [`crate::export::csv_cell`] (a `'` before a leading `=`, `+`, `-`,
-//!   `@`, tab or CR; controls and bidi formatting written `\u{…}`; quoted
-//!   when it holds a comma or a quote). Numbers are written from typed
+//!   [`crate::export::csv_cell`] (its own docs give the rules: where a
+//!   `'` goes, which characters are written `\u{…}`, and when a cell is
+//!   quoted). Numbers are written from typed
 //!   numbers and never escaped, so `-3` stays a number.
 //! - **The file name** is built only from the validated panel and the
 //!   range's integers.

@@ -869,7 +869,7 @@ async fn the_feed_shows_shown_public_alerts_with_magnets() {
     }
     // The hostile name is text: no live markup, no bidi override.
     assert!(!r.text.contains("<script>") && !r.text.contains('\u{202e}'));
-    assert!(r.text.contains("&lt;script&gt;"));
+    assert!(r.text.contains("\u{2039}script\u{203A}"));
     assert!(
         r.text
             .contains(&format!("<link>http://lodestar.lan:8090/t/{}</link>", h[0]))

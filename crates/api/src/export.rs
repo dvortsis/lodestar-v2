@@ -1119,23 +1119,39 @@ fn escaped(c: char) -> bool {
         || matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
+/// The characters that start a formula when a cell, or any part of it
+/// after a `,` or `;`, begins with them.
+const FORMULA_LEADS: [char; 4] = ['=', '+', '-', '@'];
+
+/// Whether the text that follows a cell's start or a separator would
+/// start a formula: past any spaces and quotes, a [`FORMULA_LEADS`] one.
+fn starts_formula(rest: &str) -> bool {
+    rest.trim_start_matches([' ', '"'])
+        .starts_with(FORMULA_LEADS)
+}
+
 /// One CSV cell (RFC 4180): `'` before a leading `=`, `+`, `-`, `@`, tab
-/// or CR, so a spreadsheet takes it as text rather than a formula; the
-/// characters [`escaped`] names written `\u{…}`; quoted when it holds a
-/// comma or a quote, with quotes doubled.
+/// or CR, and after any `,` or `;` that comes before one (spaces and
+/// quotes between are looked past), so a spreadsheet takes every part of
+/// the cell as text rather than a formula; the characters [`escaped`]
+/// names written `\u{…}`; quoted when it holds a comma, a semicolon or a
+/// quote, with quotes doubled.
 pub(crate) fn csv_cell(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
-    if text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+    if text.starts_with(['\t', '\r']) || starts_formula(text) {
         out.push('\'');
     }
-    for c in text.chars() {
+    for (i, c) in text.char_indices() {
         if escaped(c) {
             out.push_str(&format!("\\u{{{:x}}}", u32::from(c)));
         } else {
             out.push(c);
+            if matches!(c, ',' | ';') && starts_formula(&text[i + 1..]) {
+                out.push('\'');
+            }
         }
     }
-    if out.contains([',', '"']) {
+    if out.contains([',', ';', '"']) {
         format!("\"{}\"", out.replace('"', "\"\""))
     } else {
         out
@@ -1198,6 +1214,70 @@ mod tests {
         // Only a leading sign is a formula; inside, it's text.
         assert_eq!(csv_cell("x-264"), "x-264");
         assert_eq!(csv_cell("日本語"), "日本語");
+    }
+
+    #[test]
+    fn cells_round_trip_as_text() {
+        assert_eq!(csv_cell("a;b"), "\"a;b\"");
+        assert_eq!(csv_cell("v2;private"), "\"v2;private\"");
+        assert_eq!(csv_cell("x-264"), "x-264");
+    }
+
+    /// What an RFC 4180 reader gives back for `cell`, a [`csv_cell`].
+    fn read_cell(cell: &str) -> String {
+        match cell.strip_prefix('"').and_then(|c| c.strip_suffix('"')) {
+            Some(inner) => inner.replace("\"\"", "\""),
+            None => cell.to_string(),
+        }
+    }
+
+    /// `read` with the `'`s [`csv_cell`] adds (at the start, or straight
+    /// after a `,` or `;`) taken out again, matched against `text`.
+    fn without_added_marks(read: &str, text: &str) -> String {
+        let mut want = text.chars().peekable();
+        let mut out = String::new();
+        let mut prev: Option<char> = None;
+        for c in read.chars() {
+            let at_mark = matches!(prev, None | Some(',' | ';'));
+            if c == '\'' && at_mark && want.peek() != Some(&'\'') {
+                prev = Some(c);
+                continue;
+            }
+            out.push(c);
+            want.next();
+            prev = Some(c);
+        }
+        out
+    }
+
+    proptest::proptest! {
+        /// No part of a written cell, from its start or from any `,` or
+        /// `;` in it, begins with `=`, `+`, `-` or `@`.
+        #[test]
+        fn every_part_of_a_cell_stays_text(
+            s in "\\PC*|[=+@\\-;, \"'a-z]{0,16}",
+        ) {
+            let cell = csv_cell(&s);
+            for part in cell.split([',', ';']) {
+                let lead = part.trim_start_matches([' ', '"']);
+                proptest::prop_assert!(
+                    !lead.starts_with(['=', '+', '-', '@']),
+                    "{:?} -> {:?}",
+                    s,
+                    cell
+                );
+            }
+        }
+
+        /// A reader gets a cell's text back, with only `'`s added, each
+        /// at the start or straight after a `,` or `;`.
+        #[test]
+        fn cells_read_back_as_their_text(
+            s in "[^\\p{Cc}\\p{Cf}]*|[=+@\\-;, \"'a-z]{0,16}",
+        ) {
+            let read = read_cell(&csv_cell(&s));
+            proptest::prop_assert_eq!(without_added_marks(&read, &s), s);
+        }
     }
 
     #[test]
