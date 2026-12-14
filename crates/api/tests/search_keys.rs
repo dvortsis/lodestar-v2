@@ -645,3 +645,33 @@ async fn a_cursor_is_only_for_the_view_that_made_it() {
         (StatusCode::BAD_REQUEST, Some("bad_cursor"))
     );
 }
+
+/// `sig:` by info hash resolves its reference before a key's privacy
+/// clauses apply, so a key may not send it: one refusal for a private
+/// torrent's hash, a public one's and one nobody has, so it tells
+/// nothing. A payload signature is fine; the session keeps both.
+#[tokio::test]
+async fn a_key_cannot_probe_by_info_hash() {
+    let f = fixture(&withheld_library(), false);
+    let key = f.search_key();
+    let cookie = f.session().await;
+    let unknown = "cd".repeat(20);
+    for hash in [&f.hashes[0], &f.hashes[1], &f.hashes[2], &unknown] {
+        for route in ["search", "facets"] {
+            for q in [format!("sig:{hash}"), format!("thing+OR+-sig:{hash}")] {
+                let r = f.as_key(&key, &format!("/{route}?q={q}")).await;
+                assert_eq!(
+                    (r.status, r.code()),
+                    (StatusCode::BAD_REQUEST, Some("key_sig_reference")),
+                    "{route} {q}"
+                );
+            }
+        }
+    }
+    let r = f.as_key(&key, "/search?q=sig:0123456789abcdef").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = f
+        .as_session(&cookie, &format!("/search?q=sig:{}", f.hashes[0]))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+}

@@ -326,11 +326,39 @@ fn stored_verified(
     ))
 }
 
+/// Refuses a query an API key may not send (APISEC-01): `sig:` naming a
+/// torrent by its info hash. The index resolves that reference before
+/// the key's privacy clauses apply (only the session's visibility
+/// clauses hold it back), so a private torrent's hash would answer with
+/// the public torrents sharing its payload, where an unknown one finds
+/// nothing. The same refusal whatever the hash, so it tells nothing;
+/// `sig:` with a payload signature is fine.
+pub(crate) fn key_query(ast: &Node, v: Visibility) -> ApiResult<()> {
+    fn reference(n: &Node) -> bool {
+        match n {
+            Node::Sig { sig } => sig.len() != lodestar_search::query::SIG_DIGITS,
+            Node::And { of } | Node::Or { of } => of.iter().any(reference),
+            Node::Not { of } | Node::File { of } => reference(of),
+            _ => false,
+        }
+    }
+    if v.public && reference(ast) {
+        return Err(ApiError::bad_request(
+            "key_sig_reference",
+            "An API key can't search sig: by info hash; send the payload signature instead.",
+        )
+        .field("q"));
+    }
+    Ok(())
+}
+
 /// Whether the stored row keeps a torrent from an API key (APISEC-01),
 /// whatever the index says (it may lag): private in any way
 /// ([`lodestar_store::flags::PRIVACY`], §18.7), hidden by a filter rule,
 /// Adult by its stored class, or unverified. Torznab's rule, which
-/// [`base_query`] applies in the index for `public`.
+/// [`base_query`] applies in the index for `public`. A stored row is
+/// never `verified:no` today ([`lodestar_search::stored_verified`]): that
+/// check is defence in depth, should one ever be.
 pub(crate) fn withheld_from_key(
     store: &lodestar_store::Store,
     row: &lodestar_store::TorrentRow,
@@ -666,7 +694,7 @@ pub(crate) fn sort_param(s: Option<&str>) -> ApiResult<Sort> {
     ),
     responses(
         (status = 200, body = SearchResponse),
-        (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (a value of the wrong type), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_sort`, `bad_tz`, `unknown_collapse`, `explain_collapse`, `explain_first_page`, `cursor_and_offset`, `window_too_deep` or `bad_cursor`. Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off)."),
+        (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (a value of the wrong type), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_sort`, `bad_tz`, `unknown_collapse`, `explain_collapse`, `explain_first_page`, `cursor_and_offset`, `window_too_deep` or `bad_cursor`; or `key_sig_reference` (an API key's `sig:` by info hash). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off)."),
         (status = 503, body = crate::dto::error::ErrorEnvelope, description = "`search_timeout` (the search ran past its 10 s budget: narrow it), `search_busy` (too many searches are running; with `Retry-After`), `search_cancelled` or `search_disabled`.", headers(("Retry-After" = u32, description = "Seconds to wait, on `search_busy`."))),
     )
 )]
@@ -796,6 +824,7 @@ async fn run_search(
         p.hidden.unwrap_or(false),
         s.adult.shown(),
     );
+    key_query(&ast, visibility)?;
     let base = base_query(&ast, visibility);
     let shown = base.query();
     let mut notices = base.notices;

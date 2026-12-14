@@ -476,14 +476,13 @@ async fn keys_reach_only_the_routes_their_scope_opens() {
                         (StatusCode::UNAUTHORIZED, Some("bad_api_key"))
                     } else {
                         // Let through: no index, no torrent, or parsed.
-                        let reached = match template {
+                        match template {
                             "/parse" => (StatusCode::OK, None),
                             "/search" | "/facets" => {
                                 (StatusCode::SERVICE_UNAVAILABLE, Some("search_disabled"))
                             }
                             _ => (StatusCode::NOT_FOUND, Some("torrent_not_found")),
-                        };
-                        reached
+                        }
                     }
                 } else if path.starts_with("/feeds/") {
                     if token == as_token {
