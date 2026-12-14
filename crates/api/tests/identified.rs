@@ -825,20 +825,22 @@ async fn make_key(f: &Fixture, cookie: &str, kind: &str) -> String {
     v["secret"].as_str().unwrap().to_string()
 }
 
-/// Another app (an API key or a feed token, every way it can present
-/// itself) never gets an answer from the detail route, from any source:
-/// the route is the admin session's only. The section's own filter for a
-/// caller other than the admin (terms and class) is held by the unit
-/// tests beside it (`terms_keep_answers_and_claims_from_the_public`).
+/// Another app: an API key with the search scope reads the detail route
+/// as a public caller (APISEC-01, ENR-terms-api), so it gets only answers
+/// whose terms let them leave Lodestar (Wikidata, CC0), never TMDB's
+/// (`redistribute: false`) or an account-class enricher's, and nothing
+/// for a torrent its search wouldn't show (404) or whose section is
+/// withheld. A feed token, a token on feed routes only, gets `401`
+/// before anything is read.
 #[tokio::test]
-async fn other_apps_never_get_an_answer() {
+async fn other_apps_get_only_answers_their_terms_allow() {
     let f = fixture();
     let c = session(&f).await;
     let key = make_key(&f, &c, "api_key").await;
     let token = make_key(&f, &c, "feed_token").await;
-    for i in [item::TWO, item::PLUGIN, item::ACCOUNT] {
+    let bearer = format!("Bearer {key}");
+    for i in 0..NAMES.len() {
         let uri = format!("/api/v1/torrents/{}", f.hashes[i]);
-        let bearer = format!("Bearer {key}");
         for req in [
             Request::builder()
                 .uri(&uri)
@@ -849,23 +851,52 @@ async fn other_apps_never_get_an_answer() {
                 .uri(format!("{uri}?apikey={key}"))
                 .body(Body::empty())
                 .unwrap(),
+        ] {
+            let r = send(&f, req).await;
+            for s in ["TMDB", "themoviedb", "Account Answer"] {
+                assert!(!r.text.contains(s), "{i}: {s} in {}", r.text);
+            }
+            let withheld = [item::PRIVATE, item::ADULT, item::HIDDEN, item::BEP27];
+            if withheld.contains(&i) {
+                assert_eq!(r.status, StatusCode::NOT_FOUND, "{i}: {}", r.text);
+                continue;
+            }
+            assert_eq!(r.status, StatusCode::OK, "{i}: {}", r.text);
+            let v: Value = serde_json::from_str(&r.text).unwrap();
+            let answered = !v["identified_as"].is_null();
+            let shown = [
+                item::TWO,
+                item::FULL,
+                item::RESOLVED,
+                item::PLUGIN,
+                item::NOT_ADULT_FINDER,
+            ];
+            if !shown.contains(&i) {
+                assert!(!answered, "{i}: {}", v["identified_as"]);
+            }
+            if i == item::TWO {
+                assert!(answered, "{i}: {}", r.text);
+                assert!(r.text.contains("Wikidata"), "{i}: {}", r.text);
+            }
+        }
+        let r = send(
+            &f,
             Request::builder()
                 .uri(format!("{uri}?token={token}"))
                 .body(Body::empty())
                 .unwrap(),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{i}: {}", r.text);
+        for s in [
+            "Answer",
+            "The Film",
+            "TMDB",
+            "themoviedb",
+            "Wikidata",
+            "identified",
         ] {
-            let r = send(&f, req).await;
-            assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{i}: {}", r.text);
-            for s in [
-                "Answer",
-                "The Film",
-                "TMDB",
-                "themoviedb",
-                "Wikidata",
-                "identified",
-            ] {
-                assert!(!r.text.contains(s), "{i}: {s} in {}", r.text);
-            }
+            assert!(!r.text.contains(s), "{i}: {s} in {}", r.text);
         }
     }
 }

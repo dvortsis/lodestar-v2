@@ -622,21 +622,25 @@ async fn the_admin_sees_every_source_and_claim() {
     assert_eq!(yes["selected"], true);
 }
 
+/// A key with the search scope reads search, facets and detail
+/// (APISEC-01) as a public caller (§18.7): never a private source's name
+/// or claim, and a private-source torrent is no torrent at all. A feed
+/// token is a token on feed routes only, so it's no session here.
 #[tokio::test]
-async fn keys_and_tokens_never_reach_provenance() {
+async fn keys_and_tokens_never_reach_private_provenance() {
     let f = fixture();
     let c = signed_in(&f).await;
     let key = make_key(&f, &c, "api_key").await;
     let token = make_key(&f, &c, "feed_token").await;
     let bearer = format!("Bearer {key}");
+    let private = format!("/api/v1/torrents/{}", f.hashes[1]);
     for uri in [
         "/api/v1/search".to_string(),
         "/api/v1/facets".to_string(),
         format!("/api/v1/torrents/{}", f.hashes[0]),
-        format!("/api/v1/torrents/{}", f.hashes[1]),
+        private.clone(),
     ] {
-        // These routes are the session's only (§12): a key, even with the
-        // search scope, is refused before anything is read.
+        let sep = if uri.contains('?') { '&' } else { '?' };
         for r in [
             send(
                 &f,
@@ -650,19 +654,28 @@ async fn keys_and_tokens_never_reach_provenance() {
             .await,
             send(
                 &f,
-                req(Method::GET, &format!("{uri}?apikey={key}"), &[], None),
-            )
-            .await,
-            send(
-                &f,
-                req(Method::GET, &format!("{uri}?token={token}"), &[], None),
+                req(Method::GET, &format!("{uri}{sep}apikey={key}"), &[], None),
             )
             .await,
         ] {
-            assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{uri}: {}", r.text);
-            for s in SECRET.iter().chain(&["nyaa", "provenance"]) {
+            let want = if uri == private {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::OK
+            };
+            assert_eq!(r.status, want, "{uri}: {}", r.text);
+            for s in SECRET {
                 assert!(!r.text.contains(s), "{uri}: {s} in {}", r.text);
             }
+        }
+        let r = send(
+            &f,
+            req(Method::GET, &format!("{uri}{sep}token={token}"), &[], None),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{uri}: {}", r.text);
+        for s in SECRET.iter().chain(&["nyaa", "provenance"]) {
+            assert!(!r.text.contains(s), "{uri}: {s} in {}", r.text);
         }
     }
 }
