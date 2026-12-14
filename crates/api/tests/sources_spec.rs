@@ -601,7 +601,7 @@ async fn each_source_lists_its_credential_spec_and_settings_schema() {
 async fn no_credential_value_is_ever_returned() {
     let f = fixture();
     let cookie = session(&f).await;
-    let patch = json!({ "credentials": { "api_key": VALUE } }).to_string();
+    let patch = json!({ "credentials": { "api_key": VALUE }, "password": PASSWORD }).to_string();
     let (status, body) = send(
         &f,
         req(

@@ -1056,6 +1056,22 @@ async fn source_patch_confirmations() {
             .any(|n| n == "api_key"),
         "removed with a refused password"
     );
+    // A change that stores and removes asks for it too, and stores nothing
+    // without it.
+    let before = f.ops.sources.lock().unwrap()[1].credentials.clone();
+    let (status, body) = send(
+        &f,
+        req(
+            "PATCH",
+            "/api/v1/sources/1/credentials",
+            c,
+            Some(r#"{"credentials":{"other":"v","api_key":null}}"#),
+        ),
+    )
+    .await;
+    assert_eq!(status, 428, "{body}");
+    assert_eq!(code(&body), json!("confirm_required"));
+    assert_eq!(f.ops.sources.lock().unwrap()[1].credentials, before);
     // A password that isn't a string is refused as a malformed body.
     let (status, body) = send(
         &f,

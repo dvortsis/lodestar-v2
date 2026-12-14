@@ -1511,14 +1511,18 @@ async fn no_class_can_be_enabled_past_its_condition() {
         )
     };
     let (status, s) = f
-        .send(creds(json!({ "credentials": { "api_key": SECRET } })))
+        .send(creds(
+            json!({ "credentials": { "api_key": SECRET }, "password": "correct horse battery" }),
+        ))
         .await;
     assert_eq!(
         (status, s["credentials"].clone()),
         (200, json!(["api_key"]))
     );
     let (status, e) = f
-        .send(creds(json!({ "credentials": { "Bad/Name": SECRET } })))
+        .send(creds(
+            json!({ "credentials": { "Bad/Name": SECRET }, "password": "correct horse battery" }),
+        ))
         .await;
     assert_eq!(
         (status, e["error"]["code"].clone()),
@@ -1527,7 +1531,9 @@ async fn no_class_can_be_enabled_past_its_condition() {
     // A well-formed name the plugin doesn't declare is refused the same
     // way, naming neither the name nor the value (X-consent-gate-lift r2).
     let (status, e) = f
-        .send(creds(json!({ "credentials": { "apikey": SECRET } })))
+        .send(creds(
+            json!({ "credentials": { "apikey": SECRET }, "password": "correct horse battery" }),
+        ))
         .await;
     assert_eq!(
         (status, e["error"]["code"].clone()),
