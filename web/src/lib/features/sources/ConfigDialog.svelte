@@ -1,7 +1,7 @@
 <script lang="ts">
-	// A source's settings (SRC-15c, §18.8), a form generated from its `config_schema`. The API doesn't
-	// return saved values, so the form starts from each setting's default and a save replaces the
-	// settings, which the text says. The checks save a round trip; the server judges and its
+	// A source's settings (SRC-15c, §18.8), a form generated from its `config_schema`. It starts from
+	// the saved `config` (WEBFEAT-03), or each setting's default when nothing is saved; a save
+	// replaces the settings, which the text says. The checks save a round trip; the server judges and its
 	// sentence is shown. Settings the form can't draw are named, never guessed at.
 	import { untrack } from 'svelte';
 	import { ApiError } from '$lib/api/client';
@@ -50,7 +50,7 @@
 	let busy = $state(false);
 
 	function reset() {
-		const v = initialValues(fields);
+		const v = initialValues(fields, s.config);
 		scalars = {};
 		lists = {};
 		for (const [k, x] of Object.entries(v))
@@ -181,7 +181,9 @@
 	initialFocus={() => document.getElementById(cancelId)}
 >
 	<form id={formId} class="flex flex-col gap-4" onsubmit={submit} autocomplete="off" novalidate>
-		<p data-testid="cfg-intro">{m.sources_cfg_intro()}</p>
+		<p data-testid="cfg-intro">
+			{s.config ? m.sources_cfg_intro_saved() : m.sources_cfg_intro()}
+		</p>
 		{#each drawn as f (f.name)}
 			{#if isList(f)}
 				{@render list(f)}

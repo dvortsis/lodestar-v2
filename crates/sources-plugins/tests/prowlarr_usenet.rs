@@ -1077,3 +1077,55 @@ async fn a_usenet_hit_is_saved_for_the_next_start() {
         }
     }
 }
+
+/// The recorded answers, except that Usenet indexer 7's page never
+/// comes: the request is in flight when the plugin stops.
+struct SevenHangs(Arc<Replayer>);
+
+impl lodestar_sources::Fetch for SevenHangs {
+    fn fetch<'a>(
+        &'a self,
+        req: &'a lodestar_sources::Request,
+    ) -> lodestar_sources::BoxFuture<
+        'a,
+        Result<lodestar_sources::Response, lodestar_sources::HttpError>,
+    > {
+        if req.url.contains("/7/api") {
+            return Box::pin(std::future::pending());
+        }
+        self.0.fetch(req)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_usenet_hit_is_saved_before_its_request_is_answered() {
+    let p = plugin(true);
+    let replayer = Arc::new(Replayer::load_unordered(&fixture("usenet_hourly")).unwrap());
+    let mut ctx = FakeCtx::with_fetch(
+        &*p,
+        SourceId::new(5).unwrap(),
+        Arc::new(SevenHangs(replayer)),
+    );
+    let state = ctx.state.clone();
+    let running = ctx.start(p.clone());
+    // A restart now, with the request still out, must find the hit.
+    wait_for("indexer 7's hit to be saved", || {
+        saved_now(&state, "usenet.7")
+            .is_some_and(|v| v.split_once(';').is_some_and(|(_, h)| !h.is_empty()))
+    })
+    .await;
+    running.stop_within().await.unwrap();
+}
+
+/// `key`'s value now: `MemoryState` answers without waiting.
+fn saved_now(state: &lodestar_sources::MemoryState, key: &str) -> Option<String> {
+    use lodestar_sources::PluginState as _;
+    let mut fut = std::pin::pin!(state.get(key));
+    match fut
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+    {
+        std::task::Poll::Ready(Ok(v)) => v.map(|b| String::from_utf8(b).unwrap()),
+        _ => None,
+    }
+}

@@ -7,6 +7,7 @@ type Source = components['schemas']['Source'];
 export const source = (over: Partial<Source> & { id: number; name: string }): Source => ({
 	agents: { count: 1, enforced: false, max: 1 },
 	companion_need: null,
+	config: null,
 	config_schema: {
 		$schema: 'https://json-schema.org/draft/2020-12/schema',
 		type: 'object',
@@ -27,7 +28,12 @@ export const source = (over: Partial<Source> & { id: number; name: string }): So
 	health: {
 		harvested_24h: 0,
 		last_error: null,
+		last_failure: null,
+		last_parse: null,
+		last_poll: null,
 		last_run: null,
+		last_status: null,
+		pacing: { state: 'ready', until: null },
 		running: false,
 		stored_24h: 0,
 		unverified: 0
@@ -57,7 +63,12 @@ export const dht = source({
 	health: {
 		harvested_24h: 1840221,
 		last_error: null,
+		last_failure: null,
+		last_parse: null,
+		last_poll: null,
 		last_run: 1792677600,
+		last_status: null,
+		pacing: { state: 'ready', until: null },
 		running: true,
 		stored_24h: 30115,
 		unverified: 0
@@ -92,7 +103,12 @@ export const prowlarr = source({
 	health: {
 		harvested_24h: 12,
 		last_error: 'timeout',
+		last_failure: null,
+		last_parse: null,
+		last_poll: null,
 		last_run: 1,
+		last_status: null,
+		pacing: { state: 'ready', until: null },
 		running: false,
 		stored_24h: 0,
 		unverified: 0

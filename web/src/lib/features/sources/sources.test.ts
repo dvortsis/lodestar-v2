@@ -5,6 +5,7 @@ import {
 	CONSENT_CLASSES,
 	consentHelp,
 	consentName,
+	failureText,
 	group,
 	matches,
 	needsAttention,
@@ -37,6 +38,41 @@ describe('status', () => {
 		expect(statusOf(source({ id: 5, name: 'a' }))).toBe('off');
 		expect(statusOf(source({ id: 5, name: 'a', state: 'purged' }))).toBe('purged');
 		expect(statusOf(source({ id: 5, name: 'a', purge_pending: true }))).toBe('purge_pending');
+	});
+
+	it('shows a running source the source is holding back (SRC-06)', () => {
+		const held = (state: 'blocked' | 'backing_off' | 'ready', running = true) =>
+			source({
+				id: 6,
+				name: 'a',
+				enabled: true,
+				state: 'enabled',
+				health: {
+					...dht.health,
+					running,
+					pacing: { state, until: state === 'ready' ? null : 1792680000 }
+				}
+			});
+		expect(statusOf(held('blocked'))).toBe('blocked');
+		expect(statusOf(held('backing_off'))).toBe('backing_off');
+		expect(statusOf(held('ready'))).toBe('running');
+		// Not running: its pacing says nothing.
+		expect(statusOf(held('blocked', false))).toBe('waiting');
+	});
+
+	it('words each failure code, and none for an unknown one', () => {
+		for (const code of [
+			'http_status',
+			'blocked',
+			'transport',
+			'egress',
+			'no_items',
+			'api_error',
+			'state_unsaved'
+		])
+			expect(failureText(code)).toBeTruthy();
+		expect(failureText(null)).toBeNull();
+		expect(failureText('from_a_later_build')).toBeNull();
 	});
 
 	it('names what setup a disabled source still needs, from the API `needs`', () => {

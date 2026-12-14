@@ -165,14 +165,17 @@ enum Poll {
 }
 
 async fn poll(http: &Client, emitter: &Emitter) -> Poll {
+    let report = http.report();
     let req = Request::get(FEED_URL).header("Accept", "application/rss+xml, application/xml;q=0.9");
-    let body = match http.poll("feed", &req).await {
-        Ok(res) if res.status == 200 => res.body,
-        _ => return Poll::Done,
-    };
+    let res = http.poll("feed", &req).await;
+    if !report.answered(&res) {
+        return Poll::Done;
+    }
+    let Ok(res) = res else { return Poll::Done };
+    let body = res.body;
     let (now, mut seen) = (unix_now(), HashSet::new());
     let mut found = Vec::new();
-    rss::parse_each(&body, &PAGE_LIMITS, |item| {
+    let summary = rss::parse_each(&body, &PAGE_LIMITS, |item| {
         // A repeated item in one page is one find.
         if let Some(f) = to_found(item, now)
             && seen.insert(f.key)
@@ -180,6 +183,7 @@ async fn poll(http: &Client, emitter: &Emitter) -> Poll {
             found.push(f);
         }
     });
+    crate::report_parse(report, &summary);
     for f in found {
         if emitter.emit(f).await.is_err() {
             return Poll::Closed;

@@ -557,6 +557,10 @@ pub struct SourceView {
     /// or purged (X-tcache-recheck). Turned on again, it runs only from
     /// the next start.
     pub stopped: bool,
+    /// Its saved settings as JSON, in the plugin's saved form, for a
+    /// source whose settings can be written; `None` otherwise or when none
+    /// are saved (WEBFEAT-03). The API leaves out anything secret-shaped.
+    pub config: Option<String>,
 }
 
 /// `HTTPS_PROXY` or `ALL_PROXY` is set while a source connects directly.
@@ -1417,9 +1421,9 @@ impl Control {
                 // Compared in the plugin's saved form. Settings it refuses
                 // are built as its defaults at the start, so they aren't
                 // pending either.
-                let config_pending = saved_config.is_some_and(|saved| {
+                let config_pending = saved_config.as_ref().is_some_and(|saved| {
                     let monitor = &self.inner.monitor;
-                    match monitor.check_config(status.id, &saved) {
+                    match monitor.check_config(status.id, saved) {
                         Some(Ok(form)) => monitor.running_config(status.id) != Some(form),
                         _ => false,
                     }
@@ -1456,6 +1460,7 @@ impl Control {
                     purge_pending,
                     config_pending,
                     stopped: stopped.contains(&status.id),
+                    config: saved_config,
                     status,
                 }
             })

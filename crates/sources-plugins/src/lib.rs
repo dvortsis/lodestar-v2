@@ -108,3 +108,23 @@ impl Credentials for StaticCredentials {
         Box::pin(async move { Ok(found) })
     }
 }
+
+/// Reports a parsed page to the source's health (SRC-06): its counts and
+/// why it ended early, as a fixed code. Nothing from the page itself.
+pub(crate) fn report_parse(
+    report: &lodestar_sources::Report,
+    summary: &lodestar_sources_feeds::archive_org::Summary,
+) {
+    use lodestar_sources_feeds::archive_org::Stop;
+    let stop = summary.stop.map(|s| match s {
+        Stop::Bytes => "bytes",
+        Stop::NotUtf8 => "not_utf8",
+        Stop::Doctype => "doctype",
+        Stop::Depth => "depth",
+        Stop::Elements => "elements",
+        Stop::Items => "items",
+        Stop::Malformed => "malformed",
+        Stop::Namespaces => "namespaces",
+    });
+    report.parsed(summary.kept, summary.skipped.total(), stop);
+}

@@ -886,3 +886,24 @@ async fn a_restart_does_not_poll_early() {
     assert!(waited >= POLL - Duration::from_secs(62), "{waited:?}");
     running.stop_within().await.unwrap();
 }
+
+/// SRC-06: a 5xx shows in the source's health as a failed poll and a
+/// back-off.
+#[tokio::test(start_paused = true)]
+async fn a_5xx_shows_in_health() {
+    use lodestar_sources::health::{Failure, Pacing};
+    let p = Arc::new(ArchiveOrg::new());
+    let replayer = Arc::new(Replayer::load(&fixture("archive_5xx")).unwrap());
+    let mut ctx = FakeCtx::with_fetch(&*p, SourceId::new(6).unwrap(), replayer.clone());
+    let probe = ctx.probe();
+    let running = ctx.start(p.clone());
+    wait_for("the failure to be reported", || {
+        probe.health().last_failure.is_some()
+    })
+    .await;
+    let h = probe.health();
+    assert_eq!(h.last_failure, Some(Failure::HttpStatus));
+    assert_eq!(h.last_status.map(|c| c.as_str()), Some("5xx"));
+    assert!(matches!(h.pacing, Pacing::BackingOff { .. }), "{h:?}");
+    running.stop_within().await.unwrap();
+}

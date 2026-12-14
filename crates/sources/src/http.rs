@@ -731,6 +731,47 @@ struct Hosts {
     polls: HashMap<String, Instant>,
     /// splitmix64 state for the back-off jitter.
     rng: u64,
+    /// The class of the last answer recorded, on any host or unit.
+    last_status: Option<StatusClass>,
+}
+
+/// What an answer was, as a source's health shows it (SRC-06): never the
+/// status itself or any of the answer's text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusClass {
+    S2xx,
+    S3xx,
+    S4xx,
+    S5xx,
+    /// No answer: a connection that failed, was reset or timed out.
+    Transport,
+}
+
+impl StatusClass {
+    /// `None` for a request that wasn't sent (a block, no egress), which
+    /// says nothing about the source.
+    pub fn of(result: &Result<Response, HttpError>) -> Option<StatusClass> {
+        match result {
+            Ok(res) => Some(match res.status {
+                0..=299 => StatusClass::S2xx,
+                300..=399 => StatusClass::S3xx,
+                400..=499 => StatusClass::S4xx,
+                _ => StatusClass::S5xx,
+            }),
+            Err(HttpError::Transport(_)) => Some(StatusClass::Transport),
+            Err(_) => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StatusClass::S2xx => "2xx",
+            StatusClass::S3xx => "3xx",
+            StatusClass::S4xx => "4xx",
+            StatusClass::S5xx => "5xx",
+            StatusClass::Transport => "transport",
+        }
+    }
 }
 
 impl Hosts {
@@ -797,6 +838,7 @@ impl HostLimiter {
             hosts: Arc::new(Mutex::new(Hosts {
                 map: HashMap::new(),
                 polls: HashMap::new(),
+                last_status: None,
                 rng: seed,
             })),
         }
@@ -918,6 +960,49 @@ impl HostLimiter {
         Duration::from_millis(self.lock().entropy() % (ms + 1))
     }
 
+    fn note_status(&self, result: &Result<Response, HttpError>) {
+        if let Some(c) = StatusClass::of(result) {
+            self.lock().last_status = Some(c);
+        }
+    }
+
+    /// The class of the last answer this limiter recorded, on any host or
+    /// unit; `None` before one.
+    pub fn last_status(&self) -> Option<StatusClass> {
+        self.lock().last_status
+    }
+
+    /// The worst state among every host and polled unit this limiter
+    /// tracks: blocked over backing off over ready, and between two of the
+    /// same, the one that lasts longer. What a source's health shows
+    /// (SRC-06). At most [`MAX_HOSTS`] entries are read.
+    pub fn worst(&self, now: Instant) -> HostState {
+        let hosts = self.lock();
+        let mut worst = HostState::Ready;
+        for h in hosts.map.values() {
+            let state = match h.hold(now) {
+                None => continue,
+                Some(Wait {
+                    until,
+                    reason: WaitReason::Blocked,
+                }) => HostState::Blocked { until },
+                Some(Wait { until, .. }) => HostState::BackingOff {
+                    until,
+                    failures: h.failures,
+                },
+            };
+            let rank = |s: &HostState| match s {
+                HostState::Ready => (0, None),
+                HostState::BackingOff { until, .. } => (1, Some(*until)),
+                HostState::Blocked { until } => (2, Some(*until)),
+            };
+            if rank(&state) > rank(&worst) {
+                worst = state;
+            }
+        }
+        worst
+    }
+
     /// The host answered normally: back-off resets.
     pub fn success(&self, host: &str) {
         if let Some(h) = self.lock().map.get_mut(host) {
@@ -1001,6 +1086,7 @@ impl HostLimiter {
         result: &Result<Response, HttpError>,
         now: Instant,
     ) {
+        self.note_status(result);
         let res = match result {
             Ok(res) if !matches!(res.status, 401 | 403) => res,
             _ => return self.record(host, result, now),
@@ -1061,6 +1147,7 @@ impl HostLimiter {
 
     /// Feeds an answer (or its absence) into the host's pacing.
     pub fn record(&self, host: &str, result: &Result<Response, HttpError>, now: Instant) {
+        self.note_status(result);
         match result {
             Ok(res) => match classify(res) {
                 Verdict::Ok => self.success(host),
@@ -1150,6 +1237,10 @@ pub struct Client<F = Arc<dyn Fetch>> {
     fetch: F,
     limiter: HostLimiter,
     saved: Option<Saved>,
+    /// Unix seconds of the last poll granted, 0 before one (SRC-06).
+    last_poll: Arc<std::sync::atomic::AtomicI64>,
+    /// Where the plugin reports its polls' outcomes (SRC-06).
+    report: crate::health::Report,
 }
 
 impl<F> std::fmt::Debug for Client<F> {
@@ -1166,6 +1257,8 @@ impl<F: Fetch> Client<F> {
             fetch,
             limiter,
             saved: None,
+            last_poll: Arc::default(),
+            report: crate::health::Report::default(),
         }
     }
 
@@ -1198,6 +1291,24 @@ impl<F: Fetch> Client<F> {
     /// Saves of a unit's poll time or a plugin's own cap that failed since
     /// the client was built ([`note_saved`](Self::note_saved)); 0 without
     /// state.
+    /// Keys whose last save failed and hasn't landed since
+    /// ([`note_saved`](Self::note_saved)); 0 without state.
+    pub fn unsaved(&self) -> usize {
+        self.saved.as_ref().map_or(0, |s| s.units().unsaved.len())
+    }
+
+    /// Unix seconds of the last poll granted ([`poll`](Self::poll),
+    /// [`poll_stream`](Self::poll_stream)); `None` before one.
+    pub fn last_poll(&self) -> Option<i64> {
+        Some(self.last_poll.load(std::sync::atomic::Ordering::Relaxed)).filter(|t| *t > 0)
+    }
+
+    /// Where the plugin reports how its polls went, for the source's
+    /// health (SRC-06). Clones of this client share it.
+    pub fn report(&self) -> &crate::health::Report {
+        &self.report
+    }
+
     pub fn failed_saves(&self) -> u64 {
         self.saved
             .as_ref()
@@ -1347,6 +1458,10 @@ impl<F: Fetch> Client<F> {
                 Err(w) => sleep_until(w.until).await,
             }
         }
+        self.last_poll.store(
+            crate::plugin::unix_now(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         // Saved at the grant, before anything is sent: a poll cut short
         // or failed still counts after a restart.
         if let Some(saved) = &self.saved {
@@ -1506,6 +1621,8 @@ impl<F: Fetch + Clone + 'static> Client<F> {
             }),
             limiter: self.limiter.clone(),
             saved: self.saved.clone(),
+            last_poll: Arc::clone(&self.last_poll),
+            report: self.report.clone(),
         }
     }
 }

@@ -9,7 +9,7 @@
 	// flight the controls stay focusable (a disabled control would drop the keyboard user's place)
 	// and simply ignore input.
 	import IconCaret from '~icons/ph/caret-right-bold';
-	import { formatCount } from '$lib/format';
+	import { formatCount, formatDateTime } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import Button from '$lib/ui/controls/Button.svelte';
@@ -26,6 +26,7 @@
 		riskText,
 		setupNeed,
 		setupText,
+		failureText,
 		statusOf,
 		type Priority,
 		type Source
@@ -71,6 +72,9 @@
 	);
 	const found = $derived(formatCount(s.health.harvested_24h, locale()));
 	const stored = $derived(formatCount(s.health.stored_24h, locale()));
+	// SRC-06: what its own polls say, while it runs.
+	const pacing = $derived(s.health.running ? s.health.pacing : null);
+	const failure = $derived(s.health.running ? failureText(s.health.last_failure) : null);
 	const consent = $derived(consentText(s.consent));
 	// What an acknowledgement covers, exactly as the server compares it: full addresses, so a
 	// per-user path (`/~me/`) is seen before it's accepted (SRC-13c).
@@ -189,6 +193,18 @@
 					<p class="text-muted-text">{m.sources_addresses_none()}</p>
 				{/if}
 			</div>
+		{/if}
+		{#if pacing && pacing.state !== 'ready' && pacing.until !== null}
+			<p class="text-small" data-testid="{id}-pacing">
+				{(pacing.state === 'blocked' ? m.sources_pacing_blocked : m.sources_pacing_backing_off)({
+					time: formatDateTime(pacing.until, locale())
+				})}
+			</p>
+		{/if}
+		{#if failure}
+			<p class="text-small text-muted-text" data-testid="{id}-last-failure">
+				{m.sources_last_failure({ reason: failure })}
+			</p>
 		{/if}
 		{#if s.health.last_error}
 			<p class="text-small text-error" data-testid="{id}-last-error">

@@ -40,7 +40,16 @@ export function group(sources: readonly Source[]): Group[] {
 }
 
 export type Status =
-	'purge_pending' | 'purged' | 'needs_setup' | 'error' | 'running' | 'waiting' | 'paused' | 'off';
+	| 'purge_pending'
+	| 'purged'
+	| 'needs_setup'
+	| 'error'
+	| 'blocked'
+	| 'backing_off'
+	| 'running'
+	| 'waiting'
+	| 'paused'
+	| 'off';
 
 /**
  * What a user must still do before the server lets this source on; null when enabling is a
@@ -66,7 +75,11 @@ export function statusOf(s: Source): Status {
 	if (s.state === 'purged') return 'purged';
 	if (s.enabled) {
 		if (s.health.last_error !== null && !s.health.running) return 'error';
-		return s.health.running ? 'running' : 'waiting';
+		if (!s.health.running) return 'waiting';
+		// SRC-06: running, but held by the source's answers.
+		if (s.health.pacing.state === 'blocked') return 'blocked';
+		if (s.health.pacing.state === 'backing_off') return 'backing_off';
+		return 'running';
 	}
 	if (setupNeed(s) !== null) return 'needs_setup';
 	return s.state === 'paused' ? 'paused' : 'off';
@@ -78,6 +91,8 @@ export const STATUS_VARIANT: Record<Status, 'success' | 'info' | 'warning' | 'er
 		purged: 'neutral',
 		needs_setup: 'warning',
 		error: 'error',
+		blocked: 'warning',
+		backing_off: 'warning',
 		running: 'success',
 		waiting: 'info',
 		paused: 'neutral',
@@ -90,6 +105,8 @@ export const statusText = (st: Status): string =>
 		purged: m.sources_status_purged,
 		needs_setup: m.sources_status_needs_setup,
 		error: m.sources_status_error,
+		blocked: m.sources_status_blocked,
+		backing_off: m.sources_status_backing_off,
 		running: m.sources_status_running,
 		waiting: m.sources_status_waiting,
 		paused: m.sources_status_paused,
@@ -211,3 +228,18 @@ export const consentHelp = (c: Source['consent']): string =>
 		restricted: m.sources_legend_restricted,
 		overlay: m.sources_legend_overlay
 	})[c]();
+
+/** Why a source's last poll gave nothing (SRC-06), worded; null for none or a code this build doesn't know. */
+export function failureText(code: string | null): string | null {
+	const t: Record<string, () => string> = {
+		http_status: m.sources_failure_http_status,
+		blocked: m.sources_failure_blocked,
+		transport: m.sources_failure_transport,
+		egress: m.sources_failure_egress,
+		no_items: m.sources_failure_no_items,
+		api_error: m.sources_failure_api_error,
+		state_unsaved: m.sources_failure_state_unsaved
+	};
+	const word = code === null ? undefined : t[code];
+	return word ? word() : null;
+}

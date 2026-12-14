@@ -179,11 +179,27 @@ impl UsenetPolls {
         }
     }
 
-    /// `id`'s poll granted at `at` got `page`: a hit unless the request
-    /// was never sent ([`Failure::NotSent`]).
-    fn answered(&mut self, id: &str, at: tokio::time::Instant, page: &Result<Vec<u8>, Failure>) {
+    /// `id`'s poll granted at `at`, counted as a hit at the grant
+    /// ([`hit`](Self::hit)), got `page`. A request that was never sent
+    /// ([`Failure::NotSent`]) gives its hit back; `true` when it did.
+    fn answered(
+        &mut self,
+        id: &str,
+        at: tokio::time::Instant,
+        page: &Result<Vec<u8>, Failure>,
+    ) -> bool {
         if *page != Err(Failure::NotSent) {
-            self.hit(id, at);
+            return false;
+        }
+        let Some(p) = self.0.get_mut(id) else {
+            return false;
+        };
+        match p.hits.iter().rposition(|h| *h == at) {
+            Some(i) => {
+                p.hits.remove(i);
+                true
+            }
+            None => false,
         }
     }
 
@@ -808,6 +824,7 @@ impl Job {
 
     async fn list(&self) -> Result<Vec<Indexer>, Failure> {
         let res = self.http.poll("indexers", &self.list_request()).await;
+        self.http.report().answered(&res);
         match &res {
             Ok(r) if (300..400).contains(&r.status) => return Err(Failure::Setup(REDIRECTED)),
             Ok(r) if r.status == 404 => return Err(Failure::Setup(NOT_FOUND)),
@@ -836,9 +853,14 @@ impl Job {
         {
             return Ok(());
         }
-        let page = self.page(ix).await;
         if ix.usenet {
-            self.usenet_polls().answered(&ix.id, granted, &page);
+            // Counted and saved at the grant, before anything is sent, so a
+            // restart during the request can't lose the hit.
+            self.usenet_polls().hit(&ix.id, granted);
+            self.save_usenet(&ix.id).await;
+        }
+        let page = self.page(ix).await;
+        if ix.usenet && self.usenet_polls().answered(&ix.id, granted, &page) {
             self.save_usenet(&ix.id).await;
         }
         let body = page.map_err(Failure::sent_or_not)?;
@@ -857,6 +879,13 @@ impl Job {
         let summary = torznab::parse_each(&body, &PAGE_LIMITS, |item| {
             found.extend(to_found(item, ix.private, &self.config.host, now));
         });
+        if summary.error.is_some() {
+            self.http
+                .report()
+                .failed(lodestar_sources::health::Failure::ApiError);
+        } else {
+            crate::report_parse(self.http.report(), &summary);
+        }
         if matches!(summary.error, Some(100..=102)) {
             return Err(Failure::Refused);
         }
@@ -871,8 +900,9 @@ impl Job {
     /// An indexer's page: the body of a 200, or why not.
     async fn page(&self, ix: &Indexer) -> Result<Vec<u8>, Failure> {
         let unit = format!("indexer/{}", ix.id);
-        let body = answer(self.http.poll(&unit, &self.page_request(ix)).await)?;
-        Ok(body)
+        let res = self.http.poll(&unit, &self.page_request(ix)).await;
+        self.http.report().answered(&res);
+        answer(res)
     }
 
     fn usenet_polls(&self) -> std::sync::MutexGuard<'_, UsenetPolls> {
@@ -1762,7 +1792,8 @@ mod usenet_poll_tests {
         for i in 0..USENET_DAILY_HITS as u32 {
             let at = t0 + i * 15 * MIN;
             assert!(p.due("7", at));
-            p.answered("7", at, &Err(Failure::NotSent));
+            p.hit("7", at);
+            assert!(p.answered("7", at, &Err(Failure::NotSent)));
         }
         assert!(p.due("7", t0 + 12 * 60 * MIN));
         // Any answer that went out counts: a failure as much as a page.
@@ -1775,7 +1806,8 @@ mod usenet_poll_tests {
             } else {
                 Ok(Vec::new())
             };
-            q.answered("7", at, &page);
+            q.hit("7", at);
+            assert!(!q.answered("7", at, &page));
         }
         assert!(!q.due("7", t0 + 12 * 60 * MIN), "48 hits counted");
     }

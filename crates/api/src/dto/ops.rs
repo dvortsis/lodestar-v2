@@ -272,15 +272,83 @@ pub struct SourceHealth {
     /// Why it last stopped with an error; null when it didn't.
     #[schema(required = true)]
     pub last_error: Option<String>,
+    /// Why its last poll gave nothing, as a code; null when it was fine or
+    /// it hasn't polled. `http_status`: an answer other than a page.
+    /// `blocked`: the source refused it (401, 403, or a `Retry-After`), so
+    /// nothing was sent. `transport`: no answer. `egress`: its egress is
+    /// down. `no_items`: a page whose every item was skipped. `api_error`:
+    /// the service answered with an error. `state_unsaved`: its poll times
+    /// can't be saved, so a restart may poll early.
+    // `default` only lets a client or fixture written before this field
+    // read a `SourceHealth`.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub last_failure: Option<String>,
+    /// Its last parsed page; null before one.
+    #[serde(default)]
+    #[schema(required = true, inline)]
+    pub last_parse: Option<SourceParse>,
+    /// Unix seconds of its last poll; null before one this run.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub last_poll: Option<i64>,
     /// Unix seconds it last started; null when it hasn't run since the
     /// process started.
     #[schema(required = true)]
     pub last_run: Option<i64>,
+    /// Its last answer's class: `2xx`, `3xx`, `4xx`, `5xx`, or `transport`
+    /// for none; null before one.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub last_status: Option<String>,
+    /// Whether it may send now ("blocked by source" and back-off, §18.1).
+    #[serde(default)]
+    #[schema(required = true, inline)]
+    pub pacing: SourcePacing,
     pub running: bool,
     /// Of `harvested_24h`, the ones stored.
     pub stored_24h: i64,
     /// BitTorrent keys it found with claims and no metadata yet, held now.
     pub unverified: i64,
+}
+
+/// A source's last parsed page: counts only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SourceParse {
+    /// Unix seconds.
+    pub at: i64,
+    /// Items it kept.
+    pub kept: i64,
+    /// Items it skipped (no key, a bad key, a field over a cap).
+    pub skipped: i64,
+    /// Why the parse stopped before the end of the page, as a code
+    /// (`bytes`, `not_utf8`, `doctype`, `depth`, `elements`, `items`,
+    /// `malformed`, `namespaces`); null when it read it all.
+    #[schema(required = true)]
+    pub stop: Option<String>,
+}
+
+/// Whether a source may send now, the worst of its hosts and feeds.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+pub struct SourcePacing {
+    #[schema(inline)]
+    pub state: PacingState,
+    /// Unix seconds the hold ends; null when `ready`.
+    #[schema(required = true)]
+    pub until: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PacingState {
+    /// It may send.
+    #[default]
+    Ready,
+    /// Waiting after failures (a 5xx, a 429, no answer).
+    BackingOff,
+    /// Blocked by the source (a 401 or 403, or a `Retry-After`): nothing
+    /// is sent until `until`.
+    Blocked,
 }
 
 /// What enabling a source still needs (§18.7).
@@ -532,6 +600,14 @@ pub struct Source {
     #[serde(default)]
     #[schema(value_type = std::collections::BTreeMap<String, Value>, required = true)]
     pub config_schema: Value,
+    /// Its saved settings, as `PATCH /sources/{id}`'s `config` last wrote
+    /// them: the settings form starts from them. Null when its settings
+    /// can't be written (see `editable`) or none are saved. Never holds a
+    /// secret: a setting the schema marks as one, or whose name is
+    /// credential-shaped, is left out (credentials are `credentials`').
+    #[serde(default)]
+    #[schema(value_type = Option<std::collections::BTreeMap<String, Value>>, required = true)]
+    pub config: Option<Value>,
     #[schema(inline)]
     pub consent: ConsentClass,
     /// Its class is enabled by acknowledging what's shown (`external`,
@@ -621,6 +697,7 @@ pub struct Source {
     "sources": [{
         "agents": { "count": 1, "enforced": false, "max": 1 },
         "companion_need": null,
+        "config": null,
         "config_schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "type": "object", "properties": {}, "additionalProperties": false
@@ -644,9 +721,15 @@ pub struct Source {
         "health": {
             "harvested_24h": 1840221,
             "last_error": null,
+            "last_failure": null,
+            "last_parse": null,
+            "last_poll": null,
             "last_run": 1792677600,
+            "last_status": null,
+            "pacing": { "state": "ready", "until": null },
             "running": true,
-            "stored_24h": 30115
+            "stored_24h": 30115,
+            "unverified": 0
         },
         "id": 0,
         "kinds": ["discovery", "peer_finder"],
@@ -880,4 +963,152 @@ pub struct NetworkCheck {
     /// before bootstrap.
     #[schema(required = true)]
     pub window_started_at: Option<i64>,
+}
+
+/// Setting names that are left out of [`Source::config`] wherever they
+/// appear, as credential-shaped (WEBFEAT-03): compared lower-cased, with
+/// `-` read as `_`, against the whole name or any `_`-separated part.
+pub const SECRET_NAMES: &[&str] = &[
+    "apikey",
+    "api_key",
+    "passkey",
+    "token",
+    "password",
+    "passwd",
+    "secret",
+    "credential",
+    "credentials",
+    "cookie",
+    "auth",
+    "authorization",
+];
+
+fn secret_name(name: &str, credentials: &[&str]) -> bool {
+    let n = name.to_ascii_lowercase().replace('-', "_");
+    credentials.iter().any(|c| c.eq_ignore_ascii_case(name))
+        || SECRET_NAMES
+            .iter()
+            .any(|s| n == *s || n.split('_').any(|part| part == *s))
+}
+
+/// Whether the JSON Schema `prop` marks its value as secret: `writeOnly`,
+/// a `password` format, or `x-secret`.
+fn secret_schema(prop: &Value) -> bool {
+    prop.get("writeOnly") == Some(&Value::Bool(true))
+        || prop.get("x-secret") == Some(&Value::Bool(true))
+        || prop.get("format").and_then(Value::as_str) == Some("password")
+}
+
+/// `value` with every secret setting left out, as `schema` describes it:
+/// a property the schema marks secret, or one with a credential-shaped
+/// name (or the name of one of the plugin's `credentials`), at any depth
+/// (objects inside arrays included).
+fn strip_secrets(value: &mut Value, schema: Option<&Value>, credentials: &[&str]) {
+    match value {
+        Value::Object(map) => {
+            let props = schema.and_then(|s| s.get("properties"));
+            map.retain(|k, _| {
+                let prop = props.and_then(|p| p.get(k));
+                !secret_name(k, credentials) && !prop.is_some_and(secret_schema)
+            });
+            for (k, v) in map.iter_mut() {
+                strip_secrets(v, props.and_then(|p| p.get(k)), credentials);
+            }
+        }
+        Value::Array(items) => {
+            let item = schema.and_then(|s| s.get("items"));
+            for v in items {
+                strip_secrets(v, item, credentials);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A source's saved settings as [`Source::config`] returns them: parsed
+/// from the store's JSON and with every secret left out. `None` when
+/// nothing is saved or it isn't a JSON object. `credentials` are the
+/// names the plugin stores its credentials under, left out too.
+pub fn public_config(saved: Option<&str>, schema: &Value, credentials: &[&str]) -> Option<Value> {
+    let mut v: Value = serde_json::from_str(saved?).ok()?;
+    if !v.is_object() {
+        return None;
+    }
+    strip_secrets(&mut v, Some(schema), credentials);
+    Some(v)
+}
+
+#[cfg(test)]
+mod public_config_tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_config_with_a_secret_comes_back_without_it() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "url": { "type": "string" },
+                "pin": { "type": "string", "writeOnly": true },
+                "code": { "type": "string", "format": "password" },
+                "hidden": { "type": "string", "x-secret": true },
+                "rows": { "type": "array", "items": { "type": "object", "properties": {
+                    "host": { "type": "string" },
+                    "word": { "type": "string", "writeOnly": true }
+                } } }
+            }
+        });
+        let saved = json!({
+            "url": "http://prowlarr:9696",
+            "pin": "1234",
+            "code": "hunter2",
+            "hidden": "x",
+            "api_key": "abc",
+            "apiKey": "abc",
+            "X-Api-Token": "abc",
+            "passkey": "p",
+            "rows": [{ "host": "a", "word": "w", "token": "t" }],
+            "agents": 2,
+            "bearer": "a credential the plugin names"
+        });
+        let got = public_config(Some(&saved.to_string()), &schema, &["bearer"]).unwrap();
+        assert_eq!(
+            got,
+            json!({ "url": "http://prowlarr:9696", "rows": [{ "host": "a" }], "agents": 2 })
+        );
+    }
+
+    #[test]
+    fn what_isnt_a_saved_object_is_none() {
+        let schema = json!({ "type": "object" });
+        assert_eq!(public_config(None, &schema, &[]), None);
+        assert_eq!(public_config(Some("not json"), &schema, &[]), None);
+        assert_eq!(public_config(Some("[1]"), &schema, &[]), None);
+    }
+
+    #[test]
+    fn ordinary_names_are_kept() {
+        for name in [
+            "url",
+            "manager",
+            "agents",
+            "caches",
+            "usenet",
+            "author",
+            "tokenizer",
+        ] {
+            assert!(!secret_name(name, &[]), "{name}");
+        }
+        for name in [
+            "api_key",
+            "API-KEY",
+            "apikey",
+            "user_password",
+            "session_cookie",
+            "auth",
+        ] {
+            assert!(secret_name(name, &[]), "{name}");
+        }
+    }
 }

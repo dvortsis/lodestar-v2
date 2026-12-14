@@ -138,6 +138,7 @@ fn dht_source() -> Source {
             enforced: false,
             max: 4,
         },
+        config: None,
         config_schema: json!({
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "type": "object",
@@ -172,7 +173,12 @@ fn dht_source() -> Source {
         health: SourceHealth {
             harvested_24h: 1200,
             last_error: None,
+            last_failure: None,
+            last_parse: None,
+            last_poll: None,
             last_run: Some(1_700_000_000),
+            last_status: None,
+            pacing: Default::default(),
             running: true,
             stored_24h: 31,
             unverified: 0,
@@ -213,7 +219,12 @@ fn restricted_source() -> Source {
         health: SourceHealth {
             harvested_24h: 0,
             last_error: None,
+            last_failure: None,
+            last_parse: None,
+            last_poll: None,
             last_run: None,
+            last_status: None,
+            pacing: Default::default(),
             running: false,
             stored_24h: 0,
             unverified: 412,

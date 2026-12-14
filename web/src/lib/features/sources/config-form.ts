@@ -135,8 +135,8 @@ export const isBlankRow = (f: ListField, r: Row): boolean =>
 export const blankRow = (f: ListField): Row =>
 	Object.fromEntries(f.item.map((i) => [i.name, initial(i)]));
 
-const listDefault = (f: ListField): (string | Row)[] =>
-	(f.default ?? []).flatMap((d): (string | Row)[] => {
+const listOf = (f: ListField, list: unknown[]): (string | Row)[] =>
+	list.flatMap((d): (string | Row)[] => {
 		if (f.kind === 'strings') return typeof d === 'string' ? [d] : [];
 		if (!isObj(d)) return [];
 		const row = blankRow(f);
@@ -146,12 +146,25 @@ const listDefault = (f: ListField): (string | Row)[] =>
 		return [row];
 	});
 
-/** The form's first values: each setting's default (the API doesn't return saved values). */
-export function initialValues(fields: Field[]): Values {
+/** A saved scalar as the form edits it; `undefined` when it isn't one of the field's shape. */
+function savedScalar(f: ScalarField, v: unknown): string | boolean | undefined {
+	if (f.kind === 'boolean') return typeof v === 'boolean' ? v : undefined;
+	if (typeof v === 'number' && (f.kind === 'integer' || f.kind === 'number')) return String(v);
+	return typeof v === 'string' && f.kind !== 'integer' && f.kind !== 'number' ? v : undefined;
+}
+
+/**
+ * The form's first values (WEBFEAT-03): each setting as `saved` holds it (the source's saved
+ * `config`), else its default. A setting missing from what was saved, or saved in another shape,
+ * starts from its default, as the server reads it.
+ */
+export function initialValues(fields: Field[], saved?: Record<string, unknown> | null): Values {
 	const out: Values = {};
 	for (const f of fields) {
 		if (f.kind === 'unsupported') continue;
-		out[f.name] = isList(f) ? listDefault(f) : initial(f);
+		const v = saved?.[f.name];
+		if (isList(f)) out[f.name] = listOf(f, Array.isArray(v) ? v : (f.default ?? []));
+		else out[f.name] = savedScalar(f, v) ?? initial(f);
 	}
 	return out;
 }

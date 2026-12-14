@@ -412,6 +412,10 @@ pub struct SourceStatus {
     /// Its settings can be written through the API
     /// (`SourcePlugin::config_editable`).
     pub config_editable: bool,
+    /// What its own polls report (SRC-06): its limiter's worst state, the
+    /// last answer, poll, parse and failure. Empty for a plugin that never
+    /// started; kept as it was for one that stopped.
+    pub plugin_health: lodestar_sources::PluginHealth,
 }
 
 /// A running plugin's egress: its kill switch's view, the route it was
@@ -439,6 +443,9 @@ struct SourceEntry {
     stop: Option<Arc<watch::Sender<bool>>>,
     /// The plugin's task, to abort one that ignores its stop.
     task: Option<tokio::task::AbortHandle>,
+    /// Its kit's limiter and report, for its health (SRC-06); `None` for
+    /// one that never started.
+    probe: Option<lodestar_sources::Probe>,
 }
 
 /// A cheap, cloneable view of a running pipeline's counters, for metrics
@@ -626,6 +633,10 @@ impl Monitor {
                     }),
                 auto_dns: egress::auto_dns(&*s.plugin),
                 config_editable: s.plugin.config_editable(),
+                plugin_health: s
+                    .probe
+                    .as_ref()
+                    .map_or(lodestar_sources::PluginHealth::NONE, |p| p.health()),
             })
             .collect()
     }
@@ -995,6 +1006,7 @@ impl Pipeline {
                     egress: None,
                     stop: None,
                     task: None,
+                    probe: None,
                 });
                 continue;
             }
@@ -1041,6 +1053,7 @@ impl Pipeline {
                 },
             }
             .with_parses(parses.clone());
+            let probe = kit.probe();
             if trusted_for_hints(m.id) {
                 hint_sources.push(id);
             }
@@ -1118,6 +1131,7 @@ impl Pipeline {
                 egress,
                 stop: Some(stop),
                 task: Some(abort),
+                probe: Some(probe),
             });
         }
         drop(emit_tx);

@@ -252,6 +252,11 @@ impl Kit {
     pub fn limiter(&self) -> &HostLimiter {
         self.http.limiter()
     }
+
+    /// What the host keeps to read the plugin's health.
+    pub fn probe(&self) -> crate::health::Probe {
+        crate::health::Probe::new(self.http.clone())
+    }
 }
 
 impl Default for Kit {
