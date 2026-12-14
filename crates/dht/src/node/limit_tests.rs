@@ -440,3 +440,118 @@ fn queries_on_the_wire_carry_keyed_ids() {
     assert!(wire.iter().all(|t| *t < super::super::tids::LIMIT));
     assert!(wire[0].abs_diff(wire[1]) > 1, "{wire:?}");
 }
+
+/// A query that times out counts against the routing entry only when the
+/// entry lives at the address the query went to.
+#[test]
+fn a_timeout_counts_only_against_the_address_queried() {
+    let (mut a, sockets, _rx) = actor();
+    let now = a.now_secs();
+    let n = NodeInfo {
+        id: NodeId([0x81; 20]),
+        addr: src(5, 1),
+    };
+    assert_eq!(
+        a.families[0].table.insert(n, Contact::Response, now),
+        Inserted::Added
+    );
+    let expire = |a: &mut Actor, to: SocketAddr| {
+        let tid = a.tids.next_id().unwrap();
+        a.pending.insert(
+            tid,
+            Pending {
+                to,
+                id: Some(n.id),
+                sent: Instant::now(),
+                family: 0,
+                purpose: Purpose::Ping,
+                hinted: false,
+            },
+        );
+        *a.pending_addrs.entry(to).or_default() += 1;
+        a.cfg.query_timeout = Duration::ZERO;
+        a.maintain(&sockets);
+    };
+    for _ in 0..3 {
+        expire(&mut a, src(5, 2));
+    }
+    assert_eq!(a.families[0].table.get(&n.id).unwrap().failures, 0);
+    expire(&mut a, n.addr);
+    assert_eq!(a.families[0].table.get(&n.id).unwrap().failures, 1);
+}
+
+/// A reply records the node under the id it replied with; an error records
+/// no node.
+#[test]
+fn only_a_replying_nodes_own_id_is_recorded() {
+    let (mut a, sockets, _rx) = actor();
+    let at = src(6, 1);
+    let expected = NodeId([0x82; 20]);
+    let error = |tid: u64| {
+        let bytes = tid.to_be_bytes();
+        Message {
+            transaction_id: &bytes,
+            version: None,
+            ip: None,
+            read_only: false,
+            body: Body::Error(ErrorBody {
+                code: error_code::METHOD_UNKNOWN,
+                message: b"Method Unknown",
+            }),
+        }
+        .encode()
+    };
+    let tid = pretend_sent(&mut a, at, Purpose::Ping);
+    a.pending.get_mut(&tid).unwrap().id = Some(expected);
+    a.on_packet(&sockets, 0, &error(tid), at);
+    assert!(a.families[0].table.get(&expected).is_none());
+    assert!(a.families[0].table.is_empty());
+    // A reply carrying an id records that id.
+    let own = NodeId([0x83; 20]);
+    let tid = pretend_sent(&mut a, at, Purpose::Ping);
+    let r = Response {
+        id: own,
+        ..Default::default()
+    };
+    respond(&mut a, &sockets, at, tid, &r);
+    assert!(a.families[0].table.get(&own).is_some());
+    // An error then refreshes it, at its own address only.
+    let now = a.now_secs();
+    a.families[0].table.failed(&own, at, now);
+    let failures = |a: &Actor| a.families[0].table.get(&own).unwrap().failures;
+    assert_eq!(failures(&a), 1);
+    let tid = pretend_sent(&mut a, src(6, 2), Purpose::Ping);
+    a.pending.get_mut(&tid).unwrap().id = Some(own);
+    a.on_packet(&sockets, 0, &error(tid), src(6, 2));
+    assert_eq!(failures(&a), 1);
+    assert_eq!(a.families[0].table.len(), 1);
+    let tid = pretend_sent(&mut a, at, Purpose::Ping);
+    a.pending.get_mut(&tid).unwrap().id = Some(own);
+    a.on_packet(&sockets, 0, &error(tid), at);
+    assert_eq!(failures(&a), 0);
+}
+
+/// A reply from the queried address under another id counts against the
+/// entry the query was for.
+#[test]
+fn a_reply_under_another_id_counts_against_the_expected_one() {
+    let (mut a, sockets, _rx) = actor();
+    let now = a.now_secs();
+    let n = NodeInfo {
+        id: NodeId([0x84; 20]),
+        addr: src(7, 1),
+    };
+    assert_eq!(
+        a.families[0].table.insert(n, Contact::Response, now),
+        Inserted::Added
+    );
+    let tid = pretend_sent(&mut a, n.addr, Purpose::Ping);
+    a.pending.get_mut(&tid).unwrap().id = Some(n.id);
+    let other = Response {
+        id: NodeId([0x85; 20]),
+        ..Default::default()
+    };
+    respond(&mut a, &sockets, n.addr, tid, &other);
+    assert_eq!(a.families[0].table.get(&n.id).unwrap().failures, 1);
+    assert!(a.families[0].table.get(&other.id).is_none());
+}

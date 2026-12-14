@@ -2142,15 +2142,28 @@ impl Actor {
             self.on_external_ip(from.ip(), ip);
         }
         // A node that answers under a different id than the one we queried
-        // is suspicious: don't route to it and don't trust its answer.
+        // is suspicious: don't route to it and don't trust its answer. The
+        // entry we expected there didn't answer as itself.
         let consistent = match (pending.id, r) {
             (Some(expected), Some(r)) => expected == r.id,
             _ => true,
         };
-        let responder = r.map(|r| r.id).or(pending.id);
+        if !consistent && let Some(expected) = pending.id {
+            self.families[family].table.failed(&expected, from, now);
+        }
         // A bootstrap router reached through the seed exemption answers,
         // but isn't routed to or handed to other nodes.
         let routable = endpoint_allowed(&self.cfg, from);
+        // An error carries no id: it only confirms a node already in the
+        // table under the id we asked for, at this address.
+        if r.is_none()
+            && !msg.read_only
+            && routable
+            && let Some(expected) = pending.id
+        {
+            self.families[family].table.confirm(&expected, from, now);
+        }
+        let responder = r.map(|r| r.id);
         if let (Some(id), true, false, true) = (responder, consistent, msg.read_only, routable) {
             let inserted = self.families[family].table.insert(
                 NodeInfo { id, addr: from },
@@ -2490,7 +2503,7 @@ impl Actor {
             let old = std::mem::replace(&mut f.table, RoutingTable::new(self.ids[0], f.ipv6));
             for e in old.entries() {
                 if e.status(now) != Status::Bad {
-                    f.table.insert(e.info, Contact::Response, now);
+                    f.table.reinsert(e, now);
                 }
             }
         }
@@ -3592,7 +3605,7 @@ impl Actor {
                 self.stats.ledger.hint(HintOutcome::Unanswered);
             }
             if let Some(id) = p.id {
-                self.families[p.family].table.failed(&id, now);
+                self.families[p.family].table.failed(&id, p.to, now);
             }
             if let Purpose::Sample = p.purpose {
                 Stats::inc(&self.stats.sample_failures);
@@ -4151,7 +4164,7 @@ mod tests {
         assert_eq!(gauges(&a), (3, 3));
 
         for _ in 0..crate::routing::MAX_FAILURES {
-            a.families[0].table.failed(&nodes[0].id, now);
+            a.families[0].table.failed(&nodes[0].id, nodes[0].addr, now);
         }
         a.maintain(&sockets);
         assert_eq!(gauges(&a), (3, 2), "bad keeps its slot, but isn't good");
@@ -5682,6 +5695,23 @@ mod tests {
         let tids = find_nodes_for(a, a.ids[0]);
         assert_eq!(tids.len(), 1, "the self-lookup asked the saved node");
         tids[0]
+    }
+
+    /// A node's health survives the table rebuild an id change makes.
+    #[test]
+    fn an_id_change_keeps_each_nodes_health() {
+        let (mut a, _sockets) = fixture();
+        let n = rejoin_neighbour();
+        assert_eq!(
+            a.families[0].table.insert(n, Contact::Response, 0),
+            Inserted::Added
+        );
+        a.families[0].table.failed(&n.id, n.addr, 0);
+        let old = a.ids[0];
+        vote_rejoin(&mut a, IpAddr::from(REJOIN_PUBLIC));
+        assert_ne!(a.ids[0], old, "the vote gave a new id");
+        let moved = a.families[0].table.get(&n.id).expect("still in the table");
+        assert_eq!((moved.failures, moved.last_response), (1, Some(0)));
     }
 
     #[test]

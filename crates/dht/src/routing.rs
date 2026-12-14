@@ -2,10 +2,9 @@
 //!
 //! Buckets hold up to [`K`] nodes. Only the bucket covering our own id
 //! splits, so the table is detailed near us and coarse far away. Node
-//! health follows BEP 5:
+//! health, after BEP 5:
 //!
-//! * **good**: answered one of our queries in the last 15 minutes, or has
-//!   answered before and queried us in the last 15 minutes;
+//! * **good**: answered one of our queries in the last 15 minutes;
 //! * **questionable**: otherwise;
 //! * **bad**: failed to answer [`MAX_FAILURES`] queries in a row.
 //!
@@ -23,13 +22,13 @@
 //! and testable.
 
 use std::collections::{HashMap, VecDeque};
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 
 use crate::compact::{NodeId, NodeInfo};
 use crate::secure_id;
 
 pub const K: usize = 8;
-/// How long a response (or a query from a verified node) keeps a node good.
+/// How long a response keeps a node good.
 pub const GOOD_FOR_SECS: u64 = 15 * 60;
 pub const MAX_FAILURES: u8 = 2;
 /// Buckets untouched for this long should be refreshed with a lookup.
@@ -46,6 +45,7 @@ pub enum Status {
 pub struct Entry {
     pub info: NodeInfo,
     pub last_response: Option<u64>,
+    /// When it last queried us. Kept for diagnostics; health doesn't use it.
     pub last_query: Option<u64>,
     pub failures: u8,
 }
@@ -64,9 +64,7 @@ impl Entry {
         let recent = |t: Option<u64>| t.is_some_and(|t| now.saturating_sub(t) < GOOD_FOR_SECS);
         if self.failures >= MAX_FAILURES {
             Status::Bad
-        } else if recent(self.last_response)
-            || (self.last_response.is_some() && recent(self.last_query))
-        {
+        } else if recent(self.last_response) {
             Status::Good
         } else {
             Status::Questionable
@@ -113,6 +111,8 @@ pub enum Reject {
     PortZero,
     /// Another id already lives at this IP.
     IpTaken,
+    /// The replacement cache is full of entries this one doesn't outrank.
+    CacheFull,
     /// This id is known at a different address.
     AddressMismatch,
     WrongFamily,
@@ -169,14 +169,12 @@ impl RoutingTable {
         self.len() == 0
     }
 
-    /// Number of nodes in the main buckets that are good at `now`, by
-    /// BEP 5: answered us within [`GOOD_FOR_SECS`], or answered before and
-    /// queried us within it. A node that stops answering keeps its slot,
-    /// as bad, until a verified replacement takes it, so
+    /// Number of nodes in the main buckets that are good at `now`: they
+    /// answered us within [`GOOD_FOR_SECS`]. A node that stops answering
+    /// keeps its slot, as bad, until a verified replacement takes it, so
     /// [`len`](Self::len) alone can't show a table whose network has
     /// gone; this count falls to 0 within [`GOOD_FOR_SECS`] of the node
-    /// last hearing from its peers. A node that keeps querying us counts
-    /// even if our own queries are lost.
+    /// last hearing from its peers.
     pub fn good(&self, now: u64) -> usize {
         self.entries()
             .filter(|e| e.status(now) == Status::Good)
@@ -194,6 +192,12 @@ impl RoutingTable {
     pub fn get(&self, id: &NodeId) -> Option<&Entry> {
         let b = &self.buckets[self.bucket_index(id)];
         b.entries.iter().find(|e| e.info.id == *id)
+    }
+
+    /// `id`'s entry in the replacement cache, if it waits there.
+    fn cached(&self, id: &NodeId) -> Option<&Entry> {
+        let b = &self.buckets[self.bucket_index(id)];
+        b.replacements.iter().find(|e| e.info.id == *id)
     }
 
     /// Which id holds this IP's network prefix. Private, loopback and
@@ -257,7 +261,9 @@ impl RoutingTable {
                 return Inserted::Rejected(Reject::AddressMismatch);
             }
             e.touch(contact, now);
-            bucket.last_changed = now;
+            if contact == Contact::Response {
+                bucket.last_changed = now;
+            }
             return Inserted::Updated;
         }
         // Known only from the replacement cache.
@@ -283,24 +289,30 @@ impl RoutingTable {
                 return Inserted::Rejected(Reject::AddressMismatch);
             }
         }
-        // One entry per network prefix, unless the previous holder has
-        // gone bad.
+        // One entry per network prefix. Only a verified node takes it over,
+        // and only from a holder that has gone bad or was never verified.
         if let Some(holder) = self.holder(info.addr.ip()) {
-            if self
-                .get(&holder)
-                .is_some_and(|e| e.status(now) == Status::Bad)
-            {
-                self.remove(&holder);
-            } else {
+            let yields = contact == Contact::Response
+                && match self.get(&holder) {
+                    Some(e) => e.status(now) == Status::Bad,
+                    None => self
+                        .cached(&holder)
+                        .is_some_and(|r| r.last_response.is_none()),
+                };
+            if !yields {
                 return Inserted::Rejected(Reject::IpTaken);
             }
+            self.remove(&holder);
         }
 
         let mut entry = promoted.unwrap_or_else(|| Entry::new(info));
         entry.touch(contact, now);
         if contact == Contact::Query {
-            self.cache(entry);
-            return Inserted::Cached;
+            return if self.cache(entry) {
+                Inserted::Cached
+            } else {
+                Inserted::Rejected(Reject::CacheFull)
+            };
         }
         loop {
             let idx = self.bucket_index(&info.id);
@@ -338,7 +350,8 @@ impl RoutingTable {
                 .map(|e| e.info)
                 .collect();
             questionable.sort_by_key(|n| secure_id::prefers(&n.id, &n.addr.ip()));
-            self.cache(entry);
+            let kept = self.cache(entry);
+            debug_assert!(kept, "a verified entry always has room");
             return if questionable.is_empty() {
                 Inserted::Cached
             } else {
@@ -347,10 +360,13 @@ impl RoutingTable {
         }
     }
 
-    /// Adds to the bucket's replacement cache (at most K). A full cache
-    /// evicts its oldest invalid BEP 42 id, else its oldest entry. Caching
+    /// Adds to the bucket's replacement cache (at most K), and returns
+    /// whether it was kept. A full cache evicts, oldest first within each
+    /// group: an unverified invalid BEP 42 id, then any unverified entry,
+    /// then a verified invalid id, then the oldest entry. An unverified
+    /// entry never evicts a verified one; it isn't kept instead. Caching
     /// doesn't count as a bucket change for refresh purposes.
-    fn cache(&mut self, entry: Entry) {
+    fn cache(&mut self, entry: Entry) -> bool {
         let idx = self.bucket_index(&entry.info.id);
         let bucket = &mut self.buckets[idx];
         let mut freed = Vec::new();
@@ -362,11 +378,20 @@ impl RoutingTable {
             freed.extend(bucket.replacements.remove(pos));
         }
         if bucket.replacements.len() == K {
-            let evict = bucket
-                .replacements
-                .iter()
-                .position(|r| !secure_id::prefers(&r.info.id, &r.info.addr.ip()))
-                .unwrap_or(0);
+            let unverified = |r: &Entry| r.last_response.is_none();
+            let invalid = |r: &Entry| !secure_id::prefers(&r.info.id, &r.info.addr.ip());
+            let find = |f: &dyn Fn(&Entry) -> bool| bucket.replacements.iter().position(f);
+            let evict = find(&|r| unverified(r) && invalid(r))
+                .or_else(|| find(&unverified))
+                .or_else(|| (!unverified(&entry)).then(|| find(&invalid).unwrap_or(0)));
+            let Some(evict) = evict else {
+                // Everything cached is verified and this isn't. What the
+                // same id left behind above is freed all the same.
+                for old in freed {
+                    self.unindex(old.info.addr.ip(), old.info.id);
+                }
+                return false;
+            };
             freed.extend(bucket.replacements.remove(evict));
         }
         bucket.replacements.push_back(entry.clone());
@@ -374,15 +399,18 @@ impl RoutingTable {
             self.unindex(old.info.addr.ip(), old.info.id);
         }
         self.index(entry.info.addr.ip(), entry.info.id);
+        true
     }
 
-    /// Records a query the node didn't answer. Once it turns bad, the
+    /// Records a query to `addr` that wasn't answered. It counts only
+    /// against `id`'s entry at that address. Once the entry turns bad, the
     /// freshest verified replacement takes its slot.
-    pub fn failed(&mut self, id: &NodeId, now: u64) {
+    pub fn failed(&mut self, id: &NodeId, addr: SocketAddr, now: u64) {
         let idx = self.bucket_index(id);
         let bucket = &mut self.buckets[idx];
-        let Some(pos) = bucket.entries.iter().position(|e| e.info.id == *id) else {
-            if let Some(r) = bucket.replacements.iter().position(|r| r.info.id == *id) {
+        let at = |e: &Entry| e.info.id == *id && same_addr(e.info.addr, addr);
+        let Some(pos) = bucket.entries.iter().position(at) else {
+            if let Some(r) = bucket.replacements.iter().position(at) {
                 let gone = bucket.replacements.remove(r).expect("position is valid");
                 self.unindex(gone.info.addr.ip(), gone.info.id);
             }
@@ -405,6 +433,43 @@ impl RoutingTable {
             bucket.last_changed = now;
             self.unindex(old.info.addr.ip(), old.info.id);
         }
+    }
+
+    /// Records an answer that carried no id (a KRPC error) from `addr` to a
+    /// query for `id`: it refreshes `id`'s main entry if it lives at that
+    /// address, and records nothing otherwise.
+    pub fn confirm(&mut self, id: &NodeId, addr: SocketAddr, now: u64) {
+        let idx = self.bucket_index(id);
+        let bucket = &mut self.buckets[idx];
+        if let Some(e) = bucket
+            .entries
+            .iter_mut()
+            .find(|e| e.info.id == *id && same_addr(e.info.addr, addr))
+        {
+            e.touch(Contact::Response, now);
+            bucket.last_changed = now;
+        }
+    }
+
+    /// Adds a node from another table (the same node under a new own id),
+    /// keeping its history: it's as good, questionable or failing as it
+    /// was. The node must have answered us.
+    pub fn reinsert(&mut self, e: &Entry, now: u64) -> Inserted {
+        debug_assert!(e.last_response.is_some(), "only verified nodes move");
+        let inserted = self.insert(e.info, Contact::Response, now);
+        let idx = self.bucket_index(&e.info.id);
+        let bucket = &mut self.buckets[idx];
+        if let Some(moved) = bucket
+            .entries
+            .iter_mut()
+            .chain(bucket.replacements.iter_mut())
+            .find(|x| x.info == e.info)
+        {
+            moved.last_response = e.last_response;
+            moved.last_query = e.last_query;
+            moved.failures = e.failures;
+        }
+        inserted
     }
 
     pub fn remove(&mut self, id: &NodeId) -> Option<Entry> {
@@ -511,6 +576,13 @@ impl RoutingTable {
     }
 }
 
+/// Whether two addresses are the same endpoint, a v4-mapped IPv6 address
+/// being its IPv4 one.
+fn same_addr(a: SocketAddr, b: SocketAddr) -> bool {
+    let canon = |x: SocketAddr| SocketAddr::new(x.ip().to_canonical(), x.port());
+    canon(a) == canon(b)
+}
+
 /// The network prefix one routing entry, or one lookup candidate, stands
 /// for: an IPv4 address (a v4-mapped IPv6 address is its IPv4 address) or
 /// an IPv6 /64, one subscriber's usual allocation. `None` for BEP 42's
@@ -562,7 +634,6 @@ fn id_in_bucket(own: &NodeId, bucket: usize, random: [u8; 20]) -> NodeId {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::SocketAddr;
 
     fn node(id: [u8; 20], ip: &str) -> NodeInfo {
         NodeInfo {
@@ -699,16 +770,16 @@ mod tests {
         // Both verified; the invalid one is newer.
         t.insert(valid, Contact::Response, 1);
         t.insert(invalid, Contact::Response, 1);
-        t.failed(&main[0].id, 2);
-        t.failed(&main[0].id, 3);
+        t.failed(&main[0].id, main[0].addr, 2);
+        t.failed(&main[0].id, main[0].addr, 3);
         assert!(
             t.get(&valid.id).is_some(),
             "the valid replacement took the slot"
         );
         assert!(t.get(&invalid.id).is_none());
         // With only invalid ones left, the slot still fills.
-        t.failed(&main[1].id, 4);
-        t.failed(&main[1].id, 5);
+        t.failed(&main[1].id, main[1].addr, 4);
+        t.failed(&main[1].id, main[1].addr, 5);
         assert!(t.get(&invalid.id).is_some());
     }
 
@@ -751,7 +822,7 @@ mod tests {
 
         // Bad keeps its slot (no replacement waits) but isn't good.
         for _ in 0..MAX_FAILURES {
-            t.failed(&NodeId(b), 1);
+            t.failed(&NodeId(b), "2.2.2.2:6881".parse().unwrap(), 1);
         }
         assert_eq!((t.len(), t.good(1)), (3, 2));
 
@@ -803,6 +874,200 @@ mod tests {
     }
 
     #[test]
+    fn a_verified_response_is_never_kept_out_by_an_unverified_entry() {
+        let mut t = RoutingTable::new(NodeId([0; 20]), false);
+        let unverified = node(id(0x80, 1), "1.1.1.1");
+        let verified = node(id(0x80, 2), "1.1.1.1");
+        assert_eq!(t.insert(unverified, Contact::Query, 0), Inserted::Cached);
+        assert_eq!(t.insert(verified, Contact::Response, 1), Inserted::Added);
+        assert!(t.get(&verified.id).is_some());
+        assert!(t.cached(&unverified.id).is_none());
+        // A verified cached entry still holds its prefix: a full bucket of
+        // good nodes leaves a responder waiting in the cache.
+        let mut t = RoutingTable::new(NodeId([0; 20]), false);
+        for n in far_nodes(K, true, 40) {
+            assert_eq!(t.insert(n, Contact::Response, 0), Inserted::Added);
+        }
+        let held = node(id(0x80, 1), "1.1.1.1");
+        assert_eq!(t.insert(held, Contact::Response, 0), Inserted::Cached);
+        assert_eq!(
+            t.insert(verified, Contact::Response, 1),
+            Inserted::Rejected(Reject::IpTaken)
+        );
+    }
+
+    #[test]
+    fn a_query_never_displaces_an_entry() {
+        let mut t = RoutingTable::new(NodeId([0; 20]), false);
+        let held = node(id(0x80, 1), "1.1.1.1");
+        let other = node(id(0x80, 2), "1.1.1.1");
+        assert_eq!(t.insert(held, Contact::Response, 0), Inserted::Added);
+        for i in 0..MAX_FAILURES {
+            t.failed(&held.id, held.addr, u64::from(i));
+        }
+        assert_eq!(t.get(&held.id).unwrap().status(2), Status::Bad);
+        assert_eq!(
+            t.insert(other, Contact::Query, 3),
+            Inserted::Rejected(Reject::IpTaken)
+        );
+        assert!(t.get(&held.id).is_some());
+        assert!(t.cached(&other.id).is_none());
+        // A verified node does take the bad holder's place.
+        assert_eq!(t.insert(other, Contact::Response, 4), Inserted::Added);
+        assert!(t.get(&held.id).is_none());
+        // And an unverified cached holder isn't displaced by a query.
+        let mut t = RoutingTable::new(NodeId([0; 20]), false);
+        assert_eq!(t.insert(held, Contact::Query, 0), Inserted::Cached);
+        assert_eq!(
+            t.insert(other, Contact::Query, 1),
+            Inserted::Rejected(Reject::IpTaken)
+        );
+        assert!(t.cached(&held.id).is_some());
+    }
+
+    #[test]
+    fn verified_replacements_outlast_unverified_ones() {
+        let own = NodeId([0; 20]);
+        let mut t = RoutingTable::new(own, false);
+        // A full far bucket of good nodes, then K verified replacements.
+        let main: Vec<NodeInfo> = (0..K as u8)
+            .map(|i| node(id(0x80 | i, i), &format!("1.0.0.{}", i + 1)))
+            .collect();
+        for n in &main {
+            t.insert(*n, Contact::Response, 0);
+        }
+        let waiting: Vec<NodeInfo> = (0..K as u8)
+            .map(|i| node(id(0xc0 | i, i), &format!("2.0.0.{}", i + 1)))
+            .collect();
+        for n in &waiting {
+            t.insert(*n, Contact::Response, 0);
+        }
+        let far = t.bucket_index(&main[0].id);
+        assert_eq!(t.buckets[far].replacements.len(), K);
+        // Any number of queries, BEP 42-valid ids and invalid ones.
+        let queries = far_nodes(20, true, 30)
+            .into_iter()
+            .chain(far_nodes(20, false, 31));
+        for n in queries {
+            assert_eq!(
+                t.insert(n, Contact::Query, 1),
+                Inserted::Rejected(Reject::CacheFull)
+            );
+        }
+        let kept: Vec<NodeId> = t.buckets[far]
+            .replacements
+            .iter()
+            .map(|r| r.info.id)
+            .collect();
+        assert_eq!(kept, waiting.iter().map(|n| n.id).collect::<Vec<_>>());
+        // A failing entry is replaced by one of them.
+        for i in 0..MAX_FAILURES {
+            t.failed(&main[0].id, main[0].addr, 2 + u64::from(i));
+        }
+        assert!(t.get(&main[0].id).is_none());
+        assert_eq!(t.len(), K);
+        assert!(t.entries().all(|e| e.last_response.is_some()));
+    }
+
+    #[test]
+    fn a_query_alone_never_makes_an_entry_good() {
+        let mut t = RoutingTable::new(NodeId([0; 20]), false);
+        let n = node(id(0x80, 1), "1.1.1.1");
+        assert_eq!(t.insert(n, Contact::Response, 0), Inserted::Added);
+        for at in (60..=2 * GOOD_FOR_SECS).step_by(60) {
+            t.insert(n, Contact::Query, at);
+        }
+        let later = 2 * GOOD_FOR_SECS;
+        assert_eq!(t.get(&n.id).unwrap().status(later), Status::Questionable);
+        assert_eq!(t.questionable(later), [n]);
+        assert_eq!(t.good(later), 0);
+    }
+
+    #[test]
+    fn a_query_alone_never_postpones_a_refresh() {
+        let mut t = RoutingTable::new(NodeId([0; 20]), false);
+        let n = node(id(0x80, 1), "1.1.1.1");
+        assert_eq!(t.insert(n, Contact::Response, 0), Inserted::Added);
+        t.insert(n, Contact::Query, REFRESH_AFTER_SECS - 1);
+        assert_eq!(
+            t.refresh_targets(REFRESH_AFTER_SECS, || [0x55; 20]).len(),
+            1
+        );
+        // A response does.
+        t.insert(n, Contact::Response, REFRESH_AFTER_SECS - 1);
+        assert!(
+            t.refresh_targets(REFRESH_AFTER_SECS, || [0x55; 20])
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_moved_node_keeps_its_health() {
+        let mut old = RoutingTable::new(NodeId([0; 20]), false);
+        let n = node(id(0x80, 1), "1.1.1.1");
+        old.insert(n, Contact::Response, 0);
+        old.failed(&n.id, n.addr, 1);
+        let later = GOOD_FOR_SECS + 1;
+        let mut new = RoutingTable::new(NodeId([0xff; 20]), false);
+        for e in old.entries() {
+            assert_eq!(new.reinsert(e, later), Inserted::Added);
+        }
+        let moved = new.get(&n.id).unwrap();
+        assert_eq!(moved.status(later), Status::Questionable);
+        assert_eq!(moved.failures, 1);
+        assert_eq!(new.good(later), 0);
+    }
+
+    #[test]
+    fn an_answer_without_an_id_refreshes_only_its_own_entry() {
+        let mut t = RoutingTable::new(NodeId([0; 20]), false);
+        let n = node(id(0x80, 1), "1.1.1.1");
+        let cached = node(id(0x40, 1), "2.2.2.2");
+        assert_eq!(t.insert(n, Contact::Response, 0), Inserted::Added);
+        assert_eq!(t.insert(cached, Contact::Query, 0), Inserted::Cached);
+        t.failed(&n.id, n.addr, 1);
+        let entry = |t: &RoutingTable| {
+            let e = t.get(&n.id).unwrap();
+            (e.failures, e.last_response)
+        };
+        // Another address, or an id that only waits in the cache: nothing.
+        t.confirm(&n.id, "9.9.9.9:6881".parse().unwrap(), 100);
+        t.confirm(&n.id, SocketAddr::new(n.addr.ip(), 6882), 100);
+        t.confirm(&cached.id, cached.addr, 100);
+        assert_eq!(entry(&t), (1, Some(0)));
+        assert_eq!(t.cached(&cached.id).unwrap().last_response, None);
+        let far = t.bucket_index(&n.id);
+        assert_eq!(t.buckets[far].last_changed, 0);
+        // Its own address, later: refreshed.
+        t.confirm(&n.id, n.addr, 200);
+        assert_eq!(entry(&t), (0, Some(200)));
+        assert_eq!(t.buckets[far].last_changed, 200);
+    }
+
+    #[test]
+    fn a_failure_counts_only_against_the_address_it_was_sent_to() {
+        let mut t = RoutingTable::new(NodeId([0; 20]), false);
+        let n = node(id(0x80, 1), "1.1.1.1");
+        let cached = node(id(0x40, 1), "2.2.2.2");
+        assert_eq!(t.insert(n, Contact::Response, 0), Inserted::Added);
+        assert_eq!(t.insert(cached, Contact::Query, 0), Inserted::Cached);
+        let elsewhere: SocketAddr = "9.9.9.9:6881".parse().unwrap();
+        for at in 1..10 {
+            t.failed(&n.id, elsewhere, at);
+            t.failed(&cached.id, elsewhere, at);
+            t.failed(&n.id, SocketAddr::new(n.addr.ip(), 6882), at);
+        }
+        assert_eq!(t.get(&n.id).unwrap().failures, 0);
+        assert!(t.cached(&cached.id).is_some());
+        // Its own address, as a v4-mapped one too.
+        t.failed(&n.id, "[::ffff:1.1.1.1]:6881".parse().unwrap(), 10);
+        t.failed(&n.id, n.addr, 11);
+        assert_eq!(t.get(&n.id).unwrap().status(11), Status::Bad);
+        t.failed(&cached.id, cached.addr, 12);
+        assert!(t.cached(&cached.id).is_none());
+    }
+
+    #[test]
     fn ids_cannot_be_hijacked_and_ips_hold_one_id() {
         let mut t = RoutingTable::new(NodeId([0; 20]), false);
         let n = node(id(0x80, 1), "1.1.1.1");
@@ -818,8 +1083,8 @@ mod tests {
             Inserted::Rejected(Reject::IpTaken)
         );
         // Once the holder is bad, the IP frees up.
-        t.failed(&n.id, 2);
-        t.failed(&n.id, 3);
+        t.failed(&n.id, n.addr, 2);
+        t.failed(&n.id, n.addr, 3);
         assert_eq!(t.get(&n.id).unwrap().status(3), Status::Bad);
         assert_eq!(t.insert(squatter, Contact::Response, 4), Inserted::Added);
         assert!(t.get(&n.id).is_none());
@@ -849,18 +1114,14 @@ mod tests {
     }
 
     #[test]
-    fn health_follows_bep5() {
+    fn health_follows_responses() {
         let mut e = Entry::new(node([1; 20], "1.1.1.1"));
         assert_eq!(e.status(0), Status::Questionable);
         e.touch(Contact::Response, 100);
         assert_eq!(e.status(100 + GOOD_FOR_SECS - 1), Status::Good);
         assert_eq!(e.status(100 + GOOD_FOR_SECS), Status::Questionable);
         e.touch(Contact::Query, 2000);
-        assert_eq!(
-            e.status(2000),
-            Status::Good,
-            "verified node that queried us recently"
-        );
+        assert_eq!(e.status(2000), Status::Questionable);
         e.failures = MAX_FAILURES;
         assert_eq!(e.status(2000), Status::Bad);
     }
@@ -926,8 +1187,8 @@ mod tests {
         };
         assert_eq!(ping.len(), K);
         // One fails twice: the newcomer takes its slot.
-        t.failed(&far[0].id, later + 1);
-        t.failed(&far[0].id, later + 2);
+        t.failed(&far[0].id, far[0].addr, later + 1);
+        t.failed(&far[0].id, far[0].addr, later + 2);
         assert!(t.get(&far[0].id).is_none());
         assert!(t.get(&newcomer.id).is_some());
     }
@@ -947,8 +1208,8 @@ mod tests {
         let target = NodeId(id(0x31, 0));
         let got: Vec<u8> = t.closest(&target, 3, 0).iter().map(|n| n.id.0[0]).collect();
         assert_eq!(got, [0x30, 0x20, 0x10]);
-        t.failed(&nodes[2].id, 1);
-        t.failed(&nodes[2].id, 2);
+        t.failed(&nodes[2].id, nodes[2].addr, 1);
+        t.failed(&nodes[2].id, nodes[2].addr, 2);
         let got: Vec<u8> = t.closest(&target, 3, 2).iter().map(|n| n.id.0[0]).collect();
         assert_eq!(got, [0x20, 0x10, 0x40]);
     }
@@ -1068,8 +1329,8 @@ mod tests {
             t.insert(*n, Contact::Response, 0);
         }
         assert_eq!(t.bucket_count(), 1);
-        t.failed(&far[3].id, 1);
-        t.failed(&far[3].id, 2);
+        t.failed(&far[3].id, far[3].addr, 1);
+        t.failed(&far[3].id, far[3].addr, 2);
         assert_eq!(t.get(&far[3].id).map(|e| e.status(2)), Some(Status::Bad));
         let near = node(id(0x01, 1), "9.9.9.9");
         assert_eq!(
@@ -1106,6 +1367,52 @@ mod tests {
             }
         }
         assert_eq!(ips, t.ips, "ip index out of sync");
+        for e in t.entries() {
+            assert!(e.last_response.is_some(), "an unverified entry in a bucket");
+        }
+    }
+
+    /// Fills the far bucket (top bit set, own id 0) and its replacement
+    /// cache with verified nodes.
+    fn fill_far_bucket(t: &mut RoutingTable, ipv6: bool) {
+        for i in 0..(2 * K) as u16 {
+            let mut x = [i as u8; 20];
+            x[0] = 0x80 | i as u8;
+            let ip: IpAddr = if ipv6 {
+                IpAddr::V6(Ipv6Addr::new(0x2001, 0x4860, i, 0, 0, 0, 0, 1))
+            } else {
+                IpAddr::from([9, 9, i as u8, 1])
+            };
+            t.insert(
+                NodeInfo {
+                    id: NodeId(x),
+                    addr: SocketAddr::new(ip, 6881),
+                },
+                Contact::Response,
+                0,
+            );
+        }
+        let far = t.bucket_index(&NodeId([0x80; 20]));
+        assert_eq!(t.buckets[far].replacements.len(), K);
+    }
+
+    /// The verified entries, main and cached, with their addresses.
+    fn verified(t: &RoutingTable) -> std::collections::HashSet<(NodeId, SocketAddr)> {
+        t.buckets
+            .iter()
+            .flat_map(|b| b.entries.iter().chain(b.replacements.iter()))
+            .filter(|e| e.last_response.is_some())
+            .map(|e| (e.info.id, e.info.addr))
+            .collect()
+    }
+
+    /// Every entry's failure count, main and cached.
+    fn failures(t: &RoutingTable) -> std::collections::HashMap<NodeInfo, u8> {
+        t.buckets
+            .iter()
+            .flat_map(|b| b.entries.iter().chain(b.replacements.iter()))
+            .map(|e| (e.info, e.failures))
+            .collect()
     }
 
     #[derive(Debug, Clone)]
@@ -1115,9 +1422,16 @@ mod tests {
             ip: u8,
             port: u16,
             response: bool,
+            /// An id in the far bucket, where [`fill`] puts a full cache.
+            far: bool,
         },
         Fail {
+            /// An existing entry (main or cached) by index, else this id
+            /// and address.
+            known: Option<u16>,
             id: u8,
+            ip: u8,
+            port: u16,
         },
         Remove {
             id: u8,
@@ -1128,9 +1442,10 @@ mod tests {
     fn op() -> impl proptest::strategy::Strategy<Value = Op> {
         use proptest::prelude::*;
         prop_oneof![
-            6 => (any::<u8>(), 0u8..60, 1u16..4, any::<bool>())
-                .prop_map(|(id, ip, port, response)| Op::Insert { id, ip, port, response }),
-            2 => any::<u8>().prop_map(|id| Op::Fail { id }),
+            6 => (any::<u8>(), 0u8..60, 1u16..4, any::<bool>(), proptest::bool::weighted(0.3))
+                .prop_map(|(id, ip, port, response, far)| Op::Insert { id, ip, port, response, far }),
+            3 => (proptest::option::weighted(0.8, any::<u16>()), any::<u8>(), 0u8..60, 1u16..4)
+                .prop_map(|(known, id, ip, port)| Op::Fail { known, id, ip, port }),
             1 => any::<u8>().prop_map(|id| Op::Remove { id }),
             1 => any::<u16>().prop_map(Op::Tick),
         ]
@@ -1170,18 +1485,60 @@ mod tests {
         #[test]
         fn invariants_hold_under_random_operations(
             ipv6 in proptest::prelude::any::<bool>(),
+            fill in proptest::prelude::any::<bool>(),
             ops in proptest::collection::vec(op(), 1..300),
         ) {
             let mut t = RoutingTable::new(NodeId([0; 20]), ipv6);
             let mut now = 0u64;
+            if fill {
+                fill_far_bucket(&mut t, ipv6);
+            }
             for op in ops {
                 match op {
-                    Op::Insert { id, ip, port, response } => {
-                        let info = NodeInfo { id: spread(id), addr: addr(ipv6, ip, port) };
+                    Op::Insert { id, ip, port, response, far } => {
+                        let mut nid = spread(id);
+                        if far {
+                            nid.0[0] |= 0x80;
+                        }
+                        let info = NodeInfo { id: nid, addr: addr(ipv6, ip, port) };
                         let contact = if response { Contact::Response } else { Contact::Query };
+                        let before = verified(&t);
                         t.insert(info, contact, now);
+                        if !response {
+                            assert!(
+                                before.is_subset(&verified(&t)),
+                                "a query removed a verified entry"
+                            );
+                        }
                     }
-                    Op::Fail { id } => t.failed(&spread(id), now),
+                    Op::Fail { known, id, ip, port } => {
+                        let before = failures(&t);
+                        let mut all: Vec<NodeInfo> = before.keys().copied().collect();
+                        all.sort_by_key(|n| n.id);
+                        let (fid, to) = match known {
+                            Some(k) if !all.is_empty() => {
+                                let n = all[usize::from(k) % all.len()];
+                                (n.id, n.addr)
+                            }
+                            _ => (spread(id), addr(ipv6, ip, port)),
+                        };
+                        t.failed(&fid, to, now);
+                        let after = failures(&t);
+                        for n in before.keys() {
+                            if n.id != fid || !same_addr(n.addr, to) {
+                                assert!(after.contains_key(n), "a failure removed another entry");
+                            }
+                        }
+                        for (n, count) in after {
+                            if n.id != fid || !same_addr(n.addr, to) {
+                                assert_eq!(
+                                    before.get(&n).copied().unwrap_or(count),
+                                    count,
+                                    "a failure counted against another address"
+                                );
+                            }
+                        }
+                    }
                     Op::Remove { id } => {
                         t.remove(&spread(id));
                     }
