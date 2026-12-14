@@ -53,6 +53,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_auth_proxy_wide_range_n,
 		m.settings_logging_ev_auth_proxy_wide_range_h
 	],
+	'auth.proxy_trusts_gateway': [
+		m.settings_logging_ev_auth_proxy_trusts_gateway_n,
+		m.settings_logging_ev_auth_proxy_trusts_gateway_h
+	],
 	'auth.key_refused': [
 		m.settings_logging_ev_auth_key_refused_n,
 		m.settings_logging_ev_auth_key_refused_h

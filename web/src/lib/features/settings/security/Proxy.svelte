@@ -202,6 +202,11 @@
 				<span data-testid="security-proxy-warning">{m.settings_security_proxy_warn()}</span>
 			</Banner>
 		{/if}
+		{#if live.trusts_gateway}
+			<Banner kind="warning" title={m.settings_security_proxy_gateway_title()}>
+				<span data-testid="security-proxy-gateway">{m.settings_security_proxy_gateway()}</span>
+			</Banner>
+		{/if}
 		<Field
 			label={m.settings_security_proxy_trusted()}
 			help={m.settings_security_proxy_trusted_help()}

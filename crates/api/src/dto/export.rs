@@ -45,11 +45,15 @@ pub struct ExportRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ExportFormat {
-    /// RFC 4180 (`text/csv`, CRLF line ends) with a header row. Text
-    /// cells that start with `=`, `+`, `-`, `@`, a tab or a CR get a `'`
-    /// in front, so a spreadsheet doesn't run them; control and
-    /// bidirectional-formatting characters are written `\u{…}`. Lists
-    /// are joined with `;`; `composition` is `group:pct_bytes` pairs.
+    /// RFC 4180 (`text/csv`, CRLF line ends) with a header row. A text
+    /// cell gets a `'` before a leading `=`, `+`, `-`, `@`, tab or CR,
+    /// and after any `,` or `;` that comes before one (spaces and quotes
+    /// between are looked past), so a spreadsheet takes every part of it
+    /// as text rather than a formula. Control and
+    /// bidirectional-formatting characters are written `\u{…}`; a cell
+    /// holding a comma, a semicolon or a quote is quoted, with quotes
+    /// doubled. Lists are joined with `;`; `composition` is
+    /// `group:pct_bytes` pairs.
     /// Null (such as a never-scraped swarm count) is an empty cell.
     Csv,
     /// NDJSON (`application/x-ndjson`): one object per line with the

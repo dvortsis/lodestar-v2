@@ -29,7 +29,7 @@ mod guard;
 #[cfg(test)]
 mod hooks;
 mod http;
-mod limit;
+pub(crate) mod limit;
 #[cfg(test)]
 mod lock_tests;
 pub mod log_events;
@@ -161,6 +161,9 @@ pub struct Auth {
     login: Buckets<IpAddr>,
     /// Failed API key and feed token checks, per IP.
     pub(crate) key_failures: Buckets<IpAddr>,
+    /// Log lines for values that aren't keys, per IP: those spend no
+    /// attempt, so this bounds what they write.
+    pub(crate) malformed_log: Buckets<IpAddr>,
     /// Requests per key id.
     pub(crate) key_requests: Buckets<i64>,
     /// [`PROXY_AUTH_ENV`] is set: proxy auth is off for this run.
@@ -215,6 +218,9 @@ impl Auth {
             lodestar_log::log_event!(log_events::AUTH_PROXY_SETTINGS_INVALID, field = e.field);
             Proxy::default()
         });
+        if proxy.trusts_gateway() {
+            lodestar_log::log_event!(log_events::AUTH_PROXY_TRUSTS_GATEWAY);
+        }
         let set_up = tokio::sync::watch::Sender::new(file.password.is_some());
         Ok(Auth {
             path: path.to_path_buf(),
@@ -229,6 +235,7 @@ impl Auth {
             disk,
             login: Buckets::new(BURST, REFILL_PER_SEC, LIMITER_MAX_IPS),
             key_failures: Buckets::new(KEY_FAIL_BURST, KEY_FAIL_REFILL_PER_SEC, LIMITER_MAX_IPS),
+            malformed_log: Buckets::new(KEY_FAIL_BURST, KEY_FAIL_REFILL_PER_SEC, LIMITER_MAX_IPS),
             key_requests: Buckets::new(KEY_BURST, KEY_REFILL_PER_SEC, crate::keys::MAX_KEYS),
             proxy_forced_off: AtomicBool::new(false),
             secure_cookies,
@@ -243,6 +250,7 @@ impl Auth {
     pub fn without_refill(mut self) -> Auth {
         self.login.refill = 0.0;
         self.key_failures.refill = 0.0;
+        self.malformed_log.refill = 0.0;
         self.key_requests.refill = 0.0;
         self
     }
@@ -322,6 +330,11 @@ impl Auth {
         self.state.read().expect("auth lock").proxy.config.clone()
     }
 
+    /// Whether a trusted range holds a gateway (see [`proxy::gateways`]).
+    pub fn proxy_trusts_gateway(&self) -> bool {
+        self.state.read().expect("auth lock").proxy.trusts_gateway()
+    }
+
     /// Whether `ip` is in the trusted-proxy list, whether or not proxy
     /// auth is on.
     pub fn trusts_proxy(&self, ip: IpAddr) -> bool {
@@ -335,6 +348,7 @@ impl Auth {
     pub fn set_proxy(&self, config: ProxyConfig) -> Result<ProxyConfig, SetProxyError> {
         let proxy = Proxy::compile(config).map_err(SetProxyError::Invalid)?;
         let wide = proxy.config.enabled && proxy.has_wide_range();
+        let gateway = proxy.trusts_gateway();
         let saved = proxy.config.clone();
         let writer = self.writer();
         let next = State {
@@ -346,6 +360,9 @@ impl Auth {
         // Once it applies, and outside the lock.
         if wide {
             lodestar_log::log_event!(log_events::AUTH_PROXY_WIDE_RANGE);
+        }
+        if gateway {
+            lodestar_log::log_event!(log_events::AUTH_PROXY_TRUSTS_GATEWAY);
         }
         Ok(saved)
     }
@@ -480,10 +497,15 @@ impl Auth {
         result
     }
 
-    /// The token check setup and [`Auth::check_setup_token`] share: takes
-    /// an attempt from `ip`, then compares `token` (trimmed, upper-cased)
+    /// The token check setup and [`Auth::check_setup_token`] share: once
+    /// set up, answers `SetupDone` and takes nothing; before, takes an
+    /// attempt from `ip`, then compares `token` (trimmed, upper-cased)
     /// with the pending one in constant time. Returns the pending token.
     fn match_setup_token(&self, ip: IpAddr, token: &str) -> Result<String, AuthError> {
+        // Once set up, there's no pending token: nothing is spent.
+        if self.setup_token().is_none() {
+            return Err(AuthError::SetupDone);
+        }
         self.allow(ip)?;
         let Some(expected) = self.setup_token() else {
             return Err(AuthError::SetupDone);
@@ -986,6 +1008,33 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_setup_leaves_sign_in_attempts() {
+        let (_dir, auth) = fresh();
+        let auth = auth.without_refill();
+        let token = auth.setup_token().unwrap();
+        auth.setup(IP, &token, "correct horse battery").unwrap();
+        for _ in 0..20 {
+            assert_eq!(
+                auth.check_setup_token(IP, "0000-0000-0000-0000"),
+                Err(AuthError::SetupDone)
+            );
+            assert_eq!(
+                auth.setup(IP, &token, "another password"),
+                Err(AuthError::SetupDone)
+            );
+        }
+        // Only setup itself took one of the five: three misses, then the
+        // password.
+        for _ in 0..3 {
+            assert_eq!(
+                auth.login(IP, "nope nope nope"),
+                Err(AuthError::BadPassword)
+            );
+        }
+        assert!(auth.login(IP, "correct horse battery").is_ok());
+    }
+
+    #[test]
     fn setup_then_login_and_sessions() {
         let (dir, auth) = fresh();
         assert!(auth.needs_setup());
@@ -1367,12 +1416,14 @@ mod tests {
     }
 
     /// The proxy settings' warnings: a section that loads as off, an
-    /// override that isn't `off`, and a wide range once it's saved. Each
+    /// override that isn't `off`, a wide range once it's saved, and a
+    /// gateway once it's saved or loaded. Each
     /// event fires only here, so its counter says it was logged.
     #[test]
     fn proxy_warnings_are_logged() {
         use log_events::{
-            AUTH_PROXY_OVERRIDE_IGNORED, AUTH_PROXY_SETTINGS_INVALID, AUTH_PROXY_WIDE_RANGE,
+            AUTH_PROXY_OVERRIDE_IGNORED, AUTH_PROXY_SETTINGS_INVALID, AUTH_PROXY_TRUSTS_GATEWAY,
+            AUTH_PROXY_WIDE_RANGE,
         };
         let count = |e: &lodestar_log::Event| e.count();
         let dir = tempfile::tempdir().unwrap();
@@ -1404,6 +1455,21 @@ mod tests {
         })
         .unwrap();
         assert!(count(&AUTH_PROXY_WIDE_RANGE::EVENT) > before);
+
+        let before = count(&AUTH_PROXY_TRUSTS_GATEWAY::EVENT);
+        auth.set_proxy(ProxyConfig {
+            trusted: vec!["172.17.0.1".into()],
+            ..ProxyConfig::default()
+        })
+        .unwrap();
+        assert!(count(&AUTH_PROXY_TRUSTS_GATEWAY::EVENT) > before);
+        let before = count(&AUTH_PROXY_TRUSTS_GATEWAY::EVENT);
+        drop(auth);
+        let _auth = Auth::load(&path, false).unwrap();
+        assert!(
+            count(&AUTH_PROXY_TRUSTS_GATEWAY::EVENT) > before,
+            "and at load"
+        );
     }
 
     #[test]

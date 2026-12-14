@@ -487,9 +487,9 @@ async fn each_integration_is_rate_limited_on_its_own() {
 
 /// Wrong well-formed tokens spend the address's failed-check bucket that
 /// API keys use; tokens of the wrong shape spend nothing (they can't be
-/// guesses). A good token from another address still works.
+/// guesses). The right token works from anywhere, that address included.
 #[tokio::test]
-async fn failed_tokens_spend_the_per_address_bucket() {
+async fn a_valid_token_passes_after_others_fail_from_its_address() {
     let f = fixture();
     let cookie = signed_in(&f).await;
     let token = format!("Bearer {}", make_token(&f, &cookie, "sonarr").await);
@@ -506,9 +506,12 @@ async fn failed_tokens_spend_the_per_address_bucket() {
     let r = send_to(&f.app, call("sonarr", Some(&wrong), GRAB), ip).await;
     golden("webhooks_receive_failures_limited", &r, &[]);
     assert!(r.retry_after.is_some());
-    // Even the right token waits there; elsewhere it works.
-    let r = send_to(&f.app, call("sonarr", Some(&token), GRAB), ip).await;
+    // Misses stay refused there, and the bucket stays as it was.
+    let r = send_to(&f.app, call("radarr", Some(&wrong), GRAB), ip).await;
     assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    // The right token works there and elsewhere.
+    let r = send_to(&f.app, call("sonarr", Some(&token), GRAB), ip).await;
+    assert_eq!(r.status, StatusCode::OK);
     let r = send(&f, call("sonarr", Some(&token), GRAB)).await;
     assert_eq!(r.status, StatusCode::OK);
 }

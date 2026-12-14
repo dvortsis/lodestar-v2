@@ -6,19 +6,24 @@
 //!   itself in by sending it. Cookies keep working either way.
 //! - Behind a trusted proxy, the client address (for per-client login
 //!   and key limits) is the rightmost `X-Forwarded-For` entry that isn't
-//!   a trusted proxy. Entries left of it are the client's own claims and
-//!   are never read. An entry that doesn't parse stops the walk at the
-//!   last trusted hop, since the trusted proxies only append valid ones.
-//! - With proxy auth off, every proxy header is ignored, the forwarded
-//!   address included.
+//!   a trusted proxy, whether header sign-in is on or not. Entries left
+//!   of it are the client's own claims and are never read. An entry that
+//!   doesn't parse stops the walk at the last trusted hop, since the
+//!   trusted proxies only append valid ones.
+//! - From a peer that isn't a trusted proxy, every proxy header is
+//!   ignored, the forwarded address included.
+//! - Trusting a gateway (Docker's default bridge gateway, or this
+//!   machine's default route) is allowed but flagged: clients that don't
+//!   come through the proxy can arrive from it too.
 //! - `LODESTAR_PROXY_AUTH=off` ([`PROXY_AUTH_ENV`]) forces it off for one
 //!   run, without changing the saved settings: the way back in when a
 //!   proxy change locks you out.
 //!
 //! The user header's value is never logged or echoed.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::str::FromStr;
+use std::sync::OnceLock;
 
 use axum::http::{HeaderMap, HeaderName, header};
 use serde::{Deserialize, Serialize};
@@ -36,6 +41,9 @@ const MAX_HEADER_BYTES: usize = 64;
 const MAX_HOPS: usize = 16;
 /// One `X-Forwarded-For` entry is at most this many bytes.
 const MAX_ENTRY_BYTES: usize = 64;
+
+/// Docker's default bridge gateway.
+const DOCKER_GATEWAY: Ipv4Addr = Ipv4Addr::new(172, 17, 0, 1);
 
 /// Headers that carry something else and can't name the user.
 const RESERVED: [&str; 17] = [
@@ -122,7 +130,7 @@ impl Proxy {
         for t in &config.trusted {
             let c = Cidr::parse(t).ok_or(refuse(
                 "trusted",
-                "Each trusted proxy is an IP address or a CIDR range, such as 172.17.0.1 or 10.0.0.0/8.",
+                "Each trusted proxy is an IP address or a CIDR range, such as 172.20.0.5 or 10.0.0.0/8.",
             ))?;
             if c.len == 0 {
                 return Err(refuse(
@@ -196,6 +204,11 @@ impl Proxy {
             .any(|c| c.len < if c.net.is_ipv4() { 16 } else { 48 })
     }
 
+    /// Whether a trusted range holds a gateway ([`gateways`]).
+    pub(crate) fn trusts_gateway(&self) -> bool {
+        gateways().iter().any(|g| self.trusts(*g))
+    }
+
     pub(crate) fn trusts(&self, ip: IpAddr) -> bool {
         let ip = canonical(ip);
         self.trusted.iter().any(|c| c.contains(ip))
@@ -225,9 +238,10 @@ impl Proxy {
     }
 
     /// The client's address: the peer, or behind a trusted proxy the
-    /// rightmost forwarded address that isn't one.
+    /// rightmost forwarded address that isn't one. Header sign-in needn't
+    /// be on: the trusted list alone decides.
     pub(crate) fn client_ip(&self, peer: IpAddr, headers: &HeaderMap) -> IpAddr {
-        if !self.config.enabled {
+        if !self.trusts(peer) {
             return canonical(peer);
         }
         let values: Vec<&str> = headers
@@ -261,6 +275,37 @@ pub(crate) fn forwarded_client(
         }
     }
     peer
+}
+
+/// Addresses that relay clients other than the proxy: Docker's default
+/// bridge gateway, and this machine's default route where the platform
+/// shows it (`/proc/net/route`; elsewhere only the bridge gateway).
+pub(crate) fn gateways() -> &'static [IpAddr] {
+    static GATEWAYS: OnceLock<Vec<IpAddr>> = OnceLock::new();
+    GATEWAYS.get_or_init(|| {
+        let mut g = vec![IpAddr::V4(DOCKER_GATEWAY)];
+        let route = std::fs::read_to_string("/proc/net/route").ok();
+        if let Some(ip) = route.as_deref().and_then(default_route)
+            && !g.contains(&ip)
+        {
+            g.push(ip);
+        }
+        g
+    })
+}
+
+/// The default route's gateway in a `/proc/net/route` table: the row
+/// whose destination is `00000000`, its gateway a native-endian hex word.
+fn default_route(table: &str) -> Option<IpAddr> {
+    table.lines().skip(1).find_map(|line| {
+        let mut f = line.split_whitespace().skip(1);
+        let (dest, gw) = (f.next()?, f.next()?);
+        if dest != "00000000" {
+            return None;
+        }
+        let word = u32::from_str_radix(gw, 16).ok().filter(|w| *w != 0)?;
+        Some(IpAddr::V4(Ipv4Addr::from(word.to_ne_bytes())))
+    })
 }
 
 /// One `X-Forwarded-For` entry: an address, optionally quoted, bracketed
@@ -579,14 +624,79 @@ mod tests {
         // From an untrusted peer the header is ignored.
         let h = headers(&[("x-forwarded-for", "203.0.113.7")]);
         assert_eq!(p.client_ip(ip("192.168.1.5"), &h), ip("192.168.1.5"));
-        let mut off = p.clone();
-        off.config.enabled = false;
-        assert_eq!(off.client_ip(peer, &h), peer, "off ignores it too");
         assert_eq!(
-            off.client_ip(ip("::ffff:10.0.0.1"), &h),
-            peer,
+            p.client_ip(ip("::ffff:192.168.1.5"), &h),
+            ip("192.168.1.5"),
             "and canonicalizes"
         );
+    }
+
+    #[test]
+    fn limits_use_the_forwarded_client_when_sign_in_is_off() {
+        let mut p = proxy(&["10.0.0.0/8"], &[]);
+        p.config.enabled = false;
+        let h = headers(&[("x-forwarded-for", "203.0.113.7"), ("remote-user", "ann")]);
+        assert_eq!(p.client_ip(ip("10.0.0.1"), &h), ip("203.0.113.7"));
+        assert!(
+            !p.signs_in(ip("10.0.0.1"), &h),
+            "the header signs nobody in"
+        );
+        assert_eq!(
+            p.client_ip(ip("192.168.1.5"), &h),
+            ip("192.168.1.5"),
+            "an untrusted peer's header changes nothing"
+        );
+        let none = Proxy::default();
+        assert_eq!(none.client_ip(ip("10.0.0.1"), &h), ip("10.0.0.1"));
+    }
+
+    #[test]
+    fn the_gateway_is_flagged() {
+        assert!(proxy(&["172.17.0.1"], &[]).trusts_gateway());
+        assert!(proxy(&["172.17.0.0/16"], &[]).trusts_gateway());
+        assert!(!proxy(&["172.20.0.5"], &[]).trusts_gateway());
+        let word = |o: [u8; 4]| format!("{:08X}", u32::from_ne_bytes(o));
+        let table = format!(
+            "Iface\tDestination\tGateway \tFlags\n\
+             eth0\t{}\t00000000\t0001\n\
+             eth0\t00000000\t{}\t0003\n",
+            word([172, 20, 0, 0]),
+            word([172, 20, 0, 1])
+        );
+        assert_eq!(default_route(&table), Some(ip("172.20.0.1")));
+        assert_eq!(default_route("Iface\tDestination\tGateway\n"), None);
+        assert_eq!(default_route(""), None);
+        #[cfg(target_endian = "little")]
+        assert_eq!(
+            default_route("h\neth0 00000000 0100A8C0 0003\n"),
+            Some(ip("192.168.0.1")),
+            "as Linux writes it on a little-endian machine"
+        );
+        assert_eq!(
+            default_route("h\neth0 00000000 00000000 0001\n"),
+            None,
+            "no gateway"
+        );
+        assert_eq!(default_route("h\neth0 00000000 zz 0003\n"), None);
+        assert!(gateways().contains(&ip("172.17.0.1")));
+    }
+
+    #[test]
+    fn examples_name_no_gateway() {
+        let refused = Proxy::compile(ProxyConfig {
+            trusted: vec!["nope".into()],
+            ..ProxyConfig::default()
+        })
+        .unwrap_err()
+        .message;
+        let mut examples = vec![refused.to_string()];
+        let schema = <crate::dto::auth::ProxySettings as utoipa::PartialSchema>::schema();
+        let schema = serde_json::to_string(&schema).unwrap();
+        assert!(schema.contains("example"), "{schema}");
+        examples.push(schema);
+        for text in examples {
+            assert!(!text.contains(&DOCKER_GATEWAY.to_string()), "{text}");
+        }
     }
 
     proptest! {

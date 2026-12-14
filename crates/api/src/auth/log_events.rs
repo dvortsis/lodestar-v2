@@ -120,6 +120,15 @@ lodestar_log::catalogue! {
         message: "Trusted-proxy sign-in trusts a range wider than /16 (IPv6 /48): every host in it can sign in",
         fields: {},
     }
+    /// A trusted-proxy range includes a gateway (Docker's default bridge
+    /// gateway, or this machine's default route). Names no address.
+    AUTH_PROXY_TRUSTS_GATEWAY {
+        id: "auth.proxy_trusts_gateway",
+        component: Auth,
+        level: Warn,
+        message: "A trusted-proxy range includes the gateway: clients that don't come through the proxy can arrive from it",
+        fields: {},
+    }
     /// An API key or feed token was refused. `kind` is what it claimed to
     /// be (`api_key`, `feed_token` or `unknown`), `reason` why: never the
     /// secret, its prefix or its hash.

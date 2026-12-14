@@ -223,9 +223,9 @@ impl<S: Send + Sync, T: DeserializeOwned + Send> FromRequestParts<S> for Path<T>
 }
 
 /// The client's address, for per-client login and key limits: the TCP
-/// peer (from `ConnectInfo`), or, when it's a trusted proxy and proxy
-/// auth is on, the rightmost `X-Forwarded-For` address that isn't one
-/// (see [`crate::auth::proxy`]). Outside [`crate::router`] it's the peer.
+/// peer (from `ConnectInfo`), or, when it's a trusted proxy, the
+/// rightmost `X-Forwarded-For` address that isn't one, whether header
+/// sign-in is on or not (see [`crate::auth::proxy`]). Outside [`crate::router`] it's the peer.
 #[derive(Debug, Clone, Copy)]
 pub struct ClientIp(pub IpAddr);
 

@@ -8242,8 +8242,9 @@ export interface components {
          *       "forced_off": false,
          *       "header": "Remote-User",
          *       "trusted": [
-         *         "172.17.0.1/32"
-         *       ]
+         *         "172.20.0.5/32"
+         *       ],
+         *       "trusts_gateway": false
          *     }
          */
         ProxySettings: {
@@ -8257,8 +8258,18 @@ export interface components {
             forced_off: boolean;
             /** @description The header the proxy names the signed-in user in. */
             header: string;
-            /** @description The proxies whose header is believed, as canonical CIDRs. */
+            /**
+             * @description The proxies whose header is believed, as canonical CIDRs. Behind
+             *     one, the forwarded client address is what sign-in and key limits
+             *     count, even with header sign-in off.
+             */
             trusted: string[];
+            /**
+             * @description A trusted range holds a gateway (Docker's default bridge gateway,
+             *     or this machine's default route): clients that don't come through
+             *     the proxy can arrive from it too. Allowed, but worth a warning.
+             */
+            trusts_gateway: boolean;
         };
         /** @description `PUT /auth/proxy`. `Debug` redacts the password. */
         ProxyUpdate: {

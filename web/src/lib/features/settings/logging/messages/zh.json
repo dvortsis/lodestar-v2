@@ -495,6 +495,8 @@
 	"settings_logging_ev_auth_proxy_settings_invalid_h": "反向代理设置无效。",
 	"settings_logging_ev_auth_proxy_wide_range_n": "代理范围过宽",
 	"settings_logging_ev_auth_proxy_wide_range_h": "受信任的代理范围非常宽。",
+	"settings_logging_ev_auth_proxy_trusts_gateway_n": "代理信任网关",
+	"settings_logging_ev_auth_proxy_trusts_gateway_h": "受信任的代理范围包含一个网关。",
 	"settings_logging_ev_auth_key_refused_n": "API 密钥被拒",
 	"settings_logging_ev_auth_key_refused_h": "某个请求使用的 API 密钥被拒绝。",
 	"settings_logging_ev_auth_key_use_unrecorded_n": "密钥使用未记录",

@@ -113,7 +113,8 @@ pub struct ConfirmRequest {
     "enabled": true,
     "forced_off": false,
     "header": "Remote-User",
-    "trusted": ["172.17.0.1/32"]
+    "trusted": ["172.20.0.5/32"],
+    "trusts_gateway": false
 }))]
 pub struct ProxySettings {
     /// Empty: any user the proxy names.
@@ -124,8 +125,14 @@ pub struct ProxySettings {
     pub forced_off: bool,
     /// The header the proxy names the signed-in user in.
     pub header: String,
-    /// The proxies whose header is believed, as canonical CIDRs.
+    /// The proxies whose header is believed, as canonical CIDRs. Behind
+    /// one, the forwarded client address is what sign-in and key limits
+    /// count, even with header sign-in off.
     pub trusted: Vec<String>,
+    /// A trusted range holds a gateway (Docker's default bridge gateway,
+    /// or this machine's default route): clients that don't come through
+    /// the proxy can arrive from it too. Allowed, but worth a warning.
+    pub trusts_gateway: bool,
 }
 
 /// `PUT /auth/proxy`. `Debug` redacts the password.
