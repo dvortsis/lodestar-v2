@@ -225,7 +225,7 @@ fn setup_never_overwrites_a_password_already_in_effect() {
     let (dir, auth) = fresh();
     let token = auth.setup_token().unwrap();
     let planted = "password set some other way";
-    let encoded = hash_password(planted);
+    let encoded = hash_password(&auth.hash_slot_now().unwrap(), planted);
     let weak = Arc::downgrade(&auth);
     let (points, seen) = mpsc::channel();
     auth.disk.hooks.set(move |point| {

@@ -1,15 +1,20 @@
 //! Extractors shared by every module: `Json`, `Query` and `Path` that
 //! reject in the error envelope (house-style messages, the bad field's
-//! serde path in `field`, axum's status codes), the client IP, and the
-//! CSRF check for writes (see the crate docs).
+//! serde path in `field`, axum's status codes), the client IP, the
+//! CSRF check for writes (see the crate docs), and the check that a
+//! request names this server by a name it answers to ([`AllowedHosts`]).
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::rejection::PathRejection;
-use axum::extract::{ConnectInfo, FromRequest, FromRequestParts, Request};
+use axum::extract::{ConnectInfo, FromRequest, FromRequestParts, Request, State};
 use axum::http::request::Parts;
+use axum::http::uri::Authority;
 use axum::http::{Extensions, HeaderMap, StatusCode, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
 
 use crate::auth::SessionAuth;
@@ -300,9 +305,223 @@ pub fn same_origin_json(headers: &HeaderMap) -> ApiResult<()> {
     Ok(())
 }
 
+/// Name endings for local networks (reserved, or not served by public
+/// DNS in practice).
+const LOCAL_SUFFIXES: &[&str] = &[".localhost", ".local", ".lan", ".internal", ".home.arpa"];
+
+/// The names this server answers to. Always: any IP address, a name of
+/// one label (`localhost`, `tower`, a container's name), and names under
+/// [`LOCAL_SUFFIXES`]. Beyond those, only the names on the list
+/// (`http.allowed_hosts`): an exact name, or `.example.com` for that
+/// domain and every name under it. A request that names anything else
+/// is refused ([`host_gate`]). Case, the port and one trailing dot don't
+/// matter.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AllowedHosts {
+    names: Vec<String>,
+}
+
+impl AllowedHosts {
+    /// The list as configured; `Err` names the first entry that isn't a
+    /// host name (or a `.domain` with at least two labels).
+    pub fn new<S: AsRef<str>>(names: &[S]) -> Result<AllowedHosts, String> {
+        let names = names
+            .iter()
+            .map(|entry| {
+                let raw = entry.as_ref().trim();
+                let name = normalize(raw);
+                let ok = match name.strip_prefix('.') {
+                    Some(domain) => domain.contains('.') && is_name(domain),
+                    None => is_name(&name),
+                };
+                ok.then_some(name).ok_or_else(|| raw.to_owned())
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(AllowedHosts { names })
+    }
+
+    /// Whether a request whose `Host` (or URI authority) is `authority`
+    /// is answered.
+    pub fn allows(&self, authority: &str) -> bool {
+        // A host and an optional port only: no user part.
+        if authority.contains('@') {
+            return false;
+        }
+        let Ok(authority) = authority.parse::<Authority>() else {
+            return false;
+        };
+        let host = authority.host();
+        let rest = &authority.as_str()[host.len()..];
+        if !(rest.is_empty()
+            || rest
+                .strip_prefix(':')
+                .is_some_and(|p| p.parse::<u16>().is_ok()))
+        {
+            return false;
+        }
+        if let Some(v6) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+            return v6.parse::<Ipv6Addr>().is_ok();
+        }
+        let name = normalize(host);
+        if name.parse::<Ipv4Addr>().is_ok() {
+            return true;
+        }
+        if !is_name(&name) {
+            return false;
+        }
+        !name.contains('.')
+            || LOCAL_SUFFIXES.iter().any(|s| name.ends_with(s))
+            || self.names.iter().any(|n| match n.strip_prefix('.') {
+                Some(domain) => name == domain || name.ends_with(n.as_str()),
+                None => name == *n,
+            })
+    }
+}
+
+/// Lower case, without one trailing dot.
+fn normalize(host: &str) -> String {
+    host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase()
+}
+
+/// Dot-separated labels of letters, digits, `-` and `_`.
+fn is_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.split('.').all(|label| {
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+}
+
+/// What a refused request is told, on the API and elsewhere.
+const HOST_REFUSED: &str = "Lodestar doesn't answer to this name. Open it by its IP \
+    address, or add the name to http.allowed_hosts in config.toml (or \
+    LODESTAR_HTTP_ALLOWED_HOSTS) and restart.";
+
+/// Middleware: answers only requests that name a host [`AllowedHosts`]
+/// allows, with `421 Misdirected Request` otherwise: the error envelope
+/// (`host_not_allowed`) under `/api/`, plain text elsewhere. A request
+/// with neither a `Host` header nor an authority goes through.
+pub async fn host_gate(
+    State(allowed): State<Arc<AllowedHosts>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let ok = match req.headers().get(header::HOST) {
+        Some(v) => v.to_str().is_ok_and(|h| allowed.allows(h)),
+        None => req
+            .uri()
+            .authority()
+            .is_none_or(|a| allowed.allows(a.as_str())),
+    };
+    if ok {
+        return next.run(req).await;
+    }
+    if req.uri().path().starts_with("/api/") {
+        ApiError::new(
+            StatusCode::MISDIRECTED_REQUEST,
+            "host_not_allowed",
+            HOST_REFUSED,
+        )
+        .into_response()
+    } else {
+        (
+            StatusCode::MISDIRECTED_REQUEST,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            HOST_REFUSED,
+        )
+            .into_response()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{bad_field, field_names};
+
+    #[test]
+    fn built_in_hosts_are_answered_and_others_need_the_list() {
+        use super::AllowedHosts;
+        let none = AllowedHosts::default();
+        for host in [
+            "192.168.1.20:8090",
+            "10.0.0.5",
+            "[::1]:8090",
+            "[fd00::1]",
+            "localhost:8090",
+            "LOCALHOST",
+            "app.localhost",
+            "tower",
+            "tower:8090",
+            "tower.",
+            "lodestar",
+            "tower.local:8090",
+            "nas.lan",
+            "box.internal",
+            "media.home.arpa",
+        ] {
+            assert!(none.allows(host), "{host}");
+        }
+        for host in [
+            "lodestar.example.com",
+            "lodestar.example.com:443",
+            "example.com",
+            "box.ts.net",
+            "local.example.com",
+            "",
+            ":8090",
+            "[not-v6]",
+            "a..b",
+            "bad host",
+            "tower.local.example.com",
+            "example.com@192.168.1.20",
+            "a@b@10.0.0.1",
+            "10.0.0.1:99999",
+            "10.0.0.1:",
+            "tower:abc",
+            "[::1]:x",
+        ] {
+            assert!(!none.allows(host), "{host}");
+        }
+
+        let listed = AllowedHosts::new(&["Lodestar.Example.com.", ".home.example.net"]).unwrap();
+        for host in [
+            "lodestar.example.com",
+            "LODESTAR.example.com:443",
+            "home.example.net",
+            "a.b.home.example.net:8090",
+        ] {
+            assert!(listed.allows(host), "{host}");
+        }
+        for host in [
+            "example.com",
+            "x.lodestar.example.com",
+            "home.example.net.example.org",
+        ] {
+            assert!(!listed.allows(host), "{host}");
+        }
+    }
+
+    #[test]
+    fn allowed_host_entries_must_be_names() {
+        use super::AllowedHosts;
+        assert!(AllowedHosts::new(&["tower.example.com", " .example.com "]).is_ok());
+        for bad in [
+            "",
+            ".",
+            ".com",
+            "*.example.com",
+            "example.com:8090",
+            "http://x.com",
+            "a b",
+        ] {
+            assert_eq!(
+                AllowedHosts::new(&[bad]),
+                Err(bad.trim().to_owned()),
+                "{bad}"
+            );
+        }
+    }
 
     #[test]
     fn field_names_are_the_structs_own_and_flatten_has_none() {

@@ -49,6 +49,8 @@ pub struct Services {
     /// `/api/v1/events`: the live stream's hub.
     pub events: Arc<EventHub>,
     pub handles: Handles,
+    /// The names the web UI and API answer to (`http.allowed_hosts`).
+    allowed_hosts: Arc<lodestar_api::extract::AllowedHosts>,
     listener: TcpListener,
     /// `/system` (B2c), layered beside the hub.
     system: Arc<dyn lodestar_api::system::SystemApi>,
@@ -918,6 +920,7 @@ impl Services {
             path = lodestar_log::Path::new(&config.data_dir)
         );
         Ok(Services {
+            allowed_hosts: Arc::new(config.http.allowed_hosts()?),
             export_adult: settings::content::follow_export(settings.subscribe()),
             torznab_adult: settings::content::follow_torznab(settings.subscribe()),
             api,
@@ -1011,6 +1014,7 @@ impl Services {
             http,
             events,
             handles,
+            allowed_hosts,
             listener,
             system,
             updates,
@@ -1055,6 +1059,9 @@ impl Services {
             Some(g) => app.layer(Extension(g)),
             None => app,
         };
+        // Outermost: a request for a name this server doesn't answer to
+        // reaches nothing else.
+        let app = http::answer_hosts(app, allowed_hosts);
         // Open streams never end on their own: closing the hub ends them,
         // and closing the jobs ends open exports, so the graceful
         // shutdown doesn't wait on them.
