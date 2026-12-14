@@ -480,8 +480,8 @@ fn a_timeout_counts_only_against_the_address_queried() {
     assert_eq!(a.families[0].table.get(&n.id).unwrap().failures, 1);
 }
 
-/// A reply records the node under the id it replied with, never under the
-/// id the query expected; an error records no node.
+/// A reply records the node under the id it replied with; an error records
+/// no node.
 #[test]
 fn only_a_replying_nodes_own_id_is_recorded() {
     let (mut a, sockets, _rx) = actor();
@@ -516,12 +516,19 @@ fn only_a_replying_nodes_own_id_is_recorded() {
     respond(&mut a, &sockets, at, tid, &r);
     assert!(a.families[0].table.get(&own).is_some());
     // An error then refreshes it, at its own address only.
-    let before = a.families[0].table.get(&own).unwrap().last_response;
+    let now = a.now_secs();
+    a.families[0].table.failed(&own, at, now);
+    let failures = |a: &Actor| a.families[0].table.get(&own).unwrap().failures;
+    assert_eq!(failures(&a), 1);
     let tid = pretend_sent(&mut a, src(6, 2), Purpose::Ping);
     a.pending.get_mut(&tid).unwrap().id = Some(own);
     a.on_packet(&sockets, 0, &error(tid), src(6, 2));
-    assert_eq!(a.families[0].table.get(&own).unwrap().last_response, before);
+    assert_eq!(failures(&a), 1);
     assert_eq!(a.families[0].table.len(), 1);
+    let tid = pretend_sent(&mut a, at, Purpose::Ping);
+    a.pending.get_mut(&tid).unwrap().id = Some(own);
+    a.on_packet(&sockets, 0, &error(tid), at);
+    assert_eq!(failures(&a), 0);
 }
 
 /// A reply from the queried address under another id counts against the

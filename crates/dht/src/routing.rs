@@ -1019,6 +1019,32 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_without_an_id_refreshes_only_its_own_entry() {
+        let mut t = RoutingTable::new(NodeId([0; 20]), false);
+        let n = node(id(0x80, 1), "1.1.1.1");
+        let cached = node(id(0x40, 1), "2.2.2.2");
+        assert_eq!(t.insert(n, Contact::Response, 0), Inserted::Added);
+        assert_eq!(t.insert(cached, Contact::Query, 0), Inserted::Cached);
+        t.failed(&n.id, n.addr, 1);
+        let entry = |t: &RoutingTable| {
+            let e = t.get(&n.id).unwrap();
+            (e.failures, e.last_response)
+        };
+        // Another address, or an id that only waits in the cache: nothing.
+        t.confirm(&n.id, "9.9.9.9:6881".parse().unwrap(), 100);
+        t.confirm(&n.id, SocketAddr::new(n.addr.ip(), 6882), 100);
+        t.confirm(&cached.id, cached.addr, 100);
+        assert_eq!(entry(&t), (1, Some(0)));
+        assert_eq!(t.cached(&cached.id).unwrap().last_response, None);
+        let far = t.bucket_index(&n.id);
+        assert_eq!(t.buckets[far].last_changed, 0);
+        // Its own address, later: refreshed.
+        t.confirm(&n.id, n.addr, 200);
+        assert_eq!(entry(&t), (0, Some(200)));
+        assert_eq!(t.buckets[far].last_changed, 200);
+    }
+
+    #[test]
     fn a_failure_counts_only_against_the_address_it_was_sent_to() {
         let mut t = RoutingTable::new(NodeId([0; 20]), false);
         let n = node(id(0x80, 1), "1.1.1.1");
