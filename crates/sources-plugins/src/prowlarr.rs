@@ -211,6 +211,10 @@ impl UsenetPolls {
     /// `now` (`wall` on the wall clock), on top of anything this run has
     /// recorded. A time ahead of the clock counts as now; a time a day
     /// old or more is dropped. `false` when it doesn't parse.
+    ///
+    /// An entry that already holds hits this run is left alone: this run
+    /// saved them itself, so the saved value is no newer (and merging the
+    /// two would count each hit twice).
     pub(crate) fn restore(
         &mut self,
         id: &str,
@@ -242,6 +246,9 @@ impl UsenetPolls {
             }
         }
         let p = self.0.entry(id.to_owned()).or_default();
+        if !p.hits.is_empty() {
+            return true;
+        }
         p.done = match (p.done, done) {
             (Some(a), Some(b)) => Some(a.max(b)),
             (a, b) => a.or(b),
@@ -253,10 +260,15 @@ impl UsenetPolls {
         true
     }
 
-    /// Marks `id` as asked at `now`: what a saved entry that can't be
-    /// read stands for, so it waits a whole hour (fail closed).
+    /// Marks `id` as asked at `now`, unless it's already held: what a
+    /// saved entry that can't be read stands for, so it waits a whole hour
+    /// (fail closed). A hold already running isn't pushed back, so a store
+    /// that keeps failing still lets the indexer be asked hourly.
     pub(crate) fn unreadable(&mut self, id: &str, now: tokio::time::Instant) {
-        self.done(id, now);
+        let p = self.0.entry(id.to_owned()).or_default();
+        if p.done.is_none() {
+            p.done = Some(now);
+        }
     }
 }
 
@@ -868,8 +880,10 @@ impl Job {
     }
 
     /// Reads `id`'s saved polls and hits once this run, so a restart keeps
-    /// its hourly gate and daily cap. An entry that can't be read or
-    /// parsed holds the indexer for an hour, and is read again next time.
+    /// its hourly gate and daily cap. An entry that doesn't parse holds the
+    /// indexer for an hour, and the next save replaces it. A store that
+    /// can't be read holds it for an hour too, and is read again at the
+    /// next poll.
     async fn load_usenet(&self, id: &str) {
         let loaded = |j: &Job| {
             j.usenet_loaded
@@ -882,16 +896,19 @@ impl Job {
         }
         let read = self.state.get(&usenet_key(id)).await;
         let (now, wall) = (tokio::time::Instant::now(), unix_now());
-        let ok = match read {
-            Ok(None) => true,
+        match read {
+            Ok(None) => {}
             Ok(Some(v)) => {
-                std::str::from_utf8(&v).is_ok_and(|s| self.usenet_polls().restore(id, s, now, wall))
+                let parsed = std::str::from_utf8(&v)
+                    .is_ok_and(|s| self.usenet_polls().restore(id, s, now, wall));
+                if !parsed {
+                    self.usenet_polls().unreadable(id, now);
+                }
             }
-            Err(_) => false,
-        };
-        if !ok {
-            self.usenet_polls().unreadable(id, now);
-            return;
+            Err(_) => {
+                self.usenet_polls().unreadable(id, now);
+                return;
+            }
         }
         let mut set = self.usenet_loaded.lock().unwrap_or_else(|e| e.into_inner());
         if set.len() >= MAX_INDEXERS {
@@ -1849,12 +1866,28 @@ mod usenet_saved_tests {
     }
 
     #[test]
-    fn an_unreadable_entry_waits_an_hour() {
+    fn an_unreadable_entry_waits_an_hour_and_no_longer() {
         let now = Instant::now();
         let mut q = UsenetPolls::default();
         q.unreadable("7", now);
+        // Read again (and failing again) at each 15-minute poll doesn't
+        // push the hour back.
+        q.unreadable("7", now + 15 * MIN);
+        q.unreadable("7", now + 30 * MIN);
         assert!(!q.due("7", now + 30 * MIN));
         assert!(q.due("7", now + 60 * MIN));
+    }
+
+    #[test]
+    fn a_reread_entry_doesnt_count_this_runs_hits_twice() {
+        let now = Instant::now();
+        let mut p = UsenetPolls::default();
+        for _ in 0..30 {
+            p.hit("7", now);
+        }
+        let saved = p.encode("7", now, WALL).unwrap();
+        assert!(p.restore("7", &saved, now, WALL));
+        assert_eq!(p.encode("7", now, WALL).unwrap(), saved);
     }
 
     #[test]

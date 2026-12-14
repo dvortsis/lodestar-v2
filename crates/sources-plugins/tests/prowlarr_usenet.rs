@@ -985,3 +985,95 @@ fn usenet_cap_cost_at_one_million() {
         report(&mut store, "at the cap");
     }
 }
+
+// ---- the Usenet gate across a restart (SRC-04) ----
+
+fn wall_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// The requests so far, as URLs.
+fn urls(r: &Replayer) -> Vec<String> {
+    r.requests().into_iter().map(|(_, q)| q.url).collect()
+}
+
+fn is_usenet_page(url: &str) -> bool {
+    url.contains("/7/api") || url.contains("/8/api")
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_restart_keeps_the_usenet_hour() {
+    use lodestar_sources::PluginState as _;
+    // Both Usenet indexers finished a poll five minutes before the start.
+    let p = plugin(true);
+    let replayer = Arc::new(Replayer::load_unordered(&fixture("usenet_hourly")).unwrap());
+    let mut ctx = FakeCtx::with_fetch(&*p, SourceId::new(5).unwrap(), replayer.clone());
+    let done = wall_now() - 300;
+    for id in ["7", "8"] {
+        ctx.state
+            .set(
+                &format!("usenet.{id}"),
+                format!("{done};{done}").into_bytes(),
+            )
+            .await
+            .unwrap();
+    }
+    let running = ctx.start(p.clone());
+    // Two lists, 15 minutes apart, each with the torrent indexer's page:
+    // neither Usenet indexer is due yet.
+    wait_for("two polls", || {
+        urls(&replayer)
+            .iter()
+            .filter(|u| u.ends_with("/api/v1/indexer"))
+            .count()
+            == 2
+            && urls(&replayer)
+                .iter()
+                .filter(|u| u.contains("/1/api"))
+                .count()
+                == 2
+    })
+    .await;
+    running.stop_within().await.unwrap();
+    let asked = urls(&replayer);
+    assert!(!asked.iter().any(|u| is_usenet_page(u)), "{asked:#?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_usenet_hit_is_saved_for_the_next_start() {
+    use lodestar_sources::PluginState as _;
+    let p = plugin(true);
+    let replayer = Arc::new(Replayer::load_unordered(&fixture("usenet_hourly")).unwrap());
+    let mut ctx = FakeCtx::with_fetch(&*p, SourceId::new(5).unwrap(), replayer.clone());
+    let state = ctx.state.clone();
+    let running = ctx.start(p.clone());
+    wait_for("both Usenet indexers' saves", || {
+        let saved = |id: &str| {
+            futures_lite_get(&state, &format!("usenet.{id}")).is_some_and(|v| !v.starts_with('-'))
+        };
+        saved("7") && saved("8")
+    })
+    .await;
+    running.stop_within().await.unwrap();
+    // A finished poll and one hit, at the same second.
+    let v = futures_lite_get(&state, "usenet.7").unwrap();
+    let (done, hits) = v.split_once(';').unwrap();
+    assert_eq!(done, hits, "{v}");
+    let at: u64 = done.parse().unwrap();
+    assert!(at.abs_diff(wall_now()) < 60, "{v}");
+    // Checked without an executor: `MemoryState` answers at once.
+    fn futures_lite_get(state: &lodestar_sources::MemoryState, key: &str) -> Option<String> {
+        let mut fut = std::pin::pin!(state.get(key));
+        let waker = std::task::Waker::noop();
+        match fut
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(waker))
+        {
+            std::task::Poll::Ready(Ok(v)) => v.map(|b| String::from_utf8(b).unwrap()),
+            _ => None,
+        }
+    }
+}

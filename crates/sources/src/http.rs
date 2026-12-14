@@ -1115,7 +1115,8 @@ pub(crate) fn parse_secs(v: &[u8]) -> Option<i64> {
 }
 
 /// What a failed save of a unit's poll time is told to, once per unit
-/// until a save of it succeeds again. Gets the unit.
+/// until a save of it succeeds again. Gets the state key that failed
+/// ([`poll_key`] for a poll), never the unit's own text.
 pub type OnUnsaved = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Where a [`Client`] keeps each unit's last poll ([`Client::with_state`]).
@@ -1404,8 +1405,11 @@ impl<F: Fetch> Client<F> {
     /// Saves the time `unit`'s poll was granted.
     async fn save(&self, saved: &Saved, unit: &str) {
         let now = crate::plugin::unix_now().to_string().into_bytes();
-        let ok = saved.state.set(&poll_key(unit), now).await.is_ok();
-        self.note_saved(unit, ok);
+        let key = poll_key(unit);
+        let ok = saved.state.set(&key, now).await.is_ok();
+        // Told by its key, never the unit's text (a tracker address can
+        // hold a passkey).
+        self.note_saved(&key, ok);
     }
 
     /// Whether a save of what paces `what` (a unit's poll time, a plugin's
@@ -2852,12 +2856,15 @@ mod saved_poll_tests {
         // The in-memory gate still spaces the polls.
         assert!(waits[1..].iter().all(|w| *w == INTERVAL), "{waits:?}");
         poll_after(&c, "search").await;
-        assert_eq!(*told.lock().unwrap(), ["feed", "search"]);
+        assert_eq!(
+            *told.lock().unwrap(),
+            [poll_key("feed"), poll_key("search")]
+        );
         // Every failure is counted, though each unit is told once.
         assert_eq!(c.failed_saves(), 4);
         // A save that lands clears it, so a later failure is told again.
-        c.note_saved("feed", true);
-        c.note_saved("feed", false);
+        c.note_saved(&poll_key("feed"), true);
+        c.note_saved(&poll_key("feed"), false);
         assert_eq!(told.lock().unwrap().len(), 3);
     }
 
