@@ -91,14 +91,6 @@ impl Seen {
         }
         self.0.insert(key, now);
     }
-
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
 }
 
 /// The plugin as the host builds it, and what the host keeps of it.
@@ -710,11 +702,11 @@ mod seen_tests {
             k[..8].copy_from_slice(&(i as u64).to_le_bytes());
             seen.insert(k, t0 + Duration::from_millis(i as u64));
         }
-        assert_eq!(seen.len(), INTEREST_SEEN);
+        assert_eq!(seen.0.len(), INTEREST_SEEN);
         // None expired: only the oldest goes, and the rest stay.
         let now = t0 + Duration::from_secs(60);
         seen.insert([0xff; 20], now);
-        assert_eq!(seen.len(), INTEREST_SEEN);
+        assert_eq!(seen.0.len(), INTEREST_SEEN);
         assert!(!seen.fresh(&[0; 20], now));
         let mut second = [0u8; 20];
         second[..8].copy_from_slice(&1u64.to_le_bytes());
@@ -722,6 +714,6 @@ mod seen_tests {
         // All expired: they all go at the next insert.
         let later = t0 + SEEN_FOR + Duration::from_secs(60);
         seen.insert([0xfe; 20], later);
-        assert_eq!(seen.len(), 1);
+        assert_eq!(seen.0.len(), 1);
     }
 }
