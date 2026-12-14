@@ -1124,6 +1124,8 @@ struct Saved {
     state: Arc<dyn PluginState>,
     units: Arc<Mutex<SavedUnits>>,
     on_unsaved: Option<OnUnsaved>,
+    /// Saves that failed, all units together.
+    failed: Arc<std::sync::atomic::AtomicU64>,
 }
 
 #[derive(Debug, Default)]
@@ -1186,8 +1188,18 @@ impl<F: Fetch> Client<F> {
             state,
             units: Arc::default(),
             on_unsaved: None,
+            failed: Arc::default(),
         });
         self
+    }
+
+    /// Saves of a unit's poll time or a plugin's own cap that failed since
+    /// the client was built ([`note_saved`](Self::note_saved)); 0 without
+    /// state.
+    pub fn failed_saves(&self) -> u64 {
+        self.saved.as_ref().map_or(0, |s| {
+            s.failed.load(std::sync::atomic::Ordering::Relaxed)
+        })
     }
 
     /// Where a failed save of a unit's poll time is told
@@ -1398,6 +1410,11 @@ impl<F: Fetch> Client<F> {
     /// succeeds again. Nothing happens without state.
     pub fn note_saved(&self, what: &str, ok: bool) {
         let Some(saved) = &self.saved else { return };
+        if !ok {
+            saved
+                .failed
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         let first_failure = {
             let mut units = saved.units();
             if ok {
@@ -2803,6 +2820,8 @@ mod saved_poll_tests {
         assert!(waits[1..].iter().all(|w| *w == INTERVAL), "{waits:?}");
         poll_after(&c, "search").await;
         assert_eq!(*told.lock().unwrap(), ["feed", "search"]);
+        // Every failure is counted, though each unit is told once.
+        assert_eq!(c.failed_saves(), 4);
         // A save that lands clears it, so a later failure is told again.
         c.note_saved("feed", true);
         c.note_saved("feed", false);
