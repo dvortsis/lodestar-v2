@@ -73,6 +73,7 @@ impl Section for Watch {
     const SECTION: &'static str = "watch";
     const FIELDS: &'static [Field] = &[
         Field::new("folder")
+            .path()
             .file("watch.folder")
             .env("LODESTAR_WATCH_DIR")
             .group("watch"),

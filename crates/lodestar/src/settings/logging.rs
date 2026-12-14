@@ -411,7 +411,11 @@ impl Section for Logging {
             .preview(),
         Field::new("console_level").group("console").advanced(),
         Field::new("file_enabled").group("file").preview(),
-        Field::new("file_folder").restart().group("file").advanced(),
+        Field::new("file_folder")
+            .path()
+            .restart()
+            .group("file")
+            .advanced(),
         Field::new("file_level").group("file").advanced(),
         Field::new("file_size_mib")
             .range(1, 1024)

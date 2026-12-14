@@ -2031,8 +2031,9 @@ export interface paths {
         put?: never;
         /**
          * Reads a file from `GET /settings/export` and reports what it would
-         *     change. Keys that aren't settings, read-only ones, secrets and ones an
-         *     environment variable sets are listed in `skipped` and left alone.
+         *     change. Keys that aren't settings, read-only ones, secrets, ones an
+         *     environment variable sets, and new values for settings the app confirms
+         *     before changing are listed in `skipped` and left alone.
          *     Unless `dry_run=true`, the changes are then saved as one batch with
          *     `PATCH /settings`' checks: all or nothing.
          */
@@ -6408,8 +6409,9 @@ export interface components {
             /** @description `section.field`, or the key as the file has it. */
             key: string;
             /**
-             * @description `unknown` (no such setting), `read_only`, `secret` (never imported)
-             *     or `set_by_environment`.
+             * @description `unknown` (no such setting), `read_only`, `secret` (never imported),
+             *     `set_by_environment`, or `confirm_in_app` (a setting the app confirms
+             *     before changing, or a folder on disk: change it in the app).
              */
             reason: string;
         };

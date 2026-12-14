@@ -1789,3 +1789,174 @@ fn checks_see_the_whole_patch() {
             .any(|(k, v)| k == "settings.window.high" && v == "30")
     );
 }
+
+#[test]
+fn import_leaves_settings_confirmed_in_the_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = registry(dir.path(), &config(dir.path(), None, &[]));
+    // A folder that exists, outside the data directory.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let elsewhere = toml_of(&Value::from(elsewhere.path().to_str().unwrap()));
+    let soon = crate::logging::unix_now() + 3600;
+    // An ordinary setting in the same file imports.
+    let mut text = String::from("lodestar_settings = 1\n[crawler]\nintensity = \"low\"\n");
+    let mut same = String::from("lodestar_settings = 1\n");
+    let mut expected = Vec::new();
+    let mut count = 0;
+    for s in &r.sections {
+        let fields: Vec<_> = s
+            .current()
+            .into_iter()
+            .filter(|(f, _, _, env)| {
+                f.confirmed_in_app() && !f.read_only && !f.holds_secret() && !env
+            })
+            .collect();
+        if fields.is_empty() {
+            continue;
+        }
+        text.push_str(&format!("[{}]\n", s.name()));
+        same.push_str(&format!("[{}]\n", s.name()));
+        for (f, now, _, _) in fields {
+            same.push_str(&format!("{} = {}\n", f.name, toml_of(&now)));
+            count += 1;
+            // A valid value other than the current one, so that the
+            // section's own checks accept the file.
+            let other = match (s.name(), f.name, &now) {
+                (_, _, Value::Bool(b)) => (!b).to_string(),
+                ("logging", "data", _) => "\"full\"".to_string(),
+                ("logging", "data_until", _) => "-1".to_string(),
+                ("logging", "kinds", _) => "{ name = -1 }".to_string(),
+                ("logging", "peer_activity_until" | "change_details_until", _) => soon.to_string(),
+                ("logging", "console_detail", _) => "\"file\"".to_string(),
+                _ if f.path => elsewhere.clone(),
+                _ => panic!(
+                    "{}.{}: add a valid value other than {now} here",
+                    s.name(),
+                    f.name
+                ),
+            };
+            assert_ne!(toml_of(&now), other, "{}.{}", s.name(), f.name);
+            text.push_str(&format!("{} = {other}\n", f.name));
+            expected.push(format!("{}.{} confirm_in_app", s.name(), f.name));
+        }
+    }
+    // Both kinds are there: a tagged field and a folder.
+    assert!(r.sections.iter().any(|s| {
+        s.current()
+            .iter()
+            .any(|(f, ..)| f.danger.is_some_and(|d| d != Danger::Disruptive))
+    }));
+    assert!(
+        r.sections
+            .iter()
+            .any(|s| s.current().iter().any(|(f, ..)| f.path))
+    );
+    expected.sort();
+    let others = |r: &Registry| {
+        saved(r)
+            .into_iter()
+            .filter(|(k, _)| !k.starts_with("settings.crawler"))
+            .collect::<Vec<_>>()
+    };
+    let before = others(&r);
+    for dry_run in [true, false] {
+        let done = import(&r, &text, dry_run).unwrap();
+        let changed: Vec<String> = done
+            .report
+            .changes
+            .iter()
+            .map(|c| format!("{}.{}", c.section, c.field))
+            .collect();
+        assert_eq!(changed, ["crawler.intensity"], "dry_run={dry_run}");
+        assert_eq!(done.report.applied, !dry_run);
+        let mut skipped: Vec<String> = done
+            .report
+            .skipped
+            .iter()
+            .map(|s| format!("{} {}", s.key, s.reason))
+            .collect();
+        skipped.sort();
+        assert_eq!(skipped, expected, "dry_run={dry_run}");
+    }
+    assert_eq!(r.get::<Crawler>().intensity, Intensity::Low);
+    assert_eq!(others(&r), before);
+    // Values equal to the current ones are unchanged, not skipped.
+    let done = import(&r, &same, false).unwrap();
+    assert!(done.report.skipped.is_empty() && done.report.changes.is_empty());
+    assert_eq!(done.report.unchanged, count);
+}
+
+/// A JSON value as TOML, for the values these tests write back.
+fn toml_of(v: &Value) -> String {
+    match v {
+        Value::Array(a) => format!("[{}]", a.iter().map(toml_of).collect::<Vec<_>>().join(", ")),
+        Value::Object(m) => format!(
+            "{{ {} }}",
+            m.iter()
+                .map(|(k, v)| format!("{} = {}", Value::from(k.as_str()), toml_of(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        // A JSON string, bool or number is written the same in TOML.
+        other => other.to_string(),
+    }
+}
+
+#[test]
+fn folder_settings_are_marked() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = registry(dir.path(), &config(dir.path(), None, &[]));
+    let names_a_folder = |name: &str| {
+        [
+            "folder",
+            "dir",
+            "path",
+            "directory",
+            "location",
+            "root",
+            "file",
+        ]
+        .iter()
+        .any(|end| name == *end || name.ends_with(&format!("_{end}")))
+    };
+    // Every property name in a schema, nested ones included.
+    fn names(schema: &Value, out: &mut Vec<String>) {
+        match schema {
+            Value::Object(m) => {
+                if let Some(Value::Object(props)) = m.get("properties") {
+                    out.extend(props.keys().cloned());
+                }
+                m.values().for_each(|v| names(v, out));
+            }
+            Value::Array(a) => a.iter().for_each(|v| names(v, out)),
+            _ => {}
+        }
+    }
+    let index = r.index();
+    for s in &r.sections {
+        let schema = &index
+            .sections
+            .iter()
+            .find(|x| x.section == s.name())
+            .unwrap()
+            .schema;
+        for (f, ..) in s.current() {
+            let mut nested = Vec::new();
+            names(&schema["properties"][f.name], &mut nested);
+            let at = format!("{}.{}", s.name(), f.name);
+            if names_a_folder(f.name) {
+                assert!(
+                    f.path || f.read_only,
+                    "{at} names a folder: mark it `.path()`"
+                );
+            }
+            // A field with a folder inside it: import must leave it alone.
+            for n in nested.iter().filter(|n| names_a_folder(n)) {
+                assert!(
+                    f.path || f.read_only || f.holds_secret(),
+                    "{at} holds {n}, a folder: mark it `.path()`"
+                );
+            }
+        }
+    }
+}
