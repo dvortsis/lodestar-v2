@@ -58,6 +58,14 @@ impl hyper::body::Body for Chunks {
 }
 
 async fn start(limits: Limits, trusted: fn(IpAddr) -> bool) -> Server {
+    start_tuned(limits, trusted, |_| {}).await
+}
+
+async fn start_tuned(
+    limits: Limits,
+    trusted: fn(IpAddr) -> bool,
+    tune: fn(&mut TcpStream),
+) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (chunks, rx) = mpsc::channel(4);
@@ -81,7 +89,7 @@ async fn start(limits: Limits, trusted: fn(IpAddr) -> bool) -> Server {
             }),
         );
     let (stop, stopped) = oneshot::channel::<()>();
-    let done = tokio::spawn(serve(listener, app, limits, trusted, |_| {}, async {
+    let done = tokio::spawn(serve(listener, app, limits, trusted, tune, async {
         let _ = stopped.await;
     }));
     Server {
@@ -100,8 +108,11 @@ fn everybody(_: IpAddr) -> bool {
     true
 }
 
-/// More than loopback's socket buffers hold.
-const BIG: usize = 64 << 20;
+/// Far more than the small socket buffers below hold.
+const BIG: usize = 4 << 20;
+
+/// A small socket buffer, set at both ends.
+const SMALL: usize = 8 << 10;
 
 const GET: &str = "GET / HTTP/1.1\r\nHost: t\r\n\r\n";
 
@@ -283,9 +294,16 @@ async fn a_client_that_stops_reading_gives_up_its_place() {
         write: Duration::from_secs(1),
         ..long(1, 64)
     };
-    let server = start(limits, nobody).await;
+    // Small buffers at both ends, so the server's writes stop making
+    // progress on every platform once the client stops reading.
+    let small = |tcp: &mut TcpStream| {
+        let _ = socket2::SockRef::from(&*tcp).set_send_buffer_size(SMALL);
+    };
+    let server = start_tuned(limits, nobody, small).await;
     // Asks for more than the socket buffers hold, and reads none of it.
-    let mut stuck = TcpStream::connect(server.addr).await.unwrap();
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(SMALL as u32).unwrap();
+    let mut stuck = socket.connect(server.addr).await.unwrap();
     stuck
         .write_all(b"GET /big HTTP/1.1\r\nHost: t\r\n\r\n")
         .await
