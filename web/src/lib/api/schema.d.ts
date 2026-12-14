@@ -14347,7 +14347,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `search_disabled` (a query while search is off), `search_busy` (too many searches are running; with `Retry-After`), `search_timeout` (the query ran past its 10 s budget: narrow it), or `shutting_down`. */
+            /** @description `search_disabled` (a query while search is off), `search_busy` (too many searches are running; with `Retry-After`), `search_timeout` (the query ran past its 10 s budget: narrow it), `search_cancelled`, or `shutting_down`. */
             503: {
                 headers: {
                     /** @description Seconds to wait, on `search_busy`. */
@@ -14436,7 +14436,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `search_disabled`, `search_busy` (with `Retry-After`), `search_timeout`, or `shutting_down`. */
+            /** @description `search_disabled`, `search_busy` (with `Retry-After`), `search_timeout`, `search_cancelled`, or `shutting_down`. */
             503: {
                 headers: {
                     /** @description Seconds to wait, on `search_busy`. */

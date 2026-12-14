@@ -205,7 +205,7 @@ fn hashes_on_get() -> ApiError {
         (status = 404, body = ErrorEnvelope, description = "`collection_not_found`."),
         (status = 422, body = ErrorEnvelope, description = "`regex_stopped`: a `/…/` term ran out of its time budget, so the file would be incomplete. Narrow the search and try again."),
         (status = 429, body = ErrorEnvelope, description = "`too_many_jobs`: four jobs are running or paused."),
-        (status = 503, body = ErrorEnvelope, description = "`search_disabled` (a query while search is off), `search_busy` (too many searches are running; with `Retry-After`), `search_timeout` (the query ran past its 10 s budget: narrow it), or `shutting_down`.", headers(("Retry-After" = u32, description = "Seconds to wait, on `search_busy`."))),
+        (status = 503, body = ErrorEnvelope, description = "`search_disabled` (a query while search is off), `search_busy` (too many searches are running; with `Retry-After`), `search_timeout` (the query ran past its 10 s budget: narrow it), `search_cancelled`, or `shutting_down`.", headers(("Retry-After" = u32, description = "Seconds to wait, on `search_busy`."))),
     )
 )]
 pub(crate) async fn export_get(
@@ -251,7 +251,7 @@ pub(crate) async fn export_get(
         (status = 404, body = ErrorEnvelope, description = "`collection_not_found`."),
         (status = 422, body = ErrorEnvelope, description = "`regex_stopped`: a `/…/` term ran out of its time budget, so the file would be incomplete. Narrow the search and try again."),
         (status = 429, body = ErrorEnvelope, description = "`too_many_jobs`."),
-        (status = 503, body = ErrorEnvelope, description = "`search_disabled`, `search_busy` (with `Retry-After`), `search_timeout`, or `shutting_down`.", headers(("Retry-After" = u32, description = "Seconds to wait, on `search_busy`."))),
+        (status = 503, body = ErrorEnvelope, description = "`search_disabled`, `search_busy` (with `Retry-After`), `search_timeout`, `search_cancelled`, or `shutting_down`.", headers(("Retry-After" = u32, description = "Seconds to wait, on `search_busy`."))),
     )
 )]
 pub(crate) async fn export_post(
