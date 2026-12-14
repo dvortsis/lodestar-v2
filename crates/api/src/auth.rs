@@ -76,6 +76,68 @@ pub const KEY_FAIL_REFILL_PER_SEC: f64 = 1.0 / 6.0;
 /// well above what *arr polling and searches send.
 pub const KEY_BURST: f64 = 300.0;
 pub const KEY_REFILL_PER_SEC: f64 = 5.0;
+/// Password checks and hashes (Argon2) that may run at once, across every
+/// caller and address.
+pub const HASH_SLOTS: usize = 4;
+/// How long a request waits for a free slot before it's answered
+/// `RateLimited`.
+pub const HASH_SLOT_WAIT: Duration = Duration::from_secs(2);
+
+/// Leave to run one password check or hash. Only [`Auth::hash_slot`] and
+/// the `Auth` methods that take one make it, so every Argon2 run holds
+/// one of [`HASH_SLOTS`]; the slot is freed when this is dropped.
+#[must_use]
+#[derive(Debug)]
+pub struct HashSlot {
+    _permit: tokio::sync::OwnedSemaphorePermit,
+    #[cfg(test)]
+    gate: Arc<Gate>,
+}
+
+/// The shared slots, with a count of runs in progress for tests.
+#[derive(Debug)]
+struct Gate {
+    slots: Arc<tokio::sync::Semaphore>,
+    #[cfg(test)]
+    running: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    peak: std::sync::atomic::AtomicUsize,
+}
+
+impl Gate {
+    fn new() -> Gate {
+        Gate {
+            slots: Arc::new(tokio::sync::Semaphore::new(HASH_SLOTS)),
+            #[cfg(test)]
+            running: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            peak: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+}
+
+impl HashSlot {
+    fn new(permit: tokio::sync::OwnedSemaphorePermit, _gate: &Arc<Gate>) -> HashSlot {
+        HashSlot {
+            _permit: permit,
+            #[cfg(test)]
+            gate: _gate.clone(),
+        }
+    }
+
+    /// Runs `work` as one slot's Argon2 run.
+    fn run<T>(&self, work: impl FnOnce() -> T) -> T {
+        #[cfg(test)]
+        {
+            let now = self.gate.running.fetch_add(1, Ordering::SeqCst) + 1;
+            self.gate.peak.fetch_max(now, Ordering::SeqCst);
+        }
+        let out = work();
+        #[cfg(test)]
+        self.gate.running.fetch_sub(1, Ordering::SeqCst);
+        out
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthError {
@@ -174,6 +236,8 @@ pub struct Auth {
     notice_current: u32,
     /// `true` once a password is set: [`Auth::watch_set_up`].
     set_up: tokio::sync::watch::Sender<bool>,
+    /// The [`HASH_SLOTS`]: one `Auth` per process, so process-wide.
+    gate: Arc<Gate>,
 }
 
 impl Auth {
@@ -241,6 +305,7 @@ impl Auth {
             secure_cookies,
             notice_current: crate::legal::NOTICE_VERSION,
             set_up,
+            gate: Arc::new(Gate::new()),
         })
     }
 
@@ -418,7 +483,8 @@ impl Auth {
     /// calls [`Auth::setup_with_notice`] with the version the browser
     /// showed.
     pub fn setup(&self, ip: IpAddr, token: &str, password: &str) -> Result<String, AuthError> {
-        self.setup_with_notice(ip, token, password, Some(self.notice_current))
+        let slot = self.hash_slot_now()?;
+        self.setup_with_notice(&slot, ip, token, password, Some(self.notice_current))
     }
 
     /// Claims the instance with the Legal Notice version the admin
@@ -428,6 +494,7 @@ impl Auth {
     /// password; returns a session cookie header value.
     pub fn setup_with_notice(
         &self,
+        slot: &HashSlot,
         ip: IpAddr,
         token: &str,
         password: &str,
@@ -440,7 +507,7 @@ impl Auth {
             }
             check_strength(password)?;
             // Argon2 before any lock.
-            let encoded = hash_password(password);
+            let encoded = hash_password(slot, password);
             let writer = self.writer();
             // Another setup may have claimed the instance while this one
             // hashed. Only setup spends the token, and it holds the save
@@ -517,15 +584,29 @@ impl Auth {
         Ok(expected)
     }
 
-    /// Checks the password; returns a session cookie header value.
+    /// Checks the password; returns a session cookie header value. Takes
+    /// a slot without waiting (`RateLimited` when none is free); the
+    /// route waits for one with [`Auth::hash_slot`] and calls
+    /// [`Auth::login_with`].
     pub fn login(&self, ip: IpAddr, password: &str) -> Result<String, AuthError> {
+        let slot = self.hash_slot_now()?;
+        self.login_with(&slot, ip, password)
+    }
+
+    /// [`Auth::login`] in a slot the caller holds.
+    pub fn login_with(
+        &self,
+        slot: &HashSlot,
+        ip: IpAddr,
+        password: &str,
+    ) -> Result<String, AuthError> {
         let result = (|| -> Result<String, AuthError> {
             self.allow(ip)?;
             let (stored, key) = self.credentials();
             let Some(stored) = stored else {
                 return Err(AuthError::NotSetUp);
             };
-            if password.len() > MAX_PASSWORD_BYTES || !verify_password(&stored, password) {
+            if password.len() > MAX_PASSWORD_BYTES || !verify_password(slot, &stored, password) {
                 return Err(AuthError::BadPassword);
             }
             // Signed with the key the password was checked with: if a
@@ -540,13 +621,24 @@ impl Auth {
     /// every time, never remembered, rate-limited like a login. Routes
     /// call [`require_fresh_password`], which also answers a missing one.
     pub fn confirm(&self, ip: IpAddr, password: &str) -> Result<(), AuthError> {
+        let slot = self.hash_slot_now()?;
+        self.confirm_with(&slot, ip, password)
+    }
+
+    /// [`Auth::confirm`] in a slot the caller holds.
+    pub fn confirm_with(
+        &self,
+        slot: &HashSlot,
+        ip: IpAddr,
+        password: &str,
+    ) -> Result<(), AuthError> {
         let result = (|| -> Result<(), AuthError> {
             self.allow(ip)?;
             let (stored, _) = self.credentials();
             let Some(stored) = stored else {
                 return Err(AuthError::NotSetUp);
             };
-            if password.len() > MAX_PASSWORD_BYTES || !verify_password(&stored, password) {
+            if password.len() > MAX_PASSWORD_BYTES || !verify_password(slot, &stored, password) {
                 return Err(AuthError::BadPassword);
             }
             Ok(())
@@ -557,6 +649,19 @@ impl Auth {
 
     /// Sets a new password and ends every other session.
     pub fn change_password(&self, ip: IpAddr, old: &str, new: &str) -> Result<String, AuthError> {
+        let slot = self.hash_slot_now()?;
+        self.change_password_with(&slot, ip, old, new)
+    }
+
+    /// [`Auth::change_password`] in a slot the caller holds: one slot
+    /// covers both Argon2 runs, which run one after the other.
+    pub fn change_password_with(
+        &self,
+        slot: &HashSlot,
+        ip: IpAddr,
+        old: &str,
+        new: &str,
+    ) -> Result<String, AuthError> {
         let result = (|| -> Result<String, AuthError> {
             self.allow(ip)?;
             // Both Argon2 runs (checking the old password, hashing the
@@ -564,12 +669,12 @@ impl Auth {
             let (checked, _) = self.credentials();
             let ok = checked
                 .as_deref()
-                .is_some_and(|p| old.len() <= MAX_PASSWORD_BYTES && verify_password(p, old));
+                .is_some_and(|p| old.len() <= MAX_PASSWORD_BYTES && verify_password(slot, p, old));
             if !ok {
                 return Err(AuthError::BadPassword);
             }
             check_strength(new)?;
-            let encoded = hash_password(new);
+            let encoded = hash_password(slot, new);
             let writer = self.writer();
             let state = self.snapshot();
             // `old` was checked against `checked`. If another change
@@ -660,6 +765,24 @@ impl Auth {
         if self.secure_cookies { "; Secure" } else { "" }
     }
 
+    /// Waits up to [`HASH_SLOT_WAIT`] for a password slot, in async code
+    /// so no blocking thread waits; `RateLimited` if none frees up.
+    pub async fn hash_slot(&self) -> Result<HashSlot, AuthError> {
+        let wait = self.gate.slots.clone().acquire_owned();
+        match tokio::time::timeout(HASH_SLOT_WAIT, wait).await {
+            Ok(Ok(permit)) => Ok(HashSlot::new(permit, &self.gate)),
+            _ => Err(AuthError::RateLimited),
+        }
+    }
+
+    /// A password slot if one is free now; `RateLimited` otherwise.
+    fn hash_slot_now(&self) -> Result<HashSlot, AuthError> {
+        let permit = self.gate.slots.clone().try_acquire_owned();
+        permit
+            .map(|p| HashSlot::new(p, &self.gate))
+            .map_err(|_| AuthError::RateLimited)
+    }
+
     fn allow(&self, ip: IpAddr) -> Result<(), AuthError> {
         self.login.take(ip).map_err(|_| AuthError::RateLimited)
     }
@@ -735,8 +858,10 @@ pub enum SetProxyError {
 ///
 /// Nothing is remembered between calls, and the password is never
 /// logged. It runs Argon2: call it on the blocking pool, or use
-/// [`confirm_fresh_password`] from async code. Proxy-header auth doesn't
-/// skip it.
+/// [`confirm_fresh_password`] from async code. It takes a password slot
+/// only if one is free now (`429 rate_limited` otherwise) and never waits
+/// for one: routes use [`confirm_fresh_password`], which does. Proxy-header
+/// auth doesn't skip it.
 pub fn require_fresh_password(auth: &Auth, ip: IpAddr, password: Option<&str>) -> ApiResult<()> {
     match password {
         None | Some("") => Err(confirm_required()),
@@ -754,10 +879,18 @@ pub async fn confirm_fresh_password(
     if password.as_deref().is_none_or(str::is_empty) {
         return Err(confirm_required());
     }
-    let auth = auth.clone();
-    tokio::task::spawn_blocking(move || require_fresh_password(&auth, ip, password.as_deref()))
+    let slot = auth
+        .hash_slot()
         .await
-        .map_err(internal)?
+        .map_err(|e| auth_error(e, "password"))?;
+    let auth = auth.clone();
+    tokio::task::spawn_blocking(move || {
+        let password = password.as_deref().unwrap_or_default();
+        auth.confirm_with(&slot, ip, password)
+            .map_err(|e| auth_error(e, "password"))
+    })
+    .await
+    .map_err(internal)?
 }
 
 /// The 428 a confirming route answers until the password comes along.
@@ -785,7 +918,7 @@ fn argon2(m: u32, t: u32, p: u32) -> Option<Argon2<'static>> {
     ))
 }
 
-fn hash_password(password: &str) -> String {
+fn hash_password(slot: &HashSlot, password: &str) -> String {
     let (m, t, p) = (
         Params::DEFAULT_M_COST,
         Params::DEFAULT_T_COST,
@@ -793,10 +926,12 @@ fn hash_password(password: &str) -> String {
     );
     let salt = random::<16>();
     let mut out = [0u8; 32];
-    argon2(m, t, p)
-        .expect("default parameters are valid")
-        .hash_password_into(password.as_bytes(), &salt, &mut out)
-        .expect("valid lengths");
+    slot.run(|| {
+        argon2(m, t, p)
+            .expect("default parameters are valid")
+            .hash_password_into(password.as_bytes(), &salt, &mut out)
+            .expect("valid lengths");
+    });
     format!(
         "argon2id$v=19$m={m},t={t},p={p}${}${}",
         hex(&salt),
@@ -804,7 +939,7 @@ fn hash_password(password: &str) -> String {
     )
 }
 
-fn verify_password(encoded: &str, password: &str) -> bool {
+fn verify_password(slot: &HashSlot, encoded: &str, password: &str) -> bool {
     let parts: Vec<&str> = encoded.split('$').collect();
     let [alg, "v=19", params, salt, hash] = parts.as_slice() else {
         return false;
@@ -832,7 +967,8 @@ fn verify_password(encoded: &str, password: &str) -> bool {
     };
     let mut out = vec![0u8; hash.len().clamp(16, 64)];
     if hash.len() != out.len()
-        || a.hash_password_into(password.as_bytes(), &salt, &mut out)
+        || slot
+            .run(|| a.hash_password_into(password.as_bytes(), &salt, &mut out))
             .is_err()
     {
         return false;
@@ -1083,20 +1219,38 @@ mod tests {
         let v = crate::legal::NOTICE_VERSION;
         for notice in [None, Some(v - 1), Some(v + 1)] {
             assert_eq!(
-                auth.setup_with_notice(IP, &token, "correct horse battery", notice),
+                auth.setup_with_notice(
+                    &auth.hash_slot_now().unwrap(),
+                    IP,
+                    &token,
+                    "correct horse battery",
+                    notice
+                ),
                 Err(AuthError::NoticeRequired),
                 "{notice:?}"
             );
         }
         assert_eq!(
-            auth.setup_with_notice(IP, "WRONG", "correct horse battery", None),
+            auth.setup_with_notice(
+                &auth.hash_slot_now().unwrap(),
+                IP,
+                "WRONG",
+                "correct horse battery",
+                None
+            ),
             Err(AuthError::BadToken),
             "the token is checked first"
         );
         assert!(auth.needs_setup(), "a refusal claims nothing");
         assert!(!std::fs::read_to_string(&path).unwrap().contains("notice"));
-        auth.setup_with_notice(IP, &token, "correct horse battery", Some(v))
-            .unwrap();
+        auth.setup_with_notice(
+            &auth.hash_slot_now().unwrap(),
+            IP,
+            &token,
+            "correct horse battery",
+            Some(v),
+        )
+        .unwrap();
         assert!(!auth.notice_pending());
         let file: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -1115,9 +1269,21 @@ mod tests {
         let token = auth.setup_token().unwrap();
         let v = crate::legal::NOTICE_VERSION;
         for refused in [
-            auth.setup_with_notice(IP, "WRONG", "correct horse battery", Some(v)),
-            auth.setup_with_notice(IP, &token, "correct horse battery", Some(v - 1)),
-            auth.setup_with_notice(IP, &token, "short", Some(v)),
+            auth.setup_with_notice(
+                &auth.hash_slot_now().unwrap(),
+                IP,
+                "WRONG",
+                "correct horse battery",
+                Some(v),
+            ),
+            auth.setup_with_notice(
+                &auth.hash_slot_now().unwrap(),
+                IP,
+                &token,
+                "correct horse battery",
+                Some(v - 1),
+            ),
+            auth.setup_with_notice(&auth.hash_slot_now().unwrap(), IP, &token, "short", Some(v)),
         ] {
             assert!(refused.is_err());
             assert!(!*set_up.borrow(), "a refused setup releases nothing");
@@ -1376,17 +1542,113 @@ mod tests {
         }
     }
 
+    /// A claimed instance, shared, with the password `correct horse battery`.
+    fn claimed() -> (tempfile::TempDir, Arc<Auth>) {
+        let (dir, auth) = fresh();
+        let token = auth.setup_token().unwrap();
+        auth.setup(IP, &token, "correct horse battery").unwrap();
+        (dir, Arc::new(auth))
+    }
+
+    /// The `n`th of many distinct client addresses.
+    fn client(n: u8) -> IpAddr {
+        IpAddr::from([198, 51, 100, n])
+    }
+
+    /// Many sign-ins at once, each from its own address: no more than
+    /// [`HASH_SLOTS`] password checks ever run together, and each one
+    /// either signs in or is told to wait.
+    #[tokio::test]
+    async fn concurrent_sign_ins_stay_within_the_slots() {
+        let (_dir, auth) = claimed();
+        let tasks: Vec<_> = (1..=24)
+            .map(|n| {
+                let auth = auth.clone();
+                tokio::spawn(async move {
+                    let slot = auth.hash_slot().await?;
+                    tokio::task::spawn_blocking(move || {
+                        auth.login_with(&slot, client(n), "correct horse battery")
+                    })
+                    .await
+                    .expect("joined")
+                })
+            })
+            .collect();
+        let mut signed_in = 0;
+        for task in tasks {
+            match task.await.unwrap() {
+                Ok(_) => signed_in += 1,
+                Err(e) => assert_eq!(e, AuthError::RateLimited),
+            }
+        }
+        let peak = auth.gate.peak.load(Ordering::SeqCst);
+        assert!(signed_in >= 1, "nobody signed in");
+        assert!((1..=HASH_SLOTS).contains(&peak), "{peak} ran at once");
+        assert_eq!(auth.gate.running.load(Ordering::SeqCst), 0);
+    }
+
+    /// With every slot taken, a sign-in, a confirmation and a password
+    /// change are each refused within the wait and spend no attempt; once
+    /// a slot frees up, they go through.
+    #[tokio::test(start_paused = true)]
+    async fn password_work_waits_briefly_for_a_free_slot() {
+        let (_dir, auth) = claimed();
+        let who = client(200);
+        let mut held = Vec::new();
+        for _ in 0..HASH_SLOTS {
+            held.push(auth.hash_slot().await.unwrap());
+        }
+        let started = tokio::time::Instant::now();
+        assert_eq!(auth.hash_slot().await.unwrap_err(), AuthError::RateLimited);
+        assert!(started.elapsed() <= HASH_SLOT_WAIT + Duration::from_millis(100));
+        let refused = confirm_fresh_password(&auth, who, Some("correct horse battery".into()))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            auth.login(who, "correct horse battery"),
+            Err(AuthError::RateLimited)
+        );
+        assert_eq!(
+            auth.change_password(who, "correct horse battery", "another long password"),
+            Err(AuthError::RateLimited)
+        );
+        assert_eq!(
+            auth.confirm(who, "correct horse battery"),
+            Err(AuthError::RateLimited)
+        );
+
+        held.pop();
+        // A burst's worth of attempts remains: none were spent.
+        for _ in 0..BURST as usize {
+            assert!(auth.confirm(who, "correct horse battery").is_ok());
+        }
+        drop(held);
+        let waiting = {
+            let auth = auth.clone();
+            tokio::spawn(async move { auth.hash_slot().await.map(drop) })
+        };
+        assert_eq!(waiting.await.unwrap(), Ok(()));
+    }
+
     #[test]
     fn stored_hashes_verify_and_tampering_fails() {
-        let h = hash_password("correct horse battery");
-        assert!(verify_password(&h, "correct horse battery"));
-        assert!(!verify_password(&h, "correct horse batterY"));
+        let (_dir, auth) = fresh();
+        let slot = auth.hash_slot_now().unwrap();
+        let h = hash_password(&slot, "correct horse battery");
+        assert!(verify_password(&slot, &h, "correct horse battery"));
+        assert!(!verify_password(&slot, &h, "correct horse batterY"));
         assert!(!verify_password(
+            &slot,
             &h.replace("argon2id", "argon2i"),
             "correct horse battery"
         ));
-        assert!(!verify_password("garbage", "x"));
-        assert!(!verify_password("argon2id$v=19$m=8,t=1,p=1$00$00", "x"));
+        assert!(!verify_password(&slot, "garbage", "x"));
+        assert!(!verify_password(
+            &slot,
+            "argon2id$v=19$m=8,t=1,p=1$00$00",
+            "x"
+        ));
     }
 
     #[test]

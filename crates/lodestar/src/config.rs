@@ -111,6 +111,7 @@ pub const ENV_VARS: &[&str] = &[
     "LODESTAR_DATA_DIR",
     "LODESTAR_LOG",
     "LODESTAR_HTTP_BIND",
+    "LODESTAR_HTTP_ALLOWED_HOSTS",
     "LODESTAR_DHT_PORT",
     "LODESTAR_INTENSITY",
     "LODESTAR_DHT_ENABLED",
@@ -139,6 +140,13 @@ pub struct Http {
     /// Mark the session cookie `Secure` (set when serving over HTTPS,
     /// e.g. behind a TLS reverse proxy).
     pub secure_cookies: bool,
+    /// Names the web UI and API answer to beyond the built-in ones (IP
+    /// addresses, `localhost`, one-label names, `.local` and other local
+    /// endings): an exact name, or `.example.com` for that domain and its
+    /// subdomains. A reverse proxy's public name goes here.
+    /// `LODESTAR_HTTP_ALLOWED_HOSTS` takes a comma-separated list and
+    /// replaces the file's.
+    pub allowed_hosts: Vec<String>,
 }
 
 impl Default for Http {
@@ -146,7 +154,21 @@ impl Default for Http {
         Http {
             bind: SocketAddr::from(([0, 0, 0, 0], 8090)),
             secure_cookies: false,
+            allowed_hosts: Vec::new(),
         }
+    }
+}
+
+impl Http {
+    /// [`Http::allowed_hosts`] as the server checks them; refuses an
+    /// entry that isn't a host name.
+    pub fn allowed_hosts(&self) -> Result<lodestar_api::extract::AllowedHosts, ConfigError> {
+        lodestar_api::extract::AllowedHosts::new(&self.allowed_hosts).map_err(|bad| {
+            ConfigError(format!(
+                "http.allowed_hosts: {bad:?} isn't a host name (write a name such as \
+                 lodestar.example.com, or .example.com for a whole domain)"
+            ))
+        })
     }
 }
 
@@ -1049,6 +1071,14 @@ impl Config {
         if let Some(v) = env("LODESTAR_HTTP_BIND") {
             config.http.bind = v.parse().map_err(|_| parse("LODESTAR_HTTP_BIND", &v))?;
         }
+        if let Some(v) = env("LODESTAR_HTTP_ALLOWED_HOSTS") {
+            config.http.allowed_hosts = v
+                .split(',')
+                .map(str::trim)
+                .filter(|h| !h.is_empty())
+                .map(str::to_owned)
+                .collect();
+        }
         if let Some(v) = env("LODESTAR_DHT_PORT") {
             let port: u16 = v.parse().map_err(|_| parse("LODESTAR_DHT_PORT", &v))?;
             for addr in &mut config.dht.bind {
@@ -1162,6 +1192,7 @@ impl Config {
                 Some(()) => ConfigError(for_worker(&e.0)),
                 None => e,
             })?;
+        config.http.allowed_hosts()?;
         config.ranking.check()?;
         config.updates.check()?;
         config.cluster.check()?;
@@ -1738,6 +1769,44 @@ mod tests {
         assert!(!cmd.contains("localhost"), "{cmd}");
         let readme = include_str!("../../../packaging/windows/portable/README.txt");
         assert!(readme.contains(&url), "{readme}");
+    }
+
+    /// `http.allowed_hosts` from the file, replaced by the environment's
+    /// comma-separated list; an entry that isn't a host name stops the
+    /// load and is named.
+    #[test]
+    fn allowed_hosts_come_from_the_file_or_the_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[http]\nallowed_hosts = [\"lodestar.example.com\", \".home.example.net\"]\n",
+        )
+        .unwrap();
+        let c = Config::load(Some(&path), no_env).unwrap();
+        assert_eq!(
+            c.http.allowed_hosts,
+            ["lodestar.example.com", ".home.example.net"]
+        );
+        let hosts = c.http.allowed_hosts().unwrap();
+        assert!(hosts.allows("lodestar.example.com:443") && hosts.allows("nas.home.example.net"));
+        assert!(!hosts.allows("example.com"));
+        assert!(Config::default().http.allowed_hosts.is_empty());
+
+        let env = |k: &str| {
+            (k == "LODESTAR_HTTP_ALLOWED_HOSTS").then(|| " a.example.com, ,b.example.org ".into())
+        };
+        let c = Config::load(Some(&path), env).unwrap();
+        assert_eq!(c.http.allowed_hosts, ["a.example.com", "b.example.org"]);
+        assert!(c.layers.in_env("LODESTAR_HTTP_ALLOWED_HOSTS"));
+
+        let bad = |k: &str| (k == "LODESTAR_HTTP_ALLOWED_HOSTS").then(|| "*.example.com".into());
+        let e = Config::load(None, bad).unwrap_err();
+        assert!(
+            e.0.contains("http.allowed_hosts") && e.0.contains("*.example.com"),
+            "{}",
+            e.0
+        );
     }
 
     #[test]
