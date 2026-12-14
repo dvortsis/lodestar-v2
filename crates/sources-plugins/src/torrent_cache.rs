@@ -901,7 +901,7 @@ impl TorrentCache {
                 Miss::Mismatch => &self.stats.mismatched,
                 Miss::Invalid => &self.stats.invalid,
                 Miss::Failed | Miss::EgressDown => &self.stats.failed,
-                Miss::NotFound | Miss::Withheld => return m,
+                Miss::NotFound | Miss::Withheld | Miss::Held => return m,
             };
             c.fetch_add(1, Ordering::Relaxed);
             m
