@@ -76,7 +76,10 @@ async fn start_tuned(
             "/peer",
             get(|ConnectInfo(peer): ConnectInfo<SocketAddr>| async move { peer.ip().to_string() }),
         )
-        .route("/big", get(|| async { vec![0u8; BIG] }))
+        .route(
+            "/big",
+            get(|| async { Body::new(Zeros(BIG / ZEROS.len())) }),
+        )
         .route(
             "/echo",
             post(|body: Bytes| async move { body.len().to_string() }),
@@ -110,6 +113,29 @@ fn everybody(_: IpAddr) -> bool {
 
 /// Far more than the small socket buffers below hold.
 const BIG: usize = 4 << 20;
+
+/// One piece of `/big`.
+static ZEROS: [u8; 64 << 10] = [0; 64 << 10];
+
+/// `/big`'s body: this many pieces, each written on its own, since a
+/// system may take one large write whole whatever its buffer size.
+struct Zeros(usize);
+
+impl hyper::body::Body for Zeros {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        if self.0 == 0 {
+            return Poll::Ready(None);
+        }
+        self.0 -= 1;
+        Poll::Ready(Some(Ok(Frame::data(Bytes::from_static(&ZEROS)))))
+    }
+}
 
 /// A small socket buffer, set at both ends.
 const SMALL: usize = 8 << 10;
