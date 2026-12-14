@@ -12,13 +12,11 @@
 	const held = $derived(pacing.state !== 'ready' && pacing.until !== null);
 	const failure = $derived(failureText(health.last_failure));
 	const message = $derived(
-		pacing.state === 'blocked'
-			? pacing.all
+		!pacing.all
+			? m.sources_pacing_some
+			: pacing.state === 'blocked'
 				? m.sources_pacing_blocked
-				: m.sources_pacing_blocked_some
-			: pacing.all
-				? m.sources_pacing_backing_off
-				: m.sources_pacing_backing_off_some
+				: m.sources_pacing_backing_off
 	);
 </script>
 

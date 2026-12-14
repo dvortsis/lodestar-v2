@@ -35,6 +35,9 @@ SRC-06 and WEBFEAT-03 (important, sources), from the 2026-11-13 full code review
   - An unknown code shows nothing, so an older screen copes with a newer server.
   - Runner's call (§2.19): the fields and the wording.
 - **The wording lives in its own module** (`health-note.ts`, used only by `HealthNote.svelte` in the row), not in `sources.ts`, which the dialogs share.
+- **Two size limits rise** (runner's call, §2.26), for the new wording in en and zh. It lands in the sources feature's shared message chunk, so both of these grow. Each limit is the measurement plus about 1%, after the two "only some of its feeds" lines were merged into one message:
+  - Settings SourcesScreen (first view): 34.39 → 35.9 KB (measured 35.55 kB);
+  - Sources dialogs (on demand): 41.8 → 43.18 KB (measured 42.75 kB).
 - **Not in this change.** No metric or log event changes, and `docs/metrics.md` is unchanged.
 
 ## WEBFEAT-03: the settings form starts from what was saved
