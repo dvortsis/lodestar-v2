@@ -22,46 +22,6 @@ pub(crate) const ALPHA: usize = 3;
 /// Candidates kept per lookup; the far tail is never queried anyway.
 const CAP: usize = 64;
 
-#[cfg(feature = "testing")]
-thread_local! {
-    static LIMITS_LIFTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// The simulator's seam (feature `testing`, never in a production build):
-/// lookups made on this thread while the guard lives take every node a
-/// reply lists, with no per-source share ([`Lookup::absorb`]). The
-/// simulator runs the node on its own current-thread runtime, on the
-/// test's thread.
-#[cfg(feature = "testing")]
-#[derive(Debug)]
-#[must_use = "the limits stay lifted only while the guard lives"]
-pub struct LiftLookupLimits(bool);
-
-#[cfg(feature = "testing")]
-impl LiftLookupLimits {
-    pub fn set() -> LiftLookupLimits {
-        LiftLookupLimits(LIMITS_LIFTED.with(|c| c.replace(true)))
-    }
-}
-
-#[cfg(feature = "testing")]
-impl Drop for LiftLookupLimits {
-    fn drop(&mut self) {
-        LIMITS_LIFTED.with(|c| c.set(self.0));
-    }
-}
-
-/// Whether [`LiftLookupLimits`] holds on this thread; never in production.
-fn limits_lifted() -> bool {
-    #[cfg(feature = "testing")]
-    {
-        LIMITS_LIFTED.with(std::cell::Cell::get)
-    }
-    #[cfg(not(feature = "testing"))]
-    {
-        false
-    }
-}
 /// The most queries one lookup sends, to candidates and outside the list
 /// together. A lookup in crawler-sim sends at most 35 (2026-12-04), so
 /// an ordinary lookup rarely reaches it.
@@ -160,7 +120,7 @@ impl Lookup {
             bootstrap: false,
             sent: 0,
             started: Instant::now(),
-            per_source: if limits_lifted() { usize::MAX } else { K },
+            per_source: K,
             listed: Vec::new(),
         }
     }
