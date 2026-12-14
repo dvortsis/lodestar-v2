@@ -297,7 +297,9 @@ mod tests {
         let probe = Probe::new(c.clone());
         assert!(matches!(probe.health().pacing, Pacing::BackingOff { .. }));
         assert_eq!(probe.health().last_status, Some(StatusClass::S5xx));
-        // One of two hosts held: only some.
+        // One of two hosts held: only some. (A host is tracked once it's
+        // asked: its token taken.)
+        c.limiter().try_acquire("b.test", now).unwrap();
         c.limiter().record("b.test", &answer(200), now);
         assert!(matches!(
             probe.health().pacing,

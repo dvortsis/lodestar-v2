@@ -892,9 +892,28 @@ async fn a_restart_does_not_poll_early() {
 #[tokio::test(start_paused = true)]
 async fn a_5xx_shows_in_health() {
     use lodestar_sources::health::{Failure, Pacing};
+    /// Every request answers 503, so the failure can't be overtaken by a
+    /// later page.
+    struct Down;
+    impl lodestar_sources::Fetch for Down {
+        fn fetch<'a>(
+            &'a self,
+            _: &'a lodestar_sources::Request,
+        ) -> lodestar_sources::BoxFuture<
+            'a,
+            Result<lodestar_sources::Response, lodestar_sources::HttpError>,
+        > {
+            Box::pin(async {
+                Ok(lodestar_sources::Response {
+                    status: 503,
+                    headers: vec![],
+                    body: vec![],
+                })
+            })
+        }
+    }
     let p = Arc::new(ArchiveOrg::new());
-    let replayer = Arc::new(Replayer::load(&fixture("archive_5xx")).unwrap());
-    let mut ctx = FakeCtx::with_fetch(&*p, SourceId::new(6).unwrap(), replayer.clone());
+    let mut ctx = FakeCtx::with_fetch(&*p, SourceId::new(6).unwrap(), Arc::new(Down));
     let probe = ctx.probe();
     let running = ctx.start(p.clone());
     wait_for("the failure to be reported", || {

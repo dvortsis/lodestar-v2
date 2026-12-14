@@ -415,9 +415,15 @@ fn every_request_is_built_from_the_configured_base() {
         [
             &"http: kit.http,",
             &"let res = self.http.poll(\"indexers\", &self.list_request()).await;",
+            // These send nothing: they report to the source's health (SRC-06).
+            &"self.http.report().answered(&res);",
+            &"self.http",
+            &"crate::report_parse(self.http.report(), &summary);",
             &"let res = self.http.poll(&unit, &self.page_request(ix)).await;",
+            &"self.http.report().answered(&res);",
             // Sends nothing: notes whether a Usenet entry's save landed.
             &"self.http.note_saved(&usenet_key(id), ok);",
+            &"self.http.report().parsed(kept, 0, None);",
             &"match job.poll(&ix).await {",
         ],
         "src/prowlarr.rs sends a request other than the indexer list and an indexer's page"
