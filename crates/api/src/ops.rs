@@ -1119,6 +1119,7 @@ mod tests {
             json!({ "credentials": { "api_key": 424242 } }),
             json!({ "credentials": { "api_key": ["hunter2-secret"] } }),
             json!({ "credentials": {}, "extra": "hunter2-secret" }),
+            json!({ "credentials": {}, "password": 424242 }),
         ] {
             let e = credential_changes(body).unwrap_err();
             assert_eq!(e.code(), "invalid_credentials");
@@ -1128,16 +1129,19 @@ mod tests {
                 "{text}"
             );
         }
-        let changes =
+        let (changes, password) =
             credential_changes(json!({ "credentials": { "a": "x", "b": null } })).unwrap();
+        assert!(password.is_none());
         assert_eq!(changes.len(), 2);
         assert_eq!(changes[0].1.as_ref().map(Secret::expose), Some("x"));
         assert!(changes[1].1.is_none());
         // Debug never prints a password or a value.
         let p: SourcePatch = serde_json::from_value(json!({ "password": "hunter2" })).unwrap();
         assert!(!format!("{p:?}").contains("hunter2"));
-        let c: CredentialsPatch =
-            serde_json::from_value(json!({ "credentials": { "k": "hunter2" } })).unwrap();
+        let c: CredentialsPatch = serde_json::from_value(
+            json!({ "credentials": { "k": "hunter2" }, "password": "hunter2" }),
+        )
+        .unwrap();
         assert!(!format!("{c:?}").contains("hunter2"));
     }
 
