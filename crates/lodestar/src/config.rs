@@ -1039,6 +1039,9 @@ impl Config {
         // A blank variable (a container template's empty field) is unset,
         // so it neither turns the watch off nor locks the setting.
         let watch_dir = env("LODESTAR_WATCH_DIR").filter(|v| !v.trim().is_empty());
+        // A blank `LODESTAR_HTTP_ALLOWED_HOSTS` (a container template's empty field) is
+        // unset too, so it leaves the file's list in place.
+        let allowed_hosts = env("LODESTAR_HTTP_ALLOWED_HOSTS").filter(|v| !v.trim().is_empty());
         let mut file_table = toml::Table::new();
         let mut config: Config = match file {
             Some(p) => {
@@ -1057,6 +1060,7 @@ impl Config {
                 .copied()
                 .filter(|k| match *k {
                     "LODESTAR_WATCH_DIR" => watch_dir.is_some(),
+                    "LODESTAR_HTTP_ALLOWED_HOSTS" => allowed_hosts.is_some(),
                     _ => env(k).is_some(),
                 })
                 .collect(),
@@ -1071,7 +1075,7 @@ impl Config {
         if let Some(v) = env("LODESTAR_HTTP_BIND") {
             config.http.bind = v.parse().map_err(|_| parse("LODESTAR_HTTP_BIND", &v))?;
         }
-        if let Some(v) = env("LODESTAR_HTTP_ALLOWED_HOSTS") {
+        if let Some(v) = allowed_hosts {
             config.http.allowed_hosts = v
                 .split(',')
                 .map(str::trim)
@@ -1799,6 +1803,15 @@ mod tests {
         let c = Config::load(Some(&path), env).unwrap();
         assert_eq!(c.http.allowed_hosts, ["a.example.com", "b.example.org"]);
         assert!(c.layers.in_env("LODESTAR_HTTP_ALLOWED_HOSTS"));
+
+        // Blank is unset: the file's list stays, and the setting isn't marked as set there.
+        let blank = |k: &str| (k == "LODESTAR_HTTP_ALLOWED_HOSTS").then(|| "  ".into());
+        let c = Config::load(Some(&path), blank).unwrap();
+        assert_eq!(
+            c.http.allowed_hosts,
+            ["lodestar.example.com", ".home.example.net"]
+        );
+        assert!(!c.layers.in_env("LODESTAR_HTTP_ALLOWED_HOSTS"));
 
         let bad = |k: &str| (k == "LODESTAR_HTTP_ALLOWED_HOSTS").then(|| "*.example.com".into());
         let e = Config::load(None, bad).unwrap_err();
