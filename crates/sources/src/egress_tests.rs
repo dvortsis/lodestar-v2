@@ -496,6 +496,7 @@ async fn a_bind_address_route_binds_and_fails_closed_when_the_address_is_gone() 
     let server = serve(|_| ok("bound")).await;
     let lo: IpAddr = "127.0.0.1".parse().unwrap();
     let egress = factory(Scripted::new(&[]))
+        .with_host_model(fake_host_model)
         .build("p", &Egress::BindAddress(lo), lan())
         .await;
     let resp = egress.fetch(&Request::get(server.url("/"))).await.unwrap();
@@ -506,6 +507,7 @@ async fn a_bind_address_route_binds_and_fails_closed_when_the_address_is_gone() 
     // VPN address that went away.
     let gone: IpAddr = "192.0.2.1".parse().unwrap();
     let egress = factory(Scripted::new(&[]))
+        .with_host_model(fake_host_model)
         .build("p", &Egress::BindAddress(gone), lan())
         .await;
     let err = egress_down(egress.fetch(&Request::get(server.url("/"))).await);
@@ -535,6 +537,195 @@ async fn a_bind_address_egress_is_refused_off_windows() {
         RouteState::Down(DownReason::BindAddressUnsupported)
     );
     assert_eq!(server.conns(), 0);
+}
+
+// ---------------------------------------------------------------- host model
+
+/// One row of an IP interface table.
+fn row(v6: bool, connected: bool, weak_host_send: bool, forwarding: bool) -> IpInterface {
+    IpInterface {
+        v6,
+        connected,
+        weak_host_send,
+        forwarding,
+    }
+}
+
+/// A strong-host table: two interfaces, each family, connected, every
+/// setting off.
+fn strong_rows() -> Vec<IpInterface> {
+    vec![
+        row(false, true, false, false),
+        row(true, true, false, false),
+        row(false, true, false, false),
+        row(true, true, false, false),
+    ]
+}
+
+const V4: &str = "10.64.0.2";
+const V6: &str = "2001:db8::2";
+
+fn ip(s: &str) -> IpAddr {
+    s.parse().unwrap()
+}
+
+#[test]
+fn bind_host_model_is_up_under_the_strong_host_model() {
+    for addr in [V4, V6] {
+        assert_eq!(
+            bind_host_model(ip(addr), &Ok(strong_rows())),
+            Ok(()),
+            "{addr}"
+        );
+    }
+}
+
+#[test]
+fn bind_host_model_is_down_while_a_setting_is_on() {
+    for (what, on, why) in [
+        (
+            "weak-host send",
+            row(false, true, true, false),
+            HostModel::WeakHostSend,
+        ),
+        (
+            "forwarding",
+            row(false, true, false, true),
+            HostModel::Forwarding,
+        ),
+        (
+            "both",
+            row(false, true, true, true),
+            HostModel::WeakHostSend,
+        ),
+    ] {
+        let mut rows = strong_rows();
+        rows[2] = on;
+        assert_eq!(
+            bind_host_model(ip(V4), &Ok(rows)),
+            Err(DownReason::HostModel(why)),
+            "{what}"
+        );
+    }
+}
+
+#[test]
+fn bind_host_model_counts_only_connected_rows_of_the_address_family() {
+    let mut rows = strong_rows();
+    rows[2] = row(false, true, true, true);
+    assert_eq!(
+        bind_host_model(ip(V6), &Ok(rows)),
+        Ok(()),
+        "IPv4 rows, IPv6 address"
+    );
+    let mut rows = strong_rows();
+    rows[2] = row(false, false, true, true);
+    assert_eq!(
+        bind_host_model(ip(V4), &Ok(rows)),
+        Ok(()),
+        "a disconnected row"
+    );
+}
+
+#[test]
+fn bind_host_model_fails_closed_without_the_table() {
+    let down = Err(DownReason::HostModel(HostModel::Unreadable));
+    assert_eq!(
+        bind_host_model(ip(V4), &Err(io::ErrorKind::Other.into())),
+        down,
+        "a read error"
+    );
+    let v6_only = vec![row(true, true, false, false)];
+    assert_eq!(
+        bind_host_model(ip(V4), &Ok(v6_only)),
+        down,
+        "no row of the family"
+    );
+}
+
+#[test]
+fn host_model_reasons_read_like_the_crawl_interface() {
+    for why in [HostModel::WeakHostSend, HostModel::Forwarding] {
+        assert_eq!(
+            DownReason::HostModel(why).to_string(),
+            "a Windows network setting (weak-host send or forwarding) could let source traffic leave outside the VPN"
+        );
+    }
+    assert_eq!(
+        DownReason::HostModel(HostModel::Unreadable).to_string(),
+        "Lodestar couldn't read Windows' network settings"
+    );
+}
+
+#[cfg(windows)]
+thread_local! {
+    /// The rows [`fake_host_model`] gives on this thread: a test's
+    /// current-thread runtime probes on the test's own thread.
+    static ROWS: std::cell::RefCell<io::Result<Vec<IpInterface>>> =
+        std::cell::RefCell::new(Ok(strong_rows()));
+}
+
+#[cfg(windows)]
+fn fake_host_model() -> io::Result<Vec<IpInterface>> {
+    ROWS.with(|r| match &*r.borrow() {
+        Ok(rows) => Ok(rows.clone()),
+        Err(e) => Err(io::Error::new(e.kind(), "fake")),
+    })
+}
+
+#[cfg(windows)]
+fn set_rows(rows: io::Result<Vec<IpInterface>>) {
+    ROWS.with(|r| *r.borrow_mut() = rows);
+}
+
+/// Windows: a bind address's route reads the host model before each
+/// request. It's down, and sends nothing, while a setting is on or the
+/// table can't be read, and up again once every setting is off.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_bind_address_route_follows_the_host_model() {
+    let server = serve(|_| ok("bound")).await;
+    let lo: IpAddr = "127.0.0.1".parse().unwrap();
+    let mut weak = strong_rows();
+    weak[0] = row(false, true, true, false);
+    let mut forwarding = strong_rows();
+    forwarding[0] = row(false, true, false, true);
+    for (sent, (what, rows, why)) in [
+        ("weak-host send", Ok(weak), HostModel::WeakHostSend),
+        ("forwarding", Ok(forwarding), HostModel::Forwarding),
+        (
+            "unreadable",
+            Err(io::ErrorKind::Other.into()),
+            HostModel::Unreadable,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        set_rows(rows);
+        let egress = factory(Scripted::new(&[]))
+            .with_host_model(fake_host_model)
+            .build("p", &Egress::BindAddress(lo), lan())
+            .await;
+        let err = egress_down(egress.fetch(&Request::get(server.url("/"))).await);
+        assert!(err.contains("egress down"), "{what}: {err}");
+        assert_eq!(
+            egress.status().state,
+            RouteState::Down(DownReason::HostModel(why)),
+            "{what}"
+        );
+        assert_eq!(server.conns(), sent, "{what}: nothing was sent");
+
+        set_rows(Ok(strong_rows()));
+        assert_eq!(
+            egress.check_now().await,
+            RouteState::Up,
+            "{what}: every setting off"
+        );
+        let resp = egress.fetch(&Request::get(server.url("/"))).await.unwrap();
+        assert_eq!(resp.body, b"bound", "{what}");
+    }
+    assert_eq!(server.conns(), 3);
 }
 
 /// A client on `route` whose kill switch always says up, so a test sees

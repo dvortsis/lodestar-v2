@@ -34,6 +34,7 @@
 //! without it the check before each request still refuses new ones.
 
 use std::fmt;
+use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -44,6 +45,7 @@ use lodestar_integrations::net::{
     self, AddrClass, Exchange, GuardedClient, KillSwitch, NetError, NetPolicy, Resolve, Route,
     Socks5Route, SocksAuth, SystemResolver, TcpRouteError,
 };
+use lodestar_network_policy::host_model::{HostModel, IpInterface};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
@@ -359,6 +361,11 @@ pub enum DownReason {
     /// newer route, a damaged row): it's refused rather than read as
     /// direct, which would leave the VPN.
     SettingUnreadable,
+    /// Windows: a bind address's route is down while weak-host send or
+    /// forwarding is on, or while those settings can't be read
+    /// ([`bind_host_model`]). Its label is the [`HostModel`]'s own code,
+    /// as for the crawl interface.
+    HostModel(HostModel),
 }
 
 impl fmt::Display for DownReason {
@@ -380,6 +387,12 @@ impl fmt::Display for DownReason {
             }
             DownReason::BindAddressUnsupported => {
                 "a bind address keeps traffic on the VPN only on Windows; choose the interface by name"
+            }
+            DownReason::HostModel(HostModel::WeakHostSend | HostModel::Forwarding) => {
+                "a Windows network setting (weak-host send or forwarding) could let source traffic leave outside the VPN"
+            }
+            DownReason::HostModel(HostModel::Unreadable) => {
+                "Lodestar couldn't read Windows' network settings"
             }
         })
     }
@@ -483,6 +496,8 @@ pub struct EgressFactory {
     timeout: Duration,
     /// What WebSocket sessions' TLS trusts.
     roots: Roots,
+    /// Where a bind address's probe reads Windows' IP interface table.
+    host_model: HostModelRead,
 }
 
 impl fmt::Debug for EgressFactory {
@@ -508,6 +523,7 @@ impl EgressFactory {
             credentials,
             timeout: DEFAULT_TIMEOUT,
             roots: Roots::Platform,
+            host_model: read_host_model,
         }
     }
 
@@ -515,6 +531,14 @@ impl EgressFactory {
     /// the plugin's route ([`Roots::Platform`]); tests name their own CA.
     pub fn with_roots(mut self, roots: Roots) -> EgressFactory {
         self.roots = roots;
+        self
+    }
+
+    /// Where a bind address's probe reads Windows' IP interface table:
+    /// tests give it fixed rows.
+    #[cfg(all(test, windows))]
+    fn with_host_model(mut self, read: HostModelRead) -> EgressFactory {
+        self.host_model = read;
         self
     }
 
@@ -535,7 +559,10 @@ impl EgressFactory {
         }
         let probe = match egress {
             Egress::Direct => Probe::Direct,
-            Egress::BindAddress(ip) => Probe::Bind(*ip),
+            Egress::BindAddress(ip) => Probe::Bind {
+                ip: *ip,
+                host_model: self.host_model,
+            },
             Egress::Interface(name) => Probe::Interface(name.clone()),
             Egress::Socks5 { proxy, .. } => Probe::Socks(*proxy),
         };
@@ -672,9 +699,44 @@ trait RouteProbe: Send + Sync {
     fn ttl(&self) -> Option<Duration>;
 }
 
+/// Reads Windows' IP interface table, both families.
+type HostModelRead = fn() -> io::Result<Vec<IpInterface>>;
+
+/// Windows' IP interface table
+/// ([`lodestar_network_policy::host_model::read`]). Off Windows a bind
+/// address is refused before any probe ([`DownReason::BindAddressUnsupported`]),
+/// so nothing reads it there.
+#[cfg(windows)]
+fn read_host_model() -> io::Result<Vec<IpInterface>> {
+    lodestar_network_policy::host_model::read()
+}
+
+#[cfg(not(windows))]
+fn read_host_model() -> io::Result<Vec<IpInterface>> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// Whether Windows' host model, as `rows` give it, keeps a socket bound
+/// to `ip` on that address's interface: down while a connected interface
+/// of `ip`'s family has weak-host send or forwarding on, or while the
+/// table couldn't be read. The same rule as the crawl interface's
+/// ([`lodestar_network_policy::host_model::judge`]).
+#[cfg(any(windows, test))]
+fn bind_host_model(ip: IpAddr, rows: &io::Result<Vec<IpInterface>>) -> Result<(), DownReason> {
+    let link = lodestar_network_policy::iface::Link {
+        index: None,
+        addrs: vec![ip],
+    };
+    lodestar_network_policy::host_model::judge(&link, rows).map_err(DownReason::HostModel)
+}
+
 enum Probe {
     Direct,
-    Bind(IpAddr),
+    /// A bind address, and where its probe reads the host model.
+    Bind {
+        ip: IpAddr,
+        host_model: HostModelRead,
+    },
     Interface(String),
     Socks(SocketAddr),
 }
@@ -684,10 +746,19 @@ impl RouteProbe for Probe {
         Box::pin(async move {
             match self {
                 Probe::Direct => Ok(()),
-                // Binding succeeds only for an address assigned here.
-                Probe::Bind(ip) => std::net::UdpSocket::bind(SocketAddr::new(*ip, 0))
-                    .map(drop)
-                    .map_err(|_| DownReason::AddressUnavailable),
+                Probe::Bind { ip, host_model } => {
+                    // Binding succeeds only for an address assigned here.
+                    std::net::UdpSocket::bind(SocketAddr::new(*ip, 0))
+                        .map(drop)
+                        .map_err(|_| DownReason::AddressUnavailable)?;
+                    // Windows: down unless the host model allows the
+                    // route ([`bind_host_model`]).
+                    #[cfg(windows)]
+                    bind_host_model(*ip, &host_model())?;
+                    #[cfg(not(windows))]
+                    let _ = host_model;
+                    Ok(())
+                }
                 Probe::Interface(name) => interface_up(name),
                 Probe::Socks(proxy) => {
                     match tokio::time::timeout(PROBE_TIMEOUT, tokio::net::TcpStream::connect(proxy))
@@ -705,7 +776,7 @@ impl RouteProbe for Probe {
         match self {
             Probe::Direct => None,
             Probe::Socks(_) => Some(SOCKS_PROBE_TTL),
-            Probe::Bind(_) | Probe::Interface(_) => Some(Duration::ZERO),
+            Probe::Bind { .. } | Probe::Interface(_) => Some(Duration::ZERO),
         }
     }
 }

@@ -1,0 +1,11 @@
+# X-sources-bind-held decisions
+
+- **Fixes X-sources-bind-held** (medium, Windows sources egress). Detail is held until a release with the fix is published (`docs/security/v1/README.md` §5).
+- **A bind address route follows the host model, as the crawl interface does** (X-vpn-weak-host-check, `2026-12-12-X-vpn-weak-host-check.md`). On Windows, the kill switch's probe for a source on a bind address checks Windows' IP interface table after the bind. The route is down while a connected interface of the address's family has weak-host send or forwarding on, or while the table can't be read. It's the same rule (`host_model::judge`), the same reader (`host_model::read`) and the same three reasons. The probe runs before every request, so the route is back on the first request after the setting is off, without a restart. That adds one table read per request on a bind address, as the interface route already checks its interface per request.
+- **No new `unsafe` and no new dependency:** `crates/sources` already depends on `lodestar-network-policy`, whose safe `host_model::read` it calls.
+- **One reason, `DownReason::HostModel(HostModel)`.** Its label in the log (`pipeline.source_egress_down`) is the `HostModel`'s own code (`weak_host_send`, `forwarding` or `host_model_unreadable`), so a source and the crawl report the same setting the same way. Its text reads like the crawl interface's.
+- **One line outside the slice's crate** (runner grant): the `reason_label` arm in `crates/pipeline/src/egress.rs`.
+- **Linux and other platforms are unchanged:** a bind address is still refused there (`bind_address_unsupported`), so its probe never runs.
+- **Tests** (`crates/sources/src/egress_tests.rs`):
+  - on every platform, the decision over given rows: `bind_host_model_is_up_under_the_strong_host_model`, `bind_host_model_is_down_while_a_setting_is_on`, `bind_host_model_counts_only_connected_rows_of_the_address_family`, `bind_host_model_fails_closed_without_the_table` and `host_model_reasons_read_like_the_crawl_interface`;
+  - on Windows, the probe's wiring with given rows: `a_bind_address_route_follows_the_host_model`. `a_bind_address_route_binds_and_fails_closed_when_the_address_is_gone` now gives the probe a strong-host table, so it doesn't depend on the runner's own settings.
