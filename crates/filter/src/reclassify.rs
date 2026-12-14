@@ -686,6 +686,24 @@ mod tests {
             let r = reclassify_row(&row, &padded, own, true, Some(&e), 1000);
             assert!(r.as_adult.is_none(), "{rules:?}");
         }
+        // Your own correction decides before any rule.
+        let e = engine_with(&[("kalo", true)]);
+        let not_adult = Correction {
+            adult: Some(false),
+            ..own
+        };
+        let r = reclassify_row(&row, &padded, not_adult, false, Some(&e), 1000);
+        assert!(r.as_adult.is_none());
+        assert!(!r.relabelled);
+        assert_ne!(r.class.content_type, ContentType::Adult);
+        let is_adult = Correction {
+            adult: Some(true),
+            ..own
+        };
+        let r = reclassify_row(&row, &padded, is_adult, false, Some(&e), 1000);
+        assert_eq!(cs0a(&r), held);
+        assert!(r.relabelled);
+        assert_eq!(r.class.content_type, ContentType::Adult);
         // No Is adult rule: nothing a rule could make adult.
         let e = engine_with(&[("kalo", false)]);
         let r = reclassify_row(&row, &padded, own, false, Some(&e), 1000);
