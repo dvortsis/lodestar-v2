@@ -58,6 +58,9 @@ fn config(coordinated: bool, hint_first: bool) -> PoolConfig {
         max_attempts: 3,
         hint_first,
         hint_sources: vec![dht()],
+        // CR-ADM's FIFO grant order, as these tests pin it; the band's
+        // own order (X-latency-searchable) is tested in `pool/admission.rs`.
+        fresh_band: None,
         ..PoolConfig::default()
     }
 }
