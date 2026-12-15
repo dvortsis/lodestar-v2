@@ -6,6 +6,7 @@ This PR records round 1's end (`docs/owner-decisions.md` §2.112) and the runner
 - **The result:** `not_judged` (host steal) on every counting day, and `pending_retry` for the selection. Round 1 picked no candidate.
 - **The latency finding becomes X-latency-searchable.** G-v1-crawler now depends on it, since the RC re-measure is judged at the same 600 s p95.
 - **CR-COMB waits on the runner's next plan record.** It turns on the round-1 qualified candidate's switches by default, and round 1 qualified none. That record sets the defaults the release candidate is measured with, and how G-v1-crawler reaches them. It also lowers the VM's CPU steal first (§2.112).
+- **Owner-queue item 63 (round 1's run-sheet steps) closes.**
 - **A new run-sheet rule, §7:** steps 1 to 3 run for every day, a replaced or invalid one too, because `manifest` refuses a day without them. Round 1's §8 hit this twice.
 - **Two non-blocking notes from #1488's review stay as they are**, because round 1 is over and the tool's hash is in its record:
   - a type check on the event's arm;
@@ -14,10 +15,9 @@ This PR records round 1's end (`docs/owner-decisions.md` §2.112) and the runner
 ## The owner-queue items the owner handed over (§2.113)
 - **65:** X-systemd-netlink adds AF_NETLINK to the unit's `RestrictAddressFamilies`, and nothing else. R-v1-cut depends on it.
 - **3:** X-nightly-off-v1. 1.0 offers Stable and Beta only. An install already set to Nightly moves to Beta with a notice. R-v1-cut depends on it.
-- **5, 37 and 63:** closed.
+- **5 and 37:** closed.
   - 5: the Backups share change isn't needed.
   - 37: debrid cache status stays out until after 1.0.
-  - 63: round 1 ended under §2.112.
 - **26:** X-coldstart-walk takes the walk-through's place as a gate input. G-v1-design depends on it.
 - **47 and 52:** rewritten in the queue, so each lists only the owner's own steps.
 - **52, the benchmark machine:** `docs/operations/bench-runner.md` recommends "a virtual machine on a host you don't otherwise use". The runner chose a dedicated VM on the Unraid box instead (§2.19 flag).
