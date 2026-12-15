@@ -1250,6 +1250,7 @@ placement:
   - D-docker-guide-1115
   - X-sources-confirm-polish-b
   - X-search-key-view
+  - X-search-key-cursor
   - X-systemd-netlink
   - X-nightly-off-v1
   - X-latency-searchable

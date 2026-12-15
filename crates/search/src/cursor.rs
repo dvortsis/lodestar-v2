@@ -23,8 +23,15 @@
 //! an uncollapsed one stays exactly version 1, so cursors written before
 //! GS-3 still open.
 //!
-//! [`Cursor::to_bytes`] is the payload; the API authenticates it (an
-//! HMAC) and encodes it for URLs.
+//! **A key's cursor (X-search-key-cursor):** an API key's view leaves
+//! some things out of its hits, and a key's cursor holds only what its
+//! view allows. It is a [`KeyCursor`], version 3: the lease, the
+//! search's fingerprint and a random [`StepId`], nothing else. Where the
+//! next page starts (a [`Mark`]) stays on the server, in the lease's slot
+//! (`Leases::remember`, `Leases::recall`), and expires with it.
+//!
+//! [`Cursor::to_bytes`] and [`KeyCursor::to_bytes`] are the payloads;
+//! the API authenticates them (an HMAC) and encodes them for URLs.
 
 use tantivy::DocAddress;
 
@@ -75,6 +82,72 @@ pub struct Cursor {
 const VERSION: u8 = 1;
 /// A collapsed cursor's.
 const VERSION_COLLAPSED: u8 = 2;
+/// A key's cursor's.
+const VERSION_KEY: u8 = 3;
+
+/// One step of a key's paging, kept in its lease's slot: 128 random
+/// bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StepId(pub [u8; 16]);
+
+/// Where a key's next page starts: what a [`Cursor`] carries beyond its
+/// lease and fingerprint, kept on the server.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mark {
+    /// Rows served before the page (groups, when collapsed).
+    pub served: u64,
+    pub position: Position,
+    pub collapse: bool,
+}
+
+/// A key's cursor: the lease, the search's fingerprint and the step,
+/// and nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyCursor {
+    pub lease: LeaseId,
+    pub fingerprint: [u8; 8],
+    pub step: StepId,
+}
+
+impl KeyCursor {
+    /// Its length in bytes: version, lease, fingerprint and step.
+    pub const LEN: usize = 1 + 16 + 8 + 16;
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(Self::LEN);
+        out.push(VERSION_KEY);
+        out.extend_from_slice(&self.lease.0);
+        out.extend_from_slice(&self.fingerprint);
+        out.extend_from_slice(&self.step.0);
+        out
+    }
+
+    /// The key cursor in `bytes`, or `None` unless they're exactly one.
+    pub fn from_bytes(bytes: &[u8]) -> Option<KeyCursor> {
+        let mut r = Reader(bytes);
+        if r.u8()? != VERSION_KEY {
+            return None;
+        }
+        let c = KeyCursor {
+            lease: LeaseId(r.take()?),
+            fingerprint: r.take()?,
+            step: StepId(r.take()?),
+        };
+        r.0.is_empty().then_some(c)
+    }
+
+    /// The full cursor this one stands for, with `mark` from its lease.
+    pub fn with(&self, mark: Mark, sort: Sort) -> Cursor {
+        Cursor {
+            lease: self.lease,
+            fingerprint: self.fingerprint,
+            sort,
+            served: mark.served,
+            position: mark.position,
+            collapse: mark.collapse,
+        }
+    }
+}
 
 fn sort_code(sort: Sort) -> u8 {
     match sort {
@@ -161,6 +234,15 @@ impl Reader<'_> {
 }
 
 impl Cursor {
+    /// What a key's cursor keeps on the server instead.
+    pub fn mark(&self) -> Mark {
+        Mark {
+            served: self.served,
+            position: self.position,
+            collapse: self.collapse,
+        }
+    }
+
     /// At most 61 bytes.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(61);
@@ -320,6 +402,43 @@ mod tests {
         fn any_bytes_parse_or_are_refused_without_panicking(b in proptest::collection::vec(any::<u8>(), 0..80)) {
             if let Some(c) = Cursor::from_bytes(&b) {
                 prop_assert_eq!(c.to_bytes(), b, "only canonical bytes parse");
+            }
+        }
+
+        #[test]
+        fn key_cursors_round_trip_and_hold_nothing_else(
+            lease in any::<[u8; 16]>(), fingerprint in any::<[u8; 8]>(), step in any::<[u8; 16]>(),
+        ) {
+            let k = KeyCursor { lease: LeaseId(lease), fingerprint, step: StepId(step) };
+            let b = k.to_bytes();
+            let mut want = vec![3u8];
+            want.extend_from_slice(&lease);
+            want.extend_from_slice(&fingerprint);
+            want.extend_from_slice(&step);
+            prop_assert_eq!(&b, &want);
+            prop_assert_eq!(b.len(), KeyCursor::LEN);
+            prop_assert_eq!(KeyCursor::from_bytes(&b), Some(k));
+            // Neither form reads as the other.
+            prop_assert_eq!(Cursor::from_bytes(&b), None);
+            for cut in 1..b.len() {
+                prop_assert_eq!(KeyCursor::from_bytes(&b[..cut]), None);
+            }
+            let mut longer = b.clone();
+            longer.push(0);
+            prop_assert_eq!(KeyCursor::from_bytes(&longer), None);
+        }
+
+        #[test]
+        fn a_full_cursor_never_reads_as_a_key_cursor(c in cursor()) {
+            prop_assert_eq!(KeyCursor::from_bytes(&c.to_bytes()), None);
+            let k = KeyCursor { lease: c.lease, fingerprint: c.fingerprint, step: StepId([5; 16]) };
+            prop_assert_eq!(k.with(c.mark(), c.sort), c);
+        }
+
+        #[test]
+        fn any_bytes_parse_as_a_key_cursor_only_if_canonical(b in proptest::collection::vec(any::<u8>(), 0..60)) {
+            if let Some(k) = KeyCursor::from_bytes(&b) {
+                prop_assert_eq!(k.to_bytes(), b);
             }
         }
 

@@ -391,6 +391,91 @@ fn lease_ids_are_distinct() {
     assert!(!ids.contains(&LeaseId([0; 16])));
 }
 
+fn mark(n: u64) -> Mark {
+    Mark {
+        served: n,
+        position: Position::Field {
+            present: true,
+            key: n,
+            addr: tantivy::DocAddress::new(0, n as u32),
+        },
+        collapse: n % 2 == 1,
+    }
+}
+
+/// A key's cursor's steps: each kept under its own id in its lease,
+/// read back only by the lease's client, and only while the lease is.
+#[test]
+fn steps_are_kept_in_their_lease_for_its_client_only() {
+    let (index, _) = index_with(10, 1);
+    let index = Arc::new(index);
+    let new = || Arc::new(lease(&index, "", Sort::Relevance));
+    let t0 = Instant::now();
+    let ms = |n: u64| t0 + Duration::from_millis(n);
+    let leases = tiny(150, 10, 10);
+    let (id, first) = leases.insert_remembering_at(new(), 1, mark(1), t0);
+    let second = leases.remember_at(&id, 1, mark(2), ms(10)).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(leases.recall_at(&id, &first, 1, ms(20)).unwrap().1, mark(1));
+    assert_eq!(
+        leases.recall_at(&id, &second, 1, ms(20)).unwrap().1,
+        mark(2)
+    );
+    // Another client, an unknown step or lease, read as expired, and
+    // remembering in another client's lease is refused.
+    let expired = |r: Result<(Arc<Lease>, Mark)>| matches!(r, Err(Error::LeaseExpired));
+    assert!(expired(leases.recall_at(&id, &first, 2, ms(30))));
+    assert!(expired(leases.recall_at(&id, &StepId([0; 16]), 1, ms(30))));
+    assert!(expired(leases.recall_at(
+        &LeaseId([0; 16]),
+        &first,
+        1,
+        ms(30)
+    )));
+    assert!(matches!(
+        leases.remember_at(&id, 2, mark(3), ms(30)),
+        Err(Error::LeaseExpired)
+    ));
+    // A step from another lease of the same client isn't this one's.
+    let (other, foreign) = leases.insert_remembering_at(new(), 1, mark(4), ms(30));
+    assert!(expired(leases.recall_at(&id, &foreign, 1, ms(40))));
+    assert!(expired(leases.recall_at(&other, &first, 1, ms(40))));
+    // Recalling refreshes the lease; its steps go with it.
+    leases.recall_at(&id, &first, 1, ms(170)).unwrap();
+    assert!(expired(leases.recall_at(&id, &first, 1, ms(320))));
+    assert!(expired(leases.recall_at(&id, &second, 1, ms(320))));
+    assert!(matches!(
+        leases.remember_at(&id, 1, mark(5), ms(320)),
+        Err(Error::LeaseExpired)
+    ));
+}
+
+/// A lease keeps its newest [`STEPS_PER_LEASE`] steps: past it the
+/// oldest goes, and a step is about 64 bytes.
+#[test]
+fn a_lease_keeps_its_newest_steps() {
+    let (index, _) = index_with(10, 1);
+    let leases = Leases::default();
+    let (id, first) = leases.insert_remembering(
+        Arc::new(lease(&Arc::new(index), "", Sort::Relevance)),
+        1,
+        mark(0),
+    );
+    let steps: Vec<StepId> = (1..=STEPS_PER_LEASE as u64)
+        .map(|n| leases.remember(&id, 1, mark(n)).unwrap())
+        .collect();
+    assert!(matches!(
+        leases.recall(&id, &first, 1),
+        Err(Error::LeaseExpired)
+    ));
+    for (n, step) in steps.iter().enumerate() {
+        assert_eq!(leases.recall(&id, step, 1).unwrap().1, mark(n as u64 + 1));
+    }
+    let distinct: HashSet<StepId> = steps.iter().copied().collect();
+    assert_eq!(distinct.len(), STEPS_PER_LEASE);
+    assert!(std::mem::size_of::<(StepId, Mark)>() <= 64);
+}
+
 #[derive(Debug, Clone)]
 enum Op {
     Page(usize),

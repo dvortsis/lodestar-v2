@@ -17,9 +17,9 @@ use lodestar_search::natural::{NaturalError, natural};
 use lodestar_search::query::TagKey;
 use lodestar_search::recovery::{self, RECOVERY_BUDGET};
 use lodestar_search::{
-    CancelToken, Cursor, EXPLAIN_MAX, Error as SearchError, Explanation, Lease, Node, ParseError,
-    RebuildProgress, SearchSpec, Sort, Start, Unavailable, Units, WEIGHTS, collapse, parse,
-    parse_with,
+    CancelToken, Cursor, EXPLAIN_MAX, Error as SearchError, Explanation, KeyCursor, Lease, Mark,
+    Node, ParseError, RebuildProgress, SearchSpec, Sort, Start, Unavailable, Units, WEIGHTS,
+    collapse, parse, parse_with,
 };
 use lodestar_store::{Enriched, RollupBy, Store};
 use rand::RngExt;
@@ -875,15 +875,19 @@ async fn run_search(
     let shown = base.query();
     let mut notices = base.notices;
     let fingerprint = fingerprint(&shown, visibility, sort);
-    let cursor = p
+    let opened = p
         .cursor
         .as_deref()
-        .map(|c| open_cursor(c, &fingerprint))
+        .map(|c| open_cursor(c, &fingerprint, visibility.public))
         .transpose()?;
     // A collapsed cursor continues only a collapsed request. (An
     // ungrouped one may continue `collapse=group` when group data wasn't
-    // ready in its lease: checked against the lease below.)
-    if cursor.is_some_and(|c| c.collapse && !collapse) {
+    // ready in its lease: checked against the lease below, which is
+    // where a key's cursor says which it is.)
+    if let Some(Opened::Full(c)) = opened
+        && c.collapse
+        && !collapse
+    {
         return Err(cursor_kind(true));
     }
     let exact = p.exact.unwrap_or(false);
@@ -906,16 +910,35 @@ async fn run_search(
         // A first page comes from the result cache (§8) unless it's
         // explained, which bypasses it.
         let mut cached = None;
-        let (lease, start, mut served, id) = match cursor {
-            Some(c) => {
+        // The cursor in full: a key's is read from its lease.
+        let cursor = match opened {
+            Some(Opened::Full(c)) => {
                 let lease = search
                     .leases()
                     .get(&c.lease, client)
                     .map_err(search_error)?;
+                Some((lease, c))
+            }
+            Some(Opened::Key(k)) => {
+                let (lease, mark) = search
+                    .leases()
+                    .recall(&k.lease, &k.step, client)
+                    .map_err(search_error)?;
+                Some((lease.clone(), k.with(mark, lease.sort())))
+            }
+            None => None,
+        };
+        let (lease, start, mut served, id) = match &cursor {
+            Some((lease, c)) => {
                 if !lease.fits(&c.position) {
                     return Err(bad_cursor());
                 }
-                (lease, Start::After(c.position), c.served, Some(c.lease))
+                (
+                    lease.clone(),
+                    Start::After(c.position),
+                    c.served,
+                    Some(c.lease),
+                )
             }
             // The result cache keeps ungrouped first pages only.
             None if offset == 0 && !explain && !collapse => {
@@ -958,7 +981,7 @@ async fn run_search(
         // when the cursor was made, so it is always asked for and found
         // again here: only an ungrouped cursor sent with collapse=group
         // can differ. (Either way, the message names the cursor's kind.)
-        if let Some(c) = cursor.filter(|c| c.collapse != collapsed) {
+        if let Some((_, c)) = cursor.as_ref().filter(|(_, c)| c.collapse != collapsed) {
             return Err(cursor_kind(c.collapse));
         }
         // A collapsed search counts torrents and groups together, under
@@ -1026,17 +1049,50 @@ async fn run_search(
             }
         }
         // A lease is kept only when there's a next page to read from it.
-        let next_cursor = page.next.map(|position| {
-            let lease_id = id.unwrap_or_else(|| search.leases().insert(lease.clone(), client));
-            seal_cursor(&Cursor {
-                lease: lease_id,
-                fingerprint,
-                sort: lease.sort(),
-                served: served + page.hits.len() as u64,
-                position,
-                collapse: collapsed,
+        // A key's cursor holds only what its view allows: where the page
+        // starts stays in the lease, under a step its cursor names.
+        let next_cursor = page
+            .next
+            .map(|position| {
+                let mark = Mark {
+                    served: served + page.hits.len() as u64,
+                    position,
+                    collapse: collapsed,
+                };
+                if visibility.public {
+                    // A lease evicted since this page was read (its
+                    // client's cap) fails the page with `cursor_expired`,
+                    // where a session's would get a cursor that expires
+                    // on use: rare, and the key starts again either way.
+                    let leases = search.leases();
+                    let (lease_id, step) = match id {
+                        Some(lease_id) => (lease_id, leases.remember(&lease_id, client, mark)?),
+                        None => leases.insert_remembering(lease.clone(), client, mark),
+                    };
+                    return Ok(seal(
+                        &KeyCursor {
+                            lease: lease_id,
+                            fingerprint,
+                            step,
+                        }
+                        .to_bytes(),
+                    ));
+                }
+                let lease_id = id.unwrap_or_else(|| search.leases().insert(lease.clone(), client));
+                Ok(seal(
+                    &Cursor {
+                        lease: lease_id,
+                        fingerprint,
+                        sort: lease.sort(),
+                        served: mark.served,
+                        position,
+                        collapse: collapsed,
+                    }
+                    .to_bytes(),
+                ))
             })
-        });
+            .transpose()
+            .map_err(search_error)?;
         // Each hit's matched files (§8), for the whole page at once from
         // the lease's index, within the search's budget (SEARCH-05), before
         // the store is locked.
@@ -1918,16 +1974,26 @@ fn cursor_mac(body: &[u8]) -> Hmac<Sha256> {
 
 /// `epoch ‖ cursor ‖ tag`, in lowercase hex: URL-safe, at most 162
 /// characters.
-fn seal_cursor(c: &Cursor) -> String {
+fn seal(cursor: &[u8]) -> String {
     let mut body = cursor_keys().epoch.to_vec();
-    body.extend(c.to_bytes());
+    body.extend_from_slice(cursor);
     let tag = cursor_mac(&body).finalize().into_bytes();
     body.extend_from_slice(&tag[..TAG]);
     body.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Checks a cursor's form, epoch, tag and search, in that order.
-pub(crate) fn open_cursor(text: &str, fingerprint: &[u8; 8]) -> ApiResult<Cursor> {
+/// An opened cursor: a session's in full, or a key's, whose position
+/// its lease keeps.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Opened {
+    Full(Cursor),
+    Key(KeyCursor),
+}
+
+/// Checks a cursor's form, epoch, tag, its kind for the view (`public`:
+/// an API key's, which reads only a [`KeyCursor`]; anyone else's only a
+/// full [`Cursor`]) and its search, in that order.
+pub(crate) fn open_cursor(text: &str, fingerprint: &[u8; 8], public: bool) -> ApiResult<Opened> {
     if text.len() > MAX_CURSOR || !text.len().is_multiple_of(2) {
         return Err(bad_cursor());
     }
@@ -1935,7 +2001,7 @@ pub(crate) fn open_cursor(text: &str, fingerprint: &[u8; 8]) -> ApiResult<Cursor
         .step_by(2)
         .map(|i| {
             let pair = text.get(i..i + 2)?;
-            // Lowercase only, as `seal_cursor` writes it.
+            // Lowercase only, as `seal` writes it.
             if !pair
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -1955,8 +2021,15 @@ pub(crate) fn open_cursor(text: &str, fingerprint: &[u8; 8]) -> ApiResult<Cursor
     cursor_mac(body)
         .verify_truncated_left(tag)
         .map_err(|_| bad_cursor())?;
-    let cursor = Cursor::from_bytes(&body[4..]).ok_or_else(bad_cursor)?;
-    if cursor.fingerprint != *fingerprint {
+    let body = &body[4..];
+    let (cursor, made_for) = if public {
+        let k = KeyCursor::from_bytes(body).ok_or_else(bad_cursor)?;
+        (Opened::Key(k), k.fingerprint)
+    } else {
+        let c = Cursor::from_bytes(body).ok_or_else(bad_cursor)?;
+        (Opened::Full(c), c.fingerprint)
+    };
+    if made_for != *fingerprint {
         return Err(ApiError::bad_request(
             "bad_cursor",
             "That cursor belongs to another search: send the same q, sort and hidden with it. \
@@ -2072,6 +2145,48 @@ fn stop_fields(lease: &Lease) -> (bool, Option<u64>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each view opens only its own form of cursor, even under a valid
+    /// seal and the right fingerprint: a key only a [`KeyCursor`], anyone
+    /// else only a full [`Cursor`].
+    #[test]
+    fn each_view_opens_only_its_own_form_of_cursor() {
+        let fingerprint = [4; 8];
+        let full = Cursor {
+            lease: lodestar_search::LeaseId([1; 16]),
+            fingerprint,
+            sort: Sort::Relevance,
+            served: 1,
+            position: lodestar_search::Position::Window {
+                start: None,
+                last: None,
+            },
+            collapse: false,
+        };
+        let key = KeyCursor {
+            lease: lodestar_search::LeaseId([1; 16]),
+            fingerprint,
+            step: lodestar_search::StepId([2; 16]),
+        };
+        let (full, key) = (seal(&full.to_bytes()), seal(&key.to_bytes()));
+        assert!(matches!(
+            open_cursor(&full, &fingerprint, false),
+            Ok(Opened::Full(_))
+        ));
+        assert!(matches!(
+            open_cursor(&key, &fingerprint, true),
+            Ok(Opened::Key(_))
+        ));
+        for (text, public) in [(&full, true), (&key, false)] {
+            let e = open_cursor(text, &fingerprint, public).unwrap_err();
+            assert_eq!(e.code(), "bad_cursor", "public: {public}");
+        }
+        // And another search's is refused in either form.
+        for (text, public) in [(&full, false), (&key, true)] {
+            let e = open_cursor(text, &[5; 8], public).unwrap_err();
+            assert_eq!(e.code(), "bad_cursor", "public: {public}");
+        }
+    }
 
     /// The slot is the blocking search's: a request that goes away
     /// cancels it, but the slot frees only once the search returns.
