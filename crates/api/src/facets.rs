@@ -352,8 +352,8 @@ fn response(
                 value: v.value.clone(),
             })
             .collect();
-        // A key's `source` facet counts public sources only
-        // (`FacetParams::sources`): nothing withheld is added for it.
+        // A key's source facet counts public sources only
+        // (`FacetParams::sources`).
         let withheld: u64 = if viewer == Viewer::Public {
             0
         } else {
@@ -517,9 +517,8 @@ mod tests {
             0.0,
         );
         assert_eq!(listed(&r, "source"), ["dht", "nyaa"]);
-        // A key's counts come from the index with its public sources
-        // only (`FacetParams::sources`): nothing withheld is added to
-        // `other` here.
+        // A key's source facet counts public sources only
+        // (`FacetParams::sources`).
         assert_eq!(r.facets["source"].distinct, 6);
         assert_eq!(r.facets["source"].other, 2);
         let text = serde_json::to_string(&r).unwrap();

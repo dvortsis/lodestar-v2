@@ -10,15 +10,15 @@ Refines `docs/decisions/2026-12-14-X-apisec01-fix.md` (#1485): a Search API key'
 
 ## The key's view (`crates/api/src/search.rs`, `crates/search/src/compile.rs`, `index.rs`)
 - **A key's visibility clauses are `hidden:no`, `private:no`, `private_source:no`, no `flag:remote_unverified`, `verified:yes,imported` and `-type:adult`.** This is Torznab's view of a key (`docs/decisions/2026-11-11-TZ-0.md`): imports are shown again, and a remote worker's unhashed find still isn't. They're visibility clauses, so no facet strips them, and hits, totals, facets and counts are exact under them.
-- **The term is trusted only once `verified` is complete in the snapshot searched** (`Cx::remote_terms`, decided like the bucket terms' `@buckets`, and part of the compiled query's cache key as `@remote`). Until then `flag:remote_unverified` also matches every `verified:imported` document. A key's negation of it then leaves out every import, which is exactly #1485's view, and imports return once the snapshot has the walk complete. A lease taken mid-walk keeps the closed view for its later pages.
+- **The term is trusted only where the index records `verified` at generation 4 or later (`doc::REMOTE_TERM_GENERATION`) and the field is complete in the snapshot searched** (`SearchIndex::remote_terms_ready`, `Cx::remote_terms`, decided like the bucket terms' `@buckets`, and part of the compiled query's cache key as `@remote`). An older index serving read-only during a rebuild reports the generation it recorded, never reconciled, so it never trusts the term. Otherwise `flag:remote_unverified` also matches every `verified:imported` document, and a key's negation of it leaves out every import; imports return once the snapshot has the walk complete. Documents the walk hasn't reached carry what the older generation wrote (below). A lease taken mid-walk keeps the closed view for its later pages.
 - **What a key sees is exact once the index is fully populated, and served rows are always checked on the stored row** (runner's call, 2026-12-15). On an upgraded install, until the walk completes, a document the walk hasn't reached carries what the older generation wrote. `withheld_from_key` stays as the second guard: a row with any privacy bit (`REMOTE_UNVERIFIED` is one), filter-hidden, Adult by its stored class, or unverified, is never served, whatever the index says.
 - **`sig:` by info hash resolves within the key's view.** `visibility_clause` now also recognises `private:no`, `private_source:no` and no `flag:remote_unverified`, so the reference torrent must pass the key's clauses (`SamePayload.visible`). A withheld torrent's hash answers like an unknown one: nothing. The `key_sig_reference` refusal is gone, and the 400 descriptions of `GET /search` and `GET /facets` no longer name it. *Why:* #1485 refused it only because the index resolved the reference under the session's clauses. A session writing the same clauses itself asks for the same thing, so its reference is held to them too.
 - **`withheld_from_key` shows imports.** It refuses anything a key's view leaves out, which no longer includes `verified:imported`.
 
 ## Ids, scores, explain and the source facet (runner's rulings, 2026-12-15)
-- **A key's hits carry no `id` or `score`, and a key's detail no `id`.** `SearchHit.id`, `SearchHit.score` and `TorrentDetail.id` become optional: present, never null, for a session; left out for a key. *Why:* a key's view bounds what it can read about the index, and both are index-wide. `score` is left out rather than 0, so no integration sorts on a constant. The order of a key's results stays as ranked. A key's paging cursor is covered by a follow-up slice.
+- **A key's hits carry no `id` or `score`, and a key's detail no `id`.** `SearchHit.id`, `SearchHit.score` and `TorrentDetail.id` become optional: present, never null, for a session; left out for a key. *Why:* a key's view bounds what it can read about the index. `score` is left out rather than 0, so no integration sorts on a constant. The order of a key's results stays as ranked. A key's paging cursor is covered by a follow-up slice.
 - **`explain` is refused for a key** (`400 key_explain`, one fixed answer, checked before any other `explain` rule). `GET /search`'s 400 description names it.
-- **A key's `source` facet counts its public sources only** (`FacetParams::sources`, the same public list `key_source` uses, `search::public_sources`). Any other source is neither listed nor counted in `other` or `distinct`, and nothing withheld is added to `other` for a key. The session's counts are unchanged. The list is part of the facet cache's key, which prints the parameters.
+- **A key's `source` facet counts its public sources only** (`FacetParams::sources`, the same public list `key_source` uses, `search::public_sources`). Any other source is neither listed nor counted in `other` or `distinct`: a key's source facet counts public sources only. The session's counts are unchanged. The list is part of the facet cache's key, which prints the parameters.
 - **A key's negated `source:` stays within its view** and needs no change: `-source:<public id>` runs under the key's visibility clauses like any query. A negated id that isn't public gets the same `key_source` refusal as a positive one.
 - **Runner grants** beyond the brief's owns: `crates/api/src/torrents.rs`, `crates/api/src/dto/search.rs`, `crates/api/src/dto/torrents.rs`, `crates/api/src/facets.rs`, `crates/api/tests/{search_keys,openapi,provenance}.rs`, and the regenerated `openapi.json` and `schema.d.ts`. `npm run check` and `vitest` pass on the optional fields with no web change.
 
@@ -31,13 +31,14 @@ Refines `docs/decisions/2026-12-14-X-apisec01-fix.md` (#1485): a Search API key'
 - A key's `source` facet counts public sources only.
 
 ## Tests
-- `crates/search/src/index.rs` `the_remote_term_fails_closed_until_the_snapshot_has_it_complete`: the term is written for the remote row only; before and during the walk a key-shaped query leaves out the import and the remote row; once the walk is done the import is back; a snapshot from before completion stays closed and is cached apart.
+- `crates/search/src/index.rs` `the_remote_term_fails_closed_until_the_snapshot_has_it_complete`: the term is written for the remote row only; complete at an older generation, before and during the walk a key-shaped query leaves out the import and the remote row; once the walk is done the import is back; a snapshot from before completion stays closed and is cached apart.
 - `crates/api/tests/search_keys.rs`:
   - `a_key_sees_imports`: hits, totals, the Verified facet, detail and files.
   - `a_keys_sig_reference_resolves_within_its_view` replaces `a_key_cannot_probe_by_info_hash`: a withheld hash answers like an unknown one, and a visible one finds only the visible torrents sharing its payload.
   - `a_key_counts_no_remote_unverified_row` gains `verified:imported` and `sig:` probes.
   - The library gains an import, and the other tests now expect it to be shown.
   - `a_key_gets_no_ids_scores_or_explain`: hits and detail without `id`, hits without `score`, one `key_explain` answer whatever else is asked; the session keeps all three.
+- `crates/search/src/index.rs` `a_read_only_index_from_before_the_remote_term_fails_closed`: a read-only index recording an older `verified` generation reads `Ready`, yet a key-shaped query leaves out the import there.
 - `crates/search/src/facets/tests.rs` `a_source_allow_list_bounds_every_source_count`.
 - `crates/api/tests/provenance.rs`:
   - `a_key_sees_an_import` replaces `a_key_never_sees_an_import`, and checks that the remote worker's find stays out.
@@ -47,6 +48,7 @@ Refines `docs/decisions/2026-12-14-X-apisec01-fix.md` (#1485): a Search API key'
 - **Mutations**, each failing a named test:
   - no term written;
   - the fallback off;
+  - the recorded-generation check dropped;
   - the key's flag clause dropped;
   - the `visibility_clause` flags dropped;
   - `withheld_from_key`'s privacy check dropped;

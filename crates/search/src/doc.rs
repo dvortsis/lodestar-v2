@@ -134,11 +134,17 @@ impl DocProvenance {
 
 /// The `flag` term a document carries while its row has
 /// [`flags::REMOTE_UNVERIFIED`]: written from `verified` generation 4, and
-/// trusted only once that generation is complete in the snapshot searched
+/// trusted only where the index records that generation or a later one,
+/// complete in the snapshot searched
 /// (until then `flag:remote_unverified` also matches every import; see
 /// `compile`). It isn't one of [`flag_names`], so the API's `flags` and
 /// the filter matcher don't change.
 pub const REMOTE_UNVERIFIED_TERM: &str = "remote_unverified";
+
+/// The first `verified` generation that writes [`REMOTE_UNVERIFIED_TERM`].
+/// An index whose recorded `verified` generation is older (a read-only
+/// one serving during a rebuild, say) never trusts the term.
+pub const REMOTE_TERM_GENERATION: u32 = 4;
 
 /// Whether a stored torrent's metadata is verified, from its row and,
 /// when the indexer has read it, its import record's verification

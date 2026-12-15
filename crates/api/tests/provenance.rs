@@ -776,10 +776,8 @@ async fn a_key_sees_an_import() {
     assert_eq!(s["total"], 1, "{s}");
 }
 
-/// A key's `source` facet counts its public sources only: a source
-/// whose results aren't public is neither listed nor counted in `other`
-/// or `distinct`, though it found a torrent the key sees. The session
-/// counts every source.
+/// A key's source facet counts only public sources; a session counts
+/// every source.
 #[tokio::test]
 async fn a_keys_source_facet_counts_public_sources() {
     let f = fixture_with(true, true);
