@@ -72,6 +72,10 @@ jobs:
       # The import pilot's size figures (X-index-bytes-1m); stdlib only and
       # instant, so here, where every PR runs, rather than behind a filter.
       - run: python3 -m unittest discover -s docs/operations/imports/pilots/smoke -p 'test_*.py'
+      # The Linux unit's address families, as the owner set them (§2.113,
+      # X-systemd-netlink); stdlib and instant, so it catches any slice's edit.
+      - name: systemd unit families
+        run: python3 -I -m unittest discover -s packaging/systemd -p 'test_*.py' -v
       # Reads ci.yml, web.yml and e2e.yml, so it runs on every pull request, not
       # behind the rust filter: a PR that changes only web.yml or e2e.yml still
       # checks them (X-workflow-tests-filter).

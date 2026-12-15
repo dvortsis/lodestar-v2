@@ -130,7 +130,7 @@ You have three routes:
 | Route | Where it fits | What peers see |
 |---|---|---|
 | **A. A VPN container, such as gluetun (recommended on Docker and Unraid)** | Docker and Unraid | The VPN's address. Companions and name lookups can share the same VPN. |
-| **B. A system-wide VPN (recommended on Windows)** | Windows, Lodestar run by hand on Linux, or a container on host networking | The VPN's address, for crawl traffic. |
+| **B. A system-wide VPN (recommended on Windows)** | Windows, Linux 5.7 or later (the Linux service or Lodestar run by hand), or a container on host networking | The VPN's address, for crawl traffic. |
 | C. No VPN | Anywhere | Your home IP address. |
 
 Each route below has its steps, a leak check and what Lodestar shows when the VPN drops. A *leak* is traffic that leaves outside the VPN, with your home IP address.
@@ -431,7 +431,15 @@ Unraid's built-in WireGuard is a system-wide VPN. It also offers a mode that giv
 Lodestar can limit crawling to one interface on Windows and on Linux 5.7 or later. On other systems, such as macOS, it holds crawling stopped instead.
 
 > [!IMPORTANT]
-> **Lodestar's Linux service can't use VPN interface yet.** It shows the interface as missing, and crawling stays stopped. On Linux, use route A, or a system-wide VPN without **VPN interface**. Without it, only the VPN's own kill switch keeps crawling on the VPN, so turn that on in the VPN app. Lodestar run by hand (`lodestar serve`) can use **VPN interface**.
+> **Lodestar's Linux service can use VPN interface on Linux 5.7 or later.** It needs the service file from the same download. An older `lodestar.service` doesn't let Lodestar read the network interfaces. Lodestar then shows the interface as missing, and crawling stays stopped. To fix that, run these in the folder of the new download ([section 4.5](04-install-on-windows-and-linux.md#45-install-on-linux)):
+>
+> ```bash
+> sudo install -m 0644 lodestar.service /etc/systemd/system/lodestar.service
+> sudo systemctl daemon-reload
+> sudo systemctl restart lodestar
+> ```
+>
+> If you changed your copy of the service file, put those changes in `sudo systemctl edit lodestar` instead, because the new file replaces it. Without **VPN interface**, only the VPN's own kill switch keeps crawling on the VPN. Turn that on in the VPN app, or use route A.
 
 #### On Windows, check weak-host send and forwarding first (newer than v0.5.1)
 <!-- index: weak-host send; IP forwarding (Windows); Internet Connection Sharing; Get-NetIPInterface -->
