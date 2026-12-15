@@ -839,8 +839,8 @@ pub const CREDENTIALS_SAVED: &str = "credentials_saved";
 /// covers both: it always needs the password, checked before anything is
 /// written. A refusal to turn it on (the consent gate's `400
 /// invalid_setting` in this version) leaves the values stored and says
-/// so with `"reason": "credentials_saved"`; any other refusal changed
-/// nothing.
+/// so with `"reason": "credentials_saved"` when a value was stored; any
+/// other refusal changed nothing.
 #[utoipa::path(
     operation_id = "patchSourceCredentials",
     patch,
@@ -883,7 +883,9 @@ pub(crate) async fn patch_source_credentials(
     };
     match ops.patch_source(id, on, confirmed).await {
         Ok(source) => Ok(Json(source)),
-        Err(e) => Err(ApiError::from(e).reason(CREDENTIALS_SAVED)),
+        // Only a refusal after a value was stored says so.
+        Err(e) if stores => Err(ApiError::from(e).reason(CREDENTIALS_SAVED)),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -933,9 +935,10 @@ fn credential_changes(body: Value) -> ApiResult<CredentialBody> {
         Some(Value::String(p)) => Some(p),
         Some(_) => return Err(shape()),
     };
-    // Only `true`: a source is turned off with `PATCH /sources/{id}`.
+    // Only `true` turns it on (`null` is the same as leaving it out); a
+    // source is turned off with `PATCH /sources/{id}`.
     let enable = match top.remove("enabled") {
-        None => false,
+        None | Some(Value::Null) => false,
         Some(Value::Bool(true)) => true,
         Some(_) => return Err(shape()),
     };
@@ -1193,7 +1196,6 @@ mod tests {
             // Only `true` turns a source on here; off is `PATCH /sources/{id}`.
             json!({ "credentials": {}, "enabled": false }),
             json!({ "credentials": {}, "enabled": "true" }),
-            json!({ "credentials": {}, "enabled": null }),
         ] {
             let e = credential_changes(body).unwrap_err();
             assert_eq!(e.code(), "invalid_credentials");
@@ -1218,6 +1220,8 @@ mod tests {
         .unwrap();
         assert!(on.enable);
         assert_eq!(on.password.as_deref(), Some("pw"));
+        let off = credential_changes(json!({ "credentials": {}, "enabled": null })).unwrap();
+        assert!(!off.enable);
         // Debug never prints a password or a value.
         let p: SourcePatch = serde_json::from_value(json!({ "password": "hunter2" })).unwrap();
         assert!(!format!("{p:?}").contains("hunter2"));

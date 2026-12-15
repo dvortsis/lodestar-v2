@@ -341,8 +341,9 @@ describe('account sources (SRC-15c)', () => {
 		expect(problem.textContent).not.toContain(KEY);
 		expect((screen.getByTestId('credential-api_key') as HTMLInputElement).value).toBe('');
 		expect(writes()).toHaveLength(1);
-		// Nothing was stored, so nothing says it was.
+		// Nothing was stored, so nothing says it was, and the refusal says nothing changed.
 		expect(screen.getByRole('dialog').textContent).not.toContain('Your details were saved.');
+		expect(problem.textContent).toContain('Nothing was changed');
 	});
 
 	it('stores and turns on in one request, and takes the reply as the row', async () => {

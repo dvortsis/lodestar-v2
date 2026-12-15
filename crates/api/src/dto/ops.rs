@@ -874,9 +874,10 @@ pub struct CredentialsPatch {
     pub password: Option<String>,
     /// `true` turns the source on after storing, as `PATCH /sources/{id}`
     /// with `"enabled": true` would, under this request's one password
-    /// check. Only `true` is accepted.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schema(value_type = Option<bool>)]
+    /// check. Only `true` turns it on; `false` is refused (turn a source
+    /// off with `PATCH /sources/{id}`).
+    #[serde(default)]
+    #[schema(value_type = bool, required = false)]
     pub enabled: Option<bool>,
 }
 

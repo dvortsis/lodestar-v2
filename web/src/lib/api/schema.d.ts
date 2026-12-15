@@ -2262,8 +2262,8 @@ export interface paths {
          *     covers both: it always needs the password, checked before anything is
          *     written. A refusal to turn it on (the consent gate's `400
          *     invalid_setting` in this version) leaves the values stored and says
-         *     so with `"reason": "credentials_saved"`; any other refusal changed
-         *     nothing.
+         *     so with `"reason": "credentials_saved"` when a value was stored; any
+         *     other refusal changed nothing.
          */
         patch: operations["patchSourceCredentials"];
         trace?: never;
@@ -4873,9 +4873,10 @@ export interface components {
             /**
              * @description `true` turns the source on after storing, as `PATCH /sources/{id}`
              *     with `"enabled": true` would, under this request's one password
-             *     check. Only `true` is accepted.
+             *     check. Only `true` turns it on; `false` is refused (turn a source
+             *     off with `PATCH /sources/{id}`).
              */
-            enabled?: boolean | null;
+            enabled?: boolean;
             /**
              * @description The admin password, when the change stores a value or turns the
              *     source on.

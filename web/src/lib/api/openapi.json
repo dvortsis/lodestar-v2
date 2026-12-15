@@ -8111,7 +8111,7 @@
           "crawler"
         ],
         "summary": "Stores or removes a source's credentials: each name maps to a value\n(stored, sealed with the install's key) or `null` (removed). A value\nis stored only under a name the source's `credential_spec` lists, or\none of the two SOCKS5 names; any name can be removed. Values are never\nreturned: the response lists the names stored. Storing a value needs\nthe admin `\"password\"` (`428 confirm_required`, `401` when it's\nwrong); removing one doesn't. Removing what an enabled `account`\nsource needs disables it. `400 invalid_credentials`\nnames the rule a change broke, never a name or a value.",
-        "description": "`\"enabled\": true` then turns the source on, as `PATCH /sources/{id}`\nwith `\"enabled\": true` and the password would, so one password check\ncovers both: it always needs the password, checked before anything is\nwritten. A refusal to turn it on (the consent gate's `400\ninvalid_setting` in this version) leaves the values stored and says\nso with `\"reason\": \"credentials_saved\"`; any other refusal changed\nnothing.",
+        "description": "`\"enabled\": true` then turns the source on, as `PATCH /sources/{id}`\nwith `\"enabled\": true` and the password would, so one password check\ncovers both: it always needs the password, checked before anything is\nwritten. A refusal to turn it on (the consent gate's `400\ninvalid_setting` in this version) leaves the values stored and says\nso with `\"reason\": \"credentials_saved\"` when a value was stored; any\nother refusal changed nothing.",
         "operationId": "patchSourceCredentials",
         "parameters": [
           {
@@ -15100,11 +15100,8 @@
             }
           },
           "enabled": {
-            "type": [
-              "boolean",
-              "null"
-            ],
-            "description": "`true` turns the source on after storing, as `PATCH /sources/{id}`\nwith `\"enabled\": true` would, under this request's one password\ncheck. Only `true` is accepted."
+            "type": "boolean",
+            "description": "`true` turns the source on after storing, as `PATCH /sources/{id}`\nwith `\"enabled\": true` would, under this request's one password\ncheck. Only `true` turns it on; `false` is refused (turn a source\noff with `PATCH /sources/{id}`)."
           },
           "password": {
             "type": [

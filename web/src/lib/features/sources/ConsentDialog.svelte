@@ -131,18 +131,18 @@
 			open = false;
 		} catch (err) {
 			// The server stored the values, then refused to turn the source on.
-			if (storing && err instanceof ApiError && err.reason === 'credentials_saved') {
-				saved = true;
-				onsaved?.();
-			}
+			saved = storing && err instanceof ApiError && err.reason === 'credentials_saved';
 			// After a save the refusal is about turning on; "Nothing was changed" would contradict it.
+			// Without an answer (the network), whether the values were stored isn't known.
+			const answered = err instanceof ApiError && err.status !== 0;
 			const r = enableRefusal(err);
-			problem = r.text.replace(/ Nothing was changed\.$/, '');
+			problem =
+				saved || (storing && !answered) ? r.text.replace(/ Nothing was changed\.$/, '') : r.text;
 			if (r.password) password = '';
 			if (r.stale) {
 				stale = true;
 				onstale();
-			}
+			} else if (saved) onsaved?.();
 		} finally {
 			creds = {};
 			busy = false;

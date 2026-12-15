@@ -1397,7 +1397,12 @@ async fn source_consent_names_each_class() {
             "{plugin}"
         );
     }
-    assert_eq!(f.ops.source_consent(63).await.unwrap(), None);
+    // The same answer as the full list, for every id.
+    let all = f.ops.sources().await.unwrap();
+    for id in 0..=u8::MAX {
+        let want = all.iter().find(|s| s.id == id).map(|s| s.consent);
+        assert_eq!(f.ops.source_consent(id).await.unwrap(), want, "id {id}");
+    }
     f.pipeline.shutdown().await.unwrap();
 }
 

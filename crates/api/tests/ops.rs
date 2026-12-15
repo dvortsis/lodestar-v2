@@ -1093,11 +1093,31 @@ async fn a_refused_enable_after_the_store_says_so() {
         (e["error"]["code"].clone(), e["error"]["reason"].clone()),
         (json!("consent_required"), json!("credentials_saved"))
     );
-    let s = &f.ops.sources.lock().unwrap()[1];
-    assert_eq!(
-        (s.credentials.as_slice(), s.enabled),
-        (&["api_key".to_string()][..], false)
-    );
+    {
+        let s = &f.ops.sources.lock().unwrap()[1];
+        assert_eq!(
+            (s.credentials.as_slice(), s.enabled),
+            (&["api_key".to_string()][..], false)
+        );
+    }
+    // Nothing stored (an enable alone, or a removal): no such reason.
+    for body in [
+        r#"{"credentials":{},"enabled":true,"password":"correct horse battery"}"#,
+        r#"{"credentials":{"api_key":null},"enabled":true,"password":"correct horse battery"}"#,
+    ] {
+        let (status, resp) = send(
+            &f,
+            req("PATCH", "/api/v1/sources/1/credentials", c, Some(body)),
+        )
+        .await;
+        assert_eq!(status, 409, "{resp}");
+        let e: Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(
+            (e["error"]["code"].clone(), e["error"]["reason"].clone()),
+            (json!("consent_required"), Value::Null),
+            "{body}"
+        );
+    }
 }
 
 /// An `account` source's settings, and storing any source's credential,
