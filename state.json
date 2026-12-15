@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-15T10:22:50Z",
+  "updated_at": "2026-12-15T11:53:08Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-15T10:22:50Z",
+    "updated": "2026-12-15T11:53:08Z",
     "items": [
       {
         "slot": 1,
@@ -11960,11 +11960,11 @@
       },
       {
         "slot": 4,
-        "slice": "X-nightly-off-v1",
+        "slice": "X-search-key-view",
         "role": "build",
-        "agent": "session_01MMjhnAeFL4ATM4U2bhAHCL",
-        "doing": "final checks before the PR",
-        "since": "2026-12-15T08:47:18Z"
+        "agent": "session_01MMjhnB5UspRzQtDjQG3EXw",
+        "doing": "Step 0: planning the key view in the search index",
+        "since": "2026-12-15T11:53:08Z"
       }
     ]
   },
