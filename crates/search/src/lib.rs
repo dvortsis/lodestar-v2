@@ -50,7 +50,7 @@ pub use cache::{
 pub use cancel::{CancelOnDrop, CancelToken};
 pub use collapse::{CollapsedPage, Row, Unavailable};
 pub use count::{EXACT_UP_TO, Total};
-pub use cursor::{Cursor, LeaseId, Position};
+pub use cursor::{Cursor, KeyCursor, LeaseId, Mark, Position, StepId};
 pub use disk::{DiskStats, space_by_field_at};
 pub use doc::{
     DocEnrichment, DocProvenance, REMOTE_UNVERIFIED_TERM, TRIGRAM_PREFIX_BYTES, TitleIdentityParts,

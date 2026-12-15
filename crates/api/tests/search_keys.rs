@@ -864,3 +864,328 @@ async fn a_key_gets_no_ids_scores_or_explain() {
         assert!(r.body["id"].is_i64(), "{path}: {}", r.body);
     }
 }
+
+/// [`withheld_library`] with more visible torrents, to page through.
+fn paging_library() -> Vec<T> {
+    let mut ts = withheld_library();
+    for name in [
+        "Visible Paged Thing Alpha.txt",
+        "Visible Paged Thing Beta Thing.txt",
+        "Visible Paged Thing Gamma.txt",
+        "Visible Paged Thing Delta Thing Thing.txt",
+        "Visible Paged Thing Epsilon.txt",
+    ] {
+        ts.push(t(name));
+    }
+    ts
+}
+
+/// The names of a search's hits, in the order served.
+fn in_order(r: &Reply) -> Vec<String> {
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    r.body["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn next_cursor(r: &Reply) -> Option<String> {
+    r.body["next_cursor"].as_str().map(str::to_string)
+}
+
+/// A sealed cursor's body: its hex without the 4-byte epoch and the
+/// 16-byte tag.
+fn cursor_body(sealed: &str) -> Vec<u8> {
+    let bytes: Vec<u8> = (0..sealed.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&sealed[i..i + 2], 16).unwrap())
+        .collect();
+    bytes[4..bytes.len() - 16].to_vec()
+}
+
+/// Who reads: a key's secret, or a session's cookie.
+#[derive(Clone, Copy)]
+enum Who<'a> {
+    Key(&'a str),
+    Session(&'a str),
+}
+
+impl Fixture {
+    async fn read(&self, who: Who<'_>, path: &str) -> Reply {
+        match who {
+            Who::Key(k) => self.as_key(k, path).await,
+            Who::Session(c) => self.as_session(c, path).await,
+        }
+    }
+
+    /// Every page of `first` (a path with `limit`) as `who`, following
+    /// `next_cursor`: the names in order, and each cursor given out.
+    async fn page_all(&self, who: Who<'_>, first: &str) -> (Vec<String>, Vec<String>) {
+        let mut r = self.read(who, first).await;
+        let mut rows = in_order(&r);
+        let mut cursors = Vec::new();
+        while let Some(c) = next_cursor(&r) {
+            r = self.read(who, &format!("{first}&cursor={c}")).await;
+            rows.extend(in_order(&r));
+            cursors.push(c);
+            assert!(cursors.len() < 100, "paging doesn't end");
+        }
+        (rows, cursors)
+    }
+}
+
+const PAGED_QUERIES: [&str; 5] = [
+    "q=thing",
+    "q=thing&sort=size",
+    "q=thing&sort=%2Bdiscovered",
+    "q=thing&sort=-discovered",
+    "q=thing&collapse=group",
+];
+
+/// A key pages through every sort, collapsed or not, at every page
+/// size, and gets the rows one large page gives, in the same order;
+/// so does a session, through its own cursors.
+#[tokio::test]
+async fn a_key_pages_through_the_same_rows_as_one_page() {
+    let f = fixture(&paging_library(), false);
+    let key = f.search_key();
+    let cookie = f.session().await;
+    for q in PAGED_QUERIES {
+        let r = f.as_key(&key, &format!("/search?{q}&limit=100")).await;
+        // Collapsed results really are, so their cursors are too.
+        assert_eq!(r.body["groups"].is_u64(), q.contains("collapse"), "{q}");
+        let whole = in_order(&r);
+        assert_eq!(whole.len(), 7, "{q}: {whole:?}");
+        for limit in 1..=4 {
+            let first = format!("/search?{q}&limit={limit}");
+            let (rows, cursors) = f.page_all(Who::Key(&key), &first).await;
+            assert_eq!(rows, whole, "{q}, limit {limit}");
+            assert_eq!(
+                cursors.len(),
+                (whole.len() - 1) / limit,
+                "{q}, limit {limit}"
+            );
+            // A key's cursor read again gives the same page again.
+            if let Some(c) = cursors.first() {
+                let again = format!("{first}&cursor={c}");
+                assert_eq!(
+                    in_order(&f.as_key(&key, &again).await),
+                    whole[limit..(2 * limit).min(whole.len())],
+                    "{q}, limit {limit}"
+                );
+            }
+        }
+        let session_whole = in_order(
+            &f.as_session(&cookie, &format!("/search?{q}&limit=100"))
+                .await,
+        );
+        let (rows, _) = f
+            .page_all(Who::Session(&cookie), &format!("/search?{q}&limit=2"))
+            .await;
+        assert_eq!(rows, session_whole, "{q}: session");
+    }
+}
+
+/// A key's cursor holds only what its view allows: exactly a version,
+/// the lease, the search's fingerprint and a step, the same lease and
+/// fingerprint on every page, and none of what a session's cursor of the
+/// same search holds. A session's cursor is the full cursor it always
+/// was.
+#[tokio::test]
+async fn a_keys_cursor_is_opaque() {
+    use lodestar_search::{Cursor, KeyCursor, Position};
+    let f = fixture(&paging_library(), false);
+    let key = f.search_key();
+    let cookie = f.session().await;
+    for q in PAGED_QUERIES {
+        let first = format!("/search?{q}&limit=1");
+        let (_, by_key) = f.page_all(Who::Key(&key), &first).await;
+        let (_, by_key_again) = f.page_all(Who::Key(&key), &first).await;
+        let (_, by_session) = f.page_all(Who::Session(&cookie), &first).await;
+        // The same search paged again: each page's cursor shares no
+        // 8-byte run with the first paging's, beyond the fingerprint
+        // (bytes 17 to 25), which names the same search.
+        assert_eq!(by_key_again.len(), by_key.len(), "{q}");
+        for (a, b) in by_key.iter().zip(&by_key_again) {
+            let (a, b) = (cursor_body(a), cursor_body(b));
+            assert_eq!(a[17..25], b[17..25], "{q}");
+            for (i, w) in a.windows(8).enumerate() {
+                if i != 17 {
+                    assert!(!b.windows(8).any(|v| v == w), "{q}: {a:?} {b:?} at {i}");
+                }
+            }
+        }
+        assert_eq!(by_key.len(), 6, "{q}");
+        // The session sees more, so it pages further.
+        assert!(by_session.len() >= by_key.len(), "{q}");
+        let keys: Vec<KeyCursor> = by_key
+            .iter()
+            .map(|c| {
+                let body = cursor_body(c);
+                assert_eq!(body.len(), KeyCursor::LEN, "{q}: {body:?}");
+                assert_eq!(body[0], 3, "{q}");
+                assert_eq!(Cursor::from_bytes(&body), None, "{q}");
+                let k = KeyCursor::from_bytes(&body).expect("a key cursor");
+                assert_eq!(k.to_bytes(), body, "{q}");
+                k
+            })
+            .collect();
+        assert!(
+            keys.windows(2).all(|w| w[0].lease == w[1].lease
+                && w[0].fingerprint == w[1].fingerprint
+                && w[0].step != w[1].step),
+            "{q}: {keys:?}"
+        );
+        // Nothing a session's cursor holds beyond the lease and
+        // fingerprint is in the key's.
+        for (c, k) in by_session.iter().zip(&keys) {
+            let body = cursor_body(c);
+            assert!(matches!(body[0], 1 | 2), "{q}");
+            let full = Cursor::from_bytes(&body).expect("a session cursor");
+            assert_eq!(KeyCursor::from_bytes(&body), None, "{q}");
+            let mut beyond_lease: Vec<Vec<u8>> = vec![full.served.to_le_bytes().to_vec()];
+            match full.position {
+                Position::Score { score, addr: a } => {
+                    beyond_lease.push(score.to_bits().to_le_bytes().to_vec());
+                    beyond_lease.push(addr_bytes(a.segment_ord, a.doc_id));
+                }
+                Position::Window { start, last } => {
+                    for (score, a) in start.into_iter().chain(last) {
+                        beyond_lease.push(score.to_bits().to_le_bytes().to_vec());
+                        beyond_lease.push(addr_bytes(a.segment_ord, a.doc_id));
+                    }
+                }
+                Position::Field { key, addr: a, .. } => {
+                    beyond_lease.push(key.to_le_bytes().to_vec());
+                    beyond_lease.push(addr_bytes(a.segment_ord, a.doc_id));
+                }
+            }
+            // Exactly version ‖ lease ‖ fingerprint ‖ step.
+            let kb = k.to_bytes();
+            assert_eq!(
+                [&[3u8][..], &k.lease.0, &k.fingerprint, &k.step.0].concat(),
+                kb,
+                "{q}"
+            );
+            for field in &beyond_lease {
+                assert!(
+                    !kb.windows(field.len()).any(|w| w == field.as_slice()),
+                    "{q}: {field:?} in {kb:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Two fields as a full cursor writes them.
+fn addr_bytes(segment: u32, doc: u32) -> Vec<u8> {
+    let mut b = segment.to_le_bytes().to_vec();
+    b.extend_from_slice(&doc.to_le_bytes());
+    b
+}
+
+/// A key's cursor reads on only for the key that got it, only while its
+/// lease keeps its step (the newest 64), and only in a key's form: what
+/// isn't kept answers as an expired cursor, what isn't a key's cursor as
+/// a bad one. `/facets` takes a key's cursor as its `lease`.
+#[tokio::test]
+async fn a_keys_cursor_reads_on_only_while_kept_and_only_for_its_key() {
+    let f = fixture(&paging_library(), false);
+    let key = f.search_key();
+    let other = f.search_key();
+    let cookie = f.session().await;
+    let first = "/search?q=thing&limit=1";
+    let c1 = next_cursor(&f.as_key(&key, first).await).unwrap();
+    let path = |c: &str| format!("{first}&cursor={c}");
+    let expired = (StatusCode::GONE, Some("cursor_expired"));
+    let bad = (StatusCode::BAD_REQUEST, Some("bad_cursor"));
+    // Another key's, as another session's would be.
+    let r = f.as_key(&other, &path(&c1)).await;
+    assert_eq!((r.status, r.code()), expired, "{}", r.body);
+    // Its facets read its lease.
+    let r = f.as_key(&key, &format!("/facets?q=thing&lease={c1}")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = f
+        .as_key(&other, &format!("/facets?q=thing&lease={c1}"))
+        .await;
+    assert_eq!((r.status, r.code()), expired, "{}", r.body);
+    // A session's cursor of the same search, or a key's carrying a full
+    // cursor's body under a valid seal, isn't a key's cursor; nor is a
+    // tampered one.
+    let by_session = next_cursor(&f.as_session(&cookie, first).await).unwrap();
+    let r = f.as_key(&key, &path(&by_session)).await;
+    assert_eq!((r.status, r.code()), bad, "{}", r.body);
+    let mut tampered = c1.clone().into_bytes();
+    let at = 2 * (4 + 30);
+    tampered[at] = if tampered[at] == b'0' { b'1' } else { b'0' };
+    let r = f
+        .as_key(&key, &path(&String::from_utf8(tampered).unwrap()))
+        .await;
+    assert_eq!((r.status, r.code()), bad, "{}", r.body);
+    // A collapsed search's cursor continues only a collapsed request,
+    // and an ungrouped one only an ungrouped one, as a session's does.
+    let grouped = format!("{first}&collapse=group");
+    let c_grouped = next_cursor(&f.as_key(&key, &grouped).await).unwrap();
+    let r = f.as_key(&key, &path(&c_grouped)).await;
+    assert_eq!((r.status, r.code()), bad, "{}", r.body);
+    let r = f.as_key(&key, &format!("{grouped}&cursor={c1}")).await;
+    assert_eq!((r.status, r.code()), bad, "{}", r.body);
+    let r = f
+        .as_key(&key, &format!("{grouped}&cursor={c_grouped}"))
+        .await;
+    assert_eq!(in_order(&r).len(), 1, "{}", r.body);
+    // Reading the same page again, any number of times, gives the same
+    // cursor and uses up nothing: the cursor first given still reads on.
+    let again: Vec<String> = {
+        let mut out = Vec::new();
+        for _ in 0..70 {
+            let r = f.as_key(&key, &path(&c1)).await;
+            assert_eq!(in_order(&r).len(), 1, "{}", r.body);
+            out.push(next_cursor(&r).unwrap());
+        }
+        out
+    };
+    assert!(again.windows(2).all(|w| w[0] == w[1]), "{again:?}");
+    let r = f.as_key(&key, &path(&c1)).await;
+    assert_eq!(in_order(&r).len(), 1, "{}", r.body);
+    let r = f.as_key(&key, &format!("/facets?q=thing&lease={c1}")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = f.as_key(&key, &path(&again[0])).await;
+    assert_eq!(in_order(&r).len(), 1, "{}", r.body);
+}
+
+/// A lease keeps a key's 64 most recently used cursors: paging on past
+/// 64 newer pages, the first cursor reads as expired, on search and
+/// facets, while the newest still reads on.
+#[tokio::test]
+async fn a_keys_cursor_goes_after_64_newer_pages() {
+    let names: Vec<&'static str> = (0..70)
+        .map(|n| &*Box::leak(format!("Visible Long Thing {n:03}.txt").into_boxed_str()))
+        .collect();
+    let ts: Vec<T> = names.iter().map(|n| t(n)).collect();
+    let f = fixture(&ts, false);
+    let key = f.search_key();
+    let first = "/search?q=thing&sort=%2Bdiscovered&limit=1";
+    let path = |c: &str| format!("{first}&cursor={c}");
+    let expired = (StatusCode::GONE, Some("cursor_expired"));
+    let c1 = next_cursor(&f.as_key(&key, first).await).unwrap();
+    let mut c = c1.clone();
+    for _ in 0..65 {
+        let r = f.as_key(&key, &path(&c)).await;
+        assert_eq!(in_order(&r).len(), 1, "{}", r.body);
+        c = next_cursor(&r).unwrap();
+    }
+    let r = f.as_key(&key, &path(&c1)).await;
+    assert_eq!((r.status, r.code()), expired, "{}", r.body);
+    let r = f
+        .as_key(
+            &key,
+            &format!("/facets?q=thing&sort=%2Bdiscovered&lease={c1}"),
+        )
+        .await;
+    assert_eq!((r.status, r.code()), expired, "{}", r.body);
+    let r = f.as_key(&key, &path(&c)).await;
+    assert_eq!(in_order(&r).len(), 1, "{}", r.body);
+}

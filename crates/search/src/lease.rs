@@ -17,7 +17,7 @@
 //! (and on disk) until its last lease is gone.
 
 use std::cmp::{Ordering as Cmp, Reverse};
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -33,7 +33,7 @@ use tantivy::{
 
 use crate::cancel::{self, CHECK_EVERY, CancelToken};
 use crate::count::{self, Total};
-use crate::cursor::{LeaseId, Position};
+use crate::cursor::{LeaseId, Mark, Position, StepId};
 use crate::filter::{self, FastRange};
 use crate::index::{
     self, Compiled, Error, Hit, RERANK_WINDOW, Result, STEM_FALLBACK_BELOW, ScoreParts,
@@ -1237,11 +1237,18 @@ impl Default for LeaseConfig {
     }
 }
 
+/// The steps a lease keeps for a key's cursors
+/// ([`Leases::remember`]); past it the least recently used goes.
+pub const STEPS_PER_LEASE: usize = 64;
+
 struct Slot {
     lease: Arc<Lease>,
     client: u64,
     taken: Instant,
     used: Instant,
+    /// A key's cursors' positions, least recently used first, at most
+    /// [`STEPS_PER_LEASE`].
+    steps: VecDeque<(StepId, Mark)>,
 }
 
 /// The live leases.
@@ -1307,6 +1314,16 @@ impl Leases {
 
     /// [`Leases::insert`] at `now` (tests pass their own clock).
     pub(crate) fn insert_at(&self, lease: Arc<Lease>, client: u64, now: Instant) -> LeaseId {
+        self.insert_with(lease, client, now, VecDeque::new())
+    }
+
+    fn insert_with(
+        &self,
+        lease: Arc<Lease>,
+        client: u64,
+        now: Instant,
+        steps: VecDeque<(StepId, Mark)>,
+    ) -> LeaseId {
         // Dropped after the lock: the last lease on a retired index
         // unmaps its files, and no search should wait behind that.
         let mut gone = Vec::new();
@@ -1344,11 +1361,128 @@ impl Leases {
                 client,
                 taken: now,
                 used: now,
+                steps,
             },
         );
         drop(map);
         drop(gone);
         id
+    }
+
+    /// Keeps `mark` in `client`'s lease `id` for a key's cursor, and
+    /// returns its step: the step already kept for an equal mark (a page
+    /// read again), moved to the newest, or else `fresh`, which the
+    /// caller draws from a CSPRNG. Past [`STEPS_PER_LEASE`] the least
+    /// recently used step goes. An expired, evicted, unknown or someone
+    /// else's lease is [`Error::LeaseExpired`].
+    pub fn remember(&self, id: &LeaseId, client: u64, mark: Mark, fresh: StepId) -> Result<StepId> {
+        self.remember_at(id, client, mark, fresh, Instant::now())
+    }
+
+    pub(crate) fn remember_at(
+        &self,
+        id: &LeaseId,
+        client: u64,
+        mark: Mark,
+        fresh: StepId,
+        now: Instant,
+    ) -> Result<StepId> {
+        // Declared first, so dropped after the lock.
+        let mut gone = None;
+        let mut map = lock(&self.map);
+        let slot = self.live(&mut map, id, client, now, &mut gone)?;
+        if let Some(i) = slot.steps.iter().position(|(_, m)| *m == mark) {
+            let kept = slot.steps.remove(i).expect("found above");
+            slot.steps.push_back(kept);
+            return Ok(kept.0);
+        }
+        // A fresh step equal to a kept one (2^-128) replaces it rather
+        // than standing for two marks.
+        slot.steps.retain(|(s, _)| *s != fresh);
+        if slot.steps.len() >= STEPS_PER_LEASE {
+            slot.steps.pop_front();
+        }
+        slot.steps.push_back((fresh, mark));
+        Ok(fresh)
+    }
+
+    /// [`Leases::insert`] with `mark` kept under `step` (drawn by the
+    /// caller from a CSPRNG), at once: a first page's lease can't go
+    /// before its step is kept.
+    pub fn insert_remembering(
+        &self,
+        lease: Arc<Lease>,
+        client: u64,
+        mark: Mark,
+        step: StepId,
+    ) -> LeaseId {
+        self.insert_remembering_at(lease, client, mark, step, Instant::now())
+    }
+
+    pub(crate) fn insert_remembering_at(
+        &self,
+        lease: Arc<Lease>,
+        client: u64,
+        mark: Mark,
+        step: StepId,
+        now: Instant,
+    ) -> LeaseId {
+        self.insert_with(lease, client, now, VecDeque::from([(step, mark)]))
+    }
+
+    /// `client`'s lease `id` and the mark kept under `step`, both
+    /// refreshed: the step becomes the most recently used. An expired,
+    /// evicted, unknown or someone else's lease, or a step it doesn't
+    /// keep, is [`Error::LeaseExpired`].
+    pub fn recall(&self, id: &LeaseId, step: &StepId, client: u64) -> Result<(Arc<Lease>, Mark)> {
+        self.recall_at(id, step, client, Instant::now())
+    }
+
+    pub(crate) fn recall_at(
+        &self,
+        id: &LeaseId,
+        step: &StepId,
+        client: u64,
+        now: Instant,
+    ) -> Result<(Arc<Lease>, Mark)> {
+        // Declared first, so dropped after the lock.
+        let mut gone = None;
+        let mut map = lock(&self.map);
+        let slot = self.live(&mut map, id, client, now, &mut gone)?;
+        let i = slot
+            .steps
+            .iter()
+            .position(|(s, _)| s == step)
+            .ok_or(Error::LeaseExpired)?;
+        let kept = slot.steps.remove(i).expect("found above");
+        slot.steps.push_back(kept);
+        Ok((slot.lease.clone(), kept.1))
+    }
+
+    /// `client`'s live lease `id`, refreshed. An expired one is removed
+    /// into `gone`, for the caller to drop once it has let go of the lock.
+    fn live<'m>(
+        &self,
+        map: &'m mut HashMap<LeaseId, Slot>,
+        id: &LeaseId,
+        client: u64,
+        now: Instant,
+        gone: &mut Option<Slot>,
+    ) -> Result<&'m mut Slot> {
+        let expired = match map.get(id) {
+            None => return Err(Error::LeaseExpired),
+            Some(slot) => self.expired(slot, now),
+        };
+        if expired {
+            *gone = map.remove(id);
+            return Err(Error::LeaseExpired);
+        }
+        let slot = map.get_mut(id).expect("checked above");
+        if slot.client != client {
+            return Err(Error::LeaseExpired);
+        }
+        slot.used = now;
+        Ok(slot)
     }
 
     /// Makes room for `bytes` more regex matches from `client`
