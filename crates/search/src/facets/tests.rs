@@ -1830,3 +1830,47 @@ fn long_names_and_values_are_bounded() {
     let near = "A".repeat(16_000);
     assert_eq!(spelling_in(&near, &value), None);
 }
+
+/// X-search-key-view: with an allow list (an API key's public sources),
+/// the `source` facet lists and counts only those values: any other is
+/// in neither `other` nor `distinct`. Without one, every value counts.
+#[test]
+fn a_source_allow_list_bounds_every_source_count() {
+    let docs = corpus(200);
+    let index = build(&docs, 2);
+    let limited = |limit| {
+        let mut p = all_values();
+        p.limits.insert(Facet::Source, limit);
+        p
+    };
+    let (_, _, all) = run(&index, "", &limited(1));
+    let all = all.term(Facet::Source).unwrap().clone();
+    assert_eq!(all.distinct, 2);
+    assert_eq!(all.values.len(), 1);
+    assert!(all.other > 0, "{all:?}");
+    for (allow, want) in [(vec!["dht"], "dht"), (vec!["nyaa", "absent"], "nyaa")] {
+        let mut p = limited(1);
+        p.sources = Some(allow.iter().map(|s| (*s).to_owned()).collect());
+        let (_, _, got) = run(&index, "", &p);
+        let got = got.term(Facet::Source).unwrap();
+        let listed: Vec<&str> = got.values.iter().map(|v| v.value.as_str()).collect();
+        assert_eq!(listed, [want], "{allow:?}");
+        assert_eq!((got.distinct, got.other), (1, 0), "{allow:?}");
+        assert_eq!(got.values[0].count, source_count(want), "{allow:?}");
+    }
+    let mut p = limited(1);
+    p.sources = Some(Vec::new());
+    let (_, _, got) = run(&index, "", &p);
+    let got = got.term(Facet::Source).unwrap();
+    assert!(got.values.is_empty());
+    assert_eq!((got.distinct, got.other), (0, 0));
+}
+
+/// How many of [`corpus`]`(200)`'s torrents source `v` found
+/// ([`provenance`]).
+fn source_count(v: &str) -> u64 {
+    match v {
+        "dht" => (0..200u64).filter(|i| !i.is_multiple_of(17)).count() as u64,
+        _ => (0..200u64).filter(|i| i.is_multiple_of(3)).count() as u64,
+    }
+}

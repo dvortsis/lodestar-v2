@@ -1060,6 +1060,27 @@ impl SearchIndex {
             .all(|f| self.availability_at(f, snapshot) == Availability::Ready)
     }
 
+    /// Whether every document in the snapshot of generation `snapshot`
+    /// (`None`: the latest) carries `flag:remote_unverified` when its row
+    /// is a remote worker's unhashed find: the index records `verified` at
+    /// [`crate::doc::REMOTE_TERM_GENERATION`] or later, and the field is
+    /// complete there. An index that records an older generation (a
+    /// read-only one serving during a rebuild reports what it recorded,
+    /// never reconciled) or none never wrote the term, whatever its
+    /// availability says.
+    pub(crate) fn remote_terms_ready(&self, snapshot: Option<u64>) -> bool {
+        let recorded = self
+            .population
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .states
+            .iter()
+            .find_map(|s| s.get("verified"))
+            .map(|r| r.generation);
+        recorded.is_some_and(|g| g >= crate::doc::REMOTE_TERM_GENERATION)
+            && self.availability_at("verified", snapshot) == Availability::Ready
+    }
+
     /// Whether `/…/` searches are refused here ([`Error::RegexOff`]): the
     /// index is built without its trigram field (`search.trigram` off).
     pub fn regex_off(&self) -> bool {
@@ -1594,6 +1615,9 @@ impl SearchIndex {
         // `file:(…)` clauses run on the file index first, but for what
         // the torrent index's bucket terms answer (X-search-files-5).
         let buckets = self.bucket_terms_ready(snapshot);
+        // Whether `flag:remote_unverified` can be trusted in this snapshot
+        // (X-search-key-view); until then it fails closed (`Cx::remote_terms`).
+        let remote_terms = self.remote_terms_ready(snapshot);
         let mut clauses = Vec::new();
         compile::search_file_clauses(node, buckets, &mut clauses);
         // One for the query: its file clauses (alive until it returns)
@@ -1677,6 +1701,7 @@ impl SearchIndex {
             // Only a query with a `/…/` clause reads it.
             trigrams: regexes > 0
                 && self.availability_at("name_trigram", snapshot) == Availability::Ready,
+            remote_terms,
             regex_deadline,
             regex_shared,
             regex_permits: &self.regex_permits,
@@ -1725,6 +1750,11 @@ impl SearchIndex {
         // without them (X-search-files-5).
         if buckets {
             key.push_str("@buckets");
+        }
+        // So is `flag:remote_unverified` before and after its terms are
+        // complete.
+        if remote_terms {
+            key.push_str("@remote");
         }
         cancel.check()?;
         Ok(Compiled {
@@ -3689,6 +3719,180 @@ mod population_tests {
         assert!(!key(Some(before)).contains("@buckets"));
         let after = index.searcher().generation().generation_id();
         assert!(index.bucket_terms_ready(Some(after)));
+    }
+
+    /// X-search-key-view: `flag:remote_unverified` is written for a remote
+    /// worker's unhashed find only, and trusted only once `verified` is
+    /// complete in the snapshot searched. Until then it also matches every
+    /// import, so its negation (an API key's view) leaves out every import
+    /// while the walk runs, on a snapshot from mid-walk too; once the walk
+    /// is done the import is back and the remote row stays out.
+    #[test]
+    fn the_remote_term_fails_closed_until_the_snapshot_has_it_complete() {
+        use crate::query::Verified;
+        let mut s = store(20);
+        let (remote, import) = (3_i64, 5_i64);
+        let sql = |q: &str, id: i64| {
+            s.connection().execute(q, [id]).unwrap();
+        };
+        sql(
+            &format!(
+                "UPDATE torrents SET flags = flags | {} WHERE id = ?1",
+                lodestar_store::flags::REMOTE_UNVERIFIED
+            ),
+            remote,
+        );
+        sql(
+            &format!(
+                "UPDATE torrents SET flags = flags | {}, info_size = 0 WHERE id = ?1",
+                lodestar_store::flags::IMPORTED
+            ),
+            import,
+        );
+        let gens = Generations::current();
+        let next = gens.get("verified").unwrap();
+        let index = SearchIndex::in_memory()
+            .unwrap()
+            .with_generations(gens.clone().with("verified", next - 1))
+            .unwrap();
+        let mut w = index.writer(HEAP).unwrap();
+        while w.catch_up(&mut s, 100).unwrap() > 0 {}
+        w.commit().unwrap();
+        drop(w);
+        let flag = |value| Node::Flag {
+            name: crate::doc::REMOTE_UNVERIFIED_TERM.into(),
+            value,
+        };
+        let key_view = Node::And {
+            of: vec![
+                crate::parse("walk").unwrap(),
+                flag(false),
+                Node::Verified {
+                    any: Verified::SHOWN.to_vec(),
+                },
+            ],
+        };
+        let cancel = crate::CancelToken::new();
+        let ids = |index: &SearchIndex, node: &Node, snapshot| {
+            let q = index
+                .compile_at(node, 0, 0, false, &cancel, snapshot)
+                .unwrap();
+            let mut ids: Vec<i64> = index
+                .search(&q, 100)
+                .unwrap()
+                .hits
+                .iter()
+                .map(|h| h.id as i64)
+                .collect();
+            ids.sort_unstable();
+            ids
+        };
+        let all_but = |out: &[i64]| -> Vec<i64> { (1..=20).filter(|i| !out.contains(i)).collect() };
+        // Complete at a generation before the term: never trusted, though
+        // this build wrote it.
+        let closed = all_but(&[remote, import]);
+        assert_eq!(ids(&index, &key_view, None), closed, "an older generation");
+        assert_eq!(ids(&index, &flag(true), None), [remote, import]);
+
+        // A build shipping the next generation: a walk over everything.
+        let index = index.with_generations(gens).unwrap();
+        assert!(matches!(
+            index.availability("verified"),
+            Availability::Backfilling { .. }
+        ));
+        assert_eq!(ids(&index, &key_view, None), closed, "before the walk");
+        assert_eq!(ids(&index, &flag(true), None), [remote, import]);
+        let mut w = index.writer(HEAP).unwrap();
+        w.catch_up(&mut s, 5).unwrap();
+        w.commit().unwrap();
+        assert_eq!(ids(&index, &key_view, None), closed, "mid-walk");
+        let before = index.searcher().generation().generation_id();
+        while w.catch_up(&mut s, 100).unwrap() > 0 {}
+        w.commit().unwrap();
+        assert_eq!(index.availability("verified"), Availability::Ready);
+        assert_eq!(
+            ids(&index, &key_view, None),
+            all_but(&[remote]),
+            "the walk done"
+        );
+        assert_eq!(ids(&index, &flag(true), None), [remote]);
+        // A snapshot from before the walk completed stays closed, and
+        // is cached apart.
+        assert_eq!(
+            ids(&index, &key_view, Some(before)),
+            closed,
+            "an older snapshot"
+        );
+        let key = |snapshot| {
+            index
+                .compile_at(&key_view, 0, 0, false, &cancel, snapshot)
+                .unwrap()
+                .key
+        };
+        assert!(!key(Some(before)).contains("@remote"));
+        assert!(key(None).contains("@remote"));
+    }
+
+    /// An older index serving read-only during a rebuild reports its
+    /// recorded population as it is: a `verified` generation before the
+    /// remote term reads `Ready` there, yet never wrote the term. A query
+    /// on it never trusts `flag:remote_unverified`, so a key's view leaves
+    /// out every import there.
+    #[test]
+    fn a_read_only_index_from_before_the_remote_term_fails_closed() {
+        use crate::query::Verified;
+        let mut s = store(10);
+        let import = 5_i64;
+        s.connection()
+            .execute(
+                &format!(
+                    "UPDATE torrents SET flags = flags | {}, info_size = 0 WHERE id = ?1",
+                    lodestar_store::flags::IMPORTED
+                ),
+                [import],
+            )
+            .unwrap();
+        let gens = Generations::current();
+        let older = crate::doc::REMOTE_TERM_GENERATION - 1;
+        let mut index = SearchIndex::in_memory()
+            .unwrap()
+            .with_generations(gens.clone().with("verified", older))
+            .unwrap();
+        let mut w = index.writer(HEAP).unwrap();
+        while w.catch_up(&mut s, 100).unwrap() > 0 {}
+        w.commit().unwrap();
+        drop(w);
+        index.read_only = true;
+        let index = index.with_generations(gens).unwrap();
+        assert_eq!(index.availability("verified"), Availability::Ready);
+        assert!(!index.remote_terms_ready(None));
+        let key_view = Node::And {
+            of: vec![
+                crate::parse("walk").unwrap(),
+                Node::Flag {
+                    name: crate::doc::REMOTE_UNVERIFIED_TERM.into(),
+                    value: false,
+                },
+                Node::Verified {
+                    any: Verified::SHOWN.to_vec(),
+                },
+            ],
+        };
+        let cancel = crate::CancelToken::new();
+        let q = index
+            .compile_at(&key_view, 0, 0, false, &cancel, None)
+            .unwrap();
+        assert!(!q.key.contains("@remote"), "{}", q.key);
+        let mut ids: Vec<i64> = index
+            .search(&q, 100)
+            .unwrap()
+            .hits
+            .iter()
+            .map(|h| h.id as i64)
+            .collect();
+        ids.sort_unstable();
+        let want: Vec<i64> = (1..=10).filter(|i| *i != import).collect();
+        assert_eq!(ids, want);
     }
 
     /// B13b's identity term: it narrows to the torrents with that term

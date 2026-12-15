@@ -9048,8 +9048,12 @@ export interface components {
             hash: string;
             /** @description 64 hex digits; null for a v1-only torrent. */
             hash_v2: string | null;
-            /** Format: int64 */
-            id: number;
+            /**
+             * Format: int64
+             * @description The torrent's row id; left out for an API key, whose view also
+             *     bounds ids.
+             */
+            id?: number;
             /**
              * @description Not checked against the hash here: from another indexer's database,
              *     or a remote worker's find not yet re-verified (the "Imported"
@@ -9126,9 +9130,10 @@ export interface components {
             resolved_via: string | null;
             /**
              * Format: double
-             * @description Relevance; 0 under any sort but `relevance`.
+             * @description Relevance; 0 under any sort but `relevance`. Left out for an API
+             *     key, whose view also bounds scores.
              */
-            score: number;
+            score?: number;
             /**
              * Format: int32
              * @description Null = never scraped.
@@ -11353,8 +11358,12 @@ export interface components {
             hash: string;
             /** @description 64 hex digits; null for a v1-only torrent. */
             hash_v2: string | null;
-            /** Format: int64 */
-            id: number;
+            /**
+             * Format: int64
+             * @description The torrent's row id; left out for an API key, whose view also
+             *     bounds ids.
+             */
+            id?: number;
             /**
              * @description What general enrichment identified the torrent as (ENR-10, §6):
              *     each plugin's answer, surest first. **Absent**, never null or
@@ -14616,7 +14625,7 @@ export interface operations {
                     "application/json": components["schemas"]["FacetsResponse"];
                 };
             };
-            /** @description `repeated_parameter` (a parameter sent more than once), `bad_parameter` (`tz`, `hidden` or a `limit.<facet>` that isn't a number), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_facet`, `bad_limit`, `unknown_sort`, `bad_tz` or `bad_cursor` (`lease`); `key_sig_reference` (an API key's `sig:` by info hash) or `key_source` (an API key's `source:` naming no public source). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off). */
+            /** @description `repeated_parameter` (a parameter sent more than once), `bad_parameter` (`tz`, `hidden` or a `limit.<facet>` that isn't a number), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_facet`, `bad_limit`, `unknown_sort`, `bad_tz` or `bad_cursor` (`lease`); `key_source` (an API key's `source:` naming no public source). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off). */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -16636,7 +16645,7 @@ export interface operations {
                     "application/json": components["schemas"]["SearchResponse"];
                 };
             };
-            /** @description `repeated_parameter` (a parameter sent more than once), `bad_parameter` (a value of the wrong type), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_sort`, `bad_tz`, `unknown_collapse`, `explain_collapse`, `explain_first_page`, `cursor_and_offset`, `window_too_deep` or `bad_cursor`; `key_sig_reference` (an API key's `sig:` by info hash) or `key_source` (an API key's `source:` naming no public source). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off). */
+            /** @description `repeated_parameter` (a parameter sent more than once), `bad_parameter` (a value of the wrong type), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_sort`, `bad_tz`, `unknown_collapse`, `explain_collapse`, `explain_first_page`, `cursor_and_offset`, `window_too_deep` or `bad_cursor`; `key_explain` (an API key's `explain`) or `key_source` (an API key's `source:` naming no public source). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off). */
             400: {
                 headers: {
                     [name: string]: unknown;

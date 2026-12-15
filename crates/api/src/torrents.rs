@@ -613,7 +613,7 @@ pub(crate) fn hit(
         flags: flags(row),
         hash: hex(&row.info_hash.0),
         hash_v2: row.info_hash_v2.map(|h| hex(&h.0)),
-        id: row.id,
+        id: Some(row.id),
         junk_reasons: Vec::new(),
         junk_score: None,
         last_scrape_at: swarm.last_scrape_at,
@@ -628,7 +628,7 @@ pub(crate) fn hit(
         resolution: None,
         resolved_via: None,
         // As `json!` widened it.
-        score: f64::from(score),
+        score: Some(f64::from(score)),
         seeders: swarm.seeders,
         seeders_approx: swarm.seeders_approx,
         size: row.size,
@@ -774,7 +774,7 @@ fn detail_of(
         flags: flags(row),
         hash: hex(&row.info_hash.0),
         hash_v2: row.info_hash_v2.map(|h| hex(&h.0)),
-        id: row.id,
+        id: Some(row.id),
         last_scrape_at: swarm.last_scrape_at,
         last_seen_at: swarm.last_seen_at,
         leechers: swarm.leechers,
@@ -900,9 +900,13 @@ pub(crate) async fn detail(
         };
         drop(store);
         let id = row.id;
-        let detail = detail_of(
+        let mut detail = detail_of(
             &row, &tree, summary, more, provenance, section, identified, attributes,
         );
+        // An API key's view also bounds ids.
+        if viewer == Viewer::Public {
+            detail.id = None;
+        }
         Ok::<_, ApiError>((detail, wanted.then_some(id)))
     })
     .await

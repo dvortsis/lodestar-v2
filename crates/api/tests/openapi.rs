@@ -677,12 +677,21 @@ fn nullability_follows_the_field_contract() {
             assert!(req.contains(*f), "{name}.{f} is always present");
             assert!(nullable(&s, f), "{name}.{f} is nullable");
         }
-        for f in ["id", "hash", "name", "size", "files", "piece_len", "flags"] {
+        for f in ["hash", "name", "size", "files", "piece_len", "flags"] {
             assert!(req.contains(f), "{name}.{f}");
             assert!(!nullable(&s, f), "{name}.{f} is never null");
         }
+        // Left out for an API key, whose view also bounds ids.
+        assert!(!req.contains("id"), "{name}.id may be absent");
+        assert!(!nullable(&s, "id"), "{name}.id is never null");
     }
     let hit = schema("SearchHit");
+    // Left out for an API key, as `id` is.
+    assert!(
+        !required(&hit).contains("score"),
+        "SearchHit.score may be absent"
+    );
+    assert!(!nullable(&hit, "score"), "SearchHit.score is never null");
     // The release resolution: always sent, null when the name has none.
     assert!(required(&hit).contains("resolution"));
     assert!(nullable(&hit, "resolution"));

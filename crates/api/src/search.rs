@@ -326,14 +326,10 @@ fn stored_verified(
     ))
 }
 
-/// Refuses a query an API key may not send (APISEC-01), each with one
-/// fixed answer, so the refusal tells nothing:
-/// - `sig:` naming a torrent by its info hash (`key_sig_reference`). The
-///   index resolves that reference before the key's privacy clauses
-///   apply (only the session's visibility clauses hold it back), so a
-///   private torrent's hash would answer with the public torrents
-///   sharing its payload, where an unknown one finds nothing. `sig:`
-///   with a payload signature is fine.
+/// Refuses a query an API key may not send (APISEC-01), with one fixed
+/// answer, so the refusal tells nothing. (`sig:` by info hash is fine:
+/// the index resolves the reference within the key's view,
+/// X-search-key-view.)
 /// - `source:` naming anything but a source whose results may be public
 ///   (`key_source`, §18.7), as the index writes its id
 ///   ([`lodestar_search::query::source_value`]). The index holds every
@@ -342,14 +338,6 @@ fn stored_verified(
 ///   gets the same answer.
 ///   `names` empty (the plugins couldn't be listed) refuses every one.
 pub(crate) fn key_query(ast: &Node, v: Visibility, names: &PluginNames) -> ApiResult<()> {
-    fn reference(n: &Node) -> bool {
-        match n {
-            Node::Sig { sig } => sig.len() != lodestar_search::query::SIG_DIGITS,
-            Node::And { of } | Node::Or { of } => of.iter().any(reference),
-            Node::Not { of } | Node::File { of } => reference(of),
-            _ => false,
-        }
-    }
     fn private_source(n: &Node, public: &[String]) -> bool {
         match n {
             Node::Source { any } => any.iter().any(|v| !public.contains(v)),
@@ -361,19 +349,7 @@ pub(crate) fn key_query(ast: &Node, v: Visibility, names: &PluginNames) -> ApiRe
     if !v.public {
         return Ok(());
     }
-    if reference(ast) {
-        return Err(ApiError::bad_request(
-            "key_sig_reference",
-            "An API key can't search sig: by info hash; send the payload signature instead.",
-        )
-        .field("q"));
-    }
-    let public: Vec<String> = names
-        .iter()
-        .filter(|(_, n)| n.public)
-        .filter_map(|(id, _)| lodestar_search::query::source_value(id))
-        .collect();
-    if private_source(ast, &public) {
+    if private_source(ast, &public_sources(names)) {
         return Err(ApiError::bad_request(
             "key_source",
             "An API key can search source: by public sources only.",
@@ -383,13 +359,26 @@ pub(crate) fn key_query(ast: &Node, v: Visibility, names: &PluginNames) -> ApiRe
     Ok(())
 }
 
+/// The sources whose results may be public (§18.7), as the index writes
+/// their ids ([`lodestar_search::query::source_value`]): what an API key
+/// may name in `source:` and count in the `source` facet. Empty when the
+/// plugins couldn't be listed.
+pub(crate) fn public_sources(names: &PluginNames) -> Vec<String> {
+    names
+        .iter()
+        .filter(|(_, n)| n.public)
+        .filter_map(|(id, _)| lodestar_search::query::source_value(id))
+        .collect()
+}
+
 /// Whether the stored row keeps a torrent from an API key (APISEC-01),
 /// whatever the index says (it may lag): private in any way
 /// ([`lodestar_store::flags::PRIVACY`], §18.7), hidden by a filter rule,
-/// Adult by its stored class, or anything but `verified:yes` (an import,
-/// or a remote worker's find the coordinator never hashed). Torznab's
-/// rule, failing closed on imports, which [`base_query`] applies in the
-/// index for `public`.
+/// Adult by its stored class, or unverified. A remote worker's find the
+/// coordinator never hashed is private in that sense
+/// (`REMOTE_UNVERIFIED` is one of the privacy bits); an import is shown.
+/// Torznab's rule, which [`base_query`] applies in the index for
+/// `public`.
 pub(crate) fn withheld_from_key(
     store: &lodestar_store::Store,
     row: &lodestar_store::TorrentRow,
@@ -400,7 +389,7 @@ pub(crate) fn withheld_from_key(
     {
         return Ok(true);
     }
-    Ok(stored_verified(store, row)? != lodestar_search::query::Verified::Yes)
+    Ok(!lodestar_search::query::Verified::SHOWN.contains(&stored_verified(store, row)?))
 }
 
 /// The query every count of the index runs (search, totals, exact
@@ -426,9 +415,11 @@ pub(crate) fn withheld_from_key(
 ///
 /// **An API key** (`v.public`, APISEC-01) sees what Torznab shows one,
 /// as visibility clauses the query can't widen and no facet strips:
-/// never a torrent a filter hid, an unverified or imported one, Adult,
-/// or a private or private-source one (§18.7). Each served row is checked again on
-/// the stored row ([`withheld_from_key`]).
+/// never a torrent a filter hid, an unverified one, a remote worker's
+/// find the coordinator never hashed, Adult, or a private or
+/// private-source one (§18.7). Imports are shown. The view is exact once
+/// the index is fully populated; each served row is checked again on the
+/// stored row ([`withheld_from_key`]).
 pub fn base_query(ast: &Node, v: Visibility) -> BaseQuery {
     let (hidden, adult) = (v.hidden && !v.public, v.adult && !v.public);
     let node = if hidden {
@@ -446,11 +437,16 @@ pub fn base_query(ast: &Node, v: Visibility) -> BaseQuery {
                 value: false,
             });
         }
-        // `yes` only: a remote worker's unhashed find has no term of its
-        // own and reads as `imported`, so a key's view leaves out every
-        // import (fails closed).
+        // Imports are shown, as Torznab shows a key, but never a remote
+        // worker's find the coordinator never hashed: its own index term,
+        // which fails closed (every import left out) until the index's
+        // `verified` field is complete in the snapshot searched.
+        visibility.push(Node::Flag {
+            name: lodestar_search::REMOTE_UNVERIFIED_TERM.into(),
+            value: false,
+        });
         visibility.push(Node::Verified {
-            any: vec![lodestar_search::query::Verified::Yes],
+            any: lodestar_search::query::Verified::SHOWN.to_vec(),
         });
     }
     if !adult {
@@ -728,7 +724,7 @@ pub(crate) fn sort_param(s: Option<&str>) -> ApiResult<Sort> {
     ),
     responses(
         (status = 200, body = SearchResponse),
-        (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (a value of the wrong type), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_sort`, `bad_tz`, `unknown_collapse`, `explain_collapse`, `explain_first_page`, `cursor_and_offset`, `window_too_deep` or `bad_cursor`; `key_sig_reference` (an API key's `sig:` by info hash) or `key_source` (an API key's `source:` naming no public source). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off)."),
+        (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (a value of the wrong type), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_sort`, `bad_tz`, `unknown_collapse`, `explain_collapse`, `explain_first_page`, `cursor_and_offset`, `window_too_deep` or `bad_cursor`; `key_explain` (an API key's `explain`) or `key_source` (an API key's `source:` naming no public source). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off)."),
         (status = 503, body = crate::dto::error::ErrorEnvelope, description = "`search_timeout` (the search ran past its 10 s budget: narrow it), `search_busy` (too many searches are running; with `Retry-After`), `search_cancelled` or `search_disabled`.", headers(("Retry-After" = u32, description = "Seconds to wait, on `search_busy`."))),
     )
 )]
@@ -819,6 +815,14 @@ async fn run_search(
     let explain = p.explain.unwrap_or(false);
     let collapse = collapse_param(p.collapse.as_deref())?;
     let mut limit = p.limit.unwrap_or(50).clamp(1, MAX_LIMIT);
+    // An API key's view also bounds scores: one fixed answer, before any
+    // other check on `explain`.
+    if explain && viewer == Some(Viewer::Public) {
+        return Err(
+            ApiError::bad_request("key_explain", "An API key can't ask for explain.")
+                .field("explain"),
+        );
+    }
     if explain && collapse {
         return Err(ApiError::bad_request(
             "explain_collapse",
@@ -1073,6 +1077,11 @@ async fn run_search(
                 let mut hit = torrents::hit(&row, h.score, matched_files, swarm);
                 hit.others = others.get(i).copied();
                 enrich(&mut hit, enrichment);
+                // An API key's view also bounds ids and scores.
+                if visibility.public {
+                    hit.id = None;
+                    hit.score = None;
+                }
                 if let Some((viewer, catalogue)) = &provenance {
                     // `torrents` holds verified metadata, imports and
                     // remote workers' unverified finds, read as the index
@@ -1647,7 +1656,7 @@ fn explanation(e: &Explanation, served: &[SearchHit]) -> SearchExplain {
         e.hits.iter().map(|h| (h.id, h)).collect();
     let hits = served
         .iter()
-        .filter_map(|h| by_id.get(&(h.id as u64)))
+        .filter_map(|h| by_id.get(&(h.id? as u64)))
         .map(|x| ExplainHit {
             id: x.id as i64,
             phase1: x.parts.map(|p| f64::from(p.phase1)),

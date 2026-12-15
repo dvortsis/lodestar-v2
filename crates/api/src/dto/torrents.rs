@@ -53,7 +53,11 @@ pub struct TorrentDetail {
     /// 64 hex digits; null for a v1-only torrent.
     #[schema(required = true)]
     pub hash_v2: Option<String>,
-    pub id: i64,
+    /// The torrent's row id; left out for an API key, whose view also
+    /// bounds ids.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub id: Option<i64>,
     /// What general enrichment identified the torrent as (ENR-10, §6):
     /// each plugin's answer, surest first. **Absent**, never null or
     /// empty, when there's none to show: no answer is stored, the torrent

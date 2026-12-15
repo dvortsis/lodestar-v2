@@ -3411,7 +3411,7 @@
             }
           },
           "400": {
-            "description": "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (`tz`, `hidden` or a `limit.<facet>` that isn't a number), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_facet`, `bad_limit`, `unknown_sort`, `bad_tz` or `bad_cursor` (`lease`); `key_sig_reference` (an API key's `sig:` by info hash) or `key_source` (an API key's `source:` naming no public source). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off).",
+            "description": "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (`tz`, `hidden` or a `limit.<facet>` that isn't a number), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_facet`, `bad_limit`, `unknown_sort`, `bad_tz` or `bad_cursor` (`lease`); `key_source` (an API key's `source:` naming no public source). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off).",
             "content": {
               "application/json": {
                 "schema": {
@@ -6793,7 +6793,7 @@
             }
           },
           "400": {
-            "description": "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (a value of the wrong type), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_sort`, `bad_tz`, `unknown_collapse`, `explain_collapse`, `explain_first_page`, `cursor_and_offset`, `window_too_deep` or `bad_cursor`; `key_sig_reference` (an API key's `sig:` by info hash) or `key_source` (an API key's `source:` naming no public source). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off).",
+            "description": "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (a value of the wrong type), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_sort`, `bad_tz`, `unknown_collapse`, `explain_collapse`, `explain_first_page`, `cursor_and_offset`, `window_too_deep` or `bad_cursor`; `key_explain` (an API key's `explain`) or `key_source` (an API key's `source:` naming no public source). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off).",
             "content": {
               "application/json": {
                 "schema": {
@@ -23297,7 +23297,6 @@
           "flags",
           "hash",
           "hash_v2",
-          "id",
           "junk_reasons",
           "junk_score",
           "last_scrape_at",
@@ -23308,7 +23307,6 @@
           "piece_len",
           "resolution",
           "resolved_via",
-          "score",
           "seeders",
           "seeders_approx",
           "size",
@@ -23379,7 +23377,8 @@
           },
           "id": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "description": "The torrent's row id; left out for an API key, whose view also\nbounds ids."
           },
           "imported": {
             "type": "boolean",
@@ -23488,7 +23487,7 @@
           "score": {
             "type": "number",
             "format": "double",
-            "description": "Relevance; 0 under any sort but `relevance`."
+            "description": "Relevance; 0 under any sort but `relevance`. Left out for an API\nkey, whose view also bounds scores."
           },
           "seeders": {
             "type": [
@@ -27248,7 +27247,6 @@
           "flags",
           "hash",
           "hash_v2",
-          "id",
           "last_scrape_at",
           "last_seen_at",
           "leechers",
@@ -27360,7 +27358,8 @@
           },
           "id": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "description": "The torrent's row id; left out for an API key, whose view also\nbounds ids."
           },
           "identified_as": {
             "$ref": "#/components/schemas/IdentifiedAs",

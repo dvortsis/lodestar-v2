@@ -67,7 +67,10 @@ pub const GENERATIONS: [(&str, u32); 13] = [
     // torrent whose metadata was never hashed here, where 1 wrote `yes`.
     // X-remote-verified: generation 3 writes `imported` for a remote
     // worker's row that WK-13 hasn't re-verified (`REMOTE_UNVERIFIED`).
-    ("verified", 3),
+    // X-search-key-view: generation 4 also writes the index-only
+    // `flag:remote_unverified` term (`doc::REMOTE_UNVERIFIED_TERM`) for such
+    // a row; a query trusts that term only once this field is complete.
+    ("verified", 4),
     ("source", 1),
     ("network", 1),
     // GS-0: `lodestar_classify::payload::payload_sig`, the hash CS-8a reads.

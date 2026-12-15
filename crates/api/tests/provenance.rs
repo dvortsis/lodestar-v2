@@ -738,16 +738,17 @@ async fn a_key_searches_public_sources_only() {
     }
 }
 
-/// An import (never hashed here, `verified:imported`) isn't in a key's
-/// view (APISEC-01, fails closed): its detail and files are the same 404
-/// as a hash nobody has, decided on the stored row, and the key's search
-/// counts nothing; the session still finds it.
+/// An import (never hashed here, `verified:imported`) is in a key's view,
+/// as Torznab serves one: its detail and files open, and the key's search
+/// finds it, as the session's does. A remote worker's unhashed find
+/// isn't: the same 404 as a hash nobody has, and nothing counted.
 #[tokio::test]
-async fn a_key_never_sees_an_import() {
-    let f = fixture_with(true, false);
+async fn a_key_sees_an_import() {
+    let f = fixture_with(true, true);
     let c = signed_in(&f).await;
     let key = make_key(&f, &c, "api_key").await;
     let imported = f.imported.clone().unwrap();
+    let remote = f.remote.clone().unwrap();
     let as_key = |uri: &str| {
         req(
             Method::GET,
@@ -759,17 +760,127 @@ async fn a_key_never_sees_an_import() {
     let unknown = "cd".repeat(20);
     for tail in ["", "/files"] {
         let r = send(&f, as_key(&format!("/api/v1/torrents/{imported}{tail}"))).await;
+        assert_eq!(r.status, StatusCode::OK, "{tail}: {}", r.text);
+        let r = send(&f, as_key(&format!("/api/v1/torrents/{remote}{tail}"))).await;
         let none = send(&f, as_key(&format!("/api/v1/torrents/{unknown}{tail}"))).await;
         assert_eq!(r.status, StatusCode::NOT_FOUND, "{tail}: {}", r.text);
-        assert_eq!(r.json()["error"]["code"], "torrent_not_found", "{tail}");
         assert_eq!(r.text, none.text, "{tail}");
     }
     let r = send(&f, as_key("/api/v1/search?q=Imported.Library.Item")).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(r.json()["total"], 1, "{}", r.text);
+    assert_eq!(r.json()["hits"][0]["imported"], true, "{}", r.text);
+    let r = send(&f, as_key("/api/v1/search?q=Remote.Worker.Find")).await;
     assert_eq!(r.json()["total"], 0, "{}", r.text);
     let s = get_as(&f, "/api/v1/search?q=Imported.Library.Item", &c).await;
     assert_eq!(s["total"], 1, "{s}");
-    get_as(&f, &format!("/api/v1/torrents/{imported}"), &c).await;
+}
+
+/// A key's source facet counts only public sources; a session counts
+/// every source.
+#[tokio::test]
+async fn a_keys_source_facet_counts_public_sources() {
+    let f = fixture_with(true, true);
+    let c = signed_in(&f).await;
+    let key = make_key(&f, &c, "api_key").await;
+    let facet = |v: &Value| v["facets"]["source"].clone();
+    for q in ["", "?q=public", "?limit.source=1"] {
+        let uri = format!("/api/v1/facets{q}");
+        let r = send(
+            &f,
+            req(
+                Method::GET,
+                &uri,
+                &[(header::HeaderName::from_static("x-api-key"), key.as_str())],
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::OK, "{q}: {}", r.text);
+        let got = facet(&r.json());
+        let listed: Vec<&str> = got["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["value"].as_str().unwrap())
+            .collect();
+        assert!(
+            listed.iter().all(|v| ["dht", "nyaa"].contains(v)),
+            "{q}: {got}"
+        );
+        let public_count = ["dht", "nyaa"]
+            .iter()
+            .filter(|p| {
+                got["values"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|v| v["value"] == **p && v["count"].as_u64() > Some(0))
+            })
+            .count() as u64;
+        let other = got["other"].as_u64().unwrap();
+        assert!(
+            got["distinct"].as_u64().unwrap() <= public_count + u64::from(other > 0),
+            "{q}: {got}"
+        );
+        for s in SECRET {
+            assert!(!r.text.contains(s), "{q}: {s} in {}", r.text);
+        }
+        let session = facet(&get_as(&f, &uri, &c).await);
+        assert!(
+            session["distinct"].as_u64() > got["distinct"].as_u64(),
+            "{q}: the session counts more sources: {session} {got}"
+        );
+    }
+}
+
+/// A key's negated public source stays in its view: it counts only what
+/// the key's own search shows, and a negated id that isn't public gets
+/// the same refusal as a positive one.
+#[tokio::test]
+async fn a_keys_negated_source_stays_in_its_view() {
+    let f = fixture_with(true, true);
+    let c = signed_in(&f).await;
+    let key = make_key(&f, &c, "api_key").await;
+    let as_key = |uri: String| {
+        req(
+            Method::GET,
+            &uri,
+            &[(header::HeaderName::from_static("x-api-key"), key.as_str())],
+            None,
+        )
+    };
+    let total = |v: &Value| v["total"].as_u64().unwrap();
+    let all = send(&f, as_key("/api/v1/search".into())).await.json();
+    for p in ["dht", "nyaa"] {
+        let with = send(&f, as_key(format!("/api/v1/search?q=source:{p}")))
+            .await
+            .json();
+        let without = send(&f, as_key(format!("/api/v1/search?q=-source:{p}")))
+            .await
+            .json();
+        assert_eq!(total(&with) + total(&without), total(&all), "{p}");
+        assert_eq!(
+            without["hits"].as_array().unwrap().len() as u64,
+            total(&without),
+            "{p}: {without}"
+        );
+        for s in ["Members.Only", "Remote.Worker"] {
+            assert!(!without.to_string().contains(s), "{p}: {without}");
+        }
+        let session = get_as(&f, &format!("/api/v1/search?q=-source:{p}"), &c).await;
+        assert!(total(&session) > total(&without), "{p}: {session}");
+    }
+    let refusal = send(&f, as_key("/api/v1/search?q=source:prowlarr".into())).await;
+    for q in [
+        "-source:prowlarr",
+        "-source:never-registered",
+        "public+-source:gone",
+    ] {
+        let r = send(&f, as_key(format!("/api/v1/search?q={q}"))).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{q}: {}", r.text);
+        assert_eq!(r.text, refusal.text, "{q}");
+    }
 }
 
 #[tokio::test]
