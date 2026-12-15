@@ -1250,6 +1250,7 @@ placement:
   - D-docker-guide-1115
   - X-sources-confirm-polish-b
   - X-search-key-view
+  - X-torznab-key-view
   - X-systemd-netlink
   - X-nightly-off-v1
   - X-latency-searchable
@@ -2323,7 +2324,7 @@ owner_queue:
   when: Any time
 - n: 52
   type: action
-  action: 'The benchmark runner, through the Root session (§2.113): it makes a dedicated VM on the Unraid box (internet only) and builds the runner image (docs/operations/bench-runner.md steps 1 and 2). Yours: step 4 (approval for all outside contributors) and item 71''s release ruleset first; then type the registration token yourself each time a runner starts. While it is registered, approve no workflow runs from forks'
+  action: 'The benchmark runner, on the dedicated testing machine you set up (§2.114): docs/operations/bench-runner.md steps 1 to 4 (the machine and runner image, then the GitHub settings). Type the registration token yourself each time a runner starts, and approve no workflow runs from forks while it is registered'
   unblocks: The 1.0 10M gate (G-v1-10m) without a wait for the runner after the cut
   when: Before the 1.0 cut. You chose it over a cloud 10M run (2026-12-12, §2.107, item 70)
 - n: 54
@@ -2346,6 +2347,11 @@ owner_queue:
   action: 'On the repository''s Rules page: add runner-guard to the main ruleset''s required checks now, and unsafe-policy-guard once item 64 is done; add a ruleset for the release branches (release/v*.* and release/v*.*.*) that blocks deletion and force pushes. Only the main ruleset exists today'
   unblocks: Merge checks the runner now runs by hand; protected release lines (audit 2026-12-12, F-013)
   when: When convenient; the release ruleset before the 1.0 cut
+- n: 72
+  type: decision
+  action: 'The 1.0 target "95 % of new torrents searchable within 10 minutes" under sustained overload, when the crawler finds torrents faster than it can fetch them, as on the real network. A: meet it by finding fewer (about 14 % fewer stored, no extra load on other nodes). B: fetch the newest finds first and, while there is a backlog, replace the 600 s p95 with "at least half searchable within 2 minutes", with the backlog''s size and oldest wait reported; without a backlog the 600 s p95 stays (about 7 % more stored, no extra load on other nodes). C: query other DHT nodes twice as hard (about 50 % more stored, up to 3 times the load on the busiest node, still needs B). The runner recommends B'
+  unblocks: X-latency-searchable, and what G-v1-crawler measures
+  when: Before the 1.0 cut
 gates:
 - id: G-v05
   name: v0.5 MVP exit
