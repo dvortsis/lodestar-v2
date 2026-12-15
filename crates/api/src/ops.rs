@@ -117,6 +117,19 @@ pub trait OpsApi: Send + Sync + fmt::Debug {
     fn sync_crawler(&self) -> BoxFuture<'_, ()>;
     fn stats(&self) -> BoxFuture<'_, StatsResponse>;
     fn sources(&self) -> BoxFuture<'_, Result<Vec<Source>, OpsError>>;
+    /// The consent class of source `id`, `None` for an unknown id. The
+    /// default reads [`OpsApi::sources`]; an implementation that knows
+    /// the class without building every source's row answers from that.
+    fn source_consent(&self, id: u8) -> BoxFuture<'_, Result<Option<ConsentClass>, OpsError>> {
+        Box::pin(async move {
+            Ok(self
+                .sources()
+                .await?
+                .into_iter()
+                .find(|s| s.id == id)
+                .map(|s| s.consent))
+        })
+    }
     /// Applies `patch` (its not-yet-editable fields already refused, its
     /// egress and schedule already checked, its schedule canonical).
     /// `password_confirmed` says the route checked `patch.password`; the
@@ -804,12 +817,12 @@ pub(crate) async fn patch_source(
 /// Whether source `id` is of the `account` class. An unknown id is
 /// `false`: the patch itself answers `404` for it.
 async fn is_account(ops: &dyn OpsApi, id: u8) -> ApiResult<bool> {
-    Ok(ops
-        .sources()
-        .await?
-        .iter()
-        .any(|s| s.id == id && s.consent == ConsentClass::Account))
+    Ok(ops.source_consent(id).await? == Some(ConsentClass::Account))
 }
+
+/// The `reason` on a refusal to turn a source on that came after
+/// `PATCH /sources/{id}/credentials` stored its values: they stay stored.
+pub const CREDENTIALS_SAVED: &str = "credentials_saved";
 
 /// Stores or removes a source's credentials: each name maps to a value
 /// (stored, sealed with the install's key) or `null` (removed). A value
@@ -820,6 +833,14 @@ async fn is_account(ops: &dyn OpsApi, id: u8) -> ApiResult<bool> {
 /// wrong); removing one doesn't. Removing what an enabled `account`
 /// source needs disables it. `400 invalid_credentials`
 /// names the rule a change broke, never a name or a value.
+///
+/// `"enabled": true` then turns the source on, as `PATCH /sources/{id}`
+/// with `"enabled": true` and the password would, so one password check
+/// covers both: it always needs the password, checked before anything is
+/// written. A refusal to turn it on (the consent gate's `400
+/// invalid_setting` in this version) leaves the values stored and says
+/// so with `"reason": "credentials_saved"`; any other refusal changed
+/// nothing.
 #[utoipa::path(
     operation_id = "patchSourceCredentials",
     patch,
@@ -838,23 +859,62 @@ pub(crate) async fn patch_source_credentials(
 ) -> ApiResult<Json<Source>> {
     same_origin_json(&headers)?;
     let ops = ops(&s)?;
-    let (changes, password) = credential_changes(body)?;
-    // Storing a value needs the admin password; removing one doesn't. A
-    // password sent with a removal is checked all the same. Checked
-    // before anything is read or written.
+    let CredentialBody {
+        changes,
+        password,
+        enable,
+    } = credential_changes(body)?;
+    // Storing a value or turning the source on needs the admin password;
+    // removing one doesn't. A password sent with a removal is checked
+    // all the same. Checked once, before anything is read or written.
     let stores = changes.iter().any(|(_, v)| v.is_some());
-    if stores || password.as_deref().is_some_and(|p| !p.is_empty()) {
+    let confirmed = stores || enable || password.as_deref().is_some_and(|p| !p.is_empty());
+    if confirmed {
         auth::confirm_fresh_password(&s.auth, ip, password).await?;
     }
-    Ok(Json(ops.patch_source_credentials(id, changes).await?))
+    let stored = ops.patch_source_credentials(id, changes).await?;
+    if !enable {
+        return Ok(Json(stored));
+    }
+    // The check above is this enable's confirmation: `enable` implies it.
+    let on = SourcePatch {
+        enabled: Some(true),
+        ..SourcePatch::default()
+    };
+    match ops.patch_source(id, on, confirmed).await {
+        Ok(source) => Ok(Json(source)),
+        Err(e) => Err(ApiError::from(e).reason(CREDENTIALS_SAVED)),
+    }
+}
+
+/// What a `CredentialsPatch` body asks for.
+struct CredentialBody {
+    changes: Vec<CredentialChange>,
+    password: Option<String>,
+    /// `"enabled": true`: turn the source on after storing.
+    enable: bool,
+}
+
+/// Names only: never a value or the password.
+impl fmt::Debug for CredentialBody {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CredentialBody")
+            .field(
+                "names",
+                &self.changes.iter().map(|(n, _)| n).collect::<Vec<_>>(),
+            )
+            .field("enable", &self.enable)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A credential change: a name and its new value, or `None` to remove it.
 type CredentialChange = (String, Option<Secret>);
 
-/// The changes and the `password` in a `CredentialsPatch` body, read by
-/// hand so a refusal never quotes a value (serde's messages can).
-fn credential_changes(body: Value) -> ApiResult<(Vec<CredentialChange>, Option<String>)> {
+/// The changes, the `password` and the enable in a `CredentialsPatch`
+/// body, read by hand so a refusal never quotes a value (serde's
+/// messages can).
+fn credential_changes(body: Value) -> ApiResult<CredentialBody> {
     let shape = || {
         ApiError::bad_request(
             "invalid_credentials",
@@ -873,6 +933,12 @@ fn credential_changes(body: Value) -> ApiResult<(Vec<CredentialChange>, Option<S
         Some(Value::String(p)) => Some(p),
         Some(_) => return Err(shape()),
     };
+    // Only `true`: a source is turned off with `PATCH /sources/{id}`.
+    let enable = match top.remove("enabled") {
+        None => false,
+        Some(Value::Bool(true)) => true,
+        Some(_) => return Err(shape()),
+    };
     if !top.is_empty() {
         return Err(shape());
     }
@@ -884,7 +950,11 @@ fn credential_changes(body: Value) -> ApiResult<(Vec<CredentialChange>, Option<S
             _ => Err(shape()),
         })
         .collect::<ApiResult<_>>()?;
-    Ok((changes, password))
+    Ok(CredentialBody {
+        changes,
+        password,
+        enable,
+    })
 }
 
 /// `POST /sources/{id}/purge`, beside `/jobs`, whose registry it shares.
@@ -1120,6 +1190,10 @@ mod tests {
             json!({ "credentials": { "api_key": ["hunter2-secret"] } }),
             json!({ "credentials": {}, "extra": "hunter2-secret" }),
             json!({ "credentials": {}, "password": 424242 }),
+            // Only `true` turns a source on here; off is `PATCH /sources/{id}`.
+            json!({ "credentials": {}, "enabled": false }),
+            json!({ "credentials": {}, "enabled": "true" }),
+            json!({ "credentials": {}, "enabled": null }),
         ] {
             let e = credential_changes(body).unwrap_err();
             assert_eq!(e.code(), "invalid_credentials");
@@ -1129,12 +1203,21 @@ mod tests {
                 "{text}"
             );
         }
-        let (changes, password) =
-            credential_changes(json!({ "credentials": { "a": "x", "b": null } })).unwrap();
-        assert!(password.is_none());
+        let CredentialBody {
+            changes,
+            password,
+            enable,
+        } = credential_changes(json!({ "credentials": { "a": "x", "b": null } })).unwrap();
+        assert!(password.is_none() && !enable);
         assert_eq!(changes.len(), 2);
         assert_eq!(changes[0].1.as_ref().map(Secret::expose), Some("x"));
         assert!(changes[1].1.is_none());
+        let on = credential_changes(
+            json!({ "credentials": { "a": "x" }, "password": "pw", "enabled": true }),
+        )
+        .unwrap();
+        assert!(on.enable);
+        assert_eq!(on.password.as_deref(), Some("pw"));
         // Debug never prints a password or a value.
         let p: SourcePatch = serde_json::from_value(json!({ "password": "hunter2" })).unwrap();
         assert!(!format!("{p:?}").contains("hunter2"));

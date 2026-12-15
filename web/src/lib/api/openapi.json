@@ -8111,6 +8111,7 @@
           "crawler"
         ],
         "summary": "Stores or removes a source's credentials: each name maps to a value\n(stored, sealed with the install's key) or `null` (removed). A value\nis stored only under a name the source's `credential_spec` lists, or\none of the two SOCKS5 names; any name can be removed. Values are never\nreturned: the response lists the names stored. Storing a value needs\nthe admin `\"password\"` (`428 confirm_required`, `401` when it's\nwrong); removing one doesn't. Removing what an enabled `account`\nsource needs disables it. `400 invalid_credentials`\nnames the rule a change broke, never a name or a value.",
+        "description": "`\"enabled\": true` then turns the source on, as `PATCH /sources/{id}`\nwith `\"enabled\": true` and the password would, so one password check\ncovers both: it always needs the password, checked before anything is\nwritten. A refusal to turn it on (the consent gate's `400\ninvalid_setting` in this version) leaves the values stored and says\nso with `\"reason\": \"credentials_saved\"`; any other refusal changed\nnothing.",
         "operationId": "patchSourceCredentials",
         "parameters": [
           {
@@ -15079,7 +15080,7 @@
       },
       "CredentialsPatch": {
         "type": "object",
-        "description": "`PATCH /sources/{id}/credentials`: credential names to values (a\nstring stores it, sealed; `null` removes it). Names are 1–64 of\n`a-z`, `0-9` and `_`, or `egress.socks5.username` and\n`egress.socks5.password` for the source's SOCKS5 proxy; values are\n1–4096 bytes; a source holds at most 16. Values are never returned,\nlogged or exported. Storing a value needs the admin `password`\n(`428 confirm_required`); a change that only removes doesn't.",
+        "description": "`PATCH /sources/{id}/credentials`: credential names to values (a\nstring stores it, sealed; `null` removes it). Names are 1–64 of\n`a-z`, `0-9` and `_`, or `egress.socks5.username` and\n`egress.socks5.password` for the source's SOCKS5 proxy; values are\n1–4096 bytes; a source holds at most 16. Values are never returned,\nlogged or exported. Storing a value needs the admin `password`\n(`428 confirm_required`); a change that only removes doesn't.\n`\"enabled\": true` also turns the source on, under the same password\ncheck; a refusal to turn it on after the values were stored carries\n`\"reason\": \"credentials_saved\"`.",
         "required": [
           "credentials"
         ],
@@ -15098,12 +15099,19 @@
               "writeOnly": true
             }
           },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` turns the source on after storing, as `PATCH /sources/{id}`\nwith `\"enabled\": true` would, under this request's one password\ncheck. Only `true` is accepted."
+          },
           "password": {
             "type": [
               "string",
               "null"
             ],
-            "description": "The admin password, when the change stores a value.",
+            "description": "The admin password, when the change stores a value or turns the\nsource on.",
             "writeOnly": true
           }
         },

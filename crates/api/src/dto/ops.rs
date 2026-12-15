@@ -858,16 +858,26 @@ impl std::fmt::Debug for SourcePatch {
 /// 1–4096 bytes; a source holds at most 16. Values are never returned,
 /// logged or exported. Storing a value needs the admin `password`
 /// (`428 confirm_required`); a change that only removes doesn't.
+/// `"enabled": true` also turns the source on, under the same password
+/// check; a refusal to turn it on after the values were stored carries
+/// `"reason": "credentials_saved"`.
 #[derive(Clone, Default, PartialEq, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 #[schema(example = json!({ "credentials": { "api_key": "…", "old_token": null }, "password": "…" }))]
 pub struct CredentialsPatch {
     #[schema(value_type = std::collections::BTreeMap<String, Option<String>>, write_only)]
     pub credentials: std::collections::BTreeMap<String, Option<String>>,
-    /// The admin password, when the change stores a value.
+    /// The admin password, when the change stores a value or turns the
+    /// source on.
     #[serde(default)]
     #[schema(write_only)]
     pub password: Option<String>,
+    /// `true` turns the source on after storing, as `PATCH /sources/{id}`
+    /// with `"enabled": true` would, under this request's one password
+    /// check. Only `true` is accepted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<bool>)]
+    pub enabled: Option<bool>,
 }
 
 impl std::fmt::Debug for CredentialsPatch {

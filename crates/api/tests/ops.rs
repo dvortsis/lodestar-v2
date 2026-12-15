@@ -922,6 +922,184 @@ async fn sources() {
     .await;
 }
 
+/// One request that stores one credential and removes another: it asks
+/// for the password, a wrong one changes nothing, and the right one
+/// stores and removes together.
+#[tokio::test]
+async fn a_mixed_credential_save() {
+    let f = fixture();
+    let cookie = session(&f).await;
+    let c = Some(cookie.as_str());
+    let pw = "correct horse battery";
+    let path = "/api/v1/sources/1/credentials";
+    let store = format!(r#"{{"credentials":{{"api_key":"v"}},"password":"{pw}"}}"#);
+    let (status, body) = send(&f, req("PATCH", path, c, Some(&store))).await;
+    assert_eq!(status, 200, "{body}");
+    let mixed = r#""credentials":{"other":"v","api_key":null}"#;
+    for (password, want) in [("", 428), (r#","password":"wrong""#, 401)] {
+        let (status, body) = send(
+            &f,
+            req("PATCH", path, c, Some(&format!("{{{mixed}{password}}}"))),
+        )
+        .await;
+        assert_eq!(status, want, "{body}");
+        assert_eq!(
+            f.ops.sources.lock().unwrap()[1].credentials,
+            ["api_key"],
+            "a refused mixed save changed something"
+        );
+    }
+    let (status, body) = send(
+        &f,
+        req(
+            "PATCH",
+            path,
+            c,
+            Some(&format!(r#"{{{mixed},"password":"{pw}"}}"#)),
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let s: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(s["credentials"], json!(["other"]));
+    assert_eq!(f.ops.sources.lock().unwrap()[1].credentials, ["other"]);
+}
+
+/// `"enabled": true` on `PATCH /sources/{id}/credentials` stores and
+/// turns the source on under one password check. Each such request takes
+/// one try from the password's rate limit (a burst of 5): five in a row
+/// all go through, which two checks per request couldn't. Without the
+/// password, or with a wrong one, nothing is stored or turned on. A
+/// refusal to turn on after the store says the values stayed stored.
+#[tokio::test]
+async fn store_and_enable_take_one_check() {
+    let f = fixture();
+    let cookie = session(&f).await;
+    let c = Some(cookie.as_str());
+    {
+        let mut sources = f.ops.sources.lock().unwrap();
+        let s = &mut sources[1];
+        s.consent = ConsentClass::Account;
+        s.consent_required = false;
+        s.password_required = true;
+        s.enabled = false;
+        s.state = SourceState::Disabled;
+    }
+    let pw = "correct horse battery";
+    let path = "/api/v1/sources/1/credentials";
+    let parse = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let untouched = |f: &Fixture, what: &str| {
+        let s = &f.ops.sources.lock().unwrap()[1];
+        assert!(
+            s.credentials.is_empty() && !s.enabled,
+            "{what}: written without the password"
+        );
+    };
+    let store = r#""credentials":{"api_key":"v"},"enabled":true"#;
+    let (status, body) = send(&f, req("PATCH", path, c, Some(&format!("{{{store}}}")))).await;
+    assert_eq!(status, 428, "{body}");
+    assert_eq!(parse(&body)["error"]["reason"], Value::Null);
+    untouched(&f, "no password");
+    let (status, body) = send(
+        &f,
+        req(
+            "PATCH",
+            path,
+            c,
+            Some(&format!(r#"{{{store},"password":"wrong"}}"#)),
+        ),
+    )
+    .await;
+    assert_eq!(status, 401, "{body}");
+    assert_eq!(parse(&body)["error"]["reason"], Value::Null);
+    untouched(&f, "a wrong password");
+    // Turning on alone asks for it too.
+    let (status, body) = send(
+        &f,
+        req(
+            "PATCH",
+            path,
+            c,
+            Some(r#"{"credentials":{},"enabled":true}"#),
+        ),
+    )
+    .await;
+    assert_eq!(status, 428, "{body}");
+    untouched(&f, "an enable alone");
+
+    // Four tries left: each store-and-enable spends one.
+    for round in 0..4 {
+        let (status, body) = send(
+            &f,
+            req(
+                "PATCH",
+                path,
+                c,
+                Some(&format!(r#"{{{store},"password":"{pw}"}}"#)),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "round {round}: {body}");
+        let s = parse(&body);
+        assert_eq!(
+            (s["enabled"].clone(), s["credentials"].clone()),
+            (json!(true), json!(["api_key"])),
+            "round {round}"
+        );
+        // Off again needs no password.
+        let (status, body) = send(
+            &f,
+            req(
+                "PATCH",
+                "/api/v1/sources/1",
+                c,
+                Some(r#"{"enabled":false}"#),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+    }
+}
+
+/// A refusal to turn the source on that comes after the store carries
+/// `"reason": "credentials_saved"`, and the values stay stored.
+#[tokio::test]
+async fn a_refused_enable_after_the_store_says_so() {
+    let f = fixture();
+    let cookie = session(&f).await;
+    let c = Some(cookie.as_str());
+    {
+        let mut sources = f.ops.sources.lock().unwrap();
+        let s = &mut sources[1];
+        s.consent = ConsentClass::Account;
+        s.consent_required = true;
+        s.enabled = false;
+    }
+    let (status, body) = send(
+        &f,
+        req(
+            "PATCH",
+            "/api/v1/sources/1/credentials",
+            c,
+            Some(
+                r#"{"credentials":{"api_key":"v"},"enabled":true,"password":"correct horse battery"}"#,
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(status, 409, "{body}");
+    let e: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        (e["error"]["code"].clone(), e["error"]["reason"].clone()),
+        (json!("consent_required"), json!("credentials_saved"))
+    );
+    let s = &f.ops.sources.lock().unwrap()[1];
+    assert_eq!(
+        (s.credentials.as_slice(), s.enabled),
+        (&["api_key".to_string()][..], false)
+    );
+}
+
 /// An `account` source's settings, and storing any source's credential,
 /// are confirmed with the admin password: missing is `428`, wrong is
 /// `401`, right goes through. Other classes' settings, and removing a

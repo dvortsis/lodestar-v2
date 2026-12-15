@@ -755,6 +755,17 @@ impl OpsApi for Ops {
         })
     }
 
+    /// From the running sources' manifests, in memory: no store read.
+    fn source_consent(&self, id: u8) -> BoxFuture<'_, Result<Option<ConsentClass>, OpsError>> {
+        let class = self
+            .monitor
+            .sources()
+            .into_iter()
+            .find(|s| s.id.get() == id)
+            .map(|s| consent(s.manifest.consent));
+        Box::pin(async move { Ok(class) })
+    }
+
     fn patch_source(
         &self,
         id: u8,
