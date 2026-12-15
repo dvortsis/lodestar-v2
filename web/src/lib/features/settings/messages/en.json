@@ -287,6 +287,7 @@
 	"settings_screen_client_kind": "Client",
 	"settings_screen_client_url": "Address",
 	"settings_screen_client_url_help": "Where the client’s web interface is, such as http://192.168.1.5:8080/.",
+	"settings_screen_client_url_help_saved": "Where the client’s web interface is, such as http://192.168.1.5:8080/. Changing it clears the saved password: enter it again after you save.",
 	"settings_screen_client_username": "User name",
 	"settings_screen_client_category": "Category",
 	"settings_screen_client_save_path": "Save path",

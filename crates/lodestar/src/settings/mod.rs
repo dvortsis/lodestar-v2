@@ -1188,7 +1188,8 @@ impl<T: Section> Entry<T> {
             })?;
             next.insert(name.clone(), value.clone());
         }
-        // A saved secret never follows its endpoint to another server
+        // A saved secret never follows its endpoint to another address
+        // (the Torznab URL, whole as it parses; a notification's server)
         // unless the patch sends it again: it's reset instead.
         let current = self.effective_map(saved);
         let moved = self.effective_map(&next);
