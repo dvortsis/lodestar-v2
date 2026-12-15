@@ -27,7 +27,8 @@ pub struct ApiError {
     message: Cow<'static, str>,
     field: Option<Cow<'static, str>>,
     span: Option<(usize, usize)>,
-    /// A stable code for the cause, when `code` has several.
+    /// A stable code for the cause, when `code` has several, or for what
+    /// a refused request did all the same ([`ErrorBody::reason`]).
     reason: Option<&'static str>,
     /// Top-level keys beside `error` (keep these rare).
     setup_required: Option<bool>,
@@ -78,7 +79,9 @@ impl ApiError {
     }
 
     /// The cause as a stable snake_case code (`error.reason`), for a
-    /// `code` with several; the message names it too.
+    /// `code` with several; the message names it too. Or what the
+    /// refused request did all the same (`credentials_saved`), which the
+    /// message doesn't.
     pub fn reason(mut self, reason: &'static str) -> ApiError {
         self.reason = Some(reason);
         self

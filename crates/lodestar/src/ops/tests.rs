@@ -1200,6 +1200,8 @@ fn gated() -> Vec<(Arc<dyn SourcePlugin>, Arc<std::sync::atomic::AtomicBool>)> {
 struct GatedFixture {
     app: Router,
     ops: Arc<Ops>,
+    /// The store `Control` locks for every read.
+    control_store: Arc<Mutex<Store>>,
     auth: Arc<Auth>,
     pipeline: Pipeline,
     dir: tempfile::TempDir,
@@ -1226,7 +1228,7 @@ async fn gated_fixture(
     let control = Control::start(
         pipeline.monitor(),
         None,
-        control_store,
+        control_store.clone(),
         false,
         Intensity::Balanced,
     )
@@ -1260,6 +1262,7 @@ async fn gated_fixture(
     GatedFixture {
         app,
         ops,
+        control_store,
         auth,
         pipeline,
         dir,
@@ -1396,6 +1399,19 @@ async fn source_consent_names_each_class() {
             Some(class),
             "{plugin}"
         );
+    }
+    // It reads no store: it answers at once while the store is locked,
+    // where reading the full list would wait for the lock.
+    {
+        let _held = f.control_store.lock().unwrap();
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        for id in 0..=u8::MAX {
+            let mut answer = f.ops.source_consent(id);
+            assert!(
+                answer.as_mut().poll(&mut cx).is_ready(),
+                "id {id}: waited for the store"
+            );
+        }
     }
     // The same answer as the full list, for every id.
     let all = f.ops.sources().await.unwrap();

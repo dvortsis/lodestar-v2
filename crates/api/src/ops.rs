@@ -840,7 +840,10 @@ pub const CREDENTIALS_SAVED: &str = "credentials_saved";
 /// written. A refusal to turn it on (the consent gate's `400
 /// invalid_setting` in this version) leaves the values stored and says
 /// so with `"reason": "credentials_saved"` when a value was stored; any
-/// other refusal changed nothing.
+/// other refusal changed nothing. It sends no consent: a `restricted` or
+/// `overlay` source's acknowledgement is given with `PATCH
+/// /sources/{id}` (its `consent`, `consent_version` and the password),
+/// so a `409 consent_required` here means turning it on there.
 #[utoipa::path(
     operation_id = "patchSourceCredentials",
     patch,

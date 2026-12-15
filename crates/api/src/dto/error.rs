@@ -44,7 +44,11 @@ pub struct ErrorBody {
     pub message: String,
     /// Why, as a stable snake_case code, when the `code` has several
     /// causes (`install_unavailable`'s `busy`, `rollback_unavailable`'s
-    /// `no_previous_version`, …). The `message` names it too.
+    /// `no_previous_version`, …). The `message` names it too. It can also
+    /// name what a refused request did all the same, which the `message`
+    /// doesn't: `credentials_saved` on `PATCH /sources/{id}/credentials`
+    /// says the values were stored before turning the source on was
+    /// refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub reason: Option<String>,

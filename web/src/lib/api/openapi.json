@@ -8111,7 +8111,7 @@
           "crawler"
         ],
         "summary": "Stores or removes a source's credentials: each name maps to a value\n(stored, sealed with the install's key) or `null` (removed). A value\nis stored only under a name the source's `credential_spec` lists, or\none of the two SOCKS5 names; any name can be removed. Values are never\nreturned: the response lists the names stored. Storing a value needs\nthe admin `\"password\"` (`428 confirm_required`, `401` when it's\nwrong); removing one doesn't. Removing what an enabled `account`\nsource needs disables it. `400 invalid_credentials`\nnames the rule a change broke, never a name or a value.",
-        "description": "`\"enabled\": true` then turns the source on, as `PATCH /sources/{id}`\nwith `\"enabled\": true` and the password would, so one password check\ncovers both: it always needs the password, checked before anything is\nwritten. A refusal to turn it on (the consent gate's `400\ninvalid_setting` in this version) leaves the values stored and says\nso with `\"reason\": \"credentials_saved\"` when a value was stored; any\nother refusal changed nothing.",
+        "description": "`\"enabled\": true` then turns the source on, as `PATCH /sources/{id}`\nwith `\"enabled\": true` and the password would, so one password check\ncovers both: it always needs the password, checked before anything is\nwritten. A refusal to turn it on (the consent gate's `400\ninvalid_setting` in this version) leaves the values stored and says\nso with `\"reason\": \"credentials_saved\"` when a value was stored; any\nother refusal changed nothing. It sends no consent: a `restricted` or\n`overlay` source's acknowledgement is given with `PATCH\n/sources/{id}` (its `consent`, `consent_version` and the password),\nso a `409 consent_required` here means turning it on there.",
         "operationId": "patchSourceCredentials",
         "parameters": [
           {
@@ -16048,7 +16048,7 @@
           },
           "reason": {
             "type": "string",
-            "description": "Why, as a stable snake_case code, when the `code` has several\ncauses (`install_unavailable`'s `busy`, `rollback_unavailable`'s\n`no_previous_version`, …). The `message` names it too."
+            "description": "Why, as a stable snake_case code, when the `code` has several\ncauses (`install_unavailable`'s `busy`, `rollback_unavailable`'s\n`no_previous_version`, …). The `message` names it too. It can also\nname what a refused request did all the same, which the `message`\ndoesn't: `credentials_saved` on `PATCH /sources/{id}/credentials`\nsays the values were stored before turning the source on was\nrefused."
           },
           "start": {
             "type": "integer",

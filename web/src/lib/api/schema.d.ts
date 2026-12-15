@@ -2263,7 +2263,10 @@ export interface paths {
          *     written. A refusal to turn it on (the consent gate's `400
          *     invalid_setting` in this version) leaves the values stored and says
          *     so with `"reason": "credentials_saved"` when a value was stored; any
-         *     other refusal changed nothing.
+         *     other refusal changed nothing. It sends no consent: a `restricted` or
+         *     `overlay` source's acknowledgement is given with `PATCH
+         *     /sources/{id}` (its `consent`, `consent_version` and the password),
+         *     so a `409 consent_required` here means turning it on there.
          */
         patch: operations["patchSourceCredentials"];
         trace?: never;
@@ -5340,7 +5343,11 @@ export interface components {
             /**
              * @description Why, as a stable snake_case code, when the `code` has several
              *     causes (`install_unavailable`'s `busy`, `rollback_unavailable`'s
-             *     `no_previous_version`, …). The `message` names it too.
+             *     `no_previous_version`, …). The `message` names it too. It can also
+             *     name what a refused request did all the same, which the `message`
+             *     doesn't: `credentials_saved` on `PATCH /sources/{id}/credentials`
+             *     says the values were stored before turning the source on was
+             *     refused.
              */
             reason?: string;
             /** @description The start of the fault's byte span within `field`. */
