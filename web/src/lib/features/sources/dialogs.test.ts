@@ -297,12 +297,10 @@ describe('account sources (SRC-15c)', () => {
 
 	it('saves credentials, clears them, and shows the server refusal plainly', async () => {
 		setup(withSpec);
-		net.on(
-			'PATCH /sources/{id}/credentials',
-			confirming({ ...withSpec, credentials: ['username', 'api_key'] })
-		);
-		net.error('PATCH /sources/{id}', 400, 'invalid_setting', {
-			message: 'this source asks for your consent before it is turned on, so it stays off.'
+		// The server stores them, then its consent gate refuses to turn the source on.
+		net.error('PATCH /sources/{id}/credentials', 400, 'invalid_setting', {
+			message: 'this source asks for your consent before it is turned on, so it stays off.',
+			reason: 'credentials_saved'
 		});
 		await open(5);
 		await type('credential-username', 'me');
@@ -312,8 +310,14 @@ describe('account sources (SRC-15c)', () => {
 		const problem = await screen.findByTestId('consent-problem');
 		expect(problem.textContent).toContain('stays off');
 		expect(problem.textContent).not.toContain(KEY);
-		expect(bodyOf(0)).toEqual({ credentials: { username: 'me', api_key: KEY }, password: PW });
-		expect(bodyOf(1)).toEqual({ enabled: true, password: PW });
+		// One request carries the values, the password and the enable: one password check.
+		expect(writes()).toHaveLength(1);
+		expect(bodyOf(0)).toEqual({
+			credentials: { username: 'me', api_key: KEY },
+			password: PW,
+			enabled: true
+		});
+		expect(screen.getByRole('dialog').textContent).toContain('Your details were saved.');
 		expect((screen.getByTestId('credential-api_key') as HTMLInputElement).value).toBe('');
 		expect(document.body.textContent).not.toContain(KEY);
 		expect(problem.textContent).not.toContain('Nothing was changed');
@@ -337,6 +341,51 @@ describe('account sources (SRC-15c)', () => {
 		expect(problem.textContent).not.toContain(KEY);
 		expect((screen.getByTestId('credential-api_key') as HTMLInputElement).value).toBe('');
 		expect(writes()).toHaveLength(1);
+		// Nothing was stored, so nothing says it was, and the refusal says nothing changed.
+		expect(screen.getByRole('dialog').textContent).not.toContain('Your details were saved.');
+		expect(problem.textContent).toContain('Nothing was changed');
+	});
+
+	it('stores and turns on in one request, and takes the reply as the row', async () => {
+		setup(withSpec);
+		net.on(
+			'PATCH /sources/{id}/credentials',
+			confirming({
+				...withSpec,
+				credentials: ['username', 'api_key'],
+				enabled: true,
+				state: 'enabled'
+			})
+		);
+		await open(5);
+		await type('credential-username', 'me');
+		await type('credential-api_key', KEY);
+		await type('consent-password', PW);
+		await fireEvent.click(screen.getByTestId('consent-confirm'));
+		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+		expect(writes()).toHaveLength(1);
+		expect(bodyOf(0)).toMatchObject({ password: PW, enabled: true });
+		await waitFor(() => expect(toggleOf(5).checked).toBe(true));
+	});
+
+	it('with every credential stored, sends the enable alone with the password', async () => {
+		setup(source({ ...withSpec, credentials: ['username', 'api_key'] }));
+		net.on(
+			'PATCH /sources/{id}',
+			confirming({
+				...withSpec,
+				credentials: ['username', 'api_key'],
+				enabled: true,
+				state: 'enabled'
+			})
+		);
+		await open(5);
+		await type('consent-password', PW);
+		await fireEvent.click(screen.getByTestId('consent-confirm'));
+		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+		expect(writes()).toHaveLength(1);
+		expect(writes()[0]!.url).not.toContain('/credentials');
+		expect(bodyOf(0)).toEqual({ enabled: true, password: PW });
 	});
 
 	it('asks for missing required fields and sends nothing', async () => {
@@ -393,8 +442,9 @@ describe('account sources (SRC-15c)', () => {
 
 	it('turns Confirm off when the server says the notice changed', async () => {
 		setup(withSpec);
-		net.on('PATCH /sources/{id}/credentials', confirming(withSpec));
-		net.error('PATCH /sources/{id}', 400, 'consent_required');
+		net.error('PATCH /sources/{id}/credentials', 409, 'consent_required', {
+			reason: 'credentials_saved'
+		});
 		await open(5);
 		await type('credential-username', 'me');
 		await type('credential-api_key', KEY);

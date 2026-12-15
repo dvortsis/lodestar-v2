@@ -2257,6 +2257,13 @@ export interface paths {
          *     wrong); removing one doesn't. Removing what an enabled `account`
          *     source needs disables it. `400 invalid_credentials`
          *     names the rule a change broke, never a name or a value.
+         * @description `"enabled": true` then turns the source on, as `PATCH /sources/{id}`
+         *     with `"enabled": true` and the password would, so one password check
+         *     covers both: it always needs the password, checked before anything is
+         *     written. A refusal to turn it on (the consent gate's `400
+         *     invalid_setting` in this version) leaves the values stored and says
+         *     so with `"reason": "credentials_saved"` when a value was stored; any
+         *     other refusal changed nothing.
          */
         patch: operations["patchSourceCredentials"];
         trace?: never;
@@ -4848,6 +4855,9 @@ export interface components {
          *     1–4096 bytes; a source holds at most 16. Values are never returned,
          *     logged or exported. Storing a value needs the admin `password`
          *     (`428 confirm_required`); a change that only removes doesn't.
+         *     `"enabled": true` also turns the source on, under the same password
+         *     check; a refusal to turn it on after the values were stored carries
+         *     `"reason": "credentials_saved"`.
          * @example {
          *       "credentials": {
          *         "api_key": "…",
@@ -4860,7 +4870,17 @@ export interface components {
             credentials: {
                 [key: string]: string | null;
             };
-            /** @description The admin password, when the change stores a value. */
+            /**
+             * @description `true` turns the source on after storing, as `PATCH /sources/{id}`
+             *     with `"enabled": true` would, under this request's one password
+             *     check. Only `true` turns it on; `false` is refused (turn a source
+             *     off with `PATCH /sources/{id}`).
+             */
+            enabled?: boolean;
+            /**
+             * @description The admin password, when the change stores a value or turns the
+             *     source on.
+             */
             password?: string | null;
         };
         /**

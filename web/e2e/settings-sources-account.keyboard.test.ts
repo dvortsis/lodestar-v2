@@ -41,7 +41,7 @@ test.describe('keyboard: Sources account and purge', () => {
 		on('listSources', () => ({ status: 200, body: { sources } }));
 		on(
 			'patchSourceCredentials',
-			(req: { postDataJSON(): { credentials: object; password?: string } }) => {
+			(req: { postDataJSON(): { credentials: object; password?: string; enabled?: boolean } }) => {
 				const body = req.postDataJSON();
 				creds.push(body);
 				// As the server answers: storing a value needs the admin password.
@@ -55,6 +55,19 @@ test.describe('keyboard: Sources account and purge', () => {
 				sources = sources.map((s) =>
 					s.id === 5 ? ({ ...s, credentials: Object.keys(body.credentials) } as Source) : s
 				);
+				// Stored; then the consent gate refuses to turn it on, saying the values stay stored.
+				if (body.enabled)
+					return {
+						status: 400,
+						body: {
+							error: {
+								code: 'invalid_setting',
+								message:
+									'this source asks for your consent before it is turned on, so it stays off.',
+								reason: 'credentials_saved'
+							}
+						}
+					};
 				return { status: 200, body: sources.find((s) => s.id === 5) };
 			}
 		);
@@ -119,8 +132,11 @@ test.describe('keyboard: Sources account and purge', () => {
 		await expect(dialog.getByTestId('consent-problem')).toContainText('stays off');
 		await expect(key).toHaveValue('');
 		await expect(dialog).not.toContainText(SECRET);
+		// One request stores and turns on, under one password check.
 		expect(creds).toHaveLength(1);
-		expect(enables).toEqual([{ enabled: true, password: PASSWORD }]);
+		expect(creds[0]).toMatchObject({ password: PASSWORD, enabled: true });
+		expect(enables).toEqual([]);
+		await expect(dialog).toContainText('Your details were saved.');
 		await expect(toggle).not.toBeChecked();
 		await page.keyboard.press('Escape');
 		await expect(dialog).toBeHidden();

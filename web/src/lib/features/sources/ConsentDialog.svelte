@@ -5,9 +5,10 @@
 	// decides. A refusal, the X-consent-gate-052 one included, is shown here in plain words.
 	// The Account dialog (SRC-15c) adds the credential fields from `credential_spec`, and the admin
 	// password: secrets are write-only, never prefilled or read back, sent once to
-	// `PATCH /sources/{id}/credentials` with the password and cleared from the component whether that
-	// worked or not. Enabling is then asked of the server,
-	// whose answer is shown as it is (the gate stays closed in v0.5.2: no client-side bypass).
+	// `PATCH /sources/{id}/credentials` with the password and `"enabled": true`, so one password
+	// check covers storing and turning on, and cleared from the component whether that worked or not.
+	// With nothing typed, the enable alone is sent. The server's answer is shown as it is (the gate
+	// stays closed in v0.5.2: no client-side bypass).
 	import { tick, untrack } from 'svelte';
 	import { api, ApiError } from '$lib/api/client';
 	import { m } from '$lib/paraglide/messages.js';
@@ -30,10 +31,19 @@
 		}) => Promise<void>;
 		/** Credentials were stored or removed: reload the list so the row shows the server's names. */
 		onsaved?: () => void;
+		/** Credentials were stored and the source turned on in one request: this is its new row. */
+		onupdated?: (updated: Source) => void;
 		/** The notice changed since the list was read: reload it so the next try sends the new version. */
 		onstale: () => void;
 	}
-	let { open = $bindable(false), source: s, onenable, onstale, onsaved }: Props = $props();
+	let {
+		open = $bindable(false),
+		source: s,
+		onenable,
+		onstale,
+		onsaved,
+		onupdated
+	}: Props = $props();
 
 	const SEPARATOR = ', ';
 	const cls = $derived(s.consent as ConsentClass);
@@ -101,30 +111,38 @@
 		saved = false;
 		busy = true;
 		const typed = Object.fromEntries(Object.entries(creds).filter(([, v]) => v !== ''));
+		const storing = Object.keys(typed).length > 0;
 		try {
-			if (Object.keys(typed).length > 0) {
+			if (storing) {
+				// One request, one password check: store, then turn on.
+				let updated: Source;
 				try {
-					await api.patch('/sources/{id}/credentials', {
+					updated = await api.patch('/sources/{id}/credentials', {
 						path: { id: s.id },
-						body: { credentials: typed, password }
+						body: { credentials: typed, password, enabled: true }
 					});
 				} finally {
 					creds = {};
 				}
-				saved = true;
-				onsaved?.();
+				onupdated?.(updated);
+			} else {
+				await onenable({ password });
 			}
-			await onenable({ password });
 			open = false;
 		} catch (err) {
+			// The server stored the values, then refused to turn the source on.
+			saved = storing && err instanceof ApiError && err.reason === 'credentials_saved';
 			// After a save the refusal is about turning on; "Nothing was changed" would contradict it.
+			// Without an answer (the network), whether the values were stored isn't known.
+			const answered = err instanceof ApiError && err.status !== 0;
 			const r = enableRefusal(err);
-			problem = r.text.replace(/ Nothing was changed\.$/, '');
+			problem =
+				saved || (storing && !answered) ? r.text.replace(/ Nothing was changed\.$/, '') : r.text;
 			if (r.password) password = '';
 			if (r.stale) {
 				stale = true;
 				onstale();
-			}
+			} else if (saved) onsaved?.();
 		} finally {
 			creds = {};
 			busy = false;
