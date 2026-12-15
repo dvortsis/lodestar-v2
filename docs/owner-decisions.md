@@ -1024,6 +1024,22 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
      - **How far it reaches:** that day, those two arms, each one's latest after-test, and only with a passing retest after it. Any other failed leak test, a failed retest included, still repeats its day (§6.3). `docs/soak/tools/analyze_cr.py` carries it as `OWNER_AFTER_TEST_RULINGS` (runner records r56).
      - **New run-sheet rule:** the after-tests start within minutes of the shutdown, and whatever watches for the day's end must say so if it stops.
 
+112. **Round 1 stops at its verdict, not judged** (owner, 2026-12-15, about 06:42Z, relayed through the owner desk, choosing the first of the runner's two options).
+     - **The verdict:** every counting day for A, B and C read `not_judged`, because the VM's CPU steal stayed over its limit (p95 about 6.5 %, against 5 %). The selection is `pending_retry`. The verdict reproduced from the off-host copy with an identical hash.
+     - **The finding that stands without it:** on both counting days, both candidates' p95 discovery-to-searchable was 3600 s, against rule 4.3's 600 s. Between 9 and 19 % of each candidate's torrents took longer than 10 minutes, most of them under an hour. That gap doesn't come from steal, so it gets a fix slice (X-latency-searchable).
+     - **What the owner chose:** stop round 1 here, rather than a solo confirmation of B. The crawler is re-measured on the 1.0 release candidate (§2.107, item 66), on a VM with less CPU steal.
+     - **Teardown (run sheet §9):** done on 2026-12-15. The stores, the stack folders, the salt, the watchers' PIA login and the round's working files on the host are deleted. The round's folder of reports and archives, and its off-host copy, are kept.
+
+113. **The runner decides the open owner-queue items, and the Root session runs the benchmark** (owner, 2026-12-15, about 07:25Z, relayed through the owner desk, about items 65, 20, 62, 52, 71, 26, 47, 64, 5, 37 and 3).
+     - **The runner's decisions** (runner records r57):
+       - **65:** the Linux service unit allows AF_NETLINK, and no other new family (X-systemd-netlink).
+       - **3:** 1.0 offers no Nightly channel, so no nightly signing key is made (X-nightly-off-v1).
+       - **5 and 37:** closed. The Backups share change isn't needed. Debrid cache status stays out until after 1.0.
+       - **26:** the owner's own walk-through is no longer a gate. A fresh session with no project context walks the release candidate cold, from first run to a copied magnet, and reports where it got stuck (X-coldstart-walk). The owner's own walk is still welcome.
+       - **47:** the Root session installs the release candidate on Unraid from the app template. The Windows MSI install and its signing check stay with the owner.
+       - **52:** the Root session builds the benchmark runner on a new, dedicated VM on the Unraid box. It must not be lodestar-host, and it never runs while a crawler run is on. Its network reaches the internet only, enforced on the Unraid side.
+     - **Still the owner's own steps, which no session can take:** 20, 62, 64 and 71 (GitHub settings, branch deletions, advisories); bench-runner step 4 (approval for all outside contributors); typing the runner's registration token each time a runner starts; and 47's Windows half.
+
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.
 - **First-load budget.** The approved plan said JS < 200 KB gzipped; the later UI plan (§10.1) uses ≤ 100 KB total first load (JS ≤ 45 KB). The stricter §10.1 figures apply until the owner says otherwise.

@@ -1,4 +1,4 @@
-# X-sources-confirm-polish-b decisions
+# X-sources-confirm-polish-b decisions (#1490)
 
 Follow-ups from the runner's review of #1489 (`2026-12-15-X-sources-confirm-polish.md`). The runner set the items, 2026-12-15; the choice in the first bullet (widen the doc, not the message) was left to this session.
 
