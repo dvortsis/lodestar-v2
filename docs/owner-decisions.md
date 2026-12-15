@@ -1018,6 +1018,12 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
      - **It keeps what §2.106 left with it:** round 1 on lodestar-host and the crawler run path, the X-test-vm inbox, the owner desk, the blocker sweep and the unsafe-code guard on `main`, its records PRs, and custody of held detail.
      - **Unchanged:** §2.99, §2.100, §2.109 and the held-findings rule. §2.91's six slots stay the limit; four run.
 
+111. **Round 1's day 2 counts despite B's and C's late after-tests** (owner, 2026-12-15, about 04:24Z, relayed through the owner desk, choosing the first of the runner's two options).
+     - **What happened:** on `r1-a1`'s day 2, repeat 1, the after-tests started about 11 h after the shutdown. A's passed. B's and C's failed because the WireGuard handshake never completed; every other failure in them followed from that. No arm sent traffic outside its tunnel. With fresh configuration files for the same servers, a retest of each passed.
+     - **The ruling:** those two failures are a note, not an infrastructure fault, and the day counts. The runner's reading, which the owner accepted: the key went stale while the stacks sat stopped after the day, and nothing leaked.
+     - **How far it reaches:** that day, those two arms, each one's latest after-test, and only with a passing retest after it. Any other failed leak test, a failed retest included, still repeats its day (§6.3). `docs/soak/tools/analyze_cr.py` carries it as `OWNER_AFTER_TEST_RULINGS` (runner records r56).
+     - **New run-sheet rule:** the after-tests start within minutes of the shutdown, and whatever watches for the day's end must say so if it stops.
+
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.
 - **First-load budget.** The approved plan said JS < 200 KB gzipped; the later UI plan (§10.1) uses ≤ 100 KB total first load (JS ≤ 45 KB). The stricter §10.1 figures apply until the owner says otherwise.
