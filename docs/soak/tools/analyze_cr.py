@@ -1816,6 +1816,11 @@ RETRY_BUDGET = 2  # §6.3: repeated days per round, not counting a solo confirma
 # 2026-12-12, docs/owner-decisions.md §2.107 item 66: one repeat of round 1's day 2 if it
 # was invalid; day 2 was r1-a1's).
 OWNER_EXTRA_REPEATS = {(1, "r1-a1", 2): 1}
+# After-tests the owner ruled on, as {(round, attempt, day, repeat): arms} (owner, 2026-12-15,
+# docs/owner-decisions.md §2.111): on that day, a listed arm's failed `after` leak test, run
+# after the shutdown, is a note when a `retest` of that arm passed after it. Its own
+# `leak_test_failed` event is then no fault. Any other failure, event or arm counts as usual.
+OWNER_AFTER_TEST_RULINGS = {(1, "r1-a1", 2, 1): ("B", "C")}
 # An attempt's recorded end (the manifest's attempt_ends `reason`, comma-separated tokens)
 # names the arms that dropped out of it: `rehearsal_drop:<arm>` before its first day, or
 # `product_failure:<arm>` after a class 2 failure there (CR-SPEC-R1 §5, X-cr-round1-spec-fixes).
@@ -2262,6 +2267,33 @@ def egress_problems(archive, arm, exit_label, report):
     return sorted(set(out))
 
 
+def ruled_after_tests(decl, attempt, day, archive):
+    """The arms whose failed after-test the owner's ruling makes a note on this day
+    (OWNER_AFTER_TEST_RULINGS), as {arm: (failed, until)}: each listed arm whose latest `after`
+    test failed after the shutdown and was followed by a passing `retest`. `failed` is that
+    test's time and `until` the arm's next leak test after it, which bound its own event.
+    Nothing without the archive's evidence, and a time without a zone is no evidence."""
+    def when(text):
+        u = utc(text)
+        return u if u is not None and u.tzinfo is not None else None
+    arms = OWNER_AFTER_TEST_RULINGS.get((decl["round"], attempt["id"], day["day"], day["repeat"]), ())
+    shutdown = when(archive.get("shutdown_utc"))
+    out = {}
+    for arm in arms:
+        tests = [t for t in ((archive.get("arms") or {}).get(arm) or {}).get("leak_tests") or [] if isinstance(t, dict)]
+        after = [t for t in tests if t.get("phase") == "after"]
+        if shutdown is None or not after or after[-1].get("result") != "fail":
+            continue
+        failed = when(after[-1].get("utc"))
+        if failed is None or failed < shutdown:
+            continue
+        later = sorted(u for t in tests for u in [when(t.get("utc"))] if u is not None and u > failed)
+        if any(t.get("phase") == "retest" and t.get("result") == "pass" and when(t.get("utc")) is not None
+               and when(t.get("utc")) > failed for t in tests):
+            out[arm] = (failed, later[0])
+    return out
+
+
 def judge_day(cand, attempt, decl, day, comparator_ok):
     """One candidate's day: `judged` (with its tests) or `not_judged`, with reasons; also
     whether contention calls for a solo confirmation."""
@@ -2310,6 +2342,9 @@ def judge_day(cand, attempt, decl, day, comparator_ok):
     arms = archive.get("arms") or {}
     if not archive:
         reasons.append("day_archive_missing")
+    ruled = ruled_after_tests(decl, attempt, day, archive)
+    if ruled:
+        out["owner_ruled_after_tests"] = sorted(ruled)
     exits = archive.get("exits") or {}
     if len(set(exits.values())) != len(exits):
         reasons.append("exits_share_an_egress_hash")
@@ -2322,7 +2357,7 @@ def judge_day(cand, attempt, decl, day, comparator_ok):
                 or active_from > ws or active_through < we:
             reasons.append("peer_not_active_through_candidate_window" if arm != cand else "activity_evidence_missing")
         leak = info.get("leak_test") or {}
-        if leak.get("before") != "pass" or leak.get("after") != "pass":
+        if leak.get("before") != "pass" or (leak.get("after") != "pass" and arm not in ruled):
             reasons.append("leak_test_not_passed")
         if info.get("tunnel_target_is_gateway") is not True:  # §7: the probe pinged the WireGuard gateway
             reasons.append("probe_target_unchecked")
@@ -2355,6 +2390,10 @@ def judge_day(cand, attempt, decl, day, comparator_ok):
             continue
         if cls == "product" and diag == "infrastructure":
             cls = "infrastructure"
+        when = utc(ev.get("utc"))
+        if cls == "infrastructure" and ev.get("cause") == "leak_test_failed" and len(hit) == 1 and hit[0] in ruled \
+                and when is not None and when.tzinfo is not None and ruled[hit[0]][0] <= when < ruled[hit[0]][1]:
+            continue  # the ruled after-test's own event, recorded before the arm's next leak test
         if cls == "infrastructure":  # the whole concurrent day is repeated
             reasons.append("infrastructure_fault" if (not hit or cand in hit) else "peer_infrastructure_fault")
         elif cand in hit:

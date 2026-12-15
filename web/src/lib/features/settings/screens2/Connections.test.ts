@@ -274,6 +274,21 @@ describe('Integrations', () => {
 		expect(patched()).toHaveLength(0);
 	});
 
+	it('says on the address that changing it clears a saved password', async () => {
+		server.change('integrations', {
+			clients: sv([HOME, { ...HOME, id: 'work', name: 'Work' }], 'db', {
+				secrets_set: ['home.password']
+			})
+		});
+		await open('integrations');
+		const home = await screen.findByRole('group', { name: 'Home' });
+		const work = screen.getByRole('group', { name: 'Work' });
+		const clears = /Changing it clears the saved password/;
+		await until(() => expect(within(home).getByText(clears)).toBeTruthy());
+		expect(within(work).queryByText(clears)).toBeNull();
+		expect(within(work).getByText(/Where the client’s web interface is/)).toBeTruthy();
+	});
+
 	it('keeps focus on a move button of the client that moved', async () => {
 		server.change('integrations', {
 			clients: sv([HOME, { ...HOME, id: 'work', name: 'Work' }], 'db', {

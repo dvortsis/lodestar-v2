@@ -2327,7 +2327,9 @@ export default [
 	// X-first-run (runner §2.26): 58.93 -> 60.91 KB, measured 60,901 B: the Network step's safety
 	// lead, the forwarding disclosure and the Done step's What happens next panel with its guide links; the
 	// bytes are their en and zh text. First view and Welcome unchanged.
-	entry('Wizard steps (on demand)', wizardLazy, '60.91 KB'),
+	// X-sec-S7-15b (runner §2.26): 60.91 -> 60.97 KB, measured 60,970 B (+69 B): the client card's
+	// address help for a saved password, in en and zh.
+	entry('Wizard steps (on demand)', wizardLazy, '60.97 KB'),
 	// S-blocklists: the wizard's blocklist step, measured separately so the limit above stays.
 	entry('Blocklist wizard step (on demand)', blocklistStepLazy, '8.3 KB')
 	// Placeholders for later slices. Fill `path` from the manifest when the chunk exists:

@@ -201,6 +201,7 @@
 	"settings_screen_client_kind": "客户端类型",
 	"settings_screen_client_url": "地址",
 	"settings_screen_client_url_help": "客户端网页界面的地址，例如 http://192.168.1.5:8080/。",
+	"settings_screen_client_url_help_saved": "客户端网页界面的地址，例如 http://192.168.1.5:8080/。更改地址会清除已保存的密码：保存后请重新输入。",
 	"settings_screen_client_username": "用户名",
 	"settings_screen_client_category": "分类",
 	"settings_screen_client_save_path": "保存路径",

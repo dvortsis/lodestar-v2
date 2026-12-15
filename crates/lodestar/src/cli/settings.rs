@@ -581,7 +581,7 @@ fn set(config: &Config, setting: &str, text: &str) -> Done {
         .fields
         .remove(&m.name)
         .expect("the saved field");
-    // Secrets the save reset with it: their server moved.
+    // Secrets the save reset with it: their address moved.
     let dropped: Vec<String> = before_section
         .fields
         .iter()
@@ -607,7 +607,7 @@ fn set(config: &Config, setting: &str, text: &str) -> Done {
     }
     for d in &dropped {
         println!(
-            "Also reset {d}: a saved secret isn't sent to another server. Enter it again in \
+            "Also reset {d}: a saved secret isn't sent to another address. Enter it again in \
              the app (Settings → {}).",
             title(&m.section)
         );
