@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-15T07:45:31Z",
+    "updated": "2026-12-15T08:47:18Z",
     "items": [
       {
         "slot": 1,
@@ -11955,16 +11955,16 @@
         "slice": "X-latency-searchable",
         "role": "build",
         "agent": "session_01MMjhnAWRnY6RNevm3fHPAi",
-        "doing": "step 0: finding the slow path",
+        "doing": "capacity screen on the crawler simulator",
         "since": "2026-12-15T07:45:31Z"
       },
       {
         "slot": 4,
-        "slice": "X-systemd-netlink",
+        "slice": "X-nightly-off-v1",
         "role": "build",
-        "agent": "session_01MMjhn9Ha6TPH4kxmKapdcq",
+        "agent": "session_01MMjhnAeFL4ATM4U2bhAHCL",
         "doing": "step 0: plan",
-        "since": "2026-12-15T07:45:31Z"
+        "since": "2026-12-15T08:47:18Z"
       }
     ]
   },
