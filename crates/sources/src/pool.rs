@@ -3255,8 +3255,13 @@ impl Pool {
         // holds one place. A full T1 sends its oldest to background.
         let left = if hinted {
             a.push_t1(waiter, Instant::now(), |w| is_waiting(entries, w))
+        } else if front {
+            // Stamped no later than the head it goes before, so the
+            // gauge keeps the backlog's age through a pause.
+            a.requeue(class, waiter, |w| is_waiting(entries, w));
+            None
         } else {
-            a.push(class, waiter, front);
+            a.push(class, waiter, false);
             None
         };
         a.compact(self.waiting, |w| is_waiting(entries, w));
@@ -5059,6 +5064,58 @@ mod pool_ask {
         }
         assert!(gauge(&p) < 100, "{}", gauge(&p));
         drop(held);
+        p.stop().await;
+    }
+
+    /// X-admission-wait-gauge: a pause drops accepted work back to the
+    /// front of the queue; stamped no later than the head it goes before,
+    /// it keeps the gauge on the backlog's age, not the time since the
+    /// pause.
+    #[tokio::test(start_paused = true)]
+    async fn a_requeue_at_the_front_keeps_the_backlogs_age() {
+        let mut p = pool(PoolConfig {
+            coordinated_admission: true,
+            finder_capacity: 1,
+            ..PoolConfig::default()
+        });
+        let gauge = |p: &Pool| {
+            p.handle
+                .stats()
+                .admission_oldest_wait_secs
+                .load(Ordering::Relaxed)
+        };
+        let waiters = |p: &Pool| p.handle.stats().admission_waiters.load(Ordering::Relaxed);
+        p.discover(1, |_| {}).await;
+        let PeerRequest { admit, permit, .. } = p.next().await;
+        let (done, rx) = oneshot::channel::<Vec<SocketAddr>>();
+        admit.send(Some(rx)).unwrap();
+        p.discover(2, |_| {}).await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while waiters(&p) != 1 {
+            assert!(Instant::now() < deadline, "key 2 never queued");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // Key 2 waits behind key 1's lookup for 500 s (paced, not awaited),
+        // inside the harness's 600 s lookup deadline, so key 1 is still
+        // out when the pause comes.
+        tokio::time::sleep(Duration::from_secs(500)).await;
+        assert_eq!(waiters(&p), 1, "key 1's lookup is still out");
+        // The crawler's pause; then key 1's finder drops its accepted work,
+        // which requeues key 1 at the front.
+        p.handle.set_paused(true).await;
+        p.handle.snapshot().await;
+        drop(done);
+        drop(permit);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while waiters(&p) != 2 || gauge(&p) < 500 {
+            assert!(
+                Instant::now() < deadline,
+                "{} waiting, the gauge read {}",
+                waiters(&p),
+                gauge(&p)
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         p.stop().await;
     }
 
