@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-15T12:38:39Z",
+  "updated_at": "2026-12-15T13:47:28Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-15T12:38:39Z",
+    "updated": "2026-12-15T13:47:28Z",
     "items": [
       {
         "slot": 1,
@@ -11952,18 +11952,18 @@
       },
       {
         "slot": 3,
-        "slice": "X-admission-wait-gauge",
+        "slice": "X-latency-searchable",
         "role": "build",
         "agent": "session_01MMjhnAWRnY6RNevm3fHPAi",
-        "doing": "Admission wait gauge PR in review; X-latency-searchable waits on an owner answer",
-        "since": "2026-12-15T10:22:50Z"
+        "doing": "Waiting on an owner answer about the latency target",
+        "since": "2026-12-15T13:47:28Z"
       },
       {
         "slot": 4,
         "slice": "X-search-key-view",
         "role": "build",
         "agent": "session_01MMjhnB5UspRzQtDjQG3EXw",
-        "doing": "Step 0: planning the key view in the search index",
+        "doing": "Building and checking the key view changes",
         "since": "2026-12-15T11:53:08Z"
       }
     ]
