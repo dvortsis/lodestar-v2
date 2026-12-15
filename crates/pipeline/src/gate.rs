@@ -29,7 +29,8 @@
 //!   measurements split the same way ([`GateStats::backlog_dropped`]). A
 //!   backlog's start is dated back to when its oldest waiter was queued,
 //!   about 120 s before the pool notices it, so a record that became
-//!   searchable in between was counted as clear. The timeline is the local
+//!   searchable in between was counted as clear: at most one such window
+//!   per backlog, which can move the clear p95 either way. The timeline is the local
 //!   pool's: with remote workers, their own backlogs don't show here.
 //! - **Observation only:** one relaxed atomic per event, and the writer
 //!   never takes the gate's queue lock (the channel is lock-free). Only
@@ -123,20 +124,46 @@ pub struct Histogram {
 
 impl Histogram {
     pub fn observe(&self, secs: u64) {
+        self.observe_with(secs, Ordering::Relaxed);
+    }
+
+    /// [`Histogram::observe`] for a histogram that holds a subset of
+    /// another's samples, observed after them: with Release here and
+    /// [`Histogram::cumulative_acquire`] on the reader, who reads this one
+    /// first, the subset never reads larger than the whole.
+    pub fn observe_release(&self, secs: u64) {
+        self.observe_with(secs, Ordering::Release);
+    }
+
+    fn observe_with(&self, secs: u64, order: Ordering) {
         let i = LATENCY_BUCKETS.partition_point(|&le| le < secs);
-        self.buckets[i].fetch_add(1, Ordering::Relaxed);
-        self.sum.fetch_add(secs, Ordering::Relaxed);
+        self.buckets[i].fetch_add(1, order);
+        self.sum.fetch_add(secs, order);
     }
 
     /// Cumulative counts per bound in [`LATENCY_BUCKETS`], then `+Inf`.
     pub fn cumulative(&self) -> [u64; LATENCY_BUCKETS.len() + 1] {
+        self.cumulative_with(Ordering::Relaxed)
+    }
+
+    /// [`Histogram::cumulative`], pairing [`Histogram::observe_release`].
+    pub fn cumulative_acquire(&self) -> [u64; LATENCY_BUCKETS.len() + 1] {
+        self.cumulative_with(Ordering::Acquire)
+    }
+
+    fn cumulative_with(&self, order: Ordering) -> [u64; LATENCY_BUCKETS.len() + 1] {
         let mut out = [0; LATENCY_BUCKETS.len() + 1];
         let mut total = 0;
         for (o, b) in out.iter_mut().zip(&self.buckets) {
-            total += b.load(Ordering::Relaxed);
+            total += b.load(order);
             *o = total;
         }
         out
+    }
+
+    /// [`Histogram::sum`], pairing [`Histogram::observe_release`].
+    pub fn sum_acquire(&self) -> u64 {
+        self.sum.load(Ordering::Acquire)
     }
 
     pub fn sum(&self) -> u64 {
@@ -341,8 +368,10 @@ impl GateStats {
     /// `met`: whether it had met a backlog by the time it was dropped.
     fn drop_measurement(&self, p: Pending, met: bool) {
         self.dropped.fetch_add(1, Ordering::Relaxed);
+        // After the total, Release: a reader that loads this first, with
+        // Acquire, never sees it larger than the total.
         if met {
-            self.backlog_dropped.fetch_add(1, Ordering::Relaxed);
+            self.backlog_dropped.fetch_add(1, Ordering::Release);
         }
         self.dropped_max_id.fetch_max(p.id, Ordering::Relaxed);
         self.dropped_pending[p.origin as usize].fetch_add(1, Ordering::Relaxed);
@@ -357,7 +386,7 @@ impl GateStats {
             let waited = u64::try_from(at - p.first_seen).unwrap_or(0);
             self.latency.observe(waited);
             if met {
-                self.backlog_latency.observe(waited);
+                self.backlog_latency.observe_release(waited);
             }
         }
     }
@@ -527,6 +556,25 @@ mod tests {
         // Clear = total - backlog: ids 1, 2 and 5.
         assert_eq!(at(&all, 30) - at(&backlog, 30), 3);
         assert_eq!(g.latency.sum() - g.backlog_latency.sum(), 10 + 30 + 5);
+    }
+
+    /// The writer's own path: a record the index reached before the writer
+    /// got to it is counted there, and split by regime the same way.
+    #[test]
+    fn a_record_the_index_reached_first_is_split_by_regime_too() {
+        let g = GateStats::new(0);
+        g.follow();
+        let timeline = Arc::new(BacklogTimeline::default());
+        timeline.record(100, true);
+        g.watch_backlog(timeline);
+        g.searchable(10, 50);
+        // Seen at 80, counted at 120, after the backlog began: backlog.
+        g.committed_new(Origin::Network, 3, 80, 120);
+        // Seen and counted before it: clear.
+        g.committed_new(Origin::Network, 4, 20, 40);
+        assert_eq!(g.latency.cumulative()[LATENCY_BUCKETS.len()], 2);
+        assert_eq!(g.backlog_latency.cumulative()[LATENCY_BUCKETS.len()], 1);
+        assert_eq!(g.backlog_latency.sum(), 40);
     }
 
     /// Dropped measurements split by regime too, so the clear count is the

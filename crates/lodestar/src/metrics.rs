@@ -881,12 +881,12 @@ fn render_gate(o: &mut Out, g: &GateStats) {
             g.excluded(reason),
         );
     }
-    // The backlog's share is read first: every sample it holds is also in
-    // the total, so read in this order a scrape never shows more in the
-    // backlog than in the total (relaxed loads, no lock).
-    let backlog_counts = g.backlog_latency.cumulative();
-    let backlog_sum = g.backlog_latency.sum();
-    let backlog_dropped = g.backlog_dropped.load(Ordering::Relaxed);
+    // The backlog's share is read first, with Acquire: the gate adds every
+    // sample to the total before the backlog's, with Release, so read in
+    // this order a scrape never shows more in the backlog than in the total.
+    let backlog_counts = g.backlog_latency.cumulative_acquire();
+    let backlog_sum = g.backlog_latency.sum_acquire();
+    let backlog_dropped = g.backlog_dropped.load(Ordering::Acquire);
     let name = "discovery_to_searchable_seconds";
     o.family(
         name,

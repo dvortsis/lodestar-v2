@@ -4256,8 +4256,9 @@ impl Pool {
     /// Drops the oldest key that's still looking for peers and isn't wanted
     /// by a user. Keys with peers are the likeliest to succeed, so they stay.
     /// Under coordinated admission a key whose lookup holds a permit stays
-    /// too: the oldest waiter is the next one granted, so evicting granted
-    /// work would cancel nearly every lookup just after admission.
+    /// too: evicting granted work would cancel lookups just after
+    /// admission. With the fresh band the oldest waiter is the last one
+    /// granted, not the next (X-latency-searchable), which is why it goes.
     fn evict_one(&mut self) -> bool {
         for _ in 0..64.min(self.admitted.len()) {
             let Some(key) = self.admitted.pop_front() else {
@@ -5203,9 +5204,14 @@ mod pool_ask {
                 .load(Ordering::Relaxed)
         };
         assert_eq!(in_use(&p), 2);
-        // Each permit that comes back goes to the newest waiting arrival.
+        // Each permit that comes back, a lookup finished with no peers,
+        // goes to the newest waiting arrival.
         for want in [5, 4, 3] {
-            drop(out.remove(0));
+            let PeerRequest { admit, permit, .. } = out.remove(0);
+            let (done, rx) = oneshot::channel::<Vec<SocketAddr>>();
+            admit.send(Some(rx)).unwrap();
+            done.send(Vec::new()).unwrap();
+            drop(permit);
             let r = p.next().await;
             assert!(r.permit.is_some());
             assert_eq!(r.key.0[0], want);
@@ -5213,6 +5219,178 @@ mod pool_ask {
             assert!(in_use(&p) <= 2, "{} permits in use", in_use(&p));
         }
         drop(out);
+        p.stop().await;
+    }
+
+    /// Finishes a granted lookup with no peers, giving its permit back:
+    /// the key backs off, and nothing is requeued.
+    fn finish_empty(r: PeerRequest) {
+        let PeerRequest { admit, permit, .. } = r;
+        let (done, rx) = oneshot::channel::<Vec<SocketAddr>>();
+        admit.send(Some(rx)).unwrap();
+        done.send(Vec::new()).unwrap();
+        drop(permit);
+    }
+
+    /// X-latency-searchable: with the FIFO empty and only band keys
+    /// waiting, a returned permit still grants one. The pool runs on its
+    /// own thread and runtime, on real time, so a pool that loses sight of
+    /// the band (and spins instead of waiting) fails this thread's 10 s
+    /// deadline instead of hanging a shared, paused clock.
+    #[test]
+    fn band_only_waiters_are_granted() {
+        let (pool_tx, pool_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = oneshot::channel::<()>();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("pool runtime");
+            rt.block_on(async move {
+                pool_tx
+                    .send(pool(PoolConfig {
+                        coordinated_admission: true,
+                        finder_capacity: 1,
+                        ..PoolConfig::default()
+                    }))
+                    .expect("test thread");
+                let _ = done_rx.await;
+            });
+        });
+        let mut p = pool_rx.recv().expect("the pool");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        rt.block_on(async {
+            p.discover(1, |_| {}).await;
+            let held = p.next().await;
+            p.discover(2, |_| {}).await;
+            p.discover(3, |_| {}).await;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while p.handle.stats().admission_waiters.load(Ordering::Relaxed) != 2 {
+                assert!(Instant::now() < deadline, "keys 2 and 3 never queued");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            finish_empty(held);
+            assert_eq!(p.next().await.key.0[0], 3, "the band's newest");
+            p.stop().await;
+        });
+        let _ = done_tx.send(());
+    }
+
+    /// X-latency-searchable: band keys that wait past the band's age join
+    /// the FIFO in arrival order, so once the band is empty they're granted
+    /// oldest first (`age_fresh` runs on the pool's turns).
+    #[tokio::test(start_paused = true)]
+    async fn band_keys_past_its_age_are_granted_oldest_first() {
+        let mut p = pool(PoolConfig {
+            coordinated_admission: true,
+            finder_capacity: 1,
+            ..PoolConfig::default()
+        });
+        p.discover(9, |_| {}).await;
+        let held = p.next().await;
+        p.discover(1, |_| {}).await;
+        p.discover(2, |_| {}).await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while p.handle.stats().admission_waiters.load(Ordering::Relaxed) != 2 {
+            assert!(Instant::now() < deadline, "keys 1 and 2 never queued");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // Past the band's age (paced, not awaited), inside the harness's
+        // 600 s lookup deadline.
+        tokio::time::sleep(FreshBand::DEFAULT.age + Duration::from_secs(1)).await;
+        finish_empty(held);
+        let first = p.next().await;
+        assert_eq!(first.key.0[0], 1, "aged into the FIFO, oldest first");
+        finish_empty(first);
+        assert_eq!(p.next().await.key.0[0], 2);
+        p.stop().await;
+    }
+
+    /// X-latency-searchable: an evicted waiting key puts the pool in the
+    /// backlog regime, however short the waits.
+    #[tokio::test(start_paused = true)]
+    async fn an_evicted_waiter_enters_the_backlog_regime() {
+        let mut p = pool(PoolConfig {
+            coordinated_admission: true,
+            finder_capacity: 1,
+            max_pending: 2,
+            ..PoolConfig::default()
+        });
+        p.discover(1, |_| {}).await;
+        let held = p.next().await;
+        p.discover(2, |_| {}).await;
+        p.discover(3, |_| {}).await;
+        let s = p.handle.stats();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while s.admission_wait_cancelled[0].load(Ordering::Relaxed) == 0
+            || s.admission_backlog.load(Ordering::Relaxed) != 1
+        {
+            assert!(
+                Instant::now() < deadline,
+                "evicted {}, backlog {}",
+                s.admission_wait_cancelled[0].load(Ordering::Relaxed),
+                s.admission_backlog.load(Ordering::Relaxed)
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            s.admission_oldest_wait_secs.load(Ordering::Relaxed) < backlog::ENTER_WAIT.as_secs(),
+            "entered by the eviction, not the wait"
+        );
+        drop(held);
+        p.stop().await;
+    }
+
+    /// X-latency-searchable (runner's ruling): lookups a pause drops go to
+    /// the band's serving end, so after the resume they're granted before
+    /// the arrivals that waited behind them, not stranded in the FIFO.
+    #[tokio::test(start_paused = true)]
+    async fn after_a_pause_the_dropped_lookups_go_next() {
+        let mut p = pool(PoolConfig {
+            coordinated_admission: true,
+            finder_capacity: 2,
+            ..PoolConfig::default()
+        });
+        p.discover(1, |_| {}).await;
+        p.discover(2, |_| {}).await;
+        let mut accepted = Vec::new();
+        for _ in 0..2 {
+            let PeerRequest { admit, permit, .. } = p.next().await;
+            let (done, rx) = oneshot::channel::<Vec<SocketAddr>>();
+            admit.send(Some(rx)).unwrap();
+            accepted.push((done, permit));
+        }
+        for n in 3..=5 {
+            p.discover(n, |_| {}).await;
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while p.handle.stats().admission_waiters.load(Ordering::Relaxed) != 3
+            || p.handle.stats().lookups.load(Ordering::Relaxed) != 2
+        {
+            assert!(Instant::now() < deadline, "keys 3 to 5 never queued");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // The crawler's pause drops the accepted work unanswered.
+        p.handle.set_paused(true).await;
+        p.handle.snapshot().await;
+        drop(accepted);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while p.handle.stats().admission_waiters.load(Ordering::Relaxed) != 5 {
+            assert!(Instant::now() < deadline, "the dropped keys never requeued");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        p.handle.set_paused(false).await;
+        let mut next: Vec<u8> = Vec::new();
+        for _ in 0..2 {
+            let r = p.next().await;
+            next.push(r.key.0[0]);
+            finish_empty(r);
+        }
+        next.sort_unstable();
+        assert_eq!(next, [1, 2], "the dropped lookups first");
         p.stop().await;
     }
 

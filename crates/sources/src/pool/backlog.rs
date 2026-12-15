@@ -51,13 +51,16 @@ pub(super) struct Detector {
     /// The last look, and the time spent in backlog between looks.
     last: Option<Instant>,
     in_backlog_for: Duration,
+    /// When the last backlog ended: a new one is never dated before it.
+    left_at: Option<Instant>,
 }
 
 impl Detector {
     /// One look: the oldest admission wait now, and the running count of
     /// waiting keys evicted. Returns the new state on a transition, with how
     /// long ago it took effect: a backlog began when its oldest waiter was
-    /// queued; its end, now.
+    /// queued, but never before the last one ended (so a quick re-entry
+    /// isn't counted twice); its end, now.
     pub fn observe(
         &mut self,
         now: Instant,
@@ -75,9 +78,12 @@ impl Detector {
             if oldest >= ENTER_WAIT || evicted {
                 self.in_backlog = true;
                 self.clear_since = None;
+                let ago = self.left_at.map_or(oldest, |left| {
+                    oldest.min(now.saturating_duration_since(left))
+                });
                 // Counted from when it's dated, as the timeline dates it.
-                self.in_backlog_for += oldest;
-                return Some((true, oldest));
+                self.in_backlog_for += ago;
+                return Some((true, ago));
             }
             return None;
         }
@@ -89,6 +95,7 @@ impl Detector {
         if now.saturating_duration_since(since) >= LEAVE_HOLD {
             self.in_backlog = false;
             self.clear_since = None;
+            self.left_at = Some(now);
             return Some((false, Duration::ZERO));
         }
         None
@@ -114,6 +121,8 @@ pub struct BacklogTimeline {
 impl BacklogTimeline {
     /// Records a transition to `in_backlog` at `at` (unix seconds), never
     /// before the last one: a backdated start can't reorder the timeline.
+    /// The same clamp keeps it ordered if the wall clock steps back, at the
+    /// cost of dating that transition late.
     pub fn record(&self, at: i64, in_backlog: bool) {
         let mut t = self
             .transitions
@@ -197,10 +206,19 @@ mod tests {
             d.observe(again + LEAVE_HOLD, Duration::ZERO, 0),
             Some((false, Duration::ZERO))
         );
+        let left = again + LEAVE_HOLD;
         assert_eq!(d.observe(again + LEAVE_HOLD, ENTER_WAIT - S, 0), None);
         // In backlog from t0 (dated ENTER_WAIT earlier) until
         // again + LEAVE_HOLD, counted between looks.
-        assert_eq!(d.in_backlog_for(), again + LEAVE_HOLD - t0 + ENTER_WAIT);
+        let counted = again + LEAVE_HOLD - t0 + ENTER_WAIT;
+        assert_eq!(d.in_backlog_for(), counted);
+        // A re-entry 10 s after the exit, its oldest waiter queued 120 s
+        // ago: dated, and counted, from the exit only.
+        assert_eq!(
+            d.observe(left + 10 * S, ENTER_WAIT, 0),
+            Some((true, 10 * S))
+        );
+        assert_eq!(d.in_backlog_for(), counted + 10 * S);
     }
 
     /// An eviction enters a backlog and restarts the hold, so evicting the

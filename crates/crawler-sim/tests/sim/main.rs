@@ -1755,3 +1755,57 @@ fn latency_regimes_screen() {
         }
     }
 }
+
+/// X-latency-searchable: the band's age, for the runner's §2.26 call. The
+/// band at 300 s, 900 s and with no aging (`Duration::MAX`), on every
+/// [`SCREEN_SEEDS`] seed and the four scenarios.
+/// `cargo test -p lodestar-crawler-sim --test sim band_age_screen -- --ignored --nocapture`
+#[test]
+#[ignore = "measurement: about half an hour of wall time"]
+fn band_age_screen() {
+    let mut bases = vec![scenario::steady_overload()];
+    for mut s in [
+        scenario::healthy(),
+        scenario::admission_pressure(),
+        scenario::high_latency(),
+    ] {
+        s.minutes = 60;
+        bases.push(s);
+    }
+    println!("scenario | age | seed | stored | backlog p50 | clear p95 | backlog n | clear n");
+    for base in bases {
+        for age in [300, 900, u64::MAX] {
+            let arms: Vec<Scenario> = SCREEN_SEEDS
+                .map(|seed| {
+                    let mut s = Scenario {
+                        seed,
+                        ..latency_arm(base.clone(), true)
+                    };
+                    s.pool.fresh_band = Some(lodestar_sources::pool::FreshBand {
+                        age: std::time::Duration::from_secs(age),
+                        ..lodestar_sources::pool::FreshBand::DEFAULT
+                    });
+                    s
+                })
+                .collect();
+            for (s, r) in arms.iter().zip(simulate_all(&arms)) {
+                let row = latency_row(&r);
+                println!(
+                    "{} | {} | {} | {} | {:?} | {:?} | {} | {}",
+                    s.name,
+                    if age == u64::MAX {
+                        "none".to_string()
+                    } else {
+                        age.to_string()
+                    },
+                    s.seed,
+                    row.0,
+                    row.1,
+                    row.2,
+                    row.3,
+                    row.4
+                );
+            }
+        }
+    }
+}

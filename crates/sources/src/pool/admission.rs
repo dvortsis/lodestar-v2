@@ -19,8 +19,11 @@
 //! backlog delays the keys it can't serve rather than every key behind
 //! it. A key older than the band joins the back of the FIFO, which is
 //! served once the band is empty, or one grant in [`FreshBand::burst`]` +
-//! 1` while it waits. Retries and requeues never enter the band: newest
-//! first there spends lookups on keys that have already found no peers.
+//! 1` while it waits. A key leaving T1 is a first lookup too and joins
+//! the band. Retries never enter it: newest first there spends lookups on
+//! keys that have already found no peers. A requeue (refused,
+//! unacknowledged or dropped by a pause) goes to the band's serving end,
+//! so it's still the next background grant.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -212,13 +215,7 @@ impl Admission {
         }
         let left = (self.t1.len() >= T1_WAITING).then(|| {
             let oldest = self.t1.pop_front().expect("full");
-            // Stamped as it joins background, which stays in stamp order.
-            let oldest = Waiter {
-                since: now,
-                ..oldest
-            };
-            self.queues[Class::Background as usize].push_back(oldest);
-            oldest
+            self.leave_t1(oldest, now)
         });
         // T1 ages by the waiter's own stamp: when it joined T1.
         self.t1.push_back(Waiter {
@@ -234,8 +231,18 @@ impl Admission {
     /// waited its turn already, so the queue stays in stamp order and the
     /// gauge keeps reading the backlog's age, not the time since the
     /// requeue. Stale copies at the front are dropped first.
+    ///
+    /// X-latency-searchable (runner's ruling): with a fresh band, a
+    /// background requeue goes to the band's serving end instead, so it's
+    /// still the next background grant, as CR-ADM meant. In the FIFO, which
+    /// the band starves under overload, a pause and resume would strand
+    /// every lookup that was in flight.
     pub fn requeue(&mut self, class: Class, waiter: Waiter, live: impl Fn(&Waiter) -> bool) {
         debug_assert!(class != Class::Hinted, "T1 goes through push_t1");
+        if class == Class::Background && self.band.is_some() {
+            self.fresh.push_back(waiter);
+            return;
+        }
         let q = &mut self.queues[class as usize];
         while q.front().is_some_and(|w| !live(w)) {
             q.pop_front();
@@ -244,6 +251,20 @@ impl Admission {
             .front()
             .map_or(waiter.since, |head| head.since.min(waiter.since));
         q.push_front(Waiter { since, ..waiter });
+    }
+
+    /// A T1 key leaving for its ordinary queue, aged out or pushed out of a
+    /// full T1: still a first lookup, so it joins the fresh band when there
+    /// is one, else the back of the background FIFO. Stamped as it joins,
+    /// which keeps that queue in stamp order.
+    fn leave_t1(&mut self, w: Waiter, now: Instant) -> Waiter {
+        let w = Waiter { since: now, ..w };
+        if self.band.is_some() {
+            self.fresh.push_back(w);
+        } else {
+            self.queues[Class::Background as usize].push_back(w);
+        }
+        w
     }
 
     /// Fresh-band copies queued, live or stale.
@@ -355,11 +376,7 @@ impl Admission {
             }
             self.t1.pop_front();
             if live(&w) {
-                // Stamped as it joins background, which stays in stamp
-                // order, so its head is its oldest.
-                let w = Waiter { since: now, ..w };
-                self.queues[Class::Background as usize].push_back(w);
-                aged.push(w);
+                aged.push(self.leave_t1(w, now));
             }
         }
         aged
@@ -705,7 +722,7 @@ mod tests {
         a.push(Class::Background, wk(3, WaitKind::Arrival), false);
         a.requeue(Class::Background, wk(4, WaitKind::Requeue), |_| true);
         a.push(Class::Background, wk(5, WaitKind::Arrival), false);
-        assert_eq!(a.fresh_len(), 3, "arrivals only");
+        assert_eq!(a.fresh_len(), 4, "arrivals and the requeue");
         let order: Vec<u8> = std::iter::from_fn(|| {
             a.pop(|_| true).map(|(w, c)| {
                 assert_eq!(c, Class::Background);
@@ -713,7 +730,9 @@ mod tests {
             })
         })
         .collect();
-        assert_eq!(order, [5, 3, 1, 4, 2]);
+        // The requeue was the next background grant when it was requeued;
+        // a newer arrival since goes first, and the retry waits for the FIFO.
+        assert_eq!(order, [5, 4, 3, 1, 2]);
         // Without a band every arrival is the FIFO's.
         let mut a = Admission::new(1, 32, None);
         for n in [1, 3, 5] {
