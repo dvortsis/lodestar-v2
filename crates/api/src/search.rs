@@ -18,8 +18,8 @@ use lodestar_search::query::TagKey;
 use lodestar_search::recovery::{self, RECOVERY_BUDGET};
 use lodestar_search::{
     CancelToken, Cursor, EXPLAIN_MAX, Error as SearchError, Explanation, KeyCursor, Lease, Mark,
-    Node, ParseError, RebuildProgress, SearchSpec, Sort, Start, Unavailable, Units, WEIGHTS,
-    collapse, parse, parse_with,
+    Node, ParseError, RebuildProgress, SearchSpec, Sort, Start, StepId, Unavailable, Units,
+    WEIGHTS, collapse, parse, parse_with,
 };
 use lodestar_store::{Enriched, RollupBy, Store};
 use rand::RngExt;
@@ -1065,9 +1065,15 @@ async fn run_search(
                     // where a session's would get a cursor that expires
                     // on use: rare, and the key starts again either way.
                     let leases = search.leases();
+                    let fresh = StepId(rand::rng().random());
                     let (lease_id, step) = match id {
-                        Some(lease_id) => (lease_id, leases.remember(&lease_id, client, mark)?),
-                        None => leases.insert_remembering(lease.clone(), client, mark),
+                        Some(lease_id) => {
+                            (lease_id, leases.remember(&lease_id, client, mark, fresh)?)
+                        }
+                        None => (
+                            leases.insert_remembering(lease.clone(), client, mark, fresh),
+                            fresh,
+                        ),
                     };
                     return Ok(seal(
                         &KeyCursor {
@@ -2166,7 +2172,7 @@ mod tests {
         let key = KeyCursor {
             lease: lodestar_search::LeaseId([1; 16]),
             fingerprint,
-            step: lodestar_search::StepId([2; 16]),
+            step: StepId([2; 16]),
         };
         let (full, key) = (seal(&full.to_bytes()), seal(&key.to_bytes()));
         assert!(matches!(

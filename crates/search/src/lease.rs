@@ -1238,7 +1238,7 @@ impl Default for LeaseConfig {
 }
 
 /// The steps a lease keeps for a key's cursors
-/// ([`Leases::remember`]); past it the oldest goes.
+/// ([`Leases::remember`]); past it the least recently used goes.
 pub const STEPS_PER_LEASE: usize = 64;
 
 struct Slot {
@@ -1246,7 +1246,7 @@ struct Slot {
     client: u64,
     taken: Instant,
     used: Instant,
-    /// A key's cursors' positions, oldest first, at most
+    /// A key's cursors' positions, least recently used first, at most
     /// [`STEPS_PER_LEASE`].
     steps: VecDeque<(StepId, Mark)>,
 }
@@ -1296,18 +1296,13 @@ impl Leases {
     }
 
     fn new_id(&self) -> LeaseId {
-        LeaseId(self.random())
-    }
-
-    /// 128 bits no earlier id predicts.
-    fn random(&self) -> [u8; 16] {
         let n = self.counter.fetch_add(1, Ordering::Relaxed);
         let a = self.keys.hash_one((n, 0u8)).to_le_bytes();
         let b = self.keys.hash_one((n, 1u8)).to_le_bytes();
         let mut id = [0; 16];
         id[..8].copy_from_slice(&a);
         id[8..].copy_from_slice(&b);
-        id
+        LeaseId(id)
     }
 
     /// Keeps `lease` for `client`, making room first: expired leases go,
@@ -1374,12 +1369,14 @@ impl Leases {
         id
     }
 
-    /// Keeps `mark` in `client`'s lease `id` for a key's cursor, under a
-    /// new step; the lease's oldest step goes past
-    /// [`STEPS_PER_LEASE`]. An expired, evicted, unknown or someone
+    /// Keeps `mark` in `client`'s lease `id` for a key's cursor, and
+    /// returns its step: the step already kept for an equal mark (a page
+    /// read again), moved to the newest, or else `fresh`, which the
+    /// caller draws from a CSPRNG. Past [`STEPS_PER_LEASE`] the least
+    /// recently used step goes. An expired, evicted, unknown or someone
     /// else's lease is [`Error::LeaseExpired`].
-    pub fn remember(&self, id: &LeaseId, client: u64, mark: Mark) -> Result<StepId> {
-        self.remember_at(id, client, mark, Instant::now())
+    pub fn remember(&self, id: &LeaseId, client: u64, mark: Mark, fresh: StepId) -> Result<StepId> {
+        self.remember_at(id, client, mark, fresh, Instant::now())
     }
 
     pub(crate) fn remember_at(
@@ -1387,34 +1384,39 @@ impl Leases {
         id: &LeaseId,
         client: u64,
         mark: Mark,
+        fresh: StepId,
         now: Instant,
     ) -> Result<StepId> {
         // Declared first, so dropped after the lock.
         let mut gone = None;
         let mut map = lock(&self.map);
         let slot = self.live(&mut map, id, client, now, &mut gone)?;
-        let step = loop {
-            let step = StepId(self.random());
-            if slot.steps.iter().all(|(s, _)| *s != step) {
-                break step;
-            }
-        };
+        if let Some(i) = slot.steps.iter().position(|(_, m)| *m == mark) {
+            let kept = slot.steps.remove(i).expect("found above");
+            slot.steps.push_back(kept);
+            return Ok(kept.0);
+        }
+        // A fresh step equal to a kept one (2^-128) replaces it rather
+        // than standing for two marks.
+        slot.steps.retain(|(s, _)| *s != fresh);
         if slot.steps.len() >= STEPS_PER_LEASE {
             slot.steps.pop_front();
         }
-        slot.steps.push_back((step, mark));
-        Ok(step)
+        slot.steps.push_back((fresh, mark));
+        Ok(fresh)
     }
 
-    /// [`Leases::insert`], then [`Leases::remember`] in it, at once: a
-    /// first page's lease can't go before its step is kept.
+    /// [`Leases::insert`] with `mark` kept under `step` (drawn by the
+    /// caller from a CSPRNG), at once: a first page's lease can't go
+    /// before its step is kept.
     pub fn insert_remembering(
         &self,
         lease: Arc<Lease>,
         client: u64,
         mark: Mark,
-    ) -> (LeaseId, StepId) {
-        self.insert_remembering_at(lease, client, mark, Instant::now())
+        step: StepId,
+    ) -> LeaseId {
+        self.insert_remembering_at(lease, client, mark, step, Instant::now())
     }
 
     pub(crate) fn insert_remembering_at(
@@ -1422,16 +1424,16 @@ impl Leases {
         lease: Arc<Lease>,
         client: u64,
         mark: Mark,
+        step: StepId,
         now: Instant,
-    ) -> (LeaseId, StepId) {
-        let step = StepId(self.random());
-        let id = self.insert_with(lease, client, now, VecDeque::from([(step, mark)]));
-        (id, step)
+    ) -> LeaseId {
+        self.insert_with(lease, client, now, VecDeque::from([(step, mark)]))
     }
 
-    /// `client`'s lease `id` and the mark kept under `step`, the lease
-    /// refreshed. An expired, evicted, unknown or someone else's lease,
-    /// or a step it doesn't keep, is [`Error::LeaseExpired`].
+    /// `client`'s lease `id` and the mark kept under `step`, both
+    /// refreshed: the step becomes the most recently used. An expired,
+    /// evicted, unknown or someone else's lease, or a step it doesn't
+    /// keep, is [`Error::LeaseExpired`].
     pub fn recall(&self, id: &LeaseId, step: &StepId, client: u64) -> Result<(Arc<Lease>, Mark)> {
         self.recall_at(id, step, client, Instant::now())
     }
@@ -1447,13 +1449,14 @@ impl Leases {
         let mut gone = None;
         let mut map = lock(&self.map);
         let slot = self.live(&mut map, id, client, now, &mut gone)?;
-        let mark = slot
+        let i = slot
             .steps
             .iter()
-            .find(|(s, _)| s == step)
-            .map(|(_, m)| *m)
+            .position(|(s, _)| s == step)
             .ok_or(Error::LeaseExpired)?;
-        Ok((slot.lease.clone(), mark))
+        let kept = slot.steps.remove(i).expect("found above");
+        slot.steps.push_back(kept);
+        Ok((slot.lease.clone(), kept.1))
     }
 
     /// `client`'s live lease `id`, refreshed. An expired one is removed

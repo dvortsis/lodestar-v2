@@ -234,7 +234,7 @@ impl Reader<'_> {
 }
 
 impl Cursor {
-    /// What a key's cursor keeps on the server instead.
+    /// The part of a cursor that a key's lease keeps.
     pub fn mark(&self) -> Mark {
         Mark {
             served: self.served,

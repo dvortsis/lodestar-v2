@@ -1002,7 +1002,21 @@ async fn a_keys_cursor_is_opaque() {
     for q in PAGED_QUERIES {
         let first = format!("/search?{q}&limit=1");
         let (_, by_key) = f.page_all(Who::Key(&key), &first).await;
+        let (_, by_key_again) = f.page_all(Who::Key(&key), &first).await;
         let (_, by_session) = f.page_all(Who::Session(&cookie), &first).await;
+        // The same search paged again: each page's cursor shares no
+        // 8-byte run with the first paging's, beyond the fingerprint
+        // (bytes 17 to 25), which names the same search.
+        assert_eq!(by_key_again.len(), by_key.len(), "{q}");
+        for (a, b) in by_key.iter().zip(&by_key_again) {
+            let (a, b) = (cursor_body(a), cursor_body(b));
+            assert_eq!(a[17..25], b[17..25], "{q}");
+            for (i, w) in a.windows(8).enumerate() {
+                if i != 17 {
+                    assert!(!b.windows(8).any(|v| v == w), "{q}: {a:?} {b:?} at {i}");
+                }
+            }
+        }
         assert_eq!(by_key.len(), 6, "{q}");
         // The session sees more, so it pages further.
         assert!(by_session.len() >= by_key.len(), "{q}");
@@ -1122,19 +1136,56 @@ async fn a_keys_cursor_reads_on_only_while_kept_and_only_for_its_key() {
         .as_key(&key, &format!("{grouped}&cursor={c_grouped}"))
         .await;
     assert_eq!(in_order(&r).len(), 1, "{}", r.body);
-    // Each read of the cursor keeps one more step in its lease: past 64
-    // the oldest goes, and it reads as expired.
-    let mut newest = Vec::new();
-    for _ in 0..64 {
-        let r = f.as_key(&key, &path(&c1)).await;
-        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-        newest.push(next_cursor(&r).unwrap());
+    // Reading the same page again, any number of times, gives the same
+    // cursor and uses up nothing: the cursor first given still reads on.
+    let again: Vec<String> = {
+        let mut out = Vec::new();
+        for _ in 0..70 {
+            let r = f.as_key(&key, &path(&c1)).await;
+            assert_eq!(in_order(&r).len(), 1, "{}", r.body);
+            out.push(next_cursor(&r).unwrap());
+        }
+        out
+    };
+    assert!(again.windows(2).all(|w| w[0] == w[1]), "{again:?}");
+    let r = f.as_key(&key, &path(&c1)).await;
+    assert_eq!(in_order(&r).len(), 1, "{}", r.body);
+    let r = f.as_key(&key, &format!("/facets?q=thing&lease={c1}")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = f.as_key(&key, &path(&again[0])).await;
+    assert_eq!(in_order(&r).len(), 1, "{}", r.body);
+}
+
+/// A lease keeps a key's 64 most recently used cursors: paging on past
+/// 64 newer pages, the first cursor reads as expired, on search and
+/// facets, while the newest still reads on.
+#[tokio::test]
+async fn a_keys_cursor_goes_after_64_newer_pages() {
+    let names: Vec<&'static str> = (0..70)
+        .map(|n| &*Box::leak(format!("Visible Long Thing {n:03}.txt").into_boxed_str()))
+        .collect();
+    let ts: Vec<T> = names.iter().map(|n| t(n)).collect();
+    let f = fixture(&ts, false);
+    let key = f.search_key();
+    let first = "/search?q=thing&sort=%2Bdiscovered&limit=1";
+    let path = |c: &str| format!("{first}&cursor={c}");
+    let expired = (StatusCode::GONE, Some("cursor_expired"));
+    let c1 = next_cursor(&f.as_key(&key, first).await).unwrap();
+    let mut c = c1.clone();
+    for _ in 0..65 {
+        let r = f.as_key(&key, &path(&c)).await;
+        assert_eq!(in_order(&r).len(), 1, "{}", r.body);
+        c = next_cursor(&r).unwrap();
     }
     let r = f.as_key(&key, &path(&c1)).await;
     assert_eq!((r.status, r.code()), expired, "{}", r.body);
-    let r = f.as_key(&key, &format!("/facets?q=thing&lease={c1}")).await;
+    let r = f
+        .as_key(
+            &key,
+            &format!("/facets?q=thing&sort=%2Bdiscovered&lease={c1}"),
+        )
+        .await;
     assert_eq!((r.status, r.code()), expired, "{}", r.body);
-    // The newest still read on (each read keeping one more).
-    let r = f.as_key(&key, &path(newest.last().unwrap())).await;
-    assert_eq!(in_order(&r).len(), 1);
+    let r = f.as_key(&key, &path(&c)).await;
+    assert_eq!(in_order(&r).len(), 1, "{}", r.body);
 }
