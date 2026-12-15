@@ -77,7 +77,19 @@ fn metainfo(name: &[u8]) -> Vec<u8> {
 fn build(db: &std::path::Path, ts: &[T]) -> (Store, Vec<String>) {
     let mut store = Store::open(db, StoreConfig::default()).unwrap();
     let raws: Vec<Vec<u8>> = ts.iter().map(|t| metainfo(t.name.as_bytes())).collect();
-    let infos: Vec<Info> = raws.iter().map(|r| Info::parse(r).unwrap()).collect();
+    // An import from another indexer's database carries no info dict, so
+    // its metadata was never hashed here: it reads as `imported`.
+    let infos: Vec<Info> = raws
+        .iter()
+        .zip(ts)
+        .map(|(r, t)| {
+            let mut info = Info::parse(r).unwrap();
+            if t.flags & flags::IMPORTED != 0 {
+                info.info_size = 0;
+            }
+            info
+        })
+        .collect();
     let batch: Vec<NewTorrent<'_>> = infos
         .iter()
         .zip(&raws)
@@ -85,7 +97,7 @@ fn build(db: &std::path::Path, ts: &[T]) -> (Store, Vec<String>) {
         .enumerate()
         .map(|(i, ((info, raw), t))| NewTorrent {
             info,
-            raw_info: Some(raw),
+            raw_info: (t.flags & flags::IMPORTED == 0).then_some(raw.as_slice()),
             discovered_at: 1_700_000_000 + i as i64,
             metadata_at: 1_700_000_001 + i as i64,
             extra_flags: t.flags & !flags::REMOTE_UNVERIFIED,
@@ -459,8 +471,14 @@ fn withheld_library() -> Vec<T> {
     let mut adult = t("Secret.Adult.Thing.XXX.mp4");
     adult.adult = true;
     ts.push(adult);
+    let mut import = t("Visible Imported Thing.txt");
+    import.flags = flags::IMPORTED;
+    ts.push(import);
     ts
 }
+
+/// The import's place in [`withheld_library`].
+const IMPORT: usize = 6;
 
 #[tokio::test]
 async fn a_key_never_sees_what_torznab_never_serves() {
@@ -488,17 +506,16 @@ async fn a_key_never_sees_what_torznab_never_serves() {
         assert_eq!(r.status, StatusCode::OK, "{q}: {}", r.body);
         let text = r.body["hits"].to_string();
         assert!(!text.contains("Secret"), "{q}: {text}");
-        // Nothing withheld is counted either: a key's view keeps
-        // `verified:yes` only, which leaves out the remote row whose
-        // private bit isn't verified yet (it reads as `imported`).
-        assert!(r.body["total"].as_u64().unwrap() <= 1, "{q}: {}", r.body);
+        // Nothing withheld is counted either: the two visible ones (the
+        // fetched one and the import) at most.
+        assert!(r.body["total"].as_u64().unwrap() <= 2, "{q}: {}", r.body);
         if let Some(rec) = r.body["recovery"].as_object() {
             assert!(!Value::Object(rec.clone()).to_string().contains("Secret"));
         }
     }
     assert_eq!(
         names(&f.as_key(&key, "/search?q=thing").await),
-        ["Visible Thing.txt"]
+        ["Visible Imported Thing.txt", "Visible Thing.txt"]
     );
     // The session sees them where it asks: the key's view is narrower.
     let session = names(&f.as_session(&cookie, "/search?q=secret&hidden=true").await);
@@ -525,7 +542,7 @@ async fn a_key_never_sees_what_torznab_never_serves() {
     ] {
         let r = f.as_key(&key, q).await;
         assert_eq!(r.status, StatusCode::OK, "{q}: {}", r.body);
-        assert!(r.body["total"].as_u64().unwrap() <= 1, "{q}: {}", r.body);
+        assert!(r.body["total"].as_u64().unwrap() <= 2, "{q}: {}", r.body);
         let facets = &r.body["facets"];
         let count = |facet: &str, value: &str| {
             facets[facet]["values"]
@@ -549,7 +566,7 @@ async fn a_key_never_sees_what_torznab_never_serves() {
 
     // Detail and files: the same 404 as a hash nobody has, so a key can't
     // tell one exists. The session opens each.
-    for hash in &f.hashes[1..] {
+    for hash in &f.hashes[1..IMPORT] {
         for path in [
             format!("/torrents/{hash}"),
             format!("/torrents/{hash}/files"),
@@ -566,10 +583,11 @@ async fn a_key_never_sees_what_torznab_never_serves() {
     }
 }
 
-/// A remote worker's find the coordinator never hashed has no index term
-/// of its own (it reads as `imported`), so a key's view keeps
-/// `verified:yes` only: by hash, by a prefix of its name, or through a
-/// facet narrowed to it, a key counts nothing, where the session does.
+/// A remote worker's find the coordinator never hashed reads as
+/// `imported`, but has an index term of its own, which a key's view
+/// leaves out: by hash, by a prefix of its name, by `verified:imported`,
+/// by `sig:` or through a facet narrowed to it, a key counts nothing,
+/// where the session does.
 #[tokio::test]
 async fn a_key_counts_no_remote_unverified_row() {
     let f = fixture(&withheld_library(), false);
@@ -584,6 +602,10 @@ async fn a_key_counts_no_remote_unverified_row() {
         "/search?q=unverif*+secret".to_string(),
         "/facets?q=remot*".to_string(),
         format!("/facets?q=hash:{remote}"),
+        "/search?q=verified:imported+remot*".to_string(),
+        "/facets?q=verified:imported+remot*".to_string(),
+        format!("/search?q=sig:{remote}+remot*"),
+        format!("/search?q=sig:{}+remot*", f.hashes[0]),
     ] {
         let r = f.as_key(&key, &q).await;
         assert_eq!(r.status, StatusCode::OK, "{q}: {}", r.body);
@@ -598,7 +620,8 @@ async fn a_key_counts_no_remote_unverified_row() {
 async fn stored_rows_decide_for_a_key_when_the_index_lags() {
     let f = fixture(&withheld_library(), true);
     let key = f.search_key();
-    // The stale index finds every one; only the visible one is served.
+    // The stale index finds every one; only the visible ones are served.
+    let visible = ["Visible Imported Thing.txt", "Visible Thing.txt"];
     for q in [
         "/search?q=thing",
         "/search?q=thing&limit=1",
@@ -607,15 +630,12 @@ async fn stored_rows_decide_for_a_key_when_the_index_lags() {
         let r = f.as_key(&key, q).await;
         let shown = names(&r);
         assert!(
-            shown.is_empty() || shown == ["Visible Thing.txt"],
+            shown.iter().all(|n| visible.contains(&n.as_str())),
             "{q}: {shown:?}"
         );
     }
-    assert_eq!(
-        names(&f.as_key(&key, "/search?q=thing").await),
-        ["Visible Thing.txt"]
-    );
-    for hash in &f.hashes[1..] {
+    assert_eq!(names(&f.as_key(&key, "/search?q=thing").await), visible);
+    for hash in &f.hashes[1..IMPORT] {
         let r = f.as_key(&key, &format!("/torrents/{hash}")).await;
         assert_eq!(r.status, StatusCode::NOT_FOUND, "{hash}");
     }
@@ -674,34 +694,101 @@ async fn a_cursor_is_only_for_the_view_that_made_it() {
     );
 }
 
-/// `sig:` by info hash resolves its reference before a key's privacy
-/// clauses apply, so a key may not send it: one refusal for a private
-/// torrent's hash, a public one's and one nobody has, so it tells
-/// nothing. A payload signature is fine; the session keeps both.
+/// `sig:` by info hash resolves its reference within a key's view: a
+/// withheld torrent's hash answers as one nobody has (nothing), and a
+/// visible one's finds only the visible torrents sharing its payload
+/// (every fixture torrent shares one). The session's reference sees what
+/// the session sees.
 #[tokio::test]
-async fn a_key_cannot_probe_by_info_hash() {
+async fn a_keys_sig_reference_resolves_within_its_view() {
     let f = fixture(&withheld_library(), false);
     let key = f.search_key();
     let cookie = f.session().await;
     let unknown = "cd".repeat(20);
-    for hash in [&f.hashes[0], &f.hashes[1], &f.hashes[2], &unknown] {
+    let mut withheld: Vec<&String> = f.hashes[1..IMPORT].iter().collect();
+    withheld.push(&unknown);
+    for hash in withheld {
         for route in ["search", "facets"] {
-            for q in [format!("sig:{hash}"), format!("thing+OR+-sig:{hash}")] {
-                let r = f.as_key(&key, &format!("/{route}?q={q}")).await;
-                assert_eq!(
-                    (r.status, r.code()),
-                    (StatusCode::BAD_REQUEST, Some("key_sig_reference")),
-                    "{route} {q}"
-                );
-            }
+            let q = format!("/{route}?q=sig:{hash}");
+            let r = f.as_key(&key, &q).await;
+            assert_eq!(r.status, StatusCode::OK, "{q}: {}", r.body);
+            assert_eq!(r.body["total"], 0, "{q}: {}", r.body);
         }
+        // Negated, it excludes nothing: the reference resolves to none.
+        let q = format!("/search?q=thing+-sig:{hash}");
+        assert_eq!(
+            names(&f.as_key(&key, &q).await),
+            ["Visible Imported Thing.txt", "Visible Thing.txt"],
+            "{q}"
+        );
+    }
+    for hash in [&f.hashes[0], &f.hashes[IMPORT]] {
+        let q = format!("/search?q=sig:{hash}");
+        let r = f.as_key(&key, &q).await;
+        assert_eq!(
+            names(&r),
+            ["Visible Imported Thing.txt", "Visible Thing.txt"],
+            "{q}"
+        );
+        assert_eq!(r.body["total"], 2, "{q}: {}", r.body);
+        let r = f.as_key(&key, &format!("/facets?q=sig:{hash}")).await;
+        assert_eq!(r.body["total"], 2, "{q}: {}", r.body);
     }
     let r = f.as_key(&key, "/search?q=sig:0123456789abcdef").await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // The session's reference to a private torrent resolves, and finds
+    // what the session sees.
     let r = f
-        .as_session(&cookie, &format!("/search?q=sig:{}", f.hashes[0]))
+        .as_session(&cookie, &format!("/search?q=sig:{}", f.hashes[2]))
         .await;
+    assert!(r.body["total"].as_u64().unwrap() > 2, "{}", r.body);
+}
+
+/// Imports come back for a key, as Torznab serves them: in hits, totals,
+/// the Verified facet and detail, while the remote row stays out.
+#[tokio::test]
+async fn a_key_sees_imports() {
+    let f = fixture(&withheld_library(), false);
+    let key = f.search_key();
+    let imported = "Visible Imported Thing.txt";
+    for q in [
+        "/search?q=imported",
+        "/search?q=verified:imported",
+        "/search?q=verified:imported+thing",
+    ] {
+        let r = f.as_key(&key, q).await;
+        assert_eq!(names(&r), [imported], "{q}");
+        assert_eq!(r.body["total"], 1, "{q}: {}", r.body);
+        assert_eq!(r.body["hits"][0]["imported"], true, "{q}: {}", r.body);
+    }
+    let r = f.as_key(&key, "/facets?q=thing").await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["total"], 2, "{}", r.body);
+    let verified: Vec<(String, u64)> = r.body["facets"]["verified"]["values"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| {
+            (
+                v["value"].as_str().unwrap().to_string(),
+                v["count"].as_u64().unwrap(),
+            )
+        })
+        .filter(|(_, c)| *c > 0)
+        .collect();
+    assert!(
+        verified.contains(&("imported".to_string(), 1)),
+        "{verified:?}"
+    );
+    assert!(verified.contains(&("yes".to_string(), 1)), "{verified:?}");
+    let hash = &f.hashes[IMPORT];
+    for path in [
+        format!("/torrents/{hash}"),
+        format!("/torrents/{hash}/files"),
+    ] {
+        let r = f.as_key(&key, &path).await;
+        assert_eq!(r.status, StatusCode::OK, "{path}: {}", r.body);
+    }
 }
 
 /// Without a plugin listing (this fixture has none, as when it fails),
@@ -721,5 +808,59 @@ async fn without_a_plugin_listing_a_key_names_no_source() {
         );
         let r = f.as_session(&cookie, q).await;
         assert_eq!(r.status, StatusCode::OK, "{q}: {}", r.body);
+    }
+}
+
+/// A key's view also bounds ids, scores and explain: its hits and
+/// detail carry no `id`, its hits no `score`, and `explain` is refused
+/// with one fixed answer, whatever else the request asks. The session
+/// keeps all three.
+#[tokio::test]
+async fn a_key_gets_no_ids_scores_or_explain() {
+    let f = fixture(&withheld_library(), false);
+    let key = f.search_key();
+    let cookie = f.session().await;
+    for q in ["/search?q=thing", "/search?q=thing&sort=size"] {
+        let r = f.as_key(&key, q).await;
+        assert_eq!(names(&r).len(), 2, "{q}");
+        for h in r.body["hits"].as_array().unwrap() {
+            let h = h.as_object().unwrap();
+            assert!(
+                !h.contains_key("id") && !h.contains_key("score"),
+                "{q}: {h:?}"
+            );
+        }
+        let r = f.as_session(&cookie, q).await;
+        for h in r.body["hits"].as_array().unwrap() {
+            assert!(h["id"].is_i64() && h["score"].is_f64(), "{q}: {h}");
+        }
+    }
+    let mut refusals = Vec::new();
+    for q in [
+        "/search?q=thing&explain=1",
+        "/search?q=secret&explain=true",
+        "/search?q=thing&explain=1&collapse=group",
+        "/search?q=thing&explain=1&offset=5",
+    ] {
+        let r = f.as_key(&key, q).await;
+        assert_eq!(
+            (r.status, r.code()),
+            (StatusCode::BAD_REQUEST, Some("key_explain")),
+            "{q}"
+        );
+        refusals.push(r.body.to_string());
+    }
+    assert!(refusals.windows(2).all(|w| w[0] == w[1]), "{refusals:#?}");
+    let r = f.as_session(&cookie, "/search?q=thing&explain=1").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(r.body["explain"].is_object(), "{}", r.body);
+    // Detail too: no `id` for a key, the session's has it.
+    for hash in [&f.hashes[0], &f.hashes[IMPORT]] {
+        let path = format!("/torrents/{hash}");
+        let r = f.as_key(&key, &path).await;
+        assert_eq!(r.status, StatusCode::OK, "{path}: {}", r.body);
+        assert!(r.body.get("id").is_none(), "{path}: {}", r.body);
+        let r = f.as_session(&cookie, &path).await;
+        assert!(r.body["id"].is_i64(), "{path}: {}", r.body);
     }
 }

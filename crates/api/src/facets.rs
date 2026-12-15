@@ -74,7 +74,7 @@ pub fn routes() -> Router<ApiState> {
     ),
     responses(
         (status = 200, body = FacetsResponse),
-        (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (`tz`, `hidden` or a `limit.<facet>` that isn't a number), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_facet`, `bad_limit`, `unknown_sort`, `bad_tz` or `bad_cursor` (`lease`); `key_sig_reference` (an API key's `sig:` by info hash) or `key_source` (an API key's `source:` naming no public source). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off)."),
+        (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (`tz`, `hidden` or a `limit.<facet>` that isn't a number), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_facet`, `bad_limit`, `unknown_sort`, `bad_tz` or `bad_cursor` (`lease`); `key_source` (an API key's `source:` naming no public source). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off)."),
     )
 )]
 pub(crate) async fn facets_get(
@@ -282,7 +282,12 @@ async fn run_facets(
                 Catalogue::read(&store, &names).map_err(internal)?,
             )
         };
-        let params = FacetParams::new(limits, first_run, !visibility.adult);
+        let mut params = FacetParams::new(limits, first_run, !visibility.adult);
+        // An API key's view also bounds the `source` facet's counts: its
+        // public sources only, in `other` and `distinct` too.
+        if visibility.public {
+            params.sources = Some(crate::search::public_sources(&names));
+        }
         // Disjunction edits the user's part only; the visibility clauses
         // hold in every pass. From the result cache (§8) when the
         // snapshot has them.
@@ -347,7 +352,13 @@ fn response(
                 value: v.value.clone(),
             })
             .collect();
-        let withheld: u64 = t.values.iter().filter(|v| !shown(v)).map(|v| v.count).sum();
+        // A key's `source` facet counts public sources only
+        // (`FacetParams::sources`): nothing withheld is added for it.
+        let withheld: u64 = if viewer == Viewer::Public {
+            0
+        } else {
+            t.values.iter().filter(|v| !shown(v)).map(|v| v.count).sum()
+        };
         TermFacet {
             approx: t.approx,
             distinct: t.distinct,
@@ -506,10 +517,11 @@ mod tests {
             0.0,
         );
         assert_eq!(listed(&r, "source"), ["dht", "nyaa"]);
-        // Withheld values count as unlisted ones: in `other` and
-        // `distinct`, without a name.
+        // A key's counts come from the index with its public sources
+        // only (`FacetParams::sources`): nothing withheld is added to
+        // `other` here.
         assert_eq!(r.facets["source"].distinct, 6);
-        assert_eq!(r.facets["source"].other, 2 + 5 + 1);
+        assert_eq!(r.facets["source"].other, 2);
         let text = serde_json::to_string(&r).unwrap();
         for hidden in ["prowlarr", "Prowlarr", "gone"] {
             assert!(!text.contains(hidden), "{hidden} in {text}");
