@@ -239,6 +239,9 @@ fn fixture_with(import: bool, remote: bool) -> Fixture {
     let prowlarr = store
         .register_source("prowlarr", "1", 1_700_000_000)
         .unwrap();
+    // A source the store remembers but no plugin of this build lists
+    // (removed since): never public.
+    store.register_source("gone", "1", 1_700_000_000).unwrap();
     let raws = [
         metainfo(
             "Public.Show.S01.1080p",
@@ -703,6 +706,7 @@ async fn a_key_searches_public_sources_only() {
         for q in [
             "source:prowlarr",
             "source:ghostsource",
+            "source:gone",
             "source:dht+OR+source:prowlarr",
             "public+-source:prowlarr",
             "source:never-registered",
@@ -732,6 +736,40 @@ async fn a_key_searches_public_sources_only() {
         .await;
         assert_eq!(r.status, StatusCode::OK, "{route}: {}", r.text);
     }
+}
+
+/// An import (never hashed here, `verified:imported`) isn't in a key's
+/// view (APISEC-01, fails closed): its detail and files are the same 404
+/// as a hash nobody has, decided on the stored row, and the key's search
+/// counts nothing; the session still finds it.
+#[tokio::test]
+async fn a_key_never_sees_an_import() {
+    let f = fixture_with(true, false);
+    let c = signed_in(&f).await;
+    let key = make_key(&f, &c, "api_key").await;
+    let imported = f.imported.clone().unwrap();
+    let as_key = |uri: &str| {
+        req(
+            Method::GET,
+            uri,
+            &[(header::HeaderName::from_static("x-api-key"), key.as_str())],
+            None,
+        )
+    };
+    let unknown = "cd".repeat(20);
+    for tail in ["", "/files"] {
+        let r = send(&f, as_key(&format!("/api/v1/torrents/{imported}{tail}"))).await;
+        let none = send(&f, as_key(&format!("/api/v1/torrents/{unknown}{tail}"))).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{tail}: {}", r.text);
+        assert_eq!(r.json()["error"]["code"], "torrent_not_found", "{tail}");
+        assert_eq!(r.text, none.text, "{tail}");
+    }
+    let r = send(&f, as_key("/api/v1/search?q=Imported.Library.Item")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(r.json()["total"], 0, "{}", r.text);
+    let s = get_as(&f, "/api/v1/search?q=Imported.Library.Item", &c).await;
+    assert_eq!(s["total"], 1, "{s}");
+    get_as(&f, &format!("/api/v1/torrents/{imported}"), &c).await;
 }
 
 #[tokio::test]
