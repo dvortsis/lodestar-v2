@@ -49,6 +49,9 @@ fn config(on: bool, capacity: usize) -> PoolConfig {
         lookup_wait: Duration::from_secs(600),
         retry_backoff: Duration::from_secs(60),
         max_attempts: 3,
+        // CR-ADM's FIFO grant order, as these tests pin it; the band's
+        // own order (X-latency-searchable) is tested in `pool/admission.rs`.
+        fresh_band: None,
         ..PoolConfig::default()
     }
 }

@@ -1202,6 +1202,9 @@ impl Pipeline {
             remote.set_refetch(r, parses.clone());
         }
         let (pool, pool_task, prepare) = (stages.pool, stages.pool_task, stages.prepare);
+        // X-latency-searchable: the gate splits its latency by the local
+        // pool's admission backlog regime.
+        gate.watch_backlog(pool.stats().backlog_timeline.clone());
 
         let intake_stats = Arc::new(IntakeStats::default());
         let intake = tokio::spawn(intake(

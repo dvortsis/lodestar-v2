@@ -294,6 +294,23 @@ pub fn shared_prefix() -> Scenario {
     s
 }
 
+/// X-latency-searchable: a steady overload. `high-latency`'s network,
+/// where lookups are slow enough to be the bottleneck, with a catalogue
+/// too large to exhaust (each BEP 51 node cycles through 1,500 held
+/// hashes), so harvest stays above lookup capacity for the whole run, as
+/// it does on the live DHT. The other baselines' finite catalogues drain
+/// within the hour, which hides what a backlog that never clears does.
+/// No golden: it's run only with the round-1 switches on
+/// (`latency_switches` in `main.rs`).
+pub fn steady_overload() -> Scenario {
+    let mut s = high_latency();
+    s.name = "steady-overload";
+    s.minutes = 180;
+    s.net.held_per_node = 1_500;
+    s.swarm.catalogue = 600_000;
+    s
+}
+
 /// H1: lookup latency × the 32-request cap. Replies are slow and often
 /// near the 4 s query timeout, and more of the table is dead, so each
 /// owned lookup holds its slot far longer.
