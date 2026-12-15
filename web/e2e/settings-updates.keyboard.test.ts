@@ -218,13 +218,14 @@ test.describe('keyboard: Settings → Updates', () => {
 		const summary = page.getByText('Advanced', { exact: true });
 		await kbd.tabTo(summary, 300);
 		await kbd.press('Enter');
-		const nightly = page.getByTestId('updates-channel-nightly');
-		await expect(nightly).toBeVisible();
+		// 1.0 offers Stable and Beta only (owner-decisions §2.113, item 3).
+		await expect(page.getByTestId('updates-channel-beta')).toBeVisible();
+		await expect(page.getByTestId('updates-channel-nightly')).toHaveCount(0);
 		await kbd.tabTo(page.getByTestId('updates-channel-stable'), 20);
-		await kbd.press('ArrowUp');
-		const dialog = page.getByRole('dialog', { name: 'Switch to Nightly?' });
+		await kbd.press('ArrowDown');
+		const dialog = page.getByRole('dialog', { name: 'Switch to Beta?' });
 		await expect(dialog).toBeVisible();
-		await expect(dialog).toContainText('for testing only');
+		await expect(dialog).toContainText('tested less than Stable');
 		await expect(page.getByRole('dialog')).toHaveCount(1);
 		await expectNoA11yViolations(page);
 		await kbd.press('Escape');
