@@ -29,7 +29,10 @@
 			consent_version?: string;
 			password?: string;
 		}) => Promise<void>;
-		/** Credentials were stored or removed: reload the list so the row shows the server's names. */
+		/**
+		 * Credentials were stored or removed, or may have been (no answer came): reload the list so the
+		 * row shows the server's names.
+		 */
 		onsaved?: () => void;
 		/** Credentials were stored and the source turned on in one request: this is its new row. */
 		onupdated?: (updated: Source) => void;

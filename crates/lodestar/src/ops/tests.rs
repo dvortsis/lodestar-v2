@@ -1375,7 +1375,9 @@ fn assert_no_plaintext(dir: &std::path::Path) {
 }
 
 /// `source_consent` answers from the running sources' manifests: each
-/// class as its plugin declares it, `None` for an id with no source.
+/// class as its plugin declares it, `None` for an id with no source, the
+/// same as the full list, and at once while the store `Control` reads is
+/// locked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn source_consent_names_each_class() {
     let plugins = gated();
