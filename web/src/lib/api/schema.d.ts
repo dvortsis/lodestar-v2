@@ -14586,7 +14586,7 @@ export interface operations {
                     "application/json": components["schemas"]["FacetsResponse"];
                 };
             };
-            /** @description `repeated_parameter` (a parameter sent more than once), `bad_parameter` (`tz`, `hidden` or a `limit.<facet>` that isn't a number), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_facet`, `bad_limit`, `unknown_sort`, `bad_tz` or `bad_cursor` (`lease`); or `key_sig_reference` (an API key's `sig:` by info hash). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off). */
+            /** @description `repeated_parameter` (a parameter sent more than once), `bad_parameter` (`tz`, `hidden` or a `limit.<facet>` that isn't a number), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_facet`, `bad_limit`, `unknown_sort`, `bad_tz` or `bad_cursor` (`lease`); `key_sig_reference` (an API key's `sig:` by info hash) or `key_source` (an API key's `source:` naming no public source). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off). */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -16606,7 +16606,7 @@ export interface operations {
                     "application/json": components["schemas"]["SearchResponse"];
                 };
             };
-            /** @description `repeated_parameter` (a parameter sent more than once), `bad_parameter` (a value of the wrong type), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_sort`, `bad_tz`, `unknown_collapse`, `explain_collapse`, `explain_first_page`, `cursor_and_offset`, `window_too_deep` or `bad_cursor`; or `key_sig_reference` (an API key's `sig:` by info hash). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off). */
+            /** @description `repeated_parameter` (a parameter sent more than once), `bad_parameter` (a value of the wrong type), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_sort`, `bad_tz`, `unknown_collapse`, `explain_collapse`, `explain_first_page`, `cursor_and_offset`, `window_too_deep` or `bad_cursor`; `key_sig_reference` (an API key's `sig:` by info hash) or `key_source` (an API key's `source:` naming no public source). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off). */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -17868,7 +17868,7 @@ export interface operations {
                     "application/json": components["schemas"]["TorrentDetail"];
                 };
             };
-            /** @description `torrent_not_found`, or `adult_hidden`: an Adult torrent while "Show adult content" is off. */
+            /** @description `torrent_not_found`, or `adult_hidden`: an Adult torrent while "Show adult content" is off. An API key gets `torrent_not_found` for any torrent its search wouldn't show. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -17914,7 +17914,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `torrent_not_found`, or `adult_hidden`: an Adult torrent while "Show adult content" is off. */
+            /** @description `torrent_not_found`, or `adult_hidden`: an Adult torrent while "Show adult content" is off. An API key gets `torrent_not_found` for any torrent its search wouldn't show. */
             404: {
                 headers: {
                     [name: string]: unknown;

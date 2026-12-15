@@ -488,10 +488,10 @@ async fn a_key_never_sees_what_torznab_never_serves() {
         assert_eq!(r.status, StatusCode::OK, "{q}: {}", r.body);
         let text = r.body["hits"].to_string();
         assert!(!text.contains("Secret"), "{q}: {text}");
-        // Nothing withheld is counted either, but for the remote row whose
-        // private bit isn't verified yet: the index has no term for it
-        // (as Torznab's count), and only the stored row keeps it out.
-        assert!(r.body["total"].as_u64().unwrap() <= 2, "{q}: {}", r.body);
+        // Nothing withheld is counted either: a key's view keeps
+        // `verified:yes` only, which leaves out the remote row whose
+        // private bit isn't verified yet (it reads as `imported`).
+        assert!(r.body["total"].as_u64().unwrap() <= 1, "{q}: {}", r.body);
         if let Some(rec) = r.body["recovery"].as_object() {
             assert!(!Value::Object(rec.clone()).to_string().contains("Secret"));
         }
@@ -525,7 +525,7 @@ async fn a_key_never_sees_what_torznab_never_serves() {
     ] {
         let r = f.as_key(&key, q).await;
         assert_eq!(r.status, StatusCode::OK, "{q}: {}", r.body);
-        assert!(r.body["total"].as_u64().unwrap() <= 2, "{q}: {}", r.body);
+        assert!(r.body["total"].as_u64().unwrap() <= 1, "{q}: {}", r.body);
         let facets = &r.body["facets"];
         let count = |facet: &str, value: &str| {
             facets[facet]["values"]
@@ -563,6 +563,34 @@ async fn a_key_never_sees_what_torznab_never_serves() {
             let r = f.as_session(&cookie, &path).await;
             assert_eq!(r.status, StatusCode::OK, "{path}: {}", r.body);
         }
+    }
+}
+
+/// A remote worker's find the coordinator never hashed has no index term
+/// of its own (it reads as `imported`), so a key's view keeps
+/// `verified:yes` only: by hash, by a prefix of its name, or through a
+/// facet narrowed to it, a key counts nothing, where the session does.
+#[tokio::test]
+async fn a_key_counts_no_remote_unverified_row() {
+    let f = fixture(&withheld_library(), false);
+    let key = f.search_key();
+    let cookie = f.session().await;
+    let remote = &f.hashes[3];
+    for q in [
+        format!("/search?q=hash:{remote}"),
+        format!("/search?q={remote}"),
+        "/search?q=remot*".to_string(),
+        "/search?q=remot*&exact=true".to_string(),
+        "/search?q=unverif*+secret".to_string(),
+        "/facets?q=remot*".to_string(),
+        format!("/facets?q=hash:{remote}"),
+    ] {
+        let r = f.as_key(&key, &q).await;
+        assert_eq!(r.status, StatusCode::OK, "{q}: {}", r.body);
+        assert_eq!(r.body["total"], 0, "{q}: {}", r.body);
+        let r = f.as_session(&cookie, &q).await;
+        assert_eq!(r.status, StatusCode::OK, "{q}: {}", r.body);
+        assert_eq!(r.body["total"], 1, "{q}: session: {}", r.body);
     }
 }
 

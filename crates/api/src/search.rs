@@ -38,7 +38,7 @@ use crate::dto::suggest::CharRange;
 use crate::error::{ApiError, ApiResult, internal};
 use crate::extract::{Json, Query, peer_ip, same_origin_json};
 use crate::insights::codes::metric;
-use crate::torrents::{Catalogue, Viewer};
+use crate::torrents::{Catalogue, PluginNames, Viewer};
 use crate::{ApiState, INTEREST_TOP, auth, swarm, torrents};
 
 /// This module's half of `/openapi.json`.
@@ -326,14 +326,22 @@ fn stored_verified(
     ))
 }
 
-/// Refuses a query an API key may not send (APISEC-01): `sig:` naming a
-/// torrent by its info hash. The index resolves that reference before
-/// the key's privacy clauses apply (only the session's visibility
-/// clauses hold it back), so a private torrent's hash would answer with
-/// the public torrents sharing its payload, where an unknown one finds
-/// nothing. The same refusal whatever the hash, so it tells nothing;
-/// `sig:` with a payload signature is fine.
-pub(crate) fn key_query(ast: &Node, v: Visibility) -> ApiResult<()> {
+/// Refuses a query an API key may not send (APISEC-01), each with one
+/// fixed answer, so the refusal tells nothing:
+/// - `sig:` naming a torrent by its info hash (`key_sig_reference`). The
+///   index resolves that reference before the key's privacy clauses
+///   apply (only the session's visibility clauses hold it back), so a
+///   private torrent's hash would answer with the public torrents
+///   sharing its payload, where an unknown one finds nothing. `sig:`
+///   with a payload signature is fine.
+/// - `source:` naming anything but a source whose results may be public
+///   (`key_source`, §18.7), as the index writes its id
+///   ([`lodestar_search::query::source_value`]). The index holds every
+///   finder's id, private ones included, so `source:<private id>` would
+///   list what that source found and show it's configured. An unknown id
+///   gets the same answer.
+///   `names` empty (the plugins couldn't be listed) refuses every one.
+pub(crate) fn key_query(ast: &Node, v: Visibility, names: &PluginNames) -> ApiResult<()> {
     fn reference(n: &Node) -> bool {
         match n {
             Node::Sig { sig } => sig.len() != lodestar_search::query::SIG_DIGITS,
@@ -342,10 +350,33 @@ pub(crate) fn key_query(ast: &Node, v: Visibility) -> ApiResult<()> {
             _ => false,
         }
     }
-    if v.public && reference(ast) {
+    fn private_source(n: &Node, public: &[String]) -> bool {
+        match n {
+            Node::Source { any } => any.iter().any(|v| !public.contains(v)),
+            Node::And { of } | Node::Or { of } => of.iter().any(|n| private_source(n, public)),
+            Node::Not { of } | Node::File { of } => private_source(of, public),
+            _ => false,
+        }
+    }
+    if !v.public {
+        return Ok(());
+    }
+    if reference(ast) {
         return Err(ApiError::bad_request(
             "key_sig_reference",
             "An API key can't search sig: by info hash; send the payload signature instead.",
+        )
+        .field("q"));
+    }
+    let public: Vec<String> = names
+        .iter()
+        .filter(|(_, n)| n.public)
+        .filter_map(|(id, _)| lodestar_search::query::source_value(id))
+        .collect();
+    if private_source(ast, &public) {
+        return Err(ApiError::bad_request(
+            "key_source",
+            "An API key can search source: by public sources only.",
         )
         .field("q"));
     }
@@ -355,10 +386,10 @@ pub(crate) fn key_query(ast: &Node, v: Visibility) -> ApiResult<()> {
 /// Whether the stored row keeps a torrent from an API key (APISEC-01),
 /// whatever the index says (it may lag): private in any way
 /// ([`lodestar_store::flags::PRIVACY`], §18.7), hidden by a filter rule,
-/// Adult by its stored class, or unverified. Torznab's rule, which
-/// [`base_query`] applies in the index for `public`. A stored row is
-/// never `verified:no` today ([`lodestar_search::stored_verified`]): that
-/// check is defence in depth, should one ever be.
+/// Adult by its stored class, or anything but `verified:yes` (an import,
+/// or a remote worker's find the coordinator never hashed). Torznab's
+/// rule, failing closed on imports, which [`base_query`] applies in the
+/// index for `public`.
 pub(crate) fn withheld_from_key(
     store: &lodestar_store::Store,
     row: &lodestar_store::TorrentRow,
@@ -369,7 +400,7 @@ pub(crate) fn withheld_from_key(
     {
         return Ok(true);
     }
-    Ok(stored_verified(store, row)? == lodestar_search::query::Verified::No)
+    Ok(stored_verified(store, row)? != lodestar_search::query::Verified::Yes)
 }
 
 /// The query every count of the index runs (search, totals, exact
@@ -395,8 +426,8 @@ pub(crate) fn withheld_from_key(
 ///
 /// **An API key** (`v.public`, APISEC-01) sees what Torznab shows one,
 /// as visibility clauses the query can't widen and no facet strips:
-/// never a torrent a filter hid, an unverified one, Adult, or a private
-/// or private-source one (§18.7). Each served row is checked again on
+/// never a torrent a filter hid, an unverified or imported one, Adult,
+/// or a private or private-source one (§18.7). Each served row is checked again on
 /// the stored row ([`withheld_from_key`]).
 pub fn base_query(ast: &Node, v: Visibility) -> BaseQuery {
     let (hidden, adult) = (v.hidden && !v.public, v.adult && !v.public);
@@ -415,8 +446,11 @@ pub fn base_query(ast: &Node, v: Visibility) -> BaseQuery {
                 value: false,
             });
         }
+        // `yes` only: a remote worker's unhashed find has no term of its
+        // own and reads as `imported`, so a key's view leaves out every
+        // import (fails closed).
         visibility.push(Node::Verified {
-            any: lodestar_search::query::Verified::SHOWN.to_vec(),
+            any: vec![lodestar_search::query::Verified::Yes],
         });
     }
     if !adult {
@@ -694,7 +728,7 @@ pub(crate) fn sort_param(s: Option<&str>) -> ApiResult<Sort> {
     ),
     responses(
         (status = 200, body = SearchResponse),
-        (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (a value of the wrong type), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_sort`, `bad_tz`, `unknown_collapse`, `explain_collapse`, `explain_first_page`, `cursor_and_offset`, `window_too_deep` or `bad_cursor`; or `key_sig_reference` (an API key's `sig:` by info hash). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off)."),
+        (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (a value of the wrong type), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_sort`, `bad_tz`, `unknown_collapse`, `explain_collapse`, `explain_first_page`, `cursor_and_offset`, `window_too_deep` or `bad_cursor`; `key_sig_reference` (an API key's `sig:` by info hash) or `key_source` (an API key's `source:` naming no public source). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off)."),
         (status = 503, body = crate::dto::error::ErrorEnvelope, description = "`search_timeout` (the search ran past its 10 s budget: narrow it), `search_busy` (too many searches are running; with `Retry-After`), `search_cancelled` or `search_disabled`.", headers(("Retry-After" = u32, description = "Seconds to wait, on `search_busy`."))),
     )
 )]
@@ -824,7 +858,15 @@ async fn run_search(
         p.hidden.unwrap_or(false),
         s.adult.shown(),
     );
-    key_query(&ast, visibility)?;
+    // Provenance only for a caller it's for: Discover Newest (no viewer)
+    // neither lists the plugins nor reads the source catalogue.
+    let viewer = match viewer {
+        Some(v) => Some((v, torrents::plugin_names(&s).await)),
+        None => None,
+    };
+    if let Some((_, names)) = &viewer {
+        key_query(&ast, visibility, names)?;
+    }
     let base = base_query(&ast, visibility);
     let shown = base.query();
     let mut notices = base.notices;
@@ -842,12 +884,6 @@ async fn run_search(
     }
     let exact = p.exact.unwrap_or(false);
     let reader = s.reader.clone();
-    // Provenance only for a caller it's for: Discover Newest (no viewer)
-    // neither lists the plugins nor reads the source catalogue.
-    let viewer = match viewer {
-        Some(v) => Some((v, torrents::plugin_names(&s).await)),
-        None => None,
-    };
     // Axum drops this future when the client disconnects; the guard then
     // cancels the search running on the blocking pool. The gate gives it
     // a slot and its budget (SEARCH-05).

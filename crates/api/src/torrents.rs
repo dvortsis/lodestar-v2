@@ -806,7 +806,7 @@ fn detail_of(
     params(("hash" = String, Path, description = "A 40-character hex info hash.")),
     responses(
         (status = 200, body = TorrentDetail),
-        (status = 404, body = ErrorEnvelope, description = "`torrent_not_found`, or `adult_hidden`: an Adult torrent while \"Show adult content\" is off."),
+        (status = 404, body = ErrorEnvelope, description = "`torrent_not_found`, or `adult_hidden`: an Adult torrent while \"Show adult content\" is off. An API key gets `torrent_not_found` for any torrent its search wouldn't show."),
     )
 )]
 pub(crate) async fn detail(
@@ -928,7 +928,7 @@ pub(crate) async fn detail(
     responses(
         (status = 200, body = FilesPage),
         (status = 400, body = ErrorEnvelope, description = "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (`offset` or `limit` isn't a whole number) or `bad_hash` (not a 40-character hex info hash). Each names the parameter at fault in `field` where there is one."),
-        (status = 404, body = ErrorEnvelope, description = "`torrent_not_found`, or `adult_hidden`: an Adult torrent while \"Show adult content\" is off."),
+        (status = 404, body = ErrorEnvelope, description = "`torrent_not_found`, or `adult_hidden`: an Adult torrent while \"Show adult content\" is off. An API key gets `torrent_not_found` for any torrent its search wouldn't show."),
     )
 )]
 pub(crate) async fn files(

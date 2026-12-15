@@ -680,6 +680,60 @@ async fn keys_and_tokens_never_reach_private_provenance() {
     }
 }
 
+/// `source:` from a key names public sources only (APISEC-01): the index
+/// holds every finder's id, so a private one would list what it found
+/// and show it's configured. A private id, an unknown one and one no
+/// source ever had get one identical refusal; a public source works, and
+/// the session asks for any.
+#[tokio::test]
+async fn a_key_searches_public_sources_only() {
+    let f = fixture();
+    let c = signed_in(&f).await;
+    let key = make_key(&f, &c, "api_key").await;
+    let as_key = |uri: String| {
+        req(
+            Method::GET,
+            &uri,
+            &[(header::HeaderName::from_static("x-api-key"), key.as_str())],
+            None,
+        )
+    };
+    for route in ["search", "facets"] {
+        let mut refusals = Vec::new();
+        for q in [
+            "source:prowlarr",
+            "source:ghostsource",
+            "source:dht+OR+source:prowlarr",
+            "public+-source:prowlarr",
+            "source:never-registered",
+        ] {
+            let r = send(&f, as_key(format!("/api/v1/{route}?q={q}"))).await;
+            assert_eq!(r.status, StatusCode::BAD_REQUEST, "{route} {q}: {}", r.text);
+            assert_eq!(r.json()["error"]["code"], "key_source", "{route} {q}");
+            for s in SECRET {
+                assert!(!r.text.contains(s), "{route} {q}: {s} in {}", r.text);
+            }
+            refusals.push(r.text);
+        }
+        assert!(refusals.windows(2).all(|w| w[0] == w[1]), "{refusals:#?}");
+        for q in ["source:dht", "source:nyaa", "source:DHT"] {
+            let r = send(&f, as_key(format!("/api/v1/{route}?q={q}"))).await;
+            assert_eq!(r.status, StatusCode::OK, "{route} {q}: {}", r.text);
+        }
+        let r = send(
+            &f,
+            req(
+                Method::GET,
+                &format!("/api/v1/{route}?q=source:prowlarr"),
+                &[(header::COOKIE, c.as_str())],
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::OK, "{route}: {}", r.text);
+    }
+}
+
 #[tokio::test]
 async fn a_feed_never_names_a_source() {
     let f = fixture();

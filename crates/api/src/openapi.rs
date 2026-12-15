@@ -159,8 +159,8 @@ impl Modify for Envelope {
                 "An API key from Settings → Security (`lsk_…`), on the operations that list \
                  this scheme: as `X-Api-Key`, `Authorization: Bearer`, or the `apikey` query \
                  parameter. A key reads only (GET), needs the scope the operation's requirement \
-                 lists (`403 key_scope` otherwise), and is never served a private, \
-                 hidden, unverified or Adult torrent.",
+                 lists (`403 key_scope` otherwise), and never sees a private, \
+                 hidden, unverified, imported or Adult torrent.",
             ))),
         );
         components.responses.insert(
