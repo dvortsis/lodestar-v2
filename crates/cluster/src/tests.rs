@@ -2221,9 +2221,10 @@ mod join_tokens {
 
     const WAIT: Duration = Duration::from_secs(15);
 
-    /// Well-formed tokens for this coordinator's CA whose ids it never
-    /// issued are refused without a PKI reload; a token another process
-    /// made reloads it once and redeems; a token in memory needs none.
+    /// Join tokens reload the PKI only for a live record in the store:
+    /// unknown ids, a wrong secret, redeemed and expired tokens never do; a
+    /// token another process made reloads once (which puts it in memory)
+    /// and redeems; a token in memory needs none.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn join_tokens_reload_the_pki_only_for_a_stored_id() {
         let dir = tempfile::tempdir().unwrap();
@@ -2315,6 +2316,14 @@ mod join_tokens {
         for _ in 0..20 {
             refused(&redeemed).await;
             refused(&expired).await;
+        }
+        assert_eq!(server.token_reloads(), 2);
+
+        // A live token's id with another secret: refused without a reload.
+        let live = other(&mut |c, store| c.create_join_token(store, "box", super::T0).unwrap());
+        let wrong = JoinToken::new(live.id(), &[0x77; 32], live.ca_fingerprint());
+        for _ in 0..20 {
+            refused(&wrong).await;
         }
         assert_eq!(server.token_reloads(), 2);
 

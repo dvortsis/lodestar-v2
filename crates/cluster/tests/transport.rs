@@ -664,90 +664,140 @@ async fn one_workers_unregistered_connections_are_capped() {
     .await;
 }
 
+/// Three heartbeats (the send timeout) are longer than the wait.
+const SLOW_BEAT: Duration = Duration::from_secs(10);
+
+/// A session whose link has stopped reading, with the server's queue to it
+/// full behind it; and the server's handle count with no connection open.
+async fn stuck_session(c: &Coord, creds: &Credentials) -> (WorkerLink, usize) {
+    let idle = Arc::strong_count(&c.server);
+    let mut link = c.link(creds).await;
+    link.send(ToCoordinator::Hello(Hello::new(
+        creds.worker().0,
+        Capabilities::default(),
+    )))
+    .await
+    .unwrap();
+    assert!(matches!(link.recv().await, Ok(Some(ToWorker::Welcome(_)))));
+    until(&c.server, |s| s.workers.iter().any(|w| w.connected)).await;
+
+    // Bytes that don't compress.
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    let noise: Vec<u8> = (0..MAX_CHUNK)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        })
+        .collect();
+    let chunk = |seq| {
+        ToWorker::Snapshot(SnapshotChunk {
+            kind: SnapshotKind::Filter,
+            version: 1,
+            seq,
+            total: MAX_CHUNKS,
+            bytes: noise.clone(),
+        })
+    };
+    // Stuck: the queue stayed full for `STUCK` while the writer kept
+    // trying. A session still sending would drain 8 MiB over loopback far
+    // sooner. (The pause only paces the writer.)
+    const STUCK: Duration = Duration::from_secs(2);
+    let stuck = tokio::time::timeout(WAIT, async {
+        let mut seq = 0;
+        let mut full_since: Option<std::time::Instant> = None;
+        loop {
+            match c.server.send(creds.worker(), chunk(seq)) {
+                Ok(()) => {
+                    seq += 1;
+                    full_since = None;
+                }
+                Err(SendError::Full) => {
+                    let since = *full_since.get_or_insert_with(std::time::Instant::now);
+                    if since.elapsed() >= STUCK {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                Err(e) => panic!("{e:?}"),
+            }
+        }
+    });
+    stuck.await.expect("the queue kept draining");
+    (link, idle)
+}
+
+/// Waits until the server holds `handles` handles (a session's task holds
+/// one), then for the link's end.
+async fn ends(c: &Coord, mut link: WorkerLink, handles: usize) {
+    tokio::time::timeout(WAIT, async {
+        while Arc::strong_count(&c.server) > handles {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the session didn't end");
+    // What was on the wire before arrives, then the end.
+    tokio::time::timeout(WAIT, async { while let Ok(Some(_)) = link.recv().await {} })
+        .await
+        .expect("not closed");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn revocation_ends_a_session_within_one_heartbeat() {
     guard(async {
-        // Three heartbeats (the send timeout) are longer than the wait.
-        let heartbeat = Duration::from_secs(10);
         let c = coordinator(ServerConfig {
-            heartbeat,
+            heartbeat: SLOW_BEAT,
             ..config()
         })
         .await;
         let nas = c.join("nas").await;
-        let idle = Arc::strong_count(&c.server);
-        let mut link = c.link(&nas).await;
-        link.send(ToCoordinator::Hello(Hello::new(
-            nas.worker().0,
-            Capabilities::default(),
-        )))
-        .await
-        .unwrap();
-        assert!(matches!(link.recv().await, Ok(Some(ToWorker::Welcome(_)))));
-        until(&c.server, |s| s.workers.iter().any(|w| w.connected)).await;
-
-        // The link stops reading; the server fills its queue behind it,
-        // with bytes that don't compress.
-        let mut x = 0x9e37_79b9_7f4a_7c15u64;
-        let noise: Vec<u8> = (0..MAX_CHUNK)
-            .map(|_| {
-                x ^= x << 13;
-                x ^= x >> 7;
-                x ^= x << 17;
-                x as u8
-            })
-            .collect();
-        let chunk = |seq| {
-            ToWorker::Snapshot(SnapshotChunk {
-                kind: SnapshotKind::Filter,
-                version: 1,
-                seq,
-                total: MAX_CHUNKS,
-                bytes: noise.clone(),
-            })
-        };
-        // Stuck: the queue stayed full for `STUCK` while the writer kept
-        // trying. A session still sending would drain 8 MiB over loopback
-        // far sooner. (The pause only paces the writer.)
-        const STUCK: Duration = Duration::from_secs(2);
-        let stuck = tokio::time::timeout(WAIT, async {
-            let mut seq = 0;
-            let mut full_since: Option<std::time::Instant> = None;
-            loop {
-                match c.server.send(nas.worker(), chunk(seq)) {
-                    Ok(()) => {
-                        seq += 1;
-                        full_since = None;
-                    }
-                    Err(SendError::Full) => {
-                        let since = *full_since.get_or_insert_with(std::time::Instant::now);
-                        if since.elapsed() >= STUCK {
-                            return;
-                        }
-                        tokio::time::sleep(Duration::from_millis(5)).await;
-                    }
-                    Err(e) => panic!("{e:?}"),
-                }
-            }
-        });
-        stuck.await.expect("the queue kept draining");
-
-        let revoked = std::time::Instant::now();
+        let (link, idle) = stuck_session(&c, &nas).await;
+        let at = std::time::Instant::now();
         c.server.revoke(nas.worker()).await.unwrap();
-        // The session's task ends, dropping its handle on the server.
-        tokio::time::timeout(WAIT, async {
-            while Arc::strong_count(&c.server) > idle {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("the session didn't end");
-        assert!(revoked.elapsed() < heartbeat);
+        ends(&c, link, idle).await;
+        assert!(at.elapsed() < SLOW_BEAT);
+    })
+    .await;
+}
 
-        // What was on the wire before arrives, then the end.
-        tokio::time::timeout(WAIT, async { while let Ok(Some(_)) = link.recv().await {} })
-            .await
-            .expect("not closed");
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replaced_session_ends_within_one_heartbeat() {
+    guard(async {
+        let c = coordinator(ServerConfig {
+            heartbeat: SLOW_BEAT,
+            ..config()
+        })
+        .await;
+        let nas = c.join("nas").await;
+        let (link, idle) = stuck_session(&c, &nas).await;
+        let at = std::time::Instant::now();
+        let a = c.session(&nas).await;
+        // The new session's task holds one handle.
+        ends(&c, link, idle + 1).await;
+        assert!(at.elapsed() < SLOW_BEAT);
+        a.heartbeat().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_session_ends_within_one_heartbeat_of_its_timeout() {
+    guard(async {
+        let c = coordinator(ServerConfig {
+            heartbeat: SLOW_BEAT,
+            ..config()
+        })
+        .await;
+        let nas = c.join("nas").await;
+        let (link, idle) = stuck_session(&c, &nas).await;
+        // Three heartbeats pass on the shared clock without one from it.
+        c.advance(31);
+        let at = std::time::Instant::now();
+        c.server.tick().await;
+        ends(&c, link, idle).await;
+        assert!(at.elapsed() < SLOW_BEAT);
     })
     .await;
 }

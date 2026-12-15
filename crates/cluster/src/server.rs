@@ -27,8 +27,8 @@
 //! before the WebSocket upgrade request or any message is read. A join
 //! connection may only redeem one token. A token whose id isn't in memory
 //! reloads the PKI from the store only if the store holds a live record for
-//! it (one row read), and each id reloads it at most once while it stays in
-//! the last [`RELOADED_IDS`] such ids.
+//! it (one row read): its secret matches, it isn't redeemed and it hasn't
+//! expired. The reload puts it in memory.
 //!
 //! **After authentication** each connection is one task with bounded
 //! queues. No lock is held across an `.await`: the fleet state (leases,
@@ -42,8 +42,8 @@
 //! - stops every session whose certificate no longer stands (revocation
 //!   closes the connection within one heartbeat, §19.8) and returns its
 //!   leases, and every session silent for three heartbeats. A session's
-//!   sends race its stop signal, and a revoked peer gets its `Stop` and
-//!   close only if they go within [`REVOKED_CLOSE`];
+//!   sends race its stop signal, and a revoked, replaced or silent peer
+//!   gets its `Stop` and close only if they go within [`QUICK_CLOSE`];
 //! - expires leases of workers silent past the TTL and grants the keys to
 //!   live workers under new fencing tokens.
 //!
@@ -75,7 +75,7 @@
 //! outgoing queue is capped by count and by bytes
 //! ([`ServerConfig::session_queue_bytes`]).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -114,12 +114,9 @@ pub const CLUSTER_PATH: &str = "/cluster";
 /// send its whole reconcile list.
 const LEASE_CAP_PER_POOL_KEY: usize = 2;
 
-/// Join token ids that reloaded the PKI and then didn't redeem, kept so
-/// each reloads it once.
-pub const RELOADED_IDS: usize = 256;
-
-/// How long a revoked session's `Stop` and close may take.
-pub const REVOKED_CLOSE: Duration = Duration::from_secs(1);
+/// How long a revoked, replaced or silent session's `Stop` and close may
+/// take.
+pub const QUICK_CLOSE: Duration = Duration::from_secs(1);
 
 /// The lease cap for a pool of `pool_cap` keys
 /// ([`ClusterServer::lease_cap_for`]).
@@ -343,22 +340,6 @@ pub struct Pki {
 struct PkiState {
     pki: Pki,
     last_maintain: i64,
-    /// Join token ids that reloaded the PKI and then didn't redeem, oldest
-    /// first, at most [`RELOADED_IDS`].
-    reloaded: VecDeque<[u8; 8]>,
-}
-
-impl PkiState {
-    fn reloaded_before(&self, id: &[u8; 8]) -> bool {
-        self.reloaded.contains(id)
-    }
-
-    fn remember_reload(&mut self, id: [u8; 8]) {
-        if self.reloaded.len() >= RELOADED_IDS {
-            self.reloaded.pop_front();
-        }
-        self.reloaded.push_back(id);
-    }
 }
 
 impl PkiState {
@@ -510,11 +491,23 @@ struct Pending {
     evict: Option<oneshot::Sender<()>>,
 }
 
-impl Pending {
-    /// The group a newcomer evicts from: IPv4 /24, IPv6 /48.
-    fn group(&self) -> Option<(usize, IpAddr)> {
-        (0..LEVELS).rev().find_map(|l| self.keys[l].map(|k| (l, k)))
-    }
+/// The group a newcomer evicts from: IPv4 /24, IPv6 /48.
+fn group_of(keys: &[Option<IpAddr>; LEVELS]) -> Option<(usize, IpAddr)> {
+    (0..LEVELS).rev().find_map(|l| keys[l].map(|k| (l, k)))
+}
+
+/// What [`Gate::admit`] did with a newcomer.
+#[derive(Debug)]
+enum Admitted {
+    /// A slot, and the signal that a newcomer took it later.
+    Slot {
+        id: u64,
+        evicted: oneshot::Receiver<()>,
+        /// Whether it took another connection's slot.
+        took: bool,
+    },
+    /// Over a prefix cap, or every slot is past `Open`.
+    Refused,
 }
 
 /// The connections in their handshake, or authenticated and not yet
@@ -542,16 +535,61 @@ impl Gate {
         }
     }
 
+    /// Admits a connection from an address with prefixes `keys`, under the
+    /// per-level `caps` and `max` slots in all. A full table gives the
+    /// newcomer an evicted connection's slot ([`evict_one`](Self::evict_one)).
+    fn admit(
+        &mut self,
+        keys: [Option<IpAddr>; LEVELS],
+        caps: [usize; LEVELS],
+        max: usize,
+        now: Instant,
+    ) -> Admitted {
+        for (level, key) in keys.iter().enumerate() {
+            if let Some(key) = key
+                && self.per_prefix[level].get(key).copied().unwrap_or(0) >= caps[level]
+            {
+                return Admitted::Refused;
+            }
+        }
+        let mut took = false;
+        if self.pending.len() >= max {
+            if !self.evict_one(group_of(&keys)) {
+                return Admitted::Refused;
+            }
+            took = true;
+        }
+        for (level, key) in keys.iter().enumerate() {
+            if let Some(key) = key {
+                *self.per_prefix[level].entry(*key).or_insert(0) += 1;
+            }
+        }
+        let id = self.next;
+        self.next += 1;
+        let (tx, evicted) = oneshot::channel();
+        self.pending.insert(
+            id,
+            Pending {
+                started: now,
+                keys,
+                stage: Stage::Open,
+                evict: Some(tx),
+            },
+        );
+        Admitted::Slot { id, evicted, took }
+    }
+
     /// Frees the slot of the oldest `Open` connection in the group with
-    /// the most `Open` connections. False if every connection is past
-    /// that stage.
-    fn evict_one(&mut self) -> bool {
+    /// the most `Open` connections. When groups tie for the most, one
+    /// other than `newcomer`'s goes first. False if every connection is
+    /// past `Open`.
+    fn evict_one(&mut self, newcomer: Option<(usize, IpAddr)>) -> bool {
         let mut groups: HashMap<(usize, IpAddr), (usize, Instant, u64)> = HashMap::new();
         for (&id, p) in &self.pending {
             if p.stage != Stage::Open {
                 continue;
             }
-            let Some(group) = p.group() else {
+            let Some(group) = group_of(&p.keys) else {
                 continue;
             };
             let e = groups.entry(group).or_insert((0, p.started, id));
@@ -561,10 +599,13 @@ impl Gate {
                 e.2 = id;
             }
         }
-        let Some(&(_, _, victim)) = groups
-            .values()
-            .max_by_key(|(n, started, id)| (*n, std::cmp::Reverse((*started, *id))))
-        else {
+        let Some((_, &(_, _, victim))) = groups.iter().max_by_key(|(group, (n, started, id))| {
+            (
+                *n,
+                Some(**group) != newcomer,
+                std::cmp::Reverse((*started, *id)),
+            )
+        }) else {
             return false;
         };
         let evict = self.pending.get_mut(&victim).and_then(|p| p.evict.take());
@@ -1000,7 +1041,6 @@ impl ClusterServer {
                 pki,
                 // `Coordinator::open` just ran `maintain`.
                 last_maintain: now,
-                reloaded: VecDeque::new(),
             })),
             gate: Mutex::new(Gate::default()),
             stored: hooks.stored,
@@ -1480,49 +1520,25 @@ impl ClusterServer {
     /// A slot for a connection from `ip`, and the signal that a newcomer
     /// took it; `None` over a prefix cap, or with every slot past `Open`.
     fn admit(self: &Arc<Self>, ip: IpAddr) -> Option<(Permit, oneshot::Receiver<()>)> {
-        let keys = prefixes(ip);
         let caps = [
             self.config.max_pending_per_ip,
             self.config.max_pending_per_subnet,
             self.config.max_pending_per_site,
         ];
-        let mut gate = lock(&self.gate);
-        for (level, key) in keys.iter().enumerate() {
-            if let Some(key) = key
-                && gate.per_prefix[level].get(key).copied().unwrap_or(0) >= caps[level]
-            {
-                return None;
-            }
-        }
-        if gate.pending.len() >= self.config.max_pending {
-            if !gate.evict_one() {
-                return None;
-            }
+        let admitted =
+            lock(&self.gate).admit(prefixes(ip), caps, self.config.max_pending, Instant::now());
+        let Admitted::Slot { id, evicted, took } = admitted else {
+            return None;
+        };
+        if took {
             bump(&self.counters.evicted);
         }
-        for (level, key) in keys.iter().enumerate() {
-            if let Some(key) = key {
-                *gate.per_prefix[level].entry(*key).or_insert(0) += 1;
-            }
-        }
-        let id = gate.next;
-        gate.next += 1;
-        let (tx, rx) = oneshot::channel();
-        gate.pending.insert(
-            id,
-            Pending {
-                started: Instant::now(),
-                keys,
-                stage: Stage::Open,
-                evict: Some(tx),
-            },
-        );
         Some((
             Permit {
                 server: self.clone(),
                 id,
             },
-            rx,
+            evicted,
         ))
     }
 
@@ -1633,13 +1649,9 @@ impl ClusterServer {
             .with_pki(move |p| {
                 // A token made by another process (the CLI) is in the
                 // store, not yet in memory: a live record for it reloads
-                // the PKI first, once per id.
-                let id = token.id();
+                // the PKI first, which puts it in memory.
                 let mut reloaded = false;
                 if !p.pki.coordinator.knows_token(&token) {
-                    if p.reloaded_before(&id) {
-                        return (false, None);
-                    }
                     let Pki {
                         coordinator,
                         store,
@@ -1653,18 +1665,16 @@ impl ClusterServer {
                     }
                     reloaded = true;
                     if coordinator.reload(store, secrets).is_err() {
-                        p.remember_reload(id);
                         return (true, None);
                     }
                 }
                 let Pki {
                     coordinator, store, ..
                 } = &mut p.pki;
-                let grant = coordinator.redeem(store, &token, &public_key, now).ok();
-                if reloaded && grant.is_none() {
-                    p.remember_reload(id);
-                }
-                (reloaded, grant)
+                (
+                    reloaded,
+                    coordinator.redeem(store, &token, &public_key, now).ok(),
+                )
             })
             .await
             .unwrap_or((false, None));
@@ -1909,13 +1919,14 @@ impl ClusterServer {
     }
 
     /// Ends a connection: `Stop` with `reason` if there is one, then the
-    /// close. A revoked peer gets them only if they go within
-    /// [`REVOKED_CLOSE`].
+    /// close. A revoked, replaced or silent peer gets them only if they go
+    /// within [`QUICK_CLOSE`].
     async fn finish(&self, link: &mut CoordinatorLink, reason: Option<StopReason>) {
-        let bound = if reason == Some(StopReason::Revoked) {
-            REVOKED_CLOSE
-        } else {
-            self.send_timeout()
+        let bound = match reason {
+            Some(StopReason::Revoked | StopReason::Replaced | StopReason::HeartbeatTimeout) => {
+                QUICK_CLOSE
+            }
+            _ => self.send_timeout(),
         };
         if let Some(reason) = reason {
             let _ = timeout(bound, link.send(ToWorker::Stop(reason))).await;
@@ -2947,7 +2958,7 @@ mod tests {
             pending(s(0), "203.0.113.3", Stage::Joining),
             pending(s(0), "203.0.113.4", Stage::Joining),
         ]);
-        assert!(gate.evict_one());
+        assert!(gate.evict_one(None));
         // 198.51.100.2 (id 2) was the oldest in the busiest group.
         assert!(!gate.pending.contains_key(&2));
         assert_eq!(gate.pending.len(), 7);
@@ -2956,9 +2967,9 @@ mod tests {
 
         // Evicting all the open ones, then nothing more.
         for _ in 0..3 {
-            assert!(gate.evict_one());
+            assert!(gate.evict_one(None));
         }
-        assert!(!gate.evict_one());
+        assert!(!gate.evict_one(None));
         assert_eq!(gate.pending.len(), 4);
         assert_eq!(gate.unregistered.len(), 2);
     }
@@ -2973,9 +2984,89 @@ mod tests {
             pending(s(1), "2001:db8:2:100::1", Stage::Open),
             pending(s(2), "2001:db8:2:200::1", Stage::Open),
         ]);
-        assert!(gate.evict_one());
+        assert!(gate.evict_one(None));
         assert!(!gate.pending.contains_key(&1));
         assert!(gate.pending.contains_key(&0));
+    }
+
+    fn slot(admitted: Admitted) -> (u64, bool) {
+        match admitted {
+            Admitted::Slot { id, took, .. } => (id, took),
+            Admitted::Refused => panic!("refused"),
+        }
+    }
+
+    #[test]
+    fn ipv6_admission_follows_the_subnet_and_site_caps() {
+        let caps = [8, 32, 64];
+        let now = Instant::now();
+        let mut gate = Gate::default();
+        let admit = |gate: &mut Gate, text: &str| gate.admit(prefixes(ip(text)), caps, 1000, now);
+        // 32 from one /56, each from its own /64: the 33rd is refused.
+        for n in 0..32 {
+            slot(admit(&mut gate, &format!("2001:db8:1:{:x}::1", 0x100 + n)));
+        }
+        assert!(matches!(
+            admit(&mut gate, "2001:db8:1:1ff::1"),
+            Admitted::Refused
+        ));
+        // Another /56 in the same /48 takes the site to 64.
+        for n in 0..32 {
+            slot(admit(&mut gate, &format!("2001:db8:1:{:x}::1", 0x200 + n)));
+        }
+        assert!(matches!(
+            admit(&mut gate, "2001:db8:1:300::1"),
+            Admitted::Refused
+        ));
+        // Another /48 is admitted.
+        slot(admit(&mut gate, "2001:db8:2:100::1"));
+        assert_eq!(gate.pending.len(), 65);
+        // 8 from one /64.
+        let mut gate = Gate::default();
+        for _ in 0..8 {
+            slot(admit(&mut gate, "2001:db8:3:100::1"));
+        }
+        assert!(matches!(
+            admit(&mut gate, "2001:db8:3:100::2"),
+            Admitted::Refused
+        ));
+    }
+
+    #[test]
+    fn a_tie_for_the_busiest_group_evicts_from_another_group_than_the_newcomers() {
+        let caps = [8, 32, 64];
+        let t = Instant::now();
+        let s = |n: u64| t + Duration::from_secs(n);
+        let mut gate = Gate::default();
+        // Two groups of two; the newcomer's group holds the oldest slot.
+        let (mine, _) = slot(gate.admit(prefixes(ip("192.0.2.1")), caps, 4, s(0)));
+        slot(gate.admit(prefixes(ip("192.0.2.2")), caps, 4, s(1)));
+        let (theirs, _) = slot(gate.admit(prefixes(ip("198.51.100.1")), caps, 4, s(2)));
+        slot(gate.admit(prefixes(ip("198.51.100.2")), caps, 4, s(3)));
+        let (_, took) = slot(gate.admit(prefixes(ip("192.0.2.3")), caps, 4, s(4)));
+        assert!(took);
+        assert!(gate.pending.contains_key(&mine));
+        assert!(!gate.pending.contains_key(&theirs));
+        // Strictly the busiest now: the newcomer's own group gives up its
+        // oldest.
+        let (_, took) = slot(gate.admit(prefixes(ip("192.0.2.4")), caps, 4, s(5)));
+        assert!(took);
+        assert!(!gate.pending.contains_key(&mine));
+        assert_eq!(gate.pending.len(), 4);
+    }
+
+    #[test]
+    fn the_default_limits() {
+        let c = ServerConfig::default();
+        assert_eq!(c.client_hello_timeout, Duration::from_secs(3));
+        assert_eq!(c.hello_timeout, Duration::from_secs(5));
+        assert_eq!(c.handshake_timeout, Duration::from_secs(10));
+        assert_eq!(c.max_pending_per_ip, 8);
+        assert_eq!(c.max_pending_per_subnet, 32);
+        assert_eq!(c.max_pending_per_site, 64);
+        assert_eq!(c.max_pending, 256);
+        assert_eq!(c.max_unregistered_per_worker, 2);
+        assert_eq!(QUICK_CLOSE, Duration::from_secs(1));
     }
 
     #[test]
