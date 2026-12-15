@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-15T21:38:41Z",
+    "updated": "2026-12-15T22:27:14Z",
     "items": [
       {
         "slot": 1,
@@ -11954,12 +11954,11 @@
       },
       {
         "slot": 3,
-        "slice": "X-latency-searchable",
-        "role": "build",
+        "status": "idle",
         "agent": "claude",
-        "doing": "review fixes and a band-age screen",
-        "since": "2026-12-15T13:47:28Z",
-        "session": "session_01MMjhnAWRnY6RNevm3fHPAi"
+        "role": "slice",
+        "slice": "",
+        "doing": "idle"
       },
       {
         "slot": 4,
