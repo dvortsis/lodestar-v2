@@ -45,7 +45,12 @@ RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# AF_NETLINK reads the host's interfaces and addresses (getifaddrs) for
+# the VPN interface setting and qBittorrent's interface list. Every other
+# family, raw packet sockets (AF_PACKET) included, stays refused
+# (owner-decisions §2.113, item 65). packaging/systemd/test_unit.py pins
+# this list.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 CapabilityBoundingSet=
 AmbientCapabilities=
 SystemCallArchitectures=native
