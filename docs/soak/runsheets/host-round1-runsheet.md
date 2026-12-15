@@ -372,6 +372,8 @@ Day folder: `<round>/<attempt>/day<1|2>`. A repeated day gets a new folder `day<
 
 ## 7. After each day, before the exit swap
 
+Run steps 1 to 3 for **every** day, a replaced or invalid one too: `manifest` refuses a round with a day that has no segment reports or no `host-samples.json` (runner records r57).
+
 1. **Each arm's segment report,** against the declaration. List the layout's arms for today (L3: `B A C`; L2: `B A`; L2b: `B C`; L2c: `A C`; S: the candidate):
 
    ```bash

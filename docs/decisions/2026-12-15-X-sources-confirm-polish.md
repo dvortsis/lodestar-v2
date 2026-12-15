@@ -1,4 +1,4 @@
-# X-sources-confirm-polish decisions
+# X-sources-confirm-polish decisions (#1489)
 
 Polish from the review of #1475 (`2026-12-14-X-sec-S3-01-08.md`): source settings confirmation. Ruled by the runner, 2026-12-15.
 
