@@ -12,6 +12,9 @@ repository.workspace = true
 # Lets tests and later crates' dev-dependencies load a catalogue other than
 # the compiled-in one (`Catalogue::from_json`). Never enabled by a shipped
 # build: a release reads only `data/catalogue.json`.
+# It also turns off `supervise::contain` (`contain::ENABLED`), so it must
+# only ever be enabled from `[dev-dependencies]` or a test-only crate, never
+# from a normal dependency.
 testing = []
 
 [dependencies]
