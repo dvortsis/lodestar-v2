@@ -1,4 +1,4 @@
-# X-torznab-key-view decisions
+# X-torznab-key-view decisions (#1498)
 
 Torznab's view of an API key matches the Search API key view (`docs/decisions/2026-12-15-X-search-key-view.md`, #1495; `docs/decisions/2026-12-15-X-search-key-cursor.md`, #1497). Applies §18.7 and §20.9; the Torznab decisions are `docs/decisions/2026-11-11-TZ-0.md`.
 
@@ -19,8 +19,11 @@ Torznab's view of an API key matches the Search API key view (`docs/decisions/20
 - `crates/api/tests/torznab.rs`:
   - `a_keys_torznab_answer_matches_its_search_api_view`: with rows outside the view in the fixture (private, private-source, a remote unhashed find, filter-hidden, Adult, an unverified claim) and an import, a key with both scopes gets the same total and the same torrents from Torznab and `/search` for the same words; with no words, everything the view holds; with `torznab_adult` on, Adult joins and nothing else changes.
   - `private_hidden_and_unverified_are_never_served`: the total counts the one visible torrent.
+  - `stored_rows_decide_when_the_index_lags` gains a remote worker's find the coordinator never hashed, the oldest row, which a stale index finds and the stored check leaves out.
   - The fixture stores imports as `search_keys.rs`'s does.
+- `crates/api/tests/search_keys.rs` `a_keys_cursor_is_opaque` (runner's grant, 2026-12-15, for this fix only): the comparison of two pagings skips every 8-byte window that overlaps the shared fingerprint, so a chance match of one byte beside it can't fail the test. Run 60 times locally, 60 passes.
 - **Mutations**, each failing a named test:
   - Torznab's query under the session view (`public: false`): `a_keys_torznab_answer_matches_its_search_api_view`, `private_hidden_and_unverified_are_never_served`;
-  - `base_query` turning Adult off under the key view again: `adult_follows_torznab_adult_not_search`, `a_keys_torznab_answer_matches_its_search_api_view`;
+  - `base_query` leaving Adult out under the key view: `adult_follows_torznab_adult_not_search`, `a_keys_torznab_answer_matches_its_search_api_view`;
+  - `excluded` without the remote bit (`PRIVATE | PRIVATE_SOURCE` only): `stored_rows_decide_when_the_index_lags`;
   - `Visibility::of` leaving Adult on for a key: `a_key_never_sees_what_torznab_never_serves` and four other `search_keys.rs` tests.

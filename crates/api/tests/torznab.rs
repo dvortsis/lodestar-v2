@@ -1630,7 +1630,11 @@ async fn failed_checks_are_rate_limited_as_a_torznab_error() {
 /// and a page is filled past the rows it leaves out.
 #[tokio::test]
 async fn stored_rows_decide_when_the_index_lags() {
-    let mut ts = vec![t("Lagging Visible Thing.txt")];
+    // The oldest first: a remote worker's find the index reads as any
+    // other row.
+    let mut remote = t("Lagging Remote Thing.txt");
+    remote.flags = flags::REMOTE_UNVERIFIED;
+    let mut ts = vec![remote, t("Lagging Visible Thing.txt")];
     for (name, flag) in [
         ("Lagging Private Source Thing.txt", flags::PRIVATE_SOURCE),
         ("Lagging Hidden Thing.txt", flags::HIDDEN),
@@ -1651,15 +1655,15 @@ async fn stored_rows_decide_when_the_index_lags() {
         },
     );
     let key = f.torznab_key();
-    // The index finds all five; only the visible one is served.
+    // The index finds all six; only the visible one is served.
     let all = f.feed(&key, "t=search&q=lagging").await;
     let titles: Vec<&str> = all
         .all("item")
         .map(|i| i.child("title").unwrap().text.as_str())
         .collect();
     assert_eq!(titles, ["Lagging Visible Thing.txt"]);
-    // Newest first, the four left out come before it: a one-item page
-    // reads on past them rather than coming back empty.
+    // Newest first, four left out come before it: a one-item page reads
+    // on past them rather than coming back empty.
     assert_eq!(
         f.titles(&key, "t=search&limit=1").await,
         ["Lagging Visible Thing.txt"]
