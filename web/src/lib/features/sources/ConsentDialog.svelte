@@ -29,7 +29,10 @@
 			consent_version?: string;
 			password?: string;
 		}) => Promise<void>;
-		/** Credentials were stored or removed: reload the list so the row shows the server's names. */
+		/**
+		 * Credentials were stored or removed, or may have been (no answer came): reload the list so the
+		 * row shows the server's names.
+		 */
 		onsaved?: () => void;
 		/** Credentials were stored and the source turned on in one request: this is its new row. */
 		onupdated?: (updated: Source) => void;
@@ -134,15 +137,14 @@
 			saved = storing && err instanceof ApiError && err.reason === 'credentials_saved';
 			// After a save the refusal is about turning on; "Nothing was changed" would contradict it.
 			// Without an answer (the network), whether the values were stored isn't known.
-			const answered = err instanceof ApiError && err.status !== 0;
+			const unknown = storing && !(err instanceof ApiError && err.status !== 0);
 			const r = enableRefusal(err);
-			problem =
-				saved || (storing && !answered) ? r.text.replace(/ Nothing was changed\.$/, '') : r.text;
+			problem = saved || unknown ? r.text.replace(/ Nothing was changed\.$/, '') : r.text;
 			if (r.password) password = '';
 			if (r.stale) {
 				stale = true;
 				onstale();
-			} else if (saved) onsaved?.();
+			} else if (saved || unknown) onsaved?.();
 		} finally {
 			creds = {};
 			busy = false;

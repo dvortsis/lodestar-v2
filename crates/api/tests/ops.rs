@@ -967,10 +967,11 @@ async fn a_mixed_credential_save() {
 
 /// `"enabled": true` on `PATCH /sources/{id}/credentials` stores and
 /// turns the source on under one password check. Each such request takes
-/// one try from the password's rate limit (a burst of 5): five in a row
-/// all go through, which two checks per request couldn't. Without the
-/// password, or with a wrong one, nothing is stored or turned on. A
-/// refusal to turn on after the store says the values stayed stored.
+/// one try from the password's rate limit (a burst of 5): after one
+/// wrong try, the four tries left all go through, which two checks per
+/// request couldn't. Without the password, or with a wrong one, nothing
+/// is stored or turned on. A refusal to turn on after the store says
+/// the values stayed stored.
 #[tokio::test]
 async fn store_and_enable_take_one_check() {
     let f = fixture();

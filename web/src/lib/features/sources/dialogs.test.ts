@@ -346,6 +346,25 @@ describe('account sources (SRC-15c)', () => {
 		expect(problem.textContent).toContain('Nothing was changed');
 	});
 
+	it('reloads the list when no answer came after sending the values', async () => {
+		setup(withSpec);
+		net.on('PATCH /sources/{id}/credentials', () => {
+			throw new TypeError('Failed to fetch');
+		});
+		await open(5);
+		const reads = () => net.sent.filter((r) => r.method === 'GET' && r.path === '/sources').length;
+		const before = reads();
+		await type('credential-username', 'me');
+		await type('credential-api_key', KEY);
+		await type('consent-password', PW);
+		await fireEvent.click(screen.getByTestId('consent-confirm'));
+		const problem = await screen.findByTestId('consent-problem');
+		// Whether they were stored isn't known: the list is read again, and nothing claims either way.
+		await waitFor(() => expect(reads()).toBe(before + 1));
+		expect(problem.textContent).not.toContain('Nothing was changed');
+		expect(screen.getByRole('dialog').textContent).not.toContain('Your details were saved.');
+	});
+
 	it('stores and turns on in one request, and takes the reply as the row', async () => {
 		setup(withSpec);
 		net.on(
