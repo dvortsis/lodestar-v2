@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-15T20:38:58Z",
+  "updated_at": "2026-12-15T20:40:23Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,40 +11932,43 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-15T20:38:58Z",
+    "updated": "2026-12-15T20:40:23Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-sec-S1-25",
         "role": "build",
-        "agent": "session_01MMjhnAzs4qAbhCZKM7FRx9",
+        "agent": "claude",
         "doing": "waiting on owner approval to push",
-        "since": "2026-12-14T10:10:21Z"
+        "since": "2026-12-14T10:10:21Z",
+        "session": "session_01MMjhnAzs4qAbhCZKM7FRx9"
       },
       {
         "slot": 2,
         "slice": "X-sec-S2-11-tests",
         "role": "build",
-        "agent": "session_01MMjhnBCpuZhVG3CKW8jTxR",
+        "agent": "claude",
         "doing": "waiting on owner approval to push",
-        "since": "2026-12-14T07:13:14Z"
+        "since": "2026-12-14T07:13:14Z",
+        "session": "session_01MMjhnBCpuZhVG3CKW8jTxR"
       },
       {
         "slot": 3,
         "slice": "X-latency-searchable",
         "role": "build",
-        "agent": "session_01MMjhnAWRnY6RNevm3fHPAi",
+        "agent": "claude",
         "doing": "PR in review",
-        "since": "2026-12-15T13:47:28Z"
+        "since": "2026-12-15T13:47:28Z",
+        "session": "session_01MMjhnAWRnY6RNevm3fHPAi"
       },
       {
         "slot": 4,
-        "slice": "",
+        "slice": "M8-SEC-6",
         "role": "build",
-        "agent": "session_01MMjhn8WctC3JsFDWGXhJKs",
-        "doing": "",
-        "since": "2026-12-15T20:38:58Z",
-        "status": "idle"
+        "agent": "claude",
+        "doing": "step 0: threat model",
+        "since": "2026-12-15T20:40:23Z",
+        "session": "session_01MMjhn9Bj7pYqpCzQ4cof2p"
       }
     ]
   },
