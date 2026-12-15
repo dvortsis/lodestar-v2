@@ -12,6 +12,15 @@
 //! only worth its first minute, so T1 serves its newest key first and
 //! gives up its oldest when full. T1 takes the same permits; it only
 //! changes who goes first.
+//!
+//! X-latency-searchable puts a fresh band in front of the background FIFO
+//! ([`FreshBand`], owner-decisions §2.115): a key's first lookup, while it
+//! has waited less than [`FreshBand::age`], is served newest first, so a
+//! backlog delays the keys it can't serve rather than every key behind
+//! it. A key older than the band joins the back of the FIFO, which is
+//! served once the band is empty, or one grant in [`FreshBand::burst`]` +
+//! 1` while it waits. Retries and requeues never enter the band: newest
+//! first there spends lookups on keys that have already found no peers.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -35,6 +44,28 @@ pub const T1_WAITING: usize = 256;
 /// background queue: the DHT's hint (`HINT_TTL`, 60 s) has expired by
 /// then, so T1 has nothing left to give it.
 pub const T1_MAX_WAIT: Duration = Duration::from_secs(60);
+/// X-latency-searchable: the background queue's fresh band (see the
+/// module docs). `PoolConfig::fresh_band`; `None` keeps the one FIFO.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FreshBand {
+    /// A first lookup waits in the band at most this long, then joins the
+    /// back of the background FIFO.
+    pub age: Duration,
+    /// Band grants in a row while the FIFO waits; the next goes to the
+    /// FIFO's oldest key. `u32::MAX`: the FIFO waits for an empty band.
+    pub burst: u32,
+}
+
+impl FreshBand {
+    /// The default (`docs/decisions/2026-12-15-X-latency-searchable.md`):
+    /// arm E of the screen, a 300 s band with the FIFO served only when it
+    /// is empty.
+    pub const DEFAULT: FreshBand = FreshBand {
+        age: Duration::from_secs(300),
+        burst: u32::MAX,
+    };
+}
+
 /// After a refusal the finder isn't asked again for this long: without it
 /// the returned permit would go straight back to the same refused waiter.
 /// It doesn't escalate, and the next accepted request clears it.
@@ -105,10 +136,17 @@ pub(super) struct Admission {
     burst: u32,
     /// T1 grants since the last background one, while background waited.
     t1_burst: u32,
+    /// X-latency-searchable: background arrivals within the band, oldest
+    /// at the front (each copy's `since` is when it joined). Empty without
+    /// a band.
+    fresh: VecDeque<Waiter>,
+    band: Option<FreshBand>,
+    /// Band grants since the last FIFO one, while the FIFO waited.
+    fresh_burst: u32,
 }
 
 impl Admission {
-    pub fn new(finders: usize, capacity: usize) -> Admission {
+    pub fn new(finders: usize, capacity: usize, band: Option<FreshBand>) -> Admission {
         Admission {
             credits: (0..finders)
                 .map(|_| Credit {
@@ -123,6 +161,9 @@ impl Admission {
             t1: VecDeque::new(),
             burst: 0,
             t1_burst: 0,
+            fresh: VecDeque::new(),
+            band,
+            fresh_burst: 0,
         }
     }
 
@@ -132,8 +173,19 @@ impl Admission {
         self.credits.iter().any(|c| !c.closed)
     }
 
+    /// Queues `waiter` at the back of its class, or the front. A
+    /// background arrival queued at the back goes to the fresh band, when
+    /// there is one.
     pub fn push(&mut self, class: Class, waiter: Waiter, front: bool) {
         debug_assert!(class != Class::Hinted, "T1 goes through push_t1");
+        if class == Class::Background
+            && waiter.kind == WaitKind::Arrival
+            && !front
+            && self.band.is_some()
+        {
+            self.fresh.push_back(waiter);
+            return;
+        }
         let q = &mut self.queues[class as usize];
         if front {
             q.push_front(waiter);
@@ -194,6 +246,12 @@ impl Admission {
         q.push_front(Waiter { since, ..waiter });
     }
 
+    /// Fresh-band copies queued, live or stale.
+    #[cfg(test)]
+    pub fn fresh_len(&self) -> usize {
+        self.fresh.len()
+    }
+
     /// T1 copies queued, live or stale.
     pub fn t1_len(&self) -> usize {
         self.t1.len()
@@ -207,10 +265,13 @@ impl Admission {
                 q.retain(&live);
             }
         }
+        if self.fresh.len() > 2 * waiting + 1024 {
+            self.fresh.retain(&live);
+        }
     }
 
     pub fn has_waiters(&self) -> bool {
-        self.queues.iter().any(|q| !q.is_empty()) || !self.t1.is_empty()
+        self.queues.iter().any(|q| !q.is_empty()) || !self.t1.is_empty() || !self.fresh.is_empty()
     }
 
     /// Whether any live waiter is queued. Stale copies at the heads are
@@ -230,7 +291,14 @@ impl Admission {
         while self.t1.front().is_some_and(|w| !live(w)) {
             self.t1.pop_front();
         }
-        any | !self.t1.is_empty()
+        // The band too: served from its tail, aged from its head.
+        while self.fresh.back().is_some_and(|w| !live(w)) {
+            self.fresh.pop_back();
+        }
+        while self.fresh.front().is_some_and(|w| !live(w)) {
+            self.fresh.pop_front();
+        }
+        any | !self.t1.is_empty() | !self.fresh.is_empty()
     }
 
     /// X-admission-wait-gauge: how long the waiter at the head of each
@@ -238,17 +306,41 @@ impl Admission {
     /// waiting. Each head is its queue's oldest: every queue stays in stamp
     /// order (a key leaving T1 for background is stamped as it joins, and a
     /// requeue at the front, by [`Admission::requeue`], no later than the
-    /// head it goes before), and T1 ages out from its head. Stale copies at
-    /// the heads are dropped first, as `pop` would drop them.
+    /// head it goes before), and T1 and the fresh band age out from their
+    /// heads. One exception, bounded: a band key keeps its band stamp in
+    /// the FIFO, so a FIFO head can read up to [`FreshBand::age`] younger
+    /// than a band key queued behind it. Stale copies at the heads are
+    /// dropped first, as `pop` would drop them.
     pub fn oldest_wait(&mut self, now: Instant, live: impl Fn(&Waiter) -> bool) -> Duration {
         self.has_live_waiter(&live);
         self.queues
             .iter()
             .filter_map(VecDeque::front)
             .chain(self.t1.front())
+            .chain(self.fresh.front())
             .map(|w| now.saturating_duration_since(w.since))
             .max()
             .unwrap_or_default()
+    }
+
+    /// X-latency-searchable: moves band waiters queued [`FreshBand::age`]
+    /// ago or more to the back of the background FIFO, oldest first.
+    /// Each keeps its band stamp, so the gauge reads a backlogged key's
+    /// whole wait, not just its time in the FIFO. Stale copies are
+    /// dropped.
+    pub fn age_fresh(&mut self, now: Instant, live: impl Fn(&Waiter) -> bool) {
+        let Some(band) = self.band else {
+            return;
+        };
+        while let Some(&w) = self.fresh.front() {
+            if now.saturating_duration_since(w.since) < band.age {
+                break;
+            }
+            self.fresh.pop_front();
+            if live(&w) {
+                self.queues[Class::Background as usize].push_back(w);
+            }
+        }
     }
 
     /// CR-HINT-FIRST: moves T1 waiters queued [`T1_MAX_WAIT`] ago or more
@@ -278,12 +370,16 @@ impl Admission {
     /// newest first, never more than [`T1_BURST`] in a row while
     /// background waits; then
     /// background. So background keeps at least 1/5 of the grants that
-    /// don't go to interactive, and the lower classes 1/5 of all.
+    /// don't go to interactive, and the lower classes 1/5 of all. Within
+    /// background, the fresh band goes first, newest first, never more
+    /// than [`FreshBand::burst`] in a row while the FIFO waits.
     pub fn pop(&mut self, live: impl Fn(&Waiter) -> bool) -> Option<(Waiter, Class)> {
         self.has_live_waiter(&live);
         let interactive = !self.queues[Class::Interactive as usize].is_empty();
         let t1 = !self.t1.is_empty();
-        let background = !self.queues[Class::Background as usize].is_empty();
+        let fifo = !self.queues[Class::Background as usize].is_empty();
+        let fresh = !self.fresh.is_empty();
+        let background = fifo || fresh;
         let class = if interactive && (!(t1 || background) || self.burst < INTERACTIVE_BURST) {
             self.burst = if t1 || background { self.burst + 1 } else { 0 };
             Class::Interactive
@@ -298,9 +394,24 @@ impl Admission {
         } else {
             return None;
         };
+        let burst = self.band.map_or(0, |b| b.burst);
         let waiter = match class {
             Class::Hinted => self.t1.pop_back().expect("live tail"),
-            _ => self.queues[class as usize].pop_front().expect("live head"),
+            Class::Background if fresh && (!fifo || self.fresh_burst < burst) => {
+                self.fresh_burst = if fifo {
+                    self.fresh_burst.saturating_add(1)
+                } else {
+                    0
+                };
+                self.fresh.pop_back().expect("live tail")
+            }
+            Class::Background => {
+                self.fresh_burst = 0;
+                self.queues[Class::Background as usize]
+                    .pop_front()
+                    .expect("live head")
+            }
+            Class::Interactive => self.queues[class as usize].pop_front().expect("live head"),
         };
         Some((waiter, class))
     }
@@ -428,7 +539,7 @@ mod tests {
 
     #[test]
     fn interactive_bursts_are_bounded_while_background_waits() {
-        let mut a = Admission::new(1, 32);
+        let mut a = Admission::new(1, 32, None);
         for n in 0..10 {
             a.push(Class::Interactive, w(n), false);
         }
@@ -445,7 +556,7 @@ mod tests {
     #[test]
     fn t1_goes_between_and_starves_no_one() {
         let now = Instant::now();
-        let mut a = Admission::new(1, 32);
+        let mut a = Admission::new(1, 32, None);
         for n in 0..10 {
             a.push(Class::Interactive, w(n), false);
         }
@@ -464,7 +575,7 @@ mod tests {
             ]
         );
         // T1 alone, and T1 with background only.
-        let mut a = Admission::new(1, 32);
+        let mut a = Admission::new(1, 32, None);
         for n in 0..6 {
             a.push_t1(w(n), now, |_| true);
         }
@@ -484,7 +595,7 @@ mod tests {
     #[test]
     fn t1_is_bounded_and_ages_into_background() {
         let now = Instant::now();
-        let mut a = Admission::new(1, 32);
+        let mut a = Admission::new(1, 32, None);
         let key = |n: usize| {
             let mut k = [0u8; 20];
             k[..8].copy_from_slice(&(n as u64).to_be_bytes());
@@ -538,7 +649,7 @@ mod tests {
             since: t0 + Duration::from_secs(secs),
             ..w(n)
         };
-        let mut a = Admission::new(1, 32);
+        let mut a = Admission::new(1, 32, None);
         let now = t0 + Duration::from_secs(100);
         assert_eq!(a.oldest_wait(now, |_| true), Duration::ZERO);
         a.push(Class::Background, at(1, 10), false);
@@ -577,9 +688,157 @@ mod tests {
         assert_eq!(a.oldest_wait(t0, live), Duration::ZERO);
     }
 
+    /// X-latency-searchable: background arrivals go to the band and are
+    /// granted newest first; retries and requeues go to the FIFO, which the
+    /// default band serves only once the band is empty.
+    #[test]
+    fn the_band_serves_new_arrivals_newest_first_and_the_fifo_after() {
+        let t0 = Instant::now();
+        let mut a = Admission::new(1, 32, Some(FreshBand::DEFAULT));
+        let wk = |n: u8, kind: WaitKind| Waiter {
+            kind,
+            since: t0,
+            ..w(n)
+        };
+        a.push(Class::Background, wk(1, WaitKind::Arrival), false);
+        a.push(Class::Background, wk(2, WaitKind::Retry), false);
+        a.push(Class::Background, wk(3, WaitKind::Arrival), false);
+        a.requeue(Class::Background, wk(4, WaitKind::Requeue), |_| true);
+        a.push(Class::Background, wk(5, WaitKind::Arrival), false);
+        assert_eq!(a.fresh_len(), 3, "arrivals only");
+        let order: Vec<u8> = std::iter::from_fn(|| {
+            a.pop(|_| true).map(|(w, c)| {
+                assert_eq!(c, Class::Background);
+                w.key.0[0]
+            })
+        })
+        .collect();
+        assert_eq!(order, [5, 3, 1, 4, 2]);
+        // Without a band every arrival is the FIFO's.
+        let mut a = Admission::new(1, 32, None);
+        for n in [1, 3, 5] {
+            a.push(Class::Background, wk(n, WaitKind::Arrival), false);
+        }
+        let order: Vec<u8> =
+            std::iter::from_fn(|| a.pop(|_| true).map(|(w, _)| w.key.0[0])).collect();
+        assert_eq!(order, [1, 3, 5]);
+    }
+
+    /// X-latency-searchable (runner's condition on the default-on band):
+    /// the band only reorders background arrivals. Interactive keys still
+    /// go first, with background keeping its one grant in five, and T1
+    /// still goes between, so the classes' order is CR-ADM's and
+    /// CR-HINT-FIRST's.
+    #[test]
+    fn with_the_band_on_interactive_and_t1_still_go_first() {
+        let now = Instant::now();
+        let mut a = Admission::new(1, 32, Some(FreshBand::DEFAULT));
+        for n in 0..10 {
+            a.push(Class::Interactive, w(n), false);
+        }
+        for n in 100..112 {
+            assert!(a.push_t1(w(n), now, |_| true).is_none());
+        }
+        for n in 200..203 {
+            a.push(Class::Background, w(n), false);
+        }
+        assert_eq!(a.fresh_len(), 3, "background arrivals are the band's");
+        let order: Vec<(u8, Class)> =
+            std::iter::from_fn(|| a.pop(|_| true).map(|(w, c)| (w.key.0[0], c))).collect();
+        use Class::{Background as B, Hinted as H, Interactive as I};
+        let classes: Vec<Class> = order.iter().map(|&(_, c)| c).collect();
+        assert_eq!(
+            classes,
+            [
+                I, I, I, I, H, I, I, I, I, H, I, I, H, H, B, H, H, H, H, B, H, H, H, H, B
+            ],
+            "the same class order as without the band"
+        );
+        // Within background, newest first.
+        let background: Vec<u8> = order
+            .iter()
+            .filter(|&&(_, c)| c == B)
+            .map(|&(k, _)| k)
+            .collect();
+        assert_eq!(background, [202, 201, 200]);
+    }
+
+    /// A finite burst gives the FIFO one grant in `burst + 1` while the
+    /// band waits.
+    #[test]
+    fn a_finite_burst_shares_grants_with_the_fifo() {
+        let mut a = Admission::new(
+            1,
+            32,
+            Some(FreshBand {
+                age: Duration::from_secs(300),
+                burst: 2,
+            }),
+        );
+        for n in 1..=6 {
+            a.push(Class::Background, w(n), false);
+        }
+        for n in 11..=12 {
+            a.push(
+                Class::Background,
+                Waiter {
+                    kind: WaitKind::Retry,
+                    ..w(n)
+                },
+                false,
+            );
+        }
+        let order: Vec<u8> =
+            std::iter::from_fn(|| a.pop(|_| true).map(|(w, _)| w.key.0[0])).collect();
+        assert_eq!(order, [6, 5, 11, 4, 3, 12, 2, 1]);
+    }
+
+    /// A band copy that has waited its age joins the back of the FIFO,
+    /// oldest first, keeping its band stamp; stale copies are dropped, and
+    /// the gauge reads the band's head too.
+    #[test]
+    fn the_band_ages_into_the_fifo_in_stamp_order() {
+        let t0 = Instant::now();
+        let band = FreshBand::DEFAULT;
+        let mut a = Admission::new(1, 32, Some(band));
+        let at = |n: u8, secs: u64| Waiter {
+            since: t0 + Duration::from_secs(secs),
+            ..w(n)
+        };
+        a.push(
+            Class::Background,
+            Waiter {
+                kind: WaitKind::Retry,
+                ..at(9, 0)
+            },
+            false,
+        );
+        a.push(Class::Background, at(1, 0), false);
+        a.push(Class::Background, at(2, 10), false);
+        a.push(Class::Background, at(3, 20), false);
+        assert_eq!(
+            a.oldest_wait(t0 + Duration::from_secs(100), |_| true),
+            Duration::from_secs(100)
+        );
+        let live = |x: &Waiter| x.key != InfoHash([2; 20]);
+        let aged_at = t0 + band.age + Duration::from_secs(15);
+        a.age_fresh(aged_at - Duration::from_secs(16), live);
+        assert_eq!(a.fresh_len(), 3, "none has waited the band's age");
+        a.age_fresh(aged_at, live);
+        assert_eq!(a.fresh_len(), 1, "keys 1 and 2 left; key 3 stays");
+        let fifo: Vec<(u8, Instant)> = a.queues[Class::Background as usize]
+            .iter()
+            .map(|w| (w.key.0[0], w.since))
+            .collect();
+        assert_eq!(fifo, [(9, t0), (1, t0)], "stale key 2 dropped");
+        // The band empties first, then the FIFO from its head.
+        let order: Vec<u8> = std::iter::from_fn(|| a.pop(live).map(|(w, _)| w.key.0[0])).collect();
+        assert_eq!(order, [3, 9, 1]);
+    }
+
     #[test]
     fn stale_copies_are_skipped_and_never_granted() {
-        let mut a = Admission::new(1, 32);
+        let mut a = Admission::new(1, 32, None);
         a.push(Class::Background, w(1), false);
         a.push(Class::Background, w(2), false);
         let live = |x: &Waiter| x.key != InfoHash([1; 20]);
@@ -592,7 +851,7 @@ mod tests {
     #[test]
     fn permits_are_all_or_nothing_and_holds_block_until_they_end() {
         let now = Instant::now();
-        let mut a = Admission::new(2, 1);
+        let mut a = Admission::new(2, 1, None);
         let both = a.take_permits(now).unwrap();
         assert_eq!(a.in_use(), 2);
         assert!(a.take_permits(now).is_none());

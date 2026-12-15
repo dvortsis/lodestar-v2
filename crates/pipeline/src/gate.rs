@@ -20,15 +20,30 @@
 //! - **A record can be counted one index commit late:** one handed over
 //!   while a commit is draining waits for the next commit that adds
 //!   documents. Never twice, and never lost.
+//! - **Backlog regime** (X-latency-searchable, owner-decisions §2.115):
+//!   a second histogram, [`GateStats::backlog_latency`], holds the samples
+//!   that met the pool's admission backlog: first seen while it held, or
+//!   one began before they became searchable, by the pool's
+//!   [`BacklogTimeline`] as it stands when each is counted. The clear
+//!   regime, samples that never met one, is the total less it. Dropped
+//!   measurements split the same way ([`GateStats::backlog_dropped`]). A
+//!   backlog's start is dated back to when its oldest waiter was queued,
+//!   about 120 s before the pool notices it, so a record that became
+//!   searchable in between was counted as clear. The timeline is the local
+//!   pool's: with remote workers, their own backlogs don't show here.
 //! - **Observation only:** one relaxed atomic per event, and the writer
-//!   never takes a lock for the gate (the channel is lock-free). The
-//!   queue's lock is taken once per index commit, on the indexer's
-//!   thread, and nothing else contends for it.
+//!   never takes the gate's queue lock (the channel is lock-free). Only
+//!   when it counts a record the index already reached, or drops one at a
+//!   full channel, does it take the backlog timeline's lock, briefly and
+//!   without copying. The queue's lock is taken once per index commit, on
+//!   the indexer's thread, and nothing else contends for it.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+use lodestar_sources::pool::backlog::{BacklogTimeline, met_backlog};
 
 /// Where a new verified record came from. Imports get their own origin
 /// when the server's writer commits them.
@@ -156,6 +171,13 @@ pub struct GateStats {
     pub latency: Histogram,
     /// Measurements dropped because a bound was full.
     pub dropped: AtomicU64,
+    /// Of [`GateStats::latency`], the samples that met a backlog.
+    pub backlog_latency: Histogram,
+    /// Of [`GateStats::dropped`], those that had met a backlog when dropped.
+    pub backlog_dropped: AtomicU64,
+    /// The pool's backlog timeline, once the pipeline hands it over;
+    /// without it every sample is the clear regime's.
+    backlog: OnceLock<Arc<BacklogTimeline>>,
     /// Whether an index reports its commits; until one does, the writer
     /// hands nothing over (with search off nothing becomes searchable).
     following: AtomicBool,
@@ -189,6 +211,9 @@ impl GateStats {
             excluded: Default::default(),
             latency: Histogram::default(),
             dropped: AtomicU64::new(0),
+            backlog_latency: Histogram::default(),
+            backlog_dropped: AtomicU64::new(0),
+            backlog: OnceLock::new(),
             following: AtomicBool::new(false),
             tx,
             waiting: Mutex::new(Waiting {
@@ -235,15 +260,37 @@ impl GateStats {
         // The index may have committed it before the writer got here (it
         // follows SQLite, not this channel): searchable now.
         if id <= self.through.load(Ordering::Relaxed) {
-            self.count_searchable(pending, now);
+            let met = self.met(pending.first_seen, now);
+            self.count_searchable(pending, now, met);
             return;
         }
         match self.tx.try_send(pending) {
             Ok(()) => {}
-            Err(TrySendError::Full(p)) => self.drop_measurement(p),
+            Err(TrySendError::Full(p)) => {
+                let met = self.met(p.first_seen, now);
+                self.drop_measurement(p, met);
+            }
             // The receiver lives in `self`.
             Err(TrySendError::Disconnected(_)) => unreachable!("gate receiver dropped"),
         }
+    }
+
+    /// X-latency-searchable: classify samples by the pool's backlog
+    /// timeline from now on. The first call wins.
+    pub fn watch_backlog(&self, timeline: Arc<BacklogTimeline>) {
+        let _ = self.backlog.set(timeline);
+    }
+
+    /// The backlog timeline's transitions now, or none: one copy per index
+    /// commit.
+    fn regime(&self) -> Vec<(i64, bool)> {
+        self.backlog.get().map_or_else(Vec::new, |t| t.snapshot())
+    }
+
+    /// Whether a key first seen at `from` had met a backlog by `to`, for
+    /// the writer's one key: no timeline, no lock.
+    fn met(&self, from: i64, to: i64) -> bool {
+        self.backlog.get().is_some_and(|t| t.met(from, to))
     }
 
     /// From now on the writer hands new ids over for
@@ -256,6 +303,7 @@ impl GateStats {
     /// (unix seconds). Runs on the indexer's thread; it never waits on
     /// the writer.
     pub fn searchable(&self, through: i64, at: i64) {
+        let regime = self.regime();
         let mut w = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
         let Waiting { rx, queue, limit } = &mut *w;
         while let Ok(p) = rx.try_recv() {
@@ -264,7 +312,7 @@ impl GateStats {
             if queue.len() == *limit
                 && let Some(old) = queue.pop_front()
             {
-                self.drop_measurement(old);
+                self.drop_measurement(old, met_backlog(&regime, old.first_seen, at));
             }
             queue.push_back(p);
         }
@@ -272,7 +320,7 @@ impl GateStats {
             if p.id > through {
                 return true;
             }
-            self.count_searchable(p, at);
+            self.count_searchable(p, at, met_backlog(&regime, p.first_seen, at));
             false
         });
         self.through.fetch_max(through, Ordering::Relaxed);
@@ -290,19 +338,27 @@ impl GateStats {
     }
 
     /// The bound was full: the latency is lost, the count is kept.
-    fn drop_measurement(&self, p: Pending) {
+    /// `met`: whether it had met a backlog by the time it was dropped.
+    fn drop_measurement(&self, p: Pending, met: bool) {
         self.dropped.fetch_add(1, Ordering::Relaxed);
+        if met {
+            self.backlog_dropped.fetch_add(1, Ordering::Relaxed);
+        }
         self.dropped_max_id.fetch_max(p.id, Ordering::Relaxed);
         self.dropped_pending[p.origin as usize].fetch_add(1, Ordering::Relaxed);
     }
 
-    fn count_searchable(&self, p: Pending, at: i64) {
+    /// `met`: whether it had met a backlog by `at`.
+    fn count_searchable(&self, p: Pending, at: i64, met: bool) {
         self.searchable_new[p.origin as usize].fetch_add(1, Ordering::Relaxed);
         // The crawl's latency only. A clock stepped back reads as 0, never
         // as a huge wait.
         if p.origin == Origin::Network {
-            self.latency
-                .observe(u64::try_from(at - p.first_seen).unwrap_or(0));
+            let waited = u64::try_from(at - p.first_seen).unwrap_or(0);
+            self.latency.observe(waited);
+            if met {
+                self.backlog_latency.observe(waited);
+            }
         }
     }
 }
@@ -429,6 +485,67 @@ mod tests {
         assert_eq!(g.new_verified(Origin::Network), 5);
         g.searchable(9, 0);
         assert_eq!(g.searchable_new(Origin::Network), 5, "counted once");
+    }
+
+    /// X-latency-searchable: a sample goes to the backlog histogram when it
+    /// met a backlog by the pool's timeline (seen in one, or one began
+    /// before it was searchable); the clear regime is the total less it,
+    /// buckets, sum and count alike.
+    #[test]
+    fn samples_that_met_a_backlog_count_in_both_histograms() {
+        let g = GateStats::new(1_000);
+        g.follow();
+        let timeline = Arc::new(BacklogTimeline::default());
+        // Before the timeline is handed over, everything is clear.
+        g.committed_new(Origin::Network, 1, 1_000, 1_000);
+        g.searchable(1, 1_010);
+        g.watch_backlog(timeline.clone());
+        timeline.record(2_000, true);
+        timeline.record(3_000, false);
+        for (id, seen, waited) in [
+            (2, 1_500, 30),  // clear
+            (3, 2_000, 60),  // backlog from its first second
+            (4, 2_999, 700), // backlog, searchable after it ended
+            (5, 3_000, 5),   // clear again
+            (7, 1_900, 200), // clear when seen, but a backlog began first
+        ] {
+            g.committed_new(Origin::Network, id, seen, seen);
+            g.searchable(id, seen + waited);
+        }
+        // A recovery is never a latency sample, in either histogram.
+        g.committed_new(Origin::Recovery, 6, 2_500, 2_500);
+        g.searchable(6, 2_600);
+        let (all, backlog) = (g.latency.cumulative(), g.backlog_latency.cumulative());
+        let at = |c: &[u64], le: u64| c[LATENCY_BUCKETS.iter().position(|&b| b == le).unwrap()];
+        assert_eq!(all[LATENCY_BUCKETS.len()], 6);
+        assert_eq!(backlog[LATENCY_BUCKETS.len()], 3, "ids 3, 4 and 7");
+        assert_eq!(
+            (at(&backlog, 60), at(&backlog, 300), at(&backlog, 1800)),
+            (1, 2, 3)
+        );
+        assert_eq!(g.backlog_latency.sum(), 60 + 700 + 200);
+        // Clear = total - backlog: ids 1, 2 and 5.
+        assert_eq!(at(&all, 30) - at(&backlog, 30), 3);
+        assert_eq!(g.latency.sum() - g.backlog_latency.sum(), 10 + 30 + 5);
+    }
+
+    /// Dropped measurements split by regime too, so the clear count is the
+    /// total less the backlog's there as well.
+    #[test]
+    fn dropped_measurements_split_by_regime() {
+        let g = GateStats::with_bounds(0, 1, 8);
+        g.follow();
+        let timeline = Arc::new(BacklogTimeline::default());
+        timeline.record(100, true);
+        g.watch_backlog(timeline);
+        // The channel holds one: the rest are dropped. Id 2 was dropped
+        // before the backlog began, id 3 after it began, id 4 inside it.
+        g.committed_new(Origin::Network, 1, 50, 50);
+        g.committed_new(Origin::Network, 2, 50, 60);
+        g.committed_new(Origin::Network, 3, 50, 150);
+        g.committed_new(Origin::Network, 4, 150, 150);
+        assert_eq!(g.dropped.load(Ordering::Relaxed), 3);
+        assert_eq!(g.backlog_dropped.load(Ordering::Relaxed), 2, "ids 3 and 4");
     }
 
     #[test]

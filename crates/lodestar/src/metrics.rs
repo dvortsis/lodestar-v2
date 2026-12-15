@@ -881,6 +881,12 @@ fn render_gate(o: &mut Out, g: &GateStats) {
             g.excluded(reason),
         );
     }
+    // The backlog's share is read first: every sample it holds is also in
+    // the total, so read in this order a scrape never shows more in the
+    // backlog than in the total (relaxed loads, no lock).
+    let backlog_counts = g.backlog_latency.cumulative();
+    let backlog_sum = g.backlog_latency.sum();
+    let backlog_dropped = g.backlog_dropped.load(Ordering::Relaxed);
     let name = "discovery_to_searchable_seconds";
     o.family(
         name,
@@ -904,6 +910,32 @@ fn render_gate(o: &mut Out, g: &GateStats) {
         "counter",
         "Latency measurements dropped because their bounded queue was full.",
         g.dropped.load(Ordering::Relaxed),
+    );
+    // X-latency-searchable: the samples that met the admission backlog
+    // regime; the clear regime, those that never did, is the total less
+    // these.
+    let name = "discovery_to_searchable_backlog_seconds";
+    o.family(
+        name,
+        "histogram",
+        "Of discovery_to_searchable_seconds, the records that met an admission backlog.",
+    );
+    let counts = backlog_counts;
+    for (le, n) in LATENCY_BUCKETS.iter().zip(counts) {
+        o.value(&format!("{name}_bucket"), &format!("le=\"{le}\""), n);
+    }
+    o.value(
+        &format!("{name}_bucket"),
+        "le=\"+Inf\"",
+        counts[LATENCY_BUCKETS.len()],
+    );
+    o.value(&format!("{name}_sum"), "", backlog_sum);
+    o.value(&format!("{name}_count"), "", counts[LATENCY_BUCKETS.len()]);
+    o.one(
+        "discovery_to_searchable_backlog_dropped_total",
+        "counter",
+        "Of the dropped measurements, those that had met an admission backlog.",
+        backlog_dropped,
     );
 }
 
@@ -1207,6 +1239,24 @@ fn render_admission(o: &mut Out, p: &lodestar_sources::PoolStats) {
         "gauge",
         "Seconds the longest-waiting head of an admission queue has waited.",
         get(&p.admission_oldest_wait_secs),
+    );
+    o.one(
+        "fetch_admission_backlog",
+        "gauge",
+        "1 while the admission backlog regime holds, else 0.",
+        get(&p.admission_backlog),
+    );
+    o.one(
+        "fetch_admission_backlog_entered_total",
+        "counter",
+        "Times the admission backlog regime began.",
+        get(&p.admission_backlog_entered),
+    );
+    o.one(
+        "fetch_admission_backlog_seconds_total",
+        "counter",
+        "Seconds spent in the admission backlog regime.",
+        get(&p.admission_backlog_secs),
     );
 }
 
@@ -2320,6 +2370,8 @@ mod tests {
             g.exclude(*reason, 10 + i as u64);
         }
         g.dropped.store(41, Ordering::Relaxed);
+        g.backlog_latency.observe(700);
+        g.backlog_dropped.store(23, Ordering::Relaxed);
         let mut o = Out(String::new());
         render_gate(&mut o, &g);
         let out = o.0;
@@ -2345,6 +2397,14 @@ mod tests {
             "lodestar_discovery_to_searchable_seconds_sum 18007",
             "lodestar_discovery_to_searchable_seconds_count 4",
             "lodestar_discovery_to_searchable_dropped_total 41",
+            "# TYPE lodestar_discovery_to_searchable_backlog_seconds histogram",
+            "lodestar_discovery_to_searchable_backlog_seconds_bucket{le=\"600\"} 0",
+            "lodestar_discovery_to_searchable_backlog_seconds_bucket{le=\"1800\"} 1",
+            "lodestar_discovery_to_searchable_backlog_seconds_bucket{le=\"+Inf\"} 1",
+            "lodestar_discovery_to_searchable_backlog_seconds_sum 700",
+            "lodestar_discovery_to_searchable_backlog_seconds_count 1",
+            "# TYPE lodestar_discovery_to_searchable_backlog_dropped_total counter",
+            "lodestar_discovery_to_searchable_backlog_dropped_total 23",
         ] {
             assert!(out.lines().any(|l| l == line), "missing {line:?} in\n{out}");
         }
@@ -2670,6 +2730,9 @@ mod tests {
         set(&p.admission_waiters, 11);
         set(&p.admission_permits_in_use, 12);
         set(&p.admission_oldest_wait_secs, 99);
+        set(&p.admission_backlog, 1);
+        set(&p.admission_backlog_entered, 98);
+        set(&p.admission_backlog_secs, 97);
         let mut d = StatsSnapshot::default();
         d.peer_permit_returns[2] = 13;
         d.peer_permit_returns[6] = 14;
@@ -2747,6 +2810,12 @@ mod tests {
             "lodestar_fetch_admission_permits_in_use 12",
             "# TYPE lodestar_fetch_admission_oldest_wait_seconds gauge",
             "lodestar_fetch_admission_oldest_wait_seconds 99",
+            "# TYPE lodestar_fetch_admission_backlog gauge",
+            "lodestar_fetch_admission_backlog 1",
+            "# TYPE lodestar_fetch_admission_backlog_entered_total counter",
+            "lodestar_fetch_admission_backlog_entered_total 98",
+            "# TYPE lodestar_fetch_admission_backlog_seconds_total counter",
+            "lodestar_fetch_admission_backlog_seconds_total 97",
             "lodestar_dht_peer_permit_returns_total{boundary=\"cancelled_active\"} 13",
             "lodestar_dht_peer_permit_returns_total{boundary=\"handoff_failed\"} 14",
             "lodestar_dht_peer_permit_returns_total{boundary=\"completed\"} 0",
