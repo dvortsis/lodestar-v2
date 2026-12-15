@@ -1196,6 +1196,11 @@ placement:
   - X-store02-pipe02-fix
   - X-cmp01-fix
   - X-sec-S6-02-03
+  - X-sec-S6-10
+  - X-sec-S6-15
+  - X-sec-S6-16
+  - X-sec-S6-17
+  - X-sec-S6-18
   - X-sec-S8-25
   - X-floor-renew-metrics-nits
   - X-import-progress-visible
@@ -1257,6 +1262,7 @@ placement:
   - X-latency-searchable
   - X-admission-wait-gauge
   - X-coldstart-walk
+  - X-cr-latency-regimes
 unplaced_workstream: ws-small
 pinned:
   X-required-web-checks: ws-small
@@ -2348,11 +2354,6 @@ owner_queue:
   action: 'On the repository''s Rules page: add runner-guard to the main ruleset''s required checks now, and unsafe-policy-guard once item 64 is done; add a ruleset for the release branches (release/v*.* and release/v*.*.*) that blocks deletion and force pushes. Only the main ruleset exists today'
   unblocks: Merge checks the runner now runs by hand; protected release lines (audit 2026-12-12, F-013)
   when: When convenient; the release ruleset before the 1.0 cut
-- n: 72
-  type: decision
-  action: 'The 1.0 target "95 % of new torrents searchable within 10 minutes" under sustained overload, when the crawler finds torrents faster than it can fetch them, as on the real network. A: meet it by finding fewer (about 14 % fewer stored, no extra load on other nodes). B: fetch the newest finds first and, while there is a backlog, replace the 600 s p95 with "at least half searchable within 2 minutes", with the backlog''s size and oldest wait reported; without a backlog the 600 s p95 stays (about 7 % more stored, no extra load on other nodes). C: query other DHT nodes twice as hard (about 50 % more stored, up to 3 times the load on the busiest node, still needs B). The runner recommends B'
-  unblocks: X-latency-searchable, and what G-v1-crawler measures
-  when: Before the 1.0 cut
 gates:
 - id: G-v05
   name: v0.5 MVP exit
@@ -2471,7 +2472,7 @@ gates:
   plain: The v0.6 crawler gate measured again on the release candidate.
   slice: G-v1-crawler
   measure: ''
-  target: 24 h mean >= 100/min, no hour < 70, p95 discovery-to-searchable <= 10 min
+  target: '24 h mean >= 100/min, no hour < 70; discovery to searchable: p95 <= 10 min with no backlog, p50 <= 2 min in a backlog, the backlog''s size and oldest wait exported (§2.115)'
   where: build-plan 0.6
 - id: G-v1-windows
   name: '1.0: Windows soak'

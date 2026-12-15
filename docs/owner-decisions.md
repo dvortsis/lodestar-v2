@@ -1044,6 +1044,11 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
      - **What changes:** §2.113's item 52 is withdrawn: no Root session builds a VM on the Unraid box, and no Root step was taken for it. The owner sets up a dedicated testing machine and takes `docs/operations/bench-runner.md` steps 1 to 4 (the machine and the runner image there, then the GitHub settings), when they choose. The runner's §2.19 flag in runner records r57 (a VM on the Unraid box, not a host used for nothing else) is withdrawn with it.
      - **What stands:** the rest of §2.113, and the bench-runner doc's own safeguards: internet-only network, a fresh container per job, no credential kept on the machine, and no fork runs approved while a runner is registered (its step 4). Runner records r58.
 
+115. **The 1.0 latency target is split by backlog: newest finds first** (owner, 2026-12-15, about 17:30Z, relayed through the owner desk, choosing B of queue item 72's three options).
+     - **What the owner chose:** the crawler fetches its newest finds first. While there's a backlog (discovery outrunning fetching, as on the real network), the target is at least half of new torrents searchable within 2 minutes, and the backlog's size and its oldest wait are exported. Without a backlog, 95 % within 10 minutes stays as written (build-plan §0.6, CR-SPEC-R1 rule 4.3).
+     - **What it changes:** G-v1-crawler measures both parts on the release candidate. The desk told the owner that, because the real network is usually in backlog, B loosens the 10-minute number for most of a run; the owner chose B knowing that.
+     - **Not taken:** A (finding about 14 % fewer torrents to meet the 600 s p95) and C (querying other DHT nodes twice as hard). Runner records r59; queue item 72 is closed.
+
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.
 - **First-load budget.** The approved plan said JS < 200 KB gzipped; the later UI plan (§10.1) uses ≤ 100 KB total first load (JS ≤ 45 KB). The stricter §10.1 figures apply until the owner says otherwise.
