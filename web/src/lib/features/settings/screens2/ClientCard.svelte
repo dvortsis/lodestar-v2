@@ -147,7 +147,12 @@
 				/>
 			{/snippet}
 		</Field>
-		<Field label={m.settings_screen_client_url()} help={m.settings_screen_client_url_help()}>
+		<Field
+			label={m.settings_screen_client_url()}
+			help={saved && secretSet === true
+				? m.settings_screen_client_url_help_saved()
+				: m.settings_screen_client_url_help()}
+		>
 			{#snippet children(cp)}
 				<Input
 					{...cp}

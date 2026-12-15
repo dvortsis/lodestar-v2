@@ -1480,6 +1480,39 @@ fn a_client_secret_follows_its_exact_address() {
 }
 
 #[test]
+fn the_plain_http_choice_and_the_password_bind_apart() {
+    use super::integrations::Integrations;
+    let dir = tempfile::tempdir().unwrap();
+    let r = registry(dir.path(), &sealed_config(dir.path()));
+    let clients = |v: Value| patch(json!({ "clients": v }));
+    let at = |url: &str, extra: Value| {
+        let mut item = client_item("a", extra);
+        item["url"] = json!(url);
+        item
+    };
+    r.patch(
+        "integrations",
+        clients(json!([at(
+            "http://seedbox.example:8080/",
+            json!({ "allow_plain_http": true, "password": "pa" })
+        )])),
+    )
+    .unwrap();
+    // The same server, another address: the choice stays, the password
+    // doesn't.
+    let out = r
+        .patch(
+            "integrations",
+            clients(json!([at("http://seedbox.example:8080/qb/", json!({}))])),
+        )
+        .unwrap();
+    assert!(out.fields["clients"].secrets_set.is_empty());
+    let saved = r.get::<Integrations>();
+    assert_eq!(saved.clients[0].allow_plain_http, Some(true));
+    assert!(saved.clients[0].password.is_none());
+}
+
+#[test]
 fn the_torznab_key_follows_its_exact_address() {
     use super::integrations::Integrations;
     let dir = tempfile::tempdir().unwrap();
