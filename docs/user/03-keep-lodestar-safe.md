@@ -130,7 +130,7 @@ You have three routes:
 | Route | Where it fits | What peers see |
 |---|---|---|
 | **A. A VPN container, such as gluetun (recommended on Docker and Unraid)** | Docker and Unraid | The VPN's address. Companions and name lookups can share the same VPN. |
-| **B. A system-wide VPN (recommended on Windows)** | Windows, Lodestar run by hand on Linux, or a container on host networking | The VPN's address, for crawl traffic. |
+| **B. A system-wide VPN (recommended on Windows)** | Windows, Linux 5.7 or later (the Linux service or Lodestar run by hand), or a container on host networking | The VPN's address, for crawl traffic. |
 | C. No VPN | Anywhere | Your home IP address. |
 
 Each route below has its steps, a leak check and what Lodestar shows when the VPN drops. A *leak* is traffic that leaves outside the VPN, with your home IP address.

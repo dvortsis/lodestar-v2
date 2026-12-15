@@ -45,9 +45,10 @@ journalctl -u lodestar | grep "setup token"
   `/var/lib/private/`, so don't back up `/var/lib/private` as a whole.
 - **Address families:** the unit allows IPv4, IPv6, Unix sockets and netlink
   (`RestrictAddressFamilies=`), nothing else. Netlink lets Lodestar list the
-  host's interfaces for the VPN interface setting and qBittorrent's interface
-  list; raw packet sockets stay refused. An older unit without `AF_NETLINK`
-  shows the VPN interface as missing: install this one, then run
-  `sudo systemctl daemon-reload` and `sudo systemctl restart lodestar`. `test_unit.py` pins the list.
+  host's interfaces for the VPN interface setting and the interface checks of
+  companions such as qBittorrent; raw packet sockets stay refused. An older
+  unit without `AF_NETLINK` shows the VPN interface as missing: install this
+  one, then run `sudo systemctl daemon-reload` and
+  `sudo systemctl restart lodestar`. `test_unit.py` pins the list.
 - **Check the unit:** `systemd-analyze verify lodestar.service` (the binary
   path must exist for the check to pass).
