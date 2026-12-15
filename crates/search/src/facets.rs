@@ -456,6 +456,10 @@ pub struct FacetParams {
     /// facet isn't served. The filters that hide the torrents themselves
     /// are the caller's (see [`facets`]).
     pub hide_adult: bool,
+    /// The `source` values counted: every one when `None`; otherwise only
+    /// these (an API key's public sources, §18.7). Any other value is
+    /// neither listed nor counted in `other` or `distinct`.
+    pub sources: Option<Vec<String>>,
     pub(crate) policy: Policy,
 }
 
@@ -469,6 +473,7 @@ impl FacetParams {
             limits,
             first_run,
             hide_adult,
+            sources: None,
             policy: Policy::default(),
         }
     }
@@ -775,7 +780,10 @@ pub fn facets(
             .copied()
             .unwrap_or(DEFAULT_LIMIT)
             .clamp(1, MAX_LIMIT);
-        let mut counts = top(f, t, &f.selection(node), limit);
+        let allowed = (f == Facet::Source)
+            .then_some(params.sources.as_deref())
+            .flatten();
+        let mut counts = top(f, t, &f.selection(node), limit, allowed);
         if f == Facet::Adult && counts.values.is_empty() {
             continue;
         }
@@ -1297,8 +1305,15 @@ fn verified_rest(node: &Node) -> Option<Vec<Verified>> {
 }
 
 /// A facet's listed values: the top `limit` by count, then the selected
-/// and excluded ones outside them.
-fn top(f: Facet, t: &Tally, selection: &[(String, bool)], limit: usize) -> TermCounts {
+/// and excluded ones outside them. With `allowed`, only those values are
+/// listed or counted ([`FacetParams::sources`]).
+fn top(
+    f: Facet,
+    t: &Tally,
+    selection: &[(String, bool)],
+    limit: usize,
+    allowed: Option<&[String]>,
+) -> TermCounts {
     let mut all: Vec<(String, u64)> = match f.source() {
         Source::Flag(_) => {
             let yes = t.terms.get(&(f, "yes".to_owned())).copied().unwrap_or(0.0);
@@ -1334,6 +1349,9 @@ fn top(f: Facet, t: &Tally, selection: &[(String, bool)], limit: usize) -> TermC
             .filter(|(_, c)| *c > 0)
             .collect(),
     };
+    if let Some(allowed) = allowed {
+        all.retain(|(v, _)| allowed.contains(v));
+    }
     all.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let distinct = all.iter().filter(|(_, c)| *c > 0).count() as u64;
     let state = |v: &str| {

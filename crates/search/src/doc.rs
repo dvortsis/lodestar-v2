@@ -132,6 +132,14 @@ impl DocProvenance {
     }
 }
 
+/// The `flag` term a document carries while its row has
+/// [`flags::REMOTE_UNVERIFIED`]: written from `verified` generation 4, and
+/// trusted only once that generation is complete in the snapshot searched
+/// (until then `flag:remote_unverified` also matches every import; see
+/// `compile`). It isn't one of [`flag_names`], so the API's `flags` and
+/// the filter matcher don't change.
+pub const REMOTE_UNVERIFIED_TERM: &str = "remote_unverified";
+
 /// Whether a stored torrent's metadata is verified, from its row and,
 /// when the indexer has read it, its import record's verification
 /// ([`lodestar_store::Store::import_quality`], IMP-1):
@@ -487,6 +495,12 @@ impl TorrentDoc {
         }
         for name in flag_names(self.flags) {
             d.add_text(f.flag, name);
+        }
+        // Index-only, like `ambiguous`: a remote worker's find the
+        // coordinator never hashed (`verified` generation 4), so an API
+        // key's view can take imports back and still leave it out.
+        if self.flags & flags::REMOTE_UNVERIFIED != 0 {
+            d.add_text(f.flag, REMOTE_UNVERIFIED_TERM);
         }
         let e = &self.enriched;
         if e.ambiguous {

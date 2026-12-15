@@ -69,6 +69,13 @@ pub(crate) struct Cx<'a> {
     /// `/…/` clause may prefilter on it (RX-1); otherwise it verifies
     /// every name.
     pub trigrams: bool,
+    /// Whether `verified` is complete in the snapshot searched, so every
+    /// document carries `flag:remote_unverified` when its row is a remote
+    /// worker's unhashed find ([`crate::doc::REMOTE_UNVERIFIED_TERM`]).
+    /// Until then that clause also matches every `verified:imported`
+    /// document, so its negation (an API key's view) leaves out every
+    /// import: it fails closed while the walk runs.
+    pub remote_terms: bool,
     /// The search's regex deadline ([`crate::CancelToken::regex_deadline`]):
     /// every `/…/` clause verifies against it. `None` (callers outside a
     /// search) gives each clause [`crate::regex_verify::VERIFY_BUDGET`]
@@ -1281,7 +1288,21 @@ fn compile_in(node: &Node, f: &Cx<'_>, now: i64, scope: &[ScopeItem]) -> Option<
             Box::new(BooleanQuery::new(clauses))
         }
         Node::Flag { name, value } => {
-            let q = term(f.flag, name, IndexRecordOption::Basic);
+            let q = if name == crate::doc::REMOTE_UNVERIFIED_TERM && !f.remote_terms {
+                Box::new(BooleanQuery::new(vec![
+                    (Occur::Should, term(f.flag, name, IndexRecordOption::Basic)),
+                    (
+                        Occur::Should,
+                        term(
+                            f.verified,
+                            Verified::Imported.as_str(),
+                            IndexRecordOption::Basic,
+                        ),
+                    ),
+                ])) as Q
+            } else {
+                term(f.flag, name, IndexRecordOption::Basic)
+            };
             if *value {
                 q
             } else {
@@ -1486,11 +1507,13 @@ fn payload_refs(node: &Node, f: &Fields, visible: &[Q]) -> Vec<SamePayload> {
 /// A clause the search adds for the request's visibility, in the shape
 /// it adds it (`api::search::base_query`): `hidden:no`
 /// ([`Node::without_hidden`]), `verified:yes,imported`
-/// ([`Node::without_unverified`]) and `-type:adult` (Adult hidden). The
+/// ([`Node::without_unverified`]) and `-type:adult` (Adult hidden), and
+/// for an API key also `private:no`, `private_source:no` and no
+/// `flag:remote_unverified` (X-search-key-view). The
 /// user writing the same clause asks for the same thing.
 fn visibility_clause(n: &Node) -> bool {
     match n {
-        Node::Flag { name, value: false } => name == "hidden",
+        Node::Flag { name, value: false } => VISIBILITY_FLAGS.contains(&name.as_str()),
         Node::Verified { any } => {
             any.len() == Verified::SHOWN.len() && Verified::SHOWN.iter().all(|v| any.contains(v))
         }
@@ -1501,6 +1524,14 @@ fn visibility_clause(n: &Node) -> bool {
         _ => false,
     }
 }
+
+/// The flags a visibility clause leaves out ([`visibility_clause`]).
+const VISIBILITY_FLAGS: [&str; 4] = [
+    "hidden",
+    "private",
+    "private_source",
+    crate::doc::REMOTE_UNVERIFIED_TERM,
+];
 
 impl SamePayload {
     fn new(hash: [u8; 20], f: &Fields, visible: &[Q]) -> SamePayload {
