@@ -233,8 +233,11 @@ pub struct Visibility {
     pub hidden: bool,
     /// Adult torrents are included ("Show adult content", §20.9).
     pub adult: bool,
-    /// The caller is an API key (APISEC-01): it sees what Torznab shows
-    /// a key, whatever the query or `hidden` asks. See [`base_query`].
+    /// The key view (APISEC-01): set for an API key's Search API request
+    /// ([`Visibility::of`], which also turns Adult off) and for every
+    /// Torznab request (Adult as `torznab_adult` says): the view both
+    /// serve a key, whatever the query or `hidden` asks. See
+    /// [`base_query`].
     pub public: bool,
 }
 
@@ -413,15 +416,16 @@ pub(crate) fn withheld_from_key(
 /// `restrict(stripped)` for every pass, so `type` never counts Adult
 /// while it's hidden.
 ///
-/// **An API key** (`v.public`, APISEC-01) sees what Torznab shows one,
-/// as visibility clauses the query can't widen and no facet strips:
-/// never a torrent a filter hid, an unverified one, a remote worker's
-/// find the coordinator never hashed, Adult, or a private or
-/// private-source one (§18.7). Imports are shown. The view is exact once
-/// the index is fully populated; each served row is checked again on the
-/// stored row ([`withheld_from_key`]).
+/// **The key view** (`v.public`, APISEC-01: an API key's Search API
+/// request and every Torznab request) is visibility clauses the query
+/// can't widen and no facet strips: never a torrent a filter hid, an
+/// unverified one, a remote worker's find the coordinator never hashed,
+/// or a private or private-source one (§18.7). Imports are shown. Adult
+/// follows `v.adult`, which [`Visibility::of`] turns off for a key. The
+/// view is exact once the index is fully populated; each served row is
+/// checked again on the stored row ([`withheld_from_key`]).
 pub fn base_query(ast: &Node, v: Visibility) -> BaseQuery {
-    let (hidden, adult) = (v.hidden && !v.public, v.adult && !v.public);
+    let (hidden, adult) = (v.hidden && !v.public, v.adult);
     let node = if hidden {
         ast.clone()
     } else {
