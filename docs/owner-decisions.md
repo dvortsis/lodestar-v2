@@ -1041,8 +1041,8 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
      - **Still the owner's own steps, which no session can take:** 20, 62, 64 and 71 (GitHub settings, branch deletions, advisories); bench-runner step 4 (approval for all outside contributors); typing the runner's registration token each time a runner starts; and 47's Windows half.
 
 114. **The benchmark runner goes on a dedicated machine the owner sets up** (owner, 2026-12-15, about 07:56Z, relayed through the owner desk, about item 52).
-     - **What changes:** §2.113's item 52 is withdrawn: no Root session builds a VM on the Unraid box, and no Root step was taken for it. The owner sets up a dedicated testing machine and runs `docs/operations/bench-runner.md` steps 1 to 4 there, when they choose. The runner's §2.19 flag in runner records r57 (a VM on the Unraid box, not a host used for nothing else) is withdrawn with it.
-     - **What stands:** the rest of §2.113, and the bench-runner doc's own safeguards: internet-only network, a fresh container per job, no credential kept on the machine, and no fork runs approved while a runner is registered (runner records r58).
+     - **What changes:** §2.113's item 52 is withdrawn: no Root session builds a VM on the Unraid box, and no Root step was taken for it. The owner sets up a dedicated testing machine and takes `docs/operations/bench-runner.md` steps 1 to 4 (the machine and the runner image there, then the GitHub settings), when they choose. The runner's §2.19 flag in runner records r57 (a VM on the Unraid box, not a host used for nothing else) is withdrawn with it.
+     - **What stands:** the rest of §2.113, and the bench-runner doc's own safeguards: internet-only network, a fresh container per job, no credential kept on the machine, and no fork runs approved while a runner is registered (its step 4). Runner records r58.
 
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.
