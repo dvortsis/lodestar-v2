@@ -129,9 +129,9 @@ fn tagged_pass_name(word: &str) -> bool {
     TAGGED.with(|m| m.get()) && tagged_name(word)
 }
 
-/// Whether some word of `text` starts with a key's or a token's tag and is
-/// a name by [`tagged_name`], or runs on into a character the levels may
-/// read through.
+/// Whether `text` holds a key's or a token's tag that starts a name by
+/// [`tagged_name`], or runs on into a character the levels may read
+/// through.
 fn has_tagged_name(text: &str) -> bool {
     let b = text.as_bytes();
     let mut from = 0;
@@ -144,7 +144,7 @@ fn has_tagged_name(text: &str) -> bool {
         let runs_on = b
             .get(end)
             .is_some_and(|&c| matches!(c, b'%' | b'&' | b'\\') || !(0x20..0x7f).contains(&c));
-        if (at == 0 || !name_char(b[at - 1])) && (runs_on || tagged_name(&text[at..end])) {
+        if runs_on || tagged_name(&text[at..end]) {
             return true;
         }
         from = end.max(at + 1);
@@ -166,12 +166,24 @@ fn tagged_name(word: &str) -> bool {
         true => &rest[..8],
         false => rest,
     };
-    rest.split(['_', '-']).any(|part| {
-        CREDENTIAL_PARTS
-            .iter()
-            .chain(CREDENTIAL_NAMES)
-            .any(|p| part.eq_ignore_ascii_case(p))
-    })
+    // Each part's start: the first byte, and each byte after `_` or `-`.
+    // A name matches from a start up to the rest's end or a `_` or `-`,
+    // so names holding `_` match too.
+    let r = rest.as_bytes();
+    std::iter::once(0)
+        .chain(
+            (0..r.len())
+                .filter(|&k| matches!(r[k], b'_' | b'-'))
+                .map(|k| k + 1),
+        )
+        .any(|s| {
+            CREDENTIAL_PARTS.iter().chain(CREDENTIAL_NAMES).any(|p| {
+                r[s..]
+                    .get(..p.len())
+                    .is_some_and(|h| h.eq_ignore_ascii_case(p.as_bytes()))
+                    && r.get(s + p.len()).is_none_or(|c| matches!(c, b'_' | b'-'))
+            })
+        })
 }
 
 /// Whether `word` has the shape of a whole key or token: the tag, eight
@@ -9192,8 +9204,9 @@ pass:"S3CRET"#,
     }
 
     /// Generated lines of one family: each credential name and part as one
-    /// part of a longer name, between `_` and `-`, and its value in each of
-    /// ten forms. Where the name is a credential's, its value is hidden.
+    /// part of a longer name, between `_` and `-`, after one of a few
+    /// contexts, and its value in each of ten forms. Where the name is a
+    /// credential's, its value is hidden.
     #[test]
     fn a_credential_value_hides_in_generated_form_11() {
         let alnum = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
@@ -9215,10 +9228,14 @@ pass:"S3CRET"#,
                             .map(|j| char::from(alnum[(k * 31 + j * 7) % alnum.len()]).to_string()),
                     )
                     .collect();
+                if lead == "lsk" || lead == "lsf" {
+                    assert!(tagged_name(&name), "{name:?}");
+                }
                 if !credential(&name) && !tagged_name(&name) {
                     continue;
                 }
-                let line = value_form(k, &name, &value);
+                let context = ["", "a\\n", "a%20", "\\t", "a\\x20", "a&#32;"][k / 16 % 6];
+                let line = value_form(k, &format!("{context}{name}"), &value);
                 let s = scrub_text(&line);
                 assert!(zq_words(&s).is_empty(), "{line:?} -> {s:?}");
             }
