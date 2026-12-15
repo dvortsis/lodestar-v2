@@ -47,7 +47,7 @@ journalctl -u lodestar | grep "setup token"
   (`RestrictAddressFamilies=`), nothing else. Netlink lets Lodestar list the
   host's interfaces for the VPN interface setting and qBittorrent's interface
   list; raw packet sockets stay refused. An older unit without `AF_NETLINK`
-  shows the VPN interface as missing: install this one and run
-  `sudo systemctl daemon-reload`. `test_unit.py` pins the list.
+  shows the VPN interface as missing: install this one, then run
+  `sudo systemctl daemon-reload` and `sudo systemctl restart lodestar`. `test_unit.py` pins the list.
 - **Check the unit:** `systemd-analyze verify lodestar.service` (the binary
   path must exist for the check to pass).

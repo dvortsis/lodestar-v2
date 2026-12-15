@@ -431,7 +431,15 @@ Unraid's built-in WireGuard is a system-wide VPN. It also offers a mode that giv
 Lodestar can limit crawling to one interface on Windows and on Linux 5.7 or later. On other systems, such as macOS, it holds crawling stopped instead.
 
 > [!IMPORTANT]
-> **Lodestar's Linux service can use VPN interface on Linux 5.7 or later.** It needs the service file from the same download. An older `lodestar.service` doesn't let Lodestar read the network interfaces. Lodestar then shows the interface as missing, and crawling stays stopped. To fix that, copy in the new file as in [section 4.5](04-install-on-windows-and-linux.md#45-install-on-linux), step 3. Then run `sudo systemctl daemon-reload` and `sudo systemctl restart lodestar`. Without **VPN interface**, only the VPN's own kill switch keeps crawling on the VPN. Turn that on in the VPN app, or use route A.
+> **Lodestar's Linux service can use VPN interface on Linux 5.7 or later.** It needs the service file from the same download. An older `lodestar.service` doesn't let Lodestar read the network interfaces. Lodestar then shows the interface as missing, and crawling stays stopped. To fix that, run these in the folder of the new download ([section 4.5](04-install-on-windows-and-linux.md#45-install-on-linux)):
+>
+> ```bash
+> sudo install -m 0644 lodestar.service /etc/systemd/system/lodestar.service
+> sudo systemctl daemon-reload
+> sudo systemctl restart lodestar
+> ```
+>
+> If you changed your copy of the service file, put those changes in `sudo systemctl edit lodestar` instead, because the new file replaces it. Without **VPN interface**, only the VPN's own kill switch keeps crawling on the VPN. Turn that on in the VPN app, or use route A.
 
 #### On Windows, check weak-host send and forwarding first (newer than v0.5.1)
 <!-- index: weak-host send; IP forwarding (Windows); Internet Connection Sharing; Get-NetIPInterface -->

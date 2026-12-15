@@ -16,14 +16,25 @@ ALLOWED = frozenset({"AF_INET", "AF_INET6", "AF_UNIX", "AF_NETLINK"})
 KEY = "RestrictAddressFamilies"
 
 
+def continues(line: str) -> bool:
+    """systemd continues a line only on an odd number of trailing backslashes."""
+    return (len(line) - len(line.rstrip("\\"))) % 2 == 1
+
+
 def logical_lines(text: str):
-    """Yields systemd's logical lines: comments dropped, `\\` continuations joined."""
+    """Yields systemd's logical lines, as its config parser reads them.
+
+    Comment lines (`#`, `;`) are dropped, also inside a continuation, and a
+    line ending in an odd number of backslashes joins the next one.
+    """
     buf = ""
     for raw in text.splitlines():
         line = raw.strip()
-        if not buf and (not line or line[0] in "#;"):
+        if line[:1] in ("#", ";"):
             continue
-        if line.endswith("\\"):
+        if not buf and not line:
+            continue
+        if continues(line):
             buf += line[:-1] + " "
             continue
         yield buf + line
@@ -105,6 +116,19 @@ class Parser(unittest.TestCase):
     def test_continuation_is_joined(self):
         got = self.fam(f"{KEY}=AF_INET AF_INET6 \\\n  AF_UNIX AF_NETLINK AF_PACKET")
         self.assertIn("AF_PACKET", got)
+
+    def test_escaped_backslash_does_not_continue(self):
+        # `a\\` ends in an escaped backslash: the next line stands alone.
+        got = self.fam(
+            "Environment=X=a\\\\\n"
+            f"{KEY}=AF_INET AF_INET6 AF_UNIX AF_NETLINK AF_PACKET\n"
+            f"{KEY}=AF_INET AF_INET6 AF_UNIX AF_NETLINK"
+        )
+        self.assertIn("AF_PACKET", got)
+
+    def test_comment_inside_continuation_is_dropped(self):
+        got = self.fam(f"{KEY}=AF_INET AF_INET6 \\\n# AF_PACKET\n  AF_UNIX AF_NETLINK")
+        self.assertEqual(got, ALLOWED)
 
     def test_commented_line_is_ignored(self):
         got = self.fam(f"# {KEY}=AF_PACKET\n; {KEY}=AF_BLUETOOTH\n{KEY}=AF_INET AF_INET6 AF_UNIX AF_NETLINK")
