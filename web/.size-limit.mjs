@@ -551,7 +551,8 @@ const eventNamesComponents = componentIds(
 // new events fit in any chunk. A new component needs a line.
 const eventNamesLimits = {
 	// runner §2.26, X-gluetun-restart-recover: measured 6460 B with the two network-watch events, + 10%.
-	system: '7110 B',
+	// runner §2.26, X-nightly-off-v1: measured 7.14 kB (size:ci) with the update-channel-moved event.
+	system: '7150 B',
 	auth: '1630 B',
 	// runner §2.26, X-vpn-bind: measured 1174 B with the bootstrap-name event, rounded up to 64 B.
 	// runner §2.26, X-vpn-logs: measured 1364 B with the other-interface event, rounded up to 64 B.

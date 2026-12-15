@@ -207,6 +207,8 @@
 	"settings_logging_ev_settings_revision_reset_h": "The settings history was reset to a fresh start.",
 	"settings_logging_ev_settings_log_level_moved_n": "Log level moved",
 	"settings_logging_ev_settings_log_level_moved_h": "An old log level setting was moved to Verbosity.",
+	"settings_logging_ev_settings_update_channel_moved_n": "Channel moved to Beta",
+	"settings_logging_ev_settings_update_channel_moved_h": "Nightly isn't offered in this version, so Lodestar follows Beta.",
 	"settings_logging_ev_settings_intensity_applied_n": "Crawl intensity applied",
 	"settings_logging_ev_settings_intensity_applied_h": "The crawler's intensity setting took effect.",
 	"settings_logging_ev_system_ids_ignored_n": "User and group IDs ignored",

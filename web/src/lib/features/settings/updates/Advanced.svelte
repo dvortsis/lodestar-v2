@@ -41,17 +41,16 @@
 		stale: m.settings_updates_error_stale,
 		busy: m.settings_updates_error_busy
 	};
-	const channels = ['stable', 'beta', 'nightly'] as const;
+	// 1.0 offers Stable and Beta only (owner-decisions §2.113, item 3).
+	const channels = ['stable', 'beta'] as const;
 	type Channel = (typeof channels)[number];
 	const channelText: Record<Channel, [() => string, () => string]> = {
 		stable: [m.settings_updates_adv_channel_stable, m.settings_updates_adv_channel_stable_help],
-		beta: [m.settings_updates_adv_channel_beta, m.settings_updates_adv_channel_beta_help],
-		nightly: [m.settings_updates_adv_channel_nightly, m.settings_updates_adv_channel_nightly_help]
+		beta: [m.settings_updates_adv_channel_beta, m.settings_updates_adv_channel_beta_help]
 	};
 	const channelWarn = {
 		stable: m.settings_updates_adv_switch_stable,
-		beta: m.settings_updates_adv_switch_beta,
-		nightly: m.settings_updates_adv_switch_nightly
+		beta: m.settings_updates_adv_switch_beta
 	};
 
 	/** Puts the radios and toggles back on what the server last said. */
@@ -68,7 +67,7 @@
 	// One question at a time: arrowing through the radios fires a change for each step, and a second
 	// dialog opened over the first could save a channel nobody chose.
 	let asking = false;
-	const rank = { stable: 0, beta: 1, nightly: 2 } as const;
+	const rank = { stable: 0, beta: 1 } as const;
 	async function pickChannel(to: Channel) {
 		if (to === values.channel) return;
 		if (asking) {
@@ -83,12 +82,7 @@
 		const answer = await ask(
 			{
 				title: m.settings_updates_adv_switch_title({ channel: channelText[to][0]() }),
-				body: [
-					warn({ channel: channelText[to][0]() }),
-					// Moving back to Beta from Nightly still says what Beta means.
-					...(to === 'beta' && rank[to] < (rank[from] ?? 0) ? [channelText.beta[1]()] : []),
-					m.settings_updates_adv_switch_when()
-				],
+				body: [warn({ channel: channelText[to][0]() }), m.settings_updates_adv_switch_when()],
 				actions: [
 					{ id: 'cancel', label: m.settings_updates_cancel() },
 					{ id: 'switch', label: m.settings_updates_adv_switch_action(), variant: 'primary' }

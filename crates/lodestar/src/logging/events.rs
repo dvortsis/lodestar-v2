@@ -238,6 +238,17 @@ lodestar_log::catalogue! {
         message: "Moved the saved log level to the logging section",
         fields: {},
     }
+    /// The update channel was set to Nightly, which 1.0 doesn't offer
+    /// (owner-decisions §2.113, item 3), so Lodestar follows Beta: from
+    /// `config.toml` (`file`) or `LODESTAR_UPDATES_CHANNEL` (`env`) at
+    /// each start, or a saved value rewritten once (`db`).
+    UPDATES_CHANNEL_MOVED {
+        id: "settings.update_channel_moved",
+        component: System,
+        level: Warn,
+        message: "The Nightly update channel isn't offered in this version; following Beta",
+        fields: { source: Label },
+    }
     /// A new crawler intensity reached the running DHT node.
     SETTINGS_INTENSITY {
         id: "settings.intensity_applied",

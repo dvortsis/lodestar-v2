@@ -2,6 +2,7 @@
 
 | Version | Date | Change |
 |---|---|---|
+| 3.28 | 2026-12-15T09:30:00Z | Newer than v0.5.1. Appendix B: the update channel is Stable or Beta. An older `nightly` value is followed as Beta, with a notice in the log and on the Updates screen. |
 | 3.27 | 2026-12-15T08:10:00Z | Newer than v0.5.1. Section 3.3, route B: Lodestar's Linux service can use **VPN interface** on Linux 5.7 or later, with the service file from the same download, and how to install it over an older one. The route table lists the Linux service under route B. Appendix B: the **VPN interface** row says the same. |
 | 3.26 | 2026-12-14T22:00:00Z | Newer than v0.5.1. Section 3.1: new part "Open Lodestar by a name": the names Lodestar answers to, when to add one (reverse proxy, dynamic DNS, Tailscale name, Sonarr, Radarr or Prowlarr), how to set it on Unraid, Docker, Windows and Linux, the 421 error, and the original `Host` header behind a proxy. A 421 row in section 6.1 and 7.5, a row in Appendix B and a glossary entry. |
 | 3.25 | 2026-12-12T12:45:00Z | Chapter 2 and the project README: a security notice for v0.5.1. A security release is being prepared; until then, keep the web page (port 8090 by default) on your home network and use a VPN to your home network, such as WireGuard or Tailscale, to reach it from outside. |

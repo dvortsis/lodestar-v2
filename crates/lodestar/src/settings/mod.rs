@@ -1590,6 +1590,9 @@ pub struct Registry {
     send_limits: lodestar_api::settings::SendLimits,
     /// Seals and opens secret fields' saved values.
     sealer: Sealer,
+    /// Where a `nightly` update channel was moved to Beta at this start,
+    /// if the moved value is the one followed (`updates::channel_moved`).
+    channel_moved: Option<crate::config::ChannelMoved>,
 }
 
 /// A checked batch: each patched section (by its index in display order)
@@ -1605,6 +1608,7 @@ impl Registry {
     ) -> Result<Registry, lodestar_store::Error> {
         let mut registry = Registry::empty(store);
         registry.move_log_level()?;
+        let saved_nightly = updates::move_nightly(&mut registry.store.lock().expect("store lock"))?;
         // One line per section, in display order (README.md).
         registry.register::<general::General>(config)?;
         registry.register::<network::Network>(config)?;
@@ -1621,6 +1625,19 @@ impl Registry {
         registry.register::<updates::Updates>(config)?;
         registry.register::<preferences::Preferences>(config)?;
         registry.register::<logging::Logging>(config)?;
+        // One line per moved value: the one followed, and a saved one the
+        // environment shadows.
+        registry.channel_moved = updates::channel_moved(config, saved_nightly, &registry);
+        let shadowed = saved_nightly.then_some(crate::config::ChannelMoved::Db);
+        for source in [
+            registry.channel_moved,
+            shadowed.filter(|s| Some(*s) != registry.channel_moved),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            log_event!(events::UPDATES_CHANNEL_MOVED, source = source.label());
+        }
         Ok(registry)
     }
 
@@ -1657,7 +1674,15 @@ impl Registry {
             write: Mutex::new(()),
             send_limits: lodestar_api::settings::SendLimits::new(),
             sealer: Sealer::default(),
+            channel_moved: None,
         }
+    }
+
+    /// Where a `nightly` update channel was moved to Beta at this start,
+    /// while the moved value is still the one this start follows. The
+    /// update engine shows `channel_moved` on the Updates screen from it.
+    pub fn channel_moved(&self) -> Option<crate::config::ChannelMoved> {
+        self.channel_moved
     }
 
     fn register<T: Section>(&mut self, config: &Config) -> Result<(), lodestar_store::Error> {

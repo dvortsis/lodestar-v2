@@ -262,7 +262,10 @@ pub struct UpdatesStatus {
     pub rollback: RollbackInfo,
     /// `revoked_key`, `clock_behind`, `clock_ahead`, `trust_damaged`,
     /// `pending_unwritable`, `bad_overlay`, `rolled_back`,
-    /// `manifest_lapsed`, `channel_unavailable`, `check_not_saved` (the
+    /// `manifest_lapsed`, `channel_unavailable`, `channel_moved` (the
+    /// channel was set to Nightly, which this version doesn't offer, so
+    /// Lodestar follows Beta; shown while Beta is followed, until the next
+    /// start), `check_not_saved` (the
     /// last check's times couldn't be saved and won't survive a
     /// restart), `updater_unreadable` (the saved update state couldn't be
     /// read, so automatic updates are held; pausing or resuming saves a

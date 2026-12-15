@@ -93,6 +93,7 @@ export const NOTICE_ORDER = [
 	'install_refused_owners',
 	'manifest_lapsed',
 	'channel_unavailable',
+	'channel_moved',
 	'rollback_unavailable'
 ] as const;
 export type NoticeCode = (typeof NOTICE_ORDER)[number];

@@ -11,6 +11,12 @@
 //! Role rules: Stable and Beta manifests need the current release key,
 //! Nightly the current nightly key, freshness statements the current
 //! freshness key.
+//!
+//! Only offered channels ([`Channel::OFFERED`]) pass the public entry
+//! points: 1.0 refuses Nightly before any key or chain lookup, and an
+//! overlay is never matched against a nightly key. The nightly role and
+//! its chain rules stay for 1.1; the tests reach them through
+//! `check_any` and `overlay_any`.
 
 use semver::Version;
 
@@ -98,7 +104,25 @@ pub struct Overlay {
 }
 
 /// Verifies a fetched envelope for `channel` at `now` (Unix seconds).
+/// A channel this release doesn't offer is refused first, with
+/// [`Error::ChannelNotOffered`]: nothing is parsed and no key is looked up.
 pub fn check(
+    envelope: &[u8],
+    channel: Channel,
+    now: u64,
+    embedded: &Embedded,
+    state: &TrustState,
+) -> Result<Checked, Error> {
+    if !channel.offered() {
+        // For 1.1: Nightly passes again once its key exists.
+        return Err(Error::ChannelNotOffered);
+    }
+    check_any(envelope, channel, now, embedded, state)
+}
+
+/// [`check`] for any channel, Nightly included. Not reachable from
+/// outside the crate; the tests keep the nightly chain rules covered.
+pub(crate) fn check_any(
     envelope: &[u8],
     channel: Channel,
     now: u64,
@@ -325,7 +349,57 @@ fn find<'a>(releases: &'a [Release], version: &Version) -> Result<&'a Release, E
 /// signature, then the binary's SHA-256 and size for `target`. No clock,
 /// no expiry, no high-water mark. A key the embedded statements revoke is
 /// refused; one revoked only by a later statement starts, with a notice.
+///
+/// Only a manifest of an offered channel, signed by a key of an offered
+/// channel's role, is accepted: a nightly overlay is refused.
 pub fn overlay(
+    manifest: &[u8],
+    minisig: &str,
+    binary_sha256: Sha256,
+    binary_len: u64,
+    version: &Version,
+    target: Target,
+    embedded: &Embedded,
+) -> Result<Overlay, Error> {
+    // For 1.1: Nightly passes again once its key exists.
+    overlay_in(
+        true,
+        manifest,
+        minisig,
+        binary_sha256,
+        binary_len,
+        version,
+        target,
+        embedded,
+    )
+}
+
+/// [`overlay`] for any channel, Nightly included (the tests only).
+#[cfg(test)]
+pub(crate) fn overlay_any(
+    manifest: &[u8],
+    minisig: &str,
+    binary_sha256: Sha256,
+    binary_len: u64,
+    version: &Version,
+    target: Target,
+    embedded: &Embedded,
+) -> Result<Overlay, Error> {
+    overlay_in(
+        false,
+        manifest,
+        minisig,
+        binary_sha256,
+        binary_len,
+        version,
+        target,
+        embedded,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn overlay_in(
+    offered_only: bool,
     manifest: &[u8],
     minisig: &str,
     binary_sha256: Sha256,
@@ -342,10 +416,16 @@ pub fn overlay(
     let mut chain = floor.clone();
     // The signer is any key that has signed manifests, current or not;
     // revocation is judged below.
+    // With `offered_only`, a key whose role signs no offered channel
+    // (the nightly key in 1.0) is never even tried.
+    let roles = Role::ALL
+        .into_iter()
+        .filter(|r| r.channels().iter().any(|c| !offered_only || c.offered()));
+    let roles: Vec<Role> = roles.collect();
     let signing = |chain: &Chain| {
-        [Role::Release, Role::Nightly]
-            .into_iter()
-            .flat_map(|r| chain.keys(r))
+        roles
+            .iter()
+            .flat_map(|&r| chain.keys(r))
             .find(|k| k.number() == sig.key_number())
     };
     let signer = match signing(&chain) {
@@ -357,6 +437,9 @@ pub fn overlay(
     };
     signer.verify(manifest, &sig)?;
     let parsed = ManifestBody::parse(manifest)?;
+    if offered_only && !parsed.channel.offered() {
+        return Err(Error::ChannelNotOffered);
+    }
     chain.extend(&parsed.statements, None)?;
     if chain.role_of(&signer) != Some(parsed.channel.role()) {
         return Err(Error::UnknownKey);

@@ -396,6 +396,8 @@ fn a_stale_check_with_a_rotation_cannot_lower_other_marks() {
 /// key recorded survives in the one without it.
 #[test]
 fn trust_json_loads_across_different_generation_zero_keys() {
+    // Nightly isn't offered in 1.0; its chain rules are kept for 1.1.
+    use crate::verify::check_any;
     let t = trust();
     let with = t.embedded(vec![]);
     let without = crate::Embedded {
@@ -408,7 +410,7 @@ fn trust_json_loads_across_different_generation_zero_keys() {
         with_statements(m, std::slice::from_ref(&rot))
     });
     let env = envelope(&m, None);
-    let a = check(
+    let a = check_any(
         &env,
         Channel::Nightly,
         T + 20,
@@ -417,7 +419,7 @@ fn trust_json_loads_across_different_generation_zero_keys() {
     )
     .unwrap()
     .next;
-    let b = check(
+    let b = check_any(
         &env,
         Channel::Nightly,
         T + 20,
@@ -432,19 +434,19 @@ fn trust_json_loads_across_different_generation_zero_keys() {
     let b_in_a = TrustState::load(&b.to_bytes().unwrap(), &with).unwrap();
     assert!(a_in_b.revokes(&t.nightly.public()));
     // The older build checks again and keeps the newer one's revocation.
-    let again = check(&env, Channel::Nightly, T + 30, &without, &a_in_b)
+    let again = check_any(&env, Channel::Nightly, T + 30, &without, &a_in_b)
         .unwrap()
         .next;
     assert!(TrustState::merge(&a_in_b, again).revokes(&t.nightly.public()));
     // The newer build reading the older file derives its own revocation.
-    let again = check(&env, Channel::Nightly, T + 30, &with, &b_in_a)
+    let again = check_any(&env, Channel::Nightly, T + 30, &with, &b_in_a)
         .unwrap()
         .next;
     assert!(again.revokes(&t.nightly.public()));
     // The old nightly key stays refused in the build that knew it.
     let old = signed_manifest(&t.nightly, Channel::Nightly, T + 100, "0.5.4");
     assert_eq!(
-        check(
+        check_any(
             &envelope(&old, None),
             Channel::Nightly,
             T + 200,

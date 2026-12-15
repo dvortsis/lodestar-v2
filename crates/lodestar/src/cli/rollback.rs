@@ -257,7 +257,6 @@ fn windows_update_rollback(config: &Config, yes: bool) -> Outcome {
     let channel = match config.updates.channel {
         UpdateChannel::Stable => Channel::Stable,
         UpdateChannel::Beta => Channel::Beta,
-        UpdateChannel::Nightly => Channel::Nightly,
     };
     let stdin = std::io::stdin();
     let asked = crate::update::windows::check::rollback_offline(
