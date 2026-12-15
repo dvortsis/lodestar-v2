@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-15T18:38:42Z",
+  "updated_at": "2026-12-15T18:45:48Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-15T18:38:42Z",
+    "updated": "2026-12-15T18:45:48Z",
     "items": [
       {
         "slot": 1,
@@ -11960,11 +11960,11 @@
       },
       {
         "slot": 4,
-        "slice": "X-search-key-cursor",
+        "slice": "X-torznab-key-view",
         "role": "build",
         "agent": "session_01MMjhn8WctC3JsFDWGXhJKs",
-        "doing": "PR in CI after review fixes",
-        "since": "2026-12-15T15:22:34Z"
+        "doing": "step 0: reading the current API key view",
+        "since": "2026-12-15T18:45:48Z"
       }
     ]
   },
