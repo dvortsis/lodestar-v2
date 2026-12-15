@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use super::{Auto, Danger, Field, Section};
-use crate::config::{Config, SecurityFixes, UpdateChannel, UpdateLevel, UpdateMode};
+use crate::config::{ChannelMoved, Config, SecurityFixes, UpdateChannel, UpdateLevel, UpdateMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
@@ -43,22 +43,53 @@ pub enum Security {
     Off,
 }
 
+// The update channel: Stable or Beta. 1.0 offers no Nightly
+// (`docs/owner-decisions.md` §2.113, item 3), so a patch, preview or
+// import naming it is refused with a message that says so. A value an
+// earlier build saved is rewritten to `beta` at start (`move_nightly`),
+// and `config.toml` or the environment's `nightly` reads as Beta
+// (`config::UpdateChannel`). Undocumented, so the schema stays inline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "lowercase", try_from = "ChannelWord")]
 pub enum Channel {
+    Stable,
+    Beta,
+}
+
+/// What a patch may say: the offered channels, and `nightly` only to be
+/// refused by name.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ChannelWord {
     Stable,
     Beta,
     Nightly,
 }
 
+/// The refusal of `nightly`, as a save, preview or import reports it.
+pub(crate) const NIGHTLY_NOT_OFFERED: &str =
+    "Nightly isn't offered in this version: choose stable or beta";
+
+impl TryFrom<ChannelWord> for Channel {
+    type Error = &'static str;
+    fn try_from(w: ChannelWord) -> Result<Self, Self::Error> {
+        match w {
+            ChannelWord::Stable => Ok(Channel::Stable),
+            ChannelWord::Beta => Ok(Channel::Beta),
+            // For 1.1: Nightly returns with its signing key.
+            ChannelWord::Nightly => Err(NIGHTLY_NOT_OFFERED),
+        }
+    }
+}
+
 impl Channel {
-    /// The update crate's channel (the engine's, Unix only).
+    /// The update crate's channel (the engine's, Unix only). Never
+    /// Nightly: no value of this type names it.
     #[cfg_attr(not(unix), allow(dead_code))]
     pub fn update(self) -> lodestar_update::Channel {
         match self {
             Channel::Stable => lodestar_update::Channel::Stable,
             Channel::Beta => lodestar_update::Channel::Beta,
-            Channel::Nightly => lodestar_update::Channel::Nightly,
         }
     }
 }
@@ -188,7 +219,6 @@ impl Section for Updates {
             channel: match u.channel {
                 UpdateChannel::Stable => Channel::Stable,
                 UpdateChannel::Beta => Channel::Beta,
-                UpdateChannel::Nightly => Channel::Nightly,
             },
             wait_days: u.wait_days,
             window: u.window.clone(),
@@ -228,8 +258,10 @@ impl Section for Updates {
                 u.channel = match self.channel {
                     Channel::Stable => UpdateChannel::Stable,
                     Channel::Beta => UpdateChannel::Beta,
-                    Channel::Nightly => UpdateChannel::Nightly,
-                }
+                };
+                // A saved channel is the one followed: whatever the file
+                // said, nothing was moved from it.
+                u.channel_moved = None;
             }
             "wait_days" => u.wait_days = self.wait_days,
             "window" => u.window = self.window.clone(),
@@ -254,6 +286,71 @@ impl Updates {
             "mode" if self.mode == Mode::Image => image_ok(kind),
             _ => Ok(()),
         }
+    }
+}
+
+/// The Updates screen's notice that the channel was moved from Nightly
+/// to Beta at this start: shown while `moved` and the channel is still
+/// Beta (choosing Stable ends it; so does the next start once nothing
+/// says `nightly`).
+pub fn moved_notice(moved: bool, channel: Channel) -> Option<&'static str> {
+    (moved && channel == Channel::Beta).then_some("channel_moved")
+}
+
+/// Rewrites a `nightly` channel an earlier build saved in the app to
+/// `beta`, with the section's revision, in one transaction, before the
+/// sections load (`docs/owner-decisions.md` §2.113, item 3). Rewritten
+/// rather than read as Beta each time, so the stale value can't come back
+/// to life in a later version that offers Nightly again. Returns whether
+/// it did.
+pub(super) fn move_nightly(
+    store: &mut lodestar_store::Store,
+) -> Result<bool, lodestar_store::Error> {
+    let field = super::key(Updates::SECTION, "channel");
+    let Some(text) = store.setting_text(&field)? else {
+        return Ok(false);
+    };
+    if serde_json::from_str::<String>(&text).ok().as_deref() != Some("nightly") {
+        return Ok(false);
+    }
+    let rev_key = super::revision_key(Updates::SECTION);
+    let revision = store
+        .setting_text(&rev_key)?
+        .and_then(|t| t.parse::<u64>().ok())
+        .unwrap_or(0)
+        + 1;
+    let revision = revision.to_string();
+    store.update_settings_text(
+        &[
+            (field.as_str(), "\"beta\""),
+            (rev_key.as_str(), revision.as_str()),
+        ],
+        &[],
+    )?;
+    Ok(true)
+}
+
+/// Where the channel this start follows was moved from Nightly to Beta,
+/// if it was: the environment's or the file's `nightly`
+/// ([`Config`]'s `updates.channel_moved`), or a saved one `move_nightly`
+/// rewrote. A value that shadows the moved one (a saved channel over the
+/// file's, the environment's over a saved one) means nothing moved.
+pub(super) fn channel_moved(
+    config: &Config,
+    saved_nightly: bool,
+    registry: &super::Registry,
+) -> Option<ChannelMoved> {
+    use lodestar_api::settings::SettingSource;
+    let source = registry
+        .find(Updates::SECTION)?
+        .values()
+        .fields
+        .get("channel")?
+        .source;
+    match source {
+        SettingSource::Env | SettingSource::File => config.updates.channel_moved,
+        SettingSource::Db => saved_nightly.then_some(ChannelMoved::Db),
+        SettingSource::Default => None,
     }
 }
 
@@ -342,7 +439,7 @@ mod tests {
         use tokio::sync::watch;
 
         use super::super::{Mode, Updates};
-        use crate::config::Config;
+        use crate::config::{ChannelMoved, Config};
         use crate::settings::Registry;
 
         fn registry(dir: &Path, env: &'static [(&'static str, &'static str)]) -> Registry {
@@ -361,6 +458,214 @@ mod tests {
 
         fn patch(v: Value) -> SettingsPatch {
             SettingsPatch(v.as_object().unwrap().clone())
+        }
+
+        /// [`registry`] over a store holding `saved` rows (key, JSON
+        /// text) and a `config.toml` of `file`, if given.
+        fn registry_over(
+            dir: &Path,
+            env: &'static [(&'static str, &'static str)],
+            file: Option<&str>,
+            saved: &[(&str, &str)],
+        ) -> Registry {
+            if let Some(text) = file {
+                std::fs::write(dir.join("config.toml"), text).unwrap();
+            }
+            let mut store = Store::open(dir.join("t.db"), StoreConfig::default()).unwrap();
+            store.update_settings_text(saved, &[]).unwrap();
+            drop(store);
+            registry(dir, env)
+        }
+
+        fn channel(r: &Registry) -> (Value, SettingSource) {
+            let f = &r.section("updates").unwrap().fields["channel"];
+            (f.value.clone(), f.source)
+        }
+
+        /// 1.0 offers no Nightly (owner-decisions §2.113, item 3): a save,
+        /// a preview and an import of it are refused by name, and nothing
+        /// is saved.
+        #[test]
+        fn nightly_is_refused_from_the_api() {
+            use lodestar_api::settings::{SettingsBatch, SettingsImport};
+            let dir = tempfile::tempdir().unwrap();
+            let r = registry(dir.path(), &[]);
+            let refused = |e: &SettingsError| {
+                matches!(e, SettingsError::Invalid { field, message }
+                    if field == "channel" && message.contains(super::super::NIGHTLY_NOT_OFFERED))
+            };
+            let e = r
+                .patch("updates", patch(json!({ "channel": "nightly" })))
+                .unwrap_err();
+            assert!(refused(&e), "{e:?}");
+            let batch = SettingsBatch(
+                [(
+                    "updates".to_string(),
+                    patch(json!({ "channel": "nightly" })),
+                )]
+                .into(),
+            );
+            let e = r.preview(batch).unwrap_err();
+            assert!(refused(&e.error), "{:?}", e.error);
+            for dry_run in [true, false] {
+                let import = SettingsImport {
+                    toml: "[updates]\nchannel = \"nightly\"\n".into(),
+                    ..SettingsImport::default()
+                };
+                let e = r.import(import, dry_run).unwrap_err();
+                assert!(refused(&e.error), "{:?}", e.error);
+            }
+            assert_eq!(channel(&r), (json!("stable"), SettingSource::Default));
+            assert_eq!(r.channel_moved(), None);
+            // Stable and Beta still save.
+            for ok in ["beta", "stable"] {
+                r.patch("updates", patch(json!({ "channel": ok }))).unwrap();
+                assert_eq!(channel(&r).0, json!(ok));
+            }
+        }
+
+        /// A saved `nightly` is rewritten to `beta` once, with the
+        /// section's revision; the next start finds nothing to move.
+        #[test]
+        fn a_saved_nightly_is_rewritten_to_beta() {
+            let dir = tempfile::tempdir().unwrap();
+            let r = registry_over(
+                dir.path(),
+                &[],
+                None,
+                &[
+                    ("settings.updates.channel", "\"nightly\""),
+                    ("settings.updates#revision", "4"),
+                ],
+            );
+            assert_eq!(channel(&r), (json!("beta"), SettingSource::Db));
+            assert_eq!(r.section("updates").unwrap().revision, 5);
+            assert_eq!(r.channel_moved(), Some(ChannelMoved::Db));
+            drop(r);
+            let store = Store::open(dir.path().join("t.db"), StoreConfig::default()).unwrap();
+            assert_eq!(
+                store
+                    .setting_text("settings.updates.channel")
+                    .unwrap()
+                    .as_deref(),
+                Some("\"beta\"")
+            );
+            drop(store);
+            let again = registry(dir.path(), &[]);
+            assert_eq!(channel(&again), (json!("beta"), SettingSource::Db));
+            assert_eq!(again.section("updates").unwrap().revision, 5);
+            assert_eq!(again.channel_moved(), None);
+        }
+
+        /// `nightly` in the file or the environment reads as Beta at each
+        /// start; a value that shadows it means nothing moved.
+        #[test]
+        fn a_nightly_file_or_environment_follows_beta() {
+            const FILE: &str = "[updates]\nchannel = \"nightly\"\n";
+            let dir = tempfile::tempdir().unwrap();
+            let r = registry_over(dir.path(), &[], Some(FILE), &[]);
+            assert_eq!(channel(&r), (json!("beta"), SettingSource::File));
+            assert_eq!(r.channel_moved(), Some(ChannelMoved::File));
+
+            let dir = tempfile::tempdir().unwrap();
+            let r = registry(dir.path(), &[("LODESTAR_UPDATES_CHANNEL", "nightly")]);
+            assert_eq!(channel(&r), (json!("beta"), SettingSource::Env));
+            assert_eq!(r.channel_moved(), Some(ChannelMoved::Env));
+            // The environment's value is followed; a saved nightly under it
+            // is still rewritten.
+            let dir = tempfile::tempdir().unwrap();
+            let r = registry_over(
+                dir.path(),
+                &[("LODESTAR_UPDATES_CHANNEL", "stable")],
+                None,
+                &[("settings.updates.channel", "\"nightly\"")],
+            );
+            assert_eq!(channel(&r), (json!("stable"), SettingSource::Env));
+            assert_eq!(r.channel_moved(), None);
+            let store = Store::open(dir.path().join("t.db"), StoreConfig::default()).unwrap();
+            assert_eq!(
+                store
+                    .setting_text("settings.updates.channel")
+                    .unwrap()
+                    .as_deref(),
+                Some("\"beta\"")
+            );
+
+            // A channel saved in the app shadows the file's nightly.
+            let dir = tempfile::tempdir().unwrap();
+            let r = registry_over(
+                dir.path(),
+                &[],
+                Some(FILE),
+                &[("settings.updates.channel", "\"stable\"")],
+            );
+            assert_eq!(channel(&r), (json!("stable"), SettingSource::Db));
+            assert_eq!(r.channel_moved(), None);
+            // What the services start with follows Beta, never Nightly.
+            let dir = tempfile::tempdir().unwrap();
+            let r = registry_over(dir.path(), &[], Some(FILE), &[]);
+            let config = Config::load(None, |k: &str| {
+                (k == "LODESTAR_DATA_DIR").then(|| dir.path().display().to_string())
+            })
+            .unwrap();
+            let effective = r.effective_config(&config);
+            assert_eq!(
+                effective.updates.channel,
+                crate::config::UpdateChannel::Beta
+            );
+            assert_eq!(r.get::<Updates>().channel, super::super::Channel::Beta);
+        }
+
+        /// One warn line per start says the channel moved, and where.
+        #[test]
+        fn a_moved_channel_is_logged_once() {
+            #[derive(Clone, Default)]
+            struct Buf(Arc<Mutex<Vec<u8>>>);
+            impl std::io::Write for Buf {
+                fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                    self.0.lock().unwrap().extend_from_slice(b);
+                    Ok(b.len())
+                }
+                fn flush(&mut self) -> std::io::Result<()> {
+                    Ok(())
+                }
+            }
+            let logged = |env: &'static [(&'static str, &'static str)], file: Option<&str>| {
+                let buf = Buf::default();
+                let writer = buf.clone();
+                let subscriber = tracing_subscriber::fmt()
+                    .with_ansi(false)
+                    .with_max_level(tracing::Level::TRACE)
+                    .with_writer(move || writer.clone())
+                    .finish();
+                let dir = tempfile::tempdir().unwrap();
+                tracing::subscriber::with_default(subscriber, || {
+                    registry_over(dir.path(), env, file, &[]);
+                });
+                let text = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+                text.lines()
+                    .filter(|l| l.contains("settings.update_channel_moved"))
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            };
+            let file = logged(&[], Some("[updates]\nchannel = \"nightly\"\n"));
+            assert_eq!(file.len(), 1, "{file:?}");
+            assert!(
+                file[0].contains("WARN") && file[0].contains("file"),
+                "{file:?}"
+            );
+            let env = logged(&[("LODESTAR_UPDATES_CHANNEL", "nightly")], None);
+            assert_eq!(env.len(), 1, "{env:?}");
+            assert!(env[0].contains("env"), "{env:?}");
+            assert!(logged(&[("LODESTAR_UPDATES_CHANNEL", "beta")], None).is_empty());
+        }
+
+        #[test]
+        fn the_moved_notice_shows_only_while_beta_is_followed() {
+            use super::super::{Channel, moved_notice};
+            assert_eq!(moved_notice(true, Channel::Beta), Some("channel_moved"));
+            assert_eq!(moved_notice(true, Channel::Stable), None);
+            assert_eq!(moved_notice(false, Channel::Beta), None);
         }
 
         #[test]

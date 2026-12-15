@@ -269,6 +269,9 @@ pub struct Context {
     pub db: PathBuf,
     /// A development build: it has no release version to update from.
     pub dev: bool,
+    /// The channel was moved from Nightly to Beta at this start
+    /// (`settings::Registry::channel_moved`): `channel_moved` shows.
+    pub channel_moved: bool,
 }
 
 /// Verifies a staged version as the supervisor will.
@@ -981,9 +984,10 @@ impl Engine {
         }
         let keys = (self.inner.keys)().ok();
         let role = settings.channel.update().role();
+        // Only the release key signs an offered channel's manifests: 1.0
+        // never looks at the nightly key (owner-decisions §2.113, item 3).
         let has_key = keys.is_some_and(|k| match role {
             lodestar_update::Role::Release => k.release.is_some(),
-            lodestar_update::Role::Nightly => k.nightly.is_some(),
             _ => false,
         });
         if !has_key {
@@ -1081,6 +1085,10 @@ impl Engine {
         });
         let mut notices: Vec<String> = ctx.notices.clone();
         notices.extend(found.notices.iter().cloned());
+        if let Some(n) = crate::settings::updates::moved_notice(ctx.channel_moved, settings.channel)
+        {
+            notices.push(n.into());
+        }
         let revoked = self.running_revoked(&found);
         if revoked {
             notices.push("revoked_key".into());
@@ -2079,6 +2087,7 @@ mod tests {
             repository: "https://github.com/dvortsis/lodestar-v2".into(),
             db: dir.path().join("lodestar.db"),
             dev: false,
+            channel_moved: false,
         };
         edit(&mut ctx);
         let engine = Engine::with(
@@ -2282,6 +2291,49 @@ mod tests {
         let s = e.engine.status();
         assert!(s.releases.is_empty(), "{:?}", s.releases);
         assert!(!e.states().contains(&UpdatesState::Available));
+    }
+
+    /// A channel moved from Nightly to Beta at start (owner-decisions
+    /// §2.113, item 3) shows `channel_moved` while Beta is followed, and
+    /// the check asks for the Beta manifest, never a nightly one.
+    #[tokio::test]
+    async fn a_channel_moved_from_nightly_shows_and_checks_beta() {
+        use crate::settings::updates::Channel as Setting;
+        let e = env_edit(Mode::Notify, None, true, |c| c.channel_moved = true);
+        e.settings.send_modify(|s| s.channel = Setting::Beta);
+        let _ = e.engine.run_check().await;
+        assert!(
+            e.engine
+                .status()
+                .notices
+                .iter()
+                .any(|n| n == "channel_moved"),
+            "{:?}",
+            e.engine.status().notices
+        );
+        let asked = e.fake.asked.lock().unwrap().clone();
+        assert!(!asked.is_empty(), "no check was made");
+        assert!(asked.iter().all(|u| u.ends_with("/beta.json")), "{asked:?}");
+        // Choosing Stable ends the notice.
+        e.settings.send_modify(|s| s.channel = Setting::Stable);
+        assert!(
+            !e.engine
+                .status()
+                .notices
+                .iter()
+                .any(|n| n == "channel_moved")
+        );
+        // Nothing moved: no notice on Beta either.
+        let plain = env(Mode::Notify);
+        plain.settings.send_modify(|s| s.channel = Setting::Beta);
+        assert!(
+            !plain
+                .engine
+                .status()
+                .notices
+                .iter()
+                .any(|n| n == "channel_moved")
+        );
     }
 
     /// A manifest past its expiry (no freshness) still shows what's out,

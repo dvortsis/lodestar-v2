@@ -88,6 +88,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_settings_log_level_moved_n,
 		m.settings_logging_ev_settings_log_level_moved_h
 	],
+	'settings.update_channel_moved': [
+		m.settings_logging_ev_settings_update_channel_moved_n,
+		m.settings_logging_ev_settings_update_channel_moved_h
+	],
 	'system.ids_ignored': [
 		m.settings_logging_ev_system_ids_ignored_n,
 		m.settings_logging_ev_system_ids_ignored_h

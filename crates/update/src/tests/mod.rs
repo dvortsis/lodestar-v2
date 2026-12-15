@@ -2,6 +2,7 @@
 //! and property tests.
 
 mod keys;
+mod offered;
 mod props;
 mod vectors;
 

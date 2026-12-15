@@ -419,6 +419,9 @@ pub struct Context {
     /// This build's channel (`LODESTAR_BUILD_CHANNEL`): its build time
     /// counts only on the channels that list it (`floor_for_build`).
     pub build_channel: String,
+    /// The channel was moved from Nightly to Beta at this start
+    /// (`settings::Registry::channel_moved`): `channel_moved` shows.
+    pub channel_moved: bool,
 }
 
 /// The request waiting for the update helper, if one is there and
@@ -1669,6 +1672,10 @@ impl Notifier {
         let installing = lock(&self.inner.installing).clone();
         let found = lock(&self.inner.found);
         let mut notices = found.notices.clone();
+        if let Some(n) = crate::settings::updates::moved_notice(ctx.channel_moved, settings.channel)
+        {
+            notices.push(n.into());
+        }
         if found.trust_damaged {
             notices.push(Notice::TrustDamaged.code().to_string());
         }
@@ -2871,6 +2878,8 @@ mod tests {
         /// The test keys' build time, and this build's channel.
         built: u64,
         build_channel: &'static str,
+        /// The channel was moved from Nightly to Beta at this start.
+        channel_moved: bool,
         /// The clock (NOW unless a test moves it).
         now: Arc<std::sync::atomic::AtomicI64>,
         /// When set, every download waits for a permit once it's opened.
@@ -2942,6 +2951,7 @@ mod tests {
                 start_fails: Arc::default(),
                 built: 0,
                 build_channel: "dev",
+                channel_moved: false,
                 n: None,
             };
             e.n = Some(e.open(kind));
@@ -2974,6 +2984,7 @@ mod tests {
                     target: WIN,
                     checked_data: true,
                     build_channel: self.build_channel.into(),
+                    channel_moved: self.channel_moved,
                     db: self
                         .data
                         .clone()

@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! cargo run -p lodestar-update --example verify_envelope -- \
-//!     <envelope> <stable|beta|nightly> <channel-key.pub> <recovery.pub> <now>
+//!     <envelope> <stable|beta> <channel-key.pub> <recovery.pub> <now>
 //! ```
 
 use std::process::ExitCode;
