@@ -105,9 +105,102 @@ fn more_part(name: &str) -> bool {
             .any(|p| find_ci_bytes(name.as_bytes(), p.as_bytes()).is_some())
 }
 
+thread_local! {
+    /// Whether the pass that reads a tagged word as a name too is under way.
+    static TAGGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `f`, with a tagged word read as a credential's name too where
+/// [`tagged_name`] says it is one.
+fn with_tagged_names<R>(f: impl FnOnce() -> R) -> R {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TAGGED.with(|m| m.set(self.0));
+        }
+    }
+    let _reset = Reset(TAGGED.with(|m| m.replace(true)));
+    f()
+}
+
+/// Whether the pass of [`with_tagged_names`] is under way and `word` is a
+/// name in it.
+fn tagged_pass_name(word: &str) -> bool {
+    TAGGED.with(|m| m.get()) && tagged_name(word)
+}
+
+/// Whether `text` holds a key's or a token's tag that starts a name by
+/// [`tagged_name`], or runs on into a character the levels may read
+/// through.
+fn has_tagged_name(text: &str) -> bool {
+    let b = text.as_bytes();
+    let mut from = 0;
+    while let Some(k) = b[from..]
+        .windows(4)
+        .position(|w| w == b"lsk_" || w == b"lsf_")
+    {
+        let at = from + k;
+        let end = (at..b.len()).find(|&j| !name_char(b[j])).unwrap_or(b.len());
+        let runs_on = b
+            .get(end)
+            .is_some_and(|&c| matches!(c, b'%' | b'&' | b'\\') || !(0x20..0x7f).contains(&c));
+        if runs_on || tagged_name(&text[at..end]) {
+            return true;
+        }
+        from = end.max(at + 1);
+    }
+    false
+}
+
+/// Whether `word`, a word that starts with a key's or a token's tag, also
+/// reads as a credential's name: a part of it after the tag, between `_`
+/// and `-`, is one of [`CREDENTIAL_NAMES`] or [`CREDENTIAL_PARTS`], in any
+/// case. A word shaped like a whole key or token reads only its public
+/// part, so its random part never makes it a name.
+fn tagged_name(word: &str) -> bool {
+    if !(word.starts_with("lsk_") || word.starts_with("lsf_")) {
+        return false;
+    }
+    let rest = &word[4..];
+    let rest = match minted_shape(word) {
+        true => &rest[..8],
+        false => rest,
+    };
+    // Each part's start: the first byte, and each byte after `_` or `-`.
+    // A name matches from a start up to the rest's end or a `_` or `-`,
+    // so names holding `_` match too.
+    let r = rest.as_bytes();
+    std::iter::once(0)
+        .chain(
+            (0..r.len())
+                .filter(|&k| matches!(r[k], b'_' | b'-'))
+                .map(|k| k + 1),
+        )
+        .any(|s| {
+            CREDENTIAL_PARTS.iter().chain(CREDENTIAL_NAMES).any(|p| {
+                r[s..]
+                    .get(..p.len())
+                    .is_some_and(|h| h.eq_ignore_ascii_case(p.as_bytes()))
+                    && r.get(s + p.len()).is_none_or(|c| matches!(c, b'_' | b'-'))
+            })
+        })
+}
+
+/// Whether `word` has the shape of a whole key or token: the tag, eight
+/// letters or digits, `_`, and 43 characters of base64url.
+fn minted_shape(word: &str) -> bool {
+    let b = word.as_bytes();
+    b.len() == 56
+        && b[4..12].iter().all(u8::is_ascii_alphanumeric)
+        && b[12] == b'_'
+        && b[13..]
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
 fn credential(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    CREDENTIAL_NAMES.contains(&lower.as_str()) || credential_part(&lower)
+    CREDENTIAL_NAMES.contains(&lower.as_str()) || credential_part(&lower) || tagged_pass_name(name)
 }
 
 /// A path segment that looks like a passkey or an info hash: 16 or more
@@ -850,7 +943,7 @@ fn redact_secrets(text: &str) -> String {
         let name_end = (i..b.len()).find(|&j| !name_char(b[j])).unwrap_or(b.len());
         if b[i..].starts_with(b"lsk_") || b[i..].starts_with(b"lsf_") {
             cuts.push((i, name_end));
-            if !more_part(&text[i..name_end]) {
+            if !more_part(&text[i..name_end]) && !tagged_pass_name(&text[i..name_end]) {
                 i = name_end;
                 continue;
             }
@@ -1016,6 +1109,10 @@ pub fn scrub_text(text: &str) -> String {
             .any(|p| find_ci_bytes(text.as_bytes(), p.as_bytes()).is_some())
     {
         out = only_more(&out, &with_more_parts(levels));
+    }
+    // A further reading, merged the same way.
+    if !plain && has_tagged_name(text) {
+        out = only_more(&out, &with_tagged_names(levels));
     }
     match named::cut(text) {
         Some(cut) => only_more(&out, &cut),
@@ -1387,7 +1484,9 @@ mod wide {
 
     fn credential(name: &str) -> bool {
         let lower = name.to_ascii_lowercase();
-        CREDENTIAL_NAMES.contains(&lower.as_str()) || super::credential_part(&lower)
+        CREDENTIAL_NAMES.contains(&lower.as_str())
+            || super::credential_part(&lower)
+            || super::tagged_pass_name(name)
     }
 
     /// A path segment that looks like a passkey or an info hash: 16 or more
@@ -4605,7 +4704,9 @@ mod wide {
             }
             if b[i..].starts_with(b"lsk_") || b[i..].starts_with(b"lsf_") {
                 cut(i, name_end);
-                if !super::more_part(&text[i..name_end]) {
+                if !super::more_part(&text[i..name_end])
+                    && !super::tagged_pass_name(&text[i..name_end])
+                {
                     i = name_end;
                     continue;
                 }
@@ -9070,6 +9171,181 @@ pass:"S3CRET"#,
                     8 => format!("x \"{name} \": \"{value}\""),
                     _ => format!("x {name}\"\": {value}"),
                 };
+                let s = scrub_text(&line);
+                assert!(zq_words(&s).is_empty(), "{line:?} -> {s:?}");
+            }
+        }
+    }
+
+    /// Every three-letter word, in order.
+    fn leads() -> impl Iterator<Item = String> {
+        (0..26 * 26 * 26).map(|n: usize| {
+            [n / 676, n / 26 % 26, n % 26]
+                .iter()
+                .map(|&c| char::from(b'a' + c as u8))
+                .collect()
+        })
+    }
+
+    /// The value forms of [`a_credential_value_hides_in_generated_form_10`].
+    fn value_form(form: usize, name: &str, value: &str) -> String {
+        match form % 10 {
+            0 => format!("x {name}={value} ok"),
+            1 => format!("{{\"{name}\":\"{value}\"}}"),
+            2 => format!("{name}={value}; next"),
+            3 => format!("x {name}: {value}"),
+            4 => format!("x {name} = '{value}' ok"),
+            5 => format!("x \"{name}\": \"{value}\", more"),
+            6 => format!("x {name}%3D{value} ok"),
+            7 => format!("x {name}: Some(\"{value}\")"),
+            8 => format!("x \"{name} \": \"{value}\""),
+            _ => format!("x {name}\"\": {value}"),
+        }
+    }
+
+    /// Generated lines of one family: each credential name and part as one
+    /// part of a longer name, between `_` and `-`, after one of a few
+    /// contexts, and its value in each of ten forms. Where the name is a
+    /// credential's, its value is hidden.
+    #[test]
+    fn a_credential_value_hides_in_generated_form_11() {
+        let alnum = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        let names: Vec<&str> = [CREDENTIAL_NAMES, CREDENTIAL_PARTS].concat();
+        let mut k = 0usize;
+        for lead in leads() {
+            for part in &names {
+                k += 1;
+                let part = match k % 3 {
+                    0 => part.to_ascii_uppercase(),
+                    _ => part.to_string(),
+                };
+                let before = ["", "AbC9_", "x-", "0_"][k % 4];
+                let after = ["", "_id", "-x", "_"][k / 4 % 4];
+                let name = format!("{lead}_{before}{part}{after}");
+                let value: String = std::iter::once("Zq".to_string())
+                    .chain(
+                        (0..6 + k % 9)
+                            .map(|j| char::from(alnum[(k * 31 + j * 7) % alnum.len()]).to_string()),
+                    )
+                    .collect();
+                if lead == "lsk" || lead == "lsf" {
+                    assert!(tagged_name(&name), "{name:?}");
+                }
+                if !credential(&name) && !tagged_name(&name) {
+                    continue;
+                }
+                let context = ["", "a\\n", "a%20", "\\t", "a\\x20", "a&#32;"][k / 16 % 6];
+                let line = value_form(k, &format!("{context}{name}"), &value);
+                let s = scrub_text(&line);
+                assert!(zq_words(&s).is_empty(), "{line:?} -> {s:?}");
+            }
+        }
+    }
+
+    /// Generated lines of one family, each with a long generated word: the
+    /// line reads as it does without the pass of [`with_tagged_names`].
+    #[test]
+    fn generated_long_words_keep_the_next_word() {
+        let b64 = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut k = 0usize;
+        for lead in leads() {
+            k += 1;
+            let part = CREDENTIAL_PARTS[k % CREDENTIAL_PARTS.len()];
+            let public: String = (0..8)
+                .map(|j| char::from(b64[(k * 13 + j * 5) % 62]))
+                .collect();
+            let mut secret: String = (0..43)
+                .map(|j| char::from(b64[(k * 17 + j * 11) % 64]))
+                .collect();
+            let at = k % (43 - part.len() - 2);
+            secret.replace_range(at..at + part.len() + 2, &format!("-{part}_"));
+            let word = format!("{lead}_{public}_{secret}");
+            assert_eq!(word.len(), 56);
+            let line = value_form(k, &word, "Zqnext9");
+            assert_eq!(
+                with_tagged_names(|| scrub_text_before(&line)),
+                scrub_text_before(&line),
+                "{line:?}"
+            );
+        }
+    }
+
+    /// Generated lines of one family: the line reads as it does without the
+    /// pass of [`with_tagged_names`].
+    #[test]
+    fn generated_words_read_as_before_when_no_part_matches() {
+        let names: Vec<&str> = [CREDENTIAL_NAMES, CREDENTIAL_PARTS].concat();
+        let mut k = 0usize;
+        for lead in leads() {
+            k += 1;
+            let inner = names[k % names.len()];
+            let part = [
+                format!("x{inner}"),
+                format!("{inner}9"),
+                "AbCd".to_string(),
+                format!("Q{inner}Q"),
+            ][k % 4]
+                .clone();
+            let after = ["", "_id", "-x", "_"][k / 4 % 4];
+            let word = format!("{lead}_{part}{after}");
+            let line = value_form(k, &word, "Zqnext9");
+            assert_eq!(
+                with_tagged_names(|| scrub_text_before(&line)),
+                scrub_text_before(&line),
+                "{line:?}"
+            );
+        }
+    }
+
+    /// Generated lines of one family, read by the first reading alone: with
+    /// the pass of [`with_tagged_names`], a line whose name is one there
+    /// hides its value where the same line with an ordinary credential's
+    /// name does.
+    #[test]
+    fn generated_lines_hide_alike_in_the_first_reading() {
+        let names: Vec<&str> = [CREDENTIAL_NAMES, CREDENTIAL_PARTS].concat();
+        let mut k = 0usize;
+        for lead in leads() {
+            for part in &names {
+                k += 1;
+                let before = ["", "AbC9_", "x-", "0_"][k % 4];
+                let after = ["", "_id", "-x", "_"][k / 4 % 4];
+                let name = format!("{lead}_{before}{part}{after}");
+                if !tagged_name(&name) {
+                    continue;
+                }
+                let line = value_form(k, &name, "Zqvalue9");
+                let other = value_form(k, &format!("zzz_{before}token{after}"), "Zqvalue9");
+                let hidden = zq_words(&with_tagged_names(|| scrub_text_floor(&line))).is_empty();
+                let expected = zq_words(&scrub_text_floor(&other)).is_empty();
+                assert_eq!(hidden, expected, "{line:?}");
+            }
+        }
+    }
+
+    /// Generated lines of one family, each with an escape inside its name:
+    /// where the name is a credential's once the escape is read, its value
+    /// is hidden.
+    #[test]
+    fn a_credential_value_hides_in_generated_form_12() {
+        let mut k = 0usize;
+        for lead in leads() {
+            for part in CREDENTIAL_PARTS {
+                k += 1;
+                // The part's second letter, escaped.
+                let c = part.as_bytes()[1];
+                let escaped = match k % 3 {
+                    0 => format!("%{c:02X}"),
+                    1 => format!("&#{c};"),
+                    _ => format!("\\x{c:02x}"),
+                };
+                let before = ["", "ab_", "x-"][k / 3 % 3];
+                let name = format!("{lead}_{before}{}{escaped}{}", &part[..1], &part[2..]);
+                let plain_name = format!("{lead}_{before}{part}");
+                if !credential(&plain_name) && !tagged_name(&plain_name) {
+                    continue;
+                }
+                let line = format!("x {name}=Zqvalue{k} ok");
                 let s = scrub_text(&line);
                 assert!(zq_words(&s).is_empty(), "{line:?} -> {s:?}");
             }
