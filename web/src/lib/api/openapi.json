@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Lodestar API",
-    "description": "Every node is a new discovery. The JSON API under `/api/v1` (architecture §9): errors are always the `Error` envelope, and every path but the auth ones and this document needs the session cookie.",
+    "description": "Every node is a new discovery. The JSON API under `/api/v1` (architecture §9): errors are always the `Error` envelope, and every path but the auth ones and this document needs the session cookie, and the search reads also take an API key (`api_key`).",
     "version": "0.5.0"
   },
   "servers": [
@@ -3411,7 +3411,7 @@
             }
           },
           "400": {
-            "description": "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (`tz`, `hidden` or a `limit.<facet>` that isn't a number), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_facet`, `bad_limit`, `unknown_sort`, `bad_tz` or `bad_cursor` (`lease`). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off).",
+            "description": "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (`tz`, `hidden` or a `limit.<facet>` that isn't a number), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_facet`, `bad_limit`, `unknown_sort`, `bad_tz` or `bad_cursor` (`lease`); `key_sig_reference` (an API key's `sig:` by info hash) or `key_source` (an API key's `source:` naming no public source). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3427,6 +3427,11 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "api_key": [
+              "search"
+            ]
           }
         ]
       },
@@ -6255,6 +6260,11 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "api_key": [
+              "search"
+            ]
           }
         ]
       }
@@ -6783,7 +6793,7 @@
             }
           },
           "400": {
-            "description": "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (a value of the wrong type), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_sort`, `bad_tz`, `unknown_collapse`, `explain_collapse`, `explain_first_page`, `cursor_and_offset`, `window_too_deep` or `bad_cursor`. Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off).",
+            "description": "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (a value of the wrong type), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_sort`, `bad_tz`, `unknown_collapse`, `explain_collapse`, `explain_first_page`, `cursor_and_offset`, `window_too_deep` or `bad_cursor`; `key_sig_reference` (an API key's `sig:` by info hash) or `key_source` (an API key's `source:` naming no public source). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off).",
             "content": {
               "application/json": {
                 "schema": {
@@ -6819,6 +6829,11 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "api_key": [
+              "search"
+            ]
           }
         ]
       },
@@ -8641,7 +8656,7 @@
             }
           },
           "404": {
-            "description": "`torrent_not_found`, or `adult_hidden`: an Adult torrent while \"Show adult content\" is off.",
+            "description": "`torrent_not_found`, or `adult_hidden`: an Adult torrent while \"Show adult content\" is off. An API key gets `torrent_not_found` for any torrent its search wouldn't show.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8657,6 +8672,11 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "api_key": [
+              "search"
+            ]
           }
         ]
       }
@@ -8721,7 +8741,7 @@
             }
           },
           "404": {
-            "description": "`torrent_not_found`, or `adult_hidden`: an Adult torrent while \"Show adult content\" is off.",
+            "description": "`torrent_not_found`, or `adult_hidden`: an Adult torrent while \"Show adult content\" is off. An API key gets `torrent_not_found` for any torrent its search wouldn't show.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8737,6 +8757,11 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "api_key": [
+              "search"
+            ]
           }
         ]
       }
@@ -29090,6 +29115,12 @@
       }
     },
     "securitySchemes": {
+      "api_key": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Api-Key",
+        "description": "An API key from Settings → Security (`lsk_…`), on the operations that list this scheme: as `X-Api-Key`, `Authorization: Bearer`, or the `apikey` query parameter. A key reads only (GET), needs the scope the operation's requirement lists (`403 key_scope` otherwise), and never sees a private, hidden, unverified, imported or Adult torrent."
+      },
       "session": {
         "type": "apiKey",
         "in": "cookie",

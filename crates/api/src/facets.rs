@@ -44,14 +44,17 @@ pub const BUDGET: Duration = Duration::from_secs(5);
 /// The store setting that records the crawler's first run.
 const FIRST_RUN: &str = "first_run_at";
 
+/// Takes an API key with the `search` scope too (APISEC-01): its
+/// counts cover only what the key's search shows ([`Visibility::of`]).
 pub fn routes() -> Router<ApiState> {
-    auth::protected(
+    auth::key_or_session(
         Router::new().route(
             "/facets",
             get(facets_get)
                 .post(facets_post)
                 .route_layer(axum::middleware::from_fn(single_valued)),
         ),
+        crate::keys::scope::SEARCH,
     )
 }
 
@@ -71,7 +74,7 @@ pub fn routes() -> Router<ApiState> {
     ),
     responses(
         (status = 200, body = FacetsResponse),
-        (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (`tz`, `hidden` or a `limit.<facet>` that isn't a number), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_facet`, `bad_limit`, `unknown_sort`, `bad_tz` or `bad_cursor` (`lease`). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off)."),
+        (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (`tz`, `hidden` or a `limit.<facet>` that isn't a number), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_facet`, `bad_limit`, `unknown_sort`, `bad_tz` or `bad_cursor` (`lease`); `key_sig_reference` (an API key's `sig:` by info hash) or `key_source` (an API key's `source:` naming no public source). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off)."),
     )
 )]
 pub(crate) async fn facets_get(
@@ -227,10 +230,9 @@ async fn run_facets(
     let sort = sort_param(p.sort.as_deref())?;
     let limits = limits(&p.limits)?;
     let tz = tz_param(p.tz)?;
-    let visibility = Visibility {
-        hidden: p.hidden.unwrap_or(false),
-        adult: s.adult.shown(),
-    };
+    let visibility = Visibility::of(viewer, p.hidden.unwrap_or(false), s.adult.shown());
+    let names = plugin_names(&s).await;
+    crate::search::key_query(&ast, visibility, &names)?;
     let base = base_query(&ast, visibility);
     let shown = base.query();
     let cursor = p
@@ -248,7 +250,6 @@ async fn run_facets(
             _ => e,
         })?;
     let reader = s.reader.clone();
-    let names = plugin_names(&s).await;
     // Axum drops this future when the client disconnects; the guard then
     // cancels the work on the blocking pool.
     let cancel = CancelToken::new();

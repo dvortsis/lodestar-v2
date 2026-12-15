@@ -35,14 +35,7 @@ pub fn routes() -> Router<ApiState> {
 /// one search runs, so it leaves out the torrents a filter rule hid and,
 /// unless `adult` ("Show adult content", read once per request), Adult.
 pub(crate) fn shown(node: &Node, adult: bool) -> Node {
-    search::base_query(
-        node,
-        Visibility {
-            hidden: false,
-            adult,
-        },
-    )
-    .query()
+    search::base_query(node, Visibility::session(false, adult)).query()
 }
 
 /// Whether the stored state keeps a torrent out of view, whatever the

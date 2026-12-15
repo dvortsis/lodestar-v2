@@ -256,7 +256,7 @@ impl LiveQueries {
     pub fn prepare(&self, ast: &Node, hidden: bool) -> Prepared {
         let adult = self.adult.shown();
         Prepared {
-            query: base_query(ast, Visibility { hidden, adult }).query(),
+            query: base_query(ast, Visibility::session(hidden, adult)).query(),
             adult,
         }
     }
@@ -877,14 +877,7 @@ pub(crate) mod tests {
         let query = l.due()[0].query.clone();
         assert_eq!(
             *query,
-            base_query(
-                &q("movie"),
-                Visibility {
-                    hidden: false,
-                    adult: false
-                }
-            )
-            .query()
+            base_query(&q("movie"), Visibility::session(false, false)).query()
         );
         assert!(
             query.to_query().contains("-type:adult"),
