@@ -68,7 +68,7 @@ pub(super) struct Waiter {
     pub key: InfoHash,
     pub generation: u64,
     pub kind: WaitKind,
-    /// When this copy was queued (`fetch_admission_oldest_wait_seconds`).
+    /// When this copy joined its queue (`fetch_admission_oldest_wait_seconds`).
     pub since: Instant,
 }
 
@@ -160,6 +160,11 @@ impl Admission {
         }
         let left = (self.t1.len() >= T1_WAITING).then(|| {
             let (oldest, _) = self.t1.pop_front().expect("full");
+            // Stamped as it joins background, which stays in stamp order.
+            let oldest = Waiter {
+                since: now,
+                ..oldest
+            };
             self.queues[Class::Background as usize].push_back(oldest);
             oldest
         });
@@ -206,13 +211,14 @@ impl Admission {
         any | !self.t1.is_empty()
     }
 
-    /// X-latency-searchable: how long the waiter at the head of each queue
-    /// has waited, the longest of them, or zero with none waiting. Each
-    /// head is the oldest of its FIFO and the next it grants, and T1's head
-    /// is its oldest, which it ages out first. A requeue (refused or
-    /// unacknowledged, put back at the front) counts from its requeue, so
-    /// while one heads a queue, until its grant moments later, this can
-    /// read low. Stale copies at the heads are dropped first.
+    /// X-admission-wait-gauge: how long the waiter at the head of each
+    /// queue has waited in it, the longest of them, or zero with none
+    /// waiting. Each head is its queue's oldest: the FIFOs stay in stamp
+    /// order (a key leaving T1 for background is stamped as it joins), and
+    /// T1 ages out from its head. A requeue (refused or unacknowledged, put
+    /// back at the front) counts from its requeue, so while one heads a
+    /// queue, until its grant moments later, this can read low. Stale
+    /// copies at the heads are dropped first, as `pop` would drop them.
     pub fn oldest_wait(&mut self, now: Instant, live: impl Fn(&Waiter) -> bool) -> Duration {
         self.has_live_waiter(&live);
         self.queues
@@ -236,6 +242,9 @@ impl Admission {
             }
             self.t1.pop_front();
             if live(&w) {
+                // Stamped as it joins background, which stays in stamp
+                // order, so its head is its oldest.
+                let w = Waiter { since: now, ..w };
                 self.queues[Class::Background as usize].push_back(w);
                 aged.push(w);
             }
@@ -488,7 +497,7 @@ mod tests {
         assert_eq!((first.key, class), (key(1), Class::Background));
     }
 
-    /// X-latency-searchable: the oldest wait is the longest any queue's
+    /// X-admission-wait-gauge: the oldest wait is the longest any queue's
     /// head has waited; a stale head doesn't count, and an empty
     /// admission reads zero.
     #[test]
@@ -513,8 +522,24 @@ mod tests {
         let live = |x: &Waiter| x.key != InfoHash([4; 20]) && x.key != InfoHash([1; 20]);
         assert_eq!(a.oldest_wait(now, live), Duration::from_secs(50));
         // T1's oldest counts too.
-        assert!(a.push_t1(at(5, 1), now, |_| true).is_none());
+        let t1_at = t0 + Duration::from_secs(1);
+        assert!(a.push_t1(at(5, 1), t1_at, |_| true).is_none());
         assert_eq!(a.oldest_wait(now, live), Duration::from_secs(99));
+        // Aged out of T1, it joins background stamped then, behind key 2,
+        // so background's head is still its oldest.
+        let aged_at = t1_at + T1_MAX_WAIT;
+        assert_eq!(a.age_t1(aged_at, |_| true).len(), 1);
+        let later = aged_at + Duration::from_secs(10);
+        assert_eq!(
+            a.oldest_wait(later, live),
+            later.saturating_duration_since(t0 + Duration::from_secs(50))
+        );
+        let order: Vec<u8> = std::iter::from_fn(|| a.pop(live).map(|(w, _)| w.key.0[0])).collect();
+        assert_eq!(
+            order,
+            [3, 2, 5],
+            "interactive, then background in stamp order"
+        );
         // A clock read before a waiter's time is zero, never a panic.
         assert_eq!(a.oldest_wait(t0, live), Duration::ZERO);
     }

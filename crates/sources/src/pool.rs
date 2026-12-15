@@ -1302,7 +1302,7 @@ pub struct PoolStats {
     /// Gauges: keys waiting for a lookup, and permits requests hold.
     pub admission_waiters: AtomicU64,
     pub admission_permits_in_use: AtomicU64,
-    /// X-latency-searchable: seconds the longest-waiting head of an
+    /// X-admission-wait-gauge: seconds the longest-waiting head of an
     /// admission queue has waited for a permit (`Admission::oldest_wait`).
     pub admission_oldest_wait_secs: AtomicU64,
     /// Streaming peers (CR-1a-S); all zero with the switch off. Batches
@@ -5017,6 +5017,48 @@ mod pool_ask {
         p.discover(6, |f| f.hint = true).await;
         let r = p.next().await;
         assert_eq!((r.key, r.ask), (InfoHash([6; 20]), ask(Arrival, Hinted)));
+        p.stop().await;
+    }
+
+    /// X-admission-wait-gauge: with nobody waiting the gauge reads zero;
+    /// with the finder's one permit held, the keys behind it wait, and the
+    /// gauge reads how long the head has.
+    #[tokio::test(start_paused = true)]
+    async fn the_oldest_wait_gauge_reads_the_head_of_the_queue() {
+        let mut p = pool(PoolConfig {
+            coordinated_admission: true,
+            finder_capacity: 1,
+            ..PoolConfig::default()
+        });
+        let gauge = |p: &Pool| {
+            p.handle
+                .stats()
+                .admission_oldest_wait_secs
+                .load(Ordering::Relaxed)
+        };
+        let waiters = |p: &Pool| p.handle.stats().admission_waiters.load(Ordering::Relaxed);
+        p.discover(1, |_| {}).await;
+        let held = p.next().await;
+        assert!(held.permit.is_some());
+        // Granted at once, so nobody waits: zero.
+        assert_eq!((waiters(&p), gauge(&p)), (0, 0));
+        p.discover(2, |_| {}).await;
+        p.discover(3, |_| {}).await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while waiters(&p) != 2 {
+            assert!(Instant::now() < deadline, "keys 2 and 3 never queued");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // The clock moves on while they wait (paced, not awaited); the
+        // gauge follows it within a refresh.
+        tokio::time::sleep(Duration::from_secs(90)).await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while gauge(&p) < 90 {
+            assert!(Instant::now() < deadline, "the gauge read {}", gauge(&p));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(gauge(&p) < 100, "{}", gauge(&p));
+        drop(held);
         p.stop().await;
     }
 
