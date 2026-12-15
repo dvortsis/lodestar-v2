@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-15T18:45:48Z",
+  "updated_at": "2026-12-15T20:38:58Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-15T18:45:48Z",
+    "updated": "2026-12-15T20:38:58Z",
     "items": [
       {
         "slot": 1,
@@ -11955,16 +11955,17 @@
         "slice": "X-latency-searchable",
         "role": "build",
         "agent": "session_01MMjhnAWRnY6RNevm3fHPAi",
-        "doing": "building the newest-first band and backlog metrics",
+        "doing": "PR in review",
         "since": "2026-12-15T13:47:28Z"
       },
       {
         "slot": 4,
-        "slice": "X-torznab-key-view",
+        "slice": "",
         "role": "build",
         "agent": "session_01MMjhn8WctC3JsFDWGXhJKs",
-        "doing": "step 0: reading the current API key view",
-        "since": "2026-12-15T18:45:48Z"
+        "doing": "",
+        "since": "2026-12-15T20:38:58Z",
+        "status": "idle"
       }
     ]
   },
