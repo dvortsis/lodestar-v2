@@ -1202,6 +1202,12 @@ fn render_admission(o: &mut Out, p: &lodestar_sources::PoolStats) {
         "Finder permits held by requests.",
         get(&p.admission_permits_in_use),
     );
+    o.one(
+        "fetch_admission_oldest_wait_seconds",
+        "gauge",
+        "Seconds the longest-waiting head of an admission queue has waited.",
+        get(&p.admission_oldest_wait_secs),
+    );
 }
 
 /// CR-HINT-FIRST's pool families (docs/metrics.md); all zero with
@@ -2663,6 +2669,7 @@ mod tests {
         set(&p.admission_permit_returns[2], 10);
         set(&p.admission_waiters, 11);
         set(&p.admission_permits_in_use, 12);
+        set(&p.admission_oldest_wait_secs, 99);
         let mut d = StatsSnapshot::default();
         d.peer_permit_returns[2] = 13;
         d.peer_permit_returns[6] = 14;
@@ -2738,6 +2745,8 @@ mod tests {
             "# TYPE lodestar_fetch_admission_waiters gauge",
             "lodestar_fetch_admission_waiters 11",
             "lodestar_fetch_admission_permits_in_use 12",
+            "# TYPE lodestar_fetch_admission_oldest_wait_seconds gauge",
+            "lodestar_fetch_admission_oldest_wait_seconds 99",
             "lodestar_dht_peer_permit_returns_total{boundary=\"cancelled_active\"} 13",
             "lodestar_dht_peer_permit_returns_total{boundary=\"handoff_failed\"} 14",
             "lodestar_dht_peer_permit_returns_total{boundary=\"completed\"} 0",

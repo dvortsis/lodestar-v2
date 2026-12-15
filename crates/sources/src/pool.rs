@@ -1302,6 +1302,9 @@ pub struct PoolStats {
     /// Gauges: keys waiting for a lookup, and permits requests hold.
     pub admission_waiters: AtomicU64,
     pub admission_permits_in_use: AtomicU64,
+    /// X-latency-searchable: seconds the longest-waiting head of an
+    /// admission queue has waited for a permit (`Admission::oldest_wait`).
+    pub admission_oldest_wait_secs: AtomicU64,
     /// Streaming peers (CR-1a-S); all zero with the switch off. Batches
     /// read from sessions, and their peers an entry turned away because it
     /// already held `max_peers_per_key` (not producer backpressure).
@@ -3030,6 +3033,7 @@ impl Pool {
                     key,
                     generation: e.generation,
                     kind,
+                    since: Instant::now(),
                 };
                 if let Some(a) = &mut self.admission {
                     a.push(Class::Interactive, waiter, false);
@@ -3242,6 +3246,7 @@ impl Pool {
             key,
             generation: e.generation,
             kind,
+            since: Instant::now(),
         };
         self.stats.admission_waits[kind as usize].fetch_add(1, Ordering::Relaxed);
         let entries = &self.entries;
@@ -4447,11 +4452,15 @@ impl Pool {
             .store(self.lookup_backlog.len() as u64, Ordering::Relaxed);
         let t1 = self.t1_backlog.len() + self.admission.as_ref().map_or(0, Admission::t1_len);
         s.hint_t1_waiting.store(t1 as u64, Ordering::Relaxed);
-        if let Some(a) = &self.admission {
+        let entries = &self.entries;
+        if let Some(a) = &mut self.admission {
             s.admission_waiters
                 .store(self.waiting as u64, Ordering::Relaxed);
             s.admission_permits_in_use
                 .store(a.in_use() as u64, Ordering::Relaxed);
+            let oldest = a.oldest_wait(Instant::now(), |w| is_waiting(entries, w));
+            s.admission_oldest_wait_secs
+                .store(oldest.as_secs(), Ordering::Relaxed);
         }
     }
 }

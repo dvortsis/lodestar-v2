@@ -68,6 +68,8 @@ pub(super) struct Waiter {
     pub key: InfoHash,
     pub generation: u64,
     pub kind: WaitKind,
+    /// When this copy was queued (`fetch_admission_oldest_wait_seconds`).
+    pub since: Instant,
 }
 
 /// The permits a granted request carries, one per finder (`None` for a
@@ -202,6 +204,24 @@ impl Admission {
             self.t1.pop_front();
         }
         any | !self.t1.is_empty()
+    }
+
+    /// X-latency-searchable: how long the waiter at the head of each queue
+    /// has waited, the longest of them, or zero with none waiting. Each
+    /// head is the oldest of its FIFO and the next it grants, and T1's head
+    /// is its oldest, which it ages out first. A requeue (refused or
+    /// unacknowledged, put back at the front) counts from its requeue, so
+    /// while one heads a queue, until its grant moments later, this can
+    /// read low. Stale copies at the heads are dropped first.
+    pub fn oldest_wait(&mut self, now: Instant, live: impl Fn(&Waiter) -> bool) -> Duration {
+        self.has_live_waiter(&live);
+        self.queues
+            .iter()
+            .filter_map(VecDeque::front)
+            .chain(self.t1.front().map(|(w, _)| w))
+            .map(|w| now.saturating_duration_since(w.since))
+            .max()
+            .unwrap_or_default()
     }
 
     /// CR-HINT-FIRST: moves T1 waiters queued [`T1_MAX_WAIT`] ago or more
@@ -372,6 +392,7 @@ mod tests {
             key: InfoHash([n; 20]),
             generation: 1,
             kind: WaitKind::Arrival,
+            since: Instant::now(),
         }
     }
 
@@ -443,6 +464,7 @@ mod tests {
             key: key(n),
             generation: 1,
             kind: WaitKind::Arrival,
+            since: now,
         };
         for n in 0..T1_WAITING {
             assert!(a.push_t1(wk(n), now, |_| true).is_none());
@@ -464,6 +486,37 @@ mod tests {
         // Background keeps their order: the one that left first.
         let (first, class) = a.pop(|_| true).unwrap();
         assert_eq!((first.key, class), (key(1), Class::Background));
+    }
+
+    /// X-latency-searchable: the oldest wait is the longest any queue's
+    /// head has waited; a stale head doesn't count, and an empty
+    /// admission reads zero.
+    #[test]
+    fn the_oldest_wait_is_the_longest_waiting_head() {
+        let t0 = Instant::now();
+        let at = |n: u8, secs: u64| Waiter {
+            since: t0 + Duration::from_secs(secs),
+            ..w(n)
+        };
+        let mut a = Admission::new(1, 32);
+        let now = t0 + Duration::from_secs(100);
+        assert_eq!(a.oldest_wait(now, |_| true), Duration::ZERO);
+        a.push(Class::Background, at(1, 10), false);
+        a.push(Class::Background, at(2, 50), false);
+        a.push(Class::Interactive, at(3, 70), false);
+        assert_eq!(a.oldest_wait(now, |_| true), Duration::from_secs(90));
+        // A requeue at the front, stamped when it was requeued, heads the
+        // queue: the gauge reads its wait while it's there.
+        a.push(Class::Background, at(4, 99), true);
+        assert_eq!(a.oldest_wait(now, |_| true), Duration::from_secs(30));
+        // Stale heads are dropped: then key 2 heads background (50 s ago).
+        let live = |x: &Waiter| x.key != InfoHash([4; 20]) && x.key != InfoHash([1; 20]);
+        assert_eq!(a.oldest_wait(now, live), Duration::from_secs(50));
+        // T1's oldest counts too.
+        assert!(a.push_t1(at(5, 1), now, |_| true).is_none());
+        assert_eq!(a.oldest_wait(now, live), Duration::from_secs(99));
+        // A clock read before a waiter's time is zero, never a panic.
+        assert_eq!(a.oldest_wait(t0, live), Duration::ZERO);
     }
 
     #[test]
