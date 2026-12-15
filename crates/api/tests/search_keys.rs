@@ -703,3 +703,23 @@ async fn a_key_cannot_probe_by_info_hash() {
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
 }
+
+/// Without a plugin listing (this fixture has none, as when it fails),
+/// no source counts as public: a key's `source:` is refused whatever it
+/// names (fails closed), and the session's isn't.
+#[tokio::test]
+async fn without_a_plugin_listing_a_key_names_no_source() {
+    let f = fixture(&[t("Visible Thing.txt")], false);
+    let key = f.search_key();
+    let cookie = f.session().await;
+    for q in ["/search?q=source:dht", "/facets?q=source:dht"] {
+        let r = f.as_key(&key, q).await;
+        assert_eq!(
+            (r.status, r.code()),
+            (StatusCode::BAD_REQUEST, Some("key_source")),
+            "{q}"
+        );
+        let r = f.as_session(&cookie, q).await;
+        assert_eq!(r.status, StatusCode::OK, "{q}: {}", r.body);
+    }
+}
