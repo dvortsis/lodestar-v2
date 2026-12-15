@@ -42,8 +42,9 @@
 //! - the categories, or the mode's own when there's no `cat`;
 //! - never a private or private-source torrent.
 //!
-//! Search's own [`base_query`](crate::search::base_query) adds the
-//! hidden, unverified and Adult defaults on top.
+//! Search's own [`base_query`](crate::search::base_query) adds the key
+//! view on top: its hidden, private, private-source, remote and
+//! `verified:` clauses, and Adult as `torznab_adult` says.
 
 use lodestar_search::Node;
 use lodestar_search::query::{NumField, TagKey, TextField, id_value};
