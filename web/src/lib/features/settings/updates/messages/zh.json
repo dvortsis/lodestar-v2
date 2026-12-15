@@ -130,7 +130,7 @@
 	"settings_updates_notice_channel_unavailable": "此渠道不可用",
 	"settings_updates_notice_channel_unavailable_body": "无法在你所关注的渠道上找到版本。",
 	"settings_updates_notice_channel_moved": "现在关注测试版",
-	"settings_updates_notice_channel_moved_body": "此安装原先设为每夜构建，但此版本不提供该渠道，所以 Lodestar 改为关注测试版。可在“高级”中选择稳定版或测试版。",
+	"settings_updates_notice_channel_moved_body": "此安装原先设为每夜构建，但此版本不提供该渠道，所以 Lodestar 改为关注测试版。如果 config.toml 或 LODESTAR_UPDATES_CHANNEL 变量写的是 nightly，请改为 stable 或 beta。否则，此通知会在 Lodestar 重启后或你选择稳定版时消失。",
 	"settings_updates_notice_rollback_unavailable": "此更新无法回滚",
 	"settings_updates_notice_rollback_unavailable_body": "如果此更新失败，Lodestar 无法自动恢复你当前运行的版本：找不到该版本的安装程序。Lodestar 不会自动安装此更新。请在选择“立即安装”之前先备份。",
 	"settings_updates_releases_heading": "发布说明",

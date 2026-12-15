@@ -16,7 +16,7 @@
 //! points: 1.0 refuses Nightly before any key or chain lookup, and an
 //! overlay is never matched against a nightly key. The nightly role and
 //! its chain rules stay for 1.1; the tests reach them through
-//! [`check_any`] and [`overlay_any`].
+//! `check_any` and `overlay_any`.
 
 use semver::Version;
 

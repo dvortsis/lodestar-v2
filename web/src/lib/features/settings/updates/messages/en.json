@@ -130,7 +130,7 @@
 	"settings_updates_notice_channel_unavailable": "This channel isn't available",
 	"settings_updates_notice_channel_unavailable_body": "Releases can't be found on the channel you follow.",
 	"settings_updates_notice_channel_moved": "Now following Beta",
-	"settings_updates_notice_channel_moved_body": "This install was set to Nightly, which this version doesn't offer, so Lodestar follows Beta. Choose Stable or Beta under Advanced.",
+	"settings_updates_notice_channel_moved_body": "This install was set to Nightly, which this version doesn't offer, so Lodestar follows Beta. If config.toml or the LODESTAR_UPDATES_CHANNEL variable says nightly, change it to stable or beta. Otherwise this notice ends when Lodestar restarts, or when you choose Stable.",
 	"settings_updates_notice_rollback_unavailable": "An update can't be rolled back",
 	"settings_updates_notice_rollback_unavailable_body": "If this update fails, Lodestar can't put the version you run now back on its own: the installer for it isn't available. Lodestar won't install it automatically. Take a backup before you select Install now.",
 	"settings_updates_releases_heading": "Release notes",

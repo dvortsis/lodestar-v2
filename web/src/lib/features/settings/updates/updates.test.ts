@@ -494,6 +494,7 @@ describe('the Updates screen', () => {
 		const n = await screen.findByTestId('updates-notice-channel_moved');
 		expect(n.textContent).toContain("doesn't offer");
 		expect(n.textContent).toContain('Lodestar follows Beta');
+		expect(n.textContent).toContain('LODESTAR_UPDATES_CHANNEL');
 		expect(screen.getByText('Now following Beta')).toBeTruthy();
 	});
 

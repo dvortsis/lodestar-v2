@@ -3428,6 +3428,24 @@ mod tests {
         assert_eq!(e.status()["status"]["next_check_at"], Value::Null);
     }
 
+    /// A channel moved from Nightly to Beta at start (owner-decisions
+    /// §2.113, item 3) shows `channel_moved` while Beta is followed;
+    /// choosing Stable ends it.
+    #[test]
+    fn a_channel_moved_from_nightly_shows_on_windows_too() {
+        use crate::settings::updates::Channel as Setting;
+        let mut e = Env::new(Mode::Notify, InstallKind::Msi);
+        e.channel_moved = true;
+        e.n = Some(e.open(InstallKind::Msi));
+        e.settings.send_modify(|s| s.channel = Setting::Beta);
+        assert!(Env::notices(&e.status()).contains(&"channel_moved"));
+        e.settings.send_modify(|s| s.channel = Setting::Stable);
+        assert!(!Env::notices(&e.status()).contains(&"channel_moved"));
+        let plain = Env::new(Mode::Notify, InstallKind::Msi);
+        plain.settings.send_modify(|s| s.channel = Setting::Beta);
+        assert!(!Env::notices(&plain.status()).contains(&"channel_moved"));
+    }
+
     /// A stop and a due check together never start the check: the stop
     /// wins at the check lock. The test holds the lock until the loop
     /// waits for it, then sends the stop and lets it go, so both are ready

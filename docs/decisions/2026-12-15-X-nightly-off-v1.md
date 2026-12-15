@@ -1,6 +1,6 @@
-# X-nightly-off-v1 decisions (#PR)
+# X-nightly-off-v1 decisions
 
-1.0 offers no Nightly update channel (`docs/owner-decisions.md` §2.113, item 3). No nightly signing key exists, and none is made for 1.0. Stable and Beta remain. Architecture §12.2's channel list is narrowed accordingly for 1.0.
+1.0 offers no Nightly update channel (`docs/owner-decisions.md` §2.113, item 3). No nightly signing key exists, and none is made for 1.0. Stable and Beta remain. This file narrows architecture §12.2's channel list for 1.0.
 
 ## Where `nightly` is refused
 - **The settings API refuses it by name.** A `PATCH`, a preview and an import of `updates.channel = "nightly"` fail with `invalid_setting` on `channel`. The message is "Nightly isn't offered in this version: choose stable or beta". The field's schema enum is `stable`, `beta`.
@@ -15,7 +15,7 @@
 - **The file and the environment are mapped on read,** because Lodestar doesn't rewrite either.
 - **The Updates screen shows `channel_moved`** ("Now following Beta") while the moved value is the one followed and the channel is Beta.
   - It comes from the update engine's `/updates` notices, on Linux and Windows alike.
-  - Choosing Stable ends it at once. Saving Beta ends it at the next start.
+  - Choosing Stable ends it at once. A saved value was already rewritten, so its notice ends at the next start. A file or environment `nightly` keeps the notice at every start until it is changed there, and the notice says so.
   - A value that shadows the moved one means nothing moved, so no notice shows: a saved channel over the file's `nightly`, or the environment's over a saved one.
 
 ## The updater never reaches the nightly key

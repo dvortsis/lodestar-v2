@@ -314,11 +314,18 @@ pub(super) fn move_nightly(
         return Ok(false);
     }
     let rev_key = super::revision_key(Updates::SECTION);
-    let revision = store
-        .setting_text(&rev_key)?
-        .and_then(|t| t.parse::<u64>().ok())
-        .unwrap_or(0)
-        + 1;
+    // An unreadable revision restarts at 0, as `Registry::register` does,
+    // and says so the same way.
+    let revision = match store.setting_text(&rev_key)? {
+        Some(t) => t.parse::<u64>().unwrap_or_else(|_| {
+            lodestar_log::log_event!(
+                crate::logging::events::SETTINGS_REVISION_RESET,
+                section = Updates::SECTION
+            );
+            0
+        }),
+        None => 0,
+    } + 1;
     let revision = revision.to_string();
     store.update_settings_text(
         &[
@@ -630,7 +637,9 @@ mod tests {
                     Ok(())
                 }
             }
-            let logged = |env: &'static [(&'static str, &'static str)], file: Option<&str>| {
+            let logged = |env: &'static [(&'static str, &'static str)],
+                          file: Option<&str>,
+                          saved: &[(&str, &str)]| {
                 let buf = Buf::default();
                 let writer = buf.clone();
                 let subscriber = tracing_subscriber::fmt()
@@ -640,7 +649,7 @@ mod tests {
                     .finish();
                 let dir = tempfile::tempdir().unwrap();
                 tracing::subscriber::with_default(subscriber, || {
-                    registry_over(dir.path(), env, file, &[]);
+                    registry_over(dir.path(), env, file, saved);
                 });
                 let text = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
                 text.lines()
@@ -648,16 +657,25 @@ mod tests {
                     .map(str::to_owned)
                     .collect::<Vec<_>>()
             };
-            let file = logged(&[], Some("[updates]\nchannel = \"nightly\"\n"));
+            const SAVED: &[(&str, &str)] = &[("settings.updates.channel", "\"nightly\"")];
+            let file = logged(&[], Some("[updates]\nchannel = \"nightly\"\n"), &[]);
             assert_eq!(file.len(), 1, "{file:?}");
             assert!(
                 file[0].contains("WARN") && file[0].contains("file"),
                 "{file:?}"
             );
-            let env = logged(&[("LODESTAR_UPDATES_CHANNEL", "nightly")], None);
+            let env = logged(&[("LODESTAR_UPDATES_CHANNEL", "nightly")], None, &[]);
             assert_eq!(env.len(), 1, "{env:?}");
             assert!(env[0].contains("env"), "{env:?}");
-            assert!(logged(&[("LODESTAR_UPDATES_CHANNEL", "beta")], None).is_empty());
+            let db = logged(&[], None, SAVED);
+            assert_eq!(db.len(), 1, "{db:?}");
+            assert!(db[0].contains("db"), "{db:?}");
+            // The environment's nightly over a saved one: one line each.
+            let both = logged(&[("LODESTAR_UPDATES_CHANNEL", "nightly")], None, SAVED);
+            assert_eq!(both.len(), 2, "{both:?}");
+            assert!(both.iter().any(|l| l.contains("env")), "{both:?}");
+            assert!(both.iter().any(|l| l.contains("db")), "{both:?}");
+            assert!(logged(&[("LODESTAR_UPDATES_CHANNEL", "beta")], None, &[]).is_empty());
         }
 
         #[test]
