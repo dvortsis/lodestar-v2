@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-15T06:38:51Z",
+    "updated": "2026-12-15T07:37:40Z",
     "items": [
       {
         "slot": 1,
@@ -11961,11 +11961,7 @@
       },
       {
         "slot": 4,
-        "slice": "X-sources-confirm-polish-b",
-        "role": "build",
-        "agent": "session_01MMjhnB1gS3xU4VBm8GfsdW",
-        "doing": "consent dialog and credentials route follow-ups",
-        "since": "2026-12-15T06:09:24Z"
+        "status": "idle"
       }
     ]
   },
