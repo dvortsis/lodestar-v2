@@ -52,7 +52,7 @@ pub const T1_MAX_WAIT: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FreshBand {
     /// A first lookup waits in the band at most this long, then joins the
-    /// back of the background FIFO.
+    /// back of the background FIFO. `Duration::MAX`: it never ages out.
     pub age: Duration,
     /// Band grants in a row while the FIFO waits; the next goes to the
     /// FIFO's oldest key. `u32::MAX`: the FIFO waits for an empty band.
@@ -60,11 +60,13 @@ pub struct FreshBand {
 }
 
 impl FreshBand {
-    /// The default (`docs/decisions/2026-12-15-X-latency-searchable.md`):
-    /// arm E of the screen, a 300 s band with the FIFO served only when it
-    /// is empty.
+    /// The default (`docs/decisions/2026-12-15-X-latency-searchable.md`,
+    /// runner's §2.26 call from the age screen): arm E with no aging, so
+    /// first lookups are served newest first however long they've waited,
+    /// and the FIFO (retries) only when the band is empty. A finite age
+    /// still works and is tested, for a later screen.
     pub const DEFAULT: FreshBand = FreshBand {
-        age: Duration::from_secs(300),
+        age: Duration::MAX,
         burst: u32::MAX,
     };
 }
@@ -818,7 +820,10 @@ mod tests {
     #[test]
     fn the_band_ages_into_the_fifo_in_stamp_order() {
         let t0 = Instant::now();
-        let band = FreshBand::DEFAULT;
+        let band = FreshBand {
+            age: Duration::from_secs(300),
+            burst: u32::MAX,
+        };
         let mut a = Admission::new(1, 32, Some(band));
         let at = |n: u8, secs: u64| Waiter {
             since: t0 + Duration::from_secs(secs),

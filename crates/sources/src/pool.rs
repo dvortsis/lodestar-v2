@@ -5284,9 +5284,16 @@ mod pool_ask {
     /// oldest first (`age_fresh` runs on the pool's turns).
     #[tokio::test(start_paused = true)]
     async fn band_keys_past_its_age_are_granted_oldest_first() {
+        // The default doesn't age; the aging path is kept for a later
+        // screen and pinned here with a finite age.
+        let band = FreshBand {
+            age: Duration::from_secs(300),
+            burst: u32::MAX,
+        };
         let mut p = pool(PoolConfig {
             coordinated_admission: true,
             finder_capacity: 1,
+            fresh_band: Some(band),
             ..PoolConfig::default()
         });
         p.discover(9, |_| {}).await;
@@ -5300,7 +5307,7 @@ mod pool_ask {
         }
         // Past the band's age (paced, not awaited), inside the harness's
         // 600 s lookup deadline.
-        tokio::time::sleep(FreshBand::DEFAULT.age + Duration::from_secs(1)).await;
+        tokio::time::sleep(band.age + Duration::from_secs(1)).await;
         finish_empty(held);
         let first = p.next().await;
         assert_eq!(first.key.0[0], 1, "aged into the FIFO, oldest first");
