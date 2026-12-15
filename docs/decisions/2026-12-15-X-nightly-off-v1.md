@@ -31,3 +31,6 @@
 ## The guide
 - **Appendix B's channel row lists `stable` and `beta`,** and says what happens to an older `nightly` value.
 - **The `nightly` image tag and nightly workflow builds** (chapters 2, 3 and 4) are where a build came from, not an update channel, so they stay (runner, step 0, answer C). None of them says a nightly image updates itself in the app.
+
+## Size budget (runner, §2.26)
+- **The "Settings logging event names, system (on demand)" limit goes from 7.11 kB to 7.15 kB.** The new event's name and help, in English and Chinese, measure 7.14 kB gzipped with `npm run size:ci`. Before the strings were shortened they were 68 B over, and after it 28 B over. The runner decided the raise under §2.26 and granted `web/.size-limit.mjs` for that entry only.
