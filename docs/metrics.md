@@ -747,6 +747,7 @@ These series count only with `dht.coordinated_admission` on ([the decision](deci
 | `dht_peer_permit_returns_total{boundary}` | Permits returned in the actor: `completed`, `cancelled_queued`, `cancelled_active`, `paused`, `refused`, `ack_failed`, `handoff_failed`, `shutdown`. |
 | `fetch_admission_waiters` | Gauge: keys waiting for a lookup now. |
 | `fetch_admission_permits_in_use` | Gauge: permits granted requests hold now, across finders. |
+| `fetch_admission_oldest_wait_seconds` | Gauge: seconds the longest-waiting head of an admission queue (interactive, background or CR-HINT-FIRST's T1) has waited in it for a permit, refreshed with the pool's other gauges; 0 with none waiting. Every queue stays in stamp order, so a head is its queue's oldest and under a backlog this is the FIFO's wait: a key leaving T1 for background counts from when it joined background, and a key put back at the front (a refusal, a lost acknowledgment, work dropped by a pause) is stamped no later than the head it goes before, so a pause doesn't reset the reading ([X-admission-wait-gauge](decisions/2026-12-15-X-admission-wait-gauge.md)). |
 
 With one finder (the DHT), `fetch_admission_grants_total` = `dht_peer_permit_returns_total` + `fetch_admission_permit_returns_total{boundary=~"finder_full|finder_closed"}` + `fetch_admission_permits_in_use`. A persistent gap means a leaked or duplicated permit; a brief one is a permit in transit between the pool and the actor. At shutdown, a request still in the DHT plugin's channel returns its permit without being counted.
 
