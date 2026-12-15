@@ -68,6 +68,8 @@ pub(super) struct Waiter {
     pub key: InfoHash,
     pub generation: u64,
     pub kind: WaitKind,
+    /// When this copy joined its queue (`fetch_admission_oldest_wait_seconds`).
+    pub since: Instant,
 }
 
 /// The permits a granted request carries, one per finder (`None` for a
@@ -97,7 +99,7 @@ pub(super) struct Admission {
     queues: [VecDeque<Waiter>; 2],
     /// CR-HINT-FIRST's T1, with when each was queued; at most
     /// [`T1_WAITING`] copies, live or stale.
-    t1: VecDeque<(Waiter, Instant)>,
+    t1: VecDeque<Waiter>,
     /// Interactive grants since the last lower one, while a lower class
     /// waited.
     burst: u32,
@@ -150,19 +152,46 @@ impl Admission {
         now: Instant,
         live: impl Fn(&Waiter) -> bool,
     ) -> Option<Waiter> {
-        while self.t1.front().is_some_and(|(w, _)| !live(w)) {
+        while self.t1.front().is_some_and(|w| !live(w)) {
             self.t1.pop_front();
         }
         if self.t1.len() >= T1_WAITING {
-            self.t1.retain(|(w, _)| live(w));
+            self.t1.retain(&live);
         }
         let left = (self.t1.len() >= T1_WAITING).then(|| {
-            let (oldest, _) = self.t1.pop_front().expect("full");
+            let oldest = self.t1.pop_front().expect("full");
+            // Stamped as it joins background, which stays in stamp order.
+            let oldest = Waiter {
+                since: now,
+                ..oldest
+            };
             self.queues[Class::Background as usize].push_back(oldest);
             oldest
         });
-        self.t1.push_back((waiter, now));
+        // T1 ages by the waiter's own stamp: when it joined T1.
+        self.t1.push_back(Waiter {
+            since: now,
+            ..waiter
+        });
         left
+    }
+
+    /// X-admission-wait-gauge: queues a requeue (refused, unacknowledged or
+    /// dropped by a pause) at the front of `class`, as `push` with `front`
+    /// does, stamped no later than the live head it goes before. It has
+    /// waited its turn already, so the queue stays in stamp order and the
+    /// gauge keeps reading the backlog's age, not the time since the
+    /// requeue. Stale copies at the front are dropped first.
+    pub fn requeue(&mut self, class: Class, waiter: Waiter, live: impl Fn(&Waiter) -> bool) {
+        debug_assert!(class != Class::Hinted, "T1 goes through push_t1");
+        let q = &mut self.queues[class as usize];
+        while q.front().is_some_and(|w| !live(w)) {
+            q.pop_front();
+        }
+        let since = q
+            .front()
+            .map_or(waiter.since, |head| head.since.min(waiter.since));
+        q.push_front(Waiter { since, ..waiter });
     }
 
     /// T1 copies queued, live or stale.
@@ -195,13 +224,31 @@ impl Admission {
             any |= !q.is_empty();
         }
         // T1 is served newest first, so its tail must be live too.
-        while self.t1.back().is_some_and(|(w, _)| !live(w)) {
+        while self.t1.back().is_some_and(|w| !live(w)) {
             self.t1.pop_back();
         }
-        while self.t1.front().is_some_and(|(w, _)| !live(w)) {
+        while self.t1.front().is_some_and(|w| !live(w)) {
             self.t1.pop_front();
         }
         any | !self.t1.is_empty()
+    }
+
+    /// X-admission-wait-gauge: how long the waiter at the head of each
+    /// queue has waited in it, the longest of them, or zero with none
+    /// waiting. Each head is its queue's oldest: every queue stays in stamp
+    /// order (a key leaving T1 for background is stamped as it joins, and a
+    /// requeue at the front, by [`Admission::requeue`], no later than the
+    /// head it goes before), and T1 ages out from its head. Stale copies at
+    /// the heads are dropped first, as `pop` would drop them.
+    pub fn oldest_wait(&mut self, now: Instant, live: impl Fn(&Waiter) -> bool) -> Duration {
+        self.has_live_waiter(&live);
+        self.queues
+            .iter()
+            .filter_map(VecDeque::front)
+            .chain(self.t1.front())
+            .map(|w| now.saturating_duration_since(w.since))
+            .max()
+            .unwrap_or_default()
     }
 
     /// CR-HINT-FIRST: moves T1 waiters queued [`T1_MAX_WAIT`] ago or more
@@ -210,12 +257,15 @@ impl Admission {
     /// dropped, not moved or returned.
     pub fn age_t1(&mut self, now: Instant, live: impl Fn(&Waiter) -> bool) -> Vec<Waiter> {
         let mut aged = Vec::new();
-        while let Some(&(w, since)) = self.t1.front() {
-            if now.duration_since(since) < T1_MAX_WAIT {
+        while let Some(&w) = self.t1.front() {
+            if now.saturating_duration_since(w.since) < T1_MAX_WAIT {
                 break;
             }
             self.t1.pop_front();
             if live(&w) {
+                // Stamped as it joins background, which stays in stamp
+                // order, so its head is its oldest.
+                let w = Waiter { since: now, ..w };
                 self.queues[Class::Background as usize].push_back(w);
                 aged.push(w);
             }
@@ -249,7 +299,7 @@ impl Admission {
             return None;
         };
         let waiter = match class {
-            Class::Hinted => self.t1.pop_back().expect("live tail").0,
+            Class::Hinted => self.t1.pop_back().expect("live tail"),
             _ => self.queues[class as usize].pop_front().expect("live head"),
         };
         Some((waiter, class))
@@ -372,6 +422,7 @@ mod tests {
             key: InfoHash([n; 20]),
             generation: 1,
             kind: WaitKind::Arrival,
+            since: Instant::now(),
         }
     }
 
@@ -443,6 +494,7 @@ mod tests {
             key: key(n),
             generation: 1,
             kind: WaitKind::Arrival,
+            since: now,
         };
         for n in 0..T1_WAITING {
             assert!(a.push_t1(wk(n), now, |_| true).is_none());
@@ -451,19 +503,78 @@ mod tests {
         let live = |x: &Waiter| x.key != key(0);
         assert!(a.push_t1(wk(1000), now, live).is_none());
         assert_eq!(a.t1_len(), T1_WAITING);
-        // Then the oldest live one leaves for background.
-        let left = a.push_t1(wk(1001), now, |_| true).map(|w| w.key);
+        // Then the oldest live one leaves for background, stamped as it
+        // joins it (X-admission-wait-gauge).
+        let pushed_at = now + Duration::from_secs(5);
+        let left = a.push_t1(wk(1001), pushed_at, |_| true).map(|w| w.key);
         assert_eq!(left, Some(key(1)));
+        assert_eq!(
+            a.queues[Class::Background as usize]
+                .front()
+                .map(|w| (w.key, w.since)),
+            Some((key(1), pushed_at))
+        );
         assert_eq!(a.t1_len(), T1_WAITING);
         assert!(
             a.age_t1(now + T1_MAX_WAIT - Duration::from_nanos(1), |_| true)
                 .is_empty()
         );
-        assert_eq!(a.age_t1(now + T1_MAX_WAIT, |_| true).len(), T1_WAITING);
+        // Each ages by when it joined T1: key 1001 joined 5 s later.
+        assert_eq!(a.age_t1(now + T1_MAX_WAIT, |_| true).len(), T1_WAITING - 1);
+        assert_eq!(a.age_t1(pushed_at + T1_MAX_WAIT, |_| true).len(), 1);
         assert_eq!(a.t1_len(), 0);
         // Background keeps their order: the one that left first.
         let (first, class) = a.pop(|_| true).unwrap();
         assert_eq!((first.key, class), (key(1), Class::Background));
+    }
+
+    /// X-admission-wait-gauge: the oldest wait is the longest any queue's
+    /// head has waited; a stale head doesn't count, and an empty
+    /// admission reads zero.
+    #[test]
+    fn the_oldest_wait_is_the_longest_waiting_head() {
+        let t0 = Instant::now();
+        let at = |n: u8, secs: u64| Waiter {
+            since: t0 + Duration::from_secs(secs),
+            ..w(n)
+        };
+        let mut a = Admission::new(1, 32);
+        let now = t0 + Duration::from_secs(100);
+        assert_eq!(a.oldest_wait(now, |_| true), Duration::ZERO);
+        a.push(Class::Background, at(1, 10), false);
+        a.push(Class::Background, at(2, 50), false);
+        a.push(Class::Interactive, at(3, 70), false);
+        assert_eq!(a.oldest_wait(now, |_| true), Duration::from_secs(90));
+        // A requeue goes to the front stamped no later than the head it
+        // goes before (key 1, 10 s), so the backlog's age still shows.
+        a.requeue(Class::Background, at(4, 99), |_| true);
+        assert_eq!(a.oldest_wait(now, |_| true), Duration::from_secs(90));
+        // Into an empty queue it keeps its own stamp.
+        a.requeue(Class::Interactive, at(6, 95), |w| {
+            w.key != InfoHash([3; 20])
+        });
+        assert_eq!(
+            a.queues[Class::Interactive as usize][0].since,
+            t0 + Duration::from_secs(95)
+        );
+        // Stale heads are dropped: then key 2 heads background (50 s ago).
+        let live = |x: &Waiter| ![1, 3, 4, 6].contains(&x.key.0[0]);
+        assert_eq!(a.oldest_wait(now, live), Duration::from_secs(50));
+        // T1's oldest counts too.
+        let t1_at = t0 + Duration::from_secs(1);
+        assert!(a.push_t1(at(5, 1), t1_at, |_| true).is_none());
+        assert_eq!(a.oldest_wait(now, live), Duration::from_secs(99));
+        // Aged out of T1, it joins background behind key 2, stamped as it
+        // joins: once key 2 is granted, the gauge reads its time there.
+        let aged_at = t1_at + T1_MAX_WAIT;
+        assert_eq!(a.age_t1(aged_at, |_| true).len(), 1);
+        let later = aged_at + Duration::from_secs(10);
+        assert_eq!(a.pop(live).map(|(w, _)| w.key.0[0]), Some(2));
+        assert_eq!(a.oldest_wait(later, live), Duration::from_secs(10));
+        assert_eq!(a.pop(live).map(|(w, _)| w.key.0[0]), Some(5));
+        assert!(a.pop(live).is_none());
+        // A clock read before a waiter's time is zero, never a panic.
+        assert_eq!(a.oldest_wait(t0, live), Duration::ZERO);
     }
 
     #[test]
