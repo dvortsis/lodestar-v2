@@ -2206,3 +2206,132 @@ mod queues {
         server.shutdown();
     }
 }
+
+mod join_tokens {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use lodestar_integrations::SecretStore;
+    use lodestar_store::{Store, StoreConfig};
+
+    use crate::{
+        ClientError, Clock, ClusterServer, Coordinator, JoinToken, Joining, LeaseAuthority,
+        ManualClock, NoEvents, Pki, ServerConfig, ServerHooks, join,
+    };
+
+    const WAIT: Duration = Duration::from_secs(15);
+
+    /// Well-formed tokens for this coordinator's CA whose ids it never
+    /// issued are refused without a PKI reload; a token another process
+    /// made reloads it once and redeems; a token in memory needs none.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn join_tokens_reload_the_pki_only_for_a_stored_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("lodestar.db");
+        let mut store = Store::open(&db, StoreConfig::default()).unwrap();
+        let secrets = SecretStore::from_key(&[1; 32]);
+        let mut coordinator = Coordinator::open(&mut store, &secrets, super::T0).unwrap();
+        let real = coordinator
+            .create_join_token(&mut store, "w1", super::T0)
+            .unwrap();
+        let ca = real.ca_fingerprint();
+        let clock = Arc::new(ManualClock::new(super::T0 * 1000));
+        let pki = Pki {
+            coordinator,
+            store,
+            secrets,
+        };
+        let config = ServerConfig {
+            auto_tick: false,
+            ..ServerConfig::default()
+        };
+        let hooks = ServerHooks {
+            authority: Arc::new(LeaseAuthority::new(1, 600, Arc::new(NoEvents))),
+            stored: None,
+            sink: None,
+            admission: None,
+        };
+        let server = ClusterServer::with_hooks(pki, clock.clone(), config, hooks).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        tokio::spawn(server.clone().serve(listener));
+        let dyn_clock: Arc<dyn Clock> = clock;
+
+        for n in 0..40u8 {
+            let token = JoinToken::new([n, 0xa5, 1, 2, 3, 4, 5, 6], &[n; 32], ca);
+            let joining = Joining::new(token).unwrap();
+            assert!(matches!(
+                join(&addr, joining, dyn_clock.clone(), WAIT).await,
+                Err(ClientError::Refused)
+            ));
+        }
+        assert_eq!(server.token_reloads(), 0);
+
+        // A token in memory redeems without a reload.
+        let joining = Joining::new(JoinToken::parse(&real.expose()).unwrap()).unwrap();
+        join(&addr, joining, dyn_clock.clone(), WAIT).await.unwrap();
+        assert_eq!(server.token_reloads(), 0);
+
+        // Another process on the same database.
+        let other = |f: &mut dyn FnMut(&mut Coordinator, &mut Store) -> JoinToken| {
+            let mut store = Store::open(&db, StoreConfig::default()).unwrap();
+            let secrets = SecretStore::from_key(&[1; 32]);
+            let mut coordinator = Coordinator::open(&mut store, &secrets, super::T0).unwrap();
+            f(&mut coordinator, &mut store)
+        };
+        let refused = |token: &JoinToken| {
+            let joining = Joining::new(JoinToken::parse(&token.expose()).unwrap()).unwrap();
+            let clock = dyn_clock.clone();
+            let addr = addr.clone();
+            async move {
+                assert!(matches!(
+                    join(&addr, joining, clock, WAIT).await,
+                    Err(ClientError::Refused)
+                ));
+            }
+        };
+
+        // Tokens another process made, one right after the other, each
+        // reload once and redeem.
+        for name in ["pi", "nas"] {
+            let token = other(&mut |c, store| c.create_join_token(store, name, super::T0).unwrap());
+            let joining = Joining::new(token).unwrap();
+            join(&addr, joining, dyn_clock.clone(), WAIT).await.unwrap();
+        }
+        assert_eq!(server.token_reloads(), 2);
+
+        // A token another process made and redeemed, and one that expired:
+        // refused without a reload, however often they come.
+        let redeemed = other(&mut |c, store| {
+            let token = c.create_join_token(store, "nuc", super::T0).unwrap();
+            let again = JoinToken::parse(&token.expose()).unwrap();
+            c.redeem(store, &again, &[9; 32], super::T0).unwrap();
+            token
+        });
+        let expired = other(&mut |c, store| {
+            c.create_join_token(store, "old", super::T0 - 30 * 86_400)
+                .unwrap()
+        });
+        for _ in 0..20 {
+            refused(&redeemed).await;
+            refused(&expired).await;
+        }
+        assert_eq!(server.token_reloads(), 2);
+
+        // A live token whose redeem fails after its reload (another token
+        // for the same name was redeemed first) reloads once, however
+        // often it comes.
+        let taken = other(&mut |c, store| {
+            let first = c.create_join_token(store, "lab", super::T0).unwrap();
+            let second = c.create_join_token(store, "lab", super::T0).unwrap();
+            let first = JoinToken::parse(&first.expose()).unwrap();
+            c.redeem(store, &first, &[8; 32], super::T0).unwrap();
+            second
+        });
+        for _ in 0..3 {
+            refused(&taken).await;
+        }
+        assert_eq!(server.token_reloads(), 3);
+        server.shutdown();
+    }
+}
