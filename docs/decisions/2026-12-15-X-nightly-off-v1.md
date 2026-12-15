@@ -1,4 +1,4 @@
-# X-nightly-off-v1 decisions
+# X-nightly-off-v1 decisions (#1493)
 
 1.0 offers no Nightly update channel (`docs/owner-decisions.md` §2.113, item 3). No nightly signing key exists, and none is made for 1.0. Stable and Beta remain. This file narrows architecture §12.2's channel list for 1.0.
 
