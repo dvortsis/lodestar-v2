@@ -1,4 +1,4 @@
-# Runner records r59 decisions
+# Runner records r59 decisions (#1502)
 
 Covers #1497, #1498, #1499 and #1501, and the owner's answer on queue item 72.
 
@@ -17,11 +17,11 @@ Covers #1497, #1498, #1499 and #1501, and the owner's answer on queue item 72.
   - CR-SPEC's rule 4.3 text says the same.
   - A collection without the backlog series reads as not judged for this rule, never as clear.
   - G-v1-crawler gains it as a dep.
-- **X-search-key-cursor (#1497) and X-torznab-key-view (#1498):** merged. X-torznab-key-view also carried the fix for a flake in #1497's `a_keys_cursor_is_opaque`, under a runner grant (CLAUDE.md: the author fixes a flake once).
+- **X-search-key-cursor (#1497) and X-torznab-key-view (#1498):** merged. X-torznab-key-view also carried the fix for a flake in #1497's `a_keys_cursor_is_opaque`, under a runner grant (CLAUDE.md: a flake gets fixed once).
 - **M8-SEC-6 (#1501):** the cluster, worker mode and companion manager review.
   - #1500, its first PR, was closed when the review moved to a branch of its own.
   - Its held findings get fix slices. Each is named by id, severity and surface only (`docs/security/v1/README.md` §5):
-    - **X-sec-S6-11:** launched; it adds its own entry.
+    - **X-sec-S6-11:** S6-11, S6-12 and S6-23; launched; it adds its own entry.
     - **X-sec-S6-10:** S6-10, S6-13 and S6-14. It runs one at a time with X-sec-S1-25, which owns the same crates.
     - **X-sec-S6-15:** after X-sec-S6-11.
     - **X-sec-S6-16:** the companion slices, this one and the next two, run one at a time.
@@ -30,8 +30,8 @@ Covers #1497, #1498, #1499 and #1501, and the owner's answer on queue item 72.
   - **Gate deps:**
     - R-sec-cut gains X-sec-S6-10, since S6-10 is blocking.
     - G-v1-security gains all five.
-    - X-sec-S6-11 (S6-11 is blocking) joins both once its entry lands.
-  - **No confirmed status:** S6-01, S6-04 to S6-07 and S6-09 from the 2026-11-14 second pass have no fix slice the runner can confirm. M8-SEC-6 read those surfaces again, and where a finding there overlaps one of them, its fix slice covers it. G-v1-security's delta review confirms each before the cut.
+    - X-sec-S6-11 (S6-11 is blocking): the runner adds it to both in the records PR after its entry lands.
+  - **No confirmed status:** S6-01, S6-04 to S6-07 and S6-09 (the 2026-11-14 pass) have no fix slice the runner can confirm. G-v1-security's delta review confirms each by the cut.
 - **Old branch:** the owner is asked to delete `slice/M8-SEC-6`, #1500's branch (branch deletion is the owner's).
 
 ## §2.19 flags (refinements of owner decisions; the runner flags them to the owner)
@@ -47,7 +47,10 @@ Covers #1497, #1498, #1499 and #1501, and the owner's answer on queue item 72.
     - retries stay in the FIFO;
     - keys leaving CR-HINT-FIRST's T1 join the band.
   - **What the backlog target can't cover:** a short burst far above capacity can't put half within 120 s under any ordering. On the simulator's high-latency scenario the backlog median is 878–933 s with the band, against 1,032–1,137 s with the FIFO. The simulator reports that scenario without asserting it.
-  - **What isn't measured:** under sustained overload, retries and the oldest band keys wait until it ends or the pending cap evicts them. Those keys never become searchable, so the latency series doesn't see them.
+  - **What isn't measured:**
+    - under sustained overload, retries and the oldest band keys wait until it ends or the pending cap evicts them; those keys never become searchable, so the latency series doesn't see them;
+    - the split reads the coordinator's own pool, so a remote worker's backlog doesn't show in it.
+  - **The writer and the gate:** the writer takes the backlog timeline's lock, briefly and without copying, when it counts a record the index already reached or drops one at a full channel. The gate module's rule that the writer never takes a lock for the gate is relaxed to that.
 - **X-torznab-key-view (#1498):**
   - Torznab's key view applies to every caller, sessions included, so imports are left out of Torznab while the index walks its `verified` generation.
   - In Torznab, Adult follows `torznab_adult` (#1485's ruling).
