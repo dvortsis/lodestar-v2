@@ -3,10 +3,21 @@
 //! **Before authentication** a connection can cost the coordinator only a
 //! bounded amount:
 //! - at most [`ServerConfig::max_pending`] connections are in their
-//!   handshake at once, and [`ServerConfig::max_pending_per_ip`] from one
-//!   address (IPv6 by /64); the excess is closed as soon as it's accepted;
-//! - the whole handshake (TLS, then the WebSocket upgrade, or the join
-//!   exchange) must finish within [`ServerConfig::handshake_timeout`];
+//!   handshake at once. Pending connections are also capped by address
+//!   ([`ServerConfig::max_pending_per_ip`], IPv6 by /64) and by network
+//!   prefix ([`ServerConfig::max_pending_per_subnet`]: IPv4 /24, IPv6 /56;
+//!   [`ServerConfig::max_pending_per_site`]: IPv6 /48). A connection over
+//!   a prefix cap is closed as soon as it's accepted. When the whole table
+//!   is full, a new connection takes the slot of the oldest connection not
+//!   yet authenticated in the busiest group (IPv4 /24, IPv6 /48);
+//! - the ClientHello must arrive within
+//!   [`ServerConfig::client_hello_timeout`], and the whole handshake (TLS,
+//!   then the WebSocket upgrade, or the join exchange) must finish within
+//!   [`ServerConfig::handshake_timeout`];
+//! - a connection keeps its slot until its session is registered: an
+//!   authenticated one has [`ServerConfig::hello_timeout`] to say `Hello`,
+//!   can't lose its slot to a newcomer, and one worker has at most
+//!   [`ServerConfig::max_unregistered_per_worker`] such connections;
 //! - the buffers involved are rustls' (a ClientHello is at most 64 KiB) and,
 //!   on a join connection, one request of at most
 //!   [`MAX_JOIN_REQUEST`](crate::frame::MAX_JOIN_REQUEST) bytes.
@@ -14,7 +25,10 @@
 //! A cluster connection is identified ([`CoordinatorTls::identify`]: an
 //! issued, unrevoked, unexpired certificate) right after the TLS handshake,
 //! before the WebSocket upgrade request or any message is read. A join
-//! connection may only redeem one token.
+//! connection may only redeem one token. A token whose id isn't in memory
+//! reloads the PKI from the store only if the store holds a live record for
+//! it (one row read): its secret matches, it isn't redeemed and it hasn't
+//! expired. The reload puts it in memory.
 //!
 //! **After authentication** each connection is one task with bounded
 //! queues. No lock is held across an `.await`: the fleet state (leases,
@@ -27,7 +41,9 @@
 //!   reaches it, and runs `maintain` once an hour;
 //! - stops every session whose certificate no longer stands (revocation
 //!   closes the connection within one heartbeat, §19.8) and returns its
-//!   leases, and every session silent for three heartbeats;
+//!   leases, and every session silent for three heartbeats. A session's
+//!   sends race its stop signal, and a revoked, replaced or silent peer
+//!   gets its `Stop` and close only if they go within [`QUICK_CLOSE`];
 //! - expires leases of workers silent past the TTL and grants the keys to
 //!   live workers under new fencing tokens.
 //!
@@ -60,17 +76,17 @@
 //! ([`ServerConfig::session_queue_bytes`]).
 
 use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lodestar_integrations::SecretStore;
 use lodestar_metainfo::InfoHash;
 use lodestar_store::{SourceId, Store};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio::time::timeout;
 use tokio_rustls::LazyConfigAcceptor;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
@@ -98,6 +114,10 @@ pub const CLUSTER_PATH: &str = "/cluster";
 /// send its whole reconcile list.
 const LEASE_CAP_PER_POOL_KEY: usize = 2;
 
+/// How long a revoked, replaced or silent session's `Stop` and close may
+/// take.
+pub const QUICK_CLOSE: Duration = Duration::from_secs(1);
+
 /// The lease cap for a pool of `pool_cap` keys
 /// ([`ClusterServer::lease_cap_for`]).
 fn lease_cap(pool_cap: u32) -> usize {
@@ -114,10 +134,22 @@ pub struct ServerConfig {
     pub heartbeat_timeout_beats: u32,
     /// §19.3: 10 minutes.
     pub lease_ttl_secs: i64,
+    /// The whole handshake: TLS, then the WebSocket upgrade or the join
+    /// exchange.
     pub handshake_timeout: Duration,
-    /// Connections still in their handshake, in total and from one address.
+    /// The ClientHello, from the moment the connection is accepted.
+    pub client_hello_timeout: Duration,
+    /// `Hello`, once the connection is authenticated.
+    pub hello_timeout: Duration,
+    /// Connections still in their handshake (or authenticated and not yet
+    /// registered): in total, from one address (IPv6 by /64), from one
+    /// IPv4 /24 or IPv6 /56, and from one IPv6 /48.
     pub max_pending: usize,
     pub max_pending_per_ip: usize,
+    pub max_pending_per_subnet: usize,
+    pub max_pending_per_site: usize,
+    /// Connections one worker has authenticated and not yet registered.
+    pub max_unregistered_per_worker: usize,
     /// Messages queued to one session.
     pub session_queue: usize,
     /// Bytes queued to one session (plan Q5: 8 MiB). A message that
@@ -143,8 +175,13 @@ impl Default for ServerConfig {
             heartbeat_timeout_beats: 3,
             lease_ttl_secs: 600,
             handshake_timeout: Duration::from_secs(10),
+            client_hello_timeout: Duration::from_secs(3),
+            hello_timeout: Duration::from_secs(5),
             max_pending: 256,
             max_pending_per_ip: 8,
+            max_pending_per_subnet: 32,
+            max_pending_per_site: 64,
+            max_unregistered_per_worker: 2,
             session_queue: 256,
             session_queue_bytes: QUEUE_BYTES,
             max_skew_ms: 60_000,
@@ -329,7 +366,8 @@ struct SessionSlot {
     ctl: mpsc::Sender<Queued>,
     bytes: Arc<Semaphore>,
     budget: usize,
-    stop: mpsc::Sender<StopReason>,
+    /// The session's stop signal: the first reason set stands.
+    stop: watch::Sender<Option<StopReason>>,
     /// A drain request, ahead of everything queued: it can't be crowded out.
     drain: mpsc::Sender<()>,
     /// The session sent its `About` (at most once).
@@ -351,8 +389,14 @@ impl SessionSlot {
     }
 
     fn stop(&self, reason: StopReason) {
-        // Capacity one: if it's full, a stop is already on its way.
-        let _ = self.stop.try_send(reason);
+        // The first reason stands: a stop is already on its way.
+        self.stop.send_if_modified(|r| {
+            if r.is_some() {
+                return false;
+            }
+            *r = Some(reason);
+            true
+        });
     }
 
     /// Queues a message if it fits under both caps. Never waits.
@@ -424,15 +468,171 @@ impl Fleet {
     }
 }
 
+/// Where a connection holding a [`Permit`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// Not yet authenticated: a newcomer may take its slot.
+    Open,
+    /// A join request read in full, being answered.
+    Joining,
+    /// Authenticated by its certificate, not yet registered.
+    Identified(WorkerId),
+}
+
+/// A prefix level of [`prefixes`]: the address, the subnet and the site.
+const LEVELS: usize = 3;
+
+struct Pending {
+    started: Instant,
+    /// The connection's prefix at each level (no site for IPv4).
+    keys: [Option<IpAddr>; LEVELS],
+    stage: Stage,
+    /// Fired when a newcomer takes the slot (only while `Open`).
+    evict: Option<oneshot::Sender<()>>,
+}
+
+/// The group a newcomer evicts from: IPv4 /24, IPv6 /48.
+fn group_of(keys: &[Option<IpAddr>; LEVELS]) -> Option<(usize, IpAddr)> {
+    (0..LEVELS).rev().find_map(|l| keys[l].map(|k| (l, k)))
+}
+
+/// What [`Gate::admit`] did with a newcomer.
+#[derive(Debug)]
+enum Admitted {
+    /// A slot, and the signal that a newcomer took it later.
+    Slot {
+        id: u64,
+        evicted: oneshot::Receiver<()>,
+        /// Whether it took another connection's slot.
+        took: bool,
+    },
+    /// Over a prefix cap, or every slot is past `Open`.
+    Refused,
+}
+
+/// The connections in their handshake, or authenticated and not yet
+/// registered.
 #[derive(Default)]
 struct Gate {
-    total: usize,
-    per_ip: HashMap<IpAddr, usize>,
+    next: u64,
+    pending: HashMap<u64, Pending>,
+    per_prefix: [HashMap<IpAddr, usize>; LEVELS],
+    unregistered: HashMap<WorkerId, usize>,
+}
+
+impl Gate {
+    fn remove(&mut self, id: u64) {
+        let Some(p) = self.pending.remove(&id) else {
+            return;
+        };
+        for (level, key) in p.keys.iter().enumerate() {
+            if let Some(key) = key {
+                decrement(&mut self.per_prefix[level], key);
+            }
+        }
+        if let Stage::Identified(w) = p.stage {
+            decrement(&mut self.unregistered, &w);
+        }
+    }
+
+    /// Admits a connection from an address with prefixes `keys`, under the
+    /// per-level `caps` and `max` slots in all. A full table gives the
+    /// newcomer an evicted connection's slot ([`evict_one`](Self::evict_one)).
+    fn admit(
+        &mut self,
+        keys: [Option<IpAddr>; LEVELS],
+        caps: [usize; LEVELS],
+        max: usize,
+        now: Instant,
+    ) -> Admitted {
+        for (level, key) in keys.iter().enumerate() {
+            if let Some(key) = key
+                && self.per_prefix[level].get(key).copied().unwrap_or(0) >= caps[level]
+            {
+                return Admitted::Refused;
+            }
+        }
+        let mut took = false;
+        if self.pending.len() >= max {
+            if !self.evict_one(group_of(&keys)) {
+                return Admitted::Refused;
+            }
+            took = true;
+        }
+        for (level, key) in keys.iter().enumerate() {
+            if let Some(key) = key {
+                *self.per_prefix[level].entry(*key).or_insert(0) += 1;
+            }
+        }
+        let id = self.next;
+        self.next += 1;
+        let (tx, evicted) = oneshot::channel();
+        self.pending.insert(
+            id,
+            Pending {
+                started: now,
+                keys,
+                stage: Stage::Open,
+                evict: Some(tx),
+            },
+        );
+        Admitted::Slot { id, evicted, took }
+    }
+
+    /// Frees the slot of the oldest `Open` connection in the group with
+    /// the most `Open` connections. When groups tie for the most, one
+    /// other than `newcomer`'s goes first. False if every connection is
+    /// past `Open`.
+    fn evict_one(&mut self, newcomer: Option<(usize, IpAddr)>) -> bool {
+        let mut groups: HashMap<(usize, IpAddr), (usize, Instant, u64)> = HashMap::new();
+        for (&id, p) in &self.pending {
+            if p.stage != Stage::Open {
+                continue;
+            }
+            let Some(group) = group_of(&p.keys) else {
+                continue;
+            };
+            let e = groups.entry(group).or_insert((0, p.started, id));
+            e.0 += 1;
+            if (p.started, id) < (e.1, e.2) {
+                e.1 = p.started;
+                e.2 = id;
+            }
+        }
+        let Some((_, &(_, _, victim))) = groups.iter().max_by_key(|(group, (n, started, id))| {
+            (
+                *n,
+                Some(**group) != newcomer,
+                std::cmp::Reverse((*started, *id)),
+            )
+        }) else {
+            return false;
+        };
+        let evict = self.pending.get_mut(&victim).and_then(|p| p.evict.take());
+        self.remove(victim);
+        if let Some(evict) = evict {
+            let _ = evict.send(());
+        }
+        true
+    }
+}
+
+fn decrement<K: std::hash::Hash + Eq>(map: &mut HashMap<K, usize>, key: &K) {
+    if let Some(n) = map.get_mut(key) {
+        *n -= 1;
+        if *n == 0 {
+            map.remove(key);
+        }
+    }
 }
 
 #[derive(Debug, Default)]
 struct Counters {
     refused: AtomicU64,
+    /// Connections whose slot a newcomer took.
+    evicted: AtomicU64,
+    /// PKI reloads for a join token not in memory.
+    token_reloads: AtomicU64,
     handshake_timeouts: AtomicU64,
     handshake_failures: AtomicU64,
     join_requests: AtomicU64,
@@ -506,7 +706,8 @@ pub struct FleetSnapshot {
     pub leases: usize,
     /// Keys whose lease ended without an outcome, not yet granted again.
     pub pending: usize,
-    /// Connections in their handshake.
+    /// Connections in their handshake, or authenticated and not yet
+    /// registered.
     pub handshaking: usize,
     /// Keys granted for the first time ("harvested", §19.3).
     pub harvested: u64,
@@ -576,6 +777,8 @@ struct Peer {
     /// The minor the worker said in `Hello`: what it may send. Set with
     /// `session`.
     minor: u16,
+    /// The session's stop signal, set with `session`: every send races it.
+    stop: Option<watch::Receiver<Option<StopReason>>>,
 }
 
 /// The coordinator's cluster server: the listener, every session, the
@@ -609,22 +812,46 @@ impl std::fmt::Debug for ClusterServer {
     }
 }
 
-/// A slot among the connections in their handshake, given back on drop.
+/// A slot among the connections in their handshake, given back on drop
+/// (or taken by a newcomer while the connection is `Open`).
 struct Permit {
     server: Arc<ClusterServer>,
-    ip: IpAddr,
+    id: u64,
+}
+
+impl Permit {
+    /// Moves an `Open` connection on to `stage`, after which no newcomer
+    /// takes its slot. False if the slot was already taken, or the worker
+    /// is at its cap of unregistered connections.
+    fn advance(&self, stage: Stage) -> bool {
+        let cap = self.server.config.max_unregistered_per_worker;
+        let mut gate = lock(&self.server.gate);
+        let gate = &mut *gate;
+        let Some(p) = gate.pending.get_mut(&self.id) else {
+            return false;
+        };
+        if p.stage != Stage::Open {
+            return false;
+        }
+        if let Stage::Identified(w) = stage {
+            let n = gate.unregistered.entry(w).or_insert(0);
+            if *n >= cap {
+                if *n == 0 {
+                    gate.unregistered.remove(&w);
+                }
+                return false;
+            }
+            *n += 1;
+        }
+        p.stage = stage;
+        p.evict = None;
+        true
+    }
 }
 
 impl Drop for Permit {
     fn drop(&mut self) {
-        let mut gate = lock(&self.server.gate);
-        gate.total -= 1;
-        if let Some(n) = gate.per_ip.get_mut(&self.ip) {
-            *n -= 1;
-            if *n == 0 {
-                gate.per_ip.remove(&self.ip);
-            }
-        }
+        lock(&self.server.gate).remove(self.id);
     }
 }
 
@@ -645,6 +872,16 @@ enum Flow {
 /// then as seen, so `changed` alone would wait forever).
 async fn stopped(stop: &mut watch::Receiver<bool>) {
     let _ = stop.wait_for(|s| *s).await;
+}
+
+/// Resolves with a session's stop reason once one is set (`Shutdown` if
+/// the session's slot is gone).
+async fn stop_reason(stop: &mut watch::Receiver<Option<StopReason>>) -> StopReason {
+    let reason = match stop.wait_for(Option::is_some).await {
+        Ok(r) => *r,
+        Err(_) => None,
+    };
+    reason.unwrap_or(StopReason::Shutdown)
 }
 
 /// Keys a re-grant reserved for their targets while its store check runs:
@@ -699,19 +936,33 @@ async fn write_join(mut tls: BoxIo, reply: &JoinReply) {
     let _ = tls.shutdown().await;
 }
 
-/// One address's key for the per-IP cap: IPv4 as is, IPv6 by its /64 (one
-/// host usually has a whole /64).
-fn ip_key(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V4(_) => ip,
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => IpAddr::V4(v4),
-            None => {
-                let s = v6.segments();
-                IpAddr::V6(Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
-            }
-        },
+/// An address's prefix at each cap level: the address (IPv4 as is, IPv6
+/// by its /64: one host usually has a whole /64), the subnet (IPv4 /24,
+/// IPv6 /56) and the site (IPv6 /48; none for IPv4). An IPv4-mapped IPv6
+/// address counts as IPv4.
+fn prefixes(ip: IpAddr) -> [Option<IpAddr>; LEVELS] {
+    let v4 = match ip {
+        IpAddr::V4(v4) => Some(v4),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped(),
+    };
+    if let Some(v4) = v4 {
+        let o = v4.octets();
+        return [
+            Some(IpAddr::V4(v4)),
+            Some(IpAddr::V4(Ipv4Addr::new(o[0], o[1], o[2], 0))),
+            None,
+        ];
     }
+    let IpAddr::V6(v6) = ip else {
+        return [Some(ip), None, None];
+    };
+    let s = v6.segments();
+    let net = |a: u16, b: u16, c: u16, d: u16| IpAddr::V6(Ipv6Addr::new(a, b, c, d, 0, 0, 0, 0));
+    [
+        Some(net(s[0], s[1], s[2], s[3])),
+        Some(net(s[0], s[1], s[2], s[3] & 0xff00)),
+        Some(net(s[0], s[1], s[2], 0)),
+    ]
 }
 
 /// A peer hint worth relaying: a real unicast address with a port.
@@ -1030,7 +1281,7 @@ impl ClusterServer {
             workers,
             leases: self.leases.len(),
             pending: self.leases.pending(),
-            handshaking: lock(&self.gate).total,
+            handshaking: lock(&self.gate).pending.len(),
             harvested: get(&c.harvested),
             outcomes: get(&c.outcomes),
             stale_reports: get(&c.stale_reports),
@@ -1250,13 +1501,13 @@ impl ClusterServer {
                     continue;
                 }
             };
-            let Some(permit) = self.admit(addr.ip()) else {
+            let Some((permit, evicted)) = self.admit(addr.ip()) else {
                 bump(&self.counters.refused);
                 drop(tcp);
                 continue;
             };
             let me = self.clone();
-            tokio::spawn(async move { me.connection(tcp, permit).await });
+            tokio::spawn(async move { me.connection(tcp, permit, evicted).await });
         }
         // A tick under way (an hourly `maintain` writing the PKI) finishes
         // before this returns, so a caller that waits for `serve` (a
@@ -1266,24 +1517,46 @@ impl ClusterServer {
         }
     }
 
-    fn admit(self: &Arc<Self>, ip: IpAddr) -> Option<Permit> {
-        let ip = ip_key(ip);
-        let mut gate = lock(&self.gate);
-        let here = gate.per_ip.get(&ip).copied().unwrap_or(0);
-        if gate.total >= self.config.max_pending || here >= self.config.max_pending_per_ip {
+    /// A slot for a connection from `ip`, and the signal that a newcomer
+    /// took it; `None` over a prefix cap, or with every slot past `Open`.
+    fn admit(self: &Arc<Self>, ip: IpAddr) -> Option<(Permit, oneshot::Receiver<()>)> {
+        let caps = [
+            self.config.max_pending_per_ip,
+            self.config.max_pending_per_subnet,
+            self.config.max_pending_per_site,
+        ];
+        let admitted =
+            lock(&self.gate).admit(prefixes(ip), caps, self.config.max_pending, Instant::now());
+        let Admitted::Slot { id, evicted, took } = admitted else {
             return None;
+        };
+        if took {
+            bump(&self.counters.evicted);
         }
-        gate.total += 1;
-        *gate.per_ip.entry(ip).or_insert(0) += 1;
-        Some(Permit {
-            server: self.clone(),
-            ip,
-        })
+        Some((
+            Permit {
+                server: self.clone(),
+                id,
+            },
+            evicted,
+        ))
     }
 
-    async fn connection(self: Arc<Self>, tcp: TcpStream, permit: Permit) {
+    async fn connection(
+        self: Arc<Self>,
+        tcp: TcpStream,
+        permit: Permit,
+        evicted: oneshot::Receiver<()>,
+    ) {
         let _ = tcp.set_nodelay(true);
-        match timeout(self.config.handshake_timeout, self.handshake(tcp)).await {
+        let handshake = timeout(self.config.handshake_timeout, self.handshake(tcp, &permit));
+        // The sender is dropped once the connection is past `Open`, which
+        // closes this branch without ending the handshake.
+        let accepted = tokio::select! {
+            Ok(()) = evicted => return,
+            a = handshake => a,
+        };
+        match accepted {
             Err(_) => bump(&self.counters.handshake_timeouts),
             Ok(None) => bump(&self.counters.handshake_failures),
             Ok(Some(Accepted::Join(tls, request))) => {
@@ -1297,31 +1570,40 @@ impl ClusterServer {
                 drop(permit);
             }
             Ok(Some(Accepted::Cluster(link, identity))) => {
-                drop(permit);
                 let peer = Peer {
                     worker: identity.worker,
                     identity: Some(identity),
                     session: 0,
                     minor: 0,
+                    stop: None,
                 };
-                self.session(link, peer).await;
+                // The slot is held until the session is registered.
+                self.session(link, peer, Some(permit)).await;
             }
         }
     }
 
-    async fn handshake(&self, tcp: TcpStream) -> Option<Accepted> {
-        let start = LazyConfigAcceptor::new(rustls::server::Acceptor::default(), tcp)
+    async fn handshake(&self, tcp: TcpStream, permit: &Permit) -> Option<Accepted> {
+        let acceptor = LazyConfigAcceptor::new(rustls::server::Acceptor::default(), tcp);
+        let start = timeout(self.config.client_hello_timeout, acceptor)
             .await
+            .ok()?
             .ok()?;
         let config = self.tls.config_for(&start.client_hello())?;
         let tls = start.into_stream(config).await.ok()?;
         if tls.get_ref().1.alpn_protocol() == Some(ALPN_JOIN) {
             let mut tls = Box::new(tls) as BoxIo;
             let request = read_join(&mut tls).await?;
+            if !permit.advance(Stage::Joining) {
+                return None;
+            }
             return Some(Accepted::Join(tls, request));
         }
         // Authenticated before anything else is read.
         let identity = self.tls.identify(tls.get_ref().1)?;
+        if !permit.advance(Stage::Identified(identity.worker)) {
+            return None;
+        }
         // The signature is tungstenite's handshake callback's.
         #[allow(clippy::result_large_err)]
         let check_path = |req: &Request, resp: Response| {
@@ -1363,21 +1645,42 @@ impl ClusterServer {
             return JoinReply::Refused;
         }
         let now = self.clock.now_secs();
-        let grant = self
+        let (reloaded, grant) = self
             .with_pki(move |p| {
                 // A token made by another process (the CLI) is in the
-                // store, not yet in memory.
-                p.pki
-                    .coordinator
-                    .reload(&p.pki.store, &p.pki.secrets)
-                    .ok()?;
+                // store, not yet in memory: a live record for it reloads
+                // the PKI first, which puts it in memory.
+                let mut reloaded = false;
+                if !p.pki.coordinator.knows_token(&token) {
+                    let Pki {
+                        coordinator,
+                        store,
+                        secrets,
+                    } = &mut p.pki;
+                    if !matches!(
+                        Coordinator::token_live_in_store(store, &token, now),
+                        Ok(true)
+                    ) {
+                        return (false, None);
+                    }
+                    reloaded = true;
+                    if coordinator.reload(store, secrets).is_err() {
+                        return (true, None);
+                    }
+                }
                 let Pki {
                     coordinator, store, ..
                 } = &mut p.pki;
-                coordinator.redeem(store, &token, &public_key, now).ok()
+                (
+                    reloaded,
+                    coordinator.redeem(store, &token, &public_key, now).ok(),
+                )
             })
             .await
-            .flatten();
+            .unwrap_or((false, None));
+        if reloaded {
+            bump(&self.counters.token_reloads);
+        }
         match grant {
             Some(g) => JoinReply::Granted(Box::new(g.into())),
             None => JoinReply::Refused,
@@ -1397,7 +1700,9 @@ impl ClusterServer {
                     identity: None,
                     session: 0,
                     minor: 0,
+                    stop: None,
                 },
+                None,
             )
             .await;
         });
@@ -1408,11 +1713,19 @@ impl ClusterServer {
         self.config.heartbeat * self.config.heartbeat_timeout_beats.max(1)
     }
 
-    async fn session(self: Arc<Self>, mut link: CoordinatorLink, mut peer: Peer) {
-        let hello = match timeout(self.config.handshake_timeout, link.recv()).await {
+    /// Serves one session. `permit`, a remote connection's slot, is given
+    /// back once the session is registered.
+    async fn session(
+        self: Arc<Self>,
+        mut link: CoordinatorLink,
+        mut peer: Peer,
+        permit: Option<Permit>,
+    ) {
+        let hello = match timeout(self.config.hello_timeout, link.recv()).await {
             Ok(Ok(Some(ToCoordinator::Hello(hello)))) => hello,
             _ => {
                 bump(&self.counters.protocol_errors);
+                drop(permit);
                 self.finish(&mut link, Some(StopReason::Protocol)).await;
                 return;
             }
@@ -1422,11 +1735,13 @@ impl ClusterServer {
             let reason = StopReason::VersionMismatch {
                 coordinator_major: PROTOCOL_MAJOR,
             };
+            drop(permit);
             self.finish(&mut link, Some(reason)).await;
             return;
         }
         if WorkerId(hello.worker) != peer.worker {
             bump(&self.counters.protocol_errors);
+            drop(permit);
             self.finish(&mut link, Some(StopReason::IdentityMismatch))
                 .await;
             return;
@@ -1437,7 +1752,8 @@ impl ClusterServer {
         peer.minor = hello.minor;
         let (ctl_tx, mut ctl) = mpsc::channel(self.config.session_queue.max(1));
         let budget = self.config.session_queue_bytes.clamp(1, u32::MAX as usize);
-        let (stop_tx, mut stop) = mpsc::channel(1);
+        let (stop_tx, mut stop) = watch::channel(None);
+        peer.stop = Some(stop.clone());
         let (drain_tx, mut drain) = mpsc::channel(1);
         let now_ms = self.clock.now_ms();
         // Read before the fleet lock: the source takes locks of its own.
@@ -1448,6 +1764,7 @@ impl ClusterServer {
             let mut fleet = lock(&self.fleet);
             if *self.shutdown.borrow() {
                 drop(fleet);
+                drop(permit);
                 self.finish(&mut link, Some(StopReason::Shutdown)).await;
                 return;
             }
@@ -1503,6 +1820,7 @@ impl ClusterServer {
             self.leases.heartbeat(peer.worker, now_ms.div_euclid(1000));
             state_draining = fleet.workers.get(&peer.worker).is_some_and(|s| s.draining);
         }
+        drop(permit);
         bump(&self.counters.sessions);
 
         let welcome = ToWorker::Welcome(Welcome {
@@ -1519,7 +1837,7 @@ impl ClusterServer {
             greeting.push(ToWorker::Drain);
         }
         for msg in greeting {
-            greeted = greeted && self.send_on(&mut link, msg).await;
+            greeted = greeted && self.send_on(&peer, &mut link, msg).await;
         }
         // A re-grant may have waited for this worker.
         self.regrant().await;
@@ -1527,7 +1845,7 @@ impl ClusterServer {
             self.serve_session(&peer, &mut link, &mut ctl, &mut stop, &mut drain)
                 .await
         } else {
-            None
+            *stop.borrow()
         };
         self.finish(&mut link, reason).await;
         let mut fleet = lock(&self.fleet);
@@ -1546,23 +1864,23 @@ impl ClusterServer {
         peer: &Peer,
         link: &mut CoordinatorLink,
         ctl: &mut mpsc::Receiver<Queued>,
-        stop: &mut mpsc::Receiver<StopReason>,
+        stop: &mut watch::Receiver<Option<StopReason>>,
         drain: &mut mpsc::Receiver<()>,
     ) -> Option<StopReason> {
         loop {
             tokio::select! {
                 biased;
-                r = stop.recv() => return Some(r.unwrap_or(StopReason::Shutdown)),
+                r = stop_reason(stop) => return Some(r),
                 Some(()) = drain.recv() => {
-                    if !self.send_on(link, ToWorker::Drain).await {
-                        return None;
+                    if !self.send_on(peer, link, ToWorker::Drain).await {
+                        break;
                     }
                 }
                 m = ctl.recv() => match m {
                     // The permit is held until the message is on the wire.
                     Some((msg, _permit)) => {
-                        if !self.send_on(link, msg).await {
-                            return None;
+                        if !self.send_on(peer, link, msg).await {
+                            break;
                         }
                     }
                     None => return None,
@@ -1581,22 +1899,39 @@ impl ClusterServer {
                 },
             }
         }
+        // A send failed: the stop it raced, if that's why.
+        *stop.borrow()
     }
 
     /// Sends one message, giving up on a peer that doesn't read for three
-    /// heartbeats.
-    async fn send_on(&self, link: &mut CoordinatorLink, msg: ToWorker) -> bool {
-        matches!(
-            timeout(self.send_timeout(), link.send(msg)).await,
-            Ok(Ok(()))
-        )
+    /// heartbeats, or as soon as the session is told to stop.
+    async fn send_on(&self, peer: &Peer, link: &mut CoordinatorLink, msg: ToWorker) -> bool {
+        let send = timeout(self.send_timeout(), link.send(msg));
+        let Some(stop) = &peer.stop else {
+            return matches!(send.await, Ok(Ok(())));
+        };
+        let mut stop = stop.clone();
+        tokio::select! {
+            biased;
+            _ = stop_reason(&mut stop) => false,
+            r = send => matches!(r, Ok(Ok(()))),
+        }
     }
 
+    /// Ends a connection: `Stop` with `reason` if there is one, then the
+    /// close. A revoked, replaced or silent peer gets them only if they go
+    /// within [`QUICK_CLOSE`].
     async fn finish(&self, link: &mut CoordinatorLink, reason: Option<StopReason>) {
+        let bound = match reason {
+            Some(StopReason::Revoked | StopReason::Replaced | StopReason::HeartbeatTimeout) => {
+                QUICK_CLOSE
+            }
+            _ => self.send_timeout(),
+        };
         if let Some(reason) = reason {
-            let _ = self.send_on(link, ToWorker::Stop(reason)).await;
+            let _ = timeout(bound, link.send(ToWorker::Stop(reason))).await;
         }
-        let _ = timeout(self.send_timeout(), link.close()).await;
+        let _ = timeout(bound, link.close()).await;
     }
 
     async fn handle(&self, peer: &Peer, msg: ToCoordinator, link: &mut CoordinatorLink) -> Flow {
@@ -1611,7 +1946,7 @@ impl ClusterServer {
                     // Replaced or revoked in the meantime: stopping.
                     return Flow::Continue;
                 };
-                self.reply(link, ToWorker::HeartbeatAck(ack)).await
+                self.reply(peer, link, ToWorker::HeartbeatAck(ack)).await
             }
             ToCoordinator::Claim(mut batch) => {
                 if batch
@@ -1681,6 +2016,7 @@ impl ClusterServer {
                     }
                 };
                 self.reply(
+                    peer,
                     link,
                     ToWorker::Grants(GrantBatch {
                         batch: batch.batch,
@@ -1698,7 +2034,7 @@ impl ClusterServer {
                     Some(identity) => self.renew(identity.clone(), public_key).await,
                     None => ToWorker::RenewRefused(RenewRefusal::Failed),
                 };
-                self.reply(link, reply).await
+                self.reply(peer, link, reply).await
             }
             ToCoordinator::Drained => {
                 {
@@ -1733,12 +2069,12 @@ impl ClusterServer {
             ToCoordinator::Results(batch) => {
                 let id = batch.batch;
                 let accepted = self.sink.as_ref().is_some_and(|s| s.results(w, batch));
-                self.accepted(link, id, accepted).await
+                self.accepted(peer, link, id, accepted).await
             }
             ToCoordinator::Counters(batch) => {
                 let id = batch.batch;
                 let accepted = self.sink.as_ref().is_some_and(|s| s.counters(w, batch));
-                self.accepted(link, id, accepted).await
+                self.accepted(peer, link, id, accepted).await
             }
             // As for payloads: a replaced or revoked session's answers
             // aren't taken.
@@ -1767,7 +2103,7 @@ impl ClusterServer {
                 {
                     self.regrant().await;
                 }
-                self.reply(link, ToWorker::Reconciled(answer)).await
+                self.reply(peer, link, ToWorker::Reconciled(answer)).await
             }
             ToCoordinator::About { version } => self.about(peer, version),
             ToCoordinator::CrawlInterface { down } => self.crawl_interface(peer, down),
@@ -1907,20 +2243,27 @@ impl ClusterServer {
         })
     }
 
-    async fn accepted(&self, link: &mut CoordinatorLink, batch: u64, accepted: bool) -> Flow {
+    async fn accepted(
+        &self,
+        peer: &Peer,
+        link: &mut CoordinatorLink,
+        batch: u64,
+        accepted: bool,
+    ) -> Flow {
         if !accepted {
             bump(&self.counters.inbound_refused);
         }
-        self.reply(link, ToWorker::Accepted { batch, accepted })
+        self.reply(peer, link, ToWorker::Accepted { batch, accepted })
             .await
     }
 
-    async fn reply(&self, link: &mut CoordinatorLink, msg: ToWorker) -> Flow {
-        if self.send_on(link, msg).await {
-            Flow::Continue
-        } else {
-            Flow::Stop(StopReason::Protocol)
+    async fn reply(&self, peer: &Peer, link: &mut CoordinatorLink, msg: ToWorker) -> Flow {
+        if self.send_on(peer, link, msg).await {
+            return Flow::Continue;
         }
+        // Told to stop while sending: that reason, not a protocol error.
+        let stopped = peer.stop.as_ref().and_then(|s| *s.borrow());
+        Flow::Stop(stopped.unwrap_or(StopReason::Protocol))
     }
 
     /// Records a heartbeat: renews the worker's leases and estimates its
@@ -2231,6 +2574,12 @@ impl ClusterServer {
         }
     }
 
+    /// PKI reloads made for join tokens not in memory.
+    #[cfg(test)]
+    pub(crate) fn token_reloads(&self) -> u64 {
+        self.counters.token_reloads.load(Ordering::Relaxed)
+    }
+
     /// [`outcome`](Self::outcome) as if from `worker`'s session.
     #[cfg(test)]
     pub(crate) fn outcome_as(&self, worker: WorkerId, items: &[OutcomeItem]) {
@@ -2239,6 +2588,7 @@ impl ClusterServer {
             identity: None,
             session: 0,
             minor: 0,
+            stop: None,
         };
         self.outcome(&peer, items);
     }
@@ -2525,15 +2875,212 @@ impl ClusterServer {
 mod tests {
     use super::*;
 
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
     #[test]
     fn ipv6_addresses_share_a_slot_per_64() {
-        let a: IpAddr = "2001:db8:1:2:aaaa::1".parse().unwrap();
-        let b: IpAddr = "2001:db8:1:2:bbbb::2".parse().unwrap();
-        let c: IpAddr = "2001:db8:1:3::1".parse().unwrap();
-        assert_eq!(ip_key(a), ip_key(b));
-        assert_ne!(ip_key(a), ip_key(c));
-        let mapped: IpAddr = "::ffff:192.0.2.7".parse().unwrap();
-        assert_eq!(ip_key(mapped), "192.0.2.7".parse::<IpAddr>().unwrap());
+        let key = |s: &str| prefixes(ip(s))[0];
+        assert_eq!(key("2001:db8:1:2:aaaa::1"), key("2001:db8:1:2:bbbb::2"));
+        assert_ne!(key("2001:db8:1:2:aaaa::1"), key("2001:db8:1:3::1"));
+        assert_eq!(key("::ffff:192.0.2.7"), Some(ip("192.0.2.7")));
+    }
+
+    #[test]
+    fn prefixes_group_by_subnet_and_site() {
+        assert_eq!(
+            prefixes(ip("192.0.2.7")),
+            [Some(ip("192.0.2.7")), Some(ip("192.0.2.0")), None]
+        );
+        assert_eq!(prefixes(ip("::ffff:192.0.2.7")), prefixes(ip("192.0.2.7")));
+        assert_eq!(
+            prefixes(ip("2001:db8:1:2345:6::7")),
+            [
+                Some(ip("2001:db8:1:2345::")),
+                Some(ip("2001:db8:1:2300::")),
+                Some(ip("2001:db8:1::")),
+            ]
+        );
+        // Two /64s in one /56 share the subnet; two /56s in one /48 share
+        // only the site.
+        let (a, b, c) = (
+            prefixes(ip("2001:db8:1:2301::1")),
+            prefixes(ip("2001:db8:1:23ff::1")),
+            prefixes(ip("2001:db8:1:2400::1")),
+        );
+        assert_ne!(a[0], b[0]);
+        assert_eq!(a[1], b[1]);
+        assert_ne!(a[1], c[1]);
+        assert_eq!(a[2], c[2]);
+    }
+
+    fn pending(at: Instant, ip_text: &str, stage: Stage) -> Pending {
+        Pending {
+            started: at,
+            keys: prefixes(ip(ip_text)),
+            stage,
+            evict: None,
+        }
+    }
+
+    fn gate_of(entries: Vec<Pending>) -> Gate {
+        let mut gate = Gate::default();
+        for p in entries {
+            for (level, key) in p.keys.iter().enumerate() {
+                if let Some(key) = key {
+                    *gate.per_prefix[level].entry(*key).or_insert(0) += 1;
+                }
+            }
+            if let Stage::Identified(w) = p.stage {
+                *gate.unregistered.entry(w).or_insert(0) += 1;
+            }
+            gate.pending.insert(gate.next, p);
+            gate.next += 1;
+        }
+        gate
+    }
+
+    #[test]
+    fn eviction_takes_the_oldest_open_slot_of_the_busiest_group() {
+        let t = Instant::now();
+        let s = |n: u64| t + Duration::from_secs(n);
+        let mut gate = gate_of(vec![
+            // The oldest of all, but its group has one connection.
+            pending(s(0), "192.0.2.1", Stage::Open),
+            // The busiest group: 198.51.100.0/24.
+            pending(s(2), "198.51.100.1", Stage::Open),
+            pending(s(1), "198.51.100.2", Stage::Open),
+            pending(s(3), "198.51.100.3", Stage::Open),
+            // Past `Open`: never evicted, and not counted.
+            pending(s(0), "203.0.113.1", Stage::Identified(WorkerId(7))),
+            pending(s(0), "203.0.113.2", Stage::Identified(WorkerId(8))),
+            pending(s(0), "203.0.113.3", Stage::Joining),
+            pending(s(0), "203.0.113.4", Stage::Joining),
+        ]);
+        assert!(gate.evict_one(None));
+        // 198.51.100.2 (id 2) was the oldest in the busiest group.
+        assert!(!gate.pending.contains_key(&2));
+        assert_eq!(gate.pending.len(), 7);
+        assert_eq!(gate.per_prefix[1][&ip("198.51.100.0")], 2);
+        assert!(!gate.per_prefix[0].contains_key(&ip("198.51.100.2")));
+
+        // Evicting all the open ones, then nothing more.
+        for _ in 0..3 {
+            assert!(gate.evict_one(None));
+        }
+        assert!(!gate.evict_one(None));
+        assert_eq!(gate.pending.len(), 4);
+        assert_eq!(gate.unregistered.len(), 2);
+    }
+
+    #[test]
+    fn ipv6_eviction_groups_by_48() {
+        let t = Instant::now();
+        let s = |n: u64| t + Duration::from_secs(n);
+        let mut gate = gate_of(vec![
+            pending(s(0), "2001:db8:1:100::1", Stage::Open),
+            // Two /56s, one /48: the busiest group.
+            pending(s(1), "2001:db8:2:100::1", Stage::Open),
+            pending(s(2), "2001:db8:2:200::1", Stage::Open),
+        ]);
+        assert!(gate.evict_one(None));
+        assert!(!gate.pending.contains_key(&1));
+        assert!(gate.pending.contains_key(&0));
+    }
+
+    fn slot(admitted: Admitted) -> (u64, bool) {
+        match admitted {
+            Admitted::Slot { id, took, .. } => (id, took),
+            Admitted::Refused => panic!("refused"),
+        }
+    }
+
+    #[test]
+    fn ipv6_admission_follows_the_subnet_and_site_caps() {
+        let caps = [8, 32, 64];
+        let now = Instant::now();
+        let mut gate = Gate::default();
+        let admit = |gate: &mut Gate, text: &str| gate.admit(prefixes(ip(text)), caps, 1000, now);
+        // 32 from one /56, each from its own /64: the 33rd is refused.
+        for n in 0..32 {
+            slot(admit(&mut gate, &format!("2001:db8:1:{:x}::1", 0x100 + n)));
+        }
+        assert!(matches!(
+            admit(&mut gate, "2001:db8:1:1ff::1"),
+            Admitted::Refused
+        ));
+        // Another /56 in the same /48 takes the site to 64.
+        for n in 0..32 {
+            slot(admit(&mut gate, &format!("2001:db8:1:{:x}::1", 0x200 + n)));
+        }
+        assert!(matches!(
+            admit(&mut gate, "2001:db8:1:300::1"),
+            Admitted::Refused
+        ));
+        // Another /48 is admitted.
+        slot(admit(&mut gate, "2001:db8:2:100::1"));
+        assert_eq!(gate.pending.len(), 65);
+        // 8 from one /64.
+        let mut gate = Gate::default();
+        for _ in 0..8 {
+            slot(admit(&mut gate, "2001:db8:3:100::1"));
+        }
+        assert!(matches!(
+            admit(&mut gate, "2001:db8:3:100::2"),
+            Admitted::Refused
+        ));
+    }
+
+    #[test]
+    fn a_tie_for_the_busiest_group_evicts_from_another_group_than_the_newcomers() {
+        let caps = [8, 32, 64];
+        let t = Instant::now();
+        let s = |n: u64| t + Duration::from_secs(n);
+        let mut gate = Gate::default();
+        // Two groups of two; the newcomer's group holds the oldest slot.
+        let (mine, _) = slot(gate.admit(prefixes(ip("192.0.2.1")), caps, 4, s(0)));
+        slot(gate.admit(prefixes(ip("192.0.2.2")), caps, 4, s(1)));
+        let (theirs, _) = slot(gate.admit(prefixes(ip("198.51.100.1")), caps, 4, s(2)));
+        slot(gate.admit(prefixes(ip("198.51.100.2")), caps, 4, s(3)));
+        let (_, took) = slot(gate.admit(prefixes(ip("192.0.2.3")), caps, 4, s(4)));
+        assert!(took);
+        assert!(gate.pending.contains_key(&mine));
+        assert!(!gate.pending.contains_key(&theirs));
+        // Strictly the busiest now: the newcomer's own group gives up its
+        // oldest.
+        let (_, took) = slot(gate.admit(prefixes(ip("192.0.2.4")), caps, 4, s(5)));
+        assert!(took);
+        assert!(!gate.pending.contains_key(&mine));
+        assert_eq!(gate.pending.len(), 4);
+    }
+
+    #[test]
+    fn the_default_limits() {
+        let c = ServerConfig::default();
+        assert_eq!(c.client_hello_timeout, Duration::from_secs(3));
+        assert_eq!(c.hello_timeout, Duration::from_secs(5));
+        assert_eq!(c.handshake_timeout, Duration::from_secs(10));
+        assert_eq!(c.max_pending_per_ip, 8);
+        assert_eq!(c.max_pending_per_subnet, 32);
+        assert_eq!(c.max_pending_per_site, 64);
+        assert_eq!(c.max_pending, 256);
+        assert_eq!(c.max_unregistered_per_worker, 2);
+        assert_eq!(QUICK_CLOSE, Duration::from_secs(1));
+    }
+
+    #[test]
+    fn removing_a_slot_twice_is_harmless() {
+        let mut gate = gate_of(vec![pending(
+            Instant::now(),
+            "192.0.2.1",
+            Stage::Identified(WorkerId(3)),
+        )]);
+        gate.remove(0);
+        gate.remove(0);
+        assert!(gate.pending.is_empty());
+        assert!(gate.per_prefix.iter().all(HashMap::is_empty));
+        assert!(gate.unregistered.is_empty());
     }
 
     #[test]
