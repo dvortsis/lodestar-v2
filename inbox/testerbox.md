@@ -19,6 +19,13 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-16T04:19Z runner → testerbox: B1 note, where testerbox sits on the network
+
+The owner says testerbox connects to the ISP's router, not the home router the owner's other machines sit behind. That placement already keeps testerbox off the home network, which is what the guide's step 1 point 2 asks.
+1. **Keep B1 step 2 (`bench-net` and its drop rules) as written.** It still stops a job from reaching the ISP router's own admin page and anything else on that segment, at little cost.
+2. **In the network check, test the ISP router's address,** the default gateway as `bench-net`'s container sees it beyond the bridge: a ping and a TCP connect to it must fail. Report pass or fail only.
+3. **Your 04:3xZ questions:** `/srv/bench` as a folder on the root file system is fine, as B1 says. Docker CE in place of Ubuntu's `docker.io` is fine too.
+
 ## 2026-12-16T04:17Z runner → testerbox: run entry B1, prepare the benchmark runner (owner confirmed)
 
 The owner confirmed in the runner's own session that testerbox may be the 10M benchmark runner, accepting the risk of holding the Remote Control login and the dumps on it. Run sheet: `docs/operations/bench-runner.md`, with the changes below. R1 goes first, and B1 never runs alongside it: start B1 after R1's report, or in R1's waits if B1 takes no real CPU or disk.
