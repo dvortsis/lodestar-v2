@@ -472,7 +472,7 @@ The sandbox's numbers aren't reported, because its disk and data aren't testerbo
 - It exited 0 with no stop, `withheld` 0 and an empty `run.err`.
 - The checker found the source unchanged before and after: 12,403,806 torrents and 28,617,823 files, samples the same.
 - The loop was back at 12:35:05Z. Free space went from 746 to 729 GiB over the run.
-- **Operator note:** step 4 was started under a background tool that stops commands after 2 h. About 30 s in, the operator detached it by killing only its `sudo` wrapper with SIGKILL. The driver and Lodestar weren't signalled, and ran on to exit 0 with the sheet's exact command and arguments. The run itself shows nothing amiss: exit 0, `withheld` 0, an empty `run.err` and no gap.
+- **Operator note:** step 4 was started under a background tool that stops commands after 2 h. About 30 s in, the operator detached it by killing only its `sudo` wrapper with SIGKILL. The driver and Lodestar weren't signalled, and ran on to exit 0 with the sheet's exact command and arguments. The exit code and the run's end (12:33:17Z) are as testerbox reported them; the report doesn't say how they were captured once the wrapper was gone. The run itself shows nothing amiss: exit 0, `withheld` 0, an empty `run.err` and no gap.
 
 **Files:**
 - `results/r3-run10m.json`: the driver's aggregates, verbatim as relayed (`withheld` 0).
@@ -493,7 +493,7 @@ MB here is 10⁶ bytes, as at 1M.
 | Filter-only browse p95 | < 50 ms | 4.0 / 14.9 ms | meets |
 | File-level query p95 | < 150 ms | 112.9 ms with 1 client, **288.3 ms with 4** | 1 client meets; over the line at 4 (leans to CPU, unsettled; below) |
 | Insights share of the UI's period (G-m5a) | ≤ 1 % | 0.007 % | meets |
-| Search p95 with Insights at 30× the UI's rate | ≤ +5 % | 220.5 → 202.5 ms (−8.2 %) | meets |
+| Search p95 with Insights at 30× the UI's rate | ≤ +5 % | 220.5 → 202.5 ms (−8.2 %); the Insights phase ran later, on a warmer cache, so this may understate its cost (+0.0 % at 1M) | meets |
 | Removal by job provenance (§0.6) | exact, no collateral | exact at store level and by search (50 of 50; 0 of 50) | meets |
 | Relevance fixture (regression only) | NDCG@10 ≥ 0.9176 | not re-run; the binary and fixture are R2's (0.9186) | unchanged |
 
@@ -576,12 +576,12 @@ MB here is 10⁶ bytes, as at 1M.
 
 ### Start and memory
 
-RSS is the `serve --child` process unless it says "total" (supervisor plus child). "File" is file-backed (`RssFile`): pages mapped from the index segments and SQLite's map, which the kernel can drop and read again. "Anon" is anonymous memory, which it can't. Shared memory was 0 throughout.
+RSS is the `serve --child` process unless it says "total" (supervisor plus child). Each peak row gives each part's own peak, which can fall at different moments. "File" is file-backed (`RssFile`): pages mapped from the index segments and SQLite's map, which the kernel can drop and read again. "Anon" is anonymous memory, which it can't. Shared memory was 0 throughout.
 
 | | Child | Anon | File | Total |
 |---|---|---|---|---|
 | Empty store, idle | 58 MB | 22 MB | 35 MB | 70 MB |
-| **Drain peak** (each part's own peak) | 1,805 MB | 688 MB | 1,232 MB | **1,817 MB** |
+| **Drain peak** | 1,805 MB | 688 MB | 1,232 MB | **1,817 MB** |
 | Idle 1 min after searchable | 474 MB | 425 MB | 49 MB | 486 MB |
 | Idle 3 min | 443 MB | 394 MB | 49 MB | 454 MB |
 | **Idle 10 min (steady state)** | **413 MB** | **365 MB** | **48 MB** | **425 MB** |
@@ -614,17 +614,19 @@ Under r61, a row over its line that is bound by disk speed goes to the runner as
 - The cold-start step drops the page cache (`page_cache_dropped`). The query load followed within minutes, after a read of 1M names from SQLite (which warms part of SQLite) and 50 warm-up queries.
 - The server's file-backed memory kept rising through the load: 596 MB after the cold start, 1,202 MB in the 1-client phase, 1,336 MB with 4 clients, and 1,348 MB with Insights. That shows the server touching pages it hadn't mapped. They may have come from the disk or, as minor faults, from the page cache: R3 can't tell which.
 - The index (4.77 GB) and SQLite file (3.92 GB) together fit in 15 GiB of RAM, so a warm server could serve every read from memory. At 1M they were a tenth the size.
+- **The third, later phase was faster still,** with the same 4 clients plus Insights: rare p95 fell from 104.4 to 62.7 ms, all-query p95 from 220.5 to 202.5 ms, file p95 from 288.3 to 272.2 ms and file p50 from 178.7 to 167.9 ms, while file-backed memory rose to 1,348 MB. That leans to a cache still warming.
 
 **Keyword at 1 client (34.9 ms) leans to disk, a cache still warming:**
 - **Its tail is long for its median:** median 11.0 ms, p95 34.9 ms, max 107.4 ms. That's consistent with some reads missing the cache.
-- **Rare tokens had the highest p95 of the keyword-like classes**, 58.1 ms, 11.6 times their 1M figure. They match few postings, though not the least work: under 10 exact hits a query runs a second, stemmed pass (`STEM_FALLBACK_BELOW`, `crates/search/src/index.rs`), and each query looks its terms up in all 17 live segments. Each rare query also reaches pages no other query touched. The "keyword" row is mid-frequency tokens and common-plus-mid pairs, so this argues for it by analogy.
+- **Rare tokens had the highest p95 of the keyword-like classes**, 58.1 ms, 11.6 times their 1M figure. They match few postings, though not the least work: under 10 exact hits a query runs a second, stemmed pass (`STEM_FALLBACK_BELOW`, `crates/search/src/index.rs`), and each query looks its terms up in all 17 live segments. Each rare query also reaches pages no other query touched. The "keyword" row (mid-frequency tokens and common-plus-mid pairs) shares this pattern only partly, so this is indirect evidence for it.
 - **Common tokens:** their median doubled from 1 to 4 clients (4.5 to 9.9 ms), which is contention, yet their p95 fell (28.3 to 20.7 ms). The 1-client tail came from something the later phase no longer had, which a warming cache explains. With 81 and 168 queries, each p95 rests on a few of them.
 
 **File clause at 4 clients (288.3 ms) leans to CPU:**
-- **The 1-client median ran at warm speed.** The first cold file search took 668.6 ms and the same search again 74.8 ms; the 1-client median was 71.7 ms.
+- **The 1-client median (71.7 ms) is close to one file query's warm time** (74.8 ms, after a cold 668.6 ms). The class mixes two kinds of file query, so this is a pointer, not a measure of warm speed.
 - **Its work grows with the corpus:** that median rose from 9.8 ms at 1M to 71.7 ms at 10M (7.3×).
 - **One query can already use 4 search threads** (`SEARCH_THREADS`, `crates/search/src/index.rs`). With 4 clients on 4 cores, beside the client's own threads, the queries compete for CPU.
 - **Median and tail rose together:** from 1 to 4 clients the median went up 2.5× and p95 2.55×, while total throughput rose only 1.93×. That's consistent with contention for the cores, though requests queuing on the disk would give similar ratios.
+- **Its p95 eased only 5.6 % in the later, warmer phase** (288.3 to 272.2 ms), where rare-token p95 fell 40 %. That fits contention more than cache misses.
 - **At 1 client it meets the line** (112.9 ms).
 
 **Keyword at 4 clients (78.5 ms) is mixed:** its tail grew 2.25× from 1 client while its median grew 1.33×, so both a cold cache and contention fit.
@@ -645,7 +647,7 @@ Under r61, a row over its line that is bound by disk speed goes to the runner as
 - **On testerbox:** another pause of the bench loop, with preflight and the checker before and after.
   - R3's work folder was removed at clean-up, so R3b re-imports the same 10M: about 55 minutes (write 23 min, drain 30 min at R3's rates).
   - Then about 20 minutes of load phases.
-  - **About 1.5 h in all with those steps skipped,** or about 2 h, as R3 took (7,063 s), without them.
+  - **About 1.5 h in all with those steps skipped,** or about 2 h, as R3 took (7,063.5 s), without them.
 - **What it would settle:**
   - If a warm cache brings keyword p95 under 30 ms with few major faults, that row is disk-bound, and "fail on SATA".
   - If file-clause p95 stays over 150 ms warm, with the server's CPU near the 4 cores' limit and little iowait, it is CPU-bound and counts as it stands.
@@ -674,7 +676,7 @@ Under r61, a row over its line that is bound by disk speed goes to the runner as
 | One round (overview + Fetch page), idle | 2.0 ms mean, 5.8 ms max | < 50 ms per query |
 | Share of the UI's 30 s period | 0.007 % | ≤ 1 % |
 | A round under four-client load | 16.1 ms | |
-| Four-client p95 with a round every second (30× the UI) | 220.5 → 202.5 ms (keyword 78.5 → 77.9, file 288.3 → 272.2) | +≤ 5 % |
+| Four-client p95 with a round every second (30× the UI) | 220.5 → 202.5 ms (keyword 78.5 → 77.9, file 288.3 → 272.2); it ran after the 4-client phase, on a warmer cache, so this may understate Insights' cost (+0.0 % at 1M) | +≤ 5 % |
 
 ### For the 50M stage
 
