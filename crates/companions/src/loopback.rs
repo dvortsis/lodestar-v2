@@ -640,7 +640,8 @@ mod imp {
         // and, only without a SID, the process's creation time in ticks,
         // its session and its executable path (each empty where it can't
         // be read); then `qwinsta console`'s lines, each after `q` and a
-        // tab, for the active console session; then `end`. No double quotes, which
+        // tab, for the active console session (none where it's missing or
+        // fails, so no console session is read); then `end`. No double quotes, which
         // argument quoting could mangle. An error from the cmdlet but "no
         // match" prints no `end`.
         let script = format!(
@@ -659,8 +660,9 @@ mod imp {
              $n = [string]$w.SessionId; \
              try {{ $k = [string]$w.CreationDate.ToUniversalTime().Ticks }} catch {{ $k = '' }} }} }}; \
              [string]$_.LocalAddress + $t + [string]$_.OwningProcess + $t + $s + $t + $k + $t + $n + $t + $p }}; \
-             try {{ & ($env:SystemRoot + '\\System32\\qwinsta.exe') console 2>$null | \
-             ForEach-Object {{ 'q' + $t + [string]$_ }} }} catch {{ }}; 'end'"
+             $qw = $env:SystemRoot + '\\System32\\qwinsta.exe'; \
+             if (Test-Path -LiteralPath $qw) {{ try {{ & $qw console 2>$null | \
+             ForEach-Object {{ 'q' + $t + [string]$_ }} }} catch {{ }} }}; 'end'"
         );
         let out = crate::supervise::pidfile::windows::powershell(&script)?;
         let mut seen = super::parse_windows(&out)?;
@@ -1272,6 +1274,30 @@ mod tests {
             "  TCP    127.0.0.1:8080   0.0.0.0:0   LISTENING   x\r\n",
         ] {
             assert_eq!(netstat_listeners(bad, 8080), None, "{bad:?}");
+        }
+    }
+
+    /// `qwinsta` missing, failing or printing nothing: no console session
+    /// is read, so a program can't be told, approved or not.
+    #[test]
+    fn no_console_session_read_leaves_a_program_untold() {
+        let me = "S-1-5-80-1-2-3-4-5";
+        let path = r"C:\Program Files\qBittorrent\qbittorrent.exe";
+        let listener = format!("0.0.0.0\t40\t\t7\t1\t{path}");
+        for tail in [
+            String::new(),
+            "q\t\n".to_owned(),
+            "q\tNo session exists for console\n".to_owned(),
+            "q\t SESSIONNAME  USERNAME  ID  STATE\n".to_owned(),
+        ] {
+            let seen = parse_windows(&format!("self {me}\n{listener}\n{tail}end")).unwrap();
+            assert_eq!(seen.console, None, "{tail:?}");
+            let p = Listener::Program(run(path));
+            assert_eq!(
+                judge(Some(&seen), ip("127.0.0.1"), Some(&p)),
+                Verdict::Unverified,
+                "{tail:?}"
+            );
         }
     }
 
