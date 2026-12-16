@@ -1049,6 +1049,38 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
      - **What it changes:** G-v1-crawler measures both parts on the release candidate. The desk told the owner that, because the real network is usually in backlog, B loosens the 10-minute number for most of a run; the owner chose B knowing that.
      - **Not taken:** A (finding about 14 % fewer torrents to meet the 600 s p95) and C (querying other DHT nodes twice as hard). Runner records r59; queue item 72 is closed.
 
+116. **The import pilots run on testerbox, the dedicated testing machine** (owner, 2026-12-16, by 04:13Z, relayed through testerbox's session, answering the runner's question).
+     - **What changes:** §2.52's "the import host is the Unraid box" no longer applies to imports. G-import-1M, G-import-10M, G-rebuild-10M and G-import-50M run on testerbox, the machine the owner set up under §2.114, which holds the owner's import data. The rest of §2.52 stands.
+     - **What it means for the plan:** the pilots leave the Unraid box's calendar, so they no longer wait for gaps between crawler runs (build-plan §0). `ext:import-host` holds for each run the runner posts to testerbox as a run entry naming its run sheet.
+     - **How it was acted on:** as a relayed decision. It changes no security or content-safety decision and no owner-set number, so the runner acted on it without a confirmation in its own session. The owner can veto it there. Runner records r61.
+
+117. **Testerbox is also the 10M benchmark runner, with the owner's login and import data on it** (owner, 2026-12-16T04:17Z, in the runner session, confirming what testerbox's session had relayed).
+     - **The trade-off the owner accepted:** `docs/operations/bench-runner.md` safeguard (a) keeps the runner's machine free of logins and private data. Testerbox also holds a Remote Control login, with a Claude session that has root, and the owner's import dumps. A job that escaped its container could reach both.
+     - **Why the runner asked in its own session:** this loosens a security safeguard, so a relayed yes wasn't enough. Nothing toward the runner was done until this confirmation.
+     - **What stands** (the owner did steps 3 and 4 on 2026-12-16):
+       - a fresh container for every job, on a Docker network of its own with no route to private addresses (§2.118);
+       - the release-branch ruleset and `runner-guard` as a required check (the guide's step 3);
+       - no fork runs approved while a runner is registered (its step 4).
+     - **The disk:** testerbox's only disk is a SATA SSD. The runner accepted it under §2.26 as a measuring condition: the §3 budgets stay as set, and testerbox's results are a series of their own (runner records r61).
+     - `ext:bench-runner` holds: the first smoke run passed on testerbox on 2026-12-16. Runner records r61.
+
+118. **Testerbox sits on the ISP's router, apart from the home network** (owner, 2026-12-16T04:19Z, in the runner session).
+     - This meets the bench guide's step 1, point 2: the machine doesn't share a network with the owner's other machines.
+     - The job network's drop rules to private ranges are kept anyway. They keep a job off the ISP router's own admin page and the rest of that segment, at little cost (runner).
+
+119. **Option B: a stored key and a loop that registers one ephemeral runner at a time** (owner, 2026-12-16T04:29Z, in the runner session).
+     - **What it is:**
+       - a fine-grained GitHub key with Administration read and write on this repository only, for 90 days;
+       - kept in a root-only file on testerbox (mode 600), which never enters a container, a command line, an environment variable, a log or a message;
+       - a root service that fetches a short-lived registration token before each job and starts one ephemeral runner container with it.
+     - **What it changes:** typing the runner's registration token each time a runner starts is no longer an owner step (§2.113). §2.114's "no credential kept on the machine" is loosened for this one key.
+     - **The trade-off the owner accepted:** anyone with root on testerbox, the Claude session there included, or a job that escaped its container, could use the key to change the repository's settings until it's revoked.
+     - **Rotation and revoking:**
+       - at 90 days, the owner makes a new key and saves it with the save script again;
+       - if testerbox is ever suspected of compromise, the owner revokes the key in GitHub first;
+       - to retire it, the owner stops and disables the service, deletes the key's folder, and revokes the key.
+     - The loop pauses while testerbox does other heavy work, such as an import pilot. Steps and scripts: `docs/operations/bench-runner.md`, "Optional: automatic restarts". Runner records r61; owner queue item 52 becomes the rotation.
+
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.
 - **First-load budget.** The approved plan said JS < 200 KB gzipped; the later UI plan (§10.1) uses ≤ 100 KB total first load (JS ≤ 45 KB). The stricter §10.1 figures apply until the owner says otherwise.

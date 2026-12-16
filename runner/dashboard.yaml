@@ -1437,7 +1437,7 @@ conditions:
   import-host:
     met: false
     who: you
-    label: You book each import pilot on the import host (the Unraid box, §2.52) and restore the Bitmagnet dump
+    label: Each import pilot runs on testerbox, your dedicated testing machine, from a run entry the runner posts, with the Bitmagnet dump restored there (§2.116)
   owner-50m-approval:
     met: false
     who: you
@@ -1576,9 +1576,10 @@ conditions:
     who: you
     label: You complete the cloud operator setup steps (GitHub App, environments, AWS stacks, Akamai tokens, agent, pia-delivery environment); the runner then checks the first-run test
   bench-runner:
-    met: false
+    met: true
     who: you
     label: You register the dedicated benchmark runner and a first run passes
+    note: 'On testerbox (§2.117 to §2.119), registered by a loop with a stored key. The smoke run on main 2a82e38f passed on 2026-12-16 (04:53:59Z to 05:03:42Z). The key is rotated every 90 days (owner queue item 52)'
   windows-soak-host:
     met: false
     who: you
@@ -1853,7 +1854,7 @@ roadmap:
     - IMP-5
   - id: i1m
     label: Import 1M pilot
-    plain: On your data, on your import host.
+    plain: On your data, on testerbox. Passed 2026-12-16.
     col: 1
     row: 8
     members:
@@ -2332,9 +2333,9 @@ owner_queue:
   when: Any time
 - n: 52
   type: action
-  action: 'The benchmark runner, on the dedicated testing machine you set up (§2.114): docs/operations/bench-runner.md steps 1 to 4 (the machine and runner image, then the GitHub settings). Type the registration token yourself each time a runner starts, and approve no workflow runs from forks while it is registered'
-  unblocks: The 1.0 10M gate (G-v1-10m) without a wait for the runner after the cut
-  when: Before the 1.0 cut. You chose it over a cloud 10M run (2026-12-12, §2.107, item 70)
+  action: 'Rotate the benchmark loop''s key on testerbox: make a new fine-grained key (Administration read and write, this repository only, 90 days) and save it with sudo lodestar-bench-save-key at testerbox''s console (§2.119, docs/operations/bench-runner.md). If testerbox is ever suspected of compromise, revoke the key in GitHub first. Approve no workflow runs from forks while the loop runs'
+  unblocks: The 10M benchmark runner keeps registering (G-v1-10m)
+  when: By about 2027-03-16, when the first key's 90 days end
 - n: 54
   type: action
   action: 'Open draft security advisories for S8-28 to S8-42, the held findings from the store and host review (M8-SEC-8, #1201). The runner gives you their detail directly when you say "advisories", as items 20 and 38 do for the earlier ones'
@@ -2352,7 +2353,7 @@ owner_queue:
   when: When convenient
 - n: 71
   type: action
-  action: 'On the repository''s Rules page: add runner-guard to the main ruleset''s required checks now, and unsafe-policy-guard once item 64 is done; add a ruleset for the release branches (release/v*.* and release/v*.*.*) that blocks deletion and force pushes. Only the main ruleset exists today'
+  action: 'On the repository''s Rules page: add unsafe-policy-guard to the main ruleset''s required checks once item 64 is done. runner-guard is required and the release branches'' ruleset is active (done 2026-12-16, §2.117)'
   unblocks: Merge checks the runner now runs by hand; protected release lines (audit 2026-12-12, F-013)
   when: When convenient; the release ruleset before the 1.0 cut
 gates:
@@ -2395,7 +2396,7 @@ gates:
   name: Import scale (1M, 10M, 50M)
   plain: Lodestar holds big libraries within its speed and size budgets. The 50M step moves to 1.0.x (your D5, §2.85) unless the host has spare time in weeks 2 to 4.
   slice: G-import-50M
-  measure: 'Only a synthetic figure: 100k at about 13,900/s'
+  measure: '1M passed on testerbox (2026-12-16, #1509): 2,785/s end to end and 895.7 B per torrent all in, on SATA. 10M and 50M to come'
   target: Import >= 2,000/s offline; about 2.3 KB per torrent all-in; cold file search p95 <= 150 ms at 10M
   where: build-plan 0.6
 - id: CMP-G
