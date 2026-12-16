@@ -261,9 +261,9 @@ fn queries(db: &Path) -> Result<Vec<(&'static str, String)>, Error> {
         out.push(("rare", one(&rare, &mut rng)));
         out.push(("common", one(&common, &mut rng)));
         out.push(("field", one(&fields, &mut rng)));
-        out.push(("file", format!("file:({})", one(&mid, &mut rng))));
+        out.push(("file:mid", format!("file:({})", one(&mid, &mut rng))));
         out.push((
-            "file",
+            "file:flac",
             format!("file:(ext:flac size:>50MB) {}", one(&common, &mut rng)),
         ));
     }
@@ -363,7 +363,7 @@ async fn run(dir: &Path, clients: &[usize], secs: u64, only: Option<&str>) -> Re
     let index = index.with_hot(hot.clone());
     let mut qs = queries(&db)?;
     if let Some(o) = only {
-        qs.retain(|(c, _)| *c == o);
+        qs.retain(|(c, _)| c.starts_with(o));
     }
     let qs = Arc::new(qs);
     eprintln!(
@@ -405,6 +405,9 @@ async fn run(dir: &Path, clients: &[usize], secs: u64, only: Option<&str>) -> Re
         let mut all = Vec::new();
         for t in tasks {
             for (c, d) in t.await?? {
+                if c.starts_with("file:") {
+                    by.entry("file").or_default().push(d);
+                }
                 by.entry(c).or_default().push(d);
                 all.push(d);
             }
