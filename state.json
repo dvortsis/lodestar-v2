@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-16T09:31Z",
+    "updated": "2026-12-16T09:34Z",
     "items": [
       {
         "slot": 1,
@@ -11963,12 +11963,12 @@
       },
       {
         "slot": 4,
-        "slice": "X-cr-latency-regimes",
-        "role": "core",
+        "slice": "G-import-10M",
+        "role": "gate",
         "agent": "claude",
-        "doing": "#1511 merged; cleaning up",
-        "since": "2026-12-16T08:18Z",
-        "session": "session_01MMjhnCM8zQtNk44ZGN3y5N"
+        "doing": "step 0: run sheet outline",
+        "since": "2026-12-16T09:34Z",
+        "session": "session_01MMjhn9RvPeUinyojtud1BL"
       }
     ]
   },
