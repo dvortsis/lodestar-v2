@@ -54,6 +54,7 @@ impl PeerCheck for Fixed {
         &self,
         local: SocketAddr,
         peer: SocketAddr,
+        _: std::time::SystemTime,
     ) -> BoxFuture<'_, Result<(), ListenerRefusal>> {
         self.asked.lock().unwrap().push((local, peer));
         let answer = *self.answer.lock().unwrap();
@@ -282,6 +283,10 @@ async fn a_destination_on_this_machine_behind_a_proxy_is_refused() {
     let remote = routed(SocksDns::Proxy);
     assert_eq!(get(&remote, "https://localhost:8443/").await, refused);
     assert_eq!(get(&remote, "https://127.0.0.1:8443/").await, refused);
+    // That proxy is on this machine: plain `http` through it goes no
+    // further, wherever it's addressed.
+    assert_eq!(get(&remote, "http://192.168.1.9:8080/").await, refused);
+    assert_eq!(get(&remote, "http://192.168.1.9:8080/x?k=v").await, refused);
     // A destination elsewhere goes on to the proxy, which isn't there.
     assert_eq!(
         get(&local, "http://192.168.1.9:8080/").await,

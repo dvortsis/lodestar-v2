@@ -601,6 +601,7 @@ fn own_peers_in_tests(http: CompanionHttp) -> CompanionHttp {
 pub(crate) fn own_peer(
     _: std::net::SocketAddr,
     remote: std::net::SocketAddr,
+    _: std::time::SystemTime,
 ) -> Option<lodestar_companions::loopback::Listening> {
     use lodestar_companions::loopback::{Account, Holder, Listening};
     let own = Account::Uid(u32::MAX - 1);
@@ -4412,7 +4413,7 @@ mod tests {
         let guard =
             (*c.peer)
                 .clone()
-                .with_read(Arc::new(move |_, remote: std::net::SocketAddr| {
+                .with_read(Arc::new(move |_, remote: std::net::SocketAddr, _| {
                     Some(Listening {
                         own: Account::Uid(7),
                         holders: vec![Holder {
@@ -4428,12 +4429,18 @@ mod tests {
             "127.0.0.1:8080".parse().unwrap(),
         );
         use lodestar_integrations::net::{ListenerRefusal, PeerCheck};
-        assert_eq!(guard.check(from, to).await, Err(ListenerRefusal::Untrusted));
+        assert_eq!(
+            guard.check(from, to, std::time::SystemTime::now()).await,
+            Err(ListenerRefusal::Untrusted)
+        );
         c.approved.set(
             8080,
             lodestar_companions::loopback::Listener::Account(other),
         );
-        assert_eq!(guard.check(from, to).await, Ok(()));
+        assert_eq!(
+            guard.check(from, to, std::time::SystemTime::now()).await,
+            Ok(())
+        );
         c.approved.clear(8080);
         c.shutdown().await;
     }
@@ -4491,7 +4498,7 @@ mod tests {
         });
         let approved = Arc::new(Approved::new());
         // Every connection's server side is held by another account.
-        let guard = peer_guard(approved.clone()).with_read(Arc::new(|_, remote| {
+        let guard = peer_guard(approved.clone()).with_read(Arc::new(|_, remote, _| {
             Some(Listening {
                 own: Account::Uid(7),
                 holders: vec![Holder {

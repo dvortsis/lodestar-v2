@@ -522,6 +522,7 @@ mod tests {
             &self,
             _: SocketAddr,
             _: SocketAddr,
+            _: SystemTime,
         ) -> crate::BoxFuture<'_, Result<(), crate::net::ListenerRefusal>> {
             Box::pin(async { Err(crate::net::ListenerRefusal::Untrusted) })
         }

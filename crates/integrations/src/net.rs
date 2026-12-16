@@ -1164,9 +1164,20 @@ impl GuardedClient {
     /// peer check applies: a literal that is loopback or one of its own
     /// addresses, or a `localhost` name (names the proxy resolves can't be
     /// told otherwise; those resolved here are checked by the resolver).
+    /// With a proxy on this machine that resolves names, any plain `http`
+    /// request is refused.
     fn check_behind_proxy(&self, url: &Url) -> Result<(), NetError> {
-        if !matches!(self.route, Route::Socks5(_)) || self.peer.get().is_none() {
+        let (Route::Socks5(socks), Some(_)) = (&self.route, self.peer.get()) else {
             return Ok(());
+        };
+        // A proxy on this machine that resolves names itself could reach
+        // this machine by a name out of sight: plain `http` there goes no
+        // further.
+        if self.remote_dns
+            && url.scheme() == "http"
+            && local_behind_proxy(&self.peer, socks.proxy.ip())
+        {
+            return Err(NetError::Listener(ListenerRefusal::Unverified));
         }
         let local = match literal_ip(url) {
             Some(ip) => local_behind_proxy(&self.peer, ip),

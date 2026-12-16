@@ -456,9 +456,10 @@ impl PeerCheck for SharedGuard {
         &self,
         local: SocketAddr,
         peer: SocketAddr,
+        since: std::time::SystemTime,
     ) -> NetFuture<'_, Result<(), ListenerRefusal>> {
         let guard = self.get();
-        Box::pin(async move { guard.check(local, peer).await })
+        Box::pin(async move { guard.check(local, peer, since).await })
     }
 
     fn is_local(&self, ip: IpAddr) -> bool {

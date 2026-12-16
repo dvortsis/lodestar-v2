@@ -31,6 +31,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
+use std::time::SystemTime;
 
 use hyper_util::client::legacy::connect::{Connection, HttpInfo};
 
@@ -72,12 +73,14 @@ pub const LISTENER_UNVERIFIED: &str = "Lodestar can't tell which account is list
 
 /// Decides whether a connection's peer may be sent anything.
 pub trait PeerCheck: Send + Sync {
-    /// Whether the connection from `local` to `peer` may carry a request.
-    /// A peer the check doesn't concern itself with is `Ok`.
+    /// Whether the connection from `local` to `peer`, begun at `since`,
+    /// may carry a request. A peer the check doesn't concern itself with is
+    /// `Ok`.
     fn check(
         &self,
         local: SocketAddr,
         peer: SocketAddr,
+        since: SystemTime,
     ) -> BoxFuture<'_, Result<(), ListenerRefusal>>;
 
     /// Whether `ip` is one of this machine's own addresses: what a
@@ -192,6 +195,9 @@ where
     }
 
     fn call(&mut self, req: R) -> Self::Future {
+        // When the connection began, so the check can tell a process that
+        // came after it.
+        let since = SystemTime::now();
         let connecting = self.inner.call(req);
         let check = self.slot.get();
         Box::pin(async move {
@@ -205,7 +211,11 @@ where
                 return Ok(conn);
             }
             let verdict = match extras.get::<HttpInfo>() {
-                Some(info) => check.check(info.local_addr(), info.remote_addr()).await,
+                Some(info) => {
+                    check
+                        .check(info.local_addr(), info.remote_addr(), since)
+                        .await
+                }
                 None => Err(ListenerRefusal::Unverified),
             };
             match verdict {

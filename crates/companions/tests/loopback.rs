@@ -114,7 +114,7 @@ impl Counting {
 
 /// A connection's server side, as the client is told: held by `account`.
 fn held_by(account: Option<Account>) -> lodestar_companions::loopback::PeerRead {
-    Arc::new(move |_, remote: SocketAddr| {
+    Arc::new(move |_, remote: SocketAddr, _| {
         Some(Listening {
             own: OWN,
             holders: vec![Holder {
@@ -607,14 +607,15 @@ async fn each_new_connections_server_side_is_judged() {
     let target = loopback(server.port());
     let changed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = Arc::clone(&changed);
-    let read: lodestar_companions::loopback::PeerRead = Arc::new(move |_, remote: SocketAddr| {
-        let account = if flag.load(Ordering::SeqCst) {
-            OTHER
-        } else {
-            OWN
-        };
-        held_by(Some(account))(remote, remote)
-    });
+    let read: lodestar_companions::loopback::PeerRead =
+        Arc::new(move |_, remote: SocketAddr, _| {
+            let account = if flag.load(Ordering::SeqCst) {
+                OTHER
+            } else {
+                OWN
+            };
+            held_by(Some(account))(remote, remote, std::time::SystemTime::now())
+        });
     let client = CompanionHttp::new()
         .unwrap()
         .with_listening(told(vec![holder("127.0.0.1", Some(OWN), None)]))
