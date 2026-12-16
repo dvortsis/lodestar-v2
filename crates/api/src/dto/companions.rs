@@ -26,6 +26,62 @@ pub enum CompanionHealth {
     Unhealthy,
 }
 
+/// How much of the sandbox holds for a companion Lodestar runs on this
+/// computer (owner cq3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxLevel {
+    /// Lodestar's data is out of its reach.
+    Full,
+    /// Its files are kept apart from Lodestar's, but something less is not
+    /// covered (`reason` says what).
+    Partial,
+    /// No sandbox: it runs under Lodestar's own account and could read
+    /// Lodestar's data.
+    None,
+}
+
+/// Why the sandbox holds as it does, as a stable code from a closed set:
+/// `landlock` (full: Landlock with Unix-socket mediation);
+/// `landlock_unix_sockets` (partial: files are confined, Unix sockets
+/// reached by path are not); `landlock_no_scopes` (partial: also no signal
+/// or abstract-socket scoping); `landlock_old_abi` (partial: also no
+/// truncation control); `landlock_unavailable` (none: the kernel has no
+/// Landlock, or it's off); `no_safe_wrapper` (none: Windows, where no safe
+/// sandbox wrapper exists); `unsupported_platform` (none); `unknown` (a
+/// reason this version doesn't name).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxReason {
+    /// `full`: Landlock, with Unix-socket mediation.
+    Landlock,
+    /// `partial`: Landlock confines files, but not Unix sockets reached by
+    /// path.
+    LandlockUnixSockets,
+    /// `partial`: also no signal or abstract-socket scoping.
+    LandlockNoScopes,
+    /// `partial`: also no truncation control.
+    LandlockOldAbi,
+    /// `none`: the kernel has no Landlock, or it's off.
+    LandlockUnavailable,
+    /// `none`: Windows, where no safe sandbox wrapper exists.
+    NoSafeWrapper,
+    /// `none`: a platform with no sandbox support.
+    UnsupportedPlatform,
+    /// A reason this version doesn't name.
+    Unknown,
+}
+
+/// The sandbox a companion runs in, or would run in, on this computer.
+/// Anything but `full` is shown as a warning in the install confirmation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CompanionSandbox {
+    #[schema(inline)]
+    pub level: SandboxLevel,
+    #[schema(inline)]
+    pub reason: SandboxReason,
+}
+
 /// A template a companion offers (CMP-7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -79,6 +135,10 @@ pub struct Companion {
     /// Where it runs, or would run if it were installed here.
     #[schema(inline)]
     pub runs: CompanionRuns,
+    /// The sandbox it runs in, or would run in, on this computer. Null
+    /// unless `runs` is `lodestar`.
+    #[schema(required = true)]
+    pub sandbox: Option<CompanionSandbox>,
     /// The templates it offers.
     #[schema(inline)]
     pub templates: Vec<TemplateKind>,
@@ -200,6 +260,9 @@ pub struct InstallOffer {
     /// The installed version this update replaces; null for an install.
     #[schema(required = true)]
     pub replaces: Option<String>,
+    /// The sandbox it would run in on this computer. With level `none`,
+    /// the install needs `accept_unsandboxed`.
+    pub sandbox: CompanionSandbox,
     /// The pinned SHA-256 of the download, 64 lowercase hex digits.
     pub sha256: String,
     pub size_bytes: u64,
@@ -207,7 +270,9 @@ pub struct InstallOffer {
 }
 
 /// `POST /companions/{id}/install`: the offer's version and SHA-256,
-/// echoed. Anything else is `409 confirmation_mismatch`.
+/// echoed. Anything else is `409 confirmation_mismatch`. When the offer's
+/// sandbox level is `none`, `accept_unsandboxed` must be true, or it's
+/// `409 unsandboxed_unconfirmed`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CompanionInstallRequest {
@@ -219,6 +284,11 @@ pub struct CompanionInstallRequest {
     /// (`takes_no_downloads`).
     #[serde(default)]
     pub downloads: Option<String>,
+    /// You accept that the companion runs without a sandbox and could read
+    /// Lodestar's data. Needed only when the offer's sandbox level is
+    /// `none`; false when left out.
+    #[serde(default)]
+    pub accept_unsandboxed: bool,
     pub sha256: String,
     pub version: String,
 }

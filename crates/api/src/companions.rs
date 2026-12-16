@@ -47,7 +47,7 @@ use utoipa::OpenApi;
 use crate::dto::companions::{
     Companion, CompanionAccepted, CompanionEgressChanged, CompanionEgressRequest,
     CompanionInstallRequest, CompanionList, CompanionLogs, CompanionTemplate, InstallOffer,
-    RemovalPlan, RemoveRequest, RevealRequest, RevealedCredential, TemplateRequest,
+    RemovalPlan, RemoveRequest, RevealRequest, RevealedCredential, SandboxLevel, TemplateRequest,
 };
 use crate::dto::error::ErrorEnvelope;
 use crate::dto::ops::EgressSetting;
@@ -105,12 +105,15 @@ pub trait CompanionsApi: Send + Sync + std::fmt::Debug {
     /// Installs or updates to the confirmed pin. The binary passes both
     /// values to the manager, which compares them with the pin again.
     /// `downloads`: where a native qBittorrent saves (CMP-02).
+    /// `accept_unsandboxed`: you accept a sandbox level of `none`; the
+    /// manager checks it against the level again.
     fn install(
         &self,
         id: String,
         version: String,
         sha256: String,
         downloads: Option<String>,
+        accept_unsandboxed: bool,
     ) -> BoxFuture<'_, Result<Companion, CompanionsError>>;
     /// What removing it deletes, without deleting anything.
     fn removal(&self, id: String) -> BoxFuture<'_, Result<RemovalPlan, CompanionsError>>;
@@ -189,6 +192,9 @@ fn refusal_message(code: &str) -> &'static str {
         "already_current" => "That version is already installed.",
         "not_installed" => "Lodestar didn't install it.",
         "credential_present" => "A key or password you added is stored for it. Remove that first.",
+        "unsandboxed_unconfirmed" => {
+            "This program would run without a sandbox, so it could read Lodestar's data. Confirm that you accept this, then try again."
+        }
         "folder_in_use" => {
             "Its folder in the data folder holds files Lodestar didn't put there, so it's left alone."
         }
@@ -385,7 +391,8 @@ pub(crate) async fn install_offer(
 
 /// Installs or updates it to the pinned version you confirmed. The body
 /// echoes the offer's `version` and `sha256`; anything else is refused
-/// before anything is fetched.
+/// before anything is fetched. Where the offer's sandbox level is `none`,
+/// the body also sets `accept_unsandboxed`.
 #[utoipa::path(
     operation_id = "installCompanion",
     post,
@@ -399,7 +406,7 @@ pub(crate) async fn install_offer(
         (status = 403, description = "`cross_origin`.", body = ErrorEnvelope),
         (status = 404, description = "`unknown_companion`.", body = ErrorEnvelope),
         (status = 400, description = "The downloads folder (`field: downloads`, X-crfix-companions CMP-02): `downloads_required`, `bad_downloads`, `downloads_not_found`, `downloads_overlap_data`, `downloads_inside_companion`, `downloads_not_writable` or `takes_no_downloads`.", body = ErrorEnvelope),
-        (status = 409, description = "`confirmation_mismatch`, `not_wired`, `busy`, or why it can't be installed here.", body = ErrorEnvelope),
+        (status = 409, description = "`confirmation_mismatch`, `unsandboxed_unconfirmed` (sandbox level `none` without `accept_unsandboxed`), `not_wired`, `busy`, or why it can't be installed here.", body = ErrorEnvelope),
         (status = 415, description = "`unsupported_media_type`: not JSON.", body = ErrorEnvelope),
         (status = 503, description = "`companions_unavailable`: companions are off in this process.", body = ErrorEnvelope),
     )
@@ -420,9 +427,18 @@ pub(crate) async fn install_companion(
     if body.version != offer.version || sha256 != offer.sha256 {
         return Err(CompanionsError::Mismatch.into());
     }
+    if offer.sandbox.level == SandboxLevel::None && !body.accept_unsandboxed {
+        return Err(CompanionsError::Refused("unsandboxed_unconfirmed").into());
+    }
     Ok(Json(
-        api.install(id, body.version, sha256, body.downloads)
-            .await?,
+        api.install(
+            id,
+            body.version,
+            sha256,
+            body.downloads,
+            body.accept_unsandboxed,
+        )
+        .await?,
     ))
 }
 

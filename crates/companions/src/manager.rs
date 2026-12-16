@@ -55,6 +55,7 @@ use crate::log_events::{INSTALL_FAILED, INSTALLED, RECOVERED, REMOVED, ROLLED_BA
 use crate::state::{self, Op, OpKind, Record, StateError, Step};
 use crate::supervise::bind::Bindings;
 use crate::supervise::egress::{self, Follows, Gated, Route};
+use crate::supervise::limits::{Level, Sandboxed, host_sandbox};
 use crate::supervise::{
     Companion, Confinement, EnvName, LogRing, Probe, Sandbox, SpawnSpec, State, Status, Supervisor,
 };
@@ -131,6 +132,10 @@ pub enum Refusal {
     /// (a compose companion's host folder can sit there): it's never
     /// installed over or deleted.
     FolderInUse,
+    /// No sandbox applies on this computer (sandbox level `none`), and the
+    /// confirmation doesn't say you accept that the companion could read
+    /// Lodestar's data ([`InstallToken::accept_unsandboxed`]).
+    Unsandboxed,
 }
 
 impl Refusal {
@@ -149,6 +154,7 @@ impl Refusal {
             Refusal::NotInstalled => "not_installed",
             Refusal::Present => "credential_present",
             Refusal::FolderInUse => "folder_in_use",
+            Refusal::Unsandboxed => "unsandboxed_unconfirmed",
         }
     }
 }
@@ -221,6 +227,10 @@ pub struct InstallToken {
     pub id: CompanionId,
     pub version: Version,
     pub sha256: Sha256,
+    /// You accept that the companion runs without a sandbox and could read
+    /// Lodestar's data. Required when the offer's sandbox level is `none`
+    /// ([`Refusal::Unsandboxed`]); not read otherwise.
+    pub accept_unsandboxed: bool,
 }
 
 /// What an install or update would put on disk, to show before you
@@ -235,6 +245,10 @@ pub struct Offer {
     pub licence: String,
     /// The installed version this replaces, for an update.
     pub replaces: Option<Version>,
+    /// The sandbox it would run in on this computer (owner cq3): anything
+    /// but `full` is shown as a warning in the confirmation, and `none`
+    /// needs [`InstallToken::accept_unsandboxed`].
+    pub sandbox: Sandboxed,
 }
 
 /// What an uninstall deletes, exactly.
@@ -467,6 +481,8 @@ struct Inner {
     /// journal writer per data folder across processes (serve and the CLI).
     _lock: std::fs::File,
     busy: Mutex<Vec<CompanionId>>,
+    /// The sandbox level the companions it starts get ([`host_sandbox`]).
+    sandbox: Mutex<Sandboxed>,
     snapshot: watch::Sender<Snapshot>,
     /// Each companion's run, counted up on every start and stop the
     /// manager makes: a follower publishes only for the run it follows.
@@ -816,6 +832,10 @@ impl Inner {
         }
     }
 
+    fn sandbox(&self) -> Sandboxed {
+        *self.sandbox.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn offer(&self, id: &CompanionId) -> Result<Offer, ManagerError> {
         let (entry, _, pin) = self.installable(id)?;
         let replaces = self.record(id)?.and_then(|r| r.installed);
@@ -833,6 +853,7 @@ impl Inner {
             size: pin.size,
             licence: entry.licence.spdx.clone(),
             replaces,
+            sandbox: self.sandbox(),
         })
     }
 
@@ -1265,6 +1286,7 @@ impl Manager {
             p: parts,
             _lock: lock,
             busy: Mutex::new(Vec::new()),
+            sandbox: Mutex::new(host_sandbox()),
             snapshot: watch::channel(Snapshot::default()).0,
             runs: Mutex::new(HashMap::new()),
             deadline: Mutex::new(LIVE_DEADLINE),
@@ -1290,6 +1312,17 @@ impl Manager {
     #[cfg(any(test, feature = "testing"))]
     pub fn set_live_deadline(&self, d: Duration) {
         *self.0.deadline.lock().unwrap_or_else(|e| e.into_inner()) = d;
+    }
+
+    /// Sets the sandbox level its offers carry and its installs check.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn set_sandbox(&self, s: Sandboxed) {
+        *self.0.sandbox.lock().unwrap_or_else(|e| e.into_inner()) = s;
+    }
+
+    /// The sandbox level the companions it starts get on this computer.
+    pub fn sandbox(&self) -> Sandboxed {
+        self.0.sandbox()
     }
 
     /// Stops the next operation at `fault`, as a crash would.
@@ -1351,6 +1384,9 @@ impl Manager {
         let (entry, artifact, pin) = m.installable(&token.id)?;
         if token.version.as_str() != pin.version.as_str() || token.sha256 != pin.sha256 {
             return Err(Refusal::Confirmation.into());
+        }
+        if m.sandbox().level == Level::None && !token.accept_unsandboxed {
+            return Err(Refusal::Unsandboxed.into());
         }
         let id = &entry.id;
         m.p.run.ready().map_err(failed("start"))?;

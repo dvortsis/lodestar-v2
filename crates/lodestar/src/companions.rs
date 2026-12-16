@@ -25,8 +25,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use lodestar_api::companions::{CompanionsApi, CompanionsError, Revealed};
 use lodestar_api::dto::companions::{
     Companion, CompanionEgress, CompanionEgressChanged, CompanionHealth, CompanionInterface,
-    CompanionRuns, CompanionTemplate, EgressFrom, InstallOffer, RemovalItem, RemovalItemKind,
-    RemovalPlan, TemplateKind, TemplateRequest, TemplateRoute, UnraidField, UnraidFile,
+    CompanionRuns, CompanionSandbox, CompanionTemplate, EgressFrom, InstallOffer, RemovalItem,
+    RemovalItemKind, RemovalPlan, SandboxLevel, SandboxReason, TemplateKind, TemplateRequest,
+    TemplateRoute, UnraidField, UnraidFile,
 };
 use lodestar_companions::adapter::{AdapterError, BoxFuture, Credentials, Target};
 use lodestar_companions::catalogue::{Sha256, TemplateId};
@@ -46,6 +47,7 @@ use lodestar_companions::manager::{
 };
 use lodestar_companions::supervise::bind::Bindings;
 use lodestar_companions::supervise::egress::Follows;
+use lodestar_companions::supervise::limits::{Level, Sandboxed};
 use lodestar_companions::supervise::limits::{LimitsError, check_downloads};
 use lodestar_companions::supervise::logs::Redactor;
 use lodestar_companions::supervise::{Launcher, Limits, Sandbox, Status, Supervisor, Timings};
@@ -1429,6 +1431,9 @@ impl Service {
             None
         };
         let interface = self.interface(&e.id, runs, egress.as_ref());
+        // The sandbox only where Lodestar runs it, or would.
+        let sandbox =
+            (runs == CompanionRuns::Lodestar).then(|| sandbox_dto(self.manager.sandbox()));
         Ok(Companion {
             available,
             credentials: self
@@ -1449,6 +1454,7 @@ impl Service {
             opt_in: e.opt_in,
             refusal,
             runs,
+            sandbox,
             templates: e
                 .templates
                 .iter()
@@ -2052,6 +2058,27 @@ pub(crate) fn save_downloads(
 /// folder (CMP-03).
 pub const DATA_DIR_REQUIRED: &str = "data_dir_required";
 
+/// The sandbox a companion runs in, as the API shows it: a level and a
+/// reason from the API's closed set.
+fn sandbox_dto(s: Sandboxed) -> CompanionSandbox {
+    let level = match s.level {
+        Level::Full => SandboxLevel::Full,
+        Level::Partial => SandboxLevel::Partial,
+        Level::None => SandboxLevel::None,
+    };
+    let reason = match s.reason {
+        "landlock" => SandboxReason::Landlock,
+        "landlock_unix_sockets" => SandboxReason::LandlockUnixSockets,
+        "landlock_no_scopes" => SandboxReason::LandlockNoScopes,
+        "landlock_old_abi" => SandboxReason::LandlockOldAbi,
+        "landlock_unavailable" => SandboxReason::LandlockUnavailable,
+        "no_safe_wrapper" => SandboxReason::NoSafeWrapper,
+        "unsupported_platform" => SandboxReason::UnsupportedPlatform,
+        _ => SandboxReason::Unknown,
+    };
+    CompanionSandbox { level, reason }
+}
+
 impl CompanionsApi for Service {
     fn list(&self) -> lodestar_api::ops::BoxFuture<'_, Result<Vec<Companion>, CompanionsError>> {
         Box::pin(self.off(|s| s.catalogue.entries().iter().map(|e| s.row(e)).collect()))
@@ -2081,6 +2108,7 @@ impl CompanionsApi for Service {
                 licence: o.licence,
                 name: o.name,
                 replaces: o.replaces.map(|v| v.as_str().to_owned()),
+                sandbox: sandbox_dto(o.sandbox),
                 sha256: o.sha256.to_hex(),
                 size_bytes: o.size,
                 version: o.version.as_str().to_owned(),
@@ -2094,6 +2122,7 @@ impl CompanionsApi for Service {
         version: String,
         sha256: String,
         downloads: Option<String>,
+        accept_unsandboxed: bool,
     ) -> lodestar_api::ops::BoxFuture<'_, Result<Companion, CompanionsError>> {
         Box::pin(async move {
             let e = self.entry(&id)?;
@@ -2101,6 +2130,7 @@ impl CompanionsApi for Service {
                 id: e.id.clone(),
                 version: Version::parse(&version).map_err(|_| CompanionsError::Mismatch)?,
                 sha256: Sha256::parse_hex(&sha256).map_err(|_| CompanionsError::Mismatch)?,
+                accept_unsandboxed,
             };
             // A companion that hands over to settings (qBittorrent, and
             // Prowlarr since CMP-05): held through the install, its
@@ -3459,7 +3489,13 @@ mod tests {
             Err(CompanionsError::Refused("awaiting_pin"))
         );
         let got = s
-            .install("qbittorrent".into(), "5.1.2".into(), "ab".repeat(32), None)
+            .install(
+                "qbittorrent".into(),
+                "5.1.2".into(),
+                "ab".repeat(32),
+                None,
+                false,
+            )
             .await;
         assert_eq!(got, Err(CompanionsError::Refused("awaiting_pin")));
         assert!(!dir.path().join("companions/qbittorrent").exists());
@@ -3468,14 +3504,51 @@ mod tests {
             ("not a version!", "ab".repeat(32)),
         ] {
             assert_eq!(
-                s.install("qbittorrent".into(), v.into(), sha, None).await,
+                s.install("qbittorrent".into(), v.into(), sha, None, false)
+                    .await,
                 Err(CompanionsError::Mismatch)
             );
         }
         assert_eq!(
-            s.install("nope".into(), "1".into(), "ab".repeat(32), None)
+            s.install("nope".into(), "1".into(), "ab".repeat(32), None, false)
                 .await,
             Err(CompanionsError::Unknown)
+        );
+    }
+
+    /// The API's sandbox carries the manager's level, and every reason the
+    /// manager can give maps to a named code of the API's closed set.
+    #[test]
+    fn the_sandbox_maps_onto_the_api() {
+        for (level, want) in [
+            (Level::Full, SandboxLevel::Full),
+            (Level::Partial, SandboxLevel::Partial),
+            (Level::None, SandboxLevel::None),
+        ] {
+            let got = sandbox_dto(Sandboxed {
+                level,
+                reason: "landlock",
+            });
+            assert_eq!(got.level, want);
+        }
+        for reason in lodestar_companions::supervise::limits::SANDBOX_REASONS {
+            let got = sandbox_dto(Sandboxed {
+                level: Level::None,
+                reason,
+            });
+            assert_ne!(got.reason, SandboxReason::Unknown, "{reason}");
+            assert_eq!(
+                serde_json::to_value(got.reason).unwrap(),
+                serde_json::Value::String(reason.to_owned())
+            );
+        }
+        assert_eq!(
+            sandbox_dto(Sandboxed {
+                level: Level::None,
+                reason: "something_else",
+            })
+            .reason,
+            SandboxReason::Unknown
         );
     }
 
@@ -4682,7 +4755,15 @@ mod tests {
     async fn an_added_companion_is_not_installed_over() {
         let dir = tempfile::tempdir().unwrap();
         let s = service(dir.path(), pinned(), NATIVE, Arc::new(Unwired));
-        let install = || s.install("qbittorrent".into(), "5.1.2".into(), "ab".repeat(32), None);
+        let install = || {
+            s.install(
+                "qbittorrent".into(),
+                "5.1.2".into(),
+                "ab".repeat(32),
+                None,
+                false,
+            )
+        };
         assert_eq!(
             install().await,
             Err(CompanionsError::Refused("awaiting_pin"))
@@ -4995,13 +5076,22 @@ mod tests {
 
     /// CMP-9a's "where it runs": Lodestar's own on this computer, yours
     /// once you added it, or its own container when Lodestar runs in one.
+    /// Each row names the sandbox only where Lodestar runs it.
     #[tokio::test]
     async fn get_says_where_it_runs() {
         let dir = tempfile::tempdir().unwrap();
         let s = service(dir.path(), pinned(), NATIVE, Arc::new(Unwired));
         let runs = |s: &Service, id: &'static str| {
             let s = s.clone_parts();
-            async move { s.get(id.into()).await.unwrap().runs }
+            async move {
+                let c = s.get(id.into()).await.unwrap();
+                // The sandbox is named exactly where Lodestar runs it, as the
+                // manager reports it.
+                let want =
+                    (c.runs == CompanionRuns::Lodestar).then(|| sandbox_dto(s.manager.sandbox()));
+                assert_eq!(c.sandbox, want, "{id}");
+                c.runs
+            }
         };
         // Nothing in this catalogue is pinned: none can be installed here.
         assert_eq!(runs(&s, "qbittorrent").await, CompanionRuns::NotHere);

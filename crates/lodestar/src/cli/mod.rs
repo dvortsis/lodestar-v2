@@ -1466,8 +1466,23 @@ mod tests {
             Some(Command::Companion(CompanionArgs {
                 command: CompanionCommand::Install {
                     id: "qbittorrent".into(),
+                    sha256: Some(hex.clone()),
+                    downloads: None,
+                    accept_unsandboxed: false,
+                }
+            }))
+        );
+        assert_eq!(
+            cmd(&format!(
+                "companion install qbittorrent --sha256 {hex} --accept-unsandboxed"
+            ))
+            .1,
+            Some(Command::Companion(CompanionArgs {
+                command: CompanionCommand::Install {
+                    id: "qbittorrent".into(),
                     sha256: Some(hex),
                     downloads: None,
+                    accept_unsandboxed: true,
                 }
             }))
         );

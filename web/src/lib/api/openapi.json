@@ -1706,7 +1706,7 @@
         "tags": [
           "companions"
         ],
-        "summary": "Installs or updates it to the pinned version you confirmed. The body\nechoes the offer's `version` and `sha256`; anything else is refused\nbefore anything is fetched.",
+        "summary": "Installs or updates it to the pinned version you confirmed. The body\nechoes the offer's `version` and `sha256`; anything else is refused\nbefore anything is fetched. Where the offer's sandbox level is `none`,\nthe body also sets `accept_unsandboxed`.",
         "operationId": "installCompanion",
         "parameters": [
           {
@@ -1771,7 +1771,7 @@
             }
           },
           "409": {
-            "description": "`confirmation_mismatch`, `not_wired`, `busy`, or why it can't be installed here.",
+            "description": "`confirmation_mismatch`, `unsandboxed_unconfirmed` (sandbox level `none` without `accept_unsandboxed`), `not_wired`, `busy`, or why it can't be installed here.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13828,6 +13828,7 @@
           "opt_in",
           "refusal",
           "runs",
+          "sandbox",
           "templates"
         ],
         "properties": {
@@ -13934,6 +13935,17 @@
               }
             ],
             "description": "Where it runs, or would run if it were installed here."
+          },
+          "sandbox": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CompanionSandbox",
+                "description": "The sandbox it runs in, or would run in, on this computer. Null\nunless `runs` is `lodestar`."
+              }
+            ]
           },
           "templates": {
             "type": "array",
@@ -14094,12 +14106,16 @@
       },
       "CompanionInstallRequest": {
         "type": "object",
-        "description": "`POST /companions/{id}/install`: the offer's version and SHA-256,\nechoed. Anything else is `409 confirmation_mismatch`.",
+        "description": "`POST /companions/{id}/install`: the offer's version and SHA-256,\nechoed. Anything else is `409 confirmation_mismatch`. When the offer's\nsandbox level is `none`, `accept_unsandboxed` must be true, or it's\n`409 unsandboxed_unconfirmed`.",
         "required": [
           "sha256",
           "version"
         ],
         "properties": {
+          "accept_unsandboxed": {
+            "type": "boolean",
+            "description": "You accept that the companion runs without a sandbox and could read\nLodestar's data. Needed only when the offer's sandbox level is\n`none`; false when left out."
+          },
           "downloads": {
             "type": [
               "string",
@@ -14181,6 +14197,39 @@
               "type": "string"
             },
             "description": "Setting names, such as `webui.password` or `downloads.save_path`."
+          }
+        }
+      },
+      "CompanionSandbox": {
+        "type": "object",
+        "description": "The sandbox a companion runs in, or would run in, on this computer.\nAnything but `full` is shown as a warning in the install confirmation.",
+        "required": [
+          "level",
+          "reason"
+        ],
+        "properties": {
+          "level": {
+            "type": "string",
+            "description": "How much of the sandbox holds for a companion Lodestar runs on this\ncomputer (owner cq3).",
+            "enum": [
+              "full",
+              "partial",
+              "none"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why the sandbox holds as it does, as a stable code from a closed set:\n`landlock` (full: Landlock with Unix-socket mediation);\n`landlock_unix_sockets` (partial: files are confined, Unix sockets\nreached by path are not); `landlock_no_scopes` (partial: also no signal\nor abstract-socket scoping); `landlock_old_abi` (partial: also no\ntruncation control); `landlock_unavailable` (none: the kernel has no\nLandlock, or it's off); `no_safe_wrapper` (none: Windows, where no safe\nsandbox wrapper exists); `unsupported_platform` (none); `unknown` (a\nreason this version doesn't name).",
+            "enum": [
+              "landlock",
+              "landlock_unix_sockets",
+              "landlock_no_scopes",
+              "landlock_old_abi",
+              "landlock_unavailable",
+              "no_safe_wrapper",
+              "unsupported_platform",
+              "unknown"
+            ]
           }
         }
       },
@@ -18950,6 +18999,7 @@
           "licence",
           "name",
           "replaces",
+          "sandbox",
           "sha256",
           "size_bytes",
           "version"
@@ -18971,6 +19021,10 @@
               "null"
             ],
             "description": "The installed version this update replaces; null for an install."
+          },
+          "sandbox": {
+            "$ref": "#/components/schemas/CompanionSandbox",
+            "description": "The sandbox it would run in on this computer. With level `none`,\nthe install needs `accept_unsandboxed`."
           },
           "sha256": {
             "type": "string",

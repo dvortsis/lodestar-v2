@@ -463,7 +463,8 @@ export interface paths {
         /**
          * Installs or updates it to the pinned version you confirmed. The body
          *     echoes the offer's `version` and `sha256`; anything else is refused
-         *     before anything is fetched.
+         *     before anything is fetched. Where the offer's sandbox level is `none`,
+         *     the body also sets `accept_unsandboxed`.
          */
         post: operations["installCompanion"];
         delete?: never;
@@ -4273,6 +4274,7 @@ export interface components {
             refusal: string | null;
             /** @description Where it runs, or would run if it were installed here. */
             runs: "lodestar" | "own_container" | "yours" | "not_here";
+            sandbox: null | components["schemas"]["CompanionSandbox"];
             /** @description The templates it offers. */
             templates: ("compose" | "unraid")[];
         };
@@ -4349,9 +4351,17 @@ export interface components {
         };
         /**
          * @description `POST /companions/{id}/install`: the offer's version and SHA-256,
-         *     echoed. Anything else is `409 confirmation_mismatch`.
+         *     echoed. Anything else is `409 confirmation_mismatch`. When the offer's
+         *     sandbox level is `none`, `accept_unsandboxed` must be true, or it's
+         *     `409 unsandboxed_unconfirmed`.
          */
         CompanionInstallRequest: {
+            /**
+             * @description You accept that the companion runs without a sandbox and could read
+             *     Lodestar's data. Needed only when the offer's sandbox level is
+             *     `none`; false when left out.
+             */
+            accept_unsandboxed?: boolean;
             /**
              * @description Where a native qBittorrent saves what it downloads: an existing
              *     folder outside Lodestar's data folder, an absolute path on this
@@ -4389,6 +4399,31 @@ export interface components {
             id: string;
             /** @description Setting names, such as `webui.password` or `downloads.save_path`. */
             settings: string[];
+        };
+        /**
+         * @description The sandbox a companion runs in, or would run in, on this computer.
+         *     Anything but `full` is shown as a warning in the install confirmation.
+         */
+        CompanionSandbox: {
+            /**
+             * @description How much of the sandbox holds for a companion Lodestar runs on this
+             *     computer (owner cq3).
+             * @enum {string}
+             */
+            level: "full" | "partial" | "none";
+            /**
+             * @description Why the sandbox holds as it does, as a stable code from a closed set:
+             *     `landlock` (full: Landlock with Unix-socket mediation);
+             *     `landlock_unix_sockets` (partial: files are confined, Unix sockets
+             *     reached by path are not); `landlock_no_scopes` (partial: also no signal
+             *     or abstract-socket scoping); `landlock_old_abi` (partial: also no
+             *     truncation control); `landlock_unavailable` (none: the kernel has no
+             *     Landlock, or it's off); `no_safe_wrapper` (none: Windows, where no safe
+             *     sandbox wrapper exists); `unsupported_platform` (none); `unknown` (a
+             *     reason this version doesn't name).
+             * @enum {string}
+             */
+            reason: "landlock" | "landlock_unix_sockets" | "landlock_no_scopes" | "landlock_old_abi" | "landlock_unavailable" | "no_safe_wrapper" | "unsupported_platform" | "unknown";
         };
         /**
          * @description Where a companion is: loopback or Docker's network on one of its
@@ -6780,6 +6815,11 @@ export interface components {
             name: string;
             /** @description The installed version this update replaces; null for an install. */
             replaces: string | null;
+            /**
+             * @description The sandbox it would run in on this computer. With level `none`,
+             *     the install needs `accept_unsandboxed`.
+             */
+            sandbox: components["schemas"]["CompanionSandbox"];
             /** @description The pinned SHA-256 of the download, 64 lowercase hex digits. */
             sha256: string;
             /** Format: int64 */
@@ -13525,7 +13565,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `confirmation_mismatch`, `not_wired`, `busy`, or why it can't be installed here. */
+            /** @description `confirmation_mismatch`, `unsandboxed_unconfirmed` (sandbox level `none` without `accept_unsandboxed`), `not_wired`, `busy`, or why it can't be installed here. */
             409: {
                 headers: {
                     [name: string]: unknown;

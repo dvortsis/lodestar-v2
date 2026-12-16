@@ -7,7 +7,14 @@
 	import Button from '$lib/ui/controls/Button.svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
 	import Badge from '$lib/ui/labels/Badge.svelte';
-	import { failureWords, interfaceWords, isHealth, prowlarrOnSocks, wordsFor } from './logic';
+	import {
+		failureWords,
+		interfaceWords,
+		isHealth,
+		needsFreshOffer,
+		prowlarrOnSocks,
+		wordsFor
+	} from './logic';
 	import type { Companion, InstallOffer, RemovalPlan } from './logic';
 	import type { CompanionsStore } from './store.svelte';
 
@@ -81,13 +88,13 @@
 			busy = null;
 		}
 	}
-	async function confirmInstall(downloads?: string) {
+	async function confirmInstall(downloads?: string, acceptUnsandboxed?: boolean) {
 		if (!offer) return;
 		busy = 'install';
 		installFail = undefined;
 		closedWhileBusy = false;
 		try {
-			await store.install(offer, downloads);
+			await store.install(offer, downloads, acceptUnsandboxed);
 			offer = null;
 			// The button that opened the dialog may be gone now: focus goes to the row's name.
 			await tick();
@@ -96,8 +103,18 @@
 			installFail = e;
 			// A closed dialog shows nothing: the row says it instead.
 			if (closedWhileBusy) error = failureWords(e);
+			else if (needsFreshOffer(e)) await refreshOffer();
 		} finally {
 			busy = null;
+		}
+	}
+	/** The offer again, kept with the refusal so the fresh dialog says why too. */
+	async function refreshOffer() {
+		try {
+			offer = await store.offer(c.id);
+		} catch (e) {
+			offer = null;
+			error = failureWords(e);
 		}
 	}
 	async function openRemoval() {
@@ -175,6 +192,16 @@
 	{/if}
 	{#if follows}
 		<p class="text-small text-muted-text" data-interface={c.interface}>{follows}</p>
+	{/if}
+	{#if installed && c.sandbox && c.sandbox.level !== 'full'}
+		<p class="text-small" data-testid="row-sandbox" data-sandbox-level={c.sandbox.level}>
+			{m.settings_companions_row_sandbox({
+				level:
+					c.sandbox.level === 'none'
+						? m.settings_companions_sandbox_none()
+						: m.settings_companions_sandbox_partial()
+			})}
+		</p>
 	{/if}
 
 	{#if socks}

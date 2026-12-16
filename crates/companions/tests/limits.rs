@@ -380,7 +380,7 @@ async fn a_factory_route_drives_the_gate() {
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
-    use lodestar_companions::supervise::limits::{Level, Mechanism};
+    use lodestar_companions::supervise::limits::{Level, Mechanism, host_sandbox};
     use lodestar_companions::supervise::{Confinement, Launcher, Limits, Sandbox};
 
     /// A data folder with secrets outside the companion's folder, and this
@@ -559,6 +559,8 @@ mod linux {
                 },
             )
             .unwrap_or_else(|e| panic!("{e}"));
+        // What an install offer shows is what the launch gets.
+        assert_eq!(report.sandbox, host_sandbox());
         let (sup, ring) = run_one(&s, &sb, "probe").await;
         let lines = wait_lines(&ring, "WRITE_HOME", 1).await;
         assert_eq!(lines, ["WRITE_HOME ok"]);
@@ -697,7 +699,7 @@ mod linux {
 #[cfg(windows)]
 mod windows {
     use super::*;
-    use lodestar_companions::supervise::limits::{Level, Mechanism};
+    use lodestar_companions::supervise::limits::{Level, Mechanism, host_sandbox};
     use lodestar_companions::supervise::{Confinement, Launcher, Limits, Sandbox, process};
 
     #[tokio::test(flavor = "multi_thread")]
@@ -734,6 +736,7 @@ mod windows {
         assert!(report.limits.dies_with_lodestar);
         assert_eq!(report.sandbox.level, Level::None);
         assert_eq!(report.sandbox.reason, "no_safe_wrapper");
+        assert_eq!(report.sandbox, host_sandbox());
         let hook = sb.hook();
         let started = tokio::task::spawn_blocking(move || process::spawn(&spec, hook.as_ref()))
             .await

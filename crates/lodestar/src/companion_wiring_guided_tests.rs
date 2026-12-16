@@ -894,8 +894,13 @@ async fn a_native_install_and_the_guided_steps_exclude_each_other() {
     let f = fixture();
     let g = &f.guided;
     let install = || {
-        f.service
-            .install("qbittorrent".into(), "5.1.2".into(), "ab".repeat(32), None)
+        f.service.install(
+            "qbittorrent".into(),
+            "5.1.2".into(),
+            "ab".repeat(32),
+            None,
+            true,
+        )
     };
     let guided_step = g.changing.clone().try_lock_owned().unwrap();
     assert_eq!(install().await, Err(CompanionsError::Refused("busy")));
@@ -904,7 +909,7 @@ async fn a_native_install_and_the_guided_steps_exclude_each_other() {
     // self-review I1).
     let other = |id: &str| {
         f.service
-            .install(id.into(), "1.0.0".into(), "ab".repeat(32), None)
+            .install(id.into(), "1.0.0".into(), "ab".repeat(32), None, true)
     };
     assert_eq!(
         other("prowlarr").await,
@@ -961,6 +966,7 @@ async fn a_dropped_install_request_keeps_the_guided_steps_out() {
                 "5.1.2".into(),
                 "ab".repeat(32),
                 Some(folder),
+                true,
             )
             .await
     });
@@ -1028,8 +1034,13 @@ async fn a_dropped_confirmation_keeps_the_lock_until_its_save_lands() {
     request.abort();
     assert!(request.await.unwrap_err().is_cancelled());
     let install = || {
-        f.service
-            .install("qbittorrent".into(), "5.1.2".into(), "ab".repeat(32), None)
+        f.service.install(
+            "qbittorrent".into(),
+            "5.1.2".into(),
+            "ab".repeat(32),
+            None,
+            true,
+        )
     };
     assert_eq!(install().await, Err(CompanionsError::Refused("busy")));
     park.1.notify_one();

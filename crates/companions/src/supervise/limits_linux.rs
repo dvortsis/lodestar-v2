@@ -527,7 +527,7 @@ pub(crate) fn prepare(
 ) -> Result<(SpawnSpec, Report), LimitsError> {
     let hard = rustix::process::getrlimit(Resource::Nofile).maximum;
     let open_files = hard.map_or(limits.open_files, |h| limits.open_files.min(h));
-    let sandbox = landlock_level();
+    let sandbox = super::limits::host_sandbox();
     let mut read_exec = vec![f.install.clone()];
     read_exec.extend(system(SYSTEM_EXEC, &f.data));
     let plan = Plan {

@@ -27,6 +27,7 @@ use lodestar_companions::manager::{
 };
 use lodestar_companions::state::{self, Step};
 use lodestar_companions::supervise::bind::Bindings;
+use lodestar_companions::supervise::limits::{Level, Sandboxed};
 use lodestar_companions::supervise::{State, Status};
 use lodestar_companions::{CompanionId, Version};
 use lodestar_integrations::secret::{SealedSecret, SecretStore};
@@ -580,6 +581,9 @@ fn token(v: &str) -> InstallToken {
         id: qbt(),
         version: Version::parse(v).unwrap(),
         sha256: Sha256::parse_hex(&sha(&body(v))).unwrap(),
+        // These tests aren't about the sandbox level, which is this
+        // computer's: the ones that are set it (`set_sandbox`).
+        accept_unsandboxed: true,
     }
 }
 
@@ -693,6 +697,75 @@ async fn refusals_are_typed_and_change_nothing() {
             .exists()
     );
     assert!(w.run.started.lock().unwrap().is_empty());
+}
+
+fn sandboxed(level: Level, reason: &'static str) -> Sandboxed {
+    Sandboxed { level, reason }
+}
+
+/// The offer carries the sandbox level its companion would run in.
+#[tokio::test]
+async fn the_offer_carries_the_sandbox_level() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    let m = w.manager(catalogue("5.0.3"), LINUX);
+    for s in [
+        sandboxed(Level::Full, "landlock"),
+        sandboxed(Level::Partial, "landlock_no_scopes"),
+        sandboxed(Level::None, "landlock_unavailable"),
+    ] {
+        m.set_sandbox(s);
+        assert_eq!(m.sandbox(), s);
+        assert_eq!(m.offer(&qbt()).unwrap().sandbox, s);
+    }
+}
+
+/// With no sandbox, an install needs the confirmation's acknowledgement:
+/// without it nothing is fetched, written or started.
+#[tokio::test]
+async fn an_unsandboxed_install_needs_its_acknowledgement() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    let m = w.manager(catalogue("5.0.3"), LINUX);
+    m.set_sandbox(sandboxed(Level::None, "landlock_unavailable"));
+    let mut unacknowledged = token("5.0.3");
+    unacknowledged.accept_unsandboxed = false;
+    assert_eq!(
+        m.install(&unacknowledged).await,
+        refused(Refusal::Unsandboxed)
+    );
+    assert_eq!(Refusal::Unsandboxed.code(), "unsandboxed_unconfirmed");
+    assert!(
+        !w.data
+            .path()
+            .join("companions")
+            .join("qbittorrent")
+            .exists()
+    );
+    assert!(w.run.started.lock().unwrap().is_empty());
+    assert_eq!(w.api.calls.load(Ordering::SeqCst), 0);
+    assert!(w.rows.keys().is_empty());
+    assert!(!m.busy(&qbt()));
+    // Acknowledged, it installs.
+    assert_eq!(m.install(&token("5.0.3")).await.unwrap().as_str(), "5.0.3");
+    assert_eq!(*w.run.started.lock().unwrap(), ["5.0.3"]);
+}
+
+/// A full or partial sandbox needs no acknowledgement.
+#[tokio::test]
+async fn a_sandboxed_install_needs_no_acknowledgement() {
+    let _g = SERIAL.lock().await;
+    for s in [
+        sandboxed(Level::Full, "landlock"),
+        sandboxed(Level::Partial, "landlock_unix_sockets"),
+    ] {
+        let w = World::new();
+        let m = w.manager(catalogue("5.0.3"), LINUX);
+        m.set_sandbox(s);
+        let mut t = token("5.0.3");
+        t.accept_unsandboxed = false;
+        assert_eq!(m.install(&t).await.unwrap().as_str(), "5.0.3");
+    }
 }
 
 const INSTALL_FAULTS: &[Fault] = &[

@@ -28,6 +28,7 @@ export const KNOWN_CODES = [
 	'guided_only',
 	'already_current',
 	'confirmation_mismatch',
+	'unsandboxed_unconfirmed',
 	'not_wired',
 	'busy',
 	'companions_unavailable',
@@ -118,8 +119,11 @@ export function createInstall(onInstalled: () => void) {
 		}
 	}
 
-	/** Step 2: the user confirmed the offer on screen. Sends that offer's own version and hash. */
-	async function confirm(downloads?: string) {
+	/**
+	 * Step 2: the user confirmed the offer on screen. Sends that offer's own version and hash, and
+	 * the acknowledgement a sandbox level of `none` needs.
+	 */
+	async function confirm(downloads?: string, acceptUnsandboxed = false) {
 		if (phase !== 'confirm' || !offer) return;
 		const { version, sha256 } = offer;
 		const id = ++run;
@@ -128,7 +132,12 @@ export function createInstall(onInstalled: () => void) {
 		try {
 			await api.post('/companions/{id}/install', {
 				path: { id: COMPANION_ID },
-				body: { version, sha256, ...(downloads && { downloads }) }
+				body: {
+					version,
+					sha256,
+					...(downloads && { downloads }),
+					...(acceptUnsandboxed && { accept_unsandboxed: true })
+				}
 			});
 			if (gone || id !== run) return;
 			finish();

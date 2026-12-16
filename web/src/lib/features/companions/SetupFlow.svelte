@@ -4,7 +4,7 @@
 	// request carries only the offer's version and SHA-256; the server decides.
 	import { onDestroy, onMount } from 'svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
-	import { failureWords, type InstallOffer } from '../settings/companions/logic';
+	import { failureWords, needsFreshOffer, type InstallOffer } from '../settings/companions/logic';
 	import { CompanionsStore } from '../settings/companions/store.svelte';
 	import InstallDialog from '../settings/companions/InstallDialog.svelte';
 
@@ -41,7 +41,7 @@
 		onworking(false);
 	});
 
-	async function confirm(downloads?: string) {
+	async function confirm(downloads?: string, acceptUnsandboxed?: boolean) {
 		if (!offer || busy) return;
 		busy = true;
 		onworking(true);
@@ -49,7 +49,7 @@
 		closedWhileBusy = false;
 		let installed = false;
 		try {
-			await store.install(offer, downloads);
+			await store.install(offer, downloads, acceptUnsandboxed);
 			installed = true;
 		} catch (e) {
 			dialogError = e;
@@ -57,6 +57,14 @@
 			if (closedWhileBusy) {
 				error = failureWords(e);
 				offer = null;
+			} else if (needsFreshOffer(e)) {
+				// The offer again, kept with the refusal so the fresh dialog says why too.
+				try {
+					offer = await store.offer(companion);
+				} catch (again) {
+					offer = null;
+					error = failureWords(again);
+				}
 			}
 		} finally {
 			busy = false;
@@ -77,7 +85,7 @@
 			{offer}
 			{busy}
 			error={dialogError}
-			onconfirm={(downloads) => void confirm(downloads)}
+			onconfirm={(downloads, accept) => void confirm(downloads, accept)}
 			onclose={() => {
 				closedWhileBusy = busy;
 				// An install that is running keeps this mounted: its answer (or refusal) still has to
