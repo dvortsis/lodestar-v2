@@ -94,7 +94,9 @@ fn the_lookup_marks_exactly_the_scans_documents() {
         Arc::new(set_of(std::slice::from_ref(&ids))),
         None,
     ));
-    let looked = sparse_docs(r, &ids).unwrap().expect("few ids: the lookup");
+    let looked = sparse_docs(r, &set_of(std::slice::from_ref(&ids)))
+        .unwrap()
+        .expect("few ids: the lookup");
     let scanned = w.scan(r).unwrap();
     assert_eq!(bits(&looked, r.max_doc()), bits(&scanned, r.max_doc()));
     // Deleted documents are marked by both, as the scan always did:
@@ -109,7 +111,7 @@ fn the_lookup_declines_what_it_cant_win_or_cant_read() {
     let (index, _w) = index_of(std::slice::from_ref(&seg), false);
     let s = searcher(&index);
     assert!(
-        sparse_docs(&s.segment_readers()[0], &[1, 2])
+        sparse_docs(&s.segment_readers()[0], &set_of(&[vec![1, 2]]))
             .unwrap()
             .is_none()
     );
@@ -119,14 +121,24 @@ fn the_lookup_declines_what_it_cant_win_or_cant_read() {
     let r = &s.segment_readers()[0];
     let n = 1_000usize.div_ceil(SPARSE_RATIO as usize);
     let many: Vec<u64> = (0..n as u64).collect();
-    assert!(sparse_docs(r, &many).unwrap().is_none());
-    assert!(sparse_docs(r, &many[..n - 1]).unwrap().is_some());
+    assert!(
+        sparse_docs(r, &set_of(std::slice::from_ref(&many)))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        sparse_docs(r, &set_of(&[many[..n - 1].to_vec()]))
+            .unwrap()
+            .is_some()
+    );
     // Ids outside the segment's range don't count against it.
     let outside: Vec<u64> = [3]
         .into_iter()
         .chain(5_000..5_000 + 10 * n as u64)
         .collect();
-    let got = sparse_docs(r, &outside).unwrap().expect("one id in range");
+    let got = sparse_docs(r, &set_of(&[outside]))
+        .unwrap()
+        .expect("one id in range");
     assert_eq!(bits(&got, r.max_doc()), vec![3]);
 }
 
@@ -164,7 +176,7 @@ fn the_cache_misses_on_new_parts_and_new_deletes() {
     let set = set_of(&[vec![5, 6, 7]]);
     let s = searcher(&index);
     let r = &s.segment_readers()[0];
-    let docs = sparse_docs(r, &[5, 6, 7]).unwrap().unwrap();
+    let docs = sparse_docs(r, &set_of(&[vec![5, 6, 7]])).unwrap().unwrap();
     cache.insert(&set, r, &docs);
     assert_eq!(
         bits(&cache.get(&set, r).unwrap(), r.max_doc()),
@@ -233,7 +245,9 @@ fn the_cache_keeps_to_its_budget_least_recently_used_out_first() {
     tiny.insert(&sets[0], r, &docs);
     assert_eq!(tiny.usage(), (0, 0));
     // A sparse set is kept as a list, charged by its length.
-    let few = sparse_docs(r, &[10, 20, 30]).unwrap().unwrap();
+    let few = sparse_docs(r, &set_of(&[vec![10, 20, 30]]))
+        .unwrap()
+        .unwrap();
     let small = DocSetCache::with_budget(budget);
     small.insert(&sets[0], r, &few);
     assert!(small.usage().1 < 500, "{:?}", small.usage());
@@ -251,6 +265,31 @@ fn segments() -> impl Strategy<Value = Vec<Vec<u64>>> {
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// A part's ids in a range, both forms, are the sorted list's, or
+    /// nothing (and `out` as it was) when there are more than the limit.
+    #[test]
+    fn a_parts_ids_in_range_are_its_lists(
+        ids in prop::collection::btree_set(0u64..3_000, 0..400),
+        lo in 0u64..3_200,
+        len in 0u64..3_200,
+        limit in 0usize..500,
+    ) {
+        let ids: Vec<u64> = ids.into_iter().collect();
+        let hi = lo.saturating_add(len);
+        let want: Vec<u64> = ids.iter().copied().filter(|i| (lo..=hi).contains(i)).collect();
+        // `from_sorted` picks the form; a list is forced for the other.
+        for part in [IdPart::from_sorted(ids.clone()), IdPart::List(ids.clone())] {
+            let mut out = vec![u64::MAX];
+            let fits = part.in_range(lo, hi, limit + 1, &mut out);
+            prop_assert_eq!(fits, want.len() <= limit);
+            if fits {
+                prop_assert_eq!(&out[1..], &want[..]);
+            } else {
+                prop_assert_eq!(&out, &vec![u64::MAX]);
+            }
+        }
+    }
 
     /// Whatever the sets, segments and deletes, the lookup, the scan,
     /// and the cached and uncached joins mark the same documents.
@@ -282,7 +321,7 @@ proptest! {
                 let want = expected(r, &wanted);
                 let scan = bits(&plain.scan(r).unwrap(), r.max_doc());
                 prop_assert_eq!(&scan, &want);
-                if let Some(looked) = sparse_docs(r, &wanted).unwrap() {
+                if let Some(looked) = sparse_docs(r, &set).unwrap() {
                     prop_assert_eq!(&bits(&looked, r.max_doc()), &want);
                 }
                 prop_assert_eq!(&bits(&plain.matches(r).unwrap(), r.max_doc()), &want);

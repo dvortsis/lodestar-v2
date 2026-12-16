@@ -1426,12 +1426,58 @@ impl IdPart {
         }
     }
 
-    /// How many ids it holds.
-    fn len(&self) -> u64 {
+    /// Appends its ids in `lo..=hi` to `out`, in order; `false`, with
+    /// `out` untouched, when that would pass `limit` ids in all.
+    /// Never reads more than the range it's asked for, so a broad part
+    /// with few ids in range costs a few words (X-search-load-10m).
+    fn in_range(&self, lo: u64, hi: u64, limit: usize, out: &mut Vec<u64>) -> bool {
+        let start = out.len();
         match self {
-            IdPart::List(ids) => ids.len() as u64,
-            IdPart::Bits { words, .. } => words.iter().map(|w| u64::from(w.count_ones())).sum(),
+            IdPart::List(ids) => {
+                let from = ids.partition_point(|id| *id < lo);
+                let to = ids.partition_point(|id| *id <= hi).max(from);
+                if start + (to - from) > limit {
+                    return false;
+                }
+                out.extend_from_slice(&ids[from..to]);
+            }
+            IdPart::Bits { base, words } => {
+                if hi < *base || words.is_empty() {
+                    return true;
+                }
+                let first = lo.saturating_sub(*base);
+                let last = (hi - base).min(words.len() as u64 * 64 - 1);
+                if first > last {
+                    return true;
+                }
+                let (fw, lw) = ((first / 64) as usize, (last / 64) as usize);
+                let masked = |i: usize, mut w: u64| {
+                    if i == fw {
+                        w &= u64::MAX << (first % 64);
+                    }
+                    if i == lw && last % 64 != 63 {
+                        w &= (1u64 << (last % 64 + 1)) - 1;
+                    }
+                    w
+                };
+                let range = || words.iter().enumerate().take(lw + 1).skip(fw);
+                // Counted first: a dense part declines without a push.
+                let n: usize = range()
+                    .map(|(i, w)| masked(i, *w).count_ones() as usize)
+                    .sum();
+                if start + n > limit {
+                    return false;
+                }
+                for (i, word) in range() {
+                    let mut w = masked(i, *word);
+                    while w != 0 {
+                        out.push(base + i as u64 * 64 + u64::from(w.trailing_zeros()));
+                        w &= w - 1;
+                    }
+                }
+            }
         }
+        true
     }
 
     fn is_empty(&self) -> bool {
@@ -2316,9 +2362,6 @@ pub(crate) struct IdsQuery {
     /// build their own, and a scan per weight repeated the whole join
     /// (X-search-load-10m).
     sets: Arc<crate::filter::SegmentSets>,
-    /// The ids sorted, once, for the lookup path; `None` past
-    /// [`docs::MAX_SPARSE_IDS`].
-    sorted: Arc<OnceLock<Option<Vec<u64>>>>,
     cache: Option<Arc<DocSetCache>>,
 }
 
@@ -2327,7 +2370,6 @@ impl IdsQuery {
         IdsQuery {
             ids,
             sets: Arc::default(),
-            sorted: Arc::default(),
             cache,
         }
     }
@@ -2351,17 +2393,6 @@ impl Query for IdsQuery {
 struct IdsWeight(IdsQuery);
 
 impl IdsWeight {
-    /// The ids sorted, when few enough to look up.
-    fn sorted(&self) -> Option<&[u64]> {
-        self.0
-            .sorted
-            .get_or_init(|| {
-                let n: u64 = self.0.ids.parts.iter().map(|p| p.len()).sum();
-                (n <= docs::MAX_SPARSE_IDS).then(|| self.0.ids.to_vec())
-            })
-            .as_deref()
-    }
-
     /// `reader`'s documents in the set: from the cache, else found and
     /// kept there.
     fn documents(&self, reader: &SegmentReader) -> tantivy::Result<BitSet> {
@@ -2384,9 +2415,7 @@ impl IdsWeight {
         if self.0.ids.is_empty() {
             return Ok(BitSet::with_max_value(reader.max_doc()));
         }
-        if let Some(ids) = self.sorted()
-            && let Some(set) = docs::sparse_docs(reader, ids)?
-        {
+        if let Some(set) = docs::sparse_docs(reader, &self.0.ids)? {
             return Ok(set);
         }
         self.scan(reader)

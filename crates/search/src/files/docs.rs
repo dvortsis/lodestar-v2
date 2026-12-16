@@ -40,19 +40,15 @@ use super::{IdPart, IdSet};
 /// margin for colder term dictionaries.
 pub(crate) const SPARSE_RATIO: u64 = 16;
 
-/// Sets of more ids than this are never sorted for the lookup: they'd
-/// take the scan on any segment the lookup could win on.
-pub(crate) const MAX_SPARSE_IDS: u64 = 1 << 20;
-
 /// The cache's own budget, apart from the file-set cache's.
 pub const DOC_CACHE_BYTES: usize = 8 << 20;
 
-/// `ids`' documents in `reader` by looking each id up, or `None` when the
-/// segment should be scanned instead: its `id` field isn't indexed, it has
-/// no `id` column, or too many of `ids` fall in its range.
-///
-/// `ids` is sorted and distinct.
-pub(crate) fn sparse_docs(reader: &SegmentReader, ids: &[u64]) -> tantivy::Result<Option<BitSet>> {
+/// `set`'s documents in `reader` by looking each id up, or `None` when
+/// the segment should be scanned instead: its `id` field isn't indexed,
+/// it has no `id` column, or too many of the ids fall in its range. The
+/// ids in range are gathered part by part, and the gathering stops as
+/// soon as there are too many, so a broad set costs little here.
+pub(crate) fn sparse_docs(reader: &SegmentReader, set: &IdSet) -> tantivy::Result<Option<BitSet>> {
     let Ok(field) = reader.schema().get_field("id") else {
         return Ok(None);
     };
@@ -63,29 +59,35 @@ pub(crate) fn sparse_docs(reader: &SegmentReader, ids: &[u64]) -> tantivy::Resul
         return Ok(None);
     };
     let max_doc = reader.max_doc();
-    let mut set = BitSet::with_max_value(max_doc);
+    let mut docs = BitSet::with_max_value(max_doc);
     if max_doc == 0 {
-        return Ok(Some(set));
+        return Ok(Some(docs));
     }
+    // Looked up only while ids in range × the ratio stay under the
+    // segment's documents.
+    let limit = ((u64::from(max_doc) - 1) / SPARSE_RATIO) as usize;
     let (lo, hi) = (column.min_value(), column.max_value());
-    let from = ids.partition_point(|id| *id < lo);
-    let to = ids.partition_point(|id| *id <= hi);
-    let in_range = &ids[from..to.max(from)];
-    if (in_range.len() as u64).saturating_mul(SPARSE_RATIO) >= u64::from(max_doc) {
-        return Ok(None);
+    let mut ids = Vec::new();
+    for part in &set.parts {
+        if !part.in_range(lo, hi, limit, &mut ids) {
+            return Ok(None);
+        }
     }
+    // Parts of different file-index segments can share a torrent.
+    ids.sort_unstable();
+    ids.dedup();
     let inverted = reader.inverted_index(field)?;
-    for &id in in_range {
+    for id in ids {
         let term = Term::from_field_u64(field, id);
         if let Some(mut postings) = inverted.read_postings(&term, IndexRecordOption::Basic)? {
             let mut doc = postings.doc();
             while doc != TERMINATED {
-                set.insert(doc);
+                docs.insert(doc);
                 doc = postings.advance();
             }
         }
     }
-    Ok(Some(set))
+    Ok(Some(docs))
 }
 
 /// One segment's documents as kept: a sorted list when that's smaller
@@ -97,10 +99,24 @@ enum Docs {
 }
 
 impl Docs {
+    /// Whether `n` documents of a segment of `max_doc` are kept as a list:
+    /// 4 bytes a document against an eighth of a byte a segment's doc.
+    fn listed(n: usize, max_doc: DocId) -> bool {
+        (n as u64).saturating_mul(32) < u64::from(max_doc)
+    }
+
+    /// The bytes `n` documents of a segment of `max_doc` are kept in.
+    fn bytes_for(n: usize, max_doc: DocId) -> usize {
+        if Docs::listed(n, max_doc) {
+            n * std::mem::size_of::<DocId>()
+        } else {
+            (max_doc as usize).div_ceil(64) * 8
+        }
+    }
+
     fn of(set: &BitSet, max_doc: DocId) -> Docs {
         let n = set.len();
-        // 4 bytes a document against an eighth of a byte a segment's doc.
-        if (n as u64).saturating_mul(32) < u64::from(max_doc) {
+        if Docs::listed(n, max_doc) {
             let mut list = Vec::with_capacity(n);
             let mut docs = tantivy::query::BitSetDocSet::from(set.clone());
             let mut doc = docs.doc();
@@ -224,7 +240,9 @@ impl DocSetCache {
     }
 
     pub(crate) fn clear(&self) {
-        *self.lock() = State::default();
+        // Freed after the lock is let go: clearing can drop megabytes.
+        let old = std::mem::take(&mut *self.lock());
+        drop(old);
     }
 
     /// `set`'s documents in `reader`, when kept.
@@ -261,8 +279,14 @@ impl DocSetCache {
     pub(crate) fn insert(&self, set: &IdSet, reader: &SegmentReader, docs: &BitSet) {
         let key = parts_key(set);
         let max_doc = reader.max_doc();
+        let seg_bytes = Docs::bytes_for(docs.len(), max_doc) + SEG_OVERHEAD;
+        let parts_bytes: usize = set.parts.iter().map(|p| p.heap_bytes()).sum();
+        // What a new entry would be charged: past the whole budget, it
+        // isn't kept, so nothing is copied.
+        if ENTRY_OVERHEAD + key.len() * 16 + parts_bytes + seg_bytes > self.budget {
+            return;
+        }
         let kept = Docs::of(docs, max_doc);
-        let seg_bytes = kept.bytes(max_doc) + SEG_OVERHEAD;
         let mut state = self.lock();
         let used = state.tick();
         let (bytes, fresh) = match state.map.remove(&key) {
@@ -278,7 +302,6 @@ impl DocSetCache {
                 (e.bytes, e)
             }
             None => {
-                let parts_bytes: usize = set.parts.iter().map(|p| p.heap_bytes()).sum();
                 let bytes = ENTRY_OVERHEAD + key.len() * 16 + parts_bytes + seg_bytes;
                 let mut segs = HashMap::new();
                 segs.insert(seg_key(reader), (kept, max_doc));
@@ -294,19 +317,27 @@ impl DocSetCache {
             }
         };
         if bytes > self.budget {
+            // Freed after the lock is let go.
+            drop(state);
+            drop(fresh);
             return;
         }
         state.bytes += bytes;
         state.order.insert(used, key.clone());
         state.map.insert(key, fresh);
+        let mut evicted = Vec::new();
         while state.bytes > self.budget {
             let Some((_, oldest)) = state.order.pop_first() else {
                 break;
             };
             if let Some(e) = state.map.remove(&oldest) {
                 state.bytes -= e.bytes;
+                evicted.push(e);
             }
         }
+        // Freed after the lock is let go.
+        drop(state);
+        drop(evicted);
     }
 }
 

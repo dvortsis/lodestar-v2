@@ -22,7 +22,8 @@ Search p95 under concurrent load at 10M on 4 cores. G-import-10M's R3b run on te
   - Emptied by `SearchIndex::clear_cache`. `with_doc_cache_budget(0)` keeps nothing, for benchmarks.
 - **D. A sparse segment looks its ids up** (`docs::sparse_docs`):
   - Only the ids inside the segment's `id` column range (its least and greatest) are looked up, in the indexed `id` field's postings. That's taken when those ids × `SPARSE_RATIO` (16) are fewer than the segment's documents.
-  - A set of more than 2^20 ids, or a segment whose `id` field isn't indexed, keeps the scan.
+  - The ids in range are gathered part by part (`IdPart::in_range`), and gathering stops once there are too many, so a broad set declines cheaply.
+  - A segment whose `id` field isn't indexed keeps the scan.
   - Both paths mark the same documents, deleted ones included, as the scan always did; the scorer's caller skips those.
 - **Why 16** (runner: from measurements):
   - On one segment of 1.25M torrents the scan took 5.6 ms (about 4.5 ns a document). The lookup took 1.7 ms for R3b's ~12.5k-id clause, about 140 ns an id, which puts break-even near 30 documents an id.
@@ -30,31 +31,41 @@ Search p95 under concurrent load at 10M on 4 cores. G-import-10M's R3b run on te
   - 16 leaves a margin under the break-even for colder term dictionaries.
 
 ## Before and after
-search-load on the synthetic 10M corpus, 4 cores (`taskset -c 0-3`), warm: a warm-up pass over every query, then 60 s per phase. "Before" is `main` at `d9d2a470`, built and run with the same harness in the same session. p95 in ms, 1 client / 4 clients.
+search-load on the synthetic 10M corpus, 4 cores (`taskset -c 0-3`), warm: a warm-up pass over every query, then 60 s per phase. "Before" is `main` at `d9d2a470`, built and run with the same harness within the same hour as "after". p95 in ms, 1 client / 4 clients.
 
 | Class | Before | After, R3b's mix | After, cache off | Before, first seen | After, first seen |
 |---|---|---|---|---|---|
-| keyword | 4.3 / 15.6 | 5.0 / 11.8 | 4.9 / 9.9 | 4.1 / 15.7 | 4.6 / 11.4 |
-| file clause | 102.1 / **202.8** | 35.0 / 70.3 | 40.3 / 80.3 | 119.2 / **308.9** | 54.0 / **203.0** |
-| `file:(ext:flac size:>50MB) <common>` | 104.0 / 211.1 | 38.2 / 75.4 | 42.1 / 85.2 | 120.8 / 332.0 | 56.7 / 218.7 |
-| `file:(<mid>)` | 1.0 / 52.7 | 1.1 / 13.6 | 1.0 / 16.1 | 3.3 / 81.5 | 3.6 / 62.5 |
-| common | 8.2 / 11.8 | 7.2 / 13.0 | 7.2 / 11.6 | 7.8 / 13.6 | 7.4 / 13.9 |
-| field | 4.0 / 8.9 | 4.4 / 11.5 | 4.1 / 9.7 | 3.6 / 10.0 | 4.1 / 10.0 |
-| rare | 1.5 / 30.6 | 1.5 / 8.8 | 1.5 / 8.4 | 1.4 / 28.8 | 1.5 / 8.8 |
-| Throughput, q/s | 72.7 / 140.6 | 177.7 / 337.6 | 157.0 / 318.3 | 61.2 / 95.9 | 117.3 / 146.6 |
+| keyword | 3.7 / 14.0 | 3.5 / 8.7 | 3.5 / 9.0 | 3.8 / 12.3 | 3.6 / 9.9 |
+| file clause | 97.2 / **199.4** | 27.0 / 56.6 | 30.4 / 73.4 | 113.9 / **296.5** | 46.5 / **170.8** |
+| `file:(ext:flac size:>50MB) <common>` | 98.2 / 210.7 | 28.2 / 60.0 | 31.6 / 77.4 | 115.3 / 313.7 | 49.0 / 182.0 |
+| `file:(<mid>)` | 0.8 / 53.4 | 0.7 / 11.2 | 0.7 / 14.8 | 2.9 / 77.6 | 2.8 / 53.3 |
+| common | 7.2 / 10.9 | 4.5 / 9.6 | 4.8 / 9.9 | 7.7 / 12.8 | 6.2 / 11.5 |
+| field | 2.9 / 8.6 | 2.9 / 8.5 | 2.9 / 8.7 | 3.1 / 8.9 | 3.1 / 9.3 |
+| rare | 1.2 / 26.6 | 1.0 / 6.6 | 1.1 / 7.2 | 1.2 / 24.0 | 1.2 / 8.1 |
+| Throughput, q/s | 76.6 / 142.9 | 233.7 / 425.9 | 195.0 / 348.5 | 64.1 / 102.1 | 134.6 / 171.8 |
 
 - **"Cache off"** keeps no join across searches (B off). The file-set cache, the file index's per-clause torrent ids (pre-existing), stays on. This is the figure for a clause other searches haven't joined yet.
 - **"First seen"** empties every in-process cache before each search: the result cache, the file-set cache and B. Every search then also runs its clauses on the file index.
-- **Run-to-run spread is wide on this machine.** The step-0 baseline of the same `main` gave 133.9 / 300.5 ms for the file clause. The table's columns are one session's.
-- **1 client, every class (the brief's 5 % rule):** paired runs, `main` and this branch alternately, three of each at 40 s. Median p95 in ms, before → after:
-  - keyword 4.4 → 3.9
-  - file clause 102.9 → 28.0
-  - common 9.3 → 4.9
-  - field 4.2 → 3.6
-  - rare 1.6 → 1.2
-  - `file:(<mid>)` 1.0 → 0.9
-  - No class is slower.
-- **At 4 clients, field and common are 1–3 ms higher with R3b's mix,** within their lines: the server answers 2.4 times as many queries a second, so more run at once.
+- **1 client, every class (the brief's 5 % rule):**
+  - No class is slower than before; the columns above are one hour's.
+  - Earlier in the day, paired runs (`main` and the branch alternately, three each at 40 s, before the last two refinements below) gave the same answer. Median p95 in ms, before → after: keyword 4.4 → 3.9, file 102.9 → 28.0, common 9.3 → 4.9, field 4.2 → 3.6, rare 1.6 → 1.2.
+- **Run-to-run spread is wide on this machine.** The same `main` gave 133.9 / 300.5 ms for the file clause at step 0, and 102.1 / 202.8 ms in another hour. Compare within a table, not across days.
+
+## search-bench at 1M (the CI gate's tables)
+- **Every gated row passes on both builds.** Both were run on one shared 1M corpus with `--gate`. Each run also failed new torrent → searchable ("the live indexer never indexed a new torrent"): an artifact of reusing the folder, whose earlier runs' probes are already stored. It isn't part of this comparison; CI's gate builds a fresh corpus.
+- **Broad file clauses at 1M:**
+
+  | Row | Before | After |
+  |---|---|---|
+  | cold, p95 | 20.4–21.3 ms | 21.0–21.3 ms |
+  | warm, p95 | 4.8–4.9 ms | 4.5 ms |
+  | cold with 4 at once, p95 (not gated) | 37.8–39.9 ms | 41.1–44.9 ms |
+
+  - The "4 at once" row empties every cache before each query, from four threads at once; its cost after the change wasn't traced further.
+- **Two refinements came from that comparison:**
+  - The lookup gathers each part's ids in the segment's range and gives up as soon as there are too many, counting a bitset part's ids before taking any. Before this, a broad clause (612k ids for `file:(ext:mkv)`) was sorted whole for a lookup that then declined, which made "cold" 26 ms.
+  - The cache frees what it clears or evicts after letting its lock go.
+- **The other rows:** within run-to-run spread of `main`. The single largest differences were plain word queries this change doesn't touch.
 
 ## Not changed
 - **Results, counts and order:** the same sets, found fewer times and by a second path. A property test compares the lookup, the scan, and the cached and uncached joins over random sets, segments and deletes (`files/docs/tests.rs`). The file-clause golden and property tests are unchanged.
@@ -62,4 +73,4 @@ search-load on the synthetic 10M corpus, 4 cores (`taskset -c 0-3`), warm: a war
 
 ## For the re-measure
 - **On testerbox, after merge:** the R3b driver's warm phases (runner). R3b's mix repeats `file:(ext:flac size:>50MB)` in half its file queries, so its warm figures include B's cross-search hits; the cache-off column above is the figure without them.
-- **First seen is still over 150 ms at 4 clients here** (203.0 ms, from 308.9). What's left is the file-index pass for a clause the file-set cache doesn't hold, which this slice didn't change. If testerbox shows it matters, it's the next file-clause slice.
+- **First seen is still over 150 ms at 4 clients here** (170.8 ms, from 296.5). What's left is the file-index pass for a clause the file-set cache doesn't hold, which this slice didn't change. If testerbox shows it matters, it's the next file-clause slice.
