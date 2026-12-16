@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-16T08:18Z",
+    "updated": "2026-12-16T09:02Z",
     "items": [
       {
         "slot": 1,
@@ -11966,7 +11966,7 @@
         "slice": "X-cr-latency-regimes",
         "role": "core",
         "agent": "claude",
-        "doing": "step 0",
+        "doing": "PR #1511 in review",
         "since": "2026-12-16T08:18Z",
         "session": "session_01MMjhnCM8zQtNk44ZGN3y5N"
       }
