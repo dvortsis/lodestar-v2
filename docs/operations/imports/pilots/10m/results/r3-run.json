@@ -1,0 +1,64 @@
+{
+ "binary": "reused c0e13a60 (base ok, binary same, paths unchanged)",
+ "binary_sha256_abbrev": "6c5f623c…39f5",
+ "binary_same_as_1m": true,
+ "checker": {
+  "after_exit": 0,
+  "before_exit": 0,
+  "samples": "same",
+  "torrent_files": 28617823,
+  "torrents": 12403806
+ },
+ "driver_tests": {
+  "10m": "32 OK",
+  "1m": "31 OK"
+ },
+ "image_id_abbrev": "sha256:8427257…292a",
+ "machine": {
+  "cores": 4,
+  "cpu": "Intel Core i5-7400",
+  "disk": "SATA SSD",
+  "disk_read_mb_s_cold": 540,
+  "disk_write_mb_s_fsync": 436,
+  "docker": "Docker CE",
+  "kernel": "7.0.0-48",
+  "os": "Ubuntu 26.04",
+  "ram_gib": 15,
+  "sqlite": "3.46.1"
+ },
+ "operator_notes": [
+  "Step 4 was started under a background tool that stops commands after 2 h; about 30 s in, the operator detached it by SIGKILLing only the sudo wrapper. The driver and Lodestar were not signalled and ran on to exit 0. The step 4 command and its arguments were exactly the sheet's."
+ ],
+ "search_index": {
+  "schema": 8,
+  "tokenizer": 2
+ },
+ "sheet_commit": "565a6a53",
+ "source_pg_database_bytes": 36731796503,
+ "stage": "R3, G-import-10M (Bitmagnet input B, first 10M by --limit)",
+ "steps_utc": {
+  "0_preflight": "2026-12-16T10:34:45Z",
+  "1_paused": "2026-12-16T10:35:05Z",
+  "2_checker_before": [
+   "2026-12-16T10:35:10Z",
+   "2026-12-16T10:35:12Z"
+  ],
+  "3_reuse_checks": [
+   "2026-12-16T10:35:20Z",
+   "2026-12-16T10:35:27Z"
+  ],
+  "4_driver": [
+   "2026-12-16T10:35:33Z",
+   "2026-12-16T12:33:17Z"
+  ],
+  "5_checker_after": [
+   "2026-12-16T12:33:58Z",
+   "2026-12-16T12:34:13Z"
+  ],
+  "6_cleanup_from": "2026-12-16T12:34:21Z",
+  "loop_listening": "2026-12-16T12:35:05Z",
+  "started": "2026-12-16T10:34:30Z",
+  "until": "2026-12-16T20:05:05Z"
+ },
+ "stops": 0
+}

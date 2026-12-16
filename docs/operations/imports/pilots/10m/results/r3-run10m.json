@@ -1,0 +1,672 @@
+{
+ "after_import_offline": {
+  "db": 3915792384,
+  "file_index": 2163,
+  "hot": 240,
+  "index": 12989,
+  "index_live": {
+   "deleted": 0,
+   "files": 0,
+   "other_versions": 0,
+   "segments": 0,
+   "stale": 0,
+   "torrent": 0
+  },
+  "total": 3915842347,
+  "wal": 0
+ },
+ "backup_post": {
+  "bytes": 3845047559,
+  "s": 23.438
+ },
+ "backup_pre": {
+  "bytes": 1803527,
+  "s": 0.043
+ },
+ "bytes_per_record": {
+  "all_in": 893.7,
+  "basis": 9989748,
+  "file_index": 95.5,
+  "file_index_on_disk": 95.5,
+  "hot": 24.0,
+  "index_other_versions": 0.0,
+  "index_stale": 0.0,
+  "provenance": 45.9,
+  "search_index": 477.9,
+  "sqlite_file": 391.8,
+  "sqlite_indexes": 34.7,
+  "sqlite_tables": 311.0,
+  "torrent_index": 382.4,
+  "torrent_index_on_disk": 382.4
+ },
+ "cold": {
+  "first_file_search_hits": 50,
+  "first_file_search_ms": 668.6,
+  "second_same_ms": 74.8,
+  "start_s": 3.664
+ },
+ "cold_start_empty_s": 0.148,
+ "drain": {
+  "rss": {
+   "at_total_peak": {
+    "child": 1805291520,
+    "child_anon": 573480960,
+    "child_file": 1231810560,
+    "child_hwm": 1805291520,
+    "child_shmem": 0,
+    "total": 1817063424,
+    "total_anon": 577921024,
+    "total_file": 1239142400
+   },
+   "peak": {
+    "child": 1805291520,
+    "child_anon": 687812608,
+    "child_file": 1231810560,
+    "child_hwm": 1809256448,
+    "child_shmem": 0,
+    "total": 1817063424,
+    "total_anon": 692252672,
+    "total_file": 1239142400
+   }
+  },
+  "rss_to_40s_after": {
+   "at_total_peak": {
+    "child": 1805291520,
+    "child_anon": 573480960,
+    "child_file": 1231810560,
+    "child_hwm": 1805291520,
+    "child_shmem": 0,
+    "total": 1817063424,
+    "total_anon": 577921024,
+    "total_file": 1239142400
+   },
+   "peak": {
+    "child": 1805291520,
+    "child_anon": 687812608,
+    "child_file": 1231810560,
+    "child_hwm": 1809256448,
+    "child_shmem": 0,
+    "total": 1817063424,
+    "total_anon": 692252672,
+    "total_file": 1239142400
+   }
+  },
+  "searchable": 9989748,
+  "searchable_s": 1808.342,
+  "server_start_s": 1.873,
+  "stored": 9989748
+ },
+ "empty": {
+  "counts": {
+   "files_partial": 0,
+   "filter_hits": 0,
+   "filter_hits_by_action": {},
+   "flagged": 0,
+   "hidden": 0,
+   "import_candidates": 0,
+   "import_membership": 0,
+   "quarantine": 0,
+   "tombstones": 0,
+   "torrents": 0,
+   "unverified_items": 0
+  },
+  "db": 1802240,
+  "file_index": 2163,
+  "hot": 240,
+  "index": 12989,
+  "index_live": {
+   "deleted": 0,
+   "files": 0,
+   "other_versions": 0,
+   "segments": 0,
+   "stale": 0,
+   "torrent": 0
+  },
+  "store": {
+   "free": 0,
+   "indexes": 442368,
+   "provenance": 344064,
+   "tables": 999424
+  },
+  "total": 1852203,
+  "wal": 0
+ },
+ "file_list_mix": {
+  "files_partial": 8302796,
+  "no_info": 8218888,
+  "no_info_pct": 82.19,
+  "read": 10000000,
+  "stored": 9989748
+ },
+ "floors_gib": {
+  "preflight": 150,
+  "stop": 75
+ },
+ "free_gib_at_end": 729,
+ "free_gib_at_start": 746,
+ "have_filter": {
+  "lodestar_cluster_have_filter_at_cap": 0.0,
+  "lodestar_cluster_have_filter_bytes": 0.0,
+  "lodestar_cluster_have_rebuild_failures_total": 0.0,
+  "lodestar_cluster_have_rebuilds_total": 0.0,
+  "lodestar_have_bytes": 24974376.0,
+  "lodestar_have_capacity": 19979496.0,
+  "lodestar_have_entries": 9989485.0
+ },
+ "import": {
+  "control": "paused",
+  "counters": {
+   "candidates": 2667,
+   "files_dropped": 4419,
+   "filtered": 21,
+   "invalid": 0,
+   "merged": 0,
+   "new": 9989748,
+   "partial": 8302796,
+   "quarantined": 7564,
+   "read": 10000000,
+   "source_bytes": 2378910853
+  },
+  "drain_per_s": 5524.3,
+  "end_to_end_per_s": 3129.1,
+  "end_to_end_s": 3195.786,
+  "gap_s": 0.0,
+  "leg1": {
+   "findings": {
+    "file_malformed": 1363,
+    "files_incomplete": 213,
+    "missing_name": 1065,
+    "no_files": 3390426,
+    "no_info": 3390426,
+    "over_threshold": 30286,
+    "size_mismatch": 918
+   },
+   "s": 577.713,
+   "this_run": {
+    "batches": 8044,
+    "records": 4022000
+   }
+  },
+  "leg2": {
+   "findings": {
+    "file_malformed": 3056,
+    "files_incomplete": 349,
+    "missing_name": 1602,
+    "no_files": 4828462,
+    "no_info": 4828462,
+    "over_threshold": 55538,
+    "size_mismatch": 1685
+   },
+   "limit": 5978000,
+   "s": 809.732,
+   "this_run": {
+    "batches": 11956,
+    "records": 5978000
+   }
+  },
+  "limit": 10000000,
+  "overshoot": 0,
+  "pause_at": 4000000,
+  "phase": "reading",
+  "read": 10000000,
+  "sigint": {
+   "at_s": 577.296,
+   "read_seen": 4014000
+  },
+  "write_per_s": 7207.5,
+  "write_s": 1387.444
+ },
+ "insights_round_ms": {
+  "max": 5.8,
+  "mean": 2.0,
+  "share_of_30s_pct": 0.007
+ },
+ "inspect": {
+  "enough_space": true,
+  "exit": 0,
+  "label": null,
+  "rows": 10893401,
+  "rows_counted": false,
+  "s": 0.127,
+  "source": "bitmagnet"
+ },
+ "kind": "bitmagnet",
+ "limits_s": {
+  "backup": 1800,
+  "cli": 2700,
+  "drain": 9000,
+  "healthz": 600,
+  "inspect": 3600,
+  "remove": 5400,
+  "restore": 9000,
+  "run": 32400,
+  "write": 9000
+ },
+ "load": {
+  "all": {
+   "n": 1203,
+   "p95_ms": 220.5,
+   "qps": 60.1
+  },
+  "common": {
+   "max_ms": 145.6,
+   "n": 168,
+   "p50_ms": 9.9,
+   "p95_ms": 20.7
+  },
+  "field": {
+   "max_ms": 44.1,
+   "n": 176,
+   "p50_ms": 6.7,
+   "p95_ms": 14.9
+  },
+  "file": {
+   "max_ms": 401.3,
+   "n": 333,
+   "p50_ms": 178.7,
+   "p95_ms": 288.3
+  },
+  "keyword": {
+   "max_ms": 169.7,
+   "n": 352,
+   "p50_ms": 14.6,
+   "p95_ms": 78.5
+  },
+  "peak_rss": 1841328128,
+  "rare": {
+   "max_ms": 199.7,
+   "n": 174,
+   "p50_ms": 13.3,
+   "p95_ms": 104.4
+  },
+  "rss": {
+   "at_total_peak": {
+    "child": 1838006272,
+    "child_anon": 502255616,
+    "child_file": 1335750656,
+    "child_hwm": 1838006272,
+    "child_shmem": 0,
+    "total": 1848303616,
+    "total_anon": 506699776,
+    "total_file": 1341603840
+   },
+   "peak": {
+    "child": 1838006272,
+    "child_anon": 506777600,
+    "child_file": 1335750656,
+    "child_hwm": 1838006272,
+    "child_shmem": 0,
+    "total": 1848303616,
+    "total_anon": 511221760,
+    "total_file": 1341603840
+   }
+  }
+ },
+ "load_1client": {
+  "all": {
+   "n": 622,
+   "p95_ms": 87.0,
+   "qps": 31.1
+  },
+  "common": {
+   "max_ms": 62.6,
+   "n": 81,
+   "p50_ms": 4.5,
+   "p95_ms": 28.3
+  },
+  "field": {
+   "max_ms": 219.3,
+   "n": 88,
+   "p50_ms": 3.7,
+   "p95_ms": 4.0
+  },
+  "file": {
+   "max_ms": 208.5,
+   "n": 189,
+   "p50_ms": 71.7,
+   "p95_ms": 112.9
+  },
+  "keyword": {
+   "max_ms": 107.4,
+   "n": 175,
+   "p50_ms": 11.0,
+   "p95_ms": 34.9
+  },
+  "peak_rss": 1660067840,
+  "rare": {
+   "max_ms": 126.3,
+   "n": 89,
+   "p50_ms": 9.9,
+   "p95_ms": 58.1
+  },
+  "rss": {
+   "at_total_peak": {
+    "child": 1652109312,
+    "child_anon": 449810432,
+    "child_file": 1202298880,
+    "child_hwm": 1652109312,
+    "child_shmem": 0,
+    "total": 1662406656,
+    "total_anon": 454254592,
+    "total_file": 1208152064
+   },
+   "peak": {
+    "child": 1652109312,
+    "child_anon": 455921664,
+    "child_file": 1202298880,
+    "child_hwm": 1656651776,
+    "child_shmem": 0,
+    "total": 1662406656,
+    "total_anon": 460365824,
+    "total_file": 1208152064
+   }
+  }
+ },
+ "load_insights_1s": {
+  "all": {
+   "n": 1221,
+   "p95_ms": 202.5,
+   "qps": 61.0
+  },
+  "common": {
+   "max_ms": 87.0,
+   "n": 169,
+   "p50_ms": 10.1,
+   "p95_ms": 22.9
+  },
+  "field": {
+   "max_ms": 18.5,
+   "n": 178,
+   "p50_ms": 7.5,
+   "p95_ms": 14.6
+  },
+  "file": {
+   "max_ms": 352.8,
+   "n": 339,
+   "p50_ms": 167.9,
+   "p95_ms": 272.2
+  },
+  "insights_round_ms_mean": 16.1,
+  "keyword": {
+   "max_ms": 143.5,
+   "n": 359,
+   "p50_ms": 28.3,
+   "p95_ms": 77.9
+  },
+  "peak_rss": 1869742080,
+  "rare": {
+   "max_ms": 167.2,
+   "n": 176,
+   "p50_ms": 21.6,
+   "p95_ms": 62.7
+  },
+  "rss": {
+   "at_total_peak": {
+    "child": 1868058624,
+    "child_anon": 526745600,
+    "child_file": 1341313024,
+    "child_hwm": 1872838656,
+    "child_shmem": 0,
+    "total": 1878355968,
+    "total_anon": 531189760,
+    "total_file": 1347166208
+   },
+   "peak": {
+    "child": 1868058624,
+    "child_anon": 538202112,
+    "child_file": 1347801088,
+    "child_hwm": 1872838656,
+    "child_shmem": 0,
+    "total": 1878355968,
+    "total_anon": 542646272,
+    "total_file": 1353654272
+   }
+  }
+ },
+ "machine": {
+  "cpu": "Intel(R) Core(TM) i5-7400 CPU @ 3.00GHz",
+  "kernel": "7.0.0-48-generic",
+  "mem_bytes": 16131194880,
+  "nproc": 4,
+  "python": "3.14.4",
+  "sqlite": "3.46.1"
+ },
+ "overlap_import": {
+  "counters": {
+   "candidates": 0,
+   "files_dropped": 0,
+   "filtered": 0,
+   "invalid": 0,
+   "merged": 500,
+   "new": 500,
+   "partial": 0,
+   "quarantined": 0,
+   "read": 1000,
+   "source_bytes": 449936
+  },
+  "s": 0.768
+ },
+ "page_cache_dropped": true,
+ "remove": {
+  "check": {
+   "expected_after": 1000,
+   "hidden": {
+    "job1_only": 286892,
+    "job2_new": 180,
+    "shared": 10
+   },
+   "import_quality_rows": 1000,
+   "job1_membership_rows_left": 0,
+   "job1_only_left_in_store": 0,
+   "job1_sample": 50,
+   "job1_sample_found_by_search": 0,
+   "job2_membership_rows": 1000,
+   "job2_missing_from_store": 0,
+   "job2_sample": 50,
+   "job2_sample_found_by_search": 50,
+   "not_shown_before": {
+    "job1_only": 3,
+    "job2_new": 22,
+    "shared": 7
+   },
+   "reindex_s": 537.06,
+   "searchable_after": 1000,
+   "stored_after": 1000
+  },
+  "job1_members": 9989748,
+  "job2_members": 1000,
+  "report": {
+   "candidates_deleted": 2667,
+   "deleted": 9989248,
+   "job": 1,
+   "kept_seen": 0,
+   "kept_shared": 500,
+   "kept_verified": 0,
+   "kept_yours": 0,
+   "private_candidates_kept": 0,
+   "provenance_removed": 0
+  },
+  "s": 756.329,
+  "shared_members": 500,
+  "stored_before": 9990248
+ },
+ "restore": {
+  "copy_s": 5.922,
+  "rss": {
+   "at_total_peak": {
+    "child": 1563045888,
+    "child_anon": 443170816,
+    "child_file": 1119875072,
+    "child_hwm": 1584861184,
+    "child_shmem": 0,
+    "total": 1574428672,
+    "total_anon": 447610880,
+    "total_file": 1126817792
+   },
+   "peak": {
+    "child": 1563045888,
+    "child_anon": 681181184,
+    "child_file": 1119875072,
+    "child_hwm": 1584861184,
+    "child_shmem": 0,
+    "total": 1574428672,
+    "total_anon": 685621248,
+    "total_file": 1126817792
+   }
+  },
+  "searchable": 9989748,
+  "start_s": 2.764,
+  "stored": 9989748,
+  "total_to_searchable_s": 1798.881
+ },
+ "review_queue": {
+  "decisions_30d_page": 23,
+  "more": true,
+  "quarantine_page": 1000
+ },
+ "rss_after_cold_start": {
+  "child": 974045184,
+  "child_anon": 377950208,
+  "child_file": 596094976,
+  "child_hwm": 974045184,
+  "child_shmem": 0,
+  "total": 984342528,
+  "total_anon": 382394368,
+  "total_file": 601948160
+ },
+ "rss_after_load": {
+  "child": 1864851456,
+  "child_anon": 517046272,
+  "child_file": 1347805184,
+  "child_hwm": 1872838656,
+  "child_shmem": 0,
+  "total": 1875148800,
+  "total_anon": 521490432,
+  "total_file": 1353658368
+ },
+ "rss_empty_idle": {
+  "child": 57958400,
+  "child_anon": 22470656,
+  "child_file": 35487744,
+  "child_hwm": 76406784,
+  "child_shmem": 0,
+  "total": 69734400,
+  "total_anon": 26914816,
+  "total_file": 42819584
+ },
+ "rss_idle": {
+  "at_s": 600.0,
+  "child": 413339648,
+  "child_anon": 364859392,
+  "child_file": 48480256,
+  "child_hwm": 1809256448,
+  "child_shmem": 0,
+  "total": 425111552,
+  "total_anon": 369299456,
+  "total_file": 55812096
+ },
+ "rss_idle_points": {
+  "180s": {
+   "at_s": 180.0,
+   "child": 442720256,
+   "child_anon": 394108928,
+   "child_file": 48611328,
+   "child_hwm": 1809256448,
+   "child_shmem": 0,
+   "total": 454492160,
+   "total_anon": 398548992,
+   "total_file": 55943168
+  },
+  "600s": {
+   "at_s": 600.0,
+   "child": 413339648,
+   "child_anon": 364859392,
+   "child_file": 48480256,
+   "child_hwm": 1809256448,
+   "child_shmem": 0,
+   "total": 425111552,
+   "total_anon": 369299456,
+   "total_file": 55812096
+  },
+  "60s": {
+   "at_s": 60.0,
+   "child": 474406912,
+   "child_anon": 425467904,
+   "child_file": 48939008,
+   "child_hwm": 1809256448,
+   "child_shmem": 0,
+   "total": 486178816,
+   "total_anon": 429907968,
+   "total_file": 56270848
+  }
+ },
+ "run_s": 7063.5,
+ "seeds": {
+  "names": 20261217,
+  "names_read": 1000000,
+  "names_sample": 1000000,
+  "queries": 20261216,
+  "search_samples": [
+   7,
+   8,
+   9
+  ],
+  "shared": 11
+ },
+ "sizes": {
+  "counts": {
+   "files_partial": 8302796,
+   "filter_hits": 882596,
+   "filter_hits_by_action": {
+    "0": 527,
+    "1": 587582,
+    "2": 286902,
+    "3": 7564,
+    "4": 21
+   },
+   "flagged": 527,
+   "hidden": 286902,
+   "import_candidates": 2667,
+   "import_membership": 9989748,
+   "quarantine": 7564,
+   "tombstones": 21,
+   "torrents": 9989748,
+   "unverified_items": 0
+  },
+  "db": 3915792384,
+  "file_index": 953909005,
+  "hot": 239754216,
+  "index": 4773989414,
+  "index_live": {
+   "deleted": 0,
+   "files": 953900537,
+   "other_versions": 0,
+   "segments": 17,
+   "stale": 0,
+   "torrent": 3820063204
+  },
+  "store": {
+   "free": 0,
+   "indexes": 347324416,
+   "provenance": 459325440,
+   "tables": 3107930112
+  },
+  "top_objects": {
+   "filter_hits": 37601280,
+   "filter_hits_at": 13090816,
+   "import_membership": 116064256,
+   "import_membership_job": 104644608,
+   "import_quality": 238059520,
+   "quarantine": 1310720,
+   "quarantine_expiry": 278528,
+   "quarantine_rule": 294912,
+   "sqlite_autoindex_torrents_1": 333283328,
+   "torrent_files": 600899584,
+   "torrent_parsed": 1232928768,
+   "torrents": 1234272256
+  },
+  "total": 8929575829,
+  "wal": 0
+ },
+ "withheld": 0
+}

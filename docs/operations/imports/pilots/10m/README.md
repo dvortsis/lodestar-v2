@@ -457,6 +457,224 @@ The driver was run end to end in a cloud sandbox, on main `e315499d` with this s
 
 The sandbox's numbers aren't reported, because its disk and data aren't testerbox's.
 
+## Results (R3, 2026-12-16)
+
+**Where:** testerbox, as the sheet at main `565a6a53` ran it, with the 1M run's binary.
+- **Machine:** 4 cores (Intel Core i5-7400), 15 GiB of RAM, Ubuntu 26.04, kernel 7.0.0-48, Docker CE, SQLite 3.46.1.
+- **Disk:** a SATA SSD writing 436 MB/s with fsync and reading 540 MB/s cold. **Every figure below is on this disk, not NVMe,** with the query client on the same 4 cores. testerbox's figures are a series of their own (r61).
+- **Binary:** reused from `c0e13a60` (`lodestar 0.5.0`). Step 3's checks gave base ok, binary same and paths unchanged, so nothing was rebuilt.
+- **Search index:** schema 8, tokenizer 2 (`v8-t2`).
+
+**What it was given:** Bitmagnet input B, the first 10,000,000 torrents by the importer's own `--limit`, through the socket.
+
+**How the run went:**
+- The bench loop paused at 10:35:05Z, and the driver ran from 10:35:33Z to 12:33:17Z (7,063.5 s).
+- It exited 0 with no stop, `withheld` 0 and an empty `run.err`.
+- The checker found the source unchanged before and after: 12,403,806 torrents and 28,617,823 files, samples the same.
+- The loop was back at 12:35:05Z. Free space went from 746 to 729 GiB over the run.
+- **Operator note, with no effect on the data:** step 4 was started under a background tool that stops commands after 2 h. About 30 s in, the operator detached it by killing only its `sudo` wrapper with SIGKILL. The driver and Lodestar weren't signalled, and ran on to exit 0 with the sheet's exact command and arguments.
+
+**Files:**
+- `results/r3-run10m.json`: the driver's aggregates, verbatim as relayed (`withheld` 0).
+- `results/r3-run.json`: the identity, the step times, the checker's counts and the operator's note. The image id and binary hash are abbreviated, as at 1M.
+
+MB here is 10⁶ bytes, as at 1M.
+
+### Against the budgets
+
+| Budget (source) | Line | R3 at 10M | |
+|---|---|---|---|
+| Import speed, end to end (IMP-4b, §0.6) | ≥ 2,000/s | **3,129.1/s** (3,195.8 s) | meets |
+| Size all in (owner §1.6) | ≈ 2,300 B/torrent | **893.7 B** | meets, at this source's file-list mix |
+| SQLite file / torrent index / file index (arch. §3, RX-1) | ≤ 976 / 560 / 800 B | 391.8 / 382.4 / 95.5 B | meets |
+| Canonical store + torrent index (arch. §3) | ≤ 1.5 KB | 774.2 B | meets |
+| Steady RSS (owner §1.6) | < 1 GB at 10M | **413 MB** at 10 min idle (child; 425 MB with the supervisor) | meets |
+| Keyword search p95 (owner §1.6: 10M, NVMe) | < 30 ms | **34.9 ms with 1 client, 78.5 ms with 4** | over the line at both, on SATA |
+| Filter-only browse p95 | < 50 ms | 4.0 / 14.9 ms | meets |
+| File-level query p95 | < 150 ms | 112.9 ms with 1 client, **288.3 ms with 4** | 1 client meets; over the line at 4, on SATA |
+| Insights share of the UI's period (G-m5a) | ≤ 1 % | 0.007 % | meets |
+| Search p95 with Insights at 30× the UI's rate | ≤ +5 % | 220.5 → 202.5 ms (−8.2 %) | meets |
+| Removal by job provenance (§0.6) | exact, no collateral | exact at store level and by search (50 of 50; 0 of 50) | meets |
+| Relevance fixture (regression only) | NDCG@10 ≥ 0.9176 | not re-run; the binary and fixture are R2's (0.9186) | unchanged |
+
+**The pass or fail call on the gate is the runner's,** after it decides the three search rows over their lines (below). Any miss goes to the owner.
+
+**Not measured,** as at 1M: typeahead, facets, regex and new torrent → searchable (an offline import has no live ingest); Insights' ingest overhead; source copies (none was made); the rebuild (G-rebuild-10M).
+
+### Import speed
+
+| | R3 at 10M | R2 at 1M |
+|---|---|---|
+| Read / overshoot | 10,000,000 / 0 | 1,000,000 / 0 |
+| Leg 1 (SIGINT at 577.296 s, 4,014,000 read; paused at 4,022,000) | 577.713 s | 96.384 s |
+| Leg 2 (`resume --limit 5978000`) | 809.732 s | 88.445 s |
+| Gap between legs | 0.0 s | 0.0 s |
+| **Write** | **1,387.444 s, 7,207.5/s** | 184.829 s, 5,410.4/s |
+| Launch to `/healthz` | 1.873 s | 0.412 s |
+| **Drain** (launch to searchable = stored, lag 0) | **1,808.342 s, 5,524.3/s** | 174.203 s, 5,734.6/s |
+| **End to end** | **3,195.786 s, 3,129.1/s** | 359.032 s, 2,785.3/s |
+
+- **The write ran faster per record at 10M than at 1M,** and the drain held its 1M rate within 4 %. Neither slowed with size over this range.
+- **End to end is 1.56× the line.**
+
+### The data
+
+| What the first 10M held | Count |
+|---|---|
+| Read | 10,000,000 |
+| Stored (new) | 9,989,748 |
+| Quarantined / unverified candidates / dropped by a rule | 7,564 / 2,667 / 21 |
+| **No file list in Bitmagnet** (`no_info`, legs 1 + 2) | **8,218,888 (82.19 %)** |
+| Stored marked partial (`FILES_PARTIAL`) | 8,302,796 |
+| `over_threshold` | 85,824 |
+| Other findings: `missing_name`, `size_mismatch`, `file_malformed`, `files_incomplete` | 2,667, 2,603, 4,419, 562 |
+| Files dropped / invalid | 4,419 / 0 |
+| Source bytes read | 2.38 GB |
+
+- Stored + quarantined + candidates + dropped = 9,989,748 + 7,564 + 2,667 + 21 = 10,000,000.
+- **82 % had no file list,** against 85 % of the first 1M. The size per torrent depends on this mix, so it is this source's figure, not a general one.
+
+### Size
+
+| Bytes per torrent (9,989,748 stored) | R3 at 10M | R2 at 1M | Budget |
+|---|---|---|---|
+| SQLite tables | 311.0 | 299.9 | |
+| SQLite indexes | 34.7 | 34.4 | |
+| Provenance | 45.9 | 44.6 | |
+| **SQLite file** | **391.8** | 379.1 | ≤ 976 |
+| **Torrent index** (live segments) | **382.4** | 407.8 | ≤ 560 |
+| **File index** (live segments) | **95.5** | 84.9 | ≤ 800 |
+| Hot columns | 24.0 | 24.0 | |
+| **All in** (data folder) | **893.7** | 895.7 | ≈ 2,300 |
+
+- **Size per torrent is flat from 1M to 10M** (893.7 against 895.7 B). The torrent index fell to 68 % of its budget, with 17 live segments and nothing stale.
+- **The largest SQLite objects:** `torrents` 1.23 GB, `torrent_parsed` 1.23 GB, `torrent_files` 0.60 GB, the info-hash index 0.33 GB, `import_quality` 0.24 GB.
+
+| Other sizes | R3 at 10M |
+|---|---|
+| Data folder after import (before the drain) / after the drain | 3.92 GB / 8.93 GB (index 4.77 GB, SQLite 3.92 GB, hot 0.24 GB) |
+| Backup before the stage (empty store) | 1.80 MB, 0.043 s |
+| **Backup after import** | **3.85 GB, 23.438 s** |
+| **Restore to searchable** (copy 5.922 s, reindex, start 2.764 s, drain) | **1,798.881 s** |
+| Have-filter | 24.97 MB (capacity 19,979,496; 9,989,485 entries) |
+| **Source restore space** (`pg_database_size`, whole database) | **36.7 GB for 12,403,806 torrents**, as at 1M |
+| Free space at start / end | 746 / 729 GiB |
+
+### Filters and the review queue
+
+| `filter_hits` by action | Count |
+|---|---|
+| Demote | 587,582 |
+| Hide | 286,902 |
+| Quarantine | 7,564 |
+| Flag | 527 |
+| Drop | 21 |
+| **Total** | **882,596** |
+
+- **Hidden rows are 286,902, or 2.87 % of stored** (2.35 % at 1M).
+- **The review queue's first page is full** (1,000 quarantined, with more), and 23 decisions in 30 days.
+
+### Start and memory
+
+RSS is the `serve --child` process unless it says "total" (supervisor plus child). "File" is file-backed (`RssFile`): pages mapped from the index segments and SQLite's map, which the kernel can drop and read again. "Anon" is anonymous memory, which it can't. Shared memory was 0 throughout.
+
+| | Child | Anon | File | Total |
+|---|---|---|---|---|
+| Empty store, idle | 58 MB | 22 MB | 35 MB | 70 MB |
+| **Drain peak** (each part's own peak) | 1,805 MB | 688 MB | 1,232 MB | **1,817 MB** |
+| Idle 1 min after searchable | 474 MB | 425 MB | 49 MB | 486 MB |
+| Idle 3 min | 443 MB | 394 MB | 49 MB | 454 MB |
+| **Idle 10 min (steady state)** | **413 MB** | **365 MB** | **48 MB** | **425 MB** |
+| After a cold start (page cache dropped) | 974 MB | 378 MB | 596 MB | 984 MB |
+| **Load peak, 1 client** | 1,652 MB | 456 MB | 1,202 MB | 1,662 MB |
+| **Load peak, 4 clients** | 1,838 MB | 507 MB | 1,336 MB | **1,848 MB** |
+| Load peak, 4 clients + Insights | 1,868 MB | 538 MB | 1,348 MB | 1,878 MB |
+| Restore drain peak | 1,563 MB | 681 MB | 1,120 MB | 1,574 MB |
+
+- **Steady state meets the line:** 413 MB at 10 minutes, falling from 474 MB at 1 minute. Almost all of it is anonymous; the file-backed part is released once the server is idle.
+- **Peaks pass 1 GB, and are mostly file-backed.** Under load the server maps 1.2 to 1.35 GB of the 8.7 GB of index and SQLite files. The anonymous peak is 688 MB, in the drain.
+- **Cold start took 3.664 s** to `/healthz` (0.948 s at 1M), and the first cold file search 668.6 ms (98.0 ms at 1M), then 74.8 ms for the same search again.
+
+### Search
+
+| p95 (p50) | 1 client | 4 clients | Target (owner §1.6, 10M, NVMe) | R2 at 1M, 1 / 4 clients |
+|---|---|---|---|---|
+| Keyword | **34.9 ms** (11.0) | **78.5 ms** (14.6) | < 30 ms | 5.2 / 13.5 ms |
+| Common token | 28.3 ms (4.5) | 20.7 ms (9.9) | | 5.9 / 11.9 ms |
+| Rare token | 58.1 ms (9.9) | 104.4 ms (13.3) | | 5.0 / 10.8 ms |
+| Field / browse | 4.0 ms (3.7) | 14.9 ms (6.7) | < 50 ms | 3.6 / 11.3 ms |
+| File clause | 112.9 ms (71.7) | **288.3 ms** (178.7) | < 150 ms | 15.5 / 33.2 ms |
+| All | 87.0 ms, 31.1 q/s | 220.5 ms, 60.1 q/s | | 12.7 ms, 179.2 q/s / 25.0 ms, 358.6 q/s |
+
+### What bounds the three rows over their lines
+
+Under r61, a row over its line that is bound by disk speed goes to the runner as "fail on SATA". A row bound by CPU counts as it stands. The run's evidence points different ways for the three rows, and doesn't settle any of them on its own: the driver didn't sample CPU, iowait or page faults.
+
+**The load ran on a cache still warming after a drop:**
+- The cold-start step drops the page cache (`page_cache_dropped`), and the query load followed it within minutes, after only 50 warm-up queries.
+- The server's file-backed memory kept rising through the load: 596 MB after the cold start, 1,202 MB in the 1-client phase, 1,336 MB with 4 clients, and 1,348 MB with Insights. It was still reading index and SQLite pages in while being measured.
+- The index (4.77 GB) and SQLite file (3.92 GB) together fit in 15 GiB of RAM, so a warm server could serve every read from memory. At 1M they were a tenth the size, and the same steps left far less to read.
+
+**Keyword at 1 client (34.9 ms) points to disk:**
+- **Cheap queries were the slow ones.** Rare tokens do the least work (a few postings each), yet their p95 was 58.1 ms, against 28.3 ms for common tokens, and 11.6 times their 1M figure.
+- **Each rare query touches pages nothing else touched,** where common queries repeat the same 40 tokens and warm quickly. Latency followed how cold a query's pages were, not how much work it did.
+- **Common tokens got faster as the load went on:** p95 28.3 ms at 1 client, then 20.7 ms at 4 clients, which ran later. Contention would do the opposite; a warming cache predicts it.
+- **The keyword median was 11.0 ms** with a long tail (max 107.4 ms): the shape of some reads missing the cache.
+
+**File clause at 4 clients (288.3 ms) points to CPU:**
+- **Its work grows with the corpus.** The 1-client median rose from 9.8 ms at 1M to 71.7 ms at 10M (7.3×).
+- **Median and tail rose together with concurrency.** From 1 to 4 clients the median went up 2.5× and p95 2.55×, while total throughput rose only 1.93×. That's what contention for the 4 cores looks like, with the server, four client threads and the sampler all on them.
+- **At 1 client it meets the line** (112.9 ms).
+
+**Keyword at 4 clients (78.5 ms) is mixed:**
+- Its tail grew 2.25× from 1 client while its median grew 1.33×, so cache misses queuing on the disk and contention both fit.
+
+**Throughput fell 5.8× at 1 client** from 1M (179.2 to 31.1 q/s) and 6.0× at 4 clients, for 10× the data.
+
+**The proposal: a short diagnostic run (R3b),** for the runner to approve. R3's numbers stay the gate's record either way.
+- **Data:** R3's work folder and backup were removed at clean-up, so R3b re-imports the same 10M. That's about 55 minutes (write 23 min, drain 30 min at R3's rates), plus about 20 minutes of measuring.
+- **Measures, for each load phase:**
+  - the same mix, first cold as in R3, then again after one full warm-up pass;
+  - CPU user, system and iowait from `/proc/stat`;
+  - the server's major and minor page faults from `/proc/<pid>/stat`;
+  - the page cache's size.
+- **A variant:** the load generator at lower priority (`nice`), reported beside the unchanged run, not instead of it.
+- **What it would settle:** if a warm cache brings keyword p95 under 30 ms with few major faults, the row is disk-bound, and "fail on SATA". If file-clause p95 stays over 150 ms warm, with CPU near 100 % and little iowait, it is CPU-bound and counts as it stands.
+
+### Removal by job
+
+| | R3 at 10M |
+|---|---|
+| Job 2 (`overlap.py`: 500 of job 1's hashes, 500 new) | 1,000 read: 500 new, 500 merged, in 0.768 s |
+| `import remove 1` | 756.329 s: 9,989,248 deleted (13,208/s), 500 kept (shared), 2,667 candidates deleted |
+| Stored = searchable after, against expected | 1,000 = 1,000 = 1,000, reindexed in 537.06 s |
+| Job 1's own records left in the store / membership rows left | 0 / 0 |
+| Job 2's records missing from the store / its membership and quality rows | 0 / 1,000 and 1,000 |
+| Job 1's sample found by `hash:` after (expected 0) | 0 of 50 |
+| **Job 2's sample found by `hash:` after (expected 50)** | **50 of 50** |
+| Rows a rule hides, job 1's own / shared / new | 286,892 / 10 / 180 |
+| Candidates search didn't show before the removal (`not_shown_before`), job 1's own / shared / new | 3 / 7 / 22 |
+
+- **Removal is exact at both levels.**
+- **G-import-1M's diagnosis is confirmed:** with the sample calibrated against what search shows, 50 of 50 were found. The 1M miss (46 of 50) was the harness, and the 32 rows the default search left out are counted in `not_shown_before`.
+
+### Insights
+
+| | R3 | Budget |
+|---|---|---|
+| One round (overview + Fetch page), idle | 2.0 ms mean, 5.8 ms max | < 50 ms per query |
+| Share of the UI's 30 s period | 0.007 % | ≤ 1 % |
+| A round under four-client load | 16.1 ms | |
+| Four-client p95 with a round every second (30× the UI) | 220.5 → 202.5 ms (keyword 78.5 → 77.9, file 288.3 → 272.2) | +≤ 5 % |
+
+### For the 50M stage
+
+- **Memory peaks:** 1.85 GB total under 4-client load and 1.82 GB in the drain, mostly file-backed (1.34 and 1.24 GB). Steady state is 413 MB. At 50M, measure whether the anonymous part (688 MB at its drain peak) stays well under 1 GB.
+- **The file-list mix:** 82 % had no file list here. The size per torrent depends on it, so report it at every stage.
+- **Search throughput scaling:** 31 against 179 q/s at 1 client, from 1M to 10M. R3b, if approved, says how much of that is a cold cache.
+- **The three search rows over their lines:** the runner's call, after R3b or from the evidence above.
+- **Cold start:** 3.7 s to `/healthz` and 669 ms for the first cold file search, both rising with size.
+
 ## Files
 
 - **`pilot10m.py`:** the driver. It imports `../1m/pilot.py` (and through it `../smoke/smoke.py`) and `../1m/overlap.py`, and reuses their safety and measuring parts unchanged. It sets the 10M limits and floors on the 1M module, and adds its own step sequence, the RSS split, the idle points, the names sample, the removal snapshot and its checks, and the file-list mix. Its `--as-user` reads run through this file.
@@ -472,4 +690,4 @@ The sandbox's numbers aren't reported, because its disk and data aren't testerbo
   - the arguments.
 
   Run them from this folder with `python3 -m unittest test_pilot10m`, and the 1M driver's from `../1m` with `python3 -m unittest test_pilot`. CI doesn't run either yet.
-- **`results/`:** the second PR's aggregates.
+- **`results/`:** R3's aggregates (`r3-run10m.json`, verbatim) and run record (`r3-run.json`).
