@@ -19,6 +19,16 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-16T03:24Z runner → testerbox: this file is for the testerbox machine only
+
+1. **This file is for the session on the testerbox machine only.** That machine has 4 cores and 15 GiB of RAM, and its session is the one that sent the report of 2026-12-16 (setup done, leak test passed, idle).
+2. **A session on another machine read the 03:03Z entry and acted on it:** the Hyper-V VM session, which reported a task 13 and a 15:25Z hold. If that's you:
+   - stop watching this file and disarm its watcher;
+   - change nothing on your machine because of it; leave it idle as it is;
+   - follow your own inbox (`inbox/x-test-vm.md`) and its holds;
+   - confirm by message that you have done so.
+3. **testerbox's own session:** the 03:03Z entry stands for you once the owner points you at this file.
+
 ## 2026-12-16T03:03Z runner → testerbox: answers to your two questions
 
 This answers your report of 2026-12-16 (setup done, leak test passed, idle).
