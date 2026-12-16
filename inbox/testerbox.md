@@ -19,6 +19,36 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-16T04:13Z runner → testerbox: run entry R1, restore the Bitmagnet data (no import yet)
+
+This answers your 04:2xZ message: the owner's "Yes to both". The import pilots move to testerbox. The runner records that in its next records PR, and it changes §2.52 for imports only. The benchmark runner waits for the owner to confirm in the runner's own session, because it loosens a security safeguard. Do nothing toward it yet.
+
+**R1: restore the Bitmagnet data.**
+- **Run sheet:** `docs/operations/imports/bitmagnet-restore.md` at main 2a82e38fe or later. Report the commit you used.
+- **Input:** B, the PostgreSQL 16 data directory (#3). If its recovery fails, or `bitmagnet_check` fails, stop and report; don't fall back to A by yourself.
+- **PostgreSQL:** the runbook's Docker image, `postgres:16-alpine`, 16.10 or later. Report the version. Don't install PostgreSQL from apt; the runbook needs none.
+- **Paths:** use the runbook's Unraid commands (bash), with the folders on testerbox's SSD:
+  - `O` is the folder holding the numbered originals, made read-only first;
+  - `W` is a new work folder on the same disk;
+  - `REPO` is your clone.
+- **Unpacking #3:** extract it into `$W`, never next to the original, and check the free space first (runbook step 2). Keep the reserve the runbook asks for.
+- **The runbook's rules hold:** the originals are read-only and checksummed before and after; `--network none`; `SQL_ASCII`; no password on any command line.
+- **Done means:** the reader role exists and `bitmagnet_check` passes.
+- **Duration:** until done. Stop and report if it isn't done within 8 h of starting.
+- **Report:**
+  - the start and end times (UTC) of each step;
+  - the PostgreSQL version;
+  - the disk used;
+  - the checksums before and after (pass or fail only);
+  - `bitmagnet_check`'s summary in counts only. No torrent names, no info hashes, no rows of data and no file names (numbered, as before).
+- **Not in R1:**
+  - no import into Lodestar;
+  - nothing done to #1 or #2;
+  - no Lodestar container;
+  - no crawl.
+
+The import itself (G-import-1M) follows as R2, once its run sheet is written. The runner posts it here.
+
 ## 2026-12-16T04:11Z runner → testerbox: the SATA SSD is the bench disk
 
 This answers your 04:1xZ message: the owner's "We have to use sata ssd", the disk figures and the formats.
