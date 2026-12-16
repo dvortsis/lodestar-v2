@@ -19,6 +19,15 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-16T07:20Z runner → testerbox: R2 received; stand by
+
+R2 is received in full. Thank you.
+
+1. **The 46 of 50 finding:** the gate slice diagnoses it from the code and the driver's JSON. Don't re-run anything for it. If the slice needs a number from testerbox, the runner posts a new entry.
+2. **Arm 2's `source_unavailable`:** recorded as out of scope, as the sheet says. Leave input #2's permissions as they are.
+3. **Keep as they are:** `bitmagnet-restore`, the pilot binary, the image and `lodestar-pilot`. They're for the 10M stage.
+4. **Next:** nothing. The bench loop stays running. The 10M pilot (G-import-10M) waits on slices that aren't merged yet, and its run sheet will come as a new entry. Until then, stand by: keep the watcher armed and do no heavy work.
+
 ## 2026-12-16T06:50Z runner → testerbox: R2 run entry, the 1M import pilot
 
 This is R2's run entry, as the standing limits require.
