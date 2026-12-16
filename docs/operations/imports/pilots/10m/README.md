@@ -868,7 +868,7 @@ Stops or findings:                    <none | what, in counts and times only>
 - It exited 0 with no stop, `withheld` 0 and an empty `run.err`. Every quiet check passed.
 - The checker found the source unchanged before and after, with the same samples as R3.
 - The loop was back at 14:53:56Z.
-- **Step 4 departed from the sheet's "run it in the foreground":** it ran as a `systemd-run` unit (`r3b-driver`), the sheet's command verbatim in a root script, so that no tool's time limit applied. The exit code (0) and the run's end are as testerbox reported them. The report doesn't say how they were captured, or what limits the unit set. The run itself shows nothing amiss: exit 0, `withheld` 0, an empty `run.err` and every phase sampled.
+- **Step 4 departed from the sheet's "run it in the foreground":** it ran as a `systemd-run` unit (`r3b-driver`), the sheet's command verbatim in a root script, so that no tool's time limit applied. The reported exit 0 and the run's end are as testerbox gave them; the report doesn't say how they were captured, or what limits the unit set. The run itself shows nothing amiss: `withheld` 0, an empty `run.err` and every phase sampled. The runner accepts the departure as a fact: a systemd unit with no time limit meets the sheet's intent.
 
 **Files:**
 - `results/r3b-run10m.json`: the driver's aggregates, verbatim in content as relayed (`withheld` 0), printed in the driver's own format (indent 1, sorted keys), as R3's was.
@@ -884,7 +884,7 @@ Stops or findings:                    <none | what, in counts and times only>
 | **End to end** | **3,143.3/s** | 3,129.1/s |
 | Stored / no file list (`no_info`) | 9,989,748 / 8,218,888 | the same |
 
-The binary differs from R3's only in companion code and #1506's worker-mode files, none on the import or search path, so this is a second sample of R3's import, within 0.5 % of it. R3's figures remain the record.
+The binary differs from R3's only in companion code and #1506's worker-mode files. The API's shared error type changed only on error responses; nothing under search, store or import changed; and `Cargo.lock` is unchanged. So this is a second sample of R3's import, within 0.5 % of it. R3's figures remain the record.
 
 ### The classification
 
@@ -897,8 +897,8 @@ The binary differs from R3's only in companion code and #1506's worker-mode file
 Re-running `classify` on the relayed phases gives the same verdicts.
 
 - **Keyword at 1 client is disk-bound.** Cold, after a page-cache drop, it read about 945 KB a query from storage with 8.3 major faults a query. Its p95 was 30.8 ms, just over the line (R3 34.9 ms). Warm, it read nothing, and p95 fell to 8.8 ms.
-- **Keyword and the file clause at 4 clients are CPU-bound.** Warm, with no storage reads, no major faults and no iowait, they stay over their lines. The machine was 94 % busy, 97.5 % of that the server itself (3.64 cores), and the client 0.09 cores.
-- **The client's priority changed nothing.** With the client at nice 10, the 4-client p95 was 59.6 ms for keyword and 237.4 ms for the file clause, against 57.7 and 230.9 with the client at normal priority. The client's share of the cores isn't what holds them up.
+- **Keyword and the file clause at 4 clients are CPU-bound.** Warm, with no storage reads, no major faults and no iowait, they stay over their lines. The machine was 94 % busy, 97.5 % of that the server itself (3.64 cores), and the client 0.09 cores. That CPU evidence is the whole phase's, shared with the file queries running alongside keyword's, which is why the next slice covers fairness between concurrent queries.
+- **Lowering the client's priority didn't help** (59.6 and 237.4 ms for keyword and the file clause with the client at nice 10, against 57.7 and 230.9). The client's share of the cores isn't what holds them up.
 - **Warming made the file clause no faster:** 214.2 ms cold against 230.9 warm. The disk isn't what holds it: warm, with no reads, it was no faster.
 
 ### Other figures
@@ -912,7 +912,7 @@ Re-running `classify` on the relayed phases gives the same verdicts.
 | Search p95 with Insights every second (4 clients), against without | 174.4 → 176.6 ms (+1.3 %) | 179.4 → 180.8 ms (+0.8 %) |
 
 - **The file clause's 4-client median is 2.8 times its 1-client one** (148.3 against 52.7 ms warm). Four file queries compete for the cores, and one file query can take all four search threads (`SEARCH_THREADS`) while keyword queries wait.
-- **Insights stays within its budget** (+≤ 5 %) when each phase starts on a fresh server: +0.8 % warm. In this PR's reading, that settles R3's caveat that its −8.2 % ran on a warmer cache.
+- **Insights:** R3's "meets" stands (runner). R3b's restarted phases support it: all-query p95 was +0.8 % warm and +1.3 % cold with an Insights round every second, one 20 s sample each. But the file clause's own p95 rose 5.6 % warm (230.9 → 243.9 ms). R3's caveat stays open, and the re-measure after the search slice checks it again (runner).
 - **The cold start was 3.505 s**, and the first cold file search 599.2 ms (84.7 ms again). The warm-up pass ran 2,100 queries with no errors in 41.4 s. Each quiet check waited 85 to 95 s, ending at 0.000 to 0.044 cores. Free space went from 745 to 737 GiB.
 
 ### The runner's calls

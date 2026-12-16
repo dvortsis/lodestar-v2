@@ -9,9 +9,8 @@
   "samples": "same (and the same as R3's)",
   "torrents": 12403806
  },
- "driver_tests": "test_diag10m + test_pilot10m: 68 OK",
+ "driver_tests": "test_diag10m + test_pilot10m: 68 OK (testerbox didn't report the ../1m test_pilot run in step 3)",
  "image_id_abbrev": "sha256:faa98f2…767e",
- "machine_source": "R3b's run.json reports CPU, kernel, RAM and SQLite; the disk, OS and Docker figures are R3's, the same machine",
  "machine": {
   "cores": 4,
   "cpu": "Intel Core i5-7400",
@@ -24,6 +23,7 @@
   "ram_gib": 15,
   "sqlite": "3.46.1"
  },
+ "machine_source": "R3b's run.json reports CPU, kernel, RAM and SQLite; the disk, OS and Docker figures are R3's, the same machine",
  "operator_notes": [
   "Step 4 ran under systemd-run (unit r3b-driver), the sheet's command verbatim in a root script, so no tool time limit applied: a departure from the sheet's foreground instruction. The report does not say how the exit code was captured or what limits the unit set."
  ],
@@ -40,13 +40,13 @@
    "2026-12-16T13:37:02Z",
    "2026-12-16T13:37:04Z"
   ],
-  "3_checks_and_build": [
-   "2026-12-16T13:37:11Z",
-   "2026-12-16T13:43:55Z"
-  ],
   "3_build": [
    "2026-12-16T13:37:23Z",
    "2026-12-16T13:43:51Z"
+  ],
+  "3_checks_and_build": [
+   "2026-12-16T13:37:11Z",
+   "2026-12-16T13:43:55Z"
   ],
   "4_driver": [
    "2026-12-16T13:43:59Z",
