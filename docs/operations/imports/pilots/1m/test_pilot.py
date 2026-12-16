@@ -64,7 +64,7 @@ class Scrub(unittest.TestCase):
 
 class Summaries(unittest.TestCase):
     def test_inspect_keeps_the_adapter_and_counts_only(self):
-        out = {"source": "bitmagnet", "adapter_version": 3, "dataset": "0011223344556677",
+        out = {"source": "bitmagnet", "adapter_version": 3, "dataset": "a0b1c2d3e4f5a6b7",
                "schema": "8899aabbccddeeff", "capabilities": {"files": True}, "rows": 12403806,
                "rows_counted": False, "bytes_per_torrent": 2048, "bytes_needed": 1,
                "bytes_free": 2, "enough_space": True, "existing_job": None}

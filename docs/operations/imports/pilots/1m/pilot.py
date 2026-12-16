@@ -753,7 +753,7 @@ def main(argv=None):
         raise Stop("STOP: inspect refused the source (label %s)" % R["inspect"]["label"])
 
     R |= {"machine": machine(), "limits_s": LIMITS, "cold_start_empty_s": round(t_empty, 3),
-          "rss_empty_idle": rss_empty, "free_bytes_at_start": free_bytes(work)}
+          "rss_empty_idle": rss_empty, "free_gib_at_start": round(free_bytes(work) / 2**30)}
     empty = ls.as_user("sizes", data)
     R["empty"] = dict(empty["data"], store=empty["store"], counts=empty["counts"])
 
@@ -925,7 +925,7 @@ def main(argv=None):
     ck["job2_sample_found_by_search"] = sum(1 for h in s2 if ls.search("hash:" + h)[1]["hits"])
     R["remove"]["check"] = ck
     ls.stop()
-    R["free_bytes_at_end"] = free_bytes(work)
+    R["free_gib_at_end"] = round(free_bytes(work) / 2**30)  # whole GiB: no host disk detail
     R["run_s"] = round(now() - STARTED, 1)
     return R
 

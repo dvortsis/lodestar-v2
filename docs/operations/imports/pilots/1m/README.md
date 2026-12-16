@@ -406,7 +406,7 @@ The sandbox's numbers aren't reported, because its disk and data aren't testerbo
 **How the run went:** the run started (bench loop paused) at 06:44:50Z, arm 1 ran from 06:56:31Z to 07:09:32Z, and clean-up began at 07:10:21Z. There were no stops, and the checker found the source unchanged before and after.
 
 **Files:**
-- `results/r2-arm1.json`: the driver's aggregates, verbatim (`withheld` 0);
+- `results/r2-arm1.json`: the driver's aggregates, verbatim (`withheld` 0) except free space, which is given in whole GiB (`edited` says so);
 - `results/r2-arm2-inspect.json`: input #2's inspect;
 - `results/r2-run.json`: the identity, the step times and the checker's counts.
 
@@ -419,7 +419,7 @@ MB here is 10⁶ bytes, as in smoke.
 | Import speed, end to end (IMP-4b, §0.6) | ≥ 2,000/s | **2,785.3/s** (359.0 s) | meets |
 | Size all in (owner §1.6) | ≈ 2,300 B/torrent | **895.7 B** | meets, but see "The data" |
 | SQLite file / torrent index / file index (arch. §3, the RX-1 re-split) | ≤ 976 / 560 / 800 B | 379.1 / 407.8 / 84.9 B | meets |
-| Canonical store + torrent index (arch. §3) | ≤ 1,500 B | 786.9 B | meets |
+| Canonical store + torrent index (arch. §3) | ≤ 1.5 KB (976 + 560 B) | 786.9 B | meets |
 | Keyword search p95 (owner §1.6: 10M, NVMe) | < 30 ms | 5.2 ms with 1 client, 13.5 ms with 4 | under the line at 1M on SATA |
 | Filter-only browse p95 | < 50 ms | 3.6 / 11.3 ms | under the line at 1M on SATA |
 | File-level query p95 | < 150 ms | 15.5 / 33.2 ms; first cold file search 98.0 ms | under the line at 1M on SATA |
@@ -432,6 +432,8 @@ MB here is 10⁶ bytes, as in smoke.
 **Not measured:**
 - typeahead, facets, regex, and new torrent → searchable. Smoke didn't measure them either, and an offline import has no live ingest.
 - **Source copies:** none was made. The importer reads PostgreSQL through its socket, so the source's only footprint is its restore space (below).
+- **No blue/green rebuild:** that's G-rebuild-10M's job.
+- **Insights' ingest overhead** (owner §1.6, at most 2 %): an offline import has no live ingest.
 
 ### Import speed
 
@@ -561,9 +563,9 @@ RSS is the `serve --child` process unless it says "total" (supervisor plus child
 | Job 1's own records left in the store / membership rows left | 0 / 0 |
 | Job 2's records missing from the store / its membership and quality rows | 0 / 1,000 and 1,000 |
 | Job 1's sample found by `hash:` after (expected 0) | 0 of 50 |
-| **Job 2's sample found by `hash:` after (expected 50)** | **46 of 50: a harness gap, not a product bug** |
+| **Job 2's sample found by `hash:` after (expected 50)** | **46 of 50: diagnosed as the harness (runner accepted); confirm at the next stage with `not_shown_before`** |
 
-**The 46 of 50 is the harness's mistake, and the fix is in this PR** (`docs/decisions/2026-12-16-G-import-1M-r2.md`).
+**The 46 of 50 is diagnosed as the harness's (runner accepted), and the fix is in this PR** (`docs/decisions/2026-12-16-G-import-1M-r2.md`).
 - **What happened:**
   - The sample left out rows flagged `HIDDEN`.
   - But default search also leaves out Adult rows while "Show adult content" is off (§20.9). `hash:` is no exception (`crates/api/src/search.rs`, "Adult is left out whatever the query asks").

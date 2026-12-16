@@ -62,6 +62,7 @@
   "server_start_s": 0.412,
   "stored": 998980
  },
+ "edited": "free_bytes_at_start and free_bytes_at_end replaced by free_gib_at_start and free_gib_at_end (whole GiB) in the repository copy (runner, #1509); everything else verbatim",
  "empty": {
   "counts": {
    "filter_hits": 0,
@@ -96,8 +97,8 @@
   "total": 1852203,
   "wal": 0
  },
- "free_bytes_at_end": 798767607808,
- "free_bytes_at_start": 800661495808,
+ "free_gib_at_end": 744,
+ "free_gib_at_start": 746,
  "have_filter": {
   "lodestar_cluster_have_filter_at_cap": 0.0,
   "lodestar_cluster_have_filter_bytes": 0.0,
