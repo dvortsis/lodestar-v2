@@ -32,6 +32,7 @@ const rows: Companion[] = [
 		opt_in: false,
 		refusal: null,
 		runs: 'lodestar',
+		sandbox: { level: 'full', reason: 'landlock' },
 		templates: ['compose']
 	},
 	{
@@ -47,6 +48,7 @@ const rows: Companion[] = [
 		opt_in: false,
 		refusal: 'native_in_container',
 		runs: 'own_container',
+		sandbox: null,
 		templates: []
 	}
 ];
