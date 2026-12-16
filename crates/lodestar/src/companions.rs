@@ -359,6 +359,9 @@ pub struct Companions {
     /// `http`: read by tests.
     #[cfg(test)]
     pub(crate) bindings: Arc<Bindings>,
+    /// The peer check this start built, handed to `set_peer_check`.
+    #[cfg(test)]
+    pub(crate) peer: Arc<lodestar_companions::loopback::PeerGuard>,
 }
 
 impl Companions {
@@ -446,10 +449,18 @@ async fn start_with(
     // keeps the first.
     reserve_installed(&bindings, &data, catalogue, host);
     let _ = lodestar_integrations::net::set_loopback_gate(Arc::new(ReadyPorts(bindings.clone())));
+    // The same approvals, read by the companions' own client and by every
+    // other guarded client's connections to this machine: a connection to
+    // loopback or one of the host's addresses goes ahead only when its
+    // server side is trusted (`lodestar_companions::loopback::PeerGuard`).
+    // Set once per process, like the gate.
     let approved = Arc::new(Approved::new());
+    let peer = Arc::new(peer_guard(approved.clone()));
+    let _ = lodestar_integrations::net::set_peer_check(peer.clone());
     let http = CompanionHttp::new().ok().map(|h| {
         Arc::new(
-            h.with_bindings(bindings.clone())
+            own_peers_in_tests(h)
+                .with_bindings(bindings.clone())
                 .with_approved(approved.clone()),
         )
     });
@@ -561,6 +572,47 @@ async fn start_with(
         approved,
         #[cfg(test)]
         bindings,
+        #[cfg(test)]
+        peer,
+    })
+}
+
+/// The process's peer check, over `approved`.
+fn peer_guard(approved: Arc<Approved>) -> lodestar_companions::loopback::PeerGuard {
+    let guard = lodestar_companions::loopback::PeerGuard::new(approved);
+    // Tests' servers run in this process; where the system can't tell
+    // (macOS, where no companion runs natively), they're taken as its own.
+    #[cfg(all(test, not(any(target_os = "linux", windows))))]
+    let guard = guard.with_read(Arc::new(own_peer));
+    guard
+}
+
+/// The companions' client, reading connections' server sides as
+/// [`peer_guard`] does.
+fn own_peers_in_tests(http: CompanionHttp) -> CompanionHttp {
+    #[cfg(all(test, not(any(target_os = "linux", windows))))]
+    let http = http.with_peer(Arc::new(own_peer));
+    http
+}
+
+/// A connection's server side taken as this process's own (tests, where
+/// the system can't tell).
+#[cfg(all(test, not(any(target_os = "linux", windows))))]
+pub(crate) fn own_peer(
+    _: std::net::SocketAddr,
+    remote: std::net::SocketAddr,
+    _: std::time::SystemTime,
+) -> Option<lodestar_companions::loopback::Listening> {
+    use lodestar_companions::loopback::{Account, Holder, Listening};
+    let own = Account::Uid(u32::MAX - 1);
+    Some(Listening {
+        holders: vec![Holder {
+            bound: remote.ip(),
+            account: Some(own.clone()),
+            program: None,
+        }],
+        own,
+        console: None,
     })
 }
 
@@ -4352,7 +4404,158 @@ mod tests {
         // Set by this start or an earlier one in this process; nothing
         // else sets it.
         assert!(lodestar_integrations::net::loopback_gate_is_set());
+        assert!(lodestar_integrations::net::peer_check_is_set());
+        // The check it hands the process reads the approvals the guided
+        // flow records, the same ones the companions' client reads.
+        use lodestar_companions::loopback::{Account, Holder, Listening};
+        let other = Account::Uid(1001);
+        let held = other.clone();
+        let guard =
+            (*c.peer)
+                .clone()
+                .with_read(Arc::new(move |_, remote: std::net::SocketAddr, _| {
+                    Some(Listening {
+                        own: Account::Uid(7),
+                        holders: vec![Holder {
+                            bound: remote.ip(),
+                            account: Some(held.clone()),
+                            program: None,
+                        }],
+                        console: None,
+                    })
+                }));
+        let (from, to) = (
+            "127.0.0.1:50000".parse().unwrap(),
+            "127.0.0.1:8080".parse().unwrap(),
+        );
+        use lodestar_integrations::net::{ListenerRefusal, PeerCheck};
+        assert_eq!(
+            guard.check(from, to, std::time::SystemTime::now()).await,
+            Err(ListenerRefusal::Untrusted)
+        );
+        c.approved.set(
+            8080,
+            lodestar_companions::loopback::Listener::Account(other),
+        );
+        assert_eq!(
+            guard.check(from, to, std::time::SystemTime::now()).await,
+            Ok(())
+        );
+        c.approved.clear(8080);
         c.shutdown().await;
+    }
+
+    /// The process's peer check reads the approvals the guided flow
+    /// records: a guarded client's connection to a listener under another
+    /// account goes ahead once that listener is approved for its port, and
+    /// nothing is sent to it otherwise.
+    #[tokio::test]
+    async fn the_download_client_follows_the_guided_approval() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use lodestar_companions::loopback::{Account, Holder, Listener, Listening};
+        use lodestar_integrations::net::{GuardedClient, ListenerRefusal, NetError, NetPolicy};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        const OTHER: Account = Account::Uid(1001);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let bytes = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::new(AtomicUsize::new(0));
+        let sent = bytes.clone();
+        let done = finished.clone();
+        tokio::spawn(async move {
+            while let Ok((mut tcp, _)) = listener.accept().await {
+                let sent = sent.clone();
+                let done = done.clone();
+                tokio::spawn(async move {
+                    // Counted as finished once it returns, every byte read.
+                    struct Done(Arc<AtomicUsize>);
+                    impl Drop for Done {
+                        fn drop(&mut self) {
+                            self.0.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                    let _done = Done(done);
+                    let mut buf = [0u8; 4096];
+                    let mut got = Vec::new();
+                    while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match tcp.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => {
+                                sent.fetch_add(n, Ordering::SeqCst);
+                                got.extend_from_slice(&buf[..n]);
+                            }
+                        }
+                    }
+                    let _ = tcp
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                        )
+                        .await;
+                });
+            }
+        });
+        let approved = Arc::new(Approved::new());
+        // Every connection's server side is held by another account.
+        let guard = peer_guard(approved.clone()).with_read(Arc::new(|_, remote, _| {
+            Some(Listening {
+                own: Account::Uid(7),
+                holders: vec![Holder {
+                    bound: remote.ip(),
+                    account: Some(OTHER),
+                    program: None,
+                }],
+                console: None,
+            })
+        }));
+        let client = GuardedClient::new(
+            NetPolicy::download_client(),
+            std::time::Duration::from_secs(15),
+        )
+        .unwrap()
+        .with_peer_check(Arc::new(guard))
+        .unwrap();
+        let get = || {
+            let url = format!("http://127.0.0.1:{port}/api/v2/auth/login")
+                .parse()
+                .unwrap();
+            client.send(reqwest::Request::new(reqwest::Method::POST, url))
+        };
+        // Waits until the server has finished with `n` connections, so the
+        // bytes counted are all that reached it.
+        let settled = |n: usize| {
+            let finished = finished.clone();
+            async move {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while finished.load(Ordering::SeqCst) < n {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "finished {finished:?} of {n}"
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            }
+        };
+        assert_eq!(
+            get().await.map(|r| r.status().as_u16()),
+            Err(NetError::Listener(ListenerRefusal::Untrusted))
+        );
+        settled(1).await;
+        assert_eq!(bytes.load(Ordering::SeqCst), 0);
+        approved.set(port, Listener::Account(OTHER));
+        assert_eq!(get().await.map(|r| r.status().as_u16()), Ok(200));
+        settled(2).await;
+        assert!(bytes.load(Ordering::SeqCst) > 0);
+        // Taken back (a new address, or forget), it's refused again.
+        approved.clear(port);
+        let before = bytes.load(Ordering::SeqCst);
+        assert_eq!(
+            get().await.map(|r| r.status().as_u16()),
+            Err(NetError::Listener(ListenerRefusal::Untrusted))
+        );
+        settled(3).await;
+        assert_eq!(bytes.load(Ordering::SeqCst), before);
     }
 
     /// The gate allows a port no companion holds, and not a held one

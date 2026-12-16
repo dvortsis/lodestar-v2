@@ -31,6 +31,12 @@
 //!   fails with [`NetError::NotReady`] before anything is sent: a literal
 //!   address or a name that resolves to loopback, checked on every request
 //!   (redirects included) and every new connection a request makes.
+//! - **The peer check** ([`set_peer_check`]): each new plain connection's
+//!   two ends are handed to the check ahead of anything being written, and a
+//!   peer it refuses fails the request with [`NetError::Listener`]. Behind
+//!   a SOCKS5 proxy, a destination on this machine's own addresses is
+//!   refused ahead of connecting, since the proxy would reach it out of
+//!   the check's sight.
 //! - **No URL in any error or log.** URLs can carry tokens (Discord webhooks
 //!   do), so errors name only the address class; [`redact`] gives a safe
 //!   form for logs.
@@ -50,10 +56,16 @@ use crate::BoxFuture;
 use crate::secret::Secret;
 
 mod loopback_gate;
+mod peer;
 pub mod socks;
 mod tracker;
 use loopback_gate::{Entered, Pending};
 pub use loopback_gate::{GateAlreadySet, LoopbackGate, loopback_gate_is_set, set_loopback_gate};
+pub use peer::{
+    LISTENER_UNTRUSTED, LISTENER_UNVERIFIED, ListenerRefusal, PeerCheck, PeerCheckAlreadySet,
+    peer_check_is_set, set_peer_check,
+};
+use peer::{PeerLayer, PeerSlot};
 pub use tracker::public_tracker_url;
 
 /// The class of an IP address, for [`NetPolicy`].
@@ -322,6 +334,9 @@ pub enum NetError {
     /// A loopback port the loopback gate refuses now: a local service
     /// Lodestar runs that isn't ready ([`set_loopback_gate`]).
     NotReady,
+    /// The peer check refused the connection's other end, so nothing was
+    /// sent ([`set_peer_check`]).
+    Listener(ListenerRefusal),
 }
 
 impl fmt::Display for NetError {
@@ -339,6 +354,7 @@ impl fmt::Display for NetError {
             NetError::Redirect => f.write_str("too many redirects, or an unsafe redirect"),
             NetError::Http => f.write_str("the HTTP exchange failed"),
             NetError::NotReady => f.write_str(NOT_READY),
+            NetError::Listener(why) => f.write_str(why.message()),
         }
     }
 }
@@ -451,6 +467,9 @@ struct GuardResolver {
     /// The ports this client's requests send each name to now, for the
     /// loopback gate's check of each new connection.
     pending: Arc<Pending>,
+    /// On a SOCKS5 route with local DNS: the peer check whose machine's own
+    /// addresses a name's answers may not include ([`local_behind_proxy`]).
+    behind_proxy: Option<PeerSlot>,
 }
 
 /// An IP address family.
@@ -501,6 +520,15 @@ fn link_has_family(link: &iface::Link, ip: IpAddr) -> bool {
     link.addrs.iter().any(|a| a.is_ipv6() == ip.is_ipv6())
 }
 
+/// Whether a SOCKS5 route's destination `ip` is on this machine: loopback,
+/// or an address the peer check counts as its own. The proxy would connect
+/// to it out of the peer check's sight, so such a destination is refused
+/// whenever a peer check applies.
+fn local_behind_proxy(slot: &PeerSlot, ip: IpAddr) -> bool {
+    slot.get()
+        .is_some_and(|check| classify(ip) == AddrClass::Loopback || check.is_local(ip))
+}
+
 impl reqwest::dns::Resolve for GuardResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let inner = Arc::clone(&self.inner);
@@ -508,6 +536,7 @@ impl reqwest::dns::Resolve for GuardResolver {
         let family = self.family;
         let link = self.link.clone();
         let pending = Arc::clone(&self.pending);
+        let behind_proxy = self.behind_proxy.clone();
         Box::pin(async move {
             // A SOCKS5 route with local DNS hands IP literals here too.
             // reqwest passes an IPv6 literal in brackets.
@@ -532,6 +561,12 @@ impl reqwest::dns::Resolve for GuardResolver {
                 return Err(
                     Box::new(loopback_gate::refuse(port)) as Box<dyn StdError + Send + Sync>
                 );
+            }
+            if let Some(slot) = &behind_proxy
+                && addrs.iter().any(|ip| local_behind_proxy(slot, *ip))
+            {
+                return Err(Box::new(NetError::Listener(ListenerRefusal::Unverified))
+                    as Box<dyn StdError + Send + Sync>);
             }
             if let Some(family) = family {
                 addrs.retain(|ip| Family::of(*ip) == family);
@@ -774,6 +809,8 @@ pub struct GuardedClient {
     /// Whether the loopback gate applies; only
     /// [`without_loopback_gate`](Self::without_loopback_gate) turns it off.
     gated: bool,
+    /// Which peer check this client's connections take ([`set_peer_check`]).
+    peer: PeerSlot,
     /// What [`local_only`](Self::local_only) needs to build the same client
     /// again under a narrower policy.
     timeout: Duration,
@@ -841,6 +878,28 @@ impl GuardedClient {
         roots: Option<Arc<rustls::RootCertStore>>,
         link_check: LinkCheck,
     ) -> Result<GuardedClient, RouteError> {
+        GuardedClient::build(
+            policy,
+            timeout,
+            resolver,
+            route,
+            roots,
+            link_check,
+            PeerSlot::Process,
+        )
+    }
+
+    /// [`with_route_checking`](Self::with_route_checking), with the peer
+    /// check `peer`.
+    fn build(
+        policy: NetPolicy,
+        timeout: Duration,
+        resolver: Arc<dyn Resolve>,
+        route: &Route,
+        roots: Option<Arc<rustls::RootCertStore>>,
+        link_check: LinkCheck,
+        peer: PeerSlot,
+    ) -> Result<GuardedClient, RouteError> {
         // The workspace's TLS provider (§16). Only the first install wins,
         // and one installed by the host process is fine too.
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -872,7 +931,16 @@ impl GuardedClient {
                 family,
                 link: link.clone(),
                 pending: Arc::clone(&pending),
+                behind_proxy: match route {
+                    Route::Socks5(s) if s.dns == SocksDns::Local => Some(peer.clone()),
+                    _ => None,
+                },
             }))
+            // Each new connection's two ends go to the peer check ahead of
+            // anything being written; TLS connections are told apart by their
+            // handshake's record.
+            .connector_layer(PeerLayer { slot: peer.clone() })
+            .tls_info(true)
             .connect_timeout(timeout.min(Duration::from_secs(10)))
             .timeout(timeout)
             .user_agent(crate::USER_AGENT);
@@ -934,6 +1002,7 @@ impl GuardedClient {
             resolver,
             pending,
             gated: true,
+            peer,
             timeout,
             route: route.clone(),
             roots,
@@ -945,17 +1014,38 @@ impl GuardedClient {
     /// loopback addresses this client's policy allows, as resolved and
     /// connected. For a request that would send a credential unencrypted.
     pub fn local_only(&self) -> Result<GuardedClient, NetError> {
-        let mut client = GuardedClient::with_route_checking(
-            self.policy.local_only(),
+        self.rebuilt(self.policy.local_only(), self.peer.clone())
+    }
+
+    /// The same client with `policy` and `peer`, its gate kept.
+    fn rebuilt(&self, policy: NetPolicy, peer: PeerSlot) -> Result<GuardedClient, NetError> {
+        let mut client = GuardedClient::build(
+            policy,
             self.timeout,
             Arc::clone(&self.resolver),
             &self.route,
             self.roots.clone(),
             self.link_check,
+            peer,
         )
         .map_err(|_| NetError::Http)?;
         client.gated = self.gated;
         Ok(client)
+    }
+
+    /// The same client with its own peer check in place of the process's
+    /// ([`set_peer_check`]).
+    pub fn with_peer_check(&self, check: Arc<dyn PeerCheck>) -> Result<GuardedClient, NetError> {
+        self.rebuilt(self.policy, PeerSlot::Own(check))
+    }
+
+    /// The same client with no peer check. Only the companions crate's own
+    /// client takes this, for bare probes that carry nothing
+    /// (`lodestar_companions::detect::CompanionHttp`); a test in this crate
+    /// fails if anything else calls it.
+    #[doc(hidden)]
+    pub fn without_peer_check(&self) -> Result<GuardedClient, NetError> {
+        self.rebuilt(self.policy, PeerSlot::Off)
     }
 
     /// The same client without the loopback gate. Only the companions
@@ -1043,6 +1133,8 @@ impl GuardedClient {
         // Literal IP hosts never reach the resolver, so check them here.
         check_url(req.url(), self.policy)?;
         self.check_route(req.url())?;
+        self.check_behind_proxy(req.url())?;
+        self.check_proxy().await?;
         self.check_link(req.url()).await?;
         // Held until the request is sent, so the resolver can check each
         // connection it makes.
@@ -1066,6 +1158,51 @@ impl GuardedClient {
                 "the interface can't reach that address family",
             ))
         }
+    }
+
+    /// On a SOCKS5 route, a destination on this machine is refused while a
+    /// peer check applies: a literal that is loopback or one of its own
+    /// addresses, or a `localhost` name (names the proxy resolves can't be
+    /// told otherwise; those resolved here are checked by the resolver).
+    /// With a proxy on this machine that resolves names, any plain `http`
+    /// request is refused.
+    fn check_behind_proxy(&self, url: &Url) -> Result<(), NetError> {
+        let (Route::Socks5(socks), Some(_)) = (&self.route, self.peer.get()) else {
+            return Ok(());
+        };
+        // A proxy on this machine that resolves names itself could reach
+        // this machine by a name out of sight: plain `http` there goes no
+        // further.
+        if self.remote_dns
+            && url.scheme() == "http"
+            && local_behind_proxy(&self.peer, socks.proxy.ip())
+        {
+            return Err(NetError::Listener(ListenerRefusal::Unverified));
+        }
+        let local = match literal_ip(url) {
+            Some(ip) => local_behind_proxy(&self.peer, ip),
+            None => url
+                .host_str()
+                .is_some_and(|h| local_name_class(h) == Some(AddrClass::Loopback)),
+        };
+        if local {
+            return Err(NetError::Listener(ListenerRefusal::Unverified));
+        }
+        Ok(())
+    }
+
+    /// On a SOCKS5 route, the proxy's listener is judged ahead of the
+    /// request while a peer check applies: its handshake, which carries
+    /// the proxy's credentials and the destination, completes ahead of the
+    /// connection's own check.
+    async fn check_proxy(&self) -> Result<(), NetError> {
+        let (Route::Socks5(socks), Some(check)) = (&self.route, self.peer.get()) else {
+            return Ok(());
+        };
+        check
+            .listener(socks.proxy)
+            .await
+            .map_err(NetError::Listener)
     }
 
     /// What the route adds to [`check_url`]: a literal of the other family
@@ -3020,6 +3157,7 @@ pub(crate) mod tests {
             family: None,
             link: None,
             pending: Arc::default(),
+            behind_proxy: None,
         };
         let name = |s: &str| s.parse::<reqwest::dns::Name>().unwrap();
         assert!(guard.resolve(name("127.0.0.1")).await.is_err());
@@ -3042,6 +3180,7 @@ pub(crate) mod tests {
             family: Some(Family::V6),
             link: None,
             pending: Arc::default(),
+            behind_proxy: None,
         };
         assert!(guard.resolve(name("8.8.8.8")).await.is_err());
         assert_eq!(inner.lookups.load(Ordering::SeqCst), 0);
@@ -3120,6 +3259,7 @@ pub(crate) mod tests {
             family: None,
             link: on_link(check),
             pending: Arc::default(),
+            behind_proxy: None,
         };
         let name = |s: &str| s.parse::<reqwest::dns::Name>().unwrap();
         let got: Vec<_> = guard(v4_link)
@@ -3154,6 +3294,7 @@ pub(crate) mod tests {
             family: None,
             link: on_link(no_address_link),
             pending: Arc::default(),
+            behind_proxy: None,
         };
         let name = |s: &str| s.parse::<reqwest::dns::Name>().unwrap();
         assert!(guard.resolve(name("both.example")).await.is_err());

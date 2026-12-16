@@ -226,6 +226,10 @@ pub enum ClientError {
     /// A companion Lodestar runs on this address isn't ready yet, so
     /// nothing was sent ([`crate::net::NetError::NotReady`]).
     NotReady,
+    /// The client's address on this computer is held by a listener Lodestar
+    /// doesn't trust, or can't tell, so nothing was sent
+    /// ([`crate::net::NetError::Listener`]).
+    Listener(crate::net::ListenerRefusal),
     /// The client answered and said no. The reason is the client's own,
     /// trimmed to one printable line of at most 200 characters.
     Rejected(String),
@@ -293,6 +297,7 @@ impl fmt::Display for ClientError {
             ),
             ClientError::Unreachable => f.write_str("couldn't reach the client"),
             ClientError::NotReady => f.write_str(crate::net::NOT_READY),
+            ClientError::Listener(why) => f.write_str(why.message()),
             ClientError::Rejected(why) => write!(f, "the client refused: {why}"),
             ClientError::AlreadyThere => f.write_str("the torrent is already in the client"),
             ClientError::Unsupported(feature) => {
@@ -334,6 +339,7 @@ impl From<NetError> for ClientError {
                 ClientError::Unreachable
             }
             NetError::NotReady => ClientError::NotReady,
+            NetError::Listener(why) => ClientError::Listener(why),
         }
     }
 }

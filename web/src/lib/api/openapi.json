@@ -25045,7 +25045,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "`bad_credentials`, `banned`, `origin_refused`, `session_refused`,\n`address_refused`, `unreachable`, `companion_not_ready`, `rejected`,\n`timeout`, `blocked`, `invalid`, `protocol` or `unsupported`."
+            "description": "`bad_credentials`, `banned`, `origin_refused`, `session_refused`,\n`address_refused`, `unreachable`, `companion_not_ready`,\n`listener_untrusted`, `listener_unverified`, `rejected`, `timeout`,\n`blocked`, `invalid`, `protocol` or `unsupported`.\n`listener_untrusted`: another account on this computer listens on\nthe client's address; `listener_unverified`: which account does\ncan't be told. Nothing was sent to it either way."
           },
           "message": {
             "type": "string",

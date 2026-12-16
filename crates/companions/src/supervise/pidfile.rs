@@ -505,13 +505,18 @@ pub(crate) mod windows {
     const LIMIT: Duration = Duration::from_secs(30);
 
     /// Runs Windows PowerShell 5.1 from System32 by absolute path; its
-    /// standard output, or `None` if it failed or overran [`LIMIT`]. It
-    /// blocks: call it from a blocking thread.
+    /// standard output, or `None` if it failed or overran [`LIMIT`]. The
+    /// script writes UTF-8 whatever the system's code page, and what it
+    /// writes is read as UTF-8 with anything else marked as replaced, so a
+    /// localized program it runs leaves the ASCII fields readable; a field
+    /// that isn't plain fails its own parse. It blocks: call it from a
+    /// blocking thread.
     pub(crate) fn powershell(script: &str) -> Option<String> {
         let root = std::env::var_os("SystemRoot")?;
         let exe = Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        let script = format!("[Console]::OutputEncoding = [Text.Encoding]::UTF8; {script}");
         let mut child = Command::new(exe)
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
             .env_remove("PSModulePath")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -543,7 +548,7 @@ pub(crate) mod windows {
         if !status.success() {
             return None;
         }
-        String::from_utf8(out).ok()
+        Some(String::from_utf8_lossy(&out).into_owned())
     }
 }
 

@@ -775,6 +775,7 @@ fn test_failure(e: &ClientError) -> SettingsTestResult {
         ClientError::Auth(AuthFailure::AddressRefused) => "address_refused",
         ClientError::Unreachable => "unreachable",
         ClientError::NotReady => "companion_not_ready",
+        ClientError::Listener(why) => why.code(),
         ClientError::Rejected(_) | ClientError::AlreadyThere => "rejected",
         ClientError::Unsupported(_) => "unsupported",
         ClientError::Timeout => "timeout",
@@ -1106,6 +1107,7 @@ mod tests {
 
     #[test]
     fn failures_read_as_sentences_with_a_code() {
+        use lodestar_integrations::net::ListenerRefusal;
         let r = test_failure(&ClientError::Auth(AuthFailure::BadCredentials));
         let e = r.error.unwrap();
         assert_eq!(e.code, "bad_credentials");
@@ -1119,6 +1121,17 @@ mod tests {
         let e = test_failure(&ClientError::NotReady).error.unwrap();
         assert_eq!(e.code, "companion_not_ready");
         assert_eq!(e.message, lodestar_integrations::net::NOT_READY);
+        // A listener on this computer that isn't trusted, or can't be told:
+        // the guided flow's codes, and words that say what to do.
+        for (why, code) in [
+            (ListenerRefusal::Untrusted, "listener_untrusted"),
+            (ListenerRefusal::Unverified, "listener_unverified"),
+        ] {
+            let e = test_failure(&ClientError::Listener(why)).error.unwrap();
+            assert_eq!(e.code, code);
+            assert_eq!(e.message, why.message());
+            assert!(e.message.contains("HTTPS address"), "{}", e.message);
+        }
         // A refusal never repeats what the server said.
         for (why, want) in [
             (

@@ -61,6 +61,24 @@ pub(crate) fn bound_in_table(
     linux::bound(table, v6, port)
 }
 
+/// The sockets in a `/proc/net/tcp` (or, with `v6`, `tcp6`) table on the
+/// server side of the connection from `client` to `server`: rows whose
+/// local address is `server` and remote address `client`, in a state a
+/// live connection has (established, half-open or half-closed by the
+/// client), as `(uid, inode)`; IPv4-mapped addresses count as the IPv4
+/// address. A socket no process has accepted yet has inode 0, and its uid
+/// column doesn't name an owner. `None` when a row can't be read
+/// ([`crate::loopback::peer`]).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn connection_in_table(
+    table: &str,
+    v6: bool,
+    server: std::net::SocketAddr,
+    client: std::net::SocketAddr,
+) -> Option<Vec<(u32, u64)>> {
+    linux::connection(table, v6, server, client)
+}
+
 #[cfg(target_os = "linux")]
 mod imp {
     use std::collections::HashSet;
@@ -294,6 +312,57 @@ mod linux {
         Some(found)
     }
 
+    /// The states a live connection's server side is read in: established
+    /// (`01`), a handshake not yet accepted (`03`) and half-closed by the
+    /// client (`08`). A socket in time-wait has no owner.
+    const LIVE: [&str; 3] = ["01", "03", "08"];
+
+    /// See [`super::connection_in_table`].
+    pub(super) fn connection(
+        table: &str,
+        v6: bool,
+        server: std::net::SocketAddr,
+        client: std::net::SocketAddr,
+    ) -> Option<Vec<(u32, u64)>> {
+        let mut found = Vec::new();
+        for line in table.lines().skip(1) {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let f: Vec<&str> = line.split_whitespace().collect();
+            let (local, remote, st, uid, inode) =
+                (f.get(1)?, f.get(2)?, f.get(3)?, f.get(7)?, f.get(9)?);
+            let uid: u32 = uid.parse().ok()?;
+            let inode: u64 = inode.parse().ok()?;
+            let local = endpoint(local, v6)?;
+            let remote = endpoint(remote, v6)?;
+            if !LIVE.contains(st) {
+                continue;
+            }
+            if same(local, server) && same(remote, client) {
+                found.push((uid, inode));
+            }
+        }
+        Some(found)
+    }
+
+    /// An `address:port` column as the kernel prints it.
+    fn endpoint(col: &str, v6: bool) -> Option<std::net::SocketAddr> {
+        let (addr, p) = col.split_once(':')?;
+        let port = u16::from_str_radix(p, 16).ok()?;
+        let ip = if v6 {
+            IpAddr::V6(parse_v6(addr)?)
+        } else {
+            IpAddr::V4(parse_v4(addr)?)
+        };
+        Some(std::net::SocketAddr::new(ip, port))
+    }
+
+    /// The same endpoint, an IPv4-mapped address counting as the IPv4 one.
+    fn same(a: std::net::SocketAddr, b: std::net::SocketAddr) -> bool {
+        a.port() == b.port() && a.ip().to_canonical() == b.ip().to_canonical()
+    }
+
     /// An address as the kernel prints it: each 32-bit word in the host's
     /// byte order, as eight hex digits.
     fn word(hex: &str) -> Option<[u8; 4]> {
@@ -379,6 +448,118 @@ mod linux {
                 .chunks(4)
                 .map(|w| format!("{:08X}", u32::from_ne_bytes([w[0], w[1], w[2], w[3]])))
                 .collect()
+        }
+
+        /// A row with both ends, its state and its uid.
+        fn conn_row(local: &str, remote: &str, st: &str, uid: u32) -> String {
+            format!(
+                "   0: {local} {remote} {st} 00000000:00000000 00:00000000 00000000  {uid}        0 77 1 0000000000000000 100 0 0 10 0\n"
+            )
+        }
+
+        fn end4(a: Ipv4Addr, port: u16) -> String {
+            format!("{}:{port:04X}", hex4(a))
+        }
+
+        fn end6(a: Ipv6Addr, port: u16) -> String {
+            format!("{}:{port:04X}", hex6(a))
+        }
+
+        #[test]
+        fn the_server_side_of_a_connection_is_read_with_its_uid() {
+            let lo = Ipv4Addr::LOCALHOST;
+            let server: std::net::SocketAddr = "127.0.0.1:8080".parse().unwrap();
+            let client: std::net::SocketAddr = "127.0.0.1:50000".parse().unwrap();
+            let t = [
+                HEADER.to_owned(),
+                // The listener, the client's own end, and the server's.
+                conn_row(&end4(lo, 8080), &end4(Ipv4Addr::UNSPECIFIED, 0), "0A", 0),
+                conn_row(&end4(lo, 50000), &end4(lo, 8080), "01", 1000),
+                conn_row(&end4(lo, 8080), &end4(lo, 50000), "01", 1001),
+                // Another client's connection, and an old one in time-wait.
+                conn_row(&end4(lo, 8080), &end4(lo, 50001), "01", 1002),
+                conn_row(&end4(lo, 8080), &end4(lo, 50000), "06", 0),
+            ]
+            .concat();
+            assert_eq!(
+                connection(&t, false, server, client),
+                Some(vec![(1001, 77)])
+            );
+            // Not yet accepted, or half-closed by the client: read too.
+            for st in ["03", "08"] {
+                let t = [
+                    HEADER.to_owned(),
+                    conn_row(&end4(lo, 8080), &end4(lo, 50000), st, 7),
+                ]
+                .concat();
+                assert_eq!(connection(&t, false, server, client), Some(vec![(7, 77)]));
+            }
+            // A dual-stack listener's side shows in tcp6, mapped.
+            let mapped = lo.to_ipv6_mapped();
+            let t6 = [
+                HEADER.to_owned(),
+                conn_row(&end6(mapped, 8080), &end6(mapped, 50000), "01", 1003),
+            ]
+            .concat();
+            assert_eq!(
+                connection(&t6, true, server, client),
+                Some(vec![(1003, 77)])
+            );
+            let v6s: std::net::SocketAddr = "[::1]:8080".parse().unwrap();
+            let v6c: std::net::SocketAddr = "[::1]:50000".parse().unwrap();
+            let t6 = [
+                HEADER.to_owned(),
+                conn_row(
+                    &end6(Ipv6Addr::LOCALHOST, 8080),
+                    &end6(Ipv6Addr::LOCALHOST, 50000),
+                    "01",
+                    1004,
+                ),
+            ]
+            .concat();
+            assert_eq!(connection(&t6, true, v6s, v6c), Some(vec![(1004, 77)]));
+            assert_eq!(connection(&t6, true, server, client), Some(vec![]));
+            // A row that can't be read.
+            let bad = format!("{HEADER}   0: 0100007F:1F90 zz 01 0:0 00:0 0 1000 0 9\n");
+            assert_eq!(connection(&bad, false, server, client), None);
+            let bad = format!("{HEADER}   0: 0100007F:1F90 0100007F:C350 01 0:0 00:0 0 x 0 9\n");
+            assert_eq!(connection(&bad, false, server, client), None);
+        }
+
+        proptest::proptest! {
+            /// A connection's server side is found only on an exact match
+            /// of both ends, in a live state.
+            #[test]
+            fn connection_rows_match_both_ends_exactly(
+                a in proptest::prelude::any::<[u8; 4]>(),
+                b in proptest::prelude::any::<[u8; 4]>(),
+                pa in proptest::prelude::any::<u16>(),
+                pb in proptest::prelude::any::<u16>(),
+                qa in proptest::prelude::any::<[u8; 4]>(),
+                qb in proptest::prelude::any::<[u8; 4]>(),
+                qpa in proptest::prelude::any::<u16>(),
+                qpb in proptest::prelude::any::<u16>(),
+                st in proptest::sample::select(vec!["01", "02", "03", "06", "08", "0A"]),
+                uid in proptest::prelude::any::<u32>(),
+            ) {
+                let (sa, sb) = (Ipv4Addr::from(a), Ipv4Addr::from(b));
+                let (ra, rb) = (Ipv4Addr::from(qa), Ipv4Addr::from(qb));
+                let t = [HEADER.to_owned(), conn_row(&end4(ra, qpa), &end4(rb, qpb), st, uid)].concat();
+                let server = std::net::SocketAddr::from((sa, pa));
+                let client = std::net::SocketAddr::from((sb, pb));
+                let hit = (ra, qpa, rb, qpb) == (sa, pa, sb, pb) && ["01", "03", "08"].contains(&st);
+                let want = if hit { vec![(uid, 77)] } else { vec![] };
+                proptest::prop_assert_eq!(connection(&t, false, server, client), Some(want));
+                // The row's own ends always find it, in a live state.
+                let own = connection(
+                    &t,
+                    false,
+                    std::net::SocketAddr::from((ra, qpa)),
+                    std::net::SocketAddr::from((rb, qpb)),
+                );
+                let live = ["01", "03", "08"].contains(&st);
+                proptest::prop_assert_eq!(own, Some(if live { vec![(uid, 77)] } else { vec![] }));
+            }
         }
 
         #[test]

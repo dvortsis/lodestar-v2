@@ -11,6 +11,14 @@ repository.workspace = true
 [dependencies]
 chacha20poly1305 = "0.10.1"
 getrandom = "0.3.4"
+# The peer check's connector layer (`net::peer`): both ends of each new
+# connection, read from hyper-util's connection info, through tower's
+# layer and service traits, as reqwest's `connector_layer` takes them.
+# All already in the lock file through reqwest, at these versions.
+http = "=1.5.0"
+hyper-util = { version = "=0.1.21", default-features = false, features = ["client-legacy", "tokio"] }
+tower-layer = "=0.3.3"
+tower-service = "=0.3.3"
 # SMTP for the email channel. rustls on ring, verifying with the same
 # platform verifier reqwest uses; no aws-lc, OpenSSL or native-tls.
 lettre = { version = "=0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "rustls-platform-verifier"] }
