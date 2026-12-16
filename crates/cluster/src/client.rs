@@ -1103,8 +1103,15 @@ impl Driver {
                 batch: 0,
                 mut items,
             }) => {
-                // A lease held under the same token was handed over before.
-                items.retain(|i| matches!(i, GrantItem::Granted { .. }) && !self.holds(i));
+                // A lease held under the same token was handed over before,
+                // and one named twice in this batch goes once.
+                let mut seen = std::collections::HashSet::new();
+                items.retain(|i| match *i {
+                    GrantItem::Granted { key, token, .. } => {
+                        !self.holds(i) && seen.insert((key, token))
+                    }
+                    GrantItem::Denied { .. } => false,
+                });
                 let lost = self.take_grants(&mut items);
                 items.retain(|i| matches!(i, GrantItem::Granted { .. }));
                 if let Step::End(r) = self.give_back(lost).await {
@@ -1736,12 +1743,13 @@ mod held_cap {
         assert_eq!(s.leases(), 1);
     }
 
-    /// A lease granted again under the token it's held by is passed on
-    /// once; a new token for the same key is a new lease.
+    /// A lease granted again under the token it's held by, in the same
+    /// batch or a later one, is passed on once; a new token for the same
+    /// key is a new lease.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_held_lease_regranted_again_is_delivered_once() {
         let (mut coord, mut s) = start(MAX_HELD).await;
-        for items in [vec![grant(1)], vec![grant(1)], vec![grant(2)]] {
+        for items in [vec![grant(1), grant(1)], vec![grant(1)], vec![grant(2)]] {
             coord
                 .send(ToWorker::Grants(GrantBatch { batch: 0, items }))
                 .await
@@ -1765,7 +1773,7 @@ mod held_cap {
         assert_eq!(s.leases(), 2);
     }
 
-    /// At the cap, a key already held still takes a new token: the number
+    /// Even at the cap, a key already held takes its new token: the number
     /// of leases doesn't grow.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn at_the_cap_a_held_key_takes_its_new_token() {
