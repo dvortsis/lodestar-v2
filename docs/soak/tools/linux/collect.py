@@ -144,6 +144,8 @@ LABELLED = {
     "dht_harvested_total": (("strategy", frozenset(("sample", "get_peers", "announce"))),),
     "dht_sample_suppression_reason": (("reason", SUPPRESSION_REASONS),),
     "discovery_to_searchable_seconds_bucket": (("le", frozenset(LATENCY_EDGES)),),
+    # X-cr-latency-regimes: the backlog regime's samples (rule 4.3 by regime, owner-decisions §2.115).
+    "discovery_to_searchable_backlog_seconds_bucket": (("le", frozenset(LATENCY_EDGES)),),
     # X-mem-gauges: live segments per index.
     "search_segments": (("index", frozenset(("main", "files"))),),
     # X-soak-screen: anonymous mappings outside the allocator's arenas, by size class.
@@ -159,6 +161,12 @@ PLAIN = frozenset((
     # X-routing-table-metric: routing-table size and its good nodes. Only the second falls
     # when the network goes (a VPN restart). Both absent with the DHT off.
     "dht_routing_nodes", "dht_routing_good_nodes",
+    # X-cr-latency-regimes: rule 4.3 by backlog regime (owner-decisions §2.115). The backlog
+    # histogram and drops split the latency series; the regime's state, entries and time,
+    # and X-admission-wait-gauge's oldest wait, are reported beside it.
+    "discovery_to_searchable_backlog_seconds_count", "discovery_to_searchable_backlog_seconds_sum",
+    "discovery_to_searchable_backlog_dropped_total", "fetch_admission_oldest_wait_seconds",
+    "fetch_admission_backlog", "fetch_admission_backlog_entered_total", "fetch_admission_backlog_seconds_total",
 ))
 
 # CR-COL-5: CR-LEDGER's lookup ledger (build-plan §0.5 "Path to 100"; docs/metrics.md,

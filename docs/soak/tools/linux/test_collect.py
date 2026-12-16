@@ -1180,6 +1180,25 @@ class PublicationTests(Base):
         self.assertNotIn('family="ipv4"', clean)
         self.assertFalse({"dht_routing_nodes", "dht_routing_good_nodes"} & set(collect.REQUIRED))
 
+    def test_snapshots_keep_the_latency_regime_series_without_requiring_them(self):
+        """X-cr-latency-regimes: rule 4.3's backlog split and the backlog's context (§2.115)."""
+        names = ["discovery_to_searchable_backlog_seconds_count", "discovery_to_searchable_backlog_seconds_sum",
+                 "discovery_to_searchable_backlog_dropped_total", "fetch_admission_oldest_wait_seconds",
+                 "fetch_admission_backlog", "fetch_admission_backlog_entered_total",
+                 "fetch_admission_backlog_seconds_total"]
+        extra = "".join(f"lodestar_{n} {i + 1}\n" for i, n in enumerate(names))
+        extra += "".join(f'lodestar_discovery_to_searchable_backlog_seconds_bucket{{le="{e}"}} 3\n'
+                         for e in collect.LATENCY_EDGES)
+        extra += 'lodestar_discovery_to_searchable_backlog_seconds_bucket{le="45"} 3\n'  # not an edge
+        clean = collect.sanitize_snapshot(metrics_text(100, extra=extra))
+        for i, n in enumerate(names):
+            self.assertIn(f"lodestar_{n} {i + 1}\n", clean)
+        for e in collect.LATENCY_EDGES:
+            self.assertIn(f'lodestar_discovery_to_searchable_backlog_seconds_bucket{{le="{e}"}} 3\n', clean)
+        self.assertNotIn('le="45"', clean)
+        self.assertFalse(({n for n in names} | {"discovery_to_searchable_backlog_seconds_bucket"})
+                         & set(collect.REQUIRED))
+
     def test_snapshots_keep_the_soft_timeout_pair_without_requiring_it(self):
         """X-soft-key: CR-SOFT-TIMEOUT's pair, which the analyzer's soft report reads."""
         extra = "lodestar_dht_soft_timeouts_total 40\nlodestar_dht_soft_timeout_late_replies_total 3\n"
