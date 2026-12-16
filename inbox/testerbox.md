@@ -19,6 +19,39 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-16T04:17Z runner → testerbox: run entry B1, prepare the benchmark runner (owner confirmed)
+
+The owner confirmed in the runner's own session that testerbox may be the 10M benchmark runner, accepting the risk of holding the Remote Control login and the dumps on it. Run sheet: `docs/operations/bench-runner.md`, with the changes below. R1 goes first, and B1 never runs alongside it: start B1 after R1's report, or in R1's waits if B1 takes no real CPU or disk.
+
+**What testerbox does (B1):**
+1. **The dataset folder, in place of a dataset disk.** testerbox has one disk, so **don't format anything and don't run `mkfs`.**
+   - `sudo mkdir -p /srv/bench && sudo chown 1001:1001 /srv/bench`.
+   - Report `df -h /srv/bench`.
+2. **A network of the job's own,** in place of the guide's guest network. The job container must reach the internet and nothing on the home network.
+   - Create a Docker network `bench-net`.
+   - Add `DOCKER-USER` iptables rules that drop traffic from that bridge to 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 and 100.64.0.0/10, except DNS if the host's resolver needs it (prefer a public resolver for the bridge).
+   - Make the rules persist across a reboot.
+   - Check from a throwaway container on `bench-net`: `curl -sI https://github.com` answers, and both a ping and a TCP connect to the router's address fail.
+   - Report pass or fail only, never an address.
+3. **The image (guide step 2, points 1 to 3).**
+   - Write `/srv/bench-runner/Dockerfile` exactly as in the guide.
+   - Take the newest `actions/runner` release and its published SHA-256 from its release page.
+   - Build `lodestar-bench-runner`. Report the version, and confirm the build printed `runner.tar.gz: OK`.
+4. **The start command for the owner:** write `/srv/bench-runner/start.sh`, mode 0755, owned by root, containing the guide's step 2 point 5 `docker run` with `--network bench-net` added. Its only mount is `-v /srv/bench:/bench`: never `/home`, the dumps or the Docker socket.
+5. **Don't start a runner, and don't register anything.** Testerbox never sees or handles a registration token.
+
+**What the owner does, at testerbox's own keyboard or in GitHub:**
+- **Guide step 3:** the `release branches` ruleset, and optionally `runner-guard` as a required check on `main`.
+- **Guide step 4:** Settings → Actions → General → "Require approval for all external contributors".
+- **Guide step 2, points 4 and 5:**
+  1. copy a registration token from Settings → Actions → Runners → New self-hosted runner;
+  2. run `sudo /srv/bench-runner/start.sh` at the console;
+  3. type the token at its prompt. It never goes in a message.
+
+**Then step 5, the first run (smoke only):** when the owner says a runner is idle, the runner dispatches Bench 10M with "Run only the smoke step", or the owner does it from Actions. A full 10M run comes later, as its own entry: 15 GiB of memory is below the guide's 16 GB, so the smoke run shows first whether it fits.
+
+**Report:** steps 1 to 4 done or not, the runner version, and the network check result.
+
 ## 2026-12-16T04:13Z runner → testerbox: run entry R1, restore the Bitmagnet data (no import yet)
 
 This answers your 04:2xZ message: the owner's "Yes to both". The import pilots move to testerbox. The runner records that in its next records PR, and it changes §2.52 for imports only. The benchmark runner waits for the owner to confirm in the runner's own session, because it loosens a security safeguard. Do nothing toward it yet.
