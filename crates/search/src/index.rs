@@ -400,6 +400,8 @@ struct FileIndex {
     reader: IndexReader,
     fields: FileFields,
     cache: Arc<files::FileSetCache>,
+    /// The file clauses' torrent-index documents, across searches.
+    docs: Arc<files::DocSetCache>,
 }
 
 /// What an index's latest commit payload records:
@@ -923,6 +925,7 @@ impl SearchIndex {
                 reader: file_reader,
                 fields: file_fields,
                 cache: Arc::default(),
+                docs: Arc::default(),
             },
             hot: None,
             weights: RankWeights::default(),
@@ -981,6 +984,15 @@ impl SearchIndex {
     /// index for other threads.
     pub fn with_hot(mut self, hot: Arc<HotColumns>) -> SearchIndex {
         self.hot = Some(hot);
+        self
+    }
+
+    /// The file clauses' document cache with its own byte budget, `0`
+    /// keeping nothing (for benchmarks: a search then finds each
+    /// segment's documents afresh, as a clause seen for the first time
+    /// does).
+    pub fn with_doc_cache_budget(mut self, bytes: usize) -> SearchIndex {
+        self.files.docs = Arc::new(files::DocSetCache::with_budget(bytes));
         self
     }
 
@@ -1692,6 +1704,7 @@ impl SearchIndex {
         let cx = compile::Cx {
             fields: &self.fields,
             files: &sets,
+            doc_sets: Some(&self.files.docs),
             stems,
             hot: self.hot.as_ref(),
             utc_offset,
@@ -1788,10 +1801,18 @@ impl SearchIndex {
         self.files.cache.hits()
     }
 
+    /// The file clauses' document cache: hits and misses since start
+    /// (one per clause and torrent-index segment), then the entries held
+    /// and their charged bytes, for benchmarks.
+    pub fn doc_cache_stats(&self) -> ((u64, u64), (usize, usize)) {
+        (self.files.docs.hits(), self.files.docs.usage())
+    }
+
     /// Empties the browse cache (for benchmarks).
     pub fn clear_cache(&self) {
         self.cache.clear();
         self.files.cache.clear();
+        self.files.docs.clear();
     }
 
     /// The torrent with this swarm hash, if indexed.
@@ -2161,7 +2182,10 @@ impl SearchIndex {
             (Occur::Must, compiled.query),
             (
                 Occur::Must,
-                Box::new(files::IdsQuery { ids: Arc::new(ids) }) as Box<dyn Query>,
+                Box::new(files::IdsQuery::new(
+                    Arc::new(ids),
+                    Some(self.files.docs.clone()),
+                )) as Box<dyn Query>,
             ),
         ]);
         let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));

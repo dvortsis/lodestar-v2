@@ -1,0 +1,314 @@
+//! A `file:(…)` clause's torrent-index documents (X-search-load-10m).
+//!
+//! The file pass gives a clause's torrents as an id set ([`IdSet`]); the
+//! torrent query needs their documents, segment by segment. Two ways to
+//! find them, chosen per segment:
+//!
+//! - **The scan** reads every document's `id` (a block at a time) and
+//!   tests it against the set: about 4.5 ns a document, so 5–6 ms for a
+//!   segment of 1.25M torrents whatever the set holds.
+//! - **The lookup** ([`sparse_docs`]) reads each id's postings in the
+//!   segment's `id` field: about 140 ns an id. Only ids inside the
+//!   segment's id range (its `id` column's least and greatest) are looked
+//!   up. It's taken when the ids in range are fewer than the segment's
+//!   documents by [`SPARSE_RATIO`].
+//!
+//! Both mark the same documents, deleted ones included (a scorer's
+//! caller skips those), so the path never changes a result.
+//!
+//! **Across searches** ([`DocSetCache`]) a clause's documents are kept by
+//! the id set's parts, which the file-set cache shares between searches
+//! of one clause on one file-index snapshot, and by the torrent-index
+//! segment and its deletes. Equal parts (the same allocations, held by
+//! the entry so none is reused) are the same ids, so a hit can't be
+//! stale; a set built afresh only misses.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use tantivy::index::SegmentId;
+use tantivy::schema::IndexRecordOption;
+use tantivy::{BitSet, DocId, DocSet, Opstamp, SegmentReader, TERMINATED, Term};
+
+use super::{IdPart, IdSet};
+
+/// A segment's documents are looked up by id when the ids in its range,
+/// times this, are fewer than its documents (and scanned otherwise). The
+/// measured break-even at 10M torrents is about 30 documents an id
+/// (`docs/decisions/2026-12-16-X-search-load-10m.md`); this leaves a
+/// margin for colder term dictionaries.
+pub(crate) const SPARSE_RATIO: u64 = 16;
+
+/// Sets of more ids than this are never sorted for the lookup: they'd
+/// take the scan on any segment the lookup could win on.
+pub(crate) const MAX_SPARSE_IDS: u64 = 1 << 20;
+
+/// The cache's own budget, apart from the file-set cache's.
+pub const DOC_CACHE_BYTES: usize = 8 << 20;
+
+/// `ids`' documents in `reader` by looking each id up, or `None` when the
+/// segment should be scanned instead: its `id` field isn't indexed, it has
+/// no `id` column, or too many of `ids` fall in its range.
+///
+/// `ids` is sorted and distinct.
+pub(crate) fn sparse_docs(reader: &SegmentReader, ids: &[u64]) -> tantivy::Result<Option<BitSet>> {
+    let Ok(field) = reader.schema().get_field("id") else {
+        return Ok(None);
+    };
+    if !reader.schema().get_field_entry(field).is_indexed() {
+        return Ok(None);
+    }
+    let Ok(column) = reader.fast_fields().u64("id") else {
+        return Ok(None);
+    };
+    let max_doc = reader.max_doc();
+    let mut set = BitSet::with_max_value(max_doc);
+    if max_doc == 0 {
+        return Ok(Some(set));
+    }
+    let (lo, hi) = (column.min_value(), column.max_value());
+    let from = ids.partition_point(|id| *id < lo);
+    let to = ids.partition_point(|id| *id <= hi);
+    let in_range = &ids[from..to.max(from)];
+    if (in_range.len() as u64).saturating_mul(SPARSE_RATIO) >= u64::from(max_doc) {
+        return Ok(None);
+    }
+    let inverted = reader.inverted_index(field)?;
+    for &id in in_range {
+        let term = Term::from_field_u64(field, id);
+        if let Some(mut postings) = inverted.read_postings(&term, IndexRecordOption::Basic)? {
+            let mut doc = postings.doc();
+            while doc != TERMINATED {
+                set.insert(doc);
+                doc = postings.advance();
+            }
+        }
+    }
+    Ok(Some(set))
+}
+
+/// One segment's documents as kept: a sorted list when that's smaller
+/// than a bitset over the segment. Cloned out of the cache cheaply.
+#[derive(Clone)]
+enum Docs {
+    List(Arc<[DocId]>),
+    Bits(Arc<BitSet>),
+}
+
+impl Docs {
+    fn of(set: &BitSet, max_doc: DocId) -> Docs {
+        let n = set.len();
+        // 4 bytes a document against an eighth of a byte a segment's doc.
+        if (n as u64).saturating_mul(32) < u64::from(max_doc) {
+            let mut list = Vec::with_capacity(n);
+            let mut docs = tantivy::query::BitSetDocSet::from(set.clone());
+            let mut doc = docs.doc();
+            while doc != TERMINATED {
+                list.push(doc);
+                doc = docs.advance();
+            }
+            Docs::List(list.into())
+        } else {
+            Docs::Bits(Arc::new(set.clone()))
+        }
+    }
+
+    fn to_bitset(&self, max_doc: DocId) -> BitSet {
+        match self {
+            Docs::List(docs) => {
+                let mut set = BitSet::with_max_value(max_doc);
+                for d in docs.iter() {
+                    set.insert(*d);
+                }
+                set
+            }
+            Docs::Bits(set) => BitSet::clone(set),
+        }
+    }
+
+    fn bytes(&self, max_doc: DocId) -> usize {
+        match self {
+            Docs::List(docs) => docs.len() * std::mem::size_of::<DocId>(),
+            Docs::Bits(_) => (max_doc as usize).div_ceil(64) * 8,
+        }
+    }
+}
+
+/// The parts of an id set, by allocation.
+type PartsKey = Vec<usize>;
+/// A torrent-index segment, its delete opstamp and its deleted count.
+type SegKey = (SegmentId, Option<Opstamp>, DocId);
+
+/// Charged per segment kept, besides its documents (the map slot, the key).
+const SEG_OVERHEAD: usize = 96;
+/// Charged per entry, besides its parts and segments.
+const ENTRY_OVERHEAD: usize = 256;
+
+struct Entry {
+    /// Held so their allocations, the key, aren't reused while it lives.
+    _pinned: Vec<Arc<IdPart>>,
+    segs: HashMap<SegKey, (Docs, DocId)>,
+    bytes: usize,
+    used: u64,
+}
+
+#[derive(Default)]
+struct State {
+    map: HashMap<PartsKey, Entry>,
+    order: BTreeMap<u64, PartsKey>,
+    bytes: usize,
+    clock: u64,
+}
+
+impl State {
+    fn tick(&mut self) -> u64 {
+        self.clock += 1;
+        self.clock
+    }
+}
+
+/// A clause's torrent-index documents across searches, least recently
+/// used out first, within its own byte budget.
+pub(crate) struct DocSetCache {
+    state: Mutex<State>,
+    budget: usize,
+    hits: AtomicU64,
+    misses: AtomicU64,
+}
+
+impl Default for DocSetCache {
+    fn default() -> Self {
+        DocSetCache::with_budget(DOC_CACHE_BYTES)
+    }
+}
+
+fn parts_key(set: &IdSet) -> PartsKey {
+    set.parts.iter().map(|p| Arc::as_ptr(p) as usize).collect()
+}
+
+fn seg_key(reader: &SegmentReader) -> SegKey {
+    (
+        reader.segment_id(),
+        reader.delete_opstamp(),
+        reader.num_deleted_docs(),
+    )
+}
+
+impl DocSetCache {
+    pub(crate) fn with_budget(budget: usize) -> DocSetCache {
+        DocSetCache {
+            state: Mutex::new(State::default()),
+            budget,
+            hits: AtomicU64::new(0),
+            misses: AtomicU64::new(0),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Lookups that found a segment's documents, and those that didn't.
+    pub(crate) fn hits(&self) -> (u64, u64) {
+        (
+            self.hits.load(Ordering::Relaxed),
+            self.misses.load(Ordering::Relaxed),
+        )
+    }
+
+    /// Entries held and their charged bytes.
+    pub(crate) fn usage(&self) -> (usize, usize) {
+        let state = self.lock();
+        (state.map.len(), state.bytes)
+    }
+
+    pub(crate) fn clear(&self) {
+        *self.lock() = State::default();
+    }
+
+    /// `set`'s documents in `reader`, when kept.
+    pub(crate) fn get(&self, set: &IdSet, reader: &SegmentReader) -> Option<BitSet> {
+        let key = parts_key(set);
+        let seg = seg_key(reader);
+        let mut state = self.lock();
+        let used = state.tick();
+        let found = state.map.get_mut(&key).and_then(|e| {
+            let (docs, max_doc) = e.segs.get(&seg)?;
+            let was = std::mem::replace(&mut e.used, used);
+            Some((was, docs.clone(), *max_doc))
+        });
+        match found {
+            Some((was, docs, max_doc)) => {
+                state.order.remove(&was);
+                state.order.insert(used, key);
+                drop(state);
+                self.hits.fetch_add(1, Ordering::Relaxed);
+                // Copied outside the lock: up to an eighth of a byte a
+                // document of the segment.
+                Some(docs.to_bitset(max_doc))
+            }
+            None => {
+                self.misses.fetch_add(1, Ordering::Relaxed);
+                None
+            }
+        }
+    }
+
+    /// Keeps `docs`, `set`'s documents in `reader`, evicting the least
+    /// recently used entries past the budget. An entry larger than the
+    /// whole budget isn't kept.
+    pub(crate) fn insert(&self, set: &IdSet, reader: &SegmentReader, docs: &BitSet) {
+        let key = parts_key(set);
+        let max_doc = reader.max_doc();
+        let kept = Docs::of(docs, max_doc);
+        let seg_bytes = kept.bytes(max_doc) + SEG_OVERHEAD;
+        let mut state = self.lock();
+        let used = state.tick();
+        let (bytes, fresh) = match state.map.remove(&key) {
+            Some(mut e) => {
+                state.order.remove(&e.used);
+                state.bytes -= e.bytes;
+                if let Some((old, old_max)) = e.segs.remove(&seg_key(reader)) {
+                    e.bytes -= old.bytes(old_max) + SEG_OVERHEAD;
+                }
+                e.segs.insert(seg_key(reader), (kept, max_doc));
+                e.bytes += seg_bytes;
+                e.used = used;
+                (e.bytes, e)
+            }
+            None => {
+                let parts_bytes: usize = set.parts.iter().map(|p| p.heap_bytes()).sum();
+                let bytes = ENTRY_OVERHEAD + key.len() * 16 + parts_bytes + seg_bytes;
+                let mut segs = HashMap::new();
+                segs.insert(seg_key(reader), (kept, max_doc));
+                (
+                    bytes,
+                    Entry {
+                        _pinned: set.parts.clone(),
+                        segs,
+                        bytes,
+                        used,
+                    },
+                )
+            }
+        };
+        if bytes > self.budget {
+            return;
+        }
+        state.bytes += bytes;
+        state.order.insert(used, key.clone());
+        state.map.insert(key, fresh);
+        while state.bytes > self.budget {
+            let Some((_, oldest)) = state.order.pop_first() else {
+                break;
+            };
+            if let Some(e) = state.map.remove(&oldest) {
+                state.bytes -= e.bytes;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -9,8 +9,12 @@
 //! cargo run --release -p lodestar-bench --example search-load -- \
 //!     build DIR --torrents 10000000 --file-share 0.18
 //! taskset -c 0-3 target/release/examples/search-load \
-//!     run DIR --clients 1,4 --secs 60
+//!     run DIR --clients 1,4 --secs 60 [--doc-cache off] [--first-seen]
 //! ```
+//!
+//! `--doc-cache off` keeps no file clause's documents across searches;
+//! `--first-seen` empties every in-process cache before each search, as
+//! for a clause never seen before.
 //!
 //! The query mix is G-import-10M's (`docs/operations/imports/pilots/smoke/
 //! smoke.py`, `queries`): tokens of a seeded sample of stored names;
@@ -53,7 +57,8 @@ const NAMES_SAMPLE: usize = 1_000_000;
 fn usage() -> ExitCode {
     eprintln!(
         "usage: search-load build DIR [--torrents N] [--file-share F]\n       \
-         search-load run DIR [--clients 1,4] [--secs S] [--only CLASS]"
+         search-load run DIR [--clients 1,4] [--secs S] [--only CLASS] \
+         [--doc-cache off] [--first-seen]"
     );
     ExitCode::from(2)
 }
@@ -91,7 +96,13 @@ fn main() -> ExitCode {
                 .enable_all()
                 .build()
                 .map_err(Error::from)
-                .and_then(|rt| rt.block_on(run(&dir, &clients, secs, flag("--only").as_deref())))
+                .and_then(|rt| {
+                    let mode = Mode {
+                        doc_cache: flag("--doc-cache").as_deref() != Some("off"),
+                        first_seen: args.iter().any(|a| a == "--first-seen"),
+                    };
+                    rt.block_on(run(&dir, &clients, secs, flag("--only").as_deref(), mode))
+                })
         }
         _ => return usage(),
     };
@@ -351,7 +362,24 @@ fn pct(xs: &mut [Duration], p: f64) -> f64 {
     xs[i.min(xs.len() - 1)].as_secs_f64() * 1000.0
 }
 
-async fn run(dir: &Path, clients: &[usize], secs: u64, only: Option<&str>) -> Result<(), Error> {
+/// What a run turns off, for the comparison columns.
+#[derive(Clone, Copy)]
+struct Mode {
+    /// The file clauses' document cache across searches.
+    doc_cache: bool,
+    /// Every search starts with empty in-process caches (the result,
+    /// file-set and document caches), as a clause seen for the first
+    /// time does.
+    first_seen: bool,
+}
+
+async fn run(
+    dir: &Path,
+    clients: &[usize],
+    secs: u64,
+    only: Option<&str>,
+    mode: Mode,
+) -> Result<(), Error> {
     let db = dir.join(dataset::DB);
     let index = SearchIndex::open(&index_dir(&dir.join("index"))).map_err(|e| e.to_string())?;
     let hot = Arc::new(HotColumns::new());
@@ -360,7 +388,10 @@ async fn run(dir: &Path, clients: &[usize], secs: u64, only: Option<&str>) -> Re
         .load_hot(&hot)
         .map_err(|e| e.to_string())?;
     hot.epoch();
-    let index = index.with_hot(hot.clone());
+    let mut index = index.with_hot(hot.clone());
+    if !mode.doc_cache {
+        index = index.with_doc_cache_budget(0);
+    }
     let mut qs = queries(&db)?;
     if let Some(o) = only {
         qs.retain(|(c, _)| c.starts_with(o));
@@ -389,9 +420,13 @@ async fn run(dir: &Path, clients: &[usize], secs: u64, only: Option<&str>) -> Re
         let mut tasks = Vec::new();
         for _ in 0..n {
             let (app, qs, next, stop) = (app.clone(), qs.clone(), next.clone(), stop.clone());
+            let index = index.clone();
             tasks.push(tokio::spawn(async move {
                 let mut lat: Vec<(&'static str, Duration)> = Vec::new();
                 while !stop.load(Ordering::Relaxed) {
+                    if mode.first_seen {
+                        index.clear_cache();
+                    }
                     let (c, q) = &qs[next.fetch_add(1, Ordering::Relaxed) % qs.len()];
                     lat.push((c, app.search(q).await?));
                 }
@@ -413,11 +448,15 @@ async fn run(dir: &Path, clients: &[usize], secs: u64, only: Option<&str>) -> Re
             }
         }
         let cores = (cpu_secs() - cpu0) / secs as f64;
+        let ((hits, misses), (entries, bytes)) = index.doc_cache_stats();
         println!(
             "clients {n}: {} queries, {:.1} q/s, process {cores:.2} cores, all p95 {:.1} ms",
             all.len(),
             all.len() as f64 / secs as f64,
             pct(&mut all, 95.0)
+        );
+        println!(
+            "  doc cache since start: {hits} hits, {misses} misses; {entries} entries, {bytes} B"
         );
         let mut names: Vec<&&str> = by.keys().collect();
         names.sort();

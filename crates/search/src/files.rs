@@ -49,6 +49,11 @@ use crate::prefix::PrefixQuery;
 use crate::query::{Node, NumField, TextField};
 use crate::tokenizer::{self, NAME_TOKENIZER};
 
+mod docs;
+
+pub use docs::DOC_CACHE_BYTES;
+pub(crate) use docs::DocSetCache;
+
 type Q = Box<dyn Query>;
 
 /// Torrents with at most this many files have every file indexed.
@@ -1421,6 +1426,14 @@ impl IdPart {
         }
     }
 
+    /// How many ids it holds.
+    fn len(&self) -> u64 {
+        match self {
+            IdPart::List(ids) => ids.len() as u64,
+            IdPart::Bits { words, .. } => words.iter().map(|w| u64::from(w.count_ones())).sum(),
+        }
+    }
+
     fn is_empty(&self) -> bool {
         match self {
             IdPart::List(ids) => ids.is_empty(),
@@ -2292,38 +2305,105 @@ fn for_each_bit(base: u64, words: &[u64], mut f: impl FnMut(u64)) {
 }
 
 /// The torrent-index documents whose id is in a set: a `file:(…)` clause
-/// that has to select by itself (alone, or under `|` or `-`). It reads
-/// each segment's id column into a bitset, one pass per segment.
-#[derive(Debug, Clone)]
+/// that has to select by itself (alone, or under `|` or `-`). Each
+/// segment's documents are found once per search, whichever weights the
+/// search builds from it (its counts and its pages), and kept across
+/// searches in the [`DocSetCache`] when it has one ([`docs`]).
+#[derive(Clone)]
 pub(crate) struct IdsQuery {
     pub ids: Arc<IdSet>,
+    /// Shared by every weight of this query: a count and a page each
+    /// build their own, and a scan per weight repeated the whole join
+    /// (X-search-load-10m).
+    sets: Arc<crate::filter::SegmentSets>,
+    /// The ids sorted, once, for the lookup path; `None` past
+    /// [`docs::MAX_SPARSE_IDS`].
+    sorted: Arc<OnceLock<Option<Vec<u64>>>>,
+    cache: Option<Arc<DocSetCache>>,
+}
+
+impl IdsQuery {
+    pub(crate) fn new(ids: Arc<IdSet>, cache: Option<Arc<DocSetCache>>) -> IdsQuery {
+        IdsQuery {
+            ids,
+            sets: Arc::default(),
+            sorted: Arc::default(),
+            cache,
+        }
+    }
+}
+
+impl std::fmt::Debug for IdsQuery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IdsQuery")
+            .field("ids", &self.ids)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Query for IdsQuery {
     fn weight(&self, _: EnableScoring<'_>) -> tantivy::Result<Box<dyn Weight>> {
-        Ok(Box::new(IdsWeight(
-            self.ids.clone(),
-            crate::filter::SegmentSets::default(),
-        )))
+        Ok(Box::new(IdsWeight(self.clone())))
     }
 }
 
-/// The set, and its matches per segment (computed once per search; see
-/// [`crate::filter::SegmentSets`]).
-struct IdsWeight(Arc<IdSet>, crate::filter::SegmentSets);
+/// The query's weight: its sets are the query's own.
+struct IdsWeight(IdsQuery);
 
 impl IdsWeight {
-    fn matches(&self, reader: &SegmentReader) -> tantivy::Result<BitSet> {
-        let column = reader.fast_fields().u64("id")?;
-        let mut set = BitSet::with_max_value(reader.max_doc());
-        if self.0.is_empty() {
+    /// The ids sorted, when few enough to look up.
+    fn sorted(&self) -> Option<&[u64]> {
+        self.0
+            .sorted
+            .get_or_init(|| {
+                let n: u64 = self.0.ids.parts.iter().map(|p| p.len()).sum();
+                (n <= docs::MAX_SPARSE_IDS).then(|| self.0.ids.to_vec())
+            })
+            .as_deref()
+    }
+
+    /// `reader`'s documents in the set: from the cache, else found and
+    /// kept there.
+    fn documents(&self, reader: &SegmentReader) -> tantivy::Result<BitSet> {
+        if let Some(cache) = &self.0.cache
+            && let Some(set) = cache.get(&self.0.ids, reader)
+        {
             return Ok(set);
         }
-        let union = self.0.union();
+        let set = self.matches(reader)?;
+        if let Some(cache) = &self.0.cache {
+            cache.insert(&self.0.ids, reader, &set);
+        }
+        Ok(set)
+    }
+
+    /// `reader`'s documents in the set, by looking their ids up when
+    /// they're few against the segment ([`docs::sparse_docs`]), else by
+    /// the scan.
+    fn matches(&self, reader: &SegmentReader) -> tantivy::Result<BitSet> {
+        if self.0.ids.is_empty() {
+            return Ok(BitSet::with_max_value(reader.max_doc()));
+        }
+        if let Some(ids) = self.sorted()
+            && let Some(set) = docs::sparse_docs(reader, ids)?
+        {
+            return Ok(set);
+        }
+        self.scan(reader)
+    }
+
+    /// Every document's id, checked against the set.
+    fn scan(&self, reader: &SegmentReader) -> tantivy::Result<BitSet> {
+        let column = reader.fast_fields().u64("id")?;
+        let mut set = BitSet::with_max_value(reader.max_doc());
+        if self.0.ids.is_empty() {
+            return Ok(set);
+        }
+        let union = self.0.ids.union();
         let hit = |id: u64| match union {
             Some(ids) => ids.contains(id),
             // Ids past 4 billion: slower, but still right.
-            None => self.0.contains(id),
+            None => self.0.ids.contains(id),
         };
         // Every torrent has one id, so the column is normally full: read
         // its values a block at a time rather than one lookup a document
@@ -2356,7 +2436,7 @@ impl IdsWeight {
 
 impl Weight for IdsWeight {
     fn scorer(&self, reader: &SegmentReader, boost: Score) -> tantivy::Result<Box<dyn Scorer>> {
-        let set = self.1.get(reader, |r| self.matches(r))?;
+        let set = self.0.sets.get(reader, |r| self.documents(r))?;
         Ok(Box::new(ConstScorer::new(
             BitSetDocSet::from(BitSet::clone(&set)),
             boost,
@@ -2364,7 +2444,13 @@ impl Weight for IdsWeight {
     }
 
     fn explain(&self, reader: &SegmentReader, doc: DocId) -> tantivy::Result<Explanation> {
-        if doc < reader.max_doc() && self.1.get(reader, |r| self.matches(r))?.contains(doc) {
+        if doc < reader.max_doc()
+            && self
+                .0
+                .sets
+                .get(reader, |r| self.documents(r))?
+                .contains(doc)
+        {
             Ok(Explanation::new("file clause", 1.0))
         } else {
             Err(tantivy::TantivyError::InvalidArgument(format!(
@@ -3783,7 +3869,7 @@ mod scan_tests {
         }
         assert_eq!(got.len(), ids.iter().filter(|i| *i % 3 == 0).count());
         // An empty set marks nothing.
-        let none = IdsWeight(Arc::default(), crate::filter::SegmentSets::default());
+        let none = IdsWeight(IdsQuery::new(Arc::default(), None));
         assert_eq!(none.matches(seg).unwrap().len(), 0);
     }
 
@@ -3795,7 +3881,7 @@ mod scan_tests {
                 .collect(),
             union: OnceLock::new(),
         };
-        IdsWeight(Arc::new(set), crate::filter::SegmentSets::default())
+        IdsWeight(IdsQuery::new(Arc::new(set), None))
     }
 
     /// Ids past `u32::MAX` have no union bitset: the join checks each
@@ -3830,7 +3916,7 @@ mod scan_tests {
         // Two parts, as two file-index segments give.
         let (a, b) = wanted.split_at(wanted.len() / 2);
         let weight = ids_weight(vec![a.to_vec(), b.to_vec()]);
-        assert!(weight.0.union().is_none());
+        assert!(weight.0.ids.union().is_none());
         let got = weight.matches(seg).unwrap();
         for (doc, i) in ids.iter().enumerate() {
             assert_eq!(got.contains(doc as u32), i % 3 == 0, "doc {doc} id {i}");
