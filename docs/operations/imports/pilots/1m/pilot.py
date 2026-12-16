@@ -543,6 +543,15 @@ def shown_sample(ls, hashes, want, seed, cap=5000):
     return out, tries
 
 
+def full_samples(s1, s_both, s_new):
+    """A short sample would let the removal check pass with nothing to
+    prove (0 found of 0), as a broken index or a wrong visibility default
+    would make it: so it's a stop."""
+    if (len(s1), len(s_both), len(s_new)) != (50, 25, 25):
+        raise Stop("STOP: search showed too few rows for the removal check's sample "
+                   "(%d of 50, %d of 25, %d of 25)" % (len(s1), len(s_both), len(s_new)))
+
+
 def secrets_of(qs):
     out = set()
     for _, q in qs:
@@ -885,10 +894,12 @@ def main(argv=None):
     # Default search leaves out more than flags::HIDDEN (Adult while "Show
     # adult content" is off, §20.9), so a sample is calibrated against the
     # running server rather than predicted from the store.
+    check_deadline("removal samples")
     s1, tried1 = shown_sample(ls, only1, 50, 7)
     s_both, tried_both = shown_sample(ls, both, 25, 8)
     s_new, tried_new = shown_sample(ls, new2, 25, 9)
     s2 = s_both + s_new
+    full_samples(s1, s_both, s_new)
     ls.stop()
     r, dt = ls.cli("import", "remove", "1", "--yes", "--json", limit=LIMITS["remove"])
     R["remove"] = {"s": round(dt, 3), "report": json.loads(r.stdout), "stored_before": before,

@@ -381,8 +381,16 @@ class ShownSample(unittest.TestCase):
         got, tries = pilot.shown_sample(self.ls(shown), hashes, 25, 8)
         self.assertEqual(len(got), 25)
         self.assertTrue(set(got) <= shown)
-        self.assertGreaterEqual(tries, 25)
+        # It stops at the 25th shown row: every row tried is either in the
+        # sample or not shown, and the last one tried is in the sample.
+        order = list(hashes)
+        __import__("random").Random(8).shuffle(order)
+        self.assertEqual(order[:tries], [h for h in order[:tries] if h in got or h not in shown])
+        self.assertEqual(sum(1 for h in order[:tries] if h in shown), 25)
+        self.assertIn(order[tries - 1], got)
+        # Seeded: the same sample again, in a shuffled order, not the input's.
         self.assertEqual(got, pilot.shown_sample(self.ls(shown), hashes, 25, 8)[0])
+        self.assertNotEqual(got, [h for h in hashes if h in shown][:25])
 
     def test_too_few_shown_rows_give_a_short_sample_within_the_cap(self):
         hashes = ["%040x" % i for i in range(30)]
@@ -390,6 +398,14 @@ class ShownSample(unittest.TestCase):
         self.assertEqual((sorted(got), tries), (sorted(hashes[:3]), 30))
         got, tries = pilot.shown_sample(self.ls(set()), hashes, 25, 1, cap=10)
         self.assertEqual((got, tries), ([], 10))
+
+
+class FullSamples(unittest.TestCase):
+    def test_a_short_sample_is_a_stop(self):
+        pilot.full_samples(["a"] * 50, ["b"] * 25, ["c"] * 25)
+        for short in ((49, 25, 25), (50, 0, 25), (50, 25, 24), (0, 0, 0)):
+            with self.assertRaisesRegex(pilot.Stop, "too few rows"):
+                pilot.full_samples(*(["x"] * n for n in short))
 
 
 class AsUser(unittest.TestCase):

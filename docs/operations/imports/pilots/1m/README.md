@@ -253,6 +253,7 @@ The defaults are `--limit 1000000`, `--pause-at 400000` and `--load-secs 20`. Do
 - **The removal check** (`remove.check`):
   - `job1_only_left_in_store` 0 and `job1_sample_found_by_search` 0;
   - `job2_missing_from_store` 0;
+  - `job1_sample` 50 and `job2_sample` 50: a short sample is a stop (the driver checks it);
   - `job2_sample_found_by_search` equal to `job2_sample`;
   - `job1_membership_rows_left` 0;
   - `stored_after` equal to `expected_after`;
@@ -417,17 +418,20 @@ MB here is 10⁶ bytes, as in smoke.
 |---|---|---|---|
 | Import speed, end to end (IMP-4b, §0.6) | ≥ 2,000/s | **2,785.3/s** (359.0 s) | meets |
 | Size all in (owner §1.6) | ≈ 2,300 B/torrent | **895.7 B** | meets, but see "The data" |
-| SQLite file / torrent index / file index (arch. §3) | ≤ 1,000 / 500 / 800 B | 379.1 / 407.8 / 84.9 B | meets |
-| Keyword search p95 (owner §1.6, 10M on NVMe) | < 30 ms | 5.2 ms with 1 client, 13.5 ms with 4 | meets at 1M |
-| Filter-only browse p95 | < 50 ms | 3.6 / 11.3 ms | meets at 1M |
-| File-level query p95 | < 150 ms | 15.5 / 33.2 ms; first cold file search 98.0 ms | meets at 1M |
+| SQLite file / torrent index / file index (arch. §3, the RX-1 re-split) | ≤ 976 / 560 / 800 B | 379.1 / 407.8 / 84.9 B | meets |
+| Canonical store + torrent index (arch. §3) | ≤ 1,500 B | 786.9 B | meets |
+| Keyword search p95 (owner §1.6: 10M, NVMe) | < 30 ms | 5.2 ms with 1 client, 13.5 ms with 4 | under the line at 1M on SATA |
+| Filter-only browse p95 | < 50 ms | 3.6 / 11.3 ms | under the line at 1M on SATA |
+| File-level query p95 | < 150 ms | 15.5 / 33.2 ms; first cold file search 98.0 ms | under the line at 1M on SATA |
 | Steady RSS (owner §1.6) | < 1 GB at 10M | 620 MB idle after the drain (608 MB child, 141 MB anonymous) | not a 10M figure: a watch item |
 | Insights share of the UI's period (G-m5a) | ≤ 1 % | 0.008 % | meets |
 | Search p95 with Insights at 30× the UI's rate | ≤ +5 % | 25.0 → 25.0 ms (+0.0 %) | meets |
-| Removal by job provenance (§0.6) | exact, no collateral | exact (store-level) | meets; see the finding |
+| Removal by job provenance (§0.6) | exact, no collateral | exact by every store-level check; the search sample missed (46 of 50) | a harness gap, diagnosed below; the call is the runner's |
 | Relevance fixture (regression only) | NDCG@10 ≥ 0.9176 | 0.9186 (see "Relevance") | passes |
 
-**Not measured:** typeahead, facets, regex, and new torrent → searchable. Smoke didn't measure them either, and an offline import has no live ingest.
+**Not measured:**
+- typeahead, facets, regex, and new torrent → searchable. Smoke didn't measure them either, and an offline import has no live ingest.
+- **Source copies:** none was made. The importer reads PostgreSQL through its socket, so the source's only footprint is its restore space (below).
 
 ### Import speed
 
@@ -443,7 +447,7 @@ MB here is 10⁶ bytes, as in smoke.
 | **End to end** | **359.032 s, 2,785.3/s** |
 
 - **The write is about where smoke projected it:** 5,700/s from 100k. It's below the sandbox's 7,863/s after X-import-rate-1m, on a slower disk.
-- **The drain runs at about the sandbox's speed,** 7,597/s in X-import-rate-1m.
+- **The drain is also below the sandbox's speed,** at about three quarters of its 7,597/s (X-import-rate-1m), on the same 4 cores and the slower disk.
 - **Each phase alone runs at more than twice the line,** so the end-to-end margin (1.39×) comes from adding the two.
 - **The test VM's earlier 990/s** (X-import-rate-1m) predates that slice's fixes.
 
@@ -455,7 +459,7 @@ MB here is 10⁶ bytes, as in smoke.
 | Stored (new) | 998,980 |
 | Quarantined / unverified candidates / refused at the floor | 771 / 246 / 3 |
 | **No file list in Bitmagnet** (`no_info`, one per torrent; leg 1 + leg 2) | **851,101 (85.1 %)** |
-| Stored with a partial file list (`partial`) | 857,983 |
+| Stored marked partial (`FILES_PARTIAL`), the 851,101 with no file list included | 857,983 |
 | `over_threshold` (Bitmagnet kept no full list) | 7,177 |
 | Other findings: `missing_name`, `size_mismatch`, `file_malformed`, `files_incomplete` | 246, 221, 156, 51 |
 | Files dropped | 156 |
@@ -473,15 +477,15 @@ MB here is 10⁶ bytes, as in smoke.
 | SQLite tables | 299.9 | 543 | |
 | SQLite indexes | 34.4 | 36 | |
 | Provenance | 44.6 | 44 | |
-| **SQLite file** | **379.1** | 623 | ≤ 1,000 |
-| **Torrent index** (live segments) | **407.8** | 306¹ | ≤ 500 |
+| **SQLite file** | **379.1** | 623 | ≤ 976 |
+| **Torrent index** (live segments) | **407.8** | 306¹ | ≤ 560 |
 | **File index** (live segments) | **84.9** | 211¹ | ≤ 800 |
 | Hot columns | 24.0 | 0 | |
 | **All in** (data folder) | **895.7** | 1,141 | ≈ 2,300 |
 
 ¹ Smoke's index figures are its old on-disk measure (smoke README, footnote 1). R2's live and on-disk figures are equal: no stale segments and no other versions.
 
-- **The torrent index is the largest part,** at 407.8 B against its 500 B budget: 82 % of it, while the file index uses 11 % of its budget. Real names are longer and more varied than smoke's, so this is the part to watch at 10M.
+- **The torrent index is the largest part,** at 407.8 B against its 560 B budget (arch. §3, the RX-1 re-split): 73 % of it, while the file index uses 11 % of its budget. Real names are longer and more varied than smoke's, so this is the part to watch at 10M.
 - **Hot columns now hold data** (24 B a torrent, 24.0 MB), where smoke had none: Bitmagnet carries swarm counts.
 
 | Other sizes | R2 |
@@ -489,7 +493,7 @@ MB here is 10⁶ bytes, as in smoke.
 | Data folder after import (before the drain) / after the drain | 380.5 MB / 896.6 MB |
 | Backup before the stage (empty store) | 1.80 MB, 0.044 s |
 | **Backup after import** | **373.6 MB, 2.289 s** |
-| **Restore to searchable** (copy 0.107 s, reindex, start, drain) | **172.793 s**; peak RSS 539 MB |
+| **Restore to searchable** (copy 0.107 s, reindex, start, drain) | **172.793 s**; peak RSS 528 MB (total 539 MB, anonymous 258 MB) |
 | Have-filter | 2.50 MB (capacity 1,997,960; 998,947 entries) |
 | **Source restore space** (`pg_database_size`, whole database) | **36.7 GB for 12,403,806 torrents (2,961 B a torrent)** |
 
@@ -532,9 +536,10 @@ RSS is the `serve --child` process unless it says "total" (supervisor plus child
 | File clause | 15.5 ms (9.8) | 33.2 ms (18.5) | < 150 ms |
 | All | 12.7 ms, 179.2 q/s | 25.0 ms, 358.6 q/s | |
 
-- **The memory to watch is file-backed.** About 470 MB of the 608 MB idle child is file pages: SQLite's map and the index segments. Those grow with the index.
+- **The memory to watch is file-backed.** About 467 MB of the 608 MB idle child is file pages: SQLite's map, capped at 256 MiB, and the index segments. The segments are the part that grows with the index.
+- **Idle stays higher than the sandbox's:** 608 MB 15 s after the drain, against 339 MB 40 s after `complete` at 1M in X-import-drain-memory. Measure idle RSS longer after the drain at 10M.
 - **The drain peak matches the sandbox's 1M** (688 MB in X-import-drain-memory). Its anonymous part (236 MB) is flat with size there.
-- **Query load is the higher peak,** 888 MB total at 1M, near the 1 GB the owner set for 10M. It's the 10M stage's first check.
+- **Query load is the higher peak,** 888 MB total at 1M. The owner's line is steady-state RSS under 1 GB at 10M, not a peak, but this is the 10M stage's first check.
 - **Four clients share the 4 cores with the server,** so those latencies measure contention, as in smoke.
 
 ### Insights overhead
@@ -583,7 +588,7 @@ RSS is the `serve --child` process unless it says "total" (supervisor plus child
 ### For the 10M stage
 
 - **Memory:** query load peaked at 888 MB total at 1M. Measure idle, drain and load RSS at 10M against the 1 GB budget, and split them into anonymous and file-backed.
-- **The torrent index:** 407.8 B a torrent, 82 % of its budget, with real names. It's the part of the size most likely to grow.
+- **The torrent index:** 407.8 B a torrent, 73 % of its 560 B budget, with real names. It's the part of the size most likely to grow.
 - **The file-list mix:** 85 % of this slice had no file list. The size figure depends on it, so report the mix at every stage.
 - **Input #2:** settle how the pilot user may read it.
 - **The removal check:** the calibrated sample is in place.
