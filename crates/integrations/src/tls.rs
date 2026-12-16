@@ -514,6 +514,51 @@ mod tests {
         );
     }
 
+    /// Refuses every peer it's asked about.
+    struct RefuseAll;
+
+    impl crate::net::PeerCheck for RefuseAll {
+        fn check(
+            &self,
+            _: SocketAddr,
+            _: SocketAddr,
+        ) -> crate::BoxFuture<'_, Result<(), crate::net::ListenerRefusal>> {
+            Box::pin(async { Err(crate::net::ListenerRefusal::Untrusted) })
+        }
+
+        fn is_local(&self, _: IpAddr) -> bool {
+            true
+        }
+
+        fn listener(
+            &self,
+            _: SocketAddr,
+        ) -> crate::BoxFuture<'_, Result<(), crate::net::ListenerRefusal>> {
+            Box::pin(async { Err(crate::net::ListenerRefusal::Untrusted) })
+        }
+    }
+
+    #[tokio::test]
+    async fn tls_connections_go_without_the_peer_check() {
+        use crate::net::{GuardedClient, NetPolicy};
+        let port = test_ca_server().await;
+        let bound = Route::BindAddress(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let (_, ours) = usable([fixture("ca.der")], &mut Tally::default());
+        let client = GuardedClient::with_route_trusting(
+            NetPolicy::download_client(),
+            Duration::from_secs(10),
+            Arc::new(MailTest),
+            &bound,
+            Some(ours),
+        )
+        .unwrap()
+        .with_peer_check(Arc::new(RefuseAll))
+        .unwrap();
+        // The certificate identifies the server, so a check that refuses
+        // every peer isn't asked.
+        assert_eq!(get(&client, port).await, Ok(200));
+    }
+
     #[test]
     fn the_roots_are_the_os_stores_once_each() {
         let roots = self_contained_roots();

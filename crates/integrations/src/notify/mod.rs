@@ -203,6 +203,10 @@ impl From<NetError> for AttemptError {
                 AttemptError::fatal(DeliveryError::Failed("the endpoint's answer was too large"))
             }
             NetError::Timeout => AttemptError::transient(DeliveryError::Timeout),
+            // Worth retrying: the listener there is judged on each connection.
+            NetError::Listener(why) => {
+                AttemptError::transient(DeliveryError::Failed(why.message()))
+            }
             // `NotReady` can't happen here: a notification's policy never
             // allows loopback, so the guard refuses a loopback destination
             // as blocked, never as not ready.

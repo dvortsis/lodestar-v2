@@ -10016,8 +10016,12 @@ export interface components {
         SettingsTestFailure: {
             /**
              * @description `bad_credentials`, `banned`, `origin_refused`, `session_refused`,
-             *     `address_refused`, `unreachable`, `companion_not_ready`, `rejected`,
-             *     `timeout`, `blocked`, `invalid`, `protocol` or `unsupported`.
+             *     `address_refused`, `unreachable`, `companion_not_ready`,
+             *     `listener_untrusted`, `listener_unverified`, `rejected`, `timeout`,
+             *     `blocked`, `invalid`, `protocol` or `unsupported`.
+             *     `listener_untrusted`: another account on this computer listens on
+             *     the client's address; `listener_unverified`: which account does
+             *     can't be told. Nothing was sent to it either way.
              */
             code: string;
             /** @description A sentence for people; never the URL or a credential. */

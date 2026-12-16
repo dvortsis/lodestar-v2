@@ -2489,6 +2489,9 @@ async fn a_restart_with_no_back_off_is_checked_again_and_found_ready() {
     assert!(bindings.ready(port));
     let client = CompanionHttp::new()
         .unwrap()
+        .with_peer(std::sync::Arc::new(
+            lodestar_companions::loopback::peer_or_own,
+        ))
         .with_bindings(bindings.clone());
     let target = Target::Loopback(PortNumber::new(port).unwrap());
     let carrying = || {

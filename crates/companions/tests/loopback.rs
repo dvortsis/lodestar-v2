@@ -24,6 +24,10 @@ use tokio::net::TcpListener;
 struct Counting {
     addr: SocketAddr,
     accepted: Arc<AtomicUsize>,
+    /// The bytes it was sent, over every connection.
+    bytes: Arc<AtomicUsize>,
+    /// Connections it has finished with, every byte on them counted.
+    closed: Arc<AtomicUsize>,
 }
 
 impl Counting {
@@ -34,28 +38,49 @@ impl Counting {
     fn on(listener: TcpListener) -> Counting {
         let addr = listener.local_addr().unwrap();
         let accepted = Arc::new(AtomicUsize::new(0));
+        let bytes = Arc::new(AtomicUsize::new(0));
+        let closed = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&accepted);
+        let sent = Arc::clone(&bytes);
+        let done = Arc::clone(&closed);
         tokio::spawn(async move {
             while let Ok((mut sock, _)) = listener.accept().await {
                 count.fetch_add(1, Ordering::SeqCst);
+                let sent = Arc::clone(&sent);
+                let done = Arc::clone(&done);
                 tokio::spawn(async move {
                     let mut buf = vec![0u8; 8192];
                     let mut got = Vec::new();
+                    let mut whole = true;
                     while !got.windows(4).any(|w| w == b"\r\n\r\n") {
                         match sock.read(&mut buf).await {
-                            Ok(0) | Err(_) => return,
-                            Ok(n) => got.extend_from_slice(&buf[..n]),
+                            Ok(0) | Err(_) => {
+                                whole = false;
+                                break;
+                            }
+                            Ok(n) => {
+                                sent.fetch_add(n, Ordering::SeqCst);
+                                got.extend_from_slice(&buf[..n]);
+                            }
                         }
                     }
-                    let _ = sock
-                        .write_all(
-                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
-                        )
-                        .await;
+                    if whole {
+                        let _ = sock
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                            )
+                            .await;
+                    }
+                    done.fetch_add(1, Ordering::SeqCst);
                 });
             }
         });
-        Counting { addr, accepted }
+        Counting {
+            addr,
+            accepted,
+            bytes,
+            closed,
+        }
     }
 
     fn port(&self) -> u16 {
@@ -65,6 +90,41 @@ impl Counting {
     fn accepted(&self) -> usize {
         self.accepted.load(Ordering::SeqCst)
     }
+
+    fn bytes(&self) -> usize {
+        self.bytes.load(Ordering::SeqCst)
+    }
+
+    /// Waits until it has accepted `n` connections and finished with every
+    /// one, so the bytes counted are all that was sent on them; it fails
+    /// after 10 s.
+    async fn settled(&self, n: usize) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while self.accepted() != n || self.closed.load(Ordering::SeqCst) != n {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "accepted {} and finished {} of {n}",
+                self.accepted(),
+                self.closed.load(Ordering::SeqCst)
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
+/// A connection's server side, as the client is told: held by `account`.
+fn held_by(account: Option<Account>) -> lodestar_companions::loopback::PeerRead {
+    Arc::new(move |_, remote: SocketAddr| {
+        Some(Listening {
+            own: OWN,
+            holders: vec![Holder {
+                bound: remote.ip(),
+                account: account.clone(),
+                program: None,
+            }],
+            console: Some(CONSOLE),
+        })
+    })
 }
 
 const OWN: Account = Account::Uid(1000);
@@ -156,7 +216,12 @@ async fn a_request_that_carries_something_goes_only_to_a_trusted_listener() {
         ),
     ];
     for (holders, code) in refused {
-        let client = CompanionHttp::new().unwrap().with_listening(told(holders));
+        let client = CompanionHttp::new()
+            .unwrap()
+            .with_peer(std::sync::Arc::new(
+                lodestar_companions::loopback::peer_or_own,
+            ))
+            .with_listening(told(holders));
         for req in carrying(&target) {
             match client.send(req).await {
                 Err(AdapterError::Refused(c)) => assert_eq!(c, code),
@@ -165,7 +230,12 @@ async fn a_request_that_carries_something_goes_only_to_a_trusted_listener() {
         }
     }
     // Listeners that can't be read at all.
-    let client = CompanionHttp::new().unwrap().with_listening(|_| None);
+    let client = CompanionHttp::new()
+        .unwrap()
+        .with_peer(std::sync::Arc::new(
+            lodestar_companions::loopback::peer_or_own,
+        ))
+        .with_listening(|_| None);
     for req in carrying(&target) {
         assert!(matches!(
             client.send(req).await,
@@ -177,6 +247,9 @@ async fn a_request_that_carries_something_goes_only_to_a_trusted_listener() {
     for account in [OWN, Account::Uid(0)] {
         let client = CompanionHttp::new()
             .unwrap()
+            .with_peer(std::sync::Arc::new(
+                lodestar_companions::loopback::peer_or_own,
+            ))
             .with_listening(told(vec![holder("127.0.0.1", Some(account), None)]));
         for req in carrying(&target) {
             assert_eq!(client.send(req).await.unwrap().status(), 200);
@@ -193,6 +266,9 @@ async fn an_approved_listener_is_trusted_and_only_that_one() {
     let approved = Arc::new(Approved::new());
     let client = CompanionHttp::new()
         .unwrap()
+        .with_peer(std::sync::Arc::new(
+            lodestar_companions::loopback::peer_or_own,
+        ))
         .with_approved(Arc::clone(&approved))
         .with_listening(told(vec![holder("127.0.0.1", Some(OTHER), None)]));
     let send = || async {
@@ -220,6 +296,9 @@ async fn bare_probes_reach_any_listener() {
     let target = loopback(server.port());
     let client = CompanionHttp::new()
         .unwrap()
+        .with_peer(std::sync::Arc::new(
+            lodestar_companions::loopback::peer_or_own,
+        ))
         .with_listening(told(vec![holder("127.0.0.1", Some(OTHER), None)]));
     let got = client
         .send(ProbeRequest::new(&target, path(), limits()))
@@ -240,7 +319,12 @@ async fn an_entered_loopback_url_is_checked_the_same_way() {
         format!("http://LocalHost.:{port}"),
     ] {
         let target = Target::Entered(EnteredUrl::parse(&url).unwrap());
-        let client = CompanionHttp::new().unwrap().with_listening(other());
+        let client = CompanionHttp::new()
+            .unwrap()
+            .with_peer(std::sync::Arc::new(
+                lodestar_companions::loopback::peer_or_own,
+            ))
+            .with_listening(other());
         for req in carrying(&target) {
             assert!(
                 matches!(
@@ -255,6 +339,9 @@ async fn an_entered_loopback_url_is_checked_the_same_way() {
     let target = Target::Entered(EnteredUrl::parse(&format!("http://localhost:{port}")).unwrap());
     let client = CompanionHttp::new()
         .unwrap()
+        .with_peer(std::sync::Arc::new(
+            lodestar_companions::loopback::peer_or_own,
+        ))
         .with_listening(told(vec![holder("0.0.0.0", Some(OWN), None)]));
     for req in carrying(&target) {
         assert_eq!(client.send(req).await.unwrap().status(), 200);
@@ -270,6 +357,9 @@ async fn nobody_listening_is_unreachable_without_connecting() {
     let target = loopback(server.port());
     let client = CompanionHttp::new()
         .unwrap()
+        .with_peer(std::sync::Arc::new(
+            lodestar_companions::loopback::peer_or_own,
+        ))
         .with_listening(told(vec![holder("::1", Some(OWN), None)]));
     let got = client
         .send(ProbeRequest::new(&target, path(), limits()).post(b"x".to_vec()))
@@ -285,7 +375,9 @@ async fn nobody_listening_is_unreachable_without_connecting() {
 async fn a_listener_of_this_process_is_reached() {
     let server = Counting::start().await;
     let target = loopback(server.port());
-    let client = CompanionHttp::new().unwrap();
+    let client = CompanionHttp::new().unwrap().with_peer(std::sync::Arc::new(
+        lodestar_companions::loopback::peer_or_own,
+    ));
     for req in carrying(&target) {
         assert_eq!(client.send(req).await.unwrap().status(), 200);
     }
@@ -316,6 +408,9 @@ async fn a_port_found_on_ipv6_loopback_is_checked_there() {
     let target = loopback(port);
     let client = CompanionHttp::new()
         .unwrap()
+        .with_peer(std::sync::Arc::new(
+            lodestar_companions::loopback::peer_or_own,
+        ))
         .with_listening(told(vec![holder("::1", Some(OTHER), None)]));
     let got = client
         .send(ProbeRequest::new(&target, path(), limits()))
@@ -341,10 +436,15 @@ async fn a_port_found_on_ipv6_loopback_is_checked_there() {
 async fn entered_loopback_addresses_in_any_form_are_checked() {
     let server = Counting::start().await;
     let port = server.port();
-    let client = CompanionHttp::new().unwrap().with_listening(told(vec![
-        holder("0.0.0.0", Some(OTHER), None),
-        holder("::", Some(OTHER), None),
-    ]));
+    let client = CompanionHttp::new()
+        .unwrap()
+        .with_peer(std::sync::Arc::new(
+            lodestar_companions::loopback::peer_or_own,
+        ))
+        .with_listening(told(vec![
+            holder("0.0.0.0", Some(OTHER), None),
+            holder("::", Some(OTHER), None),
+        ]));
     for url in [
         format!("http://[::1]:{port}"),
         format!("http://[::ffff:127.0.0.1]:{port}"),
@@ -382,6 +482,9 @@ async fn the_verdict_names_the_listener_to_approve() {
     let target = loopback(8080);
     let other = CompanionHttp::new()
         .unwrap()
+        .with_peer(std::sync::Arc::new(
+            lodestar_companions::loopback::peer_or_own,
+        ))
         .with_listening(told(vec![holder("127.0.0.1", Some(OTHER), None)]));
     assert_eq!(
         other.listener_verdict(&target).await,
@@ -389,12 +492,20 @@ async fn the_verdict_names_the_listener_to_approve() {
     );
     let ours = CompanionHttp::new()
         .unwrap()
+        .with_peer(std::sync::Arc::new(
+            lodestar_companions::loopback::peer_or_own,
+        ))
         .with_listening(told(vec![holder("127.0.0.1", Some(OWN), None)]));
     assert_eq!(
         ours.listener_verdict(&target).await,
         Some((8080, Verdict::Trusted))
     );
-    let unread = CompanionHttp::new().unwrap().with_listening(|_| None);
+    let unread = CompanionHttp::new()
+        .unwrap()
+        .with_peer(std::sync::Arc::new(
+            lodestar_companions::loopback::peer_or_own,
+        ))
+        .with_listening(|_| None);
     assert_eq!(
         unread.listener_verdict(&target).await,
         Some((8080, Verdict::Unverified))
@@ -424,6 +535,9 @@ async fn a_program_approval_holds_for_that_run_alone() {
     let send = |pid, created, session, console: u32| {
         let client = CompanionHttp::new()
             .unwrap()
+            .with_peer(std::sync::Arc::new(
+                lodestar_companions::loopback::peer_or_own,
+            ))
             .with_approved(Arc::clone(&approved))
             .with_listening(move |_| {
                 Some(Listening {
@@ -460,4 +574,162 @@ async fn a_program_approval_holds_for_that_run_alone() {
         Err(AdapterError::Refused(LISTENER_UNVERIFIED))
     );
     assert_eq!(server.accepted(), 1);
+}
+
+#[tokio::test]
+async fn a_listener_under_another_account_gets_no_sign_in() {
+    let server = Counting::start().await;
+    let target = loopback(server.port());
+    // The port's listener reads as Lodestar's own; each connection's
+    // server side is judged once connected.
+    for (account, code) in [
+        (Some(OTHER), LISTENER_UNTRUSTED),
+        (None, LISTENER_UNVERIFIED),
+    ] {
+        let client = CompanionHttp::new()
+            .unwrap()
+            .with_listening(told(vec![holder("127.0.0.1", Some(OWN), None)]))
+            .with_peer(held_by(account));
+        for req in carrying(&target) {
+            assert!(
+                matches!(client.send(req).await, Err(AdapterError::Refused(c)) if c == code),
+                "{code}"
+            );
+        }
+    }
+    server.settled(8).await;
+    assert_eq!(server.bytes(), 0);
+}
+
+#[tokio::test]
+async fn each_new_connections_server_side_is_judged() {
+    let server = Counting::start().await;
+    let target = loopback(server.port());
+    let changed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = Arc::clone(&changed);
+    let read: lodestar_companions::loopback::PeerRead = Arc::new(move |_, remote: SocketAddr| {
+        let account = if flag.load(Ordering::SeqCst) {
+            OTHER
+        } else {
+            OWN
+        };
+        held_by(Some(account))(remote, remote)
+    });
+    let client = CompanionHttp::new()
+        .unwrap()
+        .with_listening(told(vec![holder("127.0.0.1", Some(OWN), None)]))
+        .with_peer(read);
+    let key = || {
+        ProbeRequest::new(&target, path(), limits()).header(
+            HeaderName::new("X-Api-Key").unwrap(),
+            HeaderValue::secret(Secret::new("k")).unwrap(),
+        )
+    };
+    assert_eq!(client.send(key()).await.unwrap().status(), 200);
+    server.settled(1).await;
+    let before = server.bytes();
+    assert!(before > 0);
+    // The server closed that connection; the next one's server side reads
+    // as another account's.
+    changed.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        client.send(key()).await,
+        Err(AdapterError::Refused(c)) if c == LISTENER_UNTRUSTED
+    ));
+    server.settled(2).await;
+    assert_eq!(server.bytes(), before);
+}
+
+#[tokio::test]
+async fn an_approved_listener_is_reached_after_connecting() {
+    let server = Counting::start().await;
+    let target = loopback(server.port());
+    let approved = Arc::new(Approved::new());
+    approved.set(server.port(), Listener::Account(OTHER));
+    let client = CompanionHttp::new()
+        .unwrap()
+        .with_approved(Arc::clone(&approved))
+        .with_listening(told(vec![holder("127.0.0.1", Some(OTHER), None)]))
+        .with_peer(held_by(Some(OTHER)));
+    for req in carrying(&target) {
+        assert_eq!(client.send(req).await.unwrap().status(), 200);
+    }
+    // Approved for another port, it isn't for this one.
+    approved.clear(server.port());
+    approved.set(server.port().wrapping_add(1), Listener::Account(OTHER));
+    let client = CompanionHttp::new()
+        .unwrap()
+        .with_approved(approved)
+        .with_listening(told(vec![holder("127.0.0.1", Some(OWN), None)]))
+        .with_peer(held_by(Some(OTHER)));
+    for req in carrying(&target) {
+        assert!(matches!(
+            client.send(req).await,
+            Err(AdapterError::Refused(c)) if c == LISTENER_UNTRUSTED
+        ));
+    }
+}
+
+#[tokio::test]
+async fn bare_probes_reach_a_listener_the_connection_check_refuses() {
+    let server = Counting::start().await;
+    let target = loopback(server.port());
+    let client = CompanionHttp::new()
+        .unwrap()
+        .with_listening(told(vec![holder("127.0.0.1", Some(OWN), None)]))
+        .with_peer(held_by(Some(OTHER)));
+    for _ in 0..2 {
+        let probe = ProbeRequest::new(&target, path(), limits());
+        assert_eq!(client.send(probe).await.unwrap().status(), 200);
+    }
+    // What carries something after them gets a connection of its own, and
+    // nothing is sent on it.
+    server.settled(2).await;
+    let before = server.bytes();
+    let req = ProbeRequest::new(&target, path(), limits()).post(b"password=x".to_vec());
+    assert!(matches!(
+        client.send(req).await,
+        Err(AdapterError::Refused(c)) if c == LISTENER_UNTRUSTED
+    ));
+    server.settled(3).await;
+    assert_eq!(server.bytes(), before);
+}
+
+#[tokio::test]
+async fn an_entered_host_address_is_checked_like_loopback() {
+    // This machine's one other address, as the client is told; nothing
+    // listens there, so every answer below comes from the check ahead.
+    let host = "10.255.255.1";
+    let target = Target::Entered(EnteredUrl::parse(&format!("http://{host}:8080")).unwrap());
+    let at = |holders| {
+        CompanionHttp::new()
+            .unwrap()
+            .with_host(move || vec![ip(host)])
+            .with_listening(told(holders))
+    };
+    let other = at(vec![holder("0.0.0.0", Some(OTHER), None)]);
+    for req in carrying(&target) {
+        assert!(matches!(
+            other.send(req).await,
+            Err(AdapterError::Refused(c)) if c == LISTENER_UNTRUSTED
+        ));
+    }
+    assert_eq!(
+        other.listener_verdict(&target).await,
+        Some((8080, Verdict::Untrusted(Some(Listener::Account(OTHER)))))
+    );
+    let unread = CompanionHttp::new()
+        .unwrap()
+        .with_host(move || vec![ip(host)])
+        .with_listening(|_| None);
+    assert_eq!(
+        unread.listener_verdict(&target).await,
+        Some((8080, Verdict::Unverified))
+    );
+    // Not one of this machine's addresses: no listener check applies.
+    let elsewhere = CompanionHttp::new()
+        .unwrap()
+        .with_host(Vec::new)
+        .with_listening(|_| None);
+    assert_eq!(elsewhere.listener_verdict(&target).await, None);
 }

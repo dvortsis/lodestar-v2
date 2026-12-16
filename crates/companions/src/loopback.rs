@@ -36,12 +36,27 @@
 //! program: its process id and creation time. A listener owned by Windows'
 //! System process (process id 4, HTTP.sys) can't be told.
 //!
+//! **After connecting** ([`peer`], [`PeerGuard`]): the same judgment is
+//! made of the socket on the server side of one connection, from its two
+//! ends, ahead of anything being sent on it. Its account comes from the same
+//! places: the connection's row in `/proc/net/tcp` on Linux; on Windows,
+//! its owning process from `netstat -ano`'s row for that pair, then that
+//! process's owner SID (or program) through one PowerShell call by
+//! process id, with none for a process of Lodestar's own.
+//!
+//! **This machine's own addresses** ([`is_local`]): loopback and every
+//! address on the host's interfaces. A request to one of them reaches a
+//! listener on this machine, so it's judged the same way.
+//!
 //! Every function here that reads the system blocks: call it from a
 //! blocking thread.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::{Mutex, PoisonError};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use lodestar_integrations::BoxFuture;
+use lodestar_integrations::net::{ListenerRefusal, PeerCheck};
 
 /// The account a process runs under.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -338,6 +353,192 @@ pub fn listening(port: u16) -> Option<Listening> {
     imp::listening(port)
 }
 
+/// Who holds the server side of the connection from `local` to `remote`,
+/// as one holder bound at `remote`'s address (no holder when no live
+/// socket there has that pair), or `None` when that can't be told. It
+/// blocks.
+pub fn peer(local: SocketAddr, remote: SocketAddr) -> Option<Listening> {
+    imp::peer(local, remote)
+}
+
+/// Every address on this machine's interfaces, loopback included; empty
+/// where they can't be read. It blocks briefly (one system call).
+pub fn host_addresses() -> Vec<IpAddr> {
+    imp::host_addresses()
+}
+
+/// Whether `ip` is this machine's own: loopback ([`is_loopback`]) or one of
+/// `host`, its interfaces' addresses ([`host_addresses`]). IPv4-mapped
+/// forms count as the IPv4 address.
+pub fn is_local(ip: IpAddr, host: &[IpAddr]) -> bool {
+    is_loopback(ip) || host.iter().any(|h| h.to_canonical() == ip.to_canonical())
+}
+
+/// Who holds a connection's server side, as [`peer`] reads it.
+pub type PeerRead = Arc<dyn Fn(SocketAddr, SocketAddr) -> Option<Listening> + Send + Sync>;
+
+/// The peer check for connections to this machine's own addresses
+/// ([`lodestar_integrations::net::PeerCheck`]): a connection whose peer is
+/// loopback, its own local address or one of the host's interface
+/// addresses goes ahead only when [`judge`] finds the socket on its server
+/// side trusted, with the listener approved for the peer's port
+/// ([`Approved`]). Another account is refused as untrusted; one that
+/// can't be told, or no live socket there, as unverified. Any other peer
+/// isn't its concern.
+#[derive(Clone)]
+pub struct PeerGuard {
+    approved: Arc<Approved>,
+    read: PeerRead,
+    /// Who listens on a port, for a proxy judged ahead of connecting.
+    listening: Arc<dyn Fn(u16) -> Option<Listening> + Send + Sync>,
+    host: Arc<dyn Fn() -> Vec<IpAddr> + Send + Sync>,
+}
+
+impl std::fmt::Debug for PeerGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PeerGuard").finish_non_exhaustive()
+    }
+}
+
+impl PeerGuard {
+    /// Reading the system ([`peer`], [`host_addresses`]) and the approvals
+    /// in `approved`.
+    pub fn new(approved: Arc<Approved>) -> PeerGuard {
+        PeerGuard {
+            approved,
+            read: Arc::new(peer),
+            listening: Arc::new(listening),
+            host: Arc::new(host_addresses),
+        }
+    }
+
+    /// The same, reading approvals from `approved`.
+    pub fn with_approved(mut self, approved: Arc<Approved>) -> PeerGuard {
+        self.approved = approved;
+        self
+    }
+
+    /// This machine's own interface addresses, as this guard reads them.
+    pub fn host(&self) -> Vec<IpAddr> {
+        (self.host)()
+    }
+
+    /// The same, reading a connection's server side from `read`.
+    pub fn with_read(mut self, read: PeerRead) -> PeerGuard {
+        self.read = read;
+        self
+    }
+
+    /// The same, reading who listens on a port from `listening`.
+    pub fn with_listening(
+        mut self,
+        listening: impl Fn(u16) -> Option<Listening> + Send + Sync + 'static,
+    ) -> PeerGuard {
+        self.listening = Arc::new(listening);
+        self
+    }
+
+    /// The verdict for the listener at `addr` ahead of connecting to it:
+    /// `None` when it isn't on this machine.
+    pub async fn listener_verdict(&self, addr: SocketAddr) -> Option<Verdict> {
+        let host_read = Arc::clone(&self.host);
+        let host = tokio::task::spawn_blocking(move || host_read())
+            .await
+            .unwrap_or_default();
+        if !is_local(addr.ip(), &host) {
+            return None;
+        }
+        let read = Arc::clone(&self.listening);
+        let port = addr.port();
+        let seen = tokio::task::spawn_blocking(move || read(port))
+            .await
+            .ok()
+            .flatten();
+        let approved = self.approved.get(port);
+        Some(judge(seen.as_ref(), addr.ip(), approved.as_ref()))
+    }
+
+    /// The same, reading the host's interface addresses from `host`.
+    pub fn with_host(
+        mut self,
+        host: impl Fn() -> Vec<IpAddr> + Send + Sync + 'static,
+    ) -> PeerGuard {
+        self.host = Arc::new(host);
+        self
+    }
+
+    /// The verdict for the connection from `local` to `remote`: `None` when
+    /// the peer isn't on this machine.
+    pub async fn verdict(&self, local: SocketAddr, remote: SocketAddr) -> Option<Verdict> {
+        let host_read = Arc::clone(&self.host);
+        let host = tokio::task::spawn_blocking(move || host_read())
+            .await
+            .unwrap_or_default();
+        let here =
+            is_local(remote.ip(), &host) || remote.ip().to_canonical() == local.ip().to_canonical();
+        if !here {
+            return None;
+        }
+        let read = Arc::clone(&self.read);
+        let seen = tokio::task::spawn_blocking(move || read(local, remote))
+            .await
+            .ok()
+            .flatten();
+        let approved = self.approved.get(remote.port());
+        Some(judge(seen.as_ref(), remote.ip(), approved.as_ref()))
+    }
+}
+
+impl PeerCheck for PeerGuard {
+    fn check(
+        &self,
+        local: SocketAddr,
+        remote: SocketAddr,
+    ) -> BoxFuture<'_, Result<(), ListenerRefusal>> {
+        Box::pin(async move {
+            match self.verdict(local, remote).await {
+                None | Some(Verdict::Trusted) => Ok(()),
+                Some(Verdict::Untrusted(_)) => Err(ListenerRefusal::Untrusted),
+                Some(Verdict::Nobody | Verdict::Unverified) => Err(ListenerRefusal::Unverified),
+            }
+        })
+    }
+
+    fn is_local(&self, ip: IpAddr) -> bool {
+        is_local(ip, &(self.host)())
+    }
+
+    fn listener(&self, addr: SocketAddr) -> BoxFuture<'_, Result<(), ListenerRefusal>> {
+        Box::pin(async move {
+            match self.listener_verdict(addr).await {
+                None | Some(Verdict::Trusted | Verdict::Nobody) => Ok(()),
+                Some(Verdict::Untrusted(_)) => Err(ListenerRefusal::Untrusted),
+                Some(Verdict::Unverified) => Err(ListenerRefusal::Unverified),
+            }
+        })
+    }
+}
+
+/// For tests: [`peer`] where the system can tell; elsewhere (macOS), the
+/// server side taken as this process's own, as [`listening_or_own`] does.
+#[cfg(any(test, feature = "testing"))]
+pub fn peer_or_own(local: SocketAddr, remote: SocketAddr) -> Option<Listening> {
+    #[cfg(any(target_os = "linux", windows))]
+    {
+        peer(local, remote)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let _ = local;
+        let mut seen = listening_or_own(remote.port())?;
+        seen.holders.truncate(1);
+        for h in &mut seen.holders {
+            h.bound = remote.ip();
+        }
+        Some(seen)
+    }
+}
+
 /// For tests: [`listening`] where the system can tell; elsewhere (macOS,
 /// where no companion runs natively), every listener taken as this
 /// process's own, so tests whose servers run in this process can reach
@@ -434,6 +635,7 @@ fn text_ok(s: &str) -> bool {
 mod imp {
     use std::fs;
     use std::io::ErrorKind;
+    use std::net::{IpAddr, SocketAddr};
     use std::path::Path;
 
     use super::{Account, Holder, Listening};
@@ -467,6 +669,77 @@ mod imp {
             holders,
             console: None,
         })
+    }
+
+    pub(super) fn peer(local: SocketAddr, remote: SocketAddr) -> Option<Listening> {
+        let own = Account::Uid(rustix::process::geteuid().as_raw());
+        peer_in(Path::new("/proc"), local, remote, own)
+    }
+
+    /// The same against another `/proc` (tests).
+    pub(super) fn peer_in(
+        proc: &Path,
+        local: SocketAddr,
+        remote: SocketAddr,
+        own: Account,
+    ) -> Option<Listening> {
+        let mut rows = Vec::new();
+        let mut listeners = Vec::new();
+        for (file, v6) in [("net/tcp", false), ("net/tcp6", true)] {
+            match fs::read_to_string(proc.join(file)) {
+                Ok(text) => {
+                    rows.extend(crate::supervise::listener::connection_in_table(
+                        &text, v6, remote, local,
+                    )?);
+                    listeners.extend(crate::supervise::listener::bound_in_table(
+                        &text,
+                        v6,
+                        remote.port(),
+                    )?);
+                }
+                Err(e) if v6 && e.kind() == ErrorKind::NotFound => {}
+                Err(_) => return None,
+            }
+        }
+        let mut uids = Vec::new();
+        for (uid, inode) in rows {
+            if inode != 0 {
+                uids.push(uid);
+                continue;
+            }
+            // Not accepted yet: no process holds the socket, and its uid
+            // column doesn't name one. It's the listener's that takes the
+            // address; with none there, it can't be told.
+            let taking: Vec<u32> = listeners
+                .iter()
+                .filter(|(bound, _)| super::takes(*bound, remote.ip()))
+                .map(|(_, uid)| *uid)
+                .collect();
+            if taking.is_empty() {
+                return None;
+            }
+            uids.extend(taking);
+        }
+        uids.sort_unstable();
+        uids.dedup();
+        Some(Listening {
+            own,
+            holders: uids
+                .into_iter()
+                .map(|uid| Holder {
+                    bound: remote.ip(),
+                    account: Some(Account::Uid(uid)),
+                    program: None,
+                })
+                .collect(),
+            console: None,
+        })
+    }
+
+    pub(super) fn host_addresses() -> Vec<IpAddr> {
+        if_addrs::get_if_addrs()
+            .map(|all| all.into_iter().map(|i| i.ip()).collect())
+            .unwrap_or_default()
     }
 
     pub(super) fn account_name(account: &Account) -> Option<String> {
@@ -528,12 +801,85 @@ mod imp {
                     .all(|h| h.account.as_ref() == Some(&got.own))
             );
         }
+
+        #[test]
+        fn a_connections_server_side_is_read_with_its_uid() {
+            let dir = tempfile::tempdir().unwrap();
+            let net = dir.path().join("net");
+            fs::create_dir(&net).unwrap();
+            let header = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+            // 127.0.0.1:8080 from 127.0.0.1:50000 (0xC350), under uid 1001.
+            let row = "  0: 0100007F:1F90 0100007F:C350 01 00000000:00000000 00:00000000 00000000  1001        0 4242 1 0 100 0 0 10 0\n";
+            fs::write(net.join("tcp"), format!("{header}{row}")).unwrap();
+            let server: SocketAddr = "127.0.0.1:8080".parse().unwrap();
+            let client: SocketAddr = "127.0.0.1:50000".parse().unwrap();
+            let got = peer_in(dir.path(), client, server, Account::Uid(7)).unwrap();
+            assert_eq!(
+                got.holders,
+                vec![Holder {
+                    bound: server.ip(),
+                    account: Some(Account::Uid(1001)),
+                    program: None,
+                }]
+            );
+            // Another pair has no holder.
+            let other: SocketAddr = "127.0.0.1:50001".parse().unwrap();
+            let none = peer_in(dir.path(), other, server, Account::Uid(7)).unwrap();
+            assert!(none.holders.is_empty());
+            // Two owners on one pair: both are held to account.
+            let twin = row.replace("1001", "1002");
+            fs::write(net.join("tcp"), format!("{header}{row}{twin}")).unwrap();
+            let both = peer_in(dir.path(), client, server, Account::Uid(7)).unwrap();
+            assert_eq!(both.holders.len(), 2);
+            // Not accepted yet (inode 0): its uid column, here 0, isn't an
+            // owner; the listener that takes the address is.
+            let waiting = "  0: 0100007F:1F90 0100007F:C350 01 00000000:00000000 00:00000000 00000000     0        0 0 1 0 100 0 0 10 0\n";
+            let listener = "  1: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1001        0 5151 1 0 100 0 0 10 0\n";
+            fs::write(net.join("tcp"), format!("{header}{waiting}{listener}")).unwrap();
+            let got = peer_in(dir.path(), client, server, Account::Uid(7)).unwrap();
+            assert_eq!(
+                got.holders
+                    .iter()
+                    .map(|h| h.account.clone())
+                    .collect::<Vec<_>>(),
+                vec![Some(Account::Uid(1001))]
+            );
+            assert_eq!(
+                super::super::judge(Some(&got), server.ip(), None),
+                super::super::Verdict::Untrusted(Some(super::super::Listener::Account(
+                    Account::Uid(1001)
+                )))
+            );
+            // With no listener there to name, it can't be told.
+            fs::write(net.join("tcp"), format!("{header}{waiting}")).unwrap();
+            assert_eq!(peer_in(dir.path(), client, server, Account::Uid(7)), None);
+            // A tcp6 that can't be read for another reason can't be told.
+            fs::write(net.join("tcp"), format!("{header}{row}")).unwrap();
+            fs::create_dir(net.join("tcp6")).unwrap();
+            assert_eq!(peer_in(dir.path(), client, server, Account::Uid(7)), None);
+        }
+
+        #[test]
+        fn a_connection_to_this_process_is_trusted() {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let server = l.local_addr().unwrap();
+            let c = std::net::TcpStream::connect(server).unwrap();
+            let got = super::peer(c.local_addr().unwrap(), server).unwrap();
+            assert_eq!(got.holders.len(), 1);
+            assert_eq!(
+                super::super::judge(Some(&got), server.ip(), None),
+                super::super::Verdict::Trusted
+            );
+            // Its own addresses include loopback.
+            assert!(super::host_addresses().iter().any(|a| a.is_loopback()));
+        }
     }
 }
 
 #[cfg(windows)]
 mod imp {
     use std::io::Read;
+    use std::net::{IpAddr, SocketAddr};
     use std::os::windows::process::CommandExt;
     use std::path::Path;
     use std::process::{Command, Stdio};
@@ -549,6 +895,81 @@ mod imp {
 
     pub(super) fn listening(port: u16) -> Option<Listening> {
         ours_alone(port).or_else(|| read(port))
+    }
+
+    /// The server side of the connection from `local` to `remote`: its
+    /// owning process from `netstat`'s row for that pair, under this
+    /// process's account when it's this process, and otherwise read by
+    /// process id through one PowerShell call.
+    pub(super) fn peer(local: SocketAddr, remote: SocketAddr) -> Option<Listening> {
+        let out = netstat()?;
+        let mut pids = super::netstat_connection(&out, remote, local)?;
+        pids.sort_unstable();
+        pids.dedup();
+        let pid = match pids.as_slice() {
+            [] => {
+                return Some(Listening {
+                    own: own_sid()?,
+                    holders: Vec::new(),
+                    console: None,
+                });
+            }
+            [pid] => *pid,
+            _ => return None,
+        };
+        if pid == std::process::id() {
+            let own = own_sid()?;
+            return Some(Listening {
+                holders: vec![Holder {
+                    bound: remote.ip(),
+                    account: Some(own.clone()),
+                    program: None,
+                }],
+                own,
+                console: None,
+            });
+        }
+        read_pid(pid, remote.ip())
+    }
+
+    /// One process's account (or program) as a holder bound at `at`,
+    /// through one PowerShell call, in [`read`]'s line format. A process
+    /// that can't be found has neither, so it can't be told.
+    fn read_pid(pid: u32, at: IpAddr) -> Option<Listening> {
+        // `at` is a parsed address and `pid` a number: neither can break
+        // out of the quotes.
+        let script = format!(
+            "'self ' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; \
+             $t = [string][char]9; $s = ''; $p = ''; $k = ''; $n = ''; $w = $null; \
+             try {{ $w = Get-CimInstance Win32_Process -Filter 'ProcessId={pid}' \
+             -ErrorAction Stop }} catch {{ $w = $null }}; \
+             if ($w) {{ try {{ $s = [string]($w | Invoke-CimMethod -MethodName GetOwnerSid \
+             -ErrorAction Stop).Sid }} catch {{ $s = '' }}; \
+             if (-not $s) {{ $p = [string]$w.ExecutablePath; \
+             $n = [string]$w.SessionId; \
+             try {{ $k = [string]$w.CreationDate.ToUniversalTime().Ticks }} catch {{ $k = '' }} }} }}; \
+             '{at}' + $t + '{pid}' + $t + $s + $t + $k + $t + $n + $t + $p; \
+             $qw = $env:SystemRoot + '\\System32\\qwinsta.exe'; \
+             if (Test-Path -LiteralPath $qw) {{ try {{ & $qw console 2>$null | \
+             ForEach-Object {{ 'q' + $t + [string]$_ }} }} catch {{ }} }}; 'end'"
+        );
+        let out = crate::supervise::pidfile::windows::powershell(&script)?;
+        let mut seen = super::parse_windows(&out)?;
+        if seen.holders.len() != 1 {
+            return None;
+        }
+        for h in &mut seen.holders {
+            if let Some(p) = h.program.take() {
+                h.program = resolves_to_itself(&p.path).then_some(p);
+            }
+        }
+        Some(seen)
+    }
+
+    pub(super) fn host_addresses() -> Vec<IpAddr> {
+        if_addrs::get_if_addrs()
+            .map(|all| all.into_iter().map(|i| i.ip()).collect())
+            .unwrap_or_default()
     }
 
     /// The listeners on `port`, when `netstat` shows every one of them in
@@ -730,6 +1151,20 @@ mod imp {
         }
 
         #[test]
+        fn a_connection_to_this_process_is_trusted() {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let server = l.local_addr().unwrap();
+            let c = std::net::TcpStream::connect(server).unwrap();
+            let got = super::peer(c.local_addr().unwrap(), server).unwrap();
+            assert_eq!(got.holders.len(), 1);
+            assert_eq!(
+                super::super::judge(Some(&got), server.ip(), None),
+                super::super::Verdict::Trusted
+            );
+            assert!(super::host_addresses().iter().any(|a| a.is_loopback()));
+        }
+
+        #[test]
         fn this_programs_own_path_resolves_to_itself_but_isnt_under_program_files() {
             let exe = std::env::current_exe().unwrap();
             let c = std::fs::canonicalize(&exe).unwrap();
@@ -743,10 +1178,20 @@ mod imp {
 
 #[cfg(not(any(target_os = "linux", windows)))]
 mod imp {
+    use std::net::{IpAddr, SocketAddr};
+
     use super::{Account, Listening};
 
     pub(super) fn listening(_port: u16) -> Option<Listening> {
         None
+    }
+
+    pub(super) fn peer(_local: SocketAddr, _remote: SocketAddr) -> Option<Listening> {
+        None
+    }
+
+    pub(super) fn host_addresses() -> Vec<IpAddr> {
+        Vec::new()
     }
 
     pub(super) fn account_name(_account: &Account) -> Option<String> {
@@ -866,6 +1311,35 @@ fn netstat_listeners(out: &str, port: u16) -> Option<Vec<(IpAddr, u32)>> {
             continue;
         }
         found.push((local.ip(), pid));
+    }
+    Some(found)
+}
+
+/// The process ids on the server side of the connection from `client` to
+/// `server` in `netstat -ano`'s output: TCP rows whose local address is
+/// `server` and foreign address `client` (IPv4-mapped forms counting as
+/// the IPv4 address). The state column, in the system's language, isn't
+/// read. `None` when a TCP row can't be read.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn netstat_connection(out: &str, server: SocketAddr, client: SocketAddr) -> Option<Vec<u32>> {
+    let same = |a: SocketAddr, b: SocketAddr| {
+        a.port() == b.port() && a.ip().to_canonical() == b.ip().to_canonical()
+    };
+    let mut found = Vec::new();
+    for line in out.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.first() != Some(&"TCP") {
+            continue;
+        }
+        if f.len() < 4 {
+            return None;
+        }
+        let local: SocketAddr = f[1].parse().ok()?;
+        let foreign: SocketAddr = f[2].parse().ok()?;
+        let pid: u32 = f[f.len() - 1].parse().ok()?;
+        if same(local, server) && same(foreign, client) {
+            found.push(pid);
+        }
     }
     Some(found)
 }
@@ -1275,6 +1749,190 @@ mod tests {
         ] {
             assert_eq!(netstat_listeners(bad, 8080), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn netstat_rows_name_the_peers_process() {
+        let out = "\r\nActive Connections\r\n\r\n  Proto  Local Address          Foreign Address        State           PID\r\n\
+  TCP    127.0.0.1:8080         0.0.0.0:0              LISTENING       40\r\n\
+  TCP    127.0.0.1:8080         127.0.0.1:50123        ESTABLISHED     40\r\n\
+  TCP    127.0.0.1:50123        127.0.0.1:8080         ESTABLISHED     41\r\n\
+  TCP    127.0.0.1:8080         127.0.0.1:50124        HERGESTELLT     45\r\n\
+  TCP    [::ffff:127.0.0.1]:8081  [::ffff:127.0.0.1]:50125  ESTABLISHED  46\r\n\
+  TCP    [::1]:8082             [::1]:50126            ESTABLISHED     47\r\n\
+  UDP    127.0.0.1:8080         *:*                                    44\r\n";
+        let sa = |s: &str| s.parse::<SocketAddr>().unwrap();
+        let conn = |server: &str, client: &str| netstat_connection(out, sa(server), sa(client));
+        assert_eq!(conn("127.0.0.1:8080", "127.0.0.1:50123"), Some(vec![40]));
+        assert_eq!(conn("127.0.0.1:8080", "127.0.0.1:50124"), Some(vec![45]));
+        // The client's own end isn't the server's.
+        assert_eq!(conn("127.0.0.1:50123", "127.0.0.1:8080"), Some(vec![41]));
+        // A mapped row is the IPv4 pair, and the other way round.
+        assert_eq!(conn("127.0.0.1:8081", "127.0.0.1:50125"), Some(vec![46]));
+        assert_eq!(conn("[::1]:8082", "[::1]:50126"), Some(vec![47]));
+        assert_eq!(conn("127.0.0.1:8080", "127.0.0.1:59999"), Some(vec![]));
+        for bad in [
+            "  TCP    127.0.0.1:8080\r\n",
+            "  TCP    127.0.0.1:8080   localhost:50123   ESTABLISHED   40\r\n",
+            "  TCP    127.0.0.1:8080   127.0.0.1:50123   ESTABLISHED   x\r\n",
+        ] {
+            assert_eq!(
+                netstat_connection(bad, sa("127.0.0.1:8080"), sa("127.0.0.1:50123")),
+                None,
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn host_addresses_count_as_local() {
+        let host = [ip("192.168.1.5"), ip("2001:db8::5"), ip("fe80::1")];
+        for a in [
+            "192.168.1.5",
+            "::ffff:192.168.1.5",
+            "2001:db8::5",
+            "fe80::1",
+            "127.0.0.2",
+            "::1",
+            "::ffff:127.0.0.1",
+        ] {
+            assert!(is_local(ip(a), &host), "{a}");
+        }
+        for a in ["192.168.1.6", "10.0.0.1", "2001:db8::6", "8.8.8.8"] {
+            assert!(!is_local(ip(a), &host), "{a}");
+        }
+    }
+
+    /// A guard reading fixed answers: every peer held by `account`, on a
+    /// host whose one other address is 192.168.1.5.
+    fn guard(approved: Arc<Approved>, account: Option<Account>) -> PeerGuard {
+        PeerGuard::new(approved)
+            .with_host(|| vec![ip("192.168.1.5"), ip("127.0.0.1")])
+            .with_read(Arc::new(move |_, remote: SocketAddr| {
+                Some(Listening {
+                    own: Account::Uid(7),
+                    holders: vec![Holder {
+                        bound: remote.ip(),
+                        account: account.clone(),
+                        program: None,
+                    }],
+                    console: None,
+                })
+            }))
+    }
+
+    #[tokio::test]
+    async fn the_guard_judges_peers_on_this_machine_alone() {
+        let sa = |s: &str| s.parse::<SocketAddr>().unwrap();
+        let approved = Arc::new(Approved::new());
+        let from = sa("127.0.0.1:50000");
+        let mine = guard(approved.clone(), Some(Account::Uid(7)));
+        let root = guard(approved.clone(), Some(Account::Uid(0)));
+        let other = guard(approved.clone(), Some(Account::Uid(1001)));
+        let untold = guard(approved.clone(), None);
+        for to in ["127.0.0.1:8080", "[::1]:8080", "192.168.1.5:8080"] {
+            assert_eq!(mine.check(from, sa(to)).await, Ok(()), "{to}");
+            assert_eq!(root.check(from, sa(to)).await, Ok(()), "{to}");
+            assert_eq!(
+                other.check(from, sa(to)).await,
+                Err(ListenerRefusal::Untrusted),
+                "{to}"
+            );
+            assert_eq!(
+                untold.check(from, sa(to)).await,
+                Err(ListenerRefusal::Unverified),
+                "{to}"
+            );
+        }
+        // A peer at the connection's own local address is on this machine.
+        let lan = sa("10.1.2.3:50000");
+        assert_eq!(
+            other.check(lan, sa("10.1.2.3:8080")).await,
+            Err(ListenerRefusal::Untrusted)
+        );
+        // Elsewhere: not its concern, nothing read.
+        assert_eq!(other.check(lan, sa("10.1.2.4:8080")).await, Ok(()));
+        assert_eq!(untold.check(from, sa("8.8.8.8:80")).await, Ok(()));
+        // The approved listener for that port, and only that port.
+        approved.set(8080, Listener::Account(Account::Uid(1001)));
+        assert_eq!(other.check(from, sa("127.0.0.1:8080")).await, Ok(()));
+        assert_eq!(
+            other.check(from, sa("127.0.0.1:8081")).await,
+            Err(ListenerRefusal::Untrusted)
+        );
+        approved.set(8080, Listener::Account(Account::Uid(1002)));
+        assert_eq!(
+            other.check(from, sa("127.0.0.1:8080")).await,
+            Err(ListenerRefusal::Untrusted)
+        );
+        // Nothing live there, or a read that fails: can't be told.
+        let empty = PeerGuard::new(approved.clone())
+            .with_host(Vec::new)
+            .with_read(Arc::new(|_, _| {
+                Some(Listening {
+                    own: Account::Uid(7),
+                    holders: Vec::new(),
+                    console: None,
+                })
+            }));
+        assert_eq!(
+            empty.check(from, sa("127.0.0.1:8080")).await,
+            Err(ListenerRefusal::Unverified)
+        );
+        let failed = PeerGuard::new(approved)
+            .with_host(Vec::new)
+            .with_read(Arc::new(|_, _| None));
+        assert_eq!(
+            failed.check(from, sa("127.0.0.1:8080")).await,
+            Err(ListenerRefusal::Unverified)
+        );
+        assert!(failed.is_local(ip("127.0.0.1")) && !failed.is_local(ip("192.168.1.5")));
+        assert!(mine.is_local(ip("192.168.1.5")));
+        // A proxy's listener, judged ahead of connecting to it.
+        let proxy = |account: Option<Account>, any: bool| {
+            PeerGuard::new(Arc::new(Approved::new()))
+                .with_host(|| vec![ip("192.168.1.5")])
+                .with_listening(move |_| {
+                    Some(Listening {
+                        own: Account::Uid(7),
+                        holders: any
+                            .then(|| Holder {
+                                bound: ip("0.0.0.0"),
+                                account: account.clone(),
+                                program: None,
+                            })
+                            .into_iter()
+                            .collect(),
+                        console: None,
+                    })
+                })
+        };
+        let at = sa("127.0.0.1:1080");
+        assert_eq!(
+            proxy(Some(Account::Uid(7)), true).listener(at).await,
+            Ok(())
+        );
+        assert_eq!(
+            proxy(Some(Account::Uid(1001)), true).listener(at).await,
+            Err(ListenerRefusal::Untrusted)
+        );
+        assert_eq!(
+            proxy(Some(Account::Uid(1001)), true)
+                .listener(sa("192.168.1.5:1080"))
+                .await,
+            Err(ListenerRefusal::Untrusted)
+        );
+        assert_eq!(
+            proxy(None, true).listener(at).await,
+            Err(ListenerRefusal::Unverified)
+        );
+        // Nothing listening there: the connection will fail on its own.
+        assert_eq!(proxy(None, false).listener(at).await, Ok(()));
+        // Not on this machine: not its concern.
+        assert_eq!(
+            proxy(None, true).listener(sa("10.1.2.4:1080")).await,
+            Ok(())
+        );
     }
 
     /// `qwinsta` missing, failing or printing nothing: no console session

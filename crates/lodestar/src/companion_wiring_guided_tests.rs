@@ -361,9 +361,19 @@ fn listening_or_own(port: u16) -> Option<Listening> {
 /// The companions' client, as serve builds it, taking a listener in this
 /// process for its own where the system can't tell.
 fn http() -> CompanionHttp {
-    CompanionHttp::new()
-        .unwrap()
-        .with_listening(listening_or_own)
+    own_peers(
+        CompanionHttp::new()
+            .unwrap()
+            .with_listening(listening_or_own),
+    )
+}
+
+/// `http` reading a connection's server side as the system tells it where
+/// it can (Linux, Windows), and elsewhere taking it as this process's own.
+fn own_peers(http: CompanionHttp) -> CompanionHttp {
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let http = http.with_peer(Arc::new(crate::companions::own_peer));
+    http
 }
 
 fn fixture() -> Fixture {
@@ -1401,7 +1411,7 @@ fn fixture_listening(holder: impl Fn() -> Holder + Send + Sync + 'static) -> Fix
                 console: Some(1),
             })
         });
-    fixture_sharing(Arc::new(http), approved)
+    fixture_sharing(Arc::new(own_peers(http)), approved)
 }
 
 /// A program path counts only where qBittorrent is installed under Program

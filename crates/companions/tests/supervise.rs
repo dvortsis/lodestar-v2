@@ -953,6 +953,9 @@ async fn credentialed_requests_follow_the_run_found_ready() {
     bindings.attach(port, rx.clone());
     let client = CompanionHttp::new()
         .unwrap_or_else(|e| panic!("{e:?}"))
+        .with_peer(std::sync::Arc::new(
+            lodestar_companions::loopback::peer_or_own,
+        ))
         .with_bindings(bindings.clone());
     let target = Target::Loopback(PortNumber::new(port).unwrap_or_else(|e| panic!("{e:?}")));
     let limits =
@@ -1071,6 +1074,9 @@ async fn credentialed_requests_stay_held_where_the_listener_cant_be_told() {
     bindings.attach(port, rx.clone());
     let client = CompanionHttp::new()
         .unwrap_or_else(|e| panic!("{e:?}"))
+        .with_peer(std::sync::Arc::new(
+            lodestar_companions::loopback::peer_or_own,
+        ))
         .with_bindings(bindings.clone());
     let target = Target::Loopback(PortNumber::new(port).unwrap_or_else(|e| panic!("{e:?}")));
     let limits =

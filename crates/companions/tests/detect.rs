@@ -274,6 +274,9 @@ fn id(s: &str) -> CompanionId {
 fn http() -> CompanionHttp {
     CompanionHttp::new()
         .unwrap()
+        .with_peer(std::sync::Arc::new(
+            lodestar_companions::loopback::peer_or_own,
+        ))
         .with_listening(lodestar_companions::loopback::listening_or_own)
 }
 
@@ -945,7 +948,10 @@ async fn entered_link_local_and_metadata_are_refused_before_connecting() {
         ("mixed.lan", "127.0.0.1".parse().unwrap()),
         ("mixed.lan", "fe80::1".parse().unwrap()),
     ])))
-    .unwrap();
+    .unwrap()
+    .with_peer(std::sync::Arc::new(
+        lodestar_companions::loopback::peer_or_own,
+    ));
     let mixed = format!("http://mixed.lan:{}", live.addr.port());
     for url in [
         "http://169.254.169.254/",
@@ -991,6 +997,9 @@ async fn entered_requests_follow_the_local_only_rule() {
         ("odd.lan", "169.254.169.254".parse().unwrap()),
     ])))
     .unwrap()
+    .with_peer(std::sync::Arc::new(
+        lodestar_companions::loopback::peer_or_own,
+    ))
     .with_listening(lodestar_companions::loopback::listening_or_own);
     let send = |url: String| {
         let target = Target::Entered(EnteredUrl::parse(&url).unwrap());
@@ -1036,6 +1045,52 @@ async fn entered_requests_follow_the_local_only_rule() {
 }
 
 #[tokio::test]
+async fn a_name_for_a_host_address_carries_nothing() {
+    let live = Server::start(|_| reply(200, b"v5.0.3")).await;
+    // This machine's one other address is 10.255.255.1, as the client is
+    // told; `box.lan` names it, and `mixed.lan` names it and another.
+    let http = CompanionHttp::with_resolver(Arc::new(Table(vec![
+        ("box.lan", "10.255.255.1".parse().unwrap()),
+        // Loopback first, so the bare probe below connects there.
+        ("mixed.lan", "127.0.0.1".parse().unwrap()),
+        ("mixed.lan", "10.255.255.1".parse().unwrap()),
+    ])))
+    .unwrap()
+    .with_host(|| vec!["10.255.255.1".parse().unwrap()])
+    .with_peer(Arc::new(lodestar_companions::loopback::peer_or_own))
+    .with_listening(lodestar_companions::loopback::listening_or_own);
+    let port = live.addr.port();
+    let send = |url: String, carry: bool| {
+        let target = Target::Entered(EnteredUrl::parse(&url).unwrap());
+        let http = &http;
+        async move {
+            let path = RequestPath::parse("/x").unwrap();
+            let mut req = ProbeRequest::new(&target, path, Limits::PROBE);
+            if carry {
+                req = req.header(
+                    HeaderName::new("X-Api-Key").unwrap(),
+                    HeaderValue::plain("v").unwrap(),
+                );
+            }
+            http.send(req).await.map(|r| r.status())
+        }
+    };
+    for name in ["box.lan", "mixed.lan"] {
+        assert_eq!(
+            send(format!("http://{name}:{port}"), true).await,
+            Err(AdapterError::Refused(detect::LOOPBACK_NAME)),
+            "{name}"
+        );
+    }
+    assert!(live.paths().is_empty());
+    // A bare probe by that name finds what answers there.
+    assert_eq!(
+        send(format!("http://mixed.lan:{port}"), false).await,
+        Ok(200)
+    );
+}
+
+#[tokio::test]
 async fn container_names_resolve_only_to_local_addresses() {
     let server = Server::start(|_| reply(200, b"v5.0.3")).await;
     let port = server.port();
@@ -1044,7 +1099,10 @@ async fn container_names_resolve_only_to_local_addresses() {
         ("prowlarr", "8.8.8.8".parse().unwrap()),
         ("gluetun", "169.254.169.254".parse().unwrap()),
     ])))
-    .unwrap();
+    .unwrap()
+    .with_peer(std::sync::Arc::new(
+        lodestar_companions::loopback::peer_or_own,
+    ));
     let ct = |n| Target::Container(ContainerName::parse(n).unwrap(), port);
     let q = detect::detector(&id("qbittorrent")).unwrap();
     let found = q.detect(&http, &ct("qbittorrent")).await.unwrap().unwrap();
@@ -1531,6 +1589,9 @@ mod bound {
         ]));
         let client = CompanionHttp::with_resolver(resolver)
             .unwrap()
+            .with_peer(std::sync::Arc::new(
+                lodestar_companions::loopback::peer_or_own,
+            ))
             .with_listening(lodestar_companions::loopback::listening_or_own);
         for host in ["localhost", "LocalHost."] {
             let target =
