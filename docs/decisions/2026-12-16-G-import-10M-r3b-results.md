@@ -4,8 +4,9 @@ This is the fourth PR for G-import-10M: testerbox's R3b results (`docs/operation
 
 ## How R3b's figures are reported
 - **R3 stays the gate's record** (runner). R3b's figures are diagnostics that classify R3's three search rows.
-- **The aggregates are committed verbatim** (`results/r3b-run10m.json`, `withheld` 0, no 40-hex strings and no paths), with a run record (`results/r3b-run.json`). The binary hash and image id are abbreviated, as for R3 (runner).
+- **The aggregates are committed verbatim in content** (`results/r3b-run10m.json`, printed in the driver's own format, `withheld` 0, no 40-hex strings and no paths), with a run record (`results/r3b-run.json`). The binary hash and image id are abbreviated, as for R3 (runner).
 - **Re-running `classify` on the relayed phases gives the reported verdicts,** so the committed figures and the classification agree.
+- **Step 4 ran as a `systemd-run` unit,** not in the foreground the sheet asks for, so that no tool's time limit applied. The report doesn't say how the exit code was captured or what limits the unit set; the run shows nothing amiss (exit 0, `withheld` 0, an empty `run.err`, every phase sampled).
 - **The binary was rebuilt at `3a1e538b`** (runner): step 3's paths check failed on 20 companion-code files. Nothing under search, store or import changed. Its import figures are a second sample beside R3's (end to end 3,143.3/s against 3,129.1/s), not a replacement.
 
 ## The classification (the rule fixed before the run)
@@ -22,7 +23,7 @@ This is the fourth PR for G-import-10M: testerbox's R3b results (`docs/operation
 - **A miss goes to the owner** (build-plan §0.6). The runner carries these calls to the owner.
 
 ## Also from R3b
-- **Insights:** with every phase on a fresh server, the 4-client p95 with an Insights round every second was +0.8 % warm (+1.3 % cold), within +≤ 5 %. That settles R3's caveat that its −8.2 % ran on a warmer cache.
+- **Insights:** with every phase on a fresh server, the 4-client p95 with an Insights round every second was +0.8 % warm (+1.3 % cold), within +≤ 5 %. In this PR's reading, that settles R3's caveat that its −8.2 % ran on a warmer cache.
 
 ## Watch items for G-import-50M (runner)
 - R3's items stand: memory peaks mostly file-backed, the 82 % no-file-list mix, and search throughput from 1M to 10M.

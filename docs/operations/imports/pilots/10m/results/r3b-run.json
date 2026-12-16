@@ -11,6 +11,7 @@
  },
  "driver_tests": "test_diag10m + test_pilot10m: 68 OK",
  "image_id_abbrev": "sha256:faa98f2…767e",
+ "machine_source": "R3b's run.json reports CPU, kernel, RAM and SQLite; the disk, OS and Docker figures are R3's, the same machine",
  "machine": {
   "cores": 4,
   "cpu": "Intel Core i5-7400",
@@ -24,7 +25,7 @@
   "sqlite": "3.46.1"
  },
  "operator_notes": [
-  "Step 4 ran under systemd-run (unit r3b-driver), the sheet's command verbatim in a root script, so no tool time limit applied."
+  "Step 4 ran under systemd-run (unit r3b-driver), the sheet's command verbatim in a root script, so no tool time limit applied: a departure from the sheet's foreground instruction. The report does not say how the exit code was captured or what limits the unit set."
  ],
  "search_index": {
   "schema": 8,
