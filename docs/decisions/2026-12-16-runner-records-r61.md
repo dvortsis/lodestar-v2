@@ -6,7 +6,7 @@ Covers #1505, #1506, #1507, #1508 and #1509, and the owner's decisions about tes
 - **§2.116:** the import pilots run on testerbox. That changes §2.52 for imports only. The decision was relayed through testerbox's session, and the runner acted on it as a relayed decision that touches no security or content-safety rule and no owner-set number.
 - **§2.117:** testerbox is also the 10M benchmark runner. The machine holds a Remote Control login and the owner's import data, against `docs/operations/bench-runner.md` safeguard (a). That's a security trade-off, so the runner acted only once the owner confirmed it in the runner session.
 - **§2.118:** testerbox sits on the ISP's router, apart from the home network. That meets the guide's step 1, point 2.
-- **§2.119:** option B, a stored fine-grained key and a root loop that registers one ephemeral runner at a time. It takes the place of typing a registration token for each runner (§2.113, §2.114).
+- **§2.119:** option B, a stored fine-grained key and a root loop that registers one ephemeral runner at a time. It takes the place of typing a registration token for each runner (§2.113, §2.114). It loosens §2.114's "no credential kept on the machine", so the runner acted only once the owner confirmed it in the runner session (04:29Z).
 - **The guide's steps 3 and 4 are done** (2026-12-16). The runner checked through the rulesets API that "release branches" is active (creation, update, deletion and force pushes) and that `runner-guard` is required in "Protect main". The fork approval setting can't be read from here; it's taken from the owner's report, relayed by testerbox.
 - **The owner deleted `slice/M8-SEC-6`,** as r59 asked; the runner checked that it's gone.
 
@@ -37,9 +37,8 @@ Covers #1505, #1506, #1507, #1508 and #1509, and the owner's decisions about tes
 - **The relevance check isn't re-run on the owner's data:** the synthetic fixture doesn't depend on it.
 
 ## §2.19 flags (refinements of owner decisions; the runner flags them to the owner)
-- **#1505:** `<data>/companions` and `<data>/companions/<id>` must not be links. Either one is refused with `config_path_link`.
-- **#1505:** every process a companion starts ends when the companion stops or is removed. A process left running on its own ends at the next sweep. If that can't be confirmed, the start reports `stop_incomplete` and waits.
-- **#1507:** with a sandbox level of `none`, an install needs an explicit acknowledgement: a checkbox in the screen and the wizard, `accept_unsandboxed` in the API, `--accept-unsandboxed` in the CLI. Without it, the answer is `409 unsandboxed_unconfirmed`.
+- **#1505:** two calls, flagged under §2.19 in `docs/decisions/2026-12-15-X-sec-S6-17.md`.
+- **#1507:** one call, flagged under §2.19 in `docs/decisions/2026-12-16-X-sec-S6-16.md`.
 - **#1508:** the pilot's preflight checks file by file that the pilot user can open nothing under the bench key's folder, rather than that it can't list the folder. The key is a file, and the names aren't secret.
 
 ## §2.26 calls (performance and UX; the runner's)
@@ -68,15 +67,9 @@ Covers #1505, #1506, #1507, #1508 and #1509, and the owner's decisions about tes
   - `web/src/lib/features/settings/companions/**`;
   - `web/.size-limit.mjs` (the four entries above);
   - `web/e2e/companions.routes.test.ts` and `web/e2e/ui-checks/focus-return.keyboard.test.ts` (a mock field).
-- **#1506 (X-sec-S6-15):** `crates/pipeline/src/worker.rs` (`WorkerLeases::retoken` and its test).
-- **X-sec-S6-18:**
-  - `crates/lodestar/src/companion_wiring.rs` and `crates/lodestar/src/companions.rs`, with their tests;
-  - `crates/api/src/**` and `crates/api/tests/**`;
-  - `web/src/lib/api/openapi.json` and `schema.d.ts` (regenerated);
-  - `web/src/lib/features/wizard/companion/**`, `web/src/lib/features/settings/companions/**` and `web/src/lib/features/companions/**`;
-  - `web/.size-limit.mjs` (measured raises only), and the e2e mocks;
-  - one dev-dependency line in `crates/lodestar/Cargo.toml`.
-- **`runner/slices.yaml`:** X-sec-S6-16's and X-sec-S6-18's `owns` list their grants. X-sec-S6-16 was launched with `web/src/lib/features/settings/companions/**`, which its entry missed.
+- **#1506 (X-sec-S6-15):** one file in `crates/pipeline/**`, with its test.
+- **X-sec-S6-18:** grants within `crates/lodestar/**`, `crates/api/**`, the companion and wizard UI folders, the regenerated API schema, `web/.size-limit.mjs` (measured raises only) and the e2e mocks. The runner gives the detail by message.
+- **`runner/slices.yaml`:** X-sec-S6-16's and X-sec-S6-18's `owns` cover their grants at crate and folder level. X-sec-S6-16 was launched with `web/src/lib/features/settings/companions/**`, which its entry missed.
 
 ## Plan and dashboard
 - **build-plan §0:** the import pilots run on testerbox, so they leave the Unraid box's calendar. "A choice worth making" is answered.
@@ -95,7 +88,7 @@ Covers #1505, #1506, #1507, #1508 and #1509, and the owner's decisions about tes
   - an attention reason of its own for `stop_incomplete` (P4);
   - exact-input regression tests for S6-17 and S6-24, held until the release.
 - **From #1507:**
-  - a check at start that the host's sandbox level matches what the install acknowledged;
+  - a start-time check of companion settings;
   - the user guide's companions chapter (`docs/user/08-add-companions.md`): the Sandbox row, the warning, the checkbox and `--accept-unsandboxed`.
 - **From #1506:** its exact-input regression test goes in the disclosure slice after the release.
 

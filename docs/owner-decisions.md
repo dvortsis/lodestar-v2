@@ -1066,7 +1066,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
 
 118. **Testerbox sits on the ISP's router, apart from the home network** (owner, 2026-12-16T04:19Z, in the runner session).
      - This meets the bench guide's step 1, point 2: the machine doesn't share a network with the owner's other machines.
-     - The job network's drop rules to private ranges are kept anyway. They keep a job off the ISP router's own admin page and the rest of that segment, at little cost (runner).
+     - The job network's drop rules to private ranges are kept anyway. They keep a job off the router's private address and the rest of that segment, at little cost (runner).
 
 119. **Option B: a stored key and a loop that registers one ephemeral runner at a time** (owner, 2026-12-16T04:29Z, in the runner session).
      - **What it is:**

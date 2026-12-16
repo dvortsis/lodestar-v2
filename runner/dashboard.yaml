@@ -2354,8 +2354,8 @@ owner_queue:
 - n: 71
   type: action
   action: 'On the repository''s Rules page: add unsafe-policy-guard to the main ruleset''s required checks once item 64 is done. runner-guard is required and the release branches'' ruleset is active (done 2026-12-16, §2.117)'
-  unblocks: Merge checks the runner now runs by hand; protected release lines (audit 2026-12-12, F-013)
-  when: When convenient; the release ruleset before the 1.0 cut
+  unblocks: The unsafe-code merge check the runner runs by hand
+  when: When convenient, after item 64
 gates:
 - id: G-v05
   name: v0.5 MVP exit

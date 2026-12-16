@@ -12,7 +12,7 @@ The risk: **this repository is public, and on a personal (non-organisation) repo
 
 | Safeguard | What it stops | Step |
 |---|---|---|
-| (a) An isolated machine that's reset after every job | A hostile job finds nothing to steal, can't reach your network and leaves nothing behind | 1, 2 |
+| (a) An isolated machine that's reset after every job | A hostile job finds nothing to steal (unless you use automatic restarts, which keep a key on the machine), can't reach your network and leaves nothing behind | 1, 2 |
 | (b) A ruleset on release lines (`release/v1.0`, `release/v0.5.1`) | Collaborators and other accounts can't create or push the branches the benchmark runs on | 3 |
 | (c) The `runner-guard` check | Flags any other workflow that names the label or could reach a self-hosted runner | already in the repo |
 | (d) Approval for outside contributors' pull requests | A stranger's fork can't run any workflow until you approve it | 4 |
@@ -43,7 +43,7 @@ You need:
 
 1. Install Ubuntu Server 24.04 LTS. Create one ordinary user, `bench`. Don't copy any SSH keys, password managers, cloud logins or GitHub tokens onto it.
 2. Put it on a network of its own: a guest VLAN or guest Wi-Fi, or a firewall rule that lets it reach the internet but **nothing on your home network** (your router, NAS, Unraid server and other PCs).
-   - **A machine on the ISP's router,** apart from the router your other machines sit behind, already meets this point (testerbox, `docs/owner-decisions.md` §2.118). Add the job network below anyway: it keeps a job off the ISP router's own admin page.
+   - **A machine on the ISP's router,** apart from the router your other machines sit behind, already meets this point (testerbox, `docs/owner-decisions.md` §2.118). Add the job network below anyway: it keeps a job off the router's private address and the rest of that segment. Many routers also answer on their public address from inside; step 4 of the option checks that.
    - **If you can't give the machine a network of its own,** give the job one: see "Option: a job network with drop rules" after these steps.
 3. Add the dataset disk and mount it at `/srv/bench`:
    1. List the disks: `lsblk -o NAME,SIZE,MODEL,MOUNTPOINT`. Find the new, empty disk by its **size and model**, and check it has no mount point. It's usually `nvme1n1` on a PC, or `vdb` or `sdb` in a virtual machine.
@@ -61,7 +61,7 @@ You need:
       sudo chown 1001:1001 /srv/bench
       ```
    - **In a virtual machine:** add a second virtual disk of at least 100 GB in your hypervisor first, stored on the host's NVMe drive, then follow the same steps.
-   - **One disk only:** don't format anything. Make `/srv/bench` a folder on the system disk, and check it has at least 100 GB free:
+   - **One disk only:** don't format anything. Make `/srv/bench` a folder on the system disk, and check it has at least 100 GB free. A hostile job could then fill the system disk; a partition of its own avoids that:
      ```sh
      sudo mkdir -p /srv/bench && sudo chown 1001:1001 /srv/bench
      df -h /srv/bench
@@ -73,7 +73,7 @@ You need:
 
 **Result:** from the machine, `curl -sI https://github.com` answers, and `ping` to your router's address or your NAS fails.
 
-**Why it matters:** if a hostile job ever runs, this is everything it can touch. With no credentials and no route to your network, the most it can do is waste the machine's time or tamper with benchmark numbers.
+**Why it matters:** if a hostile job ever runs, this is everything it can touch. With no credentials (unless you use automatic restarts) and no route to your network, the most it can do is waste the machine's time or tamper with benchmark numbers.
 
 ### Option: a job network with drop rules
 
@@ -114,13 +114,15 @@ Use this when the machine can't have a network of its own (point 2), or on top o
    WantedBy=multi-user.target
    ```
    Then `sudo systemctl daemon-reload && sudo systemctl enable --now bench-net-rules`.
-4. Once step 2's image is built, check from a throwaway container. Use your router's address in place of `<router>`:
+4. Once step 2's image is built, check from a throwaway container. Use your router's address in place of `<router>`, and a port that answers from another PC, such as its admin page's (otherwise "blocked" proves nothing):
    ```sh
    sudo docker run --rm --network bench-net lodestar-bench-runner bash -c '
      curl -sI https://github.com | head -1
      timeout 5 bash -c "</dev/tcp/<router>/80" && echo "router: REACHABLE" || echo "router: blocked"'
    ```
    **Result:** an `HTTP/2 200` line, then `router: blocked`. Try your NAS or another PC's address the same way.
+
+   Try the router's public address too (its status page shows it). If it answers, add `add iptables DOCKER-USER -i "$BR" -d <public address> -j DROP` to the rules script and run it again. That address can change, so check it again after the router restarts.
 - Start every runner with `--network bench-net` (step 2's `start.sh`, or the automatic restarts).
 - **Undo:** `sudo systemctl disable --now bench-net-rules`, `sudo docker network rm bench-net`, and restart the machine to clear the rules.
 
@@ -213,6 +215,7 @@ A root service on the machine fetches a fresh registration token from GitHub's A
    read -rsp "Key: " K; echo
    [ -n "$K" ] || { echo fail; exit 1; }
    tmp=$(mktemp /etc/lodestar-bench/.gh-key.XXXXXX)
+   trap 'rm -f "$tmp"' EXIT
    printf '%s' "$K" > "$tmp"; unset K
    code=$(printf 'header = "Authorization: Bearer %s"\n' "$(cat "$tmp")" \
      | curl -sS -o /dev/null -w '%{http_code}' -X POST --config - \
@@ -245,7 +248,7 @@ A root service on the machine fetches a fresh registration token from GitHub's A
      fails=0
      echo "starting a runner"
      start=$(date +%s)
-     printf '%s\n' "$T" | docker run --rm -i --network bench-net --security-opt no-new-privileges \
+     printf '%s\n' "$T" | docker run --rm -i --name lodestar-bench-job --network bench-net --security-opt no-new-privileges \
        -v /srv/bench:/bench lodestar-bench-runner bash -c '
          read -r T
          ./config.sh --url https://github.com/dvortsis/lodestar-v2 --token "$T" \
@@ -258,13 +261,14 @@ A root service on the machine fetches a fresh registration token from GitHub's A
    done
    ```
    The token goes to the container on its input, never on its command line or in its environment.
-3. **The service,** `/etc/systemd/system/lodestar-bench-loop.service`. With the job network, you can add `bench-net-rules.service` to the `After=` and `Requires=` lines, so no runner starts before the rules are in:
+   The fixed name `lodestar-bench-job` keeps it to one runner: if a runner from an earlier loop is still up, Docker refuses a second one and the loop waits.
+3. **The service,** `/etc/systemd/system/lodestar-bench-loop.service`. It waits for the job network's rules, so no runner starts before they're in. Without the job network, remove `bench-net-rules.service` from the `After=` and `Requires=` lines:
    ```ini
    [Unit]
    Description=Lodestar 10M benchmark runner loop
-   After=docker.service network-online.target
+   After=docker.service bench-net-rules.service network-online.target
    Wants=network-online.target
-   Requires=docker.service
+   Requires=docker.service bench-net-rules.service
 
    [Service]
    ExecStart=/usr/local/sbin/lodestar-bench-loop
@@ -275,21 +279,22 @@ A root service on the machine fetches a fresh registration token from GitHub's A
    WantedBy=multi-user.target
    ```
 4. **In order:**
-   1. Install the three files, run `sudo systemctl daemon-reload`, and create the pause file: `sudo touch /etc/lodestar-bench/paused`. Don't enable the service yet.
+   1. Install the three files, run `sudo systemctl daemon-reload`, and create the pause file: `sudo install -d -m 0700 -o root -g root /etc/lodestar-bench && sudo touch /etc/lodestar-bench/paused`. Don't enable the service yet.
    2. Take steps 3 and 4 below. Step 4 must be on before the loop ever runs.
-   3. In GitHub, open **Settings → Developer settings → Fine-grained tokens → Generate new token**. Choose **Only select repositories: lodestar-v2**, the permission **Administration: Read and write**, and an expiry of **90 days**.
+   3. In GitHub, open **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**. Choose **Only select repositories: lodestar-v2**, the permission **Administration: Read and write**, and an expiry of **90 days**.
    4. At the machine's console, run `sudo lodestar-bench-save-key` and type the key. It must print `ok`.
    5. Run `sudo systemctl enable --now lodestar-bench-loop` and `sudo rm /etc/lodestar-bench/paused`.
 
    **Result:** `systemctl is-active lodestar-bench-loop` prints `active`, the loop's journal ends with `starting a runner`, and **Settings → Actions → Runners** lists `bench-…` as **Idle**.
 
 **Pausing.** Benchmark numbers mean nothing while the machine does other heavy work, such as a restore, an import, a build or a crawl.
-- Before it, run `sudo touch /etc/lodestar-bench/paused`. Then, if a runner is up and idle (`sudo docker top <container>` shows no `Runner.Worker`), stop it with `sudo docker stop`. A runner that's running a job is left to finish.
+- Before it, run `sudo touch /etc/lodestar-bench/paused`. Then, if a runner is up and idle (`sudo docker top lodestar-bench-job` shows no `Runner.Worker`), stop it with `sudo docker stop lodestar-bench-job`. A runner that's running a job is left to finish.
 - Afterwards, `sudo rm /etc/lodestar-bench/paused`. A queued job waits until the loop resumes.
 
 **Rotating and revoking the key:**
+- Type the key only at the machine's console, into the save script. Never paste it into a chat, a message or an AI session, including one running on the machine.
 - At 90 days, make a new key the same way and run `sudo lodestar-bench-save-key` again.
-- If the machine is ever suspected of compromise, revoke the key in GitHub first (**Settings → Developer settings → Fine-grained tokens**).
+- If the machine is ever suspected of compromise, revoke the key in GitHub first (**Settings → Developer settings → Personal access tokens → Fine-grained tokens**).
 - **Undo:** `sudo systemctl disable --now lodestar-bench-loop`, `sudo rm -r /etc/lodestar-bench`, and revoke the key.
 
 ## Step 3 (you): Protect release branches
@@ -355,6 +360,7 @@ Only the dataset disk persists. A hostile job could tamper with the dataset ther
 | What you see | What to do |
 |---|---|
 | The job waits with **Waiting for a runner to pick up this job** | Start a runner (step 2). Check that its label is exactly `lodestar-bench-10m`. With automatic restarts, check that `/etc/lodestar-bench/paused` is gone and read the loop's journal (`journalctl -u lodestar-bench-loop`). |
+| In the job network's check, `curl` can't resolve `github.com` | The machine's name server may be at a private address the drop rules block. Set `"dns"` in `/etc/docker/daemon.json` to a public resolver, then restart Docker. |
 | The loop's journal repeats `token fetch failed` | The key has expired or been revoked. Make a new one and run `sudo lodestar-bench-save-key`. |
 | `/bench isn't mounted` | Run the container with `-v /srv/bench:/bench`, and check `/srv/bench` is owned by uid 1001, the container's user (`sudo chown 1001:1001 /srv/bench`). |
 | `The dataset doesn't match bench/datasets/10m.digest: building a fresh one` | Expected after a generator or schema change, once the committed digest line changes, and after any rebuild until the runner commits the new dataset's line (each build has its own). The run takes many hours. |
