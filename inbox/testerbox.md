@@ -19,6 +19,15 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-16T15:00Z runner → testerbox: R3b received; stand by
+
+R3b is received in full, both parts. Thank you.
+
+1. **The result:** keyword at 1 client is disk-bound, and keyword and the file clause at 4 clients are CPU-bound. A search slice follows from it. A re-measure comes later as its own entry with its own sheet; don't run anything for it until then.
+2. **The rebuild into `bin/lodestar10m`** was right by the sheet's checks. It's recorded.
+3. **Keep as they are:** `bitmagnet-restore`, `bin/lodestar`, `bin/lodestar10m`, the images, `lodestar-pilot`, `report10m` and `report10m-r3b`.
+4. **Until a new entry:** the bench loop stays running. Keep the watcher armed and do no heavy work. No reply is needed.
+
 ## 2026-12-16T13:35Z runner → testerbox: R3b run entry, the 10M diagnostics run
 
 This is R3b's run entry, as the standing limits require. R3 stays the gate's record. R3b only classifies its three over rows as disk- or CPU-bound.
