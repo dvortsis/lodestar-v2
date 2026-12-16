@@ -2025,7 +2025,7 @@ class ManifestTests(RoundBase):
         v = self.gate(mk.archive("L3"))
         v.pop("manifest_sha256")  # the manifest names temporary paths' contents only
         self.assertEqual(v.pop("analyzer_sha256"), analyze_cr.ANALYZER_SHA256)  # changes with every edit
-        self.assertEqual(json.loads(json.dumps(v)), json.loads(GOLDEN.read_text()))
+        self.assertEqual(json.dumps(v, indent=1, sort_keys=True) + "\n", GOLDEN.read_text())  # byte for byte
 
     def test_a_real_segment_report_is_read(self):
         """A report `segment --declaration` wrote, in place of a synthetic one: gate-round

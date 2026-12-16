@@ -1,4 +1,4 @@
-# X-cr-latency-regimes decisions
+# X-cr-latency-regimes decisions (#1511)
 
 The round tooling reads CR-SPEC-R1 rule 4.3 (discovery to searchable) by backlog regime, as the owner chose in `docs/owner-decisions.md` §2.115 (runner records r59). The series come from X-latency-searchable (#1499). Step-0 plan approved by the runner on 2026-12-16.
 
@@ -7,7 +7,7 @@ The round tooling reads CR-SPEC-R1 rule 4.3 (discovery to searchable) by backlog
   - **Clear:** the total less the backlog series, per `le` bucket, in `_count` and in the drops (`discovery_to_searchable_dropped_total` less `discovery_to_searchable_backlog_dropped_total`). It passes only if Δclear{le="600"} ≥ 0.95 × (clear count + clear dropped).
   - **Backlog:** the backlog series. It passes only if Δbacklog{le="120"} ≥ 0.50 × (backlog count + backlog dropped).
   - Drops are charged above each bound, as rule 4.3 already did. 600 s and 120 s are bucket edges, so nothing is interpolated.
-- **Per-regime rules:** coverage (rule 4.2, ≥ 98 %) and the reported quantile (rule 4.4: p95 clear, p50 backlog, the first edge that reaches the share) apply to each regime.
+- **Per-regime rules:** coverage (rule 4.2, ≥ 98 %) and the reported quantile (rule 4.4: p95 clear, p50 backlog, the first edge that reaches the share) apply to each regime. Coverage per regime, rather than once over every sample, is a runner §2.19 refinement of §2.115, flagged to the owner: a regime that lost more than 2 % of its samples isn't measured even when the total coverage holds.
 - **The verdict (`latency_regimes.verdict`):**
   - `pass` only if every regime with samples passes;
   - `fail` if either regime misses while measured, even when the other isn't measured;
@@ -21,9 +21,9 @@ The round tooling reads CR-SPEC-R1 rule 4.3 (discovery to searchable) by backlog
   - `fetch_admission_oldest_wait_seconds`: max and end.
 
 ## Not judged, never clear
-- **A collection without the split** reads `not_judged`, reason `latency_regime_series_absent`. That covers the backlog histogram (every bucket and `_count`), its drops or the oldest-wait gauge missing at the window's start or end scrape.
+- **A collection without the split** reads `not_judged`, reason `latency_regime_series_absent`. That covers the backlog histogram (every bucket and `_count`), its drops, the size gauge or the oldest-wait gauge missing at the window's start or end scrape.
   - The analyzer's `delta()` reads a series absent at both ends as 0. That would turn an old collection into an all-clear one, so presence is checked explicitly.
-- **The oldest-wait gauge is required for judging** (runner, §2.19 refinement of §2.115). The owner made exporting the backlog's oldest wait part of the target. The backlog's state, entries and time aren't required: they're reported, or listed in `context.absent` when missing.
+- **The backlog's size and oldest wait are required for judging** (`fetch_admission_waiters` and `fetch_admission_oldest_wait_seconds`; runner, §2.19 refinement of §2.115). The owner made exporting both part of the target. The backlog's state, entries and time aren't required: they're reported, or listed in `context.absent` when missing.
 - **A data fault** reads `not_judged`, reason `latency_regime_data_fault`, listing each offending value. It covers any negative value in either regime (a bucket, the count or the drops, from a backlog series above the total or a falling counter) and buckets that aren't cumulative. Nothing is clamped.
 - **Rule 6.10 doesn't require the new series.** An old collection's segment stays valid, and only rule 4.3 reads not judged.
 

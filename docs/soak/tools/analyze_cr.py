@@ -370,9 +370,11 @@ def latency(a, b):
 
 def regime_series(snap):
     """The series rule 4.3's split is judged from, as (name, labels) pairs absent from `snap`.
-    The oldest-wait gauge is required too: §2.115 makes reporting it part of the target."""
+    The backlog's size and oldest wait are required too: §2.115 makes reporting both part of
+    the target."""
     want = [(BACKLOG_HIST + "_bucket", {"le": e}) for e in collect.LATENCY_EDGES]
-    want += [(BACKLOG_HIST + "_count", {}), (BACKLOG_DROPPED, {}), (OLDEST_WAIT, {})]
+    want += [(BACKLOG_HIST + "_count", {}), (BACKLOG_DROPPED, {}), (OLDEST_WAIT, {}),
+             ("fetch_admission_waiters", {})]
     return [(n, l) for n, l in want if get(snap, n, **l) is None]
 
 
@@ -1899,7 +1901,7 @@ def latency_rule(comb, rule):
     fields = {"latency_rule": verdict, "latency_regimes": reg, "total_coverage": lat.get("coverage"),
               "clear_p95_seconds": (reg.get("clear") or {}).get("quantile_seconds"),
               "backlog_p50_seconds": (reg.get("backlog") or {}).get("quantile_seconds")}
-    return fields, verdict, reg.get("reason") if verdict == "not_judged" else None
+    return fields, verdict, (reg.get("reason") or "latency_regime_series_absent") if verdict == "not_judged" else None
 
 
 def gate(comb, comparator=None, rule="regimes"):
@@ -3001,6 +3003,7 @@ def checkpoint1(utp, others, comparator, cr0):
     worst = projection * min(ratios.values()) if len(ratios) == 2 else None
     pool = ([s for e in winners for s in e.get("treatment_segments") or []] if winners
             else utp.get("control_segments") or [])
+    # The total p95 on purpose: a projection, not rule 4.3's gate test (X-cr-latency-regimes, "Unchanged").
     if not pool or any(not s["p95_measured"] for s in pool):
         p95 = "not_projected"
     else:

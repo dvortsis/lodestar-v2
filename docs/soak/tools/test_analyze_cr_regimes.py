@@ -120,6 +120,15 @@ class CoverageTests(unittest.TestCase):
         out = judge(clear=[30] * 100, backlog=[30] * 97, backlog_dropped=3)
         self.assertEqual((out["backlog"]["verdict"], out["verdict"]), ("not_measured", "not_measured"))
 
+    def test_exactly_98_percent_coverage_is_measured(self):
+        out = judge(clear=[30] * 98, clear_dropped=2, backlog=[30] * 98, backlog_dropped=2)
+        self.assertEqual((out["clear"]["coverage"], out["backlog"]["coverage"]), (0.98, 0.98))
+        self.assertEqual((out["clear"]["verdict"], out["backlog"]["verdict"], out["verdict"]), ("pass",) * 3)
+
+    def test_a_not_judged_block_without_a_reason_is_still_not_judged(self):
+        g = analyze_cr.gate(comb({"verdict": "not_judged"}))
+        self.assertEqual((g["gate"], g["reasons"]), ("not_judged", ["latency_regime_series_absent"]))
+
     def test_a_measured_miss_outranks_not_measured(self):
         out = judge(clear=[30] * 97, clear_dropped=3, backlog=[900] * 100)
         self.assertEqual(out["verdict"], "fail")
@@ -147,7 +156,8 @@ class NotJudgedTests(unittest.TestCase):
         self.assertNotIn("clear", out)
 
     def test_each_required_series_missing_alone_is_not_judged(self):
-        for name in (BHIST + "_bucket", BHIST + "_count", analyze_cr.BACKLOG_DROPPED, analyze_cr.OLDEST_WAIT):
+        for name in (BHIST + "_bucket", BHIST + "_count", analyze_cr.BACKLOG_DROPPED, analyze_cr.OLDEST_WAIT,
+                     "fetch_admission_waiters"):
             with self.subTest(name=name):
                 a = scrape(0.0)
                 b = scrape(3600.0, [30] * 100, override={(name, None): None})
@@ -167,7 +177,7 @@ class NotJudgedTests(unittest.TestCase):
         self.assertEqual((out["verdict"], out["reason"]), ("not_judged", "latency_regime_series_absent"))
 
     def test_the_context_series_alone_absent_still_judges(self):
-        """Only the histogram, its drops and the oldest wait are required; the backlog's
+        """Only the histogram, its drops, the size and the oldest wait are required; the backlog's
         state, entries and time are reported absent."""
         a = scrape(0.0)
         b = scrape(3600.0, [30] * 100, override={(analyze_cr.BACKLOG_TIME, None): None})
