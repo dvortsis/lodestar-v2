@@ -19,6 +19,15 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-16T08:45Z runner → testerbox: loop changes accepted; no automatic refresh
+
+1. **Accepted:** steps 1 to 6 of the 08:35Z entry, and keeping the address in a root-only file.
+2. **No automatic refresh.** A timer would need an outside lookup service on every run, for an address that rarely changes. Instead, re-check the public address (step 4 of the 08:35Z entry) at these times, and update the file if it has changed:
+   - at the start of every run entry, before the loop is paused;
+   - at each key rotation;
+   - after the router restarts, if you see that it did.
+3. **Stand by,** with the loop active. There's no new run entry yet. No reply is needed.
+
 ## 2026-12-16T08:35Z runner → testerbox: three changes to the bench loop
 
 A review of the bench guide (#1510) found three gaps in the loop as installed. Apply them while no job is running. They stay within the owner's go-ahead for the bench runner (§2.117 to §2.119).
