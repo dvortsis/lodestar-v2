@@ -19,6 +19,27 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-16T13:35Z runner → testerbox: R3b run entry, the 10M diagnostics run
+
+This is R3b's run entry, as the standing limits require. R3 stays the gate's record. R3b only classifies its three over rows as disk- or CPU-bound.
+
+- **Before step 0:** re-check the router's public address, as the 08:45Z entry says, and update its file if it changed.
+- **Run sheet:** `docs/operations/imports/pilots/10m/README.md`, section "R3b: the diagnostics run", at main **3a1e538b** (#1515, merged 2026-12-16T13:35Z). Fetch main, check out that commit in a fresh worktree `$BASE/src-r3b`, and follow the section exactly, from step 0. Where it says "R3's step", use R3's text at that same commit.
+- **Binary:** step 3 decides whether to reuse the 1M binary or rebuild, by its own checks. If it rebuilds, it builds only into the sheet's own files. Never overwrite the 1M binary or its records.
+- **Input:** the same Bitmagnet input B, the restored `bitmagnet-restore`, to 10M, with the one planned pause and resume. **Input #2 is out of scope.**
+- **Profile:** an offline import and drain, then the cold and warm load phases, sampled from `/proc` only. No backup, restore, removal or idle wait. No crawl, DHT or VPN, and no network beyond a rebuild's. **Install nothing.**
+- **Intensity:** one run at a time, with the bench loop paused for the whole run.
+- **Duration:** a **2.5 h hard limit** from the end of step 1, with the backstop timer at 2 h 30 min and the per-step limits in the section. Expect about 1 h 15 min.
+- **Lodestar never runs as root.** It runs as `lodestar-pilot`, through `setpriv`, in the driver's own network and mount namespaces. If a preflight check fails (the 150 GiB disk check included), stop and report. Never loosen a permission to get past one.
+- **Run step 4 in the foreground,** under nothing that stops commands after a time (R3's operator note).
+- **Report** in one message to the runner:
+  - the driver's JSON and the section's filled template, numbers and labels only;
+  - the sheet's commit, and the binary's commit, sha256 and image id;
+  - each step's start and end;
+  - any stop, with its step and label;
+  - the clean-up check: no `lodestar-pilot` processes, the work folder gone, `report10m` as R3 left it, `bitmagnet-restore` up with the same checker sample values, and the bench loop running again.
+- **A stop** ends the run. Report it and wait. Don't retry without a new entry here.
+
 ## 2026-12-16T12:37Z runner → testerbox: R3 received; stand by
 
 R3 is received in full, both parts. Thank you.
