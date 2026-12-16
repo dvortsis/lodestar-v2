@@ -199,7 +199,7 @@ pub fn loopback_port(target: &Target) -> Option<u16> {
             let host = url.host_str()?;
             let literal = host.trim_start_matches('[').trim_end_matches(']');
             let loopback = match literal.parse::<std::net::IpAddr>() {
-                Ok(a) => a.to_canonical().is_loopback(),
+                Ok(a) => crate::loopback::is_loopback(a),
                 Err(_) => host
                     .strip_suffix('.')
                     .unwrap_or(host)
@@ -382,6 +382,7 @@ mod tests {
                 path: r"C:\Program Files\qBittorrent\qbittorrent.exe".into(),
                 pid: 40,
                 created: 7,
+                session: 1,
             }),
         ] {
             let row = StoredListener::of(8080, &l).to_row();

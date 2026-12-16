@@ -14184,21 +14184,38 @@
         "properties": {
           "id": {
             "type": "string",
-            "description": "The account's id (a Unix user id or a Windows SID), or the\nprogram's path. Send it back as `listener_id` to approve it."
+            "description": "What to send back as `listener_id` to approve it: the account's id\n(a Unix user id or a Windows SID), or for a program\n`<pid>:<created>:<session>:<path>`."
           },
           "kind": {
             "type": "string",
-            "description": "`account`: the account it runs under. `program`: its program's\npath, named where the account can't be read.",
+            "description": "`account`: the account it runs under. `program`: one run of a\nprogram, named where the account can't be read (Windows only).",
             "example": "account"
           },
           "name": {
             "type": "string",
-            "description": "The account's name, where the system has one."
+            "description": "The account's name, where the system has one; for a program, its\npath."
+          },
+          "pid": {
+            "type": "integer",
+            "format": "int32",
+            "description": "A program's process id.",
+            "minimum": 0
           },
           "port": {
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          },
+          "session": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The Windows session a program's process runs in.",
+            "minimum": 0
+          },
+          "started": {
+            "type": "string",
+            "description": "When a program's process started, RFC 3339 UTC.",
+            "example": "2026-12-16T09:45:38Z"
           }
         }
       },

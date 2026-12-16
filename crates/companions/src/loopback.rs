@@ -99,14 +99,48 @@ pub enum Listener {
     Program(Program),
 }
 
-/// One run of a program: its path, its process id and when that process
-/// was created. A new run of the same program is another [`Program`].
+/// One run of a program: its path, its process id, when that process was
+/// created and the session it runs in. A new run of the same program is
+/// another [`Program`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Program {
     pub path: String,
     pub pid: u32,
-    /// Its creation time, in the system's own units (Windows: 100 ns ticks).
+    /// Its creation time, in Windows' 100 ns ticks since 0001-01-01 UTC.
     pub created: u64,
+    /// The Windows session it runs in.
+    pub session: u32,
+}
+
+impl Program {
+    /// Its creation time as RFC 3339 UTC, to the second.
+    pub fn started(&self) -> String {
+        rfc3339_from_ticks(self.created)
+    }
+}
+
+/// Windows ticks (100 ns since 0001-01-01 UTC) as RFC 3339 UTC, to the
+/// second. Ticks ahead of 1970 read as 1970-01-01.
+fn rfc3339_from_ticks(ticks: u64) -> String {
+    const UNIX_EPOCH_SECS: u64 = 62_135_596_800;
+    let secs = (ticks / 10_000_000).saturating_sub(UNIX_EPOCH_SECS);
+    let (days, rem) = (secs / 86_400, secs % 86_400);
+    // Days to a civil date (Howard Hinnant's algorithm).
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
 
 impl Listener {
@@ -118,11 +152,14 @@ impl Listener {
         }
     }
 
-    /// The account's id, or the program's run as `<pid>:<created>:<path>`.
+    /// The account's id, or the program's run as
+    /// `<pid>:<created>:<session>:<path>`.
     pub fn id(&self) -> String {
         match self {
             Listener::Account(a) => a.id(),
-            Listener::Program(p) => format!("{}:{}:{}", p.pid, p.created, p.path),
+            Listener::Program(p) => {
+                format!("{}:{}:{}:{}", p.pid, p.created, p.session, p.path)
+            }
         }
     }
 
@@ -133,15 +170,17 @@ impl Listener {
         match kind {
             "account" => Account::parse_id(id).map(Listener::Account),
             "program" => {
-                let mut f = id.splitn(3, ':');
+                let mut f = id.splitn(4, ':');
                 let pid = digits(f.next()?)?.try_into().ok()?;
                 let created = digits(f.next()?)?;
+                let session = digits(f.next()?)?.try_into().ok()?;
                 let path = f.next()?;
                 (!path.is_empty() && text_ok(path)).then(|| {
                     Listener::Program(Program {
                         path: path.to_owned(),
                         pid,
                         created,
+                        session,
                     })
                 })
             }
@@ -182,6 +221,16 @@ pub struct Holder {
 pub struct Listening {
     pub own: Account,
     pub holders: Vec<Holder>,
+    /// The active console session, where it could be read (Windows only).
+    pub console: Option<u32>,
+}
+
+/// Whether `ip` is a loopback address as the network guard classifies it
+/// (`lodestar_integrations::net::classify`): `127.0.0.0/8` and `::1`, and
+/// their IPv4-mapped, IPv4-compatible, NAT64 and 6to4 forms.
+pub fn is_loopback(ip: IpAddr) -> bool {
+    use lodestar_integrations::net::{AddrClass, classify};
+    classify(ip.to_canonical()) == AddrClass::Loopback || classify(ip) == AddrClass::Loopback
 }
 
 /// Whether a listener bound to `bound` takes connections to `to`: the
@@ -229,7 +278,10 @@ pub fn judge(seen: Option<&Listening>, to: IpAddr, approved: Option<&Listener>) 
         let who = match (&h.account, &h.program) {
             (Some(a), _) if a == &seen.own || a.privileged() => continue,
             (Some(a), _) => Listener::Account(a.clone()),
-            (None, Some(p)) => Listener::Program(p.clone()),
+            // A program stands in for its account only in the active
+            // console session.
+            (None, Some(p)) if seen.console == Some(p.session) => Listener::Program(p.clone()),
+            (None, Some(_)) => return Verdict::Unverified,
             (None, None) => return Verdict::Unverified,
         };
         if approved == Some(&who) {
@@ -310,7 +362,11 @@ pub fn listening_or_own(port: u16) -> Option<Listening> {
                 program: None,
             })
             .collect();
-        Some(Listening { own, holders })
+        Some(Listening {
+            own,
+            holders,
+            console: None,
+        })
     }
 }
 
@@ -405,7 +461,11 @@ mod imp {
                 Err(_) => return None,
             }
         }
-        Some(Listening { own, holders })
+        Some(Listening {
+            own,
+            holders,
+            console: None,
+        })
     }
 
     pub(super) fn account_name(account: &Account) -> Option<String> {
@@ -477,9 +537,10 @@ mod imp {
     pub(super) fn listening(port: u16) -> Option<Listening> {
         // `self <sid>` first, then one line a listener, its fields split by
         // a tab: address, pid, owner SID (empty where it can't be read),
-        // and, only without a SID, the process's creation time in ticks and
-        // its executable path (each empty where it can't be read); then
-        // `end`. No double quotes, which
+        // and, only without a SID, the process's creation time in ticks,
+        // its session and its executable path (each empty where it can't
+        // be read); then `qwinsta console`'s lines, each after `q` and a
+        // tab, for the active console session; then `end`. No double quotes, which
         // argument quoting could mangle. An error from the cmdlet but "no
         // match" prints no `end`.
         let script = format!(
@@ -489,14 +550,17 @@ mod imp {
              -ErrorAction SilentlyContinue -ErrorVariable e); \
              if (@($e | Where-Object {{ $_.CategoryInfo.Category -ne 'ObjectNotFound' }}).Count) \
              {{ 'failed'; exit }}; \
-             $c | ForEach-Object {{ $s = ''; $p = ''; $k = ''; $w = $null; \
+             $c | ForEach-Object {{ $s = ''; $p = ''; $k = ''; $n = ''; $w = $null; \
              try {{ $w = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $_.OwningProcess) \
              -ErrorAction Stop }} catch {{ $w = $null }}; \
              if ($w) {{ try {{ $s = [string]($w | Invoke-CimMethod -MethodName GetOwnerSid \
              -ErrorAction Stop).Sid }} catch {{ $s = '' }}; \
              if (-not $s) {{ $p = [string]$w.ExecutablePath; \
+             $n = [string]$w.SessionId; \
              try {{ $k = [string]$w.CreationDate.ToUniversalTime().Ticks }} catch {{ $k = '' }} }} }}; \
-             [string]$_.LocalAddress + $t + [string]$_.OwningProcess + $t + $s + $t + $k + $t + $p }}; 'end'"
+             [string]$_.LocalAddress + $t + [string]$_.OwningProcess + $t + $s + $t + $k + $t + $n + $t + $p }}; \
+             try {{ & ($env:SystemRoot + '\\System32\\qwinsta.exe') console 2>$null | \
+             ForEach-Object {{ 'q' + $t + [string]$_ }} }} catch {{ }}; 'end'"
         );
         let out = crate::supervise::pidfile::windows::powershell(&script)?;
         let mut seen = super::parse_windows(&out)?;
@@ -605,8 +669,9 @@ fn name_in_passwd(passwd: &str, uid: u32) -> Option<String> {
 }
 
 /// Reads the Windows script's lines ([`imp::listening`]'s notes): `self
-/// <sid>`, then `<address>\t<pid>\t<sid>\t<created>\t<path>` a listener,
-/// then `end`. Anything else is `None`. A listener of the System process
+/// <sid>`, then `<address>\t<pid>\t<sid>\t<created>\t<session>\t<path>` a
+/// listener, then `q\t<line>` for each line `qwinsta console` printed, then
+/// `end`. Anything else is `None`. A listener of the System process
 /// (process id 4) is read with no account and no program, so it can't be
 /// told.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -624,9 +689,14 @@ fn parse_windows(out: &str) -> Option<Listening> {
         return None;
     }
     let mut holders = Vec::new();
+    let mut console = None;
     for line in lines {
+        if let Some(q) = line.strip_prefix("q\t") {
+            console = console.or_else(|| console_session(q));
+            continue;
+        }
         let f: Vec<&str> = line.split('\t').collect();
-        let [addr, pid, sid, created, path] = f.as_slice() else {
+        let [addr, pid, sid, created, session, path] = f.as_slice() else {
             return None;
         };
         let bound: IpAddr = addr.trim().parse().ok()?;
@@ -646,14 +716,15 @@ fn parse_windows(out: &str) -> Option<Listening> {
                 Account::Uid(_) => return None,
             },
         };
-        let program = match (*path, created.trim(), &account) {
-            ("", _, _) | (_, _, Some(_)) => None,
+        let program = match (*path, created.trim(), session.trim(), &account) {
+            ("", _, _, _) | (_, _, _, Some(_)) => None,
             // A path without its run can't stand for one.
-            (_, "", None) => None,
-            (p, c, None) if text_ok(p) => Some(Program {
+            (_, "", _, None) | (_, _, "", None) => None,
+            (p, c, n, None) if text_ok(p) => Some(Program {
                 path: p.to_owned(),
                 pid,
                 created: digits(c)?,
+                session: digits(n)?.try_into().ok()?,
             }),
             _ => return None,
         };
@@ -663,7 +734,29 @@ fn parse_windows(out: &str) -> Option<Listening> {
             program,
         });
     }
-    Some(Listening { own, holders })
+    Some(Listening {
+        own,
+        holders,
+        console,
+    })
+}
+
+/// The active console session's id from one line `qwinsta console` printed:
+/// the line whose session name is `console` (after a `>` that marks the
+/// caller's own), then its id, the first field when no user is signed in
+/// and the second when one is. Session 0 (services) is never the console's.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn console_session(line: &str) -> Option<u32> {
+    let f: Vec<&str> = line.split_whitespace().collect();
+    let name = f.first()?.trim_start_matches('>');
+    if !name.eq_ignore_ascii_case("console") {
+        return None;
+    }
+    let id = match f.get(2).and_then(|t| digits(t)) {
+        Some(id) => id,
+        None => digits(f.get(1)?)?,
+    };
+    u32::try_from(id).ok().filter(|&id| id != 0)
 }
 
 #[cfg(test)]
@@ -674,12 +767,17 @@ mod tests {
         s.parse().unwrap()
     }
 
-    /// A run of the program at `path`: process 40, created at tick 7.
+    /// The console session the tests' Windows listeners run in.
+    const CONSOLE: u32 = 1;
+
+    /// A run of the program at `path`: process 40, created at tick 7, in
+    /// the console session.
     fn run(path: &str) -> Program {
         Program {
             path: path.to_owned(),
             pid: 40,
             created: 7,
+            session: CONSOLE,
         }
     }
 
@@ -722,19 +820,42 @@ mod tests {
             assert_eq!(Account::parse_id(bad), None, "{bad}");
         }
         let p = Listener::Program(run(r"C:\Program Files\qBittorrent\qbittorrent.exe"));
-        assert_eq!(p.id(), r"40:7:C:\Program Files\qBittorrent\qbittorrent.exe");
+        assert_eq!(
+            p.id(),
+            r"40:7:1:C:\Program Files\qBittorrent\qbittorrent.exe"
+        );
         assert_eq!(Listener::parse("program", &p.id()), Some(p));
         for bad in [
             "",
-            "40:7:",
-            "40::C:\\x.exe",
-            "x:7:C:\\x.exe",
-            "40:7:a\nb",
+            "40:7:1:",
+            "40::1:C:\\x.exe",
+            "40:7::C:\\x.exe",
+            "40:7:C:\\x.exe",
+            "x:7:1:C:\\x.exe",
+            "40:7:1:a\nb",
             "C:\\x.exe",
         ] {
             assert_eq!(Listener::parse("program", bad), None, "{bad:?}");
         }
         assert_eq!(Listener::parse("pid", "40"), None);
+    }
+
+    #[test]
+    fn loopback_is_what_the_guard_calls_loopback() {
+        for l in [
+            "127.0.0.1",
+            "127.0.1.1",
+            "::1",
+            "::ffff:127.0.0.1",
+            "::7f00:1",
+            "64:ff9b::7f00:1",
+            "2002:7f00:1::",
+        ] {
+            assert!(is_loopback(ip(l)), "{l}");
+        }
+        for n in ["10.0.0.5", "::", "0.0.0.0", "2606:2800:220:1::1"] {
+            assert!(!is_loopback(ip(n)), "{n}");
+        }
     }
 
     #[test]
@@ -763,6 +884,7 @@ mod tests {
         let seen = |holders| Listening {
             own: own.clone(),
             holders,
+            console: Some(CONSOLE),
         };
         let ours = seen(vec![holder("127.0.0.1", Some(own.clone()), None)]);
         assert_eq!(judge(Some(&ours), v4, None), Verdict::Trusted);
@@ -844,6 +966,27 @@ mod tests {
             judge(Some(&theirs), v4, Some(&p)),
             Verdict::Untrusted(Some(them))
         );
+        // A program outside the active console session, or with no console
+        // session read, can't be told, approved or not.
+        let elsewhere = Program {
+            session: 2,
+            ..run(path)
+        };
+        let away = seen(vec![Holder {
+            bound: ip("0.0.0.0"),
+            account: None,
+            program: Some(elsewhere.clone()),
+        }]);
+        assert_eq!(judge(Some(&away), v4, None), Verdict::Unverified);
+        assert_eq!(
+            judge(Some(&away), v4, Some(&Listener::Program(elsewhere))),
+            Verdict::Unverified
+        );
+        let no_console = Listening {
+            console: None,
+            ..prog.clone()
+        };
+        assert_eq!(judge(Some(&no_console), v4, Some(&p)), Verdict::Unverified);
     }
 
     proptest::proptest! {
@@ -861,6 +1004,7 @@ mod tests {
                     .iter()
                     .map(|u| holder("127.0.0.1", u.map(Account::Uid), None))
                     .collect(),
+                console: None,
             };
             let approved = approved.map(|u| Listener::Account(Account::Uid(u)));
             let got = judge(Some(&seen), ip("127.0.0.1"), approved.as_ref());
@@ -922,33 +1066,34 @@ mod tests {
         let other = "S-1-5-21-10-20-30-1001";
         let path = r"C:\Program Files\qBittorrent\qbittorrent.exe";
         let got = parse_windows(&format!(
-            "self {me}\r\n127.0.0.1\t40\t{other}\t\t\r\n::\t40\t\t7\t{path}\r\n0.0.0.0\t42\t\t\t\r\n0.0.0.0\t43\t\t\t{path}\r\nend\r\n"
+            "self {me}\r\n127.0.0.1\t40\t{other}\t\t\t\r\n::\t40\t\t7\t1\t{path}\r\n0.0.0.0\t42\t\t\t\t\r\n0.0.0.0\t43\t\t\t1\t{path}\r\n0.0.0.0\t44\t\t7\t\t{path}\r\nq\t SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE\r\nq\t console           alice                     1  Active\r\nend\r\n"
         ))
         .unwrap();
         assert_eq!(got.own, Account::Sid(me.into()));
+        assert_eq!(got.console, Some(CONSOLE));
         assert_eq!(
             got.holders,
             vec![
                 holder("127.0.0.1", Some(Account::Sid(other.into())), None),
                 holder("::", None, Some(path)),
                 holder("0.0.0.0", None, None),
-                // A path without its creation time stands for nothing.
+                // A path without its creation time or its session stands
+                // for nothing.
+                holder("0.0.0.0", None, None),
                 holder("0.0.0.0", None, None),
             ]
         );
-        assert_eq!(
-            parse_windows(&format!("self {me}\nend")).unwrap().holders,
-            vec![]
-        );
+        let none = parse_windows(&format!("self {me}\nend")).unwrap();
+        assert_eq!((none.holders, none.console), (vec![], None));
         // A path beside a SID is set aside.
         let both = parse_windows(&format!(
-            "self {me}\n127.0.0.1\t40\t{other}\t7\t{path}\nend"
+            "self {me}\n127.0.0.1\t40\t{other}\t7\t1\t{path}\nend"
         ))
         .unwrap();
         assert_eq!(both.holders[0].program, None);
         // The System process's listeners can't be told, whatever is read.
         let system = parse_windows(&format!(
-            "self {me}\n0.0.0.0\t4\tS-1-5-18\t\t\n0.0.0.0\t4\t\t7\t{path}\nend"
+            "self {me}\n0.0.0.0\t4\tS-1-5-18\t\t\t\n0.0.0.0\t4\t\t7\t1\t{path}\nq\t console 1 Conn\nend"
         ))
         .unwrap();
         assert_eq!(
@@ -960,20 +1105,55 @@ mod tests {
             Verdict::Unverified
         );
         for bad in [
-            "127.0.0.1\t40\tS-1-5-18\t\t\nend".to_owned(),
-            format!("self {me}\n127.0.0.1\t40\tS-1-5-18\t\t\n"),
+            "127.0.0.1\t40\tS-1-5-18\t\t\t\nend".to_owned(),
+            format!("self {me}\n127.0.0.1\t40\tS-1-5-18\t\t\t\n"),
             format!("self {me}\nfailed"),
             "self 1000\nend".to_owned(),
-            format!("self {me}\n127.0.0.1\t40\t1000\t\t\nend"),
-            format!("self {me}\nlocalhost\t40\tS-1-5-18\t\t\nend"),
-            format!("self {me}\n127.0.0.1\tx\tS-1-5-18\t\t\nend"),
-            format!("self {me}\n127.0.0.1\t40\tS-1-5-18\t\nend"),
-            format!("self {me}\n127.0.0.1\t40\tS-1-x\t\t\nend"),
-            format!("self {me}\n127.0.0.1\t40\t\t7\ta\x1bb\nend"),
-            format!("self {me}\n127.0.0.1\t40\t\tx\t{path}\nend"),
+            format!("self {me}\n127.0.0.1\t40\t1000\t\t\t\nend"),
+            format!("self {me}\nlocalhost\t40\tS-1-5-18\t\t\t\nend"),
+            format!("self {me}\n127.0.0.1\tx\tS-1-5-18\t\t\t\nend"),
+            format!("self {me}\n127.0.0.1\t40\tS-1-5-18\t\t\nend"),
+            format!("self {me}\n127.0.0.1\t40\tS-1-x\t\t\t\nend"),
+            format!("self {me}\n127.0.0.1\t40\t\t7\t1\ta\x1bb\nend"),
+            format!("self {me}\n127.0.0.1\t40\t\tx\t1\t{path}\nend"),
+            format!("self {me}\n127.0.0.1\t40\t\t7\tx\t{path}\nend"),
         ] {
             assert_eq!(parse_windows(&bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_console_session_is_read_from_its_line() {
+        assert_eq!(
+            console_session(" console           alice   1  Active"),
+            Some(1)
+        );
+        assert_eq!(console_session(">console           1  Conn"), Some(1));
+        assert_eq!(console_session(" Console  4  Active"), Some(4));
+        // A user name of digits: the id is the field after it.
+        assert_eq!(console_session(" console  1234  3  Active"), Some(3));
+        for other in [
+            " SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE",
+            " services                                    0  Disc",
+            " rdp-tcp#0         bob                       2  Active",
+            " console           0  Conn",
+            " console",
+            "",
+        ] {
+            assert_eq!(console_session(other), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_creation_time_reads_as_utc() {
+        // 2026-12-16T09:45:38Z, in ticks.
+        let ticks = (62_135_596_800 + 1_797_414_338) * 10_000_000 + 1234;
+        assert_eq!(rfc3339_from_ticks(ticks), "2026-12-16T09:45:38Z");
+        assert_eq!(rfc3339_from_ticks(0), "1970-01-01T00:00:00Z");
+        assert_eq!(
+            rfc3339_from_ticks((62_135_596_800 + 951_782_400) * 10_000_000),
+            "2000-02-29T00:00:00Z"
+        );
     }
 
     #[test]

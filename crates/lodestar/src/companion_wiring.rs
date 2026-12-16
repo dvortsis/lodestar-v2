@@ -314,6 +314,11 @@ pub async fn serve(
         failed("companion_http");
         return None;
     };
+    // The listeners you approved, read ahead of anything the guided
+    // steps or the watch send.
+    let approved = companions.approved.clone();
+    let (read, loaded) = (store.clone(), approved.clone());
+    let _ = tokio::task::spawn_blocking(move || load_approved(&read, catalogue, rt, &loaded)).await;
     let wired = match start(
         added_of(&stored),
         companions.snapshot.clone(),
@@ -329,11 +334,6 @@ pub async fn serve(
             return None;
         }
     };
-    // The listeners you approved, read ahead of anything the guided
-    // steps or the watch send.
-    let approved = companions.approved.clone();
-    let (read, loaded) = (store.clone(), approved.clone());
-    let _ = tokio::task::spawn_blocking(move || load_approved(&read, catalogue, rt, &loaded)).await;
     let guided = Arc::new(Guided::new(
         service.clone(),
         store,
@@ -1328,12 +1328,21 @@ impl Guided {
         };
         Err(GuidedError::Listener {
             code: LISTENER_UNTRUSTED,
-            listener: Some(CompanionListener {
-                port,
-                kind: listener.kind().to_owned(),
-                id: listener.id(),
-                name,
-            }),
+            listener: Some(Box::new({
+                let run = match &listener {
+                    Listener::Program(p) => Some(p),
+                    Listener::Account(_) => None,
+                };
+                CompanionListener {
+                    port,
+                    kind: listener.kind().to_owned(),
+                    id: listener.id(),
+                    name,
+                    pid: run.map(|p| p.pid),
+                    started: run.map(|p| p.started()),
+                    session: run.map(|p| p.session),
+                }
+            })),
         })
     }
 

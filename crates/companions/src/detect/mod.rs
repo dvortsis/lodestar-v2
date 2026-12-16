@@ -297,7 +297,7 @@ impl Resolve for KeepLocal {
         Box::pin(async move {
             let mut addrs = self.0.resolve(host).await?;
             if !is_localhost(host) {
-                addrs.retain(|ip| !ip.to_canonical().is_loopback());
+                addrs.retain(|ip| !loopback::is_loopback(*ip));
                 if addrs.is_empty() {
                     return Err(io::Error::other("a name for loopback"));
                 }
@@ -632,7 +632,10 @@ impl CompanionHttp {
                     Err(_) if is_localhost(host) => Some(IpAddr::from([127, 0, 0, 1])),
                     Err(_) => None,
                 };
-                let entered: Vec<IpAddr> = named.into_iter().filter(IpAddr::is_loopback).collect();
+                let entered: Vec<IpAddr> = named
+                    .into_iter()
+                    .filter(|a| loopback::is_loopback(*a))
+                    .collect();
                 if entered.is_empty() {
                     return Gate::Open;
                 }
@@ -817,7 +820,7 @@ impl CompanionHttp {
             return false;
         }
         match self.names.resolve(host).await {
-            Ok(addrs) => !addrs.is_empty() && addrs.iter().all(|a| a.to_canonical().is_loopback()),
+            Ok(addrs) => !addrs.is_empty() && addrs.iter().all(|a| loopback::is_loopback(*a)),
             Err(_) => false,
         }
     }

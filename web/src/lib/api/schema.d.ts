@@ -4383,20 +4383,39 @@ export interface components {
          */
         CompanionListener: {
             /**
-             * @description The account's id (a Unix user id or a Windows SID), or the
-             *     program's path. Send it back as `listener_id` to approve it.
+             * @description What to send back as `listener_id` to approve it: the account's id
+             *     (a Unix user id or a Windows SID), or for a program
+             *     `<pid>:<created>:<session>:<path>`.
              */
             id: string;
             /**
-             * @description `account`: the account it runs under. `program`: its program's
-             *     path, named where the account can't be read.
+             * @description `account`: the account it runs under. `program`: one run of a
+             *     program, named where the account can't be read (Windows only).
              * @example account
              */
             kind: string;
-            /** @description The account's name, where the system has one. */
+            /**
+             * @description The account's name, where the system has one; for a program, its
+             *     path.
+             */
             name?: string;
+            /**
+             * Format: int32
+             * @description A program's process id.
+             */
+            pid?: number;
             /** Format: int32 */
             port: number;
+            /**
+             * Format: int32
+             * @description The Windows session a program's process runs in.
+             */
+            session?: number;
+            /**
+             * @description When a program's process started, RFC 3339 UTC.
+             * @example 2026-12-16T09:45:38Z
+             */
+            started?: string;
         };
         /** @description A companion's recent output, redacted again on the way out. */
         CompanionLogs: {

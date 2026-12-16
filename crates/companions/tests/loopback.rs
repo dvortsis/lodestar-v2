@@ -68,6 +68,8 @@ impl Counting {
 }
 
 const OWN: Account = Account::Uid(1000);
+/// The active console session the tests' Windows listeners are told of.
+const CONSOLE: u32 = 1;
 const OTHER: Account = Account::Uid(1001);
 
 fn ip(s: &str) -> IpAddr {
@@ -80,6 +82,7 @@ fn told(holders: Vec<Holder>) -> impl Fn(u16) -> Option<Listening> + Send + Sync
         Some(Listening {
             own: OWN,
             holders: holders.clone(),
+            console: Some(CONSOLE),
         })
     }
 }
@@ -92,6 +95,7 @@ fn holder(bound: &str, account: Option<Account>, program: Option<&str>) -> Holde
             path: path.to_owned(),
             pid: 40,
             created: 7,
+            session: CONSOLE,
         }),
     }
 }
@@ -400,23 +404,24 @@ async fn the_verdict_names_the_listener_to_approve() {
 }
 
 /// Where the account can't be read, an approval by program holds for that
-/// run of it: the same process is reached, and a new one at the same path
-/// (another process id, or another creation time) is refused with nothing
-/// sent.
+/// run of it in the active console session: the same process is reached,
+/// and a new one at the same path (another process id, creation time or
+/// session) is refused with nothing sent. One outside the console session
+/// can't be told.
 #[tokio::test]
 async fn a_program_approval_holds_for_that_run_alone() {
     let server = Counting::start().await;
     let port = server.port();
     let target = loopback(port);
     let exe = r"C:\Program Files\qBittorrent\qbittorrent.exe";
-    let run = move |pid, created| Program {
+    let run = move |pid, created, session| Program {
         path: exe.to_owned(),
         pid,
         created,
+        session,
     };
     let approved = Arc::new(Approved::new());
-    approved.set(port, Listener::Program(run(40, 7)));
-    let send = |pid, created| {
+    let send = |pid, created, session, console: u32| {
         let client = CompanionHttp::new()
             .unwrap()
             .with_approved(Arc::clone(&approved))
@@ -426,8 +431,9 @@ async fn a_program_approval_holds_for_that_run_alone() {
                     holders: vec![Holder {
                         bound: "0.0.0.0".parse().unwrap(),
                         account: None,
-                        program: Some(run(pid, created)),
+                        program: Some(run(pid, created, session)),
                     }],
+                    console: Some(console),
                 })
             });
         let target = target.clone();
@@ -438,13 +444,20 @@ async fn a_program_approval_holds_for_that_run_alone() {
                 .map(|r| r.status())
         }
     };
-    assert_eq!(send(40, 7).await, Ok(200));
+    approved.set(port, Listener::Program(run(40, 7, CONSOLE)));
+    assert_eq!(send(40, 7, CONSOLE, CONSOLE).await, Ok(200));
     assert_eq!(server.accepted(), 1);
     for (pid, created) in [(41, 7), (40, 8)] {
         assert_eq!(
-            send(pid, created).await,
+            send(pid, created, CONSOLE, CONSOLE).await,
             Err(AdapterError::Refused(LISTENER_UNTRUSTED))
         );
     }
+    // Another session, approved as it is or not, can't be told.
+    approved.set(port, Listener::Program(run(40, 7, 2)));
+    assert_eq!(
+        send(40, 7, 2, CONSOLE).await,
+        Err(AdapterError::Refused(LISTENER_UNVERIFIED))
+    );
     assert_eq!(server.accepted(), 1);
 }

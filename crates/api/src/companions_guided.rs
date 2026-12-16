@@ -82,7 +82,7 @@ pub enum GuidedError {
     /// one), or can't be told (`listener_unverified`). Nothing was sent.
     Listener {
         code: &'static str,
-        listener: Option<CompanionListener>,
+        listener: Option<Box<CompanionListener>>,
     },
 }
 
@@ -139,12 +139,21 @@ impl From<GuidedError> for ApiError {
             GuidedError::Listener {
                 code: LISTENER_UNTRUSTED,
                 listener: Some(l),
+            } if l.kind == "program" => ApiError::new(
+                StatusCode::CONFLICT,
+                LISTENER_UNTRUSTED,
+                "Lodestar can't read which account runs the program on the companion's port. Before you approve it, open Task Manager, Details, and check that the process with this pid runs under your own user name. Then send its id back as listener_id.",
+            )
+            .listener(*l),
+            GuidedError::Listener {
+                code: LISTENER_UNTRUSTED,
+                listener: Some(l),
             } => ApiError::new(
                 StatusCode::CONFLICT,
                 LISTENER_UNTRUSTED,
                 "The companion's port is served by another account or program than Lodestar's. Approve it only if that's how you run the companion: send its id back as listener_id.",
             )
-            .listener(l),
+            .listener(*l),
             GuidedError::Listener {
                 code: LISTENER_UNTRUSTED,
                 listener: None,

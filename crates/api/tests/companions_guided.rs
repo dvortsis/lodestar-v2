@@ -592,10 +592,13 @@ async fn a_listener_refusal_names_the_listener_to_approve() {
         kind: "account".into(),
         id: "1001".into(),
         name: Some("qbt".into()),
+        pid: None,
+        started: None,
+        session: None,
     };
     f.fake.refuse(GuidedError::Listener {
         code: "listener_untrusted",
-        listener: Some(listener),
+        listener: Some(Box::new(listener)),
     });
     for (method, path, body) in every_route() {
         let r = send(&f, req(method, path, Some(&cookie), body)).await;

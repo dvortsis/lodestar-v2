@@ -95,17 +95,31 @@ pub struct CompanionPlanRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CompanionListener {
     pub port: u16,
-    /// `account`: the account it runs under. `program`: its program's
-    /// path, named where the account can't be read.
+    /// `account`: the account it runs under. `program`: one run of a
+    /// program, named where the account can't be read (Windows only).
     #[schema(example = "account")]
     pub kind: String,
-    /// The account's id (a Unix user id or a Windows SID), or the
-    /// program's path. Send it back as `listener_id` to approve it.
+    /// What to send back as `listener_id` to approve it: the account's id
+    /// (a Unix user id or a Windows SID), or for a program
+    /// `<pid>:<created>:<session>:<path>`.
     pub id: String,
-    /// The account's name, where the system has one.
+    /// The account's name, where the system has one; for a program, its
+    /// path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub name: Option<String>,
+    /// A program's process id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub pid: Option<u32>,
+    /// When a program's process started, RFC 3339 UTC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, example = "2026-12-16T09:45:38Z")]
+    pub started: Option<String>,
+    /// The Windows session a program's process runs in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub session: Option<u32>,
 }
 
 /// `POST /companions/{id}/confirm`: the plan's settings, echoed exactly.

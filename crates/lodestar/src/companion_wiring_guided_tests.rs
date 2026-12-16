@@ -1369,6 +1369,7 @@ fn fixture_listening(holder: impl Fn() -> Holder + Send + Sync + 'static) -> Fix
             Some(Listening {
                 own: Account::Uid(OWN),
                 holders: vec![holder()],
+                console: Some(1),
             })
         });
     fixture_sharing(Arc::new(http), approved)
@@ -1388,6 +1389,7 @@ async fn a_program_not_installed_under_program_files_cant_be_approved() {
             path: path.to_owned(),
             pid: 40,
             created: 7,
+            session: 1,
         }),
     });
     let g = &f.guided;
@@ -1400,7 +1402,7 @@ async fn a_program_not_installed_under_program_files_cant_be_approved() {
     };
     assert_eq!(g.plan(id(), None).await.unwrap_err(), unverified);
     assert_eq!(
-        g.plan(id(), Some(format!("40:7:{path}")))
+        g.plan(id(), Some(format!("40:7:1:{path}")))
             .await
             .unwrap_err(),
         unverified
@@ -1412,12 +1414,15 @@ async fn a_program_not_installed_under_program_files_cant_be_approved() {
 fn other(id: &str) -> GuidedError {
     GuidedError::Listener {
         code: "listener_untrusted",
-        listener: Some(CompanionListener {
+        listener: Some(Box::new(CompanionListener {
             port: 0,
             kind: "account".into(),
             id: id.into(),
             name: None,
-        }),
+            pid: None,
+            started: None,
+            session: None,
+        })),
     }
 }
 
@@ -1430,11 +1435,11 @@ fn listener_refusal(e: GuidedError) -> GuidedError {
             listener: Some(l),
         } => GuidedError::Listener {
             code,
-            listener: Some(CompanionListener {
+            listener: Some(Box::new(CompanionListener {
                 port: 0,
                 name: None,
-                ..l
-            }),
+                ..*l
+            })),
         },
         other => other,
     }
@@ -1604,7 +1609,7 @@ fn stored_approvals_are_read_back_at_start() {
         r#"{"kind":"url","url":"http://localhost:8080"}"#,
     )]);
     for row in [
-        r#"{"port":8080,"kind":"program","id":"40:7:C:\\Program Files\\qBittorrent\\qbittorrent.exe"}"#,
+        r#"{"port":8080,"kind":"program","id":"40:7:1:C:\\Program Files\\qBittorrent\\qbittorrent.exe"}"#,
         r#"{"port":8080,"kind":"pid","id":"40"}"#,
     ] {
         set(&[(q.as_str(), row)]);
