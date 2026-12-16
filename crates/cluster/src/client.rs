@@ -294,7 +294,16 @@ pub struct WorkerConfig {
     /// `Welcome`, to a coordinator of minor [`MINOR_ABOUT`] or later. Not
     /// sent when `None` or not [`version_valid`].
     pub version: Option<String>,
+    /// The most leases the session holds at once (at most [`MAX_HELD`]).
+    /// A grant past it is answered `Lost` at once and never held or
+    /// passed on.
+    pub max_held: usize,
 }
+
+/// The most leases a worker's session holds at once: room for the lease
+/// cap of a worker at the default pool cap (twice its keys), within about
+/// 19 MiB of the worker's memory at worst.
+pub const MAX_HELD: usize = 131_072;
 
 /// The default byte cap on each queue between a worker and its caller, and
 /// on each coordinator session (plan Q5).
@@ -308,6 +317,7 @@ impl Default for WorkerConfig {
             event_queue: 256,
             event_queue_bytes: QUEUE_BYTES,
             version: None,
+            max_held: MAX_HELD,
         }
     }
 }
@@ -402,6 +412,7 @@ impl WorkerSession {
             budget,
             leases: leases.clone(),
             held: HashMap::new(),
+            max_held: config.max_held.clamp(1, MAX_HELD),
             fetched: HashMap::new(),
             ttl_ms: i64::from(welcome.lease_ttl_secs).saturating_mul(1000),
             claims: HashMap::new(),
@@ -688,6 +699,18 @@ type ClaimReply = oneshot::Sender<Vec<GrantItem>>;
 /// send timeout). 15 s with the default 5 s heartbeat.
 const SILENT_BEATS: u32 = 3;
 
+/// A lease this session doesn't keep, answered as lost (the reason the
+/// fetch pool gives a key it had no room for).
+fn lost_item(key: [u8; 20], token: u64) -> OutcomeItem {
+    OutcomeItem {
+        key,
+        token,
+        outcome: Outcome::Lost {
+            reason: crate::leases::LOSS_EVICTED,
+        },
+    }
+}
+
 /// [`SILENT_BEATS`] intervals of `heartbeat_ms`.
 fn silent_for(heartbeat_ms: u32) -> Duration {
     Duration::from_millis(u64::from(heartbeat_ms.max(100))) * SILENT_BEATS
@@ -704,6 +727,8 @@ struct Driver {
     leases: Arc<AtomicU32>,
     /// Leases held: key → fencing token.
     held: HashMap<[u8; 20], u64>,
+    /// The most entries `held` takes.
+    max_held: usize,
     /// Held keys reported `Fetched`, with when (this worker's clock, ms):
     /// they wait for the coordinator's commit (`committed`). One still
     /// waiting a lease TTL later is dropped from `held` (WK-9): its batch
@@ -835,13 +860,40 @@ impl Driver {
         }
     }
 
-    fn take_grants(&mut self, items: &[GrantItem]) {
-        for item in items {
+    /// Holds the grants there's room for. A key held already takes its new
+    /// token; a new key past [`Driver::max_held`] isn't held: it becomes
+    /// `Denied { Busy }` in `items` (claim it again later), and its lease
+    /// is returned to answer as lost.
+    fn take_grants(&mut self, items: &mut [GrantItem]) -> Vec<OutcomeItem> {
+        let mut lost = Vec::new();
+        for item in items.iter_mut() {
             if let GrantItem::Granted { key, token, .. } = *item {
-                self.held.insert(key, token);
+                if self.held.len() < self.max_held || self.held.contains_key(&key) {
+                    self.held.insert(key, token);
+                } else {
+                    lost.push(lost_item(key, token));
+                    *item = GrantItem::Denied {
+                        key,
+                        reason: DenyReason::Busy,
+                    };
+                }
             }
         }
         self.sync_leases();
+        lost
+    }
+
+    /// Answers leases this session doesn't hold as lost.
+    async fn give_back(&mut self, lost: Vec<OutcomeItem>) -> Step {
+        for chunk in lost.chunks(MAX_OUTCOME_BATCH) {
+            let msg = ToCoordinator::Outcome(OutcomeBatch {
+                items: chunk.to_vec(),
+            });
+            if let Step::End(r) = self.send(msg).await {
+                return Step::End(r);
+            }
+        }
+        Step::Continue
     }
 
     /// Sends one message; one that doesn't go through within
@@ -1047,15 +1099,45 @@ impl Driver {
                 self.skew_reported &= ack.skewed;
                 Step::Continue
             }
-            ToWorker::Grants(GrantBatch { batch: 0, items }) => {
-                self.take_grants(&items);
-                self.event(WorkerEvent::Regranted(items)).await
+            ToWorker::Grants(GrantBatch {
+                batch: 0,
+                mut items,
+            }) => {
+                // A lease held under the same token was handed over before.
+                items.retain(|i| matches!(i, GrantItem::Granted { .. }) && !self.holds(i));
+                let lost = self.take_grants(&mut items);
+                items.retain(|i| matches!(i, GrantItem::Granted { .. }));
+                if let Step::End(r) = self.give_back(lost).await {
+                    return Step::End(r);
+                }
+                if items.is_empty() {
+                    Step::Continue
+                } else {
+                    self.event(WorkerEvent::Regranted(items)).await
+                }
             }
-            ToWorker::Grants(GrantBatch { batch, items }) => {
+            // Grants answer only a batch number this session gave out: any
+            // other is answered lost and not held. A lease held under the
+            // same token is left as it is.
+            ToWorker::Grants(GrantBatch { batch, items }) if batch >= self.next_batch => {
+                let lost = items
+                    .iter()
+                    .filter(|i| !self.holds(i))
+                    .filter_map(|i| match *i {
+                        GrantItem::Granted { key, token, .. } => Some(lost_item(key, token)),
+                        GrantItem::Denied { .. } => None,
+                    })
+                    .collect();
+                self.give_back(lost).await
+            }
+            ToWorker::Grants(GrantBatch { batch, mut items }) => {
                 // Only claims someone still waits for may hold a key back.
                 self.claims.retain(|_, (tx, _)| !tx.is_closed());
                 let known: Vec<bool> = items.iter().map(|i| self.holds(i)).collect();
-                self.take_grants(&items);
+                let lost = self.take_grants(&mut items);
+                if let Step::End(r) = self.give_back(lost).await {
+                    return Step::End(r);
+                }
                 let late = match self.claims.remove(&batch) {
                     Some((reply, _)) => match reply.send(items) {
                         Ok(()) => return Step::Continue,
@@ -1507,5 +1589,252 @@ mod liveness {
         ended(&mut s, Duration::from_secs(10)).await;
         beats.abort();
         drop(coord);
+    }
+}
+
+#[cfg(test)]
+mod held_cap {
+    use super::*;
+    use crate::{CoordinatorLink, ManualClock, local_pair};
+
+    async fn start(max_held: usize) -> (CoordinatorLink, WorkerSession) {
+        let (mut coord, worker) = local_pair(64);
+        let config = WorkerConfig {
+            auto_heartbeat: false,
+            max_held,
+            ..WorkerConfig::default()
+        };
+        let (session, ()) = tokio::join!(
+            WorkerSession::start(
+                worker,
+                Hello::new(0, Capabilities::default()),
+                Arc::new(ManualClock::new(1_000_000)),
+                config
+            ),
+            async {
+                assert!(matches!(
+                    coord.recv().await,
+                    Ok(Some(ToCoordinator::Hello(_)))
+                ));
+                coord
+                    .send(ToWorker::Welcome(Welcome {
+                        major: PROTOCOL_MAJOR,
+                        minor: PROTOCOL_MINOR,
+                        worker: 0,
+                        heartbeat_ms: 5_000,
+                        lease_ttl_secs: 600,
+                        renew_now: false,
+                    }))
+                    .await
+                    .unwrap();
+            }
+        );
+        (coord, session.unwrap())
+    }
+
+    fn key(n: u32) -> [u8; 20] {
+        let mut k = [7; 20];
+        k[..4].copy_from_slice(&n.to_be_bytes());
+        k
+    }
+
+    fn grant(n: u32) -> GrantItem {
+        GrantItem::Granted {
+            key: key(n),
+            token: u64::from(n) + 1,
+            ttl_secs: 600,
+        }
+    }
+
+    /// Reads the coordinator's side until `want` leases came back lost,
+    /// with a deadline; returns them.
+    async fn lost(coord: &mut CoordinatorLink, want: usize) -> Vec<OutcomeItem> {
+        let mut seen = Vec::new();
+        timeout(Duration::from_secs(15), async {
+            while seen.len() < want {
+                match coord.recv().await {
+                    Ok(Some(ToCoordinator::Outcome(b))) => seen.extend(b.items),
+                    Ok(Some(_)) => {}
+                    other => panic!("link ended: {other:?}, {} lost seen", seen.len()),
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{} of {want} losses seen", seen.len()));
+        for item in &seen {
+            assert_eq!(
+                item.outcome,
+                Outcome::Lost {
+                    reason: crate::leases::LOSS_EVICTED
+                }
+            );
+        }
+        seen
+    }
+
+    async fn next(s: &mut WorkerSession) -> WorkerEvent {
+        timeout(Duration::from_secs(15), s.next_event())
+            .await
+            .expect("an event")
+            .expect("the session is open")
+    }
+
+    /// The session holds at most its cap of leases, passes on only those,
+    /// and answers each of the others lost.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn held_leases_never_pass_the_cap() {
+        const CAP: usize = 8;
+        const BATCHES: u32 = 10;
+        let (mut coord, mut s) = start(CAP).await;
+        // The link holds every answer the worker sends meanwhile.
+        for b in 0..BATCHES {
+            let items = (0..MAX_GRANT_BATCH as u32)
+                .map(|i| grant(b * MAX_GRANT_BATCH as u32 + i))
+                .collect();
+            coord
+                .send(ToWorker::Grants(GrantBatch { batch: 0, items }))
+                .await
+                .unwrap();
+            assert!(s.leases() as usize <= CAP);
+        }
+        let total = BATCHES as usize * MAX_GRANT_BATCH;
+        let losses = lost(&mut coord, total - CAP).await;
+        assert_eq!(losses.len(), total - CAP);
+        assert_eq!(s.leases() as usize, CAP);
+        let WorkerEvent::Regranted(passed) = next(&mut s).await else {
+            panic!("no re-grant passed on");
+        };
+        assert_eq!(passed.len(), CAP);
+        let kept: Vec<_> = passed.iter().map(GrantItem::key).collect();
+        assert!(losses.iter().all(|l| !kept.contains(&l.key)));
+    }
+
+    /// Grants for a batch number the session never gave out are answered
+    /// lost, not held, and not passed on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn grants_answer_only_batches_given_out() {
+        let (mut coord, mut s) = start(MAX_HELD).await;
+        coord
+            .send(ToWorker::Grants(GrantBatch {
+                batch: 99,
+                items: vec![grant(1), grant(2), grant(3)],
+            }))
+            .await
+            .unwrap();
+        let back = lost(&mut coord, 3).await;
+        assert_eq!(back.len(), 3);
+        assert_eq!(s.leases(), 0);
+        // Events keep their order: the next one is this re-grant's.
+        coord
+            .send(ToWorker::Grants(GrantBatch {
+                batch: 0,
+                items: vec![grant(4)],
+            }))
+            .await
+            .unwrap();
+        assert_eq!(next(&mut s).await, WorkerEvent::Regranted(vec![grant(4)]));
+        assert_eq!(s.leases(), 1);
+    }
+
+    /// A lease granted again under the token it's held by is passed on
+    /// once; a new token for the same key is a new lease.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_held_lease_regranted_again_is_delivered_once() {
+        let (mut coord, mut s) = start(MAX_HELD).await;
+        for items in [vec![grant(1)], vec![grant(1)], vec![grant(2)]] {
+            coord
+                .send(ToWorker::Grants(GrantBatch { batch: 0, items }))
+                .await
+                .unwrap();
+        }
+        assert_eq!(next(&mut s).await, WorkerEvent::Regranted(vec![grant(1)]));
+        assert_eq!(next(&mut s).await, WorkerEvent::Regranted(vec![grant(2)]));
+        let renewed = GrantItem::Granted {
+            key: key(1),
+            token: 50,
+            ttl_secs: 600,
+        };
+        coord
+            .send(ToWorker::Grants(GrantBatch {
+                batch: 0,
+                items: vec![renewed],
+            }))
+            .await
+            .unwrap();
+        assert_eq!(next(&mut s).await, WorkerEvent::Regranted(vec![renewed]));
+        assert_eq!(s.leases(), 2);
+    }
+
+    /// At the cap, a key already held still takes a new token: the number
+    /// of leases doesn't grow.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn at_the_cap_a_held_key_takes_its_new_token() {
+        let (mut coord, mut s) = start(1).await;
+        coord
+            .send(ToWorker::Grants(GrantBatch {
+                batch: 0,
+                items: vec![grant(1)],
+            }))
+            .await
+            .unwrap();
+        assert_eq!(next(&mut s).await, WorkerEvent::Regranted(vec![grant(1)]));
+        let renewed = GrantItem::Granted {
+            key: key(1),
+            token: 50,
+            ttl_secs: 600,
+        };
+        coord
+            .send(ToWorker::Grants(GrantBatch {
+                batch: 0,
+                items: vec![renewed, grant(2)],
+            }))
+            .await
+            .unwrap();
+        let back = lost(&mut coord, 1).await;
+        assert_eq!(back[0].key, key(2));
+        assert_eq!(next(&mut s).await, WorkerEvent::Regranted(vec![renewed]));
+        assert_eq!(s.leases(), 1);
+    }
+
+    /// A claim's answer past the cap reaches its caller as `Busy` for the
+    /// keys not held, and those leases are answered lost.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_claim_reply_past_the_cap_is_busy() {
+        let (mut coord, s) = start(2).await;
+        let h = s.handle();
+        let claim = |n: u32| ClaimItem {
+            key: key(n),
+            source: 0,
+            strategy: 0,
+            discovered_ms: 0,
+            hints: Vec::new(),
+        };
+        let claimed =
+            tokio::spawn(async move { h.claim(vec![claim(1), claim(2), claim(3)]).await });
+        let Ok(Some(ToCoordinator::Claim(batch))) = coord.recv().await else {
+            panic!("no claim");
+        };
+        coord
+            .send(ToWorker::Grants(GrantBatch {
+                batch: batch.batch,
+                items: vec![grant(1), grant(2), grant(3)],
+            }))
+            .await
+            .unwrap();
+        let back = lost(&mut coord, 1).await;
+        assert_eq!(back[0].key, key(3));
+        let grants = claimed.await.unwrap().unwrap();
+        assert_eq!(
+            grants,
+            vec![
+                grant(1),
+                grant(2),
+                GrantItem::Denied {
+                    key: key(3),
+                    reason: DenyReason::Busy
+                }
+            ]
+        );
+        assert_eq!(s.leases(), 2);
     }
 }

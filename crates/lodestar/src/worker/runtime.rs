@@ -10,7 +10,10 @@
 //!   batched (≤ 512 or 250 ms) and claimed over the session; each grant's
 //!   token goes into the worker's leases and the key into the fetch pool.
 //!   Re-grants and peer hints (filtered by the network policy before
-//!   anything dials them) go to the pool too.
+//!   anything dials them) go to the pool too, through a bounded queue
+//!   that holds them until the stages run. A re-grant is taken while the
+//!   pool has room ([`Shared::takes_regrant`]); one that isn't is
+//!   answered lost.
 //! - **The stages** are WK-7's, store-free, with the worker's queues and
 //!   the pool sized by `Assign`'s cap (plan Q5) and the byte budget of
 //!   X-fetch-pool-bytes and X-fetch-meta-reserve. Every result is judged
@@ -38,7 +41,7 @@ use lodestar_cluster::proto::{
     ClaimItem, DenyReason, GrantItem, HintItem, MAX_HINTS, MAX_OPAQUE, MAX_OUTCOME_BATCH, Outcome,
     OutcomeItem, Payload, SnapshotAck, SnapshotChunk, SnapshotKind, ToCoordinator,
 };
-use lodestar_cluster::{SessionHandle, Token, WorkerEvent, WorkerId};
+use lodestar_cluster::{MAX_HELD, SessionHandle, Token, WorkerEvent, WorkerId};
 use lodestar_metainfo::InfoHash;
 use lodestar_pipeline::gate::GateStats;
 use lodestar_pipeline::source_adult::AdultSources;
@@ -95,6 +98,9 @@ const ACK_QUEUE: usize = 1024;
 /// `Accepted` answers waiting for the session task: one per batch in
 /// flight, which the outbound byte budget bounds far below this.
 const ACCEPTED_QUEUE: usize = 4096;
+/// Grants, re-grants and hints waiting to enter the fetch pool. A grant
+/// that finds it full is answered lost; a hint is dropped.
+const INTO_POOL: usize = 4096;
 /// Room left in a `Results` payload for the batch's own header.
 const BATCH_SLACK: usize = 4 << 10;
 /// The source a worker's own finds are counted under (the DHT's). The
@@ -261,6 +267,15 @@ pub struct Counts {
     pub lost: AtomicU64,
     /// Peer hints refused by the network policy.
     pub hints_refused: AtomicU64,
+    /// Re-grants not taken: fetching was off, the worker was draining,
+    /// or the pool had no room.
+    pub regrants_refused: AtomicU64,
+    /// Grants answered lost, and hints dropped, because the queue into
+    /// the pool was full.
+    pub pool_full: AtomicU64,
+    /// Re-grants not taken and left unanswered, because the losses
+    /// waiting to be reported were at their bound.
+    pub refusals_unsent: AtomicU64,
     /// Snapshots that didn't decode or install.
     pub snapshot_errors: AtomicU64,
     /// Fresh sessions asked for, and asks the debounce held back.
@@ -282,20 +297,45 @@ fn bump(n: &AtomicU64) {
 
 /// Losses go out as outcomes. A remote worker can't tell whether its token
 /// is still current, so it says yes and the coordinator fences (WK-7). The
-/// queue is never dropped from: its length is bounded by the leases held.
+/// pipeline's losses are never dropped: their number is bounded by the
+/// leases held. Re-grants the runtime doesn't take are queued only while
+/// fewer than [`MAX_HELD`] losses wait ([`Losses::refuse`]).
 struct Losses {
     tx: mpsc::UnboundedSender<OutcomeItem>,
     counts: Arc<Counts>,
+    /// Losses queued and not reported yet.
+    queued: Arc<std::sync::atomic::AtomicUsize>,
 }
 
-impl Reports for Losses {
-    fn lost(&self, key: &InfoHash, token: Token, loss: Loss) -> bool {
-        bump(&self.counts.lost);
+impl Losses {
+    fn queue(&self, key: &InfoHash, token: Token, loss: Loss) {
+        self.queued.fetch_add(1, Ordering::AcqRel);
         let _ = self.tx.send(OutcomeItem {
             key: key.0,
             token: token.0,
             outcome: Outcome::Lost { reason: loss as u8 },
         });
+    }
+
+    /// Answers a re-grant this worker doesn't take as lost, while fewer
+    /// than [`MAX_HELD`] losses wait. Past that it's left unanswered: the
+    /// coordinator's lease runs out at its TTL and the key is granted
+    /// again.
+    fn refuse(&self, key: &InfoHash, token: Token) {
+        bump(&self.counts.regrants_refused);
+        if self.queued.load(Ordering::Acquire) < MAX_HELD {
+            bump(&self.counts.lost);
+            self.queue(key, token, Loss::Evicted);
+        } else {
+            bump(&self.counts.refusals_unsent);
+        }
+    }
+}
+
+impl Reports for Losses {
+    fn lost(&self, key: &InfoHash, token: Token, loss: Loss) -> bool {
+        bump(&self.counts.lost);
+        self.queue(key, token, loss);
         true
     }
 }
@@ -347,10 +387,9 @@ struct Shared {
     stages: Mutex<Option<Stages>>,
     /// The outbound queue's sending end, until the stages take it.
     out: Mutex<Option<ByteSender<SealedRecord>>>,
-    /// Into the pool: grants, re-grants, hints. Bounded by the leases held
-    /// (the pool's cap), and never dropped.
-    into_pool: mpsc::UnboundedSender<Discovery>,
-    pool_rx: Mutex<Option<mpsc::UnboundedReceiver<Discovery>>>,
+    /// Into the pool: grants, re-grants, hints ([`INTO_POOL`] at most).
+    into_pool: mpsc::Sender<Discovery>,
+    pool_rx: Mutex<Option<mpsc::Receiver<Discovery>>>,
     /// Bounded (#599's review): a lost acknowledgement stalls that
     /// transfer, which the coordinator starts over, and a lost `Accepted`
     /// leaves its batch to be sent again and answered again.
@@ -455,7 +494,7 @@ impl Runtime {
     /// Starts the runtime's tasks; the stages start once the snapshots are
     /// in (see the module docs). Must be called in a Tokio runtime.
     pub fn start(config: Config) -> Runtime {
-        let (into_pool, pool_rx) = mpsc::unbounded_channel();
+        let (into_pool, pool_rx) = mpsc::channel(INTO_POOL);
         let (acks, ack_rx) = mpsc::channel(ACK_QUEUE);
         let (accepted, accepted_rx) = mpsc::channel(ACCEPTED_QUEUE);
         let (loss_tx, loss_rx) = mpsc::unbounded_channel();
@@ -521,6 +560,7 @@ impl Runtime {
             losses: Arc::new(Losses {
                 tx: loss_tx,
                 counts,
+                queued: Arc::default(),
             }),
             draining: AtomicBool::new(false),
             started: watch::channel(false).0,
@@ -736,7 +776,11 @@ impl Runtime {
             WorkerEvent::Regranted(items) => {
                 for item in items {
                     if let GrantItem::Granted { key, token, .. } = item {
-                        granted(s, InfoHash(key), Token(token), Vec::new(), 0);
+                        if s.takes_regrant() {
+                            granted(s, InfoHash(key), Token(token), Vec::new(), 0);
+                        } else {
+                            s.losses.refuse(&InfoHash(key), Token(token));
+                        }
                     }
                 }
             }
@@ -936,7 +980,10 @@ impl Drop for Runtime {
 }
 
 /// A key granted to this worker: its token into the leases, the key into
-/// the pool (queued until the stages run).
+/// the pool (queued until the stages run, [`INTO_POOL`] at most). A new
+/// lease the queue has no room for is taken out of the leases again and
+/// answered lost. A token it replaced was ended by the coordinator when
+/// it granted the new one, so it isn't kept.
 ///
 /// **The holder's own lease coming back** (X-wk-own-lease-lost): a claim
 /// for a key this worker already holds is answered with its own lease, the
@@ -962,12 +1009,25 @@ fn granted(s: &Shared, key: InfoHash, token: Token, peers: Vec<std::net::SocketA
     }
     let mut found = Found::key(key, 0);
     found.peers = peers;
-    let _ = s.into_pool.send(Discovery {
+    let queued = s.into_pool.try_send(Discovery {
         source: SourceId::new(DHT_SOURCE).expect("a source id"),
         found,
         at: if held_again { 0 } else { at },
         reply: held_again,
     });
+    if queued.is_err() {
+        bump(&s.counts.pool_full);
+        // A new lease the pool can't take goes back; a reply is only peers.
+        if !held_again {
+            // Taken back only under its own token.
+            if let Some(t) = s.leases.take(&key)
+                && t != token
+            {
+                s.leases.insert(key, t);
+            }
+            s.losses.lost(&key, token, Loss::Evicted);
+        }
+    }
 }
 
 /// Peer hints for keys this worker holds (the session passes only those
@@ -991,12 +1051,15 @@ fn hints(s: &Shared, items: Vec<HintItem>) {
         }
         let mut found = Found::key(key, 0);
         found.peers = peers;
-        let _ = s.into_pool.send(Discovery {
+        let queued = s.into_pool.try_send(Discovery {
             source: SourceId::new(DHT_SOURCE).expect("a source id"),
             found,
             at: 0,
             reply: true,
         });
+        if queued.is_err() {
+            bump(&s.counts.pool_full);
+        }
     }
 }
 
@@ -1312,9 +1375,24 @@ impl Shared {
     /// assignment) less the leases held.
     fn pool_room(&self) -> usize {
         let cap = lock(&self.assignment).map_or(0, |a| super::budget::Limits::of(&a).pool_cap);
-        usize::try_from(cap)
+        let pool = usize::try_from(cap)
             .unwrap_or(usize::MAX)
-            .saturating_sub(self.leases.len())
+            .saturating_sub(self.leases.len());
+        // Within what the session holds, too: it holds results waiting for
+        // their commit besides the pool's keys.
+        let held = self.session.borrow().as_ref().map_or(0, |h| h.leases());
+        pool.min(MAX_HELD.saturating_sub(usize::try_from(held).unwrap_or(usize::MAX)))
+    }
+
+    /// Whether a re-grant is taken: the worker isn't draining, and either
+    /// no assignment is in yet (the queue into the pool bounds what waits
+    /// for one) or the assignment lets it fetch and the pool has room.
+    fn takes_regrant(&self) -> bool {
+        if self.draining.load(Ordering::Acquire) {
+            return false;
+        }
+        let assigned = lock(&self.assignment).is_some();
+        !assigned || (self.fetching() && self.pool_room() > 0)
     }
 
     /// Asks the session for a fresh one, at most once per
@@ -1582,7 +1660,7 @@ impl Drop for AbortOnDrop {
 }
 
 /// Moves queued keys into the pool, waiting while it's full.
-async fn forward(mut from: mpsc::UnboundedReceiver<Discovery>, to: mpsc::Sender<Discovery>) {
+async fn forward(mut from: mpsc::Receiver<Discovery>, to: mpsc::Sender<Discovery>) {
     while let Some(d) = from.recv().await {
         if to.send(d).await.is_err() {
             return;
@@ -2147,6 +2225,7 @@ async fn report(
         let n = waiting.len().min(MAX_OUTCOME_BATCH);
         if h.report(waiting[..n].to_vec()).await.is_ok() {
             waiting.drain(..n);
+            s.losses.queued.fetch_sub(n, Ordering::AcqRel);
         }
     }
     while let Ok(l) = losses.try_recv() {
@@ -3381,20 +3460,30 @@ pub(crate) mod tests {
         send(&mut rt, 2, 2, chunks_for(bits) - 1);
         row(&mut rows, "have-filter swap (both held)", &mut last);
 
-        // The pool at its cap: keys that never fetch.
-        let grants = (0..KEYS)
-            .map(|i| {
-                let mut key = [0u8; 20];
-                key[..4].copy_from_slice(&i.to_be_bytes());
-                key[4] = 0xa5;
-                GrantItem::Granted {
-                    key,
-                    token: u64::from(i) + 1,
-                    ttl_secs: 600,
-                }
+        // The pool at its cap: keys that never fetch. In batches of the
+        // protocol's size, each once the queue into the pool has room.
+        let grant = |i: u32| {
+            let mut key = [0u8; 20];
+            key[..4].copy_from_slice(&i.to_be_bytes());
+            key[4] = 0xa5;
+            GrantItem::Granted {
+                key,
+                token: u64::from(i) + 1,
+                ttl_secs: 600,
+            }
+        };
+        let batch = lodestar_cluster::proto::MAX_GRANT_BATCH as u32;
+        for first in (0..KEYS).step_by(batch as usize) {
+            until("room in the queue into the pool", || {
+                let room = rt.shared.into_pool.capacity();
+                (room >= batch as usize, room)
             })
-            .collect();
-        rt.event(WorkerEvent::Regranted(grants));
+            .await;
+            rt.event(WorkerEvent::Regranted(
+                (first..KEYS.min(first + batch)).map(grant).collect(),
+            ));
+        }
+        assert_eq!(rt.counts().regrants_refused.load(Ordering::Relaxed), 0);
         let pool = lock(&rt.shared.pool).clone().unwrap();
         until("the pool holds its cap", || {
             let st = pool.stats();
@@ -5248,5 +5337,259 @@ pub(crate) mod tests {
                 assert!(store.find(&key_of(r)).unwrap().is_some());
             }
         }
+    }
+    fn regrant(n: u32) -> GrantItem {
+        let mut key = [5; 20];
+        key[..4].copy_from_slice(&n.to_be_bytes());
+        GrantItem::Granted {
+            key,
+            token: u64::from(n) + 1,
+            ttl_secs: 600,
+        }
+    }
+
+    /// Sends `count` re-grants from `first` on, passes the session's events
+    /// to the runtime, and waits until the coordinator reads `lost`
+    /// leases lost.
+    async fn regrants_come_back_lost(
+        rt: &mut Runtime,
+        coord: &mut lodestar_cluster::CoordinatorLink,
+        session: &mut lodestar_cluster::WorkerSession,
+        first: u32,
+        count: u32,
+        lost: usize,
+    ) {
+        use lodestar_cluster::proto::{GrantBatch, MAX_GRANT_BATCH, ToCoordinator, ToWorker};
+        let batch = MAX_GRANT_BATCH as u32;
+        let mut sent = 0;
+        while sent < count {
+            let n = batch.min(count - sent);
+            let items = (first + sent..first + sent + n).map(regrant).collect();
+            coord
+                .send(ToWorker::Grants(GrantBatch { batch: 0, items }))
+                .await
+                .unwrap();
+            sent += n;
+        }
+        let mut passed = 0;
+        let mut seen = 0;
+        tokio::time::timeout(DEADLINE, async {
+            while passed < count as usize || seen < lost {
+                if passed < count as usize {
+                    let e = session.next_event().await.expect("the session is open");
+                    if let WorkerEvent::Regranted(items) = &e {
+                        passed += items.len();
+                    }
+                    rt.event(e);
+                    continue;
+                }
+                match coord.recv().await {
+                    Ok(Some(ToCoordinator::Outcome(b))) => {
+                        for item in b.items {
+                            assert!(matches!(item.outcome, Outcome::Lost { .. }));
+                            seen += 1;
+                        }
+                    }
+                    Ok(Some(_)) => {}
+                    other => panic!("the link ended: {other:?}"),
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{passed} passed on, {seen} of {lost} lost"));
+        assert_eq!(seen, lost);
+    }
+
+    /// Before the stages run, re-grants wait in the queue into the pool,
+    /// up to its bound before any `Assign` and up to the pool's room after
+    /// one; the rest come back lost, and the session keeps only those
+    /// taken.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn regrants_before_the_stages_wait_within_bounds() {
+        let mut rt = Runtime::start(config(Arc::new(MapFetch::default())));
+        let (mut coord, mut session) = session_pair().await;
+        rt.connected(session.handle());
+        const OVER: u32 = 1_000;
+        let first = INTO_POOL as u32 + OVER;
+        regrants_come_back_lost(&mut rt, &mut coord, &mut session, 0, first, OVER as usize).await;
+        let c = rt.counts();
+        assert_eq!(rt.shared.leases.len(), INTO_POOL);
+        assert_eq!(c.pool_full.load(Ordering::Relaxed), u64::from(OVER));
+        until("the session holds those taken", || {
+            (session.leases() as usize == INTO_POOL, session.leases())
+        })
+        .await;
+
+        // An assignment, but no filter snapshot: the pool's room (1,000
+        // keys) is taken already.
+        rt.event(WorkerEvent::Assign(assignment(1, 0, 1)));
+        assert!(!rt.is_started());
+        regrants_come_back_lost(&mut rt, &mut coord, &mut session, first, 500, 500).await;
+        assert_eq!(rt.shared.leases.len(), INTO_POOL);
+        assert_eq!(c.regrants_refused.load(Ordering::Relaxed), 500);
+        until("the session holds those taken", || {
+            (session.leases() as usize == INTO_POOL, session.leases())
+        })
+        .await;
+        rt.shutdown().await;
+    }
+
+    /// Re-grants that come after an `Assign` and before the filter
+    /// snapshot are kept, and reach the pool once the stages start.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn regrants_before_the_stages_are_kept_for_them() {
+        let mut rt = Runtime::start(config(Arc::new(MapFetch::default())));
+        let (_coord, session) = session_pair().await;
+        rt.connected(session.handle());
+        rt.event(WorkerEvent::Assign(assignment(1, 0, 1)));
+        rt.event(WorkerEvent::Regranted((0..3).map(regrant).collect()));
+        assert!(!rt.is_started());
+        let c = rt.counts();
+        assert_eq!(rt.shared.leases.len(), 3);
+        assert_eq!(c.lost.load(Ordering::Relaxed), 0);
+        assert_eq!(rt.shared.into_pool.capacity(), INTO_POOL - 3);
+        let (_, chunks) = filter_chunks().await;
+        for chunk in chunks {
+            rt.event(WorkerEvent::Snapshot(chunk));
+        }
+        until("started, and the pool took them", || {
+            let room = rt.shared.into_pool.capacity();
+            (rt.is_started() && room == INTO_POOL, room)
+        })
+        .await;
+        assert_eq!(rt.shared.leases.len(), 3);
+        assert_eq!(c.lost.load(Ordering::Relaxed), 0);
+        assert_eq!(c.regrants_refused.load(Ordering::Relaxed), 0);
+        rt.shutdown().await;
+    }
+
+    /// Re-grants the runtime doesn't take are answered lost while fewer
+    /// than `MAX_HELD` losses wait; past that they're left unanswered and
+    /// counted, so the losses waiting stay bounded.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn losses_waiting_stay_bounded() {
+        let rt = Runtime::start(config(Arc::new(MapFetch::default())));
+        let s = &rt.shared;
+        // No session: nothing is reported, so every loss waits.
+        s.losses.queued.store(MAX_HELD - 1, Ordering::Release);
+        for n in 0..3 {
+            let GrantItem::Granted { key, token, .. } = regrant(n) else {
+                unreachable!()
+            };
+            s.losses.refuse(&InfoHash(key), Token(token));
+        }
+        let c = rt.counts();
+        assert_eq!(c.regrants_refused.load(Ordering::Relaxed), 3);
+        assert_eq!(c.lost.load(Ordering::Relaxed), 1);
+        assert_eq!(c.refusals_unsent.load(Ordering::Relaxed), 2);
+        assert_eq!(s.losses.queued.load(Ordering::Acquire), MAX_HELD);
+        rt.shutdown().await;
+    }
+
+    /// With the stages running, a re-grant is taken while the pool has
+    /// room; the rest come back lost.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn regrants_stay_within_pool_room() {
+        let mut rt = Runtime::start(config(Arc::new(MapFetch::default())));
+        let (_coord, session) = session_pair().await;
+        rt.connected(session.handle());
+        let mut a = Assignment::from_message(&assignment(1, 0, 1))
+            .unwrap()
+            .unwrap();
+        a.pool_cap = 3;
+        rt.event(WorkerEvent::Assign(a.to_message().unwrap()));
+        let (_, chunks) = filter_chunks().await;
+        for c in chunks {
+            rt.event(WorkerEvent::Snapshot(c));
+        }
+        until("started", || (rt.is_started(), ())).await;
+        rt.event(WorkerEvent::Regranted((0..10).map(regrant).collect()));
+        let c = rt.counts();
+        assert_eq!(rt.shared.leases.len(), 3);
+        assert_eq!(c.granted.load(Ordering::Relaxed), 3);
+        assert_eq!(c.regrants_refused.load(Ordering::Relaxed), 7);
+        assert_eq!(c.lost.load(Ordering::Relaxed), 7);
+        rt.shutdown().await;
+    }
+
+    /// The queue into the pool is bounded: a new lease that finds it full
+    /// isn't held and is answered lost, and a hint is dropped; both are
+    /// counted.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_full_pool_queue_answers_the_lease_lost() {
+        // Not started: nothing takes from the queue.
+        let rt = Runtime::start(config(Arc::new(MapFetch::default())));
+        let s = &rt.shared;
+        let over = 5u32;
+        for n in 0..INTO_POOL as u32 + over {
+            let GrantItem::Granted { key, token, .. } = regrant(n) else {
+                unreachable!()
+            };
+            granted(s, InfoHash(key), Token(token), Vec::new(), 1);
+        }
+        let c = rt.counts();
+        assert_eq!(s.leases.len(), INTO_POOL);
+        assert_eq!(c.pool_full.load(Ordering::Relaxed), u64::from(over));
+        assert_eq!(c.lost.load(Ordering::Relaxed), u64::from(over));
+        hints(
+            s,
+            vec![HintItem {
+                key: [5; 20],
+                token: 1,
+                hints: vec!["8.8.8.8:6881".parse().unwrap()],
+            }],
+        );
+        assert_eq!(c.pool_full.load(Ordering::Relaxed), u64::from(over) + 1);
+        assert_eq!(c.lost.load(Ordering::Relaxed), u64::from(over));
+        rt.shutdown().await;
+    }
+
+    /// The bounds never touch a worker's normal flow: keys claimed and
+    /// granted up to the pool's full room, then re-grants into the room
+    /// left, are all held, none refused or answered lost.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn claims_and_regrants_up_to_the_pools_room_are_all_held() {
+        const CAP: u8 = 8;
+        let mut rt = Runtime::start(config(Arc::new(MapFetch::default())));
+        let (mut coord, session) = session_pair().await;
+        rt.connected(session.handle());
+        let mut a = Assignment::from_message(&assignment(1, 0, 1))
+            .unwrap()
+            .unwrap();
+        a.pool_cap = u32::from(CAP);
+        rt.event(WorkerEvent::Assign(a.to_message().unwrap()));
+        let (_, chunks) = filter_chunks().await;
+        for c in chunks {
+            rt.event(WorkerEvent::Snapshot(c));
+        }
+        until("started", || (rt.is_started(), ())).await;
+        let claimed = CAP / 2;
+        for n in 1..=claimed {
+            assert!(rt.finds().found(found(n)));
+        }
+        let mut asked = 0;
+        while asked < usize::from(claimed) {
+            let batch = next_claim(&mut coord).await;
+            asked += batch.items.len();
+            answer(&mut coord, &batch, |_| None).await;
+        }
+        let c = rt.counts();
+        until("claimed keys held", || {
+            let held = rt.shared.leases.len();
+            (held == usize::from(claimed), held)
+        })
+        .await;
+        rt.event(WorkerEvent::Regranted(
+            (0..u32::from(CAP - claimed)).map(regrant).collect(),
+        ));
+        assert_eq!(rt.shared.leases.len(), usize::from(CAP));
+        assert_eq!(rt.shared.pool_room(), 0);
+        assert_eq!(c.granted.load(Ordering::Relaxed), u64::from(CAP));
+        assert_eq!(c.regrants_refused.load(Ordering::Relaxed), 0);
+        assert_eq!(c.pool_full.load(Ordering::Relaxed), 0);
+        assert_eq!(c.lost.load(Ordering::Relaxed), 0);
+        assert_eq!(c.busy_retried.load(Ordering::Relaxed), 0);
+        assert_eq!(session.leases(), u32::from(claimed));
+        rt.shutdown().await;
     }
 }
