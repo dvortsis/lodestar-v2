@@ -497,7 +497,7 @@ MB here is 10⁶ bytes, as at 1M.
 | Removal by job provenance (§0.6) | exact, no collateral | exact at store level and by search (50 of 50; 0 of 50) | meets |
 | Relevance fixture (regression only) | NDCG@10 ≥ 0.9176 | not re-run; the binary and fixture are R2's (0.9186) | unchanged |
 
-**The pass or fail call on the gate is the runner's,** after it decides the three search rows over their lines (below). Any miss goes to the owner.
+**The pass or fail call on the gate is the runner's,** after it decides the three search rows over their lines (below). Any miss goes to the owner. **Decided after R3b:** see "Results (R3b)" and "The runner's calls" there.
 
 **Not measured,** as at 1M: typeahead, facets, regex and new torrent → searchable (an offline import has no live ingest); Insights' ingest overhead; source copies (none was made); the rebuild (G-rebuild-10M).
 
@@ -855,6 +855,79 @@ Stops or findings:                    <none | what, in counts and times only>
   - Every quiet check passed within 10 s.
   - The cold phases read 612 to 1,328 bytes a query from storage, and the warm ones none.
 
+## Results (R3b, 2026-12-16)
+
+**R3 stays the gate's record.** R3b's figures are diagnostics: they classify R3's three search rows over their lines, by the rule written down before the run ("The rule", above).
+
+**Where:** testerbox, as the R3b sheet at main `3a1e538b` ran it. Same machine and SATA SSD as R3.
+- **The binary was rebuilt at `3a1e538b`,** not R3's `c0e13a60`. Step 3's base and binary checks passed, but the paths check listed 20 files beyond #1506's four, all companion code: `crates/api` companions, DTO errors and `error.rs`; `crates/companions`; and `crates/lodestar`'s companion wiring. Nothing under search, store or import changed.
+- **The rebuild** (6 min 28 s) went to `bin/lodestar10m`, so the 1M binary and its records are untouched. It is `lodestar 0.5.0`, with search schema 8 and tokenizer 2.
+
+**How the run went:**
+- The bench loop paused at 13:36:56Z, and the driver ran from 13:43:59Z to 14:51:53Z (4,074.4 s).
+- It exited 0 with no stop, `withheld` 0 and an empty `run.err`. Every quiet check passed.
+- The checker found the source unchanged before and after, with the same samples as R3.
+- The loop was back at 14:53:56Z.
+- Step 4 ran under `systemd-run` (unit `r3b-driver`), the sheet's command verbatim in a root script, so no tool time limit applied.
+
+**Files:**
+- `results/r3b-run10m.json`: the driver's aggregates, verbatim as relayed (`withheld` 0).
+- `results/r3b-run.json`: the identity, the step times, the checker and the operator's note. The hashes are abbreviated, as for R3.
+
+### A second import sample
+
+| | R3b | R3 |
+|---|---|---|
+| Read / overshoot | 10,000,000 / 0 | 10,000,000 / 0 |
+| Write (legs 577.692 + 803.852 s; R3 577.713 + 809.732 s) | 1,381.544 s, 7,238.3/s | 1,387.444 s, 7,207.5/s |
+| Drain | 1,799.870 s | 1,808.342 s |
+| **End to end** | **3,143.3/s** | 3,129.1/s |
+| Stored / no file list (`no_info`) | 9,989,748 / 8,218,888 | the same |
+
+The binary differs from R3's only in companion code, so this is a second sample of R3's import, within 0.5 % of it. R3's figures remain the record.
+
+### The classification
+
+| Row (line) | Cold p95 | Warm p95 | Warm major faults a query (cold) | Warm machine busy / server share / iowait | Warm server cores | **Verdict** |
+|---|---|---|---|---|---|---|
+| Keyword, 1 client (30 ms) | 30.8 ms | **8.8 ms** | 0.0 (8.315) | 0.687 / 0.965 / 0.0 | 2.65 | **disk** |
+| Keyword, 4 clients (30 ms) | 84.2 ms | **57.7 ms** | 0.0 (6.021) | 0.938 / 0.975 / 0.0 | 3.64 | **cpu** |
+| File clause, 4 clients (150 ms) | 214.2 ms | **230.9 ms** | 0.0 (6.021) | 0.938 / 0.975 / 0.0 | 3.64 | **cpu** |
+
+Re-running `classify` on the relayed phases gives the same verdicts.
+
+- **Keyword at 1 client is disk-bound.** Cold, after a page-cache drop, it read about 945 KB a query from storage with 8.3 major faults a query. Its p95 was 30.8 ms, just over the line (R3 34.9 ms). Warm, it read nothing, and p95 fell to 8.8 ms.
+- **Keyword and the file clause at 4 clients are CPU-bound.** Warm, with no storage reads, no major faults and no iowait, they stay over their lines. The machine was 94 % busy, 97.5 % of that the server itself (3.64 cores), and the client 0.09 cores.
+- **The client's priority changed nothing.** With the client at nice 10, the 4-client p95 was 59.6 ms for keyword and 237.4 ms for the file clause, against 57.7 and 230.9 unchanged. The client's share of the cores isn't what holds them up.
+- **Warming made the file clause no faster:** 214.2 ms cold against 230.9 warm. It was never waiting on the disk.
+
+### Other figures
+
+| | Cold | Warm |
+|---|---|---|
+| Throughput, 1 client / 4 clients | 36.5 / 66.6 q/s | 50.1 / 69.0 q/s |
+| File clause p50, 1 client / 4 clients | 55.7 / 144.3 ms | **52.7 / 148.3 ms** |
+| Rare token p95, 1 client / 4 clients | 36.0 / 95.1 ms | 7.0 / 46.5 ms |
+| Page cache, start / end of the 4-client phase | 5.63 / 6.55 GB | 6.65 / 6.65 GB |
+| Search p95 with Insights every second (4 clients), against without | 174.4 → 176.6 ms (+1.3 %) | 179.4 → 180.8 ms (+0.8 %) |
+
+- **The file clause's 4-client median is 2.8 times its 1-client one** (148.3 against 52.7 ms warm). Four file queries compete for the cores, and one file query can take all four search threads (`SEARCH_THREADS`) while keyword queries wait.
+- **Insights stays within its budget** (+≤ 5 %) when each phase starts on a fresh server: +0.8 % warm. That settles R3's caveat that its −8.2 % ran on a warmer cache.
+- **The cold start was 3.505 s**, and the first cold file search 599.2 ms (84.7 ms again). The warm-up pass ran 2,100 queries with no errors in 41.4 s. Each quiet check waited 85 to 95 s, ending at 0.000 to 0.044 cores. Free space went from 745 to 737 GiB.
+
+### The runner's calls
+
+The runner's, under owner-decisions §2.26 and r61's SATA rule (`docs/decisions/2026-12-16-G-import-10M-r3b-results.md`):
+- **Keyword p95 at 1 client** is disk-bound: "fail on SATA", and **it doesn't count against the gate.** Warm it's 8.8 ms; the miss is a cold page cache on a SATA disk.
+- **Keyword p95 at 4 clients (57.7 ms warm) and file-clause p95 at 4 clients (230.9 ms warm)** are CPU-bound, and **count as they stand.**
+- **So G-import-10M is not passed on search.** Its import, size, memory, cold-start, restore and removal rows pass as R3 recorded them.
+- **Next:** a search CPU slice, launched by the runner. It looks at the file clause's CPU cost, and at fairness between concurrent queries on 4 cores. Then a re-measure on testerbox with this driver's warm phases. The gate stays open until then.
+
+### For the 50M stage
+
+R3's watch items stand ("For the 50M stage", above), with one added:
+- **The file clause's contention:** its 4-client median is 2.8 times its 1-client median (148.3 against 52.7 ms warm). That's contention, and it grows with the share of torrents that have file lists.
+
 ## Files
 
 - **`pilot10m.py`:** the driver. It imports `../1m/pilot.py` (and through it `../smoke/smoke.py`) and `../1m/overlap.py`, and reuses their safety and measuring parts unchanged. It sets the 10M limits and floors on the 1M module, and adds its own step sequence, the RSS split, the idle points, the names sample, the removal snapshot and its checks, and the file-list mix. Its `--as-user` reads run through this file.
@@ -872,4 +945,4 @@ Stops or findings:                    <none | what, in counts and times only>
   - the arguments.
 
   Run them from this folder with `python3 -m unittest test_pilot10m`, and the 1M driver's from `../1m` with `python3 -m unittest test_pilot`. CI doesn't run either yet.
-- **`results/`:** R3's aggregates (`r3-run10m.json`, verbatim) and run record (`r3-run.json`).
+- **`results/`:** R3's aggregates (`r3-run10m.json`, verbatim) and run record (`r3-run.json`), and R3b's (`r3b-run10m.json`, `r3b-run.json`).

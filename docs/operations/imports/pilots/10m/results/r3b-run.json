@@ -1,0 +1,66 @@
+{
+ "binary": "rebuilt at 3a1e538b (step 3: base ok, binary same, paths CHANGED: 20 companion-code files beyond #1506's four, nothing under search, store or import)",
+ "binary_path": "bin/lodestar10m (the 1M binary and its records untouched)",
+ "binary_sha256_abbrev": "ad6d53e0…608a",
+ "build_s": 388,
+ "checker": {
+  "after_exit": 0,
+  "before_exit": 0,
+  "samples": "same (and the same as R3's)",
+  "torrents": 12403806
+ },
+ "driver_tests": "test_diag10m + test_pilot10m: 68 OK",
+ "image_id_abbrev": "sha256:faa98f2…767e",
+ "machine": {
+  "cores": 4,
+  "cpu": "Intel Core i5-7400",
+  "disk": "SATA SSD",
+  "disk_read_mb_s_cold": 540,
+  "disk_write_mb_s_fsync": 436,
+  "docker": "Docker CE",
+  "kernel": "7.0.0-48",
+  "os": "Ubuntu 26.04",
+  "ram_gib": 15,
+  "sqlite": "3.46.1"
+ },
+ "operator_notes": [
+  "Step 4 ran under systemd-run (unit r3b-driver), the sheet's command verbatim in a root script, so no tool time limit applied."
+ ],
+ "search_index": {
+  "schema": 8,
+  "tokenizer": 2
+ },
+ "sheet_commit": "3a1e538b",
+ "stage": "R3b, G-import-10M diagnostics (Bitmagnet input B, first 10M by --limit)",
+ "steps_utc": {
+  "0_preflight": "2026-12-16T13:36:36Z",
+  "1_paused": "2026-12-16T13:36:56Z",
+  "2_checker_before": [
+   "2026-12-16T13:37:02Z",
+   "2026-12-16T13:37:04Z"
+  ],
+  "3_checks_and_build": [
+   "2026-12-16T13:37:11Z",
+   "2026-12-16T13:43:55Z"
+  ],
+  "3_build": [
+   "2026-12-16T13:37:23Z",
+   "2026-12-16T13:43:51Z"
+  ],
+  "4_driver": [
+   "2026-12-16T13:43:59Z",
+   "2026-12-16T14:51:53Z"
+  ],
+  "5_checker_after": [
+   "2026-12-16T14:52:23Z",
+   "2026-12-16T14:52:37Z"
+  ],
+  "6_cleanup_resumed": "2026-12-16T14:52:55Z",
+  "backstop": "2026-12-16T16:06:56Z",
+  "loop_listening": "2026-12-16T14:53:56Z",
+  "started": "2026-12-16T13:36:28Z",
+  "until": "2026-12-16T15:51:56Z"
+ },
+ "stops": 0,
+ "version": "lodestar 0.5.0"
+}
