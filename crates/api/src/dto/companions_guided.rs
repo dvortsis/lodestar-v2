@@ -78,6 +78,36 @@ pub struct CompanionPlan {
     pub settings: Vec<String>,
 }
 
+/// `POST /companions/{id}/plan`'s body, which may be left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CompanionPlanRequest {
+    /// The `id` of the listener a `listener_untrusted` refusal named, sent
+    /// back to approve it for the companion's port. It's approved only
+    /// while that same listener is the one there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub listener_id: Option<String>,
+}
+
+/// Who listens on the loopback port a companion you run yourself is
+/// reached at, as a `listener_untrusted` refusal names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CompanionListener {
+    pub port: u16,
+    /// `account`: the account it runs under. `program`: its program's
+    /// path, named where the account can't be read.
+    #[schema(example = "account")]
+    pub kind: String,
+    /// The account's id (a Unix user id or a Windows SID), or the
+    /// program's path. Send it back as `listener_id` to approve it.
+    pub id: String,
+    /// The account's name, where the system has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub name: Option<String>,
+}
+
 /// `POST /companions/{id}/confirm`: the plan's settings, echoed exactly.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]

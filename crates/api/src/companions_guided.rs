@@ -11,7 +11,11 @@
 //!   (Q19), sealed at once and never shown or logged.
 //! - `POST /companions/{id}/plan`: the settings Lodestar would change, by
 //!   name. A POST because it signs in to qBittorrent with the temporary
-//!   password, which costs a failed sign-in; at most one a minute.
+//!   password, which costs a failed sign-in; at most one a minute. Whoever
+//!   listens on a loopback port must be trusted for anything to be sent
+//!   there: Lodestar's own account, the host's administrator, or the
+//!   listener you approved (`listener_id`, echoing a `listener_untrusted`
+//!   refusal's `listener`). `listener_unverified` when it can't be told.
 //! - `POST /companions/{id}/confirm`: applies that plan, echoed exactly,
 //!   replaces the temporary password with a generated one, and hands
 //!   qBittorrent to Integrations.
@@ -39,8 +43,9 @@ use utoipa::OpenApi;
 use crate::companions::CompanionsError;
 use crate::dto::companions::Companion;
 use crate::dto::companions_guided::{
-    CompanionConfirmRequest, CompanionForgetRequest, CompanionForgotten, CompanionPasteRequest,
-    CompanionPlan, CompanionTarget, DetectedCompanion, DetectedCompanions,
+    CompanionConfirmRequest, CompanionForgetRequest, CompanionForgotten, CompanionListener,
+    CompanionPasteRequest, CompanionPlan, CompanionPlanRequest, CompanionTarget, DetectedCompanion,
+    DetectedCompanions,
 };
 use crate::dto::error::ErrorEnvelope;
 use crate::error::{ApiError, ApiResult};
@@ -72,7 +77,19 @@ pub enum GuidedError {
     RateLimited {
         retry_after: u64,
     },
+    /// Whoever listens on the companion's loopback port isn't trusted
+    /// (`listener_untrusted`, with the one to approve when there's exactly
+    /// one), or can't be told (`listener_unverified`). Nothing was sent.
+    Listener {
+        code: &'static str,
+        listener: Option<CompanionListener>,
+    },
 }
+
+/// The refusal code for a listener that isn't trusted.
+pub const LISTENER_UNTRUSTED: &str = "listener_untrusted";
+/// The refusal code for a listener that can't be told.
+pub const LISTENER_UNVERIFIED: &str = "listener_unverified";
 
 impl From<CompanionsError> for GuidedError {
     fn from(e: CompanionsError) -> GuidedError {
@@ -104,6 +121,9 @@ fn message(code: &str) -> Option<&'static str> {
         "no_temporary_password" => "Paste qBittorrent's temporary password first.",
         "bad_value" => "That doesn't look like qBittorrent's temporary password.",
         "busy" => "That is already running. Try again in a moment.",
+        "loopback_name" => {
+            "That name points at this computer. Enter it as localhost, with the same port."
+        }
         _ => return None,
     })
 }
@@ -115,6 +135,28 @@ impl From<GuidedError> for ApiError {
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limited",
                 "A plan costs qBittorrent a sign-in; wait a minute between them.",
+            ),
+            GuidedError::Listener {
+                code: LISTENER_UNTRUSTED,
+                listener: Some(l),
+            } => ApiError::new(
+                StatusCode::CONFLICT,
+                LISTENER_UNTRUSTED,
+                "The companion's port is served by another account or program than Lodestar's. Approve it only if that's how you run the companion: send its id back as listener_id.",
+            )
+            .listener(l),
+            GuidedError::Listener {
+                code: LISTENER_UNTRUSTED,
+                listener: None,
+            } => ApiError::new(
+                StatusCode::CONFLICT,
+                LISTENER_UNTRUSTED,
+                "More than one other program is listening on the companion's port, so Lodestar won't send the password there.",
+            ),
+            GuidedError::Listener { .. } => ApiError::new(
+                StatusCode::CONFLICT,
+                LISTENER_UNVERIFIED,
+                "Lodestar can't tell which account is listening on the companion's port, so it won't send the password there. Make sure the companion is running, then try again, or add it by its HTTPS address.",
             ),
             GuidedError::Companions(CompanionsError::Refused(code)) if message(code).is_some() => {
                 ApiError::new(
@@ -138,7 +180,13 @@ pub trait CompanionsGuidedApi: Send + Sync + std::fmt::Debug {
     ) -> BoxFuture<'_, Result<DetectedCompanion, GuidedError>>;
     /// Seals `value`; it's never returned or logged.
     fn paste(&self, id: String, value: String) -> BoxFuture<'_, Result<(), GuidedError>>;
-    fn plan(&self, id: String) -> BoxFuture<'_, Result<Vec<String>, GuidedError>>;
+    /// The plan, after checking who listens on a loopback target;
+    /// `listener_id` approves the listener a refusal named.
+    fn plan(
+        &self,
+        id: String,
+        listener_id: Option<String>,
+    ) -> BoxFuture<'_, Result<Vec<String>, GuidedError>>;
     /// Applies the plan whose settings are `settings` exactly.
     fn confirm(
         &self,
@@ -295,12 +343,14 @@ pub(crate) async fn paste_credential(
     path = "/companions/{id}/plan",
     tag = "companions",
     params(("id" = String, Path, description = "The catalogue id.")),
+    request_body(content = Option<CompanionPlanRequest>, description = "Optional: `listener_id` approves the listener a `listener_untrusted` refusal named."),
     responses(
         (status = 200, body = CompanionPlan),
         (status = 403, description = "`cross_origin`.", body = ErrorEnvelope),
         (status = 404, description = "`unknown_companion`.", body = ErrorEnvelope),
-        (status = 409, description = "`no_target`, `no_temporary_password`, `handover_later`, `installed`, `busy`, `sign_in_refused` (three refused sign-ins in a row), `target_changed`, or the companion's own refusal code.", body = ErrorEnvelope),
+        (status = 409, description = "`no_target`, `no_temporary_password`, `handover_later`, `installed`, `busy`, `sign_in_refused` (three refused sign-ins in a row), `target_changed`, `listener_untrusted` (with `listener`, the one to approve, when there's exactly one), `listener_unverified`, `loopback_name` (a name for this computer: enter it as `localhost`), or the companion's own refusal code.", body = ErrorEnvelope),
         (status = 415, description = "`unsupported_media_type`: not JSON.", body = ErrorEnvelope),
+        (status = 422, description = "`bad_body`.", body = ErrorEnvelope),
         (status = 429, description = "`rate_limited`, with `Retry-After`.", body = ErrorEnvelope),
         (status = 503, description = "`companions_unavailable`.", body = ErrorEnvelope),
     )
@@ -309,13 +359,35 @@ pub(crate) async fn plan_configuration(
     handle: Handle,
     headers: HeaderMap,
     Path(id): Path<String>,
+    body: axum::body::Bytes,
 ) -> ApiResult<Response> {
     same_origin_json(&headers)?;
     check_id(&id)?;
-    Ok(match api(handle)?.plan(id.clone()).await {
-        Ok(settings) => Json(CompanionPlan { id, settings }).into_response(),
-        Err(e) => refusal(e),
-    })
+    // The body may be left out; when it's there, it must be this.
+    let bad = || {
+        ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "bad_body",
+            "The request body isn't valid JSON for this endpoint.",
+        )
+    };
+    let request = match body.iter().find(|b| !b.is_ascii_whitespace()) {
+        None => CompanionPlanRequest::default(),
+        // `null`, as the document allows.
+        Some(b'n') => match serde_json::from_slice::<Option<CompanionPlanRequest>>(&body) {
+            Ok(None) => CompanionPlanRequest::default(),
+            _ => return Err(bad()),
+        },
+        // A JSON object, never an array read as one.
+        Some(b'{') => serde_json::from_slice::<CompanionPlanRequest>(&body).map_err(|_| bad())?,
+        Some(_) => return Err(bad()),
+    };
+    Ok(
+        match api(handle)?.plan(id.clone(), request.listener_id).await {
+            Ok(settings) => Json(CompanionPlan { id, settings }).into_response(),
+            Err(e) => refusal(e),
+        },
+    )
 }
 
 /// Applies the plan you were shown (its settings echoed exactly), replaces
@@ -332,7 +404,7 @@ pub(crate) async fn plan_configuration(
         (status = 200, body = Companion),
         (status = 403, description = "`cross_origin`.", body = ErrorEnvelope),
         (status = 404, description = "`unknown_companion`.", body = ErrorEnvelope),
-        (status = 409, description = "`confirmation_mismatch`, `no_target`, `no_temporary_password`, `handover_later`, `installed`, `busy`, `sign_in_refused`, `target_changed`, or the companion's own refusal code.", body = ErrorEnvelope),
+        (status = 409, description = "`confirmation_mismatch`, `no_target`, `no_temporary_password`, `handover_later`, `installed`, `busy`, `sign_in_refused`, `target_changed`, `listener_untrusted` (with `listener`), `listener_unverified`, `loopback_name` (a name for this computer: enter it as `localhost`), or the companion's own refusal code.", body = ErrorEnvelope),
         (status = 415, description = "`unsupported_media_type`: not JSON.", body = ErrorEnvelope),
         (status = 422, description = "`bad_body`.", body = ErrorEnvelope),
         (status = 503, description = "`companions_unavailable`.", body = ErrorEnvelope),
@@ -395,7 +467,7 @@ pub(crate) async fn forget_companion(
 fn refusal(e: GuidedError) -> Response {
     let retry = match &e {
         GuidedError::RateLimited { retry_after } => Some(*retry_after),
-        GuidedError::Companions(_) => None,
+        GuidedError::Companions(_) | GuidedError::Listener { .. } => None,
     };
     let mut response = ApiError::from(e).into_response();
     if let Some(secs) = retry {
@@ -424,6 +496,7 @@ mod tests {
             "no_target",
             "no_temporary_password",
             "busy",
+            "loopback_name",
         ] {
             let e = ApiError::from(GuidedError::from(CompanionsError::Refused(code)));
             assert_eq!((e.status().as_u16(), e.code()), (409, code));

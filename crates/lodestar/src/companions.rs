@@ -40,6 +40,7 @@ use lodestar_companions::detect::CompanionHttp;
 use lodestar_companions::fetch::{self, Guarded};
 use lodestar_companions::inputs::{ContainerName, HostPath, NetworkName, Pgid, Puid};
 use lodestar_companions::log_events::INSTALL_FAILED;
+use lodestar_companions::loopback::Approved;
 use lodestar_companions::manager::{
     Api, ApiConfigure, Downloader, Health, Host, InstallToken, Launch, Manager, ManagerError,
     Parts, Prelaunch, Refusal, Routes, RowError, Rows, Run, Snapshot, Supervised, field_of,
@@ -350,6 +351,10 @@ pub struct Companions {
     /// the child started there is running and was found ready. `None`
     /// when it couldn't be built (logged as `companion_http`).
     pub(crate) http: Option<Arc<CompanionHttp>>,
+    /// The listener you approved on each loopback port of a companion you
+    /// run yourself, read by `http` (`lodestar_companions::loopback`) and
+    /// written by the guided path.
+    pub(crate) approved: Arc<Approved>,
     /// The companions' ports and readiness, behind the loopback gate and
     /// `http`: read by tests.
     #[cfg(test)]
@@ -441,9 +446,13 @@ async fn start_with(
     // keeps the first.
     reserve_installed(&bindings, &data, catalogue, host);
     let _ = lodestar_integrations::net::set_loopback_gate(Arc::new(ReadyPorts(bindings.clone())));
-    let http = CompanionHttp::new()
-        .ok()
-        .map(|h| Arc::new(h.with_bindings(bindings.clone())));
+    let approved = Arc::new(Approved::new());
+    let http = CompanionHttp::new().ok().map(|h| {
+        Arc::new(
+            h.with_bindings(bindings.clone())
+                .with_approved(approved.clone()),
+        )
+    });
     let opened =
         tokio::task::spawn_blocking(move || manager_with(data, store, catalogue, host, run, api))
             .await
@@ -549,6 +558,7 @@ async fn start_with(
         tasks,
         release: Mutex::new(None),
         http,
+        approved,
         #[cfg(test)]
         bindings,
     })

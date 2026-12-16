@@ -15,6 +15,11 @@
 //! - `companions.<id>.applied`: the target row a generated credential was
 //!   set on, written with its `generated` provenance; a retry signs in
 //!   only there.
+//! - `companions.<id>.listener`: the listener you approved on the
+//!   target's loopback port ([`StoredListener`], [`crate::loopback`]), as
+//!   JSON: `{"port":N,"kind":"account","id":"…"}` or
+//!   `{"port":N,"kind":"program","id":"…"}`. An account's id or a
+//!   program's path; never a secret.
 //! - `companions.<id>.provenance.<field>`: [`Provenance`], `pasted` or
 //!   `generated`, for the companion's one credential field
 //!   ([`crate::manager::field_of`]); no other field is accepted. It sits
@@ -33,6 +38,7 @@ use crate::catalogue::Entry;
 use crate::credentials::{Field, ROW_PREFIX};
 use crate::detect::{Runtime, probe_targets};
 use crate::inputs::{CompanionId, PortNumber};
+use crate::loopback::Listener;
 use crate::manager::field_of;
 
 /// The longest row value read, in bytes. A target is a short JSON object.
@@ -140,6 +146,75 @@ impl StoredTarget {
     }
 }
 
+/// A listener you approved, as its row holds it: the port it's for, and
+/// the [`Listener`]'s kind and id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoredListener {
+    pub port: u16,
+    pub kind: String,
+    pub id: String,
+}
+
+impl StoredListener {
+    pub fn of(port: u16, listener: &Listener) -> StoredListener {
+        StoredListener {
+            port,
+            kind: listener.kind().to_owned(),
+            id: listener.id(),
+        }
+    }
+
+    /// The port and the listener, when the row reads as one.
+    pub fn listener(&self) -> Option<(u16, Listener)> {
+        let l = Listener::parse(&self.kind, &self.id)?;
+        (self.port != 0).then_some((self.port, l))
+    }
+
+    pub fn to_row(&self) -> String {
+        serde_json::to_string(self).expect("a closed type serializes")
+    }
+
+    pub fn from_row(s: &str) -> Option<StoredListener> {
+        if s.len() > MAX_ROW {
+            return None;
+        }
+        serde_json::from_str(s).ok()
+    }
+}
+
+/// The loopback port `target` reaches a companion at, where it's one whose
+/// listeners are checked ([`crate::loopback`]): a loopback target's port,
+/// or an entered `http` URL's port when it names `localhost` or a loopback
+/// address. `None` otherwise.
+pub fn loopback_port(target: &Target) -> Option<u16> {
+    match target {
+        Target::Loopback(p) => Some(p.get()),
+        Target::Container(..) => None,
+        Target::Entered(u) => {
+            let url = reqwest::Url::parse(u.as_str()).ok()?;
+            if url.scheme() != "http" {
+                return None;
+            }
+            let host = url.host_str()?;
+            let literal = host.trim_start_matches('[').trim_end_matches(']');
+            let loopback = match literal.parse::<std::net::IpAddr>() {
+                Ok(a) => a.to_canonical().is_loopback(),
+                Err(_) => host
+                    .strip_suffix('.')
+                    .unwrap_or(host)
+                    .eq_ignore_ascii_case("localhost"),
+            };
+            loopback.then(|| url.port_or_known_default()).flatten()
+        }
+    }
+}
+
+/// `companions.<id>.listener`.
+pub fn listener_key(id: &CompanionId) -> String {
+    format!("{ROW_PREFIX}{id}.listener")
+}
+
 /// `companions.<id>.target`.
 pub fn target_key(id: &CompanionId) -> String {
     format!("{ROW_PREFIX}{id}.target")
@@ -191,6 +266,7 @@ pub fn row_keys(id: &CompanionId) -> Vec<String> {
         origin_key(id),
         applied_key(id),
         folders_key(id),
+        listener_key(id),
     ];
     keys.extend(field_of(id).and_then(|f| provenance_key(id, f)));
     keys
@@ -273,9 +349,61 @@ mod tests {
                 target_key(&g),
                 origin_key(&g),
                 applied_key(&g),
-                folders_key(&g)
+                folders_key(&g),
+                listener_key(&g)
             ]
         );
+        assert_eq!(listener_key(&q), "companions.qbittorrent.listener");
+    }
+
+    #[test]
+    fn only_a_loopback_target_has_a_checked_port() {
+        let url = |u: &str| Target::Entered(EnteredUrl::parse(u).unwrap());
+        assert_eq!(
+            loopback_port(&Target::Loopback(PortNumber::new(8080).unwrap())),
+            Some(8080)
+        );
+        assert_eq!(loopback_port(&url("http://localhost:8080")), Some(8080));
+        assert_eq!(loopback_port(&url("http://127.0.0.1:9696/")), Some(9696));
+        assert_eq!(loopback_port(&url("http://[::1]:8080")), Some(8080));
+        assert_eq!(loopback_port(&url("http://localhost")), Some(80));
+        assert_eq!(loopback_port(&url("https://localhost:8080")), None);
+        assert_eq!(loopback_port(&url("http://qbittorrent.lan:8080")), None);
+        assert_eq!(loopback_port(&url("http://10.0.0.5:8080")), None);
+    }
+
+    #[test]
+    fn an_approved_listener_reads_back_strictly() {
+        use crate::loopback::Account;
+        for l in [
+            Listener::Account(Account::Uid(1001)),
+            Listener::Account(Account::Sid("S-1-5-21-1-2-3-1001".into())),
+            Listener::Program(crate::loopback::Program {
+                path: r"C:\Program Files\qBittorrent\qbittorrent.exe".into(),
+                pid: 40,
+                created: 7,
+            }),
+        ] {
+            let row = StoredListener::of(8080, &l).to_row();
+            assert_eq!(
+                StoredListener::from_row(&row).and_then(|s| s.listener()),
+                Some((8080, l))
+            );
+        }
+        for bad in [
+            r#"{"port":8080,"kind":"pid","id":"40"}"#,
+            r#"{"port":8080,"kind":"account","id":"x"}"#,
+            r#"{"port":0,"kind":"account","id":"1001"}"#,
+            r#"{"port":8080,"kind":"account","id":"1001","more":1}"#,
+            r#"{"port":70000,"kind":"account","id":"1001"}"#,
+            "not json",
+        ] {
+            assert_eq!(
+                StoredListener::from_row(bad).and_then(|s| s.listener()),
+                None,
+                "{bad}"
+            );
+        }
     }
 
     #[test]

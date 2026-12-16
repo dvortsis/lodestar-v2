@@ -16,7 +16,7 @@ use lodestar_api::companions::CompanionsError;
 use lodestar_api::companions_guided::{CompanionsGuidedApi, GuidedError, PASTE_MAX};
 use lodestar_api::dto::companions::{Companion, CompanionRuns, TemplateKind};
 use lodestar_api::dto::companions_guided::{
-    CompanionForgotten, CompanionTarget, DetectedCompanion, DetectedCompanions,
+    CompanionForgotten, CompanionListener, CompanionTarget, DetectedCompanion, DetectedCompanions,
 };
 use lodestar_api::ops::BoxFuture;
 use lodestar_api::{ApiState, Auth, router};
@@ -105,9 +105,16 @@ impl CompanionsGuidedApi for Fake {
             self.call(format!("paste {id} {}", value == PASTED))
         })
     }
-    fn plan(&self, id: String) -> BoxFuture<'_, Result<Vec<String>, GuidedError>> {
+    fn plan(
+        &self,
+        id: String,
+        listener_id: Option<String>,
+    ) -> BoxFuture<'_, Result<Vec<String>, GuidedError>> {
         Box::pin(async move {
-            self.call(format!("plan {id}"))?;
+            match listener_id {
+                Some(l) => self.call(format!("plan {id} approving {l}"))?,
+                None => self.call(format!("plan {id}"))?,
+            }
             Ok(PLAN.iter().map(|s| (*s).to_owned()).collect())
         })
     }
@@ -563,6 +570,83 @@ async fn the_binarys_refusals_keep_their_codes() {
             assert!(!r.text.contains(PASTED), "{}", r.text);
         }
     }
+}
+
+/// A listener that isn't trusted is named in the refusal, beside `error`,
+/// for its id to be sent back; one that can't be told names nothing. The
+/// plan's body is optional, and `listener_id` reaches the binary as given.
+#[tokio::test]
+async fn a_listener_refusal_names_the_listener_to_approve() {
+    let f = fixture();
+    let cookie = session(&f);
+    let plan = |body: Option<Value>| {
+        req(
+            "POST",
+            "/api/v1/companions/qbittorrent/plan",
+            Some(&cookie),
+            body,
+        )
+    };
+    let listener = CompanionListener {
+        port: 8080,
+        kind: "account".into(),
+        id: "1001".into(),
+        name: Some("qbt".into()),
+    };
+    f.fake.refuse(GuidedError::Listener {
+        code: "listener_untrusted",
+        listener: Some(listener),
+    });
+    for (method, path, body) in every_route() {
+        let r = send(&f, req(method, path, Some(&cookie), body)).await;
+        assert_eq!((r.status, r.code()), (409, "listener_untrusted"), "{path}");
+        assert_eq!(
+            r.body["listener"],
+            json!({"port": 8080, "kind": "account", "id": "1001", "name": "qbt"})
+        );
+    }
+    f.fake.refuse(GuidedError::Listener {
+        code: "listener_untrusted",
+        listener: None,
+    });
+    let r = send(&f, plan(None)).await;
+    assert_eq!((r.status, r.code()), (409, "listener_untrusted"));
+    assert!(r.body.get("listener").is_none(), "{}", r.text);
+    f.fake.refuse(GuidedError::Listener {
+        code: "listener_unverified",
+        listener: None,
+    });
+    let r = send(&f, plan(None)).await;
+    assert_eq!((r.status, r.code()), (409, "listener_unverified"));
+    assert!(r.body.get("listener").is_none(), "{}", r.text);
+    // The body: left out, empty, or `listener_id`; nothing else.
+    *f.fake.refuse.lock().unwrap() = None;
+    f.fake.calls.lock().unwrap().clear();
+    for body in [
+        None,
+        Some(json!(null)),
+        Some(json!({})),
+        Some(json!({"listener_id": "1001"})),
+    ] {
+        assert_eq!(send(&f, plan(body)).await.status, 200);
+    }
+    for bad in [
+        json!({"listener_id": 1001}),
+        json!({"other": "x"}),
+        json!([]),
+    ] {
+        let r = send(&f, plan(Some(bad))).await;
+        assert_eq!((r.status, r.code()), (422, "bad_body"), "{}", r.text);
+    }
+    assert_eq!(
+        f.fake.calls(),
+        [
+            "plan qbittorrent",
+            "plan qbittorrent",
+            "plan qbittorrent",
+            "plan qbittorrent approving 1001"
+        ]
+    );
 }
 
 #[tokio::test]
