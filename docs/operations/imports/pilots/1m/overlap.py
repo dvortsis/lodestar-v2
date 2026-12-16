@@ -46,6 +46,9 @@ def write(out, shared, new, seed=SEED):
         raise ValueError("duplicate hashes")
     conn = sqlite3.connect(out)
     conn.executescript(gen.SCHEMA)
+    # The schema turns WAL on; rows with real hashes go straight into the
+    # file instead, with no -wal beside it.
+    conn.execute("PRAGMA journal_mode = DELETE")
     t0, t1 = 1546300800, 1790812800
     files_total = 0
     with conn:
@@ -65,8 +68,6 @@ def write(out, shared, new, seed=SEED):
             conn.executemany("INSERT INTO files (torrent_id, size, path) VALUES (?,?,?)",
                              [(cur.lastrowid, s, p) for p, s in files])
             files_total += n
-    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-    conn.execute("PRAGMA journal_mode = DELETE")
     conn.close()
     return len(hashes), files_total
 

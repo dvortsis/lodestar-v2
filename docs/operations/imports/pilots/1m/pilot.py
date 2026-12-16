@@ -1,44 +1,35 @@
 #!/usr/bin/env python3
-"""G-import-1M driver: the offline import ladder at 1M on real data,
-Lodestar unprivileged and with no network. Prints one JSON object of
-aggregates on stdout; raw logs stay in WORK/logs and are never reported.
+"""G-import-1M driver: the offline import ladder at 1M on real data, with
+Lodestar unprivileged and no network. Prints one JSON object of aggregates
+on stdout; raw logs stay in WORK/logs and are never reported.
 
-Run it as root inside new network and mount namespaces (README step 3):
+Run it as root inside new network and mount namespaces (README step 4):
 
   unshare --net --mount --propagation private \\
-    python3 -I pilot.py --bin BIN --work W --user lodestar-pilot \\
+    python3 -I pilot.py --bin BIN --work W --user lodestar-pilot --until EPOCH \\
       --kind bitmagnet --pg-socket SOCKDIR --pg-password-file PWFILE
   ... --kind magnetico --source FILE          (arm 2)
   ... --inspect-only ...                      (just `import inspect`)
 
-The driver stays root only for what needs it: bringing up `lo`, two
-read-only bind mounts, copying the password, reading /proc and dropping the
-page cache. Every `lodestar` command runs as --user through setpriv, with
-no groups, no capabilities and no_new_privs. There is no PUID/PGID or
-LODESTAR_ALLOW_ROOT anywhere.
+Who touches what (the trust boundary; README "Rules for this run"):
+- WORK, WORK/logs and WORK/tmp are root's (0755, 0700, 0700). The driver's
+  logs and the overlap file's build live there; the pilot user can't write
+  them, so it can't plant a link root would then follow.
+- WORK/run is the pilot user's (0700). Root makes it, binds the source
+  read-only into it, writes the password copy, and then hands over only that
+  folder and that file (lchown, no walk). After that, root never opens,
+  copies, chowns or measures anything inside it: every read of the store,
+  every size and the restore copy run as the pilot user (`--as-user`), and
+  root only parses their JSON. Root still moves the overlap file in and
+  unlinks two names it made (the password copy, the overlap file); a rename
+  or an unlink follows no link.
+- Root also brings `lo` up, reads /proc and drops the page cache.
+- Every `lodestar` command runs as the pilot user through setpriv: no
+  groups, no capabilities, no_new_privs. No PUID/PGID/LODESTAR_ALLOW_ROOT.
 
-Steps (README "What the driver does"):
-  preflight  root; a network namespace holding only lo (brought up here);
-             a mount namespace of its own; an unprivileged user with no
-             groups; an empty work folder, given to that user
-  init       start once on a fresh data folder, set the admin password,
-             stop. Default config and filter packs: no synthetic rules or
-             blocklist, whose words would come from real names
-  backup0    `lodestar backup` of the empty store
-  inspect    `lodestar import inspect` (also proves the user reaches the
-             source)
-  write      `import start --limit N`; SIGINT once the job's live progress
-             passes --pause-at, so it pauses at a committed batch; then
-             `import resume 1 --limit <N - read>`. Write time is the two
-             legs; the gap between them is reported, not counted
-  drain      start the server; time from launch until searchable ==
-             stored and the index lag is 0 (a --limit job ends paused,
-             never `complete`); RSS sampled every 0.25 s for the peak
-  idle, cold, load, insights, backup1 + restore: as smoke.py
-  remove     cancel job 1 (remove refuses a job that can still read);
-             job 2 is overlap.py's file, 500 of job 1's hashes and 500
-             made-up ones; `import remove 1 --yes`; check by membership,
-             store and `hash:` search
+Steps (README "What the driver does"): preflight, init, inspect, backup0,
+the write in two legs around one SIGINT, drain, idle, cold, load, insights,
+backup1 + restore, then removal by job against overlap.py's file.
 """
 import argparse
 import fcntl
@@ -48,7 +39,6 @@ import platform
 import pwd
 import random
 import re
-import shutil
 import signal
 import socket
 import sqlite3
@@ -68,6 +58,7 @@ import smoke  # noqa: E402
 from smoke import BASE, PORT, now  # noqa: E402
 
 # Seconds each step may take before the run stops (README "Time limits").
+# --until caps all of them by what's left of the whole run's 8 h.
 LIMITS = {
     "run": 6 * 3600,
     "cli": 1800,
@@ -80,23 +71,49 @@ LIMITS = {
     "healthz": 600,
 }
 PAUSE_POLL_S = 1.0
+POST_DRAIN_S = 40  # RSS is sampled this long after searchable (drain-memory)
 STARTED = now()
+DEADLINE = [STARTED + LIMITS["run"]]
 PARTIAL = smoke.PARTIAL
 RUNNING = smoke.RUNNING
+CLEANUP = []  # names root made in the user's folder, unlinked at the end
 SECRETS = set()  # the query mix's tokens and queries, once known
-WORK = [None]
-MOUNTS = set()  # the driver's read-only bind mounts, never chowned into
 HEX = re.compile(r"[0-9a-fA-F]{40}")
 WITHHELD = "[withheld]"
+HIDDEN = 1 << 11  # flags::HIDDEN: a filter rule hides it from search
+FLAGGED = 1 << 13
+# Values the driver itself writes (job phases and controls, how a run
+# ended, adapters, refusal labels): never a leak, whatever words the
+# stored names hold.
+ENUMS = {
+    "reading", "committing", "indexing", "complete", "complete_with_issues", "running",
+    "paused", "cancelled", "failed", "blocked", "done", "not_running", "bitmagnet",
+    "magnetico", "bad_settings", "tls_required", "source_unavailable",
+    "source_not_quiescent", "unsupported_schema", "statement_timeout", "source_changed",
+    "bad_position", "bad_key", "superuser_role", "not_a_file", "symlink_escape",
+    "unc_not_approved", "source_corrupt",
+}
 
 
 class Stop(SystemExit):
     """A stop rule fired: the README says what to do next."""
 
 
+def remaining():
+    return DEADLINE[0] - now()
+
+
 def check_deadline(step):
-    if now() - STARTED > LIMITS["run"]:
-        raise Stop("STOP: the whole run passed %d h before step %s" % (LIMITS["run"] // 3600, step))
+    if remaining() <= 0:
+        raise Stop("STOP: the run's time ran out before step %s" % step)
+
+
+def capped(limit):
+    """A step's limit, cut to what's left of the run."""
+    left = remaining()
+    if left <= 0:
+        raise Stop("STOP: the run's time ran out")
+    return min(limit, left)
 
 
 # ---------------------------------------------------------------- privileges
@@ -106,30 +123,28 @@ def setpriv(uid, gid):
             "--no-new-privs", "--bounding-set=-all", "--inh-caps=-all", "--"]
 
 
-def user_ids(name):
+def user_ids(name, getpwnam=pwd.getpwnam, grouplist=os.getgrouplist):
     """(uid, gid) of an unprivileged user with no supplementary groups and
     no login shell; anything else stops the run."""
-    pw = pwd.getpwnam(name)
+    pw = getpwnam(name)
     if pw.pw_uid == 0 or pw.pw_gid == 0:
         raise Stop("STOP: --user %s is root or in group 0" % name)
-    if sorted(set(os.getgrouplist(name, pw.pw_gid))) != [pw.pw_gid]:
+    if sorted(set(grouplist(name, pw.pw_gid))) != [pw.pw_gid]:
         raise Stop("STOP: --user %s has supplementary groups" % name)
     if not pw.pw_shell.endswith(("nologin", "false")):
         raise Stop("STOP: --user %s has a login shell" % name)
     return pw.pw_uid, pw.pw_gid
 
 
-def own(path, uid, gid):
-    """Gives `path` and everything under it to the pilot user, so files the
-    root driver made or copied (an SQLite -shm from a read, a restored
-    backup) never stop the unprivileged binary."""
-    os.lchown(path, uid, gid)
-    for root, dirs, files in os.walk(path):
-        # A bind mount on the same file system isn't an os.path.ismount
-        # one, so the driver's own mounts are skipped by path.
-        dirs[:] = [d for d in dirs if os.path.join(root, d) not in MOUNTS]
-        for n in dirs + files:
-            os.lchown(os.path.join(root, n), uid, gid)
+def root_file(path, data=b""):
+    """Creates `path` new (never through a link), mode 600, writes `data`,
+    and returns the open file, with the path as `.path`."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    f = os.fdopen(fd, "wb" if isinstance(data, bytes) else "w")
+    f.path = path  # .name is the descriptor's number here
+    f.write(data)
+    f.flush()
+    return f
 
 
 # ------------------------------------------------------------------- network
@@ -152,11 +167,10 @@ def lo_up():
 
 def isolated():
     """Stops unless this process is in a network namespace holding only lo
-    and a mount namespace of its own (both made by `unshare`)."""
+    and a mount namespace that isn't its parent's (both made by `unshare`,
+    which execs the driver, so its parent is the shell outside)."""
     if interfaces() != ["lo"]:
         raise Stop("STOP: not in an empty network namespace (run under `unshare --net`)")
-    # `unshare` without --fork execs the driver, so its parent (the shell)
-    # is still in the old namespaces.
     if os.readlink("/proc/self/ns/mnt") == os.readlink("/proc/%d/ns/mnt" % os.getppid()):
         raise Stop("STOP: not in a mount namespace of its own (run under `unshare --mount`)")
     for k in list(os.environ):
@@ -166,11 +180,10 @@ def isolated():
 
 
 def bind_ro(src, dst):
-    """A read-only bind mount, in this process's own mount namespace only:
-    nothing changes on the host, and the namespace goes when the driver
-    exits."""
-    os.makedirs(dst, exist_ok=True)
-    MOUNTS.add(os.path.abspath(dst))
+    """A read-only bind mount in this process's own mount namespace: nothing
+    changes on the host, and it goes when the driver exits. Made before the
+    folder holding `dst` is handed to the pilot user."""
+    os.mkdir(dst, 0o755)
     subprocess.run(["mount", "--bind", src, dst], check=True)
     subprocess.run(["mount", "-o", "remount,bind,ro", dst], check=True)
 
@@ -178,28 +191,26 @@ def bind_ro(src, dst):
 # -------------------------------------------------------------------- report
 
 def scrub(obj, secrets):
-    """Replaces any string (key or value) that carries an info hash (40 hex
-    digits or more) or equals one of `secrets` (the query mix's tokens and
-    queries) with WITHHELD. Returns (clean, how many were withheld). The
-    driver never puts names or hashes in the report; this is the backstop."""
+    """The report's backstop. Any key or value carrying an info hash (40 hex
+    digits or more), and any value equal to one of `secrets` (the query
+    mix's tokens and queries) that isn't one of the driver's own ENUMS,
+    becomes WITHHELD. Keys are the driver's schema, so only hashes are
+    looked for there. Returns (clean, how many were withheld)."""
     n = [0]
-    low = {s.lower() for s in secrets}
-
-    def bad(s):
-        return bool(HEX.search(s)) or s.lower() in low
+    low = {s.lower() for s in secrets} - ENUMS
 
     def walk(x):
         if isinstance(x, dict):
             out = {}
             for k, v in x.items():
-                if isinstance(k, str) and bad(k):
+                if isinstance(k, str) and HEX.search(k):
                     n[0] += 1
                     k = "%s_%d" % (WITHHELD, n[0])
                 out[k] = walk(v)
             return out
         if isinstance(x, (list, tuple)):
             return [walk(v) for v in x]
-        if isinstance(x, str) and bad(x):
+        if isinstance(x, str) and (HEX.search(x) or x.lower() in low):
             n[0] += 1
             return WITHHELD
         return x
@@ -208,78 +219,200 @@ def scrub(obj, secrets):
 
 
 def inspect_summary(out):
-    """The parts of `import inspect --json` a report may carry: the adapter,
-    the row count and whether it was counted, and the space check. Not the
-    dataset or schema digests."""
-    keep = ("source", "rows", "rows_counted", "enough_space", "bytes_per_torrent",
-            "bytes_needed", "bytes_free", "existing_job")
-    return {k: out.get(k) for k in keep}
+    """What a report may carry of `import inspect --json`: the adapter, the
+    row count (and whether it was counted) and the space check's verdict.
+    Not the digests."""
+    return {k: out.get(k) for k in ("source", "rows", "rows_counted", "enough_space")}
 
 
 def refusal_label(stderr):
-    """The `[label]` a source refusal ends with, or None. Only the label is
-    reported: the message around it can name a path."""
-    m = re.findall(r"\[([a-z][a-z0-9_]*)\]", stderr)
+    """The `[label]` a source refusal ends its line with, or None. Only the
+    label is reported: the message before it can name a path."""
+    m = re.findall(r"\[([a-z][a-z0-9_]*)\]\s*$", stderr, re.M)
     return m[-1] if m else None
+
+
+def queue_summary(q):
+    """`/api/v1/filters/queue` as counts: its cursor holds an info hash, and
+    its lists hold rows. The quarantine's true count is in sizes.counts."""
+    out = {}
+    for k, v in q.items():
+        if isinstance(v, list):
+            out[k + "_page"] = len(v)
+        elif k == "next_cursor":
+            out["more"] = v is not None
+        elif isinstance(v, (int, float, bool)) or v is None:
+            out[k] = v
+    return out
 
 
 def machine():
     """Facts about this machine for the report: no names or paths."""
-    cpu = None
+    cpu = mem = None
     try:
         with open("/proc/cpuinfo") as f:
             cpu = next((l.split(":", 1)[1].strip() for l in f if l.startswith("model name")), None)
         with open("/proc/meminfo") as f:
             mem = int(re.search(r"MemTotal:\s+(\d+) kB", f.read()).group(1)) * 1024
     except (OSError, AttributeError):
-        mem = None
+        pass
     return {"nproc": os.cpu_count(), "cpu": cpu, "mem_bytes": mem, "kernel": platform.release(),
             "python": platform.python_version(), "sqlite": sqlite3.sqlite_version}
 
 
-def job_counters(st):
-    """The counters of `import status <job> --json` (a list or one job)."""
-    return (st[0] if isinstance(st, list) else st)["counters"]
+def one(st):
+    return st[0] if isinstance(st, list) else st
+
+
+def free_bytes(path):
+    s = os.statvfs(path)
+    return s.f_bavail * s.f_frsize
+
+
+# --------------------------------------------- reads, run as the pilot user
+
+def ro(db):
+    return sqlite3.connect("file:%s?mode=ro" % db, uri=True)
+
+
+def op_sizes(data):
+    """Every size and count the report takes from the data folder."""
+    db = os.path.join(data, "lodestar.db")
+    store, per, counts = smoke.store_sizes(db)
+    c = ro(db)
+    counts["flagged"] = c.execute("SELECT count(*) FROM torrents WHERE flags & ?",
+                                  (FLAGGED,)).fetchone()[0]
+    counts["hidden"] = c.execute("SELECT count(*) FROM torrents WHERE flags & ?",
+                                 (HIDDEN,)).fetchone()[0]
+    counts["filter_hits_by_action"] = dict(c.execute(
+        "SELECT action, count(*) FROM filter_hits GROUP BY action"))
+    c.close()
+    return {"data": smoke.data_sizes(data), "store": store, "counts": counts,
+            "top_objects": dict(sorted(per.items(), key=lambda kv: -kv[1])[:12])}
+
+
+def op_membership(db, job):
+    return sorted(smoke.membership(db, int(job)))
+
+
+def op_hidden(db):
+    c = ro(db)
+    out = sorted(bytes(r[0]).hex() for r in c.execute(
+        "SELECT info_hash FROM torrents WHERE flags & ?", (HIDDEN,)))
+    c.close()
+    return out
+
+
+def op_present(db):
+    c = ro(db)
+    out = sorted(bytes(r[0]).hex() for r in c.execute("SELECT info_hash FROM torrents"))
+    c.close()
+    return out
+
+
+def op_removal(db, job1, job2):
+    c = ro(db)
+    q = "SELECT count(*) FROM import_membership WHERE job = ?"
+    out = {"job1_membership_rows_left": c.execute(q, (int(job1),)).fetchone()[0],
+           "job2_membership_rows": c.execute(q, (int(job2),)).fetchone()[0],
+           "import_quality_rows": c.execute("SELECT count(*) FROM import_quality").fetchone()[0]}
+    c.close()
+    return out
+
+
+def op_names(db):
+    c = ro(db)
+    out = [r[0] for r in c.execute("SELECT name FROM torrents")]
+    c.close()
+    return out
+
+
+def op_du(path):
+    return smoke.du(path)
+
+
+def op_backup_dir(folder):
+    (name,) = os.listdir(folder)  # `backup --to` makes one folder
+    return os.path.join(folder, name)
+
+
+def op_copy(src, dst):
+    """The restore's copy: the backup folder's regular files into a new
+    folder, links and anything else refused. Returns seconds."""
+    t = now()
+    os.mkdir(dst, 0o700)
+    for fn in sorted(os.listdir(src)):
+        if fn == "README.txt":
+            continue
+        p = os.path.join(src, fn)
+        if os.path.islink(p) or not os.path.isfile(p):
+            raise SystemExit("not a regular file in the backup")
+        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as i, open(os.path.join(dst, fn), "xb") as o:
+            while True:
+                b = i.read(1 << 20)
+                if not b:
+                    break
+                o.write(b)
+    return now() - t
+
+
+OPS = {"sizes": op_sizes, "membership": op_membership, "hidden": op_hidden,
+       "present": op_present, "removal": op_removal, "names": op_names, "du": op_du,
+       "copy": op_copy, "backup_dir": op_backup_dir, "ping": lambda: "ok"}
 
 
 # ------------------------------------------------------------------- lodestar
 
 class Pilot(smoke.Lodestar):
     """smoke.Lodestar, with every command run as the pilot user through
-    setpriv, a time limit on each, and the work folder given to that user
-    first. RSS, sizes and the page cache stay with the root driver."""
+    setpriv and a time limit on each. Logs go to root's own folder, each
+    opened new and never through a link."""
 
-    def __init__(self, binary, data, logdir, uid, gid, work):
+    def __init__(self, binary, data, logdir, uid, gid, home):
         super().__init__(binary, data, logdir)
-        self.uid, self.gid, self.work = uid, gid, work
-        self.env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": work, "LANG": "C.UTF-8",
+        self.uid, self.gid = uid, gid
+        self.env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": home, "LANG": "C.UTF-8",
                     "LODESTAR_DATA_DIR": data, "LODESTAR_HTTP_BIND": "127.0.0.1:%d" % PORT,
                     "LODESTAR_DHT_ENABLED": "false", "LODESTAR_SCRAPE_ENABLED": "false"}
         self.prefix = setpriv(uid, gid)
 
-    def own(self):
-        own(self.work, self.uid, self.gid)
+    def logfile(self, name):
+        self.n += 1
+        return root_file(os.path.join(self.logdir, "%02d-%s" % (self.n, name)), "")
+
+    def as_user(self, op, *args, limit=None):
+        """Runs OPS[op] as the pilot user and returns its JSON result."""
+        lim = capped(limit or LIMITS["cli"])
+        try:
+            r = subprocess.run(self.prefix + [sys.executable, "-I", os.path.abspath(__file__),
+                                              "--as-user", op, *map(str, args)],
+                               env=self.env, capture_output=True, text=True, timeout=lim)
+        except subprocess.TimeoutExpired:
+            raise Stop("STOP: the read %s passed its %d s limit" % (op, lim))
+        if r.returncode != 0:
+            with self.logfile("as-user-%s.log" % op) as f:
+                f.write(r.stderr)
+            raise Stop("STOP: the read %s failed (log %02d)" % (op, self.n))
+        return json.loads(r.stdout)
 
     def cli(self, *args, check=True, limit=None):
-        self.own()
+        lim = capped(limit or LIMITS["cli"])
         t = now()
         try:
             r = subprocess.run(self.prefix + [self.bin, *args], env=self.env, capture_output=True,
-                               text=True, timeout=limit or LIMITS["cli"])
+                               text=True, timeout=lim)
         except subprocess.TimeoutExpired:
-            raise Stop("STOP: lodestar %s passed its %d s limit" % (args[0], limit or LIMITS["cli"]))
+            raise Stop("STOP: lodestar %s passed its %d s limit" % (args[0], lim))
         dt = now() - t
-        self.n += 1
-        with open(os.path.join(self.logdir, "cli-%02d-%s.log" % (self.n, args[0])), "w") as f:
+        with self.logfile("cli-%s.log" % args[0]) as f:
             f.write(r.stdout + "\n--- stderr\n" + r.stderr)
         if check and r.returncode != 0:
-            raise Stop("STOP: lodestar %s exited %d (label %s; log %s)"
-                       % (" ".join(a for a in args[:2]), r.returncode, refusal_label(r.stderr),
-                          "cli-%02d" % self.n))
+            raise Stop("STOP: lodestar %s exited %d (label %s; log %02d)"
+                       % (" ".join(args[:2]), r.returncode, refusal_label(r.stderr), self.n))
         return r, dt
 
     def popen(self, *args, stdout, stderr):
-        self.own()
         p = subprocess.Popen(self.prefix + [self.bin, *args], env=self.env,
                              stdout=stdout, stderr=stderr)
         RUNNING.append(p)
@@ -293,29 +426,32 @@ class Pilot(smoke.Lodestar):
             raise Stop("STOP: something already answers on port %d" % PORT)
         except urllib.error.URLError:
             pass
-        self.n += 1
-        self.log = os.path.join(self.logdir, "serve-%02d.log" % self.n)
+        log = self.logfile("serve.log")
+        self.log = log.path
         self.launched = t = now()
-        with open(self.log, "w") as log:
+        with log:
             self.proc = self.popen("serve", stdout=log, stderr=subprocess.STDOUT)
+        lim = capped(LIMITS["healthz"])
         while True:
             if self.proc.poll() is not None:
-                raise Stop("STOP: the server exited (log serve-%02d)" % self.n)
+                raise Stop("STOP: the server exited (log %02d)" % self.n)
             try:
                 urllib.request.urlopen(BASE + "/healthz", timeout=1).read()
                 break
             except Exception:
                 time.sleep(0.02)
-            if now() - t > LIMITS["healthz"]:
-                raise Stop("STOP: the server didn't answer /healthz in %d s" % LIMITS["healthz"])
+            if now() - t > lim:
+                raise Stop("STOP: the server didn't answer /healthz in %d s" % lim)
         return now() - t
 
 
 class Sampler:
-    """Peak RSS of the server while it runs, every 0.25 s, from /proc."""
+    """Peak RSS of the server, every 0.25 s from /proc, until stopped;
+    `snapshot()` gives the peak so far."""
 
     def __init__(self, ls):
         self.ls, self.peak, self.done = ls, {"child": 0, "total": 0, "anon": 0}, threading.Event()
+        self.lock = threading.Lock()
         self.t = threading.Thread(target=self.run, daemon=True)
         self.t.start()
 
@@ -323,48 +459,32 @@ class Sampler:
         while not self.done.wait(0.25):
             try:
                 child, total, anon, _ = self.ls.rss()
-            except (SystemExit, OSError, AttributeError, TypeError):
+            except (SystemExit, OSError, AttributeError, TypeError, ValueError):
                 continue  # the child isn't up yet, or is going
-            for k, v in (("child", child), ("total", total), ("anon", anon)):
-                self.peak[k] = max(self.peak[k], v)
+            with self.lock:
+                for k, v in (("child", child), ("total", total), ("anon", anon)):
+                    self.peak[k] = max(self.peak[k], v)
+
+    def snapshot(self):
+        with self.lock:
+            return dict(self.peak)
 
     def stop(self):
         self.done.set()
         self.t.join()
-        return self.peak
+        return self.snapshot()
 
 
-def drain(ls, deadline):
-    """Launch → searchable == stored and lag 0, with the RSS peak."""
-    s = Sampler(ls)
-    searchable, _, stats = ls.drain(ls.launched, deadline=deadline)
-    peak = s.stop()
+def drain(ls, limit, sampler=None):
+    """Launch → searchable == stored and lag 0. Returns (seconds, the last
+    stats, the RSS peak so far); a given sampler keeps running."""
+    s = sampler or Sampler(ls)
+    lim = capped(limit)
+    searchable, _, stats = ls.drain(ls.launched, deadline=lim)
+    peak = s.snapshot() if sampler else s.stop()
     if searchable is None:
-        raise Stop("STOP: the index didn't drain within %d s" % deadline)
+        raise Stop("STOP: the index didn't drain within %d s" % lim)
     return searchable, stats, peak
-
-
-def store_names(db):
-    """Every stored torrent's decoded name: the query mix's tokens. Held in
-    memory only."""
-    c = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
-    names = [r[0] for r in c.execute("SELECT name FROM torrents")]
-    c.close()
-    return names
-
-
-HIDDEN = 1 << 11  # flags::HIDDEN: a filter rule hides it from search
-
-
-def visible(db, hashes):
-    """The hashes among `hashes` whose stored row a filter rule doesn't hide:
-    a hidden row is stored and indexed, but search leaves it out, so only
-    these can prove anything by a `hash:` search."""
-    c = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
-    hidden = {bytes(r[0]).hex() for r in c.execute(
-        "SELECT info_hash FROM torrents WHERE flags & ?", (HIDDEN,))}
-    c.close()
-    return sorted(h for h in hashes if h not in hidden)
 
 
 def secrets_of(qs):
@@ -379,23 +499,30 @@ def secrets_of(qs):
 
 # ---------------------------------------------------------------------- steps
 
-def write_legs(ls, src, limit, pause_at, logs):
+def write_legs(ls, src, limit, pause_at):
     """`import start --limit`, SIGINT past `pause_at`, then `import resume`.
     Returns the report's `import` block."""
-    out1 = open(os.path.join(logs, "write-leg1.json"), "w")
-    err1 = open(os.path.join(logs, "write-leg1.log"), "w")
+    if not 0 < pause_at < limit:
+        raise Stop("STOP: --pause-at must be between 0 and --limit")
+    out1 = ls.logfile("write-leg1.json")
+    err1 = ls.logfile("write-leg1.log")
+    lim = capped(LIMITS["write"])
     t1 = now()
     p = ls.popen("import", "start", *src, "--limit", str(limit), "--json", stdout=out1, stderr=err1)
     signalled = None
-    while p.poll() is None:
-        if now() - t1 > LIMITS["write"]:
+    while True:
+        try:
+            p.wait(timeout=PAUSE_POLL_S)
+            break
+        except subprocess.TimeoutExpired:
+            pass
+        if now() - t1 > lim:
             p.kill()
-            raise Stop("STOP: leg 1 passed its %d s limit" % LIMITS["write"])
-        time.sleep(PAUSE_POLL_S)
+            raise Stop("STOP: leg 1 passed its %d s limit" % lim)
         if signalled is None:
             r, _ = ls.cli("import", "status", "1", "--json", check=False)
             try:
-                read = job_counters(json.loads(r.stdout))["read"]
+                read = one(json.loads(r.stdout))["counters"]["read"]
             except (ValueError, KeyError, IndexError, TypeError):
                 continue  # no live progress yet
             if read >= pause_at:
@@ -406,31 +533,31 @@ def write_legs(ls, src, limit, pause_at, logs):
     err1.close()
     if p.returncode != 0:
         raise Stop("STOP: leg 1 exited %d" % p.returncode)
-    with open(os.path.join(logs, "write-leg1.json")) as f:
+    with open(out1.path) as f:
         o1 = json.load(f)
     if signalled is None or o1["ended"] != "paused":
         raise Stop("STOP: leg 1 ended %r without the planned pause" % o1["ended"])
     read1 = o1["counters"]["read"]
     if read1 >= limit:
         raise Stop("STOP: leg 1 reached the limit before the SIGINT paused it")
-    t2 = now()
-    gap = t2 - t1 - leg1
+    gap = now() - t1 - leg1
     r, leg2 = ls.cli("import", "resume", "1", *src, "--limit", str(limit - read1), "--json",
                      limit=LIMITS["write"])
     o2 = json.loads(r.stdout)
     if o2["ended"] != "paused":
         raise Stop("STOP: leg 2 ended %r (the source ran out before the limit?)" % o2["ended"])
     st, _ = ls.cli("import", "status", "1", "--json")
-    job = (lambda s: s[0] if isinstance(s, list) else s)(json.loads(st.stdout))
+    job = one(json.loads(st.stdout))
     write = leg1 + leg2
+    read = job["counters"]["read"]
     return {
         "limit": limit, "pause_at": pause_at, "sigint": signalled,
         "leg1": {"s": round(leg1, 3), "this_run": o1["this_run"], "findings": o1["findings"]},
-        "leg2": {"s": round(leg2, 3), "this_run": o2["this_run"], "findings": o2["findings"]},
+        "leg2": {"s": round(leg2, 3), "limit": limit - read1, "this_run": o2["this_run"],
+                 "findings": o2["findings"]},
         "gap_s": round(gap, 3), "write_s": round(write, 3),
         "counters": job["counters"], "phase": job["phase"], "control": job["control"],
-        "read": job["counters"]["read"], "overshoot": job["counters"]["read"] - limit,
-        "write_per_s": round(job["counters"]["read"] / write, 1),
+        "read": read, "overshoot": read - limit, "write_per_s": round(read / write, 1),
     }
 
 
@@ -442,51 +569,64 @@ def bench_files(root="/etc/lodestar-bench"):
 
 
 def preflight(a):
+    """Checks, then lays out WORK (the module's docstring). Returns
+    (uid, gid, work, run, the source's flags)."""
     if os.geteuid() != 0:
         raise Stop("STOP: the driver runs as root (it drops privileges for lodestar)")
     isolated()
     uid, gid = user_ids(a.user)
     work = os.path.abspath(a.work)
-    os.makedirs(work, exist_ok=True)
-    if os.listdir(work):
-        raise Stop("STOP: WORK isn't empty")
-    os.chmod(work, 0o700)
-    os.lchown(work, uid, gid)
+    os.mkdir(work, 0o755)  # new: an existing folder is a stop
+    for d in ("logs", "tmp"):
+        os.mkdir(os.path.join(work, d), 0o700)
+    run = os.path.join(work, "run")
+    os.mkdir(run, 0o700)
+    env = {"PATH": "/usr/bin:/bin"}
     for f in bench_files():
-        probe = subprocess.run(setpriv(uid, gid) + ["head", "-c", "1", f],
-                               capture_output=True, env={"PATH": "/usr/bin:/bin"})
-        if probe.returncode == 0:
+        if subprocess.run(setpriv(uid, gid) + ["head", "-c", "0", f], capture_output=True,
+                          env=env).returncode == 0:
             raise Stop("STOP: the pilot user can read a file under /etc/lodestar-bench")
-    probe = subprocess.run(setpriv(uid, gid) + [os.path.abspath(a.bin), "--version"],
-                           capture_output=True, env={"PATH": "/usr/bin:/bin"})
-    if probe.returncode != 0:
-        raise Stop("STOP: the pilot user can't run the binary")
-    return uid, gid, work
-
-
-def source_args(a, work, uid, gid):
-    """Binds the source read-only into WORK and returns the import flags.
-    The password is copied to a mode-600 file the pilot user owns."""
+    for what, cmd in (("the binary", [os.path.abspath(a.bin), "--version"]),
+                      ("the driver", [sys.executable, "-I", os.path.abspath(__file__),
+                                      "--as-user", "ping"])):
+        if subprocess.run(setpriv(uid, gid) + cmd, capture_output=True, env=env).returncode:
+            raise Stop("STOP: the pilot user can't run %s" % what)
     if a.kind == "bitmagnet":
-        sock = os.path.join(work, "pgsock")
+        sock = os.path.join(run, "pgsock")
         bind_ro(a.pg_socket, sock)
-        pw = os.path.join(work, "reader_pw")
-        fd = os.open(pw, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with open(a.pg_password_file, "rb") as f, os.fdopen(fd, "wb") as o:
-            o.write(f.read())
+        pw = os.path.join(run, "reader_pw")
+        with open(a.pg_password_file, "rb") as f, root_file(pw, f.read()):
+            pass
         os.lchown(pw, uid, gid)
-        return ["--source", "bitmagnet", "--host", sock, "--password-file", pw,
-                "--allow-plaintext-loopback"]
-    src = os.path.join(work, "src")
-    bind_ro(os.path.dirname(os.path.abspath(a.source)), src)
-    return ["--source", "magnetico", "--path", os.path.join(src, os.path.basename(a.source))]
+        CLEANUP.append(pw)
+        src = ["--source", "bitmagnet", "--host", sock, "--password-file", pw,
+               "--allow-plaintext-loopback"]
+    else:
+        d = os.path.join(run, "src")
+        bind_ro(os.path.dirname(os.path.abspath(a.source)), d)
+        src = ["--source", "magnetico", "--path", os.path.join(d, os.path.basename(a.source))]
+    os.lchown(run, uid, gid)  # handed over last, with nothing of root's to follow
+    return uid, gid, work, run, src
+
+
+def forget_password():
+    """The write legs are the source's last use: the password copy goes at
+    once (the end of the run is the backstop)."""
+    for p in [p for p in CLEANUP if p.endswith("reader_pw")]:
+        try:
+            os.unlink(p)
+        except FileNotFoundError:
+            pass
+        CLEANUP.remove(p)
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", required=True)
-    ap.add_argument("--work", required=True)
+    ap.add_argument("--work", required=True, help="a new folder: the driver makes it")
     ap.add_argument("--user", required=True)
+    ap.add_argument("--until", type=int, required=True,
+                    help="the whole run's end, seconds since the epoch (README step 1)")
     ap.add_argument("--kind", choices=["bitmagnet", "magnetico"], required=True)
     ap.add_argument("--pg-socket", help="bitmagnet: the socket volume's folder")
     ap.add_argument("--pg-password-file", help="bitmagnet: the reader's password file")
@@ -502,52 +642,58 @@ def main(argv=None):
         ap.error("--kind magnetico needs --source")
     if not 0 < a.pause_at < a.limit:
         ap.error("--pause-at must be between 0 and --limit")
+    DEADLINE[0] = min(DEADLINE[0], now() + (a.until - time.time()))
+    check_deadline("preflight")
 
     R = PARTIAL
-    R |= {"kind": a.kind, "machine": machine(), "limits_s": LIMITS}
-    uid, gid, work = preflight(a)
-    WORK[0] = work
-    data, logs = os.path.join(work, "data"), os.path.join(work, "logs")
-    os.makedirs(logs)
+    R["kind"] = a.kind
+    uid, gid, work, run, src = preflight(a)
+    logs = os.path.join(work, "logs")
+    data = os.path.join(run, "data")
     db = os.path.join(data, "lodestar.db")
-    src = source_args(a, work, uid, gid)
-    ls = Pilot(a.bin, data, logs, uid, gid, work)
-    R["free_bytes_at_start"] = shutil.disk_usage(work).free
+    ls = Pilot(a.bin, data, logs, uid, gid, run)
 
     # init: start once, set up, stop. Default config, no rules.
-    R["cold_start_empty_s"] = round(ls.start(), 3)
+    t_empty = ls.start()
     ls.login()
     time.sleep(5)
-    R["rss_empty_idle"] = ls.rss()
+    rss_empty = ls.rss()
     ls.stop()
-    empty_store, _, empty_counts = smoke.store_sizes(db)
-    R["empty"] = dict(smoke.data_sizes(data), store=empty_store, counts=empty_counts)
 
     # inspect: proves the user reaches the source, and what it is
     r, dt = ls.cli("import", "inspect", *src, "--json", check=False, limit=LIMITS["inspect"])
     R["inspect"] = {"s": round(dt, 3), "exit": r.returncode, "label": refusal_label(r.stderr)}
     if r.returncode == 0:
         R["inspect"] |= inspect_summary(json.loads(r.stdout))
-    if a.inspect_only or r.returncode != 0:
-        if r.returncode != 0 and not a.inspect_only:
-            raise Stop("STOP: inspect refused the source (label %s)" % R["inspect"]["label"])
-        return R
+    if a.inspect_only:
+        return {"kind": a.kind, "inspect": R["inspect"]}
+    if r.returncode != 0:
+        raise Stop("STOP: inspect refused the source (label %s)" % R["inspect"]["label"])
+
+    R |= {"machine": machine(), "limits_s": LIMITS, "cold_start_empty_s": round(t_empty, 3),
+          "rss_empty_idle": rss_empty, "free_bytes_at_start": free_bytes(work)}
+    empty = ls.as_user("sizes", data)
+    R["empty"] = dict(empty["data"], store=empty["store"], counts=empty["counts"])
 
     # backup0
     check_deadline("backup0")
-    _, dt = ls.cli("backup", "--to", os.path.join(work, "backup0"), limit=LIMITS["backup"])
-    R["backup_pre"] = {"s": round(dt, 3), "bytes": smoke.du(os.path.join(work, "backup0"))}
+    b0 = os.path.join(run, "backup0")
+    _, dt = ls.cli("backup", "--to", b0, limit=LIMITS["backup"])
+    R["backup_pre"] = {"s": round(dt, 3), "bytes": ls.as_user("du", b0)}
 
     # write: two legs around one SIGINT
     check_deadline("write")
-    R["import"] = imp = write_legs(ls, src, a.limit, a.pause_at, logs)
-    R["after_import_offline"] = smoke.data_sizes(data)
+    R["import"] = imp = write_legs(ls, src, a.limit, a.pause_at)
+    forget_password()
+    R["after_import_offline"] = ls.as_user("sizes", data)["data"]
 
-    # drain
+    # drain, sampled on through the idle wait to 40 s past searchable
     check_deadline("drain")
     st = ls.start()
     ls.login()
-    searchable, stats, peak = drain(ls, LIMITS["drain"])
+    sampler = Sampler(ls)
+    searchable, stats, peak = drain(ls, LIMITS["drain"], sampler)
+    t_searchable = now()
     R["drain"] = {"server_start_s": round(st, 3), "searchable_s": round(searchable, 3),
                   "stored": stats["stored_torrents"], "searchable": stats["searchable_torrents"],
                   "rss_peak": peak}
@@ -559,8 +705,7 @@ def main(argv=None):
     time.sleep(15)
     R["rss_idle"] = ls.rss()
     R["have_filter"] = ls.metrics("have_")
-    q = ls.get("/api/v1/filters/queue")
-    R["review_queue"] = {k: (len(v) if isinstance(v, list) else v) for k, v in q.items()}
+    R["review_queue"] = queue_summary(ls.get("/api/v1/filters/queue"))
     rounds = []
     for _ in range(10):
         t = now()
@@ -570,26 +715,18 @@ def main(argv=None):
     R["insights_round_ms"] = {"mean": round(sum(rounds) / 10 * 1000, 1),
                               "max": round(max(rounds) * 1000, 1),
                               "share_of_30s_pct": round(sum(rounds) / 10 / 30 * 100, 3)}
+    time.sleep(max(0, POST_DRAIN_S - (now() - t_searchable)))
+    R["drain"]["rss_peak_to_40s_after"] = sampler.stop()
     ls.stop()
-    store, per, counts = smoke.store_sizes(db)
-    c = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
-    counts["flagged"] = c.execute(
-        "SELECT count(*) FROM torrents WHERE flags & ?", (1 << 13,)).fetchone()[0]
-    counts["hidden"] = c.execute(
-        "SELECT count(*) FROM torrents WHERE flags & ?", (HIDDEN,)).fetchone()[0]
-    counts["filter_hits_by_action"] = dict(c.execute(
-        "SELECT action, count(*) FROM filter_hits GROUP BY action"))
-    c.close()
-    sizes = smoke.data_sizes(data)
-    R["sizes"] = dict(sizes, store=store, counts=counts,
-                      top_objects=dict(sorted(per.items(), key=lambda kv: -kv[1])[:12]))
+    s = ls.as_user("sizes", data)
+    store, sizes, counts, e = s["store"], s["data"], s["counts"], R["empty"]
+    R["sizes"] = dict(sizes, store=store, counts=counts, top_objects=s["top_objects"])
     stored = counts["torrents"]
-    e = R["empty"]
     R["bytes_per_record"] = {
         "basis": stored,
-        "sqlite_tables": round((store["tables"] - empty_store["tables"]) / stored, 1),
-        "sqlite_indexes": round((store["indexes"] - empty_store["indexes"]) / stored, 1),
-        "provenance": round((store["provenance"] - empty_store["provenance"]) / stored, 1),
+        "sqlite_tables": round((store["tables"] - e["store"]["tables"]) / stored, 1),
+        "sqlite_indexes": round((store["indexes"] - e["store"]["indexes"]) / stored, 1),
+        "provenance": round((store["provenance"] - e["store"]["provenance"]) / stored, 1),
         "sqlite_file": round((sizes["db"] - e["db"]) / stored, 1),
         "search_index": round((sizes["index"] - e["index"]) / stored, 1),
         **smoke.index_figures(sizes, e, stored),
@@ -610,7 +747,7 @@ def main(argv=None):
     R["rss_after_cold_start"] = ls.rss()
 
     # load: the query mix from the stored names, in memory only
-    qs = smoke.queries(store_names(db), random.Random(20261216))
+    qs = smoke.queries(ls.as_user("names", db), random.Random(20261216))
     SECRETS.update(secrets_of(qs))
     for _, qq in qs[:50]:
         ls.search(qq)
@@ -620,21 +757,16 @@ def main(argv=None):
     R["rss_after_load"] = ls.rss()
     ls.stop()
 
-    # backup1 + restore
+    # backup1 + restore (the copy as the pilot user, links refused)
     check_deadline("backup1")
-    _, dt = ls.cli("backup", "--to", os.path.join(work, "backup1"), limit=LIMITS["backup"])
-    R["backup_post"] = {"s": round(dt, 3), "bytes": smoke.du(os.path.join(work, "backup1"))}
-    rdata = os.path.join(work, "restore")
-    os.makedirs(os.path.join(work, "logs-restore"))
-    rl = Pilot(a.bin, rdata, os.path.join(work, "logs-restore"), uid, gid, work)
-    (b1,) = os.listdir(os.path.join(work, "backup1"))
-    b1 = os.path.join(work, "backup1", b1)
+    b1 = os.path.join(run, "backup1")
+    _, dt = ls.cli("backup", "--to", b1, limit=LIMITS["backup"])
+    R["backup_post"] = {"s": round(dt, 3), "bytes": ls.as_user("du", b1)}
+    rdata = os.path.join(run, "restore")
+    os.mkdir(os.path.join(logs, "restore"), 0o700)
+    rl = Pilot(a.bin, rdata, os.path.join(logs, "restore"), uid, gid, run)
     t = now()
-    os.makedirs(rdata, mode=0o700)
-    for fn in os.listdir(b1):
-        if fn != "README.txt":
-            shutil.copy2(os.path.join(b1, fn), rdata)
-    copy_s = now() - t
+    copy_s = ls.as_user("copy", ls.as_user("backup_dir", b1), rdata, limit=LIMITS["restore"])
     rl.cli("reindex", limit=LIMITS["restore"])
     st = rl.start()
     rl.login()
@@ -644,31 +776,37 @@ def main(argv=None):
                     "searchable": rstats["searchable_torrents"], "stored": rstats["stored_torrents"],
                     "rss_peak": rpeak}
     rl.stop()
-    shutil.rmtree(rdata)
-    shutil.rmtree(os.path.join(work, "backup0"))
 
     # remove: cancel job 1, job 2 overlaps 500 of its hashes, remove job 1
     check_deadline("remove")
     ls.cli("import", "cancel", "1")
-    m1 = smoke.membership(db, 1)
+    m1 = set(ls.as_user("membership", db, 1))
     shared = random.Random(11).sample(sorted(m1), 500)
-    ofile = os.path.join(work, "overlap.sqlite3")
-    overlap.write(ofile, [bytes.fromhex(h) for h in shared], 500)
+    built = os.path.join(work, "tmp", "overlap.sqlite3")
+    old = os.umask(0o077)
+    try:
+        overlap.write(built, [bytes.fromhex(h) for h in shared], 500)
+    finally:
+        os.umask(old)
+    ofile = os.path.join(run, "overlap.sqlite3")
+    os.rename(built, ofile)  # replaces a name; follows no link
+    CLEANUP.append(ofile)
+    os.lchown(ofile, uid, gid)
     r, dt = ls.cli("import", "start", "--source", "magnetico", "--path", ofile, "--json")
     out = json.loads(r.stdout)
     job2 = out["job"]
     R["overlap_import"] = {"s": round(dt, 3), "counters": out["counters"]}
     ls.start()
     ls.login()
-    if ls.drain(ls.launched, expect_job=job2, deadline=LIMITS["drain"])[1] is None:
+    if ls.drain(ls.launched, expect_job=job2, deadline=capped(LIMITS["drain"]))[1] is None:
         raise Stop("STOP: job 2 didn't complete")
     before = ls.get("/api/v1/stats")["stored_torrents"]
     ls.stop()
-    m1, m2 = smoke.membership(db, 1), smoke.membership(db, job2)
-    only1, kept, both = sorted(m1 - m2), sorted(m2), sorted(m1 & m2)
-    # Search samples come from rows no rule hides, before the removal.
-    vis1, vis_both = visible(db, only1), visible(db, both)
-    vis_new = visible(db, sorted(set(kept) - set(both)))
+    m1, m2 = set(ls.as_user("membership", db, 1)), set(ls.as_user("membership", db, job2))
+    hidden = set(ls.as_user("hidden", db))
+    only1, kept, both, new2 = sorted(m1 - m2), sorted(m2), sorted(m1 & m2), sorted(m2 - m1)
+    # Search samples come from rows no rule hides: search leaves those out.
+    vis1, vis_both, vis_new = ([h for h in xs if h not in hidden] for xs in (only1, both, new2))
     r, dt = ls.cli("import", "remove", "1", "--yes", "--json", limit=LIMITS["remove"])
     R["remove"] = {"s": round(dt, 3), "report": json.loads(r.stdout), "stored_before": before,
                    "job1_members": len(m1), "job2_members": len(m2), "shared_members": len(both)}
@@ -677,50 +815,59 @@ def main(argv=None):
     searchable, stats, _ = drain(ls, LIMITS["remove"])
     ck = {"stored_after": stats["stored_torrents"], "searchable_after": stats["searchable_torrents"],
           "expected_after": len(kept), "reindex_s": round(searchable, 3)}
-    c = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
-    present = {bytes(x[0]).hex() for x in c.execute("SELECT info_hash FROM torrents")}
-    ck["job1_membership_rows_left"] = c.execute(
-        "SELECT count(*) FROM import_membership WHERE job = 1").fetchone()[0]
-    ck["job2_membership_rows"] = c.execute(
-        "SELECT count(*) FROM import_membership WHERE job = ?", (job2,)).fetchone()[0]
-    ck["import_quality_rows"] = c.execute("SELECT count(*) FROM import_quality").fetchone()[0]
-    c.close()
+    ck |= ls.as_user("removal", db, 1, job2)
+    present = set(ls.as_user("present", db))
     ck["job1_only_left_in_store"] = sum(1 for h in only1 if h in present)
     ck["job2_missing_from_store"] = sum(1 for h in kept if h not in present)
     ck["hidden"] = {"job1_only": len(only1) - len(vis1), "shared": len(both) - len(vis_both),
-                    "job2_new": len(kept) - len(both) - len(vis_new)}
-    s1 = random.Random(7).sample(vis1, 50)
-    s2 = random.Random(8).sample(vis_both, 25) + random.Random(9).sample(vis_new, 25)
+                    "job2_new": len(new2) - len(vis_new)}
+    s1 = random.Random(7).sample(vis1, min(50, len(vis1)))
+    s2 = (random.Random(8).sample(vis_both, min(25, len(vis_both)))
+          + random.Random(9).sample(vis_new, min(25, len(vis_new))))
+    ck["job1_sample"], ck["job2_sample"] = len(s1), len(s2)
     ck["job1_sample_found_by_search"] = sum(1 for h in s1 if ls.search("hash:" + h)[1]["hits"])
     ck["job2_sample_found_by_search"] = sum(1 for h in s2 if ls.search("hash:" + h)[1]["hits"])
     R["remove"]["check"] = ck
     ls.stop()
-    os.remove(ofile)
-    R["free_bytes_at_end"] = shutil.disk_usage(work).free
+    R["free_bytes_at_end"] = free_bytes(work)
     R["run_s"] = round(now() - STARTED, 1)
     return R
 
 
-def finish(R, secrets):
+def finish(R, secrets, out=None):
     clean, n = scrub(R, secrets)
     clean["withheld"] = n
-    print(json.dumps(clean, indent=1, sort_keys=True, default=str))
+    print(json.dumps(clean, indent=1, sort_keys=True, default=str), file=out or sys.stdout)
+
+
+def cleanup():
+    """Kills what the driver started and unlinks the names root made in the
+    user's folder (the password copy, the overlap file)."""
+    for p in RUNNING:
+        if p.poll() is None:
+            p.kill()
+    while CLEANUP:
+        try:
+            os.unlink(CLEANUP.pop())
+        except FileNotFoundError:
+            pass
+
+
+def run(argv=None, out=None):
+    """The command: the report on success; on a stop, the partial report
+    with `stopped`, and the stop raised again. Clean-up runs either way."""
+    try:
+        finish(main(argv), SECRETS, out)
+    except BaseException as e:
+        PARTIAL["stopped"] = str(e) if isinstance(e, SystemExit) else type(e).__name__
+        finish(PARTIAL, SECRETS, out)
+        raise
+    finally:
+        cleanup()
 
 
 if __name__ == "__main__":
-    try:
-        finish(main(), SECRETS)
-    except BaseException as e:
-        PARTIAL["stopped"] = str(e) if isinstance(e, SystemExit) else type(e).__name__
-        finish(PARTIAL, SECRETS)
-        raise
-    finally:
-        for p in RUNNING:
-            if p.poll() is None:
-                p.kill()
-        for leftover in ("reader_pw", "overlap.sqlite3"):
-            if WORK[0]:
-                try:
-                    os.remove(os.path.join(WORK[0], leftover))
-                except OSError:
-                    pass
+    if len(sys.argv) > 2 and sys.argv[1] == "--as-user":
+        print(json.dumps(OPS[sys.argv[2]](*sys.argv[3:])))
+    else:
+        run()
