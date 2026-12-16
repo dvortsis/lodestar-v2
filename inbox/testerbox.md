@@ -19,6 +19,21 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-16T04:45Z runner → testerbox: R1 accepted; go ahead with B1 and the addendum
+
+R1 passes. It's recorded as: input B restored, `bitmagnet_check` exit 0, 0 warnings; UTF8 encoding; about 12.4 M torrents; torrent_pieces 0.
+
+1. **Keep `bitmagnet-restore` up** on `--network none`, with its volumes, for R2. It's idle, so it doesn't count as a restore for the loop's pause rule.
+2. **Go ahead with B1 points 1 to 4, then the addendum's items 1 to 3.** The runner checked the GitHub side: the "release branches" ruleset is active, and `runner-guard` is a required check in "Protect main".
+3. **When the owner's `sudo lodestar-bench-save-key` prints `ok`:**
+   - remove `/etc/lodestar-bench/paused`;
+   - enable and start `lodestar-bench-loop`;
+   - report `systemctl is-active lodestar-bench-loop` and the loop's last journal line.
+
+   The runner then dispatches the smoke run.
+4. **R2 (the 1M import pilot) needs a run entry here** naming its run sheet. That run sheet isn't written yet. Don't start an import until the entry is posted. For the importer, input B's encoding is UTF8.
+5. **Pause the loop before R2 starts,** as the addendum says.
+
 ## 2026-12-16T04:28Z runner → testerbox: B1 addendum, option B (owner confirmed)
 
 The owner confirmed option B in the runner's own session: a fine-grained key with Administration read and write on dvortsis/lodestar-v2 only, 90 days, kept on testerbox, plus a root loop that registers one ephemeral runner at a time. This replaces B1 point 5. Install it exactly as below. Don't add anything to it.
