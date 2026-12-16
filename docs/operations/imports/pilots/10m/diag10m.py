@@ -64,7 +64,16 @@ CLK_TCK = os.sysconf("SC_CLK_TCK")
 # The decision rule (runner's ruling, before the run; README R3b "The rule").
 LINES_MS = {"keyword_1": 30.0, "keyword_4": 30.0, "file_4": 150.0}
 FEW_MAJFLT_PER_QUERY = 0.1  # "few major faults"
-BUSY_NEAR_ALL = 0.90  # "CPU near the 4 cores' limit": the machine's busy share
+# The cold phase must have read from disk: at least this many major faults a
+# query, and at least COLD_OVER_WARM times the warm phase's. The server's
+# own result cache (keyword searches, 600 s) also makes a later phase
+# faster, without the page cache: this keeps it from passing for disk.
+COLD_MAJFLT_PER_QUERY = 1.0
+COLD_OVER_WARM = 10.0
+# "CPU near the 4 cores' limit", read as the machine saturated with the
+# server its main user: the query client shares the cores and takes up to
+# about one, so the server alone can't reach four.
+BUSY_NEAR_ALL = 0.90  # the machine's busy share of CPU time
 SERVER_SHARE = 0.60  # ... of which the server's own CPU is at least this share
 LITTLE_IOWAIT = 0.05  # "little iowait": share of the machine's CPU time
 
@@ -145,18 +154,19 @@ class Diag:
     phase's delta, plus the highest iowait share and server cores seen in
     any one interval."""
 
-    def __init__(self, server_pid, interval=INTERVAL, proc="/proc", ncpu=None):
+    def __init__(self, server_pid, interval=INTERVAL, proc="/proc", ncpu=None, wait=None):
         if interval < 1.0:
             raise ValueError("the sampling interval is 1 s or more")
         self.pid, self.interval, self.proc = server_pid, interval, proc
+        self.done = threading.Event()
+        self.wait = wait or self.done.wait
         self.ncpu = ncpu or os.cpu_count()
         self.snaps = [snapshot(server_pid, proc)]
-        self.done = threading.Event()
         self.t = threading.Thread(target=self.run, daemon=True)
         self.t.start()
 
     def run(self):
-        while not self.done.wait(self.interval):
+        while not self.wait(self.interval) and not self.done.is_set():
             try:
                 self.snaps.append(snapshot(self.pid, self.proc))
             except (OSError, ValueError, IndexError):
@@ -167,8 +177,10 @@ class Diag:
         self.t.join()
         self.snaps.append(snapshot(self.pid, self.proc))
         out = delta(self.snaps[0], self.snaps[-1], queries, self.ncpu)
+        # Steps under half the interval (the last, cut short by stop()) are
+        # left out of the one-interval maxima: a sliver of time would spike them.
         steps = [delta(a, b, 0, self.ncpu) for a, b in zip(self.snaps, self.snaps[1:])
-                 if b["t"] - a["t"] > 0]
+                 if b["t"] - a["t"] >= self.interval / 2]
         out["samples"] = len(self.snaps)
         out["interval_s"] = self.interval
         out["max_iowait_share"] = max((s["machine_iowait_share"] for s in steps), default=None)
@@ -187,15 +199,20 @@ def set_nice(n):
 
 def phase(ls, server_pid, qs, secs, interval, nice=0, **kw):
     """One load phase as R3 ran it (smoke.load, with the RSS split), sampled
-    by Diag; with `nice`, the query client runs at that niceness."""
+    by Diag; with `nice`, the query client runs at that niceness, and the
+    driver's own is put back after, a stop included."""
     d = Diag(server_pid, interval)
+    before = os.getpriority(os.PRIO_PROCESS, 0)
     if nice:
         set_nice(nice)
     try:
         res = pilot10m.load_phase(ls, qs, secs, **kw)
+    except BaseException:
+        d.stop(0)
+        raise
     finally:
         if nice:
-            set_nice(0)
+            set_nice(before)
     queries = sum(v["n"] for k, v in res.items() if isinstance(v, dict) and "p50_ms" in v)
     res["diag"] = d.stop(queries)
     res["nice"] = nice
@@ -207,7 +224,13 @@ def warmup(ls, server_pid, qs, interval):
     d = Diag(server_pid, interval)
     t = now()
     errors = 0
-    for _, q in qs:
+    for i, (_, q) in enumerate(qs):
+        if i % 100 == 0:
+            try:
+                pilot.check_deadline("warm-up")
+            except BaseException:
+                d.stop(0)
+                raise
         try:
             ls.search(q)
         except Exception:
@@ -232,8 +255,10 @@ def classify(cold, warm):
     "The rule"), for each row over its line in R3, read from the unchanged
     warm phases:
     - disk: cold p95 at or over the line (R3 reproduced), warm p95 under
-      it, and few major faults while warm (at most FEW_MAJFLT_PER_QUERY a
-      query);
+      it, few major faults while warm (at most FEW_MAJFLT_PER_QUERY a
+      query), and the cold phase visibly reading from disk (at least
+      COLD_MAJFLT_PER_QUERY major faults a query, and COLD_OVER_WARM times
+      the warm phase's), so the server's result cache can't pass for it;
     - cpu: warm p95 still over the line, with the machine's CPU near all
       its cores (busy share ≥ BUSY_NEAR_ALL), the server's own CPU at least
       SERVER_SHARE of that, and little iowait (≤ LITTLE_IOWAIT);
@@ -248,9 +273,14 @@ def classify(cold, warm):
                     "cold_majflt_per_query": diag_of(cold, row)["majflt_per_query"],
                     "warm_busy_share": d["machine_busy_share"],
                     "warm_server_share_of_busy": d["server_share_of_busy"],
-                    "warm_iowait_share": d["machine_iowait_share"]}
-        few = d["majflt_per_query"] is not None and d["majflt_per_query"] <= FEW_MAJFLT_PER_QUERY
-        if c[row] >= line and w[row] < line and few:
+                    "warm_iowait_share": d["machine_iowait_share"],
+                    "warm_server_cores": d.get("server_cores"),
+                    "warm_client_cores": d.get("client_cores")}
+        wm, cm = d["majflt_per_query"], diag_of(cold, row)["majflt_per_query"]
+        few = wm is not None and wm <= FEW_MAJFLT_PER_QUERY
+        cold_read = cm is not None and cm >= COLD_MAJFLT_PER_QUERY and \
+            cm >= COLD_OVER_WARM * (wm or 0)
+        if c[row] >= line and w[row] < line and few and cold_read:
             verdict = "disk"
         elif (w[row] >= line and d["machine_busy_share"] >= BUSY_NEAR_ALL
               and d["server_share_of_busy"] >= SERVER_SHARE
@@ -330,6 +360,8 @@ def main(argv=None):
     R |= {"machine": pilot.machine(), "limits_s": LIMITS, "interval_s": a.interval,
           "nice": NICE, "free_gib_at_start": round(pilot.free_bytes(work) / pilot10m.GIB),
           "rule": {"lines_ms": LINES_MS, "few_majflt_per_query": FEW_MAJFLT_PER_QUERY,
+                   "cold_majflt_per_query": COLD_MAJFLT_PER_QUERY,
+                   "cold_over_warm": COLD_OVER_WARM,
                    "busy_near_all": BUSY_NEAR_ALL, "server_share": SERVER_SHARE,
                    "little_iowait": LITTLE_IOWAIT},
           "seeds": {"names": pilot10m.NAMES_SEED, "queries": pilot10m.QUERY_SEED}}

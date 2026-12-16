@@ -6,6 +6,7 @@ import os
 import shutil
 import tempfile
 import threading
+import types
 import unittest
 from unittest import mock
 
@@ -106,6 +107,35 @@ class Sampler(unittest.TestCase):
         self.assertEqual((out["server_majflt"], out["majflt_per_query"]), (3, 0.1))
         self.assertEqual(out["page_cache_end"], 20 * 1024)
         self.assertGreaterEqual(out["samples"], 2)
+
+    def test_it_samples_every_interval_until_stopped_and_drops_a_short_tail(self):
+        p = FakeProc()
+        self.addCleanup(shutil.rmtree, p.d)
+        p.set((0, 0, 0, 0), (0, 0, 0, 0), (0, 0, 100, 0), 10)
+        clock = [0.0]
+        waits = threading.Semaphore(0)
+
+        def wait(interval):  # a fake second: no real sleeping
+            waits.acquire()
+            clock[0] += interval
+            return False
+        with mock.patch.object(diag10m, "now", lambda: clock[0]):
+            d = diag10m.Diag(42, interval=1.0, proc=p.d, ncpu=4, wait=wait)
+            for i in range(3):
+                p.set((0, i + 1, 0, 0), (0, 0, 0, 0), (0, 0, 100, (i + 1) * TCK), 10)
+                waits.release()
+                end = __import__("time").monotonic() + 10
+                while len(d.snaps) < i + 2 and __import__("time").monotonic() < end:
+                    __import__("time").sleep(0.001)
+            self.assertEqual(len(d.snaps), 4)
+            clock[0] += 0.1  # stop() comes a sliver after the last sample
+            d.done.set()
+            waits.release()
+            out = d.stop(queries=3)
+        self.assertEqual(out["server_majflt"], 3)
+        self.assertGreaterEqual(out["samples"], 5)
+        # Each full second was all iowait; the 0.1 s tail isn't a step of its own.
+        self.assertEqual(out["max_iowait_share"], 1.0)
         self.assertEqual(out["interval_s"], 1.0)
 
 
@@ -142,22 +172,23 @@ class Nice(unittest.TestCase):
             return {"keyword": {"n": 7, "p50_ms": 1}, "file": {"n": 3, "p50_ms": 2},
                     "all": {"n": 10, "p95_ms": 1}, "errors_500": 1}
         nices = []
+        base = os.getpriority(os.PRIO_PROCESS, 0)
         with mock.patch.object(diag10m, "Diag", FakeDiag), \
                 mock.patch.object(diag10m.pilot10m, "load_phase", load), \
                 mock.patch.object(diag10m, "set_nice", nices.append):
             r = diag10m.phase(None, 42, [], 20, 1.0, nice=10, threads=1)
             self.assertEqual((r["diag"], r["nice"]), ({"queries": 10}, 10))
-            self.assertEqual(nices, [10, 0])
+            self.assertEqual(nices, [10, base])
             self.assertEqual(calls, [("diag", 42, 1.0), ("load", {"threads": 1})])
             r = diag10m.phase(None, 42, [], 20, 1.0)
-            self.assertEqual(nices, [10, 0])  # nice 0: left alone
+            self.assertEqual(nices, [10, base])  # nice 0: left alone
 
             def boom(*a, **k):
                 raise pilot.Stop("STOP: x")
             with mock.patch.object(diag10m.pilot10m, "load_phase", boom):
                 with self.assertRaises(pilot.Stop):
                     diag10m.phase(None, 42, [], 20, 1.0, nice=10)
-            self.assertEqual(nices, [10, 0, 10, 0])
+            self.assertEqual(nices, [10, base, 10, base])
 
 
 def block(k1, k4, f4, diag1, diag4):
@@ -202,6 +233,32 @@ class Rule(unittest.TestCase):
             c = diag10m.classify(self.COLD, block(31, 70, 280, d, d))
             self.assertEqual({v["verdict"] for v in c.values()}, {"unsettled"}, d)
 
+    def test_the_thresholds_hold_at_their_edges(self):
+        edge = diag(0.0, busy=0.90, server=0.60, iowait=0.05)
+        c = diag10m.classify(self.COLD, block(31, 70, 280, edge, edge))
+        self.assertEqual({v["verdict"] for v in c.values()}, {"cpu"})
+        c = diag10m.classify(self.COLD, block(12, 25, 140, diag(0.1), diag(0.1)))
+        self.assertEqual({v["verdict"] for v in c.values()}, {"disk"})  # 0.1 a query is "few"
+
+    def test_disk_needs_the_cold_phase_to_have_read_from_disk(self):
+        # Faster warm with no cold faults: the server's result cache, not the page cache.
+        no_reads = block(34.9, 78.5, 288.3, diag(0.9), diag(0.0))
+        c = diag10m.classify(no_reads, block(12, 25, 140, diag(0.0), diag(0.0)))
+        self.assertEqual({v["verdict"] for v in c.values()}, {"unsettled"})
+        # Cold faults, but not ten times the warm ones.
+        c = diag10m.classify(block(34.9, 78.5, 288.3, diag(1.0), diag(1.0)),
+                             block(12, 25, 140, diag(0.1), diag(0.1)))
+        self.assertEqual({v["verdict"] for v in c.values()}, {"disk"})
+        c = diag10m.classify(block(34.9, 78.5, 288.3, diag(0.99), diag(1.0)),
+                             block(12, 25, 140, diag(0.1), diag(0.1)))
+        self.assertEqual(c["keyword_1"]["verdict"], "unsettled")
+
+    def test_the_evidence_carries_the_servers_and_clients_cores(self):
+        d = dict(diag(0.0, busy=0.95, server=0.7, iowait=0.01), server_cores=2.6, client_cores=0.9)
+        c = diag10m.classify(self.COLD, block(31, 70, 280, d, d))
+        self.assertEqual((c["file_4"]["warm_server_cores"], c["file_4"]["warm_client_cores"]),
+                         (2.6, 0.9))
+
     def test_the_lines_are_the_owners(self):
         self.assertEqual(diag10m.LINES_MS, {"keyword_1": 30.0, "keyword_4": 30.0, "file_4": 150.0})
         c = diag10m.classify(self.COLD, block(30.0, 25, 150.0, diag(), diag()))
@@ -234,6 +291,107 @@ class Limits(unittest.TestCase):
         self.assertLess(max(pilot.LIMITS.values()), int(2.5 * 3600))
         self.assertEqual(pilot.DEADLINE[0], pilot.STARTED + 2 * 3600 + 900)
         self.assertIs(pilot.check_free, diag10m.pilot10m.check_free)
+
+
+
+class Main(unittest.TestCase):
+    """main()'s sequence with every heavy step faked: what runs, in what
+    order, and what is skipped."""
+
+    def setUp(self):
+        saved = (dict(pilot.LIMITS), pilot.MIN_FREE, pilot.check_free, pilot.DEADLINE[0],
+                 diag10m.pilot10m.MIN_FREE, dict(pilot.PARTIAL))
+
+        def restore():
+            pilot.LIMITS.clear()
+            pilot.LIMITS.update(saved[0])
+            pilot.MIN_FREE, pilot.check_free, pilot.DEADLINE[0] = saved[1:4]
+            diag10m.pilot10m.MIN_FREE = saved[4]
+            pilot.PARTIAL.clear()
+            pilot.PARTIAL.update(saved[5])
+        self.addCleanup(restore)
+
+    def test_it_imports_drains_and_runs_cold_warm_then_nice_and_nothing_else(self):
+        log = []
+
+        class Ls:
+            def __init__(self, *a):
+                self.proc = type("P", (), {"pid": 7})
+
+            def start(self):
+                log.append("start")
+                return 0.1
+
+            def login(self):
+                pass
+
+            def stop(self):
+                log.append("stop")
+
+            def cli(self, *args, **kw):
+                log.append("cli " + " ".join(args[:2]))
+                return types.SimpleNamespace(returncode=0, stdout="{}", stderr=""), 0.1
+
+            def search(self, q):
+                return 0.01, {}
+
+            def as_user(self, op, *a, **kw):
+                log.append("read " + op)
+                return ["alpha beta gamma"] * 10
+
+        def phase(ls, pid, qs, secs, interval, nice=0, **kw):
+            log.append(("phase", nice, tuple(sorted(kw.items()))))
+            r = {"p95_ms": 10.0, "p50_ms": 1.0, "n": 1}
+            return {"keyword": dict(r), "file": dict(r), "nice": nice,
+                    "diag": {"majflt_per_query": 0.0, "machine_busy_share": 0.1,
+                             "server_share_of_busy": 0.5, "machine_iowait_share": 0.0}}
+
+        def warmup(ls, pid, qs, interval):
+            log.append("warmup")
+            return {}
+        imp = {"read": 10, "write_s": 1.0}
+        patches = [
+            mock.patch.object(pilot, "preflight", lambda a: (1, 1, "/w", "/w/run", ["--x"])),
+            mock.patch.object(diag10m.subprocess, "run",
+                              lambda *a, **k: types.SimpleNamespace(returncode=0)),
+            mock.patch.object(diag10m.pilot10m, "Pilot10", Ls),
+            mock.patch.object(pilot, "write_legs", lambda *a: log.append("write") or dict(imp)),
+            mock.patch.object(pilot, "forget_password", lambda: None),
+            mock.patch.object(pilot, "drain", lambda *a: (log.append("drain") or 5.0,
+                                                          {"stored_torrents": 10,
+                                                           "searchable_torrents": 10}, {})),
+            mock.patch.object(diag10m.smoke, "drop_caches", lambda: log.append("drop") or True),
+            mock.patch.object(diag10m.pilot10m, "child_of", lambda pid: 42),
+            mock.patch.object(diag10m.pilot10m, "floor", lambda w, st: log.append("floor " + st)),
+            mock.patch.object(diag10m.pilot10m, "idle_points",
+                              lambda *a, **k: self.fail("no idle wait in R3b")),
+            mock.patch.object(pilot, "free_bytes", lambda p: 500 << 30),
+            mock.patch.object(diag10m.os, "geteuid", lambda: 1000),
+            mock.patch.object(diag10m, "phase", phase),
+            mock.patch.object(diag10m, "warmup", warmup),
+            mock.patch.object(diag10m.smoke, "queries", lambda names, rng: [("keyword", "q")] * 60),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        argv = Args.BASE[:6] + ["--until", str(int(__import__("time").time()) + 3600)] + Args.BASE[8:]
+        R = diag10m.main(argv)
+        text = " ".join(x for x in log if isinstance(x, str))
+        for skipped in ("backup", "remove", "reindex", "cancel"):
+            self.assertNotIn(skipped, text)
+        self.assertEqual([x for x in log if x == "drop" or x == "warmup" or x == "write"
+                          or x == "drain" or isinstance(x, tuple)], [
+            "write", "drain", "drop",
+            ("phase", 0, (("threads", 1),)), ("phase", 0, ()),
+            ("phase", 0, (("insights_every", 1.0),)),
+            "warmup",
+            ("phase", 0, (("threads", 1),)), ("phase", 0, ()),
+            ("phase", 0, (("insights_every", 1.0),)),
+            ("phase", 10, (("threads", 1),)), ("phase", 10, ())])
+        self.assertEqual([x for x in log if isinstance(x, str) and x.startswith("floor")],
+                         ["floor write", "floor drain"])
+        self.assertEqual(set(R["classification"]), {"keyword_1", "keyword_4", "file_4"})
+        self.assertNotIn("load_insights_1s", R["warm_nice_phases"])
 
 
 if __name__ == "__main__":

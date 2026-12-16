@@ -705,6 +705,7 @@ Under r61, a row over its line that is bound by disk speed goes to the runner as
 **What each phase samples,** from `/proc` only, every second (`--interval`, never under 1 s; runner):
 - **The server's own CPU and page faults:** `utime`, `stime`, `minflt` and `majflt` from `/proc/<pid>/stat` of `serve --child`. Its CPU is reported in cores (CPU seconds per second), and its major faults per query.
 - **The client's CPU:** the driver's own, from `/proc/self/stat`. The query client is the driver's threads.
+- **The one-interval maxima** (iowait and server cores) leave out the last step when `stop()` cuts it under half an interval.
 - **The machine:** busy and iowait shares of all CPU time, from `/proc/stat`, over the phase and the highest one-second iowait.
 - **The page cache:** `Cached` at the phase's start and end, and `MemAvailable`, from `/proc/meminfo`.
 - **Latency and RSS,** as R3: p50 and p95 per class, and the RSS split.
@@ -717,11 +718,13 @@ Written down before the run (runner), and coded in `classify`. For each of the t
 
 | Verdict | When |
 |---|---|
-| **Disk** ("fail on SATA", the runner's call) | Cold p95 at or over the line, as in R3 (30 ms keyword, 150 ms file clause), then warm p95 under it, with few major faults while warm: at most 0.1 a query. |
-| **CPU** (counts as it stands) | Warm p95 still at or over the line, with the machine's CPU near all 4 cores (busy ≥ 90 % of CPU time), the server's own CPU at least 60 % of that busy time, and little iowait (≤ 5 % of CPU time). |
+| **Disk** ("fail on SATA", the runner's call) | Cold p95 at or over the line, as in R3 (30 ms keyword, 150 ms file clause), then warm p95 under it, with few major faults while warm (at most 0.1 a query), and the cold phase visibly reading from disk: at least 1 major fault a query, and at least 10 times the warm phase's. |
+| **CPU** (counts as it stands) | Warm p95 still at or over the line, with the machine's CPU saturated (busy ≥ 90 % of CPU time), the server its main user (at least 60 % of that busy time), and little iowait (≤ 5 % of CPU time). |
 | **Unsettled** | Anything else. The row stays an owner question. |
 
 - **Both tests apply to all three rows,** where the runner's lines named the disk test for keyword and the CPU test for the file clause. A row that matched neither would be unsettled anyway, so this can only settle a row the narrower reading would leave open, and only by the same evidence.
+- **Why the cold phase must show major faults:** the server keeps its own result cache (keyword searches, up to 512, for 600 s; `crates/search/src/cache.rs`), and every phase replays the mix from its start. So a later phase can be faster with no change in the page cache, and fewer faults a query too, since cache hits count in the denominator. The rule asks for the cold phase's disk reads to be seen, not inferred. Sampling is `/proc` only (runner), so the cache's own counters aren't read.
+- **"CPU near the 4 cores' limit" is read as the machine saturated, with the server its main user.** The query client shares the cores and takes up to about one, so the server alone can't reach four. The evidence carries the server's and the client's cores beside the shares.
 - **The disk verdict needs the cold phase over the line,** as R3 was: warming can only explain a row that was slow cold. The sandbox rehearsal, where nothing was over a line, showed the need.
 - **The cold phases are reported beside** the warm ones, with their faults, so the runner can see what warming changed.
 - **The nice variant is evidence, not a verdict:** if the 4-client rows improve with the client at lower priority, the client's share of the cores was part of their latency.
@@ -793,7 +796,7 @@ The defaults are R3's (`--limit 10000000`, `--pause-at 4000000`, `--load-secs 20
 
 **Step 5.** R3's checker again, into `$R/check-after.json`, and the comparison.
 
-**Step 6.** R3's clean-up, with `src-r3b` in place of `src10m` and the `pilot10m-r3b-stop` timer in place of `pilot10m-resume`. Keep `$R`.
+**Step 6.** R3's clean-up, with three substitutions: `diag10m[.]py` in place of `pilot10m.py` in the driver check and both `pkill -f` lines, so they see this driver; `src-r3b` in place of `src10m`; and the `pilot10m-r3b-stop` timer in place of `pilot10m-resume`. Keep `$R`.
 
 ### Report template
 
@@ -821,13 +824,14 @@ Stops or findings:                    <none | what, in counts and times only>
 `diag10m.py` was run end to end in the cloud sandbox, on main `04538300`, before the sheet went to testerbox. It used the 10M sheet's rehearsal set-up: smoke's synthetic 100k Bitmagnet source, `--limit 90000 --pause-at 30000 --names-sample 20000`, and floors of 20 and 10 GiB.
 - **Exit 0, `withheld` 0, an empty `run.err`,** and no `lodestar-pilot` process left. It took 3 min 31 s.
 - **Every phase ran and was sampled,** 22 samples a 20 s phase at the 1 s interval. That covers the warm-up pass (2,100 queries, no errors) and the two nice phases.
-- **The sandbox's rows were all far under their lines,** cold and warm, so they test the procedure and not the rule. They led to the rule's cold condition (above).
+- **The sandbox's rows were all far under their lines,** cold and warm, so they test the procedure and not the rule. The first run gave them "disk", which led to the rule's cold conditions (above).
+- **After the self-review's fixes,** a second run exited 0 the same way, in 3 min 29 s, with all three rows "unsettled", as the rule now gives for rows that were never over their lines.
 
 ## Files
 
 - **`pilot10m.py`:** the driver. It imports `../1m/pilot.py` (and through it `../smoke/smoke.py`) and `../1m/overlap.py`, and reuses their safety and measuring parts unchanged. It sets the 10M limits and floors on the 1M module, and adds its own step sequence, the RSS split, the idle points, the names sample, the removal snapshot and its checks, and the file-list mix. Its `--as-user` reads run through this file.
 - **`diag10m.py`:** R3b's driver ("R3b: the diagnostics run"). It imports `pilot10m.py` and adds the cold, warm-up, warm and nice phases, the `/proc` sampling and the decision rule (`classify`).
-- **`test_diag10m.py`:** its tests: the `/proc` readers (a process name with spaces and parentheses included), a phase's cost in cores, shares and faults, the sampler and its 1 s floor, the nice variant (inherited by the client's threads, and put back after a stop), each verdict of the rule and its edges, the arguments and the limits. Run them with `python3 -m unittest test_diag10m`.
+- **`test_diag10m.py`:** its tests: the `/proc` readers (a process name with spaces and parentheses included), a phase's cost in cores, shares and faults, the sampler (its 1 s floor, a sample each interval with a fake clock, and the short tail left out), the nice variant (inherited by the client's threads, and the driver's own put back after a stop), each verdict of the rule at its edges with the cold-read condition, `main()`'s sequence with every heavy step faked (nothing skipped runs, and the phases come cold, warm-up, warm, then nice), the arguments and the limits. Run them with `python3 -m unittest test_diag10m`.
 - **`test_pilot10m.py`:** the tests. They cover:
   - the 10M limits and floors as the 1M functions see them, and `--until` still capping each step;
   - `main()`'s wiring up to the 1M preflight: `--until` already past, the 150 GiB preflight as root, and `--min-free-gib` reaching the 1M module's check;
