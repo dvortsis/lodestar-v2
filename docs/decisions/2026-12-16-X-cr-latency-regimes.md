@@ -13,7 +13,7 @@ The round tooling reads CR-SPEC-R1 rule 4.3 (discovery to searchable) by backlog
   - `fail` if either regime misses while measured, even when the other isn't measured;
   - `not_measured` if a regime is below coverage, or both are empty;
   - a regime with no samples is `no_samples` and skipped, which covers all-clear and all-backlog runs.
-- **Thin regimes** (runner's call under §2.26): a regime with fewer than 100 samples (counted plus dropped) is reported `thin: true`. This is information only and doesn't change the verdict. Each regime's sample count is always reported.
+- **Thin regimes** (runner's call under §2.26): a regime with 1 to 99 samples (counted plus dropped) is reported `thin: true`. This is information only and doesn't change the verdict. Each regime's sample count is always reported.
 - **Reported beside it (`latency_regimes.context`):**
   - the backlog's share of the window, by time (Δ`fetch_admission_backlog_seconds_total` ÷ window seconds) and by samples;
   - Δ`fetch_admission_backlog_entered_total`, and whether a backlog held at the end;
@@ -31,7 +31,8 @@ The round tooling reads CR-SPEC-R1 rule 4.3 (discovery to searchable) by backlog
 - **`gate` (rule 6.8, the CLI `gate`)** judges the split by default.
   - Its output carries `latency_rule`, `clear_p95_seconds`, `backlog_p50_seconds` and the whole `latency_regimes` block, in place of `p95`.
   - A not-judged rule makes the gate `not_judged` with that reason.
-  - `gate(..., rule="total")` keeps the old test.
+  - Its output carries `total_coverage` (every sample's), not `coverage`, since each regime's own coverage is in `latency_regimes`.
+  - **Historical runs:** `gate --rule total` (Python: `gate(..., rule="total")`) keeps the old test and output, so a run from before the split is still judged by the spec it started under (revised path to 100 §8 item 8). `docs/soak/tools/README.md:223` ("`gate` and `effect` keep their behaviour for historical runs") isn't in this slice's owns. The runner may want to add "with `--rule total`" there.
 - **Rounds (`gate-round`):** round 1 is judged as it was run, on the total p95 (`crawler_tests(report, 1)`, unchanged output). The round-1 golden verdict re-runs byte-identical (`test_gate_round.ManifestTests.test_the_committed_golden_verdict`).
   - Rounds 2 and later use the split: `tests.latency_rule`.
   - A not-judged rule adds its reason to the day's reasons, so the day is `not_judged`, never a valid miss.
@@ -61,6 +62,6 @@ The round tooling reads CR-SPEC-R1 rule 4.3 (discovery to searchable) by backlog
 - per-regime coverage, and thin regimes;
 - an older collection, each required series missing alone, and a series missing at one end;
 - data faults: negative count, drops and buckets, non-cumulative buckets and a falling counter;
-- the gate, round 1 against round 2 at `crawler_tests` and `judge_day`, and the markdown.
+- the gate and its CLI `--rule`, round 1 against round 2 at `crawler_tests` and `judge_day`, and the markdown.
 
 `linux/test_collect.py` checks that the new series are kept and that none is required.

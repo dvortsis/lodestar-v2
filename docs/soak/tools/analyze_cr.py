@@ -381,7 +381,7 @@ def regime(buckets, count, dropped, share, bound):
     charged above it (rule 4.3), coverage per rule 4.2 and the quantile per rule 4.4."""
     total = count + dropped
     out = {"bucket_deltas": {str(e): buckets[e] for e in EDGES}, "count_delta": count,
-           "dropped_delta": dropped, "samples": total, "thin": total < THIN_SAMPLES,
+           "dropped_delta": dropped, "samples": total, "thin": 0 < total < THIN_SAMPLES,
            "share": share, "bound_seconds": bound}
     if total == 0:
         out.update(coverage=None, measured=False, quantile_seconds=None, passes=None, verdict="no_samples")
@@ -1462,9 +1462,10 @@ def markdown(report):
                 lines.append(f"- {name.capitalize()}: {r['verdict']}; {what} {q} (bound {r['bound_seconds']} s); "
                              f"{f(r['samples'], 0)} samples{' (thin)' if r['thin'] else ''}; coverage {f(r['coverage'], 4)}.")
         c = reg["context"]
-        lines.append(f"- Backlog: {f(c['time_share'], 4)} of the window's time, {f(c.get('sample_share'), 4)} of its "
-                     f"samples, entered {f(c['entered'])} times; waiters max {f(c['waiters']['max'])}; "
-                     f"oldest wait max {f(c['oldest_wait_seconds']['max'])} s.")
+        lines.append(f"- Backlog context: {f(c['time_share'], 4)} of the window's time, "
+                     f"{f(c.get('sample_share'), 4)} of its samples, entered {f(c['entered'], 0)} times; "
+                     f"waiters max {f(c['waiters']['max'], 0)}; "
+                     f"oldest wait max {f(c['oldest_wait_seconds']['max'], 0)} s.")
     lines += ["", "## Checks", "", "| Rule | Check | Result |", "| --- | --- | --- |"]
     for c in report.get("checks", []):
         lines.append(f"| {c['rule']} | {c['check']} | {'ok' if c['ok'] else c['effect']} |")
@@ -1895,7 +1896,7 @@ def latency_rule(comb, rule):
     if not isinstance(reg, dict) or "verdict" not in reg:
         reg = {"verdict": "not_judged", "reason": "latency_regime_series_absent", "absent": ["latency_regimes"]}
     verdict = reg["verdict"]
-    fields = {"latency_rule": verdict, "latency_regimes": reg, "coverage": lat.get("coverage"),
+    fields = {"latency_rule": verdict, "latency_regimes": reg, "total_coverage": lat.get("coverage"),
               "clear_p95_seconds": (reg.get("clear") or {}).get("quantile_seconds"),
               "backlog_p50_seconds": (reg.get("backlog") or {}).get("quantile_seconds")}
     return fields, verdict, reg.get("reason") if verdict == "not_judged" else None
@@ -2291,7 +2292,7 @@ def contention(samples, arm, ws, we, device, vcpus=DECLARED_VCPUS):
     return out
 
 
-def crawler_tests(report, round_no=1):
+def crawler_tests(report, round_no):
     """§6.4's three tests on one valid window (the existing gate's arithmetic: the mean and
     hours net of carry-in; the latency cohort keeps carry-in and charges dropped samples).
     Round 1 is judged as it was run, on the total p95; later rounds by §2.115's regimes."""
@@ -2305,7 +2306,7 @@ def crawler_tests(report, round_no=1):
     return {"mean_net_per_min": g["mean_net_per_min"], "mean_passes": g["mean_passes"],
             "worst_hour_net_per_min": g["worst_hour_net_per_min"], "every_hour_passes": g["every_hour_passes"],
             "latency_rule": g["latency_rule"], "clear_p95_seconds": g["clear_p95_seconds"],
-            "backlog_p50_seconds": g["backlog_p50_seconds"], "coverage": g["coverage"],
+            "backlog_p50_seconds": g["backlog_p50_seconds"], "total_coverage": g["total_coverage"],
             "latency_regimes": g["latency_regimes"],
             "passes": g["mean_passes"] and g["every_hour_passes"] and g["latency_rule"] == "pass"}
 
@@ -2569,7 +2570,7 @@ def judge_day(cand, attempt, decl, day, comparator_ok):
         out["solo_confirmation_required"] = not classed and attempt["layout"] != "S"
         out["solo_confirmation_failed"] = not classed and attempt["layout"] == "S"
     out["tests"] = crawler_tests(rep, decl["round"])
-    if out["tests"].get("latency_rule") == "not_judged":  # §2.115: an older collection is never clear
+    if out["tests"].get("latency_rule") == "not_judged":  # §2.115: a split that can't be judged is never clear
         reasons.append(out["tests"]["latency_regimes"].get("reason") or "latency_regime_series_absent")
     out["memory"] = memory_verdict(rep)
     out["window"] = {"start_utc": (rep.get("timeline") or {}).get("window_start_utc"),
@@ -3051,6 +3052,9 @@ def main(argv=None):
     p = sub.add_parser("gate")
     p.add_argument("comb")
     p.add_argument("--comparator")
+    p.add_argument("--rule", choices=("regimes", "total"), default="regimes",
+                   help="Rule 4.3: by backlog regime (§2.115, the default) or on every sample, "
+                        "as runs before the split were judged (revised path to 100 §8 item 8)")
     p = sub.add_parser("gate-round")
     p.add_argument("manifest", type=Path, help="Round 1's manifest: every input with its SHA-256")
     p.add_argument("--output", type=Path)
@@ -3094,7 +3098,7 @@ def main(argv=None):
             write(gate_round(load_manifest(args.manifest)), args.output)
         elif args.command == "gate":
             write(gate(refuse_noise_floor(load_report(args.comb)),
-                       load_report(args.comparator) if args.comparator else None), None)
+                       load_report(args.comparator) if args.comparator else None, rule=args.rule), None)
         else:
             adm = refuse_noise_floor(load_report(args.adm))
             if adm.get("treatment") != "adm":

@@ -6,6 +6,9 @@ Unit cases build scrapes directly so each bound is hit exactly; segment cases wr
 as the Linux collector does (test_analyze_cr's Sim), so the split runs through a real report.
 """
 
+import contextlib
+import io
+import json
 import math
 import sys
 import tempfile
@@ -132,6 +135,7 @@ class CoverageTests(unittest.TestCase):
         self.assertFalse(out["clear"]["thin"])
         self.assertEqual((out["backlog"]["samples"], out["backlog"]["verdict"], out["verdict"]), (99, "pass", "pass"))
         self.assertFalse(judge(backlog=[30] * 99, backlog_dropped=1)["backlog"]["thin"])  # drops are samples
+        self.assertFalse(judge(clear=[30] * 100)["backlog"]["thin"])  # no samples is no_samples, not thin
 
 
 class NotJudgedTests(unittest.TestCase):
@@ -346,6 +350,25 @@ class GateTests(unittest.TestCase):
         self.assertNotIn("latency_rule", g)
         with self.assertRaises(ValueError):
             analyze_cr.gate(comb(None), rule="p99")
+
+    def test_the_gate_command_takes_the_rule(self):
+        """Historical runs are judged by `gate --rule total` (revised path to 100 §8 item 8)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            old = Path(tmp) / "old.json"
+            old.write_text(json.dumps(comb(None)))
+            new = Path(tmp) / "new.json"
+            new.write_text(json.dumps(comb(judge(clear=[30] * 100, backlog=[60] * 100), latency_ok=False)))
+            for path, argv, want in ((old, ["--rule", "total"], ("pass", "p95")), (old, [], ("not_judged", "latency_rule")),
+                                     (new, [], ("pass", "latency_rule")), (new, ["--rule", "total"], ("fail", "p95"))):
+                with self.subTest(path=path.name, argv=argv):
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out):
+                        self.assertEqual(analyze_cr.main(["gate", str(path), *argv]), 0)
+                    g = json.loads(out.getvalue())
+                    self.assertEqual(g["gate"], want[0])
+                    self.assertIn(want[1], g)
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                analyze_cr.main(["gate", str(old), "--rule", "p99"])
 
     def test_round_one_is_judged_as_it_was_run_and_later_rounds_by_regime(self):
         miss = judge(clear=[30] * 100, backlog=[300] * 100)
