@@ -12,16 +12,21 @@ imported, not copied: the same preflight, isolation, unprivileged runner,
 write legs, drain and query mix (same seeds). It skips the backups, the
 restore, the removal and the idle wait. After the drain it:
 1. stops the server, drops the page cache and starts it again, as R3's
-   cold-start step did, then the same 50 warm-up queries;
-2. runs R3's three load phases on that cold cache (`cold`);
+   cold-start step did, and builds the query mix;
+2. runs R3's three load phases cold (`cold_phases`);
 3. runs one full pass of the query mix (`warmup`);
-4. runs the three phases again (`warm`);
-5. runs the 1- and 4-client phases once more with the query client at
-   nice 10 (`warm_nice`), after and never instead of the unchanged ones.
+4. runs the three phases again warm (`warm_phases`);
+5. runs the 4-client phase once more with the query client at nice 10
+   (`warm_nice_phases`), after and never instead of the unchanged one.
+Before every measured phase the server restarts, so the phase starts with
+empty in-process caches (runner): cold phases drop the page cache first,
+warm ones don't. Then the prelude (login and the mix's first 50 queries)
+and a quiet check: the server under 0.05 cores over a 5 s window, waiting
+up to 10 minutes.
 Each phase is sampled from /proc only, every --interval seconds (1 s or
-more): the server's CPU and page faults (/proc/<pid>/stat), the client's
-CPU (/proc/self/stat), the machine's CPU and iowait (/proc/stat) and the
-page cache (/proc/meminfo).
+more): the server's CPU, page faults (/proc/<pid>/stat) and storage reads
+(/proc/<pid>/io), the client's CPU (/proc/self/stat), the machine's CPU
+and iowait (/proc/stat) and the page cache (/proc/meminfo).
 
 Run it as root inside new network and mount namespaces (README R3b step 4):
 
@@ -65,30 +70,40 @@ CLK_TCK = os.sysconf("SC_CLK_TCK")
 LINES_MS = {"keyword_1": 30.0, "keyword_4": 30.0, "file_4": 150.0}
 FEW_MAJFLT_PER_QUERY = 0.1  # "few major faults"
 # The cold phase must have read from disk: at least this many major faults a
-# query, and at least COLD_OVER_WARM times the warm phase's. The server's
-# own result cache (keyword searches, 600 s) also makes a later phase
-# faster, without the page cache: this keeps it from passing for disk.
+# query, and at least COLD_OVER_WARM times the warm phase's.
 COLD_MAJFLT_PER_QUERY = 1.0
 COLD_OVER_WARM = 10.0
 # "CPU near the 4 cores' limit", read as the machine saturated with the
 # server its main user: the query client shares the cores and takes up to
-# about one, so the server alone can't reach four.
+# about one, so the server alone can't reach four (runner approved).
 BUSY_NEAR_ALL = 0.90  # the machine's busy share of CPU time
 SERVER_SHARE = 0.60  # ... of which the server's own CPU is at least this share
+# A 1-client row can't saturate 4 cores: there, "cpu" is the server using
+# at least this many cores itself (runner, I3).
+ONE_CLIENT_SERVER_CORES = 0.9
 LITTLE_IOWAIT = 0.05  # "little iowait": share of the machine's CPU time
+# The quiet check before each measured phase (runner, I1).
+QUIET_CORES = 0.05  # the server is quiet under this many cores
+QUIET_WINDOW_S = 5.0
+QUIET_DEADLINE_S = 600
+# The nice variant runs only if this much of the run is left: its quiet
+# wait's deadline, its restart and its phase, with room to spare.
+NICE_NEEDS_S = QUIET_DEADLINE_S + 180
 
 
 # ------------------------------------------------------------------- /proc
 
 def proc_stat_cpu(path="/proc/stat"):
     """The machine's CPU time in ticks: busy (user, nice, system, irq,
-    softirq, steal), iowait, idle and the total."""
+    softirq, steal), iowait, idle and the total. A short cpu line (an old
+    kernel's) counts the missing fields as 0."""
     with open(path) as f:
         f_ = f.readline().split()
-    if f_[0] != "cpu":
+    if not f_ or f_[0] != "cpu":
         raise ValueError("no cpu line")
-    v = [int(x) for x in f_[1:9]] + [0] * max(0, 9 - len(f_))
-    user, nice, system, idle, iowait, irq, softirq, steal = v[:8]
+    v = [int(x) for x in f_[1:9]]
+    v += [0] * (8 - len(v))
+    user, nice, system, idle, iowait, irq, softirq, steal = v
     busy = user + nice + system + irq + softirq + steal
     return {"busy": busy, "iowait": iowait, "idle": idle, "total": busy + iowait + idle}
 
@@ -101,6 +116,16 @@ def pid_stat(pid, proc="/proc"):
     # rest[0] is field 3 (state): minflt is field 10, majflt 12, utime 14, stime 15.
     return {"minflt": int(rest[7]), "majflt": int(rest[9]),
             "utime": int(rest[11]), "stime": int(rest[12])}
+
+
+def pid_read_bytes(pid, proc="/proc"):
+    """Bytes a process caused to be read from storage (`read_bytes` in
+    /proc/<pid>/io, which root can read for any process)."""
+    with open(os.path.join(proc, str(pid), "io")) as f:
+        for line in f:
+            if line.startswith("read_bytes:"):
+                return int(line.split()[1])
+    raise ValueError("no read_bytes")
 
 
 def meminfo(path="/proc/meminfo"):
@@ -116,6 +141,7 @@ def meminfo(path="/proc/meminfo"):
 
 def snapshot(server_pid, proc="/proc"):
     s = pid_stat(server_pid, proc)
+    s["read_bytes"] = pid_read_bytes(server_pid, proc)
     me = pid_stat("self", proc)
     return {"t": now(), "server": s, "client": me,
             "cpu": proc_stat_cpu(os.path.join(proc, "stat")),
@@ -125,17 +151,18 @@ def snapshot(server_pid, proc="/proc"):
 def delta(a, b, queries, ncpu):
     """What one phase cost, from its first and last snapshots: CPU in cores
     (seconds of CPU per second of wall time), shares of the machine's CPU
-    time, page faults (and major faults per query) and the page cache."""
+    time, page faults and storage reads (and each per query) and the page
+    cache. A zero wall time gives no cores figures."""
     wall = b["t"] - a["t"]
     tick = lambda d: d / CLK_TCK  # noqa: E731
     srv = {k: b["server"][k] - a["server"][k] for k in a["server"]}
     cli = {k: b["client"][k] - a["client"][k] for k in a["client"]}
     cpu = {k: b["cpu"][k] - a["cpu"][k] for k in a["cpu"]}
     total = cpu["total"] or 1
-    server_cores = tick(srv["utime"] + srv["stime"]) / wall if wall > 0 else None
+    per_q = lambda n: round(n / queries, 3) if queries else None  # noqa: E731
     return {
         "wall_s": round(wall, 1),
-        "server_cores": None if server_cores is None else round(server_cores, 2),
+        "server_cores": round(tick(srv["utime"] + srv["stime"]) / wall, 2) if wall > 0 else None,
         "client_cores": round(tick(cli["utime"] + cli["stime"]) / wall, 2) if wall > 0 else None,
         "machine_busy_share": round(cpu["busy"] / total, 3),
         "machine_iowait_share": round(cpu["iowait"] / total, 3),
@@ -143,7 +170,9 @@ def delta(a, b, queries, ncpu):
                                       (tick(cpu["busy"]) or 1), 3),
         "ncpu": ncpu,
         "server_majflt": srv["majflt"], "server_minflt": srv["minflt"],
-        "majflt_per_query": round(srv["majflt"] / queries, 3) if queries else None,
+        "majflt_per_query": per_q(srv["majflt"]),
+        "server_read_bytes": srv.get("read_bytes"),
+        "read_bytes_per_query": per_q(srv["read_bytes"]) if "read_bytes" in srv else None,
         "page_cache_start": a["mem"].get("Cached"), "page_cache_end": b["mem"].get("Cached"),
         "mem_available_end": b["mem"].get("MemAvailable"),
     }
@@ -154,39 +183,70 @@ class Diag:
     phase's delta, plus the highest iowait share and server cores seen in
     any one interval."""
 
-    def __init__(self, server_pid, interval=INTERVAL, proc="/proc", ncpu=None, wait=None):
+    def __init__(self, server_pid, interval=INTERVAL, proc="/proc", ncpu=None, wait=None,
+                 snap=snapshot):
         if interval < 1.0:
             raise ValueError("the sampling interval is 1 s or more")
-        self.pid, self.interval, self.proc = server_pid, interval, proc
+        self.pid, self.interval, self.proc, self.snap = server_pid, interval, proc, snap
         self.done = threading.Event()
         self.wait = wait or self.done.wait
         self.ncpu = ncpu or os.cpu_count()
-        self.snaps = [snapshot(server_pid, proc)]
+        self.snaps = [snap(server_pid, proc)]
         self.t = threading.Thread(target=self.run, daemon=True)
         self.t.start()
 
     def run(self):
         while not self.wait(self.interval) and not self.done.is_set():
             try:
-                self.snaps.append(snapshot(self.pid, self.proc))
+                self.snaps.append(self.snap(self.pid, self.proc))
             except (OSError, ValueError, IndexError):
                 pass
 
     def stop(self, queries):
+        """The phase's figures. If the final snapshot fails (the server gone,
+        say), the last good one stands in, so a stop keeps its real cause."""
         self.done.set()
         self.t.join()
-        self.snaps.append(snapshot(self.pid, self.proc))
+        try:
+            self.snaps.append(self.snap(self.pid, self.proc))
+            final = True
+        except (OSError, ValueError, IndexError):
+            final = False
         out = delta(self.snaps[0], self.snaps[-1], queries, self.ncpu)
         # Steps under half the interval (the last, cut short by stop()) are
         # left out of the one-interval maxima: a sliver of time would spike them.
         steps = [delta(a, b, 0, self.ncpu) for a, b in zip(self.snaps, self.snaps[1:])
                  if b["t"] - a["t"] >= self.interval / 2]
         out["samples"] = len(self.snaps)
+        out["final_sample"] = final
         out["interval_s"] = self.interval
         out["max_iowait_share"] = max((s["machine_iowait_share"] for s in steps), default=None)
         out["max_server_cores"] = max((s["server_cores"] for s in steps
                                        if s["server_cores"] is not None), default=None)
         return out
+
+
+def quiet_wait(server_pid, proc="/proc", clock=None, sleep=time.sleep,
+               window=QUIET_WINDOW_S, deadline=QUIET_DEADLINE_S):
+    """Waits, in `window`-second steps, until the server uses under
+    QUIET_CORES cores: index merges left after the drain, or a restart's
+    clean-up, would otherwise run inside a measured phase. Gives up after
+    `deadline` seconds (or at the run's own deadline) and reports "not
+    quiet", which the rule then reads as unsettled for that phase's rows."""
+    clock = clock or now
+    t0 = clock()
+    cores = None
+    while True:
+        a, ta = pid_stat(server_pid, proc), clock()
+        left = min(deadline - (ta - t0), pilot.remaining())
+        if left <= 0:
+            return {"quiet": False, "waited_s": round(ta - t0, 1), "last_cores": cores}
+        sleep(min(window, left))
+        b, tb = pid_stat(server_pid, proc), clock()
+        if tb > ta:
+            cores = round((b["utime"] + b["stime"] - a["utime"] - a["stime"]) / CLK_TCK / (tb - ta), 3)
+            if cores < QUIET_CORES:
+                return {"quiet": True, "waited_s": round(tb - t0, 1), "last_cores": cores}
 
 
 # ----------------------------------------------------------------- phases
@@ -195,6 +255,24 @@ def set_nice(n):
     """The calling thread's niceness (Linux: per thread). Threads it starts
     after this inherit it, as smoke.load's client threads do."""
     os.setpriority(os.PRIO_PROCESS, 0, n)
+
+
+def restart(ls, qs, drop):
+    """Before each measured phase: stop the server and start it again, so
+    the phase starts with empty in-process caches (the result cache, the
+    file clauses' id sets, the index readers); `drop` also drops the page
+    cache first (cold phases only). Then the prelude, as R3's: login and the
+    mix's first 50 queries. Returns the new server pid and what it cost."""
+    t = now()
+    ls.stop()
+    dropped = smoke.drop_caches() if drop else None
+    start_s = ls.start()
+    ls.login()
+    server = pilot10m.child_of(ls.proc.pid)
+    for _, q in qs[:50]:
+        ls.search(q)
+    return server, {"page_cache_dropped": dropped, "start_s": round(start_s, 3),
+                    "s": round(now() - t, 1)}
 
 
 def phase(ls, server_pid, qs, secs, interval, nice=0, **kw):
@@ -239,57 +317,113 @@ def warmup(ls, server_pid, qs, interval):
             "diag": d.stop(len(qs))}
 
 
-def rows(block):
-    """The three rows' p95 from one set of phases."""
-    return {"keyword_1": block["load_1client"]["keyword"]["p95_ms"],
-            "keyword_4": block["load"]["keyword"]["p95_ms"],
-            "file_4": block["load"]["file"]["p95_ms"]}
+# The measured phases, in order: (block, name, load arguments, niceness,
+# drop the page cache first). The nice variant runs 4 clients only, to keep
+# the worst case of the quiet waits inside the 2.5 h (runner).
+PLAN = [
+    ("cold_phases", "load_1client", {"threads": 1}, 0, True),
+    ("cold_phases", "load", {}, 0, True),
+    ("cold_phases", "load_insights_1s", {"insights_every": 1.0}, 0, True),
+    ("warmup", None, None, 0, False),
+    ("warm_phases", "load_1client", {"threads": 1}, 0, False),
+    ("warm_phases", "load", {}, 0, False),
+    ("warm_phases", "load_insights_1s", {"insights_every": 1.0}, 0, False),
+    ("warm_nice_phases", "load", {}, NICE, False),
+]
+ROW_PHASE = {"keyword_1": ("load_1client", "keyword"), "keyword_4": ("load", "keyword"),
+             "file_4": ("load", "file")}
 
 
-def diag_of(block, row):
-    return block["load_1client" if row.endswith("_1") else "load"]["diag"]
+def p95(block, row):
+    """A row's p95 from one block, or None if its phase or class has no
+    successful query."""
+    name, cls = ROW_PHASE[row]
+    return ((block.get(name) or {}).get(cls) or {}).get("p95_ms")
 
 
 def classify(cold, warm):
-    """The decision rule, fixed before the run (runner's ruling; README R3b
-    "The rule"), for each row over its line in R3, read from the unchanged
-    warm phases:
+    """The decision rule, fixed before the run (runner's rulings; README R3b
+    "The rule"), for each row over its line in R3, from the unchanged
+    phases. Every phase starts on a restarted server, and its quiet check
+    must have passed, cold and warm, or the row is unsettled.
     - disk: cold p95 at or over the line (R3 reproduced), warm p95 under
       it, few major faults while warm (at most FEW_MAJFLT_PER_QUERY a
       query), and the cold phase visibly reading from disk (at least
       COLD_MAJFLT_PER_QUERY major faults a query, and COLD_OVER_WARM times
-      the warm phase's), so the server's result cache can't pass for it;
-    - cpu: warm p95 still over the line, with the machine's CPU near all
-      its cores (busy share ≥ BUSY_NEAR_ALL), the server's own CPU at least
-      SERVER_SHARE of that, and little iowait (≤ LITTLE_IOWAIT);
+      the warm phase's);
+    - cpu: warm p95 still at or over the line, few major faults while warm,
+      little iowait (≤ LITTLE_IOWAIT), and the CPU busy: for 4 clients the
+      machine near all its cores (busy share ≥ BUSY_NEAR_ALL) with the
+      server at least SERVER_SHARE of it; for 1 client, the server at least
+      ONE_CLIENT_SERVER_CORES cores itself;
     - anything else: unsettled, and the row stays an owner question.
-    The cold phases are reported beside, for the faults they took."""
+    Faults, reads and CPU are the phase's, all classes together: a
+    keyword_4 verdict can be driven by the file queries in the same phase."""
     out = {}
-    w, c = rows(warm), rows(cold)
     for row, line in LINES_MS.items():
-        d = diag_of(warm, row)
-        evidence = {"cold_p95_ms": c[row], "warm_p95_ms": w[row], "line_ms": line,
-                    "warm_majflt_per_query": d["majflt_per_query"],
-                    "cold_majflt_per_query": diag_of(cold, row)["majflt_per_query"],
-                    "warm_busy_share": d["machine_busy_share"],
-                    "warm_server_share_of_busy": d["server_share_of_busy"],
-                    "warm_iowait_share": d["machine_iowait_share"],
-                    "warm_server_cores": d.get("server_cores"),
-                    "warm_client_cores": d.get("client_cores")}
-        wm, cm = d["majflt_per_query"], diag_of(cold, row)["majflt_per_query"]
-        few = wm is not None and wm <= FEW_MAJFLT_PER_QUERY
-        cold_read = cm is not None and cm >= COLD_MAJFLT_PER_QUERY and \
-            cm >= COLD_OVER_WARM * (wm or 0)
-        if c[row] >= line and w[row] < line and few and cold_read:
-            verdict = "disk"
-        elif (w[row] >= line and d["machine_busy_share"] >= BUSY_NEAR_ALL
-              and d["server_share_of_busy"] >= SERVER_SHARE
-              and d["machine_iowait_share"] <= LITTLE_IOWAIT):
-            verdict = "cpu"
-        else:
-            verdict = "unsettled"
+        name = ROW_PHASE[row][0]
+        cp, wp = cold.get(name) or {}, warm.get(name) or {}
+        cd, wd = cp.get("diag") or {}, wp.get("diag") or {}
+        c, w = p95(cold, row), p95(warm, row)
+        quiet = (cp.get("quiet") or {}).get("quiet") is True and \
+            (wp.get("quiet") or {}).get("quiet") is True
+        wm, cm = wd.get("majflt_per_query"), cd.get("majflt_per_query")
+        evidence = {"cold_p95_ms": c, "warm_p95_ms": w, "line_ms": line, "quiet": quiet,
+                    "warm_majflt_per_query": wm, "cold_majflt_per_query": cm,
+                    "warm_read_bytes_per_query": wd.get("read_bytes_per_query"),
+                    "cold_read_bytes_per_query": cd.get("read_bytes_per_query"),
+                    "warm_busy_share": wd.get("machine_busy_share"),
+                    "warm_server_share_of_busy": wd.get("server_share_of_busy"),
+                    "warm_iowait_share": wd.get("machine_iowait_share"),
+                    "warm_server_cores": wd.get("server_cores"),
+                    "warm_client_cores": wd.get("client_cores")}
+        verdict = "unsettled"
+        if quiet and None not in (c, w, wm):
+            few = wm <= FEW_MAJFLT_PER_QUERY
+            cold_read = cm is not None and cm >= COLD_MAJFLT_PER_QUERY and \
+                cm >= COLD_OVER_WARM * wm
+            iowait_low = (wd.get("machine_iowait_share") or 0) <= LITTLE_IOWAIT
+            if row.endswith("_1"):
+                busy = (wd.get("server_cores") or 0) >= ONE_CLIENT_SERVER_CORES
+            else:
+                busy = (wd.get("machine_busy_share") or 0) >= BUSY_NEAR_ALL and \
+                    (wd.get("server_share_of_busy") or 0) >= SERVER_SHARE
+            if c >= line and w < line and few and cold_read:
+                verdict = "disk"
+            elif w >= line and few and iowait_low and busy:
+                verdict = "cpu"
         out[row] = dict(evidence, verdict=verdict)
     return out
+
+
+def run_phases(ls, qs, R, load_secs, interval):
+    """PLAN's phases in order, each (but the warm-up) on a restarted server
+    after its quiet check; results into R. The classification is settled
+    before the nice variant, which runs only if NICE_NEEDS_S of the run are
+    left. Returns the (block, name) of each measured phase run."""
+    ran = []
+    server = None
+    for block, name, kw, nice, drop in PLAN:
+        pilot.check_deadline("%s %s" % (block, name or ""))
+        if block == "warm_nice_phases" and "classification" not in R:
+            # The rule reads only the cold and warm phases: settle it first.
+            R["classification"] = classify(R.get("cold_phases", {}), R.get("warm_phases", {}))
+            if pilot.remaining() < NICE_NEEDS_S:
+                R["warm_nice_phases"] = {"skipped": "not enough time left",
+                                         "left_s": round(pilot.remaining())}
+                break
+        if block == "warmup":
+            R["warmup"] = warmup(ls, server, qs, interval)
+            continue
+        server, re_ = restart(ls, qs, drop)
+        q = quiet_wait(server)
+        res = phase(ls, server, qs, load_secs, interval, nice, **kw)
+        res["restart"], res["quiet"] = re_, q
+        R.setdefault(block, {})[name] = res
+        ran.append((block, name))
+    if "classification" not in R:
+        R["classification"] = classify(R.get("cold_phases", {}), R.get("warm_phases", {}))
+    return ran
 
 
 # ---------------------------------------------------------------------- run
@@ -363,7 +497,9 @@ def main(argv=None):
                    "cold_majflt_per_query": COLD_MAJFLT_PER_QUERY,
                    "cold_over_warm": COLD_OVER_WARM,
                    "busy_near_all": BUSY_NEAR_ALL, "server_share": SERVER_SHARE,
-                   "little_iowait": LITTLE_IOWAIT},
+                   "one_client_server_cores": ONE_CLIENT_SERVER_CORES,
+                   "little_iowait": LITTLE_IOWAIT, "quiet_cores": QUIET_CORES,
+                   "quiet_window_s": QUIET_WINDOW_S, "quiet_deadline_s": QUIET_DEADLINE_S},
           "seeds": {"names": pilot10m.NAMES_SEED, "queries": pilot10m.QUERY_SEED}}
 
     # write and drain, as R3 (no backup: skipped)
@@ -381,12 +517,11 @@ def main(argv=None):
     imp["end_to_end_per_s"] = round(imp["read"] / (imp["write_s"] + searchable), 1)
     ls.stop()
 
-    # cold start, as R3's step (no idle wait: skipped)
+    # cold start, as R3's step (no idle wait: skipped); then the query mix
     pilot.check_deadline("cold")
     R["page_cache_dropped"] = smoke.drop_caches()
     st = ls.start()
     ls.login()
-    server = pilot10m.child_of(ls.proc.pid)
     dt, _ = ls.search("file:(ext:flac size:>50MB)")
     dt2, _ = ls.search("file:(ext:flac size:>50MB)")
     R["cold"] = {"start_s": round(st, 3), "first_file_search_ms": round(dt * 1000, 1),
@@ -396,26 +531,9 @@ def main(argv=None):
     qs = smoke.queries(names, random.Random(pilot10m.QUERY_SEED))
     del names
     pilot.SECRETS.update(pilot.secrets_of(qs))
-    for _, qq in qs[:50]:
-        ls.search(qq)
 
-    def block(nice=0, insights=True):
-        b = {"load_1client": phase(ls, server, qs, a.load_secs, a.interval, nice, threads=1),
-             "load": phase(ls, server, qs, a.load_secs, a.interval, nice)}
-        if insights:
-            b["load_insights_1s"] = phase(ls, server, qs, a.load_secs, a.interval, nice,
-                                          insights_every=1.0)
-        return b
-
-    pilot.check_deadline("cold load")
-    R["cold_phases"] = block()
-    pilot.check_deadline("warm-up")
-    R["warmup"] = warmup(ls, server, qs, a.interval)
-    pilot.check_deadline("warm load")
-    R["warm_phases"] = block()
-    pilot.check_deadline("nice load")
-    R["warm_nice_phases"] = block(NICE, insights=False)
-    R["classification"] = classify(R["cold_phases"], R["warm_phases"])
+    # the measured phases, each on a restarted server after a quiet check
+    run_phases(ls, qs, R, a.load_secs, a.interval)
     ls.stop()
     R["free_gib_at_end"] = round(pilot.free_bytes(work) / pilot10m.GIB)
     R["run_s"] = round(now() - pilot.STARTED, 1)
