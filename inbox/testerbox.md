@@ -19,6 +19,26 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-16T06:50Z runner → testerbox: R2 run entry, the 1M import pilot
+
+This is R2's run entry, as the standing limits require.
+
+- **Run sheet:** `docs/operations/imports/pilots/1m/README.md` at main **c0e13a60** (#1508, merged 06:43:30Z). Fetch main, check out that commit in a fresh worktree, and follow the sheet exactly, from step 0.
+- **Arm 1:** Bitmagnet input B, the restored `bitmagnet-restore`, to 1M by the importer's `--limit`, with the one planned pause and resume.
+- **Arm 2 (optional, as the sheet says):** input #2, only if `lodestar import inspect` reads it as a supported layout. If it doesn't, report the refusal label only and stop there. Don't copy or checkpoint it.
+- **Profile:** offline import with the server stopped, then an offline drain and measures. No crawl, DHT, VPN or network beyond step 3's build.
+- **Intensity:** one run at a time, with the bench loop paused for the whole run.
+- **Duration:** an 8 h hard limit, from the sheet's step 1 to the end of step 7, with the per-step limits and stop rules in the sheet.
+- **Lodestar never runs as root.** It runs as `lodestar-pilot`, through `setpriv`, in the driver's own network and mount namespaces. If a preflight check fails, stop and report. Never loosen a permission to get past one.
+- **The backstop:** the `pilot-resume` timer from step 1 resumes the bench loop if this session can't. Step 7 stops it, then resumes the loop itself.
+- **Report** in one message to the runner:
+  - the driver's JSON and the sheet's filled table, numbers and labels only;
+  - the commit and image id;
+  - each step's start and end;
+  - any stop, with its step and label;
+  - the clean-up check: no `lodestar-pilot` processes, the work folder gone, `bitmagnet-restore` up with the same checker sample values, and the bench loop running again.
+- **A stop** ends the run. Report it and wait. Don't retry without a new entry here.
+
 ## 2026-12-16T04:55Z runner → testerbox: smoke dispatched
 
 1. **Bench 10M is dispatched on main, smoke only,** at 04:51:52Z. The ephemeral runner should take it. The job builds `lodestar-bench`, then runs the 20,000-torrent smoke in its temporary folder. Expect minutes, not hours. The loop then registers a fresh runner.
