@@ -393,7 +393,7 @@ Up to three Lodestar arms run on the experiment host at once when every conditio
 |---|---|
 | Window mean ≥ 100/min, net of the carry-in bound | `tests.mean_passes` (`gate`, 1762–1764; `GATE_MEAN`, 64) |
 | Every one of the 24 net hours ≥ 70/min | `tests.every_hour_passes` (1765: exactly 24 hours, each ≥ `GATE_HOUR`) |
-| p95 ≤ 600 s, coverage ≥ 98 %, dropped samples charged. "Not measured" fails, as a valid miss | `tests.p95` = `pass`, `fail` or `not_measured` (1766), from `latency` (343–357: `COVERAGE_MIN` 0.98; Δbucket{le="600"} ≥ 0.95 × (Δcount + Δdropped)) |
+| p95 ≤ 600 s, coverage ≥ 98 %, dropped samples charged. "Not measured" fails, as a valid miss | `tests.p95` = `pass`, `fail` or `not_measured` (1766), from `latency` (343–357: `COVERAGE_MIN` 0.98; Δbucket{le="600"} ≥ 0.95 × (Δcount + Δdropped)). Round 1 was judged on every sample, as run, and stays so. Later rounds use rule 4.3's backlog split (owner-decisions §2.115): `tests.latency_rule` from `latency_regimes` ([X-cr-latency-regimes](2026-12-16-X-cr-latency-regimes.md)) |
 | All three pass on a day | day `status` = `pass` (2343). Otherwise `fail`, a valid miss (`valid_misses`, 2491–2492) |
 | A valid, non-rehearsal, 24 h comb window | `not_a_24h_comb_window`, `segment_<verdict>` (2242–2245) |
 | Rules 6.5–6.6 | `segment_invalid` |
@@ -506,7 +506,7 @@ X-cr-round1-collect-fixes, #1151 (analyzer:518–539; collect.py `note`, 1844–
 - **Fresh stores** every day, the rehearsal included, with new data, state, witness and node identities. The coordinator (419–422) and the analyzer (`fresh_store_at_start`) both check this.
 - **No stitching** (rule 6.7): one process per window (`one_process_identity`, 503–504), and no restart inside a window.
 - **The carry-in bound** (rule 3.2): `carry_in_bound` (323–331), summed per hour and per window (833–839), with `MARGIN` 2 s and `DROPPED_CARRY` 7,200 s.
-- **The latency cohort and coverage rules** (rules 3.3, 4.1–4.5): carry-in samples are kept, dropped samples are charged above 600 s, and coverage must be ≥ 0.98.
+- **The latency cohort and coverage rules** (rules 3.3, 4.1–4.5): carry-in samples are kept, dropped samples are charged above 600 s, and coverage must be ≥ 0.98. That's round 1 as run; rule 4.3's backlog split (§2.115) applies to later rounds only.
 
 ## 14. Mismatches for the runner
 The draft listed 25. The runner ruled on all of them on 2026-11-27. Numbers are the draft's.

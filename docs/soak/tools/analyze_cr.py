@@ -54,6 +54,17 @@ MARGIN = 2                     # rule 3.2
 DROPPED_CARRY = 7200           # rule 3.2
 COVERAGE_MIN = 0.98            # rule 4.2
 P95_SECONDS = 600              # rule 4.3 (owner-set: 10 min)
+# Rule 4.3 by backlog regime (owner-decisions §2.115; X-cr-latency-regimes): samples that
+# never met a backlog keep p95 <= 600 s, the backlog's own samples p50 <= 120 s.
+CLEAR_SHARE, CLEAR_SECONDS = 0.95, P95_SECONDS
+BACKLOG_SHARE, BACKLOG_SECONDS = 0.50, 120  # owner-set (§2.115: half within 2 minutes)
+THIN_SAMPLES = 100             # a regime with fewer is reported thin (runner, §2.26); no verdict change
+BACKLOG_HIST = "discovery_to_searchable_backlog_seconds"
+BACKLOG_DROPPED = "discovery_to_searchable_backlog_dropped_total"
+OLDEST_WAIT = "fetch_admission_oldest_wait_seconds"
+BACKLOG_STATE = "fetch_admission_backlog"
+BACKLOG_ENTERED = "fetch_admission_backlog_entered_total"
+BACKLOG_TIME = "fetch_admission_backlog_seconds_total"
 RECONCILE = 0.02               # rule 4.5
 PERMIT_STRETCH = 3600          # rule 5.1
 NTP_OFFSET = 1.0               # D1a
@@ -355,6 +366,100 @@ def latency(a, b):
             "dropped_delta": dropped, "coverage": coverage, "measured": measured,
             "p95_seconds": p95,
             "passes_p95_600": bool(measured and buckets[P95_SECONDS] >= 0.95 * total)}
+
+
+def regime_series(snap):
+    """The series rule 4.3's split is judged from, as (name, labels) pairs absent from `snap`.
+    The backlog's size and oldest wait are required too: §2.115 makes reporting both part of
+    the target."""
+    want = [(BACKLOG_HIST + "_bucket", {"le": e}) for e in collect.LATENCY_EDGES]
+    want += [(BACKLOG_HIST + "_count", {}), (BACKLOG_DROPPED, {}), (OLDEST_WAIT, {}),
+             ("fetch_admission_waiters", {})]
+    return [(n, l) for n, l in want if get(snap, n, **l) is None]
+
+
+def regime(buckets, count, dropped, share, bound):
+    """One regime's test: `share` of its samples within `bound` seconds, dropped samples
+    charged above it (rule 4.3), coverage per rule 4.2 and the quantile per rule 4.4."""
+    total = count + dropped
+    out = {"bucket_deltas": {str(e): buckets[e] for e in EDGES}, "count_delta": count,
+           "dropped_delta": dropped, "samples": total, "thin": 0 < total < THIN_SAMPLES,
+           "share": share, "bound_seconds": bound}
+    if total == 0:
+        out.update(coverage=None, measured=False, quantile_seconds=None, passes=None, verdict="no_samples")
+        return out
+    coverage = count / total
+    measured = coverage >= COVERAGE_MIN
+    passes = measured and buckets[bound] >= share * total
+    out.update(coverage=coverage, measured=measured,
+               quantile_seconds=next((e for e in EDGES if buckets[e] >= share * total), "+Inf") if measured else None,
+               passes=passes, verdict="not_measured" if not measured else ("pass" if passes else "fail"))
+    return out
+
+
+def regime_faults(name, buckets, count, dropped):
+    """A regime's values that can't be: negative, or buckets that aren't cumulative."""
+    out = [{"field": f"{name}.bucket_deltas.{e}", "value": v} for e, v in buckets.items() if v < 0]
+    out += [{"field": f"{name}.{k}", "value": v} for k, v in (("count_delta", count), ("dropped_delta", dropped)) if v < 0]
+    seq = [buckets[e] for e in EDGES] + [count]
+    out += [{"field": f"{name}.bucket_deltas.{lo}", "value": seq[i], "above": f"le={hi}", "above_value": seq[i + 1]}
+            for i, (lo, hi) in enumerate(zip(EDGES, [str(e) for e in EDGES[1:]] + ["+Inf"])) if seq[i] > seq[i + 1]]
+    return out
+
+
+def latency_regimes(t_s, end, window):
+    """Rule 4.3 by backlog regime (§2.115) over the scrapes t_s..end. The clear regime is the
+    total less the backlog series, per bucket, in the count and in the drops; nothing is
+    clamped, and a negative or non-cumulative result is a data fault. A collection without
+    the backlog series is not judged, never clear."""
+    elapsed = end["e"] - t_s["e"]
+    scrapes = [r for r in window if r.get("snap")]
+    waiters = [v for v in (get(r["snap"], "fetch_admission_waiters") for r in scrapes) if v is not None]
+    oldest = [v for v in (get(r["snap"], OLDEST_WAIT) for r in scrapes) if v is not None]
+    time_in = optional_delta(t_s, end, BACKLOG_TIME)
+    context = {
+        "time_share": time_in / elapsed if time_in is not None and elapsed > 0 else None,
+        "backlog_seconds": time_in,
+        "entered": optional_delta(t_s, end, BACKLOG_ENTERED),
+        "in_backlog_at_end": get(end["snap"], BACKLOG_STATE),
+        "waiters": {"max": max(waiters) if waiters else None,
+                    "mean": sum(waiters) / len(waiters) if waiters else None,
+                    "end": get(end["snap"], "fetch_admission_waiters")},
+        "oldest_wait_seconds": {"max": max(oldest) if oldest else None, "end": get(end["snap"], OLDEST_WAIT)},
+    }
+    context["absent"] = sorted({n for n in (BACKLOG_TIME, BACKLOG_ENTERED, BACKLOG_STATE, "fetch_admission_waiters")
+                                if get(t_s["snap"], n) is None or get(end["snap"], n) is None})
+    out = {"rule": "4.3", "split": "owner-decisions §2.115", "context": context}
+    absent = sorted({n for n, _ in regime_series(t_s["snap"]) + regime_series(end["snap"])})
+    if absent:
+        out.update(verdict="not_judged", reason="latency_regime_series_absent", absent=absent)
+        return out
+    total = {e: delta(t_s, end, "discovery_to_searchable_seconds_bucket", le=str(e)) for e in EDGES}
+    t_count = delta(t_s, end, "discovery_to_searchable_seconds_count")
+    t_dropped = delta(t_s, end, "discovery_to_searchable_dropped_total")
+    back = {e: delta(t_s, end, BACKLOG_HIST + "_bucket", le=str(e)) for e in EDGES}
+    b_count = delta(t_s, end, BACKLOG_HIST + "_count")
+    b_dropped = delta(t_s, end, BACKLOG_DROPPED)
+    clear = {e: total[e] - back[e] for e in EDGES}
+    c_count, c_dropped = t_count - b_count, t_dropped - b_dropped
+    faults = regime_faults("backlog", back, b_count, b_dropped) + regime_faults("clear", clear, c_count, c_dropped)
+    all_samples = t_count + t_dropped
+    context["sample_share"] = (b_count + b_dropped) / all_samples if all_samples > 0 else None
+    if faults:
+        out.update(verdict="not_judged", reason="latency_regime_data_fault", faults=faults)
+        return out
+    out["clear"] = regime(clear, c_count, c_dropped, CLEAR_SHARE, CLEAR_SECONDS)
+    out["backlog"] = regime(back, b_count, b_dropped, BACKLOG_SHARE, BACKLOG_SECONDS)
+    verdicts = [out[k]["verdict"] for k in ("clear", "backlog") if out[k]["verdict"] != "no_samples"]
+    if not verdicts:
+        out["verdict"] = "not_measured"
+    elif "fail" in verdicts:
+        out["verdict"] = "fail"
+    elif "not_measured" in verdicts:
+        out["verdict"] = "not_measured"
+    else:
+        out["verdict"] = "pass"
+    return out
 
 
 def breakdown(a, b, name):
@@ -880,6 +985,7 @@ def measure(kind, ok, bounds, t_open, span_ok, p_e, switches, checks, run, treat
     }
     lat = latency(t_s, end)
     out["latency"] = lat
+    out["latency_regimes"] = latency_regimes(t_s, end, window)
     total = lat["count_delta"] + lat["dropped_delta"]
     reconciled = (total == 0) if gross == 0 else abs(total - gross) <= RECONCILE * gross
     checks.add("4.5", "latency_reconciles_with_numerator", reconciled, "missing",
@@ -1347,6 +1453,21 @@ def markdown(report):
         lines += ["", "## Latency", "", f"Coverage {f(lat['coverage'], 4)}; p95 "
                   + (f"{lat['p95_seconds']} s" if lat["measured"] else "not measured")
                   + f"; passes ≤ 600 s: {str(lat['passes_p95_600']).lower()}."]
+    reg = report.get("latency_regimes")
+    if reg:
+        lines += ["", "## Latency by backlog regime (rule 4.3, §2.115)", "", f"Verdict: {reg['verdict']}"
+                  + (f" ({reg['reason']})" if reg.get("reason") else "") + "."]
+        for name, what in (("clear", "p95"), ("backlog", "p50")):
+            r = reg.get(name)
+            if r:
+                q = f"{r['quantile_seconds']} s" if r["quantile_seconds"] is not None else "—"
+                lines.append(f"- {name.capitalize()}: {r['verdict']}; {what} {q} (bound {r['bound_seconds']} s); "
+                             f"{f(r['samples'], 0)} samples{' (thin)' if r['thin'] else ''}; coverage {f(r['coverage'], 4)}.")
+        c = reg["context"]
+        lines.append(f"- Backlog context: {f(c['time_share'], 4)} of the window's time, "
+                     f"{f(c.get('sample_share'), 4)} of its samples, entered {f(c['entered'], 0)} times; "
+                     f"waiters max {f(c['waiters']['max'], 0)}; "
+                     f"oldest wait max {f(c['oldest_wait_seconds']['max'], 0)} s.")
     lines += ["", "## Checks", "", "| Rule | Check | Result |", "| --- | --- | --- |"]
     for c in report.get("checks", []):
         lines.append(f"| {c['rule']} | {c['check']} | {'ok' if c['ok'] else c['effect']} |")
@@ -1763,30 +1884,51 @@ def spacing(comparator, lodestar):
     return sorted(set(out))
 
 
-def gate(comb, comparator=None):
-    """Rule 6.8: one valid 24 h CR-COMB window."""
+def latency_rule(comb, rule):
+    """Rule 4.3's verdict for `gate`: `total` is the test as round 1 ran it (p95 <= 600 s on
+    every sample); `regimes` is §2.115's split. A report without the split (an older
+    collection or analyzer) is not judged, never clear."""
+    lat = comb.get("latency") or {}
+    if rule == "total":
+        p95 = "not_measured" if not lat.get("measured") else ("pass" if lat.get("passes_p95_600") else "fail")
+        return {"p95": p95, "p95_seconds": lat.get("p95_seconds"), "coverage": lat.get("coverage")}, p95, None
+    if rule != "regimes":
+        raise ValueError(f"unknown latency rule {rule!r}")
+    reg = comb.get("latency_regimes")
+    if not isinstance(reg, dict) or "verdict" not in reg:
+        reg = {"verdict": "not_judged", "reason": "latency_regime_series_absent", "absent": ["latency_regimes"]}
+    verdict = reg["verdict"]
+    fields = {"latency_rule": verdict, "latency_regimes": reg, "total_coverage": lat.get("coverage"),
+              "clear_p95_seconds": (reg.get("clear") or {}).get("quantile_seconds"),
+              "backlog_p50_seconds": (reg.get("backlog") or {}).get("quantile_seconds")}
+    return fields, verdict, (reg.get("reason") or "latency_regime_series_absent") if verdict == "not_judged" else None
+
+
+def gate(comb, comparator=None, rule="regimes"):
+    """Rule 6.8: one valid 24 h CR-COMB window. Rule 4.3 is judged by `rule` (see latency_rule)."""
     out = {"schema": 1, "spec": SPEC, "rehearsal": bool(comb.get("rehearsal"))}
     reasons = []
     if comb.get("kind") != "comb" or comb.get("rehearsal") or comb.get("window_hours") != 24:
         reasons.append("not_a_24h_comb_window")
     if comb.get("verdict") != "valid":
         reasons.append("segment_" + str(comb.get("verdict")))
-    num, lat = comb.get("numerator") or {}, comb.get("latency") or {}
+    num = comb.get("numerator") or {}
     mean = (num.get("window") or {}).get("mean_net_per_min")
     hourly = [h["net_per_min"] for h in num.get("hourly") or []]
     mean_ok = mean is not None and mean >= GATE_MEAN
     hours_ok = len(hourly) == 24 and all(h >= GATE_HOUR for h in hourly)
-    p95 = "not_measured" if not lat.get("measured") else ("pass" if lat.get("passes_p95_600") else "fail")
+    fields, latency_verdict, latency_reason = latency_rule(comb, rule)
+    if latency_reason:
+        reasons.append(latency_reason)
     out.update(mean_net_per_min=mean, mean_passes=mean_ok, worst_hour_net_per_min=min(hourly) if hourly else None,
-               every_hour_passes=hours_ok, p95=p95, p95_seconds=lat.get("p95_seconds"),
-               coverage=lat.get("coverage"))
+               every_hour_passes=hours_ok, **fields)
     if comparator is not None:
         cnum = comparator.get("numerator") or {}
         out["comparator"] = {"verdict": comparator.get("verdict"),
                              "mean_per_min": (cnum.get("window") or {}).get("mean_per_min"),
                              "worst_hour_per_min": cnum.get("worst_hour_per_min"),
                              "spacing_problems": spacing(comparator, [comb.get("timeline") or {}])}
-    passed = not reasons and mean_ok and hours_ok and p95 == "pass"
+    passed = not reasons and mean_ok and hours_ok and latency_verdict == "pass"
     out["gate"] = "pass" if passed else ("not_judged" if reasons else "fail")
     out["reasons"] = reasons
     return out
@@ -2152,14 +2294,23 @@ def contention(samples, arm, ws, we, device, vcpus=DECLARED_VCPUS):
     return out
 
 
-def crawler_tests(report):
+def crawler_tests(report, round_no):
     """§6.4's three tests on one valid window (the existing gate's arithmetic: the mean and
-    hours net of carry-in; the latency cohort keeps carry-in and charges dropped samples)."""
+    hours net of carry-in; the latency cohort keeps carry-in and charges dropped samples).
+    Round 1 is judged as it was run, on the total p95; later rounds by §2.115's regimes."""
+    if round_no == 1:
+        g = gate(report, rule="total")
+        return {"mean_net_per_min": g["mean_net_per_min"], "mean_passes": g["mean_passes"],
+                "worst_hour_net_per_min": g["worst_hour_net_per_min"], "every_hour_passes": g["every_hour_passes"],
+                "p95": g["p95"], "p95_seconds": g["p95_seconds"], "coverage": g["coverage"],
+                "passes": g["mean_passes"] and g["every_hour_passes"] and g["p95"] == "pass"}
     g = gate(report)
     return {"mean_net_per_min": g["mean_net_per_min"], "mean_passes": g["mean_passes"],
             "worst_hour_net_per_min": g["worst_hour_net_per_min"], "every_hour_passes": g["every_hour_passes"],
-            "p95": g["p95"], "p95_seconds": g["p95_seconds"], "coverage": g["coverage"],
-            "passes": g["mean_passes"] and g["every_hour_passes"] and g["p95"] == "pass"}
+            "latency_rule": g["latency_rule"], "clear_p95_seconds": g["clear_p95_seconds"],
+            "backlog_p50_seconds": g["backlog_p50_seconds"], "total_coverage": g["total_coverage"],
+            "latency_regimes": g["latency_regimes"],
+            "passes": g["mean_passes"] and g["every_hour_passes"] and g["latency_rule"] == "pass"}
 
 
 def memory_verdict(report):
@@ -2420,7 +2571,9 @@ def judge_day(cand, attempt, decl, day, comparator_ok):
         out["contention_class"] = "infrastructure_or_product" if classed else "demonstrated_contention"
         out["solo_confirmation_required"] = not classed and attempt["layout"] != "S"
         out["solo_confirmation_failed"] = not classed and attempt["layout"] == "S"
-    out["tests"] = crawler_tests(rep)
+    out["tests"] = crawler_tests(rep, decl["round"])
+    if out["tests"].get("latency_rule") == "not_judged":  # §2.115: a split that can't be judged is never clear
+        reasons.append(out["tests"]["latency_regimes"].get("reason") or "latency_regime_series_absent")
     out["memory"] = memory_verdict(rep)
     out["window"] = {"start_utc": (rep.get("timeline") or {}).get("window_start_utc"),
                      "end_utc": (rep.get("timeline") or {}).get("window_end_utc")}
@@ -2850,6 +3003,7 @@ def checkpoint1(utp, others, comparator, cr0):
     worst = projection * min(ratios.values()) if len(ratios) == 2 else None
     pool = ([s for e in winners for s in e.get("treatment_segments") or []] if winners
             else utp.get("control_segments") or [])
+    # The total p95 on purpose: a projection, not rule 4.3's gate test (X-cr-latency-regimes, "Unchanged").
     if not pool or any(not s["p95_measured"] for s in pool):
         p95 = "not_projected"
     else:
@@ -2901,6 +3055,9 @@ def main(argv=None):
     p = sub.add_parser("gate")
     p.add_argument("comb")
     p.add_argument("--comparator")
+    p.add_argument("--rule", choices=("regimes", "total"), default="regimes",
+                   help="Rule 4.3: by backlog regime (§2.115, the default) or on every sample, "
+                        "as runs before the split were judged (revised path to 100 §8 item 8)")
     p = sub.add_parser("gate-round")
     p.add_argument("manifest", type=Path, help="Round 1's manifest: every input with its SHA-256")
     p.add_argument("--output", type=Path)
@@ -2944,7 +3101,7 @@ def main(argv=None):
             write(gate_round(load_manifest(args.manifest)), args.output)
         elif args.command == "gate":
             write(gate(refuse_noise_floor(load_report(args.comb)),
-                       load_report(args.comparator) if args.comparator else None), None)
+                       load_report(args.comparator) if args.comparator else None, rule=args.rule), None)
         else:
             adm = refuse_noise_floor(load_report(args.adm))
             if adm.get("treatment") != "adm":
