@@ -48,23 +48,23 @@ Search p95 under concurrent load at 10M on 4 cores. G-import-10M's R3b run on te
   - 16 leaves a margin under the break-even for colder term dictionaries.
 
 ## Before and after
-search-load on the synthetic 10M corpus, 4 cores (`taskset -c 0-3`), warm: a warm-up pass over every query, then 60 s per phase. "Before" is `main` at `d9d2a470`, built and run with the same harness within the same hour as "after". p95 in ms, 1 client / 4 clients.
+search-load on the synthetic 10M corpus, 4 cores (`taskset -c 0-3`), warm: a warm-up pass over every query, then 60 s per phase. "Before" is `main` at `d9d2a470`, built and run with the same harness, alternating with "after" in one hour, on the final head (with the self-review's fixes). p95 in ms, 1 client / 4 clients.
 
 | Class | Before | After, R3b's mix | After, cache off | Before, first seen | After, first seen |
 |---|---|---|---|---|---|
-| keyword | 3.7 / 14.0 | 3.5 / 8.7 | 3.5 / 9.0 | 3.8 / 12.3 | 3.6 / 9.9 |
-| file clause | 97.2 / **199.4** | 27.0 / 56.6 | 30.4 / 73.4 | 113.9 / **296.5** | 46.5 / **170.8** |
-| `file:(ext:flac size:>50MB) <common>` | 98.2 / 210.7 | 28.2 / 60.0 | 31.6 / 77.4 | 115.3 / 313.7 | 49.0 / 182.0 |
-| `file:(<mid>)` | 0.8 / 53.4 | 0.7 / 11.2 | 0.7 / 14.8 | 2.9 / 77.6 | 2.8 / 53.3 |
-| common | 7.2 / 10.9 | 4.5 / 9.6 | 4.8 / 9.9 | 7.7 / 12.8 | 6.2 / 11.5 |
-| field | 2.9 / 8.6 | 2.9 / 8.5 | 2.9 / 8.7 | 3.1 / 8.9 | 3.1 / 9.3 |
-| rare | 1.2 / 26.6 | 1.0 / 6.6 | 1.1 / 7.2 | 1.2 / 24.0 | 1.2 / 8.1 |
-| Throughput, q/s | 76.6 / 142.9 | 233.7 / 425.9 | 195.0 / 348.5 | 64.1 / 102.1 | 134.6 / 171.8 |
+| keyword | 3.5 / 13.3 | 3.4 / 8.6 | 3.5 / 9.1 | 3.8 / 13.3 | 3.5 / 9.4 |
+| file clause | 92.2 / **190.2** | 26.4 / 55.5 | 32.0 / 78.1 | 110.3 / **293.7** | 45.3 / **171.1** |
+| `file:(ext:flac size:>50MB) <common>` | 92.9 / 200.8 | 27.3 / 59.4 | 33.0 / 82.8 | 111.5 / 311.9 | 46.2 / 184.9 |
+| `file:(<mid>)` | 0.7 / 50.8 | 0.7 / 11.1 | 0.7 / 15.6 | 2.8 / 78.3 | 2.6 / 51.1 |
+| common | 7.1 / 10.9 | 3.8 / 9.5 | 5.1 / 9.9 | 7.5 / 13.7 | 5.5 / 11.0 |
+| field | 2.9 / 8.4 | 2.7 / 8.5 | 2.8 / 8.6 | 3.0 / 9.6 | 2.8 / 8.9 |
+| rare | 1.2 / 26.8 | 1.0 / 6.2 | 1.1 / 7.5 | 1.2 / 23.4 | 1.1 / 7.6 |
+| Throughput, q/s | 80.6 / 149.6 | 238.1 / 430.1 | 187.6 / 330.0 | 65.9 / 102.1 | 138.4 / 171.8 |
 
 - **"Cache off"** keeps no join across searches (B off). The file-set cache, the file index's per-clause torrent ids (pre-existing), stays on. This is the figure for a clause other searches haven't joined yet.
 - **"First seen"** empties every in-process cache before each search: the result cache, the file-set cache and B. Every search then also runs its clauses on the file index.
 - **1 client, every class (the brief's 5 % rule):**
-  - No class is slower than before; the columns above are one hour's.
+  - No class is slower than before in the table above.
   - Earlier in the day, paired runs (`main` and the branch alternately, three each at 40 s, before the last two refinements below) gave the same answer. Median p95 in ms, before → after: keyword 4.4 → 3.9, file 102.9 → 28.0, common 9.3 → 4.9, field 4.2 → 3.6, rare 1.6 → 1.2.
 - **Run-to-run spread is wide on this machine.** The same `main` gave 133.9 / 300.5 ms for the file clause at step 0, and 102.1 / 202.8 ms in another hour. Compare within a table, not across days.
 
@@ -90,4 +90,4 @@ search-load on the synthetic 10M corpus, 4 cores (`taskset -c 0-3`), warm: a war
 
 ## For the re-measure
 - **On testerbox, after merge:** the R3b driver's warm phases (runner). R3b's mix repeats `file:(ext:flac size:>50MB)` in half its file queries, so its warm figures include B's cross-search hits; the cache-off column above is the figure without them.
-- **First seen is still over 150 ms at 4 clients here** (170.8 ms, from 296.5). What's left is the file-index pass for a clause the file-set cache doesn't hold, which this slice didn't change. If testerbox shows it matters, it's the next file-clause slice.
+- **First seen is still over 150 ms at 4 clients here** (171.1 ms, from 293.7). What's left is the file-index pass for a clause the file-set cache doesn't hold, which this slice didn't change. If testerbox shows it matters, it's the next file-clause slice.
