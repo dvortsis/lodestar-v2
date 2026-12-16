@@ -19,9 +19,9 @@
 //! **Across searches** ([`DocSetCache`]) a clause's documents are kept by
 //! the id set's parts, which the file-set cache shares between searches
 //! of one clause on one file-index snapshot, and by the torrent-index
-//! segment and its deletes. Equal parts (the same allocations, held by
-//! the entry so none is reused) are the same ids, so a hit can't be
-//! stale; a set built afresh only misses.
+//! segment. Equal parts (the same allocations, held by the entry so none
+//! is reused) are the same ids, so a hit can't be stale. A set built
+//! afresh for one search isn't kept: no later search could find it.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tantivy::index::SegmentId;
 use tantivy::schema::IndexRecordOption;
-use tantivy::{BitSet, DocId, DocSet, Opstamp, SegmentReader, TERMINATED, Term};
+use tantivy::{BitSet, DocId, DocSet, SegmentReader, TERMINATED, Term};
 
 use super::{IdPart, IdSet};
 
@@ -118,11 +118,11 @@ impl Docs {
         let n = set.len();
         if Docs::listed(n, max_doc) {
             let mut list = Vec::with_capacity(n);
-            let mut docs = tantivy::query::BitSetDocSet::from(set.clone());
-            let mut doc = docs.doc();
-            while doc != TERMINATED {
-                list.push(doc);
-                doc = docs.advance();
+            for bucket in 0..max_doc.div_ceil(64) {
+                let mut tiny = set.tinyset(bucket);
+                while let Some(low) = tiny.pop_lowest() {
+                    list.push(bucket * 64 + low);
+                }
             }
             Docs::List(list.into())
         } else {
@@ -153,8 +153,18 @@ impl Docs {
 
 /// The parts of an id set, by allocation.
 type PartsKey = Vec<usize>;
-/// A torrent-index segment, its delete opstamp and its deleted count.
-type SegKey = (SegmentId, Option<Opstamp>, DocId);
+/// A torrent-index segment. Its deletes aren't part of the key: a
+/// segment's documents and their ids never change, and both join paths
+/// mark deleted documents too (their callers skip them), so a segment's
+/// set is the same before and after a delete. Keyed by deletes, every
+/// commit that deletes from a segment (the live indexer's updates) would
+/// miss.
+type SegKey = SegmentId;
+
+/// Segments kept per entry at most. Past it, a new segment's documents
+/// replace the entry's others: merges retire segments, and those left
+/// would otherwise stay charged for as long as the clause stays in use.
+const MAX_SEGS: usize = 64;
 
 /// Charged per segment kept, besides its documents (the map slot, the key).
 const SEG_OVERHEAD: usize = 96;
@@ -204,11 +214,14 @@ fn parts_key(set: &IdSet) -> PartsKey {
 }
 
 fn seg_key(reader: &SegmentReader) -> SegKey {
-    (
-        reader.segment_id(),
-        reader.delete_opstamp(),
-        reader.num_deleted_docs(),
-    )
+    reader.segment_id()
+}
+
+/// Whether `set`'s parts are also held elsewhere (the file-set cache, or
+/// an entry here): a set whose parts were built for one search alone
+/// would key an entry no later search can find, so it isn't kept.
+fn shared(set: &IdSet) -> bool {
+    !set.parts.is_empty() && set.parts.iter().all(|p| Arc::strong_count(p) >= 2)
 }
 
 impl DocSetCache {
@@ -274,70 +287,88 @@ impl DocSetCache {
     }
 
     /// Keeps `docs`, `set`'s documents in `reader`, evicting the least
-    /// recently used entries past the budget. An entry larger than the
-    /// whole budget isn't kept.
+    /// recently used entries past the budget. Nothing is kept for a set
+    /// no other search can share ([`shared`]), nor an entry larger than
+    /// the whole budget.
     pub(crate) fn insert(&self, set: &IdSet, reader: &SegmentReader, docs: &BitSet) {
+        if !shared(set) {
+            return;
+        }
         let key = parts_key(set);
+        let seg = seg_key(reader);
         let max_doc = reader.max_doc();
         let seg_bytes = Docs::bytes_for(docs.len(), max_doc) + SEG_OVERHEAD;
         let parts_bytes: usize = set.parts.iter().map(|p| p.heap_bytes()).sum();
-        // What a new entry would be charged: past the whole budget, it
-        // isn't kept, so nothing is copied.
-        if ENTRY_OVERHEAD + key.len() * 16 + parts_bytes + seg_bytes > self.budget {
+        // What a new entry is charged; past the whole budget it isn't
+        // kept, so nothing is copied.
+        let new_bytes = ENTRY_OVERHEAD + key.len() * 16 + parts_bytes + seg_bytes;
+        if new_bytes > self.budget {
             return;
         }
         let kept = Docs::of(docs, max_doc);
         let mut state = self.lock();
         let used = state.tick();
-        let (bytes, fresh) = match state.map.remove(&key) {
+        let mut dropped = Vec::new();
+        let fresh = match state.map.remove(&key) {
             Some(mut e) => {
                 state.order.remove(&e.used);
                 state.bytes -= e.bytes;
-                if let Some((old, old_max)) = e.segs.remove(&seg_key(reader)) {
+                if let Some((old, old_max)) = e.segs.remove(&seg) {
                     e.bytes -= old.bytes(old_max) + SEG_OVERHEAD;
+                    dropped.push(old);
                 }
-                e.segs.insert(seg_key(reader), (kept, max_doc));
+                if e.segs.len() >= MAX_SEGS {
+                    for (_, (old, old_max)) in e.segs.drain() {
+                        e.bytes -= old.bytes(old_max) + SEG_OVERHEAD;
+                        dropped.push(old);
+                    }
+                }
+                e.segs.insert(seg, (kept, max_doc));
                 e.bytes += seg_bytes;
                 e.used = used;
-                (e.bytes, e)
+                e
             }
             None => {
-                let bytes = ENTRY_OVERHEAD + key.len() * 16 + parts_bytes + seg_bytes;
                 let mut segs = HashMap::new();
-                segs.insert(seg_key(reader), (kept, max_doc));
-                (
-                    bytes,
-                    Entry {
-                        _pinned: set.parts.clone(),
-                        segs,
-                        bytes,
-                        used,
-                    },
-                )
+                segs.insert(seg, (kept, max_doc));
+                Entry {
+                    _pinned: set.parts.clone(),
+                    segs,
+                    bytes: new_bytes,
+                    used,
+                }
             }
         };
-        if bytes > self.budget {
-            // Freed after the lock is let go.
-            drop(state);
-            drop(fresh);
-            return;
-        }
-        state.bytes += bytes;
-        state.order.insert(used, key.clone());
-        state.map.insert(key, fresh);
         let mut evicted = Vec::new();
-        while state.bytes > self.budget {
-            let Some((_, oldest)) = state.order.pop_first() else {
-                break;
-            };
-            if let Some(e) = state.map.remove(&oldest) {
-                state.bytes -= e.bytes;
-                evicted.push(e);
+        if fresh.bytes > self.budget {
+            evicted.push(fresh);
+        } else {
+            state.bytes += fresh.bytes;
+            state.order.insert(used, key.clone());
+            state.map.insert(key, fresh);
+            while state.bytes > self.budget {
+                let Some((_, oldest)) = state.order.pop_first() else {
+                    break;
+                };
+                if let Some(e) = state.map.remove(&oldest) {
+                    state.bytes -= e.bytes;
+                    evicted.push(e);
+                }
             }
         }
         // Freed after the lock is let go.
         drop(state);
         drop(evicted);
+        drop(dropped);
+    }
+
+    /// Segments kept for `set`, for tests.
+    #[cfg(test)]
+    pub(crate) fn segments_of(&self, set: &IdSet) -> usize {
+        self.lock()
+            .map
+            .get(&parts_key(set))
+            .map_or(0, |e| e.segs.len())
     }
 }
 

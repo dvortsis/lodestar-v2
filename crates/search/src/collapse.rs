@@ -392,6 +392,8 @@ pub(crate) fn exact_groups_capped(
 ) -> Result<Option<usize>> {
     let searcher = lease.searcher();
     let compiled = lease.compiled();
+    // Its file clauses' sets go with this pass (X-search-load-10m).
+    let _pass = compiled.pass();
     let weight = compiled
         .query
         .weight(EnableScoring::disabled_from_searcher(searcher))?;
@@ -436,6 +438,8 @@ fn estimate(
 ) -> Result<Total> {
     let searcher = lease.searcher();
     let compiled = lease.compiled();
+    // Its file clauses' sets go with this pass (X-search-load-10m).
+    let _pass = compiled.pass();
     let weight = compiled
         .query
         .weight(EnableScoring::disabled_from_searcher(searcher))?;
@@ -637,6 +641,8 @@ pub(crate) fn members(
     let field = lease.index().fields().title_identity;
     let searcher = lease.searcher();
     let compiled = lease.compiled();
+    // Its file clauses' sets go with this pass (X-search-load-10m).
+    let _pass = compiled.pass();
     let weight = compiled
         .query
         .weight(EnableScoring::disabled_from_searcher(searcher))?;

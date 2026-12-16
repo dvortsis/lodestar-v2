@@ -660,6 +660,8 @@ pub fn facets(
         .into_iter()
         .partition(|f| *f == Facet::Adult || conjuncts(node).iter().any(|c| f.owns(c)));
     let searcher = lease.searcher();
+    // The lease's file-clause sets go with this pass (X-search-load-10m).
+    let _pass = lease.compiled().pass();
     let policy = params.policy;
     // The values outside the Verified facet's selection, when the shared
     // pass can count the rest (see `rest` below).

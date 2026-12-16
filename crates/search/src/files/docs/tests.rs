@@ -93,6 +93,7 @@ fn the_lookup_marks_exactly_the_scans_documents() {
     let w = IdsWeight(IdsQuery::new(
         Arc::new(set_of(std::slice::from_ref(&ids))),
         None,
+        None,
     ));
     let looked = sparse_docs(r, &set_of(std::slice::from_ref(&ids)))
         .unwrap()
@@ -147,7 +148,11 @@ fn one_query_finds_each_segments_documents_once() {
     let (index, _w) = index_of(&[(0..500).collect(), (500..1_000).collect()], true);
     let s = searcher(&index);
     let cache = Arc::new(DocSetCache::default());
-    let q = IdsQuery::new(Arc::new(set_of(&[vec![3, 700]])), Some(cache.clone()));
+    let set = set_of(&[vec![3, 700]]);
+    // The file-set cache's hold on the parts, which lets them be kept.
+    let _held = set.clone();
+    let joins = super::super::Joins::default();
+    let q = IdsQuery::new(Arc::new(set), Some(cache.clone()), Some(&joins));
     // A count and a page each build a weight; both read the query's sets.
     for _ in 0..3 {
         let w = q.weight(EnableScoring::disabled_from_searcher(&s)).unwrap();
@@ -158,8 +163,12 @@ fn one_query_finds_each_segments_documents_once() {
     // Two segments looked up in the cache once each, both missing; the
     // later weights never asked again.
     assert_eq!(cache.hits(), (0, 2));
+    // The query holds them until its pass ends.
+    assert_eq!(joins.held(), 2);
+    joins.release();
+    assert_eq!(joins.held(), 0);
     // A second query on the same set finds them kept.
-    let again = IdsQuery::new(q.ids.clone(), Some(cache.clone()));
+    let again = IdsQuery::new(q.ids.clone(), Some(cache.clone()), None);
     let w = again
         .weight(EnableScoring::disabled_from_searcher(&s))
         .unwrap();
@@ -170,13 +179,18 @@ fn one_query_finds_each_segments_documents_once() {
 }
 
 #[test]
-fn the_cache_misses_on_new_parts_and_new_deletes() {
+fn the_cache_hits_across_deletes_and_misses_on_new_parts_or_segments() {
     let (index, mut writer) = index_of(&[(0..2_000).collect()], true);
     let cache = DocSetCache::default();
     let set = set_of(&[vec![5, 6, 7]]);
     let s = searcher(&index);
     let r = &s.segment_readers()[0];
-    let docs = sparse_docs(r, &set_of(&[vec![5, 6, 7]])).unwrap().unwrap();
+    let docs = sparse_docs(r, &set).unwrap().unwrap();
+    // Parts built for one search alone: nothing kept.
+    cache.insert(&set, r, &docs);
+    assert_eq!(cache.usage(), (0, 0));
+    // Held by the file-set cache as well: kept.
+    let _held = set.clone();
     cache.insert(&set, r, &docs);
     assert_eq!(
         bits(&cache.get(&set, r).unwrap(), r.max_doc()),
@@ -186,14 +200,19 @@ fn the_cache_misses_on_new_parts_and_new_deletes() {
     assert!(cache.get(&set_of(&[vec![5, 6, 7]]), r).is_none());
     // A clone shares the parts: a hit.
     assert!(cache.get(&set.clone(), r).is_some());
-    // The segment with a delete is a key of its own.
+    // The same segment after a delete: still a hit, the same documents
+    // (a deleted one stays marked; the scorer's caller skips it).
     let id = index.schema().get_field("id").unwrap();
-    writer.delete_term(Term::from_field_u64(id, 1_000));
+    writer.delete_term(Term::from_field_u64(id, 6));
     writer.commit().unwrap();
     let s2 = searcher(&index);
     let r2 = &s2.segment_readers()[0];
     assert_eq!(r2.segment_id(), r.segment_id());
-    assert!(cache.get(&set, r2).is_none());
+    assert!(r2.num_deleted_docs() > 0);
+    assert_eq!(
+        bits(&cache.get(&set, r2).unwrap(), r2.max_doc()),
+        expected(r2, &[5, 6, 7])
+    );
     // Another segment: a miss.
     let (other, _w) = index_of(&[(0..2_000).collect()], true);
     let s3 = searcher(&other);
@@ -201,6 +220,24 @@ fn the_cache_misses_on_new_parts_and_new_deletes() {
     cache.clear();
     assert!(cache.get(&set, r).is_none());
     assert_eq!(cache.usage(), (0, 0));
+}
+
+#[test]
+fn an_entry_keeps_at_most_max_segs_segments() {
+    let segs: Vec<Vec<u64>> = (0..MAX_SEGS as u64 + 1).map(|i| vec![i]).collect();
+    let (index, _w) = index_of(&segs, true);
+    let s = searcher(&index);
+    let cache = DocSetCache::default();
+    let set = set_of(&[vec![0]]);
+    let _held = set.clone();
+    let plain = IdsWeight(IdsQuery::new(Arc::new(set.clone()), None, None));
+    for r in s.segment_readers() {
+        let docs = plain.matches(r).unwrap();
+        cache.insert(&set, r, &docs);
+        assert!(cache.segments_of(&set) <= MAX_SEGS);
+    }
+    // The last insert found the entry full: it starts over with itself.
+    assert_eq!(cache.segments_of(&set), 1);
 }
 
 #[test]
@@ -214,10 +251,12 @@ fn the_cache_keeps_to_its_budget_least_recently_used_out_first() {
         let w = IdsWeight(IdsQuery::new(
             Arc::new(set_of(std::slice::from_ref(&dense))),
             None,
+            None,
         ));
         w.matches(r).unwrap()
     };
     let sets: Vec<IdSet> = (0..6).map(|_| set_of(&[vec![1]])).collect();
+    let _held = sets.clone();
     // Room for four entries, not five.
     let probe = DocSetCache::default();
     probe.insert(&sets[0], r, &docs);
@@ -257,10 +296,36 @@ fn the_cache_keeps_to_its_budget_least_recently_used_out_first() {
     );
 }
 
+/// Ids from 0, or from just under `u32::MAX` so some pass it (no union
+/// bitset then: the scan checks each part).
+fn base() -> impl Strategy<Value = u64> {
+    prop_oneof![Just(0u64), Just(u64::from(u32::MAX) - 2_000)]
+}
+
 fn segments() -> impl Strategy<Value = Vec<Vec<u64>>> {
     // Up to four segments of ids from a shared range, so segments'
     // ranges overlap as merged ones do.
     prop::collection::vec(prop::collection::vec(0u64..4_000, 1..600), 1..4)
+}
+
+/// A part: scattered ids (a list), or a run dense enough that
+/// `from_sorted` keeps it as a bitset.
+fn part() -> impl Strategy<Value = Vec<u64>> {
+    prop_oneof![
+        prop::collection::vec(0u64..4_400, 0..80),
+        (0u64..4_000, 1u64..300).prop_map(|(lo, n)| (lo..lo + n).collect()),
+    ]
+}
+
+/// Every document `scorer` yields.
+fn scored(mut scorer: Box<dyn tantivy::query::Scorer>) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut doc = scorer.doc();
+    while doc != TERMINATED {
+        out.push(doc);
+        doc = scorer.advance();
+    }
+    out
 }
 
 proptest! {
@@ -292,31 +357,43 @@ proptest! {
     }
 
     /// Whatever the sets, segments and deletes, the lookup, the scan,
-    /// and the cached and uncached joins mark the same documents.
+    /// the cached and uncached joins, and one query's scorers on each
+    /// searcher before and after deletes mark the same documents.
     #[test]
     fn every_path_marks_the_same_documents(
+        at in base(),
         segs in segments(),
-        parts in prop::collection::vec(prop::collection::vec(0u64..4_400, 0..80), 1..3),
+        parts in prop::collection::vec(part(), 1..3),
         deletes in prop::collection::vec(0u64..4_000, 0..20),
         rounds in 1usize..3,
     ) {
+        let shift = |v: &Vec<u64>| v.iter().map(|i| at + i).collect::<Vec<u64>>();
+        let segs: Vec<Vec<u64>> = segs.iter().map(shift).collect();
+        let parts: Vec<Vec<u64>> = parts.iter().map(shift).collect();
         let (index, mut writer) = index_of(&segs, true);
         let id = index.schema().get_field("id").unwrap();
         let cache = Arc::new(DocSetCache::with_budget(64 << 10));
         let set = Arc::new(set_of(&parts));
+        // The file-set cache's hold, so the cache keeps the joins.
+        let _held = (*set).clone();
         let mut wanted: Vec<u64> = parts.concat();
         wanted.sort_unstable();
         wanted.dedup();
+        // One query across every round's searcher, as a lease's or a
+        // cached compiled query is.
+        let joins = super::super::Joins::default();
+        let query = IdsQuery::new(set.clone(), Some(cache.clone()), Some(&joins));
         for round in 0..rounds {
             if round > 0 {
                 for d in &deletes {
-                    writer.delete_term(Term::from_field_u64(id, *d));
+                    writer.delete_term(Term::from_field_u64(id, at + *d));
                 }
                 writer.commit().unwrap();
             }
             let s = searcher(&index);
-            let cached = IdsWeight(IdsQuery::new(set.clone(), Some(cache.clone())));
-            let plain = IdsWeight(IdsQuery::new(set.clone(), None));
+            let cached = IdsWeight(IdsQuery::new(set.clone(), Some(cache.clone()), None));
+            let plain = IdsWeight(IdsQuery::new(set.clone(), None, None));
+            let weight = query.weight(EnableScoring::disabled_from_searcher(&s)).unwrap();
             for r in s.segment_readers() {
                 let want = expected(r, &wanted);
                 let scan = bits(&plain.scan(r).unwrap(), r.max_doc());
@@ -325,10 +402,20 @@ proptest! {
                     prop_assert_eq!(&bits(&looked, r.max_doc()), &want);
                 }
                 prop_assert_eq!(&bits(&plain.matches(r).unwrap(), r.max_doc()), &want);
-                // Twice: a miss that keeps, then a hit.
+                // Twice: kept the first time (or, after a delete, found
+                // from the round before), then found.
+                let (hits, _) = cache.hits();
                 for _ in 0..2 {
                     prop_assert_eq!(&bits(&cached.documents(r).unwrap(), r.max_doc()), &want);
                 }
+                if round > 0 {
+                    prop_assert_eq!(cache.hits().0, hits + 2, "a delete doesn't miss");
+                }
+                prop_assert_eq!(&scored(weight.scorer(r, 1.0).unwrap()), &want);
+            }
+            // Released between passes, found again after.
+            if round % 2 == 1 {
+                joins.release();
             }
         }
     }

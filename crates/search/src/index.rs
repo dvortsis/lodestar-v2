@@ -572,6 +572,34 @@ pub struct Compiled {
     /// snapshot searched: the segment cache keys on what each resolves to
     /// there (`sorted::cache_key`, SEARCH-02).
     pub(crate) refs: Vec<compile::SamePayload>,
+    /// Its file clauses' per-segment document sets, dropped after each
+    /// pass over a lease ([`Compiled::release_joins`]).
+    pub(crate) joins: files::Joins,
+}
+
+impl Compiled {
+    /// Drops the document sets its file clauses hold. A lease calls it
+    /// after each pass, so a kept lease holds none (X-search-load-10m):
+    /// the sets are a bitset over each segment, which no lease budget
+    /// counts.
+    pub(crate) fn release_joins(&self) {
+        self.joins.release();
+    }
+
+    /// Drops the sets when the returned guard does: held for one pass.
+    pub(crate) fn pass(&self) -> PassGuard<'_> {
+        PassGuard(self)
+    }
+}
+
+/// Drops a compiled query's file-clause sets when it goes
+/// ([`Compiled::pass`]).
+pub(crate) struct PassGuard<'a>(&'a Compiled);
+
+impl Drop for PassGuard<'_> {
+    fn drop(&mut self) {
+        self.0.release_joins();
+    }
 }
 
 impl std::fmt::Debug for Compiled {
@@ -1701,10 +1729,12 @@ impl SearchIndex {
             };
             sets.insert(key, Arc::new(ids));
         }
+        let joins = files::Joins::default();
         let cx = compile::Cx {
             fields: &self.fields,
             files: &sets,
             doc_sets: Some(&self.files.docs),
+            joins: Some(&joins),
             stems,
             hot: self.hot.as_ref(),
             utc_offset,
@@ -1780,6 +1810,7 @@ impl SearchIndex {
             hot: self.hot.clone(),
             regex: regexes > 0,
             refs,
+            joins,
         })
     }
 
@@ -1834,6 +1865,7 @@ impl SearchIndex {
             hot: None,
             regex: false,
             refs: Vec::new(),
+            joins: files::Joins::default(),
         };
         Ok(self.search(&q, 1)?.hits.first().map(|h| h.id))
     }
@@ -2185,6 +2217,7 @@ impl SearchIndex {
                 Box::new(files::IdsQuery::new(
                     Arc::new(ids),
                     Some(self.files.docs.clone()),
+                    None,
                 )) as Box<dyn Query>,
             ),
         ]);

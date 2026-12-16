@@ -11,15 +11,27 @@ Search p95 under concurrent load at 10M on 4 cores. G-import-10M's R3b run on te
   - So this was repeated work, not parallel overhead. Tantivy's one 4-thread pool per index does run a large query's tasks first, but the waste dominated.
 
 ## What changed
-- **A. One search joins each segment once** (`files::IdsQuery`). The query holds the per-segment document sets (`filter::SegmentSets`), shared by every weight built from it: counts, estimates and pages. The compiled query belongs to one searcher, so its sets match the segments it reads.
+- **A. One pass over a lease joins each segment once** (`files::IdsQuery`).
+  - The query holds the per-segment document sets (`filter::SegmentSets`), shared by every weight a pass builds: the count's several, a page's.
+  - The sets depend only on a segment's documents and their ids, which never change for a segment id, so a set is right for any searcher that has the segment, before or after deletes.
+  - **They're held for one pass only.** A compiled query lists its file clauses' sets (`files::Joins`), and a lease drops them at the end of each pass (`Compiled::pass`): after taking its count, and after each page, exact count, estimate, collapse pass, facet pass and explain.
+    - A lease lives up to an hour, and leases are many, so a lease mustn't keep a bitset over every segment per file clause that no budget counts (self-review finding).
+    - The next pass finds the sets in B when it kept them, or joins again.
 - **B. Joins are kept across searches** (`files::DocSetCache`, `files/docs.rs`). The key is:
-  - the id set's parts, by allocation. These are the file-set cache's per-file-segment sets, shared by searches of one clause on one file-index snapshot. The entry holds them, so an allocation can't be reused while the key lives. Equal parts are the same ids, so a hit is never stale; a set built afresh only misses.
-  - each torrent segment's id, delete opstamp and deleted count.
+  - the id set's parts, by allocation. These are the file-set cache's per-file-segment sets, shared by searches of one clause on one file-index snapshot. The entry holds them, so an allocation can't be reused while the key lives. Equal parts are the same ids, so a hit is never stale.
+  - the torrent segment's id.
+- **Not the segment's deletes** (runner refinement of the step-0 ruling, which named the delete opstamp, after the self-review):
+  - Both join paths mark deleted documents too (their callers skip them), so a segment's set is the same before and after a delete.
+  - Keyed by deletes, every commit that deletes from a segment (the live indexer's updates, every few seconds under ingest) would miss.
+  - The property test asserts hits across deletes and checks the documents against a scan after them.
+- **Only sets other searches can find are kept:** sets whose every part is also held elsewhere (the file-set cache, or an entry here). A set built for one search alone, for example a part too large for the file-set cache, would take budget for an entry no later search could find.
+- **An entry keeps at most 64 segments** (`MAX_SEGS`). Past that, a new segment's documents replace the entry's others, so the segments merges retire don't stay charged while the clause stays in use.
 - **B's budget:**
   - 8 MB of its own (`DOC_CACHE_BYTES`), apart from the file-set cache's.
   - A segment's documents are charged as kept: a sorted list (4 bytes a document) when that's smaller than a bitset over the segment (an eighth of a byte a document), else the bitset. The held parts and a fixed overhead per entry and per segment are charged too.
   - Least recently used out first; an entry larger than the whole budget isn't kept.
   - Emptied by `SearchIndex::clear_cache`. `with_doc_cache_budget(0)` keeps nothing, for benchmarks.
+  - The same 8 MB in low-resource mode: this build has no low-resource switch for the search caches yet (`bench/README.md`, "`--low-resource`"), and the file-set cache's 8 MB doesn't change with it either.
 - **D. A sparse segment looks its ids up** (`docs::sparse_docs`):
   - Only the ids inside the segment's `id` column range (its least and greatest) are looked up, in the indexed `id` field's postings. That's taken when those ids × `SPARSE_RATIO` (16) are fewer than the segment's documents.
   - The ids in range are gathered part by part (`IdPart::in_range`), and gathering stops once there are too many, so a broad set declines cheaply.
@@ -27,7 +39,7 @@ Search p95 under concurrent load at 10M on 4 cores. G-import-10M's R3b run on te
   - Both paths mark the same documents, deleted ones included, as the scan always did; the scorer's caller skips those.
 - **Why 16** (runner: from measurements):
   - On one segment of 1.25M torrents the scan took 5.6 ms (about 4.5 ns a document). The lookup took 1.7 ms for R3b's ~12.5k-id clause, about 140 ns an id, which puts break-even near 30 documents an id.
-  - Ratios of 4, 8, 16, 32 and 64 gave the same results on R3b's mix within noise (file p95 at 4 clients 92–96 ms with the cache off, against 187 ms without the lookup): its sets are about 100 documents an id on the large segments.
+  - Ratios of 4, 8, 16, 32 and 64 gave the same results on R3b's mix within noise: its sets are about 100 documents an id on the large segments. The sweep's own figures, for `file:(ext:flac size:>50MB) <common>` at 4 clients with the cache off, were a p95 of 95.5–101.9 ms, against 187.1 ms without the lookup. It was a separate set of 30 s runs, earlier in the day than the table below, so its figures aren't the table's.
   - 16 leaves a margin under the break-even for colder term dictionaries.
 
 ## Before and after

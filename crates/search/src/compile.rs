@@ -50,6 +50,9 @@ pub(crate) struct Cx<'a> {
     /// Where file clauses keep their torrent-index documents across
     /// searches ([`crate::files::DocSetCache`]); `None` keeps nothing.
     pub doc_sets: Option<&'a Arc<crate::files::DocSetCache>>,
+    /// Where file clauses list their per-segment sets, for the compiled
+    /// query to drop them after each pass ([`crate::files::Joins`]).
+    pub joins: Option<&'a crate::files::Joins>,
     pub stems: bool,
     pub hot: Option<&'a Arc<HotColumns>>,
     /// Seconds east of UTC, for `time:`.
@@ -509,7 +512,7 @@ fn torrent_level_query(of: &Node, f: &Cx<'_>, now: i64) -> Option<Q> {
         if !ids.is_empty() {
             clauses.push((
                 Occur::Should,
-                Box::new(IdsQuery::new(ids, f.doc_sets.cloned())),
+                Box::new(IdsQuery::new(ids, f.doc_sets.cloned(), f.joins)),
             ));
         }
     }
@@ -1368,7 +1371,7 @@ fn compile_in(node: &Node, f: &Cx<'_>, now: i64, scope: &[ScopeItem]) -> Option<
             if ids.is_empty() {
                 Box::new(EmptyQuery)
             } else {
-                Box::new(IdsQuery::new(ids, f.doc_sets.cloned()))
+                Box::new(IdsQuery::new(ids, f.doc_sets.cloned(), f.joins))
             }
         }
         Node::TimeOfDay { .. } => checked(node, f, now),

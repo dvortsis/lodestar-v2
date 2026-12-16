@@ -822,3 +822,38 @@ fn a_prefix_stops_on_every_page_path() {
     let went = read.load(std::sync::atomic::Ordering::Relaxed);
     assert!(went <= bound(page), "explain read {went}, the page {page}");
 }
+
+/// A lease holds no file clause's per-segment document sets once taken,
+/// nor after a page, an exact count or an estimate: those are a bitset
+/// over each segment that no lease budget counts (X-search-load-10m).
+/// Its pages are the same either way.
+#[test]
+fn a_kept_lease_holds_no_file_clause_sets() {
+    let (index, _) = index_with(40, 2);
+    // Half the torrents have files.
+    append_files(&index, 1..21, 3);
+    let index = Arc::new(index);
+    // The exclusion keeps it on the file index, so the torrent query
+    // joins the clause's ids (`files::IdsQuery`); the file pass itself
+    // runs every file (the files here carry only their torrent's id).
+    let q = "file:(size:>0 -zzqxnever)";
+    let file_lease = || {
+        crate::testing::FILE_QUERY
+            .with(|f| *f.borrow_mut() = Some(Box::new(tantivy::query::AllQuery)));
+        lease(&index, q, Sort::Relevance)
+    };
+    let l = file_lease();
+    assert_eq!(l.total().value, 20);
+    assert_eq!(l.compiled().joins.held(), 0, "after the count");
+    let first = l.page(Start::Offset(0), 10, &CancelToken::new()).unwrap();
+    assert_eq!(first.hits.len(), 10);
+    assert!(first.hits.iter().all(|h| (1..21).contains(&h.id)));
+    assert_eq!(l.compiled().joins.held(), 0, "after a page");
+    assert_eq!(l.exact_total(&CancelToken::new()).unwrap().value, 20);
+    l.sampled_estimate(&CancelToken::new()).unwrap();
+    assert_eq!(l.compiled().joins.held(), 0, "after the counts");
+    // The same pages as another lease's, read by offset.
+    let all = scroll(&l, 7, |_| {});
+    assert_eq!(all.len(), 20);
+    assert_eq!(all, by_offset(&file_lease(), 7));
+}

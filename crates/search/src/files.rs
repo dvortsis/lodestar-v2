@@ -2352,9 +2352,12 @@ fn for_each_bit(base: u64, words: &[u64], mut f: impl FnMut(u64)) {
 
 /// The torrent-index documents whose id is in a set: a `file:(…)` clause
 /// that has to select by itself (alone, or under `|` or `-`). Each
-/// segment's documents are found once per search, whichever weights the
-/// search builds from it (its counts and its pages), and kept across
-/// searches in the [`DocSetCache`] when it has one ([`docs`]).
+/// segment's documents are found once per pass over a lease, whichever
+/// weights the pass builds (a count's several, a page's), and kept across
+/// searches in the [`DocSetCache`] when it has one ([`docs`]). The query
+/// holds them only until the pass ends: [`crate::Compiled`] lists each
+/// query's sets ([`Joins`]), and the lease drops them after every pass
+/// ([`crate::lease`]), so a kept lease holds none of them unbudgeted.
 #[derive(Clone)]
 pub(crate) struct IdsQuery {
     pub ids: Arc<IdSet>,
@@ -2366,12 +2369,56 @@ pub(crate) struct IdsQuery {
 }
 
 impl IdsQuery {
-    pub(crate) fn new(ids: Arc<IdSet>, cache: Option<Arc<DocSetCache>>) -> IdsQuery {
-        IdsQuery {
-            ids,
-            sets: Arc::default(),
-            cache,
+    /// The clause for `ids`, keeping documents in `cache` and listing its
+    /// sets in `joins` (when given) so the compiled query can drop them.
+    pub(crate) fn new(
+        ids: Arc<IdSet>,
+        cache: Option<Arc<DocSetCache>>,
+        joins: Option<&Joins>,
+    ) -> IdsQuery {
+        let sets = Arc::<crate::filter::SegmentSets>::default();
+        if let Some(joins) = joins {
+            joins.add(sets.clone());
         }
+        IdsQuery { ids, sets, cache }
+    }
+}
+
+/// The per-segment document sets of a compiled query's file clauses
+/// ([`IdsQuery`]), so a lease can drop them between passes.
+#[derive(Default)]
+pub(crate) struct Joins(Mutex<Vec<Arc<crate::filter::SegmentSets>>>);
+
+impl Joins {
+    fn add(&self, sets: Arc<crate::filter::SegmentSets>) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(sets);
+    }
+
+    /// Drops every set the clauses hold; the next pass finds them again
+    /// (from the [`DocSetCache`] when it kept them).
+    pub(crate) fn release(&self) {
+        for sets in self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+        {
+            sets.clear();
+        }
+    }
+
+    /// Segments with a set held, over every clause.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> usize {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|s| s.len())
+            .sum()
     }
 }
 
@@ -3898,7 +3945,7 @@ mod scan_tests {
         }
         assert_eq!(got.len(), ids.iter().filter(|i| *i % 3 == 0).count());
         // An empty set marks nothing.
-        let none = IdsWeight(IdsQuery::new(Arc::default(), None));
+        let none = IdsWeight(IdsQuery::new(Arc::default(), None, None));
         assert_eq!(none.matches(seg).unwrap().len(), 0);
     }
 
@@ -3910,7 +3957,7 @@ mod scan_tests {
                 .collect(),
             union: OnceLock::new(),
         };
-        IdsWeight(IdsQuery::new(Arc::new(set), None))
+        IdsWeight(IdsQuery::new(Arc::new(set), None, None))
     }
 
     /// Ids past `u32::MAX` have no union bitset: the join checks each

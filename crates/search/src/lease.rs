@@ -182,6 +182,10 @@ impl Lease {
         }
         // Only the verified matches stay (S8-10).
         crate::regex_verify::release(compiled.query.as_ref());
+        // And no file clause's document sets: the next pass finds them
+        // again, from the budgeted document cache when it kept them
+        // (X-search-load-10m).
+        compiled.release_joins();
         let regex_bytes = crate::regex_verify::retained_bytes(compiled.query.as_ref());
         // The one `compile_at` started.
         let regex_deadline = node
@@ -324,6 +328,7 @@ impl Lease {
         if !now.approx {
             return Ok(now);
         }
+        let _pass = self.compiled.pass();
         match count::exact(&self.searcher, &self.compiled, &cancel.with_budget(budget)) {
             Ok(value) => {
                 let t = Total {
@@ -341,6 +346,7 @@ impl Lease {
     /// The sampled estimate alone, as an index too large to count would
     /// show it, for checking its error (the search bench).
     pub fn sampled_estimate(&self, cancel: &CancelToken) -> Result<Total> {
+        let _pass = self.compiled.pass();
         count::estimate_with(&self.searcher, &self.compiled, cancel, count::SAMPLE_ABOVE)
     }
 
@@ -401,6 +407,8 @@ impl Lease {
         limit: usize,
         cancel: &CancelToken,
     ) -> Result<(Page, Vec<DocAddress>, Vec<Position>)> {
+        // A page's file-clause sets go with it (X-search-load-10m).
+        let _pass = self.compiled.pass();
         cancel.check()?;
         let limit = limit.max(1);
         let s = &self.searcher;
