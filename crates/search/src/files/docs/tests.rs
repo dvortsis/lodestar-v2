@@ -384,11 +384,31 @@ proptest! {
         let joins = super::super::Joins::default();
         let query = IdsQuery::new(set.clone(), Some(cache.clone()), Some(&joins));
         for round in 0..rounds {
+            let before: Vec<tantivy::index::SegmentId> = searcher(&index)
+                .segment_readers()
+                .iter()
+                .map(|r| r.segment_id())
+                .collect();
             if round > 0 {
                 for d in &deletes {
                     writer.delete_term(Term::from_field_u64(id, at + *d));
                 }
                 writer.commit().unwrap();
+                // Deleted torrents come back in a new segment (an update):
+                // the old segment's kept set still marks their old
+                // documents, which must never be counted or returned
+                // beside the new ones.
+                let mut back = deletes.clone();
+                back.sort_unstable();
+                back.dedup();
+                if !back.is_empty() {
+                    for d in &back {
+                        let mut doc = TantivyDocument::new();
+                        doc.add_u64(id, at + *d);
+                        writer.add_document(doc).unwrap();
+                    }
+                    writer.commit().unwrap();
+                }
             }
             let s = searcher(&index);
             let cached = IdsWeight(IdsQuery::new(set.clone(), Some(cache.clone()), None));
@@ -408,11 +428,34 @@ proptest! {
                 for _ in 0..2 {
                     prop_assert_eq!(&bits(&cached.documents(r).unwrap(), r.max_doc()), &want);
                 }
-                if round > 0 {
+                if before.contains(&r.segment_id()) && round > 0 {
                     prop_assert_eq!(cache.hits().0, hits + 2, "a delete doesn't miss");
                 }
                 prop_assert_eq!(&scored(weight.scorer(r, 1.0).unwrap()), &want);
             }
+            // The whole snapshot, as a search reads it: exactly the live
+            // documents whose id is in the set, each once.
+            let mut live = Vec::new();
+            for (ord, r) in s.segment_readers().iter().enumerate() {
+                let column = r.fast_fields().u64("id").unwrap();
+                for d in 0..r.max_doc() {
+                    if r.is_deleted(d) {
+                        continue;
+                    }
+                    if column.first(d).is_some_and(|i| wanted.binary_search(&i).is_ok()) {
+                        live.push((ord as u32, d));
+                    }
+                }
+            }
+            prop_assert_eq!(s.search(&query, &tantivy::collector::Count).unwrap(), live.len());
+            let mut found: Vec<(u32, u32)> = s
+                .search(&query, &tantivy::collector::DocSetCollector)
+                .unwrap()
+                .into_iter()
+                .map(|a| (a.segment_ord, a.doc_id))
+                .collect();
+            found.sort_unstable();
+            prop_assert_eq!(found, live);
             // Released between passes, found again after.
             if round % 2 == 1 {
                 joins.release();

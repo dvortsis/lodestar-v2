@@ -20,10 +20,15 @@ Search p95 under concurrent load at 10M on 4 cores. G-import-10M's R3b run on te
 - **B. Joins are kept across searches** (`files::DocSetCache`, `files/docs.rs`). The key is:
   - the id set's parts, by allocation. These are the file-set cache's per-file-segment sets, shared by searches of one clause on one file-index snapshot. The entry holds them, so an allocation can't be reused while the key lives. Equal parts are the same ids, so a hit is never stale.
   - the torrent segment's id.
-- **Not the segment's deletes** (runner refinement of the step-0 ruling, which named the delete opstamp, after the self-review):
+- **Not the segment's deletes.** This refines the step-0 ruling, which named the delete opstamp; the runner accepted it after the self-review.
   - Both join paths mark deleted documents too (their callers skip them), so a segment's set is the same before and after a delete.
   - Keyed by deletes, every commit that deletes from a segment (the live indexer's updates, every few seconds under ingest) would miss.
   - The property test asserts hits across deletes and checks the documents against a scan after them.
+- **The key changes whenever a clause's ids can** (the runner's condition):
+  - The parts come from the file-set cache, keyed by the clause, the file-index segment and that segment's deleted count (`files::torrent_ids`).
+  - So a file-index reload that adds a segment (new files), deletes from one (a torrent removed or updated), or merges some gives new parts for the changed segments. New allocations make a new key, and the old entry ages out.
+  - A torrent-index reload doesn't change what a kept segment holds: its documents and their ids are fixed. New segments are new keys.
+- **A torrent deleted and re-added into a new segment is counted once.** The old segment's kept set still marks its old, deleted document, which a search skips. The property test re-adds the deleted torrents in a new segment between rounds and checks a count and a collected set against the live documents (the runner's condition).
 - **Only sets other searches can find are kept:** sets whose every part is also held elsewhere (the file-set cache, or an entry here). A set built for one search alone, for example a part too large for the file-set cache, would take budget for an entry no later search could find.
 - **An entry keeps at most 64 segments** (`MAX_SEGS`). Past that, a new segment's documents replace the entry's others, so the segments merges retire don't stay charged while the clause stays in use.
 - **B's budget:**
