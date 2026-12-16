@@ -513,38 +513,291 @@ async fn closed(stream: &mut TcpStream) -> bool {
     )
 }
 
+/// Whether the server has kept the connection open so far (nothing to
+/// read yet, no end of stream). Doesn't wait.
+#[cfg(target_os = "linux")]
+fn open(stream: &TcpStream) -> bool {
+    let mut buf = [0u8; 1];
+    matches!(stream.try_read(&mut buf), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn connection_caps_refuse_the_excess_before_authentication() {
+async fn pending_connections_are_capped_by_address_and_by_network() {
     guard(async {
         let c = coordinator(ServerConfig {
-            max_pending: 3,
+            handshake_timeout: Duration::from_secs(60),
+            client_hello_timeout: Duration::from_secs(60),
             max_pending_per_ip: 1,
+            max_pending_per_subnet: 2,
             ..config()
         })
         .await;
-        // Linux routes all of 127/8 to loopback, so these are four addresses.
-        let _a = from("127.0.0.1", &c.addr).await;
+        // Linux routes all of 127/8 to loopback, so these are distinct
+        // addresses in two /24s.
+        let _a = from("127.0.3.1", &c.addr).await;
         until(&c.server, |s| s.handshaking == 1).await;
-        let mut same_ip = from("127.0.0.1", &c.addr).await;
+        let mut same_ip = from("127.0.3.1", &c.addr).await;
         assert!(closed(&mut same_ip).await);
-        let _b = from("127.0.0.2", &c.addr).await;
-        let _c = from("127.0.0.3", &c.addr).await;
+        let _b = from("127.0.3.2", &c.addr).await;
+        until(&c.server, |s| s.handshaking == 2).await;
+        let mut same_subnet = from("127.0.3.3", &c.addr).await;
+        assert!(closed(&mut same_subnet).await);
+        let _d = from("127.0.4.1", &c.addr).await;
         until(&c.server, |s| s.handshaking == 3).await;
-        let mut over_total = from("127.0.0.4", &c.addr).await;
-        assert!(closed(&mut over_total).await);
         assert_eq!(c.server.snapshot().refused, 2);
 
         // The slots come back when those connections go.
-        drop((_a, _b, _c));
+        drop((_a, _b, _d));
         until(&c.server, |s| s.handshaking == 0).await;
         let nas = c.join("nas").await;
         // The join connection holds its slot until it has closed.
         until(&c.server, |s| s.handshaking == 0).await;
         let a = c.session(&nas).await;
         a.heartbeat().await.unwrap();
-        // An authenticated session doesn't hold a pre-auth slot.
+        // A registered session doesn't hold a pre-auth slot.
         assert_eq!(c.server.snapshot().handshaking, 0);
+    })
+    .await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_pending_table_admits_a_worker_from_another_network() {
+    guard(async {
+        let c = coordinator(ServerConfig {
+            handshake_timeout: Duration::from_secs(60),
+            client_hello_timeout: Duration::from_secs(60),
+            max_pending: 6,
+            ..config()
+        })
+        .await;
+        // The oldest connection, alone in its /24.
+        let lone = from("127.0.9.1", &c.addr).await;
+        until(&c.server, |s| s.handshaking == 1).await;
+        // Then five from one busy /24, filling the table, each counted
+        // before the next so their order is known.
+        let mut busy = Vec::new();
+        for n in 1..=5 {
+            busy.push(from(&format!("127.0.5.{n}"), &c.addr).await);
+            until(&c.server, |s| s.handshaking == n + 1).await;
+        }
+        assert_eq!(c.server.snapshot().refused, 0);
+
+        // A worker from 127.0.0.1 joins: its connection takes the slot of
+        // the oldest busy one, not the older lone one.
+        let nas = c.join("nas").await;
+        assert!(closed(&mut busy[0]).await);
+        until(&c.server, |s| s.handshaking == 5).await;
+        assert!(open(&lone));
+        // The table is full again: its session's connection takes the
+        // next oldest busy slot.
+        busy.push(from("127.0.5.6", &c.addr).await);
+        until(&c.server, |s| s.handshaking == 6).await;
+        let a = c.session(&nas).await;
+        a.heartbeat().await.unwrap();
+        assert!(closed(&mut busy[1]).await);
+        until(&c.server, |s| s.handshaking == 5).await;
+        assert_eq!(c.server.snapshot().refused, 0);
+        assert!(open(&lone));
+        for b in &busy[2..] {
+            assert!(open(b));
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_client_hello_has_its_own_deadline() {
+    guard(async {
+        let c = coordinator(ServerConfig {
+            // Longer than the wait below: only the ClientHello deadline
+            // can cut it in time.
+            handshake_timeout: Duration::from_secs(60),
+            client_hello_timeout: Duration::from_millis(500),
+            ..config()
+        })
+        .await;
+        let mut silent = TcpStream::connect(&c.addr).await.unwrap();
+        let mut buf = [0u8; 16];
+        let n = tokio::time::timeout(WAIT, silent.read(&mut buf))
+            .await
+            .expect("not cut")
+            .unwrap_or(0);
+        assert_eq!(n, 0, "closed without an answer");
+        until(&c.server, |s| s.handshaking == 0).await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_workers_unregistered_connections_are_capped() {
+    guard(async {
+        let c = coordinator(ServerConfig {
+            hello_timeout: Duration::from_secs(60),
+            max_unregistered_per_worker: 2,
+            ..config()
+        })
+        .await;
+        let nas = c.join("nas").await;
+        until(&c.server, |s| s.handshaking == 0).await;
+        // Authenticated, upgraded, and never a Hello: each keeps its slot.
+        let first = c.link(&nas).await;
+        let second = c.link(&nas).await;
+        until(&c.server, |s| s.handshaking == 2).await;
+        assert!(connect(&c.addr, &nas, c.clock(), WAIT).await.is_err());
+        until(&c.server, |s| s.handshaking == 2).await;
+
+        // Another worker isn't affected.
+        let pi = c.join("pi").await;
+        let b = c.session(&pi).await;
+        b.heartbeat().await.unwrap();
+
+        // A slot comes back when one of those goes.
+        drop(first);
+        until(&c.server, |s| s.handshaking == 1).await;
+        let a = c.session(&nas).await;
+        a.heartbeat().await.unwrap();
+        drop(second);
+        until(&c.server, |s| s.handshaking == 0).await;
+    })
+    .await;
+}
+
+/// Three heartbeats (the send timeout) are longer than the wait.
+const SLOW_BEAT: Duration = Duration::from_secs(10);
+
+/// A session whose link has stopped reading, with the server's queue to it
+/// full behind it; and the server's handle count with no connection open.
+async fn stuck_session(c: &Coord, creds: &Credentials) -> (WorkerLink, usize) {
+    let idle = Arc::strong_count(&c.server);
+    let mut link = c.link(creds).await;
+    link.send(ToCoordinator::Hello(Hello::new(
+        creds.worker().0,
+        Capabilities::default(),
+    )))
+    .await
+    .unwrap();
+    assert!(matches!(link.recv().await, Ok(Some(ToWorker::Welcome(_)))));
+    until(&c.server, |s| s.workers.iter().any(|w| w.connected)).await;
+
+    // Bytes that don't compress.
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    let noise: Vec<u8> = (0..MAX_CHUNK)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        })
+        .collect();
+    let chunk = |seq| {
+        ToWorker::Snapshot(SnapshotChunk {
+            kind: SnapshotKind::Filter,
+            version: 1,
+            seq,
+            total: MAX_CHUNKS,
+            bytes: noise.clone(),
+        })
+    };
+    // Stuck: the queue stayed full for `STUCK` while the writer kept
+    // trying. A session still sending would drain 8 MiB over loopback far
+    // sooner. (The pause only paces the writer.)
+    const STUCK: Duration = Duration::from_secs(2);
+    let stuck = tokio::time::timeout(WAIT, async {
+        let mut seq = 0;
+        let mut full_since: Option<std::time::Instant> = None;
+        loop {
+            match c.server.send(creds.worker(), chunk(seq)) {
+                Ok(()) => {
+                    seq += 1;
+                    full_since = None;
+                }
+                Err(SendError::Full) => {
+                    let since = *full_since.get_or_insert_with(std::time::Instant::now);
+                    if since.elapsed() >= STUCK {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                Err(e) => panic!("{e:?}"),
+            }
+        }
+    });
+    stuck.await.expect("the queue kept draining");
+    (link, idle)
+}
+
+/// Waits until the server holds `handles` handles (a session's task holds
+/// one), then for the link's end.
+async fn ends(c: &Coord, mut link: WorkerLink, handles: usize) {
+    tokio::time::timeout(WAIT, async {
+        while Arc::strong_count(&c.server) > handles {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the session didn't end");
+    // What was on the wire before arrives, then the end.
+    tokio::time::timeout(WAIT, async { while let Ok(Some(_)) = link.recv().await {} })
+        .await
+        .expect("not closed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn revocation_ends_a_session_within_one_heartbeat() {
+    guard(async {
+        let c = coordinator(ServerConfig {
+            heartbeat: SLOW_BEAT,
+            ..config()
+        })
+        .await;
+        let nas = c.join("nas").await;
+        let (link, idle) = stuck_session(&c, &nas).await;
+        let at = std::time::Instant::now();
+        c.server.revoke(nas.worker()).await.unwrap();
+        ends(&c, link, idle).await;
+        assert!(at.elapsed() < SLOW_BEAT);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replaced_session_ends_within_one_heartbeat() {
+    guard(async {
+        let c = coordinator(ServerConfig {
+            heartbeat: SLOW_BEAT,
+            ..config()
+        })
+        .await;
+        let nas = c.join("nas").await;
+        let (link, idle) = stuck_session(&c, &nas).await;
+        let at = std::time::Instant::now();
+        let a = c.session(&nas).await;
+        // The new session's task holds one handle.
+        ends(&c, link, idle + 1).await;
+        assert!(at.elapsed() < SLOW_BEAT);
+        a.heartbeat().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_session_ends_within_one_heartbeat_of_its_timeout() {
+    guard(async {
+        let c = coordinator(ServerConfig {
+            heartbeat: SLOW_BEAT,
+            ..config()
+        })
+        .await;
+        let nas = c.join("nas").await;
+        let (link, idle) = stuck_session(&c, &nas).await;
+        // Three heartbeats pass on the shared clock without one from it.
+        c.advance(31);
+        let at = std::time::Instant::now();
+        c.server.tick().await;
+        ends(&c, link, idle).await;
+        assert!(at.elapsed() < SLOW_BEAT);
     })
     .await;
 }

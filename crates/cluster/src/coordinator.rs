@@ -568,6 +568,33 @@ impl Coordinator {
         Ok(token)
     }
 
+    /// Whether a token with `token`'s id is in memory (redeemable, spent or
+    /// expired). Its secret isn't checked.
+    pub(crate) fn knows_token(&self, token: &JoinToken) -> bool {
+        self.tokens.contains_key(&token.id())
+    }
+
+    /// Whether the store holds a live record for `token` (one row read): a
+    /// token made by another process, not yet in memory, whose secret
+    /// matches, not yet redeemed and not expired at `now`. Any other row,
+    /// or none, is false.
+    pub(crate) fn token_live_in_store(
+        store: &Store,
+        token: &JoinToken,
+        now: i64,
+    ) -> Result<bool, ClusterError> {
+        let Some(value) = store.setting_text(&token_key(&token.id()))? else {
+            return Ok(false);
+        };
+        let fields: Vec<&str> = value.split_ascii_whitespace().collect();
+        let ["v1", hash, _name, expires_at, used, _ca, ..] = fields.as_slice() else {
+            return Ok(false);
+        };
+        Ok(hashes_match(&fingerprint(hash)?.0, &token.hash())
+            && !flag(used)?
+            && now < int(expires_at)?)
+    }
+
     /// Redeems `token` for a certificate over `public_key`, the key pair
     /// the worker made for itself. The token is spent in the same
     /// transaction that records the certificate.

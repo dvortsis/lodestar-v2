@@ -1261,6 +1261,7 @@ placement:
   - X-nightly-off-v1
   - X-latency-searchable
   - X-admission-wait-gauge
+  - X-sec-S6-11
   - X-coldstart-walk
   - X-cr-latency-regimes
 unplaced_workstream: ws-small
