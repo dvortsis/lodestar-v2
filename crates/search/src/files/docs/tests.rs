@@ -90,7 +90,10 @@ fn the_lookup_marks_exactly_the_scans_documents() {
     let s = searcher(&index);
     let r = &s.segment_readers()[0];
     let ids: Vec<u64> = vec![0, 42, 7_919, 9_000, 10_006, 20_000];
-    let w = IdsWeight(IdsQuery::new(Arc::new(set_of(std::slice::from_ref(&ids))), None));
+    let w = IdsWeight(IdsQuery::new(
+        Arc::new(set_of(std::slice::from_ref(&ids))),
+        None,
+    ));
     let looked = sparse_docs(r, &ids).unwrap().expect("few ids: the lookup");
     let scanned = w.scan(r).unwrap();
     assert_eq!(bits(&looked, r.max_doc()), bits(&scanned, r.max_doc()));
@@ -196,7 +199,10 @@ fn the_cache_keeps_to_its_budget_least_recently_used_out_first() {
     // A dense set's documents are a bitset: 8 KB here.
     let dense: Vec<u64> = (0..64_000).step_by(2).collect();
     let docs = {
-        let w = IdsWeight(IdsQuery::new(Arc::new(set_of(std::slice::from_ref(&dense))), None));
+        let w = IdsWeight(IdsQuery::new(
+            Arc::new(set_of(std::slice::from_ref(&dense))),
+            None,
+        ));
         w.matches(r).unwrap()
     };
     let sets: Vec<IdSet> = (0..6).map(|_| set_of(&[vec![1]])).collect();
