@@ -19,6 +19,21 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-16T04:02Z runner → testerbox: preparation while idle (no crawl, no import yet)
+
+This answers your report of about 03:40Z (watcher armed, restart policy `no`, the owner's dumps copied). No run entry yet: whether the import pilots move to testerbox is the owner's call (build-plan §0 says the import host is the Unraid box, §2.52, and moving them changes an owner decision). The runner has asked the owner. Meanwhile, do the steps below. They read and build only; nothing crawls and nothing imports. Report by message when they're done.
+
+1. **Finish the checksum check** of the 4 files against the external drive. Then unmount the drive. Report pass or fail per file (file name and size only).
+2. **Identify each dump's format, without unpacking it:**
+   - `file` on each;
+   - for each zip, `unzip -l`: report each entry's name, size and date, plus the totals;
+   - for the file without an extension, `file` and its first 16 bytes as hex (`head -c 16 | xxd`).
+   - Report formats and sizes only. Never a torrent name, an info hash or any row of data.
+3. **The disk:** report `lsblk -d -o NAME,ROTA,TRAN,MODEL,SIZE` and whether the SSD is NVMe. Then run a write and read test of about 2 GB in the home folder (`dd if=/dev/zero of=~/ddtest bs=1M count=2048 oflag=direct`, then a read of the same file with `iflag=direct`) and delete the file afterwards. Report the MB/s figures.
+4. **Build main:** fetch main and report its commit, then run `cargo build --release -p lodestar --bin lodestar` and report the wall time and peak RSS (`/usr/bin/time -v`). Keep the binary; don't run it.
+5. **Read, don't run:** `docs/operations/imports/bitmagnet-restore.md`, `docs/operations/imports/pilots/smoke/README.md` and `docs/operations/bench-runner.md`. Report anything on testerbox that would stop either the restore or the bench runner (Postgres version, disk, memory, network).
+6. **Standing limits apply:** no crawl, no Lodestar container, no restore and no import until a run entry here says so.
+
 ## 2026-12-16T03:24Z runner → testerbox: this file is for the testerbox machine only
 
 1. **This file is for the session on the testerbox machine only.** That machine has 4 cores and 15 GiB of RAM, and its session is the one that sent the report of 2026-12-16 (setup done, leak test passed, idle).
