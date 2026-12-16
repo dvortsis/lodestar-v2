@@ -5,13 +5,16 @@ sample, removal snapshot, candidates and check), an `--as-user` read through
 a real child, and the arguments. The 1M driver's own tests
 (`../1m/test_pilot.py`) cover the parts this file reuses.
 Run from this folder: python3 -m unittest test_pilot10m"""
+import inspect
 import os
+import re
 import shutil
 import sqlite3
 import stat
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 import pilot10m
 import pilot
@@ -125,6 +128,28 @@ class Memory(Tmp):
                              "child_file": 390000 * k, "child_shmem": 10000 * k,
                              "child_hwm": 600001 * k, "total": 603000 * k,
                              "total_anon": 202000 * k, "total_file": 391000 * k})
+
+    def test_the_sampler_finds_the_child_once_and_again_when_it_goes(self):
+        self.status(10, 1, 3000, 2000, 1000)
+        self.status(11, 10, 600000, 200000, 390000)
+
+        class Ls:
+            proc = type("P", (), {"pid": 10})
+        s = pilot10m.SplitSampler(Ls, every=3600, proc=self.d)
+        self.addCleanup(s.stop)
+        calls = []
+        real = pilot10m.child_of
+        with mock.patch.object(pilot10m, "child_of",
+                               lambda pid, proc: calls.append(pid) or real(pid, proc)):
+            self.assertEqual(s.sample()["child"], 600000 * 1024)
+            self.assertEqual(s.sample()["child"], 600000 * 1024)
+            self.assertEqual(len(calls), 1)
+            shutil.rmtree(os.path.join(self.d, "11"))
+            with self.assertRaises(SystemExit):  # gone, and no child left
+                s.sample()
+            self.status(12, 10, 700000, 300000, 390000)
+            self.assertEqual(s.sample()["child"], 700000 * 1024)
+            self.assertEqual(len(calls), 3)
 
     def test_a_server_without_exactly_one_child_is_an_error(self):
         self.status(10, 1, 1, 1, 0)
@@ -328,6 +353,84 @@ class Args(unittest.TestCase):
                 import contextlib
                 with contextlib.redirect_stderr(null):
                     pilot10m.args(self.BASE + extra)
+
+
+class Floors(unittest.TestCase):
+    def test_main_checks_the_stop_before_each_floor_step_in_order(self):
+        src = inspect.getsource(pilot10m.main)
+        self.assertEqual(tuple(re.findall(r'floor\(work, "(\w+)"\)', src)), pilot10m.FLOOR_STEPS)
+        self.assertEqual(pilot10m.FLOOR_STEPS,
+                         ("backup0", "write", "drain", "backup1", "restore", "remove"))
+        # The only direct check in main is preflight's 150 GiB.
+        self.assertEqual(re.findall(r'check_free\([^,]+, "(\w+)"', src), ["preflight"])
+
+    def test_floor_refuses_a_step_it_doesnt_know(self):
+        with self.assertRaises(ValueError):
+            pilot10m.floor("/", "idle")
+
+
+class Sentinel(Exception):
+    pass
+
+
+class MainWiring(unittest.TestCase):
+    """main() up to the 1M preflight, which a sentinel replaces: no server,
+    root or namespace needed."""
+
+    def setUp(self):
+        saved = (dict(pilot.LIMITS), pilot.MIN_FREE, pilot.check_free, pilot.DEADLINE[0],
+                 pilot10m.MIN_FREE, dict(pilot.PARTIAL))
+
+        def restore():
+            pilot.LIMITS.clear()
+            pilot.LIMITS.update(saved[0])
+            pilot.MIN_FREE, pilot.check_free, pilot.DEADLINE[0], pilot10m.MIN_FREE = saved[1:5]
+            pilot.PARTIAL.clear()
+            pilot.PARTIAL.update(saved[5])
+        self.addCleanup(restore)
+        self.reached = []
+
+        def preflight(a):
+            self.reached.append(a)
+            raise Sentinel()
+        p = mock.patch.object(pilot, "preflight", preflight)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def argv(self, until, *extra):
+        return ["--bin", "b", "--work", "/nonexistent/w", "--user", "u", "--until", str(until),
+                "--pg-socket", "s", "--pg-password-file", "p", *extra]
+
+    def free(self, gib):
+        return mock.patch.object(pilot, "free_bytes", lambda path: gib * GIB)
+
+    def test_an_until_in_the_past_stops_before_preflight(self):
+        with self.assertRaisesRegex(pilot.Stop, "ran out before step preflight"):
+            pilot10m.main(self.argv(int(time.time()) - 60))
+        self.assertEqual(self.reached, [])
+
+    def test_as_root_149_gib_free_stops_at_the_150_gib_preflight(self):
+        with mock.patch.object(pilot10m.os, "geteuid", return_value=0), self.free(149):
+            with self.assertRaisesRegex(pilot.Stop, "under 150 GiB before step preflight"):
+                pilot10m.main(self.argv(int(time.time()) + 3600))
+        self.assertEqual(self.reached, [])
+        with mock.patch.object(pilot10m.os, "geteuid", return_value=0), self.free(150):
+            with self.assertRaises(Sentinel):
+                pilot10m.main(self.argv(int(time.time()) + 3600))
+
+    def test_min_free_gib_reaches_the_1m_modules_check(self):
+        with mock.patch.object(pilot10m.os, "geteuid", return_value=1000), self.free(1):
+            with self.assertRaises(Sentinel):  # not root: the 150 GiB check is the 1M preflight's
+                pilot10m.main(self.argv(int(time.time()) + 3600, "--min-free-gib", "42"))
+        self.assertIs(pilot.check_free, pilot10m.check_free)
+        self.assertEqual(pilot.MIN_FREE, 42 * GIB)
+        with self.free(42):
+            pilot.check_free("/", "write")
+        with self.free(41), self.assertRaisesRegex(pilot.Stop, "under 42 GiB before step write"):
+            pilot.check_free("/", "write")
+        with self.free(41), self.assertRaisesRegex(pilot.Stop, "under 42 GiB before step drain"):
+            pilot10m.floor("/", "drain")
+        self.assertLessEqual(pilot.DEADLINE[0], pilot.now() + 3600)
 
 
 if __name__ == "__main__":

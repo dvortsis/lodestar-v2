@@ -33,9 +33,9 @@ These are testerbox's standing limits, as at 1M (`../1m/README.md`, "Rules for t
 
 ## Time limits
 
-**The whole run, from step 1 to the end of step 6: 10 hours hard. Expect about 3 hours.**
+**The whole run, from the end of step 1 (when the clock starts) to the end of step 6: 10 hours hard. Expect about 3 hours.**
 - **Why 10 h:** the 1M run's arm took 780 s (13 min), and its slowest phases were the write (185 s), the drain (174 s), the restore (173 s) and the removal (75 s). Ten times that is 2.2 h, and about 3 h with the checker and the 10-minute idle wait. 10 h is about three times the projection, as 1M's 8 h was over its 2 to 3 h. It's shorter than 12 h so a run that goes wrong frees the bench loop sooner.
-- **Steps 1 to 3 and 5 are watched** by the operator against the table. **The driver's steps are enforced:** step 1 writes the end of the 10 h, less 30 minutes for steps 5 and 6, to `report/until`. The driver takes it as `--until`, which cuts every step's limit to what's left. On any limit the driver prints `STOP: …` in its JSON (`stopped`) and exits non-zero.
+- **Steps 1 to 3 and 5 are watched** by the operator against the table. **The driver's steps are enforced:** step 1 writes the end of the 10 h, less 30 minutes for steps 5 and 6, to `$R/until`. The driver takes it as `--until`, which cuts every step's limit to what's left. On any limit the driver prints `STOP: …` in its JSON (`stopped`) and exits non-zero.
 
 | Step | Limit | Expected (1M's figure × 10) |
 |---|---|---|
@@ -64,7 +64,7 @@ These are testerbox's standing limits, as at 1M (`../1m/README.md`, "Rules for t
 | The data folder after the drain (896.6 MB at 1M) | 9.0 GB |
 | The backup after import (373.6 MB) | 3.7 GB |
 | The restore copy, reindexed (as the data folder) | 9.0 GB |
-| Transients: index merges (about the torrent index, 4.9 GB), the write-ahead log while 10M rows are removed (up to the SQLite file, 3.8 GB), the removal snapshot (about 0.4 GB) | about 9 GB |
+| Transients: index merges (the torrent and file indexes together, 4.9 GB; the torrent index alone is 4.1 GB), the write-ahead log while 10M rows are removed (up to the SQLite file, 3.8 GB), the removal snapshot (about 0.4 GB) | about 9 GB |
 | **Peak, rounded up** | **about 40 GB** |
 
 - **150 GiB is about 3.5 times the peak,** room for a size that grows faster than linearly. testerbox has about 750 GiB free.
@@ -88,16 +88,16 @@ Any of these ends the run:
 Everything below runs in a root shell (`sudo -i`) at testerbox's console. Nothing in this step is heavy.
 
 1. **Set the variables.**
-   - `BASE` is the 1M run's folder, which holds `bin/lodestar` and `report/` (the 1M sheet's step 7 kept them).
+   - `BASE` is the 1M run's folder, which holds `bin/lodestar` and `report/` (the 1M sheet's step 7 kept them). This run adds `report10m/`, `src10m/` and `work/` to it, and `bin/lodestar10m` only if step 3 rebuilds.
    - `REPO` is testerbox's clone. The sheet never changes its checkout: the driver runs from a separate worktree (step 3).
    - `R` is this run's report folder.
 
    ```sh
    BASE=<the 1M run's folder>
    REPO=<the repository clone>
-   R="$BASE/report10m"
+   R="${BASE:?}/report10m"
    mkdir -m 0755 "$R"                                            # new: an existing folder is a stop
-   ls -l "$BASE/bin/lodestar" "$BASE/report/binary-sha256" "$BASE/report/sha"   # all three exist
+   ls -l "$BASE/bin/lodestar" "$BASE/report/binary-sha256" "$BASE/report/sha"   # all three exist; if not, step 3 rebuilds
    test ! -e "$BASE/work" && echo "no work folder"               # no work folder
    df -BG --output=avail "$BASE" | tail -1                       # at least 150G
    nproc; grep -m1 'model name' /proc/cpuinfo; grep MemTotal /proc/meminfo
@@ -105,7 +105,8 @@ Everything below runs in a root shell (`sudo -i`) at testerbox's console. Nothin
    pgrep -x lodestar || echo none                                     # none
    ```
 
-   - **Stop if** the binary or its recorded hash is missing (go to step 3's rebuild instead, and say so), `work` exists, or less than 150 GiB is free. The driver checks the free space again.
+   - **Stop if** `report10m` or `work` exists, or less than 150 GiB is free. The driver checks the free space again.
+   - **A missing binary, hash or commit record isn't a stop:** step 3 then rebuilds, and the report says why.
 
 2. **Check Lodestar's user,** kept from 1M:
 
@@ -174,34 +175,79 @@ docker exec -u postgres bitmagnet-restore psql -X -At -d bitmagnet \
 
 **This stage reuses the binary the 1M run built** (`$BASE/bin/lodestar`, from main `c0e13a60`), rather than building main again (runner, step 0).
 - **Why:** since `c0e13a60`, main has changed only four files under `crates/`, all worker mode (#1506), which neither an offline import nor a server with no workers runs. The same binary makes 1M → 10M a series that differs only in scale, and it saves the build's 11 minutes while the bench loop waits.
-- **Two checks guard it.** If either fails, rebuild instead (below), and the report says which check failed.
+- **Three checks guard it.** If any fails, step 3b rebuilds from main instead, and the report says which check failed:
+  - **base:** the 1M run's recorded commit (`$BASE/report/sha`) exists and is `c0e13a60`;
+  - **binary:** the binary's SHA-256 equals the one the 1M run recorded;
+  - **paths:** `git diff` from that commit to this sheet's, over `crates`, `Cargo.lock`, `Cargo.toml` and `packaging/docker`, lists only #1506's four worker-mode files.
+- **Whichever binary step 3 settles on,** its path goes to `$R/binary-path`, and step 4 runs that one. A rebuild never overwrites the 1M binary or its records, which are kept for G-import-50M.
 
-The driver runs from a new worktree of main, at a recorded commit:
+**3a. The worktree and the checks.** The driver runs from a new worktree of main, at a recorded commit. `git fetch` is the only command in this stage that uses the network, apart from a rebuild's.
 
 ```sh
-C0=$(cat "$BASE/report/sha"); case "$C0" in c0e13a60*) echo "base: ok";; *) echo "base: DIFFERENT";; esac   # base: ok
 git -C "$REPO" fetch origin main
 git -C "$REPO" worktree add --detach "$BASE/src10m" origin/main
 SHA=$(git -C "$BASE/src10m" rev-parse HEAD); echo "$SHA" > "$R/sha"
-# Check 1: the binary is the one the 1M run built and recorded.
-sha256sum "$BASE/bin/lodestar" | cut -c1-64 > "$R/binary-sha256"
-cmp "$R/binary-sha256" "$BASE/report/binary-sha256" && echo "binary: same"   # binary: same
-# Check 2: nothing under crates/, Cargo.lock or the image has changed since, but #1506's files.
-git -C "$BASE/src10m" diff --name-only "$C0" "$SHA" -- crates Cargo.lock Cargo.toml packaging/docker \
-  > "$R/changed-paths" && echo "diff: ok"                                     # diff: ok
-grep -vxF -e crates/cluster/src/client.rs -e crates/cluster/src/lib.rs \
-    -e crates/lodestar/src/worker/runtime.rs -e crates/pipeline/src/worker.rs "$R/changed-paths" \
-  || echo "paths: unchanged"                                                  # paths: unchanged
-"$BASE/bin/lodestar" --version                                                # lodestar 0.5.0
-echo "reused c0e13a60" > "$R/binary-commit"
+REUSE=yes
+C0=$(cat "$BASE/report/sha" 2>/dev/null)
+case "$C0" in c0e13a60?*) echo "base: ok";; *) echo "base: DIFFERENT"; REUSE="no: base";; esac
+if [ "$REUSE" = yes ]; then
+  sha256sum "$BASE/bin/lodestar" | cut -c1-64 > "$R/binary-sha256"
+  cmp -s "$R/binary-sha256" "$BASE/report/binary-sha256" && echo "binary: same" \
+    || { echo "binary: DIFFERENT"; REUSE="no: binary"; }
+fi
+if [ "$REUSE" = yes ]; then
+  if ! git -C "$BASE/src10m" diff --name-only "$C0" "$SHA" -- crates Cargo.lock Cargo.toml packaging/docker \
+      > "$R/changed-paths"; then
+    echo "paths: diff FAILED"; REUSE="no: paths"
+  elif grep -vxF -e crates/cluster/src/client.rs -e crates/cluster/src/lib.rs \
+      -e crates/lodestar/src/worker/runtime.rs -e crates/pipeline/src/worker.rs "$R/changed-paths"; then
+    echo "paths: CHANGED"; REUSE="no: paths"
+  else
+    echo "paths: unchanged"
+  fi
+fi
+echo "reuse: $REUSE"                                                          # reuse: yes
+```
+
+- **Expected:** `base: ok`, `binary: same`, `paths: unchanged`, then `reuse: yes`.
+- **`reuse: no: <check>`** names the check that failed (`base` also covers a missing or empty record). Go to 3b's rebuild.
+
+**3b, when `reuse: yes`: record the 1M binary.**
+
+```sh
+echo "$BASE/bin/lodestar" > "$R/binary-path"
+echo "reused $C0" > "$R/binary-commit"
+git -C "$BASE/src10m" show "$C0:crates/search/src/schema.rs" \
+  | grep -E 'pub const (SCHEMA|TOKENIZER)_VERSION' > "$R/index-version"
+```
+
+**3b, when `reuse: no: …`: rebuild from main,** as the 1M sheet's step 3 built it, into this run's own files. **Stop if** the build fails or takes more than 60 minutes.
+
+```sh
+TAG="lodestar-pilot:$(echo "$SHA" | cut -c1-8)"
+date -u +%FT%TZ > "$R/build-start"
+docker build -f "$BASE/src10m/packaging/docker/Dockerfile" --build-arg REVISION="$SHA" -t "$TAG" "$BASE/src10m"
+date -u +%FT%TZ > "$R/build-end"
+docker image inspect -f '{{.Id}}' "$TAG" > "$R/image-id"
+cid=$(docker create "$TAG") && docker cp "$cid:/lodestar" "$BASE/bin/lodestar10m" && docker rm "$cid"
+chown root:root "$BASE/bin/lodestar10m" && chmod 0755 "$BASE/bin/lodestar10m"
+sha256sum "$BASE/bin/lodestar10m" | cut -c1-64 > "$R/binary-sha256"   # replaces any check's copy
+echo "$BASE/bin/lodestar10m" > "$R/binary-path"
+echo "rebuilt $SHA ($REUSE)" > "$R/binary-commit"
+grep -E 'pub const (SCHEMA|TOKENIZER)_VERSION' "$BASE/src10m/crates/search/src/schema.rs" > "$R/index-version"
+```
+
+**3c. Either way: the version, the index and the tests.**
+
+```sh
+"$(cat "$R/binary-path")" --version                  # lodestar 0.5.0, if reused
+cat "$R/binary-commit" "$R/index-version"            # reused c0e13a60…; SCHEMA_VERSION … 8; TOKENIZER_VERSION … 2
 cd "$BASE/src10m/docs/operations/imports/pilots/10m" && python3 -m unittest test_pilot10m 2>&1 | tail -3
 cd ../1m && python3 -m unittest test_pilot 2>&1 | tail -3
 ```
 
-- **Expected:** `base: ok` (the 1M run's recorded commit is `c0e13a60`), `binary: same`, `diff: ok`, `paths: unchanged` with no file listed above it, the version, and both test runs ending `OK`. CI doesn't run these tests, so this is where they run before the driver does.
-- `git fetch` needs the network. It's the only step that uses it.
-
-**If either check fails, rebuild from main** exactly as the 1M sheet's step 3 does, with `$BASE/src10m` as the worktree, the image tagged from `$SHA`, the binary copied to `$BASE/bin/lodestar10m`, and the report files in `$R`. Use `--bin "$BASE/bin/lodestar10m"` in step 4, and write `rebuilt <SHA>: <which check failed>` to `$R/binary-commit`. **Stop if** the build fails or takes more than 60 minutes.
+- **Expected:** a version, the commit and index version recorded, and both test runs ending `OK`. CI doesn't run these tests, so this is where they run before the driver does.
+- **The index version is the search index the binary builds:** schema 8, tokenizer 2 (`v8-t2`) at `c0e13a60`. A rebuild may move it; the report gives whichever was recorded.
 
 ## Step 4: Bitmagnet input B at 10M
 
@@ -213,7 +259,7 @@ SOCK=$(docker volume inspect -f '{{.Mountpoint}}' bitmagnet-socket)
 SEC=$(docker volume inspect -f '{{.Mountpoint}}' bitmagnet-secrets)
 date -u +%FT%TZ > "$R/run-start"
 unshare --net --mount --propagation private \
-  python3 -I pilot10m.py --bin "$BASE/bin/lodestar" --work "$BASE/work" --user lodestar-pilot \
+  python3 -I pilot10m.py --bin "$(cat "$R/binary-path")" --work "$BASE/work" --user lodestar-pilot \
     --until "$(cat "$R/until")" --pg-socket "$SOCK" --pg-password-file "$SEC/reader_pw" \
   > "$R/run.json" 2> "$R/run.err"
 echo "exit $?"; date -u +%FT%TZ > "$R/run-end"
@@ -289,7 +335,14 @@ python3 -I -c 'import json,sys; s=lambda p: json.dumps(json.load(open(p)).get("s
 
 ## Step 6: clean up and resume the bench loop
 
-Run this at the end, and after any stop.
+Run this at the end, and after any stop. **First, the driver must have exited:**
+
+```sh
+cd /                                                  # out of the worktree before it's removed
+pgrep -f pilot10m.py || echo none                     # none
+```
+
+**A pid means the driver still runs** (a stop at the console, say). Stop it with `pkill -INT -f pilot10m.py`, which makes it clean up and print its partial JSON, wait up to a minute, and check again; if it still runs, `pkill -KILL -f pilot10m.py`. Don't go on until the check prints `none`. Then:
 
 ```sh
 pkill -KILL -u lodestar-pilot || true                # the driver kills its own; this is the backstop
@@ -329,7 +382,8 @@ journalctl -u lodestar-bench-loop --since -10min | grep -c "starting a runner"  
 G-import-10M report, testerbox
 Started / paused / resumed (UTC):     …Z / …Z / …Z
 Run (UTC):                            …Z to …Z
-Sheet commit / binary:                <40 hex> / reused c0e13a60 | rebuilt <sha>: <which check failed>
+Sheet commit / binary:                <40 hex> / reused c0e13a60 | rebuilt <sha> (no: <check>)
+Search index:                         schema <n>, tokenizer <n>
 Binary sha256 / same as 1M:           <64 hex> / yes|no
 Machine:                              <nproc> cores, <CPU model>, <RAM GiB>; SATA SSD (436 MB/s write, 540 MB/s read); Ubuntu 26.04, Docker CE
 Checker before / after:               pass / pass; torrents <n> / <n>; torrent_files <n> / <n>; samples same|CHANGED
@@ -345,12 +399,15 @@ Run:                                  exit <n>; withheld <n>; stopped: <none|the
   end to end:                         <s>, <n>/s (line 2,000/s)
   no file list (no_info):             <n> of <read> (<pct> %)
   all in / torrent index:             <B>/torrent (≈ 2,300) / <B> (≤ 560)
-  RSS idle at 10 min (child, anon, file): <MB>, <MB>, <MB> (line 1 GB)
+  RSS idle at 1 / 3 min (child):      <MB> / <MB>
+  RSS idle at 10 min (child, anon, file, shmem): <MB>, <MB>, <MB>, <MB> (line 1 GB)
   RSS peak drain / load 4 clients (total): <MB> / <MB>
   p95 1 / 4 clients, keyword:         <ms> / <ms> (< 30 ms)
   p95 1 / 4 clients, field / browse:  <ms> / <ms> (< 50 ms)
   p95 1 / 4 clients, file clause:     <ms> / <ms> (< 150 ms)
+  query seeds / names read:           names 20261217, queries 20261216 / <n>
   removal check:                      as expected | <which key differs>
+  not shown before (job 1 / shared / new): <n> / <n> / <n>
 Input #2:                             out of scope at 10M
 Stops or findings:                    <none | what, in counts and times only>
 ```
@@ -395,7 +452,7 @@ The driver was run end to end in a cloud sandbox, on main `e315499d` with this s
 - **The idle points came at 60, 180 and 600 s,** each with the split.
 - **The names sample read 20,000 names,** and the query load ran at 1 and 4 clients with the split sampled.
 - **The removal check passed** at both levels: none of job 1's own records left in the store and 0 of 50 found by search, none of job 2's missing and 50 of 50 found, with `not_shown_before` 30, 19 and 22.
-- **After the self-review's fixes** (the restore's single limit, the idle wait's deadline, the snapshot's one read transaction), a second run with `--idle-at 40,41,42` exited 0 with `withheld` 0 and the same removal result.
+- **After the self-review's fixes** (the restore's single limit, the idle wait's deadline, the snapshot's one read transaction), and again after the runner's review (the sampler's cached child pid), runs with `--idle-at 40,41,42` exited 0 with `withheld` 0 and the same removal result. Step 3's checks were run against this clone too: `reuse: yes` with the recorded commit and binary, and `reuse: no: binary` and `reuse: no: base` with a changed binary and a missing record.
 - **The file-list mix read 0 %:** the synthetic source has a file list for every torrent, unlike input B.
 
 The sandbox's numbers aren't reported, because its disk and data aren't testerbox's.
@@ -405,7 +462,9 @@ The sandbox's numbers aren't reported, because its disk and data aren't testerbo
 - **`pilot10m.py`:** the driver. It imports `../1m/pilot.py` (and through it `../smoke/smoke.py`) and `../1m/overlap.py`, and reuses their safety and measuring parts unchanged. It sets the 10M limits and floors on the 1M module, and adds its own step sequence, the RSS split, the idle points, the names sample, the removal snapshot and its checks, and the file-list mix. Its `--as-user` reads run through this file.
 - **`test_pilot10m.py`:** the tests. They cover:
   - the 10M limits and floors as the 1M functions see them, and `--until` still capping each step;
-  - the RSS split from `/proc` and its sampler;
+  - `main()`'s wiring up to the 1M preflight: `--until` already past, the 150 GiB preflight as root, and `--min-free-gib` reaching the 1M module's check;
+  - the steps the 75 GiB stop is checked before (`FLOOR_STEPS`), in `main`'s order;
+  - the RSS split from `/proc`, and its sampler finding the server's child once and again when it goes;
   - the idle points' timing, and the run's deadline stopping the wait;
   - the file-list mix;
   - the reads the pilot user runs: the names sample, the job sample, the removal snapshot (mode 600, refusing an existing file or a link), the candidates and the check by join;

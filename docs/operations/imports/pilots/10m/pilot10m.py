@@ -70,6 +70,9 @@ QUERY_SEED = 20261216  # the 1M run's query seed
 SHARED_SEED = 11  # the 1M run's seed for the 500 shared hashes
 CANDIDATES = 5000  # each removal group's candidates for the search sample
 FILES_PARTIAL = 1 << 7  # flags::FILES_PARTIAL
+# The steps the 75 GiB stop is checked before, in `main`'s order (README
+# "Disk"); preflight checks 150 GiB first.
+FLOOR_STEPS = ("backup0", "write", "drain", "backup1", "restore", "remove")
 
 
 def check_free(path, step, minimum=None):
@@ -80,6 +83,13 @@ def check_free(path, step, minimum=None):
     if free < need:
         raise Stop("STOP: free space under %d GiB before step %s" % (need // GIB, step))
     return free
+
+
+def floor(work, step):
+    """The in-run stop at one of FLOOR_STEPS."""
+    if step not in FLOOR_STEPS:
+        raise ValueError("not a floor step: %s" % step)
+    return check_free(work, step)
 
 
 def configure():
@@ -132,6 +142,15 @@ def split(sup, ch):
             "total_file": sup["RssFile"] + ch["RssFile"]}
 
 
+def parent_of(pid, proc="/proc"):
+    """A process's parent pid, or None once it has gone."""
+    try:
+        with open(os.path.join(proc, str(pid), "stat")) as f:
+            return int(f.read().rsplit(")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def rss_split(ls, proc="/proc"):
     pid = ls.proc.pid
     return split(proc_status(pid, proc), proc_status(child_of(pid, proc), proc))
@@ -144,8 +163,9 @@ class SplitSampler:
     times. Same interface as the 1M driver's Sampler, so `pilot.drain`
     takes it."""
 
-    def __init__(self, ls, read=rss_split, every=0.25):
-        self.ls, self.read, self.every = ls, read, every
+    def __init__(self, ls, read=None, every=0.25, proc="/proc"):
+        self.ls, self.every, self.proc, self.child = ls, every, proc, None
+        self.read = read or (lambda ls: self.sample())
         self.peak, self.at_peak = {}, {}
         self.done, self.lock = threading.Event(), threading.Lock()
         self.t = threading.Thread(target=self.run, daemon=True)
@@ -158,11 +178,24 @@ class SplitSampler:
             if s["total"] >= self.at_peak.get("total", -1):
                 self.at_peak = dict(s)
 
+    def sample(self):
+        """rss_split, with the child's pid found once and kept while it is
+        still the server's child, rather than a scan of /proc every 0.25 s
+        through the latency phases."""
+        pid = self.ls.proc.pid
+        try:
+            if self.child is None or parent_of(self.child, self.proc) != pid:
+                self.child = child_of(pid, self.proc)
+            return split(proc_status(pid, self.proc), proc_status(self.child, self.proc))
+        except (OSError, SystemExit, ValueError, IndexError):
+            self.child = None
+            raise
+
     def run(self):
         while not self.done.wait(self.every):
             try:
                 s = self.read(self.ls)
-            except (SystemExit, OSError, AttributeError, TypeError, ValueError):
+            except (SystemExit, OSError, AttributeError, TypeError, ValueError, IndexError):
                 continue  # the child isn't up yet, or is going
             self.add(s)
 
@@ -461,21 +494,21 @@ def main(argv=None):
 
     # backup0
     pilot.check_deadline("backup0")
-    check_free(work, "backup0")
+    floor(work, "backup0")
     b0 = os.path.join(run, "backup0")
     _, dt = ls.cli("backup", "--to", b0, limit=pilot.LIMITS["backup"])
     R["backup_pre"] = {"s": round(dt, 3), "bytes": ls.as_user("du", b0)}
 
     # write: two legs around one SIGINT
     pilot.check_deadline("write")
-    check_free(work, "write")
+    floor(work, "write")
     R["import"] = imp = pilot.write_legs(ls, src, a.limit, a.pause_at)
     pilot.forget_password()
     R["after_import_offline"] = ls.as_user("sizes", data)["data"]
 
     # drain, sampled through to 40 s past searchable
     pilot.check_deadline("drain")
-    check_free(work, "drain")
+    floor(work, "drain")
     st = ls.start()
     ls.login()
     sampler = SplitSampler(ls)
@@ -539,14 +572,14 @@ def main(argv=None):
 
     # backup1 + restore (the copy as the pilot user, links refused)
     pilot.check_deadline("backup1")
-    check_free(work, "backup1")
+    floor(work, "backup1")
     b1 = os.path.join(run, "backup1")
     _, dt = ls.cli("backup", "--to", b1, limit=pilot.LIMITS["backup"])
     R["backup_post"] = {"s": round(dt, 3), "bytes": ls.as_user("du", b1)}
     rdata = os.path.join(run, "restore")
     os.mkdir(os.path.join(logs, "restore"), 0o700)
     rl = Pilot10(a.bin, rdata, os.path.join(logs, "restore"), uid, gid, run)
-    check_free(work, "restore")
+    floor(work, "restore")
     t = now()
     # One limit for the whole restore: copy, reindex and drain share it.
     left = lambda: max(1, t + pilot.LIMITS["restore"] - now())  # noqa: E731
@@ -564,7 +597,7 @@ def main(argv=None):
 
     # remove: cancel job 1, job 2 overlaps 500 of its hashes, remove job 1
     pilot.check_deadline("remove")
-    check_free(work, "remove")
+    floor(work, "remove")
     ls.cli("import", "cancel", "1")
     shared = ls.as_user("job_sample", db, 1, 500, SHARED_SEED)
     if len(shared) != 500:
