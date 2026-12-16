@@ -1085,7 +1085,7 @@
             }
           },
           "409": {
-            "description": "`confirmation_mismatch`, `no_target`, `no_temporary_password`, `handover_later`, `installed`, `busy`, `sign_in_refused`, `target_changed`, or the companion's own refusal code.",
+            "description": "`confirmation_mismatch`, `no_target`, `no_temporary_password`, `handover_later`, `installed`, `busy`, `sign_in_refused`, `target_changed`, `listener_untrusted` (with `listener`), `listener_unverified`, `loopback_name` (a name for this computer: enter it as `localhost`), or the companion's own refusal code.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2022,6 +2022,23 @@
             }
           }
         ],
+        "requestBody": {
+          "description": "Optional: `listener_id` approves the listener a `listener_untrusted` refusal named.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CompanionPlanRequest"
+                  }
+                ]
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "",
@@ -2054,7 +2071,7 @@
             }
           },
           "409": {
-            "description": "`no_target`, `no_temporary_password`, `handover_later`, `installed`, `busy`, `sign_in_refused` (three refused sign-ins in a row), `target_changed`, or the companion's own refusal code.",
+            "description": "`no_target`, `no_temporary_password`, `handover_later`, `installed`, `busy`, `sign_in_refused` (three refused sign-ins in a row), `target_changed`, `listener_untrusted` (with `listener`, the one to approve, when there's exactly one), `listener_unverified`, `loopback_name` (a name for this computer: enter it as `localhost`), or the companion's own refusal code.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2065,6 +2082,16 @@
           },
           "415": {
             "description": "`unsupported_media_type`: not JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`bad_body`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14146,6 +14173,52 @@
           }
         }
       },
+      "CompanionListener": {
+        "type": "object",
+        "description": "Who listens on the loopback port a companion you run yourself is\nreached at, as a `listener_untrusted` refusal names it.",
+        "required": [
+          "port",
+          "kind",
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "What to send back as `listener_id` to approve it: the account's id\n(a Unix user id or a Windows SID), or for a program\n`<pid>:<created>:<session>:<path>`."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`account`: the account it runs under. `program`: one run of a\nprogram, named where the account can't be read (Windows only).",
+            "example": "account"
+          },
+          "name": {
+            "type": "string",
+            "description": "The account's name, where the system has one; for a program, its\npath."
+          },
+          "pid": {
+            "type": "integer",
+            "format": "int32",
+            "description": "A program's process id.",
+            "minimum": 0
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "session": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The Windows session a program's process runs in.",
+            "minimum": 0
+          },
+          "started": {
+            "type": "string",
+            "description": "When a program's process started, RFC 3339 UTC.",
+            "example": "2026-12-16T09:45:38Z"
+          }
+        }
+      },
       "CompanionLogs": {
         "type": "object",
         "description": "A companion's recent output, redacted again on the way out.",
@@ -14199,6 +14272,17 @@
             "description": "Setting names, such as `webui.password` or `downloads.save_path`."
           }
         }
+      },
+      "CompanionPlanRequest": {
+        "type": "object",
+        "description": "`POST /companions/{id}/plan`'s body, which may be left out.",
+        "properties": {
+          "listener_id": {
+            "type": "string",
+            "description": "The `id` of the listener a `listener_untrusted` refusal named, sent\nback to approve it for the companion's port. It's approved only\nwhile that same listener is the one there."
+          }
+        },
+        "additionalProperties": false
       },
       "CompanionSandbox": {
         "type": "object",
@@ -16119,6 +16203,10 @@
           },
           "error": {
             "$ref": "#/components/schemas/ErrorBody"
+          },
+          "listener": {
+            "$ref": "#/components/schemas/CompanionListener",
+            "description": "On a 409 `listener_untrusted` from a companion's guided steps: the\nlistener to approve."
           },
           "setup_required": {
             "type": "boolean",

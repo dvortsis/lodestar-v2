@@ -78,6 +78,50 @@ pub struct CompanionPlan {
     pub settings: Vec<String>,
 }
 
+/// `POST /companions/{id}/plan`'s body, which may be left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CompanionPlanRequest {
+    /// The `id` of the listener a `listener_untrusted` refusal named, sent
+    /// back to approve it for the companion's port. It's approved only
+    /// while that same listener is the one there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub listener_id: Option<String>,
+}
+
+/// Who listens on the loopback port a companion you run yourself is
+/// reached at, as a `listener_untrusted` refusal names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CompanionListener {
+    pub port: u16,
+    /// `account`: the account it runs under. `program`: one run of a
+    /// program, named where the account can't be read (Windows only).
+    #[schema(example = "account")]
+    pub kind: String,
+    /// What to send back as `listener_id` to approve it: the account's id
+    /// (a Unix user id or a Windows SID), or for a program
+    /// `<pid>:<created>:<session>:<path>`.
+    pub id: String,
+    /// The account's name, where the system has one; for a program, its
+    /// path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub name: Option<String>,
+    /// A program's process id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub pid: Option<u32>,
+    /// When a program's process started, RFC 3339 UTC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, example = "2026-12-16T09:45:38Z")]
+    pub started: Option<String>,
+    /// The Windows session a program's process runs in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub session: Option<u32>,
+}
+
 /// `POST /companions/{id}/confirm`: the plan's settings, echoed exactly.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]

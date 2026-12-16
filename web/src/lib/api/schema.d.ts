@@ -4377,6 +4377,46 @@ export interface components {
         CompanionList: {
             companions: components["schemas"]["Companion"][];
         };
+        /**
+         * @description Who listens on the loopback port a companion you run yourself is
+         *     reached at, as a `listener_untrusted` refusal names it.
+         */
+        CompanionListener: {
+            /**
+             * @description What to send back as `listener_id` to approve it: the account's id
+             *     (a Unix user id or a Windows SID), or for a program
+             *     `<pid>:<created>:<session>:<path>`.
+             */
+            id: string;
+            /**
+             * @description `account`: the account it runs under. `program`: one run of a
+             *     program, named where the account can't be read (Windows only).
+             * @example account
+             */
+            kind: string;
+            /**
+             * @description The account's name, where the system has one; for a program, its
+             *     path.
+             */
+            name?: string;
+            /**
+             * Format: int32
+             * @description A program's process id.
+             */
+            pid?: number;
+            /** Format: int32 */
+            port: number;
+            /**
+             * Format: int32
+             * @description The Windows session a program's process runs in.
+             */
+            session?: number;
+            /**
+             * @description When a program's process started, RFC 3339 UTC.
+             * @example 2026-12-16T09:45:38Z
+             */
+            started?: string;
+        };
         /** @description A companion's recent output, redacted again on the way out. */
         CompanionLogs: {
             id: string;
@@ -4399,6 +4439,15 @@ export interface components {
             id: string;
             /** @description Setting names, such as `webui.password` or `downloads.save_path`. */
             settings: string[];
+        };
+        /** @description `POST /companions/{id}/plan`'s body, which may be left out. */
+        CompanionPlanRequest: {
+            /**
+             * @description The `id` of the listener a `listener_untrusted` refusal named, sent
+             *     back to approve it for the companion's port. It's approved only
+             *     while that same listener is the one there.
+             */
+            listener_id?: string;
         };
         /**
          * @description The sandbox a companion runs in, or would run in, on this computer.
@@ -5399,6 +5448,11 @@ export interface components {
              */
             assessment?: components["schemas"]["Assessment"];
             error: components["schemas"]["ErrorBody"];
+            /**
+             * @description On a 409 `listener_untrusted` from a companion's guided steps: the
+             *     listener to approve.
+             */
+            listener?: components["schemas"]["CompanionListener"];
             /** @description On a 401: whether the instance still needs its first-run setup. */
             setup_required?: boolean;
         };
@@ -13056,7 +13110,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `confirmation_mismatch`, `no_target`, `no_temporary_password`, `handover_later`, `installed`, `busy`, `sign_in_refused`, `target_changed`, or the companion's own refusal code. */
+            /** @description `confirmation_mismatch`, `no_target`, `no_temporary_password`, `handover_later`, `installed`, `busy`, `sign_in_refused`, `target_changed`, `listener_untrusted` (with `listener`), `listener_unverified`, `loopback_name` (a name for this computer: enter it as `localhost`), or the companion's own refusal code. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -13753,7 +13807,12 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        /** @description Optional: `listener_id` approves the listener a `listener_untrusted` refusal named. */
+        requestBody?: {
+            content: {
+                "application/json": null | components["schemas"]["CompanionPlanRequest"];
+            };
+        };
         responses: {
             200: {
                 headers: {
@@ -13781,7 +13840,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `no_target`, `no_temporary_password`, `handover_later`, `installed`, `busy`, `sign_in_refused` (three refused sign-ins in a row), `target_changed`, or the companion's own refusal code. */
+            /** @description `no_target`, `no_temporary_password`, `handover_later`, `installed`, `busy`, `sign_in_refused` (three refused sign-ins in a row), `target_changed`, `listener_untrusted` (with `listener`, the one to approve, when there's exactly one), `listener_unverified`, `loopback_name` (a name for this computer: enter it as `localhost`), or the companion's own refusal code. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -13792,6 +13851,15 @@ export interface operations {
             };
             /** @description `unsupported_media_type`: not JSON. */
             415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `bad_body`. */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

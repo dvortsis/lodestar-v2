@@ -744,6 +744,19 @@ pub trait GuardedHttp: Send + Sync {
         &'a self,
         request: ProbeRequest<'a>,
     ) -> BoxFuture<'a, Result<ProbeResponse, AdapterError>>;
+
+    /// How a request that carries something to `target` would be received
+    /// by the listener there, where a check applies: the loopback port and
+    /// its [`Verdict`](crate::loopback::Verdict)
+    /// ([`CompanionHttp::listener_verdict`](crate::detect::CompanionHttp::listener_verdict)).
+    /// `None` by default: a client that checks nothing has nothing to say.
+    fn listener_verdict<'a>(
+        &'a self,
+        target: &'a Target,
+    ) -> BoxFuture<'a, Option<(u16, crate::loopback::Verdict)>> {
+        let _ = target;
+        Box::pin(async { None })
+    }
 }
 
 /// Why an adapter call failed. The variants carry the code's own words

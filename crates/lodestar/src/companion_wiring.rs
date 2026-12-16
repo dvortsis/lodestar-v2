@@ -314,6 +314,11 @@ pub async fn serve(
         failed("companion_http");
         return None;
     };
+    // The listeners you approved, read ahead of anything the guided
+    // steps or the watch send.
+    let approved = companions.approved.clone();
+    let (read, loaded) = (store.clone(), approved.clone());
+    let _ = tokio::task::spawn_blocking(move || load_approved(&read, catalogue, rt, &loaded)).await;
     let wired = match start(
         added_of(&stored),
         companions.snapshot.clone(),
@@ -336,6 +341,7 @@ pub async fn serve(
         http,
         sink,
         wired.added.clone(),
+        approved,
     ));
     Some((wired, guided))
 }
@@ -948,15 +954,18 @@ where
 // ─── CMP-5g-2: guided and detected companions ─────────────────────────
 
 use lodestar_api::companions::CompanionsError;
-use lodestar_api::companions_guided::{CompanionsGuidedApi, GuidedError};
+use lodestar_api::companions_guided::{
+    CompanionsGuidedApi, GuidedError, LISTENER_UNTRUSTED, LISTENER_UNVERIFIED,
+};
 use lodestar_api::dto::companions::Companion;
 use lodestar_api::dto::companions_guided::{
-    CompanionForgotten, CompanionTarget, DetectedCompanion, DetectedCompanions,
+    CompanionForgotten, CompanionListener, CompanionTarget, DetectedCompanion, DetectedCompanions,
 };
 use lodestar_companions::adapter::{AdapterError, Credentials, EnteredUrl};
 use lodestar_companions::credentials::{CredentialKey, Field};
 use lodestar_companions::detect::Runtime;
 use lodestar_companions::guided::{self, Origin as RecordOrigin, Provenance, Record, StoredTarget};
+use lodestar_companions::loopback::{self, Approved, Listener, Verdict};
 use lodestar_companions::{Catalogue, Entry};
 use lodestar_integrations::secret::SecretStore;
 
@@ -1030,6 +1039,47 @@ fn texts(store: &Mutex<Store>) -> Result<Vec<(String, String)>, ()> {
         .into_iter()
         .filter_map(|(k, v)| v.ok().map(|v| (k, v)))
         .collect())
+}
+
+/// The listener approved on `id`'s target port, from its row; `None` when
+/// there's none, or it doesn't read as one. Blocking.
+fn stored_listener(store: &Mutex<Store>, id: &CompanionId) -> Result<Option<(u16, Listener)>, ()> {
+    let key = guided::listener_key(id);
+    Ok(texts(store)?
+        .into_iter()
+        .find(|(k, _)| *k == key)
+        .and_then(|(_, v)| guided::StoredListener::from_row(&v))
+        .and_then(|l| l.listener()))
+}
+
+/// Sets into `approved` each account approval stored for a catalogue
+/// companion, when it's for the loopback port of that companion's stored
+/// target. An approval by program holds for one run, so none is read back.
+/// Blocking.
+fn load_approved(
+    store: &Mutex<Store>,
+    catalogue: &Catalogue,
+    runtime: Runtime,
+    approved: &Approved,
+) {
+    let Ok(rows) = texts(store) else {
+        return;
+    };
+    let row = |k: &str| rows.iter().find(|(x, _)| x == k).map(|(_, v)| v.as_str());
+    for e in catalogue.entries() {
+        let port = row(&guided::target_key(&e.id))
+            .and_then(StoredTarget::from_row)
+            .and_then(|t| t.target(e, runtime))
+            .and_then(|t| guided::loopback_port(&t));
+        let stored = row(&guided::listener_key(&e.id))
+            .and_then(guided::StoredListener::from_row)
+            .and_then(|l| l.listener());
+        if let (Some(port), Some((at, l @ Listener::Account(_)))) = (port, stored)
+            && at == port
+        {
+            approved.set(port, l);
+        }
+    }
 }
 
 /// The companions you added and confirmed, from their rows. A row that
@@ -1166,6 +1216,9 @@ pub struct Guided {
     /// Refused sign-ins in a row, across plans and confirmations; reset by
     /// one that signs in, or by forget.
     failures: Mutex<u32>,
+    /// The listener you approved on each loopback port, shared with the
+    /// companions' client (`lodestar_companions::loopback`).
+    approved: Arc<Approved>,
 }
 
 impl std::fmt::Debug for Guided {
@@ -1182,6 +1235,7 @@ impl Guided {
         http: Arc<dyn GuardedHttp>,
         sink: Arc<dyn ConfigSink>,
         added: channel::Sender<Vec<Added>>,
+        approved: Arc<Approved>,
     ) -> Guided {
         Guided {
             changing: service.changes(),
@@ -1198,7 +1252,118 @@ impl Guided {
             last_plan: Mutex::new(None),
             planned: Mutex::new(None),
             failures: Mutex::new(0),
+            approved,
         }
+    }
+
+    /// Checks who listens on `target`'s loopback port, with nothing yet
+    /// sent there (`lodestar_companions::loopback`): trusted, or nothing
+    /// there (the step then finds it unreachable), goes on. Another
+    /// account, or a program where its account can't be read, is refused
+    /// with the listener named, unless `echo` is that listener's id: then
+    /// it's approved for the port, stored, and the step goes on. A program
+    /// counts only at qBittorrent's place under Program Files, and its
+    /// approval holds for that run of it. Anything else that can't be told
+    /// is refused with nothing to approve.
+    async fn vet(
+        &self,
+        e: &'static Entry,
+        target: &Target,
+        echo: Option<&str>,
+    ) -> Result<(), GuidedError> {
+        let Some((port, verdict)) = self.http.listener_verdict(target).await else {
+            return Ok(());
+        };
+        let unverified = || GuidedError::Listener {
+            code: LISTENER_UNVERIFIED,
+            listener: None,
+        };
+        let listener = match verdict {
+            Verdict::Trusted | Verdict::Nobody => return Ok(()),
+            Verdict::Unverified => return Err(unverified()),
+            Verdict::Untrusted(None) => {
+                return Err(GuidedError::Listener {
+                    code: LISTENER_UNTRUSTED,
+                    listener: None,
+                });
+            }
+            Verdict::Untrusted(Some(l)) => l,
+        };
+        if let Listener::Program(p) = &listener {
+            let path = p.path.clone();
+            let installed = tokio::task::spawn_blocking(move || {
+                loopback::program_installed(
+                    &path,
+                    lodestar_companions::windows_qbittorrent::PROGRAM,
+                )
+            })
+            .await
+            .unwrap_or(false);
+            if !installed {
+                return Err(unverified());
+            }
+        }
+        if echo.is_some_and(|id| Listener::parse(listener.kind(), id).as_ref() == Some(&listener)) {
+            let key = guided::listener_key(&e.id);
+            let row = guided::StoredListener::of(port, &listener).to_row();
+            self.blocking(move |s| {
+                s.lock()
+                    .map_err(|_| ())?
+                    .set_settings_text(&[(&key, &row)])
+                    .map_err(|_| ())
+            })
+            .await?;
+            self.approved.set(port, listener);
+            return Ok(());
+        }
+        let name = match &listener {
+            Listener::Account(a) => {
+                let a = a.clone();
+                tokio::task::spawn_blocking(move || loopback::account_name(&a))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            Listener::Program(_) => listener.shown(),
+        };
+        Err(GuidedError::Listener {
+            code: LISTENER_UNTRUSTED,
+            listener: Some(Box::new({
+                let run = match &listener {
+                    Listener::Program(p) => Some(p),
+                    Listener::Account(_) => None,
+                };
+                CompanionListener {
+                    port,
+                    kind: listener.kind().to_owned(),
+                    id: listener.id(),
+                    name,
+                    pid: run.map(|p| p.pid),
+                    started: run.map(|p| p.started()),
+                    session: run.map(|p| p.session),
+                }
+            })),
+        })
+    }
+
+    /// Takes back the approval stored for `e`, in memory too.
+    async fn unapprove(&self, e: &'static Entry) -> Result<(), CompanionsError> {
+        let id = e.id.clone();
+        let key = guided::listener_key(&e.id);
+        let old = self
+            .blocking(move |s| {
+                let old = stored_listener(s, &id)?;
+                s.lock()
+                    .map_err(|_| ())?
+                    .update_settings_text(&[], &[key.as_str()])
+                    .map_err(|_| ())?;
+                Ok(old)
+            })
+            .await?;
+        if let Some((port, _)) = old {
+            self.approved.clear(port);
+        }
+        Ok(())
     }
 
     fn entry(&self, id: &str) -> Result<&'static Entry, CompanionsError> {
@@ -1586,6 +1751,8 @@ impl CompanionsGuidedApi for Guided {
                 .await
                 .map_err(|err| CompanionsError::Refused(adapter_code(err)))?
                 .ok_or(CompanionsError::Refused("not_detected"))?;
+            // A new address takes back the listener approved at the old one.
+            self.unapprove(e).await?;
             let key = guided::target_key(&e.id);
             let row = StoredTarget::of(&target).to_row();
             self.blocking(move |s| {
@@ -1653,6 +1820,7 @@ impl CompanionsGuidedApi for Guided {
     fn plan(
         &self,
         id: String,
+        listener_id: Option<String>,
     ) -> lodestar_api::ops::BoxFuture<'_, Result<Vec<String>, GuidedError>> {
         Box::pin(async move {
             // The lock first, then the check: an install that finished
@@ -1663,6 +1831,9 @@ impl CompanionsGuidedApi for Guided {
             let target = self.target(e).await?;
             let held = self.held(e).await?;
             self.sign_ins_left()?;
+            // Who listens is checked ahead of the plan's minute: a
+            // refusal here sends nothing, so it costs no sign-in.
+            self.vet(e, &target, listener_id.as_deref()).await?;
             {
                 let mut last = self
                     .last_plan
@@ -1726,6 +1897,9 @@ impl CompanionsGuidedApi for Guided {
             let target = self.target(e).await?;
             let held = self.held(e).await?;
             self.sign_ins_left()?;
+            // Checked again: nothing is approved here, so a listener that
+            // changed since the plan is refused until it's approved again.
+            self.vet(e, &target, None).await?;
             let echoes = |p: &lodestar_companions::adapter::ConfigPlan| {
                 p.changes()
                     .iter()
@@ -1843,6 +2017,7 @@ impl CompanionsGuidedApi for Guided {
             // A generated credential is, or may be, the password qBittorrent
             // uses now: the answer says so (#653's review, B1).
             let in_use = self.credential(e).await?.0 == Some(Provenance::Generated);
+            self.unapprove(e).await?;
             let mut keys = guided::row_keys(&e.id);
             keys.extend(
                 Field::ALL

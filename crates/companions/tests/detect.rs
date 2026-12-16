@@ -272,7 +272,9 @@ fn id(s: &str) -> CompanionId {
 }
 
 fn http() -> CompanionHttp {
-    CompanionHttp::new().unwrap()
+    CompanionHttp::new()
+        .unwrap()
+        .with_listening(lodestar_companions::loopback::listening_or_own)
 }
 
 /// What a fixture case should give.
@@ -988,7 +990,8 @@ async fn entered_requests_follow_the_local_only_rule() {
         ("odd.lan", "127.0.0.1".parse().unwrap()),
         ("odd.lan", "169.254.169.254".parse().unwrap()),
     ])))
-    .unwrap();
+    .unwrap()
+    .with_listening(lodestar_companions::loopback::listening_or_own);
     let send = |url: String| {
         let target = Target::Entered(EnteredUrl::parse(&url).unwrap());
         let http = &http;
@@ -1017,9 +1020,18 @@ async fn entered_requests_follow_the_local_only_rule() {
         send(format!("http://odd.lan:{port}")).await,
         Err(AdapterError::Blocked)
     );
-    // A local address gets it, also beside a public one.
-    assert_eq!(send(format!("http://near.lan:{port}")).await, Ok(200));
-    assert_eq!(send(format!("http://both.lan:{port}")).await, Ok(200));
+    // A name other than `localhost` carries nothing to a loopback address:
+    // alone, it's refused with the code that says to enter `localhost`;
+    // beside a public one, only that is left, which the rule refuses.
+    assert_eq!(
+        send(format!("http://near.lan:{port}")).await,
+        Err(AdapterError::Refused(detect::LOOPBACK_NAME))
+    );
+    assert!(send(format!("http://both.lan:{port}")).await.is_err());
+    assert!(live.paths().is_empty());
+    // `localhost` and the address itself get it.
+    assert_eq!(send(format!("http://localhost:{port}")).await, Ok(200));
+    assert_eq!(send(format!("http://127.0.0.1:{port}")).await, Ok(200));
     assert_eq!(live.paths().len(), 2);
 }
 
@@ -1517,7 +1529,9 @@ mod bound {
             ("localhost", IpAddr::V6(Ipv6Addr::LOCALHOST)),
             ("LocalHost.", IpAddr::V6(Ipv6Addr::LOCALHOST)),
         ]));
-        let client = CompanionHttp::with_resolver(resolver).unwrap();
+        let client = CompanionHttp::with_resolver(resolver)
+            .unwrap()
+            .with_listening(lodestar_companions::loopback::listening_or_own);
         for host in ["localhost", "LocalHost."] {
             let target =
                 Target::Entered(EnteredUrl::parse(&format!("http://{host}:{port}")).unwrap());

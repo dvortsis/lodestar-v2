@@ -49,6 +49,18 @@ pub fn owner(port: u16, pid: u32) -> Owner {
     imp::owner(port, pid)
 }
 
+/// Every listening socket on `port` in a `/proc/net/tcp` (or, with `v6`,
+/// `tcp6`) table: the address it's bound to and its uid. `None` when a row
+/// can't be read ([`crate::loopback`]).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn bound_in_table(
+    table: &str,
+    v6: bool,
+    port: u16,
+) -> Option<Vec<(std::net::IpAddr, u32)>> {
+    linux::bound(table, v6, port)
+}
+
 #[cfg(target_os = "linux")]
 mod imp {
     use std::collections::HashSet;
@@ -210,7 +222,7 @@ mod imp {
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod linux {
     use std::collections::HashMap;
-    use std::net::{Ipv4Addr, Ipv6Addr};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
     /// The header line of `/proc/net/tcp`.
     #[cfg(test)]
@@ -250,6 +262,34 @@ mod linux {
                 }
                 found.push(inode);
             }
+        }
+        Some(found)
+    }
+
+    /// Every listening socket on `port`: the address it's bound to and its
+    /// uid. `None` when a row can't be read.
+    pub(super) fn bound(table: &str, v6: bool, port: u16) -> Option<Vec<(IpAddr, u32)>> {
+        let mut found = Vec::new();
+        for line in table.lines().skip(1) {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let f: Vec<&str> = line.split_whitespace().collect();
+            let (local, st, uid) = (f.get(1)?, f.get(3)?, f.get(7)?);
+            let uid: u32 = uid.parse().ok()?;
+            if *st != LISTEN {
+                continue;
+            }
+            let (addr, p) = local.split_once(':')?;
+            if u16::from_str_radix(p, 16).ok()? != port {
+                continue;
+            }
+            let addr = if v6 {
+                IpAddr::V6(parse_v6(addr)?)
+            } else {
+                IpAddr::V4(parse_v4(addr)?)
+            };
+            found.push((addr, uid));
         }
         Some(found)
     }
@@ -374,6 +414,42 @@ mod linux {
             ]
             .concat();
             assert_eq!(listeners(&t, true, 8080), Some(vec![21, 22]));
+        }
+
+        #[test]
+        fn bound_listeners_carry_their_uid() {
+            let mapped: Ipv6Addr = "::ffff:127.0.0.1".parse().unwrap();
+            let mut t4 = [
+                HEADER.to_owned(),
+                row(&format!("{}:1F90", hex4(Ipv4Addr::LOCALHOST)), "0A", 11),
+                row(&format!("{}:1F90", hex4(Ipv4Addr::LOCALHOST)), "01", 12),
+                row(&format!("{}:1F91", hex4(Ipv4Addr::UNSPECIFIED)), "0A", 13),
+            ]
+            .concat();
+            assert_eq!(
+                bound(&t4, false, 8080),
+                Some(vec![(IpAddr::V4(Ipv4Addr::LOCALHOST), 1000)])
+            );
+            assert_eq!(
+                bound(&t4, false, 8081),
+                Some(vec![(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 1000)])
+            );
+            let t6 = [
+                HEADER.to_owned(),
+                row(&format!("{}:1F90", hex6(mapped)), "0A", 21),
+                row(&format!("{}:1F90", hex6(Ipv6Addr::LOCALHOST)), "0A", 22),
+            ]
+            .concat();
+            assert_eq!(
+                bound(&t6, true, 8080),
+                Some(vec![
+                    (IpAddr::V6(mapped), 1000),
+                    (IpAddr::V6(Ipv6Addr::LOCALHOST), 1000)
+                ])
+            );
+            // A uid that isn't a number can't be read.
+            t4.push_str("   1: 0100007F:1F90 00000000:0000 0A 0:0 00:0 0 x 0 99\n");
+            assert_eq!(bound(&t4, false, 8080), None);
         }
 
         #[test]
