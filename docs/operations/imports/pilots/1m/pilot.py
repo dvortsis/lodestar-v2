@@ -528,6 +528,30 @@ def drain(ls, limit, sampler=None):
     return searchable, stats, peak
 
 
+def shown_sample(ls, hashes, want, seed, cap=5000):
+    """Up to `want` of `hashes` that a `hash:` search shows now, tried in a
+    seeded order, at most `cap` tries. Returns (sample, tries)."""
+    order = list(hashes)
+    random.Random(seed).shuffle(order)
+    out, tries = [], 0
+    for h in order[:cap]:
+        if len(out) == want:
+            break
+        tries += 1
+        if ls.search("hash:" + h)[1]["hits"]:
+            out.append(h)
+    return out, tries
+
+
+def full_samples(s1, s_both, s_new):
+    """A short sample would let the removal check pass with nothing to
+    prove (0 found of 0), as a broken index or a wrong visibility default
+    would make it: so it's a stop."""
+    if (len(s1), len(s_both), len(s_new)) != (50, 25, 25):
+        raise Stop("STOP: search showed too few rows for the removal check's sample "
+                   "(%d of 50, %d of 25, %d of 25)" % (len(s1), len(s_both), len(s_new)))
+
+
 def secrets_of(qs):
     out = set()
     for _, q in qs:
@@ -729,7 +753,7 @@ def main(argv=None):
         raise Stop("STOP: inspect refused the source (label %s)" % R["inspect"]["label"])
 
     R |= {"machine": machine(), "limits_s": LIMITS, "cold_start_empty_s": round(t_empty, 3),
-          "rss_empty_idle": rss_empty, "free_bytes_at_start": free_bytes(work)}
+          "rss_empty_idle": rss_empty, "free_gib_at_start": round(free_bytes(work) / 2**30)}
     empty = ls.as_user("sizes", data)
     R["empty"] = dict(empty["data"], store=empty["store"], counts=empty["counts"])
 
@@ -863,12 +887,20 @@ def main(argv=None):
     if ls.drain(ls.launched, expect_job=job2, deadline=capped(LIMITS["drain"]))[1] is None:
         raise Stop("STOP: job 2 didn't complete")
     before = ls.get("/api/v1/stats")["stored_torrents"]
-    ls.stop()
     m1, m2 = set(ls.as_user("membership", db, 1)), set(ls.as_user("membership", db, job2))
     hidden = set(ls.as_user("hidden", db))
     only1, kept, both, new2 = sorted(m1 - m2), sorted(m2), sorted(m1 & m2), sorted(m2 - m1)
-    # Search samples come from rows no rule hides: search leaves those out.
-    vis1, vis_both, vis_new = ([h for h in xs if h not in hidden] for xs in (only1, both, new2))
+    # The search samples are rows search shows *now*, before the removal.
+    # Default search leaves out more than flags::HIDDEN (Adult while "Show
+    # adult content" is off, §20.9), so a sample is calibrated against the
+    # running server rather than predicted from the store.
+    check_deadline("removal samples")
+    s1, tried1 = shown_sample(ls, only1, 50, 7)
+    s_both, tried_both = shown_sample(ls, both, 25, 8)
+    s_new, tried_new = shown_sample(ls, new2, 25, 9)
+    s2 = s_both + s_new
+    full_samples(s1, s_both, s_new)
+    ls.stop()
     r, dt = ls.cli("import", "remove", "1", "--yes", "--json", limit=LIMITS["remove"])
     R["remove"] = {"s": round(dt, 3), "report": json.loads(r.stdout), "stored_before": before,
                    "job1_members": len(m1), "job2_members": len(m2), "shared_members": len(both)}
@@ -881,17 +913,19 @@ def main(argv=None):
     present = set(ls.as_user("present", db))
     ck["job1_only_left_in_store"] = sum(1 for h in only1 if h in present)
     ck["job2_missing_from_store"] = sum(1 for h in kept if h not in present)
-    ck["hidden"] = {"job1_only": len(only1) - len(vis1), "shared": len(both) - len(vis_both),
-                    "job2_new": len(new2) - len(vis_new)}
-    s1 = random.Random(7).sample(vis1, min(50, len(vis1)))
-    s2 = (random.Random(8).sample(vis_both, min(25, len(vis_both)))
-          + random.Random(9).sample(vis_new, min(25, len(vis_new))))
+    ck["hidden"] = {"job1_only": sum(1 for h in only1 if h in hidden),
+                    "shared": sum(1 for h in both if h in hidden),
+                    "job2_new": sum(1 for h in new2 if h in hidden)}
+    # Rows tried before enough were shown: hidden by a rule, Adult, or
+    # anything else the default search leaves out.
+    ck["not_shown_before"] = {"job1_only": tried1 - len(s1), "shared": tried_both - len(s_both),
+                              "job2_new": tried_new - len(s_new)}
     ck["job1_sample"], ck["job2_sample"] = len(s1), len(s2)
     ck["job1_sample_found_by_search"] = sum(1 for h in s1 if ls.search("hash:" + h)[1]["hits"])
     ck["job2_sample_found_by_search"] = sum(1 for h in s2 if ls.search("hash:" + h)[1]["hits"])
     R["remove"]["check"] = ck
     ls.stop()
-    R["free_bytes_at_end"] = free_bytes(work)
+    R["free_gib_at_end"] = round(free_bytes(work) / 2**30)  # whole GiB: no host disk detail
     R["run_s"] = round(now() - STARTED, 1)
     return R
 

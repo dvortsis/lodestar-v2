@@ -230,7 +230,7 @@ The defaults are `--limit 1000000`, `--pause-at 400000` and `--load-secs 20`. Do
 | 8 | Cold start | It drops the page cache, starts, and times `/healthz` and a first file search. |
 | 9 | Query load | 20 s each: 1 client, then 4 clients, then 4 clients plus an Insights round every second. The query words come from the stored names and stay in memory. |
 | 10 | Backup and restore | `lodestar backup`, then a restore into a new folder: copy (as the user, regular files only), `reindex`, start, drain. |
-| 11 | Removal by job | It cancels job 1, then imports job 2: `overlap.py`'s file, with 500 of job 1's hashes and 500 made-up ones, all under made-up names. The file is built in `tmp/`, mode 600, then moved into `run/`. Then `import remove 1 --yes`, and the driver checks the result by membership, in the store and with `hash:` searches. The search samples (up to 50 each way) come from rows no filter rule hides, because search leaves hidden rows out; `remove.check.hidden` counts the rest. |
+| 11 | Removal by job | It cancels job 1, then imports job 2: `overlap.py`'s file, with 500 of job 1's hashes and 500 made-up ones, all under made-up names. The file is built in `tmp/`, mode 600, then moved into `run/`. Then `import remove 1 --yes`, and the driver checks the result by membership, in the store and with `hash:` searches. The search samples (50 of job 1's own, 25 shared, 25 new) are calibrated against the running server before the removal: only rows a `hash:` search shows then are sampled. The default search leaves out rows a rule hides and, while "Show adult content" is off, Adult rows. `remove.check.not_shown_before` counts the rows skipped, and `hidden` counts the `HIDDEN` ones. (Changed after R2; see Results.) |
 
 **The first 1M is the importer's own `--limit`.**
 - It reads the source in the importer's cursor order, by info hash. That's a spread across the whole source, not its oldest or newest rows.
@@ -253,10 +253,11 @@ The defaults are `--limit 1000000`, `--pause-at 400000` and `--load-secs 20`. Do
 - **The removal check** (`remove.check`):
   - `job1_only_left_in_store` 0 and `job1_sample_found_by_search` 0;
   - `job2_missing_from_store` 0;
+  - `job1_sample` 50 and `job2_sample` 50: a short sample is a stop (the driver checks it);
   - `job2_sample_found_by_search` equal to `job2_sample`;
   - `job1_membership_rows_left` 0;
   - `stored_after` equal to `expected_after`;
-  - `hidden` is a count, not a failure: rows a default pack hides (`sizes.counts.hidden` overall).
+  - `hidden` and `not_shown_before` are counts, not failures: rows the default search leaves out (`sizes.counts.hidden` overall).
 
 **Anything else is a finding:** report it as it is. A non-zero exit or a `stopped` key is a stop. `arm1.err` stays on testerbox, because it may hold a traceback with a path. The `STOP:` line is in the JSON as `stopped`.
 
@@ -389,30 +390,226 @@ The driver was run end to end in a cloud sandbox, on main 993b5087, before this 
 - **The pause and resume worked.** The SIGINT paused leg 1 at 48,000 records with Bitmagnet and at 72,500 with Magnetico, against a 30,000 trigger. Records keep arriving while `import status` waits on the importer's lock and the batch finishes, more so with Magnetico, which reads faster. At 1M, a 400,000 trigger leaves ample room before the limit, and leg 1 stopping short of it is checked. The resume read the rest to exactly 90,000.
 - **The removal check passed:** none of job 1's records were left, and 50 of 50 of job 2's were found.
 - **`--inspect-only` reported a file the user can't read as `source_unavailable`,** and the source's SHA-256 didn't change.
-- **Why the removal check samples only visible rows:** main's default packs hid rows made from the smoke generator's synthetic names (`flags::HIDDEN`), 36,997 of 90,000 with Bitmagnet and 30,199 of 90,000 with Magnetico. Search leaves hidden rows out.
+- **Why the removal check samples only rows search shows:** main's default packs hid rows made from the smoke generator's synthetic names (`flags::HIDDEN`), 36,997 of 90,000 with Bitmagnet and 30,199 of 90,000 with Magnetico. Search leaves hidden rows out. R2 then showed that Adult rows are left out too (see Results), so the sample is now calibrated against the live server.
 
 The sandbox's numbers aren't reported, because its disk and data aren't testerbox's.
 
-## Results
+## Results (R2, 2026-12-16)
 
-The second PR (`G-import-1M: 1M pilot results`) fills this section in from testerbox's report. It will hold:
-- `results/*.json`, the aggregates;
-- the tables, in smoke's layout;
-- what meets §0.6 and `docs/owner-decisions.md` §1.6, and what doesn't, with what drives any miss.
+**Where:** testerbox, as the sheet at main `c0e13a60` ran it.
+- **Machine:** 4 cores (Intel Core i5-7400), 15 GiB of RAM, Ubuntu 26.04.1, kernel 7.0.0-48, Docker CE, SQLite 3.46.1.
+- **Disk:** a SATA SSD writing 436 MB/s with fsync and reading 540 MB/s cold. **Every figure below is on this disk, not NVMe,** with the client on the same 4 cores.
+- **Build:** the image built in 11 min 7 s (`lodestar 0.5.0`).
 
-The runner makes the pass or fail call, and a miss goes to the owner.
+**What it was given:** Bitmagnet input B, the first 1,000,000 torrents by the importer's own `--limit`, through the socket.
+
+**How the run went:** the run started (bench loop paused) at 06:44:50Z, arm 1 ran from 06:56:31Z to 07:09:32Z, and clean-up began at 07:10:21Z. There were no stops, and the checker found the source unchanged before and after.
+
+**Files:**
+- `results/r2-arm1.json`: the driver's aggregates, verbatim (`withheld` 0) except free space, which is given in whole GiB (`edited` says so);
+- `results/r2-arm2-inspect.json`: input #2's inspect;
+- `results/r2-run.json`: the identity, the step times and the checker's counts.
+
+MB here is 10⁶ bytes, as in smoke.
+
+### Against the budgets
+
+| Budget (source) | Line | R2 at 1M | |
+|---|---|---|---|
+| Import speed, end to end (IMP-4b, §0.6) | ≥ 2,000/s | **2,785.3/s** (359.0 s) | meets |
+| Size all in (owner §1.6) | ≈ 2,300 B/torrent | **895.7 B** | meets, but see "The data" |
+| SQLite file / torrent index / file index (arch. §3, the RX-1 re-split) | ≤ 976 / 560 / 800 B | 379.1 / 407.8 / 84.9 B | meets |
+| Canonical store + torrent index (arch. §3) | ≤ 1.5 KB (976 + 560 B) | 786.9 B | meets |
+| Keyword search p95 (owner §1.6: 10M, NVMe) | < 30 ms | 5.2 ms with 1 client, 13.5 ms with 4 | under the line at 1M on SATA |
+| Filter-only browse p95 | < 50 ms | 3.6 / 11.3 ms | under the line at 1M on SATA |
+| File-level query p95 | < 150 ms | 15.5 / 33.2 ms; first cold file search 98.0 ms | under the line at 1M on SATA |
+| Steady RSS (owner §1.6) | < 1 GB at 10M | 620 MB idle after the drain (608 MB child, 141 MB anonymous) | not a 10M figure: a watch item |
+| Insights share of the UI's period (G-m5a) | ≤ 1 % | 0.008 % | meets |
+| Search p95 with Insights at 30× the UI's rate | ≤ +5 % | 25.0 → 25.0 ms (+0.0 %) | meets |
+| Removal by job provenance (§0.6) | exact, no collateral | exact by every store-level check; the search sample missed (46 of 50) | a harness gap, diagnosed below; the call is the runner's |
+| Relevance fixture (regression only) | NDCG@10 ≥ 0.9176 | 0.9186 (see "Relevance") | passes |
+
+**Not measured:**
+- typeahead, facets, regex, and new torrent → searchable. Smoke didn't measure them either, and an offline import has no live ingest.
+- **Source copies:** none was made. The importer reads PostgreSQL through its socket, so the source's only footprint is its restore space (below).
+- **No blue/green rebuild:** that's G-rebuild-10M's job.
+- **Insights' ingest overhead** (owner §1.6, at most 2 %): an offline import has no live ingest.
+
+### Import speed
+
+| | R2 |
+|---|---|
+| Read / overshoot | 1,000,000 / 0 |
+| Leg 1 (SIGINT at 96.219 s, 403,000 read; paused at 409,000) | 96.384 s |
+| Leg 2 (`resume --limit 591000`) | 88.445 s |
+| Gap between legs | 0.0 s |
+| **Write** | **184.829 s, 5,410.4/s** |
+| Launch to `/healthz` | 0.412 s |
+| **Drain** (launch to searchable = stored, lag 0) | **174.203 s, 5,734.6/s** |
+| **End to end** | **359.032 s, 2,785.3/s** |
+
+- **The write is about where smoke projected it:** 5,700/s from 100k. It's below the sandbox's 7,863/s after X-import-rate-1m, on a slower disk.
+- **The drain is also below the sandbox's speed,** at about three quarters of its 7,597/s (X-import-rate-1m), on the same 4 cores and the slower disk.
+- **Each phase alone runs at more than twice the line,** so the end-to-end margin (1.39×) comes from adding the two.
+- **The test VM's earlier 990/s** (X-import-rate-1m) predates that slice's fixes.
+
+### The data
+
+| What the first 1M held | Count |
+|---|---|
+| Read | 1,000,000 |
+| Stored (new) | 998,980 |
+| Quarantined / unverified candidates / refused at the floor | 771 / 246 / 3 |
+| **No file list in Bitmagnet** (`no_info`, one per torrent; leg 1 + leg 2) | **851,101 (85.1 %)** |
+| Stored marked partial (`FILES_PARTIAL`), the 851,101 with no file list included | 857,983 |
+| `over_threshold` (Bitmagnet kept no full list) | 7,177 |
+| Other findings: `missing_name`, `size_mismatch`, `file_malformed`, `files_incomplete` | 246, 221, 156, 51 |
+| Files dropped | 156 |
+| Invalid | 0 |
+
+- **85 % of these torrents have no file list,** because Bitmagnet stored `files_status` `no_info` for them.
+- **That's why the size is low.** `torrent_files` is 52 MB (52 B a torrent) and the file index 84.9 B a torrent, against smoke's 262 B and 211 B at 10.5 files a torrent.
+- **So the 895.7 B all-in figure is this source's, not a general one.** A source with full file lists, like Magnetico's or smoke's, costs more: smoke measured 1,141 B at 100k. It is still well under 2,300 B.
+- Stored + quarantined + candidates + refused = 998,980 + 771 + 246 + 3 = 1,000,000.
+
+### Size
+
+| Bytes per torrent (998,980 stored) | R2 | Smoke 100k | Budget |
+|---|---|---|---|
+| SQLite tables | 299.9 | 543 | |
+| SQLite indexes | 34.4 | 36 | |
+| Provenance | 44.6 | 44 | |
+| **SQLite file** | **379.1** | 623 | ≤ 976 |
+| **Torrent index** (live segments) | **407.8** | 306¹ | ≤ 560 |
+| **File index** (live segments) | **84.9** | 211¹ | ≤ 800 |
+| Hot columns | 24.0 | 0 | |
+| **All in** (data folder) | **895.7** | 1,141 | ≈ 2,300 |
+
+¹ Smoke's index figures are its old on-disk measure (smoke README, footnote 1). R2's live and on-disk figures are equal: no stale segments and no other versions.
+
+- **The torrent index is the largest part,** at 407.8 B against its 560 B budget (arch. §3, the RX-1 re-split): 73 % of it, while the file index uses 11 % of its budget. Real names are longer and more varied than smoke's, so this is the part to watch at 10M.
+- **Hot columns now hold data** (24 B a torrent, 24.0 MB), where smoke had none: Bitmagnet carries swarm counts.
+
+| Other sizes | R2 |
+|---|---|
+| Data folder after import (before the drain) / after the drain | 380.5 MB / 896.6 MB |
+| Backup before the stage (empty store) | 1.80 MB, 0.044 s |
+| **Backup after import** | **373.6 MB, 2.289 s** |
+| **Restore to searchable** (copy 0.107 s, reindex, start, drain) | **172.793 s**; peak RSS 528 MB (total 539 MB, anonymous 258 MB) |
+| Have-filter | 2.50 MB (capacity 1,997,960; 998,947 entries) |
+| **Source restore space** (`pg_database_size`, whole database) | **36.7 GB for 12,403,806 torrents (2,961 B a torrent)** |
+
+### Filters and the review queue
+
+The default config and packs applied, with no rules of the run's own.
+
+| `filter_hits` by action | Count |
+|---|---|
+| Demote | 57,913 |
+| Hide | 23,500 |
+| Quarantine | 771 |
+| Flag | 50 |
+| Drop | 3 |
+| **Total** | **82,237** |
+
+- **Hidden rows are 23,500, or 2.35 % of stored.** The smoke generator's synthetic names got a third to two fifths hidden in the rehearsals (30,199 and 36,997 of 90,000), so real names trip the default packs far less.
+- **The review queue holds 771,** all on one page.
+
+### Start, memory and search
+
+RSS is the `serve --child` process unless it says "total" (supervisor plus child), as in smoke.
+
+| | R2 |
+|---|---|
+| Cold start to `/healthz` (page cache dropped) | 0.948 s |
+| First cold file search, then the same again | 98.0 ms (50 hits), 16.3 ms |
+| RSS, empty store, idle | 58 MB |
+| **RSS peak during the drain** (to searchable, and to 40 s after) | **702 MB total, 690 MB child, 236 MB anonymous** (the same peak both ways) |
+| RSS 15 s idle after the drain | 608 MB (total 620 MB, anonymous 141 MB) |
+| RSS after a cold restart | 353 MB (anonymous 82 MB) |
+| **Peak RSS under query load, total** | **866 MB with 1 client, 888 MB with 4**, 643 MB with Insights |
+
+| Search, p95 (p50) | 1 client | 4 clients | Target (owner §1.6, 10M, NVMe) |
+|---|---|---|---|
+| Keyword | 5.2 ms (3.6) | 13.5 ms (7.8) | < 30 ms |
+| Common token | 5.9 ms (3.6) | 11.9 ms (6.8) | |
+| Rare token | 5.0 ms (1.6) | 10.8 ms (5.7) | |
+| Field / browse | 3.6 ms (3.3) | 11.3 ms (6.3) | < 50 ms |
+| File clause | 15.5 ms (9.8) | 33.2 ms (18.5) | < 150 ms |
+| All | 12.7 ms, 179.2 q/s | 25.0 ms, 358.6 q/s | |
+
+- **The memory to watch is file-backed.** About 467 MB of the 608 MB idle child is file pages: SQLite's map, capped at 256 MiB, and the index segments. The segments are the part that grows with the index.
+- **Idle stays higher than the sandbox's:** 608 MB 15 s after the drain, against 339 MB 40 s after `complete` at 1M in X-import-drain-memory. Measure idle RSS longer after the drain at 10M.
+- **The drain peak matches the sandbox's 1M** (688 MB in X-import-drain-memory). Its anonymous part (236 MB) is flat with size there.
+- **Query load is the higher peak,** 888 MB total at 1M. The owner's line is steady-state RSS under 1 GB at 10M, not a peak, but this is the 10M stage's first check.
+- **Four clients share the 4 cores with the server,** so those latencies measure contention, as in smoke.
+
+### Insights overhead
+
+| | R2 | Budget |
+|---|---|---|
+| One round (overview + Fetch page), idle | 2.3 ms mean, 8.7 ms max | < 50 ms per query |
+| Share of the UI's 30 s period | 0.008 % | ≤ 1 % |
+| A round under four-client load | 14.8 ms | |
+| Four-client p95 with a round every second (30× the UI) | 25.0 → 25.0 ms (keyword 13.5 → 13.4, file 33.2 → 33.3) | +≤ 5 % |
+
+### Removal by job
+
+| | R2 |
+|---|---|
+| Job 2 (`overlap.py`: 500 of job 1's hashes, 500 new) | 1,000 read: 500 new, 500 merged, in 0.275 s |
+| `import remove 1` | 74.936 s: 998,480 deleted (≈ 13,300/s), 500 kept (shared), 246 candidates deleted |
+| Stored = searchable after, against expected | 1,000 = 1,000 = 1,000, reindexed in 41.0 s |
+| Job 1's own records left in the store / membership rows left | 0 / 0 |
+| Job 2's records missing from the store / its membership and quality rows | 0 / 1,000 and 1,000 |
+| Job 1's sample found by `hash:` after (expected 0) | 0 of 50 |
+| **Job 2's sample found by `hash:` after (expected 50)** | **46 of 50: diagnosed as the harness (runner accepted); confirm at the next stage with `not_shown_before`** |
+
+**The 46 of 50 is diagnosed as the harness's (runner accepted), and the fix is in this PR** (`docs/decisions/2026-12-16-G-import-1M-r2.md`).
+- **What happened:**
+  - The sample left out rows flagged `HIDDEN`.
+  - But default search also leaves out Adult rows while "Show adult content" is off (§20.9). `hash:` is no exception (`crates/api/src/search.rs`, "Adult is left out whatever the query asks").
+  - Job 2's 25 shared rows keep job 1's real records, so some are Adult-class. The made-up names never were, in three rehearsals.
+- **A repro on main:** an Adult studio name, stored and searchable with flags `IMPORTED` only, returns nothing for its own `hash:`.
+- **Removal itself was exact,** by every store-level check, which covers every row.
+- **The fix:** the driver now samples only rows a `hash:` search shows before the removal, so any default visibility rule is excluded by observation. It reports what it skipped (`not_shown_before`).
+- **The same gap weakened job 1's "0 of 50":** an Adult row there proved nothing either way. The store-level 0 covers it.
+
+### Input #2 (arm 2)
+
+`import inspect` exited 3 with `source_unavailable` (0.007 s), so arm 2 was out of scope, as the sheet says.
+- **Likely cause:** `lodestar-pilot` can't read the original file. That's a guess from the label: the message wasn't reported, by design.
+- **For 10M:** decide how a non-root user reads it before that stage. For example, the runner could approve a read-only copy that the user may read. The sheet doesn't change permissions on an original.
+
+### Relevance
+
+`relevance --gate` passes at the pilot's code (main `c0e13a60` plus this PR's harness change, which touches no Rust): **NDCG@10 0.9186**, MRR 0.9247 and recall@50 0.9278, against the floor of 0.9176. That equals `bench/relevance/baseline.txt` and smoke's figure.
+- **Where it ran:** in the cloud sandbox. Main's CI runs for `c0e13a60` were cancelled by later merges.
+- **It's a regression check only.** The fixture builds its own synthetic corpus, so it says nothing about ranking on this data (§0.6).
+
+### For the 10M stage
+
+- **Memory:** query load peaked at 888 MB total at 1M. Measure idle, drain and load RSS at 10M against the 1 GB budget, and split them into anonymous and file-backed.
+- **The torrent index:** 407.8 B a torrent, 73 % of its 560 B budget, with real names. It's the part of the size most likely to grow.
+- **The file-list mix:** 85 % of this slice had no file list. The size figure depends on it, so report the mix at every stage.
+- **Input #2:** settle how the pilot user may read it.
+- **The removal check:** the calibrated sample is in place.
+
+**The pass or fail call on §0.6 and §1.6 is the runner's,** and any miss goes to the owner.
 
 ## Files
 
 - **`pilot.py`:** the driver.
   - It uses `../smoke/smoke.py`'s helpers: sizes, drain, query load, Insights and membership.
   - It adds the unprivileged runner and the reads `lodestar-pilot` runs (`--as-user`), the namespace checks, the two write legs, the RSS sampler and the scrub.
+- **`results/`:** R2's aggregates (`r2-arm1.json`, `r2-arm2-inspect.json`) and run record (`r2-run.json`).
 - **`overlap.py`:** the removal check's second source, built on `../smoke/gen_magnetico.py`'s vocabulary.
 - **`test_pilot.py`:** the tests. They cover:
   - the scrub and the summaries;
   - the user check;
   - the write legs, with a fake process: the pause, the resume's limit, the overshoot, and each stop;
   - the stop path's clean-up;
+  - the removal check's calibrated sample (`ShownSample`);
   - how processes start: the `setpriv` prefix, no stdin, a session of their own;
   - the `--until` deadline, the free-space stop and the process scan clean-up uses;
   - an `--as-user` read through a real child process;

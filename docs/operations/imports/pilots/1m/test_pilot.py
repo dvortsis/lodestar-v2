@@ -64,7 +64,7 @@ class Scrub(unittest.TestCase):
 
 class Summaries(unittest.TestCase):
     def test_inspect_keeps_the_adapter_and_counts_only(self):
-        out = {"source": "bitmagnet", "adapter_version": 3, "dataset": "0011223344556677",
+        out = {"source": "bitmagnet", "adapter_version": 3, "dataset": "a0b1c2d3e4f5a6b7",
                "schema": "8899aabbccddeeff", "capabilities": {"files": True}, "rows": 12403806,
                "rows_counted": False, "bytes_per_torrent": 2048, "bytes_needed": 1,
                "bytes_free": 2, "enough_space": True, "existing_job": None}
@@ -363,6 +363,49 @@ class Processes(unittest.TestCase):
             self.assertTrue(kw["start_new_session"])
             self.assertNotIn("LODESTAR_ALLOW_ROOT", kw["env"])
             self.assertNotIn("PUID", kw["env"])
+
+
+class ShownSample(unittest.TestCase):
+    """The removal check samples rows search shows before the removal, so
+    rows the default search leaves out (hidden, Adult) never count as
+    missing afterwards (R2's 46 of 50)."""
+
+    def ls(self, shown):
+        def search(q):
+            return 0.0, {"hits": [1] if q[len("hash:"):] in shown else []}
+        return types.SimpleNamespace(search=search)
+
+    def test_only_shown_rows_are_sampled_and_tries_are_counted(self):
+        hashes = ["%040x" % i for i in range(100)]
+        shown = set(hashes[::2])  # every other row is Adult or hidden
+        got, tries = pilot.shown_sample(self.ls(shown), hashes, 25, 8)
+        self.assertEqual(len(got), 25)
+        self.assertTrue(set(got) <= shown)
+        # It stops at the 25th shown row: every row tried is either in the
+        # sample or not shown, and the last one tried is in the sample.
+        order = list(hashes)
+        __import__("random").Random(8).shuffle(order)
+        self.assertEqual(order[:tries], [h for h in order[:tries] if h in got or h not in shown])
+        self.assertEqual(sum(1 for h in order[:tries] if h in shown), 25)
+        self.assertIn(order[tries - 1], got)
+        # Seeded: the same sample again, in a shuffled order, not the input's.
+        self.assertEqual(got, pilot.shown_sample(self.ls(shown), hashes, 25, 8)[0])
+        self.assertNotEqual(got, [h for h in hashes if h in shown][:25])
+
+    def test_too_few_shown_rows_give_a_short_sample_within_the_cap(self):
+        hashes = ["%040x" % i for i in range(30)]
+        got, tries = pilot.shown_sample(self.ls(set(hashes[:3])), hashes, 25, 1)
+        self.assertEqual((sorted(got), tries), (sorted(hashes[:3]), 30))
+        got, tries = pilot.shown_sample(self.ls(set()), hashes, 25, 1, cap=10)
+        self.assertEqual((got, tries), ([], 10))
+
+
+class FullSamples(unittest.TestCase):
+    def test_a_short_sample_is_a_stop(self):
+        pilot.full_samples(["a"] * 50, ["b"] * 25, ["c"] * 25)
+        for short in ((49, 25, 25), (50, 0, 25), (50, 25, 24), (0, 0, 0)):
+            with self.assertRaisesRegex(pilot.Stop, "too few rows"):
+                pilot.full_samples(*(["x"] * n for n in short))
 
 
 class AsUser(unittest.TestCase):

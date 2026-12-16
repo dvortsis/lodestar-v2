@@ -1,0 +1,54 @@
+{
+ "binary_sha256_abbrev": "6c5f623c…39f5",
+ "build_s": 667,
+ "checker": {
+  "after_exit": 0,
+  "before_exit": 0,
+  "samples": "same",
+  "torrent_files": 28617823,
+  "torrents": 12403806
+ },
+ "driver_tests": "28 OK",
+ "image_id_abbrev": "sha256:8427257…292a",
+ "machine": {
+  "cores": 4,
+  "cpu": "Intel Core i5-7400",
+  "disk": "SATA SSD",
+  "disk_read_mb_s_cold": 540,
+  "disk_write_mb_s_fsync": 436,
+  "docker": "Docker CE",
+  "kernel": "7.0.0-48",
+  "os": "Ubuntu 26.04.1",
+  "ram_gib": 15,
+  "sqlite": "3.46.1"
+ },
+ "sheet_commit": "c0e13a60",
+ "source_pg_database_bytes": 36731796503,
+ "stage": "R2, G-import-1M arm 1 (Bitmagnet input B, first 1M by --limit)",
+ "steps_utc": {
+  "arm1": [
+   "2026-12-16T06:56:31Z",
+   "2026-12-16T07:09:32Z"
+  ],
+  "arm2_inspect": [
+   "2026-12-16T07:09:49Z",
+   "2026-12-16T07:09:55Z"
+  ],
+  "build": [
+   "2026-12-16T06:45:14Z",
+   "2026-12-16T06:56:21Z"
+  ],
+  "checker_after": [
+   "2026-12-16T07:10:02Z",
+   "2026-12-16T07:10:15Z"
+  ],
+  "checker_before": [
+   "2026-12-16T06:44:59Z",
+   "2026-12-16T06:45:03Z"
+  ],
+  "cleanup_from": "2026-12-16T07:10:21Z",
+  "paused": "2026-12-16T06:44:50Z"
+ },
+ "stops": 0,
+ "version": "lodestar 0.5.0"
+}
