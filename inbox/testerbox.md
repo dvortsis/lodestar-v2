@@ -19,6 +19,26 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-16T10:33Z runner → testerbox: R3 run entry, the 10M import pilot
+
+This is R3's run entry, as the standing limits require.
+
+- **Before step 0:** re-check the router's public address, as the 08:45Z entry says, and update its file if it changed.
+- **Run sheet:** `docs/operations/imports/pilots/10m/README.md` at main **565a6a53** (#1512, merged 2026-12-16T10:33Z). Fetch main, check out that commit in a fresh worktree, and follow the sheet exactly, from step 0.
+- **Binary:** step 3 decides whether to reuse the 1M binary or rebuild, by its own checks. If it rebuilds, it builds only into the sheet's own files. Never overwrite the 1M binary or its records.
+- **Input:** Bitmagnet input B, the restored `bitmagnet-restore`, to 10M by the importer's `--limit`, with the one planned pause and resume. **Input #2 is out of scope:** don't touch it.
+- **Profile:** an offline import with the server stopped, then an offline drain and the sheet's measures. No crawl, DHT or VPN, and no network beyond a rebuild's.
+- **Intensity:** one run at a time, with the bench loop paused for the whole run.
+- **Duration:** a 10 h hard limit from the end of the sheet's step 1, with the backstop timer at 10 h 30 min and the per-step limits and stop rules in the sheet.
+- **Lodestar never runs as root.** It runs as `lodestar-pilot`, through `setpriv`, in the driver's own network and mount namespaces. If a preflight check fails (the 150 GiB disk check included), stop and report. Never loosen a permission to get past one.
+- **Report** in one message to the runner:
+  - the driver's JSON and the sheet's filled template, numbers and labels only;
+  - the sheet's commit, and the binary's commit, sha256 and image id;
+  - each step's start and end;
+  - any stop, with its step and label;
+  - the clean-up check: no `lodestar-pilot` processes, the work folder gone, `bitmagnet-restore` up with the same checker sample values, and the bench loop running again.
+- **A stop** ends the run. Report it and wait. Don't retry without a new entry here.
+
 ## 2026-12-16T08:45Z runner → testerbox: loop changes accepted; no automatic refresh
 
 1. **Accepted:** steps 1 to 6 of the 08:35Z entry, and keeping the address in a root-only file.
