@@ -686,9 +686,180 @@ Under r61, a row over its line that is bound by disk speed goes to the runner as
 - **The three search rows over their lines:** the runner's call, after R3b or from the evidence above.
 - **Cold start:** 3.7 s to `/healthz` and 669 ms for the first cold file search, both rising with size.
 
+## R3b: the diagnostics run
+
+**Why:** R3 put three search rows over their lines: keyword p95 at 1 and 4 clients, and file-clause p95 at 4 clients. It recorded no CPU, iowait or page faults, so it couldn't say whether each was bound by disk or by CPU ("What bounds the three rows over their lines"). R3b runs the same import and the same query load again, cold and then warm, and samples what R3 didn't.
+- **R3 stays the gate's record** (runner). R3b's figures go in as diagnostics only: they classify the three rows and replace nothing.
+- **Under r61,** a row bound by disk speed goes to the runner as "fail on SATA", and a row bound by CPU counts as it stands.
+
+**The driver is `diag10m.py`,** a thin layer over `pilot10m.py`: the same preflight, isolation, unprivileged runner, write legs, drain, cold start and query mix (the same seeds). It skips the backups, the restore, the removal and the idle wait (runner). After the drain it runs:
+
+| Phase | What | Report key |
+|---|---|---|
+| Cold start | Stop, drop the page cache, start, the file search twice, then the 1M-name sample that builds the query mix, as R3 did | `cold` |
+| Cold | R3's three phases, 20 s each: 1 client, 4 clients, 4 clients with Insights. **Each on a restarted server after a page-cache drop** | `cold_phases` |
+| Warm-up | One full pass of the query mix (2,100 queries), one client, on the last cold phase's server | `warmup` |
+| Warm | The same three phases again, **each on a restarted server, the page cache kept** | `warm_phases` |
+| Warm, client at nice 10 | The 4-client phase once more, with the query client at nice 10, on a restarted server. It runs after the unchanged phases, never in their place (runner), and only if 13 minutes of the run are left. Otherwise it's recorded as skipped | `warm_nice_phases` |
+
+**Before every measured phase** (runner, B1 and I1):
+- **The server restarts,** so the phase starts with empty in-process caches. That covers:
+  - the result cache (every first page that isn't a `file:` search, up to 512 for 600 s; `crates/search/src/cache.rs`);
+  - the file clauses' id sets (`FileSetCache`, `crates/search/src/files.rs`: 4,096 entries, no expiry; all 300 `file:(ext:flac size:>50MB)` queries share one clause);
+  - the index readers.
+
+  Cold phases drop the page cache before the restart; warm ones don't.
+- **Then the prelude:** login and the mix's first 50 queries, as R3 had.
+- **Then a quiet check:** the server's own CPU over 5 s windows, until it's under 0.05 cores, waiting up to 10 minutes. That catches index merges left after the drain, and a restart's own clean-up. A phase that wasn't quiet in time is recorded as such and still runs, but the rule gives its rows "unsettled".
+
+**What each phase samples,** from `/proc` only, every second (`--interval`, never under 1 s; runner):
+- **The server's own CPU, page faults and storage reads:** `utime`, `stime`, `minflt` and `majflt` from `/proc/<pid>/stat`, and `read_bytes` from `/proc/<pid>/io`, of `serve --child`. Its CPU is reported in cores (CPU seconds per second), and its major faults and bytes read per query.
+- **The client's CPU:** the driver's own, from `/proc/self/stat`. The query client is the driver's threads.
+- **The machine:** busy and iowait shares of all CPU time, from `/proc/stat`, over the phase and the highest one-second iowait.
+- **The one-interval maxima** (iowait and server cores) leave out the last step when `stop()` cuts it under half an interval.
+- **The page cache:** `Cached` at the phase's start and end, and `MemAvailable`, from `/proc/meminfo`.
+- **Latency and RSS,** as R3: p50 and p95 per class, and the RSS split.
+
+No tool is installed on testerbox for this (runner).
+
+**What the restarts leave:**
+- **The same queries open every phase.** Each phase replays the mix from its start, so its first queries are the 50 the prelude just ran, and they find the caches the prelude filled. In a cold phase, the prelude's 50 queries also warm part of the page cache before the phase begins. Both are residuals, the same in every phase.
+- **Fault, read and CPU figures are the phase's,** all query classes together. A `keyword_4` verdict can therefore be driven by the file queries' reads in the same 4-client phase.
+
+### The rule
+
+Written down before the run (runner), and coded in `classify`. For each of the three rows, from the unchanged phases (1 client for `keyword_1`, 4 clients for `keyword_4` and `file_4`). **Both the cold and the warm phase must have passed their quiet check,** or the row is unsettled.
+
+| Verdict | When |
+|---|---|
+| **Disk** ("fail on SATA", the runner's call) | Cold p95 at or over the line, as in R3 (30 ms keyword, 150 ms file clause), then warm p95 under it. Also: few major faults while warm (at most 0.1 a query), and the cold phase visibly reading from disk, with at least 1 major fault a query and at least 10 times the warm phase's. |
+| **CPU, 4 clients** (counts as it stands) | Warm p95 still at or over the line, few major faults while warm (at most 0.1 a query), little iowait (≤ 5 % of CPU time), and the machine saturated (busy ≥ 90 % of CPU time) with the server its main user (at least 60 % of that busy time). |
+| **CPU, 1 client** (counts as it stands) | Warm p95 still at or over the line, few major faults while warm, little iowait, and the server using at least 0.9 cores itself. One client can't saturate 4 cores (runner, I3). |
+| **Unsettled** | Anything else, including a phase with no successful query in the row's class. The row stays an owner question. |
+
+- **Both tests apply to all three rows** (runner approved). The runner's lines named the disk test for keyword and the CPU test for the file clause.
+- **Why the cold phase must show major faults:** a faster phase isn't proof of the page cache, since in-process caches warm too. The restarts empty them, and the rule also asks for the cold phase's disk reads to be seen, not inferred. The bytes read per query are in the evidence beside the faults.
+- **"CPU near the 4 cores' limit" is read as machine saturation, with the server its main user** (runner approved). The query client shares the cores and takes up to about one, so the server alone can't reach four. The evidence carries the server's and the client's cores beside the shares.
+- **The disk verdict needs the cold phase over the line,** as R3 was: warming can only explain a row that was slow cold. The sandbox rehearsal, where nothing was over a line, showed the need.
+- **The cold phases are reported beside** the warm ones, with their faults and reads, so the runner can see what warming changed.
+- **The nice variant is evidence, not a verdict:** if the 4-client rows improve with the client at lower priority, the client's share of the cores was part of their latency. The classification is settled before it runs.
+
+### Time limits and disk
+
+**The whole run: 2.5 hours hard,** from the end of step 1 to the end of step 6 (runner). Expect about 1 h 15 min.
+
+| Step | Limit | Expected (R3's figure) |
+|---|---|---|
+| 1. Pause the bench loop | 60 min, including waiting for a running job | 1 min |
+| 2. Checker | 15 min | seconds |
+| 3. Reuse checks | 15 min | seconds |
+| 4. The driver as a whole | 2 h 15 min, and `--until` | about 1 h 5 min |
+| ‑ write, each leg | 1 h | 23 min together |
+| ‑ drain | 1 h | 30 min |
+| ‑ each measured phase: restart, prelude, quiet check, 20 s of load | quiet check 10 min at most | about 1 min each, 7 in all |
+| ‑ the warm-up pass | (inside `--until`) | 1 to 2 min |
+| ‑ any other command or read | 30 min | seconds to minutes |
+| 5. Checker again | 15 min (reserved) | seconds |
+| 6. Clean up and resume | (reserved in the same 15 min) | 5 min |
+
+- **`--until`** is step 1's time plus 2.5 h, less 15 minutes for steps 5 and 6.
+- **The worst case still fits.** At R3's write and drain (53 min), even if each of the six phases the rule reads waited the full 10 minutes to be quiet (plus a minute's restart and its 20 s), the driver would need 2 h 6 min (7,560 s) of its 2 h 15 min. The nice variant runs only if its own worst case still fits (13 minutes left). `test_diag10m.Limits` checks both.
+- **The backstop** stops the job and leaves the bench loop resumable (runner): at 2 h 30 min it signals the driver to stop and clean up, kills what's left of it and the pilot user's processes, and removes the pause flag.
+- **Disk:** the same floors as R3 (150 GiB at preflight, 75 GiB before the write and the drain). R3b keeps only the data folder, about 9 GB, with no backup or restore copy.
+
+### Steps
+
+Run R3's steps with these changes. Everything else, the rules, the stop rules and the clean-up included, is R3's.
+
+**Step 0.** `R="${BASE:?}/report10m-r3b"`, a new folder. `report10m` stays as R3 left it.
+
+**Step 1.** The pause is R3's. The clock and the backstop differ:
+
+```sh
+date -u +%FT%TZ > "$R/paused"
+echo $(( $(date +%s) + 9000 - 900 )) > "$R/until"          # 2.5 h, 15 min kept for steps 5 and 6
+systemctl reset-failed pilot10m-r3b-stop.timer pilot10m-r3b-stop.service 2>/dev/null || true
+systemd-run --on-active=2h30m --unit=pilot10m-r3b-stop sh -c \
+  'pkill -INT -f "diag10m[.]py"; sleep 60; pkill -KILL -f "diag10m[.]py"; pkill -KILL -u lodestar-pilot; rm -f /etc/lodestar-bench/paused'
+systemctl list-timers pilot10m-r3b-stop.timer --no-pager    # one timer, left ≈ 2h 30min
+```
+
+- **`diag10m[.]py`** matches the driver's command line but not the backstop's own, so `pkill` can't stop the backstop before it removes the flag.
+
+**Step 2.** R3's checker, into `$R/check-before.json`.
+
+**Step 3.** R3's step 3, into `$R`, from a new worktree `$BASE/src-r3b`: the same three checks, and reuse, or rebuild, as they say. Run `test_diag10m` too:
+
+```sh
+cd "$BASE/src-r3b/docs/operations/imports/pilots/10m" && python3 -m unittest test_diag10m test_pilot10m 2>&1 | tail -3
+```
+
+**Step 4.** The driver:
+
+```sh
+cd "$BASE/src-r3b/docs/operations/imports/pilots/10m"
+SOCK=$(docker volume inspect -f '{{.Mountpoint}}' bitmagnet-socket)
+SEC=$(docker volume inspect -f '{{.Mountpoint}}' bitmagnet-secrets)
+date -u +%FT%TZ > "$R/run-start"
+unshare --net --mount --propagation private \
+  python3 -I diag10m.py --bin "$(cat "$R/binary-path")" --work "$BASE/work" --user lodestar-pilot \
+    --until "$(cat "$R/until")" --pg-socket "$SOCK" --pg-password-file "$SEC/reader_pw" \
+  > "$R/run.json" 2> "$R/run.err"
+echo "exit $?"; date -u +%FT%TZ > "$R/run-end"
+```
+
+The defaults are R3's (`--limit 10000000`, `--pause-at 4000000`, `--load-secs 20`, `--names-sample 1000000`) and `--interval 1`. Don't change them. **Run it in the foreground,** with nothing that stops commands on its own after a time.
+
+**Expected:** exit 0, an empty `run.err`, and in `run.json`:
+- no `stopped` key, and `withheld` 0;
+- `import.read` 10,000,000, and `drain.stored` equal to `drain.searchable`;
+- each measured phase with `quiet.quiet` true;
+- a `classification` with a verdict for each of `keyword_1`, `keyword_4` and `file_4`.
+
+**Step 5.** R3's checker again, into `$R/check-after.json`, and the comparison.
+
+**Step 6.** R3's clean-up, with three substitutions: `diag10m[.]py` in place of `pilot10m.py` in the driver check and both `pkill -f` lines, so they see this driver; `src-r3b` in place of `src10m`; and the `pilot10m-r3b-stop` timer in place of `pilot10m-resume`. Keep `$R`.
+
+### Report template
+
+```text
+G-import-10M R3b report, testerbox
+Started / paused / resumed (UTC):     …Z / …Z / …Z
+Run (UTC):                            …Z to …Z
+Sheet commit / binary:                <40 hex> / reused c0e13a60 | rebuilt <sha> (no: <check>)
+Checker before / after:               pass / pass; torrents <n> / <n>; samples same|CHANGED
+Run:                                  exit <n>; withheld <n>; stopped: <none|the stopped line>
+  read / write / drain:               <n> / <s> / <s>
+  classification:                     keyword_1 <disk|cpu|unsettled>; keyword_4 <…>; file_4 <…>
+  keyword p95 1 client, cold / warm:  <ms> / <ms>; major faults a query <n> / <n>
+  keyword p95 4 clients, cold / warm: <ms> / <ms>; major faults a query <n> / <n>
+  file p95 4 clients, cold / warm:    <ms> / <ms>; busy / server share / iowait <x> / <x> / <x>
+  bytes read a query, keyword_4 cold / warm: <n> / <n>
+  quiet checks:                       all quiet | <which phases not, and their last cores>
+  warm, client at nice 10, 4 clients: keyword p95 <ms>, file p95 <ms> | skipped (time)
+  page cache, cold start / end:       <GB> / <GB>
+Stops or findings:                    <none | what, in counts and times only>
+```
+
+**Attach** `run.json` after checking that `withheld` is 0.
+
+### Rehearsal (not a measurement)
+
+`diag10m.py` was run end to end in the cloud sandbox, on main `04538300`, before the sheet went to testerbox. It used the 10M sheet's rehearsal set-up: smoke's synthetic 100k Bitmagnet source, `--limit 90000 --pause-at 30000 --names-sample 20000`, and floors of 20 and 10 GiB.
+- **Exit 0, `withheld` 0, an empty `run.err`,** and no `lodestar-pilot` process left. It took 3 min 31 s.
+- **Every phase ran and was sampled,** 22 samples a 20 s phase at the 1 s interval. That covers the warm-up pass (2,100 queries, no errors) and the two nice phases.
+- **The sandbox's rows were all far under their lines,** cold and warm, so they test the procedure and not the rule. The first run gave them "disk", which led to the rule's cold conditions (above).
+- **After the self-review's fixes,** a second run exited 0 the same way, in 3 min 29 s, with all three rows "unsettled", as the rule now gives for rows that were never over their lines.
+- **After the runner's review** (a restart and a quiet check before every phase, storage reads, the nice variant at 4 clients), a third run exited 0 the same way, in 4 min 24 s.
+  - Every phase restarted its server: the cold ones after a drop.
+  - Every quiet check passed within 10 s.
+  - The cold phases read 612 to 1,328 bytes a query from storage, and the warm ones none.
+
 ## Files
 
 - **`pilot10m.py`:** the driver. It imports `../1m/pilot.py` (and through it `../smoke/smoke.py`) and `../1m/overlap.py`, and reuses their safety and measuring parts unchanged. It sets the 10M limits and floors on the 1M module, and adds its own step sequence, the RSS split, the idle points, the names sample, the removal snapshot and its checks, and the file-list mix. Its `--as-user` reads run through this file.
+- **`diag10m.py`:** R3b's driver ("R3b: the diagnostics run"). It imports `pilot10m.py` and adds the cold, warm-up, warm and nice phases, the `/proc` sampling and the decision rule (`classify`).
+- **`test_diag10m.py`:** its tests: the `/proc` readers (a process name with spaces and parentheses included), a phase's cost in cores, shares and faults, the sampler (its 1 s floor, a sample each interval with a fake clock, and the short tail left out), the nice variant (inherited by the client's threads, and the driver's own put back after a stop), each verdict of the rule at its edges with the cold-read condition, `main()`'s sequence with every heavy step faked (nothing skipped runs, and the phases come cold, warm-up, warm, then nice), the arguments and the limits. Run them with `python3 -m unittest test_diag10m`.
 - **`test_pilot10m.py`:** the tests. They cover:
   - the 10M limits and floors as the 1M functions see them, and `--until` still capping each step;
   - `main()`'s wiring up to the 1M preflight: `--until` already past, the 150 GiB preflight as root, and `--min-free-gib` reaching the 1M module's check;
