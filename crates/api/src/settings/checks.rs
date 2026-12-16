@@ -25,6 +25,7 @@ use super::{
     DownloadClientDraft, MAX_TEST_FIELD, SavedClient, SettingsApi, SettingsTest,
     SettingsTestResult, client_config, failed, test_failure, with_plain_http,
 };
+use crate::dto::companions_guided::CompanionListener;
 use crate::dto::settings::{
     DiscordDraft, EmailDraft, EmailSecurity, NtfyDraft, TorznabDraft, WebhookDraft,
 };
@@ -126,6 +127,22 @@ impl Saved {
             .flatten()
     }
 
+    /// The listener a `listener_untrusted` refusal of a test of `url`
+    /// names, read off the async runtime; nothing for any other failure.
+    async fn named(&self, e: &ClientError, url: String) -> Option<CompanionListener> {
+        if !matches!(
+            e,
+            ClientError::Listener(lodestar_integrations::net::ListenerRefusal::Untrusted)
+        ) {
+            return None;
+        }
+        let api = self.0.clone()?;
+        tokio::task::spawn_blocking(move || api.listener_named(&url))
+            .await
+            .ok()
+            .flatten()
+    }
+
     async fn secret(
         &self,
         section: &'static str,
@@ -167,6 +184,7 @@ async fn download_client(mut d: DownloadClientDraft, saved: &Saved) -> SettingsT
         },
         (None, None) => Some(false),
     };
+    let url = d.url.clone();
     let (result, warning) =
         with_plain_http(client_config(d), allow, |c| async move { c.test().await }).await;
     match result {
@@ -176,10 +194,12 @@ async fn download_client(mut d: DownloadClientDraft, saved: &Saved) -> SettingsT
             ok: true,
             version: Some(info.version),
             warning: warning.map(str::to_owned),
+            listener: None,
         },
         Err(e) => {
             let mut r = test_failure(&e);
             r.warning = warning.map(str::to_owned);
+            r.listener = saved.named(&e, url).await;
             r
         }
     }
@@ -212,8 +232,13 @@ async fn torznab(d: TorznabDraft, saved: &Saved, net: &Net) -> SettingsTestResul
             ok: true,
             version: info.version,
             warning: None,
+            listener: None,
         },
-        Err(e) => torznab_failure(&e),
+        Err(e) => {
+            let mut r = torznab_failure(&e);
+            r.listener = saved.named(&e, d.url).await;
+            r
+        }
     }
 }
 
@@ -386,6 +411,7 @@ async fn notify(sender: Result<Box<dyn Notifier>, DeliveryError>) -> SettingsTes
             ok: true,
             version: None,
             warning: None,
+            listener: None,
         },
         Err(e) => delivery_failure(&e),
     }

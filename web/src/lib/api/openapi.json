@@ -7633,6 +7633,229 @@
         ]
       }
     },
+    "/settings/listener/approve": {
+      "post": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Approves the listener a test named, for its port.",
+        "operationId": "approveListener",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ListenerApproveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Approved: the listener, as kept.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionListener"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`bad_password`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`cross_origin`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`listener_changed`: the listener there isn't the one named, or there are several; test again. `listener_unverified`: who listens there can't be told, so it isn't approved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: not JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`bad_body`: not this body, a `listener_id` that isn't one, or no test named a listener on that port lately.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`confirm_required`: no password.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`: too many password attempts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`settings_unavailable` or `listeners_unavailable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/settings/listener/{port}": {
+      "delete": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Takes back the approval for a port.",
+        "operationId": "removeListenerApproval",
+        "parameters": [
+          {
+            "name": "port",
+            "in": "path",
+            "description": "The approved port.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Taken back."
+          },
+          "403": {
+            "description": "`cross_origin`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`no_approval`: none for that port.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`settings_unavailable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/settings/listeners": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "The listeners approved for an integration's port.",
+        "operationId": "listListenerApprovals",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListenerApprovals"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`settings_unavailable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/settings/preview": {
       "post": {
         "tags": [
@@ -19621,6 +19844,52 @@
           "version": 6
         }
       },
+      "ListenerApprovals": {
+        "type": "object",
+        "description": "`GET /settings/listeners`: the listeners approved for an integration's\nport.",
+        "required": [
+          "approvals"
+        ],
+        "properties": {
+          "approvals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompanionListener"
+            }
+          }
+        },
+        "example": {
+          "approvals": []
+        }
+      },
+      "ListenerApproveRequest": {
+        "type": "object",
+        "description": "`POST /settings/listener/approve`: the listener a test named, approved\nfor its port. Confirmed with the password.",
+        "required": [
+          "port",
+          "listener_id"
+        ],
+        "properties": {
+          "listener_id": {
+            "type": "string",
+            "description": "The `listener.id` the test answered."
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The admin password, asked every time."
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The port the test named the listener on.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "LogCatalog": {
         "type": "object",
         "description": "`GET /logs/catalog`.",
@@ -25084,6 +25353,10 @@
                 "description": "Why it failed; null when `ok`."
               }
             ]
+          },
+          "listener": {
+            "$ref": "#/components/schemas/CompanionListener",
+            "description": "On `listener_untrusted` from a download client's or a Torznab\nendpoint's test: the one listener on this computer at the address\ntested that isn't trusted, which `POST /settings/listener/approve`\ncan approve for its port. Absent otherwise, and when several\nlisteners there aren't trusted."
           },
           "ok": {
             "type": "boolean"

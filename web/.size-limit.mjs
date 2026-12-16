@@ -97,7 +97,11 @@ const keyOf = new Map(Object.entries(manifest).map(([key, chunk]) => [`build/${c
 // The send module (S-send) is such a door too: the drawer and /t read the client's name from it
 // after mount, and the row menu and `s` load it on a press, so a walk stops at it. It has its own
 // entry ("Send to client (on demand)"), and the drawer and /t carry only the small import.
-const FLOWS_DOOR = /features\/(?:filters\/flows-door|detail\/send)\.ts$/;
+// The listener approval step (X-sec-S6-18b) is one too: it loads only after a connection test names
+// a listener, and has its own entry ("Settings listener approval (on demand)").
+const listenerStep = [/features\/settings\/screens2\/ListenerApproval\.svelte$/];
+const FLOWS_DOOR =
+	/features\/(?:(?:filters\/flows-door|detail\/send)\.ts|settings\/screens2\/ListenerApproval\.svelte)$/;
 const walk = (route, onDemand, collectOnDemand, beyond = [], byChunk = false) => {
 	const mine = routeFiles(route);
 	const shared = new Set([...search.js, ...search.css, ...beyond]);
@@ -1392,7 +1396,7 @@ const wizardLazy = requireMeasuredJs('Wizard steps (on demand)', [
 			.flatMap((key) =>
 				ownChunk(
 					key,
-					[...settingsOnDemand, ...settingsEdit, ...settingsMessages],
+					[...settingsOnDemand, ...settingsEdit, ...settingsMessages, ...listenerStep],
 					false,
 					wizardFirst
 				)
@@ -1682,7 +1686,24 @@ export default [
 	// X-crfix-integrations (runner grant, measured + ≤ 32 B): 4.3 → 4.51 KB, measured 4,480 B: the
 	// "(not active yet)" labels and help on notification routing and the digest (en and zh).
 	entry('Settings connection messages (on demand)', settingsConnectionMaps, '4.51 KB'),
-	entry('Settings connection screens (on demand)', settingsConnectionsLazy, '14.2 KB'),
+	// + the listener steps beside the client and Torznab tests (X-sec-S6-18b, runner §2.26):
+	// 14.2 → 16.23 KB, measured 15.98 kB.
+	entry('Settings connection screens (on demand)', settingsConnectionsLazy, '16.23 KB'),
+	// The listener approval step (X-sec-S6-18b), beyond a section's first view and the connection
+	// screens' parts.
+	entry(
+		'Settings listener approval (on demand)',
+		requireMeasuredJs(
+			'Settings listener approval (on demand)',
+			ownChunk(
+				'src/lib/features/settings/screens2/ListenerApproval.svelte',
+				[...settingsOnDemand, ...settingsEdit, ...settingsMessages],
+				false,
+				[...settingsSectionView, ...settingsConnectionsLazy]
+			)
+		),
+		'2.97 KB' // measured 2.72 kB
+	),
 	// Security's password dialog, lock-out banner and navigation icon: measured + 10%.
 	entry('Settings security parts (on demand)', settingsSecurityLazy, '26 KB'),
 	// Security's key manager, proxy section and reveal dialog: measured + 10%.
@@ -2334,7 +2355,9 @@ export default [
 	// X-sec-S7-15b (runner §2.26): 60.91 -> 60.97 KB, measured 60,970 B (+69 B): the client card's
 	// address help for a saved password, in en and zh.
 	// + the install sandbox notice (X-sec-S6-16): 60.97 → 62.24 KB, measured 61.99 kB.
-	entry('Wizard steps (on demand)', wizardLazy, '62.24 KB'),
+	// + the listener steps on the client cards (X-sec-S6-18b, runner §2.26): 62.24 → 63.96 KB,
+	// measured 63.71 kB.
+	entry('Wizard steps (on demand)', wizardLazy, '63.96 KB'),
 	// S-blocklists: the wizard's blocklist step, measured separately so the limit above stays.
 	entry('Blocklist wizard step (on demand)', blocklistStepLazy, '8.3 KB')
 	// Placeholders for later slices. Fill `path` from the manifest when the chunk exists:

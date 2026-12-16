@@ -34,6 +34,7 @@ pub mod crawler;
 pub mod general;
 pub mod insights;
 pub mod integrations;
+pub(crate) mod listeners;
 pub mod log;
 pub mod logging;
 pub mod network;
@@ -1593,6 +1594,9 @@ pub struct Registry {
     /// Where a `nightly` update channel was moved to Beta at this start,
     /// if the moved value is the one followed (`updates::channel_moved`).
     channel_moved: Option<crate::config::ChannelMoved>,
+    /// The listeners approved for integrations' ports, once the companion
+    /// manager's approvals exist ([`Registry::attach_listeners`]).
+    listeners: std::sync::OnceLock<Arc<listeners::Listeners>>,
 }
 
 /// A checked batch: each patched section (by its index in display order)
@@ -1675,7 +1679,34 @@ impl Registry {
             send_limits: lodestar_api::settings::SendLimits::new(),
             sealer: Sealer::default(),
             channel_moved: None,
+            listeners: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Keeps the listeners approved for integrations' ports in `approved`,
+    /// the approvals every guarded client's peer check reads: the kept
+    /// ones are read back here, for the ports the saved integrations name,
+    /// and an approval for a port none of them names is taken back each
+    /// time they change. Once only; a later call does nothing. It reads the
+    /// store, as the rest of the registry's start does.
+    pub fn attach_listeners(&self, approved: Arc<lodestar_companions::loopback::Approved>) {
+        if self.listeners.get().is_some() {
+            return;
+        }
+        let l = Arc::new(listeners::Listeners::new(approved, self.store.clone()));
+        let mut rx = self.subscribe::<integrations::Integrations>();
+        let saved = listeners::saved_ports(&rx.borrow_and_update());
+        l.restore(&saved);
+        if self.listeners.set(l.clone()).is_err() {
+            return;
+        }
+        tokio::spawn(async move {
+            while rx.changed().await.is_ok() {
+                let saved = listeners::saved_ports(&rx.borrow_and_update());
+                let l = l.clone();
+                let _ = tokio::task::spawn_blocking(move || l.sweep(&saved)).await;
+            }
+        });
     }
 
     /// Where a `nightly` update channel was moved to Beta at this start,
@@ -1966,6 +1997,35 @@ impl SettingsApi for Registry {
 
     fn send_limits(&self) -> &lodestar_api::settings::SendLimits {
         &self.send_limits
+    }
+
+    fn listener_named(
+        &self,
+        url: &str,
+    ) -> Option<lodestar_api::dto::companions_guided::CompanionListener> {
+        self.listeners.get()?.named(url)
+    }
+
+    fn approve_listener(
+        &self,
+        port: u16,
+        listener_id: &str,
+    ) -> Result<
+        lodestar_api::dto::companions_guided::CompanionListener,
+        lodestar_api::settings::ListenerRefusal,
+    > {
+        match self.listeners.get() {
+            Some(l) => l.approve(port, listener_id),
+            None => Err(lodestar_api::settings::ListenerRefusal::Unavailable),
+        }
+    }
+
+    fn listener_approvals(&self) -> Vec<lodestar_api::dto::companions_guided::CompanionListener> {
+        self.listeners.get().map(|l| l.list()).unwrap_or_default()
+    }
+
+    fn remove_listener_approval(&self, port: u16) -> bool {
+        self.listeners.get().is_some_and(|l| l.remove(port))
     }
 
     fn download_client(&self, id: Option<&str>) -> Option<SavedClient> {

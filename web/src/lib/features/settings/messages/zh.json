@@ -395,5 +395,16 @@
 	"settings_watch_folder_help": "完整路径，例如 /watch 或 D:\\Torrents。在 Docker 中，请使用容器内的路径，并先把主机文件夹挂载到那里。留空则关闭监视。",
 	"settings_watch_after_label": "添加文件后",
 	"settings_watch_after_help": "删除只会移除已添加的文件。未添加的文件仍会移到 failed/，方便你查看原因。",
-	"settings_group_watch": "监视文件夹"
+	"settings_group_watch": "监视文件夹",
+	"settings_screen_listener_title": "确认此应用的运行账户",
+	"settings_screen_listener_account": "本机另一个账户 {account} 正在端口 {port} 上监听。仅当您用该账户运行此应用时才批准。",
+	"settings_screen_listener_program": "Lodestar 无法读取运行 {path} 的账户（进程 {pid}，启动于 {started}，会话 {session}）。请先在任务管理器的“详细信息”中核对，再批准。该批准在此程序重启前有效。",
+	"settings_screen_listener_check_account": "我用 {account} 运行此应用",
+	"settings_screen_listener_check_program": "我已在任务管理器中核对 {path}",
+	"settings_screen_listener_password": "您的 Lodestar 密码",
+	"settings_screen_listener_approve": "批准并重新测试",
+	"settings_screen_listener_changed": "此端口上监听的应用已变化。请重新测试以查看其运行账户。",
+	"settings_screen_listener_unverified": "Lodestar 无法确定是哪个账户在此地址上监听，因此不会发送凭据。如果应用运行在容器中，请输入容器在其网络上的地址，或使用应用的 HTTPS 地址。",
+	"settings_screen_listener_approved": "已批准：端口 {port} 上的 {account}",
+	"settings_screen_listener_remove": "撤销批准"
 }

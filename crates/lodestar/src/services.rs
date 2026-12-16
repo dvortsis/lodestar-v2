@@ -511,6 +511,11 @@ impl Services {
             )
             .await
         };
+        // Listeners approved for integrations' ports go where every guarded
+        // client's peer check reads the companion manager's (X-sec-S6-18b).
+        if let Some(c) = &companions {
+            settings.attach_listeners(c.approved.clone());
+        }
         // The companion gate (CMP-10): fed by the wiring once the sources'
         // ops exist. Until then it holds `Unknown`, so nothing gated starts.
         let (gate_tx, gate_rx) = crate::companion_wiring::gate(companions.as_ref());

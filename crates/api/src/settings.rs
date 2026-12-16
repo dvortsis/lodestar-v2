@@ -45,6 +45,7 @@ use utoipa::OpenApi;
 
 use crate::ApiState;
 use crate::auth;
+use crate::dto::companions_guided::CompanionListener;
 use crate::dto::error::ErrorEnvelope;
 pub use crate::dto::settings::{
     DownloadClientDraft, DownloadClientKind, ExportQuery, FieldPreview, ImportChange, ImportQuery,
@@ -71,7 +72,10 @@ use crate::extract::{Json as JsonBody, Path, Query, same_origin_json};
         import,
         send::send,
         usage::usage,
-        usage::clear
+        usage::clear,
+        listeners::approve,
+        listeners::list,
+        listeners::remove
     ),
     components(schemas(SettingsErrorEnvelope))
 )]
@@ -162,6 +166,38 @@ pub trait SettingsApi: Send + Sync + fmt::Debug {
         None
     }
 
+    /// After a test of `url` (a download client's or a Torznab endpoint's)
+    /// refused as `listener_untrusted`: the one listener on this computer
+    /// at that address and port that isn't trusted, to name in the result.
+    /// `None` for an address not on this computer, or when there isn't
+    /// exactly one. The port is then one
+    /// [`SettingsApi::approve_listener`] takes for a while. It blocks.
+    fn listener_named(&self, _url: &str) -> Option<CompanionListener> {
+        None
+    }
+
+    /// Approves the listener with `listener_id` for `port`: only a port a
+    /// test named lately ([`SettingsApi::listener_named`]), and only while
+    /// that same listener is the one there. The route checked the
+    /// password. It blocks.
+    fn approve_listener(
+        &self,
+        _port: u16,
+        _listener_id: &str,
+    ) -> Result<CompanionListener, ListenerRefusal> {
+        Err(ListenerRefusal::Unavailable)
+    }
+
+    /// The listeners approved for an integration's port.
+    fn listener_approvals(&self) -> Vec<CompanionListener> {
+        Vec::new()
+    }
+
+    /// Takes back the approval for `port`; whether there was one.
+    fn remove_listener_approval(&self, _port: u16) -> bool {
+        false
+    }
+
     /// The limits on `POST /send`. The registry keeps its own; without
     /// one, every caller shares one.
     fn send_limits(&self) -> &SendLimits {
@@ -174,6 +210,21 @@ pub trait SettingsApi: Send + Sync + fmt::Debug {
         let mut saved = self.save(batch).map_err(|f| f.error)?;
         saved.sections.pop().ok_or(SettingsError::UnknownSection)
     }
+}
+
+/// Why [`SettingsApi::approve_listener`] approved nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListenerRefusal {
+    /// No test named a listener on that port lately.
+    NotNamed,
+    /// The listener id isn't one.
+    BadId,
+    /// The listener there isn't the one named, or there are several.
+    Changed,
+    /// Who listens there can't be told.
+    Unverified,
+    /// This process keeps no approvals.
+    Unavailable,
 }
 
 /// What a save did.
@@ -378,7 +429,13 @@ pub fn routes() -> Router<ApiState> {
             .route("/settings/{section}", get(section).patch(patch))
             .route("/send", post(send::send))
             .route("/usage", get(usage::usage))
-            .route("/usage/clear", post(usage::clear)),
+            .route("/usage/clear", post(usage::clear))
+            .route("/settings/listener/approve", post(listeners::approve))
+            .route(
+                "/settings/listener/{port}",
+                axum::routing::delete(listeners::remove),
+            )
+            .route("/settings/listeners", get(listeners::list)),
     )
 }
 
@@ -757,6 +814,7 @@ fn failed(code: &str, message: String) -> SettingsTestResult {
         ok: false,
         version: None,
         warning: None,
+        listener: None,
     }
 }
 
@@ -907,6 +965,7 @@ pub(crate) async fn import(
 }
 
 mod checks;
+mod listeners;
 mod send;
 mod usage;
 

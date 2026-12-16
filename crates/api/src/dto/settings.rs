@@ -571,6 +571,45 @@ pub struct SettingsTestResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub warning: Option<String>,
+    /// On `listener_untrusted` from a download client's or a Torznab
+    /// endpoint's test: the one listener on this computer at the address
+    /// tested that isn't trusted, which `POST /settings/listener/approve`
+    /// can approve for its port. Absent otherwise, and when several
+    /// listeners there aren't trusted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub listener: Option<super::companions_guided::CompanionListener>,
+}
+
+/// `POST /settings/listener/approve`: the listener a test named, approved
+/// for its port. Confirmed with the password.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListenerApproveRequest {
+    /// The port the test named the listener on.
+    pub port: u16,
+    /// The `listener.id` the test answered.
+    pub listener_id: String,
+    /// The admin password, asked every time.
+    #[serde(default)]
+    pub password: Option<String>,
+}
+
+impl std::fmt::Debug for ListenerApproveRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ListenerApproveRequest")
+            .field("port", &self.port)
+            .field("listener_id", &self.listener_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// `GET /settings/listeners`: the listeners approved for an integration's
+/// port.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[schema(example = json!({ "approvals": [] }))]
+pub struct ListenerApprovals {
+    pub approvals: Vec<super::companions_guided::CompanionListener>,
 }
 
 /// `GET /settings/export` parameters.
