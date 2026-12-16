@@ -23,14 +23,16 @@ These are testerbox's standing limits. Every step keeps them.
   - Only the image build (step 3) uses the network, to fetch its build inputs, as testerbox's earlier builds of main did.
 - **Lodestar never runs as root** (runner's ruling, 2026-12-16). It parses untrusted data, and testerbox holds a root-only key for the bench loop.
   - Every `lodestar` command runs as `lodestar-pilot` through `setpriv`: no supplementary groups, no capabilities, and `no_new_privs`.
+  - Every one also runs with no stdin, in a session of its own, so it has no controlling terminal and can't reach the operator's console.
   - There's no `PUID`, `PGID` or `LODESTAR_ALLOW_ROOT`.
+  - **Host sockets are hidden.** The network namespace doesn't cover Unix sockets on the host, such as resolved's, D-Bus's or Docker's under `/run`. So the driver mounts an empty `tmpfs` over `/run` in its own mount namespace, and preflight checks, as the user, that those sockets are gone. PostgreSQL's socket is bound in from its own volume folder, which is outside `/run`.
 - **Root never handles anything that `lodestar-pilot` can change.** The driver itself runs as root, so the work folder is split:
   - **`work/logs` and `work/tmp` are root's** (mode 700): the driver's logs and the overlap file's build. Each log is opened new, and never through a link.
   - **`work/run` is `lodestar-pilot`'s** (mode 700): the data folder, the backups and the restore.
   - **Before handing `work/run` over,** root makes the folder and binds the source into it read-only. It writes the password copy (mode 600), then gives the user that folder and that file, without walking the tree.
   - **After that,** root opens, copies, changes the owner of, and measures nothing inside it. Every store read, every size and the restore copy run as `lodestar-pilot`, and root only reads their JSON.
-  - **Root still renames the overlap file in, and later unlinks it and the password copy.** Neither a rename nor an unlink follows a link.
-  - **Otherwise root only** brings `lo` up, reads `/proc` and drops the page cache.
+  - **Root still moves the overlap file in, and later unlinks it and the password copy.** It sets the file's owner while the file is still in its own `tmp/`, then renames it. Neither a rename nor an unlink follows a link.
+  - **Otherwise root only** brings `lo` up, mounts the `tmpfs` over `/run`, reads `/proc`, drops the page cache and checks free space. At the end it kills every process `lodestar-pilot` still has.
 - **Change nothing outside testerbox.**
   - The originals stay read-only.
   - `bitmagnet-restore` keeps running unchanged: its socket and the socket's permissions are left as they are.
@@ -69,7 +71,7 @@ Any of these ends the run:
 - a non-zero exit from any command below;
 - a `stopped` key in the driver's JSON;
 - a step over its limit;
-- free space under 50 GiB at any check;
+- free space under 50 GiB at any check (the driver checks it at preflight and before the write, each backup and the restore copy);
 - the checker's counts or sample hashes changing between step 2 and step 6;
 - an unplanned gap.
 
@@ -92,7 +94,7 @@ Everything below runs in a root shell (`sudo -i`) at testerbox's console. Nothin
    BASE=<a new folder on the SSD>
    REPO=<the repository clone>
    mkdir -m 0755 "$BASE" "$BASE/bin" "$BASE/report"
-   df -B1 --output=avail "$BASE" | tail -1      # ≥ 100 GiB (107374182400)
+   df -h --output=avail "$BASE" | tail -1       # at least 100G
    nproc; grep -m1 'model name' /proc/cpuinfo; grep MemTotal /proc/meminfo
    docker ps --filter name=bitmagnet-restore --format '{{.Status}}'   # Up …
    pgrep -x lodestar || echo none                                     # none
@@ -126,7 +128,7 @@ Everything below runs in a root shell (`sudo -i`) at testerbox's console. Nothin
 These are the runner's exact commands:
 
 ```sh
-touch /etc/lodestar-bench/paused                     # the loop starts no runner while it exists
+install -m 600 /dev/null /etc/lodestar-bench/paused  # the loop starts no runner while it exists; root-only, like the folder's other files
 for id in $(docker ps -q --filter ancestor=lodestar-bench-runner); do
   docker top "$id" | grep -q Runner.Worker && echo "BUSY $id" || docker stop "$id"
 done
@@ -137,11 +139,13 @@ docker ps -q --filter ancestor=lodestar-bench-runner  # prints nothing
 - Re-run the loop every few minutes, for up to 60 minutes in all.
 - If it's still busy after that, it's a stop: remove the flag (step 7) and report.
 
-**Once nothing is left, start the 8 h clock:**
+**Once nothing is left, start the 8 h clock, and set a backstop** that resumes the bench loop after 8 h 30 min even if this session never reaches step 7:
 
 ```sh
 date -u +%FT%TZ > "$BASE/report/paused"
 echo $(( $(date +%s) + 8*3600 - 1800 )) > "$BASE/report/until"   # 30 min kept for steps 6 and 7
+systemd-run --on-active=8h30m --unit=pilot-resume rm -f /etc/lodestar-bench/paused
+systemctl list-timers pilot-resume.timer --no-pager            # one timer, left ≈ 8h 30min
 ```
 
 ## Step 2: the checker and the database's size
@@ -187,9 +191,10 @@ cid=$(docker create "$TAG") && docker cp "$cid:/lodestar" "$BASE/bin/lodestar" &
 chown root:root "$BASE/bin/lodestar" && chmod 0755 "$BASE/bin/lodestar"
 sha256sum "$BASE/bin/lodestar" | cut -c1-64 > "$BASE/report/binary-sha256"
 "$BASE/bin/lodestar" --version
+(cd "$BASE/src/docs/operations/imports/pilots/1m" && python3 -m unittest test_pilot 2>&1 | tail -3)
 ```
 
-- **Expected:** the image is tagged and `--version` prints a version.
+- **Expected:** the image is tagged, `--version` prints a version, and the driver's tests end `OK`. CI doesn't run them, so this is where they run before the driver does.
 - **Stop if** the build fails, or takes more than 60 minutes.
 - **Relevance isn't re-run here.** §0.6's relevance check is the synthetic `relevance --gate` fixture, which builds its own corpus and doesn't depend on this data. CI runs it on every commit to main (`ci.yml`, job `relevance`). The results PR cites that job's result for `SHA`.
 
@@ -215,7 +220,7 @@ The defaults are `--limit 1000000`, `--pause-at 400000` and `--load-secs 20`. Do
 
 | # | Step | How |
 |---|---|---|
-| 1 | Preflight | **Checks:** it runs as root; its network namespace holds only `lo`, which it brings up; and it has a mount namespace of its own. The user passes step 0's checks, and can run the binary and the driver. **Then it lays out `work/`** as "Rules for this run" describes: root's `logs/` and `tmp/`, and the user's `run/` holding the read-only socket bind and the password copy. `work/` must not exist yet. |
+| 1 | Preflight | **Checks:** it runs as root; its network namespace holds only `lo`, which it brings up; and it has a mount namespace of its own. The user passes step 0's checks, and can run the binary and the driver. It mounts an empty `tmpfs` over `/run`, then checks as the user that resolved's, D-Bus's and Docker's sockets are gone. Free space must be at least 50 GiB. **Then it lays out `work/`** as "Rules for this run" describes: root's `logs/` and `tmp/`, and the user's `run/` holding the read-only socket bind and the password copy. `work/` must not exist yet. |
 | 2 | Init | It starts the server once on a fresh data folder, sets the admin password, accepts the Legal Notice, and stops. The default config and filter packs apply: no made-up rules or blocklist, whose words would have to come from real names. |
 | 3 | `import inspect` | Exit 0 proves the user reaches PostgreSQL through the socket. A refusal is a stop, reported by its label. |
 | 4 | Backup | `lodestar backup` of the empty store (the ladder's rule). |
@@ -305,12 +310,25 @@ python3 -I -c 'import json,sys; s=lambda p: json.dumps(json.load(open(p)).get("s
 Run this after the last arm, and after any stop.
 
 ```sh
-pkill -u lodestar-pilot || true                      # nothing should be left; the driver kills its own
+pkill -KILL -u lodestar-pilot || true                # the driver kills its own; this is the backstop
+for i in $(seq 30); do pgrep -u lodestar-pilot >/dev/null || break; sleep 1; done
+pgrep -u lodestar-pilot && echo "STOP: lodestar-pilot still runs" || echo none   # none
+```
+
+**`none` is required before anything else is cleaned up.** If the check prints `STOP: lodestar-pilot still runs`, a process survived `SIGKILL`:
+- stop there and report it;
+- leave the flag and the backstop timer in place, so the bench loop resumes only at the timer, or when the runner says.
+
+After `none`:
+
+```sh
+find /tmp /var/tmp /dev/shm -xdev -user lodestar-pilot -delete   # same file system only, that user's files only
 rm -rf "${BASE:?}/work" "${BASE:?}/work2" "${BASE:?}/work3"   # data, backups, logs, password copy, overlap file
 rm -f "${BASE:?}/report/"*.err
 git -C "$REPO" worktree remove --force "${BASE:?}/src"
 docker ps --filter name=bitmagnet-restore --format '{{.Status}}'   # still Up …
-rm /etc/lodestar-bench/paused
+systemctl stop pilot-resume.timer                    # the backstop isn't needed now
+rm -f /etc/lodestar-bench/paused
 date -u +%FT%TZ > "$BASE/report/resumed"
 ```
 
@@ -368,7 +386,7 @@ The driver was run end to end in a cloud sandbox, on main 993b5087, before this 
 
 **What it showed:**
 - **Both arms exited 0, with `withheld` 0.**
-- **The pause and resume worked.** The SIGINT paused leg 1 at 35,500 records with Bitmagnet and at 47,500 with Magnetico. Magnetico reads faster, so more records went by within the one-second poll. The resume read the rest to exactly 90,000.
+- **The pause and resume worked.** The SIGINT paused leg 1 at 48,000 records with Bitmagnet and at 72,500 with Magnetico, against a 30,000 trigger. Records keep arriving while `import status` waits on the importer's lock and the batch finishes, more so with Magnetico, which reads faster. At 1M, a 400,000 trigger leaves ample room before the limit, and leg 1 stopping short of it is checked. The resume read the rest to exactly 90,000.
 - **The removal check passed:** none of job 1's records were left, and 50 of 50 of job 2's were found.
 - **`--inspect-only` reported a file the user can't read as `source_unavailable`,** and the source's SHA-256 didn't change.
 - **Why the removal check samples only visible rows:** main's default packs hid rows made from the smoke generator's synthetic names (`flags::HIDDEN`), 36,997 of 90,000 with Bitmagnet and 30,199 of 90,000 with Magnetico. Search leaves hidden rows out.
@@ -395,6 +413,9 @@ The runner makes the pass or fail call, and a miss goes to the owner.
   - the user check;
   - the write legs, with a fake process: the pause, the resume's limit, the overshoot, and each stop;
   - the stop path's clean-up;
+  - how processes start: the `setpriv` prefix, no stdin, a session of their own;
+  - the `--until` deadline, the free-space stop and the process scan clean-up uses;
+  - an `--as-user` read through a real child process;
   - the reads `lodestar-pilot` runs;
   - the files root creates;
   - the namespace check;

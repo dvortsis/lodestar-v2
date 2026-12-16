@@ -1,7 +1,7 @@
 """pilot.py's and overlap.py's parts that need no server, root or network:
 the report's scrub and summaries, the user check, the two write legs (with a
-fake process), the stop path's clean-up, the reads the pilot user runs, and
-the overlap file.
+fake process), the stop path's clean-up, how processes are started, the
+reads the pilot user runs, the limits, and the overlap file.
 Run from this folder: python3 -m unittest test_pilot"""
 import io
 import json
@@ -76,6 +76,8 @@ class Summaries(unittest.TestCase):
         self.assertEqual(pilot.refusal_label(err), "source_unavailable")
         self.assertIsNone(pilot.refusal_label("no label here"))
         self.assertIsNone(pilot.refusal_label("a [word] mid-line, then more\n"))
+        # A label the driver doesn't know is never passed on.
+        self.assertEqual(pilot.refusal_label("x [zelkanor_river]\n"), "other")
 
     def test_the_review_queue_is_counts_and_never_its_cursor(self):
         q = {"quarantine": [{"at": 1}] * 1000, "decisions_30d": [{}, {}],
@@ -330,7 +332,72 @@ class Overlap(unittest.TestCase):
             overlap.write(self.out + "2", [b"short"], 1)
 
 
+class Processes(unittest.TestCase):
+    """Every process the pilot user runs has no stdin and a session of its
+    own, so no controlling terminal: it can't reach the operator's console."""
+
+    def setUp(self):
+        self.seen = []
+        saved = (pilot.subprocess.run, pilot.subprocess.Popen)
+        self.addCleanup(lambda: (setattr(pilot.subprocess, "run", saved[0]),
+                                 setattr(pilot.subprocess, "Popen", saved[1])))
+
+        def fake(cmd, **kw):
+            self.seen.append((cmd, kw))
+            # a pid past pid_max: never a real process, should anything signal it
+            return types.SimpleNamespace(stdout="[]", stderr="", returncode=0, pid=1 << 30)
+
+        pilot.subprocess.run = fake
+        pilot.subprocess.Popen = fake
+        self.ls = pilot.Pilot("/bin/true", "/nonexistent", tempfile.mkdtemp(), 990, 991, "/x")
+        self.addCleanup(pilot.RUNNING.clear)
+
+    def test_commands_reads_and_the_server_get_no_terminal(self):
+        self.ls.cli("import", "status", "1", "--json")
+        self.ls.as_user("ping")
+        self.ls.popen("serve", stdout=None, stderr=None)
+        self.assertEqual(len(self.seen), 3)
+        for cmd, kw in self.seen:
+            self.assertEqual(cmd[:len(self.ls.prefix)], pilot.setpriv(990, 991))
+            self.assertIs(kw["stdin"], subprocess.DEVNULL)
+            self.assertTrue(kw["start_new_session"])
+            self.assertNotIn("LODESTAR_ALLOW_ROOT", kw["env"])
+            self.assertNotIn("PUID", kw["env"])
+
+
+class AsUser(unittest.TestCase):
+    def test_a_read_round_trips_through_a_child_and_json(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(d))
+        with open(os.path.join(d, "f"), "wb") as f:
+            f.write(b"x" * 123)
+        ls = pilot.Pilot("/bin/true", d, d, os.getuid(), os.getgid(), d)
+        ls.prefix = []  # this user already; the real prefix is tested above
+        ls.env = dict(ls.env, PATH=os.environ.get("PATH", "/usr/bin:/bin"))
+        self.assertEqual(ls.as_user("ping"), "ok")
+        self.assertEqual(ls.as_user("du", d), 123)
+        with self.assertRaisesRegex(pilot.Stop, "the read du failed"):
+            ls.as_user("du", os.path.join(d, "missing", "x"), 1)
+
+
 class Limits(unittest.TestCase):
+    def test_until_becomes_the_deadline_when_it_comes_first(self):
+        # wall 1000 s since the epoch, read at monotonic 50; own limit at 5000.
+        self.assertEqual(pilot.deadline_from(1600, 1000, 50, 5000), 650)
+        self.assertEqual(pilot.deadline_from(99999, 1000, 50, 5000), 5000)
+        self.assertLess(pilot.deadline_from(900, 1000, 50, 5000), 50)  # already past
+
+    def test_free_space_under_the_floor_is_a_stop(self):
+        d = tempfile.mkdtemp()
+        self.assertGreater(pilot.check_free(d, "x", minimum=1), 0)
+        with self.assertRaisesRegex(pilot.Stop, "under 50 GiB before step write"):
+            pilot.check_free(d, "write", minimum=1 << 62)
+        self.assertEqual(pilot.MIN_FREE, 50 << 30)
+
+    def test_user_pids_reads_the_real_uid(self):
+        self.assertIn(os.getpid(), pilot.user_pids(os.getuid()))
+        self.assertNotIn(os.getpid(), pilot.user_pids(os.getuid() + 4242))
+
     def test_the_driver_stops_within_six_hours_and_until_caps_each_step(self):
         self.assertEqual(pilot.LIMITS["run"], 6 * 3600)
         saved = pilot.DEADLINE[0]

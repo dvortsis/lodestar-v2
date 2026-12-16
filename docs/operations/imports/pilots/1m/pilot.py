@@ -20,12 +20,17 @@ Who touches what (the trust boundary; README "Rules for this run"):
   folder and that file (lchown, no walk). After that, root never opens,
   copies, chowns or measures anything inside it: every read of the store,
   every size and the restore copy run as the pilot user (`--as-user`), and
-  root only parses their JSON. Root still moves the overlap file in and
-  unlinks two names it made (the password copy, the overlap file); a rename
-  or an unlink follows no link.
-- Root also brings `lo` up, reads /proc and drops the page cache.
-- Every `lodestar` command runs as the pilot user through setpriv: no
-  groups, no capabilities, no_new_privs. No PUID/PGID/LODESTAR_ALLOW_ROOT.
+  root only parses their JSON. Root still moves the overlap file in (owned
+  by the user already, in root's tmp/, before the rename) and unlinks two
+  names it made (the password copy, the overlap file); a rename or an
+  unlink follows no link.
+- Root also brings `lo` up, mounts a tmpfs over /run (hiding host Unix
+  sockets, which the network namespace doesn't cover), reads /proc, drops
+  the page cache, checks free space, and at the end kills every process the
+  pilot user still has.
+- Every `lodestar` command, and every read, runs as the pilot user through
+  setpriv: no groups, no capabilities, no_new_privs, no stdin and a session
+  of its own (no controlling terminal). No PUID/PGID/LODESTAR_ALLOW_ROOT.
 
 Steps (README "What the driver does"): preflight, init, inspect, backup0,
 the write in two legs around one SIGINT, drain, idle, cold, load, insights,
@@ -71,12 +76,14 @@ LIMITS = {
     "healthz": 600,
 }
 PAUSE_POLL_S = 1.0
+MIN_FREE = 50 << 30  # the stop rule: free space under 50 GiB
 POST_DRAIN_S = 40  # RSS is sampled this long after searchable (drain-memory)
 STARTED = now()
 DEADLINE = [STARTED + LIMITS["run"]]
 PARTIAL = smoke.PARTIAL
 RUNNING = smoke.RUNNING
 CLEANUP = []  # names root made in the user's folder, unlinked at the end
+PILOT_UID = [None]  # the pilot user, once checked: cleanup kills its processes
 SECRETS = set()  # the query mix's tokens and queries, once known
 HEX = re.compile(r"[0-9a-fA-F]{40}")
 WITHHELD = "[withheld]"
@@ -85,6 +92,16 @@ FLAGGED = 1 << 13
 # Values the driver itself writes (job phases and controls, how a run
 # ended, adapters, refusal labels): never a leak, whatever words the
 # stored names hold.
+# Refusal labels a stop message may name; anything else prints "other".
+LABELS = {
+    "bad_settings", "tls_required", "source_unavailable", "source_not_quiescent",
+    "unsupported_schema", "statement_timeout", "source_changed", "bad_position", "bad_key",
+    "superuser_role", "not_a_file", "symlink_escape", "unc_not_approved", "source_corrupt",
+    "cancelled",
+}
+# Host Unix sockets the network namespace doesn't cover; the tmpfs over
+# /run hides them, and preflight checks the user can't see them.
+RUN_SOCKETS = ("/run/systemd/resolve", "/run/dbus", "/run/docker.sock", "/var/run/docker.sock")
 ENUMS = {
     "reading", "committing", "indexing", "complete", "complete_with_issues", "running",
     "paused", "cancelled", "failed", "blocked", "done", "not_running", "bitmagnet",
@@ -103,6 +120,21 @@ def remaining():
     return DEADLINE[0] - now()
 
 
+def deadline_from(until, wall, mono, own):
+    """The monotonic deadline: the driver's own limit (`own`, already
+    monotonic) or --until (seconds since the epoch, read at `wall` /
+    `mono`), whichever comes first."""
+    return min(own, mono + (until - wall))
+
+
+def check_free(path, step, minimum=None):
+    """The 50 GiB stop rule, at `step`."""
+    free = free_bytes(path)
+    if free < (MIN_FREE if minimum is None else minimum):
+        raise Stop("STOP: free space under 50 GiB before step %s" % step)
+    return free
+
+
 def check_deadline(step):
     if remaining() <= 0:
         raise Stop("STOP: the run's time ran out before step %s" % step)
@@ -117,6 +149,11 @@ def capped(limit):
 
 
 # ---------------------------------------------------------------- privileges
+
+# Every process run as the pilot user: no stdin and a session of its own, so
+# it has no controlling terminal and can't reach the operator's console.
+QUIET = {"stdin": subprocess.DEVNULL, "start_new_session": True}
+
 
 def setpriv(uid, gid):
     return ["setpriv", "--reuid=%d" % uid, "--regid=%d" % gid, "--clear-groups",
@@ -226,10 +263,13 @@ def inspect_summary(out):
 
 
 def refusal_label(stderr):
-    """The `[label]` a source refusal ends its line with, or None. Only the
-    label is reported: the message before it can name a path."""
+    """The `[label]` a source refusal ends its line with, or None. Only a
+    known label is reported ("other" for any other): the message before it,
+    and anything else from the server, can name a path."""
     m = re.findall(r"\[([a-z][a-z0-9_]*)\]\s*$", stderr, re.M)
-    return m[-1] if m else None
+    if not m:
+        return None
+    return m[-1] if m[-1] in LABELS else "other"
 
 
 def queue_summary(q):
@@ -387,7 +427,8 @@ class Pilot(smoke.Lodestar):
         try:
             r = subprocess.run(self.prefix + [sys.executable, "-I", os.path.abspath(__file__),
                                               "--as-user", op, *map(str, args)],
-                               env=self.env, capture_output=True, text=True, timeout=lim)
+                               env=self.env, capture_output=True, text=True, timeout=lim,
+                               **QUIET)
         except subprocess.TimeoutExpired:
             raise Stop("STOP: the read %s passed its %d s limit" % (op, lim))
         if r.returncode != 0:
@@ -401,7 +442,7 @@ class Pilot(smoke.Lodestar):
         t = now()
         try:
             r = subprocess.run(self.prefix + [self.bin, *args], env=self.env, capture_output=True,
-                               text=True, timeout=lim)
+                               text=True, timeout=lim, **QUIET)
         except subprocess.TimeoutExpired:
             raise Stop("STOP: lodestar %s passed its %d s limit" % (args[0], lim))
         dt = now() - t
@@ -414,7 +455,7 @@ class Pilot(smoke.Lodestar):
 
     def popen(self, *args, stdout, stderr):
         p = subprocess.Popen(self.prefix + [self.bin, *args], env=self.env,
-                             stdout=stdout, stderr=stderr)
+                             stdout=stdout, stderr=stderr, **QUIET)
         RUNNING.append(p)
         return p
 
@@ -575,8 +616,11 @@ def preflight(a):
         raise Stop("STOP: the driver runs as root (it drops privileges for lodestar)")
     isolated()
     uid, gid = user_ids(a.user)
+    PILOT_UID[0] = uid
+    hide_run()
     work = os.path.abspath(a.work)
     os.mkdir(work, 0o755)  # new: an existing folder is a stop
+    check_free(work, "preflight")
     for d in ("logs", "tmp"):
         os.mkdir(os.path.join(work, d), 0o700)
     run = os.path.join(work, "run")
@@ -584,13 +628,18 @@ def preflight(a):
     env = {"PATH": "/usr/bin:/bin"}
     for f in bench_files():
         if subprocess.run(setpriv(uid, gid) + ["head", "-c", "0", f], capture_output=True,
-                          env=env).returncode == 0:
+                          env=env, **QUIET).returncode == 0:
             raise Stop("STOP: the pilot user can read a file under /etc/lodestar-bench")
     for what, cmd in (("the binary", [os.path.abspath(a.bin), "--version"]),
                       ("the driver", [sys.executable, "-I", os.path.abspath(__file__),
                                       "--as-user", "ping"])):
-        if subprocess.run(setpriv(uid, gid) + cmd, capture_output=True, env=env).returncode:
+        if subprocess.run(setpriv(uid, gid) + cmd, capture_output=True, env=env,
+                          **QUIET).returncode:
             raise Stop("STOP: the pilot user can't run %s" % what)
+    for sock in RUN_SOCKETS:
+        if subprocess.run(setpriv(uid, gid) + ["test", "-e", sock], env=env,
+                          **QUIET).returncode == 0:
+            raise Stop("STOP: the pilot user can still see a host socket under /run")
     if a.kind == "bitmagnet":
         sock = os.path.join(run, "pgsock")
         bind_ro(a.pg_socket, sock)
@@ -607,6 +656,15 @@ def preflight(a):
         src = ["--source", "magnetico", "--path", os.path.join(d, os.path.basename(a.source))]
     os.lchown(run, uid, gid)  # handed over last, with nothing of root's to follow
     return uid, gid, work, run, src
+
+
+def hide_run():
+    """A tmpfs over /run in the driver's own mount namespace: the network
+    namespace doesn't cover host Unix sockets (resolved's varlink, dbus,
+    Docker's), so they're hidden from everything the driver starts. The
+    source's socket is bound from its own folder, outside /run."""
+    subprocess.run(["mount", "-t", "tmpfs", "-o", "mode=755,nosuid,nodev,noexec,size=1m",
+                    "pilot-run", "/run"], check=True)
 
 
 def forget_password():
@@ -642,7 +700,7 @@ def main(argv=None):
         ap.error("--kind magnetico needs --source")
     if not 0 < a.pause_at < a.limit:
         ap.error("--pause-at must be between 0 and --limit")
-    DEADLINE[0] = min(DEADLINE[0], now() + (a.until - time.time()))
+    DEADLINE[0] = deadline_from(a.until, time.time(), now(), DEADLINE[0])
     check_deadline("preflight")
 
     R = PARTIAL
@@ -677,12 +735,14 @@ def main(argv=None):
 
     # backup0
     check_deadline("backup0")
+    check_free(work, "backup0")
     b0 = os.path.join(run, "backup0")
     _, dt = ls.cli("backup", "--to", b0, limit=LIMITS["backup"])
     R["backup_pre"] = {"s": round(dt, 3), "bytes": ls.as_user("du", b0)}
 
     # write: two legs around one SIGINT
     check_deadline("write")
+    check_free(work, "write")
     R["import"] = imp = write_legs(ls, src, a.limit, a.pause_at)
     forget_password()
     R["after_import_offline"] = ls.as_user("sizes", data)["data"]
@@ -759,12 +819,14 @@ def main(argv=None):
 
     # backup1 + restore (the copy as the pilot user, links refused)
     check_deadline("backup1")
+    check_free(work, "backup1")
     b1 = os.path.join(run, "backup1")
     _, dt = ls.cli("backup", "--to", b1, limit=LIMITS["backup"])
     R["backup_post"] = {"s": round(dt, 3), "bytes": ls.as_user("du", b1)}
     rdata = os.path.join(run, "restore")
     os.mkdir(os.path.join(logs, "restore"), 0o700)
     rl = Pilot(a.bin, rdata, os.path.join(logs, "restore"), uid, gid, run)
+    check_free(work, "restore")
     t = now()
     copy_s = ls.as_user("copy", ls.as_user("backup_dir", b1), rdata, limit=LIMITS["restore"])
     rl.cli("reindex", limit=LIMITS["restore"])
@@ -788,10 +850,10 @@ def main(argv=None):
         overlap.write(built, [bytes.fromhex(h) for h in shared], 500)
     finally:
         os.umask(old)
+    os.lchown(built, uid, gid)  # in root's tmp/, which the user can't reach
     ofile = os.path.join(run, "overlap.sqlite3")
     os.rename(built, ofile)  # replaces a name; follows no link
     CLEANUP.append(ofile)
-    os.lchown(ofile, uid, gid)
     r, dt = ls.cli("import", "start", "--source", "magnetico", "--path", ofile, "--json")
     out = json.loads(r.stdout)
     job2 = out["job"]
@@ -840,12 +902,46 @@ def finish(R, secrets, out=None):
     print(json.dumps(clean, indent=1, sort_keys=True, default=str), file=out or sys.stdout)
 
 
+def user_pids(uid, proc="/proc"):
+    """Every process whose real uid is `uid`."""
+    out = []
+    for d in os.listdir(proc):
+        if d.isdigit():
+            try:
+                with open(os.path.join(proc, d, "status")) as f:
+                    m = re.search(r"^Uid:\s+(\d+)", f.read(), re.M)
+            except OSError:
+                continue
+            if m and int(m.group(1)) == uid:
+                out.append(int(d))
+    return out
+
+
 def cleanup():
-    """Kills what the driver started and unlinks the names root made in the
+    """Kills what the driver started, each in its own session (the `serve`
+    supervisor and its `serve --child` alike), then every process left
+    running as the pilot user, and unlinks the names root made in the
     user's folder (the password copy, the overlap file)."""
     for p in RUNNING:
-        if p.poll() is None:
-            p.kill()
+        try:
+            # Only a group the driver made: start_new_session makes each
+            # process its group's leader, so pgid == pid. Anything else
+            # (a reused pid, a test's fake) is never signalled as a group.
+            if os.getpgid(p.pid) == p.pid:
+                os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    if PILOT_UID[0]:
+        for pid in user_pids(PILOT_UID[0]):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    for p in RUNNING:
+        try:
+            p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
     while CLEANUP:
         try:
             os.unlink(CLEANUP.pop())
