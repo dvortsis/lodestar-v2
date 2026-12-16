@@ -222,6 +222,43 @@ fn the_cache_hits_across_deletes_and_misses_on_new_parts_or_segments() {
     assert_eq!(cache.usage(), (0, 0));
 }
 
+/// Keyed by allocation, a hit is never stale: an entry holds every part
+/// of its key, so no part's address is reused while it lives, and once
+/// it's gone nothing is found under it. Parts built after the originals
+/// are dropped, wherever they land, find nothing.
+#[test]
+fn a_part_built_after_one_is_dropped_never_hits() {
+    let (index, _w) = index_of(&[(0..2_000).collect()], true);
+    let s = searcher(&index);
+    let r = &s.segment_readers()[0];
+    let cache = DocSetCache::default();
+    let set = set_of(&[vec![5, 6, 7]]);
+    let held = set.clone();
+    let docs = sparse_docs(r, &set).unwrap().unwrap();
+    cache.insert(&set, r, &docs);
+    let charged = cache.usage().1;
+    assert!(
+        charged >= set.parts[0].heap_bytes(),
+        "the pinned part is charged"
+    );
+    let addr = Arc::as_ptr(&set.parts[0]) as usize;
+    // Every other holder goes: the entry alone keeps the part alive.
+    drop(set);
+    drop(held);
+    for i in 0..1_000u64 {
+        let fresh = set_of(&[vec![i, i + 1]]);
+        // Built while the entry lives: never at the pinned address.
+        assert_ne!(Arc::as_ptr(&fresh.parts[0]) as usize, addr);
+        assert!(cache.get(&fresh, r).is_none());
+    }
+    // Once the entry is gone the address may be reused, and nothing is
+    // kept under it.
+    cache.clear();
+    for i in 0..1_000u64 {
+        assert!(cache.get(&set_of(&[vec![i, i + 1]]), r).is_none());
+    }
+}
+
 #[test]
 fn an_entry_keeps_at_most_max_segs_segments() {
     let segs: Vec<Vec<u64>> = (0..MAX_SEGS as u64 + 1).map(|i| vec![i]).collect();
