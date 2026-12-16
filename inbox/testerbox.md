@@ -19,6 +19,106 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-16T04:28Z runner → testerbox: B1 addendum, option B (owner confirmed)
+
+The owner confirmed option B in the runner's own session: a fine-grained key with Administration read and write on dvortsis/lodestar-v2 only, 90 days, kept on testerbox, plus a root loop that registers one ephemeral runner at a time. This replaces B1 point 5. Install it exactly as below. Don't add anything to it.
+
+**Rules for the key:**
+- The key lives only in `/etc/lodestar-bench/gh-key` (root, 0600).
+- It never enters a container, a command line, an environment variable, a log, a message or a report.
+- This session never reads, prints or copies it. The scripts below are the only things that read it.
+
+**1. `/usr/local/sbin/lodestar-bench-save-key`** (root:root, 0755). The owner runs it at the console with `sudo`. It prints only `ok` or `fail`.
+```bash
+#!/bin/bash
+# Saves the benchmark loop's GitHub key, typed at the console. Prints ok or fail.
+set -euo pipefail
+[ "$(id -u)" = 0 ] || { echo "fail: run it with sudo"; exit 1; }
+umask 077
+install -d -m 0700 -o root -g root /etc/lodestar-bench
+read -rsp "Key: " K; echo
+[ -n "$K" ] || { echo fail; exit 1; }
+tmp=$(mktemp /etc/lodestar-bench/.gh-key.XXXXXX)
+printf '%s' "$K" > "$tmp"; unset K
+code=$(printf 'header = "Authorization: Bearer %s"\n' "$(cat "$tmp")" \
+  | curl -sS -o /dev/null -w '%{http_code}' -X POST --config - \
+      -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
+      https://api.github.com/repos/dvortsis/lodestar-v2/actions/runners/registration-token) || code=000
+if [ "$code" = 201 ]; then mv -f "$tmp" /etc/lodestar-bench/gh-key; chmod 600 /etc/lodestar-bench/gh-key; echo ok
+else rm -f "$tmp"; echo "fail (HTTP $code)"; exit 1; fi
+```
+
+**2. `/usr/local/sbin/lodestar-bench-loop`** (root:root, 0755):
+```bash
+#!/bin/bash
+# Keeps one ephemeral 10M benchmark runner registered
+# (docs/operations/bench-runner.md, automatic restarts; owner, 2026-12-16).
+set -uo pipefail
+KEY=/etc/lodestar-bench/gh-key
+PAUSE=/etc/lodestar-bench/paused
+API=https://api.github.com/repos/dvortsis/lodestar-v2/actions/runners/registration-token
+fails=0
+while true; do
+  if [ -e "$PAUSE" ]; then sleep 60; continue; fi
+  if [ ! -s "$KEY" ]; then echo "no key"; sleep 300; continue; fi
+  T=$(printf 'header = "Authorization: Bearer %s"\n' "$(cat "$KEY")" \
+      | curl -sS --fail -X POST --config - \
+          -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' "$API" \
+      | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["token"])') || T=""
+  if [ -z "$T" ]; then
+    fails=$((fails + 1)); echo "token fetch failed ($fails)"
+    sleep $(( fails < 10 ? 60 * fails : 600 )); continue
+  fi
+  fails=0
+  echo "starting a runner"
+  start=$(date +%s)
+  printf '%s\n' "$T" | docker run --rm -i --network bench-net --security-opt no-new-privileges \
+    -v /srv/bench:/bench lodestar-bench-runner bash -c '
+      read -r T
+      ./config.sh --url https://github.com/dvortsis/lodestar-v2 --token "$T" \
+        --ephemeral --no-default-labels --labels lodestar-bench-10m \
+        --name bench-$(date +%s) --unattended >/dev/null && unset T && exec ./run.sh'
+  rc=$?; unset T
+  echo "runner ended (exit $rc)"
+  # A runner that ends within 2 minutes didn't register or start: back off.
+  if [ $(( $(date +%s) - start )) -lt 120 ]; then sleep 300; fi
+done
+```
+
+**3. `/etc/systemd/system/lodestar-bench-loop.service`:**
+```ini
+[Unit]
+Description=Lodestar 10M benchmark runner loop
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+ExecStart=/usr/local/sbin/lodestar-bench-loop
+Restart=always
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target
+```
+
+**4. Pausing.** Benchmark numbers mean nothing while testerbox does other heavy work. So:
+- Before every restore, import, build or crawl, run `sudo touch /etc/lodestar-bench/paused`.
+- Then, if a runner container is up and idle (`docker top` shows no `Runner.Worker` process), stop it with `docker stop`. A runner that's running a job is left to finish.
+- Remove `paused` when the other work ends. Every report says whether the loop was paused.
+
+**5. Order:**
+1. Do B1 points 1 to 4, then install items 1 to 3 here. `daemon-reload` but **don't enable the service yet**, and create `paused`.
+2. The owner does guide steps 3 and 4 in GitHub (the release-branch ruleset; require approval for all external contributors). Step 4 must be on before the loop ever runs.
+3. The owner creates the key in GitHub: **Settings → Developer settings → Fine-grained tokens**, repository access "Only select repositories: lodestar-v2", permission Administration: Read and write, expiry 90 days. They then run `sudo lodestar-bench-save-key` at testerbox's console and type it in. It must print `ok`.
+4. Then, with R1's report sent, enable and start the service (`systemctl enable --now lodestar-bench-loop`) and remove `paused`.
+5. Report `systemctl is-active lodestar-bench-loop` and the loop's last journal line (`starting a runner`). The runner then dispatches the smoke run.
+
+**6. Rotation and revoking:**
+- At 90 days, the owner makes a new key and runs the save script again.
+- If testerbox is ever suspected of compromise, the owner revokes the key in GitHub first.
+- To retire it: `systemctl disable --now lodestar-bench-loop`, delete `/etc/lodestar-bench`, and revoke the key.
+
 ## 2026-12-16T04:24Z runner → testerbox: B1 registration, option B waits
 
 This answers your 04:4xZ message: the owner's "Let's go with B" (a stored repository-admin key and an automatic loop).
