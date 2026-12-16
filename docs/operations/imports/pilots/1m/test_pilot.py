@@ -365,6 +365,33 @@ class Processes(unittest.TestCase):
             self.assertNotIn("PUID", kw["env"])
 
 
+class ShownSample(unittest.TestCase):
+    """The removal check samples rows search shows before the removal, so
+    rows the default search leaves out (hidden, Adult) never count as
+    missing afterwards (R2's 46 of 50)."""
+
+    def ls(self, shown):
+        def search(q):
+            return 0.0, {"hits": [1] if q[len("hash:"):] in shown else []}
+        return types.SimpleNamespace(search=search)
+
+    def test_only_shown_rows_are_sampled_and_tries_are_counted(self):
+        hashes = ["%040x" % i for i in range(100)]
+        shown = set(hashes[::2])  # every other row is Adult or hidden
+        got, tries = pilot.shown_sample(self.ls(shown), hashes, 25, 8)
+        self.assertEqual(len(got), 25)
+        self.assertTrue(set(got) <= shown)
+        self.assertGreaterEqual(tries, 25)
+        self.assertEqual(got, pilot.shown_sample(self.ls(shown), hashes, 25, 8)[0])
+
+    def test_too_few_shown_rows_give_a_short_sample_within_the_cap(self):
+        hashes = ["%040x" % i for i in range(30)]
+        got, tries = pilot.shown_sample(self.ls(set(hashes[:3])), hashes, 25, 1)
+        self.assertEqual((sorted(got), tries), (sorted(hashes[:3]), 30))
+        got, tries = pilot.shown_sample(self.ls(set()), hashes, 25, 1, cap=10)
+        self.assertEqual((got, tries), ([], 10))
+
+
 class AsUser(unittest.TestCase):
     def test_a_read_round_trips_through_a_child_and_json(self):
         d = tempfile.mkdtemp()

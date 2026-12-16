@@ -230,7 +230,7 @@ The defaults are `--limit 1000000`, `--pause-at 400000` and `--load-secs 20`. Do
 | 8 | Cold start | It drops the page cache, starts, and times `/healthz` and a first file search. |
 | 9 | Query load | 20 s each: 1 client, then 4 clients, then 4 clients plus an Insights round every second. The query words come from the stored names and stay in memory. |
 | 10 | Backup and restore | `lodestar backup`, then a restore into a new folder: copy (as the user, regular files only), `reindex`, start, drain. |
-| 11 | Removal by job | It cancels job 1, then imports job 2: `overlap.py`'s file, with 500 of job 1's hashes and 500 made-up ones, all under made-up names. The file is built in `tmp/`, mode 600, then moved into `run/`. Then `import remove 1 --yes`, and the driver checks the result by membership, in the store and with `hash:` searches. The search samples (up to 50 each way) come from rows no filter rule hides, because search leaves hidden rows out; `remove.check.hidden` counts the rest. |
+| 11 | Removal by job | It cancels job 1, then imports job 2: `overlap.py`'s file, with 500 of job 1's hashes and 500 made-up ones, all under made-up names. The file is built in `tmp/`, mode 600, then moved into `run/`. Then `import remove 1 --yes`, and the driver checks the result by membership, in the store and with `hash:` searches. The search samples (50 of job 1's own, 25 shared, 25 new) are calibrated against the running server before the removal: only rows a `hash:` search shows then are sampled. The default search leaves out rows a rule hides and, while "Show adult content" is off, Adult rows. `remove.check.not_shown_before` counts the rows skipped, and `hidden` counts the `HIDDEN` ones. (Changed after R2; see Results.) |
 
 **The first 1M is the importer's own `--limit`.**
 - It reads the source in the importer's cursor order, by info hash. That's a spread across the whole source, not its oldest or newest rows.
@@ -256,7 +256,7 @@ The defaults are `--limit 1000000`, `--pause-at 400000` and `--load-secs 20`. Do
   - `job2_sample_found_by_search` equal to `job2_sample`;
   - `job1_membership_rows_left` 0;
   - `stored_after` equal to `expected_after`;
-  - `hidden` is a count, not a failure: rows a default pack hides (`sizes.counts.hidden` overall).
+  - `hidden` and `not_shown_before` are counts, not failures: rows the default search leaves out (`sizes.counts.hidden` overall).
 
 **Anything else is a finding:** report it as it is. A non-zero exit or a `stopped` key is a stop. `arm1.err` stays on testerbox, because it may hold a traceback with a path. The `STOP:` line is in the JSON as `stopped`.
 
@@ -389,7 +389,7 @@ The driver was run end to end in a cloud sandbox, on main 993b5087, before this 
 - **The pause and resume worked.** The SIGINT paused leg 1 at 48,000 records with Bitmagnet and at 72,500 with Magnetico, against a 30,000 trigger. Records keep arriving while `import status` waits on the importer's lock and the batch finishes, more so with Magnetico, which reads faster. At 1M, a 400,000 trigger leaves ample room before the limit, and leg 1 stopping short of it is checked. The resume read the rest to exactly 90,000.
 - **The removal check passed:** none of job 1's records were left, and 50 of 50 of job 2's were found.
 - **`--inspect-only` reported a file the user can't read as `source_unavailable`,** and the source's SHA-256 didn't change.
-- **Why the removal check samples only visible rows:** main's default packs hid rows made from the smoke generator's synthetic names (`flags::HIDDEN`), 36,997 of 90,000 with Bitmagnet and 30,199 of 90,000 with Magnetico. Search leaves hidden rows out.
+- **Why the removal check samples only rows search shows:** main's default packs hid rows made from the smoke generator's synthetic names (`flags::HIDDEN`), 36,997 of 90,000 with Bitmagnet and 30,199 of 90,000 with Magnetico. Search leaves hidden rows out. R2 then showed that Adult rows are left out too (see Results), so the sample is now calibrated against the live server.
 
 The sandbox's numbers aren't reported, because its disk and data aren't testerbox's.
 
