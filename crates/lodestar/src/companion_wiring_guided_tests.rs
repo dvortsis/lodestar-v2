@@ -329,12 +329,41 @@ fn fixture_parked(park: Arc<(tokio::sync::Notify, tokio::sync::Notify)>) -> Fixt
     f
 }
 
+/// Who listens on a port, as the system tells it where it can (Linux,
+/// Windows). Elsewhere (macOS, where no companion runs natively), every
+/// listener taken as this process's own, so the tests' servers, which run
+/// in this process, are reached there too.
+fn listening_or_own(port: u16) -> Option<Listening> {
+    #[cfg(any(target_os = "linux", windows))]
+    {
+        lodestar_companions::loopback::listening(port)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let _ = port;
+        let own = Account::Uid(u32::MAX - 1);
+        let holders = ["0.0.0.0", "::"]
+            .iter()
+            .map(|b| Holder {
+                bound: b.parse().unwrap(),
+                account: Some(own.clone()),
+                program: None,
+            })
+            .collect();
+        Some(Listening {
+            own,
+            holders,
+            console: None,
+        })
+    }
+}
+
 /// The companions' client, as serve builds it, taking a listener in this
 /// process for its own where the system can't tell.
 fn http() -> CompanionHttp {
     CompanionHttp::new()
         .unwrap()
-        .with_listening(lodestar_companions::loopback::listening_or_own)
+        .with_listening(listening_or_own)
 }
 
 fn fixture() -> Fixture {

@@ -108,9 +108,6 @@ lodestar-metainfo.workspace = true
 unicode-properties = { version = "0.1.4", default-features = false, features = ["general-category"] }
 # TEST ONLY signing for tests/supervisor.rs's overlays.
 lodestar-update = { workspace = true, features = ["testing"] }
-# TEST ONLY: the companions' client told who listens, where the system can't
-# tell (macOS), for the guided tests.
-lodestar-companions = { workspace = true, features = ["testing"] }
 tempfile = "3.27.0"
 
 [target.'cfg(windows)'.dependencies]

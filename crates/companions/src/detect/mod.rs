@@ -524,9 +524,8 @@ impl CompanionHttp {
         self
     }
 
-    /// The same, reading who listens on a port from `seen`, for tests whose
-    /// listeners stand in for other accounts.
-    #[cfg(any(test, feature = "testing"))]
+    /// The same, reading who listens on a port from `seen` (by default,
+    /// [`loopback::listening`]). What it answers is judged the same way.
     pub fn with_listening(
         mut self,
         seen: impl Fn(u16) -> Option<Listening> + Send + Sync + 'static,

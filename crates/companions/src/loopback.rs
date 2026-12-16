@@ -24,8 +24,9 @@
 //! **Where the accounts come from:**
 //! - **Linux:** the `uid` column of `/proc/net/tcp` and `tcp6`, which the
 //!   kernel fills in for every socket and shows to every user.
-//! - **Windows:** each listener's owning process, from
-//!   `Get-NetTCPConnection`, then its owner SID from `Win32_Process`'s
+//! - **Windows:** a port whose every listener `netstat -ano` shows in this
+//!   process is this process's account. Otherwise each listener's owning
+//!   process, from `Get-NetTCPConnection`, then its owner SID from `Win32_Process`'s
 //!   `GetOwnerSid`. Where the SID can't be read, its executable path, from
 //!   `Win32_Process`, kept only when it resolves to itself
 //!   ([`program_installed`]).
@@ -532,9 +533,108 @@ mod imp {
 
 #[cfg(windows)]
 mod imp {
-    use super::{Account, Listening};
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+    use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
+
+    use super::{Account, Holder, Listening};
+
+    /// `CREATE_NO_WINDOW`.
+    const NO_WINDOW: u32 = 0x0800_0000;
+    /// How long `netstat` may take before it's killed.
+    const NETSTAT_LIMIT: Duration = Duration::from_secs(10);
 
     pub(super) fn listening(port: u16) -> Option<Listening> {
+        ours_alone(port).or_else(|| read(port))
+    }
+
+    /// The listeners on `port`, when `netstat` shows every one of them in
+    /// this process: under this process's account, with no PowerShell
+    /// call for them. `None` when another process listens there, or
+    /// anything can't be read; [`read`] then tells.
+    fn ours_alone(port: u16) -> Option<Listening> {
+        let out = netstat()?;
+        let found = super::netstat_listeners(&out, port)?;
+        let me = std::process::id();
+        if found.is_empty() || found.iter().any(|(_, pid)| *pid != me) {
+            return None;
+        }
+        let own = own_sid()?;
+        Some(Listening {
+            holders: found
+                .into_iter()
+                .map(|(bound, _)| Holder {
+                    bound,
+                    account: Some(own.clone()),
+                    program: None,
+                })
+                .collect(),
+            own,
+            console: None,
+        })
+    }
+
+    /// This process's own SID, read once.
+    fn own_sid() -> Option<Account> {
+        static OWN: OnceLock<Option<Account>> = OnceLock::new();
+        OWN.get_or_init(|| {
+            let out = crate::supervise::pidfile::windows::powershell(
+                "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+            )?;
+            match Account::parse_id(out.trim())? {
+                a @ Account::Sid(_) => Some(a),
+                Account::Uid(_) => None,
+            }
+        })
+        .clone()
+    }
+
+    /// `netstat -ano`'s output, from System32 by absolute path; `None` if
+    /// it failed or overran [`NETSTAT_LIMIT`].
+    fn netstat() -> Option<String> {
+        let root = std::env::var_os("SystemRoot")?;
+        let exe = Path::new(&root).join(r"System32\NETSTAT.EXE");
+        let mut child = Command::new(exe)
+            .arg("-ano")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags(NO_WINDOW)
+            .spawn()
+            .ok()?;
+        let stdout = child.stdout.take()?;
+        let reader = std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let _ = stdout.take(4 * 1024 * 1024).read_to_end(&mut out);
+            out
+        });
+        let until = Instant::now() + NETSTAT_LIMIT;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(s)) => break s,
+                // Pacing the poll of a running child, not waiting for it
+                // to have finished.
+                Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+            }
+        };
+        let out = reader.join().ok()?;
+        if !status.success() {
+            return None;
+        }
+        String::from_utf8(out).ok()
+    }
+
+    /// Every listener on `port` and the account or program behind each,
+    /// through one PowerShell call.
+    fn read(port: u16) -> Option<Listening> {
         // `self <sid>` first, then one line a listener, its fields split by
         // a tab: address, pid, owner SID (empty where it can't be read),
         // and, only without a SID, the process's creation time in ticks,
@@ -739,6 +839,33 @@ fn parse_windows(out: &str) -> Option<Listening> {
         holders,
         console,
     })
+}
+
+/// The TCP listeners on `port` in `netstat -ano`'s output: the address
+/// each is bound to and its process id. A listener is a TCP row whose
+/// foreign address is a wildcard with port 0; the state column, which is
+/// in the system's language, isn't read. `None` when a TCP row can't be
+/// read, so nothing on the port is missed.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn netstat_listeners(out: &str, port: u16) -> Option<Vec<(IpAddr, u32)>> {
+    let mut found = Vec::new();
+    for line in out.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.first() != Some(&"TCP") {
+            continue;
+        }
+        if f.len() < 4 {
+            return None;
+        }
+        let local: std::net::SocketAddr = f[1].parse().ok()?;
+        let foreign: std::net::SocketAddr = f[2].parse().ok()?;
+        let pid: u32 = f[f.len() - 1].parse().ok()?;
+        if foreign.port() != 0 || !foreign.ip().is_unspecified() || local.port() != port {
+            continue;
+        }
+        found.push((local.ip(), pid));
+    }
+    Some(found)
 }
 
 /// The active console session's id from one line `qwinsta console` printed:
@@ -1119,6 +1246,32 @@ mod tests {
             format!("self {me}\n127.0.0.1\t40\t\t7\tx\t{path}\nend"),
         ] {
             assert_eq!(parse_windows(&bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn netstat_rows_are_read_as_listeners() {
+        let out = "\r\nActive Connections\r\n\r\n  Proto  Local Address          Foreign Address        State           PID\r\n\
+  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1000\r\n\
+  TCP    127.0.0.1:8080         0.0.0.0:0              ABHÖREN         40\r\n\
+  TCP    127.0.0.1:8080         127.0.0.1:50123        ESTABLISHED     40\r\n\
+  TCP    127.0.0.1:50123        127.0.0.1:8080         ESTABLISHED     41\r\n\
+  TCP    [::]:8080              [::]:0                 LISTENING       42\r\n\
+  TCP    [::1]:8081             [::]:0                 LISTENING       43\r\n\
+  UDP    0.0.0.0:8080           *:*                                    44\r\n";
+        assert_eq!(
+            netstat_listeners(out, 8080),
+            Some(vec![(ip("127.0.0.1"), 40), (ip("::"), 42)])
+        );
+        assert_eq!(netstat_listeners(out, 8081), Some(vec![(ip("::1"), 43)]));
+        assert_eq!(netstat_listeners(out, 9), Some(vec![]));
+        // A TCP row that can't be read: nothing is told.
+        for bad in [
+            "  TCP    127.0.0.1:8080\r\n",
+            "  TCP    localhost:8080   0.0.0.0:0   LISTENING   40\r\n",
+            "  TCP    127.0.0.1:8080   0.0.0.0:0   LISTENING   x\r\n",
+        ] {
+            assert_eq!(netstat_listeners(bad, 8080), None, "{bad:?}");
         }
     }
 
