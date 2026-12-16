@@ -138,6 +138,42 @@ impl Mechanism {
     }
 }
 
+/// Every [`Sandboxed::reason`] code, for callers that map them to their
+/// own closed set.
+pub const SANDBOX_REASONS: [&str; 7] = [
+    "landlock",
+    "landlock_unix_sockets",
+    "landlock_no_scopes",
+    "landlock_old_abi",
+    "landlock_unavailable",
+    "no_safe_wrapper",
+    "unsupported_platform",
+];
+
+/// The sandbox level every companion Lodestar starts on this computer gets:
+/// the same value [`Sandbox::prepare`] reports, worked out without
+/// preparing one, so an install confirmation can show it.
+pub fn host_sandbox() -> Sandboxed {
+    #[cfg(target_os = "linux")]
+    {
+        super::limits_linux::landlock_level()
+    }
+    #[cfg(windows)]
+    {
+        Sandboxed {
+            level: Level::None,
+            reason: "no_safe_wrapper",
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        Sandboxed {
+            level: Level::None,
+            reason: "unsupported_platform",
+        }
+    }
+}
+
 /// The resource limits one companion gets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Applied {
@@ -339,10 +375,7 @@ impl Sandbox {
             Ok((
                 spec,
                 Report {
-                    sandbox: Sandboxed {
-                        level: Level::None,
-                        reason: "unsupported_platform",
-                    },
+                    sandbox: host_sandbox(),
                     limits: Applied {
                         mechanism: Mechanism::None,
                         open_files: None,
@@ -455,6 +488,15 @@ pub(crate) fn check(spec: &SpawnSpec, conf: &Confinement) -> Result<Folders, Lim
 mod tests {
     use super::*;
     use crate::inputs::CompanionId;
+
+    #[test]
+    fn the_host_reason_is_a_named_code() {
+        let s = host_sandbox();
+        assert!(SANDBOX_REASONS.contains(&s.reason), "{}", s.reason);
+        if cfg!(windows) {
+            assert_eq!((s.level, s.reason), (Level::None, "no_safe_wrapper"));
+        }
+    }
 
     fn spec(data: &Path) -> SpawnSpec {
         SpawnSpec {

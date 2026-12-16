@@ -81,13 +81,13 @@
 			busy = null;
 		}
 	}
-	async function confirmInstall(downloads?: string) {
+	async function confirmInstall(downloads?: string, acceptUnsandboxed?: boolean) {
 		if (!offer) return;
 		busy = 'install';
 		installFail = undefined;
 		closedWhileBusy = false;
 		try {
-			await store.install(offer, downloads);
+			await store.install(offer, downloads, acceptUnsandboxed);
 			offer = null;
 			// The button that opened the dialog may be gone now: focus goes to the row's name.
 			await tick();
@@ -175,6 +175,16 @@
 	{/if}
 	{#if follows}
 		<p class="text-small text-muted-text" data-interface={c.interface}>{follows}</p>
+	{/if}
+	{#if installed && c.sandbox && c.sandbox.level !== 'full'}
+		<p class="text-small" data-testid="row-sandbox" data-sandbox-level={c.sandbox.level}>
+			{m.settings_companions_row_sandbox({
+				level:
+					c.sandbox.level === 'none'
+						? m.settings_companions_sandbox_none()
+						: m.settings_companions_sandbox_partial()
+			})}
+		</p>
 	{/if}
 
 	{#if socks}

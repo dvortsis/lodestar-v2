@@ -14,8 +14,8 @@ use axum::http::{Request, header};
 use axum::{Extension, Router};
 use lodestar_api::companions::{CompanionsApi, CompanionsError, Revealed};
 use lodestar_api::dto::companions::{
-    Companion, CompanionRuns, CompanionTemplate, InstallOffer, RemovalItem, RemovalItemKind,
-    RemovalPlan, TemplateKind, TemplateRequest,
+    Companion, CompanionRuns, CompanionSandbox, CompanionTemplate, InstallOffer, RemovalItem,
+    RemovalItemKind, RemovalPlan, SandboxLevel, SandboxReason, TemplateKind, TemplateRequest,
 };
 use lodestar_api::ops::BoxFuture;
 use lodestar_api::{ApiState, Auth, router};
@@ -50,7 +50,14 @@ fn capture() {
 #[derive(Debug, Default)]
 struct Fake {
     calls: Mutex<Vec<String>>,
+    /// The sandbox its offers carry; full when unset.
+    sandbox: Mutex<Option<CompanionSandbox>>,
 }
+
+const FULL: CompanionSandbox = CompanionSandbox {
+    level: SandboxLevel::Full,
+    reason: SandboxReason::Landlock,
+};
 
 fn companion(id: &str) -> Companion {
     Companion {
@@ -66,6 +73,7 @@ fn companion(id: &str) -> Companion {
         opt_in: false,
         refusal: None,
         runs: CompanionRuns::Lodestar,
+        sandbox: Some(FULL),
         templates: vec![TemplateKind::Compose, TemplateKind::Unraid],
     }
 }
@@ -76,6 +84,9 @@ impl Fake {
     }
     fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
+    }
+    fn sandbox(&self) -> CompanionSandbox {
+        self.sandbox.lock().unwrap().unwrap_or(FULL)
     }
     fn known(id: &str) -> Result<(), CompanionsError> {
         if id == "qbittorrent" {
@@ -104,6 +115,7 @@ impl CompanionsApi for Fake {
                 licence: "GPL-2.0-or-later".into(),
                 name: "qBittorrent".into(),
                 replaces: None,
+                sandbox: self.sandbox(),
                 sha256: SHA.into(),
                 size_bytes: 10,
                 version: "5.1.2".into(),
@@ -116,6 +128,7 @@ impl CompanionsApi for Fake {
         version: String,
         sha256: String,
         downloads: Option<String>,
+        accept_unsandboxed: bool,
     ) -> BoxFuture<'_, Result<Companion, CompanionsError>> {
         Box::pin(async move {
             if downloads.as_deref() == Some("/srv/missing") {
@@ -125,7 +138,8 @@ impl CompanionsApi for Fake {
                 });
             }
             let to = downloads.map_or(String::new(), |d| format!(" to {d}"));
-            self.call(format!("install {id} {version} {sha256}{to}"));
+            let accepted = if accept_unsandboxed { " accepted" } else { "" };
+            self.call(format!("install {id} {version} {sha256}{to}{accepted}"));
             Err(CompanionsError::Refused("not_wired"))
         })
     }
@@ -412,6 +426,10 @@ async fn list_detail_and_unknown_ids() {
     assert_eq!(r.body["companions"][0]["id"], "qbittorrent");
     assert_eq!(r.body["companions"][0]["installed"], Value::Null);
     assert_eq!(
+        r.body["companions"][0]["sandbox"],
+        json!({ "level": "full", "reason": "landlock" })
+    );
+    assert_eq!(
         r.body["companions"][0]["templates"],
         json!(["compose", "unraid"])
     );
@@ -540,6 +558,101 @@ async fn install_needs_the_shown_version_and_sha256() {
     assert_eq!(send(&f, q).await.status, 415);
     // Only the two installs above that reached the manager were asked.
     assert_eq!(f.fake.calls().len(), 2);
+}
+
+/// The offer carries the sandbox level and its reason as stable codes.
+/// Anything but `full` is a warning (the screen shows it), and only `none`
+/// needs `accept_unsandboxed`.
+#[tokio::test]
+async fn the_install_offer_carries_the_sandbox_level() {
+    let f = fixture();
+    let cookie = session(&f);
+    let path = "/api/v1/companions/qbittorrent/install";
+    for (level, reason, want, warns) in [
+        (
+            SandboxLevel::Full,
+            SandboxReason::Landlock,
+            json!({ "level": "full", "reason": "landlock" }),
+            false,
+        ),
+        (
+            SandboxLevel::Partial,
+            SandboxReason::LandlockNoScopes,
+            json!({ "level": "partial", "reason": "landlock_no_scopes" }),
+            true,
+        ),
+        (
+            SandboxLevel::None,
+            SandboxReason::NoSafeWrapper,
+            json!({ "level": "none", "reason": "no_safe_wrapper" }),
+            true,
+        ),
+    ] {
+        *f.fake.sandbox.lock().unwrap() = Some(CompanionSandbox { level, reason });
+        let r = send(&f, req("GET", path, Some(&cookie), None)).await;
+        assert_eq!(r.status, 200, "{}", r.text);
+        assert_eq!(r.body["sandbox"], want);
+        assert_eq!(r.body["sandbox"]["level"] != "full", warns);
+    }
+}
+
+/// With sandbox level `none`, an install needs `accept_unsandboxed`: without
+/// it the manager is never asked. Other levels don't need it.
+#[tokio::test]
+async fn an_unsandboxed_install_without_acknowledgement_is_refused() {
+    let f = fixture();
+    let cookie = session(&f);
+    let path = "/api/v1/companions/qbittorrent/install";
+    let post = |body: Value| req("POST", path, Some(&cookie), Some(body));
+    *f.fake.sandbox.lock().unwrap() = Some(CompanionSandbox {
+        level: SandboxLevel::None,
+        reason: SandboxReason::LandlockUnavailable,
+    });
+    for body in [
+        json!({ "version": "5.1.2", "sha256": SHA }),
+        json!({ "version": "5.1.2", "sha256": SHA, "accept_unsandboxed": false }),
+    ] {
+        let r = send(&f, post(body.clone())).await;
+        assert_eq!(
+            (r.status, r.code()),
+            (409, "unsandboxed_unconfirmed"),
+            "{body}"
+        );
+        assert!(
+            r.body["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("could read Lodestar's data")),
+            "{}",
+            r.text
+        );
+    }
+    assert!(f.fake.calls().is_empty(), "{:?}", f.fake.calls());
+    // A wrong confirmation is a mismatch, acknowledged or not.
+    let r = send(
+        &f,
+        post(json!({ "version": "5.1.1", "sha256": SHA, "accept_unsandboxed": true })),
+    )
+    .await;
+    assert_eq!((r.status, r.code()), (409, "confirmation_mismatch"));
+    let r = send(
+        &f,
+        post(json!({ "version": "5.1.2", "sha256": SHA, "accept_unsandboxed": true })),
+    )
+    .await;
+    assert_eq!((r.status, r.code()), (409, "not_wired"), "{}", r.text);
+    assert_eq!(
+        f.fake.calls(),
+        vec![format!("install qbittorrent 5.1.2 {SHA} accepted")]
+    );
+    for (level, reason) in [
+        (SandboxLevel::Partial, SandboxReason::LandlockUnixSockets),
+        (SandboxLevel::Full, SandboxReason::Landlock),
+    ] {
+        *f.fake.sandbox.lock().unwrap() = Some(CompanionSandbox { level, reason });
+        let r = send(&f, post(json!({ "version": "5.1.2", "sha256": SHA }))).await;
+        assert_eq!((r.status, r.code()), (409, "not_wired"), "{}", r.text);
+    }
+    assert_eq!(f.fake.calls().len(), 3);
 }
 
 #[tokio::test]

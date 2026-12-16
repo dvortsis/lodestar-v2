@@ -20,6 +20,7 @@ const CODES: Record<string, () => string> = {
 	guided_only: m.settings_companions_code_guided_only,
 	already_current: m.settings_companions_code_already_current,
 	confirmation_mismatch: m.settings_companions_code_confirmation_mismatch,
+	unsandboxed_unconfirmed: m.settings_companions_code_unsandboxed_unconfirmed,
 	not_wired: m.settings_companions_code_not_wired,
 	busy: m.settings_companions_code_busy,
 	not_installed: m.settings_companions_code_not_installed,

@@ -18,6 +18,7 @@ use lodestar_companions::catalogue::Sha256;
 use lodestar_companions::compose::{self, DataFolder, DataFolders, Paths, Route, ServiceInput};
 use lodestar_companions::inputs::{ContainerName, HostPath, NetworkName, Pgid, Puid};
 use lodestar_companions::manager::{InstallToken, Manager, ManagerError, Refusal};
+use lodestar_companions::supervise::limits::{Level, Sandboxed};
 use lodestar_companions::{Catalogue, CompanionId};
 use lodestar_store::Store;
 
@@ -49,6 +50,11 @@ pub enum CompanionCommand {
         /// Needed on a first install; an update keeps the saved one
         #[arg(long, value_name = "FOLDER")]
         downloads: Option<String>,
+        /// Accept that it runs without a sandbox, under Lodestar's own
+        /// account, where it could read Lodestar's data. Needed only where
+        /// `install` shows the sandbox is off
+        #[arg(long)]
+        accept_unsandboxed: bool,
     },
     /// Remove an installed companion and its credentials (server
     /// stopped): without --yes it shows what it would delete
@@ -119,6 +125,10 @@ fn refused(e: ManagerError) -> Failure {
         }
         ManagerError::Refused(Refusal::Confirmation) => {
             "the SHA-256 doesn't match the pinned build; run `install` without --sha256 to see it"
+        }
+        ManagerError::Refused(Refusal::Unsandboxed) => {
+            "it would run without a sandbox, where it could read Lodestar's data; run `install` \
+             without --sha256 to see why, and add --accept-unsandboxed to accept that"
         }
         ManagerError::Step {
             code: "not_wired", ..
@@ -206,7 +216,14 @@ pub fn run(config: &Config, args: CompanionArgs) -> Outcome {
             id: i,
             sha256,
             downloads,
-        } => install(config, &id(&i)?, sha256.as_deref(), downloads.as_deref()),
+            accept_unsandboxed,
+        } => install(
+            config,
+            &id(&i)?,
+            sha256.as_deref(),
+            downloads.as_deref(),
+            accept_unsandboxed,
+        ),
         CompanionCommand::Remove { id: i, yes } => remove(config, &id(&i)?, yes),
         CompanionCommand::Compose(a) => {
             let running = (!cfg!(windows)).then_some(config.data_dir.as_path());
@@ -241,6 +258,7 @@ fn install(
     id: &CompanionId,
     sha256: Option<&str>,
     downloads: Option<&str>,
+    accept_unsandboxed: bool,
 ) -> Outcome {
     let (m, rt, store) = open(config, false)?;
     let offer = m.offer(id).map_err(refused)?;
@@ -255,8 +273,9 @@ fn install(
             ),
             None => (String::new(), String::new()),
         };
+        let (sandbox, accept) = sandbox_lines(offer.sandbox);
         println!(
-            "{} {}{}\n  SHA-256 {}\n  {} bytes, licence {}{shown}\n\nTo install it, run:\n  lodestar companion install {} --sha256 {}{again}",
+            "{} {}{}\n  SHA-256 {}\n  {} bytes, licence {}{shown}{sandbox}\n\nTo install it, run:\n  lodestar companion install {} --sha256 {}{again}{accept}",
             offer.name,
             offer.version,
             offer
@@ -279,6 +298,7 @@ fn install(
         id: id.clone(),
         version: offer.version.clone(),
         sha256: sha,
+        accept_unsandboxed,
     };
     // Saved first, so the first start grants it; put back if the
     // install fails.
@@ -299,6 +319,42 @@ fn install(
     })?;
     println!("{} {v} is installed.", offer.name);
     Ok(())
+}
+
+/// The sandbox lines the `install` confirmation shows, and what the
+/// suggested command adds: a warning wherever the sandbox isn't full, and
+/// `--accept-unsandboxed` where there's none.
+fn sandbox_lines(s: Sandboxed) -> (String, &'static str) {
+    match s.level {
+        Level::Full => (
+            format!(
+                "\n  sandbox: on ({}): it can't reach Lodestar's data",
+                s.reason
+            ),
+            "",
+        ),
+        Level::Partial => (
+            format!(
+                "\n  sandbox: partly on ({})\n\nWarning: it runs under Lodestar's own account. \
+                 Its sandbox keeps it out of Lodestar's files, but this computer can't cover \
+                 everything, so it might reach Lodestar's data another way. To keep it fully \
+                 apart, install it yourself under another account and add it in the app by its \
+                 address.",
+                s.reason
+            ),
+            "",
+        ),
+        Level::None => (
+            format!(
+                "\n  sandbox: off ({})\n\nWarning: it runs under Lodestar's own account with no \
+                 sandbox, so it could read Lodestar's data, including its saved passwords and \
+                 keys. To keep it apart, install it yourself under another account and add it \
+                 in the app by its address.",
+                s.reason
+            ),
+            " --accept-unsandboxed",
+        ),
+    }
 }
 
 /// The sentence for a downloads folder the install refuses (CMP-02).
@@ -662,6 +718,33 @@ mod tests {
         let (store, _r) = registry(&c);
         assert_eq!(store.lock().unwrap().setting_text(&key).unwrap(), None);
         assert!(downloads.path().join("film.mkv").exists());
+    }
+
+    /// The confirmation names the sandbox level, warns wherever it isn't
+    /// full, and asks for `--accept-unsandboxed` only where there's none.
+    #[test]
+    fn the_install_confirmation_shows_the_sandbox_level() {
+        let at = |level, reason| sandbox_lines(Sandboxed { level, reason });
+        let (full, add) = at(Level::Full, "landlock");
+        assert!(full.contains("sandbox: on (landlock)"), "{full}");
+        assert!(!full.contains("Warning"), "{full}");
+        assert_eq!(add, "");
+        let (partial, add) = at(Level::Partial, "landlock_no_scopes");
+        assert!(partial.contains("sandbox: partly on"), "{partial}");
+        assert!(partial.contains("Warning: it runs under Lodestar's own account"));
+        assert_eq!(add, "");
+        let (none, add) = at(Level::None, "no_safe_wrapper");
+        assert!(none.contains("sandbox: off (no_safe_wrapper)"), "{none}");
+        assert!(none.contains("could read Lodestar's data"), "{none}");
+        assert_eq!(add, " --accept-unsandboxed");
+    }
+
+    #[test]
+    fn an_unconfirmed_unsandboxed_install_says_how_to_accept() {
+        let Failure::Refused(why) = refused(Refusal::Unsandboxed.into()) else {
+            panic!("not a refusal");
+        };
+        assert!(why.contains("--accept-unsandboxed"), "{why}");
     }
 
     #[test]

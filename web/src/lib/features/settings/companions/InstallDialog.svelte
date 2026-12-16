@@ -4,6 +4,7 @@
 	import { m } from '$lib/paraglide/messages.js';
 	import Button from '$lib/ui/controls/Button.svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
+	import Checkbox from '$lib/ui/fields/Checkbox.svelte';
 	import Field from '$lib/ui/fields/Field.svelte';
 	import Input from '$lib/ui/fields/Input.svelte';
 	import Dialog from '$lib/ui/overlays/Dialog.svelte';
@@ -26,8 +27,11 @@
 		 * a downloads refusal shows on its field and the first view carries none of its sentences.
 		 */
 		error: unknown;
-		/** `downloads` is what was typed (trimmed), or undefined when the field is empty. */
-		onconfirm: (downloads?: string) => void;
+		/**
+		 * `downloads` is what was typed (trimmed), or undefined when the field is empty.
+		 * `acceptUnsandboxed` is the acknowledgement a sandbox level of `none` needs.
+		 */
+		onconfirm: (downloads?: string, acceptUnsandboxed?: boolean) => void;
 		onclose: () => void;
 	}
 	let {
@@ -71,6 +75,17 @@
 	const downloadsError = $derived(
 		askDownloads && Object.hasOwn(DOWNLOADS, errorCode) ? DOWNLOADS[errorCode]!() : ''
 	);
+	// The sandbox it runs in here (owner cq3): only where Lodestar runs it. Anything but full warns;
+	// none needs the acknowledgement for Install to be enabled.
+	const managed = $derived(runs !== 'own_container' && runs !== 'not_here');
+	const sandboxLevel = $derived(managed ? offer.sandbox.level : 'full');
+	const SANDBOX_WORDS: Record<InstallOffer['sandbox']['level'], () => string> = {
+		full: m.settings_companions_sandbox_full,
+		partial: m.settings_companions_sandbox_partial,
+		none: m.settings_companions_sandbox_none
+	};
+	let accepted = $state(false);
+	const needsAccept = $derived(sandboxLevel === 'none');
 	const size = $derived(bytesText(offer.size_bytes, currentLocale()));
 	// The checksum's halves: the one break opportunity is between them, so it wraps 32+32.
 	const shaHead = $derived((offer.sha256 ?? '').slice(0, 32));
@@ -85,7 +100,8 @@
 		],
 		[m.settings_companions_offer_licence(), offer.licence],
 		[m.settings_companions_offer_size(), size],
-		[m.settings_companions_offer_runs(), where]
+		[m.settings_companions_offer_runs(), where],
+		...(managed ? [[m.settings_companions_offer_sandbox(), SANDBOX_WORDS[sandboxLevel]()]] : [])
 	]);
 </script>
 
@@ -115,6 +131,22 @@
 				{shaHead}<wbr />{shaTail}
 			</dd>
 		</dl>
+		{#if sandboxLevel !== 'full'}
+			<Banner kind="warning">
+				<span data-testid="offer-sandbox-warning" data-sandbox-level={sandboxLevel}
+					>{sandboxLevel === 'none'
+						? m.settings_companions_sandbox_warning_none()
+						: m.settings_companions_sandbox_warning_partial()}</span
+				>
+			</Banner>
+		{/if}
+		{#if needsAccept}
+			<Checkbox
+				label={m.settings_companions_sandbox_acknowledge()}
+				bind:checked={accepted}
+				data-testid="offer-sandbox-accept"
+			/>
+		{/if}
 		{#if askDownloads}
 			<Field
 				label={m.settings_companions_downloads_label()}
@@ -143,7 +175,11 @@
 		<Button
 			variant="primary"
 			loading={busy}
-			onclick={() => onconfirm(askDownloads ? downloads.trim() || undefined : undefined)}
+			disabled={needsAccept && !accepted}
+			onclick={() => {
+				if (needsAccept && !accepted) return;
+				onconfirm(askDownloads ? downloads.trim() || undefined : undefined, needsAccept);
+			}}
 		>
 			{offer.replaces ? m.settings_companions_update() : m.settings_companions_install()}
 		</Button>

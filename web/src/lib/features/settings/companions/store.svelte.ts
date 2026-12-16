@@ -89,13 +89,19 @@ export class CompanionsStore {
 
 	/**
 	 * Installs what `offer` said, echoing its version and SHA-256, plus the downloads folder when
-	 * one was typed (`undefined` isn't sent: an update keeps the saved one).
+	 * one was typed (`undefined` isn't sent: an update keeps the saved one). `acceptUnsandboxed` is
+	 * the dialog's acknowledgement, which the server needs where the offer's sandbox level is `none`.
 	 */
-	async install(offer: InstallOffer, downloads?: string) {
+	async install(offer: InstallOffer, downloads?: string, acceptUnsandboxed = false) {
 		this.take(
 			await api.post('/companions/{id}/install', {
 				path: { id: offer.id },
-				body: { version: offer.version, sha256: offer.sha256, downloads }
+				body: {
+					version: offer.version,
+					sha256: offer.sha256,
+					downloads,
+					...(acceptUnsandboxed && { accept_unsandboxed: true })
+				}
 			})
 		);
 	}

@@ -104,6 +104,7 @@ fn companion(id: &str) -> Companion {
         opt_in: false,
         refusal: None,
         runs: CompanionRuns::Lodestar,
+        sandbox: None,
         templates: vec![TemplateKind::Compose],
     }
 }
@@ -123,6 +124,7 @@ impl CompanionsApi for Fake {
                 "gluetun" => Ok(Companion {
                     egress: None,
                     runs: CompanionRuns::OwnContainer,
+                    sandbox: None,
                     interface: None,
                     installed: None,
                     ..companion(&id)
@@ -140,6 +142,7 @@ impl CompanionsApi for Fake {
         _: String,
         _: String,
         _: Option<String>,
+        _: bool,
     ) -> BoxFuture<'_, Result<Companion, CompanionsError>> {
         unused()
     }

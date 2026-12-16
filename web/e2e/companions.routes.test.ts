@@ -56,6 +56,7 @@ const offer: Offer = {
 	name: 'qBittorrent',
 	replaces: '5.0.0',
 	sha256: SHA,
+	sandbox: { level: 'full', reason: 'landlock' },
 	size_bytes: 12_582_912,
 	version: '5.0.1'
 };

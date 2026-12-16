@@ -41,7 +41,7 @@
 		onworking(false);
 	});
 
-	async function confirm(downloads?: string) {
+	async function confirm(downloads?: string, acceptUnsandboxed?: boolean) {
 		if (!offer || busy) return;
 		busy = true;
 		onworking(true);
@@ -49,7 +49,7 @@
 		closedWhileBusy = false;
 		let installed = false;
 		try {
-			await store.install(offer, downloads);
+			await store.install(offer, downloads, acceptUnsandboxed);
 			installed = true;
 		} catch (e) {
 			dialogError = e;
@@ -77,7 +77,7 @@
 			{offer}
 			{busy}
 			error={dialogError}
-			onconfirm={(downloads) => void confirm(downloads)}
+			onconfirm={(downloads, accept) => void confirm(downloads, accept)}
 			onclose={() => {
 				closedWhileBusy = busy;
 				// An install that is running keeps this mounted: its answer (or refusal) still has to

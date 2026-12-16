@@ -23,7 +23,8 @@ const OFFER = {
 	licence: 'GPL-2.0-or-later',
 	size_bytes: 41_943_040,
 	sha256: 'ab'.repeat(32),
-	replaces: null
+	replaces: null,
+	sandbox: { level: 'full', reason: 'landlock' }
 };
 const row = (over: Record<string, unknown> = {}) => ({
 	id: 'qbittorrent',
@@ -287,6 +288,81 @@ describe('Install qBittorrent for me', () => {
 		await screen.findByText('qBittorrent is installed');
 		expect(document.body.textContent).not.toContain('hunter2-secret');
 		expect(calls.some((c) => c.path.includes('/reveal'))).toBe(false);
+	});
+});
+
+describe('the sandbox (owner cq3)', () => {
+	const withSandbox = (level: string, reason: string) => {
+		offerReply = () => ok({ ...OFFER, sandbox: { level, reason } });
+	};
+	const confirmButton = () =>
+		screen.findByRole('button', { name: 'Confirm and install' }) as Promise<HTMLButtonElement>;
+
+	it('names a full sandbox, with no warning or acknowledgement', async () => {
+		await open();
+		await fireEvent.click(await askButton());
+		expect((await screen.findByTestId('wizard-cmp-sandbox')).textContent).toContain(
+			"On: it can't reach Lodestar's data"
+		);
+		expect(screen.queryByTestId('wizard-cmp-sandbox-warning')).toBeNull();
+		expect(screen.queryByTestId('wizard-cmp-sandbox-accept')).toBeNull();
+		expect((await confirmButton()).disabled).toBe(false);
+	});
+
+	it('warns on a partial sandbox, which needs no acknowledgement', async () => {
+		withSandbox('partial', 'landlock_unix_sockets');
+		await open();
+		await fireEvent.click(await askButton());
+		const warning = await screen.findByTestId('wizard-cmp-sandbox-warning');
+		expect(warning.dataset.sandboxLevel).toBe('partial');
+		expect(warning.textContent).toContain('install it yourself under another account');
+		expect(screen.queryByTestId('wizard-cmp-sandbox-accept')).toBeNull();
+		await fireEvent.click(await confirmButton());
+		await screen.findByText('qBittorrent is installed');
+		expect(installs()[0]!.body).toEqual({ version: '5.0.4', sha256: OFFER.sha256 });
+	});
+
+	it('with no sandbox, warns and installs only once the acknowledgement is ticked', async () => {
+		withSandbox('none', 'landlock_unavailable');
+		await open();
+		await fireEvent.click(await askButton());
+		const warning = await screen.findByTestId('wizard-cmp-sandbox-warning');
+		expect(warning.dataset.sandboxLevel).toBe('none');
+		expect(warning.textContent).toContain("could read Lodestar's data");
+		const box = screen.getByLabelText(
+			"I understand this program could read Lodestar's data"
+		) as HTMLInputElement;
+		expect((await confirmButton()).disabled).toBe(true);
+		await fireEvent.click(await confirmButton());
+		expect(installs()).toEqual([]);
+		await fireEvent.click(box);
+		expect((await confirmButton()).disabled).toBe(false);
+		await fireEvent.click(await confirmButton());
+		await screen.findByText('qBittorrent is installed');
+		expect(installs()[0]!.body).toEqual({
+			version: '5.0.4',
+			sha256: OFFER.sha256,
+			accept_unsandboxed: true
+		});
+	});
+
+	it('a refusal for a missing acknowledgement is plain words, and a fresh offer starts unticked', async () => {
+		withSandbox('none', 'no_safe_wrapper');
+		post = () => refuse(409, 'unsandboxed_unconfirmed');
+		await open();
+		await fireEvent.click(await askButton());
+		await fireEvent.click(
+			await screen.findByLabelText("I understand this program could read Lodestar's data")
+		);
+		await fireEvent.click(await confirmButton());
+		await screen.findByText(/Confirm that you understand this program/);
+		expect(document.body.textContent).not.toContain('unsandboxed_unconfirmed');
+		await fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+		const box = (await screen.findByLabelText(
+			"I understand this program could read Lodestar's data"
+		)) as HTMLInputElement;
+		expect(box.checked).toBe(false);
+		expect((await confirmButton()).disabled).toBe(true);
 	});
 });
 

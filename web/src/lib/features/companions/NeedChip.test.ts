@@ -18,6 +18,7 @@ const OFFER = {
 	version: '5.0.4',
 	licence: 'GPL-2.0-or-later',
 	size_bytes: 41_943_040,
+	sandbox: { level: 'full', reason: 'landlock' },
 	sha256: SHA,
 	replaces: null
 };

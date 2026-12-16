@@ -1706,7 +1706,8 @@ export default [
 	// X-crfix-companions part 2 (runner §2.26, lazily loaded): 29.75 → 31.75 KB, measured 31.49 kB
 	// (+1.77 kB): the install dialog's downloads folder (CMP-02), with the field and input it now
 	// imports, its help and seven refusal sentences in en and zh, and the remove dialog's kept folder.
-	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '31.75 KB'),
+	// + the install sandbox notice (X-sec-S6-16): 31.75 → 33.23 KB, measured 32.98 kB.
+	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '33.23 KB'),
 	entry('Settings companions route editor (on demand)', settingsCompanionsRouteLazy, '6 KB'),
 	entry('Settings companions icon and purpose (on demand)', settingsCompanionsModulesLazy, '1 KB'),
 	// WK-16: Workers' icon and purpose line, measured 687 B; limit = measured + ~8%.
@@ -1832,7 +1833,8 @@ export default [
 					: name === 'BlocklistsScreen'
 						? '30.4 KB'
 						: name === 'CompanionsScreen'
-							? '33.6 KB'
+							? // + the install sandbox notice (X-sec-S6-16): 33.6 → 34.22 KB, measured 33.97 kB.
+								'34.22 KB'
 							: name === 'SourcesScreen'
 								? // X-crfix-sources-b (runner §2.26): 34.39 → 35.9 KB, measured 35.55 kB: SRC-06's pacing and failure wording and WEBFEAT-03's intro, en and zh.
 									'35.9 KB'
@@ -1880,7 +1882,8 @@ export default [
 	// X-cmp-egress-ui (runner, §2.26): 27 → 27.5 KB for the install dialog's "where it runs".
 	// X-crfix-companions part 2 (runner §2.26): 27.5 → 29.25 KB, measured 29.06 kB (+1.65 kB): the
 	// same install dialog's downloads folder (CMP-02).
-	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '29.25 KB'),
+	// + the install sandbox notice (X-sec-S6-16): 29.25 → 31.18 KB, measured 30.93 kB.
+	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '31.18 KB'),
 	// S-filters-2c: the flows' one door, `flows-door.ts`: the root's preload list (~0.5 KB), fetched
 	// before the flows on the first change from Filters, a result's menu, the drawer or /t, as Save
 	// search's loader is. Measured 0.53 KB; limit = measured + 10%.
@@ -2330,7 +2333,8 @@ export default [
 	// bytes are their en and zh text. First view and Welcome unchanged.
 	// X-sec-S7-15b (runner §2.26): 60.91 -> 60.97 KB, measured 60,970 B (+69 B): the client card's
 	// address help for a saved password, in en and zh.
-	entry('Wizard steps (on demand)', wizardLazy, '60.97 KB'),
+	// + the install sandbox notice (X-sec-S6-16): 60.97 → 62.24 KB, measured 61.99 kB.
+	entry('Wizard steps (on demand)', wizardLazy, '62.24 KB'),
 	// S-blocklists: the wizard's blocklist step, measured separately so the limit above stays.
 	entry('Blocklist wizard step (on demand)', blocklistStepLazy, '8.3 KB')
 	// Placeholders for later slices. Fill `path` from the manifest when the chunk exists:

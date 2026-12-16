@@ -336,6 +336,9 @@ fn token() -> InstallToken {
         id: prowlarr(),
         version: Version::parse(VERSION).unwrap_or_else(|e| panic!("{e:?}")),
         sha256: sha_of(artifact()),
+        // These tests aren't about the sandbox level, which is this
+        // computer's: the ones that are set it (`set_sandbox`).
+        accept_unsandboxed: true,
     }
 }
 
