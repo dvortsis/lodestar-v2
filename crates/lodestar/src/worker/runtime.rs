@@ -101,6 +101,10 @@ const ACCEPTED_QUEUE: usize = 4096;
 /// Grants, re-grants and hints waiting to enter the fetch pool. A grant
 /// that finds it full is answered lost; a hint is dropped.
 const INTO_POOL: usize = 4096;
+/// Leases left unanswered waiting to be released from the session's held
+/// set ([`forget`]), at most; past it a lease stays held there until the
+/// session prunes or ends. One task releases them in batches.
+const RELEASE_MAX: usize = 16_384;
 /// Room left in a `Results` payload for the batch's own header.
 const BATCH_SLACK: usize = 4 << 10;
 /// The source a worker's own finds are counted under (the DHT's). The
@@ -298,9 +302,9 @@ fn bump(n: &AtomicU64) {
 /// Losses go out as outcomes. A remote worker can't tell whether its token
 /// is still current, so it says yes and the coordinator fences (WK-7).
 /// Two kinds are queued:
-/// - the pipeline's losses, and keys this worker claimed that the queue
-///   into the pool had no room for: never dropped, and as many as the
-///   leases held and the claims in flight, which the pool's room bounds;
+/// - the pipeline's losses, at most one per lease held, and keys this
+///   worker claimed that the queue into the pool had no room for, at most
+///   the pool's room per claim round: never dropped;
 /// - re-grants the runtime doesn't take: queued only while fewer than
 ///   [`MAX_HELD`] losses wait ([`Losses::refuse`]).
 struct Losses {
@@ -401,6 +405,10 @@ struct Shared {
     acks: mpsc::Sender<SnapshotAck>,
     accepted: mpsc::Sender<(u64, bool)>,
     losses: Arc<Losses>,
+    /// Leases left unanswered, to release from the session's held set:
+    /// key → newest token, at most [`RELEASE_MAX`] ([`forget`]).
+    release: Mutex<HashMap<[u8; 20], u64>>,
+    release_due: tokio::sync::Notify,
     draining: AtomicBool,
     started: watch::Sender<bool>,
     /// The installed snapshot's wire-key day (`u32::MAX` before one), for
@@ -567,6 +575,8 @@ impl Runtime {
                 counts,
                 queued: Arc::default(),
             }),
+            release: Mutex::new(HashMap::new()),
+            release_due: tokio::sync::Notify::new(),
             draining: AtomicBool::new(false),
             started: watch::channel(false).0,
             key_day: watch::channel(u32::MAX).0,
@@ -598,6 +608,7 @@ impl Runtime {
             tokio::spawn(claim(shared.clone(), found_rx)),
             tokio::spawn(heartbeat_stats(shared.clone())),
             tokio::spawn(supervise(shared.clone())),
+            tokio::spawn(release_forgotten(shared.clone())),
         ];
         if let Some(guard) = &shared.config.vpn {
             tasks.push(tokio::spawn(follow_vpn(shared.clone(), guard.subscribe())));
@@ -787,7 +798,7 @@ impl Runtime {
                         unanswered.push((key, token));
                     }
                 }
-                forget(s, unanswered);
+                forget(s, &unanswered);
             }
             WorkerEvent::Hints(items) => hints(s, items),
             WorkerEvent::Accepted { batch, accepted } => {
@@ -985,10 +996,11 @@ impl Drop for Runtime {
 }
 
 /// A key granted to this worker: its token into the leases, the key into
-/// the pool (queued until the stages run, [`INTO_POOL`] at most). A new
-/// lease the queue has no room for is taken out of the leases again and
-/// answered lost. A token it replaced was ended by the coordinator when
-/// it granted the new one, so it isn't kept.
+/// the pool (queued until the stages run, [`INTO_POOL`] at most). A key
+/// held already, under any token, takes this token in place and stays
+/// where it is in the pool. Returns `false` for a new lease the queue has
+/// no room for: it's taken out of the leases again, and the caller
+/// answers it.
 ///
 /// **The holder's own lease coming back** (X-wk-own-lease-lost): a claim
 /// for a key this worker already holds is answered with its own lease, the
@@ -1007,9 +1019,10 @@ fn granted(
     peers: Vec<std::net::SocketAddr>,
     at: i64,
 ) -> bool {
-    // Held already, or its result is on its way out under this token:
-    // one answer from one lock (`WorkerLeases::insert`).
-    let held_again = s.leases.insert(key, token) != lodestar_pipeline::stages::Insert::New;
+    // Held already (under any token: it takes this one), or its result is
+    // on its way out under this token.
+    let held_again = s.leases.retoken(key, token)
+        || s.leases.insert(key, token) != lodestar_pipeline::stages::Insert::New;
     if held_again {
         bump(&s.counts.held_again);
     } else {
@@ -1058,16 +1071,44 @@ fn regranted(s: &Shared, key: InfoHash, token: Token) -> bool {
     s.losses.refuse(&key, token)
 }
 
-/// Releases leases left unanswered from the session's held set, with no
-/// frame: the coordinator's lease runs out at its TTL.
-fn forget(s: &Shared, leases: Vec<([u8; 20], u64)>) {
+/// Marks leases left unanswered for release from the session's held set,
+/// with no frame: the coordinator's lease runs out at its TTL. Keyed by
+/// key (a repeat keeps the newest token), at most [`RELEASE_MAX`];
+/// [`release_forgotten`] sends them.
+fn forget(s: &Shared, leases: &[([u8; 20], u64)]) {
     if leases.is_empty() {
         return;
     }
-    if let Some(h) = s.session.borrow().clone() {
-        tokio::spawn(async move {
-            let _ = h.committed(leases).await;
-        });
+    {
+        let mut due = lock(&s.release);
+        for &(key, token) in leases {
+            if due.len() < RELEASE_MAX || due.contains_key(&key) {
+                due.insert(key, token);
+            }
+        }
+    }
+    s.release_due.notify_one();
+}
+
+/// Releases the leases [`forget`] marked, in batches, one at a time, on
+/// the current session.
+async fn release_forgotten(s: Arc<Shared>) {
+    loop {
+        s.release_due.notified().await;
+        let h = current(&s).await;
+        loop {
+            let batch: Vec<([u8; 20], u64)> = {
+                let mut due = lock(&s.release);
+                let keys: Vec<[u8; 20]> = due.keys().take(MAX_OUTCOME_BATCH).copied().collect();
+                keys.into_iter()
+                    .filter_map(|k| due.remove(&k).map(|t| (k, t)))
+                    .collect()
+            };
+            if batch.is_empty() {
+                break;
+            }
+            let _ = h.committed(batch).await;
+        }
     }
 }
 
@@ -2124,7 +2165,13 @@ async fn claim(s: Arc<Shared>, found: mpsc::Receiver<Found>) {
             continue;
         };
         let (mut busy, mut gave_up) = (0u64, 0u64);
+        // One answer per key: a key named again in the reply is skipped.
+        let mut answered = std::collections::HashSet::new();
+        let mut unanswered = Vec::new();
         for g in grants {
+            if !answered.insert(g.key()) {
+                continue;
+            }
             match g {
                 GrantItem::Granted { key, token, .. } => {
                     retries.done(&key);
@@ -2136,7 +2183,7 @@ async fn claim(s: Arc<Shared>, found: mpsc::Receiver<Found>) {
                         }
                         None => {
                             if !regranted(&s, InfoHash(key), Token(token)) {
-                                forget(&s, vec![(key, token)]);
+                                unanswered.push((key, token));
                             }
                         }
                     }
@@ -2168,6 +2215,7 @@ async fn claim(s: Arc<Shared>, found: mpsc::Receiver<Found>) {
                 GrantItem::Denied { key, .. } => retries.done(&key),
             }
         }
+        forget(&s, &unanswered);
         // A key the answer left out (the protocol promises one answer per
         // key, but nothing enforces it) ends its retry too, so it can't
         // hold a slot for ever. Busy keys are out of `sent` already, and
@@ -5608,6 +5656,80 @@ pub(crate) mod tests {
         assert_eq!(rt.shared.into_pool.capacity(), INTO_POOL);
         assert_eq!(rt.shared.leases.send_out(&key(1)), Some(Token(50)));
         assert_eq!(rt.shared.leases.send_out(&key(2)), Some(Token(60)));
+        rt.shutdown().await;
+    }
+
+    /// Leases left unanswered wait for release in one set, keyed by key
+    /// and bounded, with one task to send them: however many re-grants
+    /// are refused while no session takes the release, neither the set
+    /// nor the number of tasks grows past its bound.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn leases_left_unanswered_wait_in_one_bounded_set() {
+        let mut rt = Runtime::start(config(Arc::new(MapFetch::default())));
+        rt.shared.draining.store(true, Ordering::Release);
+        rt.shared.losses.queued.store(MAX_HELD, Ordering::Release);
+        let metrics = tokio::runtime::Handle::current().metrics();
+        let tasks = metrics.num_alive_tasks();
+        let batch = lodestar_cluster::proto::MAX_GRANT_BATCH as u32;
+        let frames = 2 * RELEASE_MAX as u32 / batch;
+        for f in 0..frames {
+            rt.event(WorkerEvent::Regranted(
+                (f * batch..(f + 1) * batch).map(regrant).collect(),
+            ));
+        }
+        assert_eq!(lock(&rt.shared.release).len(), RELEASE_MAX);
+        assert!(metrics.num_alive_tasks() <= tasks, "a task per event");
+        // A key named again keeps its newest token.
+        let GrantItem::Granted { key, .. } = regrant(0) else {
+            unreachable!()
+        };
+        rt.event(WorkerEvent::Regranted(vec![GrantItem::Granted {
+            key,
+            token: 999,
+            ttl_secs: 600,
+        }]));
+        assert_eq!(lock(&rt.shared.release).len(), RELEASE_MAX);
+        assert_eq!(lock(&rt.shared.release).get(&key), Some(&999));
+        rt.shutdown().await;
+    }
+
+    /// Keys a claim's answer carries that the claim didn't ask for are
+    /// handled as re-grants: refused, within the bound on losses waiting,
+    /// and released from the session when left unanswered.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unasked_keys_in_a_claim_reply_are_handled_as_regrants() {
+        use lodestar_cluster::proto::{GrantBatch, ToWorker};
+        let (rt, mut coord, session) = busy_rig(5).await;
+        rt.shared.losses.queued.store(MAX_HELD, Ordering::Release);
+        // No peers: the key waits in the pool, held.
+        assert!(rt.finds().found(Found::key(InfoHash([7; 20]), 0)));
+        let claim = next_claim(&mut coord).await;
+        assert_eq!(claim.items.len(), 1);
+        rt.shared.draining.store(true, Ordering::Release);
+        let grant = |n: u8, token: u64| GrantItem::Granted {
+            key: [n; 20],
+            token,
+            ttl_secs: 600,
+        };
+        coord
+            .send(ToWorker::Grants(GrantBatch {
+                batch: claim.batch,
+                items: vec![grant(7, 70), grant(200, 2), grant(201, 3)],
+            }))
+            .await
+            .unwrap();
+        let c = rt.counts();
+        until("the unasked keys are left unanswered", || {
+            let n = c.refusals_unsent.load(Ordering::Relaxed);
+            (n == 2, n)
+        })
+        .await;
+        assert_eq!(rt.shared.losses.queued.load(Ordering::Acquire), MAX_HELD);
+        assert_eq!(rt.shared.leases.len(), 1);
+        until("released from the session", || {
+            (session.leases() == 1, session.leases())
+        })
+        .await;
         rt.shutdown().await;
     }
 
