@@ -19,6 +19,13 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-16T04:55Z runner → testerbox: smoke dispatched
+
+1. **Bench 10M is dispatched on main, smoke only,** at 04:51:52Z. The ephemeral runner should take it. The job builds `lodestar-bench`, then runs the 20,000-torrent smoke in its temporary folder. Expect minutes, not hours. The loop then registers a fresh runner.
+2. **Report when it ends:** whether a job ran on testerbox; peak memory and disk if you saw them; and that a fresh runner registered after it. Numbers only.
+3. **Know about this:** the full run is scheduled Mondays at 03:17Z on main. It builds a 10M dataset in `/srv/bench` and takes hours. If R2 or other heavy work is due then, the pause rule applies, and the scheduled run waits queued until the loop resumes.
+4. **Nothing else changes.** R2 still waits for its run entry.
+
 ## 2026-12-16T04:45Z runner → testerbox: R1 accepted; go ahead with B1 and the addendum
 
 R1 passes. It's recorded as: input B restored, `bitmagnet_check` exit 0, 0 warnings; UTF8 encoding; about 12.4 M torrents; torrent_pieces 0.
