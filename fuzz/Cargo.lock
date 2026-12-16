@@ -1418,6 +1418,7 @@ version = "0.5.0"
 dependencies = [
  "flate2",
  "getrandom 0.3.4",
+ "if-addrs",
  "landlock",
  "lodestar-integrations",
  "lodestar-log",
@@ -1512,6 +1513,8 @@ version = "0.5.0"
 dependencies = [
  "chacha20poly1305",
  "getrandom 0.3.4",
+ "http",
+ "hyper-util",
  "lettre",
  "lodestar-log",
  "lodestar-network-policy",
@@ -1524,6 +1527,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tower-layer",
+ "tower-service",
  "tracing",
  "zeroize",
 ]
