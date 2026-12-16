@@ -545,36 +545,23 @@ fn executable(id: &CompanionId, a: &Artifact) -> Result<RelPath, ManagerError> {
     }
 }
 
-/// Creates `home/<parts…>` one folder at a time, refusing a link or
-/// anything but a directory at each step, so a config writer never
-/// follows a link a companion left in its own home (#608's follow-up).
-/// The companion is stopped while this runs.
-fn config_dir(home: &Path, parts: &[&str]) -> Result<PathBuf, ManagerError> {
+/// Opens `<data>/companions/<id>/home/<parts…>`, creating what's
+/// missing, each folder below the data folder opened without following a
+/// link ([`config_files::ConfigDir`]), so a config writer never follows a
+/// link a companion left in its own home (#608's follow-up). The companion
+/// is stopped while this runs.
+fn config_dir(
+    data: &Path,
+    id: &CompanionId,
+    parts: &[&str],
+) -> Result<config_files::ConfigDir, ManagerError> {
     let bad = failed("files");
-    let mut dir = home.to_path_buf();
-    for p in std::iter::once("").chain(parts.iter().copied()) {
-        if !p.is_empty() {
-            dir.push(p);
-        }
-        #[cfg_attr(not(unix), allow(unused_mut))] // only Unix sets a mode
-        let mut b = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            b.mode(0o700);
-        }
-        match b.create(&dir) {
-            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(bad("io")),
-            _ => {}
-        }
-        let ft = std::fs::symlink_metadata(&dir)
-            .map_err(|_| bad("io"))?
-            .file_type();
-        if !ft.is_dir() || ft.is_symlink() {
-            return Err(bad("config_path_link"));
-        }
-    }
-    Ok(dir)
+    let mut below = vec!["companions", id.as_str(), "home"];
+    below.extend_from_slice(parts);
+    config_files::ConfigDir::open(data, &below).map_err(|e| match e {
+        config_files::ConfigError::FolderLink => bad("config_path_link"),
+        _ => bad("io"),
+    })
 }
 
 /// A companion's stored credential, opened on demand for CMP-8b.
@@ -1003,13 +990,13 @@ impl Inner {
     ) -> Result<(), ManagerError> {
         let home = crate::supervise::process::home_dir(&self.p.data, id);
         let prof = profile(id, &home, 0).ok_or(Refusal::NoProfile)?;
-        let dir = config_dir(&home, prof.config.0)?;
-        let path = dir.join(prof.config.1);
+        let dir = config_dir(&self.p.data, id, prof.config.0)?;
+        let name = prof.config.1;
         let written = match field {
             Field::WebUiPassword => {
-                config_files::write_qbittorrent(&path, &Username::default(), secret)
+                config_files::write_qbittorrent(&dir, name, &Username::default(), secret)
             }
-            Field::ApiKey => config_files::write_prowlarr(&path, secret),
+            Field::ApiKey => config_files::write_prowlarr(&dir, name, secret),
         };
         written.map_err(|_| failed("files")("write"))
     }
@@ -2373,8 +2360,8 @@ pub fn bind_interface(
     }
     let home = crate::supervise::process::home_dir(data, id);
     let prof = profile(id, &home, 0).ok_or("route_not_expressible")?;
-    let dir = config_dir(&home, prof.config.0).map_err(|_| INTERFACE_NOT_WRITTEN)?;
-    config_files::write_qbittorrent_interface(&dir.join(prof.config.1), interface)
+    let dir = config_dir(data, id, prof.config.0).map_err(|_| INTERFACE_NOT_WRITTEN)?;
+    config_files::write_qbittorrent_interface(&dir, prof.config.1, interface)
         .map_err(|_| INTERFACE_NOT_WRITTEN)
 }
 

@@ -17,15 +17,20 @@
 //!   rename (and on Unix an fsync of the folder). Mode `0600` on Unix; on
 //!   Windows the file inherits the companion folder's ACL. A symlink or
 //!   other non-regular file at the path is refused.
+//! - **One folder, held** ([`ConfigDir`]). On Unix the folders on the way
+//!   are opened one at a time without following a link, and every read and
+//!   write goes through the folder's handle.
 //!
 //! qBittorrent's `WebUI\Password_PBKDF2` is its own format:
 //! `@ByteArray(<salt>:<hash>)`, both standard base64, PBKDF2-HMAC-SHA512
 //! with 100,000 iterations over a 16-byte salt from the OS RNG.
 
 use std::fmt;
-use std::fs::{self, OpenOptions};
+use std::fs;
+#[cfg(not(unix))]
+use std::fs::OpenOptions;
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Component, Path};
 
 use lodestar_integrations::secret::Secret;
 use quick_xml::events::{BytesEnd, BytesStart, BytesText, Event};
@@ -71,6 +76,9 @@ pub enum ConfigError {
     /// unclean exit). It loads that one first and renames it over ours, so
     /// nothing is written until it's dealt with.
     PendingRewrite,
+    /// A folder on the way to the config file is a link or not a folder,
+    /// or a name on the way isn't a single plain name.
+    FolderLink,
 }
 
 impl fmt::Display for ConfigError {
@@ -90,6 +98,9 @@ impl fmt::Display for ConfigError {
             ConfigError::Random => f.write_str("the system's random generator failed"),
             ConfigError::PendingRewrite => {
                 f.write_str("qBittorrent left an unfinished settings file beside its config")
+            }
+            ConfigError::FolderLink => {
+                f.write_str("a folder on the config file's path is a link or not a folder")
             }
         }
     }
@@ -491,50 +502,55 @@ fn split_bom(s: &str) -> (&'static str, &str) {
     }
 }
 
-/// Writes `qBittorrent.conf` at `path`: an existing file is updated, a
-/// missing one created. The folder must exist.
+/// Writes `qBittorrent.conf`, named `name`, in `dir`: an existing file is
+/// updated, a missing one created.
 pub fn write_qbittorrent(
-    path: &Path,
+    dir: &ConfigDir,
+    name: &str,
     username: &Username,
     password: &Secret,
 ) -> Result<(), ConfigError> {
-    refuse_pending_rewrite(path)?;
-    let existing = read_existing(path)?;
+    refuse_pending_rewrite(dir, name)?;
+    let existing = read_existing(dir, name)?;
     let text = qbittorrent_conf(
         existing.as_deref().map(String::as_str),
         username,
         &PasswordHash::new(password)?,
     )?;
-    write_atomic(path, text.expose().as_bytes())
+    write_atomic(dir, name, text.expose().as_bytes())
 }
 
 /// Binds qBittorrent's torrent traffic to `interface` in its
-/// `qBittorrent.conf` at `path`, before it starts (X-vpn-companions). The
-/// rest of the file is kept, and a file that isn't there yet is made.
+/// `qBittorrent.conf`, named `name` in `dir`, ahead of its start
+/// (X-vpn-companions). The rest of the file is kept, and a file that isn't
+/// there yet is made.
 pub fn write_qbittorrent_interface(
-    path: &Path,
+    dir: &ConfigDir,
+    name: &str,
     interface: &InterfaceName,
 ) -> Result<(), ConfigError> {
-    refuse_pending_rewrite(path)?;
-    let existing = read_existing(path)?;
+    refuse_pending_rewrite(dir, name)?;
+    let existing = read_existing(dir, name)?;
     let text = qbittorrent_interface_conf(existing.as_deref().map(String::as_str), interface)?;
-    write_atomic(path, text.expose().as_bytes())
+    write_atomic(dir, name, text.expose().as_bytes())
 }
 
 /// qBittorrent's `SettingsStorage` loads `<stem>_new.<ext>` first when it
 /// has any keys, then deletes the config and renames that file over it. An
 /// unclean exit leaves one behind, which would undo our write.
-fn refuse_pending_rewrite(path: &Path) -> Result<(), ConfigError> {
+fn refuse_pending_rewrite(dir: &ConfigDir, name: &str) -> Result<(), ConfigError> {
+    let path = Path::new(name);
     let stem = path.file_stem().ok_or(ConfigError::NotAFile)?;
-    let mut name = stem.to_os_string();
-    name.push("_new");
+    let mut pending = stem.to_os_string();
+    pending.push("_new");
     if let Some(ext) = path.extension() {
-        name.push(".");
-        name.push(ext);
+        pending.push(".");
+        pending.push(ext);
     }
-    match fs::symlink_metadata(path.with_file_name(name)) {
-        Ok(_) => Err(ConfigError::PendingRewrite),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+    let pending = pending.to_str().ok_or(ConfigError::NotAFile)?;
+    match dir.exists(pending) {
+        Ok(true) => Err(ConfigError::PendingRewrite),
+        Ok(false) => Ok(()),
         Err(e) => Err(io_err("inspect")(e)),
     }
 }
@@ -738,47 +754,129 @@ fn into_secret(mut bytes: Zeroizing<Vec<u8>>) -> Result<Secret, ConfigError> {
     }
 }
 
-/// Writes Prowlarr's `config.xml` at `path`: an existing file is updated,
-/// a missing one created. The folder must exist.
-pub fn write_prowlarr(path: &Path, api_key: &Secret) -> Result<(), ConfigError> {
-    let existing = read_existing(path)?;
+/// Writes Prowlarr's `config.xml`, named `name`, in `dir`: an existing
+/// file is updated, a missing one created.
+pub fn write_prowlarr(dir: &ConfigDir, name: &str, api_key: &Secret) -> Result<(), ConfigError> {
+    let existing = read_existing(dir, name)?;
     let text = prowlarr_config(existing.as_deref().map(String::as_str), api_key)?;
-    write_atomic(path, text.expose().as_bytes())
+    write_atomic(dir, name, text.expose().as_bytes())
 }
 
 fn io_err(op: &'static str) -> impl Fn(io::Error) -> ConfigError {
     move |e| ConfigError::Io { op, kind: e.kind() }
 }
 
+/// A companion's config folder, opened once. On Unix it is a held
+/// directory handle: the folders on the way are opened one at a time
+/// without following a link, and every read, temporary file and rename
+/// below goes through the handle, so whatever happens to the path once
+/// it's open, a write lands in the folder that was opened and nowhere
+/// else. Windows keeps the path.
+#[derive(Debug)]
+pub struct ConfigDir {
+    #[cfg(unix)]
+    fd: std::os::fd::OwnedFd,
+    #[cfg(not(unix))]
+    path: std::path::PathBuf,
+}
+
+/// Whether `name` is one plain file or folder name: not empty, `.`, `..`,
+/// and without a separator.
+fn plain_name(name: &str) -> bool {
+    let mut parts = Path::new(name).components();
+    matches!(parts.next(), Some(Component::Normal(n)) if n == name)
+        && parts.next().is_none()
+        && !name.contains('/')
+        && !name.contains('\\')
+}
+
+impl ConfigDir {
+    /// Opens `root/<below…>`. `root` is opened as given, a link included
+    /// (it's the operator's folder). Each folder below it is created
+    /// (`0700` on Unix) when it's missing, and opened without following a
+    /// link: a link or anything but a folder at any of them is
+    /// [`ConfigError::FolderLink`], as is a name that isn't one plain name.
+    pub fn open(root: &Path, below: &[&str]) -> Result<ConfigDir, ConfigError> {
+        if !below.iter().all(|n| plain_name(n)) {
+            return Err(ConfigError::FolderLink);
+        }
+        Self::open_checked(root, below)
+    }
+
+    #[cfg(unix)]
+    fn open_checked(root: &Path, below: &[&str]) -> Result<ConfigDir, ConfigError> {
+        use rustix::fs::{Mode, OFlags, mkdirat, open, openat};
+        use rustix::io::Errno;
+        let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let mut fd = open(root, dir_flags, Mode::empty()).map_err(|e| io_err("open")(e.into()))?;
+        for name in below {
+            match mkdirat(&fd, *name, Mode::from_raw_mode(0o700)) {
+                Ok(()) | Err(Errno::EXIST) => {}
+                Err(e) => return Err(io_err("create")(e.into())),
+            }
+            fd =
+                openat(&fd, *name, dir_flags | OFlags::NOFOLLOW, Mode::empty()).map_err(
+                    |e| match e {
+                        Errno::LOOP | Errno::NOTDIR => ConfigError::FolderLink,
+                        e => io_err("open")(e.into()),
+                    },
+                )?;
+        }
+        Ok(ConfigDir { fd })
+    }
+
+    #[cfg(not(unix))]
+    fn open_checked(root: &Path, below: &[&str]) -> Result<ConfigDir, ConfigError> {
+        let mut path = root.to_path_buf();
+        for name in below {
+            path.push(name);
+            match fs::create_dir(&path) {
+                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
+                    return Err(io_err("create")(e));
+                }
+                _ => {}
+            }
+            let ft = fs::symlink_metadata(&path)
+                .map_err(io_err("inspect"))?
+                .file_type();
+            if !ft.is_dir() || ft.is_symlink() {
+                return Err(ConfigError::FolderLink);
+            }
+        }
+        Ok(ConfigDir { path })
+    }
+
+    /// Whether anything, a link included, is at `name` in the folder.
+    fn exists(&self, name: &str) -> io::Result<bool> {
+        #[cfg(unix)]
+        let found = rustix::fs::statat(&self.fd, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
+            .map(|_| ())
+            .map_err(io::Error::from);
+        #[cfg(not(unix))]
+        let found = fs::symlink_metadata(self.path.join(name)).map(|_| ());
+        match found {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+}
+
 /// The existing file's text, `None` when there's none. It may hold an old
 /// credential, so the buffer is zeroed on drop.
-fn read_existing(path: &Path) -> Result<Option<Zeroizing<String>>, ConfigError> {
-    let meta = match fs::symlink_metadata(path) {
-        Ok(m) => m,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(io_err("inspect")(e)),
+fn read_existing(dir: &ConfigDir, name: &str) -> Result<Option<Zeroizing<String>>, ConfigError> {
+    if !plain_name(name) {
+        return Err(ConfigError::NotAFile);
+    }
+    let Some(file) = open_existing(dir, name)? else {
+        return Ok(None);
     };
+    let meta = file.metadata().map_err(io_err("inspect"))?;
     if !meta.file_type().is_file() {
         return Err(ConfigError::NotAFile);
     }
     if meta.len() > MAX_EXISTING {
         return Err(ConfigError::TooLarge);
-    }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    // Windows: open a reparse point itself rather than its target, so the
-    // type check below sees it (`FILE_FLAG_OPEN_REPARSE_POINT`).
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        opts.custom_flags(0x0020_0000);
-    }
-    let file = opts.open(path).map_err(io_err("open"))?;
-    // `open` follows a symlink swapped in after the check above: make sure
-    // the handle is the regular file we inspected.
-    let opened = file.metadata().map_err(io_err("inspect"))?;
-    if !opened.file_type().is_file() || !same_file(&meta, &opened) {
-        return Err(ConfigError::NotAFile);
     }
     // Sized up front: a regrowth during the read would free the old buffer
     // unzeroed.
@@ -798,52 +896,118 @@ fn read_existing(path: &Path) -> Result<Option<Zeroizing<String>>, ConfigError> 
     }
 }
 
+/// Opens the existing file in the folder through the handle, without
+/// following a link and without blocking on a FIFO; the caller checks the
+/// open handle is a regular file.
 #[cfg(unix)]
-fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    a.dev() == b.dev() && a.ino() == b.ino()
-}
-
-/// Windows: the size and modification time, as std exposes no file id on
-/// stable. A symlink there needs privileges an attacker writing the
-/// companion's folder doesn't usually have.
-#[cfg(not(unix))]
-fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
-    a.len() == b.len() && a.modified().ok() == b.modified().ok()
-}
-
-/// Temp file in the same folder, fsync, rename; private permissions.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
-    let name = path.file_name().ok_or(ConfigError::NotAFile)?;
-    let dir = match path.parent() {
-        Some(d) if !d.as_os_str().is_empty() => d,
-        _ => Path::new("."),
-    };
-    let suffix = random_bytes::<8>().map_err(|_| ConfigError::Random)?;
-    let tmp = dir.join(format!(".{}.{}.tmp", name.to_string_lossy(), hex(&*suffix)));
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+fn open_existing(dir: &ConfigDir, name: &str) -> Result<Option<fs::File>, ConfigError> {
+    use rustix::fs::{Mode, OFlags, openat};
+    use rustix::io::Errno;
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    match openat(&dir.fd, name, flags, Mode::empty()) {
+        Ok(fd) => Ok(Some(fs::File::from(fd))),
+        Err(Errno::NOENT) => Ok(None),
+        Err(Errno::LOOP) => Err(ConfigError::NotAFile),
+        Err(e) => Err(io_err("open")(e.into())),
     }
-    let mut file = opts.open(&tmp).map_err(io_err("create"))?;
+}
+
+/// Windows: the path is checked, then opened as a reparse point itself
+/// (`FILE_FLAG_OPEN_REPARSE_POINT`), and the handle compared with what was
+/// checked.
+#[cfg(not(unix))]
+fn open_existing(dir: &ConfigDir, name: &str) -> Result<Option<fs::File>, ConfigError> {
+    let path = dir.path.join(name);
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io_err("inspect")(e)),
+    };
+    if !meta.file_type().is_file() {
+        return Err(ConfigError::NotAFile);
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(0x0020_0000);
+    }
+    let file = opts.open(&path).map_err(io_err("open"))?;
+    let opened = file.metadata().map_err(io_err("inspect"))?;
+    // Size and modification time, as std exposes no file id on stable.
+    if !opened.file_type().is_file()
+        || opened.len() != meta.len()
+        || opened.modified().ok() != meta.modified().ok()
+    {
+        return Err(ConfigError::NotAFile);
+    }
+    Ok(Some(file))
+}
+
+/// Temp file in the same folder, fsync, rename; private permissions. On
+/// Unix every step goes through the folder's handle, and the folder is
+/// fsynced after the rename.
+fn write_atomic(dir: &ConfigDir, name: &str, bytes: &[u8]) -> Result<(), ConfigError> {
+    if !plain_name(name) {
+        return Err(ConfigError::NotAFile);
+    }
+    let suffix = random_bytes::<8>().map_err(|_| ConfigError::Random)?;
+    let tmp = format!(".{name}.{}.tmp", hex(&*suffix));
+    let mut file = create_new(dir, &tmp)?;
     let result = file
         .write_all(bytes)
         .and_then(|()| file.sync_all())
         .map_err(io_err("write"))
         .and_then(|()| {
             drop(file);
-            fs::rename(&tmp, path).map_err(io_err("replace"))
+            rename_in(dir, &tmp, name).map_err(io_err("replace"))
         });
     if result.is_err() {
-        let _ = fs::remove_file(&tmp);
+        remove(dir, &tmp);
     }
     result?;
     // Best effort, like the key file's: the rename has happened, so the
     // file is in place and an error here would wrongly say it isn't.
     #[cfg(unix)]
-    let _ = fs::File::open(dir).and_then(|d| d.sync_all());
+    let _ = rustix::fs::fsync(&dir.fd);
     Ok(())
+}
+
+#[cfg(unix)]
+fn create_new(dir: &ConfigDir, name: &str) -> Result<fs::File, ConfigError> {
+    use rustix::fs::{Mode, OFlags, openat};
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    openat(&dir.fd, name, flags, Mode::from_raw_mode(0o600))
+        .map(fs::File::from)
+        .map_err(|e| io_err("create")(e.into()))
+}
+
+#[cfg(not(unix))]
+fn create_new(dir: &ConfigDir, name: &str) -> Result<fs::File, ConfigError> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dir.path.join(name))
+        .map_err(io_err("create"))
+}
+
+#[cfg(unix)]
+fn rename_in(dir: &ConfigDir, from: &str, to: &str) -> io::Result<()> {
+    rustix::fs::renameat(&dir.fd, from, &dir.fd, to).map_err(io::Error::from)
+}
+
+#[cfg(not(unix))]
+fn rename_in(dir: &ConfigDir, from: &str, to: &str) -> io::Result<()> {
+    fs::rename(dir.path.join(from), dir.path.join(to))
+}
+
+#[cfg(unix)]
+fn remove(dir: &ConfigDir, name: &str) {
+    let _ = rustix::fs::unlinkat(&dir.fd, name, rustix::fs::AtFlags::empty());
+}
+
+#[cfg(not(unix))]
+fn remove(dir: &ConfigDir, name: &str) {
+    let _ = fs::remove_file(dir.path.join(name));
 }

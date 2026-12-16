@@ -254,6 +254,30 @@ pub fn kill_adopted(data_dir: &Path, parent: u32) -> Result<Cleanup, PidfileErro
     Ok(done)
 }
 
+/// For the init when its work child has died and been reaped (Linux):
+/// kills every remaining child of `parent`, this process (any other
+/// `parent` signals nothing), which by then is only what the work child's
+/// companions left and the init adopted. Each one is confirmed as
+/// `parent`'s child once its pidfd is open, and signalled through that
+/// pidfd. Passes repeat, waiting for each to exit, so what a killed child
+/// leaves on exiting is taken too, until one finds none or
+/// [`super::contain::SWEEP_WAIT`] has passed (then `left` is non-zero).
+/// `parent` reaps them as it reaps any adopted child. Must run after the
+/// work child is reaped and ahead of the next one's start.
+#[cfg(target_os = "linux")]
+pub fn kill_all_adopted(parent: u32) -> super::contain::Swept {
+    if parent != std::process::id() {
+        return super::contain::Swept::default();
+    }
+    super::contain::kill_all_children(super::contain::SWEEP_WAIT)
+}
+
+/// Other platforms: nothing is adopted.
+#[cfg(not(target_os = "linux"))]
+pub fn kill_all_adopted(_: u32) -> super::contain::Swept {
+    super::contain::Swept::default()
+}
+
 /// Whether a record may lead to a kill at all, before its identity is
 /// checked: never Lodestar itself, its parent, its group, pid 1 or below
 /// (a group kill of 1 is `kill(-1)`: everything), and only a program

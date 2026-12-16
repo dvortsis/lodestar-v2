@@ -43,5 +43,9 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 	'companions.recovered': [
 		m.settings_logging_ev_companions_recovered_n,
 		m.settings_logging_ev_companions_recovered_h
+	],
+	'companions.stop_incomplete': [
+		m.settings_logging_ev_companions_stop_incomplete_n,
+		m.settings_logging_ev_companions_stop_incomplete_h
 	]
 };

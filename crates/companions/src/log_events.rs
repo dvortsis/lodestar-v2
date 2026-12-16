@@ -90,4 +90,13 @@ lodestar_log::catalogue! {
         message: "An interrupted companion change was finished or undone",
         fields: { companion: Label, step: Label },
     }
+    /// A companion didn't stop cleanly within the supervisor's wait; it
+    /// isn't started again until it has (X-sec-S6-17).
+    STOP_INCOMPLETE {
+        id: "companions.stop_incomplete",
+        component: Companions,
+        level: Warn,
+        message: "A companion didn't stop cleanly",
+        fields: { companion: Label },
+    }
 }

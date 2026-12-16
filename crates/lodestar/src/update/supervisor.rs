@@ -287,6 +287,9 @@ impl Supervisor {
                     }
                 }
             };
+            // Here and only here: `watch` has reaped the child, and the next
+            // one starts only after this. `kill_adopted_companions` relies on
+            // that order.
             #[cfg(target_os = "linux")]
             self.kill_adopted_companions();
             // It passed if it cleared `pending`, whether or not a tick saw it.
@@ -451,6 +454,19 @@ impl Supervisor {
             }
             Ok(_) => {}
             Err(e) => say!("looking for companions the child left running: {e}"),
+        }
+        // Then every other child of ours: the work child is reaped and the
+        // next isn't started yet (the order in `run` above), so any child
+        // left is one it left behind.
+        let rest = pidfile::kill_all_adopted(std::process::id());
+        if rest.reaped > 0 {
+            say!("stopped {} process(es) the child left running", rest.reaped);
+        }
+        if !rest.complete() {
+            say!(
+                "{} process(es) the child left running didn't stop",
+                rest.left
+            );
         }
     }
 
