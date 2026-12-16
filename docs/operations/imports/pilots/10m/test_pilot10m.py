@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import stat
 import tempfile
+import time
 import unittest
 
 import pilot10m
@@ -155,14 +156,32 @@ class Sampler(unittest.TestCase):
                 raise SystemExit("going")
             return {"total": n[0]}
         s = pilot10m.SplitSampler(None, read=read, every=0.001)
-        while n[0] < 10:
-            pass
+        end = time.monotonic() + 10
+        while n[0] < 10 and time.monotonic() < end:
+            time.sleep(0.001)
         out = s.stop()
+        self.assertGreaterEqual(n[0], 10, "the sampler read %d times in 10 s" % n[0])
         self.assertGreaterEqual(out["peak"]["total"], 10)
         self.assertEqual(out["peak"]["total"] % 2, 0)
 
 
 class Idle(unittest.TestCase):
+    def setUp(self):
+        saved = pilot.DEADLINE[0]
+        self.addCleanup(pilot.DEADLINE.__setitem__, 0, saved)
+        pilot.DEADLINE[0] = pilot.now() + 3600
+
+    def test_the_runs_deadline_stops_the_wait(self):
+        pilot.DEADLINE[0] = pilot.now() + 5
+        slept = []
+
+        def sleep(s):  # the wait uses up the run's time
+            slept.append(s)
+            pilot.DEADLINE[0] = pilot.now() - 1
+        with self.assertRaisesRegex(pilot.Stop, "before step idle 600s"):
+            pilot10m.idle_points(None, pilot.now(), (600,), sleep=sleep, read=lambda ls: {})
+        self.assertLessEqual(slept[0], 5)
+
     def test_points_wait_from_searchable_not_from_each_other(self):
         clock = [100.0]
         slept = []

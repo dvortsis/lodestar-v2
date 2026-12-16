@@ -35,7 +35,7 @@ These are testerbox's standing limits, as at 1M (`../1m/README.md`, "Rules for t
 
 **The whole run, from step 1 to the end of step 6: 10 hours hard. Expect about 3 hours.**
 - **Why 10 h:** the 1M run's arm took 780 s (13 min), and its slowest phases were the write (185 s), the drain (174 s), the restore (173 s) and the removal (75 s). Ten times that is 2.2 h, and about 3 h with the checker and the 10-minute idle wait. 10 h is about three times the projection, as 1M's 8 h was over its 2 to 3 h. It's shorter than 12 h so a run that goes wrong frees the bench loop sooner.
-- **Enforced, not only watched.** Step 1 writes the end of the 10 h, less 30 minutes for steps 5 and 6, to `report/until`. The driver takes it as `--until`, which cuts every step's limit to what's left. On any limit the driver prints `STOP: …` in its JSON (`stopped`) and exits non-zero.
+- **Steps 1 to 3 and 5 are watched** by the operator against the table. **The driver's steps are enforced:** step 1 writes the end of the 10 h, less 30 minutes for steps 5 and 6, to `report/until`. The driver takes it as `--until`, which cuts every step's limit to what's left. On any limit the driver prints `STOP: …` in its JSON (`stopped`) and exits non-zero.
 
 | Step | Limit | Expected (1M's figure × 10) |
 |---|---|---|
@@ -46,8 +46,8 @@ These are testerbox's standing limits, as at 1M (`../1m/README.md`, "Rules for t
 | ‑ `import inspect` | 60 min | seconds |
 | ‑ write, each leg | 2.5 h | 31 min together |
 | ‑ drain | 2.5 h | 29 min |
-| ‑ idle | (fixed) | 10 min |
-| ‑ restore to searchable | 2.5 h | 29 min |
+| ‑ idle | (fixed), within `--until` | 10 min |
+| ‑ restore to searchable (copy, reindex and drain together) | 2.5 h | 29 min |
 | ‑ removal, and its reindex | 1.5 h each | 13 min |
 | ‑ each backup | 30 min | 25 s |
 | ‑ any other `lodestar` command or read | 45 min | seconds to minutes |
@@ -179,6 +179,7 @@ docker exec -u postgres bitmagnet-restore psql -X -At -d bitmagnet \
 The driver runs from a new worktree of main, at a recorded commit:
 
 ```sh
+C0=$(cat "$BASE/report/sha"); case "$C0" in c0e13a60*) echo "base: ok";; *) echo "base: DIFFERENT";; esac   # base: ok
 git -C "$REPO" fetch origin main
 git -C "$REPO" worktree add --detach "$BASE/src10m" origin/main
 SHA=$(git -C "$BASE/src10m" rev-parse HEAD); echo "$SHA" > "$R/sha"
@@ -186,7 +187,7 @@ SHA=$(git -C "$BASE/src10m" rev-parse HEAD); echo "$SHA" > "$R/sha"
 sha256sum "$BASE/bin/lodestar" | cut -c1-64 > "$R/binary-sha256"
 cmp "$R/binary-sha256" "$BASE/report/binary-sha256" && echo "binary: same"   # binary: same
 # Check 2: nothing under crates/, Cargo.lock or the image has changed since, but #1506's files.
-git -C "$BASE/src10m" diff --name-only c0e13a60 "$SHA" -- crates Cargo.lock Cargo.toml packaging/docker \
+git -C "$BASE/src10m" diff --name-only "$C0" "$SHA" -- crates Cargo.lock Cargo.toml packaging/docker \
   > "$R/changed-paths" && echo "diff: ok"                                     # diff: ok
 grep -vxF -e crates/cluster/src/client.rs -e crates/cluster/src/lib.rs \
     -e crates/lodestar/src/worker/runtime.rs -e crates/pipeline/src/worker.rs "$R/changed-paths" \
@@ -197,7 +198,7 @@ cd "$BASE/src10m/docs/operations/imports/pilots/10m" && python3 -m unittest test
 cd ../1m && python3 -m unittest test_pilot 2>&1 | tail -3
 ```
 
-- **Expected:** `binary: same`, `diff: ok`, `paths: unchanged` with no file listed above it, the version, and both test runs ending `OK`. CI doesn't run these tests, so this is where they run before the driver does.
+- **Expected:** `base: ok` (the 1M run's recorded commit is `c0e13a60`), `binary: same`, `diff: ok`, `paths: unchanged` with no file listed above it, the version, and both test runs ending `OK`. CI doesn't run these tests, so this is where they run before the driver does.
 - `git fetch` needs the network. It's the only step that uses it.
 
 **If either check fails, rebuild from main** exactly as the 1M sheet's step 3 does, with `$BASE/src10m` as the worktree, the image tagged from `$SHA`, the binary copied to `$BASE/bin/lodestar10m`, and the report files in `$R`. Use `--bin "$BASE/bin/lodestar10m"` in step 4, and write `rebuilt <SHA>: <which check failed>` to `$R/binary-commit`. **Stop if** the build fails or takes more than 60 minutes.
@@ -226,7 +227,7 @@ Steps 1 to 5, 8, 10 and the removal's mechanics are the 1M driver's (`../1m/READ
 
 | # | Step | How |
 |---|---|---|
-| 1 | Preflight | The 1M preflight, unchanged: root, an empty network namespace, a mount namespace of its own, the user check, the bench key's files, the `tmpfs` over `/run` and the hidden sockets, the user running the binary and the driver, then `work/`'s layout with the read-only socket bind and the password copy. **First** it checks 150 GiB free under `work`'s parent, and the user's run of `pilot10m.py` too. |
+| 1 | Preflight | The 1M preflight, unchanged: root, an empty network namespace, a mount namespace of its own, the user check, the bench key's files, the `tmpfs` over `/run` and the hidden sockets, the user running the binary and the driver, then `work/`'s layout with the read-only socket bind and the password copy. **Before it,** the driver checks 150 GiB free under `work`'s parent; **after it,** that the user can run `pilot10m.py` too. |
 | 2 | Init | Starts the server once on a fresh data folder, sets the admin password, accepts the Legal Notice, records the RSS split, and stops. Default config and filter packs. |
 | 3 | `import inspect` | Exit 0 proves the user reaches PostgreSQL. A refusal is a stop, reported by its label. |
 | 4 | Backup | `lodestar backup` of the empty store. |
@@ -338,12 +339,17 @@ Run:                                  exit <n>; withheld <n>; stopped: <none|the
   read / overshoot:                   <n> / <n>
   write: leg 1 / leg 2 / gap:         <s> / <s> / <s>
   drain (launch → searchable):        <s>
+  cold start / first cold file search: <s> / <ms>
+  backup after import:                <bytes>, <s>
+  restore to searchable:              <s>
   end to end:                         <s>, <n>/s (line 2,000/s)
   no file list (no_info):             <n> of <read> (<pct> %)
   all in / torrent index:             <B>/torrent (≈ 2,300) / <B> (≤ 560)
   RSS idle at 10 min (child, anon, file): <MB>, <MB>, <MB> (line 1 GB)
   RSS peak drain / load 4 clients (total): <MB> / <MB>
-  keyword p95 1 / 4 clients:          <ms> / <ms> (< 30 ms)
+  p95 1 / 4 clients, keyword:         <ms> / <ms> (< 30 ms)
+  p95 1 / 4 clients, field / browse:  <ms> / <ms> (< 50 ms)
+  p95 1 / 4 clients, file clause:     <ms> / <ms> (< 150 ms)
   removal check:                      as expected | <which key differs>
 Input #2:                             out of scope at 10M
 Stops or findings:                    <none | what, in counts and times only>
@@ -389,6 +395,7 @@ The driver was run end to end in a cloud sandbox, on main `e315499d` with this s
 - **The idle points came at 60, 180 and 600 s,** each with the split.
 - **The names sample read 20,000 names,** and the query load ran at 1 and 4 clients with the split sampled.
 - **The removal check passed** at both levels: none of job 1's own records left in the store and 0 of 50 found by search, none of job 2's missing and 50 of 50 found, with `not_shown_before` 30, 19 and 22.
+- **After the self-review's fixes** (the restore's single limit, the idle wait's deadline, the snapshot's one read transaction), a second run with `--idle-at 40,41,42` exited 0 with `withheld` 0 and the same removal result.
 - **The file-list mix read 0 %:** the synthetic source has a file list for every torrent, unlike input B.
 
 The sandbox's numbers aren't reported, because its disk and data aren't testerbox's.
@@ -399,7 +406,7 @@ The sandbox's numbers aren't reported, because its disk and data aren't testerbo
 - **`test_pilot10m.py`:** the tests. They cover:
   - the 10M limits and floors as the 1M functions see them, and `--until` still capping each step;
   - the RSS split from `/proc` and its sampler;
-  - the idle points' timing;
+  - the idle points' timing, and the run's deadline stopping the wait;
   - the file-list mix;
   - the reads the pilot user runs: the names sample, the job sample, the removal snapshot (mode 600, refusing an existing file or a link), the candidates and the check by join;
   - an `--as-user` read through a real child process;

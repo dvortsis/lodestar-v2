@@ -262,15 +262,16 @@ def op_snapshot(db, snap, job1, job2):
            "new2": (member + other % "NOT", (j2, j1)),
            "kept": (member, (j2,))}
     out = {}
+    c.execute("BEGIN")  # one read of the store for every group
     for g in GROUPS:
         c.execute("CREATE TABLE %s (id INTEGER PRIMARY KEY, h BLOB NOT NULL)" % g)
         q, args = sql[g]
         c.execute("INSERT INTO %s (h) %s" % (g, q), args)
-        c.commit()
         n = c.execute("SELECT count(*) FROM %s" % g).fetchone()[0]
         hidden = c.execute("SELECT count(*) FROM %s g JOIN s.torrents t ON t.info_hash = g.h"
                            " WHERE t.flags & ?" % g, (pilot.HIDDEN,)).fetchone()[0]
         out[g] = {"rows": n, "hidden": hidden}
+    c.commit()
     c.close()
     return out
 
@@ -371,7 +372,9 @@ def idle_points(ls, t0, at=IDLE_AT, clock=now, sleep=time.sleep, read=rss_split)
     """The RSS split at each of `at` seconds after `t0` (searchable)."""
     out = {}
     for s in at:
-        sleep(max(0, t0 + s - clock()))
+        pilot.check_deadline("idle %ds" % s)
+        sleep(max(0, min(t0 + s - clock(), pilot.remaining())))
+        pilot.check_deadline("idle %ds" % s)
         out["%ds" % s] = dict(read(ls), at_s=round(clock() - t0, 1))
     return out
 
@@ -545,12 +548,14 @@ def main(argv=None):
     rl = Pilot10(a.bin, rdata, os.path.join(logs, "restore"), uid, gid, run)
     check_free(work, "restore")
     t = now()
-    copy_s = ls.as_user("copy", ls.as_user("backup_dir", b1), rdata, limit=pilot.LIMITS["restore"])
-    rl.cli("reindex", limit=pilot.LIMITS["restore"])
+    # One limit for the whole restore: copy, reindex and drain share it.
+    left = lambda: max(1, t + pilot.LIMITS["restore"] - now())  # noqa: E731
+    copy_s = ls.as_user("copy", ls.as_user("backup_dir", b1), rdata, limit=left())
+    rl.cli("reindex", limit=left())
     st = rl.start()
     rl.login()
     rs = SplitSampler(rl)
-    searchable, rstats, _ = pilot.drain(rl, pilot.LIMITS["restore"], rs)
+    searchable, rstats, _ = pilot.drain(rl, left(), rs)
     R["restore"] = {"copy_s": round(copy_s, 3), "start_s": round(st, 3),
                     "total_to_searchable_s": round(now() - t, 3),
                     "searchable": rstats["searchable_torrents"], "stored": rstats["stored_torrents"],
