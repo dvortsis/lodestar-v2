@@ -17,7 +17,7 @@ use clap::{Args, Subcommand};
 use lodestar_companions::catalogue::Sha256;
 use lodestar_companions::compose::{self, DataFolder, DataFolders, Paths, Route, ServiceInput};
 use lodestar_companions::inputs::{ContainerName, HostPath, NetworkName, Pgid, Puid};
-use lodestar_companions::manager::{InstallToken, Manager, ManagerError, Refusal};
+use lodestar_companions::manager::{InstallToken, Manager, ManagerError, Offer, Refusal};
 use lodestar_companions::supervise::limits::{Level, Sandboxed};
 use lodestar_companions::{Catalogue, CompanionId};
 use lodestar_store::Store;
@@ -292,14 +292,9 @@ fn install(
             "not confirmed: nothing was installed".into(),
         ));
     };
-    let sha = Sha256::parse_hex(typed.trim())
-        .map_err(|_| Failure::Refused("--sha256 must be 64 hexadecimal digits".into()))?;
-    let token = InstallToken {
-        id: id.clone(),
-        version: offer.version.clone(),
-        sha256: sha,
-        accept_unsandboxed,
-    };
+    // Checked ahead of saving the downloads folder, so a refused
+    // confirmation writes nothing.
+    let token = confirmed(&offer, typed, accept_unsandboxed)?;
     // Saved first, so the first start grants it; put back if the
     // install fails.
     let before = match &folder {
@@ -319,6 +314,27 @@ fn install(
     })?;
     println!("{} {v} is installed.", offer.name);
     Ok(())
+}
+
+/// The install token for what `offer` showed and you typed: the SHA-256
+/// you confirmed and `--accept-unsandboxed` as given. Where the sandbox
+/// level is `none`, it's refused without that flag.
+fn confirmed(
+    offer: &Offer,
+    typed: &str,
+    accept_unsandboxed: bool,
+) -> Result<InstallToken, Failure> {
+    let sha = Sha256::parse_hex(typed.trim())
+        .map_err(|_| Failure::Refused("--sha256 must be 64 hexadecimal digits".into()))?;
+    if offer.sandbox.level == Level::None && !accept_unsandboxed {
+        return Err(refused(Refusal::Unsandboxed.into()));
+    }
+    Ok(InstallToken {
+        id: offer.id.clone(),
+        version: offer.version.clone(),
+        sha256: sha,
+        accept_unsandboxed,
+    })
 }
 
 /// The sandbox lines the `install` confirmation shows, and what the
@@ -737,6 +753,47 @@ mod tests {
         assert!(none.contains("sandbox: off (no_safe_wrapper)"), "{none}");
         assert!(none.contains("could read Lodestar's data"), "{none}");
         assert_eq!(add, " --accept-unsandboxed");
+    }
+
+    /// The token carries `--accept-unsandboxed` exactly as given, and with
+    /// no sandbox it's refused without the flag.
+    #[test]
+    fn the_install_token_carries_the_flag_as_given() {
+        let offer = |level, reason| Offer {
+            id: CompanionId::parse("qbittorrent").unwrap(),
+            name: "qBittorrent".into(),
+            version: lodestar_companions::inputs::Version::parse("5.0.4").unwrap(),
+            sha256: Sha256::parse_hex(&"ab".repeat(32)).unwrap(),
+            size: 1,
+            licence: "GPL-2.0-or-later".into(),
+            replaces: None,
+            sandbox: Sandboxed { level, reason },
+        };
+        let typed = format!(" {} ", "ab".repeat(32));
+        for (level, reason) in [
+            (Level::Full, "landlock"),
+            (Level::Partial, "landlock_no_scopes"),
+            (Level::None, "no_safe_wrapper"),
+        ] {
+            let o = offer(level, reason);
+            let t = confirmed(&o, &typed, true).unwrap_or_else(|_| panic!("{reason}"));
+            assert!(t.accept_unsandboxed);
+            assert_eq!((t.version, t.sha256), (o.version.clone(), o.sha256));
+            if level != Level::None {
+                let t = confirmed(&o, &typed, false).unwrap_or_else(|_| panic!("{reason}"));
+                assert!(!t.accept_unsandboxed);
+            }
+        }
+        let Err(Failure::Refused(why)) =
+            confirmed(&offer(Level::None, "no_safe_wrapper"), &typed, false)
+        else {
+            panic!("not refused");
+        };
+        assert!(why.contains("--accept-unsandboxed"), "{why}");
+        assert!(matches!(
+            confirmed(&offer(Level::Full, "landlock"), "nope", true),
+            Err(Failure::Refused(_))
+        ));
     }
 
     #[test]

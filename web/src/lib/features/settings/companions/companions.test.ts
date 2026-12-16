@@ -358,6 +358,40 @@ describe('the sandbox (owner cq3)', () => {
 		);
 		expect(document.body.textContent).not.toContain('unsandboxed_unconfirmed');
 	});
+	it('reads the offer again when the install asks for the acknowledgement', async () => {
+		let reads = 0;
+		answers['GET /companions/qbittorrent/install'] = () =>
+			reply(200, {
+				id: 'qbittorrent',
+				name: 'qBittorrent',
+				licence: 'GPL-2.0-or-later',
+				replaces: '5.0.0',
+				sha256: SHA,
+				sandbox: ++reads === 1 ? FULL : NONE,
+				size_bytes: 12_582_912,
+				version: '5.0.1'
+			});
+		answers['POST /companions/qbittorrent/install'] = () => fail(409, 'unsandboxed_unconfirmed');
+		await openOffer();
+		expect(screen.queryByTestId('offer-sandbox-accept')).toBeNull();
+		await fireEvent.click(install());
+		const box = (await screen.findByLabelText(
+			"I understand this program could read Lodestar's data",
+			{},
+			{ timeout: 10_000 }
+		)) as HTMLInputElement;
+		expect(box.checked).toBe(false);
+		expect(reads).toBe(2);
+		expect(screen.getByText(/Confirm that you understand this program/)).toBeTruthy();
+		expect(posts()).toHaveLength(1);
+	});
+	it('shows the sandbox from the offer whatever the row says runs it', async () => {
+		companions[0] = { ...companions[0]!, runs: 'yours' };
+		sandbox = NONE;
+		const dialog = await openOffer();
+		expect(dialog.textContent).toContain("Off: this computer can't sandbox it");
+		expect(screen.getByTestId('offer-sandbox-accept')).toBeTruthy();
+	});
 	it("an installed companion's row names a sandbox that isn't full", async () => {
 		companions[0] = { ...companions[0]!, sandbox: NONE };
 		companions.push(

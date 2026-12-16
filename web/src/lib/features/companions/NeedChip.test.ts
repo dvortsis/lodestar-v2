@@ -125,6 +125,46 @@ describe('the companion chip in Sources', () => {
 		expect(screen.getByTestId('companion-need-text').textContent).toBe('Needs qBittorrent');
 	});
 
+	it('with no sandbox, sends the acknowledgement once its box is ticked', async () => {
+		setup();
+		const none = { ...OFFER, sandbox: { level: 'none', reason: 'landlock_unavailable' } };
+		net.on('GET /companions/qbittorrent/install', { body: none });
+		await fireEvent.click(await setUp());
+		const dialog = await screen.findByRole('dialog');
+		const install = within(dialog).getByRole('button', { name: 'Install' }) as HTMLButtonElement;
+		expect(install.disabled).toBe(true);
+		await fireEvent.click(
+			within(dialog).getByLabelText("I understand this program could read Lodestar's data")
+		);
+		await fireEvent.click(install);
+		await waitFor(() => expect(installs()).toHaveLength(1));
+		expect(JSON.parse(String(installs()[0]!.body))).toEqual({
+			version: '5.0.4',
+			sha256: SHA,
+			accept_unsandboxed: true
+		});
+	});
+
+	it('reads the offer again when the install asks for the acknowledgement', async () => {
+		setup();
+		const none = { ...OFFER, sandbox: { level: 'none', reason: 'landlock_unavailable' } };
+		net.on('GET /companions/qbittorrent/install', { body: OFFER }, { body: none });
+		net.error('POST /companions/qbittorrent/install', 409, 'unsandboxed_unconfirmed');
+		await fireEvent.click(await setUp());
+		const dialog = await screen.findByRole('dialog');
+		expect(within(dialog).queryByTestId('offer-sandbox-accept')).toBeNull();
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Install' }));
+		const box = await screen.findByLabelText(
+			"I understand this program could read Lodestar's data"
+		);
+		expect((box as HTMLInputElement).checked).toBe(false);
+		expect(net.sent.filter((r) => r.method === 'GET' && r.path.endsWith('/install'))).toHaveLength(
+			2
+		);
+		expect(screen.getByText(/Confirm that you understand this program/)).toBeTruthy();
+		expect(installs()).toHaveLength(1);
+	});
+
 	it('shows a refused offer in plain words and opens no dialog', async () => {
 		setup();
 		net.error('GET /companions/qbittorrent/install', 409, 'native_in_container');

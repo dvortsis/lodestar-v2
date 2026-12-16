@@ -75,10 +75,9 @@
 	const downloadsError = $derived(
 		askDownloads && Object.hasOwn(DOWNLOADS, errorCode) ? DOWNLOADS[errorCode]!() : ''
 	);
-	// The sandbox it runs in here (owner cq3): only where Lodestar runs it. Anything but full warns;
-	// none needs the acknowledgement for Install to be enabled.
-	const managed = $derived(runs !== 'own_container' && runs !== 'not_here');
-	const sandboxLevel = $derived(managed ? offer.sandbox.level : 'full');
+	// The sandbox it runs in here (owner cq3), as the offer says. Anything but full warns; none needs
+	// the acknowledgement for Install to be enabled.
+	const sandboxLevel = $derived(offer.sandbox.level);
 	const SANDBOX_WORDS: Record<InstallOffer['sandbox']['level'], () => string> = {
 		full: m.settings_companions_sandbox_full,
 		partial: m.settings_companions_sandbox_partial,
@@ -101,7 +100,7 @@
 		[m.settings_companions_offer_licence(), offer.licence],
 		[m.settings_companions_offer_size(), size],
 		[m.settings_companions_offer_runs(), where],
-		...(managed ? [[m.settings_companions_offer_sandbox(), SANDBOX_WORDS[sandboxLevel]()]] : [])
+		[m.settings_companions_offer_sandbox(), SANDBOX_WORDS[sandboxLevel]()]
 	]);
 </script>
 
@@ -178,7 +177,10 @@
 			disabled={needsAccept && !accepted}
 			onclick={() => {
 				if (needsAccept && !accepted) return;
-				onconfirm(askDownloads ? downloads.trim() || undefined : undefined, needsAccept);
+				onconfirm(
+					askDownloads ? downloads.trim() || undefined : undefined,
+					needsAccept && accepted
+				);
 			}}
 		>
 			{offer.replaces ? m.settings_companions_update() : m.settings_companions_install()}

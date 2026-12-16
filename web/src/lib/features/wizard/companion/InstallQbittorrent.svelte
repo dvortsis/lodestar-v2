@@ -185,7 +185,7 @@
 					disabled={needsAccept && !accepted}
 					onclick={() => {
 						if (needsAccept && !accepted) return;
-						void install.confirm(downloads.trim() || undefined, needsAccept);
+						void install.confirm(downloads.trim() || undefined, needsAccept && accepted);
 					}}>{m.wizard_cmp_confirm()}</Button
 				>
 				<Button variant="quiet" onclick={() => install.decline()}>{m.wizard_cmp_decline()}</Button>

@@ -7,7 +7,14 @@
 	import Button from '$lib/ui/controls/Button.svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
 	import Badge from '$lib/ui/labels/Badge.svelte';
-	import { failureWords, interfaceWords, isHealth, prowlarrOnSocks, wordsFor } from './logic';
+	import {
+		failureWords,
+		interfaceWords,
+		isHealth,
+		needsFreshOffer,
+		prowlarrOnSocks,
+		wordsFor
+	} from './logic';
 	import type { Companion, InstallOffer, RemovalPlan } from './logic';
 	import type { CompanionsStore } from './store.svelte';
 
@@ -96,8 +103,18 @@
 			installFail = e;
 			// A closed dialog shows nothing: the row says it instead.
 			if (closedWhileBusy) error = failureWords(e);
+			else if (needsFreshOffer(e)) await refreshOffer();
 		} finally {
 			busy = null;
+		}
+	}
+	/** The offer again, kept with the refusal so the fresh dialog says why too. */
+	async function refreshOffer() {
+		try {
+			offer = await store.offer(c.id);
+		} catch (e) {
+			offer = null;
+			error = failureWords(e);
 		}
 	}
 	async function openRemoval() {

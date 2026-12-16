@@ -77,6 +77,13 @@ export function isStarting(e: unknown): boolean {
 	return e instanceof ApiError && e.code === 'companion_starting';
 }
 
+/**
+ * Whether an install was refused for want of the sandbox acknowledgement: its offer is fetched
+ * again, so the dialog shows the current level and, for none, the checkbox.
+ */
+export const needsFreshOffer = (e: unknown): boolean =>
+	e instanceof ApiError && e.code === 'unsandboxed_unconfirmed';
+
 /** A plain sentence for a failed request. Never the error's own text. */
 export function failureWords(e: unknown): string {
 	return wordsFor(e instanceof ApiError ? e.code : null);

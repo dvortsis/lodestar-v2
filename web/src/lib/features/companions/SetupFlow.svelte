@@ -4,7 +4,7 @@
 	// request carries only the offer's version and SHA-256; the server decides.
 	import { onDestroy, onMount } from 'svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
-	import { failureWords, type InstallOffer } from '../settings/companions/logic';
+	import { failureWords, needsFreshOffer, type InstallOffer } from '../settings/companions/logic';
 	import { CompanionsStore } from '../settings/companions/store.svelte';
 	import InstallDialog from '../settings/companions/InstallDialog.svelte';
 
@@ -57,6 +57,14 @@
 			if (closedWhileBusy) {
 				error = failureWords(e);
 				offer = null;
+			} else if (needsFreshOffer(e)) {
+				// The offer again, kept with the refusal so the fresh dialog says why too.
+				try {
+					offer = await store.offer(companion);
+				} catch (again) {
+					offer = null;
+					error = failureWords(again);
+				}
 			}
 		} finally {
 			busy = false;
