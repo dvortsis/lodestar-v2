@@ -158,7 +158,9 @@ async fn serve(mut sock: TcpStream, handler: Handler, log: Arc<Mutex<Vec<Seen>>>
 }
 
 fn http() -> CompanionHttp {
-    CompanionHttp::new().unwrap()
+    CompanionHttp::new()
+        .unwrap()
+        .with_listening(lodestar_companions::loopback::listening_or_own)
 }
 
 fn fixtures() -> PathBuf {

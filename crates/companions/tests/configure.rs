@@ -255,7 +255,9 @@ fn receipt(target: &Target) -> InstallReceipt {
 }
 
 fn http() -> CompanionHttp {
-    CompanionHttp::new().unwrap()
+    CompanionHttp::new()
+        .unwrap()
+        .with_listening(lodestar_companions::loopback::listening_or_own)
 }
 
 /// Neither an error's `Debug` nor its `Display` carries a secret.

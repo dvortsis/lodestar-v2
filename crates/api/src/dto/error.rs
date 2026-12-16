@@ -20,6 +20,11 @@ pub struct ErrorEnvelope {
     #[schema(nullable = false)]
     pub assessment: Option<Assessment>,
     pub error: ErrorBody,
+    /// On a 409 `listener_untrusted` from a companion's guided steps: the
+    /// listener to approve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub listener: Option<super::companions_guided::CompanionListener>,
     /// On a 401: whether the instance still needs its first-run setup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]

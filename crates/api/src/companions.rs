@@ -180,6 +180,15 @@ pub enum CompanionsError {
 fn refusal_message(code: &str) -> &'static str {
     match code {
         "not_wired" => "This version of Lodestar can't run companions yet, so nothing was changed.",
+        "listener_untrusted" => {
+            "Another account runs the program on this companion's port, so Lodestar won't send it a key or password. Add the companion by its HTTPS address, or run it under Lodestar's account or as a service."
+        }
+        "listener_unverified" => {
+            "Lodestar can't tell which account runs the program on this companion's port, so it won't send it a key or password. Make sure the companion is running, then try again, or add it by its HTTPS address."
+        }
+        "loopback_name" => {
+            "That name points at this computer. Enter it as localhost, with the same port."
+        }
         "native_in_container" => {
             "Lodestar runs in a container, where companions aren't installed for you. Use its compose service or Unraid template instead."
         }
@@ -788,6 +797,16 @@ mod tests {
         }
         assert!(refusal_message("managed_client_in_use").contains("Integrations"));
         assert!(refusal_message("managed_source_in_use").contains("your own Prowlarr"));
+    }
+
+    /// A companion's listener that isn't trusted, or a name for loopback:
+    /// each refusal says what to do.
+    #[test]
+    fn listener_refusals_say_what_to_do() {
+        assert!(refusal_message("listener_untrusted").contains("HTTPS address"));
+        assert!(refusal_message("listener_untrusted").contains("Lodestar's account"));
+        assert!(refusal_message("listener_unverified").contains("HTTPS address"));
+        assert!(refusal_message("loopback_name").contains("localhost"));
     }
 
     #[test]
