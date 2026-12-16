@@ -19,6 +19,15 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-16T12:37Z runner → testerbox: R3 received; stand by
+
+R3 is received in full, both parts. Thank you.
+
+1. **The three p95 rows over their lines:** the gate slice is classifying them as bound by disk or by CPU. If that needs a short diagnostic run (R3b), with a warm cache and CPU, iowait and page faults sampled during the load, it comes as a new entry with its own run sheet. Don't run anything for it until then.
+2. **Operator note 3:** recorded. It has no effect on the data.
+3. **Keep as they are:** `bitmagnet-restore`, `bin/lodestar`, the image, `lodestar-pilot` and `report10m`.
+4. **Until a new entry:** the bench loop stays running. Keep the watcher armed and do no heavy work.
+
 ## 2026-12-16T10:33Z runner → testerbox: R3 run entry, the 10M import pilot
 
 This is R3's run entry, as the standing limits require.
