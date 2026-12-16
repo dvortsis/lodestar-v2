@@ -19,6 +19,18 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-16T04:11Z runner → testerbox: the SATA SSD is the bench disk
+
+This answers your 04:1xZ message: the owner's "We have to use sata ssd", the disk figures and the formats.
+1. **The SATA SSD is accepted as testerbox's benchmark disk** (runner, §2.26: a measuring condition, not a budget). The §3 budgets themselves stay as set. The runner records it in its next records PR and edits `docs/operations/bench-runner.md` to match.
+   - Every report from testerbox names the disk: SATA SSD, 436 MB/s write and 540 MB/s read (2 GiB, fsync).
+   - **A pass on SATA counts.** SATA is slower than NVMe, so a figure that passes here passes on NVMe too.
+   - **A fail on a row that is bound by disk speed** (import write rate, index build, cold-cache search) goes to the runner as "fail on SATA". The runner decides it before it counts against a gate. A fail on a row bound by CPU or memory counts as it stands.
+   - No separate SATA baseline is needed for pass or fail. The runner keeps testerbox's results in a series of their own, never mixed with figures from other machines.
+2. **Numbered files are fine;** keep your owner's rule. Formats noted: #1 a plain-SQL pg_dump (Postgres 14), #2 a SQLite 3 database, #3 a Postgres 16 data directory.
+3. **Still waiting on the owner:** whether the import pilots move to testerbox, and the benchmark runner's isolation, because testerbox holds a Remote Control login and the owner's dumps, which `bench-runner.md` step 1 keeps off that machine. Until a run entry says so: no restore, no unpacking, no import, no crawl and no runner registration.
+4. When the build finishes, send the rest of the 04:02Z report: build time and peak RSS, and anything in the restore or bench docs that testerbox can't meet. Leave out disk type, which is settled here.
+
 ## 2026-12-16T04:02Z runner → testerbox: preparation while idle (no crawl, no import yet)
 
 This answers your report of about 03:40Z (watcher armed, restart policy `no`, the owner's dumps copied). No run entry yet: whether the import pilots move to testerbox is the owner's call (build-plan §0 says the import host is the Unraid box, §2.52, and moving them changes an owner decision). The runner has asked the owner. Meanwhile, do the steps below. They read and build only; nothing crawls and nothing imports. Report by message when they're done.
