@@ -346,7 +346,10 @@ impl Supervisor {
         let dir = data_dir.clone();
         // Blocking: on Windows each identity check runs PowerShell.
         let orphans = tokio::task::spawn_blocking(move || {
-            contain::start();
+            if contain::is_on() && !contain::start() {
+                // Every sweep reports strays left, so nothing starts.
+                lodestar_log::log_event!(crate::log_events::STOP_INCOMPLETE, companion = "all");
+            }
             let done = pidfile::kill_orphans(&dir);
             // What an earlier run in this same process left (a re-exec
             // keeps the process and its children).
@@ -864,9 +867,8 @@ async fn run(
     } else {
         Some(leader)
     };
-    // What it started that left its group is this process's own child
-    // once the leader is reaped: swept here. One left over fails the next
-    // start until a sweep clears it.
+    // Everything else it started is swept here, once the leader is
+    // reaped. One left over fails the next start until a sweep clears it.
     let swept = tokio::task::spawn_blocking(|| contain::sweep(contain::SWEEP_WAIT)).await;
     if !swept.is_ok_and(|s| s.complete()) {
         stop_incomplete(&c.spawn.id);
@@ -918,11 +920,11 @@ impl Group {
 
 impl Drop for Group {
     fn drop(&mut self) {
-        // Dropped mid-run (a cancelled task): one quick pass; the next
-        // start's sweep finishes it.
+        // Dropped mid-run (a cancelled task): one quick pass, unless a
+        // sweep is running already; the next start's sweep finishes it.
         if self.0.is_some() {
             self.kill();
-            contain::sweep(std::time::Duration::ZERO);
+            let _ = contain::sweep_if_idle();
         }
     }
 }

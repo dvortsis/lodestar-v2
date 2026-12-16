@@ -3,10 +3,10 @@
 //!
 //! - **Subreaper.** [`start`] makes the supervising process a child
 //!   subreaper (`PR_SET_CHILD_SUBREAPER`). The kernel then gives any
-//!   process whose parent exits to the nearest living subreaper, so nothing
-//!   a companion starts, however it forks or whatever session it makes,
-//!   leaves this process's subtree while this process lives. Once its
-//!   parent is gone it is this process's own child.
+//!   process whose parent exits to the nearest living subreaper, so every
+//!   process a companion starts stays in this process's subtree while this
+//!   process lives, and ends with the companion. A kernel that refuses the
+//!   flag makes every sweep report strays left.
 //! - **Leaders.** Every companion this process starts is registered here
 //!   ([`Spawning`]) with its start time, under the same lock a sweep holds,
 //!   so a sweep never sees a just-started companion as a stray.
@@ -84,6 +84,10 @@ mod other {
         0
     }
 
+    pub fn sweep_if_idle() -> Option<Swept> {
+        Some(Swept::default())
+    }
+
     /// Nothing is registered on this platform.
     #[derive(Debug)]
     pub struct Spawning(());
@@ -121,7 +125,7 @@ mod linux {
     use std::fs;
     use std::io;
     use std::os::fd::{AsFd, OwnedFd};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
     use std::sync::{Mutex, MutexGuard, PoisonError};
     use std::time::{Duration, Instant};
 
@@ -149,9 +153,13 @@ mod linux {
     /// that killed it. Taken ahead of [`LEADERS`], never the other way.
     static SWEEPS: Mutex<()> = Mutex::new(());
 
-    /// Set by [`enable`] (tests) or [`start`].
+    /// Set by [`enable`] (tests).
     static FORCED: AtomicBool = AtomicBool::new(false);
-    static STARTED: AtomicBool = AtomicBool::new(false);
+    /// [`start`]'s outcome: [`NOT_TRIED`], [`SUBREAPER`] or [`REFUSED`].
+    static STARTED: AtomicU8 = AtomicU8::new(NOT_TRIED);
+    const NOT_TRIED: u8 = 0;
+    const SUBREAPER: u8 = 1;
+    const REFUSED: u8 = 2;
 
     fn leaders() -> MutexGuard<'static, Leaders> {
         LEADERS.lock().unwrap_or_else(PoisonError::into_inner)
@@ -169,18 +177,34 @@ mod linux {
     }
 
     /// Makes this process a child subreaper, once. Whether it is one:
-    /// `false` when containment is off or the kernel refused (sweeps then
-    /// cover this process's direct children only).
+    /// `false` when containment is off or the kernel refused. A refusal
+    /// makes every sweep report strays left, so nothing starts.
     pub fn start() -> bool {
-        if !is_on() {
+        start_in(&STARTED, is_on(), || {
+            rustix::process::set_child_subreaper(Some(rustix::process::getpid())).is_ok()
+        })
+    }
+
+    /// [`start`] against `state`, with `set` making the process a
+    /// subreaper (the test seam).
+    fn start_in(state: &AtomicU8, on: bool, set: impl FnOnce() -> bool) -> bool {
+        if !on {
             return false;
         }
-        if STARTED.load(Ordering::SeqCst) {
-            return true;
+        match state.load(Ordering::SeqCst) {
+            SUBREAPER => return true,
+            REFUSED => return false,
+            _ => {}
         }
-        let ok = rustix::process::set_child_subreaper(Some(rustix::process::getpid())).is_ok();
-        STARTED.store(ok, Ordering::SeqCst);
+        let ok = set();
+        state.store(if ok { SUBREAPER } else { REFUSED }, Ordering::SeqCst);
         ok
+    }
+
+    /// Whether containment is on but this process couldn't be made a
+    /// subreaper: every sweep then reports strays left.
+    fn refused_in(state: &AtomicU8, on: bool) -> bool {
+        on && state.load(Ordering::SeqCst) == REFUSED
     }
 
     /// Holds the registry from just ahead of a companion's spawn until
@@ -272,6 +296,25 @@ mod linux {
             return Swept::default();
         }
         let _one = SWEEPS.lock().unwrap_or_else(PoisonError::into_inner);
+        sweep_held(wait)
+    }
+
+    /// [`sweep`] with no wait, unless a sweep is running already (then
+    /// `None`: that one, or the next, takes what's there). Never blocks on
+    /// another sweep.
+    pub fn sweep_if_idle() -> Option<Swept> {
+        if !is_on() {
+            return Some(Swept::default());
+        }
+        let _one = SWEEPS.try_lock().ok()?;
+        Some(sweep_held(Duration::ZERO))
+    }
+
+    /// A sweep, with [`SWEEPS`] held.
+    fn sweep_held(wait: Duration) -> Swept {
+        if refused_in(&STARTED, is_on()) {
+            return Swept { reaped: 0, left: 1 };
+        }
         let me = std::process::id();
         passes(Instant::now() + wait, |until| {
             // Listed and signalled under the lock: a companion being
@@ -286,8 +329,11 @@ mod linux {
                     if l.by_pid.contains_key(&pid) {
                         continue;
                     }
-                    match kill_child(me, pid) {
-                        Ok(Some(k)) => killed.push(k),
+                    match claim(me, pid) {
+                        Ok(Some(k)) => {
+                            k.kill();
+                            killed.push(k);
+                        }
                         Ok(None) => {}
                         Err(()) => unknown += 1,
                     }
@@ -302,10 +348,11 @@ mod linux {
         })
     }
 
-    /// Reaps every stray that has exited (a zombie that isn't a registered
-    /// companion), killing nothing: a running one is left to the next
-    /// sweep. Skipped while a sweep runs, which reaps them itself. Does
-    /// nothing while containment is off.
+    /// Reaps every stray that has exited (a child that isn't a registered
+    /// companion and has ended), killing nothing: a running one is left to
+    /// the next sweep. Each is opened under the registry lock and waited on
+    /// through its own pidfd. Skipped while a sweep runs, which reaps them
+    /// itself. Does nothing while containment is off.
     pub fn reap_exited() -> usize {
         if !is_on() {
             return 0;
@@ -314,59 +361,52 @@ mod linux {
             return 0;
         };
         let me = std::process::id();
-        let exited: Vec<u32> = {
+        let claimed: Vec<Claimed> = {
             let l = leaders();
             children(me)
                 .pids
                 .into_iter()
                 .filter(|(pid, zombie)| *zombie && !l.by_pid.contains_key(pid))
-                .map(|(pid, _)| pid)
+                .filter_map(|(pid, _)| claim(me, pid).ok().flatten())
                 .collect()
         };
-        exited
-            .into_iter()
-            .filter_map(|pid| i32::try_from(pid).ok().and_then(Pid::from_raw))
-            .filter(|p| matches!(waitpid(Some(*p), WaitOptions::NOHANG), Ok(Some(_))))
-            .count()
+        claimed.iter().filter(|k| reap(k, Instant::now())).count()
     }
 
-    /// For the init: kills every child of this process that hasn't exited,
-    /// and waits for each to exit (it isn't reaped here: the init reaps).
-    /// Passes repeat, so what a killed child leaves on exiting is taken
-    /// too, until one finds none or `wait` has passed.
+    /// For the init: kills every child of this process that hasn't ended,
+    /// and waits for each to end. Nothing is reaped here (the init reaps):
+    /// whether a child has ended is asked without collecting it. Passes
+    /// repeat, so what a killed child leaves on ending is taken too, until
+    /// one finds none or `wait` has passed.
     pub(crate) fn kill_all_children(wait: Duration) -> Swept {
         let me = std::process::id();
         passes(Instant::now() + wait, |until| {
             let listing = children(me);
             let mut unknown = listing.unknown;
             let mut killed = Vec::new();
-            for (pid, zombie) in listing.pids {
-                if zombie || super::super::pidfile::forbidden_pid(pid) {
+            for (pid, _) in listing.pids {
+                if super::super::pidfile::forbidden_pid(pid) {
                     continue;
                 }
-                match kill_child(me, pid) {
-                    Ok(Some(_)) => killed.push(pid),
+                match claim(me, pid) {
+                    Ok(Some(k)) => match k.ended() {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            k.kill();
+                            killed.push(k);
+                        }
+                        Err(()) => unknown += 1,
+                    },
                     Ok(None) => {}
                     Err(()) => unknown += 1,
                 }
             }
-            let exited = killed.iter().filter(|p| exited(**p, until)).count();
+            let ended = killed.iter().filter(|k| k.wait_ended(until)).count();
             Pass {
                 found: killed.len() + unknown,
-                reaped: exited,
+                reaped: ended,
             }
         })
-    }
-
-    /// Waits, polling until `until`, for `pid` to be gone or a zombie.
-    fn exited(pid: u32, until: Instant) -> bool {
-        loop {
-            match seen(pid) {
-                Seen::Gone | Seen::Is { zombie: true, .. } => return true,
-                _ if Instant::now() >= until => return false,
-                _ => std::thread::sleep(Duration::from_millis(5)),
-            }
-        }
     }
 
     /// One pass of a sweep: strays found (signalled, or that couldn't be
@@ -395,24 +435,73 @@ mod linux {
         }
     }
 
-    /// A child signalled for the sweep: its pid, and its pidfd where the
-    /// kernel has them.
-    struct Killed {
+    /// A child of this process, opened: its pid, and its pidfd where the
+    /// kernel has them (the pidfd pins the process).
+    struct Claimed {
         pid: Pid,
         fd: Option<OwnedFd>,
     }
 
-    /// SIGKILL to `pid` if it is `parent`'s child and `parent` is this
-    /// process, checked after its pidfd is open (the pidfd pins the
-    /// process). `false` if it isn't, is gone, or couldn't be checked.
-    #[cfg(test)]
-    fn kill_child_of(parent: u32, pid: u32) -> bool {
-        matches!(kill_child(parent, pid), Ok(Some(_)))
+    impl Claimed {
+        /// SIGKILL, through the pidfd where there is one. One that has
+        /// ended can't be signalled; that's ignored.
+        fn kill(&self) {
+            let _ = match &self.fd {
+                Some(fd) => pidfd_send_signal(fd, Signal::KILL),
+                None => rustix::process::kill_process(self.pid, Signal::KILL),
+            };
+        }
+
+        /// Whether it has ended (all of it, every thread), asked without
+        /// collecting it. `Err`: the kernel couldn't say.
+        fn ended(&self) -> Result<bool, ()> {
+            let opts = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+            let by_pid = || waitid(WaitId::Pid(self.pid), opts);
+            let r = match &self.fd {
+                Some(fd) => match waitid(WaitId::PidFd(fd.as_fd()), opts) {
+                    Err(Errno::INVAL) => by_pid(),
+                    other => other,
+                },
+                None => by_pid(),
+            };
+            match r {
+                Ok(s) => Ok(s.is_some()),
+                // Collected already: ended.
+                Err(Errno::CHILD) => Ok(true),
+                Err(_) => Err(()),
+            }
+        }
+
+        /// Waits, polling until `until`, for it to end. Whether it did.
+        fn wait_ended(&self, until: Instant) -> bool {
+            loop {
+                match self.ended() {
+                    Ok(true) => return true,
+                    _ if Instant::now() >= until => return false,
+                    _ => std::thread::sleep(Duration::from_millis(5)),
+                }
+            }
+        }
     }
 
-    /// `Ok(None)`: not this process's child, or gone. `Err`: it couldn't
-    /// be checked.
-    fn kill_child(parent: u32, pid: u32) -> Result<Option<Killed>, ()> {
+    /// SIGKILL to `pid` if it is `parent`'s child and `parent` is this
+    /// process, checked after its pidfd is open. `false` if it isn't, is
+    /// gone, or couldn't be checked.
+    #[cfg(test)]
+    fn kill_child_of(parent: u32, pid: u32) -> bool {
+        match claim(parent, pid) {
+            Ok(Some(k)) => {
+                k.kill();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Opens `pid` if it is `parent`'s child and `parent` is this process,
+    /// checked after its pidfd is open. `Ok(None)`: not this process's
+    /// child, or gone. `Err`: it couldn't be checked.
+    fn claim(parent: u32, pid: u32) -> Result<Option<Claimed>, ()> {
         // Only this process's own children, never itself or pid 1.
         let me = std::process::id();
         if parent != me || pid <= 1 || pid == me {
@@ -427,35 +516,22 @@ mod linux {
             Seen::Unknown => Err(()),
         };
         match pidfd_open(p, PidfdFlags::empty()) {
-            Ok(fd) => {
-                if !ours()? {
-                    return Ok(None);
-                }
-                // A zombie can't be signalled; it's reaped all the same.
-                let _ = pidfd_send_signal(&fd, Signal::KILL);
-                Ok(Some(Killed {
-                    pid: p,
-                    fd: Some(fd),
-                }))
-            }
+            Ok(fd) => Ok(ours()?.then_some(Claimed {
+                pid: p,
+                fd: Some(fd),
+            })),
             Err(Errno::SRCH) => Ok(None),
             // An unreaped child of ours keeps its pid, so without pidfds
             // the pid is as good, for our own children only.
-            Err(Errno::NOSYS) => {
-                if !ours()? {
-                    return Ok(None);
-                }
-                let _ = rustix::process::kill_process(p, Signal::KILL);
-                Ok(Some(Killed { pid: p, fd: None }))
-            }
+            Err(Errno::NOSYS) => Ok(ours()?.then_some(Claimed { pid: p, fd: None })),
             Err(_) => Err(()),
         }
     }
 
-    /// Reaps a killed child by its own pidfd, or by its own pid where the
-    /// kernel can't wait on a pidfd, polling until `until`. Whether it was
-    /// reaped (or already had been).
-    fn reap(k: &Killed, until: Instant) -> bool {
+    /// Reaps a child by its own pidfd, or by its own pid where the kernel
+    /// can't wait on a pidfd, polling until `until`. Whether it was reaped
+    /// (or already had been).
+    fn reap(k: &Claimed, until: Instant) -> bool {
         let by_pid = || waitpid(Some(k.pid), WaitOptions::NOHANG).map(|s| s.is_some());
         loop {
             let r = match &k.fd {
@@ -659,6 +735,24 @@ mod linux {
             if let Some(p) = Pid::from_raw(grandchild as i32) {
                 let _ = rustix::process::kill_process(p, Signal::KILL);
             }
+        }
+
+        #[test]
+        fn a_refused_subreaper_makes_every_sweep_incomplete() {
+            let state = AtomicU8::new(NOT_TRIED);
+            assert!(!refused_in(&state, true));
+            assert!(!start_in(&state, true, || false));
+            assert!(refused_in(&state, true));
+            // Asked once only: a later call keeps the refusal.
+            assert!(!start_in(&state, true, || true));
+            assert!(refused_in(&state, true));
+            // Off: never asked, never refused.
+            let off = AtomicU8::new(NOT_TRIED);
+            assert!(!start_in(&off, false, || panic!("asked while off")));
+            assert!(!refused_in(&off, false));
+            let ok = AtomicU8::new(NOT_TRIED);
+            assert!(start_in(&ok, true, || true));
+            assert!(!refused_in(&ok, true));
         }
 
         #[test]

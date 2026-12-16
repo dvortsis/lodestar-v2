@@ -4,8 +4,8 @@
 //! **The fake companion is this test binary**, run filtered to
 //! [`fake_companion`] with `FAKE_MODE` set, as in `supervise.rs`. In
 //! `spawner` mode it starts a child that starts a grandchild and exits; the
-//! grandchild makes its own session, holds a loopback port and writes its
-//! pid. Its parent gone, the grandchild is this process's own child.
+//! grandchild, started in a group of its own, writes its pid. Its parent
+//! gone, the grandchild is this process's own child.
 //!
 //! Containment is process-wide and these tests start processes of their
 //! own, so they run one at a time ([`serial`]), in this binary only.
@@ -34,11 +34,10 @@ fn fake_companion() {
     };
     let env = |k: &str| std::env::var_os(k).unwrap_or_else(|| panic!("{k}"));
     match mode.as_str() {
-        // Starts `holder` as its own child, then stays; never waits on it.
+        // Starts `grouped` as its own child, then stays; never waits on it.
         #[allow(clippy::zombie_processes)]
         "keeper" => {
-            let _ = again("holder")
-                .env("FAKE_PORT", env("FAKE_PORT"))
+            let _ = again("grouped")
                 .env("FAKE_PIDFILE", env("FAKE_PIDFILE"))
                 .spawn()
                 .unwrap_or_else(|e| panic!("{e}"));
@@ -48,31 +47,23 @@ fn fake_companion() {
         #[allow(clippy::zombie_processes)]
         "spawner" => {
             let _ = again("between")
-                .env("FAKE_PORT", env("FAKE_PORT"))
                 .env("FAKE_PIDFILE", env("FAKE_PIDFILE"))
                 .spawn()
                 .unwrap_or_else(|e| panic!("{e}"));
             hang()
         }
-        // Starts `holder` and exits at once, leaving it without a parent.
+        // Starts `grouped` and exits at once, leaving it without a parent.
         #[allow(clippy::zombie_processes)]
         "between" => {
-            let _ = again("holder")
-                .env("FAKE_PORT", env("FAKE_PORT"))
+            let _ = again("grouped")
                 .env("FAKE_PIDFILE", env("FAKE_PIDFILE"))
                 .spawn()
                 .unwrap_or_else(|e| panic!("{e}"));
             std::process::exit(0)
         }
-        // Its own session, a loopback port held, its pid written.
-        "holder" => {
+        // In a group of its own; writes its pid.
+        "grouped" => {
             let _ = rustix::process::setsid();
-            let port: u16 = env("FAKE_PORT")
-                .to_str()
-                .and_then(|p| p.parse().ok())
-                .unwrap_or_else(|| panic!("FAKE_PORT"));
-            let _held =
-                std::net::TcpListener::bind(("127.0.0.1", port)).unwrap_or_else(|e| panic!("{e}"));
             write_pid(Path::new(&env("FAKE_PIDFILE")));
             hang()
         }
@@ -80,14 +71,13 @@ fn fake_companion() {
         "work" => {
             contain::enable();
             let data = PathBuf::from(env("FAKE_DATA"));
-            let port = env("FAKE_PORT").into_string().unwrap_or_default();
             let pids = env("FAKE_PIDFILE").into_string().unwrap_or_default();
             let rt = tokio::runtime::Runtime::new().unwrap_or_else(|e| panic!("{e}"));
             rt.block_on(async move {
                 let mut sup = Supervisor::new(data.clone(), Arc::new(NoHook), slow())
                     .await
                     .unwrap_or_else(|e| panic!("{e}"));
-                let c = companion_in(&data, "keeper", &port, Path::new(&pids));
+                let c = companion_in(&data, "keeper", Path::new(&pids));
                 sup.add(c).unwrap_or_else(|e| panic!("{e}"));
                 std::future::pending::<()>().await;
             });
@@ -147,11 +137,11 @@ fn id(s: &str) -> CompanionId {
     CompanionId::parse(s).unwrap_or_else(|e| panic!("{e:?}"))
 }
 
-fn companion(data: &Path, port: &str, pids: &Path) -> Companion {
-    companion_in(data, "spawner", port, pids)
+fn companion(data: &Path, pids: &Path) -> Companion {
+    companion_in(data, "spawner", pids)
 }
 
-fn companion_in(data: &Path, mode: &str, port: &str, pids: &Path) -> Companion {
+fn companion_in(data: &Path, mode: &str, pids: &Path) -> Companion {
     let env = |k: &str, v: OsString| (EnvName::parse(k).unwrap_or_else(|e| panic!("{e}")), v);
     Companion {
         spawn: SpawnSpec {
@@ -160,7 +150,6 @@ fn companion_in(data: &Path, mode: &str, port: &str, pids: &Path) -> Companion {
             args: fake_args(),
             env: vec![
                 env("FAKE_MODE", mode.into()),
-                env("FAKE_PORT", port.into()),
                 env("FAKE_PIDFILE", pids.as_os_str().to_owned()),
             ],
             data_dir: data.to_owned(),
@@ -195,26 +184,19 @@ fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Runtime::new().unwrap_or_else(|e| panic!("{e}"))
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind(("127.0.0.1", 0))
-        .and_then(|l| l.local_addr())
-        .map(|a| a.port())
-        .unwrap_or_else(|e| panic!("{e}"))
-}
-
-fn port_free(port: u16) -> bool {
-    std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
-}
-
-fn alive(pid: u32) -> bool {
-    // A zombie is gone for every purpose here, though it has a folder.
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .ok()
-        .and_then(|s| {
-            let rest = s[s.rfind(')')? + 1..].to_owned();
-            rest.split_whitespace().next().map(|st| st != "Z")
+/// Whether any thread of `pid` is running (an ended process, reaped
+/// or not, has none).
+fn running(pid: u32) -> bool {
+    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+        return false;
+    };
+    tasks.flatten().any(|t| {
+        std::fs::read_to_string(t.path().join("stat")).is_ok_and(|s| {
+            s.rfind(')')
+                .and_then(|i| s[i + 1..].split_whitespace().next())
+                .is_some_and(|st| st != "Z")
         })
-        .unwrap_or(false)
+    })
 }
 
 fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
@@ -225,30 +207,19 @@ fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
     }
 }
 
-/// Waits for the grandchild's pid file (a new pid, when `not` is given)
-/// and its port; removes the file.
-fn squatter(pids: &Path, port: u16, not: Option<u32>) -> u32 {
+/// Waits for the started process's pid file (a new pid, when `not` is
+/// given) and for it to be this process's child.
+fn started_pid(pids: &Path, not: Option<u32>) -> u32 {
     let mut pid = 0;
-    wait_until("the grandchild's pid", || {
+    wait_until("the started process's pid", || {
         pid = std::fs::read_to_string(pids)
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
         pid != 0 && Some(pid) != not
     });
-    wait_until("the grandchild's port", || !port_free(port));
-    assert!(alive(pid));
-    // Its own session, and this process is its parent.
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-    let fields: Vec<&str> = stat[stat.rfind(')').unwrap_or(0) + 1..]
-        .split_whitespace()
-        .collect();
-    assert_eq!(
-        fields.get(3),
-        Some(&pid.to_string().as_str()),
-        "its session"
-    );
-    wait_until("the grandchild's adoption", || {
+    assert!(running(pid));
+    wait_until("the started process to be this process's child", || {
         std::fs::read_to_string(format!("/proc/{pid}/stat"))
             .ok()
             .and_then(|s| {
@@ -262,9 +233,8 @@ fn squatter(pids: &Path, port: u16, not: Option<u32>) -> u32 {
     pid
 }
 
-fn gone(pid: u32, port: u16) {
-    wait_until("the grandchild to be gone", || !alive(pid));
-    wait_until("the port to be free", || port_free(port));
+fn gone(pid: u32) {
+    wait_until("the started process to end", || !running(pid));
 }
 
 #[test]
@@ -275,24 +245,23 @@ fn nothing_a_companion_started_outlives_its_stop() {
 
 async fn nothing_a_companion_started_outlives_its_stop_run() {
     let data = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    let pids = data.path().join("holder.pid");
-    let port = free_port();
+    let pids = data.path().join("started.pid");
     let mut sup = Supervisor::new(data.path().to_owned(), Arc::new(NoHook), slow())
         .await
         .unwrap_or_else(|e| panic!("{e}"));
-    sup.add(companion(data.path(), &port.to_string(), &pids))
+    sup.add(companion(data.path(), &pids))
         .unwrap_or_else(|e| panic!("{e}"));
-    let first = squatter(&pids, port, None);
+    let first = started_pid(&pids, None);
 
-    // A restart: the first run's grandchild is gone by the time the
-    // next run starts, so the next one can hold the same port.
+    // A restart: the first run's process has ended by the time the next
+    // run's is started.
     assert!(sup.restart(&id("qbittorrent")));
-    let second = squatter(&pids, port, Some(first));
-    assert!(!alive(first));
+    let second = started_pid(&pids, Some(first));
+    assert!(!running(first));
 
     // A stop.
     sup.shutdown().await;
-    gone(second, port);
+    gone(second);
 }
 
 #[test]
@@ -303,16 +272,15 @@ fn nothing_a_companion_started_outlives_its_removal() {
 
 async fn nothing_a_companion_started_outlives_its_removal_run() {
     let data = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    let pids = data.path().join("holder.pid");
-    let port = free_port();
+    let pids = data.path().join("started.pid");
     let mut sup = Supervisor::new(data.path().to_owned(), Arc::new(NoHook), slow())
         .await
         .unwrap_or_else(|e| panic!("{e}"));
-    sup.add(companion(data.path(), &port.to_string(), &pids))
+    sup.add(companion(data.path(), &pids))
         .unwrap_or_else(|e| panic!("{e}"));
-    let pid = squatter(&pids, port, None);
+    let pid = started_pid(&pids, None);
     sup.remove(&id("qbittorrent")).await;
-    gone(pid, port);
+    gone(pid);
     assert!(sup.status(&id("qbittorrent")).is_none());
     drop(sup);
 }
@@ -327,28 +295,18 @@ fn a_new_supervisor_clears_what_an_earlier_one_left() {
 
 async fn a_new_supervisor_clears_what_an_earlier_one_left_run() {
     let data = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    let pids = data.path().join("holder.pid");
-    let port = free_port();
+    let pids = data.path().join("started.pid");
     // Left for the supervisor's sweep to kill and reap.
     #[allow(clippy::zombie_processes)]
-    let _left = again("holder")
-        .env("FAKE_PORT", port.to_string())
+    let _left = again("grouped")
         .env("FAKE_PIDFILE", &pids)
         .spawn()
         .unwrap_or_else(|e| panic!("{e}"));
-    let mut pid = 0;
-    wait_until("the leftover's pid", || {
-        pid = std::fs::read_to_string(&pids)
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(0);
-        pid != 0
-    });
-    wait_until("the leftover's port", || !port_free(port));
+    let pid = started_pid(&pids, None);
     let sup = Supervisor::new(data.path().to_owned(), Arc::new(NoHook), slow())
         .await
         .unwrap_or_else(|e| panic!("{e}"));
-    gone(pid, port);
+    gone(pid);
     sup.shutdown().await;
 }
 
@@ -362,7 +320,7 @@ fn a_companions_own_wait_completes_after_a_sweep() {
 
 async fn a_companions_own_wait_completes_after_a_sweep_run() {
     let data = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    let mut spec = companion(data.path(), "0", &data.path().join("unused")).spawn;
+    let mut spec = companion(data.path(), &data.path().join("unused")).spawn;
     spec.env = vec![(
         EnvName::parse("FAKE_MODE").unwrap_or_else(|e| panic!("{e}")),
         "hang".into(),
@@ -376,7 +334,7 @@ async fn a_companions_own_wait_completes_after_a_sweep_run() {
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     assert!(swept.complete());
-    assert!(alive(started.pid), "a sweep killed a companion");
+    assert!(running(started.pid), "a sweep killed a companion");
     assert!(matches!(child.try_wait(), Ok(None)));
     child.start_kill().unwrap_or_else(|e| panic!("{e}"));
     let status = tokio::time::timeout(DEADLINE, child.wait())
@@ -394,23 +352,20 @@ async fn a_companions_own_wait_completes_after_a_sweep_run() {
 fn kill_all_adopted_takes_every_adopted_child() {
     let _one = serial();
     let data = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    let pids = data.path().join("holder.pid");
-    let port = free_port();
+    let pids = data.path().join("started.pid");
     let mut work = again("work")
         .env("FAKE_DATA", data.path())
-        .env("FAKE_PORT", port.to_string())
         .env("FAKE_PIDFILE", &pids)
         .spawn()
         .unwrap_or_else(|e| panic!("{e}"));
     let mut pid = 0;
-    wait_until("the grandchild's pid", || {
+    wait_until("the started process's pid", || {
         pid = std::fs::read_to_string(&pids)
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
-        pid != 0
+        pid != 0 && running(pid)
     });
-    wait_until("the grandchild's port", || !port_free(port));
     let rec: pidfile::Record = serde_json::from_slice(
         &std::fs::read(pidfile::run_dir(data.path()).join("qbittorrent.json"))
             .unwrap_or_else(|e| panic!("{e}")),
@@ -421,20 +376,60 @@ fn kill_all_adopted_takes_every_adopted_child() {
     // started again yet.
     let _ = work.kill();
     let _ = work.wait();
-    // One call, as the init makes it. The holder is the companion's own
-    // child at first: it becomes this process's only as the companion
-    // exits, and the same call takes it.
+    // One call, as the init makes it. The started process is the
+    // companion's own child at first: it becomes this process's only as
+    // the companion ends, and the same call takes it.
     let done = pidfile::kill_all_adopted(std::process::id());
     assert!(done.complete(), "{done:?}");
     assert!(done.reaped >= 2, "{done:?}");
-    assert!(!alive(rec.pid) && !alive(pid));
+    assert!(!running(rec.pid) && !running(pid));
     for p in [rec.pid, pid] {
         let p = Pid::from_raw(p as i32).unwrap_or_else(|| panic!("pid"));
         wait_until("the reap", || {
             matches!(waitpid(Some(p), WaitOptions::NOHANG), Ok(Some(_)) | Err(_))
         });
     }
-    wait_until("the port to be free", || port_free(port));
+}
+
+/// A child whose first thread has ended while another runs is
+/// running: the init's hook kills it and waits for all of it to end.
+#[test]
+fn kill_all_adopted_takes_a_child_whose_first_thread_exited() {
+    let _one = serial();
+    // Python's `pthread_exit` on its first thread, with a second thread
+    // left running: no unsafe code needed here.
+    let child = std::process::Command::new("python3")
+        .args([
+            "-I",
+            "-c",
+            "import ctypes, threading, time\n\
+             threading.Thread(target=lambda: time.sleep(3600)).start()\n\
+             time.sleep(0.2)\n\
+             ctypes.CDLL('libc.so.6').pthread_exit(None)",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap_or_else(|e| panic!("python3: {e}"));
+    let pid = child.id();
+    wait_until("its first thread to end with another running", || {
+        let first_ended = std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+            s[s.rfind(')').unwrap_or(0) + 1..]
+                .trim_start()
+                .starts_with('Z')
+        });
+        first_ended && running(pid)
+    });
+    let done = pidfile::kill_all_adopted(std::process::id());
+    assert!(done.complete(), "{done:?}");
+    assert!(done.reaped >= 1, "{done:?}");
+    assert!(!running(pid), "it outlived the hook");
+    let p = Pid::from_raw(pid as i32).unwrap_or_else(|| panic!("pid"));
+    wait_until("the reap", || {
+        matches!(waitpid(Some(p), WaitOptions::NOHANG), Ok(Some(_)) | Err(_))
+    });
+    drop(child);
 }
 
 /// Only the caller's own children are ever signalled: naming another
@@ -452,14 +447,14 @@ fn kill_all_adopted_leaves_other_processes_alone() {
         pidfile::kill_all_adopted(parent.id()),
         contain::Swept::default()
     );
-    assert!(theirs.iter().all(|p| alive(*p)));
+    assert!(theirs.iter().all(|p| running(*p)));
     let _ = parent.kill();
     let _ = parent.wait();
     // Its child is this process's (the subreaper): a sweep takes it.
     let swept = contain::sweep(contain::SWEEP_WAIT);
     assert!(swept.complete());
     wait_until("the other child to go", || {
-        theirs.iter().all(|p| !alive(*p))
+        theirs.iter().all(|p| !running(*p))
     });
 }
 
@@ -491,7 +486,7 @@ fn contain_children(parent: u32) -> Vec<u32> {
 #[test]
 fn an_exited_stray_is_collected_and_a_running_one_is_left() {
     let _one = serial();
-    let mut running = again("hang").spawn().unwrap_or_else(|e| panic!("{e}"));
+    let mut live = again("hang").spawn().unwrap_or_else(|e| panic!("{e}"));
     // Collected below, not by its handle.
     #[allow(clippy::zombie_processes)]
     let quick = std::process::Command::new("true")
@@ -510,9 +505,9 @@ fn an_exited_stray_is_collected_and_a_running_one_is_left() {
         !Path::new(&format!("/proc/{pid}")).exists(),
         "not collected"
     );
-    assert!(alive(running.id()), "a running one was touched");
-    let _ = running.kill();
-    let _ = running.wait();
+    assert!(running(live.id()), "a running one was touched");
+    let _ = live.kill();
+    let _ = live.wait();
 }
 
 #[test]

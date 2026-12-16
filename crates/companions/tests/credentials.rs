@@ -531,9 +531,7 @@ fn the_data_folder_itself_may_be_a_link() {
     );
 }
 
-/// After the folder is opened, the test moves it aside and puts a link at
-/// its path. The file lands in the opened folder, and the link's target
-/// stays empty.
+/// A write lands in the folder that was opened.
 #[cfg(unix)]
 #[test]
 fn a_write_lands_in_the_folder_that_was_opened() {
