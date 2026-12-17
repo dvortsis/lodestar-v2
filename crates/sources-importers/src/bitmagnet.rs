@@ -43,9 +43,18 @@ pub const ADAPTER_VERSION: i64 = 1;
 pub const MAX_PARENTS: usize = 500;
 /// Memory per batch, and per parent (plan §9).
 pub const MAX_BATCH_BYTES: usize = 8 << 20;
-/// The most a batch, the open or the estimate may receive from the
+/// The most a batch's torrents and files reads may receive from the
 /// server, every message counted (runner's number).
 pub const MAX_READ_BYTES: u64 = 64 * MAX_BATCH_BYTES as u64;
+/// The most the connection may receive for anything else: the startup,
+/// the open's checks, a batch's checks and the row estimate, each step on
+/// its own (runner's number). Their replies are a few KiB to a few
+/// hundred KiB.
+pub const MAX_CHECK_BYTES: u64 = 4 << 20;
+/// The most rows the schema's columns and indexes reads take, as their
+/// SQL's own `LIMIT`s (runner's numbers).
+const MAX_COLUMN_ROWS: usize = 2_000;
+const MAX_INDEX_ROWS: usize = 1_000;
 /// Earliest plausible `created_at`: 2008-01-01.
 pub const MIN_DATE: i64 = 1_199_145_600;
 /// How far after the batch time a date may lie (clock skew).
@@ -895,6 +904,7 @@ JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.
 JOIN pg_catalog.pg_type t ON t.oid = a.atttypid \
 WHERE n.nspname = 'public' AND c.relname IN ('torrents', 'torrent_files', 'torrent_pieces') \
 ORDER BY c.relname, a.attnum LIMIT 2000";
+const _: () = assert!(MAX_COLUMN_ROWS == 2_000);
 
 /// Valid, non-partial btree indexes on plain columns of the read tables,
 /// with built-in operator classes only: a source's own class could order
@@ -910,6 +920,7 @@ WHERE i.indrelid = ANY($1) AND am.amname = 'btree' AND i.indisvalid AND i.indisr
                   JOIN pg_catalog.pg_opclass o ON o.oid = u.oc \
                   WHERE o.opcnamespace <> 'pg_catalog'::pg_catalog.regnamespace) \
 ORDER BY i.indexrelid LIMIT 1000";
+const _: () = assert!(MAX_INDEX_ROWS == 1_000);
 
 /// Casts to or from the source's own enum.
 const CASTS_SQL: &str = "\
@@ -1154,7 +1165,7 @@ async fn schema(client: &impl tokio_postgres::GenericClient) -> Result<Schema, R
         rel: Rel,
         type_oid: u32,
     }
-    let rows = client.query(COLUMNS_SQL, &[]).await.map_err(map_err)?;
+    let rows = query_capped(client, COLUMNS_SQL, &[], MAX_COLUMN_ROWS).await?;
     let mut cols = Vec::with_capacity(rows.len());
     for r in &rows {
         cols.push(Col {
@@ -1261,7 +1272,7 @@ async fn schema(client: &impl tokio_postgres::GenericClient) -> Result<Schema, R
         .flatten()
         .map(|r| r.oid)
         .collect();
-    let idx = client.query(INDEXES_SQL, &[&oids]).await.map_err(map_err)?;
+    let idx = query_capped(client, INDEXES_SQL, &[&oids], MAX_INDEX_ROWS).await?;
     let mut indexes: Vec<(u32, Vec<i16>, bool)> = Vec::with_capacity(idx.len());
     for r in &idx {
         indexes.push((
@@ -1514,6 +1525,30 @@ fn metered<T>(meter: &conn::Meter, r: Result<T, Refusal>) -> Result<T, Refusal> 
     }
 }
 
+/// A query's rows, read one at a time: at most `cap` of them, and a
+/// reply with more is refused.
+async fn query_capped(
+    client: &impl tokio_postgres::GenericClient,
+    sql: &str,
+    params: &[&(dyn ToSql + Sync)],
+    cap: usize,
+) -> Result<Vec<tokio_postgres::Row>, Refusal> {
+    let rows = client
+        .query_raw(sql, params.iter().copied())
+        .await
+        .map_err(map_err)?;
+    let mut rows = Box::pin(rows);
+    let mut out = Vec::new();
+    while let Some(r) = next_row(rows.as_mut()).await {
+        let r = r.map_err(map_err)?;
+        if out.len() == cap {
+            return Err(Refusal::UnexpectedReply);
+        }
+        out.push(r);
+    }
+    Ok(out)
+}
+
 /// The next row of a stream.
 async fn next_row(
     mut rows: std::pin::Pin<&mut tokio_postgres::RowStream>,
@@ -1572,7 +1607,7 @@ impl Source {
     /// is quiescent, and computes its identity.
     pub async fn open(settings: &Settings) -> Result<Source, Refusal> {
         let (client, meter) = conn::connect(settings).await?;
-        meter.allow(MAX_READ_BYTES);
+        meter.allow(MAX_CHECK_BYTES);
         let limit = settings.statement_timeout * BATCH_STEPS;
         let opened = tokio::time::timeout(
             limit,
@@ -1684,7 +1719,7 @@ impl Source {
     /// estimate isn't a finite, non-negative number. Bounded by the
     /// statement timeout.
     pub async fn estimate_rows(&self) -> Result<Option<u64>, Refusal> {
-        self.meter.allow(MAX_READ_BYTES);
+        self.meter.allow(MAX_CHECK_BYTES);
         let read = async {
             let row = self
                 .client
@@ -1721,7 +1756,7 @@ impl Source {
             return Err(Refusal::Cancelled);
         }
         let limit = self.statement_timeout * BATCH_STEPS;
-        self.meter.allow(MAX_READ_BYTES);
+        self.meter.allow(MAX_CHECK_BYTES);
         let r = match tokio::time::timeout(limit, self.read(start, now)).await {
             Ok(r) => r,
             Err(_) => Err(Refusal::StatementTimeout),
@@ -1766,6 +1801,8 @@ impl Source {
             None => (&self.torrents_first, Vec::new()),
             Some(k) => (&self.torrents_next, k.clone()),
         };
+        // The checks are done: the rows may take the batch's whole budget.
+        self.meter.allow(MAX_READ_BYTES);
         let limit = self.max_parents as i64;
         let params: [&(dyn ToSql + Sync); 2] = [&key, &limit];
         let rows = tx.query_raw(stmt, params).await.map_err(map_err)?;
@@ -1966,15 +2003,15 @@ async fn current_rels(
     rels: &[Rel],
 ) -> Result<Vec<Rel>, Refusal> {
     let oids: Vec<u32> = rels.iter().map(|r| r.oid).collect();
-    let rows = client
-        .query(
-            "SELECT o, (SELECT pg_catalog.pg_relation_filenode(c.oid) FROM pg_catalog.pg_class c \
-                        WHERE c.oid = u.o) \
-             FROM pg_catalog.unnest($1::oid[]) WITH ORDINALITY u(o, n) ORDER BY n",
-            &[&oids],
-        )
-        .await
-        .map_err(map_err)?;
+    let rows = query_capped(
+        client,
+        "SELECT o, (SELECT pg_catalog.pg_relation_filenode(c.oid) FROM pg_catalog.pg_class c \
+                    WHERE c.oid = u.o) \
+         FROM pg_catalog.unnest($1::oid[]) WITH ORDINALITY u(o, n) ORDER BY n",
+        &[&oids],
+        rels.len(),
+    )
+    .await?;
     rows.iter()
         .map(|r| {
             Ok(Rel {

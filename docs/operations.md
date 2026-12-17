@@ -399,7 +399,7 @@ Outside Docker, run `lodestar import …` directly.
 lodestar import inspect --source magnetico --path /import/database.sqlite3
 lodestar import inspect --source bitmagnet --host <host> --password-file <file>
 ```
-It prints what the source is, how many torrents it holds, and how much space the import needs. If the data folder doesn't have room, it says so and the import is refused. Free space is checked on Linux and Unraid only, not on Windows.
+It prints what the source is, how many torrents it holds, and how much space the import needs. If the data folder doesn't have room, it says so and the import is refused. Free space is checked on every platform, and again between batches: if the disk fills during an import, the job is blocked for space. Free some space, then `resume` carries on from the last saved batch.
 
 **Try a pilot, then import the rest.** `--limit` pauses after about that many torrents:
 ```bash

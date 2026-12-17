@@ -473,33 +473,53 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for RustlsStream<S> {
     }
 }
 
-/// What a connection's [`Guard`] has seen: the bytes received, the budget
-/// they may reach, and whether the guard stopped the connection.
+/// What a connection's [`Guard`] has seen: the bytes received, the bytes
+/// it may still receive, and whether the guard stopped the connection.
 #[derive(Clone, Debug)]
 pub(crate) struct Meter(Arc<MeterState>);
 
 #[derive(Debug)]
 struct MeterState {
     received: AtomicU64,
-    budget: AtomicU64,
+    /// Bytes the connection may still receive. Each read takes its bytes
+    /// off in one atomic step, and [`Meter::allow`] sets it in one, so a
+    /// read counts against the budget in force when it arrives.
+    left: AtomicU64,
     tripped: AtomicBool,
 }
 
 impl Meter {
+    /// A meter allowing [`super::MAX_CHECK_BYTES`]: the startup's budget.
     pub(crate) fn new() -> Meter {
         Meter(Arc::new(MeterState {
             received: AtomicU64::new(0),
-            budget: AtomicU64::new(super::MAX_READ_BYTES),
+            left: AtomicU64::new(super::MAX_CHECK_BYTES),
             tripped: AtomicBool::new(false),
         }))
     }
 
-    /// Lets the connection receive `n` more bytes from this point.
+    /// Lets the connection receive `n` more bytes from this point, in
+    /// place of what it had left.
     pub(crate) fn allow(&self, n: u64) {
-        let received = self.0.received.load(Ordering::Acquire);
-        self.0
-            .budget
-            .store(received.saturating_add(n), Ordering::Release);
+        self.0.left.store(n, Ordering::Release);
+    }
+
+    /// Takes `n` received bytes off the budget; `false` when they don't
+    /// fit, which leaves the budget at zero.
+    fn take(&self, n: u64) -> bool {
+        self.0.received.fetch_add(n, Ordering::AcqRel);
+        let left = &self.0.left;
+        let mut current = left.load(Ordering::Acquire);
+        loop {
+            let Some(rest) = current.checked_sub(n) else {
+                left.store(0, Ordering::Release);
+                return false;
+            };
+            match left.compare_exchange_weak(current, rest, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return true,
+                Err(seen) => current = seen,
+            }
+        }
     }
 
     /// Whether the guard stopped the connection: a message over
@@ -604,12 +624,7 @@ impl<S: AsyncRead + Unpin> AsyncRead for Guard<S> {
         std::task::ready!(Pin::new(&mut self.inner).poll_read(cx, buf))?;
         let fresh = &buf.filled()[start..];
         let n = fresh.len() as u64;
-        let state = &self.meter.0;
-        let received = state
-            .received
-            .fetch_add(n, Ordering::AcqRel)
-            .saturating_add(n);
-        let over = received > state.budget.load(Ordering::Acquire);
+        let over = !self.meter.take(n);
         if over || !self.frame.scan(fresh) {
             // Nothing of a refused read is handed on.
             buf.set_filled(start);

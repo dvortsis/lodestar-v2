@@ -1024,3 +1024,33 @@ fn a_torrent_key_over_the_keyset_limit_never_follows() {
     assert!(!follows(&[1; MAX_KEY + 1], None));
     assert!(!follows(&[1; MAX_KEY + 1], Some(&[0])));
 }
+
+#[test]
+fn a_budget_counts_from_the_point_it_is_set() {
+    // Raised: the new budget counts from here, whatever came first.
+    let meter = conn::Meter::new();
+    meter.allow(10);
+    assert!(through_guard(frames(&[5]), vec![64], &meter).is_ok());
+    meter.allow(1_000);
+    assert!(through_guard(frames(&[500]), vec![64], &meter).is_ok());
+    // Lowered: what's left is the new budget, not the old one.
+    let meter = conn::Meter::new();
+    meter.allow(1_000);
+    assert!(through_guard(frames(&[50]), vec![64], &meter).is_ok());
+    meter.allow(20);
+    assert!(through_guard(frames(&[50]), vec![64], &meter).is_err());
+    assert!(meter.tripped());
+}
+
+#[test]
+fn a_new_meter_allows_the_check_budget() {
+    // Messages each under the frame limit: four fit, five don't.
+    let meter = conn::Meter::new();
+    let fits = frames(&[1_000_000; 4]);
+    assert!(fits.len() as u64 <= MAX_CHECK_BYTES);
+    assert!(through_guard(fits, vec![65_536], &meter).is_ok());
+    let meter = conn::Meter::new();
+    let over = frames(&[1_000_000; 5]);
+    assert!(over.len() as u64 > MAX_CHECK_BYTES);
+    assert!(through_guard(over, vec![65_536], &meter).is_err());
+}

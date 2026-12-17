@@ -1847,3 +1847,51 @@ async fn the_row_estimate_reads_only_a_finite_count_in_time() {
     relay.set(Rewrite::Pass);
     fx.drop_db().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_capped_query_takes_at_most_its_cap() {
+    let Some((base, _serial)) = base().await else {
+        return;
+    };
+    let db = admin(&base, None).await;
+    let sql = "SELECT g FROM pg_catalog.generate_series(1, $1) g";
+    for (n, cap, ok) in [
+        (0, 0, true),
+        (5, 5, true),
+        (6, 5, false),
+        (2_001, 2_000, false),
+    ] {
+        let r = query_capped(&db, sql, &[&(n as i32)], cap).await;
+        match r {
+            Ok(rows) => {
+                assert!(ok, "{n} rows, cap {cap}");
+                assert_eq!(rows.len(), n);
+            }
+            Err(e) => {
+                assert!(!ok, "{n} rows, cap {cap}: {e:?}");
+                assert_eq!(e, Refusal::UnexpectedReply);
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_over_the_step_budget_stops_the_connection() {
+    let Some((base, _serial)) = base().await else {
+        return;
+    };
+    let fx = Fixture::new(&base, "budget", Some(Layout::V0_10)).await;
+    let src = fx.open().await;
+    src.meter.allow(1_000);
+    let r = query_capped(src.client(), "SELECT pg_catalog.repeat('x', 5000)", &[], 1).await;
+    assert_eq!(
+        metered(&src.meter, r.map(|_| ())),
+        Err(Refusal::UnexpectedReply)
+    );
+    drop(src);
+    // A fresh connection reads the source as usual.
+    let mut src = fx.open().await;
+    assert!(all(&mut src).await.is_empty());
+    drop(src);
+    fx.drop_db().await;
+}
