@@ -1070,8 +1070,12 @@ impl std::fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
+/// The most of a config file read.
+const CONFIG_MAX: u64 = 4 << 20;
+
 /// Reads a config file: a regular file only, opened without waiting on a
-/// FIFO, and without following a link unless `follow`.
+/// FIFO, without following a link unless `follow`, and at most
+/// [`CONFIG_MAX`] bytes.
 fn read_file(path: &Path, follow: bool) -> std::io::Result<String> {
     use std::io::Read;
     let mut options = std::fs::OpenOptions::new();
@@ -1092,7 +1096,7 @@ fn read_file(path: &Path, follow: bool) -> std::io::Result<String> {
             "a link",
         ));
     }
-    let mut file = options.open(path)?;
+    let file = options.open(path)?;
     if !file.metadata()?.is_file() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -1100,7 +1104,13 @@ fn read_file(path: &Path, follow: bool) -> std::io::Result<String> {
         ));
     }
     let mut text = String::new();
-    file.read_to_string(&mut text)?;
+    file.take(CONFIG_MAX + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > CONFIG_MAX {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "larger than 4 MiB",
+        ));
+    }
     Ok(text)
 }
 
@@ -1112,7 +1122,10 @@ impl Config {
         path: Option<&Path>,
         env: impl Fn(&str) -> Option<String>,
     ) -> Result<Config, ConfigError> {
-        let data_dir = env("LODESTAR_DATA_DIR").map(PathBuf::from);
+        // Blank (a container template's empty field) counts as unset.
+        let data_dir = env("LODESTAR_DATA_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
         // The file and whether a link to it is followed: a named file may
         // be one, the data folder's own may not.
         let file = match path {
@@ -1155,6 +1168,7 @@ impl Config {
                 .filter(|k| match *k {
                     "LODESTAR_WATCH_DIR" => watch_dir.is_some(),
                     "LODESTAR_HTTP_ALLOWED_HOSTS" => allowed_hosts.is_some(),
+                    "LODESTAR_DATA_DIR" => data_dir.is_some(),
                     _ => env(k).is_some(),
                 })
                 .collect(),
@@ -1564,6 +1578,32 @@ fn parse_hex20(s: &str) -> Option<[u8; 20]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_config_is_read_within_its_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let with_len = |len: usize| {
+            let line = "log = \"debug\"\n";
+            let mut text = "#".repeat(len - line.len() - 1);
+            text.push('\n');
+            text.push_str(line);
+            std::fs::write(&path, text).unwrap();
+            Config::load(Some(&path), |_| None)
+        };
+        assert_eq!(with_len(CONFIG_MAX as usize).unwrap().log, "debug");
+        let e = with_len(CONFIG_MAX as usize + 1).unwrap_err();
+        assert!(e.0.contains("larger than 4 MiB"), "{e}");
+    }
+
+    /// A blank `LODESTAR_DATA_DIR` counts as unset.
+    #[test]
+    fn a_blank_data_dir_variable_counts_as_unset() {
+        let blank = |k: &str| (k == "LODESTAR_DATA_DIR").then(String::new);
+        let c = Config::load(None, blank).unwrap();
+        assert_eq!(c.data_dir, Config::default().data_dir);
+        assert!(!c.layers.env.contains(&"LODESTAR_DATA_DIR"));
+    }
 
     /// The data folder's own `config.toml` is read only from a regular
     /// file, never through a link; a named one may be a link.

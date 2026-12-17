@@ -157,11 +157,20 @@ pub fn tighten(dir: &Path) -> Action {
 pub fn refuse_open_to_writers(dir: &Path, make: bool) -> Result<(), String> {
     use rustix::fs::{Mode, OFlags};
     if make {
-        // A folder that can't be made is reported where it's made.
-        if ensure(dir).is_err() {
-            return Ok(());
+        // A folder that can't be made fails the open below.
+        if ensure(dir).is_ok() {
+            let was = std::fs::metadata(dir).ok();
+            if tighten(dir) == Action::Tighten {
+                // Ahead of logging: one line on standard error, which the
+                // service manager or container keeps.
+                use std::os::unix::fs::PermissionsExt;
+                let was = was.map_or_else(|| "unknown".into(), |m| rwx(m.permissions().mode()));
+                eprintln!(
+                    "lodestar: made the data folder {} owner-only (permissions were {was})",
+                    dir.display()
+                );
+            }
         }
-        let _ = tighten(dir);
     }
     let fd = match rustix::fs::open(
         dir,
@@ -458,6 +467,17 @@ mod tests {
         set_mode(&share, 0o1777);
         assert!(refuse_open_to_writers(&link, true).is_err());
         assert_eq!(mode_of(&share), 0o777);
+    }
+
+    /// With `make`, a folder that can't be made is refused, never passed.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cant_be_made_is_refused() {
+        let base = tempfile::tempdir().unwrap();
+        let path = base.path().join("data");
+        std::fs::write(&path, b"x").unwrap();
+        assert!(refuse_open_to_writers(&path, true).is_err());
+        assert!(refuse_open_to_writers(&path.join("inside"), true).is_err());
     }
 
     #[test]

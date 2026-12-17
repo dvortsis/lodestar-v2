@@ -591,10 +591,15 @@ fn load_config_on(
         Command::Worker(a) => a.data.as_ref().and_then(|d| d.to_str()).map(str::to_owned),
         _ => None,
     };
+    // A blank `LODESTAR_DATA_DIR` (a container template's empty field)
+    // counts as unset.
     let env = |k: &str| match (k, &data) {
         ("LODESTAR_DATA_DIR", Some(d)) => Some(d.clone()),
+        ("LODESTAR_DATA_DIR", None) => env(k).filter(|v| !v.is_empty()),
         _ => env(k),
     };
+    #[cfg(unix)]
+    check_implicit_dir(config_path, env, install.working.as_deref(), false)?;
     let mut guard = ServiceGuard::new(install, check);
     let msi = msi_data_dir(install)
         .filter(|_| env("LODESTAR_DATA_DIR").is_none())
@@ -772,6 +777,26 @@ fn config_file(
     (explicit.is_some() || std::fs::symlink_metadata(&p).is_ok()).then_some(p)
 }
 
+/// With no `--config`, on Unix: checks the folder the data folder's own
+/// `config.toml` is read from ([`config_candidate`]'s), ahead of any read
+/// of it, as [`crate::data_dir::refuse_open_to_writers`] checks a data
+/// folder; `make` for `serve`. A refusal is exit status 3.
+#[cfg(unix)]
+pub(crate) fn check_implicit_dir(
+    config_path: Option<&Path>,
+    env: impl Fn(&str) -> Option<String>,
+    working: Option<&Path>,
+    make: bool,
+) -> Result<(), LoadError> {
+    if config_path.is_some() {
+        return Ok(());
+    }
+    let file = config_candidate(None, env, working);
+    let dir = file.parent().unwrap_or(Path::new("."));
+    crate::data_dir::refuse_open_to_writers(dir, make)
+        .map_err(|m| LoadError::Folder(Failure::Refused(m)))
+}
+
 /// The `config.toml` [`config_file`] looks for, whether it exists or not.
 fn config_candidate(
     explicit: Option<&Path>,
@@ -781,7 +806,9 @@ fn config_candidate(
     match explicit {
         Some(p) => p.to_path_buf(),
         None => {
-            let dir = env("LODESTAR_DATA_DIR").map_or_else(|| PathBuf::from("data"), PathBuf::from);
+            let dir = env("LODESTAR_DATA_DIR")
+                .filter(|v| !v.is_empty())
+                .map_or_else(|| PathBuf::from("data"), PathBuf::from);
             let dir = match working {
                 Some(w) if dir.is_relative() => w.join(dir),
                 _ => dir,
@@ -794,6 +821,17 @@ fn config_candidate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A blank `LODESTAR_DATA_DIR` counts as unset wherever the data
+    /// folder's own `config.toml` is looked for.
+    #[test]
+    fn a_blank_data_dir_variable_names_the_default_folder() {
+        let blank = |k: &str| (k == "LODESTAR_DATA_DIR").then(String::new);
+        assert_eq!(
+            config_candidate(None, blank, None),
+            Path::new("data").join("config.toml")
+        );
+    }
 
     /// X-cli-win-data-dir: an install whose executable is the MSI's, in
     /// folders under `root` (no real Program Files or ProgramData).

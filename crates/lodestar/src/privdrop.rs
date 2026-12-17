@@ -353,7 +353,9 @@ fn parse_id(name: &str, value: Option<&str>, allow_root: bool) -> Result<u32, St
 /// `config.toml` can't be read yet: it lives in the directory, and nothing
 /// under it is opened as root. [`Report::log`] warns if the file moves it.
 fn env_data_dir(env: &impl Fn(&str) -> Option<String>) -> PathBuf {
-    env("LODESTAR_DATA_DIR").map_or_else(|| PathBuf::from("data"), PathBuf::from)
+    env("LODESTAR_DATA_DIR")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| PathBuf::from("data"), PathBuf::from)
 }
 
 /// Drops root if the process has it. Any error must abort start-up.

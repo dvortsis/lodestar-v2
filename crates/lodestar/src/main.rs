@@ -215,13 +215,13 @@ fn run() -> ExitCode {
             // The folder an implicit config.toml is read from is checked
             // ahead of that read, as the data folder is below.
             #[cfg(unix)]
-            if config_path.is_none() {
-                let implicit = std::env::var_os("LODESTAR_DATA_DIR")
-                    .map_or_else(|| PathBuf::from("data"), PathBuf::from);
-                if let Err(e) = data_dir::refuse_open_to_writers(&implicit, true) {
-                    eprintln!("lodestar serve: {e}");
-                    return ExitCode::from(3);
-                }
+            if let Err(e) = cli::check_implicit_dir(
+                config_path.as_deref(),
+                |k| std::env::var(k).ok(),
+                cli::Install::here().working.as_deref(),
+                true,
+            ) {
+                return cli::report(&e);
             }
             let config = match load(config_path.clone()) {
                 Ok(c) => c,
