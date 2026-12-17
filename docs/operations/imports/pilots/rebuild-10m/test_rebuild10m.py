@@ -218,7 +218,7 @@ class Reads(unittest.TestCase):
         self.src = os.path.join(self.d, "src")
         os.makedirs(os.path.join(self.src, "index", "v5-t1", "files"))
         os.makedirs(os.path.join(self.src, "index", "v8-t2.building"))
-        for p, n in (("lodestar.db", 100), ("lodestar.db-wal", 10),
+        for p, n in (("lodestar.db", 100), ("lodestar.db-wal", 10), ("lodestar.pre-v13.db", 40),
                      ("index/v5-t1/a", 7), ("index/v5-t1/files/b", 5),
                      ("index/v8-t2.building/c", 3), ("index/.lock", 0)):
             with open(os.path.join(self.src, p), "wb") as f:
@@ -226,7 +226,7 @@ class Reads(unittest.TestCase):
 
     def test_copytree_copies_folders_and_files(self):
         r = rb.op_copytree(self.src, os.path.join(self.d, "dst"))
-        self.assertEqual(r["bytes"], 125)
+        self.assertEqual(r["bytes"], 165)
         with open(os.path.join(self.d, "dst", "index", "v5-t1", "files", "b"), "rb") as f:
             self.assertEqual(f.read(), b"xxxxx")
         self.assertEqual(os.stat(os.path.join(self.d, "dst")).st_mode & 0o777, 0o700)
@@ -245,7 +245,8 @@ class Reads(unittest.TestCase):
 
     def test_parts_by_index_folder(self):
         p = rb.op_parts(self.src)
-        self.assertEqual((p["db"], p["wal"], p["total"]), (100, 10, 125))
+        self.assertEqual((p["db"], p["wal"], p["total"]), (100, 10, 165))
+        self.assertEqual((p["snapshots"], p["snapshot_files"]), (40, 1))
         self.assertEqual(p["index"], {"v5-t1": 12, "v8-t2.building": 3})
         self.assertEqual(p["index_total"], 15)
 
@@ -301,8 +302,10 @@ class LoadFigures(unittest.TestCase):
         ld.probe_ok = [10.0, 10.25, 10.5, 12.5, 12.75]
         ld.probe_fail = [11.0, 11.5, 20.0]
         g = ld.gaps(10.0, 13.0)
-        self.assertEqual(g, {"answers": 5, "failures": 2, "longest_gap_s": 2.0})
-        self.assertEqual(ld.gaps(30.0, 31.0), {"answers": 0, "failures": 0, "longest_gap_s": 1.0})
+        self.assertEqual(g, {"answers": 5, "failures": 2, "longest_gap_s": 2.0,
+                             "gaps_over_1s": [[0.5, 2.0]]})
+        self.assertEqual(ld.gaps(30.0, 31.0), {"answers": 0, "failures": 0, "longest_gap_s": 1.0,
+                                               "gaps_over_1s": []})
 
     def test_summary_by_clients_and_class_within_a_window(self):
         ld = rb.Load([("common", "x")], "x")
@@ -359,7 +362,8 @@ class Compare(unittest.TestCase):
         b = [(10, False, ["a"]), (6, False, ["b"]), (0, False, []), (7, False, ["d", "c"])]
         self.assertEqual(rb.compare_summary(a, b),
                          {"queries": 4, "same_total": 3, "approx_either": 1, "exact_both": 3,
-                          "same_total_exact_both": 3, "same_first_page": 3, "with_hits": 3})
+                          "same_total_exact_both": 3, "same_first_page": 3,
+                          "same_first_page_set": 4, "with_hits": 3})
 
 
 class Logs(unittest.TestCase):

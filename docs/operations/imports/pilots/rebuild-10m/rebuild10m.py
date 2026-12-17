@@ -303,8 +303,11 @@ def op_parts(data):
             if os.path.isdir(p) and not os.path.islink(p):
                 out["index"][n] = du(p)
     out["index_total"] = du(idx) if os.path.isdir(idx) else 0
-    snaps = [os.path.join(data, n) for n in os.listdir(data) if "snapshot" in n.lower()]
-    out["snapshots"] = sum(du(p) if os.path.isdir(p) else size(p) for p in snaps)
+    # The store's pre-migration snapshots: `lodestar.pre-v<n>.db` beside it.
+    snaps = [os.path.join(data, n) for n in os.listdir(data)
+             if re.fullmatch(r"lodestar\.pre-v\d+\.db", n)]
+    out["snapshots"] = sum(size(p) for p in snaps)
+    out["snapshot_files"] = len(snaps)
     return out
 
 
@@ -599,8 +602,10 @@ class Load:
             ok = sorted(t for t in self.probe_ok if t0 <= t <= t1)
             fail = sum(1 for t in self.probe_fail if t0 <= t <= t1)
         edges = [t0] + ok + [t1]
-        longest = max(b - a for a, b in zip(edges, edges[1:])) if len(edges) > 1 else t1 - t0
-        return {"answers": len(ok), "failures": fail, "longest_gap_s": round(longest, 3)}
+        gaps = [(a, b - a) for a, b in zip(edges, edges[1:])]
+        longest = max(g for _, g in gaps)
+        return {"answers": len(ok), "failures": fail, "longest_gap_s": round(longest, 3),
+                "gaps_over_1s": [[round(a - t0, 2), round(g, 2)] for a, g in gaps if g > 1]}
 
 
 def latency(xs):
@@ -715,6 +720,7 @@ def compare_summary(a, b):
     return {"queries": len(a), "same_total": same_total, "approx_either": approx,
             "exact_both": exact, "same_total_exact_both": same_exact,
             "same_first_page": sum(1 for x, y in zip(a, b) if x[2] == y[2]),
+            "same_first_page_set": sum(1 for x, y in zip(a, b) if set(x[2]) == set(y[2])),
             "with_hits": sum(1 for x in a if x[0])}
 
 
@@ -759,6 +765,7 @@ def args(argv=None):
     # What pilot.preflight reads: a Bitmagnet socket bound read-only, and
     # no password copy (the standing password is never read here).
     a.kind, a.source, a.pg_password_file = "bitmagnet", None, os.devnull
+    a.bin = a.old_bin  # the binary the 1M preflight checks the user can run
     return a
 
 
@@ -912,7 +919,8 @@ def main(argv=None):
     p0 = mon.progress()
     if p0 is None:
         raise Stop("STOP: the new binary started no rebuild")
-    R["rebuild_start"] = {k: p0.get(k) for k in ("phase", "done", "total", "from", "to")}
+    R["rebuild_start"] = {k: p0.get(k) for k in ("phase", "done", "total")}
+    R["rebuild_start"]["index"] = ln.as_user("parts", data)["index"]
     R["rebuild_start"]["unavailable"] = sorted(p0.get("unavailable") or [])
     total = p0["total"] or 1
     leg_t0 = now()

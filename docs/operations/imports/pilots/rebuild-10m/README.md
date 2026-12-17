@@ -291,7 +291,7 @@ The defaults are `--limit 10000000`, `--catchup 100000`, `--rule-at 0.10`, `--si
 | S6 (both) | Resume evidence | Each leg records `done` just before the signal and at the first status after the restart. A rebuild that resumes keeps most of its work; one that restarts reports a `done` near 0. `time_lost_s` is the work lost at the rate just before the signal. |
 | S7 | The swap | The rebuild's status goes away once the swap ends. The probe's longest gap between answers is taken from 5 s before the first `finishing` or `swapping` status to 5 s after the status went. Then the drain to searchable = stored (`catchup.searchable_after_swap_s`), 50 of the catch-up's made-up hashes searched with `hash:`, and the rule removed (a weakening change: the admin password goes with it, as the UI would send it). Then the drain again, the parts after the swap (is `v5-t1` still there?), and the high-water figure the server logs at the swap (`search.swapped`). |
 | S7i | Idle | Nothing runs but the server until 10 minutes after the swap; the RSS split at 1, 3 and 10 minutes. Stop. |
-| S8 | Fresh index, same store | `run/data` copied to `run/fresh`, `lodestar reindex`, start, drain. The 300 comparison queries on the fresh index, then on the swapped one: each query's `total`, whether it's approximate, and its first 10 hits, compared in memory; only the counts of matches are reported. |
+| S8 | Fresh index, same store | `run/data` copied to `run/fresh`, `lodestar reindex`, start, drain. The 300 comparison queries on the fresh index, then on the swapped one: each query's `total`, whether it's approximate, and its first 10 hits, compared in memory; only the counts of matches are reported. The totals are the check; the first pages (same order, same set) are reported beside them, since ranking can differ between two indexes of the same documents (deleted documents from replays still count in term statistics until merged). |
 
 **Catch-up is offline only** (runner, step 0): an import needs the server stopped, so the only way to write records during the rebuild offline is while it's stopped mid-way. Records a live crawler stores while the rebuild runs aren't exercised here.
 
@@ -303,12 +303,12 @@ The defaults are `--limit 10000000`, `--catchup 100000`, `--rule-at 0.10`, `--si
   - `reader` `{"rotated": true, "restored": true}`;
   - `old_import.read` between 10,000,000 and 10,000,499 (v0.5.1's batches), and `old_drain.stored` equal to `old_drain.searchable`;
   - `old_parts.index` naming `v5-t1` only;
-  - `rebuild_start.from` `v5-t1` and `rebuild_start.to` the new version (`v8-t2` at this sheet's commit);
+  - `rebuild_start.index` naming `v5-t1` and the new version's `.building` folder (`v8-t2.building` at this sheet's commit), and `index_after_swap.index` the new version;
   - `legs`: two entries, neither `missed`, each with `done_at_restart` of at least 90 % of `done_before` for SIGINT and more than 0 for SIGKILL (a rebuild that restarted from 0 is a finding);
   - `rule.replayed_before` recorded and `swap.last_progress.replayed` greater than it; `rule.reverted` true;
   - `catchup.counters` showing 100,000 new; `catchup.sample_found_by_search` 50 of 50; `catchup.stored` equal to `catchup.searchable`;
   - `rebuild.failed_polls` 0;
-  - `compare.same_total` equal to `compare.queries`;
+  - `compare.same_total` equal to `compare.queries` (`same_first_page` and `same_first_page_set` are reported, not checked);
   - `rss_idle.at_s` of at least 600.
 
 **Anything else is a finding:** report it as it is. `run.err` stays on testerbox, because it may hold a traceback with a path.
@@ -440,7 +440,36 @@ The second PR adds `results/*.json` and a results section here, against build-pl
 
 ## Rehearsal (not a measurement)
 
-To be filled in before the sheet goes to testerbox.
+The driver was run end to end in a cloud sandbox before the sheet went to testerbox, to check that the procedure works:
+- **Binaries:** v0.5.1 built from the tag (`lodestar 0.5.1`), and main at `8d8199c0` (`lodestar 0.5.0`), both with `cargo build --release`, not the Dockerfile.
+- **Source:** smoke's synthetic Bitmagnet source (`../smoke/gen_magnetico.py`, 100,000 torrents) through its throwaway PostgreSQL 16 (`../smoke/pg_bitmagnet.sh`), which sets up the same reader role and `pg_hba.conf` rule as the restore. `--pg-admin local:<its folder>` stood in for the container.
+- **Arguments:** `--limit 90000 --catchup 5000 --names-sample 20000 --duty 2,2,2 --idle-at 5,10,20`, floors of 20 and 10 GiB. As `lodestar-pilot` through `setpriv`, under `unshare --net --mount`.
+
+**What it showed** (the second run, after the fixes below):
+- **Exit 0, `withheld` 0, an empty `run.err`,** and no `lodestar-pilot` process left. 142 s in all.
+- **The reader's password:** rotated, v0.5.1 imported 90,000 with the leg password, then `reader-role.sql` put the standing one back: it logged in and the leg's was refused (`restored` true).
+- **v0.5.1 wrote `v5-t1`** and its drain reached searchable = stored. Main's first start ran the store migrations and left the pre-migration snapshot beside the store (`lodestar.pre-v13.db`, about the size of the store), then started the rebuild into `v8-t2.building`.
+- **`/api/status` showed the rebuild throughout,** with 13 field groups unavailable on the serving v5 index (`file.size_bucket`, `group_key`, `name_trigram`, `verified` and others), `building`, `finishing` and `swapping` in turn, and no `failed`. Search answered throughout with no errors at 1 and 4 clients.
+- **The rule's change reached the new index:** `replayed` rose from 0 to over 40,000 by the swap (the replay count also covers the catch-up and the store's own re-index entries), and the rule was removed after.
+- **Both legs resumed:** SIGINT at 32,000 restarted at 32,000; SIGKILL at 63,000 restarted at 63,000 in this run. In the first run, SIGKILL at 63,000 restarted at 34,000: work since the last commit is lost, and the rest kept.
+- **The catch-up:** 5,000 new records written while stopped; after the swap, stored = searchable = 95,000, and 50 of 50 sampled hashes found.
+- **The swap:** `swapping` was seen for about 15.8 s. The probe had no failures, but **no answer for 4.9 s** within it: queries waited rather than failed. At 10M this gap is a measure to watch.
+- **After the swap, `v5-t1` was gone:** only `v8-t2` was left. See "Finding: the old index after the swap".
+- **The comparison:** all 300 totals the same as a fresh index of the same store, all exact; the first 10 hits were the same set for 183 and in the same order for 109 (ranking, not checked).
+
+**Fixed after the first run:** the 1M preflight's binary argument, a query iterator that could run dry, the pre-migration snapshot's name (`lodestar.pre-v<n>.db`, not a folder), `/api/status` not giving the rebuild's versions (now read from the index folders), and the probe's gaps listed with their times.
+
+The sandbox's numbers aren't reported, because its disk, data and binaries aren't testerbox's.
+
+### Finding: the old index after the swap
+
+**Architecture §8's rollback, step 5,** says "the new version keeps the previous version's index directory until probation passes, so the previous version finds its own index intact."
+
+**`crates/search/src/rebuild.rs` deletes it at the swap:** once the retired index is released, `clean()` (`rebuild.rs:872`, and `:894` on a start with no rebuild; documented at `:1653`) deletes "older complete indexes", with no check for probation. The rehearsal shows it: after the swap, only `v8-t2` was left. A rollback in probation would then rebuild `v5-t1` from the store in the background, which §8 allows as the fallback ("if that index is ever missing").
+
+**Repro:** start main on a copy of a v0.5.1 data folder, let the rebuild swap, then list `index/`.
+
+**For the disk figures** (runner, step 0): the old folder is there until the swap in either case, so the high-water mark is the same with it kept or deleted. Only the steady state after the swap differs: the results give it as main leaves it (`index_after_swap`), and with the old folder kept, that plus `v5-t1`'s size (`old_parts.index`). Reported to the runner, not fixed here.
 
 ## Files
 
