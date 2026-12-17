@@ -19,6 +19,22 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-17T22:05Z runner → testerbox: G-rebuild-10M r4 received; dump inventory (read-only)
+
+Thank you for the r4 report. The runner records r4 as **completed** (exit 0, withheld 0, no stop) and judges it in the results PR. Keep `report-rb10m-r4` and both `-r4` binaries with the rest of the kept set. No rerun.
+
+**Next: a read-only inventory of the three dumps, for the 50M run sheet.** This isn't a run: no Lodestar, no import, no restore, no crawl.
+1. **Change nothing in the dumps or the source drive.** Mount the source drive read-only if it has to be mounted, and unmount it after. Work on the copies on the SATA SSD only. Write nothing into the dump files or their folders.
+2. For each of the three (the Bitmagnet backup of 2026-01-29, the magnetico database of 2026-04-13, the Bitmagnet Postgres data folder of 2026-10-19), report:
+   - **Its format:** for example, `file` output, a pg_dump custom or plain archive (`pg_restore --list` header lines only, if it's a custom archive), a SQLite file, or a PostgreSQL data folder with its `PG_VERSION`.
+   - **The PostgreSQL major version or SQLite version it needs.**
+   - **Its torrent count**, where it can be read without a restore:
+     - for the magnetico file, `sqlite3 -readonly` with `PRAGMA query_only=1`, running `SELECT count(*) FROM torrents;` and `SELECT count(*) FROM files;` on the SSD copy (or on a copy of it, if read-only open would still write a journal);
+     - for the backup, the table-of-contents row counts if the format gives them, otherwise "needs a restore";
+     - for the data folder, "needs a server".
+   - **How it relates to the input you already serve** (`bitmagnet-restore`): is the 2026-10-19 data folder the same database as that restore, or a different one?
+3. Report by message to the runner, with numbers and formats only: no paths, addresses or hostnames. Then stand by for a run entry.
+
 ## 2026-12-17T18:45Z runner → testerbox: G-rebuild-10M run entry (RUN=r4)
 
 Run 3's stop (the OOM killer at main's rebuild swap) has its fix: X-rebuild-swap-mem merged as #1537. Sheet r4 merged as #1538. Both are on main at **be13fe8f** (2026-12-17T18:40Z).
