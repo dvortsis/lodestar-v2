@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-17T10:52Z",
+    "updated": "2026-12-17T11:52Z",
     "items": [
       {
         "slot": 1,
@@ -11965,8 +11965,8 @@
         "slice": "G-rebuild-10M",
         "role": "gate",
         "agent": "session_01MMjhn96JC216mCCej89xUz",
-        "doing": "awaiting testerbox rerun",
-        "since": "2026-12-17T09:25Z"
+        "doing": "r3 sheet",
+        "since": "2026-12-17T11:52Z"
       }
     ]
   },
