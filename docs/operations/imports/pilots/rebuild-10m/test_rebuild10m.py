@@ -207,6 +207,84 @@ class Signals(unittest.TestCase):
             self.assertIs(signal.getsignal(sig), before)  # put back after the run
 
 
+class SecondSignal(unittest.TestCase):
+    def test_a_second_sigterm_during_the_restore_still_gets_the_report(self):
+        """r3: the unit's stop signalled again while the driver was putting
+        the reader back, and run.json came out empty."""
+        pilot.SECRETS.clear()
+        sql = tempfile.NamedTemporaryFile("w", suffix=".sql", delete=False)
+        sql.write("\\echo 'bitmagnet_reader is ready'\n")
+        sql.close()
+        pg = FakePg()
+        saved_call = pg.__call__
+
+        def signal_on_restore(argv, input, **kw):
+            if "bitmagnet_reader is ready" in input:
+                os.kill(os.getpid(), signal.SIGTERM)  # the second signal
+            return saved_call(argv, input, **kw)
+        r = rb.Reader(admin(), run=signal_on_restore, role_sql=sql.name)
+
+        def main(argv=None):
+            pg.password = r.rotate()
+            rb.READER[0] = r
+            os.kill(os.getpid(), signal.SIGTERM)  # the first
+            raise AssertionError("the signal didn't stop the run")
+        saved, before = rb.main, {s_: signal.getsignal(s_) for s_ in
+                                  (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
+        rb.main = main
+        out = io.StringIO()
+        try:
+            with self.assertRaises(Stop):
+                rb.run([], out=out)
+        finally:
+            rb.main, rb.READER[0] = saved, None
+            pilot.PARTIAL.clear()
+        rep = json.loads(out.getvalue())
+        self.assertEqual(rep["stopped"], "STOP: signal %d" % signal.SIGTERM)
+        self.assertEqual(rep["reader"], {"rotated": True, "restored": True})
+        for s_, h in before.items():
+            self.assertIs(signal.getsignal(s_), h, s_)  # all three put back
+
+
+class ServerDown(unittest.TestCase):
+    class Proc:
+        def __init__(self, code):
+            self.code, self.returncode = code, code
+
+        def poll(self):
+            return self.code
+
+    class Ls:
+        n = 4
+
+        def __init__(self, proc):
+            self.proc = proc
+
+    def test_an_exited_server_is_a_stop_with_its_status(self):
+        report = {}
+        with self.assertRaises(Stop) as e:
+            rb.server_down(self.Ls(self.Proc(-9)), report)
+        self.assertEqual(report, {"server_exit": -9})
+        self.assertIn("server exited (status -9, log 04)", str(e.exception))
+
+    def test_a_running_server_or_none_is_left_alone(self):
+        report = {}
+        rb.server_down(self.Ls(self.Proc(None)), report)
+        rb.server_down(self.Ls(None), report)
+        self.assertEqual(report, {})
+
+    def test_the_status_wait_after_a_restart_stops_at_a_dead_server(self):
+        m = rb.Monitor()  # no poll ever answers: the server is gone
+
+        def check():
+            raise Stop("STOP: the server exited (status -9, log 04)")
+        t = time.monotonic()
+        with self.assertRaises(Stop) as e:
+            m.fresh(60, "the status after restart", check)
+        self.assertIn("server exited", str(e.exception))
+        self.assertLess(time.monotonic() - t, 10)  # at once, not after 60 s
+
+
 class RuleChange(unittest.TestCase):
     def test_a_refused_rule_is_recorded_and_the_run_goes_on(self):
         class Ls:

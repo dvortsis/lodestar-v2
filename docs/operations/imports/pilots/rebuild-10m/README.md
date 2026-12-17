@@ -115,6 +115,7 @@ Any of these ends the run:
 - a `stopped` key in the driver's JSON;
 - `reader.restored` false (the standing password doesn't log in, or the leg's isn't refused);
 - a step over its limit;
+- the server exiting on its own during the run (`STOP: the server exited`, with `server_exit` its status: 137 is the supervisor reporting its child killed by SIGKILL, as the kernel's OOM killer does, and -9 the supervisor itself killed);
 - free space under 200 GiB at preflight, or under 100 GiB at any later check;
 - the checker's counts or sample hashes changing between steps 2 and 5, or step 5's checker refused at login;
 - an unplanned gap.
@@ -133,7 +134,7 @@ Everything below runs in a root shell (`sudo -i`) at testerbox's console. Nothin
    ```sh
    BASE=<the 10M run's folder>
    REPO=<the repository clone>
-   RUN=<the run label in the runner's entry, e.g. r3>
+   RUN=<the run label in the runner's entry, e.g. r4>
    : "${RUN:?set RUN first}"                       # a failure here is a stop: set RUN (step 0) and start the block again
    R="${BASE:?}/report-rb10m-${RUN:?}"
    mkdir -m 0755 "$R"                                             # new: an existing folder is a stop
@@ -285,6 +286,17 @@ cd ../1m && python3 -I -m unittest discover -s . 2>&1 | tail -3
 ## Step 4: the driver
 
 **One command; it prints only JSON on stdout.** Run it in the foreground, or as a `systemd-run` unit with no runtime limit, the sheet's command verbatim, as R3b and R3c did. Nothing may stop it on a timer of its own.
+
+**As a `systemd-run` unit, give it these two properties** (r4, after r3):
+- **`-p OOMPolicy=continue`**: when the kernel's OOM killer takes the server, systemd's default (`OOMPolicy=stop`) stops the whole unit, driver and all. With `continue`, the driver sees the server's exit itself and stops cleanly, with its partial report and the server's exit status (`server_exit`).
+- **`-p TimeoutStopSec=600`**: a stopped unit gives the driver time to put the reader's password back and write its report before systemd kills what's left.
+
+For example, with the block below saved as a root-only script `"$R/driver.sh"` (mode 700), and its exit code and end time written by the script itself:
+
+```sh
+systemd-run --unit=rb10m-driver -p OOMPolicy=continue -p TimeoutStopSec=600 /bin/sh "$R/driver.sh"
+systemctl show rb10m-driver -p OOMPolicy -p TimeoutStopUSec   # OOMPolicy=continue, TimeoutStopUSec=10min
+```
 
 ```sh
 : "${RUN:?set RUN first}"                       # a failure here is a stop: set RUN (step 0) and start the block again
@@ -502,6 +514,22 @@ The second PR adds `results/*.json` and a results section here, against build-pl
 
 **The pass or fail call is the runner's,** and any miss goes to the owner.
 
+## Run 3 (2026-12-17, stopped)
+
+**Where:** testerbox, `RUN=r3`, as the sheet at main `dce3acb2` ran it, with v0.5.1 built uncached from its tag.
+
+**It stopped in S5, in the rebuild:** the kernel's OOM killer killed main's server about 1 h 41 min into the driver, about 2,036 s into the rebuild's fourth server session. The server's RSS was 14,412 MiB, almost all anonymous, with 3,800 MiB of swap in use and full; the machine has 15,383 MiB.
+- **Before it:** v0.5.1 imported 10,000,000 (9,997,333 new) in 520 s and drained cleanly in about 30 min; the backup counted 9,994,453 stored (r2's 2,880 again). Main's sessions migrated the store, started the rebuild, took the catch-up import (100,000 new), and resumed the rebuild after both signals. The re-judge finished: judged 10,303,324, held 4,684.
+- **The driver's stderr read `STOP: signal 15`, and `run.json` was empty.** testerbox ran the driver as a `systemd-run` unit. With systemd's default `OOMPolicy=stop`, the OOM kill stopped the unit and sent the driver SIGTERM. The driver's report was lost to the unit's stop: a second signal, or its stop timeout, cut its clean-up short.
+
+**What r3 found** (the runner's investigation, `docs/decisions/2026-12-17-X-rebuild-swap-mem.md`): the swap's catch-up replayed millions of `reindex_log` entries with one commit at the end, and tantivy kept every delete in memory until then: about 2.9 KB an entry, about 18 GB at 10M. X-rebuild-swap-mem bounds it.
+
+**What r4 changes in this sheet:**
+- **A server that exits on its own is a stop at once,** with its exit status (`server_exit`), rather than a wait to the rebuild's limit.
+- **From the first stop on, the driver ignores SIGTERM, SIGHUP and SIGINT,** puts the reader's password back, and writes its partial report.
+- **Step 4's unit gets `-p OOMPolicy=continue -p TimeoutStopSec=600`** (above).
+- **Session 03's missing stop line** in r3's log is the driver's own SIGKILL leg at 70 %, by design. The rebuild resumed at each start; `search.rebuild_started` is logged at every start, resumed or not.
+
 ## Run 2 (2026-12-17, stopped)
 
 **Where:** testerbox, `RUN=r2`, as the sheet at main `18c1c26e` ran it, with v0.5.1 built uncached from its tag (`12cd25ca`). Builds took 1,042 s. The checker passed before and after. Driver tests: 44, 68 and 31, OK.
@@ -562,6 +590,8 @@ The driver was run end to end in a cloud sandbox before the sheet went to tester
 
 **For r3** (the drain's end at the store's live count, the reconciliation, 9 h), a run exited 0 the same way in 164 s: `old_unindexed` and `new_unindexed` both reconciled with 0 deleted (the synthetic source has nothing a filter holds back, so this checks the procedure, not the 2,880), and 300 of 300 totals equal. The completion rule, the plateau stop and the reconciliation are covered by the tests with run 2's numbers.
 
+**For r4** (a dead server a stop, signals ignored from the first stop, with main at X-rebuild-swap-mem's head): a full run exited 0 the same way. A second run had its server's child killed with SIGKILL mid-rebuild, as the OOM killer would. The supervisor exited 137, and within seconds the driver stopped with `STOP: the server exited (status 137, …)`, wrote its partial report (`server_exit` 137, `withheld` 0), put the reader's password back, and left no pilot-user process.
+
 The sandbox's numbers aren't reported, because its disk, data and binaries aren't testerbox's.
 
 ### Finding: the old index after the swap
@@ -577,5 +607,5 @@ The sandbox's numbers aren't reported, because its disk, data and binaries aren'
 ## Files
 
 - **`rebuild10m.py`:** the driver. It imports `../10m/pilot10m.py` (and through it `../1m/pilot.py`, `../1m/overlap.py` and `../smoke/smoke.py`) and `../10m/diag10m.py`, and reuses their safety and measuring parts unchanged: the preflight, the setpriv runner and its reads, the drain, the RSS split and its sampler, the names sample, the query mix, the per-phase CPU figures, the scrub and the clean-up. It sets this run's limits and floors on those modules. It adds the reader's rotation, the tree copy, the status monitor, the duty-cycled load and probe, the disk sampling, the two interrupted legs with the catch-up, the rule change, and the comparison. Its `--as-user` reads run through this file.
-- **`test_rebuild10m.py`:** its tests (63): the SCRAM verifier's derivation, the source URL, the reader's rotation against a fake psql (only a verifier sent, no password on any command line, statement logging off, `reader-role.sql` re-run and both logins checked, a standing password that fails stopping with nothing changed, a failed restore reported and retried, and `run()` restoring on a stop, on SIGTERM and on SIGHUP), a refused rule change recorded and the run going on, the RSS peak over sessions, the admin command, v0.5.1's summary line, the tree copy (links refused), the parts by index folder (other names counted, never named), the status monitor (phases, replay, unavailable groups, the swap, and a restart dropping the stopped server's progress), v0.5.1's stop message without the URL, the load's figures (windows, every failure counted, the duty cycle), the swap's gaps, the comparison (queries stopped early left out), the logged high-water, the disk sampler, its floor and its failed samples kept after a stop, the comparison's deadline, each drain's progress series (a rate per sample, a 10 s limit per request, a last sample on a stop, failed samples counted, and a SIGTERM during the last sample still stopping the run), the drain's end at the store's live count (run 2's plateau ending there, the live count read only with the lag 0 and at most every 30 s, a plateau short of it a stop, a live count still falling not one, a flickering lag ending at the limit, the last figures kept on a stop, the end at the matching stats read, an earlier live read once searchable moves, the limit), the live read on a WAL store beside an uncommitted write (committed counts, and no write through the read-only connection), the gap's reconciliation (a null stats count recorded, a gap that doesn't reconcile stopping the old side), the live counts read-only, the arguments and the limits. Run them from this folder with `python3 -I -m unittest discover -s .` (the 10M and 1M drivers' the same way from theirs). CI doesn't run them.
+- **`test_rebuild10m.py`:** its tests (67): the SCRAM verifier's derivation, the source URL, the reader's rotation against a fake psql (only a verifier sent, no password on any command line, statement logging off, `reader-role.sql` re-run and both logins checked, a standing password that fails stopping with nothing changed, a failed restore reported and retried, and `run()` restoring on a stop, on SIGTERM and on SIGHUP, and still writing its report when a second SIGTERM arrives during the restore), a server that exits being a stop with its status, the status wait after a restart stopping at a dead server, a refused rule change recorded and the run going on, the RSS peak over sessions, the admin command, v0.5.1's summary line, the tree copy (links refused), the parts by index folder (other names counted, never named), the status monitor (phases, replay, unavailable groups, the swap, and a restart dropping the stopped server's progress), v0.5.1's stop message without the URL, the load's figures (windows, every failure counted, the duty cycle), the swap's gaps, the comparison (queries stopped early left out), the logged high-water, the disk sampler, its floor and its failed samples kept after a stop, the comparison's deadline, each drain's progress series (a rate per sample, a 10 s limit per request, a last sample on a stop, failed samples counted, and a SIGTERM during the last sample still stopping the run), the drain's end at the store's live count (run 2's plateau ending there, the live count read only with the lag 0 and at most every 30 s, a plateau short of it a stop, a live count still falling not one, a flickering lag ending at the limit, the last figures kept on a stop, the end at the matching stats read, an earlier live read once searchable moves, the limit), the live read on a WAL store beside an uncommitted write (committed counts, and no write through the read-only connection), the gap's reconciliation (a null stats count recorded, a gap that doesn't reconcile stopping the old side), the live counts read-only, the arguments and the limits. Run them from this folder with `python3 -I -m unittest discover -s .` (the 10M and 1M drivers' the same way from theirs). CI doesn't run them.
 - **`results/`:** added by the second PR.
