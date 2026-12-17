@@ -405,6 +405,16 @@
               }
             }
           },
+          "409": {
+            "description": "`too_many_collections`: there are 1,000 collections already.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "422": {
             "description": "`invalid_value`: the name or note isn't allowed.",
             "content": {
@@ -676,6 +686,16 @@
           },
           "404": {
             "description": "`collection_not_found`, or `torrent_not_found` with `field: \"hashes\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`collection_full` (`field: \"hashes\"`): adding them would put more than 10,000 torrents in this collection, or more than 100,000 in all collections together. Nothing is added.",
             "content": {
               "application/json": {
                 "schema": {

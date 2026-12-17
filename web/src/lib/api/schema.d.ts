@@ -12746,6 +12746,15 @@ export interface operations {
                     "application/json": components["schemas"]["CollectionSummary"];
                 };
             };
+            /** @description `too_many_collections`: there are 1,000 collections already. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             /** @description `invalid_value`: the name or note isn't allowed. */
             422: {
                 headers: {
@@ -12912,6 +12921,15 @@ export interface operations {
             };
             /** @description `collection_not_found`, or `torrent_not_found` with `field: "hashes"`. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `collection_full` (`field: "hashes"`): adding them would put more than 10,000 torrents in this collection, or more than 100,000 in all collections together. Nothing is added. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
