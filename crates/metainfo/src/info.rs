@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use lodestar_bencode::{self as bencode, DecodeOptions, Dict, Encoder, Value};
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
@@ -442,10 +440,10 @@ impl Info {
             }
         }
 
-        if version == MetaVersion::Hybrid {
-            let tree = parse_file_tree(dict, limits, &mut warnings)?;
-            attach_pieces_roots(&mut drafts, &tree, &mut warnings);
-        }
+        let tree = match version {
+            MetaVersion::Hybrid => Some(parse_file_tree(dict, limits, &mut warnings)?),
+            MetaVersion::V1 | MetaVersion::V2 => None,
+        };
 
         let mut all_bytes: u64 = 0;
         let mut total_size: u64 = 0;
@@ -479,8 +477,9 @@ impl Info {
         let extra = encode_extras(dict, limits, &mut warnings);
         let private = get_int(dict, "private").ok().flatten() == Some(1);
         let source = get_bytes(dict, "source").ok().flatten().map(<[u8]>::to_vec);
-        // The decoded tree is done with: what's left borrows the input or is
-        // owned, so the paths are built without the tree held beside them.
+        // The decoded tree is done with: what's left (the file drafts and a
+        // hybrid's tree drafts) borrows the input or is owned, so the paths
+        // are built without the tree held beside them.
         drop(value);
 
         // One encoding decision per torrent (see `TextEncoding::detect`).
@@ -521,6 +520,9 @@ impl Info {
         };
         let (path_encoding, mut paths) = resolve_paths(&drafts, detected, limits)?;
         enforce_path_limits(&mut paths, limits)?;
+        if let Some(tree) = &tree {
+            pair_hybrid(&mut drafts, &paths, tree, path_encoding)?;
+        }
 
         let files = drafts
             .into_iter()
@@ -1162,28 +1164,62 @@ fn walk_tree<'a>(
     Ok(())
 }
 
-/// Copies v2 `pieces root`s onto the v1 file list of a hybrid torrent and
-/// checks that both views describe the same files.
-fn attach_pieces_roots(v1: &mut [Draft<'_>], v2: &[Draft<'_>], warnings: &mut Warnings) {
-    let by_path: HashMap<&[&[u8]], &Draft<'_>> = v2.iter().map(|d| (&d.path[..], d)).collect();
-    let mut matched = 0usize;
-    let mut consistent = true;
-    for d in v1
+/// Pairs the v1 files of a hybrid torrent, padding left out, with its v2
+/// file tree in order, and copies each v2 `pieces root` onto its v1 file.
+///
+/// Both views must list the same files: the same count, and in each pair
+/// the same size, the same symlink flag, and a path and symlink target
+/// that agree segment by segment ([`segments_agree`]) with the text stored
+/// for the v1 file.
+fn pair_hybrid(
+    drafts: &mut [Draft<'_>],
+    stored: &[(OwnedPath, Option<OwnedPath>)],
+    tree: &[Draft<'_>],
+    encoding: TextEncoding,
+) -> Result<(), Error> {
+    let disagree = || invalid("file tree", "doesn't match the file list");
+    let symlink = |d: &Draft<'_>| d.attrs.contains(FileAttrs::SYMLINK);
+    let mut v2 = tree.iter();
+    let v1 = drafts
         .iter_mut()
-        .filter(|d| !d.attrs.contains(FileAttrs::PADDING))
-    {
-        let path = d.path_utf8.as_ref().unwrap_or(&d.path);
-        match by_path.get(&path[..]) {
-            Some(t) if t.size == d.size => {
-                d.pieces_root = t.pieces_root;
-                matched += 1;
-            }
-            _ => consistent = false,
+        .zip(stored)
+        .filter(|(d, _)| !d.attrs.contains(FileAttrs::PADDING));
+    for (d, (path, target)) in v1 {
+        let t = v2.next().ok_or_else(disagree)?;
+        let targets_agree = match (target, &t.symlink_target) {
+            (None, None) => true,
+            (Some(a), Some(b)) => segments_agree(a, b, encoding),
+            _ => false,
+        };
+        if t.size != d.size
+            || symlink(t) != symlink(d)
+            || !segments_agree(path, &t.path, encoding)
+            || !targets_agree
+        {
+            return Err(disagree());
         }
+        d.pieces_root = t.pieces_root;
     }
-    if !consistent || matched != v2.len() {
-        warnings.push(Warning::HybridMismatch);
+    if v2.next().is_some() {
+        return Err(disagree());
     }
+    Ok(())
+}
+
+/// Whether stored v1 segments (in `encoding`) and v2 segments are the same
+/// text: as many segments, each v2 segment valid UTF-8, and each stored
+/// segment, decoded exactly in `encoding`, equal to its v2 segment or
+/// equal to it after NFC normalization of both. Bytes alone don't decide,
+/// since legacy bytes can also be valid UTF-8 for other text.
+fn segments_agree(stored: &[Vec<u8>], v2: &[&[u8]], encoding: TextEncoding) -> bool {
+    stored.len() == v2.len()
+        && stored.iter().zip(v2).all(|(s, t)| {
+            std::str::from_utf8(t).is_ok_and(|t| {
+                encoding
+                    .decode_exact(s)
+                    .is_some_and(|s| s == t || same_after_nfc(&s, t))
+            })
+        })
 }
 
 fn suspicious_segment(s: &[u8]) -> bool {

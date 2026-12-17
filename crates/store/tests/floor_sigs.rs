@@ -477,7 +477,7 @@ fn an_import_hold_over_a_stored_torrent_keeps_no_signature() {
 /// A synthetic hybrid info dict: one file of `len` bytes, v1 and v2.
 fn hybrid_dict(name: &str, len: i64) -> Vec<u8> {
     let tree = d(vec![(
-        "a.bin",
+        name,
         d(vec![(
             "",
             d(vec![

@@ -71,25 +71,28 @@ fn raw(k: u8) -> Vec<u8> {
         (b"pieces".to_vec(), b(&[k; 20])),
     ];
     if k % 2 == 1 {
-        let leaf = OwnedValue::Dict(
-            [(
-                b"".to_vec(),
-                OwnedValue::Dict(
-                    [
-                        (b"length".to_vec(), OwnedValue::Int(100)),
-                        (b"pieces root".to_vec(), b(&[k; 32])),
-                    ]
-                    .into_iter()
-                    .collect(),
-                ),
-            )]
-            .into_iter()
-            .collect(),
-        );
-        entries.push((
-            b"file tree".to_vec(),
-            OwnedValue::Dict([(b"x".to_vec(), leaf)].into_iter().collect()),
-        ));
+        // A consistent hybrid: the tree lists the same files.
+        let leaf = || {
+            OwnedValue::Dict(
+                [(
+                    b"".to_vec(),
+                    OwnedValue::Dict(
+                        [
+                            (b"length".to_vec(), OwnedValue::Int(len + i64::from(k))),
+                            (b"pieces root".to_vec(), b(&[k; 32])),
+                        ]
+                        .into_iter()
+                        .collect(),
+                    ),
+                )]
+                .into_iter()
+                .collect(),
+            )
+        };
+        let tree = (0..n)
+            .map(|i| (format!("part{i:02}.bin").into_bytes(), leaf()))
+            .collect();
+        entries.push((b"file tree".to_vec(), OwnedValue::Dict(tree)));
         entries.push((b"meta version".to_vec(), OwnedValue::Int(2)));
     }
     to_vec(&OwnedValue::Dict(entries.into_iter().collect()))

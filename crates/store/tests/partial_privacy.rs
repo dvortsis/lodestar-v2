@@ -158,7 +158,7 @@ fn hybrid(name: &str) -> Vec<u8> {
         ]),
     )]);
     to_vec(&d(vec![
-        ("file tree", d(vec![("a.bin", leaf)])),
+        ("file tree", d(vec![(name, leaf)])),
         ("length", OwnedValue::Int(100)),
         ("meta version", OwnedValue::Int(2)),
         ("name", OwnedValue::Bytes(name.as_bytes().to_vec())),
