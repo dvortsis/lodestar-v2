@@ -194,6 +194,10 @@ pub struct Shape {
     /// The deepest symlink target, in components, and the longest, in bytes.
     pub link_depth: usize,
     pub link_longest: u64,
+    /// The blob is tagged UTF-8 and a directory or file name in it isn't
+    /// valid UTF-8. Checked name by name over the name columns, with no
+    /// path built.
+    pub invalid_utf8: bool,
 }
 
 /// Reads a blob's [`Shape`]. Never builds a path. An error here means
@@ -217,7 +221,8 @@ pub fn shape(blob: &[u8], max_dirs: usize, max_files: usize) -> Result<Shape, Co
     if flags & !KNOWN_FLAGS != 0 {
         return Err(CodecError::Corrupt("unknown flags"));
     }
-    TextEncoding::from_id(r.u8()?).ok_or(CodecError::Corrupt("encoding id"))?;
+    let encoding = TextEncoding::from_id(r.u8()?).ok_or(CodecError::Corrupt("encoding id"))?;
+    let utf8 = encoding == TextEncoding::UTF8;
     let dir_count = r.count()?;
     let file_count = r.count()?;
     if dir_count > max_dirs {
@@ -253,10 +258,16 @@ pub fn shape(blob: &[u8], max_dirs: usize, max_files: usize) -> Result<Shape, Co
         listed_bytes: 0,
         link_depth: 0,
         link_longest: 0,
+        invalid_utf8: false,
     };
+    // Name lengths, kept only to check a UTF-8 blob's names one by one.
+    let mut name_lens: Vec<u32> = Vec::new();
     let mut name_bytes = 0usize;
     for parent in parents {
         let len = r.count()?;
+        if utf8 {
+            name_lens.push(u32::try_from(len).unwrap_or(u32::MAX));
+        }
         name_bytes = name_bytes.saturating_add(len);
         let p = parent as usize;
         let d = depths[p].saturating_add(1);
@@ -265,7 +276,9 @@ pub fn shape(blob: &[u8], max_dirs: usize, max_files: usize) -> Result<Shape, Co
         depths.push(d);
         lens.push(b);
     }
-    r.bytes(name_bytes)?;
+    let names = r.bytes(name_bytes)?;
+    out.invalid_utf8 |= utf8 && !names_utf8(names, &name_lens);
+    name_lens.clear();
     let mut file_parents: Vec<u32> = Vec::with_capacity(file_count);
     for _ in 0..file_count {
         let parent = r.varint()?;
@@ -277,6 +290,9 @@ pub fn shape(blob: &[u8], max_dirs: usize, max_files: usize) -> Result<Shape, Co
     let mut file_name_bytes = 0usize;
     for parent in file_parents {
         let len = r.count()?;
+        if utf8 {
+            name_lens.push(u32::try_from(len).unwrap_or(u32::MAX));
+        }
         file_name_bytes = file_name_bytes.saturating_add(len);
         let p = parent as usize;
         let d = depths[p].saturating_add(1);
@@ -285,7 +301,9 @@ pub fn shape(blob: &[u8], max_dirs: usize, max_files: usize) -> Result<Shape, Co
         out.listed_components = out.listed_components.saturating_add(u64::from(d));
         out.listed_bytes = out.listed_bytes.saturating_add(b);
     }
-    r.bytes(file_name_bytes)?;
+    let names = r.bytes(file_name_bytes)?;
+    out.invalid_utf8 |= utf8 && !names_utf8(names, &name_lens);
+    drop(name_lens);
     for _ in 0..file_count {
         r.varint()?;
     }
@@ -323,6 +341,21 @@ pub fn shape(blob: &[u8], max_dirs: usize, max_files: usize) -> Result<Shape, Co
         }
     }
     Ok(out)
+}
+
+/// Whether every name in a concatenated name column, split by `lens`, is
+/// valid UTF-8 on its own.
+fn names_utf8(mut names: &[u8], lens: &[u32]) -> bool {
+    for &len in lens {
+        let Some((name, rest)) = names.split_at_checked(len as usize) else {
+            return false;
+        };
+        if std::str::from_utf8(name).is_err() {
+            return false;
+        }
+        names = rest;
+    }
+    true
 }
 
 impl Shape {
@@ -564,6 +597,30 @@ impl<'b> Reader<'b> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shape_reads_whether_each_name_is_utf8() {
+        let raw = |segs: &[&[u8]]| File {
+            path: segs.iter().map(|s| s.to_vec()).collect(),
+            ..file(&["x"], 1)
+        };
+        let check = |files: &[File], enc| {
+            let blob = encode(files, enc).unwrap();
+            shape(&blob, 1 << 20, 1 << 20).unwrap().invalid_utf8
+        };
+        let utf8 = TextEncoding::UTF8;
+        assert!(!check(&[raw(&["d".as_bytes(), "файл".as_bytes()])], utf8));
+        assert!(check(&[raw(&[b"d", b"a\xff"])], utf8), "a file name");
+        assert!(check(&[raw(&[b"d\xff", b"a"])], utf8), "a directory name");
+        // "é" is C3 A9: split across two names, each name alone is invalid
+        // though the column, read whole, is valid.
+        assert!(
+            check(&[raw(&[b"a\xc3"]), raw(&[b"\xa9b"])], utf8),
+            "one name at a time"
+        );
+        let gbk = TextEncoding::for_label(b"gbk").unwrap();
+        assert!(!check(&[raw(&[b"d", b"a\xff"])], gbk), "only a UTF-8 tree");
+    }
 
     fn file(path: &[&str], size: u64) -> File {
         File {

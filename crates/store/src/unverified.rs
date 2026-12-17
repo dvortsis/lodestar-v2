@@ -1431,10 +1431,11 @@ impl Store {
             } else {
                 SourceId::new(bits.trailing_zeros() as u8).expect("bit under 64")
             };
-            // Under the item's own id, at or below the mark: the open pass
-            // doesn't visit it, so the mark needs no move here. It's checked
-            // at this commit, and reads apply the same check
-            // (`Store::raw_info`, `Store::files`).
+            // Under the item's own id, which the open pass's mark may
+            // already be past. The row is checked at this commit, and reads
+            // apply the same check (`Store::raw_info`, `Store::files`). The
+            // mark isn't moved here: it stops moving until the next open
+            // checks what lies above it.
             let got = crate::insert_new(&tx, &self.codec, p, fl, discovered, t.metadata_at, first)?;
             tx.execute("UPDATE id_seq SET next = ?1", [next])?;
             if got != id {

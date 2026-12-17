@@ -672,13 +672,17 @@ async fn raw_bytes_and_nameless_rows_survive() {
     };
     assert!(c.name.is_some() && c.size.is_none());
 
-    // Into a store: the original bytes kept in name_raw, candidates kept.
+    // Into a store: the name kept, no raw bytes for a lossy name, candidates kept.
     let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
     let job = reading_job(&mut store, &src.identity());
     assert_eq!(commit(&mut store, job.id, 1, b), "committed");
     let id = store.find(&InfoHash([1; 20])).unwrap().unwrap();
     let stored = store.torrent(id).unwrap().unwrap();
-    assert_eq!(stored.name_raw.unwrap().raw, vec![b'G', 0xb5, 0xc4, 0xff]);
+    assert!(!stored.name.is_empty(), "the name is kept");
+    assert!(
+        stored.name_raw.is_none(),
+        "raw bytes are kept only when they decode exactly to the name"
+    );
     let job = store.import_job(job.id).unwrap().unwrap();
     assert_eq!(
         (job.counters.read, job.counters.new, job.counters.candidates),

@@ -503,7 +503,8 @@ impl Preparer {
     /// decompressed and its shape checked, with no path built. A caller
     /// that budgets decoding charges the shape here, then decodes
     /// (`filetree::decode`), so a blob that passes its shape and then fails
-    /// to decode still costs what decoding it built.
+    /// to decode still costs what decoding it built. It reads only the
+    /// shape ([`filetree::shape`]) and builds no path, refusals included.
     pub fn measure_files(
         &self,
         blob: &Compressed,
@@ -531,8 +532,9 @@ impl Preparer {
             return Err(Error::Corrupt(OVER_BUDGET));
         }
         // A blob a local prepare couldn't have written: one with link
-        // targets, or a tree tagged UTF-8 whose paths aren't.
-        if shape.link_depth > 0 || !utf8_tree_ok(&raw) {
+        // targets, or a tree tagged UTF-8 with a name that isn't. Both are
+        // read by the shape pass, which builds no path.
+        if shape.link_depth > 0 || shape.invalid_utf8 {
             return Err(Error::Corrupt("file tree not as prepared"));
         }
         Ok((raw, shape))
@@ -2708,20 +2710,6 @@ fn derive_flags(info: &Info) -> i64 {
     f
 }
 
-/// False for a decoded file tree tagged UTF-8 with a path segment that
-/// isn't valid UTF-8; true for any other tree, or one that doesn't decode
-/// (the caller refuses that on its own).
-fn utf8_tree_ok(raw: &[u8]) -> bool {
-    match filetree::decode(raw) {
-        Ok(tree) if tree.encoding == TextEncoding::UTF8 => tree
-            .files
-            .iter()
-            .flat_map(|f| &f.path)
-            .all(|s| std::str::from_utf8(s).is_ok()),
-        _ => true,
-    }
-}
-
 /// The files as [`prepare`] stores them.
 fn stored_files(info: &Info) -> std::borrow::Cow<'_, [File]> {
     if info.files.iter().all(|f| f.symlink_target.is_none()) {
@@ -2740,8 +2728,35 @@ fn stored_files(info: &Info) -> std::borrow::Cow<'_, [File]> {
 /// name is kept.
 fn stored_name_raw(p: &Prepared) -> Option<(&[u8], u8)> {
     let (raw, enc) = p.name_raw.as_ref()?;
-    let exact = TextEncoding::from_id(*enc)?.decode_exact(raw)?;
-    (exact == p.name).then_some((raw.as_slice(), *enc))
+    name_raw_ok(&p.name, raw, *enc).then_some((raw.as_slice(), *enc))
+}
+
+/// The rule a stored raw name meets: an encoding other than UTF-8 (a
+/// UTF-8 name keeps no raw bytes), bytes that decode under it with no
+/// replacement character to exactly `name`, and pass [`reads_alike`].
+pub(crate) fn name_raw_ok(name: &str, raw: &[u8], enc: u8) -> bool {
+    match TextEncoding::from_id(enc) {
+        Some(e) if e != TextEncoding::UTF8 => {
+            e.decode_exact(raw).as_deref() == Some(name) && reads_alike(e, raw)
+        }
+        _ => false,
+    }
+}
+
+/// True when `bytes` decode under `enc` with no replacement character and,
+/// for an `enc` other than UTF-8 and bytes beyond ASCII, either aren't
+/// valid UTF-8 or decode as UTF-8 to the same text.
+pub(crate) fn reads_alike(enc: TextEncoding, bytes: &[u8]) -> bool {
+    let Some(text) = enc.decode_exact(bytes) else {
+        return false;
+    };
+    if enc == TextEncoding::UTF8 || bytes.is_ascii() {
+        return true;
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(u) => u == text,
+        Err(_) => true,
+    }
 }
 
 /// The archive copy a commit may write, whoever prepared it: one
@@ -2781,13 +2796,10 @@ pub(crate) fn raw_fits_row(
     dict_id: Option<i64>,
     files: &[u8],
 ) -> bool {
-    if let Some((bytes, enc)) = name_raw {
-        let exact = TextEncoding::from_id(enc)
-            .filter(|e| *e != TextEncoding::UTF8)
-            .and_then(|e| e.decode_exact(bytes));
-        if exact.as_deref() != Some(name) {
-            return false;
-        }
+    if let Some((bytes, enc)) = name_raw
+        && !name_raw_ok(name, bytes, enc)
+    {
+        return false;
     }
     if !archive_safe(raw) {
         return false;
@@ -2795,16 +2807,14 @@ pub(crate) fn raw_fits_row(
     let Some(info) = archive_info(raw) else {
         return false;
     };
-    // The copy's text must read the same however it's decoded: no
-    // replacement character in its name or paths.
-    let exact = |enc: TextEncoding, s: &[u8]| enc.decode_exact(s).is_some();
+    // The copy's name and each path segment must pass [`reads_alike`].
     if info.name.decode() != name
-        || !exact(info.name.encoding, &info.name.raw)
+        || !reads_alike(info.name.encoding, &info.name.raw)
         || !info
             .files
             .iter()
             .flat_map(|f| &f.path)
-            .all(|s| exact(info.path_encoding, s))
+            .all(|s| reads_alike(info.path_encoding, s))
     {
         return false;
     }
@@ -2843,6 +2853,17 @@ fn get_u64(r: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_alike_cases() {
+        let gbk = TextEncoding::for_label(b"gbk").unwrap();
+        assert!(reads_alike(gbk, &[0xd6, 0xd0, 0xce, 0xc4]));
+        assert!(reads_alike(gbk, b"plain"));
+        assert!(!reads_alike(gbk, b"a\x81"), "case a");
+        assert!(!reads_alike(gbk, "Тест".as_bytes()), "case b");
+        assert!(reads_alike(TextEncoding::UTF8, "Тест".as_bytes()));
+        assert!(!reads_alike(TextEncoding::UTF8, b"a\xff"));
+    }
 
     /// X-import-rate-1m: bulk writes change only this connection's page
     /// cache and WAL auto-checkpoint, and setting them back restores

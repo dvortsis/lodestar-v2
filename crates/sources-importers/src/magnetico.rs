@@ -364,8 +364,8 @@ pub struct FileEntry {
 #[derive(Clone, PartialEq, Eq)]
 pub struct TorrentRecord {
     pub hash: [u8; 20],
-    /// The original bytes. `Store::prepare` keeps them in `name_raw`
-    /// whenever they aren't valid UTF-8.
+    /// The original bytes. `Store::prepare` keeps them in `name_raw` only
+    /// when they decode exactly to the name.
     pub name: Vec<u8>,
     pub size: u64,
     pub source_at: Option<i64>,

@@ -1,8 +1,9 @@
 //! A pass at open that holds the torrent rows' side tables to what
 //! [`crate::prepare`] and a commit write: `torrent_extra` is emptied,
 //! archive copies are checked as a commit checks them
-//! ([`crate::raw_fits_row`]), and file trees are written as `prepare`
-//! writes them.
+//! ([`crate::raw_fits_row`]), raw names are held to the rule a commit
+//! stores them under ([`crate::name_raw_ok`]), and file trees are written
+//! as `prepare` writes them.
 //!
 //! Each open checks the torrents above a high-water mark, then moves the
 //! mark to the highest id it checked. A new store's first open checks
@@ -32,6 +33,11 @@ enum Stage {
         to: i64,
         after: i64,
     },
+    Names {
+        from: i64,
+        to: i64,
+        after: i64,
+    },
     Files {
         to: i64,
         after: i64,
@@ -56,6 +62,7 @@ impl Stage {
         match (kind, nums.as_deref()) {
             (Some("done"), Some(&[mark])) => Some(Stage::Done { mark }),
             (Some("raw"), Some(&[from, to, after])) => Some(Stage::Raw { from, to, after }),
+            (Some("names"), Some(&[from, to, after])) => Some(Stage::Names { from, to, after }),
             (Some("files"), Some(&[to, after])) => Some(Stage::Files { to, after }),
             _ => None,
         }
@@ -66,6 +73,7 @@ impl Stage {
         let v = match self {
             Stage::Done { mark } => format!("done:{mark}"),
             Stage::Raw { from, to, after } => format!("raw:{from}:{to}:{after}"),
+            Stage::Names { from, to, after } => format!("names:{from}:{to}:{after}"),
             Stage::Files { to, after } => format!("files:{to}:{after}"),
         };
         conn.execute(
@@ -135,6 +143,7 @@ pub(crate) fn run(conn: &mut Connection, codec: &mut BlobCodec) -> Result<()> {
                 }
             }
             Stage::Raw { from, to, after } => raw_batch(&tx, codec, from, to, after)?,
+            Stage::Names { from, to, after } => names_batch(&tx, from, to, after)?,
             Stage::Files { to, after } => files_batch(&tx, codec, to, after)?,
         };
         next.write(&tx)?;
@@ -197,7 +206,11 @@ fn raw_batch(tx: &Connection, codec: &BlobCodec, from: i64, to: i64, after: i64)
         })?
         .collect::<rusqlite::Result<_>>()?;
     let Some(last) = rows.last().map(|r| r.id) else {
-        return Ok(Stage::Files { to, after: from });
+        return Ok(Stage::Names {
+            from,
+            to,
+            after: from,
+        });
     };
     let mut delete = tx.prepare_cached("DELETE FROM torrent_raw WHERE torrent_id = ?1")?;
     for row in &rows {
@@ -225,6 +238,39 @@ fn raw_batch(tx: &Connection, codec: &BlobCodec, from: i64, to: i64, after: i64)
         }
     }
     Ok(Stage::Raw {
+        from,
+        to,
+        after: last,
+    })
+}
+
+/// Clears the raw names among the next batch that a commit wouldn't store
+/// ([`crate::name_raw_ok`]); the name stays.
+fn names_batch(tx: &Connection, from: i64, to: i64, after: i64) -> Result<Stage> {
+    let rows: Vec<(i64, String, Vec<u8>, Option<i64>)> = tx
+        .prepare(
+            "SELECT id, name, name_raw, name_enc FROM torrents
+             WHERE id > ?1 AND id <= ?2 AND name_raw IS NOT NULL
+             ORDER BY id LIMIT ?3",
+        )?
+        .query_map(params![after, to, BATCH], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let Some(last) = rows.last().map(|r| r.0) else {
+        return Ok(Stage::Files { to, after: from });
+    };
+    let mut clear =
+        tx.prepare_cached("UPDATE torrents SET name_raw = NULL, name_enc = NULL WHERE id = ?1")?;
+    for (id, name, raw, enc) in &rows {
+        let ok = enc
+            .and_then(|e| u8::try_from(e).ok())
+            .is_some_and(|e| crate::name_raw_ok(name, raw, e));
+        if !ok {
+            clear.execute([id])?;
+        }
+    }
+    Ok(Stage::Names {
         from,
         to,
         after: last,

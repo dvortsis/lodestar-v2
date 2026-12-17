@@ -579,15 +579,15 @@ fn a_rows_raw_name_must_be_its_name() {
     let cp1252 = lodestar_metainfo::TextEncoding::for_label(b"windows-1252").unwrap();
     let text = "Тестовый архив с русским названием";
     let bytes = encoding_rs::WINDOWS_1251.encode(text).0.into_owned();
-    let lossy = String::from_utf8_lossy(&bytes).into_owned();
-    let mojibake = cp1252.decode(&bytes).into_owned();
+    let name_a = String::from_utf8_lossy(&bytes).into_owned();
+    let name_b = cp1252.decode(&bytes).into_owned();
     // (row name, raw name, the archived dict's name), every path the same.
     let cases: Vec<NameCase> = vec![
         ("a".into(), Some((b"a".to_vec(), 0)), b"a".to_vec()),
         ("a".into(), Some((b"a".to_vec(), 250)), b"a".to_vec()),
-        (lossy.clone(), Some((bytes.clone(), 0)), bytes.clone()),
-        (lossy, Some((bytes.clone(), cp1251.id())), bytes.clone()),
-        (mojibake, Some((bytes.clone(), cp1252.id())), bytes.clone()),
+        (name_a.clone(), Some((bytes.clone(), 0)), bytes.clone()),
+        (name_a, Some((bytes.clone(), cp1251.id())), bytes.clone()),
+        (name_b, Some((bytes.clone(), cp1252.id())), bytes.clone()),
     ];
     for (n, (name, name_raw, archived)) in cases.into_iter().enumerate() {
         let mut p = base.clone();
@@ -721,7 +721,7 @@ fn a_raw_name_is_stored_only_as_an_exact_decoding() {
         .encode("Тестовый архив")
         .0
         .into_owned();
-    let lossy = String::from_utf8_lossy(&bytes).into_owned();
+    let name_a = String::from_utf8_lossy(&bytes).into_owned();
     let raw = linked_free("a", &["x.bin"]);
     let info = Info::parse(&raw).unwrap();
     let base = Preparer::from_dict(None, 3, true)
@@ -729,8 +729,8 @@ fn a_raw_name_is_stored_only_as_an_exact_decoding() {
         .unwrap();
     // (row name, raw name, whether the raw name is stored)
     let cases: Vec<(String, (Vec<u8>, u8), bool)> = vec![
-        (lossy.clone(), (bytes.clone(), 0), false),
-        (lossy, (bytes.clone(), cp1251.id()), false),
+        (name_a.clone(), (bytes.clone(), 0), false),
+        (name_a, (bytes.clone(), cp1251.id()), false),
         ("a\u{fffd}".into(), (vec![b'a', 0x81], gbk.id()), false),
         (
             cp1251.decode(&bytes).into_owned(),
@@ -752,5 +752,122 @@ fn a_raw_name_is_stored_only_as_an_exact_decoding() {
             "case {n}"
         );
         assert_eq!(stored_raw(&store, id), None, "case {n}: no archive");
+    }
+}
+
+/// A dict with the given name bytes and file paths (one segment each).
+fn named_files(name: &[u8], paths: &[&[u8]]) -> Vec<u8> {
+    let files = paths
+        .iter()
+        .map(|p| {
+            d(vec![
+                ("length", i(5)),
+                ("path", OwnedValue::List(vec![b(p)])),
+            ])
+        })
+        .collect();
+    to_vec(&d(vec![
+        ("files", OwnedValue::List(files)),
+        ("name", b(name)),
+        ("piece length", i(16_384)),
+        ("pieces", b([0; 20])),
+    ]))
+}
+
+fn gbk() -> lodestar_metainfo::TextEncoding {
+    lodestar_metainfo::TextEncoding::for_label(b"gbk").unwrap()
+}
+
+/// GBK bytes for 中文名称.mkv: valid GBK, not valid UTF-8.
+const GBK_PATH: &[u8] = &[
+    0xd6, 0xd0, 0xce, 0xc4, 0xc3, 0xfb, 0xb3, 0xc6, b'.', b'm', b'k', b'v',
+];
+
+#[test]
+fn raw_name_rule_case_c() {
+    let mut store = Store::open_in_memory(archiving()).unwrap();
+    let name = "Тестовый архив".as_bytes();
+    let raw = named_files(name, &[b"x\xc0y.bin"]);
+    let info = Info::parse(&raw).unwrap();
+    assert_ne!(
+        info.name.encoding,
+        lodestar_metainfo::TextEncoding::UTF8,
+        "the case under test"
+    );
+    let id = insert(&mut store, &raw);
+    let row = store.torrent(id).unwrap().expect("the row stays");
+    assert_eq!(row.name, info.name.decode());
+    assert!(row.name_raw.is_none());
+    assert_eq!(stored_raw(&store, id), None);
+}
+
+/// A row with no raw name: only the copy decides.
+#[test]
+fn archived_name_and_path_rule() {
+    let mut store = Store::open_in_memory(archiving()).unwrap();
+    let case_a = "Тестовый архив".as_bytes();
+    let mut path_case_a = case_a.to_vec();
+    path_case_a.extend_from_slice(b".bin");
+    for (n, dict) in [
+        named_files(case_a, &[b"x\xc0y.bin"]),
+        named_files(b"a", &[b"x\xc0y.bin", &path_case_a]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let info = Info::parse(&dict).unwrap();
+        assert_ne!(
+            info.path_encoding,
+            lodestar_metainfo::TextEncoding::UTF8,
+            "case {n}: the case under test"
+        );
+        let mut p = Preparer::from_dict(None, 3, true)
+            .prepare(&info, Some(&dict))
+            .unwrap();
+        p.name_raw = None;
+        p.raw = Some(info_without_pieces(&dict).unwrap());
+        let id = commit(&mut store, &p, 0).id();
+        assert_eq!(stored_raw(&store, id), None, "case {n}");
+    }
+    // The control.
+    let dict = named_files(GBK_PATH, &[GBK_PATH, b"b.bin"]);
+    let id = insert(&mut store, &dict);
+    assert_eq!(
+        stored_raw(&store, id),
+        Some(info_without_pieces(&dict).unwrap())
+    );
+}
+
+#[test]
+fn open_clears_raw_names_a_commit_would_not_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lodestar.db");
+    let mut store = Store::open(&path, archiving()).unwrap();
+    let kept = insert(&mut store, &named_files(GBK_PATH, &[GBK_PATH]));
+    let tagged = insert(&mut store, &single("t", vec![]));
+    let row_b = insert(&mut store, &single("l", vec![]));
+    let kept_raw = store.torrent(kept).unwrap().unwrap().name_raw;
+    assert!(kept_raw.is_some(), "the control has a raw name");
+    let set = |id: i64, raw: &[u8], enc: i64| {
+        store
+            .connection()
+            .execute(
+                "UPDATE torrents SET name_raw = ?2, name_enc = ?3 WHERE id = ?1",
+                lodestar_store::rusqlite::params![id, raw, enc],
+            )
+            .unwrap();
+    };
+    set(tagged, b"t", 0);
+    set(row_b, b"l\x81", i64::from(gbk().id()));
+    store
+        .connection()
+        .execute("DELETE FROM settings WHERE key = ?1", [BLOB_CHECK_KEY])
+        .unwrap();
+    drop(store);
+    let store = Store::open(&path, archiving()).unwrap();
+    assert_eq!(store.torrent(kept).unwrap().unwrap().name_raw, kept_raw);
+    for id in [tagged, row_b] {
+        let row = store.torrent(id).unwrap().expect("the row stays");
+        assert!(row.name_raw.is_none(), "{id}");
     }
 }
