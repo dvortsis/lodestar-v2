@@ -1489,6 +1489,7 @@ fn year_of_rollups(db: &Path, workers: bool) {
     tx.commit().unwrap();
 }
 
+/// Asserts the 50 ms budget only in release: CI's nightly `insights budget (§3)` job.
 #[tokio::test]
 async fn a_year_of_rollups_answers_within_budget() {
     year_answers_within_budget(false).await;

@@ -50,13 +50,14 @@
 //! key and the revision (`bench/README.md`). Without `--dataset` the run
 //! is the CI gate's, unchanged.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lodestar_bench::dataset::{self, Row, Status, rss, rss_anon, slug};
+use lodestar_bench::latency_baseline::{self, Baseline};
 use lodestar_bench::synth::{self, Generator};
 use lodestar_metainfo::Info;
 use lodestar_search::query::TagKey;
@@ -126,7 +127,7 @@ const STEADY_INGEST: u64 = 4;
 
 const USAGE: &str = "\
 Usage: search-bench [--torrents N] [--queries N] [--dir PATH] [--seed S] [--no-hot] [--gate]
-                    [--only TEXT] [--commit-every N]
+                    [--only TEXT] [--commit-every N] [--baseline PATH]
                     [--dataset DIR [--low-resource] [--steady-secs N] [--ingest-rate N]
                      [--nrt-rounds N] [--drop-caches]] [--json PATH]
 
@@ -141,6 +142,11 @@ Usage: search-bench [--torrents N] [--queries N] [--dir PATH] [--seed S] [--no-h
                  ranking, no swarm classes)
   --gate         exit 1 if a p95 target or the NRT budget is missed
   --only TEXT    run only the classes whose name contains TEXT
+  --baseline PATH
+                 also hold each p95 row to the committed baseline
+                 (bench/search/baseline-200k.txt): with --gate, exit 1 when
+                 a row is over 4x its baseline and over 1 ms above it, or a
+                 baseline row wasn't measured
 
 The NRT check stores 10 more torrents, so a reused --dir grows by 10.
 
@@ -174,6 +180,7 @@ struct Args {
     nrt_rounds: usize,
     drop_caches: bool,
     json: Option<PathBuf>,
+    baseline: Option<PathBuf>,
 }
 
 fn args() -> Result<Args, String> {
@@ -193,6 +200,7 @@ fn args() -> Result<Args, String> {
         nrt_rounds: 50,
         drop_caches: false,
         json: None,
+        baseline: None,
     };
     let mut it = std::env::args().skip(1);
     let mut dataset_only = None;
@@ -243,6 +251,7 @@ fn args() -> Result<Args, String> {
             }
             "--drop-caches" => a.drop_caches = true,
             "--json" => a.json = Some(PathBuf::from(value("--json")?)),
+            "--baseline" => a.baseline = Some(PathBuf::from(value("--baseline")?)),
             "-h" | "--help" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n\n{USAGE}")),
         }
@@ -254,6 +263,11 @@ fn args() -> Result<Args, String> {
         // The report must hold every row: no swarm classes, or only
         // some classes, would leave §3 rows out of it.
         return Err("--dataset runs every row: --no-hot and --only don't apply".into());
+    }
+    if a.dataset.is_some() && a.baseline.is_some() {
+        // The baseline is CI's 200k figures; the 10M rows have their own
+        // budgets and runner.
+        return Err("--baseline is for the 200k run: --dataset doesn't take it".into());
     }
     if let (None, Some(flag)) = (&a.dataset, dataset_only) {
         return Err(format!("{flag} needs --dataset"));
@@ -2478,6 +2492,58 @@ fn ingest_rows(worst: Duration, p95: Duration, ingest: &Ingested) -> Vec<Row> {
     ]
 }
 
+fn read_baseline(path: &Path) -> Result<Baseline, String> {
+    let text =
+        std::fs::read_to_string(path).map_err(|e| format!("reading {}: {e}", path.display()))?;
+    Baseline::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Prints every baseline row against this run's p95 and says whether all
+/// are within the tolerance ([`lodestar_bench::latency_baseline`]).
+fn against_baseline(a: &Args, baseline: &Baseline, rows: &[Row]) -> bool {
+    let measured: BTreeMap<String, f64> = rows
+        .iter()
+        .filter(|r| r.unit == "ms")
+        .filter_map(|r| Some((r.id.clone(), r.value?)))
+        .collect();
+    // --only and --no-hot leave classes out by design.
+    let complete = a.only.is_none() && a.hot;
+    let compared = latency_baseline::compare(baseline, &measured, complete);
+    println!(
+        "\n  against the baseline (fails past {}x and {} ms above it)",
+        latency_baseline::TOLERANCE,
+        latency_baseline::FLOOR_MS
+    );
+    println!(
+        "  {:<40} {:>9} {:>9} {:>7}",
+        "row", "baseline", "p95", "ratio"
+    );
+    let mut ok = true;
+    for c in &compared {
+        ok &= c.pass;
+        let verdict = if c.pass { "PASS" } else { "FAIL" };
+        match c.measured {
+            Some(m) => println!(
+                "  {:<40} {:>9.2} {:>9.2} {:>6.2}x  {verdict}",
+                c.id,
+                c.baseline,
+                m,
+                m / c.baseline
+            ),
+            None => println!(
+                "  {:<40} {:>9.2} {:>9} {:>7}  {verdict}: not measured (a renamed or dropped class needs a new baseline)",
+                c.id, c.baseline, "—", "—"
+            ),
+        }
+    }
+    let unbased = measured
+        .keys()
+        .filter(|id| !baseline.0.contains_key(*id))
+        .count();
+    println!("  {unbased} other ms rows have no baseline (reported above, not compared)");
+    ok
+}
+
 fn main() -> ExitCode {
     let a = match args() {
         Ok(a) => a,
@@ -2531,8 +2597,19 @@ fn main() -> ExitCode {
         }
         None => None,
     };
+    // Read before the run, so a bad file fails in seconds, not minutes.
+    let baseline = match a.baseline.as_deref().map(read_baseline).transpose() {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
     let mut rows = Vec::new();
-    let result = run(&a, &mut rows, ds.as_ref());
+    let mut result = run(&a, &mut rows, ds.as_ref());
+    if let (Some(b), Ok(ok)) = (&baseline, &mut result) {
+        *ok &= against_baseline(&a, b, &rows);
+    }
     if let Err(e) = &result {
         eprintln!("error: {e}");
         rows.push(Row::without(

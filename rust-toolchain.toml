@@ -1,3 +1,7 @@
+# One compiler for every build: CI, the release packages and the Docker image
+# (X-crfix-ci-tests, INFRA-08). packaging/docker/Dockerfile's image tag and
+# RUSTUP_TOOLCHAIN must name the same version; the `changes` job in
+# .github/workflows/ci.yml fails when they differ. Bump all three in one PR.
 [toolchain]
-channel = "stable"
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]

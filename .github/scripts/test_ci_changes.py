@@ -570,22 +570,24 @@ class FuzzShards(unittest.TestCase):
 
 
 class FuzzJob(unittest.TestCase):
-    """ci.yml's fuzz job and ci-ok (stdlib only: no YAML parser)."""
+    """ci.yml's fuzz job, ci-ok, and fuzz/run-shard.sh, which the job and
+    fuzz-nightly.yml run (stdlib only: no YAML parser)."""
+
+    SCRIPT = ci_changes.ROOT / "fuzz/run-shard.sh"
+    OPTIONS = ("# a comment\n\n"
+               "alpha\t4096\t10\t512\t2560\n"
+               "beta 65536 10 64 2560\n"
+               "gamma\t1024\t10\t8\t2560\n"
+               "delta\t2048\t10\t512\t2560\n")
 
     def setUp(self):
         self.text = (ci_changes.ROOT / ".github/workflows/ci.yml").read_text()
 
-    def job(self, name):
+    def job(self, name, text=None):
         # Up to the next job, or the comment block above it.
-        m = re.search(rf"^  {re.escape(name)}:\n(.*?)(?=^  ([a-z][a-z0-9_-]*:|#)|\Z)", self.text, re.M | re.S)
+        m = re.search(rf"^  {re.escape(name)}:\n(.*?)(?=^  ([a-z][a-z0-9_-]*:|#)|\Z)", text or self.text, re.M | re.S)
         self.assertIsNotNone(m, name)
         return m.group(1)
-
-    def run_script(self):
-        body = self.job("fuzz")
-        m = re.search(r"\n      - id: run\n(?:        .*\n)*?        run: \|\n((?:          .*\n|\n)*)", body)
-        self.assertIsNotNone(m, "no run step")
-        return "".join(line[10:] + "\n" for line in m.group(1).splitlines())
 
     def test_the_changes_job_passes_the_shards_on(self):
         self.assertIn("      fuzz_shards: ${{ steps.c.outputs.fuzz_shards }}\n", self.job("changes"))
@@ -593,18 +595,49 @@ class FuzzJob(unittest.TestCase):
     def test_the_job_keeps_its_condition_and_runs_the_shards(self):
         body = self.job("fuzz")
         for line in ("    name: fuzz (shard ${{ matrix.shard }})\n",
-                     "    if: needs.changes.outputs.fuzz != '[]'\n",
+                     # fuzz-nightly.yml is the scheduled run (TEST-04).
+                     "    if: needs.changes.outputs.fuzz != '[]' && github.event_name != 'schedule'\n",
                      "    timeout-minutes: 60\n",
                      "      fail-fast: false\n",
                      "        include: ${{ fromJSON(needs.changes.outputs.fuzz_shards) }}\n",
                      "    runs-on: ubuntu-latest\n",
-                     "      - run: car" + "go +nightly fuzz build --target x86_64-unknown-linux-gnu\n"):
+                     "      - run: car" + "go +nightly fuzz build --target x86_64-unknown-linux-gnu\n",
+                     "      - run: fuzz/run-shard.sh --check\n"):
             self.assertIn(line, body)
 
-    def test_each_target_gets_exactly_sixty_seconds(self):
+    def test_the_run_step_calls_the_script_with_sixty_seconds(self):
         body = self.job("fuzz")
-        self.assertEqual(body.count("-max_total_time="), 1)
-        self.assertIn(" -- -max_total_time=60; then\n", body)
+        step = ("      - id: run\n"
+                "        env:\n"
+                "          TARGETS: ${{ toJSON(matrix.targets) }}\n"
+                "          SHARD: ${{ matrix.shard }}\n"
+                '          FUZZ_SECONDS: "60"\n'
+                "        shell: bash\n"
+                "        run: fuzz/run-shard.sh\n")
+        self.assertIn(step, body)
+        self.assertEqual(body.count("FUZZ_SECONDS"), 1)
+        self.assertNotIn("-max_total_time", body)
+
+    def test_pull_requests_restore_the_corpus_cache_and_never_save_it(self):
+        body = self.job("fuzz")
+        self.assertIn("actions/cache/restore@", body)
+        self.assertIn("          path: fuzz/corpus\n          key: fuzz-corpus-v1-${{ github.run_id }}\n"
+                      "          restore-keys: fuzz-corpus-v1-\n", body)
+        self.assertNotIn("actions/cache/save", self.text)
+        self.assertNotRegex(self.text, r"actions/cache@")
+        # The restore comes before the run.
+        self.assertLess(body.index("actions/cache/restore@"), body.index("      - id: run\n"))
+
+    def test_only_the_scheduled_nightly_saves_the_corpus(self):
+        nightly = (ci_changes.ROOT / ".github/workflows/fuzz-nightly.yml").read_text()
+        self.assertEqual(nightly.count("actions/cache/save@"), 1)
+        self.assertNotRegex(nightly, r"actions/cache@")
+        save_job = self.job("corpus", nightly)
+        self.assertIn("    if: always() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'\n", save_job)
+        self.assertIn("actions/cache/save@", save_job)
+        self.assertIn('          FUZZ_SECONDS: "600"\n', nightly)
+        self.assertIn("        run: fuzz/run-shard.sh\n", nightly)
+        self.assertIn("permissions:\n  contents: read\n", nightly)
 
     def test_ci_ok_passes_a_skipped_fuzz_job_and_fails_a_failed_shard(self):
         body = self.job("ci-ok")
@@ -622,11 +655,11 @@ class FuzzJob(unittest.TestCase):
         self.assertNotEqual(run('["success", "failure"]'), 0)
         self.assertNotEqual(run('["success", "cancelled"]'), 0)
 
-    def shard(self, targets, failing, seeds=(), no_folder=()):
-        """Run the job's run step with a stand-in cargo that fails for `failing`,
+    def shard(self, targets, failing, seeds=(), no_folder=(), options=None, seconds="60", args=(), files=()):
+        """Run fuzz/run-shard.sh with a stand-in cargo that fails for `failing`,
         writing a crash file for each failing target not in `no_folder`, and a
         slow-unit file for every target. Returns (exit code, cargo calls,
-        outputs, summary, files staged for upload)."""
+        outputs, summary, files staged for upload, stdout)."""
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             bin_dir = tmp / "bin"
@@ -641,41 +674,66 @@ class FuzzJob(unittest.TestCase):
                              " test -d fuzz/artifacts/$6 && touch fuzz/artifacts/$6/crash-x; exit 1;; esac\n")
             cargo.chmod(0o755)
             work = tmp / "work"
+            (work / "fuzz/fuzz_targets").mkdir(parents=True)
             for s in seeds:
                 (work / "fuzz/seeds" / s).mkdir(parents=True)
-            work.mkdir(exist_ok=True)
+            for f in files:
+                (work / "fuzz/fuzz_targets" / f"{f}.rs").write_text("")
+            (work / "fuzz/options.tsv").write_text(self.OPTIONS if options is None else options)
             out, summary, runner_temp = tmp / "out", tmp / "summary", tmp / "runner-temp"
             runner_temp.mkdir()
             env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "TARGETS": json.dumps(targets), "SHARD": "3",
-                   "GITHUB_OUTPUT": str(out), "GITHUB_STEP_SUMMARY": str(summary), "RUNNER_TEMP": str(runner_temp)}
-            r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", self.run_script()],
+                   "FUZZ_SECONDS": seconds, "GITHUB_OUTPUT": str(out), "GITHUB_STEP_SUMMARY": str(summary),
+                   "RUNNER_TEMP": str(runner_temp)}
+            r = subprocess.run(["bash", "--noprofile", "--norc", str(self.SCRIPT), *args],
                                env=env, cwd=work, capture_output=True, text=True)
             calls = log.read_text().splitlines() if log.exists() else []
             stage = runner_temp / "fuzz-artifacts"
             staged = sorted(p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file())
             return (r.returncode, calls, out.read_text() if out.exists() else "",
-                    summary.read_text() if summary.exists() else "", staged)
+                    summary.read_text() if summary.exists() else "", staged, r.stdout)
 
-    def test_every_target_runs_with_todays_command_and_passing_shard_reports_no_failure(self):
-        code, calls, out, summary, staged = self.shard(["alpha", "beta"], failing=[], seeds=["beta"])
+    def test_every_target_runs_with_its_options_row_and_passing_shard_reports_no_failure(self):
+        code, calls, out, summary, staged, _ = self.shard(["alpha", "beta"], failing=[], seeds=["beta"])
         self.assertEqual(code, 0)
         self.assertEqual(calls, [
-            "+nightly fuzz run --target x86_64-unknown-linux-gnu alpha -- -max_total_time=60",
-            "+nightly fuzz run --target x86_64-unknown-linux-gnu beta fuzz/corpus/beta fuzz/seeds/beta -- -max_total_time=60",
+            "+nightly fuzz run --target x86_64-unknown-linux-gnu alpha fuzz/corpus/alpha -- "
+            "-max_len=4096 -timeout=10 -malloc_limit_mb=512 -rss_limit_mb=2560 -max_total_time=60",
+            "+nightly fuzz run --target x86_64-unknown-linux-gnu beta fuzz/corpus/beta fuzz/seeds/beta -- "
+            "-max_len=65536 -timeout=10 -malloc_limit_mb=64 -rss_limit_mb=2560 -max_total_time=60",
         ])
         self.assertEqual(out, "any_failed=false\n")
         self.assertEqual(staged, [])
         self.assertIn("| `alpha` | passed |", summary)
         self.assertIn("| `beta` | passed |", summary)
 
+    def test_the_nightly_seconds_reach_every_target(self):
+        _, calls, _, _, _, _ = self.shard(["alpha"], failing=[], seconds="600")
+        self.assertTrue(calls[0].endswith(" -max_total_time=600"), calls)
+
+    def test_bad_seconds_fail_before_any_target(self):
+        for bad in ["0", "60s", "-1", "1e3", " 60"]:
+            code, calls, _, _, _, _ = self.shard(["alpha"], failing=[], seconds=bad)
+            self.assertNotEqual(code, 0, bad)
+            self.assertEqual(calls, [], bad)
+
+    def test_a_target_without_a_valid_row_fails_and_the_others_still_run(self):
+        options = self.OPTIONS + "epsilon\t4096\t10\t0\t2560\nzeta\t4096\t10\n"
+        code, calls, out, summary, _, _ = self.shard(["alpha", "omega", "epsilon", "zeta", "beta"], failing=[],
+                                                     options=options)
+        self.assertEqual(code, 0)
+        self.assertEqual([c.split()[5] for c in calls], ["alpha", "beta"])
+        self.assertIn("failed=omega epsilon zeta\n", out)
+        self.assertIn("| `omega` | failed |", summary)
+
     def test_a_single_failure_keeps_its_folder_name_in_the_upload(self):
-        _, _, out, _, staged = self.shard(["alpha", "beta"], failing=["beta"])
+        _, _, out, _, staged, _ = self.shard(["alpha", "beta"], failing=["beta"])
         self.assertIn("any_failed=true\n", out)
         self.assertEqual(staged, ["beta/crash-x", "beta/slow-unit-x"])
 
     def test_a_failure_doesnt_stop_the_others_and_stages_only_the_failed_folders(self):
-        code, calls, out, summary, staged = self.shard(["alpha", "beta", "gamma", "delta"],
-                                                       failing=["alpha", "gamma", "delta"], no_folder=["delta"])
+        code, calls, out, summary, staged, _ = self.shard(["alpha", "beta", "gamma", "delta"],
+                                                          failing=["alpha", "gamma", "delta"], no_folder=["delta"])
         # The step itself succeeds so the upload runs; the job's last step fails it.
         self.assertEqual(code, 0)
         self.assertEqual([c.split()[5] for c in calls], ["alpha", "beta", "gamma", "delta"])
@@ -691,9 +749,28 @@ class FuzzJob(unittest.TestCase):
 
     def test_an_empty_or_odd_target_list_fails_the_step(self):
         self.assertNotEqual(self.shard([], failing=[])[0], 0)
-        code, calls, _, _, _ = self.shard(["--help"], failing=[])
+        code, calls, _, _, _, _ = self.shard(["--help"], failing=[])
         self.assertNotEqual(code, 0)
         self.assertEqual(calls, [])
+
+    def test_check_wants_exactly_one_valid_row_per_target(self):
+        ok = self.shard([], failing=[], args=["--check"], files=["alpha", "beta", "gamma", "delta"])
+        self.assertEqual(ok[0], 0, ok[5])
+        # A target with no row, a row for no target, a repeated row, a bad row.
+        for files, options in [
+            (["alpha", "beta", "gamma", "delta", "omega"], None),
+            (["alpha", "beta", "gamma"], None),
+            (["alpha", "beta", "gamma", "delta"], self.OPTIONS + "alpha\t4096\t10\t512\t2560\n"),
+            (["alpha", "beta", "gamma", "delta"], self.OPTIONS.replace("gamma\t1024", "gamma\tbig")),
+        ]:
+            code, calls, _, _, _, stdout = self.shard([], failing=[], args=["--check"], files=files, options=options)
+            self.assertNotEqual(code, 0, (files, options))
+            self.assertIn("::error::", stdout)
+            self.assertEqual(calls, [])
+
+    def test_the_repos_options_cover_every_target(self):
+        r = subprocess.run(["bash", str(self.SCRIPT), "--check"], cwd=ci_changes.ROOT, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_the_upload_and_the_last_step_follow_the_run_steps_outputs(self):
         body = self.job("fuzz")
@@ -707,8 +784,10 @@ class FuzzJob(unittest.TestCase):
         last = body.rstrip("\n").split("\n      - ")[-1]
         self.assertTrue(last.startswith("if: always() && steps.run.outputs.any_failed == 'true'\n"), last)
         self.assertIn("exit 1", last)
-        # The script reads the targets from env, never from an expression.
-        self.assertNotIn("${{", self.run_script())
+        # The script reads its inputs from env, never from an expression.
+        script = self.SCRIPT.read_text()
+        self.assertNotIn("${{", script)
+        self.assertIn("set -euo pipefail\n", script)
 
     def test_the_build_runs_once_before_the_targets(self):
         body = self.job("fuzz")

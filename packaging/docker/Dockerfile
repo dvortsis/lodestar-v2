@@ -25,15 +25,16 @@ ARG REVISION=
 RUN GITHUB_SHA="$REVISION" npm run build
 
 # ---- 2. Rust binary --------------------------------------------------------
-FROM --platform=$BUILDPLATFORM rust:1.97-bookworm@sha256:0e2bcaef56d041a486784e54104a81aebe0da44bd03019bd70bc0401e42e4a97 AS build
+FROM --platform=$BUILDPLATFORM rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS build
 ARG TARGETARCH
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-# Pin the toolchain to the image's own; rust-toolchain.toml says "stable",
-# which would otherwise make rustup download whatever is newest. The release
+# The image's toolchain is rust-toolchain.toml's exact version (INFRA-08): the
+# tag above and RUSTUP_TOOLCHAIN must equal its `channel`, which CI's `changes`
+# job checks, so the image and the release packages build with one compiler. The release
 # profile keeps line tables (Cargo.toml); the image drops them (~100 MB).
 # Built without the `fixture` feature (`serve --fixture` test data), like every
 # release artifact.
-ENV RUSTUP_TOOLCHAIN=1.97.1 \
+ENV RUSTUP_TOOLCHAIN=1.100.1 \
     CARGO_TERM_COLOR=never \
     CARGO_INCREMENTAL=0 \
     CARGO_PROFILE_RELEASE_DEBUG=false \

@@ -80,6 +80,34 @@ jobs:
       # behind the rust filter: a PR that changes only web.yml or e2e.yml still
       # checks them (X-workflow-tests-filter).
       - run: python3 .github/scripts/test_workflow_concurrency.py
+      # One compiler for CI, the release packages and the image (INFRA-08):
+      # rust-toolchain.toml names an exact version, and the Dockerfile's build
+      # image tag and RUSTUP_TOOLCHAIN name the same one. Stdlib and instant.
+      - name: toolchain pin agrees
+        shell: bash
+        run: |
+          python3 -I - <<'EOF'
+          import re, sys
+          toml = open("rust-toolchain.toml", encoding="utf-8").read()
+          docker = open("packaging/docker/Dockerfile", encoding="utf-8").read()
+          channel = re.findall(r'(?m)^channel\s*=\s*"([^"]*)"\s*$', toml)
+          tags = re.findall(r"(?m)^FROM\s.*\brust:([^@\s]+)-bookworm@sha256:[0-9a-f]{64}\s", docker)
+          env = re.findall(r"(?m)RUSTUP_TOOLCHAIN=(\S+)", docker)
+          bad = []
+          if len(channel) != 1 or not re.fullmatch(r"\d+\.\d+\.\d+", channel[0]):
+              bad.append(f"rust-toolchain.toml: channel must be one exact X.Y.Z version, found {channel}")
+          else:
+              want = channel[0]
+              if tags != [want]:
+                  bad.append(f"Dockerfile: the rust build image must be rust:{want}-bookworm@sha256:<digest>, found {tags}")
+              if env != [want]:
+                  bad.append(f"Dockerfile: RUSTUP_TOOLCHAIN must be {want}, found {env}")
+          for b in bad:
+              print(f"::error::{b}")
+          if bad:
+              sys.exit(1)
+          print(f"rust-toolchain.toml, the Dockerfile's image and RUSTUP_TOOLCHAIN all name {channel[0]}")
+          EOF
       # main's history was rewritten on 2026-10-30 (docs/owner-decisions.md
       # §2.25). A head that still contains the old root or the old main tip
       # would merge the removed history back in, so it fails here.
@@ -425,8 +453,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      # A regression gate at 200k; the 10M measurement is in §16.
-      - run: cargo run --release -p lodestar-bench --bin search-bench -- --torrents 200000 --gate
+      # A regression gate at 200k; the 10M measurement is in §16. The §3
+      # thresholds are set for 10M, so each class is also held to its p95 in
+      # bench/search/baseline-200k.txt (TEST-06): over 4x and over 1 ms above
+      # it fails (bench/src/latency_baseline.rs).
+      - run: cargo run --release -p lodestar-bench --bin search-bench -- --torrents 200000 --gate --baseline bench/search/baseline-200k.txt
 
   reporting-overhead:
     name: reporting overhead (§3)
@@ -440,6 +471,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo run --release -p lodestar-bench --example reporting-overhead -- --gate
+
+  # The Insights 50 ms budget (§3, §1.6.4) on a year of hourly rollups, with
+  # and without eight workers. The test asserts it only in a release build;
+  # the test job builds debug, where it only prints the times (TEST-06).
+  # Nightly (and on demand) only, as reporting-overhead. One test at a time,
+  # so the two variants don't time each other's load.
+  insights-budget:
+    name: insights budget (§3)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo test --locked --release -p lodestar-api --test insights -- --include-ignored --nocapture --test-threads=1 a_year_of_rollups
 
   relevance:
     name: relevance (§8)
@@ -571,8 +618,15 @@ jobs:
           git status --short -- crates/update/keys
 
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        with:
-          targets: x86_64-pc-windows-msvc
+      # rust-toolchain.toml's exact version (INFRA-08), not the action's stable:
+      # cargo in the checkout follows the file, so the target goes on that toolchain.
+      - name: pinned toolchain and target
+        shell: bash
+        env:
+          TARGET: x86_64-pc-windows-msvc
+        run: |
+          rustup toolchain install
+          rustup target add "$TARGET"
 
       # Its own key ("test-keys"): no other job restores it. Saved on main only.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -688,11 +742,13 @@ jobs:
   fuzz:
     name: fuzz (shard ${{ matrix.shard }})
     needs: changes
-    if: needs.changes.outputs.fuzz != '[]'
-    # A shard of 10 targets takes about 18 minutes. 60 leaves room for one
-    # input that hangs until libFuzzer's default 1200 s per-input timeout, so
-    # it is still reported with its timeout file, while a target hung for good
-    # fails its shard instead of holding ci-ok for six hours.
+    # The scheduled nightly skips it: fuzz-nightly.yml runs every target for
+    # ten minutes then (TEST-04).
+    if: needs.changes.outputs.fuzz != '[]' && github.event_name != 'schedule'
+    # A shard of 10 targets takes about 15 minutes. Each target has a 10 s
+    # per-input timeout (fuzz/options.tsv), so 60 leaves room for slow
+    # inputs, while a target hung for good fails its shard instead of
+    # holding ci-ok for six hours.
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -712,65 +768,23 @@ jobs:
       # own target triple; build for the runner's glibc target instead.
       # Every target once, so each run below starts from a built binary.
       - run: cargo +nightly fuzz build --target x86_64-unknown-linux-gnu
+      # Every target has its row of options (fuzz/options.tsv).
+      - run: fuzz/run-shard.sh --check
+      # The corpora the last scheduled fuzz-nightly.yml run grew and saved
+      # (main only). Read only: pull requests never save a cache, so no pull
+      # request can change what main or another pull request starts from.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-v1-${{ github.run_id }}
+          restore-keys: fuzz-corpus-v1-
       - id: run
         env:
           TARGETS: ${{ toJSON(matrix.targets) }}
           SHARD: ${{ matrix.shard }}
+          FUZZ_SECONDS: "60"
         shell: bash
-        run: |
-          mapfile -t targets < <(jq -r '.[]' <<<"$TARGETS")
-          if [ "${#targets[@]}" -eq 0 ] || [ "${#targets[@]}" -ne "$(jq length <<<"$TARGETS")" ]; then
-            echo "::error::The shard's target list is empty or unreadable."; exit 1
-          fi
-          {
-            echo "### Fuzz targets"
-            echo
-            echo "| Target | Result | Seconds |"
-            echo "| --- | --- | --- |"
-          } >> "$GITHUB_STEP_SUMMARY"
-          failed=()
-          for t in "${targets[@]}"; do
-            # Target names are fuzz/fuzz_targets/*.rs file stems.
-            if ! [[ "$t" =~ ^[a-z0-9_]+$ ]]; then
-              echo "::error::Unexpected fuzz target name."; exit 1
-            fi
-            corpus=()
-            if test -d "fuzz/seeds/$t"; then
-              mkdir -p "fuzz/corpus/$t"
-              corpus=("fuzz/corpus/$t" "fuzz/seeds/$t")
-            fi
-            start=$SECONDS
-            echo "::group::$t"
-            if cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "$t" "${corpus[@]}" -- -max_total_time=60; then
-              result=passed
-            else
-              result=failed
-              failed+=("$t")
-              echo "::error::fuzz target $t failed"
-            fi
-            echo "::endgroup::"
-            echo "| \`$t\` | $result | $((SECONDS - start)) |" >> "$GITHUB_STEP_SUMMARY"
-          done
-          if [ "${#failed[@]}" -eq 0 ]; then
-            echo "any_failed=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # Only the failed targets' folders, as before, each under its target's
-          # name: upload-artifact roots a single folder at itself, so they are
-          # copied into one staging folder rather than listed.
-          stage="$RUNNER_TEMP/fuzz-artifacts"
-          mkdir -p "$stage"
-          for t in "${failed[@]}"; do
-            if test -d "fuzz/artifacts/$t"; then cp -R "fuzz/artifacts/$t" "$stage/$t"; fi
-          done
-          {
-            echo
-            echo "Failed: ${failed[*]}. Their crash folders, where libFuzzer wrote one, are in the fuzz-artifacts-shard-$SHARD artifact."
-          } >> "$GITHUB_STEP_SUMMARY"
-          {
-            echo "any_failed=true"
-            echo "failed=${failed[*]}"
-          } >> "$GITHUB_OUTPUT"
+        run: fuzz/run-shard.sh
       - if: always() && steps.run.outputs.any_failed == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -784,9 +798,12 @@ jobs:
           exit 1
 
   # The one check branch protection requires. It covers the correctness jobs;
-  # a skipped job counts as passing. The timing budgets (search latency,
-  # filter) stay out of it: they can be red on main for hardware reasons, and
-  # the runner judges those under owner-decisions §2.18. The size budget is
+  # a skipped job counts as passing. The filter's timing budget stays out of
+  # it: it can be red on main for hardware reasons (its worst case sits within
+  # about 5% of 50 µs), and the runner judges it under owner-decisions §2.18.
+  # search-latency is in (X-crfix-ci-tests, TEST-06): its §3 thresholds have
+  # about 10x headroom at 200k, and its baseline check allows 4x and 1 ms over
+  # each class's p95 on CI's runners, past their spread. The size budget is
   # in (GS-gate, plan Q10): bytes on seeded synthetic data don't depend on
   # the runner's hardware.
   # log-bench is the exception the runner approved (B-log1b): its gates take
@@ -1082,7 +1099,7 @@ jobs:
 
   ci-ok:
     name: ci-ok
-    needs: [changes, lint, openapi, test, size-budget, relevance, importer, fuzz, log-bench, mmap-retention, windows-gc-stress, windows-service-smoke, soak-tools, soak-collector-windows, unraid-templates, companion-pins, update-manifest, infra, advisories, rust-docs]
+    needs: [changes, lint, openapi, test, size-budget, search-latency, relevance, importer, fuzz, log-bench, mmap-retention, windows-gc-stress, windows-service-smoke, soak-tools, soak-collector-windows, unraid-templates, companion-pins, update-manifest, infra, advisories, rust-docs]
     if: always()
     runs-on: ubuntu-latest
     steps:

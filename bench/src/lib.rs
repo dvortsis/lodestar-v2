@@ -6,4 +6,5 @@
 
 pub mod dataset;
 pub mod fixture;
+pub mod latency_baseline;
 pub mod synth;

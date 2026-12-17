@@ -6,7 +6,7 @@ gates on (architecture §3, §8, §17). Run each in release:
 | Bin | What it checks | CI job |
 |---|---|---|
 | `size-report` | Bytes per torrent against the §3 size budget | `size budget (§3)` |
-| `search-bench` | Search latency p95 per query class, count estimates | `search latency (§3)` |
+| `search-bench` | Search latency p95 per query class, count estimates; at 200k also each class against its CI baseline ([200k baseline](#the-200k-baseline)) | `search latency (§3)`, in `ci-ok` |
 | `relevance` | Ranking quality: NDCG@10, MRR, recall@50 | `relevance (§8)` |
 | `size-report --dataset` | Every §3 size figure at 10M, with a JSON report ([10M mode](#10m-mode)) | none yet (M8-PERF-3) |
 | `search-bench --dataset` | Every §3 latency row at 10M, steady-state RSS, new torrent → searchable under ingest, cold start, with a JSON report | none yet (M8-PERF-3) |
@@ -121,6 +121,43 @@ A row passes when `value <= budget`. `status` is one of `pass`, `fail`,
 be trusted);
 the last three carry a `reason`. With `--gate`, a `--dataset` run exits 1
 unless the verdict is `pass`. Row ids are stable; M8-PERF-3 gates on them.
+
+## The 200k baseline
+
+CI runs `search-bench` at 200k torrents, where every class runs 10 to 50
+times under its §3 threshold (those are set for 10M). So it also holds each
+class to `bench/search/baseline-200k.txt` (TEST-06, X-crfix-ci-tests):
+
+```sh
+cargo run --release -p lodestar-bench --bin search-bench -- --torrents 200000 --gate --baseline bench/search/baseline-200k.txt   # as CI runs it
+```
+
+- **The rule** (`bench/src/latency_baseline.rs`): a row fails when its p95
+  is more than **4×** its baseline **and** more than **1 ms** above it. The
+  ratio covers CI's shared runners: one class's p95 spread up to 2.46×
+  between the fastest and slowest of 8 runs on `main`. The floor keeps
+  sub-millisecond classes from failing on a few hundred microseconds of
+  noise. A 5× slowdown in keyword search (1.3 ms → 6.5 ms) fails.
+- **What's compared:** the first table's classes (`search.<class>.p95`),
+  the file-set classes, and the `/search` API's first pages
+  (`search.api.<class>.p95`). A baseline row the run didn't measure fails
+  too, so renaming or dropping a class needs a new baseline; a new class is
+  reported until it has one. `--only` and `--no-hot` skip that check.
+- **The figures are CI's,** not a laptop's: each row's median p95 over the
+  last 8 green `search latency (§3)` runs on `main`, read from their logs.
+  To refresh them (after a change that makes search faster or slower on
+  purpose, or a runner change), fetch those jobs' logs through the API and
+  run the script over them:
+
+  ```sh
+  gh api "repos/<owner>/<repo>/actions/workflows/ci.yml/runs?branch=main&per_page=40" --jq '.workflow_runs[].id'
+  gh api "repos/<owner>/<repo>/actions/runs/<run>/jobs?per_page=100" \
+    --jq '.jobs[] | select(.name == "search latency (§3)" and .conclusion == "success") | .id'
+  gh api "repos/<owner>/<repo>/actions/jobs/<job>/logs" > log-<job>.txt   # one per job, 8 in all
+  python3 -I bench/search/baseline-from-logs.py log-*.txt > bench/search/baseline-200k.txt
+  ```
+
+  Commit the new file with a decision record that says why it moved.
 
 ## Reporting overhead
 
