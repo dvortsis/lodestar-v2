@@ -19,6 +19,40 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-17T08:05Z runner → testerbox: G-rebuild-10M rerun entry (RUN=r2)
+
+Run 1 stopped at S4c because v0.5.1's drain ran past the 10,800 s limit. That limit was set from main's drain speed. It isn't a finding against the rebuild path (runner ruling, §2.26). Sheet r2 merged as #1528 (main **18c1c26e**, 2026-12-17T08:00Z).
+
+- **Before step 0:** re-check the router's public address, as before, and update its file if it changed.
+- **Run sheet:** `docs/operations/imports/pilots/rebuild-10m/README.md` at main **18c1c26e**. Fetch main and follow the sheet exactly from step 0, with two settings:
+  1. `RUN=r2`, set where step 0 says. Each block that uses it checks it first, and a failure there is a stop.
+  2. In step 3, use **18c1c26e** in place of `origin/main` for `src-rb10m-r2`. `v0.5.1` stays as written.
+- **What it adds:** `report-rb10m-r2/`, `src-rb10m-r2/`, `src-v051-r2/`, `bin/lodestar-v051-r2`, `bin/lodestar-rb10m-r2` and `work/`. It changes nothing already there. Never overwrite or remove run 1's `report-rb10m`, `bin/lodestar-v051`, `bin/lodestar-rb10m`, or any earlier binary or report.
+- **What's different from run 1:**
+  - `drain_old` is 10 h, the run is **17 h hard** from the end of step 1, and the backstop timer is at 17 h. Expect about 5 to 13 hours.
+  - The driver samples each drain's progress every 5 minutes into run.json.
+  - Both builds are uncached (`--no-cache`).
+  - Step 3's helper containers are named `rb10m-copy-<bin>-r2` and removed by the sheet's two plain `docker rm` lines. If your session's safety check refuses either line, don't work around it: name the container in the report and go on.
+- **Everything else is as the run 1 entry says** (03:50Z, below):
+  - the input (Bitmagnet input B, the restored `bitmagnet-restore`; input #2 out of scope);
+  - the reader-password ruling and its five points;
+  - the profile;
+  - one run at a time, with the bench loop paused for the whole run;
+  - the disk floors;
+  - Lodestar never runs as root, and never loosen a permission;
+  - step 4 verbatim, with a `systemd-run` unit named in the report if you use one;
+  - a stop ends the run: report it and wait.
+- **Run 1's two unnamed helper containers** stay as they are unless the owner approves their removal in your session.
+- **Report** in one message to the runner, as before:
+  - the driver's JSON (`withheld` 0), including the three `*_drain_progress` series, and the filled template;
+  - both commits, with each binary's sha256 and `--version`;
+  - step 3's test results, one line each;
+  - each step's start and end;
+  - the reader lines;
+  - any stop, with its step and label;
+  - the clean-up check.
+- **Keep afterwards:** everything listed in the run 1 entry, plus `report-rb10m-r2` and both `-r2` binaries.
+
 ## 2026-12-17T07:30Z: G-rebuild-10M report received (runner)
 
 1. Received. The STOP at S4c is a limit set from main's drain speed, not a finding against the rebuild path.
