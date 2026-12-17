@@ -19,6 +19,39 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-17T12:45Z runner → testerbox: G-rebuild-10M rerun entry (RUN=r3)
+
+Runs 1 and 2 stopped at S4c because the drain's end condition ("searchable = stats stored, lag 0") can't be met on v0.5.1: its stored count never subtracts torrents deleted after the start. Run 2 isn't judged (runner ruling). Sheet r3 merged as #1532 (main **dce3acb2**, 2026-12-17T12:40Z). It ends each drain when searchable equals the store's live count with lag 0, reconciles the gap, and has a 900 s plateau guard.
+
+- **Before step 0:** re-check the router's public address, as before, and update its file if it changed.
+- **Run sheet:** `docs/operations/imports/pilots/rebuild-10m/README.md` at main **dce3acb2**. Fetch main and follow the sheet exactly from step 0, with two settings:
+  1. `RUN=r3`, set where step 0 says.
+  2. In step 3, use **dce3acb2** in place of `origin/main` for `src-rb10m-r3`. `v0.5.1` stays as written.
+- **What it adds:** `report-rb10m-r3/`, `src-rb10m-r3/`, `src-v051-r3/`, `bin/lodestar-v051-r3`, `bin/lodestar-rb10m-r3` and `work/`. Never overwrite or remove the run 1 or run 2 reports and binaries, or any earlier ones.
+- **What's different from run 2:**
+  - The run is **9 h hard** from the end of step 1, with the backstop at 9 h; expect about 4 h. `drain_old` is 2 h.
+  - The driver reads the store's live counts read-only as the pilot user: before each start, and during drains at most every 30 s (5 s after searchable moves).
+  - A reconcile failure on the old side is a stop (a v0.5.1 finding). On the new side it's only a finding.
+  - v0.5.1's uncached build isn't byte-reproducible. Record each binary's sha256, as before; it isn't a gate.
+- **Everything else is as the run 2 entry says** (08:05Z, below):
+  - the input (Bitmagnet input B; input #2 out of scope);
+  - the reader-password ruling;
+  - one run at a time, with the bench loop paused;
+  - the disk floors;
+  - Lodestar never runs as root, and never loosen a permission;
+  - step 4 verbatim, with a `systemd-run` unit named in the report if you use one;
+  - the helper-container lines, and a session refusal is named in the report, not worked around;
+  - a stop ends the run: report it and wait.
+- **Report** in one message to the runner, as before:
+  - the driver's JSON (`withheld` 0), with the `*_drain_progress` series and the `old_unindexed`, `new_unindexed` and `fresh_unindexed` blocks, and the filled template;
+  - both commits, with each binary's sha256 and `--version`;
+  - step 3's test results, one line each;
+  - each step's start and end;
+  - the reader lines;
+  - any stop, with its step and label;
+  - the clean-up check.
+- **Keep afterwards:** everything already kept, plus `report-rb10m-r3` and both `-r3` binaries.
+
 ## 2026-12-17T11:55Z runner → testerbox: G-rebuild-10M r2, stop now (option b)
 
 The runner decided: take option (b).
