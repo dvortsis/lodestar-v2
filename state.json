@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-17T01:47:03Z",
+  "updated_at": "2026-12-17T03:38:41Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 34,
-  "last_heartbeat": "2026-12-17T00:38:53Z",
+  "last_heartbeat": "2026-12-17T03:38:41Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11932,14 +11932,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-17T03:17:00Z",
+    "updated": "2026-12-17T03:38:41Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-sec-S1-25",
         "role": "build",
         "agent": "claude",
-        "doing": "PR open; CI and review",
+        "doing": "review fixes",
         "since": "2026-12-14T10:10:21Z",
         "session": "session_01MMjhnAzs4qAbhCZKM7FRx9"
       },
@@ -11952,7 +11952,7 @@
         "slice": "X-sec-S6-18b",
         "role": "build",
         "agent": "claude",
-        "doing": "waiting on owner approval of one edit",
+        "doing": "PR open; CI and review",
         "since": "2026-12-16T13:07:23Z",
         "session": "session_01MMjhnC5VeoLi78QwVKAYwk"
       },
@@ -11961,7 +11961,7 @@
         "slice": "G-rebuild-10M",
         "role": "gate",
         "agent": "session_01MMjhn96JC216mCCej89xUz",
-        "doing": "step 0: run sheet outline",
+        "doing": "run sheet review fixes",
         "since": "2026-12-17T02:46:00Z"
       }
     ]
@@ -12097,7 +12097,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-12-17T00:38:53Z",
+  "heartbeat": "2026-12-17T03:38:41Z runner heartbeat: slots 1 X-sec-S1-25 (fix round), 2 idle, 3 X-sec-S6-18b (CI and review), 4 G-rebuild-10M (run sheet review)",
   "updated": "2026-12-11T01:29Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
