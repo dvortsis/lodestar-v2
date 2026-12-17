@@ -569,13 +569,15 @@ class DrainProgress(unittest.TestCase):
             self.launched = pilot.now()
             self.n, self.lock = 0, threading.Lock()
 
-        def get(self, path):
+        def req(self, path, timeout=60):
             assert path == "/api/v1/stats"
+            assert timeout == rb.PROGRESS_TIMEOUT == 10  # a hung server can't stretch a limit
             with self.lock:
                 self.n += 1
                 n = self.n
-            return {"stored_torrents": 1000, "searchable_torrents": min(1000, 100 * n),
-                    "index_lag_s": 5}
+            return io.BytesIO(json.dumps({"stored_torrents": 1000,
+                                          "searchable_torrents": min(1000, 100 * n),
+                                          "index_lag_s": 5}).encode())
 
     def test_samples_land_in_the_series_with_a_rate(self):
         ls, series = self.Stats(), []
@@ -614,7 +616,7 @@ class DrainProgress(unittest.TestCase):
         class Down:
             launched = pilot.now()
 
-            def get(self, path):
+            def req(self, path, timeout=60):
                 raise TimeoutError()
         saved, series, failed = pilot.drain, [], {}
         pilot.drain = lambda l, limit, sampler: (1.0, {}, {})
@@ -634,6 +636,40 @@ class DrainProgress(unittest.TestCase):
         finally:
             pilot.drain = saved
         self.assertGreaterEqual(len(series), 1)
+
+
+    def test_a_signal_during_the_last_sample_still_stops_the_run(self):
+        """SIGTERM arriving while the final stats request is in flight: the
+        handler's Stop must reach run(), not be counted as a failed sample."""
+        class Signals:
+            launched = pilot.now()
+
+            def __init__(self):
+                self.calls = 0
+
+            def req(self, path, timeout=60):
+                self.calls += 1
+                if self.calls > 1:  # the final sample, after the drain
+                    os.kill(os.getpid(), signal.SIGTERM)
+                return io.BytesIO(b'{"stored_torrents": 1, "searchable_torrents": 1, '
+                                  b'"index_lag_s": 0}')
+        ls, saved, series = Signals(), pilot.drain, []
+
+        def drain(l, limit, sampler):
+            deadline = time.monotonic() + 10  # the sampler's first, at the start
+            while not series and time.monotonic() < deadline:
+                time.sleep(0.005)
+            return 1.0, {}, {}
+        pilot.drain = drain
+        stops = rb.install_stops()
+        try:
+            with self.assertRaises(Stop) as e:
+                rb.drain_progress(ls, 1, None, series, {}, every=3600)
+        finally:
+            pilot.drain = saved
+            for sig, old in stops.items():
+                signal.signal(sig, old)
+        self.assertEqual(str(e.exception), "STOP: signal %d" % signal.SIGTERM)
 
 
 class Limits(unittest.TestCase):
