@@ -233,6 +233,18 @@ pub(crate) struct SegmentSets(Mutex<HashMap<SegmentId, Arc<Slot>>>);
 type Slot = Mutex<Option<Arc<BitSet>>>;
 
 impl SegmentSets {
+    /// Drops every set held; a later `get` computes again.
+    pub(crate) fn clear(&self) {
+        let old = std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner));
+        drop(old);
+    }
+
+    /// Segments with a set held (or being computed).
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).len()
+    }
+
     /// `reader`'s set, from `compute` the first time. Pieces of the same
     /// segment wait for the first; other segments don't.
     pub(crate) fn get(

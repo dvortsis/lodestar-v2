@@ -113,6 +113,8 @@ pub struct Explanation {
 /// The first `limit` hits of `lease` (at most [`EXPLAIN_MAX`]) and how
 /// each was scored. The page is exactly [`Lease::page`]'s.
 pub fn explain(lease: &Lease, limit: usize, cancel: &CancelToken) -> Result<Explanation> {
+    // Its file clauses' sets go with this pass (X-search-load-10m).
+    let _pass = lease.compiled().pass();
     let limit = limit.clamp(1, EXPLAIN_MAX);
     let (page, addrs) = lease.page_at(Start::Offset(0), limit, cancel)?;
     let sort = lease.sort();
