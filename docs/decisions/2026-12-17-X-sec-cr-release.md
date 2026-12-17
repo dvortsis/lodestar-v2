@@ -7,9 +7,9 @@ Fix for INFRA-01, INFRA-02, INFRA-03 and INFRA-04 (important). Surface: release 
   1. it is built from scratch and pushed by digest, with no tag;
   2. the pushed image list must hold exactly one `linux/amd64` and one `linux/arm64` image;
   3. the pushed amd64 image is pulled by digest and checked: it carries the build date, has no fixture backend, starts healthy, serves the UI, completes setup by token, imports a fixture, answers a search and stops with exit code 0;
-  4. the digest gets a build provenance attestation (`actions/attest-build-provenance`, pinned by commit SHA; runner), and only then are the tags added to that same digest (`docker buildx imagetools create`). Each tag must then resolve to that digest.
+  4. the digest gets a build provenance attestation (`actions/attest-build-provenance`, pinned by commit SHA; runner). Right after it, the moving tags are decided (below), and only then are the tags added to that same digest (`docker buildx imagetools create`). Each tag must then resolve to that digest.
 
-  A failed step leaves the digest untagged. `publish` keeps its environments (`release` for tags, `nightly` for the nightly) and its need on `package-gate` (runner).
+  The check step prints the container log (last 40 lines, setup token redacted) only when it fails. A failed step leaves the digest untagged. `publish` keeps its environments (`release` for tags, `nightly` for the nightly) and its need on `package-gate` (runner).
 - **Moving image tags (runner):**
   - `:latest` goes to a tag only when no published release without a pre-release part is higher.
   - `:MAJOR.MINOR` goes to a tag only when no published release in that line is higher.
@@ -21,7 +21,7 @@ Fix for INFRA-01, INFRA-02, INFRA-03 and INFRA-04 (important). Surface: release 
   - With no published release for a channel, any manifest passes (`update_manifest.py floor`).
 - **`runner_guard.py`:**
   - only release.yml's `publish` may hold `attestations: write`, and in release.yml only `publish` may hold `id-token: write`;
-  - `publish` must push by digest with no tags, then check both platforms, check the pushed amd64 image, attest and tag, in that order.
+  - `publish` must push by digest with no tags, then check both platforms, check the pushed amd64 image, attest, decide the moving tags and tag, in that order, each step reading its digest, amd64 digest or tag list from the step that produced it.
 - **Out of scope:** the image templates' `:latest` default (runner), the approval gates, the update client, or the manifest format.
 
 ## What runs where
@@ -33,4 +33,4 @@ Fix for INFRA-01, INFRA-02, INFRA-03 and INFRA-04 (important). Surface: release 
 - `.github/scripts/test_update_manifest.py`, class `ReleaseList`: the floor (newest listed, refused when missing, Stable ignores pre-releases, semver precedence, drafts and other tags ignored, a built manifest for either of two releases, a fix on an older line, no releases, Nightly, a malformed body or release list), and `image-tags` (highest, a fix on an older line, the versions the moving tags carry, a pre-release, drafts and other tags, malformed tags).
 - `.github/scripts/test_runner_guard.py`:
   - `Permissions.test_attestations_and_id_token_write_only_in_the_publish_job`;
-  - `Release.test_publish_tags_only_the_checked_and_attested_digest`: each of the platform check, image check, attestation and tagging steps moved out of order or removed fails; so do a build with tags or without push-by-digest, a step that can be skipped, and a digest taken from another step.
+  - `Release.test_publish_tags_only_the_checked_and_attested_digest`: each of the platform check, image check, attestation, moving-tag and tagging steps moved out of order or removed fails; so do moving tags decided ahead of the build, a build with tags or without push-by-digest, a step that can be skipped, and a digest, amd64 digest or tag list taken from another step.

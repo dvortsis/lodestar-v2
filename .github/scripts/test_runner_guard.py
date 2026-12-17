@@ -586,9 +586,11 @@ class Release(unittest.TestCase):
         tag, check, attest = steps("Tag the checked digest"), steps("Check the pushed amd64 image"), \
             steps("Attest the pushed digest")
         both = steps("Pushed image has both platforms")
-        for moved in (tag, check, attest, both):
+        lines = steps("Which moving tags this version takes")
+        for moved in (tag, check, attest, both, lines):
             with self.subTest(step=moved.splitlines()[0]):
                 # The same step moved to just after the build: out of order.
+                self.assertIn(moved, text)
                 cut = text.replace(moved, "", 1)
                 anchor = "      # Pushed by digest with no tag"
                 self.assertTrue(any("in that order" in p for p in self.problems(
@@ -611,6 +613,18 @@ class Release(unittest.TestCase):
         self.assertTrue(any("take the digest" in p for p in self.problems(swap(
             text, "          DIGEST: ${{ steps.build.outputs.digest }}\n          TAGS:",
             "          DIGEST: ${{ steps.other.outputs.digest }}\n          TAGS:"))))
+        # The tags come from the `tags` step, and the check takes the platform check's amd64 digest.
+        self.assertTrue(any("needs env TAGS" in p for p in self.problems(swap(
+            text, "          TAGS: ${{ steps.tags.outputs.tags }}\n", "          TAGS: ${{ steps.meta.outputs.tags }}\n"))))
+        self.assertTrue(any("needs env AMD64" in p for p in self.problems(swap(
+            text, "          AMD64: ${{ steps.platforms.outputs.amd64 }}\n", "          AMD64: ${{ inputs.x }}\n"))))
+        # The moving tags decided at the start of the job, ahead of the build: out of order.
+        tags_meta = whole[whole.index("      - name: Tags\n"):whole.index("      # The tags from `Tags`")]
+        moved = lines + tags_meta
+        self.assertIn(moved, text)
+        cut = text.replace(moved, "", 1)
+        anchor = "      # Pushed by digest with no tag"
+        self.assertTrue(any("in that order" in p for p in self.problems(cut.replace(anchor, moved + anchor, 1))))
 
     def test_publish_builds_without_a_cache(self):
         text = real("release.yml")

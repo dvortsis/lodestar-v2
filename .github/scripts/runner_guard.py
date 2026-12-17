@@ -509,7 +509,8 @@ def release_problems(wf):
 
 def publish_order_problems(publish):
     """The image is pushed by digest with no tag, and tagged only after the
-    pushed image's checks and its attestation."""
+    pushed image's checks and its attestation, with the moving tags decided
+    after the attestation."""
     name, out = RELEASE, []
     steps = steps_of(publish)
     def index(pred):
@@ -520,15 +521,19 @@ def publish_order_problems(publish):
                       and ".platform.architecture" in str(st.get("run", "")))
     check = index(lambda st: "flow.py search" in str(st.get("run", "")))
     attest = index(lambda st: str(st.get("uses", "")).startswith("actions/attest-build-provenance@"))
+    lines = index(lambda st: "image-tags" in str(st.get("run", "")))
+    tags = index(lambda st: str(st.get("uses", "")).startswith("docker/metadata-action@")
+                 and str(st.get("id", "")) == "tags")
     tag = index(lambda st: "imagetools create" in str(st.get("run", "")))
     if build is not None:
         w = steps[build].get("with") or {}
         if "tags" in w or w.get("push") is not None or "push-by-digest=true" not in str(w.get("outputs", "")):
             out.append(f"{name}: job {PUBLISH_JOB} pushes by digest only (outputs push-by-digest=true, no tags or push)")
-    order = [build, platforms, check, attest, tag]
+    order = [build, platforms, check, attest, lines, tags, tag]
     if None in order or order != sorted(order):
         out.append(f"{name}: job {PUBLISH_JOB} builds and pushes by digest (one build step), checks both "
-                   "platforms, checks the pushed amd64 image, attests the digest, then tags it, in that order")
+                   "platforms, checks the pushed amd64 image, attests the digest, decides the moving tags "
+                   "(image-tags, then the `tags` metadata step), then tags it, in that order")
         return out
     for i in order:
         if "if" in steps[i] or "continue-on-error" in steps[i]:
@@ -539,6 +544,13 @@ def publish_order_problems(publish):
     for i, where in ((platforms, "env"), (attest, "with"), (tag, "env")):
         if digest not in [str(v).strip() for v in (steps[i].get(where) or {}).values()]:
             out.append(f"{name}: job {PUBLISH_JOB}: step {i} must take the digest from {digest}")
+    wants = ((check, "AMD64", "${{ steps.platforms.outputs.amd64 }}"),
+             (tag, "TAGS", "${{ steps.tags.outputs.tags }}"))
+    for i, key, value in wants:
+        if str((steps[i].get("env") or {}).get(key, "")).strip() != value:
+            out.append(f"{name}: job {PUBLISH_JOB}: step {i} needs env {key}: {value}")
+    if str(steps[platforms].get("id", "")) != "platforms":
+        out.append(f"{name}: job {PUBLISH_JOB}: the platform check needs id: platforms")
     return out
 
 

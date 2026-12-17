@@ -388,41 +388,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # On a tag: `latest` goes to the highest published release without a
-      # pre-release part, and `MAJOR.MINOR` to the highest in its line
-      # (update_manifest.py image-tags). The versions the image's `latest`
-      # and `MAJOR.MINOR` tags carry count as published. The nightly takes
-      # `nightly` only.
-      - name: Which moving tags this version takes
-        id: lines
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
-            printf 'latest=false\nline=false\n' | tee -a "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          gh release list --repo "$REPO" --exclude-drafts --limit 1000 --json tagName,isDraft >"$RUNNER_TEMP/releases.json"
-          also=()
-          line=$(cut -d. -f1-2 <<<"${GITHUB_REF_NAME#v}")
-          for ref in "$IMAGE:latest" "$IMAGE:$line"; do
-            if ! config=$(docker buildx imagetools inspect "$ref" --format '{{json .Image}}' 2>"$RUNNER_TEMP/inspect.err"); then
-              grep -qi 'not found' "$RUNNER_TEMP/inspect.err" || { cat "$RUNNER_TEMP/inspect.err" >&2; exit 1; }
-              echo "$ref: not published yet"
-              continue
-            fi
-            versions=$(jq -r '(if has("config") then [.] else [.[]] end) | .[] | .config.Labels["org.opencontainers.image.version"] // empty' <<<"$config")
-            while IFS= read -r v; do
-              [ -n "$v" ] || continue
-              echo "$ref carries $v"
-              also+=(--also "$v")
-            done <<<"$versions"
-          done
-          python3 .github/scripts/update_manifest.py image-tags --releases "$RUNNER_TEMP/releases.json" "${also[@]}" -- "$GITHUB_REF_NAME" |
-            tee -a "$GITHUB_OUTPUT"
-
+      # The build's labels and version; the tags themselves come from `Tags`.
       - name: Tags and labels
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
@@ -431,8 +397,6 @@ jobs:
           flavor: latest=false
           tags: |
             type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}},enable=${{ steps.lines.outputs.line == 'true' }}
-            type=raw,value=latest,enable=${{ steps.lines.outputs.latest == 'true' }}
             type=raw,value=nightly,enable=${{ !startsWith(github.ref, 'refs/tags/') }}
 
       # Pushed by digest with no tag: the tags are added below, to this same
@@ -484,7 +448,8 @@ jobs:
           set -euo pipefail
           redact() { sed -E 's/(setup token )[0-9A-Fa-f]{4}(-[0-9A-Fa-f]{4}){3}/\1XXXX-XXXX-XXXX-XXXX/'; }
           state=$(mktemp -d); data=$(mktemp -d); fixture=$(mktemp -d)
-          trap 'docker logs lodestar-published 2>&1 | redact || true; rm -rf "$state" "$fixture"' EXIT
+          # On failure, the container log's last 40 lines, setup token redacted.
+          trap 'rc=$?; if [ "$rc" != 0 ]; then docker logs lodestar-published 2>&1 | tail -n 40 | redact || true; fi; rm -rf "$state" "$fixture"' EXIT
           docker pull "$IMAGE@$AMD64"
           docker tag "$IMAGE@$AMD64" lodestar:published
 
@@ -551,11 +516,59 @@ jobs:
           push-to-registry: true
           create-storage-record: false
 
-      # The tags from `Tags and labels`, all on the digest checked above.
+      # Decided right after the attestation, from the releases and image tags
+      # at that moment. On a tag: `latest` goes to the highest published
+      # release without a pre-release part, and `MAJOR.MINOR` to the highest
+      # in its line (update_manifest.py image-tags). The versions the image's
+      # `latest` and `MAJOR.MINOR` tags carry count as published. The nightly
+      # takes `nightly` only.
+      - name: Which moving tags this version takes
+        id: lines
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+            printf 'latest=false\nline=false\n' | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh release list --repo "$REPO" --exclude-drafts --limit 1000 --json tagName,isDraft >"$RUNNER_TEMP/releases.json"
+          also=()
+          line=$(cut -d. -f1-2 <<<"${GITHUB_REF_NAME#v}")
+          for ref in "$IMAGE:latest" "$IMAGE:$line"; do
+            if ! config=$(docker buildx imagetools inspect "$ref" --format '{{json .Image}}' 2>"$RUNNER_TEMP/inspect.err"); then
+              grep -qF "$ref: not found" "$RUNNER_TEMP/inspect.err" || { cat "$RUNNER_TEMP/inspect.err" >&2; exit 1; }
+              echo "$ref: not published yet"
+              continue
+            fi
+            versions=$(jq -r '(if has("config") then [.] else [.[]] end) | .[] | .config.Labels["org.opencontainers.image.version"] // empty' <<<"$config")
+            while IFS= read -r v; do
+              [ -n "$v" ] || continue
+              echo "$ref carries $v"
+              also+=("--also=$v")
+            done <<<"$versions"
+          done
+          python3 .github/scripts/update_manifest.py image-tags --releases "$RUNNER_TEMP/releases.json" "${also[@]}" -- "$GITHUB_REF_NAME" |
+            tee -a "$GITHUB_OUTPUT"
+
+      - name: Tags
+        id: tags
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: latest=false
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ steps.lines.outputs.line == 'true' }}
+            type=raw,value=latest,enable=${{ steps.lines.outputs.latest == 'true' }}
+            type=raw,value=nightly,enable=${{ !startsWith(github.ref, 'refs/tags/') }}
+
+      # The tags from `Tags`, all on the digest checked above.
       - name: Tag the checked digest
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
-          TAGS: ${{ steps.meta.outputs.tags }}
+          TAGS: ${{ steps.tags.outputs.tags }}
         run: |
           set -euo pipefail
           args=()
