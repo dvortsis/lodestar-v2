@@ -595,15 +595,35 @@ class DrainProgress(unittest.TestCase):
         saved = pilot.drain
 
         def drain(l, limit, sampler):
+            deadline = time.monotonic() + 10  # the sampler's first, at the start
+            while not series and time.monotonic() < deadline:
+                time.sleep(0.005)
             raise Stop("STOP: the index didn't drain within 1 s")
         pilot.drain = drain
+        failed = {}
         try:
             with self.assertRaises(Stop):
-                rb.drain_progress(ls, 1, None, series, every=3600)
+                rb.drain_progress(ls, 1, None, series, failed, every=3600)
         finally:
             pilot.drain = saved
         self.assertEqual(len(series), 2)  # the first, at the start, and the last, at the stop
         self.assertEqual(series[-1]["searchable"], 200)
+        self.assertEqual(failed, {"samples_failed": 0})
+
+    def test_failed_samples_are_counted(self):
+        class Down:
+            launched = pilot.now()
+
+            def get(self, path):
+                raise TimeoutError()
+        saved, series, failed = pilot.drain, [], {}
+        pilot.drain = lambda l, limit, sampler: (1.0, {}, {})
+        try:
+            rb.drain_progress(Down(), 1, None, series, failed, every=3600)
+        finally:
+            pilot.drain = saved
+        self.assertEqual(series, [])
+        self.assertGreaterEqual(failed["samples_failed"], 1)
 
     def test_a_drain_that_ends_returns_its_result(self):
         ls, series = self.Stats(), []

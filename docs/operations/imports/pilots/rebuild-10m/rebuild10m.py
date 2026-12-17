@@ -63,7 +63,7 @@ import smoke  # noqa: E402
 from pilot import Stop, now  # noqa: E402
 
 # Seconds each step may take (README "Time limits"). --until caps them all
-# by what's left of the whole run's 10 h.
+# by what's left of the whole run's 17 h.
 LIMITS = {
     "run": 9 * 3600 + 1800 + 25200,  # 16.5 h: 17 h less 30 min (runner, after the first run)
     "cli": 2700,
@@ -460,9 +460,10 @@ class Progress(Every):
         self.series.append(row)
 
 
-def drain_progress(ls, limit, sampler, series, every=PROGRESS_EVERY):
+def drain_progress(ls, limit, sampler, series, failed=None, every=PROGRESS_EVERY):
     """pilot.drain, with its progress sampled into `series` meanwhile, and
-    once more at the end (a stop included)."""
+    once more at the end (a stop included). `failed`, a dict in the
+    report, gets the count of samples that couldn't be taken."""
     p = Progress(ls, series, ls.launched, every)
     p.start()
     try:
@@ -472,7 +473,9 @@ def drain_progress(ls, limit, sampler, series, every=PROGRESS_EVERY):
         try:
             p.sample()
         except (Exception, SystemExit):
-            pass
+            p.errors += 1
+        if failed is not None:
+            failed["samples_failed"] = p.errors
 
 
 class Monitor:
@@ -953,11 +956,14 @@ def main(argv=None):
     sampler = pilot10m.SplitSampler(lo)
     lim = pilot.LIMITS["drain_old"]
     R["old_drain_progress"] = []  # in the report from now on, a stop's too
-    searchable, stats, _ = drain_progress(lo, lim, sampler, R["old_drain_progress"])
+    R["old_drain_progress_errors"] = {}
+    searchable, stats, _ = drain_progress(lo, lim, sampler, R["old_drain_progress"],
+                                          R["old_drain_progress_errors"])
     R["old_drain"] = {"server_start_s": round(st, 3), "searchable_s": round(searchable, 3),
                       "stored": stats["stored_torrents"], "searchable": stats["searchable_torrents"],
                       "rss": sampler.stop(),
-                      "per_s": round(stats["searchable_torrents"] / searchable, 1),
+                      # from the first status after /healthz: the start left out
+                      "per_s": round(stats["searchable_torrents"] / max(0.001, searchable - st), 1),
                       "end_to_end_per_s": round(counts["read"] / (dt + searchable), 1)}
     lo.stop()
     parts = lo.as_user("parts", old)

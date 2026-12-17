@@ -121,7 +121,7 @@ Everything below runs in a root shell (`sudo -i`) at testerbox's console. Nothin
    BASE=<the 10M run's folder>
    REPO=<the repository clone>
    RUN=<the run label in the runner's entry, e.g. r2>
-   R="${BASE:?}/report-rb10m-$RUN"
+   R="${BASE:?}/report-rb10m-${RUN:?}"
    mkdir -m 0755 "$R"                                             # new: an existing folder is a stop
    test ! -e "$BASE/work" && echo "no work folder"                # no work folder
    test ! -e "$BASE/bin/lodestar-v051-$RUN" && test ! -e "$BASE/bin/lodestar-rb10m-$RUN" && echo "no binaries"
@@ -227,7 +227,7 @@ echo "exit $?"                                                     # exit 0
 
 ```sh
 git -C "$REPO" fetch origin main tag v0.5.1
-git -C "$REPO" worktree add --detach "$BASE/src-rb10m-$RUN" origin/main
+git -C "$REPO" worktree add --detach "$BASE/src-rb10m-${RUN:?}" origin/main
 git -C "$REPO" worktree add --detach "$BASE/src-v051-$RUN" v0.5.1
 SHA=$(git -C "$BASE/src-rb10m-$RUN" rev-parse HEAD); echo "$SHA" > "$R/sha"
 OLD=$(git -C "$BASE/src-v051-$RUN" rev-parse HEAD); echo "$OLD" > "$R/old-sha"
@@ -259,7 +259,7 @@ cd ../1m && python3 -I -m unittest discover -s . 2>&1 | tail -3
 - **Expected:** `old: v0.5.1`, both builds done, both hashes recorded, the versions printed, and the three test runs ending `OK`. CI doesn't run these tests, so this is where they run before the driver does.
 - **Main reads `lodestar 0.5.0`, lower than v0.5.1's `0.5.1`.** That's expected: each release branch sets its own version, and main's workspace still says 0.5.0 (build-plan's code facts). Nothing on this path treats it as a downgrade:
   - the supervisor compares its own version only with a self-installed update's records (`bin/active`, `bin/pending`, `bin/halted.json`), which an offline v0.5.1 never writes (`crates/lodestar/src/update/supervisor.rs`, `plan()` and `honour_halt()`);
-  - the store and the index go by their own numbers (migration 12 → 21, `v5-t1` → `v8-t2`), and the store records no app version.
+  - the store and the index go by their own numbers (migration 12 → 21, `v5-t1` → `v8-t2`). The store does record the importing version, in `sources.version` (0.5.1, then 0.5.0 after the catch-up import), but nothing compares it with the running one.
 
   The rehearsal ran the same pair and main's code ran: it migrated the store and rebuilt the index.
 - **`old: DIFFERENT` is a stop.** The pin is the runner's (step 0): the run never switches to another commit on its own.
@@ -270,7 +270,7 @@ cd ../1m && python3 -I -m unittest discover -s . 2>&1 | tail -3
 **One command; it prints only JSON on stdout.** Run it in the foreground, or as a `systemd-run` unit with no runtime limit, the sheet's command verbatim, as R3b and R3c did. Nothing may stop it on a timer of its own.
 
 ```sh
-cd "$BASE/src-rb10m-$RUN/docs/operations/imports/pilots/rebuild-10m"
+cd "$BASE/src-rb10m-${RUN:?}/docs/operations/imports/pilots/rebuild-10m"
 SOCK=$(docker volume inspect -f '{{.Mountpoint}}' bitmagnet-socket)
 date -u +%FT%TZ > "$R/run-start"
 install -m 600 /dev/null "$R/run.err"                     # root's only: a traceback may name a path
@@ -314,7 +314,7 @@ The defaults are `--limit 10000000`, `--catchup 100000`, `--rule-at 0.10`, `--si
   - no `stopped` key, and `withheld` 0;
   - `reader` `{"rotated": true, "restored": true}`;
   - `old_import.read` between 10,000,000 and 10,000,499 (v0.5.1's batches), and `old_drain.stored` equal to `old_drain.searchable`;
-  - `old_drain_progress`: a sample every 5 minutes through the drain, its last at the end;
+  - `old_drain_progress`: a sample every 5 minutes through the drain, its last at the end, and `old_drain_progress_errors.samples_failed` 0;
   - `old_parts.index` naming `v5-t1` only;
   - `rebuild_start.index` naming `v5-t1` and the new version's `.building` folder (`v8-t2.building` at this sheet's commit), and `index_after_swap.index` the new version;
   - `legs`: two entries, neither `missed`, each with `done_at_restart` of at least 90 % of `done_before` for SIGINT and more than 0 for SIGKILL (a rebuild that restarted from 0 is a finding);
@@ -372,7 +372,7 @@ find /tmp /var/tmp /dev/shm -xdev -user lodestar-pilot -delete   # same file sys
 rm -rf "${BASE:?}/work"                              # every data folder, backup, copy, log and catch-up file
 find /root -maxdepth 1 -name 'rebuild10m-*' -type d -exec rm -rf {} +   # the bound socket's folder (unmounted with the namespace)
 rm -f "${R:?}/run.err"
-git -C "$REPO" worktree remove --force "${BASE:?}/src-rb10m-$RUN"
+git -C "$REPO" worktree remove --force "${BASE:?}/src-rb10m-${RUN:?}"
 git -C "$REPO" worktree remove --force "${BASE:?}/src-v051-$RUN"
 docker ps --filter name=bitmagnet-restore --format '{{.Status}}'   # still Up …
 ```
@@ -430,7 +430,7 @@ Driver tests (rebuild / 10M / 1M):    <n> OK / <n> OK / <n> OK
 Run:                                  exit <n>; withheld <n>; stopped: <none|the stopped line>
   reader password rotated / restored: yes / yes|no
   old import read / new / write:      <n> / <n> / <s>
-  old drain to v5 / rate / end to end: <s> / <n>/s / <n>/s (measured, not a line)
+  old drain to v5 / rate after start / end to end: <s> / <n>/s / <n>/s (measured, not a line)
   old drain progress, last sample:    <s>: stored <n>, searchable <n>, lag <s>
   migrate (launch → /healthz):        <s>
   rebuild wall / stopped / active:    <s> / <s> / <s>; <n> docs/s active
@@ -536,5 +536,5 @@ The sandbox's numbers aren't reported, because its disk, data and binaries aren'
 ## Files
 
 - **`rebuild10m.py`:** the driver. It imports `../10m/pilot10m.py` (and through it `../1m/pilot.py`, `../1m/overlap.py` and `../smoke/smoke.py`) and `../10m/diag10m.py`, and reuses their safety and measuring parts unchanged: the preflight, the setpriv runner and its reads, the drain, the RSS split and its sampler, the names sample, the query mix, the per-phase CPU figures, the scrub and the clean-up. It sets this run's limits and floors on those modules. It adds the reader's rotation, the tree copy, the status monitor, the duty-cycled load and probe, the disk sampling, the two interrupted legs with the catch-up, the rule change, and the comparison. Its `--as-user` reads run through this file.
-- **`test_rebuild10m.py`:** its tests (42): the SCRAM verifier's derivation, the source URL, the reader's rotation against a fake psql (only a verifier sent, no password on any command line, statement logging off, `reader-role.sql` re-run and both logins checked, a standing password that fails stopping with nothing changed, a failed restore reported and retried, and `run()` restoring on a stop, on SIGTERM and on SIGHUP), a refused rule change recorded and the run going on, the RSS peak over sessions, the admin command, v0.5.1's summary line, the tree copy (links refused), the parts by index folder (other names counted, never named), the status monitor (phases, replay, unavailable groups, the swap, and a restart dropping the stopped server's progress), v0.5.1's stop message without the URL, the load's figures (windows, every failure counted, the duty cycle), the swap's gaps, the comparison (queries stopped early left out), the logged high-water, the disk sampler, its floor and its failed samples kept after a stop, the comparison's deadline, each drain's progress series (a rate per sample, and a last sample on a stop), the arguments and the limits. Run them from this folder with `python3 -I -m unittest discover -s .` (the 10M and 1M drivers' the same way from theirs). CI doesn't run them.
+- **`test_rebuild10m.py`:** its tests (43): the SCRAM verifier's derivation, the source URL, the reader's rotation against a fake psql (only a verifier sent, no password on any command line, statement logging off, `reader-role.sql` re-run and both logins checked, a standing password that fails stopping with nothing changed, a failed restore reported and retried, and `run()` restoring on a stop, on SIGTERM and on SIGHUP), a refused rule change recorded and the run going on, the RSS peak over sessions, the admin command, v0.5.1's summary line, the tree copy (links refused), the parts by index folder (other names counted, never named), the status monitor (phases, replay, unavailable groups, the swap, and a restart dropping the stopped server's progress), v0.5.1's stop message without the URL, the load's figures (windows, every failure counted, the duty cycle), the swap's gaps, the comparison (queries stopped early left out), the logged high-water, the disk sampler, its floor and its failed samples kept after a stop, the comparison's deadline, each drain's progress series (a rate per sample, a last sample on a stop, and failed samples counted), the arguments and the limits. Run them from this folder with `python3 -I -m unittest discover -s .` (the 10M and 1M drivers' the same way from theirs). CI doesn't run them.
 - **`results/`:** added by the second PR.
