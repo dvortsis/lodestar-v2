@@ -2865,49 +2865,50 @@ fn hybrid_info(name: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-/// A hybrid's record is taken only while its other hash is neither stored
-/// nor leased or waiting for a lease: one whose other hash another worker
-/// holds is refused, and its lease ends; one whose other hash is free is
-/// stored.
+/// A remote worker's record that carries a second swarm hash (a hybrid,
+/// found by its v1 key) is never stored: the key's lease goes to the
+/// built-in worker, neither swarm hash is stored or leased elsewhere, and
+/// a record with one swarm hash beside it is stored.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_record_whose_other_hash_is_in_flight_is_refused() {
+async fn a_remote_record_with_a_second_swarm_hash_is_re_leased_locally() {
     let rig = Rig::new(&[], 0).await;
     let remote = rig.remote();
-    let held = prepared(&rig.worker_store, &hybrid_info("Sintel.2010.mkv"));
-    let free = prepared(
-        &rig.worker_store,
-        &hybrid_info("Cosmos.Laundromat.2015.mkv"),
-    );
-    let v2 = held.info_hash_v2.unwrap().truncated();
-    assert_ne!(v2, held.info_hash);
-    let token = rig.lease(W, held.info_hash, 1);
-    let other = WorkerId(8);
-    rig.lease(other, v2, 1);
-    let free_token = rig.lease(W, free.info_hash, 1);
+    let hybrid = prepared(&rig.worker_store, &hybrid_info("Sintel.2010.mkv"));
+    let single = prepared(&rig.worker_store, &info("Caminandes.2013.mkv", GIB));
+    let v2 = hybrid.info_hash_v2.unwrap().truncated();
+    assert_ne!(v2, hybrid.info_hash);
+    let token = rig.lease(W, hybrid.info_hash, 1);
+    let single_token = rig.lease(W, single.info_hash, 1);
     assert!(rig.sink.results(
         W,
         payload(
             60,
             vec![
-                record(held.clone(), token),
-                record(free.clone(), free_token)
+                record(hybrid.clone(), token),
+                record(single.clone(), single_token)
             ]
         )
     ));
-    rig.wait_stored(&free.info_hash).await;
+    rig.wait_stored(&single.info_hash).await;
     rig.wait_records(2).await;
-    assert_eq!(stat(&remote, |s| &s.refused), 1);
-    assert!(rig.stored(&held.info_hash).is_none());
+    assert_eq!(stat(&remote, |s| &s.handed_local), 1);
+    assert_eq!(stat(&remote, |s| &s.committed), 1);
+    assert_eq!(remote.stats.worker(W).not_primary, 1);
     let authority = rig.authority();
-    assert!(!authority.in_flight(&held.info_hash), "its lease ended");
-    assert_eq!(authority.get(&v2).unwrap().holder, other);
+    assert_eq!(
+        authority.get(&hybrid.info_hash).unwrap().holder,
+        WorkerId::LOCAL
+    );
+    assert!(rig.stored(&hybrid.info_hash).is_none());
+    assert!(rig.stored(&v2).is_none());
+    assert!(!authority.in_flight(&v2));
     rig.pipeline.shutdown().await.unwrap();
 }
 
 /// A remote worker's record whose key isn't the hash it would be stored
-/// under is never stored: the key's lease goes to the built-in worker,
-/// its cohort kept and no loss counted, and no remote worker is granted
-/// the key while the built-in worker holds it.
+/// under (a hybrid found by its v2 key) is never stored: the key's lease
+/// goes to the built-in worker, its cohort kept and no loss counted, and
+/// no remote worker is granted the key while the built-in worker holds it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_non_primary_key_from_a_remote_worker_is_re_leased_locally() {
     let rig = Rig::new(&[], 0).await;

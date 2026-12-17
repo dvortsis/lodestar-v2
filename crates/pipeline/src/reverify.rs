@@ -485,6 +485,9 @@ impl Offers {
         files: &[FileInfo],
         private_source: bool,
     ) {
+        // Checked whatever the sampler says. The remote intake hands such
+        // results to the built-in worker and offers none of them; any other
+        // caller's are checked.
         let not_primary = key != torrent.info_hash;
         if !not_primary && !self.sampler.picks(&key) {
             return;
@@ -841,7 +844,7 @@ impl Checks {
         // never start half-way.
         let mut stop = self.stop.clone();
         let mut fetched = None;
-        for by in lookups(&claim, &stored) {
+        for by in lookups(&claim) {
             let raw = tokio::select! {
                 biased;
                 () = stopped(&mut stop) => return Outcome::Other,
@@ -910,7 +913,7 @@ impl Checks {
 /// turn: the key the worker was leased, which a public source reported
 /// (§18.7). The dict that comes back must hash to every one of the row's
 /// stored hashes ([`judge`]).
-fn lookups(claim: &Claim, _stored: &StoredHashes) -> Vec<InfoHash> {
+fn lookups(claim: &Claim) -> Vec<InfoHash> {
     vec![claim.key]
 }
 

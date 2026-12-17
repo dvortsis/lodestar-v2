@@ -182,6 +182,15 @@ fn prepared_batches(
         let Ok(info) = Info::parse(&t.info) else {
             continue;
         };
+        // A record with a second swarm hash goes to the built-in worker;
+        // this measures remote commits.
+        if info.v1.is_some()
+            && info
+                .v2
+                .is_some_and(|v2| v2.truncated() != info.primary_hash())
+        {
+            continue;
+        }
         let w = WorkerId(1 + (n % u64::from(WORKERS)) as u32);
         let key = info.primary_hash();
         let claim = Claim {

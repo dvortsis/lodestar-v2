@@ -25,11 +25,11 @@
 //!
 //! A record refused for its content ends its lease as `Invalid`, once.
 //!
-//! **Keys stored under another hash.** A record whose key isn't the hash
-//! it would be stored under (a hybrid found by its v2 key) is never
-//! stored: its lease goes to the built-in worker, which fetches the key
-//! itself and stores the torrent under the hashes of the dict it fetched
-//! ([`LeaseAuthority::hand_to_local`]).
+//! **Second swarm hashes.** A record that carries a swarm hash other than
+//! its key (a hybrid, found by either of its hashes) is never stored: its
+//! lease goes to the built-in worker, which fetches the key itself and
+//! stores the torrent under the hashes of the dict it fetched
+//! ([`LeaseAuthority::hand_swarm_to_local`]).
 //!
 //! **Late results (plan Q7).** A record under a token from an earlier
 //! epoch (a coordinator restart since) is committed only when its key is
@@ -49,8 +49,8 @@
 //! them a worker at a time, in turn. A worker past its share is answered
 //! "send it again later", and gets no new lease until its share has room;
 //! the sink never blocks the session. A worker that sends more than
-//! [`INVALID_RATE`] invalid batches (undecodable, or more than half their
-//! records refused for what it sent, [`Taken::refused`]) within
+//! [`INVALID_RATE`] invalid batches (undecodable, or more than half the
+//! records judged refused for what it sent, [`Taken::mostly_refused`]) within
 //! [`INVALID_WINDOW`] has one batch's share and no new lease for
 //! [`SLOWED_FOR`].
 //!
@@ -233,8 +233,8 @@ pub struct RemoteStats {
     /// records refused), and the times a worker was slowed for them.
     pub invalid_batches: AtomicU64,
     pub slowed: AtomicU64,
-    /// Records whose key isn't the hash they'd be stored under (a hybrid
-    /// found by its v2 key): never stored. Of this run's, those whose key
+    /// Records that carry a swarm hash other than their key (a hybrid):
+    /// never stored. Of this run's, those whose key
     /// went to the built-in worker; that it refused (ended as blocked);
     /// that waited for a re-grant (its pool was full); and that the
     /// authority ended (handed back once already, or past the allowance).
@@ -274,7 +274,7 @@ pub struct WorkerIntake {
     /// New leases it asked for while its share was full or it was slowed
     /// (per key; also in `held_back`).
     pub held_back: u64,
-    /// Its records whose key isn't the hash they'd be stored under.
+    /// Its records that carry a swarm hash other than their key.
     pub not_primary: u64,
 }
 
@@ -516,19 +516,45 @@ impl std::fmt::Debug for SinkParts {
 pub struct Taken {
     /// For the writer.
     pub results: Vec<Results>,
-    /// Records in the batch, and those refused for what the worker sent:
-    /// in clear, or for a malformed blob, counts or dictionary. A record
-    /// that didn't open (a wire key rotated out), or whose other hash is
-    /// stored or in flight, isn't counted here.
+    /// Records in the batch.
     pub records: usize,
+    /// Of those, the records judged for what the worker sent: those in
+    /// clear, and those the intake rebuilt or refused for their content.
+    /// A stale, purged or unopened record (a wire key rotated out), or one
+    /// handed to the built-in worker, isn't judged.
+    pub judged: usize,
+    /// Of the judged, those refused for what the worker sent: in clear, or
+    /// for a malformed blob, counts or dictionary.
     pub refused: usize,
 }
 
 impl Taken {
-    /// More than half its records were refused.
+    /// Some records were judged, and more than half of them refused.
     pub fn mostly_refused(&self) -> bool {
-        self.refused * 2 > self.records
+        self.judged > 0 && self.refused * 2 > self.judged
     }
+}
+
+/// [`Taken::judged`] and [`Taken::refused`], as a batch is taken.
+#[derive(Debug, Default)]
+struct Tally {
+    judged: std::cell::Cell<usize>,
+    malformed: std::cell::Cell<usize>,
+}
+
+impl Tally {
+    /// One record judged: rebuilt, or refused for `why`.
+    fn judged(&self, outcome: Result<(), Refusal>) {
+        self.judged.set(self.judged.get() + 1);
+        if outcome.is_err_and(Refusal::is_malformed) {
+            self.malformed.set(self.malformed.get() + 1);
+        }
+    }
+}
+
+/// Whether `rec` carries a swarm hash other than its key.
+fn second_hash(rec: &ResultRecord) -> bool {
+    rec.torrent.swarm_hashes().any(|h| h != rec.key)
 }
 
 /// Why a record was refused for its content.
@@ -538,7 +564,6 @@ pub enum Refusal {
     Blob,
     Counts,
     OtherHashStored,
-    OtherHashInFlight,
 }
 
 impl Refusal {
@@ -891,9 +916,7 @@ impl RemoteIntake {
         // worker id, or an inside that isn't the clear header's record)
         // is refused alone and counted, never logged. Either ends its
         // lease once, as any refused record does, if the sender holds it.
-        // Records refused for what the worker sent (in clear, or for their
-        // content), for the invalid-batch rate.
-        let refused_records = std::cell::Cell::new(0usize);
+        let tally = Tally::default();
         let refuse = |key: &InfoHash, token: Token, count: &AtomicU64| {
             bump(count);
             if epoch_of(token) == self.epoch {
@@ -902,7 +925,7 @@ impl RemoteIntake {
             }
         };
         for rec in &clear.records {
-            refused_records.set(refused_records.get() + 1);
+            tally.judged(Err(Refusal::Blob));
             refuse(&rec.key, rec.token, &self.stats.clear);
         }
         drop(clear);
@@ -941,8 +964,16 @@ impl RemoteIntake {
                 continue;
             }
             if late {
-                if let Some(r) = self.late(worker, rec, fetched_at, purge, parts, &mut budget, now)
-                {
+                if let Some(r) = self.late(
+                    worker,
+                    rec,
+                    fetched_at,
+                    purge,
+                    parts,
+                    &mut budget,
+                    &tally,
+                    now,
+                ) {
                     out.results.push(r);
                 }
                 continue;
@@ -962,24 +993,23 @@ impl RemoteIntake {
                     .report(worker, &rec.key, rec.token, Some(Loss::Invalid as u8));
                 continue;
             }
-            // A record whose key isn't the hash it would be stored under (a
-            // hybrid found by its v2 key): the built-in worker fetches the
-            // key itself, and the record isn't stored.
-            if rec.key != rec.torrent.info_hash {
+            // A record that carries a swarm hash other than its key (a
+            // hybrid, found by either of its hashes): the built-in worker
+            // fetches the key itself, and the record isn't stored.
+            if second_hash(&rec) {
                 self.hand_local(worker, rec.key, rec.token, now);
                 continue;
             }
             let (key, token) = (rec.key, rec.token);
-            match self.rebuild(worker, rec, &lease, fetched_at, parts, &mut budget, now) {
+            let rebuilt = self.rebuild(worker, rec, &lease, fetched_at, parts, &mut budget, now);
+            tally.judged(rebuilt.as_ref().map(|_| ()).map_err(|why| *why));
+            match rebuilt {
                 Ok(r) => {
                     bump(&self.stats.committed);
                     out.results.push(r);
                 }
-                Err(why) => {
+                Err(_) => {
                     bump(&self.stats.refused);
-                    if why.is_malformed() {
-                        refused_records.set(refused_records.get() + 1);
-                    }
                     // Ends once: the lease is the sender's, under `token`.
                     self.authority
                         .report(worker, &key, token, Some(Loss::Invalid as u8));
@@ -987,7 +1017,8 @@ impl RemoteIntake {
             }
         }
         out.records = usize::try_from(n).unwrap_or(usize::MAX);
-        out.refused = refused_records.get();
+        out.judged = tally.judged.get();
+        out.refused = tally.malformed.get();
         self.offer(worker, &out.results, now);
         // Counted once each has its outcome, so a reader of the counters
         // sees every record's outcome with its count.
@@ -1026,16 +1057,19 @@ impl RemoteIntake {
         }
     }
 
-    /// A record from `worker` whose key isn't the hash it would be stored
-    /// under: its lease goes to the built-in worker, which fetches the key
-    /// itself ([`LeaseAuthority::hand_to_local`]: its cohort kept, no loss
+    /// A record from `worker` that carries a swarm hash other than its key:
+    /// its lease goes to the built-in worker, which fetches the key itself
+    /// ([`LeaseAuthority::hand_swarm_to_local`]: its cohort kept, no loss
     /// counted, and no remote worker is granted the key while the built-in
-    /// worker holds it). A key handed back once already, or past the worker's
-    /// hand-back allowance, ends as the authority ends it.
+    /// worker holds it). A key handed back once already, or past the
+    /// worker's allowance for these, ends as evicted.
     fn hand_local(&self, worker: WorkerId, key: InfoHash, token: Token, now: i64) {
         bump(&self.stats.not_primary);
         self.stats.add(worker, |c| c.not_primary += 1);
-        match self.authority.hand_to_local(worker, &key, token, now) {
+        let handed =
+            self.authority
+                .hand_swarm_to_local(worker, &key, token, now, Loss::Evicted as u8);
+        match handed {
             HandBack::Handed(local, lease) => match self.take_handed(key, local, lease) {
                 LocalIntake::Fetching => bump(&self.stats.handed_local),
                 // Ended as blocked by the built-in worker's refusal.
@@ -1062,13 +1096,15 @@ impl RemoteIntake {
         purge: Option<i64>,
         parts: &SinkParts,
         budget: &mut Budget,
+        tally: &Tally,
         now: i64,
     ) -> Option<Results> {
         let key = rec.key;
-        // No lease to hand to the built-in worker: a record whose key isn't
-        // the hash it would be stored under waits for rediscovery.
-        if key != rec.torrent.info_hash {
+        // No lease to hand to the built-in worker: a record that carries a
+        // swarm hash other than its key waits for rediscovery.
+        if second_hash(&rec) {
             bump(&self.stats.not_primary);
+            self.stats.add(worker, |c| c.not_primary += 1);
             bump(&self.stats.stale);
             return None;
         }
@@ -1108,7 +1144,9 @@ impl RemoteIntake {
             bump(&self.stats.stale);
             return None;
         }
-        let Ok(mut r) = self.rebuild(worker, rec, &lease, fetched_at, parts, budget, now) else {
+        let rebuilt = self.rebuild(worker, rec, &lease, fetched_at, parts, budget, now);
+        tally.judged(rebuilt.as_ref().map(|_| ()).map_err(|why| *why));
+        let Ok(mut r) = rebuilt else {
             bump(&self.stats.refused);
             return None;
         };
@@ -1233,12 +1271,9 @@ impl RemoteIntake {
         // `PRIVATE` is the worker's word: every privacy gate treats the row
         // as private until WK-13 re-verifies it (fail closed).
         torrent.flags |= flags::REMOTE_UNVERIFIED;
-        // A hybrid's other hash is the worker's word: a record whose other
-        // hash is stored, or leased or waiting for a lease, is refused.
+        // A hybrid's other hash is the worker's word: a record that would
+        // merge into another stored torrent through it is refused.
         let other: Vec<InfoHash> = torrent.swarm_hashes().filter(|h| *h != rec.key).collect();
-        if other.iter().any(|h| self.authority.in_flight(h)) {
-            return Err(Refusal::OtherHashInFlight);
-        }
         if !other.is_empty() && parts.stored.stored(&other).iter().any(|s| *s) {
             return Err(Refusal::OtherHashStored);
         }
@@ -1547,7 +1582,7 @@ async fn feed(intake: Arc<RemoteIntake>, parts: Arc<SinkParts>, inbox: Arc<Inbox
         })
         .await;
         let invalid = match &taken {
-            Ok(Some(t)) => t.records > 0 && t.mostly_refused(),
+            Ok(Some(t)) => t.mostly_refused(),
             Ok(None) => true,
             Err(_) => false,
         };
@@ -1844,6 +1879,27 @@ mod tests {
         // Taken a worker at a time, in turn.
         let first: Vec<u32> = (0..3).map(|_| s.pop().unwrap().0.0).collect();
         assert_eq!(first, vec![0, 1, 2]);
+    }
+
+    /// A batch is mostly refused by the records judged for what the worker
+    /// sent: records that were never judged (stale, unopened, handed on)
+    /// neither dilute it nor count.
+    #[test]
+    fn a_batch_is_mostly_refused_by_its_judged_records() {
+        let taken = |records, judged, refused| Taken {
+            results: Vec::new(),
+            records,
+            judged,
+            refused,
+        };
+        assert!(taken(100, 2, 2).mostly_refused());
+        assert!(!taken(100, 2, 1).mostly_refused());
+        assert!(!taken(100, 0, 0).mostly_refused());
+        let tally = Tally::default();
+        tally.judged(Err(Refusal::Blob));
+        tally.judged(Err(Refusal::OtherHashStored));
+        tally.judged(Ok(()));
+        assert_eq!((tally.judged.get(), tally.malformed.get()), (3, 1));
     }
 
     #[test]
