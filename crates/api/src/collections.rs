@@ -4,7 +4,14 @@
 //! [`crate::discover::withheld`] (via [`crate::user_items::shown_row`] and
 //! [`crate::user_items::visible`]). Every count returned counts visible
 //! entries only, so a collection's `items` never reveals an Adult
-//! torrent that is hidden.
+//! torrent that is hidden. The store counts and pages shown entries in
+//! SQL with the same rule (`Store::collections_shown`; a test holds the
+//! two equal), so a list or page costs one query, not a lookup per entry.
+//!
+//! **Caps** (APIFEAT-05): the store keeps at most 1,000 collections,
+//! 10,000 entries in one and 100,000 across all of them
+//! (`Store::MAX_COLLECTIONS` and its neighbours): a create or add past one
+//! is a `409` and changes nothing.
 
 use std::collections::HashSet;
 
@@ -12,6 +19,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use lodestar_classify::ContentType;
 use lodestar_store::{Collection, Error as StoreError, Store};
 use utoipa::OpenApi;
 
@@ -35,7 +43,7 @@ pub(crate) struct ApiDoc;
 
 const MAX_LIMIT: usize = 200;
 const DEFAULT_LIMIT: usize = 50;
-/// Entries read from the store at a time while skipping withheld ones.
+/// Entries read from the store at a time.
 const BATCH: usize = 200;
 /// Hashes in one add, remove or reorder.
 const MAX_HASHES: usize = 500;
@@ -77,40 +85,43 @@ fn all_entries(store: &Store, id: i64) -> ApiResult<Vec<lodestar_store::Collecti
     }
 }
 
-/// How many of a collection's entries are shown: the only count the API
-/// returns.
-fn visible_count(store: &Store, id: i64, hidden: bool, adult: bool) -> ApiResult<u64> {
-    let mut n = 0;
-    for item in all_entries(store, id)? {
-        if shown_row(store, item.torrent_id, hidden, adult)?.is_some() {
-            n += 1;
-        }
-    }
-    Ok(n)
+/// The content type the store leaves out of shown entries: Adult's,
+/// unless shown.
+fn hidden_type(adult: bool) -> Option<u8> {
+    (!adult).then(|| ContentType::Adult.code())
 }
 
-fn summary(
-    store: &Store,
-    c: Collection,
-    hidden: bool,
-    adult: bool,
-) -> ApiResult<CollectionSummary> {
-    Ok(CollectionSummary {
+/// A collection whose `items` counts its shown entries (the only count
+/// the API returns), as the store's `*_shown` reads give it.
+fn summary(c: Collection) -> CollectionSummary {
+    CollectionSummary {
         created_at: c.created_at,
         id: c.id,
-        items: visible_count(store, c.id, hidden, adult)?,
+        items: c.items,
         name: c.name,
         note: c.note,
         updated_at: c.updated_at,
-    })
+    }
 }
 
 fn summary_of(store: &Store, id: i64, hidden: bool, adult: bool) -> ApiResult<CollectionSummary> {
-    let c = store
-        .collection(id)
+    store
+        .collection_shown(id, hidden, hidden_type(adult))
         .map_err(internal)?
-        .ok_or_else(collection_not_found)?;
-    summary(store, c, hidden, adult)
+        .map(summary)
+        .ok_or_else(collection_not_found)
+}
+
+/// The ids of a collection's shown entries.
+fn shown_ids(store: &Store, id: i64, hidden: bool, adult: bool) -> ApiResult<HashSet<i64>> {
+    // Every one: a store written before the caps may hold more than
+    // `Store::MAX_COLLECTION_ENTRIES` in one collection.
+    Ok(store
+        .collection_shown_items(id, 0, usize::MAX, hidden, hidden_type(adult))
+        .map_err(internal)?
+        .into_iter()
+        .map(|i| i.torrent_id)
+        .collect())
 }
 
 /// 1–500 hashes, each parsed; the error names `hashes`.
@@ -137,10 +148,29 @@ fn parse_all(list: &HashList) -> ApiResult<Vec<lodestar_metainfo::InfoHash>> {
         .collect()
 }
 
+fn too_many_collections() -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        "too_many_collections",
+        "You have the most collections Lodestar keeps (1,000); delete one first.",
+    )
+}
+
+fn collection_full() -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        "collection_full",
+        "A collection holds at most 10,000 torrents, and all collections 100,000 together; remove some first.",
+    )
+    .field("hashes")
+}
+
 fn store_error(e: StoreError, field: &'static str) -> ApiError {
     match e {
         StoreError::NotFound("collection") => collection_not_found(),
         StoreError::NotFound(_) => not_found().field("hashes"),
+        StoreError::Full("collections") => too_many_collections(),
+        StoreError::Full(_) => collection_full(),
         e => invalid(e, field),
     }
 }
@@ -166,13 +196,10 @@ pub(crate) async fn list(
     let hidden = p.hidden.unwrap_or(false);
     tokio::task::spawn_blocking(move || {
         let store = s.reader.lock().expect("reader lock");
-        store
-            .collections()
-            .map_err(internal)?
-            .into_iter()
-            .map(|c| summary(&store, c, hidden, adult))
-            .collect::<ApiResult<Vec<_>>>()
-            .map(Json)
+        let all = store
+            .collections_shown(hidden, hidden_type(adult))
+            .map_err(internal)?;
+        Ok(Json(all.into_iter().map(summary).collect()))
     })
     .await
     .map_err(internal)?
@@ -187,6 +214,7 @@ pub(crate) async fn list(
     request_body = CollectionCreate,
     responses(
         (status = 201, body = CollectionSummary),
+        (status = 409, body = ErrorEnvelope, description = "`too_many_collections`: there are 1,000 collections already."),
         (status = 422, body = ErrorEnvelope, description = "`invalid_value`: the name or note isn't allowed."),
     )
 )]
@@ -203,7 +231,10 @@ pub(crate) async fn create(
         let mut store = writer.lock().expect("user data lock");
         let id = store
             .create_collection(&name, note.as_deref(), unix_now())
-            .map_err(|e| invalid(e, "name"))?;
+            .map_err(|e| match e {
+                StoreError::Full(_) => too_many_collections(),
+                e => invalid(e, "name"),
+            })?;
         let c = summary_of(&store, id, false, false)?;
         Ok((StatusCode::CREATED, Json(c)))
     })
@@ -237,31 +268,37 @@ pub(crate) async fn get_one(
     tokio::task::spawn_blocking(move || {
         let store = s.reader.lock().expect("reader lock");
         let c = store
-            .collection(id)
+            .collection_shown(id, hidden, hidden_type(adult))
             .map_err(internal)?
             .ok_or_else(collection_not_found)?;
+        let items = c.items;
         // Positions are the page's own: the 1-based place among the
         // entries shown, so neither a position nor `next_after` reveals
-        // how many were left out.
+        // how many were left out. The store pages by that place.
         let skip = usize::try_from(p.after.unwrap_or(0).max(0)).unwrap_or(usize::MAX);
-        let mut entries = Vec::new();
-        let mut items = 0u64;
-        for item in all_entries(&store, id)? {
+        let page = store
+            .collection_shown_items(id, skip, limit, hidden, hidden_type(adult))
+            .map_err(internal)?;
+        let mut entries = Vec::with_capacity(page.len());
+        for item in page {
+            // The SQL rule and this one are the same (a test holds them
+            // so). A row that changed between the two reads is skipped,
+            // and the places after it on this page follow the new state,
+            // as the next page's skip does.
             let Some((row, e)) = shown_row(&store, item.torrent_id, hidden, adult)? else {
                 continue;
             };
-            items += 1;
-            let ordinal = items as usize;
-            if ordinal > skip && entries.len() < limit {
-                entries.push(CollectionEntry {
-                    added_at: item.added_at,
-                    position: ordinal as i64,
-                    torrent: hit_row(&store, s.hot.as_deref(), &row, e)?,
-                });
-            }
+            let ordinal = skip.saturating_add(entries.len()).saturating_add(1);
+            entries.push(CollectionEntry {
+                added_at: item.added_at,
+                position: i64::try_from(ordinal).unwrap_or(i64::MAX),
+                torrent: hit_row(&store, s.hot.as_deref(), &row, e)?,
+            });
         }
-        let next_after = (items as usize > skip + entries.len() && !entries.is_empty())
-            .then(|| (skip + entries.len()) as i64);
+        let shown = skip.saturating_add(entries.len());
+        let next_after = (usize::try_from(items).unwrap_or(usize::MAX) > shown
+            && !entries.is_empty())
+        .then(|| i64::try_from(shown).unwrap_or(i64::MAX));
         Ok(Json(CollectionPage {
             created_at: c.created_at,
             entries,
@@ -378,6 +415,7 @@ pub(crate) async fn remove(
     responses(
         (status = 200, body = CollectionSummary),
         (status = 404, body = ErrorEnvelope, description = "`collection_not_found`, or `torrent_not_found` with `field: \"hashes\"`."),
+        (status = 409, body = ErrorEnvelope, description = "`collection_full` (`field: \"hashes\"`): adding them would put more than 10,000 torrents in this collection, or more than 100,000 in all collections together. Nothing is added."),
         (status = 422, body = ErrorEnvelope, description = "`invalid_value`: not 1–500 hashes."),
     )
 )]
@@ -504,16 +542,8 @@ pub(crate) async fn reorder(
             .into_iter()
             .map(|i| i.torrent_id)
             .collect();
-        let mut required = HashSet::new();
-        let mut allowed = HashSet::new();
-        for &t in &current {
-            if shown_row(&store, t, false, adult)?.is_some() {
-                required.insert(t);
-            }
-            if shown_row(&store, t, true, adult)?.is_some() {
-                allowed.insert(t);
-            }
-        }
+        let required = shown_ids(&store, id, false, adult)?;
+        let allowed = shown_ids(&store, id, true, adult)?;
         let stale = || {
             ApiError::new(
                 StatusCode::CONFLICT,
@@ -582,8 +612,119 @@ mod tests {
         assert_eq!(e.body()["error"]["field"], "hashes");
     }
 
+    /// The store's SQL rule for shown entries against the API's per-row
+    /// one ([`shown_row`]), over every mix of what either reads: filter
+    /// hidden, waiting to be judged, classified Adult or another type,
+    /// classified at all, and private.
     #[test]
-    fn store_errors_map_to_the_404s() {
+    fn the_store_shows_exactly_the_rows_shown_row_does() {
+        use lodestar_bencode::{OwnedValue, to_vec};
+        use lodestar_store::{Enriched, NewTorrent, StoreConfig, flags};
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let src = store.register_source("dht", "1", 0).unwrap();
+        let raws: Vec<Vec<u8>> = (0..32u8)
+            .map(|i| {
+                let d = |e: Vec<(&str, OwnedValue)>| {
+                    OwnedValue::Dict(
+                        e.into_iter()
+                            .map(|(k, v)| (k.as_bytes().to_vec(), v))
+                            .collect(),
+                    )
+                };
+                to_vec(&d(vec![
+                    ("length", OwnedValue::Int(1 << 20)),
+                    ("name", OwnedValue::Bytes(format!("t{i}").into_bytes())),
+                    ("piece length", OwnedValue::Int(1 << 16)),
+                    ("pieces", OwnedValue::Bytes(vec![i; 20])),
+                ]))
+            })
+            .collect();
+        let infos: Vec<_> = raws
+            .iter()
+            .map(|r| lodestar_metainfo::Info::parse(r).unwrap())
+            .collect();
+        let bits = |b: usize| {
+            let mut f = 0;
+            if b & 1 != 0 {
+                f |= flags::HIDDEN;
+            }
+            if b & 2 != 0 {
+                f |= flags::UNSERVED;
+            }
+            if b & 16 != 0 {
+                f |= flags::PRIVATE;
+            }
+            f
+        };
+        let batch: Vec<NewTorrent<'_>> = infos
+            .iter()
+            .enumerate()
+            .map(|(b, info)| NewTorrent {
+                info,
+                raw_info: None,
+                discovered_at: 1,
+                metadata_at: 1,
+                extra_flags: bits(b),
+                source: src,
+            })
+            .collect();
+        let ids: Vec<i64> = store
+            .insert(&batch)
+            .unwrap()
+            .into_iter()
+            .map(|i| i.id())
+            .collect();
+        // Bit 8: classified (a parsed row); bit 4: as Adult, else as a
+        // film.
+        let enriched: Vec<(i64, Enriched)> = ids
+            .iter()
+            .enumerate()
+            .filter(|(b, _)| b & 8 != 0)
+            .map(|(b, &id)| {
+                let ty = if b & 4 != 0 {
+                    ContentType::Adult
+                } else {
+                    ContentType::Movie
+                };
+                (
+                    id,
+                    Enriched {
+                        version: 1,
+                        content_type: ty.code(),
+                        junk_score: 0,
+                        comp: Vec::new(),
+                        data: Vec::new(),
+                    },
+                )
+            })
+            .collect();
+        store.set_enrichments(&enriched).unwrap();
+        let id = store.create_collection("all", None, 0).unwrap();
+        let order: Vec<i64> = ids.iter().rev().copied().collect();
+        store.add_to_collection(id, &order, 0).unwrap();
+        for hidden in [false, true] {
+            for adult in [false, true] {
+                let want: Vec<i64> = order
+                    .iter()
+                    .copied()
+                    .filter(|&t| shown_row(&store, t, hidden, adult).unwrap().is_some())
+                    .collect();
+                assert!(!want.is_empty() && want.len() < order.len());
+                let got: Vec<i64> = store
+                    .collection_shown_items(id, 0, 100, hidden, hidden_type(adult))
+                    .unwrap()
+                    .iter()
+                    .map(|i| i.torrent_id)
+                    .collect();
+                assert_eq!(got, want, "hidden {hidden}, adult {adult}");
+                let summary = summary_of(&store, id, hidden, adult).unwrap();
+                assert_eq!(summary.items, want.len() as u64);
+            }
+        }
+    }
+
+    #[test]
+    fn store_errors_map_to_their_answers() {
         assert_eq!(
             store_error(StoreError::NotFound("collection"), "name").code(),
             "collection_not_found"
@@ -591,5 +732,17 @@ mod tests {
         let e = store_error(StoreError::NotFound("torrent"), "name");
         assert_eq!(e.code(), "torrent_not_found");
         assert_eq!(e.body()["error"]["field"], "hashes");
+        assert_eq!(
+            store_error(StoreError::Full("collections"), "name").code(),
+            "too_many_collections"
+        );
+        for cap in ["collection entries", "entries in all collections"] {
+            let e = store_error(StoreError::Full(cap), "name");
+            assert_eq!(
+                (e.status(), e.code()),
+                (StatusCode::CONFLICT, "collection_full")
+            );
+            assert_eq!(e.body()["error"]["field"], "hashes");
+        }
     }
 }
