@@ -781,17 +781,17 @@ jobs:
           path: web/build
 
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-      # rust-toolchain.toml's exact version (INFRA-08), not the action's stable:
-      # cargo in the checkout follows the file, so the target goes on that toolchain.
-      - name: pinned toolchain and target
+        with:
+          toolchain: "1.100.1"
+          targets: ${{ matrix.target }}
+      # Release binaries are built by rust-toolchain.toml's exact version
+      # (INFRA-08). tr: a Windows checkout has CRLF line endings.
+      - name: rustc is the pinned version
         shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
         run: |
-          rustup toolchain install
-          rustup target add "$TARGET"
-          want=$(sed -n 's/^channel = "\([0-9.]*\)"$/\1/p' rust-toolchain.toml)
-          got=$(rustc -V)
+          want=$(tr -d '\r' < rust-toolchain.toml | sed -n 's/^channel = "\([0-9][0-9.]*\)"$/\1/p')
+          [ -n "$want" ] || { echo "::error::rust-toolchain.toml names no exact channel"; exit 1; }
+          got=$(rustc -V | tr -d '\r')
           echo "$got"
           case "$got" in "rustc $want "*) ;; *) echo "::error::release builds use rust-toolchain.toml's $want, but rustc is: $got"; exit 1 ;; esac
 
@@ -942,17 +942,17 @@ jobs:
           path: web/build
 
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-      # rust-toolchain.toml's exact version (INFRA-08), not the action's stable:
-      # cargo in the checkout follows the file, so the target goes on that toolchain.
-      - name: pinned toolchain and target
+        with:
+          toolchain: "1.100.1"
+          targets: x86_64-pc-windows-msvc
+      # Release binaries are built by rust-toolchain.toml's exact version
+      # (INFRA-08). tr: a Windows checkout has CRLF line endings.
+      - name: rustc is the pinned version
         shell: bash
-        env:
-          TARGET: x86_64-pc-windows-msvc
         run: |
-          rustup toolchain install
-          rustup target add "$TARGET"
-          want=$(sed -n 's/^channel = "\([0-9.]*\)"$/\1/p' rust-toolchain.toml)
-          got=$(rustc -V)
+          want=$(tr -d '\r' < rust-toolchain.toml | sed -n 's/^channel = "\([0-9][0-9.]*\)"$/\1/p')
+          [ -n "$want" ] || { echo "::error::rust-toolchain.toml names no exact channel"; exit 1; }
+          got=$(rustc -V | tr -d '\r')
           echo "$got"
           case "$got" in "rustc $want "*) ;; *) echo "::error::release builds use rust-toolchain.toml's $want, but rustc is: $got"; exit 1 ;; esac
 

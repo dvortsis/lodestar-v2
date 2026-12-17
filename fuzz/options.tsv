@@ -20,7 +20,7 @@ claims	32768	10	512	2560
 client_list	65536	10	512	2560
 cluster_assign	4096	10	512	2560
 cluster_filter_snapshot	65536	10	128	2560
-cluster_frame	16384	10	8	2560
+cluster_frame	65600	10	8	2560
 cluster_have	73728	10	512	2560
 cluster_results	525312	10	64	2560
 companion_archive	65536	10	512	2560

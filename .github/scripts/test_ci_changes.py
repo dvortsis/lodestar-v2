@@ -768,6 +768,26 @@ class FuzzJob(unittest.TestCase):
             self.assertIn("::error::", stdout)
             self.assertEqual(calls, [])
 
+    def test_check_refuses_a_seed_that_is_only_a_selector_byte(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work / "fuzz/fuzz_targets").mkdir(parents=True)
+            (work / "fuzz/fuzz_targets/alpha.rs").write_text("")
+            (work / "fuzz/options.tsv").write_text("alpha\t4096\t10\t512\t2560\n")
+            seeds = work / "fuzz/seeds/alpha"
+            seeds.mkdir(parents=True)
+            (seeds / "empty").write_bytes(b"")
+            (seeds / "whole").write_bytes(b"\x02d4:infoe")
+
+            def check():
+                return subprocess.run(["bash", str(self.SCRIPT), "--check"], cwd=work, capture_output=True, text=True)
+
+            self.assertEqual(check().returncode, 0)
+            (seeds / "only-prefix").write_bytes(b"\x02")
+            r = check()
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("fuzz/seeds/alpha/only-prefix is one byte", r.stdout)
+
     def test_the_repos_options_cover_every_target(self):
         r = subprocess.run(["bash", str(self.SCRIPT), "--check"], cwd=ci_changes.ROOT, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

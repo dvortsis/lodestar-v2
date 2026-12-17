@@ -30,8 +30,9 @@ ARG TARGETARCH
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # The image's toolchain is rust-toolchain.toml's exact version (INFRA-08): the
 # tag above and RUSTUP_TOOLCHAIN must equal its `channel`, which CI's `changes`
-# job checks, so the image and the release packages build with one compiler. The release
-# profile keeps line tables (Cargo.toml); the image drops them (~100 MB).
+# job checks, so the image and the release packages build with one compiler.
+# The release profile keeps line tables (Cargo.toml); the image drops them
+# (~100 MB).
 # Built without the `fixture` feature (`serve --fixture` test data), like every
 # release artifact.
 ENV RUSTUP_TOOLCHAIN=1.100.1 \

@@ -81,13 +81,14 @@ jobs:
       # checks them (X-workflow-tests-filter).
       - run: python3 .github/scripts/test_workflow_concurrency.py
       # One compiler for CI, the release packages and the image (INFRA-08):
-      # rust-toolchain.toml names an exact version, and the Dockerfile's build
-      # image tag and RUSTUP_TOOLCHAIN name the same one. Stdlib and instant.
+      # rust-toolchain.toml names an exact version; the Dockerfile's build
+      # image tag and RUSTUP_TOOLCHAIN, and every stable toolchain step in the
+      # workflows, name the same one. Stdlib and instant.
       - name: toolchain pin agrees
         shell: bash
         run: |
           python3 -I - <<'EOF'
-          import re, sys
+          import glob, re, sys
           toml = open("rust-toolchain.toml", encoding="utf-8").read()
           docker = open("packaging/docker/Dockerfile", encoding="utf-8").read()
           channel = re.findall(r'(?m)^channel\s*=\s*"([^"]*)"\s*$', toml)
@@ -102,11 +103,20 @@ jobs:
                   bad.append(f"Dockerfile: the rust build image must be rust:{want}-bookworm@sha256:<digest>, found {tags}")
               if env != [want]:
                   bad.append(f"Dockerfile: RUSTUP_TOOLCHAIN must be {want}, found {env}")
+              # Each stable toolchain step installs the pinned version itself,
+              # so no job installs stable and then the file's version too.
+              for wf in sorted(glob.glob(".github/workflows/*.y*ml")):
+                  lines = open(wf, encoding="utf-8").read().split("\n")
+                  for i, line in enumerate(lines):
+                      if re.search(r"uses: dtolnay/rust-toolchain@\S+ # stable\s*$", line):
+                          block = lines[i + 1:i + 4]
+                          if f'    toolchain: "{want}"' not in "\n".join(block) or "with:" not in "\n".join(block[:1]):
+                              bad.append(f"{wf}:{i + 1}: dtolnay/rust-toolchain needs `with: toolchain: \"{want}\"`")
           for b in bad:
               print(f"::error::{b}")
           if bad:
               sys.exit(1)
-          print(f"rust-toolchain.toml, the Dockerfile's image and RUSTUP_TOOLCHAIN all name {channel[0]}")
+          print(f"rust-toolchain.toml, the Dockerfile's image and RUSTUP_TOOLCHAIN, and every stable toolchain step, name {channel[0]}")
           EOF
       # main's history was rewritten on 2026-10-30 (docs/owner-decisions.md
       # §2.25). A head that still contains the old root or the old main tip
@@ -156,6 +166,7 @@ jobs:
           python3 -I .github/scripts/unsafe_policy.py --record "$RUNNER_TEMP/unsafe-policy-start"
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
+          toolchain: "1.100.1"
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo fmt --all --check
@@ -190,6 +201,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # The committed document must be what the DTOs generate: run
       # `cargo run -p lodestar --bin openapi` and commit the result.
@@ -245,6 +258,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
+          toolchain: "1.100.1"
           components: clippy
       # The shards share one cache per OS (rust-cache keys on the job, not the
       # matrix); `lib` builds every library's dependencies, so it saves.
@@ -429,6 +443,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # Each step has its own $GITHUB_STEP_SUMMARY, so the report goes to a
       # file the next step can read.
@@ -449,9 +465,13 @@ jobs:
     needs: changes
     if: needs.changes.outputs.bench == 'true'
     runs-on: ubuntu-latest
+    # Required by ci-ok: a hang fails in half an hour, not six (runs take 5–8 min).
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # A regression gate at 200k; the 10M measurement is in §16. The §3
       # thresholds are set for 10M, so each class is also held to its p95 in
@@ -469,6 +489,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo run --release -p lodestar-bench --example reporting-overhead -- --gate
 
@@ -485,6 +507,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo test --locked --release -p lodestar-api --test insights -- --include-ignored --nocapture --test-threads=1 a_year_of_rollups
 
@@ -496,6 +520,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # NDCG@10 on the judgment set against bench/relevance/baseline.txt
       # (tolerance 0.001), plus no hidden or negated torrent in any result.
@@ -511,6 +537,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # The owner's budget: under 50 µs per torrent at 10,000 rules, in
       # release, scaled to the reference runner by a calibration workload
@@ -525,6 +553,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # An event that's off costs at most 5 ns, and 8 threads on adjacent
       # events at most twice that; prints (c), (d) and the default_on
@@ -541,6 +571,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # One-document commits must not grow the live heap: tantivy's mmap
       # caches are pruned after each commit. dhat's testing mode, alone in
@@ -568,6 +600,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # The test profile (opt-level 1): one cold build, no release build.
       - run: cargo test -p lodestar-search --test windows_gc_stress -- --test-threads=1 --nocapture
@@ -618,15 +652,9 @@ jobs:
           git status --short -- crates/update/keys
 
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-      # rust-toolchain.toml's exact version (INFRA-08), not the action's stable:
-      # cargo in the checkout follows the file, so the target goes on that toolchain.
-      - name: pinned toolchain and target
-        shell: bash
-        env:
-          TARGET: x86_64-pc-windows-msvc
-        run: |
-          rustup toolchain install
-          rustup target add "$TARGET"
+        with:
+          toolchain: "1.100.1"
+          targets: x86_64-pc-windows-msvc
 
       # Its own key ("test-keys"): no other job restores it. Saved on main only.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -730,6 +758,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo test -p lodestar-sources-importers --no-fail-fast
 
@@ -745,7 +775,7 @@ jobs:
     # The scheduled nightly skips it: fuzz-nightly.yml runs every target for
     # ten minutes then (TEST-04).
     if: needs.changes.outputs.fuzz != '[]' && github.event_name != 'schedule'
-    # A shard of 10 targets takes about 15 minutes. Each target has a 10 s
+    # A shard of 10 targets takes about 18 minutes. Each target has a 10 s
     # per-input timeout (fuzz/options.tsv), so 60 leaves room for slow
     # inputs, while a target hung for good fails its shard instead of
     # holding ci-ok for six hours.
@@ -879,6 +909,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo install cargo-deny --version 0.20.2 --locked
       - run: cargo deny --locked check advisories
@@ -1010,6 +1042,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: python3 .github/scripts/test_update_manifest.py
       # The pinned upstream minisign release, checked against its sha256: the
@@ -1094,6 +1128,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo test -p lodestar-sources-plugins --test safety
 
