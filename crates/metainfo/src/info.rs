@@ -412,6 +412,11 @@ impl Info {
                 limit: limits.max_name_bytes,
             });
         }
+        if let Some(twin) = name_utf8
+            && twin_differs(&[name_raw], &[twin])
+        {
+            return Err(invalid("name.utf-8", "differs from a UTF-8 name"));
+        }
 
         let (mut drafts, single_file) = match version {
             MetaVersion::V2 => (parse_file_tree(dict, limits, &mut warnings)?, false),
@@ -498,6 +503,12 @@ impl Info {
         let name = match name_utf8 {
             Some(n) => Text {
                 raw: n.to_vec(),
+                encoding: TextEncoding::UTF8,
+            },
+            // A name that is valid UTF-8 reads as UTF-8, whatever the
+            // other text is in.
+            None if utf8_reading(detected, name_raw).is_some() => Text {
+                raw: name_raw.to_vec(),
                 encoding: TextEncoding::UTF8,
             },
             None => Text {
@@ -631,13 +642,13 @@ type OwnedPath = Vec<Vec<u8>>;
 /// Picks each file's path and the one encoding every stored path and
 /// symlink target is in.
 ///
-/// A file with a valid `path.utf-8` uses it. Other paths, and all symlink
-/// targets (BEP 47 has no UTF-8 variant), keep their legacy bytes, judged to
-/// be in `detected`. When both kinds are present and the legacy bytes aren't
-/// UTF-8, the UTF-8 paths are re-encoded into `detected` so the legacy raw
-/// bytes survive. Only if one of them can't be written losslessly in
-/// `detected` is the legacy text decoded to UTF-8 instead, because the right
-/// file name matters more than the legacy bytes.
+/// A file with a valid `path.utf-8` uses it. Other path and target
+/// segments (BEP 47 has no UTF-8 variant for targets) read as UTF-8 where
+/// they are valid UTF-8, and are otherwise judged to be in `detected`.
+/// When `detected` isn't UTF-8, the UTF-8 text is re-encoded into it so
+/// the legacy raw bytes survive. Only if some of it can't be written
+/// losslessly in `detected` is the legacy text decoded to UTF-8 instead,
+/// because the right file name matters more than the legacy bytes.
 type Resolved = (TextEncoding, Vec<(OwnedPath, Option<OwnedPath>)>);
 
 fn resolve_paths(
@@ -649,23 +660,97 @@ fn resolve_paths(
     let legacy = drafts
         .iter()
         .any(|d| d.path_utf8.is_none() || d.symlink_target.is_some());
-    let labelled = || drafts.iter().filter_map(|d| d.path_utf8.as_ref()).flatten();
-    let reencode = |s: &[u8]| {
-        std::str::from_utf8(s)
-            .ok()
-            .and_then(|t| detected.encode_exact(t))
-    };
-    Ok(if !legacy || detected == TextEncoding::UTF8 {
-        (TextEncoding::UTF8, map_paths(drafts, raw, raw, limits)?)
-    } else if labelled().next().is_none() {
-        (detected, map_paths(drafts, raw, raw, limits)?)
-    } else if labelled().all(|s| reencode(s).is_some()) {
-        let reencoded = |s: &[u8]| reencode(s).unwrap_or_else(|| s.to_vec());
-        (detected, map_paths(drafts, reencoded, raw, limits)?)
+    if !legacy || detected == TextEncoding::UTF8 {
+        return Ok((TextEncoding::UTF8, map_paths(drafts, raw, raw, limits)?));
+    }
+    // Every segment that reads as UTF-8: the `path.utf-8` ones, and the
+    // legacy path and target segments that are valid UTF-8.
+    let mut texts = drafts.iter().flat_map(|d| {
+        let legacy_path = d.path_utf8.is_none().then_some(&d.path);
+        d.path_utf8
+            .iter()
+            .chain(legacy_path)
+            .chain(&d.symlink_target)
+            .flatten()
+            .filter_map(|s| utf8_reading(detected, s))
+    });
+    let reencode = |t: &str| detected.encode_exact(t);
+    Ok(if texts.all(|t| reencode(t).is_some()) {
+        let to_detected = |s: &[u8]| {
+            utf8_reading(detected, s)
+                .and_then(reencode)
+                .unwrap_or_else(|| s.to_vec())
+        };
+        (
+            detected,
+            map_paths(drafts, to_detected, to_detected, limits)?,
+        )
     } else {
-        let decode = |s: &[u8]| detected.decode(s).into_owned().into_bytes();
-        (TextEncoding::UTF8, map_paths(drafts, raw, decode, limits)?)
+        let to_utf8 = |s: &[u8]| match utf8_reading(detected, s) {
+            Some(_) => s.to_vec(),
+            None => detected.decode(s).into_owned().into_bytes(),
+        };
+        (TextEncoding::UTF8, map_paths(drafts, raw, to_utf8, limits)?)
     })
+}
+
+/// The UTF-8 text of `raw` where it is valid UTF-8 and reads otherwise
+/// in `detected`; `None` where the two readings agree or `raw` isn't
+/// UTF-8.
+fn utf8_reading(detected: TextEncoding, raw: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(raw).ok()?;
+    (detected.decode(raw) != text).then_some(text)
+}
+
+/// Whether a legacy field differs from its `.utf-8` twin: some segment is
+/// valid UTF-8, and the two have a different number of segments or that
+/// segment is neither the twin's segment at the same place, nor equal to
+/// it after NFC normalization, nor a placeholder for it
+/// ([`placeholder_for`]).
+fn twin_differs(legacy: &[&[u8]], twin: &[&[u8]]) -> bool {
+    let utf8 = |s: &[u8]| std::str::from_utf8(s).is_ok();
+    if legacy.len() != twin.len() {
+        return legacy.iter().any(|s| utf8(s));
+    }
+    legacy.iter().zip(twin).any(|(s, t)| {
+        std::str::from_utf8(s).is_ok_and(|text| {
+            t != s
+                && !std::str::from_utf8(t)
+                    .is_ok_and(|t| same_after_nfc(text, t) || placeholder_for(text, t))
+        })
+    })
+}
+
+/// Whether `a` and `b` are equal after NFC normalization.
+fn same_after_nfc(a: &str, b: &str) -> bool {
+    use unicode_normalization::UnicodeNormalization;
+    a.nfc().eq(b.nfc())
+}
+
+/// Whether `legacy` is what a creator writes for `twin` in a code page
+/// that lacks some of its characters: only placeholders (`?` or U+FFFD),
+/// or `twin` with each non-ASCII character written as one U+FFFD or as
+/// one `?` per UTF-16 unit.
+fn placeholder_for(legacy: &str, twin: &str) -> bool {
+    if legacy.chars().all(|c| c == '?' || c == '\u{fffd}') {
+        return true;
+    }
+    let mut rest = legacy;
+    for c in twin.chars() {
+        let next = if c.is_ascii() {
+            rest.strip_prefix(c)
+        } else {
+            rest.strip_prefix('\u{fffd}').or_else(|| {
+                let marks = &"??"[..c.len_utf16()];
+                rest.strip_prefix(marks)
+            })
+        };
+        match next {
+            Some(r) => rest = r,
+            None => return false,
+        }
+    }
+    rest.is_empty()
 }
 
 /// Re-checks the byte limit on resolved paths: decoding legacy text to
@@ -818,6 +903,11 @@ fn parse_v1_files<'a>(
                     .get(b"path.utf-8")
                     .and_then(|p| path_list(p, "path.utf-8", limits).ok())
                     .filter(|p| !p.is_empty() && p.iter().all(|s| std::str::from_utf8(s).is_ok()));
+                if let Some(twin) = &draft.path_utf8
+                    && twin_differs(&draft.path, twin)
+                {
+                    return Err(invalid("path.utf-8", "differs from a UTF-8 path"));
+                }
                 charge_draft(&mut budget, &draft)?;
                 out.push(draft);
             }
@@ -1115,5 +1205,173 @@ fn get_u64(d: &Dict<'_>, key: &'static str) -> Result<Option<u64>, Error> {
         Some(i) => u64::try_from(i)
             .map(Some)
             .map_err(|_| invalid(key, "negative")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// The path rule for torrents whose legacy text all reads one way:
+    /// every legacy segment in `detected`, `path.utf-8` text re-encoded
+    /// into it where it can be. The oracle for those torrents.
+    fn resolve_legacy_only(
+        drafts: &[Draft<'_>],
+        detected: TextEncoding,
+        limits: &Limits,
+    ) -> Result<Resolved, Error> {
+        let raw = |s: &[u8]| s.to_vec();
+        let legacy = drafts
+            .iter()
+            .any(|d| d.path_utf8.is_none() || d.symlink_target.is_some());
+        let labelled = || drafts.iter().filter_map(|d| d.path_utf8.as_ref()).flatten();
+        let reencode = |s: &[u8]| {
+            std::str::from_utf8(s)
+                .ok()
+                .and_then(|t| detected.encode_exact(t))
+        };
+        Ok(if !legacy || detected == TextEncoding::UTF8 {
+            (TextEncoding::UTF8, map_paths(drafts, raw, raw, limits)?)
+        } else if labelled().next().is_none() {
+            (detected, map_paths(drafts, raw, raw, limits)?)
+        } else if labelled().all(|s| reencode(s).is_some()) {
+            let reencoded = |s: &[u8]| reencode(s).unwrap_or_else(|| s.to_vec());
+            (detected, map_paths(drafts, reencoded, raw, limits)?)
+        } else {
+            let decode = |s: &[u8]| detected.decode(s).into_owned().into_bytes();
+            (TextEncoding::UTF8, map_paths(drafts, raw, decode, limits)?)
+        })
+    }
+
+    fn encodings() -> impl Strategy<Value = TextEncoding> {
+        prop::sample::select(vec![
+            TextEncoding::UTF8,
+            TextEncoding::for_label(b"gbk").unwrap(),
+            TextEncoding::for_label(b"shift_jis").unwrap(),
+            TextEncoding::for_label(b"big5").unwrap(),
+            TextEncoding::for_label(b"windows-1252").unwrap(),
+        ])
+    }
+
+    /// Raw segments: legacy-encoded text, UTF-8 text, ASCII and noise.
+    fn segment() -> impl Strategy<Value = Vec<u8>> {
+        let text =
+            "[a-z]{0,3}[\u{4e00}-\u{4e60}\u{3041}-\u{3090}\u{0391}-\u{03c9}\u{ac00}-\u{ac30}]{1,4}";
+        prop_oneof![
+            "[A-Za-z0-9 ._-]{1,8}".prop_map(String::into_bytes),
+            text.prop_map(|s| encoding_rs::GBK.encode(&s).0.into_owned()),
+            text.prop_map(|s| encoding_rs::SHIFT_JIS.encode(&s).0.into_owned()),
+            text.prop_map(|s| encoding_rs::BIG5.encode(&s).0.into_owned()),
+            text.prop_map(String::into_bytes),
+            prop::collection::vec(any::<u8>(), 1..8),
+        ]
+    }
+
+    fn utf8_segment() -> impl Strategy<Value = Vec<u8>> {
+        "[a-z]{0,3}[\u{4e00}-\u{4e60}\u{ac00}-\u{ac30}\u{0391}-\u{03c9}]{1,4}"
+            .prop_map(String::into_bytes)
+    }
+
+    type Shape = Vec<(Vec<Vec<u8>>, Option<Vec<Vec<u8>>>, Option<Vec<Vec<u8>>>)>;
+
+    fn shapes() -> impl Strategy<Value = Shape> {
+        let path = || prop::collection::vec(segment(), 1..4);
+        prop::collection::vec(
+            (
+                path(),
+                prop::option::of(prop::collection::vec(utf8_segment(), 1..3)),
+                prop::option::weighted(0.2, path()),
+            ),
+            1..8,
+        )
+    }
+
+    fn drafts(shape: &Shape) -> Vec<Draft<'_>> {
+        fn slices(p: &[Vec<u8>]) -> Vec<&[u8]> {
+            p.iter().map(Vec::as_slice).collect()
+        }
+        shape
+            .iter()
+            .map(|(path, twin, target)| Draft {
+                path: slices(path),
+                path_utf8: twin.as_deref().map(slices),
+                size: 1,
+                attrs: FileAttrs::empty(),
+                symlink_target: target.as_deref().map(slices),
+                pieces_root: None,
+                hashes: FileHashes::default(),
+            })
+            .collect()
+    }
+
+    /// The legacy segments of a draft list: paths without a twin, and
+    /// every target.
+    fn legacy_segments<'a>(d: &'a [Draft<'a>]) -> impl Iterator<Item = &'a [u8]> + 'a {
+        d.iter().flat_map(|d| {
+            let path = d.path_utf8.is_none().then_some(&d.path);
+            path.into_iter().chain(&d.symlink_target).flatten().copied()
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+
+        #[test]
+        fn legacy_only_text_resolves_as_the_oracle(shape in shapes(), detected in encodings()) {
+            let drafts = drafts(&shape);
+            prop_assume!(legacy_segments(&drafts).all(|s| utf8_reading(detected, s).is_none()));
+            let limits = Limits::DEFAULT;
+            prop_assert_eq!(
+                resolve_paths(&drafts, detected, &limits).unwrap(),
+                resolve_legacy_only(&drafts, detected, &limits).unwrap()
+            );
+        }
+
+        #[test]
+        fn every_segment_reads_as_utf8_where_it_is_utf8(shape in shapes(), detected in encodings()) {
+            let drafts = drafts(&shape);
+            let (encoding, paths) = resolve_paths(&drafts, detected, &Limits::DEFAULT).unwrap();
+            for (d, (path, target)) in drafts.iter().zip(&paths) {
+                let want_path = d.path_utf8.as_ref().unwrap_or(&d.path);
+                let pairs = want_path
+                    .iter()
+                    .zip(path)
+                    .chain(d.symlink_target.iter().flatten().zip(target.iter().flatten()));
+                for (want, got) in pairs {
+                    let read = encoding.decode(got);
+                    match std::str::from_utf8(want) {
+                        Ok(text) => prop_assert_eq!(&*read, text),
+                        Err(_) => prop_assert_eq!(read, detected.decode(want)),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn canonically_equivalent_twins_agree() {
+        let twin =
+            |legacy: &str, twin: &str| twin_differs(&[legacy.as_bytes()], &[twin.as_bytes()]);
+        // NFC legacy beside an NFD twin, and the reverse.
+        assert!(!twin("Caf\u{e9}.txt", "Cafe\u{301}.txt"));
+        assert!(!twin("Cafe\u{301}.txt", "Caf\u{e9}.txt"));
+        assert!(!twin("\u{d55c}", "\u{1112}\u{1161}\u{11ab}"));
+        // Compatibility forms stay distinct under NFC.
+        assert!(twin("\u{fb01}le", "file"));
+        assert!(twin("file", "\u{fb01}le"));
+        assert!(twin("Cafe.txt", "Caf\u{e9}.txt"));
+    }
+
+    #[test]
+    fn placeholder_cases() {
+        assert!(placeholder_for("?", "한국어 자막.srt"));
+        assert!(placeholder_for("\u{fffd}\u{fffd}", "한국"));
+        assert!(placeholder_for("?? ??.srt", "한국 자막.srt"));
+        assert!(placeholder_for("\u{fffd}?.srt", "한국.srt"));
+        assert!(placeholder_for("??", "\u{1f600}"));
+        assert!(!placeholder_for("?x", "\u{1f600}x"));
+        assert!(!placeholder_for("?.srtx", "한.srt"));
+        assert!(!placeholder_for("x", "한"));
     }
 }
