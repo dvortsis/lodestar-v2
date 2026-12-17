@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-17T06:38:31Z",
+  "updated_at": "2026-12-17T09:38:31Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 34,
-  "last_heartbeat": "2026-12-17T06:38:31Z",
+  "last_heartbeat": "2026-12-17T09:38:31Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-17T09:35Z",
+    "updated": "2026-12-17T09:38:31Z",
     "items": [
       {
         "slot": 1,
@@ -11956,7 +11956,7 @@
         "slice": "X-sec-S1-46",
         "role": "build",
         "agent": "claude",
-        "doing": "PR #1529 review fixes",
+        "doing": "PR #1529 in CI",
         "since": "2026-12-17T09:25Z",
         "session": "session_01MMjhnADJtdL9DKcquam12x"
       },
@@ -12101,7 +12101,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-12-17T06:38:31Z runner heartbeat: slots 1 S1-25 (#1523 CI), 2 S8-33-38 (#1527 review), 3 idle (S1-46 next), 4 G-rebuild-10M (testerbox run)",
+  "heartbeat": "2026-12-17T09:38:31Z runner heartbeat: slots 1-4 busy (X-sec-S3-06, X-crfix-api-keys, X-sec-S1-46 #1529 in CI, G-rebuild-10M rerun on testerbox)",
   "updated": "2026-12-11T01:29Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
