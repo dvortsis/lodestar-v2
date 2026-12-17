@@ -226,7 +226,7 @@ class Reader:
         """Returns the leg's password. Stops, with nothing changed, unless
         the standing password logs in first."""
         if self.login() != "ok":
-            raise Stop("STOP: the reader's standing password didn't log in; nothing changed")
+            raise stop("STOP: the reader's standing password didn't log in; nothing changed")
         self.pw = secrets.token_hex(24)
         pilot.SECRETS.add(self.pw)
         self.rotated = True  # from here on, restore() runs
@@ -347,6 +347,10 @@ class Pilot(pilot10m.Pilot10):
     (so they reach the ops above) and a signal sent to the server's whole
     session (supervisor and child), as Ctrl-C or a crash would."""
 
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        SERVERS.append(self)
+
     def as_user(self, op, *args, limit=None):
         lim = pilot.capped(limit or pilot.LIMITS["cli"])
         try:
@@ -355,11 +359,11 @@ class Pilot(pilot10m.Pilot10):
                                env=self.env, capture_output=True, text=True, timeout=lim,
                                **pilot.QUIET)
         except subprocess.TimeoutExpired:
-            raise Stop("STOP: the read %s passed its %d s limit" % (op, lim))
+            raise stop("STOP: the read %s passed its %d s limit" % (op, lim))
         if r.returncode != 0:
             with self.logfile("as-user-%s.log" % op) as f:
                 f.write(r.stderr)
-            raise Stop("STOP: the read %s failed (log %02d)" % (op, self.n))
+            raise stop("STOP: the read %s failed (log %02d)" % (op, self.n))
         return json.loads(r.stdout)
 
     def start(self, limit=None):
@@ -379,20 +383,21 @@ class Pilot(pilot10m.Pilot10):
         to exit. Returns seconds to exit, or a stop past `limit`."""
         t = now()
         if os.getpgid(self.proc.pid) != self.proc.pid:
-            raise Stop("STOP: the server isn't its own session's leader")
-        child = pilot10m.child_of(self.proc.pid)
-        os.killpg(self.proc.pid, sig)
+            raise stop("STOP: the server isn't its own session's leader")
+        proc = self.proc
+        child = pilot10m.child_of(proc.pid)
+        os.killpg(proc.pid, sig)
         try:
-            self.proc.wait(timeout=pilot.capped(limit))
+            proc.wait(timeout=pilot.capped(limit))
         except subprocess.TimeoutExpired:
-            raise Stop("STOP: the server didn't exit within %d s of signal %d" % (limit, sig))
+            raise stop("STOP: the server didn't exit within %d s of signal %d" % (limit, sig))
+        self.proc = None  # stopped by the driver: not a server that exited on its own
         # The child can outlive a supervisor that was killed; wait for it
         # to go too, so the next start doesn't race it.
         while os.path.exists("/proc/%d" % child) and now() - t < limit:
             time.sleep(0.05)
         if os.path.exists("/proc/%d" % child):
-            raise Stop("STOP: the server's child outlived signal %d" % sig)
-        self.proc = None
+            raise stop("STOP: the server's child outlived signal %d" % sig)
         return now() - t
 
     def status(self):
@@ -415,7 +420,7 @@ def old_import(ls, url, limit):
     r, dt = ls.cli("import-bitmagnet", url, "--limit", str(limit), check=False,
                    limit=pilot.LIMITS["write_old"])
     if r.returncode != 0:
-        raise Stop("STOP: v0.5.1's import exited %d (label %s; log %02d)"
+        raise stop("STOP: v0.5.1's import exited %d (label %s; log %02d)"
                    % (r.returncode, pilot.refusal_label(r.stderr), ls.n)) from None
     return parse_old_summary(r.stdout + "\n" + r.stderr), dt
 
@@ -427,7 +432,7 @@ SUMMARY = re.compile(r"Imported from bitmagnet: (\d+) read, (\d+) new, (\d+) alr
 def parse_old_summary(text):
     m = SUMMARY.search(text)
     if not m:
-        raise Stop("STOP: v0.5.1's import printed no summary")
+        raise stop("STOP: v0.5.1's import printed no summary")
     return dict(zip(("read", "new", "already_stored", "skipped"), map(int, m.groups())))
 
 
@@ -517,12 +522,12 @@ def drain_reconciled(ls, limit, counts, check_every=CHECK_EVERY, plateau_s=PLATE
             if flat is None or flat[0] != key:
                 flat = (key, clock())
             elif clock() - flat[1] >= plateau_s:
-                raise Stop("STOP: the index stayed at %s with lag 0 for %d s while the store held "
+                raise stop("STOP: the index stayed at %s with lag 0 for %d s while the store held "
                            "%s (a finding)" % (searchable, plateau_s, live["torrents"]))
         else:
             flat = None
         if clock() - t0 > lim:
-            raise Stop("STOP: the index didn't reach the store's live count within %d s" % lim)
+            raise stop("STOP: the index didn't reach the store's live count within %d s" % lim)
         sleep(0.25)
 
 
@@ -555,7 +560,7 @@ def check_reconciled(u):
     """The old side's gap must reconcile; a gap that doesn't is a stop, a
     v0.5.1 finding (runner, r3)."""
     if not u.get("reconciled"):
-        raise Stop("STOP: v0.5.1's counts don't reconcile (a finding; old_unindexed)")
+        raise stop("STOP: v0.5.1's counts don't reconcile (a finding; old_unindexed)")
 
 
 def drain_with_counts(ls, limit, db, start, series, failed, holder):
@@ -642,10 +647,15 @@ class Monitor:
         self.thread = Every(self.poll, STATUS_EVERY)
         self.thread.start()
 
-    def fresh(self, limit, what):
+    def fresh(self, limit, what, check=None):
         """This server's first answer: its progress, or None once the
-        rebuild has gone (swapped). Waits up to `limit` seconds."""
-        wait_for(lambda: self.session_polls > 0, limit, what)
+        rebuild has gone (swapped). Waits up to `limit` seconds, calling
+        `check` (which may stop the run) on each poll."""
+        def ok():
+            if check:
+                check()
+            return self.session_polls > 0
+        wait_for(ok, limit, what)
         return self.progress()
 
     def stop(self):
@@ -860,13 +870,58 @@ def rss_peak(snaps):
     return {"peak": peak, "at_total_peak": at}
 
 
+def rebuild_check(ln, report, disk, mon):
+    """The checks every wait of the rebuild makes, in this order: the
+    server still running (its exit is the stop to report, whatever else
+    follows from it), the disk floor, and the rebuild not `failed`."""
+    server_down(ln, report)
+    if disk.below:
+        raise stop("STOP: free space under %d GiB during the rebuild" % (MIN_FREE // GIB))
+    if mon.failed:
+        p = mon.progress() or {}
+        report["rebuild_failed"] = {"done": p.get("done"), "total": p.get("total"),
+                                    "polls_failed": mon.failed}
+        raise stop("STOP: the rebuild reported failed")
+
+
+def idle_read(report):
+    """The idle points' RSS read, after checking the server still runs."""
+    def read(ls):
+        server_down(ls, report)
+        return pilot10m.rss_split(ls)
+    return read
+
+
+SERVERS = []  # every Pilot this run started: run() checks them on a stop
+
+
+def exited_server():
+    """The exit status of a server that exited on its own (one the driver
+    didn't stop: its `proc` is still set), or None."""
+    for ls in SERVERS:
+        p = getattr(ls, "proc", None)
+        if p is not None and p.poll() is not None:
+            return p.returncode
+    return None
+
+
+def server_down(ls, report):
+    """A server that has exited (the kernel's OOM killer, a crash) is a stop
+    at once, with its exit status in the report: the status polls alone
+    would only fail, and the wait would run to its limit (r3)."""
+    p = ls.proc
+    if p is not None and p.poll() is not None:
+        report["server_exit"] = p.returncode
+        raise stop("STOP: the server exited (status %s, log %02d)" % (p.returncode, ls.n))
+
+
 def wait_for(cond, limit, what, every=0.25):
     """Polls `cond()` until true; a stop past `limit` seconds."""
     lim = pilot.capped(limit)
     t = now()
     while not cond():
         if now() - t > lim:
-            raise Stop("STOP: %s didn't happen within %d s" % (what, lim))
+            raise stop("STOP: %s didn't happen within %d s" % (what, lim))
         time.sleep(every)
     return now() - t
 
@@ -914,7 +969,7 @@ def compare(ls, qs, deadline):
     out = []
     for _, q in qs:
         if now() > deadline:
-            raise Stop("STOP: the comparison passed its limit")
+            raise stop("STOP: the comparison passed its limit")
         _, body = ls.search(q, limit=10)
         out.append((body.get("total"), body.get("total_approx"),
                     [h.get("info_hash") or h.get("hash") for h in body.get("hits", [])],
@@ -1016,14 +1071,14 @@ def main(argv=None):
     if subprocess.run(pilot.setpriv(uid, gid) + [sys.executable, "-I", os.path.abspath(__file__),
                                                  "--as-user", "ping"],
                       capture_output=True, env=env, **pilot.QUIET).returncode:
-        raise Stop("STOP: the pilot user can't run the rebuild driver")
+        raise stop("STOP: the pilot user can't run the rebuild driver")
     if docker_sock and subprocess.run(pilot.setpriv(uid, gid) + ["test", "-e", docker_sock],
                                       env=env, **pilot.QUIET).returncode == 0:
-        raise Stop("STOP: the pilot user can see the bound Docker socket")
+        raise stop("STOP: the pilot user can see the bound Docker socket")
     for b in (a.new_bin,):  # the old one is checked by preflight
         if subprocess.run(pilot.setpriv(uid, gid) + [os.path.abspath(b), "--version"],
                           capture_output=True, env=env, **pilot.QUIET).returncode:
-            raise Stop("STOP: the pilot user can't run the new binary")
+            raise stop("STOP: the pilot user can't run the new binary")
     admin = Admin(a.pg_admin, docker_sock)
     logs = os.path.join(work, "logs")
     sock = os.path.join(run, "pgsock")
@@ -1060,7 +1115,7 @@ def main(argv=None):
         ok = reader.restore()
         R["reader"] = {"rotated": reader.rotated, "restored": ok}
     if not ok:
-        raise Stop("STOP: the reader's password wasn't put back")
+        raise stop("STOP: the reader's password wasn't put back")
     R["old_import"] = dict(counts, write_s=round(dt, 3),
                            per_s=round(counts["read"] / dt, 1) if dt else None)
     pilot.check_deadline("drain")
@@ -1088,7 +1143,7 @@ def main(argv=None):
     parts = lo.as_user("parts", old)
     R["old_parts"] = parts
     if list(parts["index"]) != [OLD_VERSION]:
-        raise Stop("STOP: the old store's index isn't %s alone" % OLD_VERSION)
+        raise stop("STOP: the old store's index isn't %s alone" % OLD_VERSION)
     pilot.check_deadline("backup")
     floor(work, "backup")
     b = os.path.join(run, "backup")
@@ -1148,21 +1203,15 @@ def main(argv=None):
         return ln.signal_and_wait(sig, min(limit, left())), r
 
     def check_disk():
-        if disk.below:
-            raise Stop("STOP: free space under %d GiB during the rebuild" % (MIN_FREE // GIB))
-        if mon.failed:
-            p = mon.progress() or {}
-            R["rebuild_failed"] = {"done": p.get("done"), "total": p.get("total"),
-                                   "polls_failed": mon.failed}
-            raise Stop("STOP: the rebuild reported failed")
+        rebuild_check(ln, R, disk, mon)
 
     counts_before_start()
     t_launch = now()
     migrate_s = up(pilot.LIMITS["migrate"])
     R["migrate"] = {"launch_to_healthz_s": round(migrate_s, 3)}
-    p0 = mon.fresh(min(60, left()), "the first status")
+    p0 = mon.fresh(min(60, left()), "the first status", check_disk)
     if p0 is None:
-        raise Stop("STOP: the new binary started no rebuild")
+        raise stop("STOP: the new binary started no rebuild")
     R["rebuild_start"] = {k: p0.get(k) for k in ("phase", "done", "total")}
     R["rebuild_start"]["index"] = ln.as_user("parts", data)["index"]
     R["rebuild_start"]["unavailable"] = sorted(p0.get("unavailable") or [])
@@ -1219,7 +1268,7 @@ def main(argv=None):
         counts_before_start()  # after the catch-up's writes, before the clock
         t_up = now()
         up(pilot.LIMITS["migrate"])
-        q = mon.fresh(min(60, left()), "the status after restart")
+        q = mon.fresh(min(60, left()), "the status after restart", check_disk)
         L |= {"healthz_after_s": round(now() - t_up, 3),
               "done_at_restart": q["done"] if q else None,
               "phase_at_restart": q["phase"] if q else None,
@@ -1301,7 +1350,7 @@ def main(argv=None):
     last_rss = sampler.stop()
     R["rss_rebuild"] = rss_peak([L["rss"] for L in legs if "rss" in L] + [last_rss])
     R["rss_rebuild"]["sessions"] = [L["rss"] for L in legs if "rss" in L] + [last_rss]
-    R["rss_idle_points"] = pilot10m.idle_points(ln, t_gone, a.idle_at)
+    R["rss_idle_points"] = pilot10m.idle_points(ln, t_gone, a.idle_at, read=idle_read(R))
     R["rss_idle"] = R["rss_idle_points"]["%ds" % a.idle_at[-1]]
     ln.stop()
 
@@ -1374,13 +1423,24 @@ def run(argv=None, out=None):
     back and clean-up runs either way."""
     stops = install_stops()
     try:
-        pilot.finish(main(argv), pilot.SECRETS, out)
+        report = main(argv)
+        ignore_stops()  # a late signal mustn't add a second report
+        pilot.finish(report, pilot.SECRETS, out)
     except BaseException as e:
+        # The first stop is the one reported: a second signal (systemd
+        # sends SIGTERM to every process of a stopped unit, a console may
+        # send more) must not cut the restore or the partial report short
+        # (r3: run.json was empty).
+        ignore_stops()
         pilot.PARTIAL["stopped"] = str(e) if isinstance(e, SystemExit) else type(e).__name__
+        code = exited_server()
+        if code is not None:  # whatever stop came of it (a failed request, a read)
+            pilot.PARTIAL.setdefault("server_exit", code)
         if READER[0] is not None:
             pilot.PARTIAL["reader"] = {"rotated": READER[0].rotated,
                                        "restored": READER[0].restore()}
         pilot.finish(pilot.PARTIAL, pilot.SECRETS, out)
+        (out or sys.stdout).flush()
         raise
     finally:
         if READER[0] is not None:
@@ -1390,14 +1450,49 @@ def run(argv=None, out=None):
             signal.signal(sig, old)
 
 
+def _ignored(_sig, _frame):
+    pass
+
+
+def stop(msg):
+    """A Stop of the driver's own that ends the run (a limit, the disk
+    floor, `failed`, a dead server): from here on, a signal mustn't replace
+    it as the reported cause while the run unwinds (the reader's restore,
+    the drain's last sample). On the main thread only: signal handlers
+    can't be set from another, and a sampler thread's Stop is counted, not
+    raised. The admin's own two Stops stay plain: the reader's restore
+    catches them and the run goes on."""
+    if threading.current_thread() is threading.main_thread():
+        ignore_stops()
+    return Stop(msg)
+
+
+def ignore_stops():
+    """From the first stop on: SIGTERM, SIGHUP and SIGINT do nothing, so
+    the reader's password is put back and the partial report written. A
+    kill that can't be caught (SIGKILL) is the sheet's step 6's to clean
+    up after. A Python handler, not SIG_IGN: the commands the clean-up
+    starts (the restore's psql) get the default dispositions back on
+    exec, so they can still be interrupted."""
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(sig, _ignored)
+
+
 def install_stops():
     """SIGTERM (a stopped unit, a shutdown) and SIGHUP (a closed console)
     raise a Stop, so the reader's password is put back and clean-up runs as
-    on any other stop. SIGINT already does (KeyboardInterrupt). Returns the
-    handlers they replace."""
-    def stop(sig, _frame):
+    on any other stop, and SIGINT a KeyboardInterrupt; each ignores the
+    signals after it. Returns the handlers they replace."""
+    def stopped(sig, _frame):
+        ignore_stops()  # the first is the stop to report
         raise Stop("STOP: signal %d" % sig)
-    return {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGHUP)}
+
+    def interrupted(_sig, _frame):
+        ignore_stops()
+        raise KeyboardInterrupt
+    old = {sig: signal.signal(sig, stopped) for sig in (signal.SIGTERM, signal.SIGHUP)}
+    old[signal.SIGINT] = signal.signal(signal.SIGINT, interrupted)
+    return old
 
 
 if __name__ == "__main__":
