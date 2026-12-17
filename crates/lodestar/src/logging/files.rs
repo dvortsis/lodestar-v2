@@ -117,7 +117,7 @@ impl IndexView {
 }
 
 /// The most of `index.json` read.
-const INDEX_MAX: u64 = 4 << 20;
+pub(super) const INDEX_MAX: u64 = 4 << 20;
 
 pub fn read_index(dir: &Path) -> IndexView {
     let unreadable = IndexView::default();

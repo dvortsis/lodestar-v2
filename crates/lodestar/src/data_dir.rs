@@ -5,9 +5,12 @@
 //! Lodestar creates is made so. An existing one Lodestar's user owns is
 //! tightened at start, as the logs folder is (`logging/file.rs`), if it's
 //! plainly Lodestar's: empty or holding one of its [`MARKERS`], and not the
-//! filesystem root. Any other folder is never changed: if it's open to its
-//! group or to others, the start logs one warning. No process-wide umask is
-//! set: outputs and companion files are meant for other users to read.
+//! filesystem root. Any other folder is never changed. On Unix, `serve`
+//! refuses to start in a folder that its group or others can write to
+//! ([`refuse_open_to_writers`]), naming the change that fixes it; one they
+//! can only read gets one warning at start. No process-wide umask is set
+//! for `serve`: outputs and companion files are meant for other users to
+//! read.
 
 use std::io;
 use std::path::Path;
@@ -138,6 +141,55 @@ pub fn tighten(dir: &Path) -> Action {
         Ok(()) => Action::Tighten,
         Err(_) => Action::Warn,
     }
+}
+
+/// At `serve`'s start on Unix, ahead of any read from the folder:
+/// [`tighten`]s it, then refuses it when its group or others can
+/// write to it, sticky bit or not (a POSIX ACL entry granting write shows
+/// in the group bits). A folder reached through a link is judged by the
+/// folder it names. A missing one passes: it's created owner-only.
+#[cfg(unix)]
+pub fn refuse_open_to_writers(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    if std::fs::metadata(dir).is_err() {
+        return Ok(());
+    }
+    let _ = tighten(dir);
+    match std::fs::metadata(dir) {
+        Ok(m) => writers_refusal(dir, m.permissions().mode()),
+        Err(_) => Ok(()),
+    }
+}
+
+/// The refusal for a folder with mode `mode`, if its group or others can
+/// write to it.
+#[cfg(unix)]
+fn writers_refusal(dir: &Path, mode: u32) -> Result<(), String> {
+    if mode & 0o022 == 0 {
+        return Ok(());
+    }
+    Err(format!(
+        "other accounts can change the data folder {} (permissions {}). Remove their write \
+         access, for example with chmod go-w {}, then start Lodestar again.",
+        dir.display(),
+        rwx(mode),
+        dir.display()
+    ))
+}
+
+/// `mode` as `ls -l` shows it: `rwxr-x--t`.
+#[cfg(unix)]
+fn rwx(mode: u32) -> String {
+    let mut out: Vec<char> = (0..9)
+        .map(|i| match mode & (0o400 >> i) != 0 {
+            false => '-',
+            true => ['r', 'w', 'x'][i % 3],
+        })
+        .collect();
+    if mode & 0o1000 != 0 {
+        out[8] = if out[8] == 'x' { 't' } else { 'T' };
+    }
+    out.into_iter().collect()
 }
 
 /// The folder's permission bits when its group or others have any access,
@@ -310,6 +362,57 @@ mod tests {
         let link = base.path().join("data");
         std::os::unix::fs::symlink(base.path().join("missing"), &link).unwrap();
         assert!(ensure(&link).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_others_can_write_is_refused_with_its_fix() {
+        let dir = Path::new("/srv/lodestar");
+        for (mode, shown) in [
+            (0o40777, "rwxrwxrwx"),
+            (0o41777, "rwxrwxrwt"),
+            (0o40770, "rwxrwx---"),
+            (0o40702, "rwx----w-"),
+            (0o41702, "rwx----wT"),
+        ] {
+            let e = writers_refusal(dir, mode).unwrap_err();
+            assert!(e.contains(&format!("(permissions {shown})")), "{e}");
+            assert!(e.contains("chmod go-w /srv/lodestar"), "{e}");
+        }
+        for mode in [0o40700, 0o40750, 0o40755, 0o41755] {
+            assert_eq!(writers_refusal(dir, mode), Ok(()), "{mode:o}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_lodestar_tightens_passes_and_one_it_cant_is_refused() {
+        let base = tempfile::tempdir().unwrap();
+        // Missing: created owner-only later.
+        assert_eq!(refuse_open_to_writers(&base.path().join("missing")), Ok(()));
+        // Lodestar's own: tightened, then fine.
+        let data = base.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        std::fs::write(data.join("lodestar.db"), b"").unwrap();
+        set_mode(&data, 0o777);
+        assert_eq!(refuse_open_to_writers(&data), Ok(()));
+        assert_eq!(mode_of(&data), 0o700);
+        // Not plainly Lodestar's: left as it is, and refused.
+        let share = base.path().join("share");
+        std::fs::create_dir(&share).unwrap();
+        std::fs::write(share.join("notes.txt"), b"").unwrap();
+        set_mode(&share, 0o777);
+        assert!(refuse_open_to_writers(&share).is_err());
+        assert_eq!(mode_of(&share), 0o777);
+        // Readable by others only: passes, with the start's warning.
+        set_mode(&share, 0o755);
+        assert_eq!(refuse_open_to_writers(&share), Ok(()));
+        // Through a link, the folder it names decides.
+        let link = base.path().join("via-link");
+        std::os::unix::fs::symlink(&share, &link).unwrap();
+        set_mode(&share, 0o1777);
+        assert!(refuse_open_to_writers(&link).is_err());
+        assert_eq!(mode_of(&share), 0o777);
     }
 
     #[test]

@@ -220,7 +220,16 @@ impl Services {
         // pending HTTP-address change is armed through it (`arm`, below).
         let control = {
             let (db, store_config) = (db.clone(), store_config.clone());
-            tokio::task::spawn_blocking(move || Store::open(&db, store_config)).await??
+            tokio::task::spawn_blocking(move || {
+                let store = Store::open(&db, store_config)?;
+                // With the store held open here, no offline command or
+                // migration is writing a copy of it. A copy that can't be
+                // removed is tried again at the next start (`lodestar
+                // rollback` refuses until it's gone).
+                let _ = crate::cli::util::remove_stale_copies(&db);
+                Ok::<_, BoxError>(store)
+            })
+            .await??
         };
         let control = Arc::new(Mutex::new(control));
         // The HTTP listener binds before anything runs (PLAT-01): a port

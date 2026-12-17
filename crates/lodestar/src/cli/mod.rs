@@ -690,6 +690,15 @@ pub fn run(command: Command, config_path: Option<&Path>, dropped: &privdrop::Rep
     if let Command::Settings(a) = command {
         return settings::run(&config, a);
     }
+    // Whatever these commands create (copies of the store, a backup's
+    // files) is its owner's only from its creation.
+    #[cfg(unix)]
+    if matches!(
+        command,
+        Command::Backup(_) | Command::Rollback(_) | Command::Vacuum
+    ) {
+        rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
+    }
     let (name, outcome) = match command {
         Command::Backup(a) => (
             "backup",

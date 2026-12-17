@@ -220,6 +220,13 @@ fn run() -> ExitCode {
             // folder passed: run once either way.
             #[cfg(windows)]
             windows::STARTUP.run_deferred(|| windows::startup(&config));
+            // A data folder other accounts can write to is refused ahead of
+            // any read or run of what it holds.
+            #[cfg(unix)]
+            if let Err(e) = data_dir::refuse_open_to_writers(&config.data_dir) {
+                eprintln!("lodestar serve: {e}");
+                return ExitCode::from(3);
+            }
             // On Unix, `serve` is the supervisor (§12.2), still
             // single-threaded here; the work runs in its `--child`.
             #[cfg(unix)]
