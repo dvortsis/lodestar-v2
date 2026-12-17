@@ -909,6 +909,12 @@ impl Sink for Runtime {
             self.note(dropped_note(pending));
         }
         let a = read(&self.applied);
+        // An opt-in counts only until its deadline, as read when each line
+        // is written.
+        let mask = opt_ins_now(&a, unix_now());
+        if e.opt_in.is_some_and(|k| !mask.has(k)) {
+            return;
+        }
         let stamp = Stamp::now();
         let reference = self.reference();
         let refs = reference
@@ -920,13 +926,22 @@ impl Sink for Runtime {
             .then(|| Entry::typed(stamp, r, a.console_mask, refs));
         // Rendered once under the live mask (the file's): the ring keeps
         // it and the file line is written from it.
-        let line = Entry::typed(stamp, r, a.file_mask, refs);
+        let line = Entry::typed(stamp, r, mask, refs);
         let noting = NOTING.with(Cell::get);
         let file = a.file_enabled && (e.required || e.level <= a.file_level) && !noting;
         let (json, flags) = (a.console_json, flags_of(&a));
         drop(a);
         self.emit(console, json, line, file, flags, !e.required && !noting);
     }
+}
+
+/// `a`'s file mask without the opt-ins whose deadline has passed at
+/// `now` (Unix seconds).
+fn opt_ins_now(a: &Applied, now: i64) -> Mask {
+    a.kinds
+        .iter()
+        .filter(|k| k.kind.opt_in() && k.until > 0 && k.until <= now)
+        .fold(a.file_mask, |m, k| m.without(k.kind))
 }
 
 /// The kinds whose file switch differs between two states.

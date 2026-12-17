@@ -11,12 +11,12 @@ use sha2::Digest as _;
 
 use axum::Json;
 use axum::extract::State;
-use lodestar_filter::lists::{Format, IpSet, KIND_IP};
+use lodestar_filter::lists::{Format, IpSet, KIND_IP, MAX_SUBSCRIPTIONS, MAX_TOTAL_ENTRIES, gate};
 use lodestar_filter::strictness::{self, Candidate, Category, Facts, ListFigures};
 use lodestar_filter::{Action, Engine};
 use lodestar_store::{FloorSource, Store, Subscription};
 
-use super::{FiltersApi, action, bad, filters, not_found};
+use super::{FiltersApi, action, bad, conflict, filters, not_found};
 use crate::ApiState;
 use crate::dto::filters::{
     CatalogList, Change, ConnectedList, Preview, Strictness, StrictnessList, SubscriptionEntry,
@@ -190,6 +190,15 @@ pub(super) fn check_subscribe(change: &Change) -> ApiResult<Option<NewList<'_>>>
         )
         .field("floor"));
     }
+    // What joins the locked floor comes over https only: a redirect from
+    // https never leaves it, so every hop is https too.
+    if *floor && parsed.scheme() != "https" {
+        return Err(bad(
+            "floor_needs_https",
+            "A list that joins the locked floor must use an https URL.",
+        )
+        .field("url"));
+    }
     Ok(Some(NewList {
         ip,
         action: act,
@@ -219,15 +228,53 @@ pub(super) struct HeldEffect {
     /// For a content list: the hashes the applied version lists and the
     /// held one doesn't, in order, each once.
     pub dropped: Vec<[u8; 20]>,
-    /// A floor-marked list's held version grew past §20.13's sanity gate:
-    /// accepting it locks every new entry in the floor, so it takes the
-    /// effect warning and the password.
+    /// A floor-marked list's held version adds to the floor past the
+    /// sanity gate's bound ([`gate::MAX_FLOOR_GROWTH`], within the list's
+    /// window as the refresh judges it): accepting it locks every new
+    /// entry in the floor, so it takes the effect warning and the
+    /// password.
     pub floor_growth: bool,
+    /// The held version's entries, as the list counts them.
+    pub entries: i64,
 }
 
-/// How many times bigger than the applied version a held one is before
-/// §20.13's gate holds it (the refresh's own bound).
-pub(super) const MAX_GROWTH: usize = 10;
+/// Refuses a new subscription past [`MAX_SUBSCRIPTIONS`]. A URL that's
+/// already stored adds none, so it passes.
+pub(super) fn check_count(store: &Store, url: &str) -> ApiResult<()> {
+    let subs = store.subscriptions().map_err(internal)?;
+    if subs.len() >= MAX_SUBSCRIPTIONS && !subs.iter().any(|s| s.url == url) {
+        return Err(conflict(
+            "too_many_subscriptions",
+            format!(
+                "You're subscribed to {MAX_SUBSCRIPTIONS} lists, the most Lodestar keeps. \
+                 Remove one to add another."
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses applying `entries` for `sub` when the enabled lists of its kind
+/// would hold more than [`MAX_TOTAL_ENTRIES`] together.
+pub(super) fn check_total(store: &Store, sub: &Subscription, entries: i64) -> ApiResult<()> {
+    let others: i64 = store
+        .subscriptions()
+        .map_err(internal)?
+        .iter()
+        .filter(|s| s.id != sub.id && s.enabled && s.kind == sub.kind)
+        .map(|s| s.entries.max(0))
+        .sum();
+    if others.saturating_add(entries.max(0)) > MAX_TOTAL_ENTRIES as i64 {
+        return Err(conflict(
+            "too_many_list_entries",
+            format!(
+                "Your lists together would hold more than {MAX_TOTAL_ENTRIES} entries. \
+                 Remove or pause one first."
+            ),
+        ));
+    }
+    Ok(())
+}
 
 /// `None` when no version is held. Read under the store lock in apply, so
 /// a refresh since the preview can't widen what the password confirmed
@@ -249,6 +296,12 @@ pub(super) fn held_effect(store: &Store, sub: &Subscription) -> ApiResult<Option
         unblocked: 0,
         dropped: Vec::new(),
         floor_growth: false,
+        entries: 0,
+    };
+    effect.entries = if sub.kind == KIND_IP {
+        IpSet::decode(&held).map_or(0, |s| s.len() as i64)
+    } else {
+        (held.len() / 20) as i64
     };
     let Some(applied) = applied else {
         return Ok(Some(effect));
@@ -265,8 +318,27 @@ pub(super) fn held_effect(store: &Store, sub: &Subscription) -> ApiResult<Option
         // held, with no set built from either.
         let new = sorted_hashes(&held);
         let old = sorted_hashes(&applied);
-        effect.floor_growth =
-            sub.floor && !old.is_empty() && new.len() > old.len().saturating_mul(MAX_GROWTH);
+        // The refresh's own gate, read in each way a refresh can have read
+        // the list's kept window: inside it, in the window that follows
+        // it, and as a refresh reads it at this time. Any of them finding
+        // floor growth takes the password.
+        let state = sub.gate.as_deref().and_then(gate::State::decode);
+        let grows = |at: i64| {
+            gate::judge(
+                Some(gate::Version::Content(&old)),
+                gate::Version::Content(&new),
+                state,
+                true,
+                at,
+            )
+            .floor_growth
+        };
+        let now = crate::unix_now();
+        effect.floor_growth = sub.floor
+            && (grows(now)
+                || state.is_some_and(|s| {
+                    grows(s.since) || grows(s.since.saturating_add(gate::WINDOW))
+                }));
         effect.dropped = missing(&old, &new);
         effect.unblocked = effect.dropped.len();
         effect.loosens = effect.unblocked > 0;
@@ -326,8 +398,8 @@ pub(super) fn floor_leaving(
 /// grew past the sanity gate.
 pub(super) fn floor_growth_warning(sub: &Subscription) -> String {
     format!(
-        "{} is part of the locked floor, and this version grew more than {MAX_GROWTH}-fold, so \
-         Lodestar held it back. Accepting it locks every new entry in the floor: those torrents \
+        "{} is part of the locked floor, and this version adds more than a quarter to what it \
+         held, so Lodestar held it back. Accepting it locks every new entry in the floor: those torrents \
          are deleted from your index at once, and you can't release them while they're on the \
          list. A sudden jump like this can mean the publisher made a mistake or was \
          compromised. Safer: keep the previous version until you know why it grew.",

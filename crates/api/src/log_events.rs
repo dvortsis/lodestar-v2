@@ -4,6 +4,11 @@
 //! Filter change details is, written only to the file and the live log,
 //! and never naming an item a change released (sealed, §20.11). Without it,
 //! a change logs only `filters.rule_set_updated` and the new version.
+//!
+//! [`change_detail`] is built only while the opt-in is on and before its
+//! deadline ([`change_details_on`]). What you typed (a rule's query, a
+//! keyword, a scope, a list's name) is cut at [`MAX_TEXT`] characters,
+//! with its control characters escaped; a list shows as its host alone.
 
 use crate::dto::filters::{Change, MatchInput};
 
@@ -92,6 +97,62 @@ lodestar_log::catalogue! {
 /// reaches that crate through this one).
 pub use lodestar_integrations::log_events::CATALOGUE as INTEGRATIONS;
 
+/// The characters of one typed text a detail line keeps.
+pub const MAX_TEXT: usize = 200;
+
+/// Whether Filter change details is on now: the runtime applied it, and
+/// its deadline (if it has one) hasn't passed at `now` (Unix seconds).
+/// Off when no runtime published its state (tests, tools).
+pub fn change_details_on(now: i64) -> bool {
+    lodestar_log::status().is_some_and(|s| {
+        s.kinds.iter().any(|k| {
+            k.kind == lodestar_log::Kind::FilterChange
+                && k.outputs.iter().any(|on| *on)
+                && (k.until == -1 || k.until > now)
+        })
+    })
+}
+
+/// Writes `filters.change_detail` for `change` at `version`, built only
+/// while [`change_details_on`] at `now`. Returns whether it was built.
+pub fn log_change(change: &Change, version: u64, now: i64) -> bool {
+    if !change_details_on(now) {
+        return false;
+    }
+    lodestar_log::log_event!(
+        FILTERS_CHANGE_DETAIL,
+        change = lodestar_log::Detail(&change_detail(change)),
+        version = lodestar_log::Count(version)
+    );
+    true
+}
+
+/// Typed text, quoted with its control characters escaped, cut at
+/// [`MAX_TEXT`] characters with a marker.
+fn text(s: &str) -> String {
+    match s.char_indices().nth(MAX_TEXT) {
+        Some((at, _)) => format!("{:?}…[cut]", &s[..at]),
+        None => format!("{s:?}"),
+    }
+}
+
+/// A list's URL as its host alone: never its path, query or user info.
+fn host(url: &str) -> String {
+    let rest = url.trim().split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    // The port goes too; an IPv6 literal keeps its brackets.
+    let host = match host.strip_prefix('[') {
+        Some(v6) => v6.split_once(']').map_or(host, |(a, _)| a),
+        None => host.split(':').next().unwrap_or_default(),
+    };
+    if host.is_empty() {
+        "[no host]".to_owned()
+    } else {
+        text(&host.to_ascii_lowercase())
+    }
+}
+
 fn what(m: &MatchInput) -> String {
     match m {
         MatchInput {
@@ -99,8 +160,8 @@ fn what(m: &MatchInput) -> String {
         } => format!("{} hashes", h.len()),
         MatchInput {
             keyword: Some(k), ..
-        } => format!("keyword={k:?}"),
-        MatchInput { query: Some(q), .. } => format!("query={q:?}"),
+        } => format!("keyword={}", text(k)),
+        MatchInput { query: Some(q), .. } => format!("query={}", text(q)),
         MatchInput {
             payload: Some(_), ..
         } => "a payload signature".to_string(),
@@ -115,22 +176,32 @@ fn opt<T: std::fmt::Debug>(name: &str, v: &Option<T>) -> String {
     }
 }
 
+/// [`opt`] for typed text ([`text`]).
+fn opt_text(name: &str, v: &Option<String>) -> String {
+    match v {
+        Some(v) => format!(" {name}={}", text(v)),
+        None => String::new(),
+    }
+}
+
 /// What a change did, for `filters.change_detail`: the rule, term,
 /// exception, pack or list and how it changed. Items (info hashes, payload
 /// signatures, the torrents a change releases) are only counted, never
-/// named, and a list's URL loses its credentials.
+/// named; a list shows as its host; typed text is bounded ([`text`]).
 pub fn change_detail(change: &Change) -> String {
     match change {
-        Change::CoreSwitch { rule, on } => format!("core_switch rule={rule} on={on}"),
-        Change::PackSwitch { id, on } => format!("pack_switch id={id} on={on}"),
+        Change::CoreSwitch { rule, on } => format!("core_switch rule={} on={on}", text(rule)),
+        Change::PackSwitch { id, on } => format!("pack_switch id={} on={on}", text(id)),
         Change::AddRule {
             query,
             action,
             unless,
             shadow_days,
         } => format!(
-            "add_rule query={query:?} action={action}{}{}",
-            opt("unless", unless),
+            "add_rule query={} action={}{}{}",
+            text(query),
+            text(action),
+            opt_text("unless", unless),
             opt("shadow_days", shadow_days)
         ),
         Change::UpdateRule {
@@ -142,10 +213,10 @@ pub fn change_detail(change: &Change) -> String {
             shadow_days,
         } => format!(
             "update_rule id={id}{}{}{}{}{}",
-            opt("query", query),
-            opt("action", action),
+            opt_text("query", query),
+            opt_text("action", action),
             opt("enabled", enabled),
-            opt("unless", unless),
+            opt_text("unless", unless),
             opt("shadow_days", shadow_days)
         ),
         Change::RemoveRule { id } => format!("remove_rule id={id}"),
@@ -155,13 +226,19 @@ pub fn change_detail(change: &Change) -> String {
             unless,
             ..
         } => format!(
-            "set_pack_override rule={rule} action={action}{}",
-            opt("unless", unless)
+            "set_pack_override rule={} action={}{}",
+            text(rule),
+            text(action),
+            opt_text("unless", unless)
         ),
-        Change::RemovePackOverride { rule } => format!("remove_pack_override rule={rule}"),
-        Change::ConfirmPackOverride { rule, .. } => format!("confirm_pack_override rule={rule}"),
+        Change::RemovePackOverride { rule } => {
+            format!("remove_pack_override rule={}", text(rule))
+        }
+        Change::ConfirmPackOverride { rule, .. } => {
+            format!("confirm_pack_override rule={}", text(rule))
+        }
         Change::AcceptPackVersions { rules, .. } => {
-            format!("accept_pack_versions rules={}", rules.join(","))
+            format!("accept_pack_versions rules={}", text(&rules.join(",")))
         }
         Change::AddOverride {
             what: m,
@@ -172,16 +249,16 @@ pub fn change_detail(change: &Change) -> String {
         } => format!(
             "add_override {} neutralize={neutralize}{}{}{}",
             what(m),
-            opt("scope", scope),
+            opt_text("scope", scope),
             opt("expires_days", expires_days),
             opt("shadow_days", shadow_days)
         ),
         Change::RemoveOverride { id } => format!("remove_override id={id}"),
         Change::AddException { rule, what: m } => {
-            format!("add_exception rule={rule} {}", what(m))
+            format!("add_exception rule={} {}", text(rule), what(m))
         }
         Change::RemoveException { id } => format!("remove_exception id={id}"),
-        Change::AddAllow { query } => format!("add_allow query={query:?}"),
+        Change::AddAllow { query } => format!("add_allow query={}", text(query)),
         Change::RemoveAllow { id } => format!("remove_allow id={id}"),
         Change::ReportAbuse { hashes } => format!("report_abuse {} hashes", hashes.len()),
         Change::RemoveCs1 { hashes } => format!("remove_cs1 {} hashes", hashes.len()),
@@ -198,11 +275,12 @@ pub fn change_detail(change: &Change) -> String {
             floor,
             refresh_hours,
         } => format!(
-            "subscribe url={}{} kind={kind}{}{} floor={floor}{}",
-            lodestar_log::url::scrub(url, lodestar_log::url::Form::Absolute),
-            opt("name", name),
-            opt("format", format),
-            opt("action", action),
+            "subscribe host={}{} kind={}{}{} floor={floor}{}",
+            host(url),
+            opt_text("name", name),
+            text(kind),
+            opt_text("format", format),
+            opt_text("action", action),
             opt("refresh_hours", refresh_hours)
         ),
         Change::Unsubscribe { id } => format!("unsubscribe id={id}"),
@@ -215,7 +293,8 @@ pub fn change_detail(change: &Change) -> String {
             hashes,
             remove,
         } => format!(
-            "resolve_floor_removal source={source:?}{} remove={remove}",
+            "resolve_floor_removal source={}{} remove={remove}",
+            text(source),
             match hashes {
                 Some(h) => format!(" {} hashes", h.len()),
                 None => " all".to_string(),
@@ -274,7 +353,7 @@ mod tests {
             );
         }
         let d = change_detail(&Change::Subscribe {
-            url: "https://lists.example/x.txt?apikey=SECRET".into(),
+            url: "https://user:pw@lists.example/path/x.txt?apikey=SECRET".into(),
             name: Some("Example".into()),
             kind: "content".into(),
             format: None,
@@ -282,12 +361,39 @@ mod tests {
             floor: false,
             refresh_hours: None,
         });
-        assert!(!d.contains("SECRET") && d.contains("lists.example"), "{d}");
+        assert!(d.contains("host=\"lists.example\""), "{d}");
+        for gone in ["SECRET", "path", "x.txt", "user", "pw"] {
+            assert!(!d.contains(gone), "{gone}: {d}");
+        }
         assert_eq!(
-            change_detail(&Change::AddAllow {
-                query: "jailbait".into()
-            }),
-            "add_allow query=\"jailbait\""
+            host("https://Lists.Example:8443/a?b#c"),
+            "\"lists.example\""
         );
+        assert_eq!(host("http://[2001:db8::1]:80/x"), "\"2001:db8::1\"");
+        assert_eq!(host("https:///x"), "[no host]");
+    }
+
+    /// Typed text is kept under the opt-in, bounded and with its control
+    /// characters escaped.
+    #[test]
+    fn change_detail_text_is_bounded_and_escaped() {
+        let d = change_detail(&Change::AddAllow {
+            query: "some term".into(),
+        });
+        assert_eq!(d, "add_allow query=\"some term\"");
+        let long = "x".repeat(MAX_TEXT + 50);
+        let d = change_detail(&Change::AddRule {
+            query: long,
+            action: "drop".into(),
+            unless: Some("a\nb\u{1b}[31m".into()),
+            shadow_days: None,
+        });
+        assert!(
+            d.contains(&format!("query=\"{}\"…[cut]", "x".repeat(MAX_TEXT))),
+            "{d}"
+        );
+        assert!(!d.contains(&"x".repeat(MAX_TEXT + 1)), "{d}");
+        assert!(d.contains("unless=\"a\\nb\\u{1b}[31m\""), "{d}");
+        assert!(!d.contains('\n') && !d.contains('\u{1b}'), "{d}");
     }
 }

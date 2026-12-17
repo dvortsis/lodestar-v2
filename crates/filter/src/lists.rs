@@ -23,8 +23,15 @@ use lodestar_store::{FloorSource, Store};
 use crate::core::Action;
 use crate::engine::{Handle, ListLayer};
 
+pub mod gate;
+
 /// Entries kept per list.
 pub const MAX_ENTRIES: usize = 4_000_000;
+/// Lists you can subscribe to, at most.
+pub const MAX_SUBSCRIPTIONS: usize = 32;
+/// Entries the enabled lists of one kind (content hashes, or merged IP
+/// ranges) hold together, at most.
+pub const MAX_TOTAL_ENTRIES: usize = 4_000_000;
 /// Longer lines are skipped (counted as invalid).
 const MAX_LINE: usize = 1024;
 
@@ -331,7 +338,7 @@ where
         if a > r.1 {
             break;
         }
-        n = T::add(n, T::span(a.max(r.0), b.min(r.1)));
+        n = T::add(n, T::span_checked(a.max(r.0), b.min(r.1)));
     }
     n
 }
@@ -341,6 +348,8 @@ trait Widen: Sized {
     type Wide: Default + Copy;
     fn span(a: Self, b: Self) -> Self::Wide;
     fn add(x: Self::Wide, y: Self::Wide) -> Self::Wide;
+    /// [`Widen::span`], with an inverted range (`a > b`) empty.
+    fn span_checked(a: Self, b: Self) -> Self::Wide;
 }
 
 impl Widen for u32 {
@@ -351,6 +360,9 @@ impl Widen for u32 {
     fn add(x: u64, y: u64) -> u64 {
         x + y
     }
+    fn span_checked(a: u32, b: u32) -> u64 {
+        if a > b { 0 } else { Self::span(a, b) }
+    }
 }
 
 impl Widen for u128 {
@@ -360,6 +372,9 @@ impl Widen for u128 {
     }
     fn add(x: u128, y: u128) -> u128 {
         x.saturating_add(y)
+    }
+    fn span_checked(a: u128, b: u128) -> u128 {
+        if a > b { 0 } else { Self::span(a, b) }
     }
 }
 
@@ -481,6 +496,34 @@ impl IpSet {
         missing(&self.v4, &other.v4) + missing(&self.v6, &other.v6)
     }
 
+    /// IPv4 addresses covered.
+    pub fn v4_addresses(&self) -> u64 {
+        self.v4.iter().map(|&(a, b)| u32::span_checked(a, b)).sum()
+    }
+
+    /// IPv6 addresses covered (saturating).
+    pub fn v6_addresses(&self) -> u128 {
+        self.v6.iter().fold(0u128, |n, &(a, b)| {
+            n.saturating_add(u128::span_checked(a, b))
+        })
+    }
+
+    /// The addresses this set covers that `other` doesn't, per family.
+    pub fn outside(&self, other: &IpSet) -> (u64, u128) {
+        let v4 = self
+            .v4
+            .iter()
+            .map(|&r| {
+                u32::span_checked(r.0, r.1) - overlap(&other.v4, r).min(u32::span_checked(r.0, r.1))
+            })
+            .sum();
+        let v6 = self.v6.iter().fold(0u128, |n, &r| {
+            let size = u128::span_checked(r.0, r.1);
+            n.saturating_add(size - overlap(&other.v6, r).min(size))
+        });
+        (v4, v6)
+    }
+
     pub fn v4_ranges(&self) -> usize {
         self.v4.len()
     }
@@ -562,6 +605,33 @@ impl SharedIps {
 
 /// `subscriptions.kind` for IP lists (0 is content).
 pub const KIND_IP: u8 = 1;
+
+/// How many of `a`'s entries `b` doesn't hold; both in order, each once.
+pub fn missing_sorted(a: &[[u8; 20]], b: &[[u8; 20]]) -> usize {
+    let mut next = b.iter().peekable();
+    let mut n = 0;
+    for h in a {
+        while next.next_if(|x| *x < h).is_some() {}
+        if next.peek() != Some(&h) {
+            n += 1;
+        }
+    }
+    n
+}
+
+/// A content list's stored data as hashes in order, each once: as the
+/// store keeps a version, or sorted into a copy where it isn't.
+pub fn sorted_hashes(data: &[u8]) -> std::borrow::Cow<'_, [[u8; 20]]> {
+    let (hashes, _) = data.as_chunks::<20>();
+    if hashes.is_sorted_by(|a, b| a < b) {
+        std::borrow::Cow::Borrowed(hashes)
+    } else {
+        let mut v = hashes.to_vec();
+        v.sort_unstable();
+        v.dedup();
+        std::borrow::Cow::Owned(v)
+    }
+}
 
 /// IP lists covering more than this share of IPv4 get a warning.
 const BROAD: f64 = 0.10;

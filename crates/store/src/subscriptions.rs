@@ -37,6 +37,9 @@ pub struct Subscription {
     /// `error`.
     pub status: String,
     pub error: Option<String>,
+    /// The sanity gate's window, as the filter engine wrote it (opaque
+    /// here). `None` opens a new one at the applied version.
+    pub gate: Option<Vec<u8>>,
 }
 
 /// What one refresh found.
@@ -80,11 +83,12 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Subscription> {
         entries: r.get(13)?,
         status: r.get(14)?,
         error: r.get(15)?,
+        gate: r.get(16)?,
     })
 }
 
 const COLUMNS: &str = "id, url, name, kind, format, action, floor, enabled, interval_secs, etag,
-    last_modified, checked_at, updated_at, entries, status, error";
+    last_modified, checked_at, updated_at, entries, status, error, gate";
 
 impl Store {
     /// Adds a subscription, or returns the id of the one with this URL.
@@ -209,7 +213,26 @@ impl Store {
     /// returns how many entries the new version dropped that now wait in
     /// its pending floor removals (still blocked, §2.7).
     pub fn record_refresh(&mut self, id: i64, now: i64, refresh: &Refresh<'_>) -> Result<usize> {
+        self.record_refresh_gated(id, now, refresh, None)
+    }
+
+    /// [`Store::record_refresh`], keeping `gate` as the list's gate window
+    /// in the same transaction when the refresh applied a version
+    /// ([`Refresh::Updated`]).
+    pub fn record_refresh_gated(
+        &mut self,
+        id: i64,
+        now: i64,
+        refresh: &Refresh<'_>,
+        gate: Option<&[u8]>,
+    ) -> Result<usize> {
         let tx = crate::begin_write(&mut self.conn)?;
+        if let (Refresh::Updated { .. }, Some(gate)) = (refresh, gate) {
+            tx.execute(
+                "UPDATE subscriptions SET gate = ?2 WHERE id = ?1",
+                params![id, gate],
+            )?;
+        }
         let mut kept = 0;
         let mut deleted = Vec::new();
         match *refresh {
@@ -283,7 +306,8 @@ impl Store {
     }
 
     /// Applies (`accept`) or discards a held-back version. Returns whether
-    /// there was one.
+    /// there was one. Accepting clears the list's gate window, so the next
+    /// refresh opens one at the accepted version.
     pub fn resolve_held(&mut self, id: i64, accept: bool, now: i64) -> Result<bool> {
         let tx = crate::begin_write(&mut self.conn)?;
         let held: Option<i64> = tx
@@ -316,9 +340,10 @@ impl Store {
                 "UPDATE subscription_data SET pending = 0 WHERE sub_id = ?1",
                 [id],
             )?;
+            // An accepted version opens a new gate window at itself.
             tx.execute(
                 "UPDATE subscriptions SET entries = ?2, updated_at = ?3, status = 'ok',
-                     error = NULL WHERE id = ?1",
+                     error = NULL, gate = NULL WHERE id = ?1",
                 params![id, entries, now],
             )?;
         } else {

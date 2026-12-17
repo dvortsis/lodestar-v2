@@ -32,7 +32,19 @@ pub(crate) const MIGRATIONS: &[(i64, &str)] = &[
     (19, V19),
     (20, V20),
     (21, V21),
+    (22, V22),
 ];
+
+/// X-sec-S4-lists-api (`docs/decisions/2026-12-17-X-sec-S4-lists-api.md`):
+/// each blocklist subscription keeps its sanity gate's window (§20.13) as
+/// an opaque blob the filter engine writes and reads
+/// (`lodestar_filter::lists::gate::State`). NULL opens a new window at the
+/// applied version on the next refresh. Additive only: an older build
+/// refuses the newer store, and a rollback to a copy from before V22 only
+/// opens each list's window again.
+const V22: &str = "
+ALTER TABLE subscriptions ADD COLUMN gate BLOB;
+";
 
 /// X-sec-cr-sources-r3 (`docs/decisions/2026-12-05-X-sec-cr-sources-r3.md`):
 /// each source's unverified items counted, and the indexes the caps and the
@@ -2043,12 +2055,12 @@ mod tests {
 
     /// Older builds opening this build's store refuse it as newer and
     /// change nothing: no migration, no snapshot, the file as it was. The
-    /// v0.5.1 code path (migrations through V12) and V13–V20 builds all
-    /// refuse a V21 store, and so do their read-only connections.
+    /// v0.5.1 code path (migrations through V12) and V13–V21 builds all
+    /// refuse a V22 store, and so do their read-only connections.
     #[test]
     fn older_builds_refuse_a_newer_store_untouched() {
         let latest = latest_schema_version();
-        assert_eq!(latest, 21);
+        assert_eq!(latest, 22);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("lodestar.db");
         drop(crate::Store::open(&path, crate::StoreConfig::default()).unwrap());
