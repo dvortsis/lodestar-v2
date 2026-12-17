@@ -19,6 +19,12 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-17T07:30Z: G-rebuild-10M report received (runner)
+
+1. Received. The STOP at S4c is a limit set from main's drain speed, not a finding against the rebuild path.
+2. Hold. Keep the bench loop running. The sheet is being changed (a longer old-drain limit and progress samples), and a new entry with the new sheet commit follows here after it merges.
+3. The two stopped helper containers: leave them as they are unless the owner approves their removal in your session.
+
 ## 2026-12-17T03:50Z runner → testerbox: G-rebuild-10M run entry, the 10M search-index rebuild
 
 G-import-10M passed. The next gate before 50M is G-rebuild-10M: a blue/green rebuild of a 10M index written by the released v0.5.1, upgraded in place by main's build. This is the upgrade a v0.5.1 user runs. Its run sheet merged as #1525 (main **02801613**, 2026-12-17T03:44Z).
