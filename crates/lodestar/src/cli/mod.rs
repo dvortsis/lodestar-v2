@@ -629,7 +629,9 @@ fn load_config_on(
     )?;
     let service_folder = msi.is_some();
     let mut config = match msi {
-        // The same file `Config::load(config_path)` finds by itself.
+        // The same file `Config::load(config_path)` finds by itself: with
+        // no `--config`, it reads the data folder's own as that file.
+        None if config_path.is_none() && install.working.is_none() => Config::load(None, env)?,
         None => Config::load(file.as_deref(), env)?,
         Some(dir) => {
             let mut config = match (&file, dir.to_str()) {
@@ -690,13 +692,24 @@ pub fn run(command: Command, config_path: Option<&Path>, dropped: &privdrop::Rep
     if let Command::Settings(a) = command {
         return settings::run(&config, a);
     }
-    // Whatever these commands create (copies of the store, a backup's
-    // files) is its owner's only from its creation.
+    // These commands read and copy the store and its secrets: the data
+    // folder is checked as `serve` checks it, but left as it is, and
+    // whatever they create (copies of the store, a backup's files) is its
+    // owner's only from its creation.
     #[cfg(unix)]
     if matches!(
         command,
         Command::Backup(_) | Command::Rollback(_) | Command::Vacuum
     ) {
+        if let Err(e) = crate::data_dir::refuse_open_to_writers(&config.data_dir, false) {
+            let name = match command {
+                Command::Backup(_) => "backup",
+                Command::Rollback(_) => "rollback",
+                _ => "vacuum",
+            };
+            eprintln!("lodestar {name}: {e}");
+            return ExitCode::from(3);
+        }
         rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
     }
     let (name, outcome) = match command {
@@ -756,7 +769,7 @@ fn config_file(
     working: Option<&Path>,
 ) -> Option<PathBuf> {
     let p = config_candidate(explicit, &env, working);
-    (explicit.is_some() || p.exists()).then_some(p)
+    (explicit.is_some() || std::fs::symlink_metadata(&p).is_ok()).then_some(p)
 }
 
 /// The `config.toml` [`config_file`] looks for, whether it exists or not.

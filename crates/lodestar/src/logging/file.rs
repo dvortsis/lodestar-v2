@@ -772,8 +772,8 @@ fn last_byte(path: &Path) -> io::Result<Option<u8>> {
 }
 
 /// Opens (or creates) the current file for appending, as [`check_own`]
-/// requires it. On Unix the open doesn't wait on a FIFO (non-blocking;
-/// a regular file ignores it), which the check then refuses.
+/// requires it. On Unix the open doesn't wait on a FIFO (non-blocking),
+/// which the check then refuses; the file is made blocking once checked.
 fn open_append(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     private(options.create(true).append(true));
@@ -786,6 +786,12 @@ fn open_append(path: &Path) -> io::Result<File> {
     }
     let file = options.open(path)?;
     check_own(&file)?;
+    // Blocking again for the writes, once it's known to be a regular file.
+    #[cfg(unix)]
+    {
+        use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+        fcntl_setfl(&file, fcntl_getfl(&file)? - OFlags::NONBLOCK)?;
+    }
     tighten(&file)?;
     Ok(file)
 }

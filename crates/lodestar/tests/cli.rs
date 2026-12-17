@@ -548,3 +548,71 @@ fn store_openers_refuse_during_an_update_rollback() {
     status(&data.run(&["serve", "--child"]), 2);
     assert_eq!(data.marker(), "first");
 }
+
+/// Runs `serve` with `env` in `cwd` and waits for it to exit, failing
+/// past a deadline (a start that wasn't refused keeps serving).
+#[cfg(unix)]
+fn serve_exits(cwd: &Path, env: &[(&str, &Path)]) -> Output {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_lodestar"));
+    c.arg("serve")
+        .current_dir(cwd)
+        .env_remove("LODESTAR_DATA_DIR")
+        .env("LODESTAR_HTTP_BIND", format!("127.0.0.1:{}", test_port()))
+        .env("LODESTAR_LOG", "warn")
+        .env("PUID", "0")
+        .env("PGID", "0")
+        .env("LODESTAR_ALLOW_ROOT", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    let mut child = c.spawn().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let out = child.wait_with_output().unwrap();
+            panic!("serve didn't exit within 20 s: {}", text(&out));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    child.wait_with_output().unwrap()
+}
+
+/// `serve` refuses a data folder other accounts can write to that it
+/// can't make owner-only, whether it's named or the implicit `data`.
+#[cfg(unix)]
+#[test]
+fn serve_refuses_a_data_folder_others_can_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = tempfile::tempdir().unwrap();
+    let open = |dir: &Path| {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::write(dir.join("notes.txt"), "not Lodestar's").unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+    };
+    let named = base.path().join("named");
+    open(&named);
+    let out = serve_exits(base.path(), &[("LODESTAR_DATA_DIR", &named)]);
+    status(&out, 3);
+    assert!(
+        text(&out).contains("other accounts can change the data folder"),
+        "{}",
+        text(&out)
+    );
+    let implicit = base.path().join("data");
+    open(&implicit);
+    let out = serve_exits(base.path(), &[]);
+    status(&out, 3);
+    assert!(
+        text(&out).contains("other accounts can change the data folder data"),
+        "{}",
+        text(&out)
+    );
+    for dir in [&named, &implicit] {
+        let mode = std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o777, "left as it is");
+    }
+}

@@ -6,9 +6,10 @@
 //! tightened at start, as the logs folder is (`logging/file.rs`), if it's
 //! plainly Lodestar's: empty or holding one of its [`MARKERS`], and not the
 //! filesystem root. Any other folder is never changed. On Unix, `serve`
-//! refuses to start in a folder that its group or others can write to
-//! ([`refuse_open_to_writers`]), naming the change that fixes it; one they
-//! can only read gets one warning at start. No process-wide umask is set
+//! refuses to start in a folder that belongs to another account or that
+//! its group or others can write to ([`refuse_open_to_writers`]), naming
+//! the fixes, and `backup`, `rollback` and `vacuum` refuse the same
+//! folders; one others can only read gets one warning at start. No process-wide umask is set
 //! for `serve`: outputs and companion files are meant for other users to
 //! read.
 
@@ -143,37 +144,67 @@ pub fn tighten(dir: &Path) -> Action {
     }
 }
 
-/// At `serve`'s start on Unix, ahead of any read from the folder:
-/// [`tighten`]s it, then refuses it when its group or others can
-/// write to it, sticky bit or not (a POSIX ACL entry granting write shows
-/// in the group bits). A folder reached through a link is judged by the
-/// folder it names. A missing one passes: it's created owner-only.
+/// On Unix, ahead of any read from the data folder: refuses it unless
+/// it belongs to Lodestar's user or root (any owner, when Lodestar runs as
+/// root) and neither its group nor others can write to it, sticky bit or not (a POSIX ACL entry granting write
+/// shows in the group bits). With `make` (`serve`), a missing folder is
+/// created owner-only and [`tighten`]ed first; without it (the offline
+/// commands), nothing is changed and a missing folder passes, for the
+/// command to report. The folder is judged through one handle opened on
+/// it, so what's judged is what's opened. A folder reached through a link
+/// is judged by the folder it names. The error names the fixes.
 #[cfg(unix)]
-pub fn refuse_open_to_writers(dir: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    if std::fs::metadata(dir).is_err() {
-        return Ok(());
+pub fn refuse_open_to_writers(dir: &Path, make: bool) -> Result<(), String> {
+    use rustix::fs::{Mode, OFlags};
+    if make {
+        // A folder that can't be made is reported where it's made.
+        if ensure(dir).is_err() {
+            return Ok(());
+        }
+        let _ = tighten(dir);
     }
-    let _ = tighten(dir);
-    match std::fs::metadata(dir) {
-        Ok(m) => writers_refusal(dir, m.permissions().mode()),
-        Err(_) => Ok(()),
-    }
+    let fd = match rustix::fs::open(
+        dir,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::NOENT) if !make => return Ok(()),
+        Err(e) => return Err(format!("opening the data folder {}: {e}", dir.display())),
+    };
+    let st = rustix::fs::fstat(&fd).map_err(|e| format!("reading {}: {e}", dir.display()))?;
+    #[allow(
+        clippy::unnecessary_cast,
+        reason = "st_mode is u16 on some Unix targets"
+    )]
+    let mode = st.st_mode as u32;
+    judge(dir, mode, st.st_uid, rustix::process::geteuid().as_raw())
 }
 
-/// The refusal for a folder with mode `mode`, if its group or others can
-/// write to it.
+/// The decision for a data folder owned by `owner`, with mode `mode`,
+/// when Lodestar runs as `euid`.
 #[cfg(unix)]
-fn writers_refusal(dir: &Path, mode: u32) -> Result<(), String> {
+fn judge(dir: &Path, mode: u32, owner: u32, euid: u32) -> Result<(), String> {
+    let shown = dir.display();
+    // Root can act on any account's folder already, so the owner rule is
+    // for an unprivileged run (`sudo` maintenance runs as root only when
+    // it keeps root: `PUID=0`).
+    if owner != euid && owner != 0 && euid != 0 {
+        return Err(format!(
+            "the data folder {shown} belongs to another account (uid {owner}). Give it to \
+             Lodestar's user (for example with chown), or point Lodestar at a folder of its \
+             own, then try again."
+        ));
+    }
     if mode & 0o022 == 0 {
         return Ok(());
     }
     Err(format!(
-        "other accounts can change the data folder {} (permissions {}). Remove their write \
-         access, for example with chmod go-w {}, then start Lodestar again.",
-        dir.display(),
-        rwx(mode),
-        dir.display()
+        "other accounts can change the data folder {shown} (permissions {}). Remove their \
+         write access (for example with chmod go-w {shown}) or give the folder to Lodestar's \
+         user (chown). On a network share whose permissions come from how it's mounted, \
+         change the mount options or use a local folder. Then try again.",
+        rwx(mode)
     ))
 }
 
@@ -375,12 +406,20 @@ mod tests {
             (0o40702, "rwx----w-"),
             (0o41702, "rwx----wT"),
         ] {
-            let e = writers_refusal(dir, mode).unwrap_err();
-            assert!(e.contains(&format!("(permissions {shown})")), "{e}");
-            assert!(e.contains("chmod go-w /srv/lodestar"), "{e}");
+            for owner in [7, 0] {
+                let e = judge(dir, mode, owner, 7).unwrap_err();
+                assert!(e.contains(&format!("(permissions {shown})")), "{e}");
+                assert!(e.contains("chmod go-w /srv/lodestar"), "{e}");
+                assert!(e.contains("mount options"), "{e}");
+            }
         }
         for mode in [0o40700, 0o40750, 0o40755, 0o41755] {
-            assert_eq!(writers_refusal(dir, mode), Ok(()), "{mode:o}");
+            assert_eq!(judge(dir, mode, 7, 7), Ok(()), "{mode:o}");
+            assert_eq!(judge(dir, mode, 0, 7), Ok(()), "{mode:o}");
+            let e = judge(dir, mode, 8, 7).unwrap_err();
+            assert!(e.contains("belongs to another account (uid 8)"), "{e}");
+            // Run as root, the owner doesn't decide.
+            assert_eq!(judge(dir, mode, 8, 0), Ok(()), "{mode:o}");
         }
     }
 
@@ -388,30 +427,36 @@ mod tests {
     #[test]
     fn a_folder_lodestar_tightens_passes_and_one_it_cant_is_refused() {
         let base = tempfile::tempdir().unwrap();
-        // Missing: created owner-only later.
-        assert_eq!(refuse_open_to_writers(&base.path().join("missing")), Ok(()));
+        // Missing: made owner-only with `make`; left to the command without.
+        let missing = base.path().join("missing");
+        assert_eq!(refuse_open_to_writers(&missing, false), Ok(()));
+        assert!(!missing.exists());
+        assert_eq!(refuse_open_to_writers(&missing, true), Ok(()));
+        assert_eq!(mode_of(&missing), 0o700);
         // Lodestar's own: tightened, then fine.
         let data = base.path().join("data");
         std::fs::create_dir(&data).unwrap();
         std::fs::write(data.join("lodestar.db"), b"").unwrap();
         set_mode(&data, 0o777);
-        assert_eq!(refuse_open_to_writers(&data), Ok(()));
+        assert!(refuse_open_to_writers(&data, false).is_err());
+        assert_eq!(mode_of(&data), 0o777);
+        assert_eq!(refuse_open_to_writers(&data, true), Ok(()));
         assert_eq!(mode_of(&data), 0o700);
         // Not plainly Lodestar's: left as it is, and refused.
         let share = base.path().join("share");
         std::fs::create_dir(&share).unwrap();
         std::fs::write(share.join("notes.txt"), b"").unwrap();
         set_mode(&share, 0o777);
-        assert!(refuse_open_to_writers(&share).is_err());
+        assert!(refuse_open_to_writers(&share, true).is_err());
         assert_eq!(mode_of(&share), 0o777);
         // Readable by others only: passes, with the start's warning.
         set_mode(&share, 0o755);
-        assert_eq!(refuse_open_to_writers(&share), Ok(()));
+        assert_eq!(refuse_open_to_writers(&share, true), Ok(()));
         // Through a link, the folder it names decides.
         let link = base.path().join("via-link");
         std::os::unix::fs::symlink(&share, &link).unwrap();
         set_mode(&share, 0o1777);
-        assert!(refuse_open_to_writers(&link).is_err());
+        assert!(refuse_open_to_writers(&link, true).is_err());
         assert_eq!(mode_of(&share), 0o777);
     }
 

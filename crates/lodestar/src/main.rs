@@ -212,6 +212,17 @@ fn run() -> ExitCode {
             if let Err(e) = config::refuse_worker_interface(|k| std::env::var_os(k)) {
                 return cli::report(&cli::LoadError::Config(e));
             }
+            // The folder an implicit config.toml is read from is checked
+            // ahead of that read, as the data folder is below.
+            #[cfg(unix)]
+            if config_path.is_none() {
+                let implicit = std::env::var_os("LODESTAR_DATA_DIR")
+                    .map_or_else(|| PathBuf::from("data"), PathBuf::from);
+                if let Err(e) = data_dir::refuse_open_to_writers(&implicit, true) {
+                    eprintln!("lodestar serve: {e}");
+                    return ExitCode::from(3);
+                }
+            }
             let config = match load(config_path.clone()) {
                 Ok(c) => c,
                 Err(e) => return cli::report(&e),
@@ -223,7 +234,7 @@ fn run() -> ExitCode {
             // A data folder other accounts can write to is refused ahead of
             // any read or run of what it holds.
             #[cfg(unix)]
-            if let Err(e) = data_dir::refuse_open_to_writers(&config.data_dir) {
+            if let Err(e) = data_dir::refuse_open_to_writers(&config.data_dir, true) {
                 eprintln!("lodestar serve: {e}");
                 return ExitCode::from(3);
             }
