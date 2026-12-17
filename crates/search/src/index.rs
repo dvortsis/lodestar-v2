@@ -572,33 +572,37 @@ pub struct Compiled {
     /// snapshot searched: the segment cache keys on what each resolves to
     /// there (`sorted::cache_key`, SEARCH-02).
     pub(crate) refs: Vec<compile::SamePayload>,
-    /// Its file clauses' per-segment document sets, dropped after each
-    /// pass over a lease ([`Compiled::release_joins`]).
+    /// Its file clauses' per-segment document sets, dropped when the last
+    /// pass running over them ends ([`Compiled::pass`]).
     pub(crate) joins: files::Joins,
 }
 
 impl Compiled {
-    /// Drops the document sets its file clauses hold. A lease calls it
-    /// after each pass, so a kept lease holds none (X-search-load-10m):
-    /// the sets are a bitset over each segment, which no lease budget
-    /// counts.
+    /// Drops the document sets its file clauses hold, unless a pass is
+    /// running ([`Compiled::pass`]; the last to end drops them). A lease
+    /// calls it once its count is taken, and every later pass holds a
+    /// guard, so a kept lease holds none (X-search-load-10m): the sets
+    /// are a bitset over each segment, which no lease budget counts.
     pub(crate) fn release_joins(&self) {
         self.joins.release();
     }
 
-    /// Drops the sets when the returned guard does: held for one pass.
+    /// Holds the sets for one pass: they're dropped when the last guard
+    /// running goes, so a pass nested in another, or one running beside
+    /// it on the same lease, never loses them partway.
     pub(crate) fn pass(&self) -> PassGuard<'_> {
+        self.joins.enter();
         PassGuard(self)
     }
 }
 
-/// Drops a compiled query's file-clause sets when it goes
+/// Ends a pass over a compiled query's file-clause sets when it goes
 /// ([`Compiled::pass`]).
 pub(crate) struct PassGuard<'a>(&'a Compiled);
 
 impl Drop for PassGuard<'_> {
     fn drop(&mut self) {
-        self.0.release_joins();
+        self.0.joins.exit();
     }
 }
 

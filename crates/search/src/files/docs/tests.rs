@@ -224,8 +224,8 @@ fn the_cache_hits_across_deletes_and_misses_on_new_parts_or_segments() {
 
 /// Keyed by allocation, a hit is never stale: an entry holds every part
 /// of its key, so no part's address is reused while it lives, and once
-/// it's gone nothing is found under it. Parts built after the originals
-/// are dropped, wherever they land, find nothing.
+/// it's gone nothing is kept under it. Parts built while the entry lives
+/// never land at its pinned address, and find nothing.
 #[test]
 fn a_part_built_after_one_is_dropped_never_hits() {
     let (index, _w) = index_of(&[(0..2_000).collect()], true);
@@ -251,30 +251,81 @@ fn a_part_built_after_one_is_dropped_never_hits() {
         assert_ne!(Arc::as_ptr(&fresh.parts[0]) as usize, addr);
         assert!(cache.get(&fresh, r).is_none());
     }
-    // Once the entry is gone the address may be reused, and nothing is
-    // kept under it.
+    // Once the entry is gone its address may be reused, and nothing is
+    // kept under it: a cleared cache misses whatever it's asked.
     cache.clear();
-    for i in 0..1_000u64 {
-        assert!(cache.get(&set_of(&[vec![i, i + 1]]), r).is_none());
-    }
+    assert_eq!(cache.usage(), (0, 0));
 }
 
 #[test]
-fn an_entry_keeps_at_most_max_segs_segments() {
-    let segs: Vec<Vec<u64>> = (0..MAX_SEGS as u64 + 1).map(|i| vec![i]).collect();
+fn a_full_entry_drops_its_least_recently_used_segment() {
+    let segs: Vec<Vec<u64>> = (0..MAX_SEGS as u64 + 2).map(|i| vec![i]).collect();
     let (index, _w) = index_of(&segs, true);
     let s = searcher(&index);
     let cache = DocSetCache::default();
     let set = set_of(&[vec![0]]);
     let _held = set.clone();
     let plain = IdsWeight(IdsQuery::new(Arc::new(set.clone()), None, None));
-    for r in s.segment_readers() {
+    let readers = s.segment_readers();
+    let keep = |r: &tantivy::SegmentReader| {
         let docs = plain.matches(r).unwrap();
         cache.insert(&set, r, &docs);
-        assert!(cache.segments_of(&set) <= MAX_SEGS);
+    };
+    for r in &readers[..MAX_SEGS] {
+        keep(r);
     }
-    // The last insert found the entry full: it starts over with itself.
-    assert_eq!(cache.segments_of(&set), 1);
+    assert_eq!(cache.segments_of(&set), MAX_SEGS);
+    // The first segment read again: the second is now the oldest.
+    assert!(cache.get(&set, &readers[0]).is_some());
+    keep(&readers[MAX_SEGS]);
+    assert_eq!(cache.segments_of(&set), MAX_SEGS, "one out, one in");
+    assert!(cache.get(&set, &readers[1]).is_none(), "the oldest went");
+    for r in readers[..MAX_SEGS + 1]
+        .iter()
+        .filter(|r| r.segment_id() != readers[1].segment_id())
+    {
+        assert!(cache.get(&set, r).is_some(), "the others stay");
+    }
+    // And again: every kept segment was just read, in order, so the
+    // first of them goes next.
+    keep(&readers[MAX_SEGS + 1]);
+    assert_eq!(cache.segments_of(&set), MAX_SEGS);
+    assert!(cache.get(&set, &readers[0]).is_none());
+    assert!(cache.get(&set, &readers[MAX_SEGS + 1]).is_some());
+}
+
+/// A pass inside another, or beside it, never drops the sets the other
+/// still reads: they go when the last pass running ends.
+#[test]
+fn nested_passes_keep_the_sets_until_the_last_ends() {
+    let (index, _w) = index_of(&[(0..500).collect(), (500..1_000).collect()], true);
+    let s = searcher(&index);
+    let joins = super::super::Joins::default();
+    let q = IdsQuery::new(Arc::new(set_of(&[vec![3, 700]])), None, Some(&joins));
+    let fill = || {
+        let w = q.weight(EnableScoring::disabled_from_searcher(&s)).unwrap();
+        for r in s.segment_readers() {
+            w.scorer(r, 1.0).unwrap();
+        }
+    };
+    joins.enter();
+    fill();
+    assert_eq!(joins.held(), 2);
+    // A nested pass ends: the outer one keeps its sets.
+    joins.enter();
+    fill();
+    joins.exit();
+    assert_eq!(joins.held(), 2);
+    // A release (the lease's, after its count) waits for the pass too.
+    joins.release();
+    assert_eq!(joins.held(), 2);
+    joins.exit();
+    assert_eq!(joins.held(), 0);
+    // With no pass running, a release drops them at once.
+    fill();
+    assert_eq!(joins.held(), 2);
+    joins.release();
+    assert_eq!(joins.held(), 0);
 }
 
 #[test]

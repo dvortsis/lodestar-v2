@@ -2355,9 +2355,9 @@ fn for_each_bit(base: u64, words: &[u64], mut f: impl FnMut(u64)) {
 /// segment's documents are found once per pass over a lease, whichever
 /// weights the pass builds (a count's several, a page's), and kept across
 /// searches in the [`DocSetCache`] when it has one ([`docs`]). The query
-/// holds them only until the pass ends: [`crate::Compiled`] lists each
-/// query's sets ([`Joins`]), and the lease drops them after every pass
-/// ([`crate::lease`]), so a kept lease holds none of them unbudgeted.
+/// holds them only while a pass runs: [`crate::Compiled`] lists each
+/// query's sets ([`Joins`]), and they go when the last pass running ends
+/// ([`crate::Compiled::pass`]), so a kept lease holds none unbudgeted.
 #[derive(Clone)]
 pub(crate) struct IdsQuery {
     pub ids: Arc<IdSet>,
@@ -2387,38 +2387,56 @@ impl IdsQuery {
 /// The per-segment document sets of a compiled query's file clauses
 /// ([`IdsQuery`]), so a lease can drop them between passes.
 #[derive(Default)]
-pub(crate) struct Joins(Mutex<Vec<Arc<crate::filter::SegmentSets>>>);
+pub(crate) struct Joins(Mutex<JoinState>);
+
+/// The clauses' sets, and the passes running over them.
+#[derive(Default)]
+struct JoinState {
+    sets: Vec<Arc<crate::filter::SegmentSets>>,
+    passes: usize,
+}
 
 impl Joins {
-    fn add(&self, sets: Arc<crate::filter::SegmentSets>) {
+    fn lock(&self) -> std::sync::MutexGuard<'_, JoinState> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(sets);
     }
 
-    /// Drops every set the clauses hold; the next pass finds them again
+    fn add(&self, sets: Arc<crate::filter::SegmentSets>) {
+        self.lock().sets.push(sets);
+    }
+
+    /// A pass starts: its sets stay until every pass running ends
+    /// ([`Joins::exit`]).
+    pub(crate) fn enter(&self) {
+        self.lock().passes += 1;
+    }
+
+    /// A pass ends; the last one running drops the sets.
+    pub(crate) fn exit(&self) {
+        let mut state = self.lock();
+        debug_assert!(state.passes > 0, "exit without enter");
+        state.passes = state.passes.saturating_sub(1);
+        if state.passes == 0 {
+            state.sets.iter().for_each(|s| s.clear());
+        }
+    }
+
+    /// Drops every set the clauses hold, unless a pass is running (it
+    /// drops them when the last one ends); the next pass finds them again
     /// (from the [`DocSetCache`] when it kept them).
     pub(crate) fn release(&self) {
-        for sets in self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-        {
-            sets.clear();
+        let state = self.lock();
+        if state.passes == 0 {
+            state.sets.iter().for_each(|s| s.clear());
         }
     }
 
     /// Segments with a set held, over every clause.
     #[cfg(test)]
     pub(crate) fn held(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .map(|s| s.len())
-            .sum()
+        self.lock().sets.iter().map(|s| s.len()).sum()
     }
 }
 
