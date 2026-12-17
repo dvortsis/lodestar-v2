@@ -14,7 +14,29 @@ A lighter delete target for the search index, the follow-up `2026-12-17-X-rebuil
 - **`delete::delete_term` never fails,** as tantivy's: if `delete_query` ever erred (this weight can't), it falls back to tantivy's own.
 
 ## Measured
-MEASURED
+**A queued delete** (tantivy 0.27.0, 100,000 or 1,000,000 deletes queued on a u64 indexed field, then committed):
+
+| Per delete | `delete_term` (main) | `TermDelete` |
+|---|---|---|
+| Live heap (counted) | 1,216 B | 72 B |
+| RSS under mimalloc, 100k queued | 1,279 B | 0 B (inside pages mimalloc already holds) |
+| RSS under mimalloc, 1M queued | 1,468 B | 52 B |
+
+**The rebuild and the live indexer at 1M** (the X-rebuild-swap-mem fixture and container: the 1M v5 store from v0.5.1's import, then main and this branch on copies, the server's RSS read every second). Anon MB, 10⁶ bytes:
+
+| Anon (MB) | main | this branch | change |
+|---|---|---|---|
+| Build phase peak | 803 | 535 | −268 |
+| Swap peak (finishing) | 750 | 510 | −240 |
+| Idle 2 min after the swap | 363 | 380 | +17 |
+| Live indexer, 300,000 `reindex_log` entries replayed (default `commit_every`, 2 s) | 442 | 306 | −136 |
+
+- **The build and swap fell by about twice what one writer's window would explain** (100,000 deletes, about 120 MB): during the build, the build's writer and the old index's live indexer each hold a window of deletes for the same entries.
+- **Rebuild time was the same** (321 s and 316 s to the swap); the live replay of 300,000 entries took about 50 s either way.
+- **Idle is noise:** nothing is queued then.
+- **The live indexer's run** logged 300,000 entries at once into the served 1M store (two deletes each) and read the peak over the replay. Its 2 s commits bound what it holds, so its saving follows its replay rate, not the store's size.
+
+**At 10M:** the deletes held at once are bounded by the commit windows (`rebuild_commit_docs`, 50,000 entries, at the build's and the swap's writers; 2 s at the live indexer's), not by the store's size. So the saving at 10M's build and swap peaks is about the same as at 1M, about 250 MB, from what r4 measures on main. The other growth X-rebuild-swap-mem found (`X-rebuild-mem-slope`, about 0.14 KB a torrent before any replay) is separate and unchanged.
 
 ## Tests (`crates/search/src/delete.rs`)
 - `deletes_exactly_what_delete_term_does`: the property test above, 96 cases.
