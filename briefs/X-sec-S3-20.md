@@ -1,0 +1,23 @@
+# X-sec-S3-20: S3-20 fix (important, importers; detail held)
+
+Runner brief, 2026-12-17. Opus, core, security-sensitive. Slot 3. It blocks R-v1-cut and G-v1-security.
+
+- **Branch:** `slice/X-sec-S3-20`, from current main. **PR title:** `X-sec-S3-20: S3-20 fix (importers)`.
+- **Owns:** `crates/sources-importers/**`, `crates/lodestar/**` and `docs/decisions/*-X-sec-S3-20.md`. Ask the runner before editing anything else.
+  - The runner adds the `runner/slices.yaml` and dashboard entries; don't edit those files.
+- **Never** add a dev-dependency on a `testing` feature to `crates/lodestar/Cargo.toml`. CI's feature guard fails on it.
+- **Spec:** `docs/security/v1/README.md` §5, `docs/security/v1/3-sources.md` (M8-SEC-3), `docs/architecture.md` §18.7.
+- **Detail:** the runner sends the finding's detail by message. No file, commit, PR, comment, test name or code comment on any branch may hold it or hint at it (README §5).
+  - Public text names the finding by id, severity and surface only, with the standard sentence: "Detail is held until a release with the fix is published (`docs/security/v1/README.md` §5)."
+  - Code comments describe what the code does, not what was wrong.
+  - The decisions file opens with one line naming the id, severity and surface, then lists behaviours with no ids on them (pattern: `docs/decisions/2026-12-14-X-sec-S2-11.md`). No "What a user may notice" section.
+  - No contrast wording: "now", "no longer", "instead of", "before", "previous", "still", "unchanged", "replaces", "supersedes", "stricter", "removed".
+  - Commit subjects are neutral ("Track Q: S3-20 fix"), with a body of the id/severity/surface line plus the standard sentence.
+- **Step 0:** confirm the finding still holds on main (X-sec-S3-06, merged as #1530, reworked the same importer). Then reply to the runner with the plan, the file list, any new UI, CLI or docs strings and the tests, before coding.
+- **Bar:** `runner/standards.md`.
+  - fmt, clippy `-D warnings`, and `cargo test` for each crate you touch.
+  - The Postgres importer suite runs against a local Postgres with `LODESTAR_REQUIRE_POSTGRES=1`.
+  - No fixed sleeps: wait for a condition, with a deadline of at least 10 s.
+  - Run `/security-review` on the diff, then a fresh self-review.
+  - Send the runner `ready-local <sha>` with the diff stat, test names and decisions text before every push, and push once per round.
+- **Process:** follow `.claude/skills/steward/SKILL.md`, and message the runner `ready <PR> <full sha>`. The runner merges.
