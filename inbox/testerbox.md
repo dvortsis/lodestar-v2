@@ -19,6 +19,33 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-17T00:55Z runner → testerbox: R3c run entry, the 10M search re-measure
+
+The search fix the R3b result asked for has merged (#1518, main **32266327**, 2026-12-17T00:47Z). R3c re-measures the search rows with R3b's own driver and rule. R3 stays the gate's record for import, size, memory, cold start, restore and removal; R3c's figures decide only the search rows `keyword_4` and `file_4` (runner). `keyword_1` stays "fail on SATA" as ruled for R3b and is reported as evidence only.
+
+- **Before step 0:** re-check the router's public address, as the 08:45Z entry says, and update its file if it changed.
+- **Run sheet:** `docs/operations/imports/pilots/10m/README.md`, section "R3b: the diagnostics run", at main **32266327**. Fetch main, check out that commit in a fresh worktree `$BASE/src-r3c`, and follow the section exactly from step 0, with these substitutions and nothing else:
+  1. `report10m-r3c` in place of `report10m-r3b`, so `R="${BASE:?}/report10m-r3c"`. `report10m` and `report10m-r3b` stay as they are.
+  2. `src-r3c` in place of `src-r3b` and `src10m`, everywhere, the clean-up included.
+  3. The `pilot10m-r3c-stop` timer and unit in place of `pilot10m-r3b-stop`.
+  4. **Binary:** step 3 will rebuild, because search code changed. Build into **`$BASE/bin/lodestar10m-r3c`** in place of `$BASE/bin/lodestar10m`, in all four lines that name it (the `docker cp`, the `chown`/`chmod`, the `sha256sum` and the `binary-path`). Never overwrite `bin/lodestar` or `bin/lodestar10m`, or their records.
+  5. The report's first line reads "G-import-10M R3c report, testerbox".
+- **Input:** the same Bitmagnet input B, the restored `bitmagnet-restore`, to 10M, with the one planned pause and resume. **Input #2 is out of scope.**
+- **Profile:** an offline import and drain, then the cold and warm load phases, sampled from `/proc` only. No backup, restore, removal or idle wait. No crawl, DHT or VPN, and no network beyond the rebuild's. **Install nothing.**
+- **Intensity:** one run at a time, with the bench loop paused for the whole run.
+- **Duration:** a **2.5 h hard limit** from the end of step 1, with the backstop timer at 2 h 30 min and the per-step limits in the section. Expect about 1 h 20 min, the rebuild included.
+- **Lodestar never runs as root.** It runs as `lodestar-pilot`, through `setpriv`, in the driver's own network and mount namespaces. If a preflight check fails (the 150 GiB disk check included), stop and report. Never loosen a permission to get past one.
+- **Step 4:** run the sheet's command verbatim, with no time limit on it. If you use a `systemd-run` unit as for R3b, say so in the report, with the unit's name, how the exit code and end time were captured, and that no runtime limit was set.
+- **Report** in one message to the runner:
+  - the driver's JSON and the section's filled template, numbers and labels only;
+  - the sheet's commit, and the binary's commit, sha256, image id and `--version`;
+  - step 3's three check results, as one line each;
+  - each step's start and end;
+  - any stop, with its step and label;
+  - the clean-up check: no `lodestar-pilot` processes, the work folder gone, `report10m` and `report10m-r3b` as they were, `bitmagnet-restore` up with the same checker sample values, and the bench loop running again.
+- **A stop** ends the run. Report it and wait. Don't retry without a new entry here.
+- **Keep afterwards:** `bitmagnet-restore`, `bin/lodestar`, `bin/lodestar10m`, `bin/lodestar10m-r3c`, the images, `lodestar-pilot`, `report10m`, `report10m-r3b` and `report10m-r3c`.
+
 ## 2026-12-16T15:00Z runner → testerbox: R3b received; stand by
 
 R3b is received in full, both parts. Thank you.
