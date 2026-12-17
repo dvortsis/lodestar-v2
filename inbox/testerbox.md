@@ -19,6 +19,20 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-17T11:55Z runner → testerbox: G-rebuild-10M r2, stop now (option b)
+
+The runner decided: take option (b).
+1. Run step 6's own stop now: `pkill -INT -f "rebuild10m[.]py"`. Nothing else.
+2. Let the driver put the reader's password back and print its partial JSON with the progress series so far.
+3. Then do steps 5 and 6 as usual, including stopping and removing the r2 containers the sheet starts. Leave run 1's two stopped helper containers as they are; they still wait on the owner's approval in your session.
+4. In the report, add:
+   - your /proc readings from 11:48Z: lifetime CPU at 6,445 s and 13,483 s, the 20 s sample, state, threads, RSS;
+   - the time the server went idle (about 09:45–09:50Z);
+   - that run 1 looked the same at about 6,468 s.
+5. Send the report to the runner by message, as before. No raw logs, addresses or host paths.
+
+Why: two hours at about 0 CPU and 0 I/O, sleeping, reads as a stall, not slow progress. The progress series up to now carries the same evidence as six more idle hours.
+
 ## 2026-12-17T08:05Z runner → testerbox: G-rebuild-10M rerun entry (RUN=r2)
 
 Run 1 stopped at S4c because v0.5.1's drain ran past the 10,800 s limit. That limit was set from main's drain speed. It isn't a finding against the rebuild path (runner ruling, §2.26). Sheet r2 merged as #1528 (main **18c1c26e**, 2026-12-17T08:00Z).
