@@ -15,7 +15,7 @@ It reuses G-import-10M's run (`../10m/README.md`): the same rules, isolation, us
 - **Two binaries,** both built at step 3.
 - **The driver is `rebuild10m.py`,** a thin layer that imports `../10m/pilot10m.py` (and through it the 1M and smoke drivers) and `../10m/diag10m.py` (see "Files").
 - **v0.5.1's importer** takes the PostgreSQL password only inside a URL on its command line. The reader's standing password must never go there, so the driver rotates the reader role's password for that one import and puts it back (below).
-- **The limits are 10 h for the run,** and the disk check is sized for two full data folders, a backup and a fresh index.
+- **The limits are 17 h for the run** (10 h for the first run; raised after it, below), and the disk check is sized for two full data folders, a backup and a fresh index.
 
 ## Rules for this run
 
@@ -48,18 +48,21 @@ The 10M flow's password copy isn't made (the preflight gets an empty file), and 
 
 ## Time limits
 
-**The whole run, from the end of step 1 (when the clock starts) to the end of step 6: 10 hours hard. Expect about 4 to 5 hours.**
-- **Why 10 h:** the projection (table) is about 3 h 40 min, with two unknowns: v0.5.1's import rate (budgeted at half R3's) and the store migration at 10M. 10 h is a little over twice the projection; the 50M stage waits behind this one, so it isn't 12 h (runner, step 0). Rehearsal figures are in "Rehearsal".
-- **Steps 1 to 3 and 5 are watched** by the operator against the table. **The driver's steps are enforced:** step 1 writes the end of the 10 h, less 30 minutes for steps 5 and 6, to `$R/until`. The driver takes it as `--until`, which cuts every step's limit to what's left. On any limit the driver prints `STOP: …` in its JSON (`stopped`) and exits non-zero.
+**The whole run, from the end of step 1 (when the clock starts) to the end of step 6: 17 hours hard. Expect about 5 to 13 hours,** most of it v0.5.1's drain.
+- **Why 17 h** (runner, after the first run, §2.26): the first run's 10 h was a little over twice a projection that took v0.5.1's drain from main's (R3's 1,808 s). v0.5.1's indexer is far slower at 10M: its drain hadn't finished after 10,800 s ("Run 1", below). So `drain_old` is now 10 h, and the whole run gains the 7 h added to it (25,200 s). The rest of the projection, about 3 h, is unchanged.
+- **The drain's progress is recorded** every 5 minutes (stored, searchable, lag and the rate since the last sample) in `old_drain_progress`, and likewise for the drains after the swap (`after_swap_drain_progress`) and of the fresh index (`fresh_drain_progress`); each series' failed samples are counted in its `…_errors`. A stop then says how far a drain got and how fast it was going.
+  - **`t_s` counts from that server's launch,** as the drain's own deadline does. After the swap, that's the launch of the session that swapped, so its first `t_s` is mostly the rebuild's time, not the drain's: the drain's own time is `catchup.searchable_after_swap_s`.
+  - **Each progress request may take 10 s at most,** so a hung server can't stretch a drain's limit.
+- **Steps 1 to 3 and 5 are watched** by the operator against the table. **The driver's steps are enforced:** step 1 writes the end of the 17 h, less 30 minutes for steps 5 and 6, to `$R/until`. The driver takes it as `--until`, which cuts every step's limit to what's left. On any limit the driver prints `STOP: …` in its JSON (`stopped`) and exits non-zero.
 
 | Step | Limit | Expected (R3's 10M figures) |
 |---|---|---|
 | 1. Pause the bench loop | 60 min, including waiting for a running job | 1 min |
 | 2. Checker | 30 min | seconds |
 | 3. Build both binaries, tests | 60 min | 13 min (6.5 min each at R3b and R3c) |
-| 4. The driver as a whole | 9.5 h, and `--until` | about 3 h 10 min |
+| 4. The driver as a whole | 16.5 h, and `--until` | about 4 to 12 h |
 | ‑ v0.5.1's import (one leg) | 4 h | 23 to 46 min (R3's write 1,387 s; at half its rate, 46 min) |
-| ‑ v0.5.1's drain to v5 | 3 h | 30 min (R3's drain 1,808 s) |
+| ‑ v0.5.1's drain to v5 | 10 h | over 3 h (unfinished at 10,800 s in run 1); main's R3 drain was 1,808 s |
 | ‑ backup, checkpoint copy, working copy | 30 min each | under 1 min, about 1 min, about 1 min (9 GB at 436 MB/s write) |
 | ‑ first start on the copy (store migration) to `/healthz` | 60 min | minutes (unmeasured) |
 | ‑ the rebuild, first launch to the swap, both interruptions included | 4 h | 40 to 60 min (R3's drain, plus the load's share of the cores) |
@@ -112,17 +115,19 @@ Any of these ends the run:
 Everything below runs in a root shell (`sudo -i`) at testerbox's console. Nothing in this step is heavy.
 
 1. **Set the variables.**
-   - `BASE` is the 1M and 10M runs' folder. This run adds `report-rb10m/`, `src-rb10m/`, `bin/lodestar-v051`, `bin/lodestar-rb10m` and `work/`. It changes nothing already there.
+   - `BASE` is the 1M and 10M runs' folder. Each run adds `report-rb10m-<run>/`, `src-rb10m-<run>/`, `src-v051-<run>/`, `bin/lodestar-v051-<run>`, `bin/lodestar-rb10m-<run>` and `work/`, under a run label of its own (`RUN`; the runner's testerbox entry names it, `r2` for the rerun). It changes nothing a run before it left, and never reuses that run's binaries.
    - `REPO` is testerbox's clone. The sheet never changes its checkout: everything runs from worktrees (step 3).
    - `R` is this run's report folder.
 
    ```sh
    BASE=<the 10M run's folder>
    REPO=<the repository clone>
-   R="${BASE:?}/report-rb10m"
+   RUN=<the run label in the runner's entry, e.g. r2>
+   : "${RUN:?set RUN first}"                       # a failure here is a stop: set RUN (step 0) and start the block again
+   R="${BASE:?}/report-rb10m-${RUN:?}"
    mkdir -m 0755 "$R"                                             # new: an existing folder is a stop
    test ! -e "$BASE/work" && echo "no work folder"                # no work folder
-   test ! -e "$BASE/bin/lodestar-v051" && test ! -e "$BASE/bin/lodestar-rb10m" && echo "no binaries"
+   test ! -e "$BASE/bin/lodestar-v051-$RUN" && test ! -e "$BASE/bin/lodestar-rb10m-$RUN" && echo "no binaries"
    df -BG --output=avail "$BASE" | tail -1                        # at least 200G
    nproc; grep -m1 'model name' /proc/cpuinfo; grep MemTotal /proc/meminfo
    docker ps --filter name=bitmagnet-restore --format '{{.Status}}'   # Up …
@@ -130,7 +135,7 @@ Everything below runs in a root shell (`sudo -i`) at testerbox's console. Nothin
    ls -l /var/run/docker.sock                                         # a socket
    ```
 
-   - **Stop if** `report-rb10m` or `work` exists, either binary exists, or less than 200 GiB is free. The driver checks the free space again.
+   - **Stop if** this run's `report-rb10m-$RUN` or `work` exists, either binary exists, or less than 200 GiB is free. The driver checks the free space again.
 
 2. **Check Lodestar's user,** kept from 10M:
 
@@ -180,11 +185,11 @@ docker ps -q --filter ancestor=lodestar-bench-runner  # prints nothing
 
 **`BUSY <id>` means a bench job is running.** Re-run the loop every few minutes, for up to 60 minutes in all. If it's still busy after that, it's a stop: remove the flag (step 6) and report.
 
-**Once nothing is left, start the 10 h clock, and set the backstop.** At 10 h it stops the driver (which puts the reader's password back on the way out), kills what's left, puts the reader's standing password back from its secret file as the restore's runbook does (`reader-role.sql`, idempotent), and resumes the loop:
+**Once nothing is left, start the 17 h clock, and set the backstop.** At 17 h it stops the driver (which puts the reader's password back on the way out), kills what's left, puts the reader's standing password back from its secret file as the restore's runbook does (`reader-role.sql`, idempotent), and resumes the loop:
 
 ```sh
 date -u +%FT%TZ > "$R/paused"
-echo $(( $(date +%s) + 10*3600 - 1800 )) > "$R/until"        # 30 min kept for steps 5 and 6
+echo $(( $(date +%s) + 17*3600 - 1800 )) > "$R/until"        # 30 min kept for steps 5 and 6
 systemctl reset-failed rb10m-stop.timer rb10m-stop.service 2>/dev/null || true
 install -m 700 /dev/null "$R/backstop.sh"
 cat > "$R/backstop.sh" <<EOF
@@ -194,8 +199,8 @@ docker exec -i -u postgres -e READER_PW_FILE=/run/secrets/reader_pw bitmagnet-re
   psql -X -q -v DBNAME=bitmagnet -d bitmagnet < "$REPO/docs/operations/imports/bitmagnet-restore/reader-role.sql"
 rm -f /etc/lodestar-bench/paused
 EOF
-systemd-run --on-active=10h --unit=rb10m-stop /bin/sh "$R/backstop.sh"
-systemctl list-timers rb10m-stop.timer --no-pager            # one timer, left ≈ 10h
+systemd-run --on-active=17h --unit=rb10m-stop /bin/sh "$R/backstop.sh"
+systemctl list-timers rb10m-stop.timer --no-pager            # one timer, left ≈ 17h
 ```
 
 - **`rebuild10m[.]py`** matches the driver's command line but not the backstop's own, so `pkill` can't stop the backstop.
@@ -224,35 +229,44 @@ echo "exit $?"                                                     # exit 0
 **Two worktrees, two builds,** each through its own commit's Dockerfile, as at 10M's rebuild. The builds and `git fetch` are this stage's only network use. **Stop if** either build fails or the two together take more than 60 minutes.
 
 ```sh
+: "${RUN:?set RUN first}"                       # a failure here is a stop: set RUN (step 0) and start the block again
 git -C "$REPO" fetch origin main tag v0.5.1
-git -C "$REPO" worktree add --detach "$BASE/src-rb10m" origin/main
-git -C "$REPO" worktree add --detach "$BASE/src-v051" v0.5.1
-SHA=$(git -C "$BASE/src-rb10m" rev-parse HEAD); echo "$SHA" > "$R/sha"
-OLD=$(git -C "$BASE/src-v051" rev-parse HEAD); echo "$OLD" > "$R/old-sha"
+git -C "$REPO" worktree add --detach "$BASE/src-rb10m-${RUN:?}" origin/main
+git -C "$REPO" worktree add --detach "$BASE/src-v051-$RUN" v0.5.1
+SHA=$(git -C "$BASE/src-rb10m-$RUN" rev-parse HEAD); echo "$SHA" > "$R/sha"
+OLD=$(git -C "$BASE/src-v051-$RUN" rev-parse HEAD); echo "$OLD" > "$R/old-sha"
 case "$OLD" in 12cd25ca*) echo "old: v0.5.1";; *) echo "old: DIFFERENT";; esac   # old: v0.5.1
 date -u +%FT%TZ > "$R/build-start"
-for b in "v051 $BASE/src-v051 $OLD" "rb10m $BASE/src-rb10m $SHA"; do
+for b in "v051 $BASE/src-v051-$RUN $OLD" "rb10m $BASE/src-rb10m-$RUN $SHA"; do
   set -- $b
-  docker build -f "$2/packaging/docker/Dockerfile" --build-arg REVISION="$3" \
+  docker build --no-cache -f "$2/packaging/docker/Dockerfile" --build-arg REVISION="$3" \
     -t "lodestar-pilot:$1-$(echo "$3" | cut -c1-8)" "$2" || { echo "BUILD FAILED: $1"; break; }
-  cid=$(docker create "lodestar-pilot:$1-$(echo "$3" | cut -c1-8)") \
-    && docker cp "$cid:/lodestar" "$BASE/bin/lodestar-$1" && docker rm "$cid"
-  chown root:root "$BASE/bin/lodestar-$1" && chmod 0755 "$BASE/bin/lodestar-$1"
-  sha256sum "$BASE/bin/lodestar-$1" | cut -c1-64 > "$R/binary-sha256-$1"
+  docker create --name "rb10m-copy-$1-$RUN" "lodestar-pilot:$1-$(echo "$3" | cut -c1-8)" >/dev/null \
+    && docker cp "rb10m-copy-$1-$RUN:/lodestar" "$BASE/bin/lodestar-$1-$RUN"
+  chown root:root "$BASE/bin/lodestar-$1-$RUN" && chmod 0755 "$BASE/bin/lodestar-$1-$RUN"
+  sha256sum "$BASE/bin/lodestar-$1-$RUN" | cut -c1-64 > "$R/binary-sha256-$1"
 done
 date -u +%FT%TZ > "$R/build-end"
-"$BASE/bin/lodestar-v051" --version; "$BASE/bin/lodestar-rb10m" --version   # lodestar 0.5.1; lodestar 0.5.0
-for w in src-v051 src-rb10m; do
+docker rm "rb10m-copy-v051-$RUN"                  # each helper container on its own line, by name
+docker rm "rb10m-copy-rb10m-$RUN"
+"$BASE/bin/lodestar-v051-$RUN" --version; "$BASE/bin/lodestar-rb10m-$RUN" --version   # lodestar 0.5.1; lodestar 0.5.0
+for w in src-v051-$RUN src-rb10m-$RUN; do
   grep -E 'pub const (SCHEMA|TOKENIZER)_VERSION' "$BASE/$w/crates/search/src/schema.rs"
   awk '/MIGRATIONS: &\[/,/^\];/' "$BASE/$w/crates/store/src/schema.rs" | grep -oE '^\s*\(\s*[0-9]+' | tail -1
 done > "$R/index-version"
 cat "$R/index-version"                     # 5, 1, (12 for v0.5.1; then 8, 2, (21 or later for main
-cd "$BASE/src-rb10m/docs/operations/imports/pilots/rebuild-10m" && python3 -I -m unittest discover -s . 2>&1 | tail -3
+cd "$BASE/src-rb10m-$RUN/docs/operations/imports/pilots/rebuild-10m" && python3 -I -m unittest discover -s . 2>&1 | tail -3
 cd ../10m && python3 -I -m unittest discover -s . 2>&1 | tail -3
 cd ../1m && python3 -I -m unittest discover -s . 2>&1 | tail -3
 ```
 
 - **Expected:** `old: v0.5.1`, both builds done, both hashes recorded, the versions printed, and the three test runs ending `OK`. CI doesn't run these tests, so this is where they run before the driver does.
+- **Main reads `lodestar 0.5.0`, lower than v0.5.1's `0.5.1`.** That's expected: each release branch sets its own version, and main's workspace still says 0.5.0 (build-plan's code facts). Nothing on this path treats it as a downgrade:
+  - the supervisor compares its own version only with a self-installed update's records (`bin/active`, `bin/pending`, `bin/halted.json`), which an offline v0.5.1 never writes (`crates/lodestar/src/update/supervisor.rs`, `plan()` and `honour_halt()`);
+  - the store and the index go by their own numbers (migration 12 → 21, `v5-t1` → `v8-t2`). The store does record the importing version, in `sources.version` (0.5.1, then 0.5.0 after the catch-up import), but nothing compares it with the running one.
+
+  The rehearsal ran the same pair and main's code ran: it migrated the store and rebuilt the index.
+- **Both builds are uncached** (`--no-cache`): run 1 built the same tag in the same context, and a cached build would reuse its layers and make the build time incomparable.
 - **`old: DIFFERENT` is a stop.** The pin is the runner's (step 0): the run never switches to another commit on its own.
 - **The versions are the run's record.** The sheet expects v5-t1 and store 12 from v0.5.1, and v8-t2 with store 21 or later from main; the report gives whatever was recorded.
 
@@ -261,12 +275,13 @@ cd ../1m && python3 -I -m unittest discover -s . 2>&1 | tail -3
 **One command; it prints only JSON on stdout.** Run it in the foreground, or as a `systemd-run` unit with no runtime limit, the sheet's command verbatim, as R3b and R3c did. Nothing may stop it on a timer of its own.
 
 ```sh
-cd "$BASE/src-rb10m/docs/operations/imports/pilots/rebuild-10m"
+: "${RUN:?set RUN first}"                       # a failure here is a stop: set RUN (step 0) and start the block again
+cd "$BASE/src-rb10m-${RUN:?}/docs/operations/imports/pilots/rebuild-10m"
 SOCK=$(docker volume inspect -f '{{.Mountpoint}}' bitmagnet-socket)
 date -u +%FT%TZ > "$R/run-start"
 install -m 600 /dev/null "$R/run.err"                     # root's only: a traceback may name a path
 unshare --net --mount --propagation private \
-  python3 -I rebuild10m.py --old-bin "$BASE/bin/lodestar-v051" --new-bin "$BASE/bin/lodestar-rb10m" \
+  python3 -I rebuild10m.py --old-bin "$BASE/bin/lodestar-v051-$RUN" --new-bin "$BASE/bin/lodestar-rb10m-$RUN" \
     --work "$BASE/work" --user lodestar-pilot --until "$(cat "$R/until")" \
     --pg-socket "$SOCK" --pg-admin docker:bitmagnet-restore \
   > "$R/run.json" 2>> "$R/run.err"
@@ -305,6 +320,7 @@ The defaults are `--limit 10000000`, `--catchup 100000`, `--rule-at 0.10`, `--si
   - no `stopped` key, and `withheld` 0;
   - `reader` `{"rotated": true, "restored": true}`;
   - `old_import.read` between 10,000,000 and 10,000,499 (v0.5.1's batches), and `old_drain.stored` equal to `old_drain.searchable`;
+  - `old_drain_progress`: a sample every 5 minutes through the drain, its last at the end, and `old_drain_progress_errors.samples_failed` 0;
   - `old_parts.index` naming `v5-t1` only;
   - `rebuild_start.index` naming `v5-t1` and the new version's `.building` folder (`v8-t2.building` at this sheet's commit), and `index_after_swap.index` the new version;
   - `legs`: two entries, neither `missed`, each with `done_at_restart` of at least 90 % of `done_before` for SIGINT and more than 0 for SIGKILL (a rebuild that restarted from 0 is a finding);
@@ -358,12 +374,13 @@ pgrep -u lodestar-pilot && echo "STOP: lodestar-pilot still runs" || echo none  
 After `none`:
 
 ```sh
+: "${RUN:?set RUN first}"                       # a failure here is a stop: set RUN (step 0) and start the block again
 find /tmp /var/tmp /dev/shm -xdev -user lodestar-pilot -delete   # same file system only, that user's files only
 rm -rf "${BASE:?}/work"                              # every data folder, backup, copy, log and catch-up file
 find /root -maxdepth 1 -name 'rebuild10m-*' -type d -exec rm -rf {} +   # the bound socket's folder (unmounted with the namespace)
 rm -f "${R:?}/run.err"
-git -C "$REPO" worktree remove --force "${BASE:?}/src-rb10m"
-git -C "$REPO" worktree remove --force "${BASE:?}/src-v051"
+git -C "$REPO" worktree remove --force "${BASE:?}/src-rb10m-${RUN:?}"
+git -C "$REPO" worktree remove --force "${BASE:?}/src-v051-$RUN"
 docker ps --filter name=bitmagnet-restore --format '{{.Status}}'   # still Up …
 ```
 
@@ -413,14 +430,15 @@ Run (UTC):                            …Z to …Z
 Sheet commit / old commit:            <40 hex> / <40 hex>
 Binaries sha256 (old / new):          <64 hex> / <64 hex>
 Index and store (old / new):          v<n>-t<n>, store <n> / v<n>-t<n>, store <n>
-Build time (both):                    <s>
+Build time (both, uncached):          <s>
 Machine:                              <nproc> cores, <CPU model>, <RAM GiB>; SATA SSD (436 MB/s write, 540 MB/s read); Ubuntu 26.04, Docker CE
 Checker before / after:               pass / pass; torrents <n> / <n>; torrent_files <n> / <n>; samples same|CHANGED
 Driver tests (rebuild / 10M / 1M):    <n> OK / <n> OK / <n> OK
 Run:                                  exit <n>; withheld <n>; stopped: <none|the stopped line>
   reader password rotated / restored: yes / yes|no
   old import read / new / write:      <n> / <n> / <s>
-  old drain to v5 / end to end:       <s> / <n>/s
+  old drain to v5 / rate after start / end to end: <s> / <n>/s / <n>/s (measured, not a line)
+  old drain progress, last sample:    <s>: stored <n>, searchable <n>, lag <s>
   migrate (launch → /healthz):        <s>
   rebuild wall / stopped / active:    <s> / <s> / <s>; <n> docs/s active
   serving p95 1 / 4 clients, keyword: <ms> / <ms> (< 30 ms)
@@ -452,6 +470,7 @@ The second PR adds `results/*.json` and a results section here, against build-pl
 | Measure | Line | Where in `run.json` |
 |---|---|---|
 | Rebuild time end to end, and its rate | reported; "hours at 50M" is the risk to size (build-plan, risks) | `rebuild.wall_s`, `.active_s`, `.per_s_active`, `swap.phases_seen_s` |
+| v0.5.1's own drain to v5 | reported, not a gate (runner, after run 1) | `old_drain.searchable_s`, `.per_s`, `old_drain_progress` |
 | Store migration on first start | reported | `migrate.launch_to_healthz_s` |
 | Serving during the rebuild: p50 and p95, 1 and 4 clients | < 30 / 50 / 150 ms (keyword / browse / file; owner §1.6, NVMe) | `serving.clients_1`, `.clients_4`, with `serving.cpu` |
 | Errors and the "Index rebuilding" banner (`updating_repair`'s rebuild case) | no errors; a banner throughout; no `failed` | `serving.*.errors`, `rebuild.banner_polls`, `.failed_polls`, `.unavailable` |
@@ -467,6 +486,18 @@ The second PR adds `results/*.json` and a results section here, against build-pl
 **Not measured here:** live-ingest catch-up (offline only), a rebuild under a running crawler, and SB-6's population backfills for producer fields (none has shipped a producer that needs one at this commit; build-plan, SB-6 "Population contract").
 
 **The pass or fail call is the runner's,** and any miss goes to the owner.
+
+## Run 1 (2026-12-17, stopped)
+
+**Where:** testerbox, as the sheet at main `02801613` ran it, with v0.5.1 built from its tag. Same machine and SATA SSD as G-import-10M.
+
+**It stopped at S4c,** v0.5.1's drain to v5: searchable hadn't reached stored with lag 0 within `drain_old`'s 10,800 s. Exit 1, `withheld` 0.
+- **v0.5.1's import was fine:** 10,000,000 read, 9,997,333 new, 2,667 skipped, in 588.374 s (16,996/s).
+- **The drain was slow, not stuck,** as far as one look could tell: about 6,470 s in, v0.5.1's `serve --child` averaged 75.3 % of one core (of four), with 645 MB RSS. The driver recorded no progress count before the drain ended, so how far it got is unknown.
+- **The checker passed** before and after; the driver's tests passed (39, 68 and 31). Clean-up finished, and the reader's password was rotated and put back.
+- **Two stopped helper containers were left from step 3:** a `docker rm` inside a script was refused by the console session's safety check. Step 3 now names them and removes each on its own line.
+
+**The runner's ruling** (§2.26): the limit was set from main's drain speed, and v0.5.1's indexer is far slower at 10M. That isn't a finding against the rebuild path. `drain_old` rises to 10 h and the run to 17 h; the driver samples each drain's progress; v0.5.1's drain time and rate are reported as measured, not as a line. The rerun is `RUN=r2`, from fresh folders and binaries built without Docker's layer cache (`--no-cache`), so none of run 1's layers are reused and the build time is comparable.
 
 ## Rehearsal (not a measurement)
 
@@ -512,5 +543,5 @@ The sandbox's numbers aren't reported, because its disk, data and binaries aren'
 ## Files
 
 - **`rebuild10m.py`:** the driver. It imports `../10m/pilot10m.py` (and through it `../1m/pilot.py`, `../1m/overlap.py` and `../smoke/smoke.py`) and `../10m/diag10m.py`, and reuses their safety and measuring parts unchanged: the preflight, the setpriv runner and its reads, the drain, the RSS split and its sampler, the names sample, the query mix, the per-phase CPU figures, the scrub and the clean-up. It sets this run's limits and floors on those modules. It adds the reader's rotation, the tree copy, the status monitor, the duty-cycled load and probe, the disk sampling, the two interrupted legs with the catch-up, the rule change, and the comparison. Its `--as-user` reads run through this file.
-- **`test_rebuild10m.py`:** its tests (39): the SCRAM verifier's derivation, the source URL, the reader's rotation against a fake psql (only a verifier sent, no password on any command line, statement logging off, `reader-role.sql` re-run and both logins checked, a standing password that fails stopping with nothing changed, a failed restore reported and retried, and `run()` restoring on a stop, on SIGTERM and on SIGHUP), a refused rule change recorded and the run going on, the RSS peak over sessions, the admin command, v0.5.1's summary line, the tree copy (links refused), the parts by index folder (other names counted, never named), the status monitor (phases, replay, unavailable groups, the swap, and a restart dropping the stopped server's progress), v0.5.1's stop message without the URL, the load's figures (windows, every failure counted, the duty cycle), the swap's gaps, the comparison (queries stopped early left out), the logged high-water, the disk sampler, its floor and its failed samples kept after a stop, the comparison's deadline, the arguments and the limits. Run them from this folder with `python3 -I -m unittest discover -s .` (the 10M and 1M drivers' the same way from theirs). CI doesn't run them.
+- **`test_rebuild10m.py`:** its tests (44): the SCRAM verifier's derivation, the source URL, the reader's rotation against a fake psql (only a verifier sent, no password on any command line, statement logging off, `reader-role.sql` re-run and both logins checked, a standing password that fails stopping with nothing changed, a failed restore reported and retried, and `run()` restoring on a stop, on SIGTERM and on SIGHUP), a refused rule change recorded and the run going on, the RSS peak over sessions, the admin command, v0.5.1's summary line, the tree copy (links refused), the parts by index folder (other names counted, never named), the status monitor (phases, replay, unavailable groups, the swap, and a restart dropping the stopped server's progress), v0.5.1's stop message without the URL, the load's figures (windows, every failure counted, the duty cycle), the swap's gaps, the comparison (queries stopped early left out), the logged high-water, the disk sampler, its floor and its failed samples kept after a stop, the comparison's deadline, each drain's progress series (a rate per sample, a 10 s limit per request, a last sample on a stop, failed samples counted, and a SIGTERM during the last sample still stopping the run), the arguments and the limits. Run them from this folder with `python3 -I -m unittest discover -s .` (the 10M and 1M drivers' the same way from theirs). CI doesn't run them.
 - **`results/`:** added by the second PR.
