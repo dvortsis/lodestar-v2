@@ -857,3 +857,24 @@ fn a_kept_lease_holds_no_file_clause_sets() {
     assert_eq!(all.len(), 20);
     assert_eq!(all, by_offset(&file_lease(), 7));
 }
+
+/// A pass a caller holds keeps the sets through the pages inside it, and
+/// its guard's end drops them (`Compiled::pass`, X-search-load-10m-b).
+#[test]
+fn a_held_pass_keeps_the_sets_until_its_guard_goes() {
+    let (index, _) = index_with(40, 2);
+    append_files(&index, 1..21, 3);
+    let index = Arc::new(index);
+    crate::testing::FILE_QUERY.with(|f| *f.borrow_mut() = Some(Box::new(tantivy::query::AllQuery)));
+    let l = lease(&index, "file:(size:>0 -zzqxnever)", Sort::Relevance);
+    assert_eq!(l.compiled().joins.held(), 0);
+    let outer = l.compiled().pass();
+    let page = l.page(Start::Offset(0), 10, &CancelToken::new()).unwrap();
+    assert_eq!(page.hits.len(), 10);
+    assert!(
+        l.compiled().joins.held() > 0,
+        "the page's own guard ended inside the held pass"
+    );
+    drop(outer);
+    assert_eq!(l.compiled().joins.held(), 0);
+}

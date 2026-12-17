@@ -162,8 +162,9 @@ type PartsKey = Vec<usize>;
 type SegKey = SegmentId;
 
 /// Segments kept per entry at most. Past it, a new segment's documents
-/// replace the entry's others: merges retire segments, and those left
-/// would otherwise stay charged for as long as the clause stays in use.
+/// replace the entry's least recently used one: merges retire segments,
+/// and those left would otherwise stay charged for as long as the clause
+/// stays in use, while the live ones keep being read.
 const MAX_SEGS: usize = 64;
 
 /// Charged per segment kept, besides its documents (the map slot, the key).
@@ -174,7 +175,8 @@ const ENTRY_OVERHEAD: usize = 256;
 struct Entry {
     /// Held so their allocations, the key, aren't reused while it lives.
     _pinned: Vec<Arc<IdPart>>,
-    segs: HashMap<SegKey, (Docs, DocId)>,
+    /// Each segment's documents, its `max_doc`, and its last use.
+    segs: HashMap<SegKey, (Docs, DocId, u64)>,
     bytes: usize,
     used: u64,
 }
@@ -220,6 +222,12 @@ fn seg_key(reader: &SegmentReader) -> SegKey {
 /// Whether `set`'s parts are also held elsewhere (the file-set cache, or
 /// an entry here): a set whose parts were built for one search alone
 /// would key an entry no later search can find, so it isn't kept.
+///
+/// It reads the holders now, so an entry may go on pinning a part the
+/// file-set cache evicts later. That's safe and bounded: the entry holds
+/// the part (no address reuse), is charged for it, and ages out of this
+/// cache's own budget like any entry; a later search of the clause gets
+/// new parts from the file pass, and so a new key.
 fn shared(set: &IdSet) -> bool {
     !set.parts.is_empty() && set.parts.iter().all(|p| Arc::strong_count(p) >= 2)
 }
@@ -265,7 +273,8 @@ impl DocSetCache {
         let mut state = self.lock();
         let used = state.tick();
         let found = state.map.get_mut(&key).and_then(|e| {
-            let (docs, max_doc) = e.segs.get(&seg)?;
+            let (docs, max_doc, seg_used) = e.segs.get_mut(&seg)?;
+            *seg_used = used;
             let was = std::mem::replace(&mut e.used, used);
             Some((was, docs.clone(), *max_doc))
         });
@@ -313,24 +322,27 @@ impl DocSetCache {
             Some(mut e) => {
                 state.order.remove(&e.used);
                 state.bytes -= e.bytes;
-                if let Some((old, old_max)) = e.segs.remove(&seg) {
+                if let Some((old, old_max, _)) = e.segs.remove(&seg) {
                     e.bytes -= old.bytes(old_max) + SEG_OVERHEAD;
                     dropped.push(old);
                 }
-                if e.segs.len() >= MAX_SEGS {
-                    for (_, (old, old_max)) in e.segs.drain() {
-                        e.bytes -= old.bytes(old_max) + SEG_OVERHEAD;
-                        dropped.push(old);
-                    }
+                // Full: the least recently used segment goes (a merged
+                // away one, once the live ones are read).
+                if e.segs.len() >= MAX_SEGS
+                    && let Some(oldest) = e.segs.iter().min_by_key(|(_, v)| v.2).map(|(k, _)| *k)
+                    && let Some((old, old_max, _)) = e.segs.remove(&oldest)
+                {
+                    e.bytes -= old.bytes(old_max) + SEG_OVERHEAD;
+                    dropped.push(old);
                 }
-                e.segs.insert(seg, (kept, max_doc));
+                e.segs.insert(seg, (kept, max_doc, used));
                 e.bytes += seg_bytes;
                 e.used = used;
                 e
             }
             None => {
                 let mut segs = HashMap::new();
-                segs.insert(seg, (kept, max_doc));
+                segs.insert(seg, (kept, max_doc, used));
                 Entry {
                     _pinned: set.parts.clone(),
                     segs,
