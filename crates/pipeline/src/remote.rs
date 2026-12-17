@@ -25,6 +25,12 @@
 //!
 //! A record refused for its content ends its lease as `Invalid`, once.
 //!
+//! **Second swarm hashes.** A record that carries a swarm hash other than
+//! its key (a hybrid, found by either of its hashes) is never stored: its
+//! lease goes to the built-in worker, which fetches the key itself and
+//! stores the torrent under the hashes of the dict it fetched
+//! ([`LeaseAuthority::hand_swarm_to_local`]).
+//!
 //! **Late results (plan Q7).** A record under a token from an earlier
 //! epoch (a coordinator restart since) is committed only when its key is
 //! neither stored nor in flight now, under a lease rebuilt from the
@@ -37,8 +43,16 @@
 //! fills).
 //!
 //! **The queue (§19.5).** Results wait in a small queue in front of the
-//! writer. While it's full, a batch is refused for now and the worker sends
-//! it again; the sink never blocks the session.
+//! writer, [`INTAKE_QUEUE`] batches across the fleet. Each worker has its
+//! own share of it, [`INTAKE_SHARE`] batches, and a worker with none
+//! waiting may queue one into [`INTAKE_RESERVE`] more; the writer takes
+//! them a worker at a time, in turn. A worker past its share is answered
+//! "send it again later", and gets no new lease until its share has room;
+//! the sink never blocks the session. A worker that sends more than
+//! [`INVALID_RATE`] invalid batches (undecodable, or more than half the
+//! records judged refused for what it sent, [`Taken::mostly_refused`]) within
+//! [`INVALID_WINDOW`] has one batch's share and no new lease for
+//! [`SLOWED_FOR`].
 //!
 //! **Still to come (WK-9b):** counters into the rollups with a worker
 //! dimension, grants held back while the writer is behind (WK-0's
@@ -51,23 +65,26 @@
 //!
 //! Every batch that was read is answered `accepted`, stale or refused
 //! records included, so the worker calls `committed` and drops what it
-//! held for it; only the queue being full answers "send it again later".
+//! held for it; only a full share, or a full queue while one of the
+//! worker's batches waits, answers "send it again later".
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak};
+use std::time::Duration;
 
 use lodestar_cluster::proto::{HintItem, Outcome, Payload};
 use lodestar_cluster::{
-    ClusterServer, GrantAdmission, InboundSink, Lease, LeaseAuthority, LocalIntake, RestoredLease,
-    StoredKeys, Token, WorkerId,
+    ClusterServer, GrantAdmission, HandBack, InboundSink, Lease, LeaseAuthority, LocalIntake,
+    RestoredLease, StoredKeys, Token, WorkerId,
 };
 use lodestar_filter::{Handle, HeldSet, Trail, Verdict};
 use lodestar_metainfo::{InfoHash, Limits};
 use lodestar_sources::{Discovery, Found, Loss};
 use lodestar_store::{Preparer, QueuedKey, SourceId, flags};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
+use tokio::time::Instant;
 
 use crate::parse::Parses;
 use crate::reverify::{Offers, Refetch, Reverifier, ReverifyStats, Sampler, Verdicts};
@@ -76,8 +93,27 @@ use crate::wire::filter_snapshot::WireKeys;
 use crate::wire::{CountersBatch, ResultRecord, ResultsBatch};
 use crate::worker::{Results, WorkerLeases};
 
-/// Payloads waiting in front of the writer, at most (each ≤ 512 KiB).
+/// Payloads waiting in front of the writer (each ≤ 512 KiB), at most,
+/// beside [`INTAKE_RESERVE`] more from workers that had none waiting.
 pub const INTAKE_QUEUE: usize = 16;
+
+/// One worker's payloads waiting in front of the writer, at most.
+pub const INTAKE_SHARE: usize = 4;
+
+/// Payloads beyond [`INTAKE_QUEUE`], at most, each from a worker that had
+/// none waiting.
+pub const INTAKE_RESERVE: usize = 16;
+
+/// Invalid batches a worker may send within [`INVALID_WINDOW`]; one more
+/// slows it for [`SLOWED_FOR`].
+pub const INVALID_RATE: u32 = 4;
+
+/// See [`INVALID_RATE`].
+pub const INVALID_WINDOW: Duration = Duration::from_secs(60);
+
+/// How long a worker past [`INVALID_RATE`] has a share of one batch and
+/// no new lease.
+pub const SLOWED_FOR: Duration = Duration::from_secs(60);
 
 /// A blob may decompress to its info dict's size plus this much (the file
 /// tree is never larger than the dict it was built from, plus its header).
@@ -193,6 +229,20 @@ pub struct RemoteStats {
     /// Records refused because the batch's decode budget (bytes, path
     /// bytes, components) was spent before them (also in `refused`).
     pub over_budget: AtomicU64,
+    /// Batches that were invalid (undecodable, or more than half their
+    /// records refused), and the times a worker was slowed for them.
+    pub invalid_batches: AtomicU64,
+    pub slowed: AtomicU64,
+    /// Records that carry a swarm hash other than their key (a hybrid):
+    /// never stored. Of this run's, those whose key
+    /// went to the built-in worker; that it refused (ended as blocked);
+    /// that waited for a re-grant (its pool was full); and that the
+    /// authority ended (handed back once already, or past the allowance).
+    pub not_primary: AtomicU64,
+    pub handed_local: AtomicU64,
+    pub handed_refused: AtomicU64,
+    pub handed_full: AtomicU64,
+    pub handed_lost: AtomicU64,
     /// Peer hints relayed to a holder, and dropped by the network policy.
     pub hints: AtomicU64,
     pub hints_dropped: AtomicU64,
@@ -207,6 +257,39 @@ pub struct RemoteStats {
     /// those it refused (held or blocked), whose leases ended.
     pub parked: AtomicU64,
     pub parked_refused: AtomicU64,
+    /// Each worker's counts. One entry per worker that sent a batch, and
+    /// workers are the coordinator's own enrolled ones.
+    workers: Mutex<HashMap<WorkerId, WorkerIntake>>,
+}
+
+/// One worker's intake counts ([`RemoteStats::worker`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WorkerIntake {
+    /// Batches answered "send it again later": its share, or the whole
+    /// queue, was full.
+    pub backpressure: u64,
+    /// Its invalid batches, and the times it was slowed for them.
+    pub invalid_batches: u64,
+    pub slowed: u64,
+    /// New leases it asked for while its share was full or it was slowed
+    /// (per key; also in `held_back`).
+    pub held_back: u64,
+    /// Its records that carry a swarm hash other than their key.
+    pub not_primary: u64,
+}
+
+impl RemoteStats {
+    /// `worker`'s counts.
+    pub fn worker(&self, worker: WorkerId) -> WorkerIntake {
+        lock(&self.workers)
+            .get(&worker)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn add(&self, worker: WorkerId, f: impl FnOnce(&mut WorkerIntake)) {
+        f(lock(&self.workers).entry(worker).or_default());
+    }
 }
 
 /// What [`RemoteIntake::start_local`] did with a key.
@@ -433,6 +516,45 @@ impl std::fmt::Debug for SinkParts {
 pub struct Taken {
     /// For the writer.
     pub results: Vec<Results>,
+    /// Records in the batch.
+    pub records: usize,
+    /// Of those, the records judged for what the worker sent: those in
+    /// clear, and those the intake rebuilt or refused for their content.
+    /// A stale, purged or unopened record (a wire key rotated out), or one
+    /// handed to the built-in worker, isn't judged.
+    pub judged: usize,
+    /// Of the judged, those refused for what the worker sent: in clear, or
+    /// for a malformed blob, counts or dictionary.
+    pub refused: usize,
+}
+
+impl Taken {
+    /// Some records were judged, and more than half of them refused.
+    pub fn mostly_refused(&self) -> bool {
+        self.judged > 0 && self.refused * 2 > self.judged
+    }
+}
+
+/// [`Taken::judged`] and [`Taken::refused`], as a batch is taken.
+#[derive(Debug, Default)]
+struct Tally {
+    judged: std::cell::Cell<usize>,
+    malformed: std::cell::Cell<usize>,
+}
+
+impl Tally {
+    /// One record judged: rebuilt, or refused for `why`.
+    fn judged(&self, outcome: Result<(), Refusal>) {
+        self.judged.set(self.judged.get() + 1);
+        if outcome.is_err_and(Refusal::is_malformed) {
+            self.malformed.set(self.malformed.get() + 1);
+        }
+    }
+}
+
+/// Whether `rec` carries a swarm hash other than its key.
+fn second_hash(rec: &ResultRecord) -> bool {
+    rec.torrent.swarm_hashes().any(|h| h != rec.key)
 }
 
 /// Why a record was refused for its content.
@@ -442,6 +564,17 @@ pub enum Refusal {
     Blob,
     Counts,
     OtherHashStored,
+}
+
+impl Refusal {
+    /// The record itself is malformed (its blob, counts or dictionary),
+    /// as opposed to the coordinator's own state for its other hash.
+    pub fn is_malformed(self) -> bool {
+        matches!(
+            self,
+            Refusal::UnknownDictionary | Refusal::Blob | Refusal::Counts
+        )
+    }
 }
 
 impl RemoteIntake {
@@ -783,6 +916,7 @@ impl RemoteIntake {
         // worker id, or an inside that isn't the clear header's record)
         // is refused alone and counted, never logged. Either ends its
         // lease once, as any refused record does, if the sender holds it.
+        let tally = Tally::default();
         let refuse = |key: &InfoHash, token: Token, count: &AtomicU64| {
             bump(count);
             if epoch_of(token) == self.epoch {
@@ -791,6 +925,7 @@ impl RemoteIntake {
             }
         };
         for rec in &clear.records {
+            tally.judged(Err(Refusal::Blob));
             refuse(&rec.key, rec.token, &self.stats.clear);
         }
         drop(clear);
@@ -829,8 +964,16 @@ impl RemoteIntake {
                 continue;
             }
             if late {
-                if let Some(r) = self.late(worker, rec, fetched_at, purge, parts, &mut budget, now)
-                {
+                if let Some(r) = self.late(
+                    worker,
+                    rec,
+                    fetched_at,
+                    purge,
+                    parts,
+                    &mut budget,
+                    &tally,
+                    now,
+                ) {
                     out.results.push(r);
                 }
                 continue;
@@ -850,8 +993,17 @@ impl RemoteIntake {
                     .report(worker, &rec.key, rec.token, Some(Loss::Invalid as u8));
                 continue;
             }
+            // A record that carries a swarm hash other than its key (a
+            // hybrid, found by either of its hashes): the built-in worker
+            // fetches the key itself, and the record isn't stored.
+            if second_hash(&rec) {
+                self.hand_local(worker, rec.key, rec.token, now);
+                continue;
+            }
             let (key, token) = (rec.key, rec.token);
-            match self.rebuild(worker, rec, &lease, fetched_at, parts, &mut budget, now) {
+            let rebuilt = self.rebuild(worker, rec, &lease, fetched_at, parts, &mut budget, now);
+            tally.judged(rebuilt.as_ref().map(|_| ()).map_err(|why| *why));
+            match rebuilt {
                 Ok(r) => {
                     bump(&self.stats.committed);
                     out.results.push(r);
@@ -864,6 +1016,9 @@ impl RemoteIntake {
                 }
             }
         }
+        out.records = usize::try_from(n).unwrap_or(usize::MAX);
+        out.judged = tally.judged.get();
+        out.refused = tally.malformed.get();
         self.offer(worker, &out.results, now);
         // Counted once each has its outcome, so a reader of the counters
         // sees every record's outcome with its count.
@@ -902,6 +1057,34 @@ impl RemoteIntake {
         }
     }
 
+    /// A record from `worker` that carries a swarm hash other than its key:
+    /// its lease goes to the built-in worker, which fetches the key itself
+    /// ([`LeaseAuthority::hand_swarm_to_local`]: its cohort kept, no loss
+    /// counted, and no remote worker is granted the key while the built-in
+    /// worker holds it). A key handed back once already, or past the
+    /// worker's allowance for these, ends as evicted.
+    fn hand_local(&self, worker: WorkerId, key: InfoHash, token: Token, now: i64) {
+        bump(&self.stats.not_primary);
+        self.stats.add(worker, |c| c.not_primary += 1);
+        let handed =
+            self.authority
+                .hand_swarm_to_local(worker, &key, token, now, Loss::Evicted as u8);
+        match handed {
+            HandBack::Handed(local, lease) => match self.take_handed(key, local, lease) {
+                LocalIntake::Fetching => bump(&self.stats.handed_local),
+                // Ended as blocked by the built-in worker's refusal.
+                LocalIntake::Refused => bump(&self.stats.handed_refused),
+                // No room in its pool: the key waits for a re-grant.
+                LocalIntake::Full => {
+                    self.authority.requeue(&key, local);
+                    bump(&self.stats.handed_full);
+                }
+            },
+            HandBack::Lost(_) => bump(&self.stats.handed_lost),
+            HandBack::Stale => bump(&self.stats.stale),
+        }
+    }
+
     /// A late result (Q7): committed under the coordinator's own record of
     /// the key, only when it's neither stored nor in flight now.
     #[allow(clippy::too_many_arguments)]
@@ -913,9 +1096,18 @@ impl RemoteIntake {
         purge: Option<i64>,
         parts: &SinkParts,
         budget: &mut Budget,
+        tally: &Tally,
         now: i64,
     ) -> Option<Results> {
         let key = rec.key;
+        // No lease to hand to the built-in worker: a record that carries a
+        // swarm hash other than its key waits for rediscovery.
+        if second_hash(&rec) {
+            bump(&self.stats.not_primary);
+            self.stats.add(worker, |c| c.not_primary += 1);
+            bump(&self.stats.stale);
+            return None;
+        }
         let Some(record) = lock(&self.prior).get(&key, now) else {
             // No record of ours: nothing to attribute it to.
             bump(&self.stats.stale);
@@ -952,7 +1144,9 @@ impl RemoteIntake {
             bump(&self.stats.stale);
             return None;
         }
-        let Ok(mut r) = self.rebuild(worker, rec, &lease, fetched_at, parts, budget, now) else {
+        let rebuilt = self.rebuild(worker, rec, &lease, fetched_at, parts, budget, now);
+        tally.judged(rebuilt.as_ref().map(|_| ()).map_err(|why| *why));
+        let Ok(mut r) = rebuilt else {
             bump(&self.stats.refused);
             return None;
         };
@@ -1151,13 +1345,13 @@ impl RemoteIntake {
     /// on this pipeline. Spawns the task that feeds the writer; it ends
     /// when the server (and so the sink) is dropped.
     pub fn sink(self: &Arc<Self>, parts: SinkParts) -> Arc<RemoteSink> {
-        let (tx, rx) = mpsc::channel(INTAKE_QUEUE);
+        let inbox = Arc::new(Inbox::default());
         let parts = Arc::new(parts);
-        tokio::spawn(feed(Arc::clone(self), Arc::clone(&parts), rx));
+        tokio::spawn(feed(Arc::clone(self), Arc::clone(&parts), inbox.clone()));
         Arc::new(RemoteSink {
             intake: Arc::clone(self),
             parts,
-            queue: tx,
+            inbox,
         })
     }
 
@@ -1237,20 +1431,172 @@ fn corrected(at: i64, offset_ms: i64) -> i64 {
     at.saturating_sub(offset_ms.div_euclid(1000))
 }
 
-/// Takes batches off the queue in order, one at a time, and hands their
-/// records to the writer (waiting on it: the queue then fills, and new
-/// batches are refused for now).
-async fn feed(
-    intake: Arc<RemoteIntake>,
-    parts: Arc<SinkParts>,
-    mut rx: mpsc::Receiver<(WorkerId, Payload)>,
-) {
-    while let Some((worker, payload)) = rx.recv().await {
+/// The batches waiting in front of the writer: a queue per worker, and
+/// the order the workers take their turns in.
+#[derive(Debug, Default)]
+struct Inbox {
+    state: Mutex<InboxState>,
+    /// A batch was queued, or the sink was dropped.
+    wake: Notify,
+}
+
+#[derive(Debug, Default)]
+struct InboxState {
+    by_worker: HashMap<WorkerId, VecDeque<Payload>>,
+    /// Each worker with a batch waiting, once, next turn first.
+    turns: VecDeque<WorkerId>,
+    total: usize,
+    /// Set once the sink is dropped: what's queued drains, then the feed
+    /// ends.
+    closed: bool,
+    /// Each worker's invalid batches in its current window. An entry goes
+    /// once its window and any slowdown have passed.
+    rates: HashMap<WorkerId, Rate>,
+}
+
+/// One worker's invalid batches ([`INVALID_RATE`]).
+#[derive(Debug, Clone, Copy)]
+struct Rate {
+    since: Instant,
+    invalid: u32,
+    slowed_until: Option<Instant>,
+}
+
+impl InboxState {
+    fn slowed(&self, worker: WorkerId, now: Instant) -> bool {
+        self.rates
+            .get(&worker)
+            .and_then(|r| r.slowed_until)
+            .is_some_and(|until| now < until)
+    }
+
+    fn queued(&self, worker: WorkerId) -> usize {
+        self.by_worker.get(&worker).map_or(0, VecDeque::len)
+    }
+
+    /// `worker`'s share of the queue at `now`.
+    fn share(&self, worker: WorkerId, now: Instant) -> usize {
+        if self.slowed(worker, now) {
+            1
+        } else {
+            INTAKE_SHARE
+        }
+    }
+
+    /// Whether `worker`'s share is full (or it's slowed): no new lease.
+    fn holds(&self, worker: WorkerId, now: Instant) -> bool {
+        self.slowed(worker, now) || self.queued(worker) >= self.share(worker, now)
+    }
+
+    /// Queues `batch` from `worker`: `false`, with nothing queued, past its
+    /// share, when the whole queue is full and it has one waiting, or when
+    /// the reserve is spent too.
+    fn push(&mut self, worker: WorkerId, batch: Payload, now: Instant) -> bool {
+        let mine = self.queued(worker);
+        if mine >= self.share(worker, now)
+            || (mine > 0 && self.total >= INTAKE_QUEUE)
+            || self.total >= INTAKE_QUEUE + INTAKE_RESERVE
+        {
+            return false;
+        }
+        if mine == 0 {
+            self.turns.push_back(worker);
+        }
+        self.by_worker.entry(worker).or_default().push_back(batch);
+        self.total += 1;
+        true
+    }
+
+    /// The next worker's next batch; that worker's turn goes to the back.
+    fn pop(&mut self) -> Option<(WorkerId, Payload)> {
+        let worker = self.turns.pop_front()?;
+        let queue = self.by_worker.get_mut(&worker)?;
+        let batch = queue.pop_front()?;
+        self.total -= 1;
+        if queue.is_empty() {
+            self.by_worker.remove(&worker);
+        } else {
+            self.turns.push_back(worker);
+        }
+        Some((worker, batch))
+    }
+
+    /// Counts an invalid batch from `worker`: `true` when it slows the
+    /// worker ([`INVALID_RATE`]).
+    fn invalid(&mut self, worker: WorkerId, now: Instant) -> bool {
+        self.rates.retain(|_, r| {
+            now.duration_since(r.since) < INVALID_WINDOW || r.slowed_until.is_some_and(|u| now < u)
+        });
+        let r = self.rates.entry(worker).or_insert(Rate {
+            since: now,
+            invalid: 0,
+            slowed_until: None,
+        });
+        if now.duration_since(r.since) >= INVALID_WINDOW {
+            r.since = now;
+            r.invalid = 0;
+        }
+        r.invalid += 1;
+        if r.invalid > INVALID_RATE {
+            r.since = now;
+            r.invalid = 0;
+            r.slowed_until = Some(now + SLOWED_FOR);
+            return true;
+        }
+        false
+    }
+}
+
+impl Inbox {
+    fn state(&self) -> std::sync::MutexGuard<'_, InboxState> {
+        lock(&self.state)
+    }
+
+    /// The next batch, workers in turn; `None` once the sink is dropped
+    /// and the queue is empty.
+    async fn next(&self) -> Option<(WorkerId, Payload)> {
+        loop {
+            {
+                let mut s = self.state();
+                if let Some(next) = s.pop() {
+                    return Some(next);
+                }
+                if s.closed {
+                    return None;
+                }
+            }
+            // One reader: a wake ahead of this wait is kept as its permit.
+            self.wake.notified().await;
+        }
+    }
+}
+
+/// Takes batches off the queue a worker at a time, in turn, and hands
+/// their records to the writer (waiting on it: the queue then fills, and
+/// new batches wait in their workers' spools).
+async fn feed(intake: Arc<RemoteIntake>, parts: Arc<SinkParts>, inbox: Arc<Inbox>) {
+    while let Some((worker, payload)) = inbox.next().await {
         let (i, p) = (Arc::clone(&intake), Arc::clone(&parts));
         let taken = tokio::task::spawn_blocking(move || {
             i.take(worker, &payload.bytes, &p, crate::unix_now())
         })
         .await;
+        let invalid = match &taken {
+            Ok(Some(t)) => t.mostly_refused(),
+            Ok(None) => true,
+            Err(_) => false,
+        };
+        if invalid {
+            bump(&intake.stats.invalid_batches);
+            let slowed = inbox.state().invalid(worker, Instant::now());
+            if slowed {
+                bump(&intake.stats.slowed);
+            }
+            intake.stats.add(worker, |c| {
+                c.invalid_batches += 1;
+                c.slowed += u64::from(slowed);
+            });
+        }
         // `take` doesn't panic on any input; were it to, that batch's leases
         // would last while the worker heartbeats, as an undecodable one's do.
         let Ok(Some(taken)) = taken else { continue };
@@ -1286,7 +1632,14 @@ async fn feed(
 pub struct RemoteSink {
     intake: Arc<RemoteIntake>,
     parts: Arc<SinkParts>,
-    queue: mpsc::Sender<(WorkerId, Payload)>,
+    inbox: Arc<Inbox>,
+}
+
+impl Drop for RemoteSink {
+    fn drop(&mut self) {
+        self.inbox.state().closed = true;
+        self.inbox.wake.notify_one();
+    }
 }
 
 impl std::fmt::Debug for RemoteSink {
@@ -1298,27 +1651,38 @@ impl std::fmt::Debug for RemoteSink {
 impl RemoteSink {
     /// Batches waiting for the writer.
     pub fn queued(&self) -> usize {
-        self.queue.max_capacity() - self.queue.capacity()
+        self.inbox.state().total
+    }
+
+    /// `worker`'s batches waiting for the writer.
+    pub fn queued_from(&self, worker: WorkerId) -> usize {
+        self.inbox.state().queued(worker)
     }
 }
 
 impl GrantAdmission for RemoteSink {
-    /// No new lease while the writer is past its high-water mark or the
-    /// intake's queue is full (§19.5): workers harvest less, and nothing
-    /// piles up. Nor while the have-filter fills at start, as the built-in
+    /// No new lease while the writer is past its high-water mark (§19.5):
+    /// workers harvest less, and nothing piles up. None for a worker whose
+    /// share of the intake's queue is full, or that's slowed for invalid
+    /// batches. Nor while the have-filter fills at start, as the built-in
     /// worker's intake waits for it (X-healthz-cold-start). Keys already
     /// held aren't asked about, and late results never come through a
     /// grant.
-    fn admit(&self, _worker: WorkerId, wanted: usize) -> usize {
-        if self.intake.filling()
+    fn admit(&self, worker: WorkerId, wanted: usize) -> usize {
+        let fleet = self.intake.filling()
             || self.intake.writer_fill() >= self.intake.high_water
-            || self.intake.writer_bytes_high()
-            || self.queue.capacity() == 0
-        {
+            || self.intake.writer_bytes_high();
+        let own = !fleet && self.inbox.state().holds(worker, Instant::now());
+        if fleet || own {
             self.intake
                 .stats
                 .held_back
                 .fetch_add(wanted as u64, Ordering::Relaxed);
+            if own {
+                self.intake
+                    .stats
+                    .add(worker, |c| c.held_back += wanted as u64);
+            }
             0
         } else {
             wanted
@@ -1328,15 +1692,17 @@ impl GrantAdmission for RemoteSink {
 
 impl InboundSink for RemoteSink {
     fn results(&self, worker: WorkerId, batch: Payload) -> bool {
-        match self.queue.try_send((worker, batch)) {
-            Ok(()) => true,
-            // Full: "send it again later". Closed can't happen while the
-            // sink lives; refusing keeps the batch in the worker's spool.
-            Err(_) => {
-                bump(&self.intake.stats.backpressure);
-                false
-            }
+        let queued = self.inbox.state().push(worker, batch, Instant::now());
+        if queued {
+            self.inbox.wake.notify_one();
+        } else {
+            // Its share, or the queue with one of its batches waiting (or
+            // the reserve), is full: "send it again later". Refusing keeps
+            // the batch in the worker's spool.
+            bump(&self.intake.stats.backpressure);
+            self.intake.stats.add(worker, |c| c.backpressure += 1);
         }
+        queued
     }
 
     fn counters(&self, worker: WorkerId, batch: Payload) -> bool {
@@ -1449,6 +1815,91 @@ mod tests {
         assert_eq!(p.get(&key, 101 + LATE_FOR_SECS), None);
         assert!(p.is_empty());
         assert_eq!(LATE_FOR_SECS, 25 * 3600);
+    }
+
+    fn junk() -> Payload {
+        Payload {
+            batch: 1,
+            bytes: vec![1],
+        }
+    }
+
+    /// Invalid batches spread over more than the window never slow a
+    /// worker; more than the rate within it slows it for `SLOWED_FOR`,
+    /// with a share of one batch, after which its share and grants return.
+    #[test]
+    fn a_slowdown_ends_and_the_window_resets() {
+        let w = WorkerId(3);
+        let t0 = Instant::now();
+        let mut s = InboxState::default();
+        for i in 0..3 * INVALID_RATE {
+            let at = t0 + INVALID_WINDOW / INVALID_RATE * i;
+            assert!(!s.invalid(w, at), "{i}");
+        }
+        let t1 = t0 + INVALID_WINDOW * 4;
+        for _ in 0..INVALID_RATE {
+            assert!(!s.invalid(w, t1));
+        }
+        assert!(s.invalid(w, t1));
+        assert!(s.holds(w, t1));
+        assert_eq!(s.share(w, t1), 1);
+        assert!(s.push(w, junk(), t1));
+        assert!(!s.push(w, junk(), t1));
+        let after = t1 + SLOWED_FOR;
+        assert!(!s.slowed(w, after));
+        assert_eq!(s.share(w, after), INTAKE_SHARE);
+        assert!(!s.holds(w, after));
+        for _ in 1..INTAKE_SHARE {
+            assert!(s.push(w, junk(), after));
+        }
+        assert!(s.holds(w, after));
+        // Another worker's entry goes once its window has passed.
+        let v = WorkerId(4);
+        assert!(!s.invalid(v, after));
+        assert!(!s.invalid(v, after + INVALID_WINDOW));
+        assert!(!s.rates.contains_key(&w));
+    }
+
+    /// The queue holds at most `INTAKE_QUEUE` plus `INTAKE_RESERVE`
+    /// batches, however many workers send.
+    #[test]
+    fn the_intake_queue_has_a_ceiling() {
+        let now = Instant::now();
+        let mut s = InboxState::default();
+        let mut taken = 0;
+        for w in 0..1_000 {
+            for _ in 0..INTAKE_SHARE {
+                if s.push(WorkerId(w), junk(), now) {
+                    taken += 1;
+                }
+            }
+        }
+        assert_eq!(taken, INTAKE_QUEUE + INTAKE_RESERVE);
+        assert_eq!(s.total, taken);
+        // Taken a worker at a time, in turn.
+        let first: Vec<u32> = (0..3).map(|_| s.pop().unwrap().0.0).collect();
+        assert_eq!(first, vec![0, 1, 2]);
+    }
+
+    /// A batch is mostly refused by the records judged for what the worker
+    /// sent: records that were never judged (stale, unopened, handed on)
+    /// neither dilute it nor count.
+    #[test]
+    fn a_batch_is_mostly_refused_by_its_judged_records() {
+        let taken = |records, judged, refused| Taken {
+            results: Vec::new(),
+            records,
+            judged,
+            refused,
+        };
+        assert!(taken(100, 2, 2).mostly_refused());
+        assert!(!taken(100, 2, 1).mostly_refused());
+        assert!(!taken(100, 0, 0).mostly_refused());
+        let tally = Tally::default();
+        tally.judged(Err(Refusal::Blob));
+        tally.judged(Err(Refusal::OtherHashStored));
+        tally.judged(Ok(()));
+        assert_eq!((tally.judged.get(), tally.malformed.get()), (3, 1));
     }
 
     #[test]

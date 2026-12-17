@@ -478,8 +478,15 @@ pub const HANDED_BACK: usize = 16_384;
 /// discoveries) full. The runner's call (2026-11-15).
 pub const HAND_BACK_ALLOWANCE: usize = 120;
 
-/// The window [`HAND_BACK_ALLOWANCE`] counts over.
+/// The window [`HAND_BACK_ALLOWANCE`] and [`SWARM_HAND_BACK_ALLOWANCE`]
+/// count over.
 pub const HAND_BACK_WINDOW_SECS: i64 = 3600;
+
+/// Keys one remote worker may hand to the built-in worker per
+/// [`HAND_BACK_WINDOW_SECS`] because its record of the key carries a second
+/// swarm hash ([`LeaseAuthority::hand_swarm_to_local`]), counted apart from
+/// [`HAND_BACK_ALLOWANCE`]. The runner's call (2026-12-17).
+pub const SWARM_HAND_BACK_ALLOWANCE: usize = 600;
 
 /// The most keys that wait for a re-grant at once. A key handed back past
 /// it is dropped ([`LOSS_EVICTED`]).
@@ -622,6 +629,18 @@ struct AuthorityState {
     hand_backs: HashMap<WorkerId, (i64, usize)>,
     /// [`HAND_BACK_ALLOWANCE`], lifted only by tests.
     hand_back_allowance: usize,
+    /// The same as `hand_backs`, for keys whose record carries a second
+    /// swarm hash ([`SWARM_HAND_BACK_ALLOWANCE`]).
+    swarm_backs: HashMap<WorkerId, (i64, usize)>,
+}
+
+/// Which allowance a hand-back counts against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Allowance {
+    /// [`HAND_BACK_ALLOWANCE`].
+    Oversize,
+    /// [`SWARM_HAND_BACK_ALLOWANCE`].
+    Swarm,
 }
 
 /// A remote worker's keys handed back unfetched in the window that began at
@@ -868,6 +887,7 @@ impl LeaseAuthority {
                 handed: (HashSet::new(), VecDeque::new()),
                 hand_backs: HashMap::new(),
                 hand_back_allowance: HAND_BACK_ALLOWANCE,
+                swarm_backs: HashMap::new(),
             }),
             events,
         }
@@ -1261,8 +1281,36 @@ impl LeaseAuthority {
         token: Token,
         now: i64,
     ) -> HandBack {
+        self.hand_back(worker, key, token, now, Allowance::Oversize, LOSS_OVERSIZE)
+    }
+
+    /// A remote worker's record of `key` that carries a second swarm hash:
+    /// handed to the built-in worker as [`hand_to_local`](Self::hand_to_local)
+    /// hands a key, counted against [`SWARM_HAND_BACK_ALLOWANCE`]. A key
+    /// handed back once already, a key from a worker past that allowance,
+    /// or one from the built-in worker, ends with `loss`.
+    pub fn hand_swarm_to_local(
+        &self,
+        worker: WorkerId,
+        key: &InfoHash,
+        token: Token,
+        now: i64,
+        loss: u8,
+    ) -> HandBack {
+        self.hand_back(worker, key, token, now, Allowance::Swarm, loss)
+    }
+
+    fn hand_back(
+        &self,
+        worker: WorkerId,
+        key: &InfoHash,
+        token: Token,
+        now: i64,
+        which: Allowance,
+        loss: u8,
+    ) -> HandBack {
         if worker == WorkerId::LOCAL {
-            return match self.report(worker, key, token, Some(LOSS_OVERSIZE)) {
+            return match self.report(worker, key, token, Some(loss)) {
                 Some(lease) => HandBack::Lost(lease),
                 None => HandBack::Stale,
             };
@@ -1275,13 +1323,20 @@ impl LeaseAuthority {
         if !holds {
             return HandBack::Stale;
         }
-        let allowance = s.hand_back_allowance;
-        let spent = s.hand_backs.get(&worker).is_some_and(|&(since, n)| {
+        let allowance = match which {
+            Allowance::Oversize => s.hand_back_allowance,
+            Allowance::Swarm => SWARM_HAND_BACK_ALLOWANCE,
+        };
+        let windows = match which {
+            Allowance::Oversize => &s.hand_backs,
+            Allowance::Swarm => &s.swarm_backs,
+        };
+        let spent = windows.get(&worker).is_some_and(|&(since, n)| {
             now.saturating_sub(since) < HAND_BACK_WINDOW_SECS && n >= allowance
         });
         if spent || s.handed.0.contains(key) {
             drop(s);
-            return match self.report(worker, key, token, Some(LOSS_OVERSIZE)) {
+            return match self.report(worker, key, token, Some(loss)) {
                 Some(lease) => HandBack::Lost(lease),
                 None => HandBack::Stale,
             };
@@ -1295,13 +1350,14 @@ impl LeaseAuthority {
         // (a lapsed window counts from zero anyway), so the map holds only
         // workers that handed back within the last window, forgotten or
         // not.
-        if s.hand_backs
-            .get(&worker)
-            .is_none_or(|&(since, _)| lapsed(since))
-        {
-            s.hand_backs.retain(|_, &mut (since, _)| !lapsed(since));
+        let windows = match which {
+            Allowance::Oversize => &mut s.hand_backs,
+            Allowance::Swarm => &mut s.swarm_backs,
+        };
+        if windows.get(&worker).is_none_or(|&(since, _)| lapsed(since)) {
+            windows.retain(|_, &mut (since, _)| !lapsed(since));
         }
-        let window = s.hand_backs.entry(worker).or_insert((now, 0));
+        let window = windows.entry(worker).or_insert((now, 0));
         window.1 += 1;
         let (set, order) = &mut s.handed;
         set.insert(*key);
@@ -2056,6 +2112,72 @@ mod tests {
         // started a new one, so the map holds only recent hand-backers.
         let held: Vec<WorkerId> = a.lock().hand_backs.keys().copied().collect();
         assert_eq!(held, vec![A]);
+    }
+
+    /// Keys whose record carries a second swarm hash are handed back under
+    /// their own per-worker allowance, apart from oversize keys: spending
+    /// one leaves the other whole. Past it, or a second time for one key,
+    /// the key ends with the loss the caller names. Remote claims are
+    /// denied while the built-in worker holds a handed key.
+    #[test]
+    fn swarm_hand_backs_keep_to_their_own_allowance() {
+        let (a, ev) = counted();
+        let key = |w: u8, n: u32| {
+            let mut k = [w; 20];
+            k[..4].copy_from_slice(&n.to_be_bytes());
+            InfoHash(k)
+        };
+        let lease = |w: WorkerId, k: InfoHash| {
+            let mut c = claim(1, 0);
+            c.key = k;
+            let Claimed::Granted(t) = a.claim(w, c, 10) else {
+                panic!("granted")
+            };
+            t
+        };
+        const LOSS: u8 = 8;
+        for n in 0..SWARM_HAND_BACK_ALLOWANCE as u32 {
+            let k = key(1, n);
+            let t = lease(A, k);
+            assert!(matches!(
+                a.hand_swarm_to_local(A, &k, t, 10, LOSS),
+                HandBack::Handed(..)
+            ));
+        }
+        assert_eq!(get(&ev.lost), 0);
+        let first = key(1, 0);
+        assert_eq!(a.get(&first).unwrap().holder, WorkerId::LOCAL);
+        let mut c = claim(1, 0);
+        c.key = first;
+        assert!(!matches!(a.claim(B, c, 10), Claimed::Granted(_)));
+        let over = key(1, u32::MAX);
+        let t = lease(A, over);
+        let HandBack::Lost(_) = a.hand_swarm_to_local(A, &over, t, 10, LOSS) else {
+            panic!("past the allowance")
+        };
+        assert_eq!(get(&ev.lost), 1);
+        assert!(!a.in_flight(&over));
+        // The oversize allowance is whole.
+        let big = key(2, 0);
+        let t = lease(A, big);
+        assert!(matches!(
+            a.hand_to_local(A, &big, t, 10),
+            HandBack::Handed(..)
+        ));
+        // A key handed back once ends with the caller's loss the second time.
+        let again = key(3, 0);
+        let t = lease(B, again);
+        assert!(matches!(
+            a.hand_swarm_to_local(B, &again, t, 10, LOSS),
+            HandBack::Handed(..)
+        ));
+        let local = a.get(&again).unwrap().token;
+        assert!(a.lost(&again, local, 1).is_some());
+        let t = lease(B, again);
+        assert!(matches!(
+            a.hand_swarm_to_local(B, &again, t, 10, LOSS),
+            HandBack::Lost(_)
+        ));
     }
 
     #[test]

@@ -383,6 +383,51 @@ impl Store {
     }
 }
 
+/// The hashes a stored torrent is kept under, as its row holds them
+/// ([`Store::stored_hashes`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoredHashes {
+    /// Its primary hash: the v1 hash, or a pure v2 torrent's truncated
+    /// v2 hash.
+    pub primary: [u8; 20],
+    /// Its full v2 hash, for a v2 or hybrid torrent.
+    pub v2: Option<[u8; 32]>,
+}
+
+impl StoredHashes {
+    /// Every hash its swarms go by: the primary, then a hybrid's
+    /// truncated v2 hash when that differs.
+    pub fn swarm(&self) -> Vec<[u8; 20]> {
+        let mut out = vec![self.primary];
+        if let Some(v2) = self.v2 {
+            let mut t = [0; 20];
+            t.copy_from_slice(&v2[..20]);
+            if t != self.primary {
+                out.push(t);
+            }
+        }
+        out
+    }
+}
+
+impl Store {
+    /// The hashes row `id` is stored under, read from the row itself;
+    /// `None` when no torrent has that id. A read: nothing changes.
+    pub fn stored_hashes(&self, id: i64) -> Result<Option<StoredHashes>> {
+        let row: Option<(Vec<u8>, Option<Vec<u8>>)> = self
+            .conn
+            .prepare_cached("SELECT info_hash, info_hash_v2 FROM torrents WHERE id = ?1")?
+            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let Some((h, v2)) = row else { return Ok(None) };
+        let primary = <[u8; 20]>::try_from(h).map_err(|_| Error::Corrupt("hash length"))?;
+        let v2 = v2
+            .map(|v| <[u8; 32]>::try_from(v).map_err(|_| Error::Corrupt("v2 hash length")))
+            .transpose()?;
+        Ok(Some(StoredHashes { primary, v2 }))
+    }
+}
+
 /// What one [`Store::purge_unattributed_remote_step`] did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RemotePurgeStep {

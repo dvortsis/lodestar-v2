@@ -1142,3 +1142,33 @@ fn purge_step_time() {
         lines.join("\n")
     );
 }
+
+/// A row's stored hashes read back as written: a v1 row's primary alone;
+/// a hybrid's primary and full v2 hash, both in its swarm hashes; a pure
+/// v2 row's truncated v2 hash once. No row, none.
+#[test]
+fn a_rows_stored_hashes_read_back() {
+    let mut store = mem();
+    let src = dht(&mut store);
+    let v1 = prepared(&store, "v1 only");
+    let mut hybrid = prepared(&store, "hybrid");
+    hybrid.info_hash_v2 = Some(lodestar_metainfo::InfoHashV2([3; 32]));
+    let mut v2 = prepared(&store, "v2 only");
+    v2.info_hash = lodestar_metainfo::InfoHash([4; 20]);
+    v2.info_hash_v2 = Some(lodestar_metainfo::InfoHashV2([4; 32]));
+    let ids: Vec<i64> = [&v1, &hybrid, &v2]
+        .into_iter()
+        .map(|p| commit_remote(&mut store, p, src, 7))
+        .collect();
+    let read = |id| store.stored_hashes(id).unwrap().unwrap();
+    let r = read(ids[0]);
+    assert_eq!((r.primary, r.v2), (v1.info_hash.0, None));
+    assert_eq!(r.swarm(), vec![v1.info_hash.0]);
+    let r = read(ids[1]);
+    assert_eq!((r.primary, r.v2), (hybrid.info_hash.0, Some([3; 32])));
+    assert_eq!(r.swarm(), vec![hybrid.info_hash.0, [3; 20]]);
+    let r = read(ids[2]);
+    assert_eq!((r.primary, r.v2), ([4; 20], Some([4; 32])));
+    assert_eq!(r.swarm(), vec![[4; 20]]);
+    assert_eq!(store.stored_hashes(i64::MAX).unwrap(), None);
+}
