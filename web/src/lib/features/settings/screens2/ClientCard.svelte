@@ -13,6 +13,7 @@
 	import IconUnset from '~icons/ph/circle-dashed-bold';
 	import IconWarning from '~icons/ph/warning-bold';
 	import { KINDS, isLocalAddress, isPlainHttp, type Client } from './clients';
+	import ListenerSteps from './ListenerSteps.svelte';
 	import TestButton from './TestButton.svelte';
 
 	interface Props {
@@ -57,6 +58,7 @@
 	);
 	let password = $state('');
 	let busy = $state(false);
+	let steps = $state<ListenerSteps>();
 	let problem = $state('');
 
 	async function run(job: () => Promise<string | null>, done?: () => void) {
@@ -302,5 +304,7 @@
 			version
 				? m.settings_screen_test_connected_version({ version })
 				: m.settings_screen_test_connected()}
+		onresult={(r, again) => steps?.take(r, again)}
 	/>
+	<ListenerSteps bind:this={steps} url={client.url.trim()} />
 </div>

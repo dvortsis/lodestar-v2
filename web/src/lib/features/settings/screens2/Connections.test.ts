@@ -448,6 +448,179 @@ describe('Integrations', () => {
 	});
 });
 
+describe('listener approval (S6-18b)', () => {
+	const MEDIA = { port: 8080, kind: 'account', id: '1001', name: 'media' };
+	const untrusted = (listener?: Record<string, unknown>) => ({
+		status: 200,
+		body: {
+			ok: false,
+			version: null,
+			api_version: null,
+			error: { code: 'listener_untrusted', message: 'Another account is listening.' },
+			...(listener ? { listener } : {})
+		}
+	});
+
+	beforeEach(async () => {
+		const { approvals } = await import('./listeners.svelte');
+		approvals.reset();
+	});
+
+	async function testHome() {
+		await open('integrations');
+		const entry = await screen.findByRole('group', { name: 'Home' });
+		await fireEvent.click(within(entry).getByRole('button', { name: 'Test connection to Home' }));
+		return entry;
+	}
+
+	it('names the listener, and approves it with the tick and the password', async () => {
+		server.next('POST /settings/test', untrusted(MEDIA), OK);
+		server.next('POST /settings/listener/approve', { status: 200, body: MEDIA });
+		await testHome();
+		const panel = await screen.findByTestId('listener-approval');
+		expect(panel.textContent).toContain(
+			'Another account on this computer, media, is listening on port 8080.'
+		);
+		const approve = within(panel).getByRole('button', { name: 'Approve and test again' });
+		expect(approve).toHaveProperty('disabled', true);
+		await fireEvent.click(
+			within(panel).getByRole('checkbox', { name: 'I run this app under media' })
+		);
+		expect(approve).toHaveProperty('disabled', true);
+		await type(within(panel).getByLabelText('Your Lodestar password'), 'correct horse');
+		await until(() => expect(approve).toHaveProperty('disabled', false));
+		await fireEvent.click(approve);
+		await until(() => expect(posted('/settings/listener/approve')).toHaveLength(1));
+		expect(posted('/settings/listener/approve')[0]).toEqual({
+			port: 8080,
+			listener_id: '1001',
+			password: 'correct horse'
+		});
+		// Tested again, and the approval shows beside the test.
+		await until(() => expect(posted('/settings/test')).toHaveLength(2));
+		await until(() => expect(screen.queryByTestId('listener-approval')).toBeNull());
+		const line = await screen.findByTestId('listener-approved');
+		expect(line.textContent).toContain('Approved: media on port 8080');
+		// The step went with its button: focus is on the approval it made, which is announced.
+		const status = within(line).getByRole('status');
+		await until(() => expect(document.activeElement).toBe(status));
+	});
+
+	it('starts the step clear for another listener', async () => {
+		server.next(
+			'POST /settings/test',
+			untrusted(MEDIA),
+			untrusted({ ...MEDIA, id: '1002', name: 'other' })
+		);
+		const entry = await testHome();
+		const panel = await screen.findByTestId('listener-approval');
+		await fireEvent.click(
+			within(panel).getByRole('checkbox', { name: 'I run this app under media' })
+		);
+		await fireEvent.click(within(entry).getByRole('button', { name: 'Test connection to Home' }));
+		const next = await screen.findByRole('checkbox', { name: 'I run this app under other' });
+		expect(next).toHaveProperty('checked', false);
+		expect(screen.queryByRole('checkbox', { name: 'I run this app under media' })).toBeNull();
+	});
+
+	it('offers the step for the Torznab endpoint too', async () => {
+		server.next('POST /settings/test', untrusted({ ...MEDIA, port: 80 }));
+		await open('integrations');
+		const torznab = within(await screen.findByRole('region', { name: 'Torznab' }));
+		await fireEvent.click(
+			await torznab.findByRole('button', { name: 'Test connection to Torznab' })
+		);
+		const panel = await torznab.findByTestId('listener-approval');
+		expect(panel.textContent).toContain('is listening on port 80.');
+		expect(posted('/settings/test')[0]).toMatchObject({ kind: 'torznab' });
+	});
+
+	it('names a program with its process, start and session', async () => {
+		server.next(
+			'POST /settings/test',
+			untrusted({
+				port: 8080,
+				kind: 'program',
+				id: '40:7:1:C:\\ProgramData\\Prowlarr\\bin\\Prowlarr.exe',
+				name: 'C:\\ProgramData\\Prowlarr\\bin\\Prowlarr.exe',
+				pid: 40,
+				started: '2026-12-16T09:45:38Z',
+				session: 1
+			})
+		);
+		await testHome();
+		const panel = await screen.findByTestId('listener-approval');
+		expect(panel.textContent).toContain(
+			'Prowlarr.exe (process 40, started 2026-12-16 09:45:38 UTC, session 1)'
+		);
+		expect(panel.textContent).toContain('until that program restarts');
+		expect(
+			within(panel).getByRole('checkbox', { name: /I checked .*Prowlarr\.exe in Task Manager/ })
+		).toBeTruthy();
+	});
+
+	it('says when the listener changed, and approves nothing', async () => {
+		server.next('POST /settings/test', untrusted(MEDIA));
+		server.next('POST /settings/listener/approve', {
+			status: 409,
+			body: { error: { code: 'listener_changed', message: 'msg' } }
+		});
+		await testHome();
+		const panel = await screen.findByTestId('listener-approval');
+		await fireEvent.click(
+			within(panel).getByRole('checkbox', { name: 'I run this app under media' })
+		);
+		await type(within(panel).getByLabelText('Your Lodestar password'), 'pw');
+		await fireEvent.click(within(panel).getByRole('button', { name: 'Approve and test again' }));
+		await until(() =>
+			expect(panel.textContent).toContain('The app listening on this port has changed.')
+		);
+		expect(posted('/settings/test')).toHaveLength(1);
+		expect(screen.queryByTestId('listener-approved')).toBeNull();
+	});
+
+	it('offers no approval without a named listener, and guides an unverified one', async () => {
+		server.next('POST /settings/test', untrusted(), {
+			status: 200,
+			body: {
+				ok: false,
+				version: null,
+				api_version: null,
+				error: { code: 'listener_unverified', message: 'msg listener_unverified' }
+			}
+		});
+		const entry = await testHome();
+		await until(() => expect(posted('/settings/test')).toHaveLength(1));
+		await until(() =>
+			expect(entry.querySelector('[data-testid="test-result"]')?.textContent).toContain(
+				'Another account is listening.'
+			)
+		);
+		expect(screen.queryByTestId('listener-approval')).toBeNull();
+		await fireEvent.click(within(entry).getByRole('button', { name: 'Test connection to Home' }));
+		await until(() =>
+			expect(entry.querySelector('[data-testid="test-result"]')?.textContent).toContain(
+				"enter the container's own address on its network"
+			)
+		);
+		expect(screen.queryByTestId('listener-approval')).toBeNull();
+	});
+
+	it('shows the approval in force for the address, and takes it back', async () => {
+		server.next('GET /settings/listeners', { status: 200, body: { approvals: [MEDIA] } });
+		server.next('DELETE /settings/listener/8080', { status: 204, body: null });
+		await open('integrations');
+		const line = await screen.findByTestId('listener-approved');
+		expect(line.textContent).toContain('Approved: media on port 8080');
+		// Torznab's address is on another port: nothing there.
+		const torznab = await screen.findByRole('region', { name: 'Torznab' });
+		expect(within(torznab).queryByTestId('listener-approved')).toBeNull();
+		await fireEvent.click(within(line).getByRole('button', { name: 'Remove approval' }));
+		await until(() => expect(server.requests('DELETE', '/settings/listener/8080')).toHaveLength(1));
+		await until(() => expect(screen.queryByTestId('listener-approved')).toBeNull());
+	});
+});
+
 describe('Notifications', () => {
 	it('sends a test with the values on screen, and says what failed', async () => {
 		server.next(

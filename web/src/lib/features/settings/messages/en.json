@@ -395,5 +395,16 @@
 	"settings_watch_folder_help": "The full path, such as /watch or D:\\Torrents. In Docker, use the path inside the container and mount a host folder there first. Leave it empty to turn the watch off.",
 	"settings_watch_after_label": "After adding a file",
 	"settings_watch_after_help": "Delete removes only files that were added. Files that weren't added still go to failed/, so you can see why.",
-	"settings_group_watch": "Watch folder"
+	"settings_group_watch": "Watch folder",
+	"settings_screen_listener_title": "Check who runs this app",
+	"settings_screen_listener_account": "Another account on this computer, {account}, is listening on port {port}. Approve it only if you run the app under that account.",
+	"settings_screen_listener_program": "Lodestar can't read which account runs {path} (process {pid}, started {started}, session {session}). Check it in Task Manager, Details, then approve it. The approval holds until that program restarts.",
+	"settings_screen_listener_check_account": "I run this app under {account}",
+	"settings_screen_listener_check_program": "I checked {path} in Task Manager",
+	"settings_screen_listener_password": "Your Lodestar password",
+	"settings_screen_listener_approve": "Approve and test again",
+	"settings_screen_listener_changed": "The app listening on this port has changed. Test again to see which account runs it.",
+	"settings_screen_listener_unverified": "Lodestar can't tell which account is listening on this address, so it won't send credentials there. If the app runs in a container, enter the container's own address on its network, or use the app's HTTPS address.",
+	"settings_screen_listener_approved": "Approved: {account} on port {port}",
+	"settings_screen_listener_remove": "Remove approval"
 }

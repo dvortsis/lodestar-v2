@@ -6,6 +6,7 @@
 	import type { SettingsForm } from '../form';
 	import { channelLabel } from './channels';
 	import { flag, given, list, num, str } from './staged';
+	import ListenerSteps from './ListenerSteps.svelte';
 	import TestButton, { type TestBody } from './TestButton.svelte';
 
 	let { form, group }: { form: SettingsForm; group: string } = $props();
@@ -61,6 +62,7 @@
 		}
 	}
 	const torznab = $derived(group === 'torznab');
+	let steps = $state<ListenerSteps>();
 	const name = $derived(torznab ? 'Torznab' : channelLabel(group));
 </script>
 
@@ -79,4 +81,8 @@
 				? m.settings_screen_test_connected_version({ version })
 				: m.settings_screen_test_connected()
 			: m.settings_screen_test_sent()}
+	onresult={torznab ? (r, again) => steps?.take(r, again) : undefined}
 />
+{#if torznab}
+	<ListenerSteps bind:this={steps} url={str(form, 'integrations.torznab_url').trim()} />
+{/if}

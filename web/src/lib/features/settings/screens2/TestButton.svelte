@@ -1,6 +1,7 @@
 <script lang="ts" module>
 	import type { components } from '$lib/api/schema';
 	export type TestBody = components['schemas']['SettingsTest'];
+	export type TestResult = components['schemas']['SettingsTestResult'];
 </script>
 
 <script lang="ts">
@@ -22,8 +23,13 @@
 		/** Only the test button is named by its entry, so two clients' buttons differ. */
 		'aria-label'?: string;
 		disabled?: boolean;
+		/**
+		 * Each answer (null when the test couldn't run), with a way to test again; a string it
+		 * returns is said in place of a failure's own words.
+		 */
+		onresult?: (r: TestResult | null, again: () => void) => string | void;
 	}
-	let { label, build, success, missing, disabled = false, ...rest }: Props = $props();
+	let { label, build, success, missing, disabled = false, onresult, ...rest }: Props = $props();
 
 	let busy = $state(false);
 	let result = $state<{ ok: boolean; text: string; warn?: boolean }>();
@@ -48,7 +54,10 @@
 			// sent its password unencrypted to a public address.
 			if (r.warning === 'plain_http_public')
 				next = { ...next, warn: true, text: `${next.text} ${m.settings_screen_test_plain_http()}` };
+			const said = onresult?.(r, test);
+			if (said && !r.ok) next = { ...next, text: said };
 		} catch (e) {
+			onresult?.(null, test);
 			next = {
 				ok: false,
 				text: e instanceof ApiError && e.message ? e.message : m.settings_screen_test_unreachable()

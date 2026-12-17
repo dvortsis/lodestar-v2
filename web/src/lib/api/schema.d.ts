@@ -2045,6 +2045,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/settings/listener/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approves the listener a test named, for its port. */
+        post: operations["approveListener"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/settings/listener/{port}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Takes back the approval for a port. */
+        delete: operations["removeListenerApproval"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/settings/listeners": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The listeners approved for an integration's port. */
+        get: operations["listListenerApprovals"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/settings/preview": {
         parameters: {
             query?: never;
@@ -7164,6 +7215,31 @@ export interface components {
              */
             version: number;
         };
+        /**
+         * @description `GET /settings/listeners`: the listeners approved for an integration's
+         *     port.
+         * @example {
+         *       "approvals": []
+         *     }
+         */
+        ListenerApprovals: {
+            approvals: components["schemas"]["CompanionListener"][];
+        };
+        /**
+         * @description `POST /settings/listener/approve`: the listener a test named, approved
+         *     for its port. Confirmed with the password.
+         */
+        ListenerApproveRequest: {
+            /** @description The `listener.id` the test answered. */
+            listener_id: string;
+            /** @description The admin password, asked every time. */
+            password?: string | null;
+            /**
+             * Format: int32
+             * @description The port the test named the listener on.
+             */
+            port: number;
+        };
         /** @description `GET /logs/catalog`. */
         LogCatalog: {
             events: components["schemas"]["LogEvent"][];
@@ -10041,6 +10117,14 @@ export interface components {
             /** @description The client's API version, when it has one apart from its version. */
             api_version: string | null;
             error: null | components["schemas"]["SettingsTestFailure"];
+            /**
+             * @description On `listener_untrusted` from a download client's or a Torznab
+             *     endpoint's test: the one listener on this computer at the address
+             *     tested that isn't trusted, which `POST /settings/listener/approve`
+             *     can approve for its port. Absent otherwise, and when several
+             *     listeners there aren't trusted.
+             */
+            listener?: components["schemas"]["CompanionListener"];
             ok: boolean;
             /** @description The client's version, as it reports it; null unless `ok`. */
             version: string | null;
@@ -17311,6 +17395,181 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SettingsErrorEnvelope"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    approveListener: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ListenerApproveRequest"];
+            };
+        };
+        responses: {
+            /** @description Approved: the listener, as kept. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionListener"];
+                };
+            };
+            /** @description `bad_password`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `cross_origin`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `listener_changed`: the listener there isn't the one named, or there are several; test again. `listener_unverified`: who listens there can't be told, so it isn't approved. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `unsupported_media_type`: not JSON. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `bad_body`: not this body, a `listener_id` that isn't one, or no test named a listener on that port lately. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `confirm_required`: no password. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `rate_limited`: too many password attempts. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `settings_unavailable` or `listeners_unavailable`. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    removeListenerApproval: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The approved port. */
+                port: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Taken back. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `cross_origin`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `no_approval`: none for that port. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `settings_unavailable`. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listListenerApprovals: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListenerApprovals"];
+                };
+            };
+            /** @description `settings_unavailable`. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             default: components["responses"]["Error"];
