@@ -31,7 +31,9 @@ use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, IsolationLevel, Statement};
 
 mod conn;
-pub use conn::{PASSWORD_ENV, Password, Settings, Tls, password_file_warning};
+pub use conn::{
+    Dial, DialFuture, PASSWORD_ENV, Password, Route, Routed, Settings, Tls, password_file_warning,
+};
 
 /// The adapter name in the source identity, and the legacy plugin id.
 pub const ADAPTER: &str = "bitmagnet";
@@ -85,6 +87,12 @@ pub enum Refusal {
     BadSettings,
     /// Plaintext to a host that isn't loopback.
     TlsRequired,
+    /// The host is, or resolves to, a cloud metadata or reserved address.
+    AddressRefused,
+    /// The egress route to a host off the local network can't be used
+    /// (none is set, or it's down). Nothing was sent. The `&str` is a
+    /// fixed label.
+    RouteUnavailable(&'static str),
     /// The database couldn't be reached or read. The `&str` is a fixed
     /// label.
     Unavailable(&'static str),
@@ -125,6 +133,8 @@ impl Refusal {
         match self {
             Refusal::BadSettings => "bad_settings",
             Refusal::TlsRequired => "tls_required",
+            Refusal::AddressRefused => "address_refused",
+            Refusal::RouteUnavailable(_) => "route_unavailable",
             Refusal::Unavailable(_) => "source_unavailable",
             Refusal::NotQuiescent => "source_not_quiescent",
             Refusal::UnsupportedSchema(_) | Refusal::UnsupportedObjects(_) => "unsupported_schema",
@@ -145,11 +155,13 @@ impl Refusal {
         match self {
             Refusal::SourceChanged => Some(Reason::SourceChanged),
             Refusal::Unavailable("auth_failed") => Some(Reason::NeedsCredentials),
-            Refusal::Unavailable(_) | Refusal::NotQuiescent | Refusal::StatementTimeout => {
-                Some(Reason::SourceUnavailable)
-            }
+            Refusal::Unavailable(_)
+            | Refusal::RouteUnavailable(_)
+            | Refusal::NotQuiescent
+            | Refusal::StatementTimeout => Some(Reason::SourceUnavailable),
             Refusal::BadSettings
             | Refusal::TlsRequired
+            | Refusal::AddressRefused
             | Refusal::UnsupportedSchema(_)
             | Refusal::UnsupportedObjects(_)
             | Refusal::BadPosition
@@ -168,6 +180,16 @@ impl fmt::Display for Refusal {
             Refusal::TlsRequired => f.write_str(
                 "plaintext is allowed only to a Unix socket or a loopback address: use TLS for \
                  any other host",
+            ),
+            Refusal::AddressRefused => f.write_str(
+                "that host is, or resolves to, a cloud metadata or reserved address, which \
+                 Lodestar doesn't connect to",
+            ),
+            Refusal::RouteUnavailable(why) => write!(
+                f,
+                "the connection's egress route isn't available ({why}), so nothing was sent; \
+                 check the egress setting (the Bitmagnet source's network route, or the \
+                 crawl's network interface, dht.interface)"
             ),
             Refusal::Unavailable(why) => {
                 write!(f, "the database can't be reached or read ({why})")

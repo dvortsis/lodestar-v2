@@ -1,0 +1,412 @@
+//! The egress route a Bitmagnet import takes to a database that isn't on
+//! this machine or the local network (§18.7: every external connection
+//! goes through the plugin's egress setting).
+//!
+//! - **The importer's own setting first:** the `bitmagnet` source's saved
+//!   egress (`sources.egress.bitmagnet`, the same text every source
+//!   saves). A SOCKS5 proxy there is used, with names resolved where the
+//!   setting says (on the proxy when it says `auto`). A row that doesn't
+//!   read refuses the import.
+//! - **Then the crawl interface** (`dht.interface`, or `crawler.interface`
+//!   saved in the app), when the importer's setting is direct or unset:
+//!   the connection is bound to it (Linux), and refused while it's down
+//!   or on a platform that can't bind to it.
+//! - **Otherwise direct.**
+//!
+//! No route falls back to another, and a proxy that asks for a user name
+//! and password is refused: the importer has none to give it.
+
+use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
+
+use lodestar_integrations::net::{
+    self, NetError, NetPolicy, Resolve, Route, Socks5Route, SystemResolver, TcpRouteError,
+    socks::SocksError,
+};
+use lodestar_pipeline::control::{EgressSetting, SavedEgress, Unreadable};
+use lodestar_sources::egress::usable_proxy;
+use lodestar_sources_importers::bitmagnet::{self, Dial, DialFuture, Refusal, Routed};
+
+use super::{Failure, Outcome};
+
+/// How long resolving, connecting and the proxy's handshake may take.
+const TIMEOUT: Duration = Duration::from_secs(15);
+
+/// What a refused importer setting says.
+pub(super) const SETTING_UNREADABLE: &str = "the importer's saved egress setting can't be read, \
+     so nothing was sent [route_unavailable]";
+
+/// The importer's route, from its saved setting and the crawl interface
+/// (`Ok(None)`: none set). An unreadable setting or interface refuses.
+pub(super) async fn importer_route<E>(
+    saved: SavedEgress,
+    crawl_interface: Result<Option<String>, E>,
+    resolver: &dyn Resolve,
+) -> Outcome<Dialer> {
+    let setting = saved.map_err(|Unreadable| Failure::Refused(SETTING_UNREADABLE.into()))?;
+    let route = match setting {
+        EgressSetting::Socks5(spec) => match proxy_addr(&spec.host, resolver).await {
+            Some(ip) => Some(Route::Socks5(Socks5Route {
+                proxy: SocketAddr::new(ip, spec.port),
+                // Not HTTP, so the user's choice always holds. Unset, the
+                // proxy resolves names, so a lookup stays on the route.
+                dns: spec.dns.unwrap_or(net::SocksDns::Proxy),
+                auth: None,
+            })),
+            // A proxy that can't be found: every connection is refused.
+            None => None,
+        },
+        EgressSetting::Direct => match crawl_interface {
+            Ok(None) => Some(Route::Direct),
+            Ok(Some(name)) => Some(Route::Interface(name)),
+            Err(_) => None,
+        },
+    };
+    Ok(Dialer {
+        route,
+        resolver: Box::new(SystemResolver),
+    })
+}
+
+/// The destinations the importer may reach through the route: a database
+/// server is a LAN or internet service, never link-local or a metadata
+/// address.
+fn policy() -> NetPolicy {
+    NetPolicy::download_client()
+}
+
+/// The proxy's address: an IP literal, or the first usable answer for its
+/// name.
+async fn proxy_addr(host: &str, resolver: &dyn Resolve) -> Option<IpAddr> {
+    match host.parse::<IpAddr>() {
+        Ok(ip) => Some(ip).filter(|ip| usable_proxy(*ip)),
+        Err(_) => tokio::time::timeout(TIMEOUT, resolver.resolve(host))
+            .await
+            .ok()?
+            .ok()?
+            .into_iter()
+            .find(|ip| usable_proxy(*ip)),
+    }
+}
+
+/// Opens connections over one route. `None`: the route can't be used, so
+/// every connection is refused.
+pub(super) struct Dialer {
+    route: Option<Route>,
+    resolver: Box<dyn Resolve>,
+}
+
+impl Dialer {
+    /// The route connections take (`None`: every one is refused).
+    #[cfg(test)]
+    pub(super) fn route(&self) -> Option<&Route> {
+        self.route.as_ref()
+    }
+
+    /// As the connection's route.
+    pub(super) fn into_route(self) -> bitmagnet::Route {
+        bitmagnet::Route(std::sync::Arc::new(self))
+    }
+}
+
+impl Dial for Dialer {
+    fn dial<'a>(&'a self, host: &'a str, port: u16) -> DialFuture<'a> {
+        Box::pin(async move {
+            let route = self
+                .route
+                .as_ref()
+                .ok_or(Refusal::RouteUnavailable("route_down"))?;
+            let stream = net::connect_tcp_routed(
+                self.resolver.as_ref(),
+                host,
+                port,
+                policy(),
+                route,
+                None,
+                TIMEOUT,
+            )
+            .await
+            .map_err(|e| refusal(route, &e))?;
+            stream.set_nodelay(true).ok();
+            Ok(Box::new(stream) as Box<dyn Routed>)
+        })
+    }
+}
+
+/// A routed connection's failure as a fixed refusal.
+fn refusal(route: &Route, e: &TcpRouteError) -> Refusal {
+    match e {
+        TcpRouteError::Net(NetError::Blocked(
+            net::AddrClass::Metadata | net::AddrClass::Reserved,
+        )) => Refusal::AddressRefused,
+        TcpRouteError::Net(NetError::Blocked(_)) => Refusal::RouteUnavailable("blocked"),
+        TcpRouteError::Net(_) if *route == Route::Direct => Refusal::Unavailable("connect_failed"),
+        TcpRouteError::Net(NetError::Timeout) => Refusal::RouteUnavailable("timed_out"),
+        TcpRouteError::Net(_) => Refusal::RouteUnavailable("connect_failed"),
+        TcpRouteError::Route(_) => Refusal::RouteUnavailable("route_unsupported"),
+        TcpRouteError::Socks(SocksError::NoAcceptableMethod | SocksError::AuthRejected) => {
+            Refusal::RouteUnavailable("proxy_needs_login")
+        }
+        TcpRouteError::Socks(SocksError::Refused(_)) => Refusal::RouteUnavailable("proxy_refused"),
+        TcpRouteError::Socks(_) => Refusal::RouteUnavailable("proxy_failed"),
+        TcpRouteError::KillSwitch => Refusal::RouteUnavailable("route_down"),
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+
+    /// A resolver whose every name answers `ips`.
+    pub(crate) struct Fixed(pub Vec<IpAddr>);
+
+    impl Resolve for Fixed {
+        fn resolve<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> lodestar_integrations::BoxFuture<'a, std::io::Result<Vec<IpAddr>>> {
+            let ips = self.0.clone();
+            Box::pin(async move { Ok(ips) })
+        }
+    }
+
+    fn route_of(d: &Dialer) -> Option<Route> {
+        d.route.clone()
+    }
+
+    fn proxy(text: &str) -> SavedEgress {
+        Ok(EgressSetting::decode(text).expect("decodes"))
+    }
+
+    #[tokio::test]
+    async fn importer_route_follows_saved_socks_egress() {
+        let iface: Result<Option<String>, ()> = Ok(Some("wg0".into()));
+        let r = importer_route(proxy("socks5 10.8.0.1 1080 proxy"), iface, &Fixed(vec![]))
+            .await
+            .unwrap();
+        assert_eq!(
+            route_of(&r),
+            Some(Route::Socks5(Socks5Route {
+                proxy: "10.8.0.1:1080".parse().unwrap(),
+                dns: net::SocksDns::Proxy,
+                auth: None,
+            }))
+        );
+        // A proxy named by host name is looked up once.
+        let r = importer_route(
+            proxy("socks5 vpn.example 1080 auto"),
+            Ok::<_, ()>(None),
+            &Fixed(vec!["10.8.0.2".parse().unwrap()]),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            route_of(&r),
+            Some(Route::Socks5(s))
+                if s.proxy == "10.8.0.2:1080".parse().unwrap() && s.dns == net::SocksDns::Proxy
+        ));
+        // A lookup on this machine only when the setting asks for one.
+        let r = importer_route(
+            proxy("socks5 10.8.0.1 1080 local"),
+            Ok::<_, ()>(None),
+            &Fixed(vec![]),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(route_of(&r), Some(Route::Socks5(s)) if s.dns == net::SocksDns::Local));
+        // One that doesn't resolve to a usable address: nothing goes out.
+        let r = importer_route(
+            proxy("socks5 vpn.example 1080 auto"),
+            Ok::<_, ()>(None),
+            &Fixed(vec![]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(route_of(&r), None);
+        assert_eq!(
+            r.dial("db.example", 5432)
+                .await
+                .err()
+                .map(|e| e.to_string()),
+            Some(Refusal::RouteUnavailable("route_down").to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn importer_route_follows_crawl_interface() {
+        let r = importer_route(
+            Ok(EgressSetting::Direct),
+            Ok::<_, ()>(Some("wg0".into())),
+            &Fixed(vec![]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(route_of(&r), Some(Route::Interface("wg0".into())));
+        let r = importer_route(Ok(EgressSetting::Direct), Ok::<_, ()>(None), &Fixed(vec![]))
+            .await
+            .unwrap();
+        assert_eq!(route_of(&r), Some(Route::Direct));
+        // An interface that can't be read: nothing goes out.
+        let r = importer_route(Ok(EgressSetting::Direct), Err(()), &Fixed(vec![]))
+            .await
+            .unwrap();
+        assert_eq!(route_of(&r), None);
+    }
+
+    #[tokio::test]
+    async fn unreadable_egress_refuses_with_nothing_sent() {
+        let r = importer_route(Err(Unreadable), Ok::<_, ()>(None), &Fixed(vec![])).await;
+        assert!(
+            matches!(&r, Err(Failure::Refused(m)) if m == SETTING_UNREADABLE),
+            "{:?}",
+            r.err()
+        );
+    }
+
+    #[test]
+    fn route_failures_are_fixed_refusals() {
+        let socks = Route::Socks5(Socks5Route {
+            proxy: "10.8.0.1:1080".parse().unwrap(),
+            dns: net::SocksDns::Proxy,
+            auth: None,
+        });
+        for (e, want) in [
+            (
+                TcpRouteError::Socks(SocksError::NoAcceptableMethod),
+                Refusal::RouteUnavailable("proxy_needs_login"),
+            ),
+            (
+                TcpRouteError::Net(NetError::Blocked(net::AddrClass::Metadata)),
+                Refusal::AddressRefused,
+            ),
+            (
+                TcpRouteError::Net(NetError::Connect),
+                Refusal::RouteUnavailable("connect_failed"),
+            ),
+            (
+                TcpRouteError::KillSwitch,
+                Refusal::RouteUnavailable("route_down"),
+            ),
+        ] {
+            assert_eq!(refusal(&socks, &e), want, "{e:?}");
+        }
+        assert_eq!(
+            refusal(&Route::Direct, &TcpRouteError::Net(NetError::Connect)),
+            Refusal::Unavailable("connect_failed")
+        );
+    }
+
+    #[test]
+    fn only_metadata_and_reserved_read_as_a_refused_address() {
+        for (class, want) in [
+            (net::AddrClass::Metadata, Refusal::AddressRefused),
+            (net::AddrClass::Reserved, Refusal::AddressRefused),
+            (
+                net::AddrClass::LinkLocal,
+                Refusal::RouteUnavailable("blocked"),
+            ),
+            (
+                net::AddrClass::Loopback,
+                Refusal::RouteUnavailable("blocked"),
+            ),
+            (
+                net::AddrClass::Private,
+                Refusal::RouteUnavailable("blocked"),
+            ),
+        ] {
+            let e = TcpRouteError::Net(NetError::Blocked(class));
+            assert_eq!(refusal(&Route::Direct, &e), want, "{class:?}");
+        }
+    }
+
+    /// A SOCKS5 proxy on loopback that takes no login (or, with `login`,
+    /// wants one), records each CONNECT target as it was sent, and echoes
+    /// what follows.
+    async fn fake_socks(
+        login: bool,
+    ) -> (
+        u16,
+        std::sync::Arc<std::sync::Mutex<Vec<(u8, Vec<u8>, u16)>>>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut tcp, _)) = listener.accept().await {
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let mut head = [0u8; 2];
+                    tcp.read_exact(&mut head).await?;
+                    let mut methods = vec![0u8; head[1] as usize];
+                    tcp.read_exact(&mut methods).await?;
+                    if login {
+                        return tcp.write_all(&[5, 0xff]).await;
+                    }
+                    tcp.write_all(&[5, 0]).await?;
+                    let mut req = [0u8; 4];
+                    tcp.read_exact(&mut req).await?;
+                    let addr = match req[3] {
+                        1 => {
+                            let mut a = vec![0u8; 4];
+                            tcp.read_exact(&mut a).await?;
+                            a
+                        }
+                        3 => {
+                            let n = tcp.read_u8().await?;
+                            let mut a = vec![0u8; n as usize];
+                            tcp.read_exact(&mut a).await?;
+                            a
+                        }
+                        _ => {
+                            let mut a = vec![0u8; 16];
+                            tcp.read_exact(&mut a).await?;
+                            a
+                        }
+                    };
+                    let port = tcp.read_u16().await?;
+                    log.lock().unwrap().push((req[3], addr, port));
+                    tcp.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+                    let (mut r, mut w) = tcp.split();
+                    tokio::io::copy(&mut r, &mut w).await.map(drop)
+                });
+            }
+        });
+        (port, seen)
+    }
+
+    fn via_proxy(port: u16) -> Dialer {
+        Dialer {
+            route: Some(Route::Socks5(Socks5Route {
+                proxy: SocketAddr::from(([127, 0, 0, 1], port)),
+                dns: net::SocksDns::Proxy,
+                auth: None,
+            })),
+            resolver: Box::new(Fixed(vec![])),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_name_goes_to_the_proxy_unresolved() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (port, seen) = fake_socks(false).await;
+        // The resolver answers nothing: a lookup here would fail the dial.
+        let mut stream = via_proxy(port).dial("db.example", 5432).await.ok().unwrap();
+        stream.write_all(b"ping").await.unwrap();
+        let mut back = [0u8; 4];
+        stream.read_exact(&mut back).await.unwrap();
+        assert_eq!(&back, b"ping");
+        assert_eq!(*seen.lock().unwrap(), [(3, b"db.example".to_vec(), 5432)]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_proxy_that_wants_a_login_is_refused() {
+        let (port, seen) = fake_socks(true).await;
+        assert_eq!(
+            via_proxy(port).dial("db.example", 5432).await.err(),
+            Some(Refusal::RouteUnavailable("proxy_needs_login"))
+        );
+        assert!(seen.lock().unwrap().is_empty());
+    }
+}

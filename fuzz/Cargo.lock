@@ -1661,6 +1661,7 @@ dependencies = [
  "futures-core",
  "lodestar-classify",
  "lodestar-filter",
+ "lodestar-integrations",
  "lodestar-metainfo",
  "lodestar-store",
  "rusqlite",

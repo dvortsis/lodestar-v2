@@ -13,6 +13,9 @@ repository.workspace = true
 # enrichment as ingest.
 lodestar-classify.workspace = true
 lodestar-filter.workspace = true
+# The address classes and local-name rules the SSRF guard uses, so the
+# importer decides what is local the same way (§18.7).
+lodestar-integrations.workspace = true
 lodestar-metainfo.workspace = true
 lodestar-store.workspace = true
 rusqlite = { version = "0.41.1", features = ["bundled", "hooks", "limits"] }

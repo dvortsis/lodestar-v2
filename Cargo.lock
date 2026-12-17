@@ -2098,6 +2098,7 @@ dependencies = [
  "futures-core",
  "lodestar-classify",
  "lodestar-filter",
+ "lodestar-integrations",
  "lodestar-metainfo",
  "lodestar-pipeline",
  "lodestar-store",

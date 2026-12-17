@@ -1599,6 +1599,22 @@ pub struct Registry {
     listeners: std::sync::OnceLock<Arc<listeners::Listeners>>,
 }
 
+/// `config` with the crawler section's saved values applied
+/// (`crawler.interface` among them), read from `store` without writing
+/// it: the crawl interface a command that isn't the server follows, as
+/// the server would start with it.
+pub fn with_saved_crawler(config: &Config, store: &Store) -> Result<Config, lodestar_store::Error> {
+    let rows = store.settings_with_prefix(&key(crawler::Crawler::SECTION, ""))?;
+    let sealer = Sealer {
+        dir: Some(config.data_dir.clone()),
+        ..Sealer::default()
+    };
+    let entry = Entry::<crawler::Crawler>::new(config, rows, 0, &sealer);
+    let mut out = config.clone();
+    Erased::apply(&entry, &mut out);
+    Ok(out)
+}
+
 /// A checked batch: each patched section (by its index in display order)
 /// and its plan.
 type Plans = Vec<(usize, Planned)>;

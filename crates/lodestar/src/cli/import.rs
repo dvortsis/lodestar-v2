@@ -141,7 +141,10 @@ pub struct SourceArgs {
     #[arg(long = "allow-share", value_name = "PATH")]
     pub allow_shares: Vec<PathBuf>,
     /// Bitmagnet: PostgreSQL's host name or IP address, or its Unix socket
-    /// folder [default: localhost]
+    /// folder [default: localhost]. A host that isn't on this machine or
+    /// your local network is reached through the egress setting: the
+    /// Bitmagnet source's network route, or the crawl's network interface
+    /// (dht.interface)
     #[arg(long)]
     pub host: Option<String>,
     /// Bitmagnet: PostgreSQL's port [default: 5432]
@@ -308,7 +311,7 @@ pub fn legacy(config: &Config, args: super::ImportBitmagnetArgs) -> Outcome {
         // Run again, the old command carried on: so does its new form.
         let unfinished = {
             let store = open_exclusive(config)?;
-            let opened = open_source(&source).await?;
+            let opened = open_source(config, Some(&store), &source).await?;
             job_for(&store, &opened.adapter)?.map(|j| j.id)
         };
         match unfinished {
@@ -398,7 +401,37 @@ struct Opened {
     counted: bool,
 }
 
-async fn open_source(args: &SourceArgs) -> Outcome<Opened> {
+/// The egress route a Bitmagnet connection takes to a host off this
+/// machine and the local network ([`route`]): the importer's saved
+/// setting in `store`, then the crawl interface (`config.toml`'s, or the
+/// one saved in the app). With no store yet, nothing is saved.
+async fn bitmagnet_route(config: &Config, store: Option<&Store>) -> Outcome<route::Dialer> {
+    let (saved, config) = match store {
+        Some(s) => (
+            lodestar_pipeline::control::saved_settings(s, bitmagnet::ADAPTER, false)
+                .map_err(failed("reading the importer's egress setting"))?
+                .egress,
+            crate::settings::with_saved_crawler(config, s)
+                .map_err(failed("reading the crawl interface setting"))?,
+        ),
+        None => (
+            Ok(lodestar_pipeline::control::EgressSetting::Direct),
+            config.clone(),
+        ),
+    };
+    let interface = config
+        .dht
+        .crawl_interface()
+        .map(|i| i.map(|i| i.name().to_owned()));
+    route::importer_route(
+        saved,
+        interface,
+        &lodestar_integrations::net::SystemResolver,
+    )
+    .await
+}
+
+async fn open_source(config: &Config, store: Option<&Store>, args: &SourceArgs) -> Outcome<Opened> {
     args.check()?;
     match args.source {
         SourceKind::Magnetico => {
@@ -415,7 +448,8 @@ async fn open_source(args: &SourceArgs) -> Outcome<Opened> {
             })
         }
         SourceKind::Bitmagnet => {
-            let settings = args.bitmagnet_settings()?;
+            let mut settings = args.bitmagnet_settings()?;
+            settings.route = Some(bitmagnet_route(config, store).await?.into_route());
             let src = bitmagnet::Source::open(&settings).await.map_err(refused)?;
             let rows = src.estimate_rows().await.map_err(refused)?;
             Ok(Opened {
@@ -573,7 +607,9 @@ fn job_for_mapped(
 }
 
 async fn inspect(config: &Config, args: &SourceArgs, json: bool) -> Outcome {
-    let opened = open_source(args).await?;
+    // The flags first, so a bad one is named ahead of anything the store
+    // says.
+    args.check()?;
     let db = config.db_path();
     let store = if db.is_file() {
         let verb = "import inspect";
@@ -591,6 +627,7 @@ async fn inspect(config: &Config, args: &SourceArgs, json: bool) -> Outcome {
     } else {
         None
     };
+    let opened = open_source(config, store.as_ref().map(|(s, _)| s), args).await?;
     let space = store
         .as_ref()
         .map(|(_, stored)| space_with(config, *stored, opened.rows));
@@ -694,7 +731,7 @@ async fn start(
     legacy_cursor: Option<&Path>,
 ) -> Outcome {
     let mut store = open_exclusive(config)?;
-    let mut opened = open_source(args).await?;
+    let mut opened = open_source(config, Some(&store), args).await?;
     if let Some(j) = job_for(&store, &opened.adapter)? {
         return Err(Failure::Refused(format!(
             "job {} already imports this source ({}). Carry on with `lodestar import resume {}` \
@@ -842,7 +879,7 @@ async fn resume(
 ) -> Outcome {
     let mut store = open_exclusive(config)?;
     let job = load(&store, id)?;
-    let mut opened = open_source(args).await?;
+    let mut opened = open_source(config, Some(&store), args).await?;
     if job.adapter != opened.adapter.name() {
         return Err(Failure::Failed(format!(
             "job {id} imports from {}, not {}",
@@ -1525,6 +1562,7 @@ fn remove_all(store: &mut Store, id: i64) -> Outcome<Removed> {
 }
 
 mod progress;
+mod route;
 
 #[cfg(test)]
 mod tests;

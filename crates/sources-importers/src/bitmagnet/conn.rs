@@ -2,11 +2,22 @@
 //! a credential that never comes from argv, TLS with certificate
 //! verification for anything that isn't loopback, and a session that is
 //! read-only and bounded before its first query.
+//!
+//! Where the connection goes:
+//! - **A Unix socket, or an address on this machine or the local network**
+//!   (loopback, private, carrier-grade NAT, unique-local or link-local) is
+//!   connected to directly. A local name (`localhost`, a single label, or
+//!   one under `.local`, `.lan`, `.home.arpa` or `.internal`) is resolved
+//!   here and counts as local only when every address it resolves to is.
+//! - **Any other host** is opened through the [`Route`] in the settings,
+//!   by the host as given: this crate never resolves it. With no route,
+//!   nothing is sent.
+//! - **Cloud metadata and reserved addresses** are refused.
 
 use std::fmt;
 use std::future::Future;
 use std::io;
-use std::net::{IpAddr, ToSocketAddrs};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -23,6 +34,8 @@ use tokio_postgres::tls::{ChannelBinding, MakeTlsConnect, TlsConnect};
 use tokio_postgres::{Client, Config, NoTls};
 use zeroize::Zeroizing;
 
+use lodestar_integrations::net::{AddrClass, classify, local_name_class};
+
 use super::Refusal;
 
 /// The environment variable the password may come from.
@@ -34,8 +47,7 @@ const MAX_CA_FILE: u64 = 1 << 20;
 /// The largest message the server may send, its header included. A
 /// row the reader asks for is a few KiB at most.
 pub(crate) const MAX_FRAME: u64 = 1 << 20;
-/// How long opening the socket may take, as the TLS path's
-/// `connect_timeout`.
+/// How long opening a direct socket may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A PostgreSQL password. Zeroed on drop; `Debug` never prints it.
@@ -111,6 +123,33 @@ pub enum Tls {
     PlaintextLoopback,
 }
 
+/// A byte stream a [`Dial`] opens.
+pub trait Routed: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
+
+impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Routed for T {}
+
+/// What [`Dial::dial`] returns.
+pub type DialFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Box<dyn Routed>, Refusal>> + Send + 'a>>;
+
+/// Opens a TCP connection through the egress setting.
+pub trait Dial: Send + Sync {
+    /// A stream to `host` (a name or an IP literal without brackets, not
+    /// resolved here) and `port`. A failure is a fixed [`Refusal`], such
+    /// as [`Refusal::RouteUnavailable`].
+    fn dial<'a>(&'a self, host: &'a str, port: u16) -> DialFuture<'a>;
+}
+
+/// The route to hosts that aren't on this machine or the local network.
+#[derive(Clone)]
+pub struct Route(pub Arc<dyn Dial>);
+
+impl fmt::Debug for Route {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Route(..)")
+    }
+}
+
 /// Where and how to connect. Structured, so no free-form URL, `options`,
 /// `search_path` or SQL ever reaches the connection.
 #[derive(Debug, Clone)]
@@ -125,11 +164,14 @@ pub struct Settings {
     /// The longest one statement may run; the session's
     /// `statement_timeout`.
     pub statement_timeout: Duration,
+    /// How a host that isn't local is reached. `None`: such a host is
+    /// refused with [`Refusal::RouteUnavailable`].
+    pub route: Option<Route>,
 }
 
 impl Settings {
     /// Settings with the defaults: port 5432, TLS against the platform's
-    /// trust store, and a 30 s statement timeout.
+    /// trust store, a 30 s statement timeout, and no route.
     pub fn new(host: &str, dbname: &str, user: &str) -> Settings {
         Settings {
             host: host.into(),
@@ -139,6 +181,7 @@ impl Settings {
             password: None,
             tls: Tls::Verify { ca_file: None },
             statement_timeout: Duration::from_secs(30),
+            route: None,
         }
     }
 }
@@ -147,10 +190,14 @@ impl Settings {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Target {
     Socket(PathBuf),
-    /// A loopback address, resolved once so the name can't change under
-    /// us.
-    Loopback(IpAddr),
-    /// Anything else: TLS only.
+    /// Loopback addresses, resolved once so the name can't change under
+    /// us, each tried in turn.
+    Loopback(Vec<IpAddr>),
+    /// Addresses on this machine or the local network, resolved once and
+    /// connected to directly: TLS only.
+    Local(Vec<IpAddr>),
+    /// Anything else, reached through the route by the host as given: TLS
+    /// only.
     Remote,
 }
 
@@ -168,15 +215,120 @@ fn host_name(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'))
 }
 
-/// Checks the settings and classifies the host, with no I/O beyond
-/// resolving `localhost`.
-pub(crate) fn target(s: &Settings) -> Result<Target, Refusal> {
+/// Where one address is, for the connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Loopback,
+    /// On the local network: RFC 1918, carrier-grade NAT, unique-local or
+    /// link-local.
+    Lan,
+    /// Off the local network: through the route.
+    Off,
+    /// A cloud metadata or reserved address.
+    Refused,
+}
+
+/// Where `ip` is. An IPv4-mapped address is judged as its IPv4 address.
+/// Any other IPv6 address that embeds an IPv4 one (IPv4-compatible,
+/// NAT64, 6to4) is judged as connected: an IPv6 address that leaves by
+/// the IPv6 route, so off the local network unless it's refused. The
+/// deprecated site-local range is off the local network too.
+fn place_of(ip: IpAddr) -> Place {
+    let class = classify(ip);
+    if matches!(class, AddrClass::Metadata | AddrClass::Reserved) {
+        return Place::Refused;
+    }
+    if let IpAddr::V6(v6) = ip
+        && v6.to_ipv4_mapped().is_none()
+    {
+        let s = v6.segments();
+        let embeds = s[0] == 0x2002
+            || (s[0] == 0x64 && s[1] == 0xff9b)
+            || (s[..6] == [0; 6] && !v6.is_loopback());
+        if embeds || s[0] & 0xffc0 == 0xfec0 {
+            return Place::Off;
+        }
+    }
+    match class {
+        AddrClass::Loopback => Place::Loopback,
+        AddrClass::Private | AddrClass::LinkLocal => Place::Lan,
+        _ => Place::Off,
+    }
+}
+
+/// Where a set of addresses puts a host: all loopback, all on this
+/// machine or the local network, or refused (a metadata or reserved
+/// address among them). `None` when any is off the local network.
+/// Addresses are kept in their canonical form, so an IPv4-mapped one is
+/// connected to as IPv4.
+fn place(addrs: &[IpAddr]) -> Option<Result<Target, Refusal>> {
+    let places: Vec<Place> = addrs.iter().map(|ip| place_of(*ip)).collect();
+    if places.contains(&Place::Off) {
+        return None;
+    }
+    if places.contains(&Place::Refused) {
+        return Some(Err(Refusal::AddressRefused));
+    }
+    let canonical: Vec<IpAddr> = addrs.iter().map(IpAddr::to_canonical).collect();
+    Some(match canonical.first() {
+        None => Err(Refusal::Unavailable("connect_failed")),
+        Some(_) if places.iter().all(|p| *p == Place::Loopback) => Ok(Target::Loopback(canonical)),
+        Some(_) => Ok(Target::Local(canonical)),
+    })
+}
+
+/// Whether the settings name a local name, which is resolved on this
+/// machine (`localhost`, a single label, `.local`, `.lan`, `.home.arpa`,
+/// `.internal`).
+fn local_name(s: &Settings) -> bool {
+    !s.host.starts_with('/')
+        && host_name(&s.host)
+        && s.host.trim_matches(['[', ']']).parse::<IpAddr>().is_err()
+        && matches!(local_name_class(&s.host), Some(c) if c != AddrClass::Metadata)
+}
+
+/// Checks the settings and classifies the host. A local name is looked
+/// up here, within [`CONNECT_TIMEOUT`], off the async workers; no other
+/// name is.
+pub(crate) async fn target(s: &Settings) -> Result<Target, Refusal> {
+    // The settings' own checks first, so a refused setting sends nothing.
+    check_settings(s)?;
+    let addrs = if local_name(s) {
+        let lookup = tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            tokio::net::lookup_host((s.host.as_str(), s.port)),
+        )
+        .await;
+        Some(match lookup {
+            Ok(Ok(found)) => Ok(found.map(|a| a.ip()).collect()),
+            Ok(Err(e)) => Err(e),
+            Err(_) => Err(io::Error::from(io::ErrorKind::TimedOut)),
+        })
+    } else {
+        None
+    };
+    target_with(s, move |_, _| {
+        addrs.unwrap_or_else(|| Err(io::Error::from(io::ErrorKind::InvalidInput)))
+    })
+}
+
+/// The database, user, port and statement timeout, with no I/O.
+fn check_settings(s: &Settings) -> Result<(), Refusal> {
     if !identifier(&s.dbname) || !identifier(&s.user) || s.port == 0 {
         return Err(Refusal::BadSettings);
     }
     if s.statement_timeout.is_zero() || s.statement_timeout > Duration::from_secs(3600) {
         return Err(Refusal::BadSettings);
     }
+    Ok(())
+}
+
+/// [`target`], resolving a local name with `resolve`.
+pub(crate) fn target_with(
+    s: &Settings,
+    resolve: impl FnOnce(&str, u16) -> io::Result<Vec<IpAddr>>,
+) -> Result<Target, Refusal> {
+    check_settings(s)?;
     let t = if s.host.starts_with('/') {
         if s.host.contains('\0') {
             return Err(Refusal::BadSettings);
@@ -185,27 +337,22 @@ pub(crate) fn target(s: &Settings) -> Result<Target, Refusal> {
     } else if !host_name(&s.host) {
         return Err(Refusal::BadSettings);
     } else if let Ok(ip) = s.host.trim_matches(['[', ']']).parse::<IpAddr>() {
-        if ip.is_loopback() {
-            Target::Loopback(ip)
-        } else {
-            Target::Remote
-        }
-    } else if s.host.eq_ignore_ascii_case("localhost") {
-        // Loopback only if every address it resolves to is.
-        let addrs: Vec<IpAddr> = (s.host.as_str(), s.port)
-            .to_socket_addrs()
-            .map_err(|_| Refusal::Unavailable("connect_failed"))?
-            .map(|a| a.ip())
-            .collect();
-        match addrs.first() {
-            Some(ip) if addrs.iter().all(IpAddr::is_loopback) => Target::Loopback(*ip),
-            _ => Target::Remote,
-        }
+        place(&[ip]).unwrap_or(Ok(Target::Remote))?
     } else {
-        Target::Remote
+        match local_name_class(&s.host) {
+            Some(AddrClass::Metadata) => return Err(Refusal::AddressRefused),
+            // Resolved here; the route never sees it unless an answer is
+            // public, and then it gets the name, not these addresses.
+            Some(_) => {
+                let addrs =
+                    resolve(&s.host, s.port).map_err(|_| Refusal::Unavailable("connect_failed"))?;
+                place(&addrs).unwrap_or(Ok(Target::Remote))?
+            }
+            None => Target::Remote,
+        }
     };
     match (&s.tls, &t) {
-        (Tls::PlaintextLoopback, Target::Remote) => Err(Refusal::TlsRequired),
+        (Tls::PlaintextLoopback, Target::Remote | Target::Local(_)) => Err(Refusal::TlsRequired),
         // PostgreSQL has no TLS on a Unix socket.
         (Tls::Verify { .. }, Target::Socket(_)) => Err(Refusal::BadSettings),
         _ => Ok(t),
@@ -250,13 +397,12 @@ pub(crate) async fn connect(s: &Settings) -> Result<(Client, Meter), Refusal> {
 }
 
 async fn connect_metered(s: &Settings, meter: &Meter) -> Result<Client, Refusal> {
-    let target = target(s)?;
+    let target = target(s).await?;
     let mut cfg = Config::new();
     cfg.user(&s.user)
         .dbname(&s.dbname)
         .port(s.port)
         .application_name("lodestar-import-bitmagnet")
-        .connect_timeout(CONNECT_TIMEOUT)
         // Before the first statement too, in case a role default differs.
         .options(format!(
             "-c default_transaction_read_only=on -c statement_timeout={}",
@@ -280,29 +426,33 @@ async fn connect_metered(s: &Settings, meter: &Meter) -> Result<Client, Refusal>
         }
         #[cfg(not(unix))]
         (Target::Socket(_), _) => return Err(Refusal::BadSettings),
-        (Target::Loopback(ip), Tls::PlaintextLoopback) => {
+        (Target::Loopback(addrs), Tls::PlaintextLoopback) => {
             cfg.ssl_mode(SslMode::Disable);
-            let addr = std::net::SocketAddr::new(*ip, s.port);
-            let socket =
-                tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(addr))
-                    .await
-                    .map_err(|_| Refusal::Unavailable("connect_failed"))?
-                    .map_err(|_| Refusal::Unavailable("connect_failed"))?;
-            socket.set_nodelay(true).ok();
+            let socket = direct(addrs, s.port).await?;
             plain(&cfg, socket, meter, deadline).await?
         }
-        (_, Tls::Verify { ca_file }) => {
-            cfg.host(s.host.trim_matches(['[', ']']))
-                .ssl_mode(SslMode::Require);
-            let tls = MakeRustls(Arc::new(client_config(ca_file.as_deref())?), meter.clone());
-            let (client, connection) = tokio::time::timeout(deadline, cfg.connect(tls))
-                .await
-                .map_err(|_| Refusal::Unavailable("connect_failed"))?
-                .map_err(|e| connect_error(&e))?;
-            tokio::spawn(connection);
-            client
+        (Target::Loopback(addrs), Tls::Verify { ca_file }) => {
+            let socket = direct(addrs, s.port).await?;
+            tls(&mut cfg, socket, s, ca_file.as_deref(), meter, deadline).await?
         }
-        (_, Tls::PlaintextLoopback) => return Err(Refusal::TlsRequired),
+        (Target::Local(addrs), Tls::Verify { ca_file }) => {
+            let socket = direct(addrs, s.port).await?;
+            tls(&mut cfg, socket, s, ca_file.as_deref(), meter, deadline).await?
+        }
+        (Target::Remote, Tls::Verify { ca_file }) => {
+            let route = s
+                .route
+                .as_ref()
+                .ok_or(Refusal::RouteUnavailable("no_route"))?;
+            let host = s.host.trim_matches(['[', ']']);
+            let socket = tokio::time::timeout(deadline, route.0.dial(host, s.port))
+                .await
+                .map_err(|_| Refusal::RouteUnavailable("timed_out"))??;
+            tls(&mut cfg, socket, s, ca_file.as_deref(), meter, deadline).await?
+        }
+        (Target::Local(_) | Target::Remote, Tls::PlaintextLoopback) => {
+            return Err(Refusal::TlsRequired);
+        }
     };
     tokio::time::timeout(
         s.statement_timeout,
@@ -311,6 +461,45 @@ async fn connect_metered(s: &Settings, meter: &Meter) -> Result<Client, Refusal>
     .await
     .map_err(|_| Refusal::StatementTimeout)?
     .map_err(|_| Refusal::Unavailable("session_setup"))?;
+    Ok(client)
+}
+
+/// A direct TCP connection to the first of `addrs` that answers.
+pub(crate) async fn direct(addrs: &[IpAddr], port: u16) -> Result<tokio::net::TcpStream, Refusal> {
+    for ip in addrs {
+        let addr = std::net::SocketAddr::new(*ip, port);
+        if let Ok(Ok(socket)) =
+            tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(addr)).await
+        {
+            socket.set_nodelay(true).ok();
+            return Ok(socket);
+        }
+    }
+    Err(Refusal::Unavailable("connect_failed"))
+}
+
+/// A TLS connection over `socket`, verifying the certificate against the
+/// host as given. The [`Guard`] reads the decrypted stream.
+async fn tls<S>(
+    cfg: &mut Config,
+    socket: S,
+    s: &Settings,
+    ca_file: Option<&Path>,
+    meter: &Meter,
+    deadline: Duration,
+) -> Result<Client, Refusal>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    cfg.ssl_mode(SslMode::Require);
+    let mut make = MakeRustls(Arc::new(client_config(ca_file)?), meter.clone());
+    let connect = MakeTlsConnect::<S>::make_tls_connect(&mut make, s.host.trim_matches(['[', ']']))
+        .map_err(|_| Refusal::BadSettings)?;
+    let (client, connection) = tokio::time::timeout(deadline, cfg.connect_raw(socket, connect))
+        .await
+        .map_err(|_| Refusal::Unavailable("connect_failed"))?
+        .map_err(|e| connect_error(&e))?;
+    tokio::spawn(connection);
     Ok(client)
 }
 

@@ -759,7 +759,7 @@ pub const INTERFACE_UNSUPPORTED: &str = "choosing a network interface by name wo
 /// `instance-data` and `instance-data.*`) are metadata; `localhost` and
 /// `*.localhost` are loopback; single labels and the `.local`, `.lan`,
 /// `.home.arpa` and `.internal` suffixes are private.
-fn local_name_class(host: &str) -> Option<AddrClass> {
+pub fn local_name_class(host: &str) -> Option<AddrClass> {
     let d = host.trim_end_matches('.').to_ascii_lowercase();
     if d == "metadata.google.internal"
         || d == "metadata"
