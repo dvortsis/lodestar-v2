@@ -26,7 +26,16 @@ import pilot
 from pilot import Stop
 
 
-class Scram(unittest.TestCase):
+class Case(unittest.TestCase):
+    """Puts the three stop signals' handlers back after each test: the
+    driver's own stops set them to ignore what follows."""
+
+    def setUp(self):
+        for s_ in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            self.addCleanup(signal.signal, s_, signal.getsignal(s_))
+
+
+class Scram(Case):
     def test_the_verifier_is_postgresqls_format_and_derivation(self):
         salt = b"0123456789abcdef"
         v = rb.scram_verifier("pencil", salt=salt)
@@ -47,7 +56,7 @@ class Scram(unittest.TestCase):
         self.assertNotIn("pencil", a)
 
 
-class Url(unittest.TestCase):
+class Url(Case):
     def test_the_socket_folder_is_the_encoded_host(self):
         u = rb.pg_url("p@ss/w:rd", "/w/run/pgsock")
         self.assertEqual(u, "postgresql://bitmagnet_reader:p%40ss%2Fw%3Ard@%2Fw%2Frun%2Fpgsock/bitmagnet")
@@ -95,7 +104,7 @@ def admin():
     return a
 
 
-class ReaderRotation(unittest.TestCase):
+class ReaderRotation(Case):
     def setUp(self):
         pilot.SECRETS.clear()
         self.sql = tempfile.NamedTemporaryFile("w", suffix=".sql", delete=False)
@@ -177,7 +186,7 @@ class ReaderRotation(unittest.TestCase):
         self.assertEqual(json.loads(out.getvalue())["reader"], {"rotated": True, "restored": True})
 
 
-class Signals(unittest.TestCase):
+class Signals(Case):
     def test_sigterm_and_sighup_reach_the_restore(self):
         for sig in (signal.SIGTERM, signal.SIGHUP):
             pilot.SECRETS.clear()
@@ -208,7 +217,7 @@ class Signals(unittest.TestCase):
             self.assertIs(signal.getsignal(sig), before)  # put back after the run
 
 
-class SecondSignal(unittest.TestCase):
+class SecondSignal(Case):
     def test_a_second_sigterm_during_the_restore_still_gets_the_report(self):
         """r3: the unit's stop signalled again while the driver was putting
         the reader back, and run.json came out empty."""
@@ -247,7 +256,7 @@ class SecondSignal(unittest.TestCase):
             self.assertIs(signal.getsignal(s_), h, s_)  # all three put back
 
 
-class ServerDown(unittest.TestCase):
+class ServerDown(Case):
     class Proc:
         def __init__(self, code):
             self.code, self.returncode = code, code
@@ -354,7 +363,7 @@ class ServerDown(unittest.TestCase):
         self.assertGreaterEqual(out.flushed, 1)
 
 
-class IgnoredStops(unittest.TestCase):
+class IgnoredStops(Case):
     def test_commands_started_after_a_stop_can_still_be_interrupted(self):
         """No SIG_IGN: it would be inherited, and the restore's psql
         couldn't be stopped."""
@@ -374,7 +383,156 @@ class IgnoredStops(unittest.TestCase):
         self.assertEqual(got, "[True, True]")
 
 
-class RuleChange(unittest.TestCase):
+class OwnStops(Case):
+    def test_a_floor_stop_then_step_6s_sigint_reports_the_floor(self):
+        """The reviewer's case: the disk floor stops the run, and step 6's
+        `pkill -INT` arrives during the reader's restore. The floor stays
+        the reported cause."""
+        pilot.SECRETS.clear()
+        sql = tempfile.NamedTemporaryFile("w", suffix=".sql", delete=False)
+        sql.write("\\echo 'bitmagnet_reader is ready'\n")
+        sql.close()
+        self.addCleanup(os.unlink, sql.name)
+        pg = FakePg()
+        saved_call = pg.__call__
+
+        def sigint_on_restore(argv, input, **kw):
+            if "bitmagnet_reader is ready" in input:
+                os.kill(os.getpid(), signal.SIGINT)  # step 6's pkill -INT
+            return saved_call(argv, input, **kw)
+        r = rb.Reader(admin(), run=sigint_on_restore, role_sql=sql.name)
+
+        class Disk:
+            below = True
+
+        class Mon:
+            failed = 0
+
+        class Ls:
+            n, proc = 1, None
+
+        def main(argv=None):  # as S4: the restore in main's own finally
+            rb.READER[0] = r
+            try:
+                pg.password = r.rotate()
+                rb.rebuild_check(Ls(), {}, Disk(), Mon())
+                raise AssertionError("the floor didn't stop the run")
+            finally:
+                r.restore()
+        saved = rb.main
+        rb.main = main
+        out = io.StringIO()
+        raised = None
+        try:
+            rb.run([], out=out)
+        except BaseException as e:  # a KeyboardInterrupt here is the bug
+            raised = e
+        finally:
+            rb.main, rb.READER[0] = saved, None
+            pilot.PARTIAL.clear()
+        self.assertIsInstance(raised, Stop)
+        rep = json.loads(out.getvalue())
+        self.assertIn("free space under", rep["stopped"])
+        self.assertEqual(rep["reader"], {"rotated": True, "restored": True})
+
+    def test_a_sigint_ignores_the_signals_after_it(self):
+        saved = rb.main
+
+        def main(argv=None):
+            os.kill(os.getpid(), signal.SIGINT)
+            raise AssertionError("SIGINT didn't stop the run")
+        rb.main = main
+        out = io.StringIO()
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                rb.run([], out=out)
+            # during the run's stop the handlers were the no-op one
+        finally:
+            rb.main = saved
+            pilot.PARTIAL.clear()
+        self.assertEqual(json.loads(out.getvalue())["stopped"], "KeyboardInterrupt")
+
+    def test_a_stop_on_another_thread_leaves_the_handlers_alone(self):
+        before = signal.getsignal(signal.SIGTERM)
+        got = []
+        t = threading.Thread(target=lambda: got.append(rb.stop("STOP: x")))
+        t.start()
+        t.join()
+        self.assertIsInstance(got[0], Stop)
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
+        rb.stop("STOP: y")  # the main thread's does ignore what follows
+        self.assertIs(signal.getsignal(signal.SIGTERM), rb._ignored)
+
+    def test_a_signal_after_the_report_adds_no_second_one(self):
+        saved_main, saved_finish = rb.main, pilot.finish
+        calls = []
+
+        def finish(R, secrets, out=None):
+            calls.append(R)
+            os.kill(os.getpid(), signal.SIGTERM)  # a late stop of the unit
+            saved_finish(R, secrets, out)
+        rb.main, pilot.finish = (lambda argv=None: {"ok": 1}), finish
+        out = io.StringIO()
+        try:
+            rb.run([], out=out)
+        finally:
+            rb.main, pilot.finish = saved_main, saved_finish
+            pilot.PARTIAL.clear()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(json.loads(out.getvalue())["ok"], 1)
+
+
+class OwnLegs(Case):
+    def test_a_server_stopped_by_the_driver_is_cleared_before_its_child_wait(self):
+        """P1: while the SIGKILL leg waits for the child, the supervisor
+        it killed isn't a server that exited on its own."""
+        class Proc:
+            pid = 4242
+            returncode = None
+
+            def wait(self, timeout=None):
+                self.returncode = -9
+
+            def poll(self):
+                return self.returncode
+        ls = rb.Pilot.__new__(rb.Pilot)
+        ls.proc = Proc()
+        seen = []
+        saved = (os.getpgid, os.killpg, rb.pilot10m.child_of, os.path.exists)
+        os.getpgid = lambda pid: pid
+        os.killpg = lambda pid, sig: None
+        rb.pilot10m.child_of = lambda pid: 4243
+
+        def exists(path):
+            if path == "/proc/4243":
+                seen.append(ls.proc)
+                return len(seen) < 2  # the child goes at the second look
+            return saved[3](path)
+        os.path.exists = exists
+        try:
+            rb.Pilot.signal_and_wait(ls, signal.SIGKILL, 10)
+        finally:
+            os.getpgid, os.killpg, rb.pilot10m.child_of, os.path.exists = saved
+        self.assertTrue(seen)
+        self.assertEqual(seen, [None] * len(seen))
+
+    def test_the_idle_points_stop_at_a_dead_server(self):
+        class Proc:
+            returncode = 137
+
+            def poll(self):
+                return 137
+
+        class Ls:
+            n, proc = 3, Proc()
+        report = {}
+        with self.assertRaises(Stop) as e:
+            rb.idle_read(report)(Ls())
+        self.assertIn("server exited (status 137, log 03)", str(e.exception))
+        self.assertEqual(report, {"server_exit": 137})
+
+
+class RuleChange(Case):
     def test_a_refused_rule_is_recorded_and_the_run_goes_on(self):
         class Ls:
             def req(self, path, body):
@@ -392,7 +550,7 @@ class RuleChange(unittest.TestCase):
         self.assertEqual(ls.body, {"change": {"op": "add_rule", "query": "word", "action": "flag"}})
 
 
-class RssPeak(unittest.TestCase):
+class RssPeak(Case):
     def test_the_peak_over_sessions(self):
         a = {"peak": {"total": 10, "total_anon": 7}, "at_total_peak": {"total": 10, "total_anon": 2}}
         b = {"peak": {"total": 8, "total_anon": 9}, "at_total_peak": {"total": 8, "total_anon": 9}}
@@ -400,7 +558,7 @@ class RssPeak(unittest.TestCase):
                                                "at_total_peak": {"total": 10, "total_anon": 2}})
 
 
-class AdminCommands(unittest.TestCase):
+class AdminCommands(Case):
     def test_docker_runs_psql_in_the_container_as_postgres_on_stdin(self):
         a = rb.Admin("docker:bitmagnet-restore", "/root/x/docker.sock")
         c = a.psql()
@@ -426,7 +584,7 @@ class AdminCommands(unittest.TestCase):
             self.assertIn("bitmagnet_reader is ready", f.read())
 
 
-class OldImport(unittest.TestCase):
+class OldImport(Case):
     def test_a_failed_import_stops_without_the_url(self):
         url = rb.pg_url("a" * 48, "/w/run/pgsock")
 
@@ -444,7 +602,7 @@ class OldImport(unittest.TestCase):
         self.assertNotIn("postgresql", str(e.exception))
 
 
-class OldSummary(unittest.TestCase):
+class OldSummary(Case):
     def test_the_v051_summary_line(self):
         t = ("x\nImported from bitmagnet: 10000123 read, 9990000 new, 0 already stored, "
              "10123 skipped. More\n")
@@ -456,7 +614,7 @@ class OldSummary(unittest.TestCase):
             rb.parse_old_summary("nothing")
 
 
-class Reads(unittest.TestCase):
+class Reads(Case):
     def setUp(self):
         self.d = tempfile.mkdtemp()
         self.src = os.path.join(self.d, "src")
@@ -516,7 +674,7 @@ def rb_(phase, done, replayed=0, unavailable=()):
             "unavailable": list(unavailable), "from": "v5-t1", "to": "v8-t2"}
 
 
-class MonitorPolls(unittest.TestCase):
+class MonitorPolls(Case):
     def test_phases_progress_unavailable_and_the_swap(self):
         m = rb.Monitor()
         m.ls = FakeServer([None, rb_("building", 10, unavailable=["file_size"]),
@@ -564,7 +722,7 @@ class MonitorPolls(unittest.TestCase):
         self.assertIsNone(m.gone_at)
 
 
-class LoadFigures(unittest.TestCase):
+class LoadFigures(Case):
     def test_gaps_across_a_window(self):
         ld = rb.Load([("common", "x")], "x")
         ld.probe_ok = [10.0, 10.25, 10.5, 12.5, 12.75]
@@ -622,7 +780,7 @@ class LoadFigures(unittest.TestCase):
         self.assertTrue(ld.done.is_set())  # every worker checks it before each query
 
 
-class Compare(unittest.TestCase):
+class Compare(Case):
     def test_totals_approximations_and_first_pages(self):
         a = [(10, False, ["a"], False), (5, True, ["b"], False), (0, False, [], False),
              (7, False, ["c", "d"], False), (9, False, ["e"], True)]
@@ -638,7 +796,7 @@ class Compare(unittest.TestCase):
         self.assertEqual(rb.compare_summary(x, x)["queries"], 0)
 
 
-class CompareDeadline(unittest.TestCase):
+class CompareDeadline(Case):
     def test_the_comparison_stops_past_its_deadline(self):
         class Ls:
             def search(self, q, limit=50):
@@ -650,7 +808,7 @@ class CompareDeadline(unittest.TestCase):
             rb.compare(Ls(), [("c", "q")], pilot.now() - 1)
 
 
-class DiskErrorsAfterStop(unittest.TestCase):
+class DiskErrorsAfterStop(Case):
     def test_failed_samples_stay_counted_after_stop(self):
         class Ls:
             def as_user(self, op, data):
@@ -669,7 +827,7 @@ class DiskErrorsAfterStop(unittest.TestCase):
         self.assertGreaterEqual(d.report()["sample_errors"], 1)
 
 
-class Logs(unittest.TestCase):
+class Logs(Case):
     def test_the_swap_lines_high_water(self):
         d = tempfile.mkdtemp()
         p = os.path.join(d, "serve.log")
@@ -681,7 +839,7 @@ class Logs(unittest.TestCase):
         self.assertIsNone(rb.swapped_high_water(os.path.join(d, "none")))
 
 
-class DiskSampling(unittest.TestCase):
+class DiskSampling(Case):
     def test_high_water_and_the_floor(self):
         class Ls:
             def __init__(self):
@@ -711,7 +869,7 @@ class DiskSampling(unittest.TestCase):
         self.assertEqual(r["index_high_water"], {"v5-t1": 7, "v8-t2.building": 6})
 
 
-class Arguments(unittest.TestCase):
+class Arguments(Case):
     base = ["--old-bin", "o", "--new-bin", "n", "--work", "w", "--user", "u", "--until", "1",
             "--pg-socket", "s", "--pg-admin", "docker:bitmagnet-restore"]
 
@@ -730,7 +888,7 @@ class Arguments(unittest.TestCase):
                 rb.args(self.base + extra)
 
 
-class DrainProgress(unittest.TestCase):
+class DrainProgress(Case):
     class Stats:
         def __init__(self):
             self.launched = pilot.now()
@@ -838,7 +996,7 @@ class FakeClock:
         self.t += s
 
 
-class ReconciledDrain(unittest.TestCase):
+class ReconciledDrain(Case):
     """The drain's end (r3): searchable equal to the store's live count with
     lag 0, not stats' stored count, which keeps torrents deleted after the
     start (r2's plateau: 2,880 short, lag 0, for hours)."""
@@ -980,7 +1138,7 @@ class ReconciledDrain(unittest.TestCase):
         self.assertIn("within 60 s", str(e.exception))
 
 
-class Unindexed(unittest.TestCase):
+class Unindexed(Case):
     def test_r2s_case_reconciles(self):
         start = {"torrents": 9997333, "quarantine": 0, "tombstones": 0}
         end = {"torrents": 9994453, "quarantine": 2860, "tombstones": 20}
@@ -1048,7 +1206,7 @@ class Unindexed(unittest.TestCase):
         self.assertNotIn("reconciled", u)
 
 
-class StoreCountsLive(unittest.TestCase):
+class StoreCountsLive(Case):
     """The live read on a WAL store while another connection writes."""
 
     def test_committed_counts_while_a_writer_holds_an_uncommitted_insert(self):
@@ -1074,7 +1232,7 @@ class StoreCountsLive(unittest.TestCase):
             w.close()
 
 
-class StoreCounts(unittest.TestCase):
+class StoreCounts(Case):
     def test_counts_read_only(self):
         d = tempfile.mkdtemp()
         db = os.path.join(d, "lodestar.db")
@@ -1087,7 +1245,7 @@ class StoreCounts(unittest.TestCase):
         self.assertEqual(rb.op_store_counts(db), {"torrents": 2, "quarantine": 1, "tombstones": 0})
 
 
-class Limits(unittest.TestCase):
+class Limits(Case):
     def test_the_run_fits_in_9_hours_with_30_minutes_kept(self):
         self.assertEqual(rb.LIMITS["run"], 9 * 3600 - 1800)
         self.assertEqual(rb.LIMITS["drain_old"], 7200)

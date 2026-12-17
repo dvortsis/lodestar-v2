@@ -238,7 +238,7 @@ echo "exit $?"                                                     # exit 0
 
 ## Step 3: build both binaries
 
-**Two worktrees, two builds,** each through its own commit's Dockerfile, as at 10M's rebuild. The builds and `git fetch` are this stage's only network use. **Stop if** either build fails or the two together take more than 60 minutes.
+**Two worktrees, two builds,** each through its own commit's Dockerfile, as at 10M's rebuild. The builds and `git fetch` are this stage's only network use. **Stop if** either build fails, the two together take more than 60 minutes, or main hasn't X-rebuild-swap-mem (#1537, the fix for run 3's stop: `STOP: main hasn't the swap fix`).
 
 ```sh
 : "${RUN:?set RUN first}"                       # a failure here is a stop: set RUN (step 0) and start the block again
@@ -248,6 +248,8 @@ git -C "$REPO" worktree add --detach "$BASE/src-v051-$RUN" v0.5.1
 SHA=$(git -C "$BASE/src-rb10m-$RUN" rev-parse HEAD); echo "$SHA" > "$R/sha"
 OLD=$(git -C "$BASE/src-v051-$RUN" rev-parse HEAD); echo "$OLD" > "$R/old-sha"
 case "$OLD" in 12cd25ca*) echo "old: v0.5.1";; *) echo "old: DIFFERENT";; esac   # old: v0.5.1
+test -f "$BASE/src-rb10m-$RUN/docs/decisions/2026-12-17-X-rebuild-swap-mem.md" \
+  && echo "swap fix: in" || echo "STOP: main hasn't the swap fix"                  # swap fix: in
 date -u +%FT%TZ > "$R/build-start"
 for b in "v051 $BASE/src-v051-$RUN $OLD" "rb10m $BASE/src-rb10m-$RUN $SHA"; do
   set -- $b
@@ -272,7 +274,7 @@ cd ../10m && python3 -I -m unittest discover -s . 2>&1 | tail -3
 cd ../1m && python3 -I -m unittest discover -s . 2>&1 | tail -3
 ```
 
-- **Expected:** `old: v0.5.1`, both builds done, both hashes recorded, the versions printed, and the three test runs ending `OK`. CI doesn't run these tests, so this is where they run before the driver does.
+- **Expected:** `old: v0.5.1`, `swap fix: in`, both builds done, both hashes recorded, the versions printed, and the three test runs ending `OK`. CI doesn't run these tests, so this is where they run before the driver does.
 - **Main reads `lodestar 0.5.0`, lower than v0.5.1's `0.5.1`.** That's expected: each release branch sets its own version, and main's workspace still says 0.5.0 (build-plan's code facts). Nothing on this path treats it as a downgrade:
   - the supervisor compares its own version only with a self-installed update's records (`bin/active`, `bin/pending`, `bin/halted.json`), which an offline v0.5.1 never writes (`crates/lodestar/src/update/supervisor.rs`, `plan()` and `honour_halt()`);
   - the store and the index go by their own numbers (migration 12 → 21, `v5-t1` → `v8-t2`). The store does record the importing version, in `sources.version` (0.5.1, then 0.5.0 after the catch-up import), but nothing compares it with the running one.
@@ -307,12 +309,12 @@ unshare --net --mount --propagation private \
 rc=$?; echo "$rc" > "$R/run.exit"; echo "exit $rc"; date -u +%FT%TZ > "$R/run-end"
 ```
 
-**As a unit,** write the same block into a root-only script with the three values it needs, check that systemd-oomd won't stop the unit on its own, then start it:
+**As a unit,** write the same block into a root-only bash script with the three values it needs (quoted by bash's `%q`, so any path works), check that systemd-oomd won't stop the unit on its own, then start it:
 
 ```sh
 : "${RUN:?set RUN first}" "${BASE:?}" "${R:?}"
 install -m 700 /dev/null "$R/driver.sh"
-{ printf "BASE='%s'\nRUN='%s'\nR='%s'\n" "$BASE" "$RUN" "$R"; cat <<'EOF'
+{ bash -c 'printf "BASE=%q\nRUN=%q\nR=%q\n" "$@"' _ "$BASE" "$RUN" "$R"; cat <<'EOF'
 cd "$BASE/src-rb10m-${RUN:?}/docs/operations/imports/pilots/rebuild-10m" || exit 2
 SOCK=$(docker volume inspect -f '{{.Mountpoint}}' bitmagnet-socket)
 date -u +%FT%TZ > "$R/run-start"
@@ -327,7 +329,7 @@ EOF
 } > "$R/driver.sh"
 systemctl is-active systemd-oomd 2>/dev/null; systemctl show -p ManagedOOMSwap -p ManagedOOMMemoryPressure -- -.slice system.slice
 systemctl reset-failed rb10m-driver 2>/dev/null || true
-systemd-run --unit=rb10m-driver -p OOMPolicy=continue -p TimeoutStopSec=600 /bin/sh "$R/driver.sh"
+systemd-run --unit=rb10m-driver -p OOMPolicy=continue -p TimeoutStopSec=600 /bin/bash "$R/driver.sh"
 systemctl show rb10m-driver -p OOMPolicy -p TimeoutStopUSec   # OOMPolicy=continue, TimeoutStopUSec=10min
 ```
 
@@ -629,5 +631,5 @@ The sandbox's numbers aren't reported, because its disk, data and binaries aren'
 ## Files
 
 - **`rebuild10m.py`:** the driver. It imports `../10m/pilot10m.py` (and through it `../1m/pilot.py`, `../1m/overlap.py` and `../smoke/smoke.py`) and `../10m/diag10m.py`, and reuses their safety and measuring parts unchanged: the preflight, the setpriv runner and its reads, the drain, the RSS split and its sampler, the names sample, the query mix, the per-phase CPU figures, the scrub and the clean-up. It sets this run's limits and floors on those modules. It adds the reader's rotation, the tree copy, the status monitor, the duty-cycled load and probe, the disk sampling, the two interrupted legs with the catch-up, the rule change, and the comparison. Its `--as-user` reads run through this file.
-- **`test_rebuild10m.py`:** its tests (72): the SCRAM verifier's derivation, the source URL, the reader's rotation against a fake psql (only a verifier sent, no password on any command line, statement logging off, `reader-role.sql` re-run and both logins checked, a standing password that fails stopping with nothing changed, a failed restore reported and retried, and `run()` restoring on a stop, on SIGTERM and on SIGHUP, and still writing its report when a second SIGTERM arrives during the restore), a server that exits being a stop with its status, the rebuild's checks putting that stop before the disk floor and `failed`, any other stop while a server is dead still reporting its status, the partial report flushed, commands started after a stop still interruptible, the status wait after a restart stopping at a dead server, a refused rule change recorded and the run going on, the RSS peak over sessions, the admin command, v0.5.1's summary line, the tree copy (links refused), the parts by index folder (other names counted, never named), the status monitor (phases, replay, unavailable groups, the swap, and a restart dropping the stopped server's progress), v0.5.1's stop message without the URL, the load's figures (windows, every failure counted, the duty cycle), the swap's gaps, the comparison (queries stopped early left out), the logged high-water, the disk sampler, its floor and its failed samples kept after a stop, the comparison's deadline, each drain's progress series (a rate per sample, a 10 s limit per request, a last sample on a stop, failed samples counted, and a SIGTERM during the last sample still stopping the run), the drain's end at the store's live count (run 2's plateau ending there, the live count read only with the lag 0 and at most every 30 s, a plateau short of it a stop, a live count still falling not one, a flickering lag ending at the limit, the last figures kept on a stop, the end at the matching stats read, an earlier live read once searchable moves, the limit), the live read on a WAL store beside an uncommitted write (committed counts, and no write through the read-only connection), the gap's reconciliation (a null stats count recorded, a gap that doesn't reconcile stopping the old side), the live counts read-only, the arguments and the limits. Run them from this folder with `python3 -I -m unittest discover -s .` (the 10M and 1M drivers' the same way from theirs). CI doesn't run them.
+- **`test_rebuild10m.py`:** its tests (78): the SCRAM verifier's derivation, the source URL, the reader's rotation against a fake psql (only a verifier sent, no password on any command line, statement logging off, `reader-role.sql` re-run and both logins checked, a standing password that fails stopping with nothing changed, a failed restore reported and retried, and `run()` restoring on a stop, on SIGTERM and on SIGHUP, and still writing its report when a second SIGTERM arrives during the restore), a server that exits being a stop with its status, the rebuild's checks putting that stop before the disk floor and `failed`, any other stop while a server is dead still reporting its status, the partial report flushed, commands started after a stop still interruptible, the driver's own stops (the disk floor, a limit) ignoring the signals after them (the floor then step 6's `pkill -INT` reporting the floor), SIGINT doing the same, a sampler thread's stop leaving the handlers alone, a signal after the report adding no second one, the SIGKILL leg's server cleared before its child wait, the idle points stopping at a dead server, the status wait after a restart stopping at a dead server, a refused rule change recorded and the run going on, the RSS peak over sessions, the admin command, v0.5.1's summary line, the tree copy (links refused), the parts by index folder (other names counted, never named), the status monitor (phases, replay, unavailable groups, the swap, and a restart dropping the stopped server's progress), v0.5.1's stop message without the URL, the load's figures (windows, every failure counted, the duty cycle), the swap's gaps, the comparison (queries stopped early left out), the logged high-water, the disk sampler, its floor and its failed samples kept after a stop, the comparison's deadline, each drain's progress series (a rate per sample, a 10 s limit per request, a last sample on a stop, failed samples counted, and a SIGTERM during the last sample still stopping the run), the drain's end at the store's live count (run 2's plateau ending there, the live count read only with the lag 0 and at most every 30 s, a plateau short of it a stop, a live count still falling not one, a flickering lag ending at the limit, the last figures kept on a stop, the end at the matching stats read, an earlier live read once searchable moves, the limit), the live read on a WAL store beside an uncommitted write (committed counts, and no write through the read-only connection), the gap's reconciliation (a null stats count recorded, a gap that doesn't reconcile stopping the old side), the live counts read-only, the arguments and the limits. Run them from this folder with `python3 -I -m unittest discover -s .` (the 10M and 1M drivers' the same way from theirs). CI doesn't run them.
 - **`results/`:** added by the second PR.
