@@ -1201,6 +1201,7 @@ placement:
   - X-sec-S6-16
   - X-sec-S6-17
   - X-sec-S6-18
+  - X-sec-S6-18b
   - X-sec-S8-25
   - X-floor-renew-metrics-nits
   - X-import-progress-visible
@@ -1264,6 +1265,8 @@ placement:
   - X-sec-S6-11
   - X-coldstart-walk
   - X-cr-latency-regimes
+  - X-search-load-10m
+  - X-search-load-10m-b
 unplaced_workstream: ws-small
 pinned:
   X-required-web-checks: ws-small
