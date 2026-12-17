@@ -1,0 +1,1 @@
+:srv CAP * LS * :multi-prefix sasl=PLAIN,EXTERNAL

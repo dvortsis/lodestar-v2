@@ -1,0 +1,1 @@
+:irc.example.test 001 lode :Welcome to the network, lode

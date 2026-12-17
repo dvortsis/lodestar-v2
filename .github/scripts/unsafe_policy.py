@@ -318,16 +318,18 @@ ENV_KEY = re.compile(rb"(?:^[ \t-]*|[{,][ \t]*)" + _NAME + rb"\s*:", re.I | re.M
 CMD_CARGO = re.compile(rb"(?<![A-Za-z0-9_])cargo(?![A-Za-z0-9_])(?:-[A-Za-z0-9_-]+)?(?:\.exe)?[\"']?\s[^\n]*", re.I)
 CMD_CARGO_CONFIG = re.compile(rb"\s(?:--config(?![A-Za-z0-9_-])|--target-dir(?![A-Za-z0-9_-])|-Z\s*config)", re.I)
 # A cargo command line that picks its own toolchain or turns on unstable
-# options, in a file that runs. The fuzz job's two lines in ci.yml, as
-# they read there, pass (cargo-fuzz needs a nightly toolchain).
+# options, in a file that runs. The fuzz runs' lines pass (cargo-fuzz
+# needs a nightly toolchain): each (file, line) pair below, matched on the
+# file and on the whole line as it reads with quotes taken out. The build
+# line in each fuzz workflow, and fuzz/run-shard.sh's run line, whose
+# target, corpus folders and libFuzzer options the script checks first.
 CMD_CARGO_CHANNEL = re.compile(rb"^[^\s]+\s+\+|\s-Z")
-CMD_CARGO_FUZZ = (
-    ".github/workflows/ci.yml",
-    frozenset({
-        b"cargo +nightly fuzz build --target x86_64-unknown-linux-gnu",
-        b"cargo +nightly fuzz run --target x86_64-unknown-linux-gnu $t ${corpus[@]} -- -max_total_time=60; then",
-    }),
-)
+CMD_CARGO_FUZZ = frozenset({
+    (".github/workflows/ci.yml", b"cargo +nightly fuzz build --target x86_64-unknown-linux-gnu"),
+    (".github/workflows/fuzz-nightly.yml", b"cargo +nightly fuzz build --target x86_64-unknown-linux-gnu"),
+    ("fuzz/run-shard.sh",
+     b"cargo +nightly fuzz run --target x86_64-unknown-linux-gnu $t ${corpus[@]} -- ${flags[@]} -max_total_time=$seconds; then"),
+})
 CMD_CARGO_PASS = re.compile(rb"(?<![A-Za-z0-9_-])(?:rustc|rustdoc)(?![A-Za-z0-9_-])[^\n]*?\s--(?:\s+([^\n]*)|$)", re.I)
 # A line that writes to GITHUB_ENV or GITHUB_PATH and names a variable
 # ENV_NAMES lists, in any letter case.
@@ -1580,7 +1582,7 @@ def _env_line(rel: str, data: bytes) -> int | None:
                 args = cargo.group(0)
                 passed = CMD_CARGO_PASS.search(args)
                 own = re.split(rb"\s--(?:\s|$)", args)[0]
-                fuzz = rel == CMD_CARGO_FUZZ[0] and args.rstrip() in CMD_CARGO_FUZZ[1]
+                fuzz = (rel, args.rstrip()) in CMD_CARGO_FUZZ
                 if CMD_CARGO_CONFIG.search(own) or (runs and not fuzz and CMD_CARGO_CHANNEL.search(own)) or (
                     passed and passed.group(1) is not None and not _flags_ok(passed.group(1).decode("latin-1").strip())
                 ):

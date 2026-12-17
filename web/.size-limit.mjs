@@ -2217,6 +2217,8 @@ export default [
 	// the larger message barrel); rounded up to 64 B.
 	// X-dra-results-rows (runner §2.26, 2026-12-06): 28,352 → 28,476 B, measured 28,476 B (+124 B, after one trim round): the
 	// x-large overlay starts below the measured results toolbar (DR-a-19).
+	// The drawer's stated budget (docs/architecture.md §10.1, runner/standards.md) still reads 15 KB; the
+	// runner's records PR restates it to 28.5 KB (§2.26, X-crfix-ci-tests TEST-05). This gate is the figure.
 	entry('Detail drawer (own JS + CSS)', drawerView, '28476 B'),
 	// Raised by the runner (§2.26): +~40 B gzip noise from re-hashed chunk names, no code change in the route (#275).
 	// Raised by the runner (§2.26): +35 B from the chunk re-split when /logs was added (S-logs-1).

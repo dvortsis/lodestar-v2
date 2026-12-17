@@ -67,6 +67,44 @@ cargo +nightly fuzz run metainfo -- -max_total_time=300
 cargo +nightly fuzz run metainfo fuzz/corpus/metainfo fuzz/seeds/metainfo -- -max_total_time=600
 ```
 
-CI runs each target for a short time on every pull request (`fuzz` job). Crashes land in `fuzz/artifacts/<target>/`. Minimise one with `cargo +nightly fuzz tmin <target> <file>`, then add it as a regression test in the owning crate.
+### Seeds for the targets that had none (TEST-04)
+
+Copied or built from the owning crate's own synthetic test vectors, with each target's selector bytes in front, so a run starts past the input's header. No real release names, real-content hashes, public addresses or captured traffic: the addresses are documentation or private ranges. "cov" is libFuzzer's starting coverage from an empty folder and from the seeds (`-runs=0`, cargo-fuzz 0.13.2, 2026-12-17).
+
+| Target | Seeds | From | cov |
+|---|---|---|---|
+| `cluster_assign` | 4 | `crates/cluster/src/assign.rs` tests (`sample()`, `dht: None`, revision 7, an unknown version) | 27 → 180 |
+| `cluster_filter_snapshot` | 5 | `crates/pipeline/src/wire/filter_snapshot.rs` tests (`full()`, a one-rule snapshot, a dictionary, and one- and two-chunk transfers of them) | 22 → 2,935 |
+| `cluster_frame` | 6 | `crates/cluster/src/frame.rs` tests (heartbeat, one claim, a full zstd claim batch, drain, join request and reply) | 58 → 653 |
+| `cluster_have` | 5 | `crates/cluster/src/have.rs` tests (`header()`, a two-key delta, complete and out-of-order assemblies) | 20 → 176 |
+| `full_scrape` | 5 | `crates/tracker-scrape/src/full.rs` tests (ordered keys, bad shapes, an oversized entry, a bounded batch under tight caps, a failure reason) | 43 → 203 |
+| `igdb` | 5 | `crates/sources-feeds/tests/igdb.rs` (`GAMES` with wide and tight caps, the Erotic theme past the cap, a token answer, an error) | 58 → 691 |
+| `irc_line` | 6 | `crates/sources-irc/src/line.rs` tests (welcome, announce, tagged and formatted PRIVMSGs, `CAP LS`, a multi-line stream) | 45 → 464 |
+| `lists` | 6 | `crates/filter/src/lists.rs` tests (hashes, P2P, DAT, CIDR, a Latin-1 line, gzip), addresses moved to documentation ranges | 725 → 2,027 |
+| `nostr` | 6 | `crates/sources-feeds/tests/nostr.rs` helpers (a kind 2003 event with a synthetic title, the same with tight caps, a content warning, a note, `OK` and `CLOSED`) | 241 → 992 |
+| `release` | 6 | `crates/release-parser` unit tests and the format example in `tests/golden/README.md`; nothing from the golden lists, which hold real names | 314 → 1,088 |
+| `socks_reply` | 5 | `crates/integrations/src/net/socks.rs` tests (IPv4, IPv6 and name replies, the shortest reply, a refusal) | 19 → 74 |
+| `tracker_scrape` | 6 | `crates/tracker-scrape/src/udp.rs` and `http.rs` tests (UDP scrape, error and connect replies; HTTP counts, flags and a failure reason) | 62 → 249 |
+| `update` | 6 | the TEST ONLY vectors in `crates/update/tests/vectors/` (good, freshness and rotation-chain envelopes, a manifest body as manifest and overlay, a key statement) | 1,004 → 2,983 |
+| `utp` | 4 | `crates/utp/src/packet.rs` tests (SYN, STATE with SACK, an unknown extension) and a connection script in `src/fuzzing.rs`'s layout | 82 → 492 |
+| `worker_spool` | 5 | `crates/pipeline/src/spool.rs` tests (a header, two plaintext frames, a torn tail, a results record, a counters record) | 27 → 188 |
+
+## In CI
+
+`fuzz/run-shard.sh` runs a shard of targets the same way everywhere (TEST-04, X-crfix-ci-tests):
+
+- **Pull requests and `main`:** `ci.yml`'s `fuzz` job runs each target its change selects for 60 s.
+- **Nightly:** `fuzz-nightly.yml` runs every target for 600 s, in ten shards of about six targets, each about 70 minutes with the build. `ci.yml`'s scheduled run skips its own fuzz job.
+- **Options:** each target runs with its row of `options.tsv`: `-max_len`, `-timeout` (10 s an input), `-malloc_limit_mb` and `-rss_limit_mb`. `max_len` sits above the parser's size cap for the 256 KiB webhook bodies (`arr_webhook`), 512 KiB cluster payloads (`cluster_results`) and 64 KiB cluster join replies (`cluster_frame`), so those refusals are reached; libFuzzer's default of 4,096 bytes never reached them. Two larger caps stay out of reach on purpose: they are plain length checks on the whole input, and inputs that size would slow every run (`cluster_frame`'s 1 MiB frame, `torrent_cache`'s 8 MiB file). The cluster and spool targets keep the small allocation limits their headers name (8 MB for `cluster_frame`; 64 MB for `cluster_results`, `remote_blob` and `worker_spool`; 128 MB for `cluster_filter_snapshot`). The others get 512 MB, so no single allocation of a few hundred MB from a peer-chosen count passes unnoticed. A target with no row fails (`run-shard.sh --check`, also run in CI). Add the row with the target. The same check fails on a one-byte seed: a selector byte with no input behind it.
+- **Corpora:** each run starts from `fuzz/corpus/<target>` and the target's seeds. The scheduled nightly merges what every shard grew and saves it as the `fuzz-corpus-v1-<run>` cache. Every fuzz run restores the newest such cache, and only the scheduled nightly on `main` saves one, so a pull request can't change what another run starts from. Seeds stay in `seeds/`, outside the cache.
+
+Crashes land in `fuzz/artifacts/<target>/`; a failed target's folder is uploaded as the shard's `fuzz-artifacts-shard-<n>` artifact. Minimise one with `cargo +nightly fuzz tmin <target> <file>`, then add it as a regression test in the owning crate.
+
+To run a target as CI does:
+
+```sh
+cargo +nightly fuzz run --target x86_64-unknown-linux-gnu cluster_frame fuzz/corpus/cluster_frame fuzz/seeds/cluster_frame -- \
+  -max_len=65600 -timeout=10 -malloc_limit_mb=8 -rss_limit_mb=2560 -max_total_time=600
+```
 
 The parsers' property tests run a fixed number of cases in CI. For a deep run, set `PROPTEST_CASES`: proptest applies it on top of each suite's own count, so `PROPTEST_CASES=50000 cargo test -p lodestar-bencode --test roundtrip` runs 50,000 cases per property. Unset, each suite runs its usual count. A value that isn't a number is ignored with a warning on stderr. Checks that build their own `TestRunner` or draw a fixed number of values keep their own count, so their share thresholds stay meaningful: `the_property_reads_trails` in `crates/filter/tests/props.rs`, `most_generated_queries_parse` in `crates/search/tests/query_props.rs` and `generators_produce_valid_values` in `crates/companions/src/inputs.rs`.

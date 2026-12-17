@@ -1631,15 +1631,41 @@ class EnvForms(unittest.TestCase):
             for line in lines:
                 with self.subTest(rel=rel, line=line):
                     self.assertIsNone(self.line(rel, line + "\n"))
-        # The fuzz job's lines pass in ci.yml as they read there, and nowhere else.
-        wf, fuzz = unsafe_policy.CMD_CARGO_FUZZ
-        for line in sorted(fuzz):
-            text = b"      - run: " + line + b"\n"
-            with self.subTest(line=line):
-                self.assertIsNone(self.line(wf, text))
-                self.assertEqual(self.line(".github/workflows/x.yml", text), 1)
-                self.assertEqual(self.line(wf, text.replace(b"build", b"build -Zx").replace(b"run ", b"run -Zx ")), 1)
-                self.assertEqual(self.line(wf, text.replace(b"+nightly", b"+beta")), 1)
+        # The fuzz runs' lines pass in their own files as they read there, and nowhere else.
+        build = pieces(b"c@argo +nightly fuzz build --target x86_64-unknown-linux-gnu")
+        # Only the first word through pieces(): `${corpus[@]}` keeps its `@`.
+        run = pieces(b"c@argo") + (b' +nightly fuzz run --target x86_64-unknown-linux-gnu "$t" "${corpus[@]}" -- '
+                                   b'"${flags[@]}" "-max_total_time=$seconds"; then')
+        self.assertEqual(unsafe_policy.CMD_CARGO_FUZZ, {
+            (".github/workflows/ci.yml", build),
+            (".github/workflows/fuzz-nightly.yml", build),
+            ("fuzz/run-shard.sh", run.replace(b'"', b"")),
+        })
+        allowed = [(".github/workflows/ci.yml", b"      - run: " + build + b"\n"),
+                   (".github/workflows/fuzz-nightly.yml", b"      - run: " + build + b"\n"),
+                   ("fuzz/run-shard.sh", b"#!/usr/bin/env bash\n    if " + run + b"\n")]
+        for rel, text in allowed:
+            n = text.count(b"\n")
+            with self.subTest(rel=rel):
+                self.assertIsNone(self.line(rel, text))
+                # The same line in any other file that runs fails.
+                for other in [".github/workflows/x.yml", ".github/workflows/release.yml", "fuzz/other.sh",
+                              "tools/run-shard.sh", *(f for f, t in allowed if t != text)]:
+                    self.assertEqual(self.line(other, text), n, other)
+                # Another channel, or an unstable or config option before `--`, fails.
+                self.assertEqual(self.line(rel, text.replace(b"+nightly", b"+beta")), n)
+                for extra in [b" -Zbuild-std", b" --config x=1", b" -Zx"]:
+                    changed = text.replace(b"x86_64-unknown-linux-gnu", b"x86_64-unknown-linux-gnu" + extra)
+                    self.assertEqual(self.line(rel, changed), n, extra)
+        # In fuzz-nightly.yml, a +nightly line other than the build line fails.
+        for other in [b"c@argo +nightly fuzz run --target x86_64-unknown-linux-gnu x",
+                      b"c@argo +nightly build", b"c@argo +nightly fuzz build"]:
+            with self.subTest(other=other):
+                self.assertEqual(self.line(".github/workflows/fuzz-nightly.yml", b"      - run: " + pieces(other) + b"\n"), 1)
+        # A run-shard.sh run line with another cargo option before `--` fails.
+        for extra in [b" -Zbuild-std", b" --config build.rustflags=x", b" --target-dir /x"]:
+            with self.subTest(extra=extra):
+                self.assertEqual(self.line("fuzz/run-shard.sh", b"#!/usr/bin/env bash\n" + run.replace(b" -- ", extra + b" -- ", 1) + b"\n"), 2)
 
     def test_a_yaml_value_reads_its_continuation_lines(self):
         for head in ["run:", "- run:", "run: >", "run: >-", "- run: >"]:

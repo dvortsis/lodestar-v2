@@ -1,0 +1,71 @@
+# Per-target libFuzzer options, read by fuzz/run-shard.sh in CI (TEST-04).
+# Every target in fuzz_targets/ needs a row; CI fails on a target without one.
+# Columns, tab or space separated:
+#   target          the fuzz_targets/*.rs file stem
+#   max_len         -max_len: the largest input, in bytes. Above each parser's
+#                   own cap where one applies, so the refusal is reached.
+#   timeout         -timeout: seconds one input may take before it counts as a hang
+#   malloc_limit_mb -malloc_limit_mb: the largest single allocation. The
+#                   targets' headers name the small limits their caps rely on.
+#   rss_limit_mb    -rss_limit_mb: the whole process's memory
+# A change here changes what CI runs: the README's table says why each cap is set.
+#
+# target	max_len	timeout	malloc_limit_mb	rss_limit_mb
+anidb	65536	10	512	2560
+anilist	65536	10	512	2560
+archive_org	65536	10	512	2560
+arr_webhook	263424	10	512	2560
+bencode	16384	10	512	2560
+claims	32768	10	512	2560
+client_list	65536	10	512	2560
+cluster_assign	4096	10	512	2560
+cluster_filter_snapshot	65536	10	128	2560
+cluster_frame	65600	10	8	2560
+cluster_have	73728	10	512	2560
+cluster_results	525312	10	64	2560
+companion_archive	65536	10	512	2560
+dht_restart	65536	10	512	2560
+discogs	65536	10	512	2560
+filetree	32768	10	512	2560
+full_scrape	65536	10	512	2560
+igdb	65536	10	512	2560
+irc_announce	16384	10	512	2560
+irc_line	16384	10	512	2560
+json	65536	10	512	2560
+krpc	4096	10	512	2560
+lemmy	65536	10	512	2560
+lists	65536	10	512	2560
+local_torrent	65536	10	512	2560
+magnetico_row	65536	10	512	2560
+metainfo	65536	10	512	2560
+mse	8192	10	512	2560
+musicbrainz	65536	10	512	2560
+nostr	65536	10	512	2560
+nzbget_answer	65536	10	512	2560
+openlibrary	65536	10	512	2560
+peer_fetch	65536	10	512	2560
+peer_wire	32768	10	512	2560
+predb	65536	10	512	2560
+prowlarr	65536	10	512	2560
+query	4096	10	512	2560
+regex_plan	4096	10	512	2560
+release	4096	10	512	2560
+remote_blob	65536	10	64	2560
+rss	65536	10	512	2560
+sabnzbd_answer	65536	10	512	2560
+socks_reply	1024	10	512	2560
+srrdb	65536	10	512	2560
+stashdb	65536	10	512	2560
+steam	65536	10	512	2560
+tmdb	65536	10	512	2560
+tokenizer	8192	10	512	2560
+torrent_cache	263168	10	512	2560
+torznab	65536	10	512	2560
+tpdb	65536	10	512	2560
+tracker_scrape	16384	10	512	2560
+tvdb	65536	10	512	2560
+update	65536	10	512	2560
+utp	16384	10	512	2560
+verified_claims	65536	10	512	2560
+wikidata	65536	10	512	2560
+worker_spool	65536	10	64	2560
