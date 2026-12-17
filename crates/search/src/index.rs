@@ -3115,6 +3115,17 @@ impl Indexer {
             .all(|s| s.last_id >= id && s.reindex_seq >= seq)
     }
 
+    /// How far it is from torrent `id` and `reindex_log` entry `seq`: the
+    /// ids plus the entries still ahead of the index furthest behind. An
+    /// upper bound on what's left (ids can have gaps).
+    pub fn behind(&self, id: i64, seq: i64) -> u64 {
+        [&self.torrents, &self.files]
+            .iter()
+            .map(|s| (id - s.last_id).max(0) as u64 + (seq - s.reindex_seq).max(0) as u64)
+            .max()
+            .unwrap_or(0)
+    }
+
     /// Adds the torrents after the watermarks and counts them.
     fn catch_up_new(&mut self, store: &mut Store, limit: usize) -> Result<CatchUp> {
         let from = self.torrents.last_id.min(self.files.last_id);
