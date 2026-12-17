@@ -874,3 +874,220 @@ fn budget_fuzz_seeds_reach_the_file_tree() {
         .collect();
     assert_eq!(paths, [&b"ab"[..], b"ay", b"z"]);
 }
+
+fn gbk(s: &str) -> Vec<u8> {
+    encoding_rs::GBK.encode(s).0.into_owned()
+}
+
+fn shift_jis(s: &str) -> Vec<u8> {
+    encoding_rs::SHIFT_JIS.encode(s).0.into_owned()
+}
+
+/// Each field that is valid UTF-8 reads as UTF-8; the rest read in the
+/// detected encoding.
+#[test]
+fn each_field_reads_as_utf8_where_it_is_utf8() {
+    let legacy = "第一集 高清中文字幕版本";
+    let files = vec![
+        d(vec![("length", i(1)), ("path", l(vec![b(gbk(legacy))]))]),
+        d(vec![("length", i(1)), ("path", path(&["Ελληνικά.txt"]))]),
+    ];
+    let info = parse(&multi("Συλλογή ταινιών", files, 16_384, 1)).unwrap();
+    assert_eq!(info.name.decode(), "Συλλογή ταινιών");
+    assert_eq!(info.name.encoding, TextEncoding::UTF8);
+    assert_eq!(info.path_string(&info.files[0]), legacy);
+    assert_eq!(info.path_string(&info.files[1]), "Ελληνικά.txt");
+
+    // The UTF-8 text GBK can write keeps the legacy bytes.
+    let files = vec![
+        d(vec![("length", i(1)), ("path", l(vec![b(gbk(legacy))]))]),
+        d(vec![("length", i(1)), ("path", path(&["高清.txt"]))]),
+    ];
+    let info = parse(&multi("x", files, 16_384, 1)).unwrap();
+    assert_eq!(info.path_encoding.name(), "GBK");
+    assert_eq!(info.files[0].path, vec![gbk(legacy)]);
+    assert_eq!(info.path_string(&info.files[1]), "高清.txt");
+
+    // A single-file torrent: the name is the path.
+    let v = d(vec![
+        ("length", i(1)),
+        ("name", b("Ελληνικά.txt")),
+        ("piece length", i(16_384)),
+        ("pieces", pieces(1)),
+    ]);
+    let info = parse(&v).unwrap();
+    assert_eq!(info.path_string(&info.files[0]), "Ελληνικά.txt");
+
+    // Symlink targets follow the same rule.
+    let files = vec![
+        d(vec![
+            ("length", i(1)),
+            (
+                "path",
+                l(vec![b(shift_jis("日本語のファイル名とフォルダ"))]),
+            ),
+        ]),
+        d(vec![
+            ("attr", b("l")),
+            ("path", path(&["link"])),
+            ("symlink path", path(&["Ελληνικά"])),
+        ]),
+    ];
+    let info = parse(&multi("x", files, 16_384, 1)).unwrap();
+    let target = &info.files[1].symlink_target.as_ref().unwrap()[0];
+    assert_eq!(info.path_encoding.decode(target), "Ελληνικά");
+}
+
+/// A legacy field that is valid UTF-8 must agree with its `.utf-8` twin,
+/// or stand in for it with placeholders.
+#[test]
+fn a_legacy_field_and_its_twin_agree() {
+    let named = |legacy: &[u8], twin: &str| {
+        let v = multi("x", vec![v1_file(&["a"], 1)], 16_384, 1);
+        with(with(v, "name", b(legacy)), "name.utf-8", b(twin))
+    };
+    let pathed = |legacy: &[u8], twin: &str| {
+        let f = d(vec![
+            ("length", i(1)),
+            ("path", l(vec![b(legacy)])),
+            ("path.utf-8", path(&[twin])),
+        ]);
+        multi("x", vec![f], 16_384, 1)
+    };
+    let accepted: &[(&[u8], &str)] = &[
+        (b"same", "same"),
+        ("Ελληνικά".as_bytes(), "Ελληνικά"),
+        (b"???", "한국어"),
+        (b"? ?.srt", "한 국.srt"),
+        ("\u{fffd}.srt".as_bytes(), "한.srt"),
+        (b"a??b", "a\u{1f600}b"),
+        ("a\u{fffd}b".as_bytes(), "a\u{1f600}b"),
+        ("\u{fffd}?".as_bytes(), "한국어 자막"),
+        (&[0xb8, 0xdf, 0xc7, 0xe5], "高清"),
+    ];
+    for (legacy, twin) in accepted {
+        assert!(parse(&named(legacy, twin)).is_ok(), "name {twin}");
+        assert!(parse(&pathed(legacy, twin)).is_ok(), "path {twin}");
+    }
+    let refused: &[(&[u8], &str)] = &[
+        (b"other", "same"),
+        ("Ελληνικά".as_bytes(), "Ελληνικα"),
+        (b"?.srt", "한국.srt"),
+        (b"a?b", "ab"),
+        (b"?x", "한"),
+        // One ASCII character off.
+        (b"samf", "same"),
+        (b"?.srx", "한.srt"),
+        // Placeholders beside another non-ASCII character.
+        ("?é".as_bytes(), "한국"),
+        ("\u{fffd}ü.srt".as_bytes(), "한국.srt"),
+        // A placeholder count that is neither one per character nor one
+        // per UTF-16 unit.
+        (b"??.srt", "한.srt"),
+        (b"?x", "\u{1f600}x"),
+        (b"???x", "\u{1f600}x"),
+        ("\u{fffd}\u{fffd}x".as_bytes(), "\u{1f600}x"),
+    ];
+    // Paths of a different length.
+    for (legacy, twin) in [(&["a"][..], &["a", "b"][..]), (&["a", "b"], &["a"])] {
+        let f = d(vec![
+            ("length", i(1)),
+            ("path", path(legacy)),
+            ("path.utf-8", path(twin)),
+        ]);
+        let got = parse(&multi("x", vec![f], 16_384, 1));
+        assert!(
+            matches!(
+                got,
+                Err(Error::Invalid {
+                    field: "path.utf-8",
+                    ..
+                })
+            ),
+            "{legacy:?} {twin:?}: {got:?}"
+        );
+    }
+    for (legacy, twin) in refused {
+        let name = parse(&named(legacy, twin));
+        assert!(
+            matches!(
+                name,
+                Err(Error::Invalid {
+                    field: "name.utf-8",
+                    ..
+                })
+            ),
+            "name {twin}: {name:?}"
+        );
+        let path = parse(&pathed(legacy, twin));
+        assert!(
+            matches!(
+                path,
+                Err(Error::Invalid {
+                    field: "path.utf-8",
+                    ..
+                })
+            ),
+            "path {twin}: {path:?}"
+        );
+    }
+}
+
+/// A `.utf-8` key that is present but can't be read refuses the torrent,
+/// unless it holds the plain field's own bytes.
+#[test]
+fn an_unreadable_twin_must_hold_the_plain_bytes() {
+    let long = vec![b'a'; Limits::DEFAULT.max_path_bytes + 1];
+    let pathed = |legacy: OwnedValue, twin: OwnedValue| {
+        let f = d(vec![
+            ("length", i(1)),
+            ("path", legacy),
+            ("path.utf-8", twin),
+        ]);
+        parse(&multi("x", vec![f], 16_384, 1))
+    };
+    let refused = [
+        (l(vec![b("a.txt")]), l(vec![b(b"b\xff.txt")])),
+        (l(vec![b("a.txt")]), l(vec![b(&long)])),
+        (l(vec![b("a.txt")]), l(vec![i(1)])),
+        (l(vec![b("a.txt")]), b("a.txt")),
+        (l(vec![b("a.txt")]), l(vec![])),
+    ];
+    for (legacy, twin) in refused {
+        let got = pathed(legacy, twin.clone());
+        assert!(
+            matches!(
+                got,
+                Err(Error::Invalid {
+                    field: "path.utf-8",
+                    ..
+                })
+            ),
+            "{twin:?}: {got:?}"
+        );
+    }
+    // Byte-equal to `path`: `path` is used.
+    let info = pathed(l(vec![b(b"a\xff.txt")]), l(vec![b(b"a\xff.txt")])).unwrap();
+    assert_eq!(info.files[0].path, vec![b"a\xff.txt".to_vec()]);
+
+    let named = |name: &[u8], twin: OwnedValue| {
+        let v = multi("x", vec![v1_file(&["a"], 1)], 16_384, 1);
+        parse(&with(with(v, "name", b(name)), "name.utf-8", twin))
+    };
+    let long = vec![0xff; Limits::DEFAULT.max_name_bytes + 1];
+    for twin in [b(b"b\xff"), b(&long), i(1)] {
+        let got = named(b"a", twin.clone());
+        assert!(
+            matches!(
+                got,
+                Err(Error::Invalid {
+                    field: "name.utf-8",
+                    ..
+                })
+            ),
+            "{twin:?}: {got:?}"
+        );
+    }
+    let info = named(b"a\xff", b(b"a\xff")).unwrap();
+    assert_eq!(info.name.raw, b"a\xff");
+}
