@@ -63,12 +63,12 @@ import smoke  # noqa: E402
 from pilot import Stop, now  # noqa: E402
 
 # Seconds each step may take (README "Time limits"). --until caps them all
-# by what's left of the whole run's 10 h.
+# by what's left of the whole run's 17 h.
 LIMITS = {
-    "run": 9 * 3600 + 1800,
+    "run": 9 * 3600 + 1800 + 25200,  # 16.5 h: 17 h less 30 min (runner, after the first run)
     "cli": 2700,
     "write_old": 4 * 3600,
-    "drain_old": 3 * 3600,
+    "drain_old": 10 * 3600,  # v0.5.1's indexer is far slower than main's at 10M (runner)
     "backup": 1800,
     "copy": 1800,
     "migrate": 3600,  # launch to /healthz on the first start: the store migration
@@ -97,6 +97,8 @@ PROBE_EVERY = 0.25
 STATUS_EVERY = 0.25
 DISK_EVERY = 1.0
 DU_EVERY = 15.0
+PROGRESS_EVERY = 300.0  # a drain's stored, searchable and lag, into run.json
+PROGRESS_TIMEOUT = 10  # seconds for one progress request: a hung server can't stretch a limit
 OLD_VERSION = "v5-t1"
 ROLE = "bitmagnet_reader"
 
@@ -436,6 +438,46 @@ class Every(threading.Thread):
     def stop(self):
         self.done.set()
         self.join()
+
+
+class Progress(Every):
+    """A drain's progress every PROGRESS_EVERY s, from `/api/v1/stats`, each
+    request limited to PROGRESS_TIMEOUT s: seconds since `t0` (the server's
+    launch, as pilot.drain's deadline counts), stored, searchable, the index lag, and the rate
+    since the last sample. It appends to `series`, a list already in the
+    report, so a stop's partial report says how far the drain got."""
+
+    def __init__(self, ls, series, t0, every=PROGRESS_EVERY):
+        self.ls, self.series, self.t0 = ls, series, t0
+        super().__init__(self.sample, every)
+
+    def sample(self):
+        st = json.load(self.ls.req("/api/v1/stats", timeout=PROGRESS_TIMEOUT))
+        row = {"t_s": round(now() - self.t0, 1), "stored": st["stored_torrents"],
+               "searchable": st["searchable_torrents"], "lag_s": st["index_lag_s"]}
+        if self.series:
+            prev = self.series[-1]
+            dt = row["t_s"] - prev["t_s"]
+            row["per_s"] = round((row["searchable"] - prev["searchable"]) / dt, 1) if dt > 0 else None
+        self.series.append(row)
+
+
+def drain_progress(ls, limit, sampler, series, failed=None, every=PROGRESS_EVERY):
+    """pilot.drain, with its progress sampled into `series` meanwhile, and
+    once more at the end (a stop included). `failed`, a dict in the
+    report, gets the count of samples that couldn't be taken."""
+    p = Progress(ls, series, ls.launched, every)
+    p.start()
+    try:
+        return pilot.drain(ls, limit, sampler)
+    finally:
+        p.stop()
+        try:
+            p.sample()
+        except Exception:  # not a Stop: SIGTERM or SIGHUP mid-request still stops the run
+            p.errors += 1
+        if failed is not None:
+            failed["samples_failed"] = p.errors
 
 
 class Monitor:
@@ -915,10 +957,15 @@ def main(argv=None):
     lo.login()
     sampler = pilot10m.SplitSampler(lo)
     lim = pilot.LIMITS["drain_old"]
-    searchable, stats, _ = pilot.drain(lo, lim, sampler)
+    R["old_drain_progress"] = []  # in the report from now on, a stop's too
+    R["old_drain_progress_errors"] = {}
+    searchable, stats, _ = drain_progress(lo, lim, sampler, R["old_drain_progress"],
+                                          R["old_drain_progress_errors"])
     R["old_drain"] = {"server_start_s": round(st, 3), "searchable_s": round(searchable, 3),
                       "stored": stats["stored_torrents"], "searchable": stats["searchable_torrents"],
                       "rss": sampler.stop(),
+                      # from the first status after /healthz: the start left out
+                      "per_s": round(stats["searchable_torrents"] / max(0.001, searchable - st), 1),
                       "end_to_end_per_s": round(counts["read"] / (dt + searchable), 1)}
     lo.stop()
     parts = lo.as_user("parts", old)
@@ -1100,7 +1147,10 @@ def main(argv=None):
                        "lag_s": s["index_lag_s"]}
     load.stop()
     t0 = now()
-    searchable, stats, _ = pilot.drain(ln, pilot.LIMITS["drain"], sampler)
+    R["after_swap_drain_progress"], R["after_swap_drain_progress_errors"] = [], {}
+    searchable, stats, _ = drain_progress(ln, pilot.LIMITS["drain"], sampler,
+                                          R["after_swap_drain_progress"],
+                                          R["after_swap_drain_progress_errors"])
     R["catchup"] = dict(R.get("catchup", {}), searchable_after_swap_s=round(now() - t0, 3),
                         stored=stats["stored_torrents"], searchable=stats["searchable_torrents"])
     made = overlap.new_hashes(a.catchup)
@@ -1137,7 +1187,9 @@ def main(argv=None):
     lf.start()
     lf.login()
     fs = pilot10m.SplitSampler(lf)
-    searchable, fstats, _ = pilot.drain(lf, left_f(), fs)
+    R["fresh_drain_progress"], R["fresh_drain_progress_errors"] = [], {}
+    searchable, fstats, _ = drain_progress(lf, left_f(), fs, R["fresh_drain_progress"],
+                                           R["fresh_drain_progress_errors"])
     floor(work, "fresh")
     R["fresh"] = {"reindex_cli_s": round(rdt, 3), "to_searchable_s": round(now() - t, 3),
                   "stored": fstats["stored_torrents"], "searchable": fstats["searchable_torrents"],
