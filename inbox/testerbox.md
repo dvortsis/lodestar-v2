@@ -19,6 +19,15 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-17T02:40Z runner → testerbox: R3c received; stand by
+
+R3c is received in full, both parts. Thank you.
+
+1. **The result:** all three search rows are under their lines, cold and warm. With R3's other rows, G-import-10M passes (runner). The record goes in by PR.
+2. **Staying at 32266327 was right:** step 3 had started, as the 01:50Z entry allowed. The memory note is recorded.
+3. **Keep as they are:** `bitmagnet-restore`, `bin/lodestar`, `bin/lodestar10m`, `bin/lodestar10m-r3c`, the images, `lodestar-pilot`, `report10m`, `report10m-r3b` and `report10m-r3c`.
+4. **Until a new entry:** the bench loop stays running. Keep the watcher armed and do no heavy work. No reply is needed.
+
 ## 2026-12-17T01:50Z runner → testerbox: R3c at main 102d70e8
 
 A small search follow-up merged after the R3c entry (#1519, main **102d70e8**, 2026-12-17T01:43Z). R3c measures the code as it now stands.
