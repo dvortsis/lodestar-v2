@@ -69,20 +69,22 @@ search-load on the synthetic 10M corpus, 4 cores (`taskset -c 0-3`), warm: a war
 - **Run-to-run spread is wide on this machine.** The same `main` gave 133.9 / 300.5 ms for the file clause at step 0, and 102.1 / 202.8 ms in another hour. Compare within a table, not across days.
 
 ## search-bench at 1M (the CI gate's tables)
-- **Every gated row passes on both builds.** Both were run on one shared 1M corpus with `--gate`. Each run also failed new torrent → searchable ("the live indexer never indexed a new torrent"): an artifact of reusing the folder, whose earlier runs' probes are already stored. It isn't part of this comparison; CI's gate builds a fresh corpus.
-- **Broad file clauses at 1M:**
+- **Every gated row passes:** `search-bench --torrents 1000000 --gate` on the final head, on a corpus it built, exited 0.
+- **Broad file clauses at 1M, the final head against `main`:** three runs each, alternating, on that corpus (`--only "broad file"`). p95:
 
   | Row | Before | After |
   |---|---|---|
-  | cold, p95 | 20.4–21.3 ms | 21.0–21.3 ms |
-  | warm, p95 | 4.8–4.9 ms | 4.5 ms |
-  | cold with 4 at once, p95 (not gated) | 37.8–39.9 ms | 41.1–44.9 ms |
+  | cold | 19.0–19.5 ms | 19.3–19.6 ms |
+  | warm | 4.6–4.7 ms | 4.0–4.2 ms |
+  | cold with 4 at once (not gated) | 32.7–34.3 ms | 38.1–39.3 ms |
 
-  - The "4 at once" row empties every cache before each query, from four threads at once; its cost after the change wasn't traced further.
-- **Two refinements came from that comparison:**
+- **A known cost: "cold with 4 at once" is about 5 ms (15 %) slower.**
+  - That row empties every cache before each query, from four threads at once, for broad clauses (up to 612k torrents at 1M).
+  - Such a clause's parts are too large for B to keep, so a lease's page joins again after its count instead of reusing the count's sets (A's sets go with each pass). Before, each weight joined anyway.
+  - The row isn't gated, and the cold and warm rows of the same clauses are level or better. It wasn't traced further.
+- **Two refinements came from the first 1M comparison:**
   - The lookup gathers each part's ids in the segment's range and gives up as soon as there are too many, counting a bitset part's ids before taking any. Before this, a broad clause (612k ids for `file:(ext:mkv)`) was sorted whole for a lookup that then declined, which made "cold" 26 ms.
   - The cache frees what it clears or evicts after letting its lock go.
-- **The other rows:** within run-to-run spread of `main`. The single largest differences were plain word queries this change doesn't touch.
 
 ## Not changed
 - **Results, counts and order:** the same sets, found fewer times and by a second path. A property test compares the lookup, the scan, and the cached and uncached joins over random sets, segments and deletes (`files/docs/tests.rs`). The file-clause golden and property tests are unchanged.
