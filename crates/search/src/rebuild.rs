@@ -187,7 +187,8 @@ pub struct RebuildProgress {
     pub done: u64,
     /// Torrents in the store when the build started, raised as it follows
     /// the store past that (X-rebuild-swap-mem). What it doesn't follow,
-    /// the swap adds.
+    /// the swap adds. Torrents only: the `reindex_log` entries it replays
+    /// aren't counted, so a long replay can sit at 100 %.
     pub total: u64,
     /// `reindex_log` entries replayed into the new index, apart from
     /// `done`, and torrents a population backfill re-indexed in it
@@ -1205,11 +1206,11 @@ fn rebuild_and_swap(
     // one a torrent) is the swap's to catch up, with the live indexer
     // paused. So the build follows the store past the snapshot it started
     // from, to its current head, for as long as what's left is more than
-    // one commit's worth and still shrinking: a log growing faster than
-    // the build replays it is left to the swap, whose catch-up commits as
-    // it goes ([`swap_catch_up`]).
+    // one commit's worth and still reaching new lows: a log growing faster
+    // than the build replays it is left to the swap, whose catch-up
+    // commits as it goes ([`swap_catch_up`]).
     let (mut upto_id, mut upto_seq) = snapshot;
-    let mut left_before = u64::MAX;
+    let mut left_min = u64::MAX;
     let mut stalled = 0;
     loop {
         while !builder.reached(upto_id, upto_seq) {
@@ -1304,33 +1305,51 @@ fn rebuild_and_swap(
             (grow.0)();
         }
         // The store's head now. A read that fails (a busy database) is
-        // tried once more after a poll; a second failure leaves the rest
-        // to the swap, whose catch-up is bounded either way.
+        // counted and logged, and tried once more after a poll; a second
+        // failure leaves the rest to the swap, whose catch-up is bounded
+        // either way.
         let head = || max_id(&store).and_then(|id| Ok((id, store.reindex_head()?)));
+        let failed = |e: &Error| {
+            shared.update(|p| p.errors += 1);
+            lodestar_log::log_event!(
+                crate::log_events::REBUILD_RETRY,
+                error = crate::log_events::error(e)
+            );
+        };
         let now = match head() {
             Ok(now) => now,
-            Err(_) if shared.pause(config.live.poll) => match head() {
-                Ok(now) => now,
-                Err(_) => break,
-            },
-            Err(_) => break,
+            Err(e) => {
+                failed(&e);
+                if !shared.pause(config.live.poll) {
+                    break;
+                }
+                match head() {
+                    Ok(now) => now,
+                    Err(e) => {
+                        failed(&e);
+                        break;
+                    }
+                }
+            }
         };
         let left = builder.behind(now.0, now.1);
         if left <= config.rebuild_commit_docs as u64 {
             break;
         }
         // A burst (a bulk write to `reindex_log`) is followed: it ends, and
-        // what's left shrinks again. Only a log that outgrows the build
-        // round after round is left to the swap.
-        if left >= left_before {
+        // what's left reaches a new low. Only a log that keeps the build
+        // from a new low round after round is left to the swap; measured
+        // against the lowest seen, not the round before, so an
+        // oscillating backlog (1000, 999, 1000, 999, ...) ends too.
+        if left < left_min {
+            left_min = left;
+            stalled = 0;
+        } else {
             stalled += 1;
             if stalled >= FOLLOW_PATIENCE {
                 break;
             }
-        } else {
-            stalled = 0;
         }
-        left_before = left;
         (upto_id, upto_seq) = now;
         // The torrents it follows on to count in the progress's total.
         let more = (now.0 - builder.last_id()).max(0) as u64;
@@ -3161,12 +3180,11 @@ mod tests {
         serving.shutdown().unwrap();
     }
 
-    /// A log that outgrows the build round after round isn't chased
-    /// forever: after `FOLLOW_PATIENCE` rounds in a row with more left,
-    /// not less, the build stops following, and the bounded swap takes
-    /// the rest. Here each round logs more than the last.
-    #[test]
-    fn a_log_outgrowing_the_build_is_followed_only_so_long() {
+    /// Builds 300 torrents' index, then has the follow loop see `grow(n)`
+    /// new log entries in its round n (none past round ten, so a broken
+    /// rule ends rather than hangs). Checks the swap took the rest, with
+    /// its catch-up bounded, and returns the rounds followed.
+    fn follow_rounds(grow: fn(i64) -> i64) -> usize {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("index");
         let db = tmp.path().join("s.db");
@@ -3182,36 +3200,55 @@ mod tests {
         }
         let writer = Arc::new(Mutex::new(writer));
         let rounds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let grow: FollowHook = {
+        let hook: FollowHook = {
             let (writer, rounds) = (writer.clone(), rounds.clone());
             FollowHook(Arc::new(move || {
                 let n = rounds.fetch_add(1, Ordering::SeqCst) as i64 + 1;
-                // Bounded, so a broken rule ends rather than hangs: past
-                // ten rounds the log stops growing and the build catches up.
                 if n <= 10 {
-                    log_entries(&lock(&writer), 300, 300 * n);
+                    log_entries(&lock(&writer), 300, grow(n));
                 }
             }))
         };
         let seen = Arc::new(Mutex::new(None));
         let config = ServingConfig {
-            follow_hook: Some(grow),
+            follow_hook: Some(hook),
             swap_seen: Some(seen.clone()),
             ..quick(new)
         };
         let serving = Serving::open_or_rebuild(&root, &db, config).unwrap();
         wait_for("the swap", || !serving.rebuilding());
-        // One round that shrank (the first), then FOLLOW_PATIENCE that
-        // didn't.
-        assert_eq!(
-            rounds.load(Ordering::SeqCst),
-            1 + FOLLOW_PATIENCE as usize,
-            "followed for too long, or not at all"
-        );
         let (left, most) = lock(&seen).unwrap();
         assert!(left > 100, "the swap took the rest: {left}");
         assert!(most <= 100 + 2 * 50, "{most}");
         assert_eq!(found(&serving.index(), "outgrown"), 300);
         serving.shutdown().unwrap();
+        rounds.load(Ordering::SeqCst)
+    }
+
+    /// A log that outgrows the build round after round isn't chased
+    /// forever: after `FOLLOW_PATIENCE` rounds in a row without a new low
+    /// in what's left, the build stops following, and the bounded swap
+    /// takes the rest. Here each round logs more than the last.
+    #[test]
+    fn a_log_outgrowing_the_build_is_followed_only_so_long() {
+        // One round that set a low (the first), then FOLLOW_PATIENCE that
+        // didn't.
+        assert_eq!(
+            follow_rounds(|n| 300 * n),
+            1 + FOLLOW_PATIENCE as usize,
+            "followed for too long, or not at all"
+        );
+    }
+
+    #[test]
+    fn an_oscillating_log_is_followed_only_so_long() {
+        // 400, 399, 400, 399, ...: two new lows, then FOLLOW_PATIENCE
+        // rounds at or above the lowest. Measured against the round
+        // before, it would never end (only the test's ten-round cap would).
+        assert_eq!(
+            follow_rounds(|n| if n % 2 == 1 { 400 } else { 399 }),
+            2 + FOLLOW_PATIENCE as usize,
+            "followed for too long, or not at all"
+        );
     }
 }
