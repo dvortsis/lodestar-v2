@@ -230,6 +230,12 @@ fn plan(args: &WorkerArgs, env: &dyn Fn(&str) -> Option<String>, joined: bool) -
 /// `LODESTAR_TOKEN`, so it still prints the warning to remove it.
 const TOKEN_IGNORED: &str = "LODESTAR_TOKEN_IGNORED";
 
+/// A variable's value, with a blank one (a container template's empty
+/// field) counted as unset.
+fn non_blank(v: Option<std::ffi::OsString>) -> Option<std::ffi::OsString> {
+    v.filter(|v| !v.is_empty())
+}
+
 /// What `main` does for `lodestar worker` before the privilege drop, while
 /// the process is still single-threaded (the folder is `--data`, else
 /// `LODESTAR_DATA_DIR`, else `data`, as for the drop; a `data_dir` in
@@ -244,12 +250,6 @@ const TOKEN_IGNORED: &str = "LODESTAR_TOKEN_IGNORED";
 ///   start-up environment would keep it anyway.)
 ///
 /// Returns the `--data` folder as text, for the drop and the config.
-/// A variable's value, with a blank one (a container template's empty
-/// field) counted as unset.
-fn non_blank(v: Option<std::ffi::OsString>) -> Option<std::ffi::OsString> {
-    v.filter(|v| !v.is_empty())
-}
-
 pub fn prepare(args: &WorkerArgs) -> Result<Option<String>, std::process::ExitCode> {
     let refuse = |m: String| {
         eprintln!("lodestar worker: {m}");

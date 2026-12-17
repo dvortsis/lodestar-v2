@@ -678,10 +678,6 @@ fn get_healthz(bind: SocketAddr) -> Result<(u16, String), String> {
     Ok((code, text.lines().last().unwrap_or(status).to_string()))
 }
 
-/// A command's error: logged by its kind, and its text, scrubbed of URL
-/// credentials (an import's database URL can hold a password), to stderr.
-/// With `data_dir`, a full disk under it is said plainly
-/// (X-diskfull-start-message).
 /// Prints why `serve` stopped at its data folder's check, and its exit
 /// status: 3 for a refusal; a folder that couldn't be created is a failed
 /// start, told as [`command_failed`] tells one (a full disk included).
@@ -702,6 +698,10 @@ fn serve_folder_stopped(e: data_dir::FolderError) -> ExitCode {
     }
 }
 
+/// A command's error: logged by its kind, and its text, scrubbed of URL
+/// credentials (an import's database URL can hold a password), to stderr.
+/// With `data_dir`, a full disk under it is said plainly
+/// (X-diskfull-start-message).
 fn command_failed(
     command: &'static str,
     e: &(dyn std::error::Error + 'static),
