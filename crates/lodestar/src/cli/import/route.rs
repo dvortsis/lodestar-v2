@@ -136,7 +136,10 @@ impl Dial for Dialer {
 /// A routed connection's failure as a fixed refusal.
 fn refusal(route: &Route, e: &TcpRouteError) -> Refusal {
     match e {
-        TcpRouteError::Net(NetError::Blocked(_)) => Refusal::AddressRefused,
+        TcpRouteError::Net(NetError::Blocked(
+            net::AddrClass::Metadata | net::AddrClass::Reserved,
+        )) => Refusal::AddressRefused,
+        TcpRouteError::Net(NetError::Blocked(_)) => Refusal::RouteUnavailable("blocked"),
         TcpRouteError::Net(_) if *route == Route::Direct => Refusal::Unavailable("connect_failed"),
         TcpRouteError::Net(NetError::Timeout) => Refusal::RouteUnavailable("timed_out"),
         TcpRouteError::Net(_) => Refusal::RouteUnavailable("connect_failed"),
@@ -291,6 +294,29 @@ pub(super) mod tests {
             refusal(&Route::Direct, &TcpRouteError::Net(NetError::Connect)),
             Refusal::Unavailable("connect_failed")
         );
+    }
+
+    #[test]
+    fn only_metadata_and_reserved_read_as_a_refused_address() {
+        for (class, want) in [
+            (net::AddrClass::Metadata, Refusal::AddressRefused),
+            (net::AddrClass::Reserved, Refusal::AddressRefused),
+            (
+                net::AddrClass::LinkLocal,
+                Refusal::RouteUnavailable("blocked"),
+            ),
+            (
+                net::AddrClass::Loopback,
+                Refusal::RouteUnavailable("blocked"),
+            ),
+            (
+                net::AddrClass::Private,
+                Refusal::RouteUnavailable("blocked"),
+            ),
+        ] {
+            let e = TcpRouteError::Net(NetError::Blocked(class));
+            assert_eq!(refusal(&Route::Direct, &e), want, "{class:?}");
+        }
     }
 
     /// A SOCKS5 proxy on loopback that takes no login (or, with `login`,

@@ -374,9 +374,12 @@ fn plaintext_is_refused_off_loopback_before_any_io() {
     }
     assert_eq!(
         plain("127.0.0.1"),
-        Ok(Target::Loopback("127.0.0.1".parse().unwrap()))
+        Ok(Target::Loopback(vec!["127.0.0.1".parse().unwrap()]))
     );
-    assert_eq!(plain("[::1]"), Ok(Target::Loopback("::1".parse().unwrap())));
+    assert_eq!(
+        plain("[::1]"),
+        Ok(Target::Loopback(vec!["::1".parse().unwrap()]))
+    );
     assert_eq!(
         plain("/var/run/postgresql"),
         Ok(Target::Socket("/var/run/postgresql".into()))
@@ -1216,7 +1219,10 @@ fn local_name_with_a_public_address_takes_the_route() {
         );
         assert_eq!(
             target_with(&s, answers(&["127.0.0.1", "::1"])),
-            Ok(Target::Loopback("127.0.0.1".parse().unwrap())),
+            Ok(Target::Loopback(vec![
+                "127.0.0.1".parse().unwrap(),
+                "::1".parse().unwrap()
+            ])),
             "{name}"
         );
     }
@@ -1307,7 +1313,7 @@ fn addresses_that_embed_another_are_judged_as_connected() {
     let s = tls_settings("[::ffff:10.0.0.1]", "route-ca.pem");
     assert_eq!(target(&s), Ok(Target::Local(vec![ip("10.0.0.1")])));
     let s = tls_settings("[::ffff:127.0.0.1]", "route-ca.pem");
-    assert_eq!(target(&s), Ok(Target::Loopback(ip("127.0.0.1"))));
+    assert_eq!(target(&s), Ok(Target::Loopback(vec![ip("127.0.0.1")])));
     for host in ["[2002:a9fe:a9fe::1]", "[64:ff9b::a9fe:a9fe]"] {
         let s = tls_settings(host, "route-ca.pem");
         assert_eq!(target(&s), Err(Refusal::AddressRefused), "{host}");
@@ -1323,8 +1329,20 @@ fn addresses_that_embed_another_are_judged_as_connected() {
 async fn a_local_name_is_looked_up_without_blocking() {
     let mut s = Settings::new("localhost", "bitmagnet", "reader");
     s.tls = Tls::PlaintextLoopback;
-    assert!(matches!(conn::target(&s).await, Ok(Target::Loopback(ip)) if ip.is_loopback()));
+    assert!(
+        matches!(conn::target(&s).await, Ok(Target::Loopback(ips)) if !ips.is_empty() && ips.iter().all(|ip| ip.is_loopback()))
+    );
     // Any other name isn't looked up at all.
     let s = tls_settings("db.example.invalid", "route-ca.pem");
     assert_eq!(conn::target(&s).await, Ok(Target::Remote));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_loopback_address_is_tried() {
+    // A name that resolves to ::1 first, served on IPv4 only.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let addrs: Vec<std::net::IpAddr> = vec!["::1".parse().unwrap(), "127.0.0.1".parse().unwrap()];
+    let s = conn::direct(&addrs, port).await.unwrap();
+    assert_eq!(s.peer_addr().unwrap().port(), port);
 }

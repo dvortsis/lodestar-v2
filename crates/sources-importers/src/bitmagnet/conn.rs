@@ -190,9 +190,9 @@ impl Settings {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Target {
     Socket(PathBuf),
-    /// A loopback address, resolved once so the name can't change under
-    /// us.
-    Loopback(IpAddr),
+    /// Loopback addresses, resolved once so the name can't change under
+    /// us, each tried in turn.
+    Loopback(Vec<IpAddr>),
     /// Addresses on this machine or the local network, resolved once and
     /// connected to directly: TLS only.
     Local(Vec<IpAddr>),
@@ -272,7 +272,7 @@ fn place(addrs: &[IpAddr]) -> Option<Result<Target, Refusal>> {
     let canonical: Vec<IpAddr> = addrs.iter().map(IpAddr::to_canonical).collect();
     Some(match canonical.first() {
         None => Err(Refusal::Unavailable("connect_failed")),
-        Some(ip) if places.iter().all(|p| *p == Place::Loopback) => Ok(Target::Loopback(*ip)),
+        Some(_) if places.iter().all(|p| *p == Place::Loopback) => Ok(Target::Loopback(canonical)),
         Some(_) => Ok(Target::Local(canonical)),
     })
 }
@@ -291,6 +291,8 @@ fn local_name(s: &Settings) -> bool {
 /// up here, within [`CONNECT_TIMEOUT`], off the async workers; no other
 /// name is.
 pub(crate) async fn target(s: &Settings) -> Result<Target, Refusal> {
+    // The settings' own checks first, so a refused setting sends nothing.
+    check_settings(s)?;
     let addrs = if local_name(s) {
         let lookup = tokio::time::timeout(
             CONNECT_TIMEOUT,
@@ -310,17 +312,23 @@ pub(crate) async fn target(s: &Settings) -> Result<Target, Refusal> {
     })
 }
 
-/// [`target`], resolving a local name with `resolve`.
-pub(crate) fn target_with(
-    s: &Settings,
-    resolve: impl FnOnce(&str, u16) -> io::Result<Vec<IpAddr>>,
-) -> Result<Target, Refusal> {
+/// The database, user, port and statement timeout, with no I/O.
+fn check_settings(s: &Settings) -> Result<(), Refusal> {
     if !identifier(&s.dbname) || !identifier(&s.user) || s.port == 0 {
         return Err(Refusal::BadSettings);
     }
     if s.statement_timeout.is_zero() || s.statement_timeout > Duration::from_secs(3600) {
         return Err(Refusal::BadSettings);
     }
+    Ok(())
+}
+
+/// [`target`], resolving a local name with `resolve`.
+pub(crate) fn target_with(
+    s: &Settings,
+    resolve: impl FnOnce(&str, u16) -> io::Result<Vec<IpAddr>>,
+) -> Result<Target, Refusal> {
+    check_settings(s)?;
     let t = if s.host.starts_with('/') {
         if s.host.contains('\0') {
             return Err(Refusal::BadSettings);
@@ -418,13 +426,13 @@ async fn connect_metered(s: &Settings, meter: &Meter) -> Result<Client, Refusal>
         }
         #[cfg(not(unix))]
         (Target::Socket(_), _) => return Err(Refusal::BadSettings),
-        (Target::Loopback(ip), Tls::PlaintextLoopback) => {
+        (Target::Loopback(addrs), Tls::PlaintextLoopback) => {
             cfg.ssl_mode(SslMode::Disable);
-            let socket = direct(&[*ip], s.port).await?;
+            let socket = direct(addrs, s.port).await?;
             plain(&cfg, socket, meter, deadline).await?
         }
-        (Target::Loopback(ip), Tls::Verify { ca_file }) => {
-            let socket = direct(&[*ip], s.port).await?;
+        (Target::Loopback(addrs), Tls::Verify { ca_file }) => {
+            let socket = direct(addrs, s.port).await?;
             tls(&mut cfg, socket, s, ca_file.as_deref(), meter, deadline).await?
         }
         (Target::Local(addrs), Tls::Verify { ca_file }) => {
@@ -457,7 +465,7 @@ async fn connect_metered(s: &Settings, meter: &Meter) -> Result<Client, Refusal>
 }
 
 /// A direct TCP connection to the first of `addrs` that answers.
-async fn direct(addrs: &[IpAddr], port: u16) -> Result<tokio::net::TcpStream, Refusal> {
+pub(crate) async fn direct(addrs: &[IpAddr], port: u16) -> Result<tokio::net::TcpStream, Refusal> {
     for ip in addrs {
         let addr = std::net::SocketAddr::new(*ip, port);
         if let Ok(Ok(socket)) =
