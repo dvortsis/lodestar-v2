@@ -655,7 +655,8 @@ class FuzzJob(unittest.TestCase):
         self.assertNotEqual(run('["success", "failure"]'), 0)
         self.assertNotEqual(run('["success", "cancelled"]'), 0)
 
-    def shard(self, targets, failing, seeds=(), no_folder=(), options=None, seconds="60", args=(), files=()):
+    def shard(self, targets, failing, seeds=(), no_folder=(), options=None, seconds="60", args=(), files=(),
+              extra_bins=0):
         """Run fuzz/run-shard.sh with a stand-in cargo that fails for `failing`,
         writing a crash file for each failing target not in `no_folder`, and a
         slow-unit file for every target. Returns (exit code, cargo calls,
@@ -683,7 +684,8 @@ class FuzzJob(unittest.TestCase):
             (work / "fuzz/Cargo.toml").write_text(
                 "[package]\nname = \"x\"\n\n" + "".join(
                     f"[[bin]]\nname = \"{b}\"\npath = \"fuzz_targets/{b}.rs\"\n\n"
-                    for b in ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "omega"]))
+                    for b in ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "omega"]
+                    + [f"filler_{i}" for i in range(extra_bins)]))
             out, summary, runner_temp = tmp / "out", tmp / "summary", tmp / "runner-temp"
             runner_temp.mkdir()
             env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "TARGETS": json.dumps(targets), "SHARD": "3",
@@ -759,6 +761,23 @@ class FuzzJob(unittest.TestCase):
             self.assertNotEqual(code, 0, odd)
             self.assertEqual(calls, [] if odd[0] != "alpha" else calls[:1], odd)
             self.assertFalse(any(c.split()[5] != "alpha" for c in calls), odd)
+
+    def test_a_valid_target_is_never_refused_among_many_bins(self):
+        # The bin check once piped the names into `grep -q` under pipefail: grep's
+        # early exit could end printf with SIGPIPE and refuse a valid name (almost
+        # every time with thousands of names after it).
+        code, calls, out, _, _, _ = self.shard(["alpha"] * 40, failing=[], extra_bins=3000)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(calls), 40)
+        self.assertEqual(out, "any_failed=false\n")
+
+    def test_options_with_a_leading_zero_are_no_row(self):
+        # --check and the run agree: the awk refuses what the run's own check would.
+        options = self.OPTIONS.replace("alpha\t4096\t10\t512", "alpha\t4096\t010\t512")
+        code, calls, out, _, _, _ = self.shard(["alpha", "beta"], failing=[], options=options)
+        self.assertEqual(code, 0)
+        self.assertEqual([c.split()[5] for c in calls], ["beta"])
+        self.assertIn("failed=alpha\n", out)
 
     def test_an_options_row_with_an_extra_column_never_reaches_cargo(self):
         # The awk already refuses non-numbers; anything else reaching cargo stops the run.

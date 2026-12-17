@@ -27,7 +27,7 @@ options_for() {
     /^[[:space:]]*(#|$)/ { next }
     $1 == t {
       if (NF != 5) { exit 2 }
-      for (i = 2; i <= 5; i++) if ($i !~ /^[0-9]+$/ || $i == 0) { exit 2 }
+      for (i = 2; i <= 5; i++) if ($i !~ /^[1-9][0-9]*$/) { exit 2 }
       printf "-max_len=%s -timeout=%s -malloc_limit_mb=%s -rss_limit_mb=%s\n", $2, $3, $4, $5
       exit
     }' "$OPTIONS"
@@ -73,7 +73,10 @@ fi
   echo "| --- | --- | --- | --- |"
 } >> "$GITHUB_STEP_SUMMARY"
 # The fuzz crate's [[bin]] names: the only targets cargo fuzz may run here.
-mapfile -t bins < <(awk '
+# A set, not a pipe into grep -q: under pipefail, grep's early exit can
+# end printf with SIGPIPE and reject a valid name.
+declare -A bin_set=()
+while IFS= read -r b; do bin_set[$b]=1; done < <(awk '
   /^\[\[bin\]\][[:space:]]*$/ { inbin = 1; next }
   /^\[/ { inbin = 0 }
   inbin && /^name[[:space:]]*=/ { gsub(/^name[[:space:]]*=[[:space:]]*"|"[[:space:]]*$/, ""); print }
@@ -83,7 +86,7 @@ for t in "${targets[@]}"; do
   # Target names are fuzz/fuzz_targets/*.rs file stems and the fuzz crate's
   # [[bin]] names. Checked before cargo sees them (the unsafe-code policy
   # allows the run line below on that condition).
-  if ! [[ "$t" =~ ^[a-z0-9_]+$ ]] || ! printf '%s\n' "${bins[@]}" | grep -qxF -- "$t"; then
+  if ! [[ "$t" =~ ^[a-z0-9_]+$ ]] || [[ -z "${bin_set[$t]:-}" ]]; then
     echo "::error::Unexpected fuzz target name."; exit 1
   fi
   start=$SECONDS

@@ -90,31 +90,65 @@ jobs:
         run: |
           python3 -I - <<'EOF'
           import glob, re, sys
+
+          def channel_of(toml):
+              """The one exact version, written as release.yml's sed reads it."""
+              lines = [l.rstrip("\r") for l in toml.split("\n") if re.match(r"\s*channel\b", l)]
+              m = re.fullmatch(r'channel = "(\d+\.\d+\.\d+)"', lines[0]) if len(lines) == 1 else None
+              return m and m[1]
+
+          def toolchain_steps(text, want):
+              """Line numbers of dtolnay/rust-toolchain steps that neither mark the
+              fuzz jobs' nightly (`# nightly`) nor pass `toolchain: "<want>"`."""
+              lines, bad = text.split("\n"), []
+              for i, line in enumerate(lines):
+                  m = re.match(r"(\s*)- uses: dtolnay/rust-toolchain@\S+(.*)$", line)
+                  if not m or m[2].strip() == "# nightly":
+                      continue
+                  step = []
+                  for nxt in lines[i + 1:]:
+                      if len(nxt) - len(nxt.lstrip()) <= len(m[1]) and nxt.strip():
+                          break
+                      step.append(nxt.strip())
+                  if not step or step[0] != "with:" or f'toolchain: "{want}"' not in step[1:]:
+                      bad.append(i + 1)
+              return bad
+
+          # The rules on known cases, so the check itself is tested wherever it runs.
+          assert channel_of('[toolchain]\nchannel = "1.2.3"\n') == "1.2.3"
+          assert channel_of('[toolchain]\r\nchannel = "1.2.3"\r\n') == "1.2.3"
+          for t in ['channel="1.2.3"', 'channel  = "1.2.3"', 'channel = "stable"', 'channel = "1.2"',
+                    'channel = "1.2.3"\nchannel = "1.2.4"', '', ' channel = "1.2.3"']:
+              assert channel_of(t) is None, t
+          ok = '      - uses: dtolnay/rust-toolchain@abc # stable\n        with:\n          toolchain: "1.2.3"\n          targets: x\n      - run: y\n'
+          assert toolchain_steps(ok, "1.2.3") == []
+          assert toolchain_steps('      - uses: dtolnay/rust-toolchain@abc # nightly\n      - run: y\n', "1.2.3") == []
+          for t in ['      - uses: dtolnay/rust-toolchain@abc\n      - run: y\n',
+                    '      - uses: dtolnay/rust-toolchain@abc # stable\n      - run: y\n',
+                    '      - uses: dtolnay/rust-toolchain@abc # beta\n        with:\n          toolchain: "1.2.4"\n',
+                    '      - uses: dtolnay/rust-toolchain@abc\n        with:\n          targets: x\n      - run: toolchain: "1.2.3"\n']:
+              assert toolchain_steps(t, "1.2.3") == [1], t
+
           toml = open("rust-toolchain.toml", encoding="utf-8").read()
           docker = open("packaging/docker/Dockerfile", encoding="utf-8").read()
-          channel = re.findall(r'(?m)^channel\s*=\s*"([^"]*)"\s*$', toml)
-          tags = re.findall(r"(?m)^FROM\s.*\brust:([^@\s]+)-bookworm@sha256:[0-9a-f]{64}\s", docker)
+          want = channel_of(toml)
           bad = []
-          if len(channel) != 1 or not re.fullmatch(r"\d+\.\d+\.\d+", channel[0]):
-              bad.append(f"rust-toolchain.toml: channel must be one exact X.Y.Z version, found {channel}")
+          if not want:
+              bad.append('rust-toolchain.toml: one line `channel = "X.Y.Z"`, written exactly so (release.yml reads it that way)')
           else:
-              want = channel[0]
+              tags = re.findall(r"(?m)^FROM\s.*\brust:([^@\s]+)-bookworm@sha256:[0-9a-f]{64}\s", docker)
               if tags != [want]:
                   bad.append(f"Dockerfile: the rust build image must be rust:{want}-bookworm@sha256:<digest>, found {tags}")
-              # Each stable toolchain step installs the pinned version itself,
-              # so no job installs stable and then the file's version too.
+              # Each toolchain step but the fuzz jobs' nightly installs the pinned
+              # version itself, so no job installs stable and then the file's version.
               for wf in sorted(glob.glob(".github/workflows/*.y*ml")):
-                  lines = open(wf, encoding="utf-8").read().split("\n")
-                  for i, line in enumerate(lines):
-                      if re.search(r"uses: dtolnay/rust-toolchain@\S+ # stable\s*$", line):
-                          block = lines[i + 1:i + 4]
-                          if f'    toolchain: "{want}"' not in "\n".join(block) or "with:" not in "\n".join(block[:1]):
-                              bad.append(f"{wf}:{i + 1}: dtolnay/rust-toolchain needs `with: toolchain: \"{want}\"`")
+                  for n in toolchain_steps(open(wf, encoding="utf-8").read(), want):
+                      bad.append(f'{wf}:{n}: dtolnay/rust-toolchain needs `with: toolchain: "{want}"` (or `# nightly` on a fuzz job)')
           for b in bad:
               print(f"::error::{b}")
           if bad:
               sys.exit(1)
-          print(f"rust-toolchain.toml, the Dockerfile's image and every stable toolchain step name {channel[0]}")
+          print(f"rust-toolchain.toml, the Dockerfile's image and every toolchain step name {want}")
           EOF
       # main's history was rewritten on 2026-10-30 (docs/owner-decisions.md
       # §2.25). A head that still contains the old root or the old main tip

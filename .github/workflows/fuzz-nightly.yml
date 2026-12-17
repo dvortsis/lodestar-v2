@@ -19,7 +19,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: fuzz-nightly
+  # The schedule has its own group, so a manual run can't replace a pending
+  # scheduled one (only the scheduled run saves the corpus cache).
+  group: fuzz-nightly-${{ github.event_name == 'schedule' && 'schedule' || 'manual' }}
   cancel-in-progress: false
 
 jobs:
@@ -96,7 +98,8 @@ jobs:
           set -euo pipefail
           stage="$RUNNER_TEMP/corpus"
           mkdir -p "$stage"
-          for t in $(jq -r '.[]' <<<"$TARGETS"); do
+          mapfile -t targets < <(jq -r '.[]' <<<"$TARGETS")
+          for t in "${targets[@]}"; do
             [[ "$t" =~ ^[a-z0-9_]+$ ]] || { echo "::error::Unexpected fuzz target name."; exit 1; }
             if test -d "fuzz/corpus/$t"; then cp -R "fuzz/corpus/$t" "$stage/$t"; fi
           done
