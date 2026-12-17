@@ -28,15 +28,18 @@ The upgrade as G-rebuild-10M runs it, on a 4-core, 15 GiB container. A synthetic
 
 | Anon (MB) | 300k before | 300k after | 1M before | 1M after |
 |---|---|---|---|---|
-| Build phase peak | 365 | 571 | 546 | 774 |
-| Swap peak (finishing, swapping) | 886 | 597 | 2,303 | 631 |
+| Build phase peak | 365 | 562 | 546 | 794 |
+| … before the build replays any entry | | 128 | | 224 |
+| Swap peak (finishing, swapping) | 886 | 599 | 2,303 | 688 |
 | Swapping phase | 30 s | under 1 s | 88 s | under 1 s |
-| Entries the build replayed | 111,000 of 300,000 | 295,000 | 381,000 of 1,000,000 | 999,000 |
-| Idle after the swap | | 233 | 338 | 385 |
+| Entries the build replayed | 111,000 of 300,000 | about all | 381,000 of 1,000,000 | about all |
+| Idle after the swap | | 229 | 338 | 373 |
 
-- **The swap is no longer the peak:** at both scales it's below the build's own peak, inside the runner's target of the build peak plus at most 300 MB.
+"After" is this PR's head. An earlier head (the follow rule without its patience) gave the same picture: 571 and 597 MB at 300k, 774 and 631 MB at 1M.
+
+- **The swap is no longer the peak:** 37 MB above the build's peak at 300k and below it at 1M, inside the runner's target of the build peak plus at most 300 MB.
 - **The build peak rose,** because the build now replays what the swap used to. During the replays it sits on a plateau, not a slope: at 1M, 662 to 769 MB from 495,000 to 943,000 entries replayed. That's one commit window of deletes (about 145 MB) beside the build's writer and the old index's live indexer, which replays the same entries. At 300k the replays end before the plateau is reached.
-- **Before any replay, the build's anon rises about 0.25 KB a torrent indexed** (86 to 250 MB over the first 600,000 at 1M). The re-judge runs over the same span. Two scales can't say whether this is a slope that continues or a ceiling; it's reported to the runner, who decides whether it's this slice or a follow-up.
+- **Before any replay, the build's anon rises about 0.14 KB a torrent indexed** (128 MB at 300k, 224 MB at 1M, peaks before the first replay). The re-judge runs over the same span. Two scales can't say whether this is a slope that continues or a ceiling; it's reported to the runner, who decides whether it's this slice or a follow-up.
 
 ## Tests (`crates/search/src/rebuild.rs`)
 - `the_swaps_catch_up_commits_as_it_goes`: 1,000 entries; the most held uncommitted stays under `commit_docs` plus two batches.
