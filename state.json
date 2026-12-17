@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-17T15:38:38Z",
+  "updated_at": "2026-12-17T17:08:24Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-17T15:38:38Z",
+    "updated": "2026-12-17T17:08:24Z",
     "items": [
       {
         "slot": 1,
@@ -11948,24 +11948,24 @@
         "slice": "X-crfix-ci-tests",
         "role": "slice",
         "agent": "session_01MMjhnCAVHMbFPXZ749tRLn",
-        "doing": "review fixes, CI running",
+        "doing": "PR merged, clean-up",
         "since": "2026-12-17T12:43Z"
       },
       {
         "slot": 3,
-        "slice": "X-sec-S3-20",
+        "slice": "X-sec-S4-lists-api",
         "role": "slice",
-        "agent": "session_01MMjhnAshiEUrV3zRumU34u",
-        "doing": "PR open, CI running",
-        "since": "2026-12-17T14:02:00Z",
-        "session": "session_01MMjhnAshiEUrV3zRumU34u"
+        "agent": "session_01MMjhnAQjjM2GQVa8nS4D5a",
+        "doing": "step 0",
+        "since": "2026-12-17T17:08:24Z",
+        "session": "session_01MMjhnAQjjM2GQVa8nS4D5a"
       },
       {
         "slot": 4,
         "slice": "X-rebuild-swap-mem",
         "role": "slice",
         "agent": "session_01MMjhn96JC216mCCej89xUz",
-        "doing": "step 0",
+        "doing": "review fixes",
         "since": "2026-12-17T16:05:00Z"
       }
     ]
