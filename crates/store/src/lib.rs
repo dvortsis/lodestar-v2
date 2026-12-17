@@ -2731,12 +2731,17 @@ fn stored_name_raw(p: &Prepared) -> Option<(&[u8], u8)> {
     name_raw_ok(&p.name, raw, *enc).then_some((raw.as_slice(), *enc))
 }
 
+/// Encodings metainfo never picks for a name: a raw name held in one is
+/// never stored (as the results wire decoder refuses them).
+const NOT_NAME_ENCODINGS: [&str; 4] = ["UTF-16BE", "UTF-16LE", "x-user-defined", "replacement"];
+
 /// The rule a stored raw name meets: an encoding other than UTF-8 (a
-/// UTF-8 name keeps no raw bytes), bytes that decode under it with no
-/// replacement character to exactly `name`, and pass [`reads_alike`].
+/// UTF-8 name keeps no raw bytes) that metainfo picks for names, bytes
+/// that decode under it with no replacement character to exactly `name`,
+/// and pass [`reads_alike`].
 pub(crate) fn name_raw_ok(name: &str, raw: &[u8], enc: u8) -> bool {
     match TextEncoding::from_id(enc) {
-        Some(e) if e != TextEncoding::UTF8 => {
+        Some(e) if e != TextEncoding::UTF8 && !NOT_NAME_ENCODINGS.contains(&e.name()) => {
             e.decode_exact(raw).as_deref() == Some(name) && reads_alike(e, raw)
         }
         _ => false,
@@ -2744,13 +2749,13 @@ pub(crate) fn name_raw_ok(name: &str, raw: &[u8], enc: u8) -> bool {
 }
 
 /// True when `bytes` decode under `enc` with no replacement character and,
-/// for an `enc` other than UTF-8 and bytes beyond ASCII, either aren't
-/// valid UTF-8 or decode as UTF-8 to the same text.
+/// for an `enc` other than UTF-8, either aren't valid UTF-8 or decode as
+/// UTF-8 to the same text.
 pub(crate) fn reads_alike(enc: TextEncoding, bytes: &[u8]) -> bool {
     let Some(text) = enc.decode_exact(bytes) else {
         return false;
     };
-    if enc == TextEncoding::UTF8 || bytes.is_ascii() {
+    if enc == TextEncoding::UTF8 {
         return true;
     }
     match std::str::from_utf8(bytes) {
@@ -2760,8 +2765,7 @@ pub(crate) fn reads_alike(enc: TextEncoding, bytes: &[u8]) -> bool {
 }
 
 /// The archive copy a commit may write, whoever prepared it: one
-/// [`archive_forms`] accepts, whose name is the row's and whose paths are
-/// all in the row's file tree.
+/// [`raw_fits_row`] accepts.
 fn kept_raw<'p>(codec: &BlobCodec, p: &'p Prepared) -> Option<&'p [u8]> {
     let raw = p.raw.as_deref()?;
     let name_raw = p.name_raw.as_ref().map(|(raw, enc)| (raw.as_slice(), *enc));
@@ -2784,9 +2788,9 @@ fn kept_raw<'p>(codec: &BlobCodec, p: &'p Prepared) -> Option<&'p [u8]> {
 ///
 /// The copy must pass [`archive_safe`], and metainfo must derive from it
 /// ([`archive_info`]) exactly the row's name and the row's file paths, in
-/// order, decoded as the row decodes them. Raw name bytes must decode to
-/// `name` exactly, under an encoding other than UTF-8 (a UTF-8 name keeps
-/// no raw bytes).
+/// order, decoded as the row decodes them, with the copy's name and each
+/// path segment passing [`reads_alike`]. The row's raw name, when it has
+/// one, must meet [`name_raw_ok`].
 pub(crate) fn raw_fits_row(
     codec: &BlobCodec,
     raw: &[u8],
@@ -2863,6 +2867,21 @@ mod tests {
         assert!(!reads_alike(gbk, "Тест".as_bytes()), "case b");
         assert!(reads_alike(TextEncoding::UTF8, "Тест".as_bytes()));
         assert!(!reads_alike(TextEncoding::UTF8, b"a\xff"));
+        let jis = TextEncoding::for_label(b"iso-2022-jp").unwrap();
+        assert!(!reads_alike(jis, b"\x1b(IAB\x1b(B"), "case c");
+    }
+
+    #[test]
+    fn name_raw_ok_cases() {
+        let gbk = TextEncoding::for_label(b"gbk").unwrap();
+        assert!(name_raw_ok("中文", &[0xd6, 0xd0, 0xce, 0xc4], gbk.id()));
+        // Bytes that aren't UTF-8, so only the encoding decides.
+        let le = TextEncoding::for_label(b"utf-16le").unwrap();
+        let bytes = [0x41, 0x8c];
+        let text = le.decode_exact(&bytes).unwrap().into_owned();
+        assert!(reads_alike(le, &bytes));
+        assert!(!name_raw_ok(&text, &bytes, le.id()), "case a");
+        assert!(!name_raw_ok("AB", b"AB", TextEncoding::UTF8.id()), "case b");
     }
 
     /// X-import-rate-1m: bulk writes change only this connection's page

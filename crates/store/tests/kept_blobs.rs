@@ -871,3 +871,34 @@ fn open_clears_raw_names_a_commit_would_not_store() {
         assert!(row.name_raw.is_none(), "{id}");
     }
 }
+
+#[test]
+fn raw_name_rule_case_d() {
+    let mut store = Store::open_in_memory(archiving()).unwrap();
+    let jis = lodestar_metainfo::TextEncoding::for_label(b"iso-2022-jp").unwrap();
+    let first: &[u8] = b"\x1b(I1\xff";
+    let first_utf8 = jis.decode(first).into_owned();
+    let files = vec![
+        d(vec![
+            ("length", i(5)),
+            ("path", OwnedValue::List(vec![b(first)])),
+            ("path.utf-8", OwnedValue::List(vec![b(&first_utf8)])),
+        ]),
+        d(vec![
+            ("length", i(5)),
+            ("path", OwnedValue::List(vec![b(b"z\xff")])),
+        ]),
+    ];
+    let raw = to_vec(&d(vec![
+        ("files", OwnedValue::List(files)),
+        ("name", b(b"\x1b(IABCD\x1b(B")),
+        ("piece length", i(16_384)),
+        ("pieces", b([0; 20])),
+    ]));
+    let info = Info::parse(&raw).unwrap();
+    assert_eq!(info.name.encoding, jis, "the case under test");
+    let id = insert(&mut store, &raw);
+    let row = store.torrent(id).unwrap().expect("the row stays");
+    assert_eq!(row.name, info.name.decode());
+    assert!(row.name_raw.is_none());
+}

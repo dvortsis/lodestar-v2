@@ -210,7 +210,8 @@ pub struct Shape {
 /// parent's plus its own, and parents come first), so a hostile depth
 /// can't grow the stack. It keeps
 /// 9 bytes per directory and 4 per file, for at most `max_dirs` and
-/// `max_files` of them.
+/// `max_files` of them, and, for a UTF-8 tree, 4 bytes per name in one
+/// column at a time to check each name.
 pub fn shape(blob: &[u8], max_dirs: usize, max_files: usize) -> Result<Shape, CodecError> {
     let mut r = Reader { buf: blob, pos: 0 };
     let version = r.u8()?;

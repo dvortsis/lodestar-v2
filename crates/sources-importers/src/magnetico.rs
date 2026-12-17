@@ -365,7 +365,7 @@ pub struct FileEntry {
 pub struct TorrentRecord {
     pub hash: [u8; 20],
     /// The original bytes. `Store::prepare` keeps them in `name_raw` only
-    /// when they decode exactly to the name.
+    /// when they meet the store's raw-name rule (`name_raw_ok`).
     pub name: Vec<u8>,
     pub size: u64,
     pub source_at: Option<i64>,
