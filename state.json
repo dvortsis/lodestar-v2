@@ -11932,14 +11932,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-17T02:46:00Z",
+    "updated": "2026-12-17T03:00:00Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-sec-S1-25",
         "role": "build",
         "agent": "claude",
-        "doing": "waiting on owner approval to push",
+        "doing": "PR open; CI and review",
         "since": "2026-12-14T10:10:21Z",
         "session": "session_01MMjhnAzs4qAbhCZKM7FRx9"
       },
