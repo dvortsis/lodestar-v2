@@ -5,10 +5,11 @@
 //! collection at most once. Deleting a collection or a torrent removes its
 //! entries.
 
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, named_params, params};
 
+use crate::saved::SHOWN;
 use crate::user_data::{check_name, check_note, sql_limit};
-use crate::{Error, Result, Store};
+use crate::{Error, Result, Store, flags};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Collection {
@@ -29,6 +30,37 @@ pub struct CollectionItem {
 
 const COLUMNS: &str = "c.id, c.name, c.note, c.created_at, c.updated_at,
     (SELECT count(*) FROM collection_items i WHERE i.collection_id = c.id)";
+
+/// [`COLUMNS`] with `items` counting the entries [`SHOWN`] keeps
+/// (`:hidden`, `:type` as [`Store::unread_shown`] takes them).
+fn shown_columns() -> String {
+    format!(
+        "c.id, c.name, c.note, c.created_at, c.updated_at,
+         (SELECT count(*) FROM collection_items i JOIN torrents t ON t.id = i.torrent_id
+          WHERE i.collection_id = c.id AND {SHOWN})"
+    )
+}
+
+/// `:hidden` for [`SHOWN`]: filter-hidden torrents count unless asked for.
+fn hidden_mask(hidden_ok: bool) -> i64 {
+    if hidden_ok { 0 } else { flags::HIDDEN }
+}
+
+fn count(tx: &Transaction<'_>, sql: &str, id: Option<i64>) -> Result<u64> {
+    let mut stmt = tx.prepare_cached(sql)?;
+    Ok(match id {
+        Some(id) => stmt.query_row([id], |r| crate::get_u64(r, 0))?,
+        None => stmt.query_row([], |r| crate::get_u64(r, 0))?,
+    })
+}
+
+fn item(r: &rusqlite::Row<'_>) -> rusqlite::Result<CollectionItem> {
+    Ok(CollectionItem {
+        torrent_id: r.get(0)?,
+        position: r.get(1)?,
+        added_at: r.get(2)?,
+    })
+}
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Collection> {
     Ok(Collection {
@@ -65,13 +97,28 @@ fn touch(tx: &Transaction<'_>, id: i64, now: i64) -> Result<()> {
 }
 
 impl Store {
+    /// Collections kept at most.
+    pub const MAX_COLLECTIONS: u64 = 1_000;
+    /// Entries in one collection at most.
+    pub const MAX_COLLECTION_ENTRIES: u64 = 10_000;
+    /// Entries across every collection at most.
+    pub const MAX_ALL_COLLECTION_ENTRIES: u64 = 100_000;
+
+    /// Makes a collection; [`Error::Full`] (`"collections"`) when
+    /// [`Store::MAX_COLLECTIONS`] already exist.
     pub fn create_collection(&mut self, name: &str, note: Option<&str>, now: i64) -> Result<i64> {
         check(name, note)?;
-        self.conn.execute(
+        let tx = crate::begin_write(&mut self.conn)?;
+        if count(&tx, "SELECT count(*) FROM collections", None)? >= Self::MAX_COLLECTIONS {
+            return Err(Error::Full("collections"));
+        }
+        tx.execute(
             "INSERT INTO collections (name, note, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
             params![name, note, now],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(id)
     }
 
     /// Renames a collection and sets its note; `false` if it doesn't exist.
@@ -133,6 +180,83 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Every collection, most recently changed first, with `items`
+    /// counting only the entries that may be shown: never a torrent the
+    /// store doesn't serve, a filter-hidden one unless `hidden_ok`, or one
+    /// classified as `hidden_type` (Adult's code while it's hidden). One
+    /// query, whatever the collections hold.
+    pub fn collections_shown(
+        &self,
+        hidden_ok: bool,
+        hidden_type: Option<u8>,
+    ) -> Result<Vec<Collection>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {} FROM collections c ORDER BY c.updated_at DESC, c.id DESC",
+            shown_columns()
+        ))?;
+        let rows = stmt.query_map(
+            named_params! { ":hidden": hidden_mask(hidden_ok), ":type": hidden_type },
+            row,
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// One collection as [`Store::collections_shown`] counts it.
+    pub fn collection_shown(
+        &self,
+        id: i64,
+        hidden_ok: bool,
+        hidden_type: Option<u8>,
+    ) -> Result<Option<Collection>> {
+        Ok(self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT {} FROM collections c WHERE c.id = :id",
+                shown_columns()
+            ))?
+            .query_row(
+                named_params! {
+                    ":id": id,
+                    ":hidden": hidden_mask(hidden_ok),
+                    ":type": hidden_type,
+                },
+                row,
+            )
+            .optional()?)
+    }
+
+    /// Up to `limit` of a collection's shown entries (as
+    /// [`Store::collections_shown`] decides) in order, after the first
+    /// `skip` of them. Paging by place among the shown entries, not by
+    /// stored position, keeps a page from telling how many were left out;
+    /// [`Store::MAX_COLLECTION_ENTRIES`] bounds what `skip` passes over.
+    pub fn collection_shown_items(
+        &self,
+        id: i64,
+        skip: usize,
+        limit: usize,
+        hidden_ok: bool,
+        hidden_type: Option<u8>,
+    ) -> Result<Vec<CollectionItem>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT i.torrent_id, i.position, i.added_at
+             FROM collection_items i JOIN torrents t ON t.id = i.torrent_id
+             WHERE i.collection_id = :id AND {SHOWN}
+             ORDER BY i.position LIMIT :limit OFFSET :skip"
+        ))?;
+        let rows = stmt.query_map(
+            named_params! {
+                ":id": id,
+                ":hidden": hidden_mask(hidden_ok),
+                ":type": hidden_type,
+                ":limit": sql_limit(limit),
+                ":skip": sql_limit(skip),
+            },
+            item,
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The ids of the collections a torrent is in, in id order (the
     /// drawer's "In collections").
     pub fn collections_of(&self, torrent_id: i64) -> Result<Vec<i64>> {
@@ -158,21 +282,18 @@ impl Store {
         )?;
         let rows = stmt.query_map(
             params![id, after.unwrap_or(i64::MIN), sql_limit(limit)],
-            |r| {
-                Ok(CollectionItem {
-                    torrent_id: r.get(0)?,
-                    position: r.get(1)?,
-                    added_at: r.get(2)?,
-                })
-            },
+            item,
         )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Appends torrents to a collection in the order given; ones already
     /// in it stay where they are. All or nothing: an unknown collection or
-    /// torrent is [`Error::NotFound`] and adds none. Returns how many were
-    /// added.
+    /// torrent is [`Error::NotFound`], and passing
+    /// [`Store::MAX_COLLECTION_ENTRIES`] (`"collection entries"`) or
+    /// [`Store::MAX_ALL_COLLECTION_ENTRIES`] (`"entries in all
+    /// collections"`) is [`Error::Full`]; either adds none. Returns how
+    /// many were added.
     pub fn add_to_collection(&mut self, id: i64, torrent_ids: &[i64], now: i64) -> Result<usize> {
         let tx = crate::begin_write(&mut self.conn)?;
         exists(&tx, id)?;
@@ -201,6 +322,14 @@ impl Store {
             }
         }
         if added > 0 {
+            let here = "SELECT count(*) FROM collection_items WHERE collection_id = ?1";
+            if count(&tx, here, Some(id))? > Self::MAX_COLLECTION_ENTRIES {
+                return Err(Error::Full("collection entries"));
+            }
+            let all = "SELECT count(*) FROM collection_items";
+            if count(&tx, all, None)? > Self::MAX_ALL_COLLECTION_ENTRIES {
+                return Err(Error::Full("entries in all collections"));
+            }
             touch(&tx, id, now)?;
         }
         tx.commit()?;
@@ -374,5 +503,284 @@ mod tests {
         assert_eq!(entries, 0);
         s.delete_collection(b).unwrap();
         assert!(s.create_collection("C", None, 2).unwrap() > b);
+    }
+
+    /// Adds `n` torrents (ids after the highest) in one statement.
+    fn more_torrents(s: &Store, n: i64) {
+        s.conn
+            .execute(
+                "WITH RECURSIVE k(i) AS (
+                     SELECT coalesce(max(id), 0) + 1 FROM torrents
+                     UNION ALL SELECT i + 1 FROM k
+                     WHERE i < (SELECT coalesce(max(id), 0) FROM torrents) + ?1)
+                 INSERT INTO torrents (id, info_hash, name, size, piece_len, piece_count,
+                     file_count, info_size, flags, discovered_at, metadata_at, last_seen_at)
+                 SELECT i, randomblob(20), 'x', 0, 0, 0, 0, 0, 0, 0, 0, 0 FROM k",
+                [n],
+            )
+            .unwrap();
+    }
+
+    /// Fills collection `id` with torrents `1..=n` directly.
+    fn fill(s: &Store, id: i64, n: i64) {
+        s.conn
+            .execute(
+                "INSERT INTO collection_items (collection_id, torrent_id, position, added_at)
+                 SELECT ?1, id, id, 0 FROM torrents WHERE id <= ?2",
+                [id, n],
+            )
+            .unwrap();
+    }
+
+    fn entries(s: &Store, id: Option<i64>) -> u64 {
+        let sql = match id {
+            Some(_) => "SELECT count(*) FROM collection_items WHERE collection_id = ?1",
+            None => "SELECT count(*) FROM collection_items WHERE ?1 IS NULL",
+        };
+        s.conn
+            .query_row(sql, [id], |r| crate::get_u64(r, 0))
+            .unwrap()
+    }
+
+    #[test]
+    fn collections_stop_at_the_cap() {
+        let mut s = test_store(0);
+        s.conn
+            .execute(
+                "WITH RECURSIVE k(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM k WHERE i < ?1)
+                 INSERT INTO collections (name, created_at, updated_at) SELECT 'c', 0, 0 FROM k",
+                [Store::MAX_COLLECTIONS as i64 - 1],
+            )
+            .unwrap();
+        s.create_collection("last", None, 1).unwrap();
+        assert!(matches!(
+            s.create_collection("one more", None, 2),
+            Err(Error::Full("collections"))
+        ));
+        assert_eq!(
+            s.collections().unwrap().len() as u64,
+            Store::MAX_COLLECTIONS
+        );
+        let first = s.collections().unwrap().last().unwrap().id;
+        assert!(s.delete_collection(first).unwrap());
+        s.create_collection("room again", None, 3).unwrap();
+    }
+
+    #[test]
+    fn a_collection_stops_at_its_cap_and_a_crossing_add_adds_nothing() {
+        let cap = Store::MAX_COLLECTION_ENTRIES as i64;
+        let mut s = test_store(0);
+        more_torrents(&s, cap + 5);
+        let id = s.create_collection("big", None, 0).unwrap();
+        fill(&s, id, cap - 1);
+        // Two new would make cap + 1: refused whole.
+        assert!(matches!(
+            s.add_to_collection(id, &[cap, cap + 1], 5),
+            Err(Error::Full("collection entries"))
+        ));
+        assert_eq!(entries(&s, Some(id)), Store::MAX_COLLECTION_ENTRIES - 1);
+        assert_eq!(s.collection(id).unwrap().unwrap().updated_at, 0);
+        // One already there and one new: exactly the cap.
+        assert_eq!(s.add_to_collection(id, &[1, cap], 6).unwrap(), 1);
+        assert_eq!(entries(&s, Some(id)), Store::MAX_COLLECTION_ENTRIES);
+        // Full: only ones already in it go through, adding none.
+        assert_eq!(s.add_to_collection(id, &[2, 3], 7).unwrap(), 0);
+        assert!(matches!(
+            s.add_to_collection(id, &[cap + 1], 8),
+            Err(Error::Full("collection entries"))
+        ));
+        assert_eq!(entries(&s, Some(id)), Store::MAX_COLLECTION_ENTRIES);
+        // Removing one makes room for one.
+        assert_eq!(s.remove_from_collection(id, &[1], 9).unwrap(), 1);
+        assert_eq!(s.add_to_collection(id, &[cap + 1], 10).unwrap(), 1);
+    }
+
+    #[test]
+    fn all_collections_together_stop_at_their_cap() {
+        let per = Store::MAX_COLLECTION_ENTRIES as i64;
+        let all = Store::MAX_ALL_COLLECTION_ENTRIES as i64;
+        let mut s = test_store(0);
+        more_torrents(&s, per);
+        // Full collections up to one short of the total.
+        let mut left = all - 1;
+        while left > 0 {
+            let id = s.create_collection("c", None, 0).unwrap();
+            fill(&s, id, left.min(per));
+            left -= left.min(per);
+        }
+        assert_eq!(entries(&s, None), Store::MAX_ALL_COLLECTION_ENTRIES - 1);
+        let id = s.create_collection("new", None, 0).unwrap();
+        assert!(matches!(
+            s.add_to_collection(id, &[1, 2], 1),
+            Err(Error::Full("entries in all collections"))
+        ));
+        assert_eq!(entries(&s, Some(id)), 0, "all or nothing");
+        assert_eq!(s.add_to_collection(id, &[1], 2).unwrap(), 1);
+        assert_eq!(entries(&s, None), Store::MAX_ALL_COLLECTION_ENTRIES);
+        assert!(matches!(
+            s.add_to_collection(id, &[2], 3),
+            Err(Error::Full("entries in all collections"))
+        ));
+        assert_eq!(entries(&s, None), Store::MAX_ALL_COLLECTION_ENTRIES);
+    }
+
+    /// The SQL rule against the per-row one the API applies
+    /// (`discover::withheld` on `Store::torrent` and `Store::enrichment`),
+    /// over every mix of the bits it reads.
+    #[test]
+    fn shown_entries_match_the_per_row_rule() {
+        let adult = lodestar_classify::ContentType::Adult.code();
+        let mut s = test_store(0);
+        // id - 1's bits: hidden, unserved, Adult type, parsed row, other
+        // flags (private, demoted).
+        more_torrents(&s, 64);
+        for id in 1..=64i64 {
+            let b = id - 1;
+            let mut f = 0;
+            if b & 1 != 0 {
+                f |= flags::HIDDEN;
+            }
+            if b & 2 != 0 {
+                f |= flags::UNSERVED;
+            }
+            if b & 16 != 0 {
+                f |= flags::PRIVATE | flags::DEMOTED;
+            }
+            let ty: Option<u8> = match (b & 4 != 0, b & 32 != 0) {
+                (true, _) => Some(adult),
+                (false, true) => None,
+                (false, false) => Some(0),
+            };
+            s.conn
+                .execute(
+                    "UPDATE torrents SET flags = ?2, content_type = ?3 WHERE id = ?1",
+                    rusqlite::params![id, f, ty],
+                )
+                .unwrap();
+            if b & 8 != 0 {
+                s.conn
+                    .execute(
+                        "INSERT INTO torrent_parsed (torrent_id, parser_ver, data) VALUES (?1, 1, x'')",
+                        [id],
+                    )
+                    .unwrap();
+            }
+        }
+        let id = s.create_collection("all", None, 0).unwrap();
+        // Out of id order, so paging follows positions.
+        let order: Vec<i64> = (1..=64).rev().collect();
+        s.add_to_collection(id, &order, 0).unwrap();
+        for hidden_ok in [false, true] {
+            for adult_shown in [false, true] {
+                let ty = (!adult_shown).then_some(adult);
+                let want: Vec<i64> = order
+                    .iter()
+                    .copied()
+                    .filter(|&t| {
+                        let Some(row) = s.torrent(t).unwrap() else {
+                            return false;
+                        };
+                        let e = s.enrichment(t).unwrap();
+                        let is_adult = e.is_some_and(|e| e.content_type == adult);
+                        !((!adult_shown && is_adult)
+                            || (!hidden_ok && row.flags & flags::HIDDEN != 0))
+                    })
+                    .collect();
+                assert!(!want.is_empty() && want.len() < order.len());
+                let c = s.collection_shown(id, hidden_ok, ty).unwrap().unwrap();
+                assert_eq!(c.items, want.len() as u64, "{hidden_ok} {adult_shown}");
+                let listed = s.collections_shown(hidden_ok, ty).unwrap();
+                assert_eq!(listed[0].items, want.len() as u64);
+                let mut got = Vec::new();
+                while let page = s
+                    .collection_shown_items(id, got.len(), 5, hidden_ok, ty)
+                    .unwrap()
+                    && !page.is_empty()
+                {
+                    got.extend(page.iter().map(|i| i.torrent_id));
+                }
+                assert_eq!(got, want, "{hidden_ok} {adult_shown}");
+            }
+        }
+        assert!(s.collection_shown(id + 1, false, None).unwrap().is_none());
+    }
+
+    /// The timings in `docs/decisions/2026-12-17-X-crfix-api-keys.md`:
+    /// `cargo test --release -p lodestar-store --lib collections_timings --
+    /// --ignored --nocapture`. 200,000 torrents, a tenth filter-hidden, a
+    /// seventh classified Adult (half of them with a parsed row). The old
+    /// count read each entry's row and enrichment; the new one is
+    /// [`Store::collection_shown`]. Prints; asserts only that they agree.
+    #[test]
+    #[ignore = "a timing, not a check; run by hand in release"]
+    fn collections_timings() {
+        use std::time::Instant;
+        let adult = lodestar_classify::ContentType::Adult.code();
+        let n = 200_000i64;
+        let setup = |s: &Store| {
+            more_torrents(s, n);
+            s.conn
+                .execute_batch(&format!(
+                    "UPDATE torrents SET flags = {} WHERE id % 10 = 0;
+                     UPDATE torrents SET content_type = {adult} WHERE id % 7 = 0;
+                     INSERT INTO torrent_parsed (torrent_id, parser_ver, data)
+                         SELECT id, 1, x'' FROM torrents WHERE id % 2 = 0;",
+                    flags::HIDDEN
+                ))
+                .unwrap();
+        };
+        let ty = Some(adult);
+        let mut s = test_store(0);
+        setup(&s);
+        for size in [1_000i64, 10_000] {
+            let id = s.create_collection("big", None, 0).unwrap();
+            let ids: Vec<i64> = (1..=size).map(|i| (i * 3) % n + 1).collect();
+            s.add_to_collection(id, &ids, 0).unwrap();
+            let t = Instant::now();
+            let mut old = 0u64;
+            let mut after = None;
+            loop {
+                let page = s.collection_items(id, after, 200).unwrap();
+                for it in &page {
+                    let row = s.torrent(it.torrent_id).unwrap();
+                    let e = s.enrichment(it.torrent_id).unwrap();
+                    if row.is_some_and(|r| r.flags & flags::HIDDEN == 0)
+                        && !e.is_some_and(|e| e.content_type == adult)
+                    {
+                        old += 1;
+                    }
+                }
+                if page.len() < 200 {
+                    break;
+                }
+                after = page.last().map(|i| i.position);
+            }
+            let walk = t.elapsed();
+            let t = Instant::now();
+            let shown = s.collection_shown(id, false, ty).unwrap().unwrap().items;
+            let count = t.elapsed();
+            let t = Instant::now();
+            let skip = usize::try_from(shown).unwrap() - 50;
+            let last = s.collection_shown_items(id, skip, 50, false, ty).unwrap();
+            let page = t.elapsed();
+            assert_eq!((old, last.len()), (shown, 50));
+            println!(
+                "{size} entries: per-entry walk {walk:?}; count {count:?} ({shown} shown); \
+                 last page of 50 {page:?}"
+            );
+            assert!(s.delete_collection(id).unwrap());
+        }
+        // `GET /collections` at the caps' worst shape for it: 1,000
+        // collections of 100 entries (100,000 in all).
+        let mut s = test_store(0);
+        setup(&s);
+        for k in 0..1_000i64 {
+            let id = s.create_collection("c", None, k).unwrap();
+            let ids: Vec<i64> = (1..=100).map(|i| (i * 7 + k * 101) % n + 1).collect();
+            s.add_to_collection(id, &ids, 0).unwrap();
+        }
+        let t = Instant::now();
+        let all = s.collections_shown(false, ty).unwrap();
+        println!("list of {} collections: {:?}", all.len(), t.elapsed());
     }
 }

@@ -1,0 +1,2 @@
+409
+{"error":{"code":"collection_full","field":"hashes","message":"A collection holds at most 10,000 torrents, and all collections 100,000 together; remove some first."}}

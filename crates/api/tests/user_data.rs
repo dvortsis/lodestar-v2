@@ -738,6 +738,108 @@ async fn collection_errors() {
     );
 }
 
+/// APIFEAT-05: the store keeps at most 1,000 collections; one more is
+/// `409 too_many_collections` and makes nothing.
+#[tokio::test]
+async fn collections_stop_at_the_cap() {
+    let (f, c) = ready().await;
+    let c = Some(c.as_str());
+    {
+        let mut store = Store::open(&f.db, StoreConfig::default()).unwrap();
+        for i in 1..Store::MAX_COLLECTIONS {
+            store.create_collection(&format!("c{i}"), None, 0).unwrap();
+        }
+    }
+    let create = |name: &str| {
+        send(
+            "POST",
+            "/api/v1/collections",
+            c,
+            Some(json!({ "name": name })),
+        )
+    };
+    let (st, last) = json_of(&f.app, create("last")).await;
+    assert_eq!(st, StatusCode::CREATED);
+    let b = golden(&f, "collections_too_many", create("one more")).await;
+    assert_eq!(code(&b), "too_many_collections");
+    let all = json_of(&f.app, get("/api/v1/collections", c)).await.1;
+    assert_eq!(all.as_array().unwrap().len() as u64, Store::MAX_COLLECTIONS);
+    // Deleting one makes room again.
+    let base = format!("/api/v1/collections/{}", last["id"]);
+    assert_eq!(json_of(&f.app, delete(&base, c)).await.0, StatusCode::OK);
+    assert_eq!(
+        json_of(&f.app, create("again")).await.0,
+        StatusCode::CREATED
+    );
+}
+
+/// APIFEAT-05: a collection holds at most 10,000 torrents. An add that
+/// would cross that is `409 collection_full` on `hashes` and adds none.
+#[tokio::test]
+async fn a_full_collection_refuses_an_add_whole() {
+    let (f, c) = ready().await;
+    let c = Some(c.as_str());
+    let created = send(
+        "POST",
+        "/api/v1/collections",
+        c,
+        Some(json!({ "name": "Big" })),
+    );
+    let id = json_of(&f.app, created).await.1["id"].as_i64().unwrap();
+    {
+        // Fill it to one short of the cap with torrents of its own.
+        let mut store = Store::open(&f.db, StoreConfig::default()).unwrap();
+        let n = Store::MAX_COLLECTION_ENTRIES as usize - 1;
+        let raws: Vec<Vec<u8>> = (0..n)
+            .map(|i| metainfo(&format!("filler {i}"), &[(String::new(), 1)]))
+            .collect();
+        let infos: Vec<Info> = raws.iter().map(|r| Info::parse(r).unwrap()).collect();
+        let batch: Vec<NewTorrent<'_>> = infos
+            .iter()
+            .map(|info| NewTorrent {
+                info,
+                raw_info: None,
+                discovered_at: 1_700_000_000,
+                metadata_at: 1_700_000_001,
+                extra_flags: 0,
+                source: SourceId::new(0).unwrap(),
+            })
+            .collect();
+        let ids: Vec<i64> = store
+            .insert(&batch)
+            .unwrap()
+            .into_iter()
+            .map(|i| i.id())
+            .collect();
+        assert_eq!(store.add_to_collection(id, &ids, 0).unwrap(), n);
+    }
+    let items = format!("/api/v1/collections/{id}/items");
+    let base = format!("/api/v1/collections/{id}");
+    // Two new would make 10,001: refused whole.
+    let b = golden(
+        &f,
+        "collections_full",
+        send("POST", &items, c, Some(hashes_of(&f, &[0, 1]))),
+    )
+    .await;
+    assert_eq!(
+        (code(&b), b["error"]["field"].clone()),
+        ("collection_full", json!("hashes"))
+    );
+    assert_eq!(
+        json_of(&f.app, get(&base, c)).await.1["items"],
+        Store::MAX_COLLECTION_ENTRIES - 1
+    );
+    // One fits, exactly at the cap; then nothing more does.
+    let (st, b) = json_of(&f.app, send("POST", &items, c, Some(hashes_of(&f, &[0])))).await;
+    assert_eq!(
+        (st, b["items"].clone()),
+        (StatusCode::OK, json!(Store::MAX_COLLECTION_ENTRIES))
+    );
+    let (st, b) = json_of(&f.app, send("POST", &items, c, Some(hashes_of(&f, &[1])))).await;
+    assert_eq!((st, code(&b)), (StatusCode::CONFLICT, "collection_full"));
+}
+
 // ---- saved searches --------------------------------------------------------
 
 #[tokio::test]

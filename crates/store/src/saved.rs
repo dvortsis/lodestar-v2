@@ -451,7 +451,7 @@ impl Store {
 /// reads it), so this is exactly the API's per-row `withheld` rule. A
 /// torrent the store doesn't serve ([`flags::UNSERVED`], whose value the
 /// literal is; a test keeps them equal) is never shown.
-const SHOWN: &str = "(t.flags & :hidden) = 0 AND (t.flags & 32768) = 0
+pub(crate) const SHOWN: &str = "(t.flags & :hidden) = 0 AND (t.flags & 32768) = 0
     AND NOT (:type IS NOT NULL AND coalesce(t.content_type, 0) = :type
              AND EXISTS (SELECT 1 FROM torrent_parsed p WHERE p.torrent_id = t.id))";
 

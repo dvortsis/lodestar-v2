@@ -63,12 +63,12 @@ import smoke  # noqa: E402
 from pilot import Stop, now  # noqa: E402
 
 # Seconds each step may take (README "Time limits"). --until caps them all
-# by what's left of the whole run's 17 h.
+# by what's left of the whole run's 9 h.
 LIMITS = {
-    "run": 9 * 3600 + 1800 + 25200,  # 16.5 h: 17 h less 30 min (runner, after the first run)
+    "run": 8 * 3600 + 1800,  # 8.5 h: 9 h less 30 min (runner, after r2)
     "cli": 2700,
     "write_old": 4 * 3600,
-    "drain_old": 10 * 3600,  # v0.5.1's indexer is far slower than main's at 10M (runner)
+    "drain_old": 2 * 3600,  # r2: v0.5.1's drain reached its end at about 1,800 s (runner)
     "backup": 1800,
     "copy": 1800,
     "migrate": 3600,  # launch to /healthz on the first start: the store migration
@@ -99,6 +99,9 @@ DISK_EVERY = 1.0
 DU_EVERY = 15.0
 PROGRESS_EVERY = 300.0  # a drain's stored, searchable and lag, into run.json
 PROGRESS_TIMEOUT = 10  # seconds for one progress request: a hung server can't stretch a limit
+CHECK_EVERY = 30.0  # seconds between reads of the store's live count, once the lag is 0
+RECHECK_AFTER = 5.0  # ...or this soon after the last, when searchable has moved since it
+PLATEAU_S = 900.0  # lag 0 and searchable unchanged this long, short of the live count: a stop
 OLD_VERSION = "v5-t1"
 ROLE = "bitmagnet_reader"
 
@@ -318,6 +321,16 @@ def op_parts(data):
     return out
 
 
+def op_store_counts(db):
+    """The store's live counts, read-only: torrents, and the two places a
+    torrent held back by a filter goes (quarantine and tombstones)."""
+    c = pilot.ro(db)
+    out = {t: c.execute("SELECT count(*) FROM %s" % t).fetchone()[0]
+           for t in ("torrents", "quarantine", "tombstones")}
+    c.close()
+    return out
+
+
 def op_count(db):
     c = pilot.ro(db)
     n = c.execute("SELECT count(*) FROM torrents").fetchone()[0]
@@ -325,7 +338,8 @@ def op_count(db):
     return n
 
 
-OPS = dict(pilot10m.OPS, copytree=op_copytree, parts=op_parts, count=op_count)
+OPS = dict(pilot10m.OPS, copytree=op_copytree, parts=op_parts, count=op_count,
+           store_counts=op_store_counts)
 
 
 class Pilot(pilot10m.Pilot10):
@@ -462,14 +476,112 @@ class Progress(Every):
         self.series.append(row)
 
 
-def drain_progress(ls, limit, sampler, series, failed=None, every=PROGRESS_EVERY):
-    """pilot.drain, with its progress sampled into `series` meanwhile, and
-    once more at the end (a stop included). `failed`, a dict in the
-    report, gets the count of samples that couldn't be taken."""
+def drain_reconciled(ls, limit, counts, check_every=CHECK_EVERY, plateau_s=PLATEAU_S,
+                     clock=now, sleep=time.sleep, seen=None, recheck_after=RECHECK_AFTER):
+    """Launch → the index holds every torrent the store holds now: lag 0
+    and searchable equal to the store's live count (`counts()`, read-only
+    as the pilot user, at most every `check_every` s).
+
+    Not stats' `stored_torrents`: that's the count at the server's start
+    plus what its writer stored since, and torrents deleted after the start
+    (the enrichment pass refiling one that a filter then holds back, into
+    quarantine or tombstones) never come off it, while the index drops
+    them (r2, README "Run 2"). Returns (seconds from launch, the last
+    stats, the last live counts); `seen`, a dict, holds the last of each
+    meanwhile, so a stop's report has them too.
+
+    A plateau is a stop, a finding: lag 0 for `plateau_s` with neither
+    searchable nor the live count moving, and the two still apart. The
+    live count is in the key because v0.5.1's lag ignores `reindex_log`:
+    the store can still be deleting (and the index replaying) at lag 0."""
+    lim = pilot.capped(limit)
+    seen = {} if seen is None else seen
+    t0, last_check, live, checked_at = ls.launched, None, None, None
+    flat = None  # ((searchable, live count), since) while the lag is 0
+    while True:
+        t_stats = clock()
+        st = ls.get("/api/v1/stats")
+        seen["stats"] = st
+        searchable, lag = st["searchable_torrents"], st["index_lag_s"]
+        if lag == 0:
+            since = None if last_check is None else clock() - last_check
+            if since is None or since >= check_every or \
+                    (searchable != checked_at and since >= recheck_after):
+                last_check, checked_at = clock(), searchable
+                live = counts()
+                seen["live"] = live
+                if searchable == live["torrents"]:
+                    # The stats read that matched, not the count's own time.
+                    return t_stats - t0, st, live
+            key = (searchable, live["torrents"])
+            if flat is None or flat[0] != key:
+                flat = (key, clock())
+            elif clock() - flat[1] >= plateau_s:
+                raise Stop("STOP: the index stayed at %s with lag 0 for %d s while the store held "
+                           "%s (a finding)" % (searchable, plateau_s, live["torrents"]))
+        else:
+            flat = None
+        if clock() - t0 > lim:
+            raise Stop("STOP: the index didn't reach the store's live count within %d s" % lim)
+        sleep(0.25)
+
+
+def unindexed(stats, start, end):
+    """How stats' stored count differs from the index, and why: torrents
+    deleted since the start (stats keeps counting them), against what
+    filters held back meanwhile. `start` is the live counts before the
+    server started (None when unknown), `end` the drain's last."""
+    stored = stats.get("stored_torrents")  # main's is null until its count is read
+    out = {"stats_stored": stored, "searchable": stats["searchable_torrents"],
+           "live_end": end["torrents"],
+           "unindexed": None if stored is None or stats["searchable_torrents"] is None
+           else stored - stats["searchable_torrents"],
+           "quarantine_end": end["quarantine"], "tombstones_end": end["tombstones"]}
+    if start is not None:
+        deleted = start["torrents"] - end["torrents"]
+        held = (end["quarantine"] - start["quarantine"]) + (end["tombstones"] - start["tombstones"])
+        out |= {"live_start": start["torrents"], "deleted_since_start": deleted,
+                "quarantine_added": end["quarantine"] - start["quarantine"],
+                "tombstones_added": end["tombstones"] - start["tombstones"],
+                # Every deleted torrent was held back (a hybrid's two hashes
+                # can make held exceed deleted), and stats counted from the
+                # same start.
+                "reconciled": stored == start["torrents"] and held >= deleted
+                and out["unindexed"] == deleted}
+    return out
+
+
+def check_reconciled(u):
+    """The old side's gap must reconcile; a gap that doesn't is a stop, a
+    v0.5.1 finding (runner, r3)."""
+    if not u.get("reconciled"):
+        raise Stop("STOP: v0.5.1's counts don't reconcile (a finding; old_unindexed)")
+
+
+def drain_with_counts(ls, limit, db, start, series, failed, holder):
+    """The reconciled drain of `ls` with its progress, and its gap's
+    figures in `holder` (a dict in the report) whether it ends or stops."""
+    seen = {}
+    try:
+        return drain_progress(
+            ls, lambda: drain_reconciled(ls, limit, lambda: ls.as_user("store_counts", db),
+                                         plateau_s=PLATEAU_S, seen=seen),
+            series, failed)
+    finally:
+        if "stats" in seen and "live" in seen:
+            holder.update(unindexed(seen["stats"], start, seen["live"]))
+        elif start is not None:
+            holder["live_start"] = start["torrents"]
+
+
+def drain_progress(ls, run_drain, series, failed=None, every=PROGRESS_EVERY):
+    """`run_drain()`, with the drain's progress sampled into `series`
+    meanwhile, and once more at the end (a stop included). `failed`, a dict
+    in the report, gets the count of samples that couldn't be taken."""
     p = Progress(ls, series, ls.launched, every)
     p.start()
     try:
-        return pilot.drain(ls, limit, sampler)
+        return run_drain()
     finally:
         p.stop()
         try:
@@ -953,14 +1065,19 @@ def main(argv=None):
                            per_s=round(counts["read"] / dt, 1) if dt else None)
     pilot.check_deadline("drain")
     floor(work, "drain")
+    old_db = os.path.join(old, "lodestar.db")
+    before = lo.as_user("store_counts", old_db)  # the server is stopped
     st = lo.start()
     lo.login()
     sampler = pilot10m.SplitSampler(lo)
     lim = pilot.LIMITS["drain_old"]
     R["old_drain_progress"] = []  # in the report from now on, a stop's too
     R["old_drain_progress_errors"] = {}
-    searchable, stats, _ = drain_progress(lo, lim, sampler, R["old_drain_progress"],
-                                          R["old_drain_progress_errors"])
+    R["old_unindexed"] = {}
+    searchable, stats, live = drain_with_counts(
+        lo, lim, old_db, before, R["old_drain_progress"], R["old_drain_progress_errors"],
+        R["old_unindexed"])
+    check_reconciled(R["old_unindexed"])
     R["old_drain"] = {"server_start_s": round(st, 3), "searchable_s": round(searchable, 3),
                       "stored": stats["stored_torrents"], "searchable": stats["searchable_torrents"],
                       "rss": sampler.stop(),
@@ -1006,6 +1123,14 @@ def main(argv=None):
     mon, load = Monitor(), Load(qs, probe_q, a.duty)
     legs, gaps = [], []
     sampler = None
+    new_db = os.path.join(data, "lodestar.db")
+    session_start = [None]
+
+    def counts_before_start():
+        """The store's counts with the server stopped: the start the new
+        side's gap is reconciled from, for the session that swaps. Read
+        before each start's clock begins, so no reported time includes it."""
+        session_start[0] = ln.as_user("store_counts", new_db)
 
     def up(limit=None):
         nonlocal sampler
@@ -1031,6 +1156,7 @@ def main(argv=None):
                                    "polls_failed": mon.failed}
             raise Stop("STOP: the rebuild reported failed")
 
+    counts_before_start()
     t_launch = now()
     migrate_s = up(pilot.LIMITS["migrate"])
     R["migrate"] = {"launch_to_healthz_s": round(migrate_s, 3)}
@@ -1090,6 +1216,7 @@ def main(argv=None):
             out = json.loads(r.stdout)
             R["catchup"] = {"write_s": round(cdt, 3), "job": out.get("job"),
                             "counters": out.get("counters"), "ended": out.get("ended")}
+        counts_before_start()  # after the catch-up's writes, before the clock
         t_up = now()
         up(pilot.LIMITS["migrate"])
         q = mon.fresh(min(60, left()), "the status after restart")
@@ -1148,9 +1275,13 @@ def main(argv=None):
     load.stop()
     t0 = now()
     R["after_swap_drain_progress"], R["after_swap_drain_progress_errors"] = [], {}
-    searchable, stats, _ = drain_progress(ln, pilot.LIMITS["drain"], sampler,
-                                          R["after_swap_drain_progress"],
-                                          R["after_swap_drain_progress_errors"])
+    # Like for like with the old side, from the swapping session's start:
+    # recorded, and `reconciled` false is a finding, not a stop.
+    R["new_unindexed"] = {}
+    searchable, stats, live = drain_with_counts(
+        ln, pilot.LIMITS["drain"], new_db, session_start[0], R["after_swap_drain_progress"],
+        R["after_swap_drain_progress_errors"], R["new_unindexed"])
+    R["new_unindexed"]["old_live_end"] = R["old_unindexed"]["live_end"]
     R["catchup"] = dict(R.get("catchup", {}), searchable_after_swap_s=round(now() - t0, 3),
                         stored=stats["stored_torrents"], searchable=stats["searchable_torrents"])
     made = overlap.new_hashes(a.catchup)
@@ -1188,12 +1319,15 @@ def main(argv=None):
     lf.login()
     fs = pilot10m.SplitSampler(lf)
     R["fresh_drain_progress"], R["fresh_drain_progress_errors"] = [], {}
-    searchable, fstats, _ = drain_progress(lf, left_f(), fs, R["fresh_drain_progress"],
-                                           R["fresh_drain_progress_errors"])
+    fresh_db = os.path.join(fresh, "lodestar.db")
+    R["fresh_unindexed"] = {}
+    searchable, fstats, flive = drain_with_counts(
+        lf, left_f(), fresh_db, None, R["fresh_drain_progress"], R["fresh_drain_progress_errors"],
+        R["fresh_unindexed"])
     floor(work, "fresh")
     R["fresh"] = {"reindex_cli_s": round(rdt, 3), "to_searchable_s": round(now() - t, 3),
                   "stored": fstats["stored_torrents"], "searchable": fstats["searchable_torrents"],
-                  "rss": fs.stop()}
+                  "live": flive["torrents"], "rss": fs.stop()}
     # The comparison set, plus the rule's own check: both indexes were
     # built with the rule in force, so each must count the same flagged
     # torrents, and those with the rule's word.

@@ -180,6 +180,10 @@ pub enum Error {
     /// A row the call names doesn't exist (say, adding an unknown torrent
     /// to a collection).
     NotFound(&'static str),
+    /// Adding would pass a cap the store keeps (say, the number of
+    /// collections, or a collection's entries); says which. Nothing was
+    /// written.
+    Full(&'static str),
     /// An import batch for a job that isn't running (paused, blocked,
     /// finished, or not reading): nothing was written, and the batch is
     /// sent again after the job resumes. Unlike a sequence gap, it isn't
@@ -233,6 +237,7 @@ impl fmt::Display for Error {
             Error::TooManySources => write!(f, "all {MAX_SOURCES} source ids are in use"),
             Error::Invalid(what) => write!(f, "invalid: {what}"),
             Error::NotFound(what) => write!(f, "not found: {what}"),
+            Error::Full(what) => write!(f, "over a limit: {what}"),
             Error::ImportNotRunning => write!(f, "the import job isn't taking batches"),
             Error::NeverVerified => write!(f, "a usenet item is never verified"),
             Error::WalUnavailable => write!(
