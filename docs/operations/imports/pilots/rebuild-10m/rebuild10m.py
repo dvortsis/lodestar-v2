@@ -37,6 +37,7 @@ import argparse
 import base64
 import hashlib
 import hmac
+import itertools
 import json
 import os
 import pwd
@@ -137,76 +138,112 @@ def pg_url(password, socket_dir, db="bitmagnet", user=ROLE):
     return "postgresql://%s:%s@%s/%s" % (q(user), q(password), q(socket_dir), q(db))
 
 
+ROLE_SQL = os.path.join(HERE, "..", "..", "bitmagnet-restore", "reader-role.sql")
+LOGIN = ('PGPASSWORD="$(%s)" psql -X -A -t -q -h %s -U %s -d bitmagnet -c "SELECT 1" '
+         '>/dev/null')
+REFUSED = "password authentication failed"
+
+
+class Admin:
+    """Where PostgreSQL's admin runs. `docker:NAME`: in that container as
+    `postgres` (peer auth on its own socket), through `docker_sock`; the
+    secret file and socket are the container's own. `local:DIR`: as the
+    `postgres` account on DIR's socket, with DIR/reader_pw as the secret
+    file (the sandbox rehearsal's throwaway cluster, smoke's
+    `pg_bitmagnet.sh`). Every statement and password goes on stdin."""
+
+    def __init__(self, spec, docker_sock=None):
+        kind, _, arg = spec.partition(":")
+        if kind == "docker" and arg and docker_sock:
+            self.prefix = ["docker", "-H", "unix://" + docker_sock, "exec", "-i", "-u", "postgres",
+                           arg]
+            self.secret, self.socket, self.env = "/run/secrets/reader_pw", "/var/run/postgresql", None
+            self.host = []
+        elif kind == "local" and arg:
+            pw = pwd.getpwnam("postgres")
+            self.prefix = pilot.setpriv(pw.pw_uid, pw.pw_gid)
+            self.secret, self.socket = os.path.join(arg, "reader_pw"), arg
+            self.env = {"PATH": "/usr/bin:/bin", "READER_PW_FILE": self.secret}
+            self.host = ["-h", arg, "-U", "postgres"]
+        else:
+            raise ValueError("--pg-admin is docker:NAME or local:DIR")
+
+    def psql(self):
+        return self.prefix + ["psql", "-X", "-A", "-t", "-q", "-v", "ON_ERROR_STOP=1",
+                              "-v", "DBNAME=bitmagnet", "-d", "bitmagnet"] + self.host
+
+    def login(self, from_stdin):
+        """A `sh -c` that logs in as the reader with the standing password
+        (read from the secret file inside) or, with `from_stdin`, with the
+        password on its stdin. Never a password on a command line."""
+        src = "head -n 1" if from_stdin else "cat %s" % self.secret
+        return self.prefix + ["sh", "-c", LOGIN % (src, self.socket, ROLE)]
+
+
 class Reader:
     """The reader role's password, rotated for the v0.5.1 import and put
-    back after it (runner, step 0). Every statement goes to `psql` on
-    stdin, as PostgreSQL's admin, through `admin` (a command prefix); the
-    session first turns statement logging off. Only verifiers are sent:
-    the standing one, read before, and a new one for a random password the
-    driver keeps in memory. `restore()` is safe to call more than once."""
+    back after it (runner, step 0). The leg's password comes from the OS's
+    random source and stays in memory; the server is sent only its SCRAM
+    verifier, on stdin, with statement logging off. The standing password
+    is never read here: `restore()` re-runs the restore's own
+    `reader-role.sql`, which sets it from the secret file inside, then
+    checks both ways (the standing password logs in, the leg's is refused).
+    `restore()` is safe to call more than once."""
 
-    def __init__(self, admin, role=ROLE, run=subprocess.run):
-        self.admin, self.role, self.run = admin, role, run
-        self.standing = None
+    def __init__(self, admin, run=subprocess.run, role_sql=ROLE_SQL):
+        self.admin, self.run, self.role_sql = admin, run, role_sql
         self.rotated = False
         self.restored = None
+        self.pw = None
+
+    def _run(self, argv, text):
+        try:
+            return self.run(argv, input=text, capture_output=True, text=True,
+                            timeout=LIMITS["pg"], env=self.admin.env, start_new_session=True)
+        except subprocess.TimeoutExpired:
+            raise Stop("STOP: an admin command passed its %d s limit" % LIMITS["pg"])
 
     def sql(self, text):
-        body = "SET log_statement = 'none';\nSET log_min_error_statement = panic;\n" + text
-        try:
-            r = self.run(self.admin, input=body, capture_output=True, text=True,
-                         timeout=LIMITS["pg"], start_new_session=True)
-        except subprocess.TimeoutExpired:
-            raise Stop("STOP: psql as the admin passed its %d s limit" % LIMITS["pg"])
+        r = self._run(self.admin.psql(), "SET log_statement = 'none';\n"
+                      "SET log_min_error_statement = panic;\n" + text)
         if r.returncode != 0:
             raise Stop("STOP: psql as the admin exited %d" % r.returncode)
         return r.stdout.strip()
 
-    def verifier(self):
-        return self.sql("SELECT rolpassword FROM pg_authid WHERE rolname = '%s';\n" % self.role)
+    def login(self, password=None):
+        """"ok", "refused" (a password failure) or "error"."""
+        r = self._run(self.admin.login(password is not None), (password or "") + "\n")
+        if r.returncode == 0:
+            return "ok"
+        return "refused" if REFUSED in (r.stderr or "") else "error"
 
     def rotate(self):
-        """Returns the new password. Stops unless the standing verifier is a
-        SCRAM one (nothing is changed then)."""
-        v = self.verifier()
-        if not v.startswith("SCRAM-SHA-256$"):
-            raise Stop("STOP: the reader's password isn't a SCRAM verifier; nothing changed")
-        self.standing = v
-        pilot.SECRETS.add(v)
-        pw = secrets.token_hex(24)
-        pilot.SECRETS.add(pw)
-        self.rotated = True  # from here on, restore() puts it back
-        self.sql("ALTER ROLE %s PASSWORD '%s';\n" % (self.role, scram_verifier(pw)))
-        return pw
+        """Returns the leg's password. Stops, with nothing changed, unless
+        the standing password logs in first."""
+        if self.login() != "ok":
+            raise Stop("STOP: the reader's standing password didn't log in; nothing changed")
+        self.pw = secrets.token_hex(24)
+        pilot.SECRETS.add(self.pw)
+        self.rotated = True  # from here on, restore() runs
+        self.sql("ALTER ROLE %s PASSWORD '%s';\n" % (ROLE, scram_verifier(self.pw)))
+        return self.pw
 
     def restore(self):
-        """Puts the standing verifier back and checks it's there. Returns
-        True when it is (or nothing was rotated)."""
-        if not self.rotated:
-            return True
-        if self.restored:
+        """Re-runs reader-role.sql, then checks both ways. True when the
+        standing password logs in and the leg's is refused (or nothing was
+        rotated)."""
+        if not self.rotated or self.restored:
             return True
         try:
-            self.sql("ALTER ROLE %s PASSWORD '%s';\n" % (self.role, self.standing))
-            self.restored = self.verifier() == self.standing
-        except Stop:
+            with open(self.role_sql) as f:
+                r = self._run(self.admin.psql(), f.read())
+            ok = r.returncode == 0 and "bitmagnet_reader is ready" in (r.stdout + r.stderr)
+            self.restored = ok and self.login() == "ok" and self.login(self.pw) == "refused"
+        except (Stop, OSError):
             self.restored = False
+        if self.restored:
+            self.pw = None
         return self.restored
-
-
-def admin_command(spec, docker_sock=None):
-    """`docker:NAME`: psql in that container as `postgres` (peer auth on
-    its socket), through `docker_sock`. `local:DIR`: psql as the `postgres`
-    account on DIR's socket (the sandbox rehearsal's throwaway cluster)."""
-    kind, _, arg = spec.partition(":")
-    psql = ["psql", "-X", "-A", "-t", "-q", "-v", "ON_ERROR_STOP=1", "-d", "bitmagnet"]
-    if kind == "docker" and arg and docker_sock:
-        return ["docker", "-H", "unix://" + docker_sock, "exec", "-i", "-u", "postgres", arg] + psql
-    if kind == "local" and arg:
-        pw = pwd.getpwnam("postgres")
-        uid, gid = pw.pw_uid, pw.pw_gid
-        return pilot.setpriv(uid, gid) + psql + ["-h", arg, "-U", "postgres"]
-    raise ValueError("--pg-admin is docker:NAME or local:DIR")
 
 
 def hide_docker_socket(src):
@@ -451,7 +488,7 @@ class Load:
         self.probe_ok, self.probe_fail = [], []
         self.unavailable = set()
         self.cpu = {1: [], 4: []}
-        self.it = iter(qs * 1000)
+        self.it = itertools.cycle(qs)
         self.done = threading.Event()
         self.threads = []
         self.ls = None
@@ -758,7 +795,7 @@ def main(argv=None):
         if subprocess.run(pilot.setpriv(uid, gid) + [os.path.abspath(b), "--version"],
                           capture_output=True, env=env, **pilot.QUIET).returncode:
             raise Stop("STOP: the pilot user can't run the new binary")
-    admin = admin_command(a.pg_admin, docker_sock)
+    admin = Admin(a.pg_admin, docker_sock)
     logs = os.path.join(work, "logs")
     sock = os.path.join(run, "pgsock")
     old = os.path.join(run, "v5")

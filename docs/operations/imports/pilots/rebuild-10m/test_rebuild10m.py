@@ -51,75 +51,115 @@ class Url(unittest.TestCase):
         self.assertEqual(urllib.parse.unquote(u.split("@")[1].split("/")[0]), "/w/run/pgsock")
 
 
-class FakePsql:
-    """psql as the admin: holds one role's verifier, records each stdin."""
+class FakePg:
+    """The admin's commands against one role: `psql` on stdin (ALTER ROLE
+    sets the verifier; reader-role.sql puts back the standing password) and
+    `sh -c` logins, checked against the current password. Records argv and
+    stdin of each call."""
 
-    def __init__(self, verifier="SCRAM-SHA-256$4096:c2FsdA==$a:b", fail_on=None):
-        self.verifier, self.inputs, self.argv, self.fail_on = verifier, [], [], fail_on
+    STANDING = "standing-password"
+
+    def __init__(self):
+        self.password = self.STANDING
+        self.calls = []
+        self.fail_role_sql = False
 
     def __call__(self, argv, input, **kw):
-        self.argv.append(argv)
-        self.inputs.append(input)
-        if self.fail_on and self.fail_on in input:
-            return subprocess.CompletedProcess(argv, 1, "", "error")
-        self.assertions(input)
-        if "SELECT rolpassword" in input:
-            return subprocess.CompletedProcess(argv, 0, self.verifier + "\n", "")
+        self.calls.append((argv, input))
+        if "sh" in argv:
+            pw = input.strip() if "head -n 1" in argv[-1] else self.STANDING
+            if pw == self.password:
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            return subprocess.CompletedProcess(
+                argv, 2, "", 'psql: FATAL:  password authentication failed for user "x"')
+        if "bitmagnet_reader is ready" in input:  # reader-role.sql
+            if self.fail_role_sql:
+                return subprocess.CompletedProcess(argv, 3, "", "STOP")
+            self.password = self.STANDING
+            return subprocess.CompletedProcess(argv, 0, "bitmagnet_reader is ready\n", "")
+        assert input.startswith("SET log_statement = 'none';"), "statement logging stays on"
         if "ALTER ROLE" in input:
-            self.verifier = input.split("PASSWORD '", 1)[1].split("'", 1)[0]
+            v = input.split("PASSWORD '", 1)[1].split("'", 1)[0]
+            assert v.startswith("SCRAM-SHA-256$")
+            self.password = ("verifier", v)  # logins with anything else fail
+            self.verifier = v
         return subprocess.CompletedProcess(argv, 0, "", "")
 
-    def assertions(self, text):
-        assert text.startswith("SET log_statement = 'none';"), "statement logging stays on"
+
+def admin():
+    a = rb.Admin.__new__(rb.Admin)
+    a.prefix, a.secret, a.socket, a.env, a.host = ["X"], "/run/secrets/reader_pw", "/sock", None, []
+    return a
 
 
 class ReaderRotation(unittest.TestCase):
     def setUp(self):
         pilot.SECRETS.clear()
+        self.sql = tempfile.NamedTemporaryFile("w", suffix=".sql", delete=False)
+        self.sql.write("-- reader-role.sql\n\\echo 'bitmagnet_reader is ready'\n")
+        self.sql.close()
 
-    def test_rotate_sends_a_verifier_then_restore_puts_the_standing_one_back(self):
-        f = FakePsql()
-        r = rb.Reader(["psql"], run=f)
+    def reader(self, pg):
+        return rb.Reader(admin(), run=pg, role_sql=self.sql.name)
+
+    def test_rotate_sends_only_a_verifier_and_restore_checks_both_ways(self):
+        pg = FakePg()
+        r = self.reader(pg)
         pw = r.rotate()
         self.assertTrue(r.rotated)
-        self.assertNotIn(pw, "".join(f.inputs))  # only its verifier was sent
-        self.assertNotIn(pw, " ".join(" ".join(a) for a in f.argv))
-        self.assertTrue(f.verifier.startswith("SCRAM-SHA-256$"))
-        self.assertNotEqual(f.verifier, "SCRAM-SHA-256$4096:c2FsdA==$a:b")
+        self.assertEqual(len(pw), 48)
+        sent = "".join(i for _, i in pg.calls)
+        argv = " ".join(" ".join(a) for a, _ in pg.calls)
+        self.assertNotIn(pw, sent)  # the server gets its verifier only
+        self.assertNotIn(pw, argv)
         self.assertIn(pw, pilot.SECRETS)  # a slip into the report is withheld
+        pg.password = pw  # what the verifier stands for, for the next logins
         self.assertTrue(r.restore())
-        self.assertEqual(f.verifier, "SCRAM-SHA-256$4096:c2FsdA==$a:b")
-        n = len(f.inputs)
-        self.assertTrue(r.restore())  # again: nothing sent
-        self.assertEqual(len(f.inputs), n)
+        self.assertEqual(pg.password, FakePg.STANDING)
+        logins = [(a, i) for a, i in pg.calls if "sh" in a][-2:]
+        self.assertIn("cat /run/secrets/reader_pw", logins[0][0][-1])  # standing: read inside
+        self.assertEqual(logins[1][1].strip(), pw)  # the leg's: on stdin, refused
+        self.assertIsNone(r.pw)
+        n = len(pg.calls)
+        self.assertTrue(r.restore())  # again: nothing runs
+        self.assertEqual(len(pg.calls), n)
 
-    def test_a_non_scram_password_stops_with_nothing_changed(self):
-        f = FakePsql(verifier="md5abc")
-        r = rb.Reader(["psql"], run=f)
+    def test_a_standing_password_that_fails_stops_with_nothing_changed(self):
+        pg = FakePg()
+        pg.password = "something else"
+        r = self.reader(pg)
         with self.assertRaises(Stop):
             r.rotate()
         self.assertFalse(r.rotated)
-        self.assertFalse(any("ALTER ROLE" in i for i in f.inputs))
+        self.assertFalse(any("ALTER ROLE" in i for _, i in pg.calls))
         self.assertTrue(r.restore())
 
-    def test_a_restore_that_fails_or_doesnt_match_reports_false(self):
-        f = FakePsql()
-        r = rb.Reader(["psql"], run=f)
+    def test_a_failed_reader_role_sql_reports_false_then_retries(self):
+        pg = FakePg()
+        r = self.reader(pg)
         r.rotate()
-        f.fail_on = "ALTER ROLE"
+        pg.fail_role_sql = True
         self.assertFalse(r.restore())
-        f.fail_on = None
-        self.assertTrue(r.restore())  # a later call tries again
+        pg.fail_role_sql = False
+        self.assertTrue(r.restore())
 
-    def test_restore_without_a_rotation_does_nothing(self):
-        f = FakePsql()
-        self.assertTrue(rb.Reader(["psql"], run=f).restore())
-        self.assertEqual(f.inputs, [])
+    def test_a_leg_password_still_accepted_is_not_restored(self):
+        pg = FakePg()
+        r = self.reader(pg)
+        r.rotate()
+        saved = pg.__call__
+
+        def accept_all(argv, input, **kw):
+            if "sh" in argv:
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            return saved(argv, input, **kw)
+        r.run = accept_all
+        self.assertFalse(r.restore())
 
     def test_run_restores_on_a_stop_after_the_rotation(self):
-        f = FakePsql()
-        r = rb.Reader(["psql"], run=f)
-        r.rotate()
+        pg = FakePg()
+        r = self.reader(pg)
+        pg.password = r.rotate()
         rb.READER[0] = r
         saved = rb.main
         rb.main = lambda argv=None: (_ for _ in ()).throw(Stop("STOP: test"))
@@ -130,24 +170,34 @@ class ReaderRotation(unittest.TestCase):
         finally:
             rb.main, rb.READER[0] = saved, None
             pilot.PARTIAL.clear()
-        self.assertEqual(f.verifier, "SCRAM-SHA-256$4096:c2FsdA==$a:b")
+        self.assertEqual(pg.password, FakePg.STANDING)
         self.assertEqual(json.loads(out.getvalue())["reader"], {"rotated": True, "restored": True})
 
 
-class Admin(unittest.TestCase):
+class AdminCommands(unittest.TestCase):
     def test_docker_runs_psql_in_the_container_as_postgres_on_stdin(self):
-        c = rb.admin_command("docker:bitmagnet-restore", "/root/x/docker.sock")
+        a = rb.Admin("docker:bitmagnet-restore", "/root/x/docker.sock")
+        c = a.psql()
         self.assertEqual(c[:8], ["docker", "-H", "unix:///root/x/docker.sock", "exec", "-i", "-u",
                                  "postgres", "bitmagnet-restore"])
         self.assertIn("ON_ERROR_STOP=1", c)
+        self.assertIn("DBNAME=bitmagnet", c)
         self.assertNotIn("-c", c)
+        login = a.login(True)
+        self.assertEqual(login[8:10], ["sh", "-c"])
+        self.assertIn('PGPASSWORD="$(head -n 1)"', login[-1])
+        self.assertIn('PGPASSWORD="$(cat /run/secrets/reader_pw)"', a.login(False)[-1])
 
     def test_anything_else_is_refused(self):
         for spec in ("docker:", "ssh:x", "local:"):
             with self.assertRaises(ValueError):
-                rb.admin_command(spec, "/s")
+                rb.Admin(spec, "/s")
         with self.assertRaises(ValueError):
-            rb.admin_command("docker:x", None)
+            rb.Admin("docker:x", None)
+
+    def test_the_role_sql_is_the_restores_own(self):
+        with open(rb.ROLE_SQL) as f:
+            self.assertIn("bitmagnet_reader is ready", f.read())
 
 
 class OldSummary(unittest.TestCase):

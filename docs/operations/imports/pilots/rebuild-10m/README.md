@@ -22,7 +22,7 @@ It reuses G-import-10M's run (`../10m/README.md`): the same rules, isolation, us
 testerbox's standing limits, as at 10M (`../10m/README.md`, "Rules for this run"). Every step keeps them.
 
 - **Reports: counts, times and sizes only.** Never a torrent name, info hash, file path, raw log, database or binary.
-  - The driver puts only aggregates in its JSON and scrubs it as at 10M: anything shaped like an info hash, or equal to a query word, the rule's word, the throwaway password or a password verifier, becomes `[withheld]`. `withheld` counts them and should be 0.
+  - The driver puts only aggregates in its JSON and scrubs it as at 10M: anything shaped like an info hash, or equal to a query word, the rule's word or the leg password, becomes `[withheld]`. `withheld` counts them and should be 0.
 - **No network.** No crawl, VPN or DHT. The driver and Lodestar run in a network namespace holding only `lo`; PostgreSQL is reached only through the `bitmagnet-socket` volume, bound read-only. Step 3's builds and `git fetch` are the only network use.
 - **Lodestar never runs as root** (r61). Every `lodestar` command, and every read of its files, runs as `lodestar-pilot` through `setpriv`, as at 10M. Root never opens, copies or measures anything under `work/run`; root's disk sampling uses `statvfs` on the file system only.
 - **A failed preflight check is a stop.** No permission is loosened to get past one.
@@ -32,16 +32,19 @@ testerbox's standing limits, as at 10M (`../10m/README.md`, "Rules for this run"
 
 ### The reader's password (runner, step 0)
 
-v0.5.1's `lodestar import-bitmagnet` takes `postgresql://user:password@host/db` on its command line, which other users on the machine can read in `/proc`. The restore's `pg_hba.conf` admits only `bitmagnet_reader` (and `postgres` by peer), so a separate role can't log in without changing it. So, for the old import only:
-1. **The driver reads the reader's stored SCRAM verifier** (`pg_authid.rolpassword`, never a password) as PostgreSQL's admin: `docker exec -i -u postgres bitmagnet-restore psql`, SQL on stdin, statement logging off for the session.
-2. **It sets a fresh random password** for `bitmagnet_reader`, by sending only that password's SCRAM verifier, computed in the driver. The plain password never reaches the server or its logs, only the importer's command line.
-3. **v0.5.1 imports** with that password in its URL, held in memory and never written or reported.
-4. **Straight after the import, on every exit path** (the driver's `finally`, its stop handler, then step 5 and step 6 as backstops), the driver puts the stored verifier back and reads it again to check it's identical. The grants, `pg_hba.conf` and the role are unchanged throughout: only the password was different, for the length of one import.
-5. **The report says** `reader: rotated true, restored true`. **`restored false` is a stop,** and step 5's checker shows whether the standing password works.
+v0.5.1's `lodestar import-bitmagnet` takes `postgresql://user:password@host/db` on its command line, which other users on the machine can read in `/proc`. The restore's `pg_hba.conf` admits only `bitmagnet_reader` (and `postgres` by peer), so a separate role can't log in without changing it. So, for the old import only, the reader's password is rotated and put back (runner, step 0). `pg_hba.conf`, the role and its grants stay exactly as they are.
+1. **First, the standing password must log in.** If it doesn't, the run stops with nothing changed.
+2. **A leg password** comes from the operating system's random source (`secrets.token_hex`). It's held in memory only: never in a file, log or report.
+3. **The driver sets it** as PostgreSQL's admin (`docker exec -i -u postgres bitmagnet-restore psql`), with the SQL on stdin and statement logging off for the session. It sends only the password's SCRAM verifier, computed in the driver, so the plain password never reaches the server or its logs. It reaches only v0.5.1's command line, for the length of one import.
+4. **Straight after the import, on every exit path,** the standing password is put back by re-running the restore's own `reader-role.sql`, which sets it from the restore's secret file, inside the container. The driver does it in its `finally` and its stop handler; step 6 and the backstop timer do it again in case the driver was killed. The driver never reads the standing password.
+5. **Then both ways are checked,** inside the container, with no password on any command line: the standing password logs in (read from the secret file there), and the leg password is refused (sent on stdin).
+6. **The report says** `reader: rotated true, restored true` ("reader password restored: yes"). **`restored` false is a stop.**
 
-The standing password itself is never read by this driver: the 10M flow's password copy isn't made (the preflight gets an empty file), and the catch-up import reads no PostgreSQL. The checker (steps 2 and 5) reads it as at 10M.
+The 10M flow's password copy isn't made (the preflight gets an empty file), and the catch-up import reads no PostgreSQL. The checker (steps 2 and 5) reads the standing password as at 10M.
 
-**The driver reaches Docker** through a bind of the Docker socket into a new root-only folder under `/root`, made before `/run` is hidden. The pilot user can't reach it, and preflight checks that.
+**The driver reaches Docker** through a bind of the Docker socket into a new root-only folder under `/root`, made in the driver's own mount namespace before `/run` is hidden. Preflight checks that the pilot user can't reach it.
+
+**If testerbox's session must ask the owner** to approve the rotation, that's the owner's call there. A refusal isn't worked around: it's reported to the runner (runner, step 0).
 
 ## Time limits
 
@@ -96,7 +99,7 @@ The standing password itself is never read by this driver: the 10M flow's passwo
 Any of these ends the run:
 - a non-zero exit from any command below;
 - a `stopped` key in the driver's JSON;
-- `reader.restored` false;
+- `reader.restored` false (the standing password doesn't log in, or the leg's isn't refused);
 - a step over its limit;
 - free space under 200 GiB at preflight, or under 100 GiB at any later check;
 - the checker's counts or sample hashes changing between steps 2 and 5, or step 5's checker refused at login;
@@ -160,6 +163,8 @@ Everything below runs in a root shell (`sudo -i`) at testerbox's console. Nothin
    ```
 
    - **Expected:** exactly those lines. **Stop if** the password isn't a SCRAM verifier, or `pg_hba` differs: report the lines.
+
+5. **The driver's own preflight** (step 4, S1) repeats the user, bench-key and socket checks, and adds two: the pilot user can't reach the bound Docker socket, and the reader's standing password logs in before anything is changed. Either failing is a stop.
 
 ## Step 1: pause the bench loop
 
@@ -440,5 +445,5 @@ To be filled in before the sheet goes to testerbox.
 ## Files
 
 - **`rebuild10m.py`:** the driver. It imports `../10m/pilot10m.py` (and through it `../1m/pilot.py`, `../1m/overlap.py` and `../smoke/smoke.py`) and `../10m/diag10m.py`, and reuses their safety and measuring parts unchanged: the preflight, the setpriv runner and its reads, the drain, the RSS split and its sampler, the names sample, the query mix, the per-phase CPU figures, the scrub and the clean-up. It sets this run's limits and floors on those modules. It adds the reader's rotation, the tree copy, the status monitor, the duty-cycled load and probe, the disk sampling, the two interrupted legs with the catch-up, the rule change, and the comparison. Its `--as-user` reads run through this file.
-- **`test_rebuild10m.py`:** its tests: the SCRAM verifier's derivation, the source URL, the reader's rotation against a fake psql (only verifiers sent, statement logging off, the standing verifier put back and checked, a non-SCRAM password refused, a failed restore reported, and `run()` restoring on a stop), the admin command, v0.5.1's summary line, the tree copy (links refused), the parts by index folder, the status monitor (phases, replay, unavailable groups, the swap), the load's figures (windows, every failure counted, the duty cycle), the swap's gaps, the comparison, the logged high-water, the disk sampler and its floor, the arguments and the limits. Run them with `python3 -m unittest test_rebuild10m`. CI doesn't run them.
+- **`test_rebuild10m.py`:** its tests: the SCRAM verifier's derivation, the source URL, the reader's rotation against a fake psql (only a verifier sent, no password on any command line, statement logging off, `reader-role.sql` re-run and both logins checked, a standing password that fails stopping with nothing changed, a failed restore reported and retried, and `run()` restoring on a stop), the admin command, v0.5.1's summary line, the tree copy (links refused), the parts by index folder, the status monitor (phases, replay, unavailable groups, the swap), the load's figures (windows, every failure counted, the duty cycle), the swap's gaps, the comparison, the logged high-water, the disk sampler and its floor, the arguments and the limits. Run them with `python3 -m unittest test_rebuild10m`. CI doesn't run them.
 - **`results/`:** added by the second PR.
