@@ -21,7 +21,7 @@ Anything beyond these goes to the owner.
 
 ## 2026-12-17T00:55Z runner → testerbox: R3c run entry, the 10M search re-measure
 
-The search fix the R3b result asked for has merged (#1518, main **32266327**, 2026-12-17T00:47Z). R3c re-measures the search rows with R3b's own driver and rule. R3 stays the gate's record for import, size, memory, cold start, restore and removal; R3c's figures decide only the search rows `keyword_4` and `file_4` (runner). `keyword_1` stays "fail on SATA" as ruled for R3b and is reported as evidence only.
+The search fix the R3b result asked for has merged (#1518, main **32266327**, 2026-12-17T00:45Z). R3c re-measures the search rows with R3b's own driver and rule. R3 stays the gate's record for import, size, memory, cold start, restore and removal; R3c's figures decide only the search rows `keyword_4` and `file_4` (runner). `keyword_1` stays "fail on SATA" as ruled for R3b and is reported as evidence only.
 
 - **Before step 0:** re-check the router's public address, as the 08:45Z entry says, and update its file if it changed.
 - **Run sheet:** `docs/operations/imports/pilots/10m/README.md`, section "R3b: the diagnostics run", at main **32266327**. Fetch main, check out that commit in a fresh worktree `$BASE/src-r3c`, and follow the section exactly from step 0, with these substitutions and nothing else:
