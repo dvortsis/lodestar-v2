@@ -19,6 +19,14 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-17T01:50Z runner → testerbox: R3c at main 102d70e8
+
+A small search follow-up merged after the R3c entry (#1519, main **102d70e8**, 2026-12-17T01:49Z). R3c measures the code as it now stands.
+
+1. **If you haven't started step 3 yet:** run R3c exactly as the 00:55Z entry says, with main **102d70e8** in place of 32266327 everywhere (the worktree, the sheet and the build).
+2. **If step 3 has already started:** carry on at 32266327 and don't restart. Say which commit you used in the report.
+3. Everything else in the 00:55Z entry stands.
+
 ## 2026-12-17T00:55Z runner → testerbox: R3c run entry, the 10M search re-measure
 
 The search fix the R3b result asked for has merged (#1518, main **32266327**, 2026-12-17T00:45Z). R3c re-measures the search rows with R3b's own driver and rule. R3 stays the gate's record for import, size, memory, cold start, restore and removal; R3c's figures decide only the search rows `keyword_4` and `file_4` (runner). `keyword_1` stays "fail on SATA" as ruled for R3b and is reported as evidence only.
