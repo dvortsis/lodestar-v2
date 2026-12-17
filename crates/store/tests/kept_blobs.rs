@@ -26,7 +26,7 @@ fn i(v: i64) -> OwnedValue {
     OwnedValue::Int(v)
 }
 
-fn single(name: &str, more: Vec<(&str, OwnedValue)>) -> Vec<u8> {
+fn single(name: impl AsRef<[u8]>, more: Vec<(&str, OwnedValue)>) -> Vec<u8> {
     let mut entries = vec![
         ("length", i(5)),
         ("name", b(name)),
@@ -150,7 +150,7 @@ fn prepare_keeps_archive_only_when_safe() {
         Some(info_without_pieces(&plain).unwrap())
     );
     for raw in [
-        single("b", vec![("name.utf-8", b("c"))]),
+        single(b"b\xff", vec![("name.utf-8", b("c"))]),
         single("d", vec![("source", b("text"))]),
         linked("e"),
     ] {
@@ -514,7 +514,7 @@ fn open_finishes_past_many_rows_and_unreadable_trees() {
     let path = dir.path().join("lodestar.db");
     let mut store = Store::open(&path, archiving()).unwrap();
     let ids: Vec<i64> = (0..1500)
-        .map(|n| insert(&mut store, &single(&format!("t{n}"), vec![])))
+        .map(|n| insert(&mut store, &single(format!("t{n}"), vec![])))
         .collect();
     for id in &ids {
         plant(&store, *id, None, None);
@@ -783,20 +783,26 @@ const GBK_PATH: &[u8] = &[
     0xd6, 0xd0, 0xce, 0xc4, 0xc3, 0xfb, 0xb3, 0xc6, b'.', b'm', b'k', b'v',
 ];
 
+/// A GBK torrent's prepared row, with its raw name set to `raw` in `enc`
+/// and its name to that decoding, as a row prepared elsewhere may arrive.
+fn row_named(raw: &[u8], enc: lodestar_metainfo::TextEncoding) -> (Prepared, Vec<u8>) {
+    let dict = named_files(GBK_PATH, &[GBK_PATH]);
+    let info = Info::parse(&dict).unwrap();
+    let mut p = Preparer::from_dict(None, 3, true)
+        .prepare(&info, Some(&dict))
+        .unwrap();
+    p.name = enc.decode_exact(raw).expect("decodes exactly").into_owned();
+    p.name_raw = Some((raw.to_vec(), enc.id()));
+    (p, dict)
+}
+
 #[test]
 fn raw_name_rule_case_c() {
     let mut store = Store::open_in_memory(archiving()).unwrap();
-    let name = "Тестовый архив".as_bytes();
-    let raw = named_files(name, &[b"x\xc0y.bin"]);
-    let info = Info::parse(&raw).unwrap();
-    assert_ne!(
-        info.name.encoding,
-        lodestar_metainfo::TextEncoding::UTF8,
-        "the case under test"
-    );
-    let id = insert(&mut store, &raw);
+    let (p, _) = row_named("Ελληνικά".as_bytes(), gbk());
+    let id = commit(&mut store, &p, 0).id();
     let row = store.torrent(id).unwrap().expect("the row stays");
-    assert_eq!(row.name, info.name.decode());
+    assert_eq!(row.name, p.name);
     assert!(row.name_raw.is_none());
     assert_eq!(stored_raw(&store, id), None);
 }
@@ -805,37 +811,57 @@ fn raw_name_rule_case_c() {
 #[test]
 fn archived_name_and_path_rule() {
     let mut store = Store::open_in_memory(archiving()).unwrap();
-    let case_a = "Тестовый архив".as_bytes();
-    let mut path_case_a = case_a.to_vec();
-    path_case_a.extend_from_slice(b".bin");
-    for (n, dict) in [
-        named_files(case_a, &[b"x\xc0y.bin"]),
-        named_files(b"a", &[b"x\xc0y.bin", &path_case_a]),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let info = Info::parse(&dict).unwrap();
-        assert_ne!(
-            info.path_encoding,
-            lodestar_metainfo::TextEncoding::UTF8,
-            "case {n}: the case under test"
-        );
-        let mut p = Preparer::from_dict(None, 3, true)
-            .prepare(&info, Some(&dict))
-            .unwrap();
+    let dict = named_files(GBK_PATH, &[GBK_PATH, b"b.bin"]);
+    let copy = info_without_pieces(&dict).unwrap();
+    let prepare = |dict: &[u8]| {
+        let info = Info::parse(dict).unwrap();
+        Preparer::from_dict(None, 3, true)
+            .prepare(&info, Some(dict))
+            .unwrap()
+    };
+    // A copy whose name isn't the row's, and one whose paths aren't.
+    let mut renamed = prepare(&dict);
+    renamed.name = "other".into();
+    let repathed = prepare(&named_files(GBK_PATH, &[GBK_PATH, b"c.bin"]));
+    for (n, mut p) in [renamed, repathed].into_iter().enumerate() {
         p.name_raw = None;
-        p.raw = Some(info_without_pieces(&dict).unwrap());
+        p.raw = Some(copy.clone());
         let id = commit(&mut store, &p, 0).id();
         assert_eq!(stored_raw(&store, id), None, "case {n}");
     }
     // The control.
-    let dict = named_files(GBK_PATH, &[GBK_PATH, b"b.bin"]);
+    let mut store = Store::open_in_memory(archiving()).unwrap();
     let id = insert(&mut store, &dict);
-    assert_eq!(
-        stored_raw(&store, id),
-        Some(info_without_pieces(&dict).unwrap())
+    assert_eq!(stored_raw(&store, id), Some(copy));
+}
+
+/// A GBK torrent whose stored path segment doesn't read alike as UTF-8.
+/// The row and the copy agree; no copy is kept.
+#[test]
+fn archived_text_must_read_alike() {
+    let mut store = Store::open_in_memory(archiving()).unwrap();
+    let gbk_text = |s: &str| encoding_rs::GBK.encode(s).0.into_owned();
+    let segment = "专a.mkv";
+    let dict = named_files(
+        GBK_PATH,
+        &[
+            &gbk_text("第一集 高清中文字幕版本.mkv"),
+            &gbk_text("第二集 高清中文字幕版本.mkv"),
+            segment.as_bytes(),
+        ],
     );
+    let info = Info::parse(&dict).unwrap();
+    assert_eq!(info.path_encoding, gbk());
+    let stored = &info.files[2].path[0];
+    assert_eq!(info.path_encoding.decode(stored), segment);
+    assert!(std::str::from_utf8(stored).is_ok_and(|t| t != segment));
+    let mut p = Preparer::from_dict(None, 3, true)
+        .prepare(&info, Some(&dict))
+        .unwrap();
+    p.raw = Some(info_without_pieces(&dict).unwrap());
+    let id = commit(&mut store, &p, 0).id();
+    assert!(store.torrent(id).unwrap().is_some(), "the torrent is kept");
+    assert_eq!(stored_raw(&store, id), None);
 }
 
 #[test]
@@ -876,29 +902,9 @@ fn open_clears_raw_names_a_commit_would_not_store() {
 fn raw_name_rule_case_d() {
     let mut store = Store::open_in_memory(archiving()).unwrap();
     let jis = lodestar_metainfo::TextEncoding::for_label(b"iso-2022-jp").unwrap();
-    let first: &[u8] = b"\x1b(I1\xff";
-    let first_utf8 = jis.decode(first).into_owned();
-    let files = vec![
-        d(vec![
-            ("length", i(5)),
-            ("path", OwnedValue::List(vec![b(first)])),
-            ("path.utf-8", OwnedValue::List(vec![b(&first_utf8)])),
-        ]),
-        d(vec![
-            ("length", i(5)),
-            ("path", OwnedValue::List(vec![b(b"z\xff")])),
-        ]),
-    ];
-    let raw = to_vec(&d(vec![
-        ("files", OwnedValue::List(files)),
-        ("name", b(b"\x1b(IABCD\x1b(B")),
-        ("piece length", i(16_384)),
-        ("pieces", b([0; 20])),
-    ]));
-    let info = Info::parse(&raw).unwrap();
-    assert_eq!(info.name.encoding, jis, "the case under test");
-    let id = insert(&mut store, &raw);
+    let (p, _) = row_named(b"\x1b(IABCD\x1b(B", jis);
+    let id = commit(&mut store, &p, 0).id();
     let row = store.torrent(id).unwrap().expect("the row stays");
-    assert_eq!(row.name, info.name.decode());
+    assert_eq!(row.name, p.name);
     assert!(row.name_raw.is_none());
 }

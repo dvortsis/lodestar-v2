@@ -1549,6 +1549,7 @@ dependencies = [
  "lodestar-bencode",
  "sha1",
  "sha2",
+ "unicode-normalization",
 ]
 
 [[package]]

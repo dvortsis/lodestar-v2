@@ -106,9 +106,26 @@ proptest! {
         let info = Info::parse(&raw).unwrap();
         prop_assert_eq!(&info.name.raw, &name);
         prop_assert_eq!(info.files.len(), files.len());
+        // Raw path bytes are kept exactly unless a segment that is valid
+        // UTF-8 (and not ASCII) sits beside one that isn't UTF-8.
+        let segs = || files.iter().flat_map(|(p, _)| p).chain([&name]);
+        let utf8 = |s: &[u8]| std::str::from_utf8(s).ok().map(String::from);
+        let all_utf8 = segs().all(|s| utf8(s).is_some());
+        let mixed = !all_utf8 && segs().any(|s| !s.is_ascii() && utf8(s).is_some());
         for (f, (p, size)) in info.files.iter().zip(&files) {
-            prop_assert_eq!(&f.path, p);
+            if !mixed {
+                prop_assert_eq!(&f.path, p);
+            }
+            prop_assert_eq!(f.path.len(), p.len());
+            for (got, want) in f.path.iter().zip(p) {
+                if let Some(text) = utf8(want) {
+                    prop_assert_eq!(info.path_encoding.decode(got), text);
+                }
+            }
             prop_assert_eq!(f.size, *size);
+        }
+        if let Some(text) = utf8(&name) {
+            prop_assert_eq!(info.name.decode(), text);
         }
         prop_assert_eq!(info.total_size, files.iter().map(|(_, s)| s).sum::<u64>());
         prop_assert!(info.warnings.iter().all(|w| matches!(w, lodestar_metainfo::Warning::SuspiciousPath)));

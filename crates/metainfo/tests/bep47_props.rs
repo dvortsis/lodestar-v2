@@ -17,6 +17,12 @@ fn gbk_bytes(s: &str) -> Vec<u8> {
     encoding_rs::GBK.encode(s).0.into_owned()
 }
 
+/// Whether GBK can write `s` losslessly.
+fn gbk_exact(s: &str) -> bool {
+    let (b, _, unmappable) = encoding_rs::GBK.encode(s);
+    !unmappable && encoding_rs::GBK.decode_without_bom_handling(&b).0 == s
+}
+
 /// Text a legacy (GBK) creator can write: ASCII or CJK ideographs.
 fn legacy_segment() -> impl Strategy<Value = String> {
     prop_oneof![
@@ -203,24 +209,42 @@ proptest! {
             })
             .collect();
         let legacy_is_utf8 = legacy.iter().all(|s| std::str::from_utf8(s).is_ok());
-        let unencodable = entries.iter().any(|e| match e {
+        // Everything that reads as UTF-8: the overrides, and legacy
+        // segments whose bytes happen to be valid UTF-8.
+        let overrides = entries.iter().flat_map(|e| match e {
             Entry::Plain { utf8: Some(u), .. } | Entry::Symlink { utf8: Some(u), .. } => {
-                u.iter().any(|s| s.chars().any(|c| ('\u{ac00}'..='\u{d7a3}').contains(&c)))
+                u.clone()
             }
-            _ => false,
+            _ => Vec::new(),
         });
+        let legacy_utf8 = legacy
+            .iter()
+            .filter_map(|b| std::str::from_utf8(b).ok().map(String::from));
+        let unencodable = overrides.chain(legacy_utf8).any(|t| !gbk_exact(&t));
         let want_encoding = if legacy_is_utf8 || unencodable { TextEncoding::UTF8 } else { gbk() };
         prop_assert_eq!(info.path_encoding, want_encoding);
 
-        // Raw legacy bytes survive unless they had to be decoded to UTF-8.
-        let raw_kept = legacy_is_utf8 || !unencodable;
+        // Each legacy segment reads as UTF-8 where its bytes are valid
+        // UTF-8, and as GBK otherwise. Raw GBK bytes survive unless the
+        // tree had to be stored as UTF-8.
         let check_legacy = |got: &[Vec<u8>], want: &[String]| -> Result<(), TestCaseError> {
-            if raw_kept {
-                let raw: Vec<_> = want.iter().map(|s| gbk_bytes(s)).collect();
-                prop_assert_eq!(got, &raw[..]);
-            }
-            if !legacy_is_utf8 {
-                prop_assert_eq!(decoded(&info, got), want);
+            prop_assert_eq!(got.len(), want.len());
+            for (g, w) in got.iter().zip(want) {
+                let b = gbk_bytes(w);
+                match std::str::from_utf8(&b) {
+                    Ok(u) => {
+                        prop_assert_eq!(info.path_encoding.decode(g), u);
+                        if legacy_is_utf8 {
+                            prop_assert_eq!(g, &b);
+                        }
+                    }
+                    Err(_) => {
+                        prop_assert_eq!(info.path_encoding.decode(g), w.as_str());
+                        if !unencodable {
+                            prop_assert_eq!(g, &b);
+                        }
+                    }
+                }
             }
             Ok(())
         };
