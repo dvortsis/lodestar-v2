@@ -972,14 +972,14 @@ R3's watch items stand ("For the 50M stage", above), with one added:
 | All queries p95, 4 clients | 35.6 ms | 33.6 ms | |
 | Page cache, start / end of the 4-client phase | 5.74 / 6.78 GB | 6.79 / 6.79 GB | 6.65 / 6.65 GB |
 
-- **Insights:** with an Insights round every second at 4 clients, all-query p95 went from 33.6 to 34.0 ms warm (+1.2 %) and from 35.6 to 35.8 ms cold (+0.6 %). The file clause's own p95 went from 39.6 to 39.4 ms warm and from 40.6 to 41.6 ms cold (+2.5 %). Each is within the +5 % line, so R3's Insights caveat is closed (runner).
+- **Insights:** with an Insights round every second at 4 clients, all-query p95 went from 33.6 to 34.0 ms warm (+1.2 %) and from 35.6 to 35.8 ms cold (+0.6 %). The file clause's own p95 went from 39.6 to 39.4 ms warm and from 40.6 to 41.6 ms cold (+2.5 %). Each is within the +5 % line, so R3's Insights caveat is closed (runner). Of the other classes, only rare tokens' p95 rose more than 5 %, cold (25.4 → 26.9 ms, +5.9 %; warm +1.1 %), in one 20 s sample. The line is on all-query p95.
 - **The cold start was 3.503 s,** and the first cold file search 712.1 ms (18.2 ms again).
 - **The warm-up pass** ran 2,100 queries with no errors in 16.7 s (R3b 41.4 s).
 - **The import** was a third sample of R3's: write 1,380.005 s (7,246.3/s), drain 1,800.086 s, end to end 3,144.6/s, 9,989,748 stored and searchable. R3's figures remain the record.
 
 ### Memory under load
 
-RSS as in R3's "Start and memory" (MB is 10⁶ bytes). Each peak gives each part's own peak.
+RSS as in R3's "Start and memory" (MB is 10⁶ bytes). Each peak gives each part's own peak. Anon and File here are supervisor plus child (`total_anon`, `total_file`); R3's table there gives the child's.
 
 | Load peak | Anon | File | Total |
 |---|---|---|---|
@@ -987,7 +987,7 @@ RSS as in R3's "Start and memory" (MB is 10⁶ bytes). Each peak gives each part
 | 4 clients, cold | 473 MB | 1,658 MB | 2,117 MB |
 | 4 clients with Insights, cold | 478 MB | 1,660 MB | 2,128 MB |
 | 4 clients, warm | 446 MB | 1,675 MB | 2,116 MB |
-| R3, 4 clients | 507 MB | 1,336 MB | 1,848 MB |
+| R3, 4 clients | 511 MB | 1,342 MB | 1,848 MB |
 
 - **The peak under load is higher than R3's, and the rise is file-backed:** pages of the index the server maps and the kernel can drop. Anonymous memory is about R3's.
 - **The 1 GB line is the steady state, idle** (owner §1.6). R3c's profile has no idle wait, so R3's 413 MB at 10 minutes stands. #1518's cross-search cache adds at most 8 MB to it.
@@ -998,6 +998,7 @@ The runner's, under owner-decisions §2.26 (`docs/decisions/2026-12-17-G-import-
 - **The three search rows meet their lines** at 10M on SATA, cold and warm.
 - **G-import-10M passes.** Import, size, memory, cold start, restore and removal pass as R3 recorded them, and search as R3c measured it.
 - **#1519 isn't re-measured.** It changes only how one cache entry evicts segments past 64, and how passes nested within one query share their joins. The runner accepts R3c's figures for the code with it; the next measured run on testerbox includes it.
+- **Relevance:** R3c's binary is #1518's merge, which passed CI's required relevance check (§8), so the regression row holds.
 
 ### For the 50M stage
 
