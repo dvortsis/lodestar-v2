@@ -594,20 +594,15 @@ class DrainProgress(unittest.TestCase):
 
     def test_a_stopped_drain_still_records_its_last_sample(self):
         ls, series = self.Stats(), []
-        saved = pilot.drain
 
-        def drain(l, limit, sampler):
+        def drain():
             deadline = time.monotonic() + 10  # the sampler's first, at the start
             while not series and time.monotonic() < deadline:
                 time.sleep(0.005)
             raise Stop("STOP: the index didn't drain within 1 s")
-        pilot.drain = drain
         failed = {}
-        try:
-            with self.assertRaises(Stop):
-                rb.drain_progress(ls, 1, None, series, failed, every=3600)
-        finally:
-            pilot.drain = saved
+        with self.assertRaises(Stop):
+            rb.drain_progress(ls, drain, series, failed, every=3600)
         self.assertEqual(len(series), 2)  # the first, at the start, and the last, at the stop
         self.assertEqual(series[-1]["searchable"], 200)
         self.assertEqual(failed, {"samples_failed": 0})
@@ -618,23 +613,16 @@ class DrainProgress(unittest.TestCase):
 
             def req(self, path, timeout=60):
                 raise TimeoutError()
-        saved, series, failed = pilot.drain, [], {}
-        pilot.drain = lambda l, limit, sampler: (1.0, {}, {})
-        try:
-            rb.drain_progress(Down(), 1, None, series, failed, every=3600)
-        finally:
-            pilot.drain = saved
+        series, failed = [], {}
+        rb.drain_progress(Down(), lambda: (1.0, {}, {}), series, failed, every=3600)
         self.assertEqual(series, [])
         self.assertGreaterEqual(failed["samples_failed"], 1)
 
     def test_a_drain_that_ends_returns_its_result(self):
         ls, series = self.Stats(), []
-        saved = pilot.drain
-        pilot.drain = lambda l, limit, sampler: (12.5, {"stored_torrents": 1}, {})
-        try:
-            self.assertEqual(rb.drain_progress(ls, 1, None, series, every=3600)[0], 12.5)
-        finally:
-            pilot.drain = saved
+        r = rb.drain_progress(ls, lambda: (12.5, {"stored_torrents": 1}, {"torrents": 1}), series,
+                              every=3600)
+        self.assertEqual(r[0], 12.5)
         self.assertGreaterEqual(len(series), 1)
 
 
@@ -653,29 +641,159 @@ class DrainProgress(unittest.TestCase):
                     os.kill(os.getpid(), signal.SIGTERM)
                 return io.BytesIO(b'{"stored_torrents": 1, "searchable_torrents": 1, '
                                   b'"index_lag_s": 0}')
-        ls, saved, series = Signals(), pilot.drain, []
+        ls, series = Signals(), []
 
-        def drain(l, limit, sampler):
+        def drain():
             deadline = time.monotonic() + 10  # the sampler's first, at the start
             while not series and time.monotonic() < deadline:
                 time.sleep(0.005)
             return 1.0, {}, {}
-        pilot.drain = drain
         stops = rb.install_stops()
         try:
             with self.assertRaises(Stop) as e:
-                rb.drain_progress(ls, 1, None, series, {}, every=3600)
+                rb.drain_progress(ls, drain, series, {}, every=3600)
         finally:
-            pilot.drain = saved
             for sig, old in stops.items():
                 signal.signal(sig, old)
         self.assertEqual(str(e.exception), "STOP: signal %d" % signal.SIGTERM)
 
 
+class FakeClock:
+    """A clock that moves only when the code under test sleeps."""
+
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+class ReconciledDrain(unittest.TestCase):
+    """The drain's end (r3): searchable equal to the store's live count with
+    lag 0, not stats' stored count, which keeps torrents deleted after the
+    start (r2's plateau: 2,880 short, lag 0, for hours)."""
+
+    def server(self, script, clock):
+        class Ls:
+            launched = clock()
+
+            def __init__(self):
+                self.i = 0
+
+            def get(self, path):
+                assert path == "/api/v1/stats"
+                row = script[min(self.i, len(script) - 1)]
+                self.i += 1
+                return {"stored_torrents": row[0], "searchable_torrents": row[1],
+                        "index_lag_s": row[2]}
+        return Ls()
+
+    def test_r2s_plateau_ends_when_searchable_meets_the_live_count(self):
+        clock = FakeClock()
+        # stats keeps 10,000 stored; the store holds 9,970 once refiling deleted 30
+        ls = self.server([(10000, 5000, 40), (10000, 9970, 0)], clock)
+        reads = []
+
+        def counts():
+            reads.append(clock())
+            return {"torrents": 9970, "quarantine": 25, "tombstones": 5}
+        took, st, live = rb.drain_reconciled(ls, 3600, counts, clock=clock, sleep=clock.sleep)
+        self.assertEqual((st["searchable_torrents"], live["torrents"]), (9970, 9970))
+        self.assertEqual(len(reads), 1)  # read only once the lag was 0
+        self.assertAlmostEqual(took, 0.25)
+
+    def test_the_live_count_is_read_at_most_every_check_interval(self):
+        clock = FakeClock()
+        ls = self.server([(100, 90, 0)] * 400 + [(100, 95, 0)], clock)
+        reads = []
+
+        def counts():
+            reads.append(clock())
+            return {"torrents": 95 if clock() - ls.launched >= 100 else 96,
+                    "quarantine": 0, "tombstones": 0}
+        rb.drain_reconciled(ls, 3600, counts, check_every=30, plateau_s=10**6, clock=clock,
+                            sleep=clock.sleep)
+        gaps = [b - a for a, b in zip(reads, reads[1:])]
+        self.assertTrue(gaps and min(gaps) >= 30)
+
+    def test_a_plateau_short_of_the_live_count_is_a_stop(self):
+        clock = FakeClock()
+        ls = self.server([(10000, 9970, 0)], clock)
+        with self.assertRaises(Stop) as e:
+            rb.drain_reconciled(ls, 7200, lambda: {"torrents": 9990, "quarantine": 0,
+                                                    "tombstones": 0},
+                                plateau_s=900, clock=clock, sleep=clock.sleep)
+        self.assertIn("stayed at 9970 with lag 0 for 900 s, short of the store's 9990",
+                      str(e.exception))
+        self.assertLess(clock() - ls.launched, 1000)  # not the whole 7,200 s limit
+
+    def test_progress_resets_the_plateau(self):
+        clock = FakeClock()
+        script = [(100, 50 + i // 2000, 0) for i in range(8000)] + [(100, 60, 0)]
+        ls = self.server(script, clock)
+        took, _, _ = rb.drain_reconciled(
+            ls, 10**6, lambda: {"torrents": 60, "quarantine": 0, "tombstones": 0},
+            plateau_s=900, clock=clock, sleep=clock.sleep)
+        self.assertGreater(took, 900)  # each step held under 900 s: never a plateau
+
+    def test_the_limit_still_applies(self):
+        clock = FakeClock()
+        ls = self.server([(100, 10, 5)], clock)
+        with self.assertRaises(Stop) as e:
+            rb.drain_reconciled(ls, 60, lambda: {"torrents": 100}, clock=clock,
+                                sleep=clock.sleep)
+        self.assertIn("within 60 s", str(e.exception))
+
+
+class Unindexed(unittest.TestCase):
+    def test_r2s_case_reconciles(self):
+        start = {"torrents": 9997333, "quarantine": 0, "tombstones": 0}
+        end = {"torrents": 9994453, "quarantine": 2860, "tombstones": 20}
+        stats = {"stored_torrents": 9997333, "searchable_torrents": 9994453}
+        u = rb.unindexed(stats, start, end)
+        self.assertEqual((u["unindexed"], u["deleted_since_start"]), (2880, 2880))
+        self.assertEqual((u["quarantine_added"], u["tombstones_added"]), (2860, 20))
+        self.assertTrue(u["reconciled"])
+
+    def test_a_deletion_nothing_held_back_doesnt_reconcile(self):
+        start = {"torrents": 100, "quarantine": 0, "tombstones": 0}
+        end = {"torrents": 90, "quarantine": 4, "tombstones": 0}
+        u = rb.unindexed({"stored_torrents": 100, "searchable_torrents": 90}, start, end)
+        self.assertFalse(u["reconciled"])
+
+    def test_a_stats_count_not_from_the_same_start_doesnt_reconcile(self):
+        start = {"torrents": 100, "quarantine": 0, "tombstones": 0}
+        end = {"torrents": 90, "quarantine": 10, "tombstones": 0}
+        u = rb.unindexed({"stored_torrents": 95, "searchable_torrents": 90}, start, end)
+        self.assertFalse(u["reconciled"])
+
+    def test_without_a_start_it_records_only(self):
+        u = rb.unindexed({"stored_torrents": 100, "searchable_torrents": 97},
+                         None, {"torrents": 97, "quarantine": 3, "tombstones": 0})
+        self.assertEqual(u["unindexed"], 3)
+        self.assertNotIn("reconciled", u)
+
+
+class StoreCounts(unittest.TestCase):
+    def test_counts_read_only(self):
+        d = tempfile.mkdtemp()
+        db = os.path.join(d, "lodestar.db")
+        import sqlite3
+        c = sqlite3.connect(db)
+        c.executescript("CREATE TABLE torrents (id INTEGER); CREATE TABLE quarantine (hash BLOB);"
+                        "CREATE TABLE tombstones (hash BLOB); INSERT INTO torrents VALUES (1),(2);"
+                        "INSERT INTO quarantine VALUES (x'00');")
+        c.close()
+        self.assertEqual(rb.op_store_counts(db), {"torrents": 2, "quarantine": 1, "tombstones": 0})
+
+
 class Limits(unittest.TestCase):
-    def test_the_run_fits_in_17_hours_with_30_minutes_kept(self):
-        self.assertEqual(rb.LIMITS["run"], 17 * 3600 - 1800)
-        self.assertEqual(rb.LIMITS["drain_old"], 36000)
+    def test_the_run_fits_in_9_hours_with_30_minutes_kept(self):
+        self.assertEqual(rb.LIMITS["run"], 9 * 3600 - 1800)
+        self.assertEqual(rb.LIMITS["drain_old"], 7200)
         self.assertEqual(rb.PROGRESS_EVERY, 300)
 
     def test_configure_puts_them_on_the_1m_module(self):

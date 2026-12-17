@@ -15,7 +15,7 @@ It reuses G-import-10M's run (`../10m/README.md`): the same rules, isolation, us
 - **Two binaries,** both built at step 3.
 - **The driver is `rebuild10m.py`,** a thin layer that imports `../10m/pilot10m.py` (and through it the 1M and smoke drivers) and `../10m/diag10m.py` (see "Files").
 - **v0.5.1's importer** takes the PostgreSQL password only inside a URL on its command line. The reader's standing password must never go there, so the driver rotates the reader role's password for that one import and puts it back (below).
-- **The limits are 17 h for the run** (10 h for the first run; raised after it, below), and the disk check is sized for two full data folders, a backup and a fresh index.
+- **The limits are 9 h for the run** (10 h for run 1, 17 h for run 2; below), and the disk check is sized for two full data folders, a backup and a fresh index.
 
 ## Rules for this run
 
@@ -48,21 +48,27 @@ The 10M flow's password copy isn't made (the preflight gets an empty file), and 
 
 ## Time limits
 
-**The whole run, from the end of step 1 (when the clock starts) to the end of step 6: 17 hours hard. Expect about 5 to 13 hours,** most of it v0.5.1's drain.
-- **Why 17 h** (runner, after the first run, §2.26): the first run's 10 h was a little over twice a projection that took v0.5.1's drain from main's (R3's 1,808 s). v0.5.1's indexer is far slower at 10M: its drain hadn't finished after 10,800 s ("Run 1", below). So `drain_old` is now 10 h, and the whole run gains the 7 h added to it (25,200 s). The rest of the projection, about 3 h, is unchanged.
+**The whole run, from the end of step 1 (when the clock starts) to the end of step 6: 9 hours hard. Expect about 4 hours.**
+- **Why 9 h** (runner, after run 2, §2.26): run 2 showed v0.5.1's drain isn't slow. It indexed at 5,185 to 5,630/s and reached its end at about 1,800 s, as main's does. What stopped runs 1 and 2 was the drain's end condition, not its speed ("Run 2", below). So `drain_old` is 2 h, about four times that, and the run is run 2's 17 h less the 28,800 s that came off `drain_old`. The rest of the projection, about 3 h, is unchanged.
+- **A drain ends when the index holds every torrent the store holds now:** lag 0, and searchable equal to the store's live count. The live count is read with `SELECT count(*)` as the pilot user, read-only, at most every 30 s once the lag is 0.
+  - **Why not stats' stored count:** `/api/v1/stats` gives `stored_torrents` as the count at the server's start plus what its writer stored since. A torrent deleted after the start stays in that count, while the index drops its document.
+  - **v0.5.1 deletes some after its start:** its enrichment pass relabels a torrent adult, files it through the filters again, and deletes one a filter then holds back. Its hashes go to quarantine or tombstones (`crates/store/src/lib.rs`, `set_enrichments_at`, at `12cd25ca`). Main counts the same way, so all three drains use this rule.
+  - **`old_unindexed`** records the gap and its breakdown: stats' stored count, searchable, the live count before the start and at the end, the torrents deleted since the start, and the quarantine and tombstone rows added meanwhile. **`reconciled`** must be true: stats counted from the same start, the gap equals the torrents deleted, and every deleted torrent was held back. False is a stop, as a v0.5.1 finding, not a sheet failure.
+  - **`new_unindexed`** records the same for the swapped index against main's live store, like for like with the old side. It's recorded, not checked.
+  - **A plateau is a stop:** lag 0 and searchable unchanged for 900 s (three progress samples), still short of the live count. That's a finding, and it ends the run then rather than at the limit.
 - **The drain's progress is recorded** every 5 minutes (stored, searchable, lag and the rate since the last sample) in `old_drain_progress`, and likewise for the drains after the swap (`after_swap_drain_progress`) and of the fresh index (`fresh_drain_progress`); each series' failed samples are counted in its `…_errors`. A stop then says how far a drain got and how fast it was going.
   - **`t_s` counts from that server's launch,** as the drain's own deadline does. After the swap, that's the launch of the session that swapped, so its first `t_s` is mostly the rebuild's time, not the drain's: the drain's own time is `catchup.searchable_after_swap_s`.
   - **Each progress request may take 10 s at most,** so a hung server can't stretch a drain's limit.
-- **Steps 1 to 3 and 5 are watched** by the operator against the table. **The driver's steps are enforced:** step 1 writes the end of the 17 h, less 30 minutes for steps 5 and 6, to `$R/until`. The driver takes it as `--until`, which cuts every step's limit to what's left. On any limit the driver prints `STOP: …` in its JSON (`stopped`) and exits non-zero.
+- **Steps 1 to 3 and 5 are watched** by the operator against the table. **The driver's steps are enforced:** step 1 writes the end of the 9 h, less 30 minutes for steps 5 and 6, to `$R/until`. The driver takes it as `--until`, which cuts every step's limit to what's left. On any limit the driver prints `STOP: …` in its JSON (`stopped`) and exits non-zero.
 
 | Step | Limit | Expected (R3's 10M figures) |
 |---|---|---|
 | 1. Pause the bench loop | 60 min, including waiting for a running job | 1 min |
 | 2. Checker | 30 min | seconds |
 | 3. Build both binaries, tests | 60 min | 13 min (6.5 min each at R3b and R3c) |
-| 4. The driver as a whole | 16.5 h, and `--until` | about 4 to 12 h |
+| 4. The driver as a whole | 8.5 h, and `--until` | about 3 h 30 min |
 | ‑ v0.5.1's import (one leg) | 4 h | 23 to 46 min (R3's write 1,387 s; at half its rate, 46 min) |
-| ‑ v0.5.1's drain to v5 | 10 h | over 3 h (unfinished at 10,800 s in run 1); main's R3 drain was 1,808 s |
+| ‑ v0.5.1's drain to v5 | 2 h | 30 min (run 2 reached its end at 1,807.6 s) |
 | ‑ backup, checkpoint copy, working copy | 30 min each | under 1 min, about 1 min, about 1 min (9 GB at 436 MB/s write) |
 | ‑ first start on the copy (store migration) to `/healthz` | 60 min | minutes (unmeasured) |
 | ‑ the rebuild, first launch to the swap, both interruptions included | 4 h | 40 to 60 min (R3's drain, plus the load's share of the cores) |
@@ -122,7 +128,7 @@ Everything below runs in a root shell (`sudo -i`) at testerbox's console. Nothin
    ```sh
    BASE=<the 10M run's folder>
    REPO=<the repository clone>
-   RUN=<the run label in the runner's entry, e.g. r2>
+   RUN=<the run label in the runner's entry, e.g. r3>
    : "${RUN:?set RUN first}"                       # a failure here is a stop: set RUN (step 0) and start the block again
    R="${BASE:?}/report-rb10m-${RUN:?}"
    mkdir -m 0755 "$R"                                             # new: an existing folder is a stop
@@ -185,11 +191,11 @@ docker ps -q --filter ancestor=lodestar-bench-runner  # prints nothing
 
 **`BUSY <id>` means a bench job is running.** Re-run the loop every few minutes, for up to 60 minutes in all. If it's still busy after that, it's a stop: remove the flag (step 6) and report.
 
-**Once nothing is left, start the 17 h clock, and set the backstop.** At 17 h it stops the driver (which puts the reader's password back on the way out), kills what's left, puts the reader's standing password back from its secret file as the restore's runbook does (`reader-role.sql`, idempotent), and resumes the loop:
+**Once nothing is left, start the 9 h clock, and set the backstop.** At 9 h it stops the driver (which puts the reader's password back on the way out), kills what's left, puts the reader's standing password back from its secret file as the restore's runbook does (`reader-role.sql`, idempotent), and resumes the loop:
 
 ```sh
 date -u +%FT%TZ > "$R/paused"
-echo $(( $(date +%s) + 17*3600 - 1800 )) > "$R/until"        # 30 min kept for steps 5 and 6
+echo $(( $(date +%s) + 9*3600 - 1800 )) > "$R/until"        # 30 min kept for steps 5 and 6
 systemctl reset-failed rb10m-stop.timer rb10m-stop.service 2>/dev/null || true
 install -m 700 /dev/null "$R/backstop.sh"
 cat > "$R/backstop.sh" <<EOF
@@ -199,8 +205,8 @@ docker exec -i -u postgres -e READER_PW_FILE=/run/secrets/reader_pw bitmagnet-re
   psql -X -q -v DBNAME=bitmagnet -d bitmagnet < "$REPO/docs/operations/imports/bitmagnet-restore/reader-role.sql"
 rm -f /etc/lodestar-bench/paused
 EOF
-systemd-run --on-active=17h --unit=rb10m-stop /bin/sh "$R/backstop.sh"
-systemctl list-timers rb10m-stop.timer --no-pager            # one timer, left ≈ 17h
+systemd-run --on-active=9h --unit=rb10m-stop /bin/sh "$R/backstop.sh"
+systemctl list-timers rb10m-stop.timer --no-pager            # one timer, left ≈ 9h
 ```
 
 - **`rebuild10m[.]py`** matches the driver's command line but not the backstop's own, so `pkill` can't stop the backstop.
@@ -266,6 +272,7 @@ cd ../1m && python3 -I -m unittest discover -s . 2>&1 | tail -3
   - the store and the index go by their own numbers (migration 12 → 21, `v5-t1` → `v8-t2`). The store does record the importing version, in `sources.version` (0.5.1, then 0.5.0 after the catch-up import), but nothing compares it with the running one.
 
   The rehearsal ran the same pair and main's code ran: it migrated the store and rebuilt the index.
+- **v0.5.1's uncached build isn't byte-reproducible:** runs 1 and 2 got different SHA-256 from the same tag. Each run records its own hashes; they're not compared or gated.
 - **Both builds are uncached** (`--no-cache`): run 1 built the same tag in the same context, and a cached build would reuse its layers and make the build time incomparable.
 - **`old: DIFFERENT` is a stop.** The pin is the runner's (step 0): the run never switches to another commit on its own.
 - **The versions are the run's record.** The sheet expects v5-t1 and store 12 from v0.5.1, and v8-t2 with store 21 or later from main; the report gives whatever was recorded.
@@ -297,7 +304,7 @@ The defaults are `--limit 10000000`, `--catchup 100000`, `--rule-at 0.10`, `--si
 | S1 | Preflight | The 1M preflight, unchanged (`../1m/README.md`): root, an empty network namespace, its own mount namespace, the user check, the bench key's files, the `tmpfs` over `/run` and the hidden sockets, the user running the old binary and the driver, `work/`'s layout with the read-only socket bind. **Before it:** 200 GiB free under `work`'s parent, and the Docker socket bound into a new root-only folder. **After it:** the user can run this driver and the new binary, and can't see the bound Docker socket. No password copy is made. |
 | S4a | The old store | v0.5.1 on a fresh `run/v5`: start once, set the admin password, accept the Legal Notice, record the RSS split, stop. Default config and filter packs. |
 | S4b | v0.5.1's import | The reader's password rotated (above). `lodestar import-bitmagnet <url> --limit 10000000`, one leg, with the server stopped. The password is put back and checked at once. Its counts come from v0.5.1's summary line. |
-| S4c | The v5 drain | Start offline, drain to searchable = stored with lag 0, as at 10M, with the RSS split sampled. Stop. The index folder must be `v5-t1` alone, or it's a stop. |
+| S4c | The v5 drain | The live counts read first, with the server stopped. Start offline, drain until searchable equals the store's live count with lag 0 (above), with the RSS split sampled. Stop. The index folder must be `v5-t1` alone, or it's a stop. |
 | S4d | Backup and checkpoint | v0.5.1's `lodestar backup`. Then the checkpoint: `run/v5` copied, as the user, to `run/checkpoint` (folders and regular files only; a link is a stop). The checkpoint is what a re-run of the rebuild would start from; this run doesn't use it again. |
 | S4e | The query mix | From a seeded sample of 1,000,000 names of the v5 store, read by SQL as the user: the 10M mix (seeds 20261217 and 20261216), in memory only. The rule's word: the whole-name word nearest 1 % of the sample (smoke's `rule_tokens`). A fixed comparison set of 300 queries from the mix (seed 20261218). |
 | S5 | Main on a copy | `run/v5` copied to `run/data`. Main starts on it: store migrations with their snapshot, then `/healthz` (`migrate.launch_to_healthz_s`), then the rebuild. From then on, while the server is up: `/api/status` polled every 0.25 s (`search.rebuild`: phase, done, total, replayed, errors, unavailable); the duty-cycled load (20 s at 1 client, 20 s at 4 clients, 60 s quiet, repeated) against the serving index, every failure counted, connection errors included; a probe (one browse query every 0.25 s); the RSS split every 0.25 s; free space every second; the copy's parts by index folder every 15 s, as the user. |
@@ -319,14 +326,15 @@ The defaults are `--limit 10000000`, `--catchup 100000`, `--rule-at 0.10`, `--si
 - **In `run.json`:**
   - no `stopped` key, and `withheld` 0;
   - `reader` `{"rotated": true, "restored": true}`;
-  - `old_import.read` between 10,000,000 and 10,000,499 (v0.5.1's batches), and `old_drain.stored` equal to `old_drain.searchable`;
+  - `old_import.read` between 10,000,000 and 10,000,499 (v0.5.1's batches);
+  - `old_unindexed.reconciled` true, and `old_unindexed.live_end` equal to `old_unindexed.searchable`; `old_unindexed.unindexed` is a count to report (2,880 in run 2), not a failure;
   - `old_drain_progress`: a sample every 5 minutes through the drain, its last at the end, and `old_drain_progress_errors.samples_failed` 0;
   - `old_parts.index` naming `v5-t1` only;
   - `rebuild_start.index` naming `v5-t1` and the new version's `.building` folder (`v8-t2.building` at this sheet's commit), and `index_after_swap.index` the new version;
   - `legs`: two entries, neither `missed`, each with `done_at_restart` of at least 90 % of `done_before` for SIGINT and more than 0 for SIGKILL (a rebuild that restarted from 0 is a finding);
   - `rule.check`: `flagged_swapped` equal to `flagged_fresh`, and `flagged_with_word_swapped` equal to `flagged_with_word_fresh` and above 0; `rule.reverted` true. `rule.dropped` (the HTTP code) means the server refused the rule: the run carries on without the rule's check, and that's a finding;
   - `replayed` counts are reported, not checked. `replayed` restarts at 0 with each start, so `rule.replayed_rule_to_sigint` is the first session's count from the rule to the SIGINT, and `rule.replayed_at_swap_since_last_start` the last session's. Both include every entry replayed then, the catch-up's and the store's own among them;
-  - `catchup.counters` showing 100,000 new; `catchup.sample_found_by_search` 50 of 50; `catchup.stored` equal to `catchup.searchable`;
+  - `catchup.counters` showing 100,000 new; `catchup.sample_found_by_search` 50 of 50; `new_unindexed.live_end` equal to `new_unindexed.searchable`;
   - `rebuild.failed_polls` 0;
   - `compare.same_total` equal to `compare.queries` (`same_first_page` and `same_first_page_set` are reported, not checked; a query either index stopped early is left out and counted in `stopped_either`);
   - `index_other` 0 in every `parts` (a folder in `index/` that isn't a version is counted, never named);
@@ -428,7 +436,7 @@ G-rebuild-10M report, testerbox
 Started / paused / resumed (UTC):     …Z / …Z / …Z
 Run (UTC):                            …Z to …Z
 Sheet commit / old commit:            <40 hex> / <40 hex>
-Binaries sha256 (old / new):          <64 hex> / <64 hex>
+Binaries sha256 (old / new):          <64 hex> / <64 hex> (recorded per run, not compared)
 Index and store (old / new):          v<n>-t<n>, store <n> / v<n>-t<n>, store <n>
 Build time (both, uncached):          <s>
 Machine:                              <nproc> cores, <CPU model>, <RAM GiB>; SATA SSD (436 MB/s write, 540 MB/s read); Ubuntu 26.04, Docker CE
@@ -439,6 +447,8 @@ Run:                                  exit <n>; withheld <n>; stopped: <none|the
   old import read / new / write:      <n> / <n> / <s>
   old drain to v5 / rate after start / end to end: <s> / <n>/s / <n>/s (measured, not a line)
   old drain progress, last sample:    <s>: stored <n>, searchable <n>, lag <s>
+  old unindexed / reconciled:          <n> (deleted since start <n>; quarantine +<n>, tombstones +<n>) / yes|no
+  new unindexed (stats − searchable):  <n>; live <n>, quarantine <n>, tombstones <n>
   migrate (launch → /healthz):        <s>
   rebuild wall / stopped / active:    <s> / <s> / <s>; <n> docs/s active
   serving p95 1 / 4 clients, keyword: <ms> / <ms> (< 30 ms)
@@ -487,6 +497,23 @@ The second PR adds `results/*.json` and a results section here, against build-pl
 
 **The pass or fail call is the runner's,** and any miss goes to the owner.
 
+## Run 2 (2026-12-17, stopped)
+
+**Where:** testerbox, `RUN=r2`, as the sheet at main `18c1c26e` ran it, with v0.5.1 built uncached from its tag (`12cd25ca`). Builds took 1,042 s. The checker passed before and after. Driver tests: 44, 68 and 31, OK.
+
+**It stopped at S4c,** v0.5.1's drain to v5, by SIGINT on the runner's word. The drain had reached its real end long before:
+- **v0.5.1's import:** 10,000,000 read, 9,997,333 new, 2,667 skipped, 0 already stored, in 582.159 s (17,177/s).
+- **The drain:** 5,185 to 5,630/s. It reached 9,994,453 searchable of 9,997,333 stored by 1,807.6 s, with lag 0, and stayed there for 47 samples to 13,599 s. The server worked until about 09:45Z, then went idle (about 0 CPU, 0 I/O).
+- **The reader's password** was rotated and put back, and the clean-up passed.
+
+**What the 2,880 are.** v0.5.1 indexes every stored torrent: its indexer loads each one by id and leaves out only an id no longer in the store (`crates/search/src/index.rs`, `catch_up_new` and `load`, at `12cd25ca`).
+- **`stored_torrents` is the store's count at the server's start plus what its writer stored since** (`crates/pipeline/src/lib.rs`, `torrents()`). Nothing takes a deleted torrent off it.
+- **After the start, v0.5.1's enrichment pass deletes torrents a filter holds back:** it relabels one adult, files it through the filters again, and deletes it if it's held back, quarantining or tombstoning its hashes. It logs each deletion, so the index drops the document (`crates/store/src/lib.rs`, `set_enrichments_at`).
+- **So the 2,880 are almost certainly torrents deleted after the start.** The index was complete for what the store held; the stop condition compared it with a count that included them. Main's import quarantined 7,564 and dropped 21 at write time (G-import-10M R3); v0.5.1's import stores everything and filters later. This is the likely gap, but the run didn't measure it: r3's `old_unindexed` does.
+- **Run 1 almost certainly hit the same plateau.**
+
+**The runner's ruling:** run 2 isn't judged. The drain now ends at the store's live count, with the gap reconciled and recorded (above, "Time limits"); `drain_old` is 2 h and the run 9 h; the rerun is `RUN=r3`.
+
 ## Run 1 (2026-12-17, stopped)
 
 **Where:** testerbox, as the sheet at main `02801613` ran it, with v0.5.1 built from its tag. Same machine and SATA SSD as G-import-10M.
@@ -528,6 +555,8 @@ The driver was run end to end in a cloud sandbox before the sheet went to tester
 
 **After the runner's review** (SIGTERM and SIGHUP turned into a stop, a refused rule change recorded rather than fatal, the rule's replay window named, the RSS peak over all sessions, the floor after the swap, and the comparison leaving out queries stopped early), a fourth run exited 0 the same way in 147 s, with the reader restored, `index_other` 0, 104 entries replayed from the rule to the SIGINT, the rule's check 6,796 on both indexes, the probe's longest gap 0.29 s, and 300 of 300 totals equal. One earlier attempt stopped at preflight with "the reader's standing password didn't log in; nothing changed", because the sandbox's PostgreSQL had stopped: the check worked as written, and nothing was rotated.
 
+**For r3** (the drain's end at the store's live count, the reconciliation, 9 h), a run exited 0 the same way in 175 s: `old_unindexed` reconciled with 0 deleted (the synthetic source has nothing a filter holds back, so this checks the procedure, not the 2,880), `new_unindexed` 0, and 300 of 300 totals equal. The completion rule, the plateau stop and the reconciliation are covered by the tests with run 2's numbers.
+
 The sandbox's numbers aren't reported, because its disk, data and binaries aren't testerbox's.
 
 ### Finding: the old index after the swap
@@ -543,5 +572,5 @@ The sandbox's numbers aren't reported, because its disk, data and binaries aren'
 ## Files
 
 - **`rebuild10m.py`:** the driver. It imports `../10m/pilot10m.py` (and through it `../1m/pilot.py`, `../1m/overlap.py` and `../smoke/smoke.py`) and `../10m/diag10m.py`, and reuses their safety and measuring parts unchanged: the preflight, the setpriv runner and its reads, the drain, the RSS split and its sampler, the names sample, the query mix, the per-phase CPU figures, the scrub and the clean-up. It sets this run's limits and floors on those modules. It adds the reader's rotation, the tree copy, the status monitor, the duty-cycled load and probe, the disk sampling, the two interrupted legs with the catch-up, the rule change, and the comparison. Its `--as-user` reads run through this file.
-- **`test_rebuild10m.py`:** its tests (44): the SCRAM verifier's derivation, the source URL, the reader's rotation against a fake psql (only a verifier sent, no password on any command line, statement logging off, `reader-role.sql` re-run and both logins checked, a standing password that fails stopping with nothing changed, a failed restore reported and retried, and `run()` restoring on a stop, on SIGTERM and on SIGHUP), a refused rule change recorded and the run going on, the RSS peak over sessions, the admin command, v0.5.1's summary line, the tree copy (links refused), the parts by index folder (other names counted, never named), the status monitor (phases, replay, unavailable groups, the swap, and a restart dropping the stopped server's progress), v0.5.1's stop message without the URL, the load's figures (windows, every failure counted, the duty cycle), the swap's gaps, the comparison (queries stopped early left out), the logged high-water, the disk sampler, its floor and its failed samples kept after a stop, the comparison's deadline, each drain's progress series (a rate per sample, a 10 s limit per request, a last sample on a stop, failed samples counted, and a SIGTERM during the last sample still stopping the run), the arguments and the limits. Run them from this folder with `python3 -I -m unittest discover -s .` (the 10M and 1M drivers' the same way from theirs). CI doesn't run them.
+- **`test_rebuild10m.py`:** its tests (54): the SCRAM verifier's derivation, the source URL, the reader's rotation against a fake psql (only a verifier sent, no password on any command line, statement logging off, `reader-role.sql` re-run and both logins checked, a standing password that fails stopping with nothing changed, a failed restore reported and retried, and `run()` restoring on a stop, on SIGTERM and on SIGHUP), a refused rule change recorded and the run going on, the RSS peak over sessions, the admin command, v0.5.1's summary line, the tree copy (links refused), the parts by index folder (other names counted, never named), the status monitor (phases, replay, unavailable groups, the swap, and a restart dropping the stopped server's progress), v0.5.1's stop message without the URL, the load's figures (windows, every failure counted, the duty cycle), the swap's gaps, the comparison (queries stopped early left out), the logged high-water, the disk sampler, its floor and its failed samples kept after a stop, the comparison's deadline, each drain's progress series (a rate per sample, a 10 s limit per request, a last sample on a stop, failed samples counted, and a SIGTERM during the last sample still stopping the run), the drain's end at the store's live count (run 2's plateau ending there, the live count read only with the lag 0 and at most every 30 s, a plateau short of it a stop, the limit), the gap's reconciliation, the live counts read-only, the arguments and the limits. Run them from this folder with `python3 -I -m unittest discover -s .` (the 10M and 1M drivers' the same way from theirs). CI doesn't run them.
 - **`results/`:** added by the second PR.
