@@ -100,6 +100,7 @@ DU_EVERY = 15.0
 PROGRESS_EVERY = 300.0  # a drain's stored, searchable and lag, into run.json
 PROGRESS_TIMEOUT = 10  # seconds for one progress request: a hung server can't stretch a limit
 CHECK_EVERY = 30.0  # seconds between reads of the store's live count, once the lag is 0
+RECHECK_AFTER = 5.0  # ...or this soon after the last, when searchable has moved since it
 PLATEAU_S = 900.0  # lag 0 and searchable unchanged this long, short of the live count: a stop
 OLD_VERSION = "v5-t1"
 ROLE = "bitmagnet_reader"
@@ -476,7 +477,7 @@ class Progress(Every):
 
 
 def drain_reconciled(ls, limit, counts, check_every=CHECK_EVERY, plateau_s=PLATEAU_S,
-                     clock=now, sleep=time.sleep, seen=None):
+                     clock=now, sleep=time.sleep, seen=None, recheck_after=RECHECK_AFTER):
     """Launch → the index holds every torrent the store holds now: lag 0
     and searchable equal to the store's live count (`counts()`, read-only
     as the pilot user, at most every `check_every` s).
@@ -495,25 +496,29 @@ def drain_reconciled(ls, limit, counts, check_every=CHECK_EVERY, plateau_s=PLATE
     the store can still be deleting (and the index replaying) at lag 0."""
     lim = pilot.capped(limit)
     seen = {} if seen is None else seen
-    t0, last_check, live = ls.launched, None, None
+    t0, last_check, live, checked_at = ls.launched, None, None, None
     flat = None  # ((searchable, live count), since) while the lag is 0
     while True:
+        t_stats = clock()
         st = ls.get("/api/v1/stats")
         seen["stats"] = st
         searchable, lag = st["searchable_torrents"], st["index_lag_s"]
         if lag == 0:
-            if last_check is None or clock() - last_check >= check_every:
-                last_check = clock()
+            since = None if last_check is None else clock() - last_check
+            if since is None or since >= check_every or \
+                    (searchable != checked_at and since >= recheck_after):
+                last_check, checked_at = clock(), searchable
                 live = counts()
                 seen["live"] = live
                 if searchable == live["torrents"]:
-                    return clock() - t0, st, live
+                    # The stats read that matched, not the count's own time.
+                    return t_stats - t0, st, live
             key = (searchable, live["torrents"])
             if flat is None or flat[0] != key:
                 flat = (key, clock())
             elif clock() - flat[1] >= plateau_s:
-                raise Stop("STOP: the index stayed at %d with lag 0 for %d s while the store held "
-                           "%d (a finding)" % (searchable, plateau_s, live["torrents"]))
+                raise Stop("STOP: the index stayed at %s with lag 0 for %d s while the store held "
+                           "%s (a finding)" % (searchable, plateau_s, live["torrents"]))
         else:
             flat = None
         if clock() - t0 > lim:
@@ -529,7 +534,8 @@ def unindexed(stats, start, end):
     stored = stats.get("stored_torrents")  # main's is null until its count is read
     out = {"stats_stored": stored, "searchable": stats["searchable_torrents"],
            "live_end": end["torrents"],
-           "unindexed": None if stored is None else stored - stats["searchable_torrents"],
+           "unindexed": None if stored is None or stats["searchable_torrents"] is None
+           else stored - stats["searchable_torrents"],
            "quarantine_end": end["quarantine"], "tombstones_end": end["tombstones"]}
     if start is not None:
         deleted = start["torrents"] - end["torrents"]
@@ -1120,11 +1126,14 @@ def main(argv=None):
     new_db = os.path.join(data, "lodestar.db")
     session_start = [None]
 
+    def counts_before_start():
+        """The store's counts with the server stopped: the start the new
+        side's gap is reconciled from, for the session that swaps. Read
+        before each start's clock begins, so no reported time includes it."""
+        session_start[0] = ln.as_user("store_counts", new_db)
+
     def up(limit=None):
         nonlocal sampler
-        # the store's counts with the server stopped: the start the new
-        # side's gap is reconciled from, for the session that swaps
-        session_start[0] = ln.as_user("store_counts", new_db)
         t = ln.start(limit=min(limit or pilot.LIMITS["healthz"], left()))
         ln.login()
         sampler = pilot10m.SplitSampler(ln)
@@ -1147,6 +1156,7 @@ def main(argv=None):
                                    "polls_failed": mon.failed}
             raise Stop("STOP: the rebuild reported failed")
 
+    counts_before_start()
     t_launch = now()
     migrate_s = up(pilot.LIMITS["migrate"])
     R["migrate"] = {"launch_to_healthz_s": round(migrate_s, 3)}
@@ -1206,6 +1216,7 @@ def main(argv=None):
             out = json.loads(r.stdout)
             R["catchup"] = {"write_s": round(cdt, 3), "job": out.get("job"),
                             "counters": out.get("counters"), "ended": out.get("ended")}
+        counts_before_start()  # after the catch-up's writes, before the clock
         t_up = now()
         up(pilot.LIMITS["migrate"])
         q = mon.fresh(min(60, left()), "the status after restart")

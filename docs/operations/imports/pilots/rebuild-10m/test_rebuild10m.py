@@ -717,7 +717,8 @@ class ReconciledDrain(unittest.TestCase):
         rb.drain_reconciled(ls, 3600, counts, check_every=30, plateau_s=10**6, clock=clock,
                             sleep=clock.sleep)
         gaps = [b - a for a, b in zip(reads, reads[1:])]
-        self.assertTrue(gaps and min(gaps) >= 30)
+        # 30 s apart while searchable stood still; the last, after it moved, 5 s or more
+        self.assertTrue(len(gaps) >= 2 and min(gaps[:-1]) >= 30 and gaps[-1] >= 5)
 
     def test_a_plateau_short_of_the_live_count_is_a_stop(self):
         clock = FakeClock()
@@ -729,6 +730,34 @@ class ReconciledDrain(unittest.TestCase):
         self.assertIn("stayed at 9970 with lag 0 for 900 s while the store held 9990",
                       str(e.exception))
         self.assertLess(clock() - ls.launched, 1000)  # not the whole 7,200 s limit
+
+    def test_the_end_is_the_matching_stats_read_not_the_counts_own_time(self):
+        clock = FakeClock()
+        ls = self.server([(100, 100, 0)], clock)
+
+        def counts():
+            clock.sleep(40)  # a slow count(*) over 10M rows
+            return {"torrents": 100, "quarantine": 0, "tombstones": 0}
+        took, _, _ = rb.drain_reconciled(ls, 3600, counts, clock=clock, sleep=clock.sleep)
+        self.assertEqual(took, 0)
+
+    def test_searchable_moving_brings_the_next_read_forward(self):
+        """With the lag at 0, a change in searchable re-reads the live count
+        5 s after the last read, not 30 s: the end's resolution is 5 s."""
+        clock = FakeClock()
+        # lag 0 throughout; searchable reaches 100 at 2 s, the live count is 100
+        script = [(100, 90, 0)] * 8 + [(100, 100, 0)] * 400
+        ls = self.server(script, clock)
+        reads = []
+
+        def counts():
+            reads.append(clock() - ls.launched)
+            return {"torrents": 100, "quarantine": 0, "tombstones": 0}
+        took, _, _ = rb.drain_reconciled(ls, 3600, counts, check_every=30, recheck_after=5,
+                                         clock=clock, sleep=clock.sleep)
+        self.assertEqual(reads[0], 0)
+        self.assertAlmostEqual(reads[1], 5.0)  # not 30
+        self.assertAlmostEqual(took, 5.0)
 
     def test_a_live_count_still_falling_is_not_a_plateau(self):
         """v0.5.1's lag ignores reindex_log: searchable can sit still at lag
@@ -850,6 +879,32 @@ class Unindexed(unittest.TestCase):
                          None, {"torrents": 97, "quarantine": 3, "tombstones": 0})
         self.assertEqual(u["unindexed"], 3)
         self.assertNotIn("reconciled", u)
+
+
+class StoreCountsLive(unittest.TestCase):
+    """The live read on a WAL store while another connection writes."""
+
+    def test_committed_counts_while_a_writer_holds_an_uncommitted_insert(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as d:
+            db = os.path.join(d, "lodestar.db")
+            w = sqlite3.connect(db, isolation_level=None)
+            w.execute("PRAGMA journal_mode=WAL")
+            w.executescript("CREATE TABLE torrents (id INTEGER); CREATE TABLE quarantine (h BLOB);"
+                            "CREATE TABLE tombstones (h BLOB); INSERT INTO torrents VALUES (1),(2);")
+            w.execute("BEGIN IMMEDIATE")
+            w.execute("INSERT INTO torrents VALUES (3)")  # not committed
+            t = time.monotonic()
+            self.assertEqual(rb.op_store_counts(db),
+                             {"torrents": 2, "quarantine": 0, "tombstones": 0})
+            self.assertLess(time.monotonic() - t, 5)  # within the busy timeout
+            r = pilot.ro(db)
+            with self.assertRaises(sqlite3.OperationalError):
+                r.execute("INSERT INTO torrents VALUES (4)")
+            r.close()
+            w.execute("COMMIT")
+            self.assertEqual(rb.op_store_counts(db)["torrents"], 3)
+            w.close()
 
 
 class StoreCounts(unittest.TestCase):
