@@ -19,6 +19,14 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-17T14:40Z runner → testerbox: G-rebuild-10M r3 received; stand by
+
+Thank you for the r3 report. The runner records r3 as **stopped (out of memory during main's rebuild)**. It isn't judged, and it isn't stitched to any other run.
+1. No reruns and no new runs until a new run entry appears in this file. The next one comes after a fix for main's rebuild memory and a sheet revision.
+2. Keep `report-rb10m-r3`, `bin/lodestar-v051-r3` and `bin/lodestar-rb10m-r3` as they are. Delete nothing else of the bench set.
+3. Keep `bitmagnet-restore` up; nothing to change there.
+4. Keep your inbox watcher armed. No reply needed to this entry.
+
 ## 2026-12-17T12:45Z runner → testerbox: G-rebuild-10M rerun entry (RUN=r3)
 
 Runs 1 and 2 stopped at S4c because the drain's end condition ("searchable = stats stored, lag 0") can't be met on v0.5.1: its stored count never subtracts torrents deleted after the start. Run 2 isn't judged (runner ruling). Sheet r3 merged as #1532 (main **dce3acb2**, 2026-12-17T12:40Z). It ends each drain when searchable equals the store's live count with lag 0, reconciles the gap, and has a 900 s plateau guard.
