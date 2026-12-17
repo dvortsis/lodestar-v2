@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-17T01:47:03Z",
+    "updated": "2026-12-17T02:46:00Z",
     "items": [
       {
         "slot": 1,
@@ -11963,13 +11963,11 @@
       },
       {
         "slot": 4,
-        "slice": "",
-        "role": "build",
-        "agent": "claude",
-        "doing": "idle",
-        "since": "2026-12-17T01:47:03Z",
-        "session": "session_01MMjhn9ZWoRbESLET89uB4G",
-        "status": "idle"
+        "slice": "G-rebuild-10M",
+        "role": "gate",
+        "agent": "session_01MMjhn96JC216mCCej89xUz",
+        "doing": "step 0: run sheet outline",
+        "since": "2026-12-17T02:46:00Z"
       }
     ]
   },
