@@ -381,8 +381,13 @@ class Pilot(pilot10m.Pilot10):
 def old_import(ls, url, limit):
     """v0.5.1's `import-bitmagnet URL --limit N`, one leg. Returns its counts
     from the summary line, and seconds."""
-    r, dt = ls.cli("import-bitmagnet", url, "--limit", str(limit),
+    # check=False: the 1M runner's own stop message names its first two
+    # arguments, and the second is the URL, password and all.
+    r, dt = ls.cli("import-bitmagnet", url, "--limit", str(limit), check=False,
                    limit=pilot.LIMITS["write_old"])
+    if r.returncode != 0:
+        raise Stop("STOP: v0.5.1's import exited %d (label %s; log %02d)"
+                   % (r.returncode, pilot.refusal_label(r.stderr), ls.n))
     return parse_old_summary(r.stdout + "\n" + r.stderr), dt
 
 
@@ -411,7 +416,7 @@ class Every(threading.Thread):
         while not self.done.is_set():
             try:
                 self.fn()
-            except Exception:
+            except (Exception, SystemExit):  # a failed read's Stop too: count it, keep going
                 self.errors += 1
             self.done.wait(self.every)
 
@@ -434,6 +439,7 @@ class Monitor:
         self.gone_at = None  # first poll with no rebuild, after one was seen
         self.seen = False
         self.polls = self.banner = self.failed = self.poll_errors = 0
+        self.session_polls = 0  # polls answered since this server started
         self.thread = None
         self.ls = None
 
@@ -448,6 +454,7 @@ class Monitor:
         t = now()
         with self.lock:
             self.polls += 1
+            self.session_polls += 1
             if rb:
                 self.seen = True
                 self.banner += 1
@@ -461,9 +468,18 @@ class Monitor:
                 self.gone_at = t
 
     def start(self, ls):
-        self.ls = ls
+        """Polls `ls`, a server just started: what an earlier server
+        reported is dropped, so `fresh()` can only return this one's."""
+        with self.lock:
+            self.ls, self.last, self.session_polls = ls, None, 0
         self.thread = Every(self.poll, STATUS_EVERY)
         self.thread.start()
+
+    def fresh(self, limit, what):
+        """This server's first answer: its progress, or None once the
+        rebuild has gone (swapped). Waits up to `limit` seconds."""
+        wait_for(lambda: self.session_polls > 0, limit, what)
+        return self.progress()
 
     def stop(self):
         if self.thread:
@@ -628,6 +644,7 @@ class Disk:
         self.high_index = {}
         self.below = False
         self.threads = []
+        self.errors = 0
 
     def free(self):
         f = pilot.free_bytes(self.work)
@@ -653,13 +670,14 @@ class Disk:
     def stop(self):
         for x in self.threads:
             x.stop()
+        self.errors += sum(x.errors for x in self.threads)
         self.threads = []
 
     def report(self):
         return {"free_at_start": self.start_free, "min_free": self.min_free,
                 "growth_high_water": self.start_free - self.min_free,
                 "parts_high_water": dict(self.high), "index_high_water": dict(self.high_index),
-                "du_errors": sum(x.errors for x in self.threads)}
+                "sample_errors": self.errors + sum(x.errors for x in self.threads)}
 
 
 # ---------------------------------------------------------------- helpers
@@ -702,10 +720,13 @@ def apply_change(ls, change, password=None):
     return json.load(ls.req("/api/v1/filters/apply", body))
 
 
-def compare(ls, qs):
-    """Each query's total (and whether it's approximate) and first page."""
+def compare(ls, qs, deadline):
+    """Each query's total (and whether it's approximate) and first page.
+    Stops once `deadline` (monotonic) has passed."""
     out = []
     for _, q in qs:
+        if now() > deadline:
+            raise Stop("STOP: the comparison passed its limit")
         _, body = ls.search(q, limit=10)
         out.append((body.get("total"), body.get("total_approx"),
                     [h.get("info_hash") or h.get("hash") for h in body.get("hits", [])]))
@@ -787,6 +808,7 @@ def main(argv=None):
                             a.preflight_free_gib * GIB)
     docker_sock = None
     if a.pg_admin.startswith("docker:") and os.geteuid() == 0:
+        pilot.isolated()  # the bind must land in the driver's own mount namespace
         docker_sock = hide_docker_socket(a.docker_socket)
     uid, gid, work, run, _ = pilot.preflight(a)
     pilot.forget_password()  # the empty copy preflight made
@@ -910,13 +932,16 @@ def main(argv=None):
     def check_disk():
         if disk.below:
             raise Stop("STOP: free space under %d GiB during the rebuild" % (MIN_FREE // GIB))
+        if mon.failed:
+            p = mon.progress() or {}
+            R["rebuild_failed"] = {"done": p.get("done"), "total": p.get("total"),
+                                   "polls_failed": mon.failed}
+            raise Stop("STOP: the rebuild reported failed")
 
     t_launch = now()
     migrate_s = up(pilot.LIMITS["migrate"])
     R["migrate"] = {"launch_to_healthz_s": round(migrate_s, 3)}
-    wait_for(lambda: mon.progress() is not None or mon.polls > 4, min(60, left()),
-             "the first status")
-    p0 = mon.progress()
+    p0 = mon.fresh(min(60, left()), "the first status")
     if p0 is None:
         raise Stop("STOP: the new binary started no rebuild")
     R["rebuild_start"] = {k: p0.get(k) for k in ("phase", "done", "total")}
@@ -975,9 +1000,7 @@ def main(argv=None):
                             "counters": out.get("counters"), "ended": out.get("ended")}
         t_up = now()
         up(pilot.LIMITS["migrate"])
-        wait_for(lambda: mon.progress() is not None or mon.gone_at is not None or mon.polls > 4,
-                 min(60, left()), "the status after restart")
-        q = mon.progress()
+        q = mon.fresh(min(60, left()), "the status after restart")
         L |= {"healthz_after_s": round(now() - t_up, 3),
               "done_at_restart": q["done"] if q else None,
               "phase_at_restart": q["phase"] if q else None,
@@ -995,12 +1018,13 @@ def main(argv=None):
     t_gone = mon.gone_at
     last = mon.progress()
     ph = {k: [round(v[0] - t_launch, 3), round(v[1] - t_launch, 3)] for k, v in mon.phases.items()}
-    sw = mon.phases.get("swapping") or mon.phases.get("finishing") or [t_gone, t_gone]
+    starts = [mon.phases[k][0] for k in ("finishing", "swapping") if k in mon.phases]
+    sw = [min(starts) if starts else t_gone]
     R["swap"] = {"phases_seen_s": ph, "last_progress": {k: last.get(k) for k in
                  ("phase", "done", "total", "replayed", "errors")} if last else None,
-                 "swapping_to_gone_s": round(t_gone - sw[0], 3),
-                 "probe": load.gaps(sw[0] - 5, t_gone + 5)}
-    wait_for(lambda: now() > t_gone + 5, 30, "the probe's tail")
+                 "swapping_to_gone_s": round(t_gone - sw[0], 3)}
+    wait_for(lambda: now() > t_gone + 5.5, 30, "the probe's tail")  # the probe still runs
+    R["swap"]["probe"] = load.gaps(sw[0] - 5, t_gone + 5)
     stopped = sum(b - a_ for a_, b in gaps)
     built_s = (mon.phases.get("finishing") or mon.phases.get("swapping") or [t_gone])[0]
     R["rebuild"] = {"wall_s": round(t_gone - t_launch, 3), "stopped_s": round(stopped, 3),
@@ -1017,7 +1041,7 @@ def main(argv=None):
     R["serving"]["cpu"] = {"clients_%d" % n: load.cpu[n] for n in (1, 4)}
     R["serving"]["cycles"] = load.cycles
 
-    # after the swap: the new index catches up, the rule is reverted
+    # after the swap: the new index catches up (the rule stays until S8)
     s = ln.get("/api/v1/stats")
     R["after_swap"] = {"stored": s["stored_torrents"], "searchable": s["searchable_torrents"],
                        "lag_s": s["index_lag_s"]}
@@ -1031,14 +1055,6 @@ def main(argv=None):
     R["catchup"]["sample"] = len(sample)
     R["catchup"]["sample_found_by_search"] = sum(
         1 for h in sample if ln.search("hash:" + (h.hex() if isinstance(h, bytes) else h))[1]["hits"])
-    rid = rules(ln).get(rule_tok[0])
-    if rid is not None:
-        try:
-            apply_change(ln, {"op": "remove_rule", "id": rid}, smoke.PASSWORD)
-            R["rule"]["reverted"] = rule_tok[0] not in rules(ln)
-        except urllib.error.HTTPError as e:
-            R["rule"]["reverted"] = False
-            R["rule"]["revert_http"] = e.code
     pilot.drain(ln, pilot.LIMITS["drain"], sampler)
     mon.stop()
     disk.stop()
@@ -1059,26 +1075,48 @@ def main(argv=None):
     R["fresh_copy"] = ln.as_user("copytree", data, fresh, limit=pilot.LIMITS["copy"])
     lf = Pilot(a.new_bin, fresh, os.path.join(logs, "fresh"), uid, gid, run)
     t = now()
-    _, rdt = lf.cli("reindex", limit=pilot.LIMITS["reindex"])
+    # One limit for the whole fresh index: reindex and drain share it.
+    left_f = lambda: max(1, t + pilot.LIMITS["reindex"] - now())  # noqa: E731
+    _, rdt = lf.cli("reindex", limit=left_f())
     lf.start()
     lf.login()
     fs = pilot10m.SplitSampler(lf)
-    searchable, fstats, _ = pilot.drain(lf, pilot.LIMITS["reindex"], fs)
+    searchable, fstats, _ = pilot.drain(lf, left_f(), fs)
     R["fresh"] = {"reindex_cli_s": round(rdt, 3), "to_searchable_s": round(now() - t, 3),
                   "stored": fstats["stored_torrents"], "searchable": fstats["searchable_torrents"],
                   "rss": fs.stop()}
-    lim = pilot.capped(pilot.LIMITS["compare"])
-    t = now()
-    fresh_answers = compare(lf, cmp_qs)
+    # The comparison set, plus the rule's own check: both indexes were
+    # built with the rule in force, so each must count the same flagged
+    # torrents, and those with the rule's word.
+    rule_qs = [("rule", "flagged:yes"), ("rule", "flagged:yes " + rule_tok[0])]
+    deadline = now() + pilot.capped(pilot.LIMITS["compare"])
+    fresh_answers = compare(lf, cmp_qs + rule_qs, deadline)
     lf.stop()
     R["fresh"]["parts"] = lf.as_user("parts", fresh)
     ln.start()
     ln.login()
-    swapped_answers = compare(ln, cmp_qs)
+    swapped_answers = compare(ln, cmp_qs + rule_qs, deadline)
+    n = len(cmp_qs)
+    R["compare"] = compare_summary(swapped_answers[:n], fresh_answers[:n])
+    R["rule"]["check"] = {
+        "flagged_swapped": swapped_answers[n][0], "flagged_fresh": fresh_answers[n][0],
+        "flagged_with_word_swapped": swapped_answers[n + 1][0],
+        "flagged_with_word_fresh": fresh_answers[n + 1][0],
+        "approx_any": any(x[1] for x in swapped_answers[n:] + fresh_answers[n:])}
+
+    # the rule is reverted, through the API, as the UI would (a weakening
+    # change: the admin password goes with it)
+    rid = rules(ln).get(rule_tok[0])
+    if rid is None:
+        R["rule"]["reverted"] = False
+    else:
+        try:
+            apply_change(ln, {"op": "remove_rule", "id": rid}, smoke.PASSWORD)
+            R["rule"]["reverted"] = rule_tok[0] not in rules(ln)
+        except urllib.error.HTTPError as e:
+            R["rule"]["reverted"] = False
+            R["rule"]["revert_http"] = e.code
     ln.stop()
-    if now() - t > lim:
-        raise Stop("STOP: the comparison passed its %d s limit" % lim)
-    R["compare"] = compare_summary(swapped_answers, fresh_answers)
     R["free_gib_at_end"] = round(pilot.free_bytes(work) / GIB)
     R["run_s"] = round(now() - pilot.STARTED, 1)
     return R

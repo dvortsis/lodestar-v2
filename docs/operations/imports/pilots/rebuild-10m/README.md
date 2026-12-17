@@ -264,11 +264,12 @@ cd ../1m && python3 -m unittest test_pilot 2>&1 | tail -3
 cd "$BASE/src-rb10m/docs/operations/imports/pilots/rebuild-10m"
 SOCK=$(docker volume inspect -f '{{.Mountpoint}}' bitmagnet-socket)
 date -u +%FT%TZ > "$R/run-start"
+install -m 600 /dev/null "$R/run.err"                     # root's only: a traceback may name a path
 unshare --net --mount --propagation private \
   python3 -I rebuild10m.py --old-bin "$BASE/bin/lodestar-v051" --new-bin "$BASE/bin/lodestar-rb10m" \
     --work "$BASE/work" --user lodestar-pilot --until "$(cat "$R/until")" \
     --pg-socket "$SOCK" --pg-admin docker:bitmagnet-restore \
-  > "$R/run.json" 2> "$R/run.err"
+  > "$R/run.json" 2>> "$R/run.err"
 echo "exit $?"; date -u +%FT%TZ > "$R/run-end"
 ```
 
@@ -289,11 +290,13 @@ The defaults are `--limit 10000000`, `--catchup 100000`, `--rule-at 0.10`, `--si
 | S6a | SIGINT leg | At 35 %: the load stops, then SIGINT to the server's session (supervisor and child), as Ctrl-C would. Then, **with the server stopped, the catch-up import:** `import start --source magnetico` of a file of 100,000 made-up records (`overlap.py`, made-up hashes and names, built in root's `tmp/`, handed to the user), timed. Then main starts again. |
 | S6b | SIGKILL leg | At 70 %: SIGKILL to the session. Main starts again. |
 | S6 (both) | Resume evidence | Each leg records `done` just before the signal and at the first status after the restart. A rebuild that resumes keeps most of its work; one that restarts reports a `done` near 0. `time_lost_s` is the work lost at the rate just before the signal. |
-| S7 | The swap | The rebuild's status goes away once the swap ends. The probe's longest gap between answers is taken from 5 s before the first `finishing` or `swapping` status to 5 s after the status went. Then the drain to searchable = stored (`catchup.searchable_after_swap_s`), 50 of the catch-up's made-up hashes searched with `hash:`, and the rule removed (a weakening change: the admin password goes with it, as the UI would send it). Then the drain again, the parts after the swap (is `v5-t1` still there?), and the high-water figure the server logs at the swap (`search.swapped`). |
+| S7 | The swap | The rebuild's status goes away once the swap ends. The probe's longest gap between answers is taken from 5 s before the first `finishing` or `swapping` status to 5 s after the status went. The probe is read after those 5 s have passed, while it still runs. Then the drain to searchable = stored (`catchup.searchable_after_swap_s`), 50 of the catch-up's made-up hashes searched with `hash:`, the parts after the swap (is `v5-t1` still there?), and the high-water figure the server logs at the swap (`search.swapped`). A rebuild that reports `failed` at any point is a stop, with its progress recorded (`rebuild_failed`). |
 | S7i | Idle | Nothing runs but the server until 10 minutes after the swap; the RSS split at 1, 3 and 10 minutes. Stop. |
-| S8 | Fresh index, same store | `run/data` copied to `run/fresh`, `lodestar reindex`, start, drain. The 300 comparison queries on the fresh index, then on the swapped one: each query's `total`, whether it's approximate, and its first 10 hits, compared in memory; only the counts of matches are reported. The totals are the check; the first pages (same order, same set) are reported beside them, since ranking can differ between two indexes of the same documents (deleted documents from replays still count in term statistics until merged). |
+| S8 | Fresh index, same store | `run/data` copied to `run/fresh`, `lodestar reindex`, start, drain. The 300 comparison queries on the fresh index, then on the swapped one: each query's `total`, whether it's approximate, and its first 10 hits, compared in memory; only the counts of matches are reported. The totals are the check; the first pages (same order, same set) are reported beside them, since ranking can differ between two indexes of the same documents (deleted documents from replays still count in term statistics until merged). **The rule's check:** both indexes were built with the rule in force, so `flagged:yes`, and `flagged:yes` with the rule's word, must give the same totals on each (`rule.check`). Then the rule is removed through the API (a weakening change: the admin password goes with it, as the UI sends it). The fresh index's reindex and drain share one 3 h limit, and the comparison stops at its 30 min limit. |
 
-**Catch-up is offline only** (runner, step 0): an import needs the server stopped, so the only way to write records during the rebuild offline is while it's stopped mid-way. Records a live crawler stores while the rebuild runs aren't exercised here.
+**Catch-up is offline only** (runner, step 0): an import needs the server stopped, so the only way to write records during the rebuild offline is while it's stopped mid-way. That limits what it shows:
+- **The catch-up records are built by the resumed build, not caught up at the swap.** A restarted build takes a new snapshot of the store (`rebuild.rs`, `total: store.count()`), which includes them. So this run shows that records written during a rebuild reach the new index, through the resume.
+- **The swap's own catch-up (`swap_catch_up`) and the live indexer during a rebuild aren't exercised:** they handle records a running server stores while it rebuilds, which only a live crawler writes. Live-ingest catch-up is out of scope (runner).
 
 ### Expected
 
@@ -305,7 +308,7 @@ The defaults are `--limit 10000000`, `--catchup 100000`, `--rule-at 0.10`, `--si
   - `old_parts.index` naming `v5-t1` only;
   - `rebuild_start.index` naming `v5-t1` and the new version's `.building` folder (`v8-t2.building` at this sheet's commit), and `index_after_swap.index` the new version;
   - `legs`: two entries, neither `missed`, each with `done_at_restart` of at least 90 % of `done_before` for SIGINT and more than 0 for SIGKILL (a rebuild that restarted from 0 is a finding);
-  - `rule.replayed_before` recorded and `swap.last_progress.replayed` greater than it; `rule.reverted` true;
+  - `rule.check`: `flagged_swapped` equal to `flagged_fresh`, and `flagged_with_word_swapped` equal to `flagged_with_word_fresh` and above 0; `rule.reverted` true (`replayed` counts are reported, not checked: each start resets them, and they include the catch-up and the store's own entries);
   - `catchup.counters` showing 100,000 new; `catchup.sample_found_by_search` 50 of 50; `catchup.stored` equal to `catchup.searchable`;
   - `rebuild.failed_polls` 0;
   - `compare.same_total` equal to `compare.queries` (`same_first_page` and `same_first_page_set` are reported, not checked);
@@ -426,8 +429,8 @@ The second PR adds `results/*.json` and a results section here, against build-pl
 | Serving during the rebuild: p50 and p95, 1 and 4 clients | < 30 / 50 / 150 ms (keyword / browse / file; owner §1.6, NVMe) | `serving.clients_1`, `.clients_4`, with `serving.cpu` |
 | Errors and the "Index rebuilding" banner (`updating_repair`'s rebuild case) | no errors; a banner throughout; no `failed` | `serving.*.errors`, `rebuild.banner_polls`, `.failed_polls`, `.unavailable` |
 | The swap: time, and search answering across it | reported; no failures | `swap.swapping_to_gone_s`, `swap.probe` |
-| Catch-up: records written during the rebuild reach the new index | all of them | `catchup` |
-| Reindex-log replay during the rebuild | the rule's change reaches the new index | `rule`, `swap.last_progress.replayed` |
+| Catch-up: records written while the rebuild is stopped reach the new index (through the resumed build) | all of them | `catchup` |
+| A filter change during the rebuild reaches the new index | the same flagged totals as a fresh index | `rule.check`, with `swap.last_progress.replayed` |
 | Disk high-water: old index + new index + store | about 2× index disk (build-plan, risks) | `disk`, `disk_logged_high_water`, `index_after_swap` |
 | RSS during and after, anonymous and file-backed | < 1 GB steady state (owner §1.6) | `rss_rebuild`, `legs[].rss`, `rss_idle` |
 | Interrupted resume: work kept, time lost | resumes, not restarts | `legs` |
@@ -445,25 +448,31 @@ The driver was run end to end in a cloud sandbox before the sheet went to tester
 - **Source:** smoke's synthetic Bitmagnet source (`../smoke/gen_magnetico.py`, 100,000 torrents) through its throwaway PostgreSQL 16 (`../smoke/pg_bitmagnet.sh`), which sets up the same reader role and `pg_hba.conf` rule as the restore. `--pg-admin local:<its folder>` stood in for the container.
 - **Arguments:** `--limit 90000 --catchup 5000 --names-sample 20000 --duty 2,2,2 --idle-at 5,10,20`, floors of 20 and 10 GiB. As `lodestar-pilot` through `setpriv`, under `unshare --net --mount`.
 
-**What it showed** (the second run, after the fixes below):
-- **Exit 0, `withheld` 0, an empty `run.err`,** and no `lodestar-pilot` process left. 142 s in all.
+**What it showed** (the third run, after the fixes below):
+- **Exit 0, `withheld` 0, an empty `run.err`,** and no `lodestar-pilot` process left. 143 s in all.
 - **The reader's password:** rotated, v0.5.1 imported 90,000 with the leg password, then `reader-role.sql` put the standing one back: it logged in and the leg's was refused (`restored` true).
 - **v0.5.1 wrote `v5-t1`** and its drain reached searchable = stored. Main's first start ran the store migrations and left the pre-migration snapshot beside the store (`lodestar.pre-v13.db`, about the size of the store), then started the rebuild into `v8-t2.building`.
 - **`/api/status` showed the rebuild throughout,** with 13 field groups unavailable on the serving v5 index (`file.size_bucket`, `group_key`, `name_trigram`, `verified` and others), `building`, `finishing` and `swapping` in turn, and no `failed`. Search answered throughout with no errors at 1 and 4 clients.
-- **The rule's change reached the new index:** `replayed` rose from 0 to over 40,000 by the swap (the replay count also covers the catch-up and the store's own re-index entries), and the rule was removed after.
-- **Both legs resumed:** SIGINT at 32,000 restarted at 32,000; SIGKILL at 63,000 restarted at 63,000 in this run. In the first run, SIGKILL at 63,000 restarted at 34,000: work since the last commit is lost, and the rest kept.
-- **The catch-up:** 5,000 new records written while stopped; after the swap, stored = searchable = 95,000, and 50 of 50 sampled hashes found.
-- **The swap:** `swapping` was seen for about 15.8 s. The probe had no failures, but **no answer for 4.9 s** within it: queries waited rather than failed. At 10M this gap is a measure to watch.
+- **The rule's change reached the new index:** `flagged:yes` gave the same total on the swapped index and on a fresh index of the same store (6,796 both), as did `flagged:yes` with the rule's word. The rule was removed after.
+- **Both legs resumed rather than restarted:** SIGINT at 32,000 came back at 33,000 (the first status after the restart, a moment later). SIGKILL at 63,000 came back at 33,000: the work built since the last commit (30,000, about 10 s here) was lost and the rest kept. How much a SIGKILL loses at 10M depends on how often the build commits; the run measures it.
+- **The catch-up:** 5,000 new records written while stopped; the resumed build indexed them, and after the swap stored = searchable = 95,000, with 50 of 50 sampled hashes found.
+- **The swap:** `finishing` and `swapping` were seen for about 17.7 s in all. The probe answered throughout: no failures, and its longest gap between answers was 0.29 s.
 - **After the swap, `v5-t1` was gone:** only `v8-t2` was left. See "Finding: the old index after the swap".
-- **The comparison:** all 300 totals the same as a fresh index of the same store, all exact; the first 10 hits were the same set for 183 and in the same order for 109 (ranking, not checked).
+- **The comparison:** all 300 totals the same as a fresh index of the same store, all exact; the first 10 hits were the same set for 195 and in the same order for 153 (ranking, not checked).
 
-**Fixed after the first run:** the 1M preflight's binary argument, a query iterator that could run dry, the pre-migration snapshot's name (`lodestar.pre-v<n>.db`, not a folder), `/api/status` not giving the rebuild's versions (now read from the index folders), and the probe's gaps listed with their times.
+**Fixed after the first two runs** (the second after the self-review):
+- the 1M preflight's binary argument, and a query iterator that could run dry;
+- the pre-migration snapshot's name (`lodestar.pre-v<n>.db`, not a folder), and the rebuild's versions read from the index folders, since `/api/status` doesn't give them;
+- the resume evidence, which read the stopped server's last status rather than the restarted one's;
+- the swap's probe, which was read before its window ended and so always showed a gap of about 5 s at the end (the second run's "4.9 s" was that);
+- a failed read in the disk sampler, which ended its thread silently;
+- v0.5.1's stop message, which would have named the URL; a `failed` rebuild, now a stop at once; the namespace check before the Docker socket's bind; the rule's check, now against a fresh index.
 
 The sandbox's numbers aren't reported, because its disk, data and binaries aren't testerbox's.
 
 ### Finding: the old index after the swap
 
-**Architecture §8's rollback, step 5,** says "the new version keeps the previous version's index directory until probation passes, so the previous version finds its own index intact."
+**Architecture §12.2's rollback, step 5** (`architecture.md:1653`), says "the new version keeps the previous version's index directory until probation passes, so the previous version finds its own index intact."
 
 **`crates/search/src/rebuild.rs` deletes it at the swap:** once the retired index is released, `clean()` (`rebuild.rs:872`, and `:894` on a start with no rebuild; documented at `:1653`) deletes "older complete indexes", with no check for probation. The rehearsal shows it: after the swap, only `v8-t2` was left. A rollback in probation would then rebuild `v5-t1` from the store in the background, which §8 allows as the fallback ("if that index is ever missing").
 
@@ -474,5 +483,5 @@ The sandbox's numbers aren't reported, because its disk, data and binaries aren'
 ## Files
 
 - **`rebuild10m.py`:** the driver. It imports `../10m/pilot10m.py` (and through it `../1m/pilot.py`, `../1m/overlap.py` and `../smoke/smoke.py`) and `../10m/diag10m.py`, and reuses their safety and measuring parts unchanged: the preflight, the setpriv runner and its reads, the drain, the RSS split and its sampler, the names sample, the query mix, the per-phase CPU figures, the scrub and the clean-up. It sets this run's limits and floors on those modules. It adds the reader's rotation, the tree copy, the status monitor, the duty-cycled load and probe, the disk sampling, the two interrupted legs with the catch-up, the rule change, and the comparison. Its `--as-user` reads run through this file.
-- **`test_rebuild10m.py`:** its tests: the SCRAM verifier's derivation, the source URL, the reader's rotation against a fake psql (only a verifier sent, no password on any command line, statement logging off, `reader-role.sql` re-run and both logins checked, a standing password that fails stopping with nothing changed, a failed restore reported and retried, and `run()` restoring on a stop), the admin command, v0.5.1's summary line, the tree copy (links refused), the parts by index folder, the status monitor (phases, replay, unavailable groups, the swap), the load's figures (windows, every failure counted, the duty cycle), the swap's gaps, the comparison, the logged high-water, the disk sampler and its floor, the arguments and the limits. Run them with `python3 -m unittest test_rebuild10m`. CI doesn't run them.
+- **`test_rebuild10m.py`:** its tests (34): the SCRAM verifier's derivation, the source URL, the reader's rotation against a fake psql (only a verifier sent, no password on any command line, statement logging off, `reader-role.sql` re-run and both logins checked, a standing password that fails stopping with nothing changed, a failed restore reported and retried, and `run()` restoring on a stop), the admin command, v0.5.1's summary line, the tree copy (links refused), the parts by index folder, the status monitor (phases, replay, unavailable groups, the swap, and a restart dropping the stopped server's progress), v0.5.1's stop message without the URL, the load's figures (windows, every failure counted, the duty cycle), the swap's gaps, the comparison, the logged high-water, the disk sampler, its floor and its failed samples kept after a stop, the comparison's deadline, the arguments and the limits. Run them with `python3 -m unittest test_rebuild10m`. CI doesn't run them.
 - **`results/`:** added by the second PR.

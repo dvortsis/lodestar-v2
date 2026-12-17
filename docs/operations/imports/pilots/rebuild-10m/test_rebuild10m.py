@@ -200,6 +200,24 @@ class AdminCommands(unittest.TestCase):
             self.assertIn("bitmagnet_reader is ready", f.read())
 
 
+class OldImport(unittest.TestCase):
+    def test_a_failed_import_stops_without_the_url(self):
+        url = rb.pg_url("a" * 48, "/w/run/pgsock")
+
+        class Ls:
+            n = 7
+
+            def cli(self, *args, check=True, limit=None):
+                self.args, self.check = args, check
+                return subprocess.CompletedProcess(args, 1, "", "error: db error"), 1.0
+        ls = Ls()
+        with self.assertRaises(Stop) as e:
+            rb.old_import(ls, url, 90000)
+        self.assertFalse(ls.check)  # the 1M runner's own message would name the URL
+        self.assertNotIn("a" * 48, str(e.exception))
+        self.assertNotIn("postgresql", str(e.exception))
+
+
 class OldSummary(unittest.TestCase):
     def test_the_v051_summary_line(self):
         t = ("x\nImported from bitmagnet: 10000123 read, 9990000 new, 0 already stored, "
@@ -288,6 +306,28 @@ class MonitorPolls(unittest.TestCase):
         self.assertIsNotNone(m.gone_at)
         self.assertGreaterEqual(m.gone_at, m.phases["swapping"][1])
 
+    def test_a_restart_drops_the_last_servers_progress(self):
+        m = rb.Monitor()
+        m.ls = FakeServer([rb_("building", 60)])
+        m.poll()
+        self.assertEqual(m.progress()["done"], 60)
+        polled = threading.Event()
+
+        class Slow(FakeServer):
+            def status(self):
+                polled.wait(10)
+                return super().status()
+        m.start(Slow([rb_("building", 0)]))  # the restart: a rebuild back at 0
+        try:
+            self.assertIsNone(m.progress())  # not the stopped server's 60
+            with self.assertRaises(Stop):
+                m.fresh(0.3, "the status after restart")
+            polled.set()
+            self.assertEqual(m.fresh(10, "the status after restart")["done"], 0)
+        finally:
+            polled.set()
+            m.stop()
+
     def test_no_rebuild_before_one_is_seen_is_not_a_swap(self):
         m = rb.Monitor()
         m.ls = FakeServer([None, None])
@@ -351,9 +391,8 @@ class LoadFigures(unittest.TestCase):
         self.assertTrue(s["clients_1"]["all"]["n"] > 0 and s["clients_4"]["all"]["n"] > 0)
         self.assertEqual(ld.unavailable, {"file_size"})
         self.assertGreater(len(ld.probe_ok), 0)
-        n = srv.n
-        time.sleep(0.3)
-        self.assertEqual(srv.n, n)  # nothing runs after stop()
+        self.assertEqual(ld.threads, [])
+        self.assertTrue(ld.done.is_set())  # every worker checks it before each query
 
 
 class Compare(unittest.TestCase):
@@ -364,6 +403,35 @@ class Compare(unittest.TestCase):
                          {"queries": 4, "same_total": 3, "approx_either": 1, "exact_both": 3,
                           "same_total_exact_both": 3, "same_first_page": 3,
                           "same_first_page_set": 4, "with_hits": 3})
+
+
+class CompareDeadline(unittest.TestCase):
+    def test_the_comparison_stops_past_its_deadline(self):
+        class Ls:
+            def search(self, q, limit=50):
+                return 0.0, {"total": 1, "total_approx": False, "hits": [{"info_hash": "x"}]}
+        self.assertEqual(rb.compare(Ls(), [("c", "q")], pilot.now() + 60), [(1, False, ["x"])])
+        with self.assertRaises(Stop):
+            rb.compare(Ls(), [("c", "q")], pilot.now() - 1)
+
+
+class DiskErrorsAfterStop(unittest.TestCase):
+    def test_failed_samples_stay_counted_after_stop(self):
+        class Ls:
+            def as_user(self, op, data):
+                raise Stop("STOP: the read parts failed")
+        saved = pilot.free_bytes
+        pilot.free_bytes = lambda p: 10**12
+        try:
+            d = rb.Disk(Ls(), "/w", "/w/run/data", floor_bytes=1)
+            d.start()
+            deadline = time.monotonic() + 10
+            while d.threads[1].errors < 1 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            d.stop()
+        finally:
+            pilot.free_bytes = saved
+        self.assertGreaterEqual(d.report()["sample_errors"], 1)
 
 
 class Logs(unittest.TestCase):
@@ -402,6 +470,7 @@ class DiskSampling(unittest.TestCase):
             pilot.free_bytes = saved
         r = d.report()
         self.assertTrue(d.below)
+        self.assertEqual(r["sample_errors"], 0)
         self.assertEqual((r["free_at_start"], r["min_free"], r["growth_high_water"]), (1000, 50, 950))
         self.assertEqual(r["parts_high_water"]["total"], 200)
         self.assertEqual(r["index_high_water"], {"v5-t1": 7, "v8-t2.building": 6})
