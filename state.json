@@ -11948,16 +11948,18 @@
         "slice": "X-sec-S8-33-38",
         "role": "build",
         "agent": "claude",
-        "doing": "launching; step 0",
-        "since": "2026-12-17T05:27:22Z"
+        "doing": "step 0",
+        "since": "2026-12-17T05:27:22Z",
+        "session": "session_01MMjhnCUJbLKcS9HJo8dDkc"
       },
       {
         "slot": 3,
         "slice": "X-sec-cr-release",
         "role": "build",
         "agent": "claude",
-        "doing": "launching; step 0",
-        "since": "2026-12-17T05:27:22Z"
+        "doing": "step 0",
+        "since": "2026-12-17T05:27:22Z",
+        "session": "session_01MMjhnBduWwErrDaLmWugG8"
       },
       {
         "slot": 4,
