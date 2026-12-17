@@ -1,4 +1,4 @@
-# X-rebuild-swap-mem decisions (#PR)
+# X-rebuild-swap-mem decisions (#1537)
 
 **Supersedes** part of architecture §16's "M5 decisions (index rebuild)" (`docs/architecture.md`, the `Serving::open_or_rebuild` bullets): that the build "builds up to a snapshot taken at the start … rather than chasing new torrents; those are added at the swap", and that "the new index catches up once more and commits" in one commit. Both changed, as below; the rest of that design (the directory name as proof, the swap order, the old index serving until the switch) stands.
 
@@ -39,7 +39,7 @@ The upgrade as G-rebuild-10M runs it, on a 4-core, 15 GiB container. A synthetic
 
 - **The swap is no longer the peak:** 37 MB above the build's peak at 300k and below it at 1M, inside the runner's target of the build peak plus at most 300 MB.
 - **The build peak rose,** because the build now replays what the swap used to. During the replays it sits on a plateau, not a slope: at 1M, 662 to 769 MB from 495,000 to 943,000 entries replayed. That's one commit window of deletes (about 145 MB) beside the build's writer and the old index's live indexer, which replays the same entries. At 300k the replays end before the plateau is reached.
-- **Before any replay, the build's anon rises about 0.14 KB a torrent indexed** (128 MB at 300k, 224 MB at 1M, peaks before the first replay). The re-judge runs over the same span. Two scales can't say whether this is a slope that continues or a ceiling; it's reported to the runner, who decides whether it's this slice or a follow-up.
+- **Before any replay, the build's anon rises about 0.14 KB a torrent indexed** (128 MB at 300k, 224 MB at 1M, peaks before the first replay). The re-judge runs over the same span. Two scales can't say whether this is a slope that continues or a ceiling. **Follow-up `X-rebuild-mem-slope`** (runner): measure it at 2M or more, and attribute it to the re-judge or the index segments.
 
 ## Tests (`crates/search/src/rebuild.rs`)
 - `the_swaps_catch_up_commits_as_it_goes`: 1,000 entries; the most held uncommitted stays under `commit_docs` plus two batches.
