@@ -21,7 +21,7 @@ Anything beyond these goes to the owner.
 
 ## 2026-12-17T01:50Z runner → testerbox: R3c at main 102d70e8
 
-A small search follow-up merged after the R3c entry (#1519, main **102d70e8**, 2026-12-17T01:49Z). R3c measures the code as it now stands.
+A small search follow-up merged after the R3c entry (#1519, main **102d70e8**, 2026-12-17T01:43Z). R3c measures the code as it now stands.
 
 1. **If you haven't started step 3 yet:** run R3c exactly as the 00:55Z entry says, with main **102d70e8** in place of 32266327 everywhere (the worktree, the sheet and the build).
 2. **If step 3 has already started:** carry on at 32266327 and don't restart. Say which commit you used in the report.
