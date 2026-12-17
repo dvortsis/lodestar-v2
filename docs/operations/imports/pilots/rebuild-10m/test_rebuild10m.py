@@ -1,0 +1,579 @@
+"""Tests for rebuild10m.py. Run from this folder:
+
+  python3 -m unittest test_rebuild10m
+
+None needs root, PostgreSQL, Docker or a Lodestar binary: the reader's
+rotation runs against a fake psql, and the threads against fake servers.
+"""
+import base64
+import hashlib
+import hmac
+import io
+import json
+import os
+import signal
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.parse
+
+import rebuild10m as rb
+import pilot
+from pilot import Stop
+
+
+class Scram(unittest.TestCase):
+    def test_the_verifier_is_postgresqls_format_and_derivation(self):
+        salt = b"0123456789abcdef"
+        v = rb.scram_verifier("pencil", salt=salt)
+        head, keys = v.split("$", 1)[1].split("$")
+        it, s = head.split(":")
+        stored, server = keys.split(":")
+        self.assertEqual(v.split("$")[0], "SCRAM-SHA-256")
+        self.assertEqual((it, base64.b64decode(s)), ("4096", salt))
+        salted = hashlib.pbkdf2_hmac("sha256", b"pencil", salt, 4096)
+        ck = hmac.new(salted, b"Client Key", "sha256").digest()
+        self.assertEqual(base64.b64decode(stored), hashlib.sha256(ck).digest())
+        self.assertEqual(base64.b64decode(server),
+                         hmac.new(salted, b"Server Key", "sha256").digest())
+
+    def test_a_fresh_salt_each_time_and_never_the_password(self):
+        a, b = rb.scram_verifier("pencil"), rb.scram_verifier("pencil")
+        self.assertNotEqual(a, b)
+        self.assertNotIn("pencil", a)
+
+
+class Url(unittest.TestCase):
+    def test_the_socket_folder_is_the_encoded_host(self):
+        u = rb.pg_url("p@ss/w:rd", "/w/run/pgsock")
+        self.assertEqual(u, "postgresql://bitmagnet_reader:p%40ss%2Fw%3Ard@%2Fw%2Frun%2Fpgsock/bitmagnet")
+        self.assertEqual(urllib.parse.unquote(u.split("@")[1].split("/")[0]), "/w/run/pgsock")
+
+
+class FakePg:
+    """The admin's commands against one role: `psql` on stdin (ALTER ROLE
+    sets the verifier; reader-role.sql puts back the standing password) and
+    `sh -c` logins, checked against the current password. Records argv and
+    stdin of each call."""
+
+    STANDING = "standing-password"
+
+    def __init__(self):
+        self.password = self.STANDING
+        self.calls = []
+        self.fail_role_sql = False
+
+    def __call__(self, argv, input, **kw):
+        self.calls.append((argv, input))
+        if "sh" in argv:
+            pw = input.strip() if "head -n 1" in argv[-1] else self.STANDING
+            if pw == self.password:
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            return subprocess.CompletedProcess(
+                argv, 2, "", 'psql: FATAL:  password authentication failed for user "x"')
+        if "bitmagnet_reader is ready" in input:  # reader-role.sql
+            if self.fail_role_sql:
+                return subprocess.CompletedProcess(argv, 3, "", "STOP")
+            self.password = self.STANDING
+            return subprocess.CompletedProcess(argv, 0, "bitmagnet_reader is ready\n", "")
+        assert input.startswith("SET log_statement = 'none';"), "statement logging stays on"
+        if "ALTER ROLE" in input:
+            v = input.split("PASSWORD '", 1)[1].split("'", 1)[0]
+            assert v.startswith("SCRAM-SHA-256$")
+            self.password = ("verifier", v)  # logins with anything else fail
+            self.verifier = v
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+
+def admin():
+    a = rb.Admin.__new__(rb.Admin)
+    a.prefix, a.secret, a.socket, a.env, a.host = ["X"], "/run/secrets/reader_pw", "/sock", None, []
+    return a
+
+
+class ReaderRotation(unittest.TestCase):
+    def setUp(self):
+        pilot.SECRETS.clear()
+        self.sql = tempfile.NamedTemporaryFile("w", suffix=".sql", delete=False)
+        self.sql.write("-- reader-role.sql\n\\echo 'bitmagnet_reader is ready'\n")
+        self.sql.close()
+
+    def reader(self, pg):
+        return rb.Reader(admin(), run=pg, role_sql=self.sql.name)
+
+    def test_rotate_sends_only_a_verifier_and_restore_checks_both_ways(self):
+        pg = FakePg()
+        r = self.reader(pg)
+        pw = r.rotate()
+        self.assertTrue(r.rotated)
+        self.assertEqual(len(pw), 48)
+        sent = "".join(i for _, i in pg.calls)
+        argv = " ".join(" ".join(a) for a, _ in pg.calls)
+        self.assertNotIn(pw, sent)  # the server gets its verifier only
+        self.assertNotIn(pw, argv)
+        self.assertIn(pw, pilot.SECRETS)  # a slip into the report is withheld
+        pg.password = pw  # what the verifier stands for, for the next logins
+        self.assertTrue(r.restore())
+        self.assertEqual(pg.password, FakePg.STANDING)
+        logins = [(a, i) for a, i in pg.calls if "sh" in a][-2:]
+        self.assertIn("cat /run/secrets/reader_pw", logins[0][0][-1])  # standing: read inside
+        self.assertEqual(logins[1][1].strip(), pw)  # the leg's: on stdin, refused
+        self.assertIsNone(r.pw)
+        n = len(pg.calls)
+        self.assertTrue(r.restore())  # again: nothing runs
+        self.assertEqual(len(pg.calls), n)
+
+    def test_a_standing_password_that_fails_stops_with_nothing_changed(self):
+        pg = FakePg()
+        pg.password = "something else"
+        r = self.reader(pg)
+        with self.assertRaises(Stop):
+            r.rotate()
+        self.assertFalse(r.rotated)
+        self.assertFalse(any("ALTER ROLE" in i for _, i in pg.calls))
+        self.assertTrue(r.restore())
+
+    def test_a_failed_reader_role_sql_reports_false_then_retries(self):
+        pg = FakePg()
+        r = self.reader(pg)
+        r.rotate()
+        pg.fail_role_sql = True
+        self.assertFalse(r.restore())
+        pg.fail_role_sql = False
+        self.assertTrue(r.restore())
+
+    def test_a_leg_password_still_accepted_is_not_restored(self):
+        pg = FakePg()
+        r = self.reader(pg)
+        r.rotate()
+        saved = pg.__call__
+
+        def accept_all(argv, input, **kw):
+            if "sh" in argv:
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            return saved(argv, input, **kw)
+        r.run = accept_all
+        self.assertFalse(r.restore())
+
+    def test_run_restores_on_a_stop_after_the_rotation(self):
+        pg = FakePg()
+        r = self.reader(pg)
+        pg.password = r.rotate()
+        rb.READER[0] = r
+        saved = rb.main
+        rb.main = lambda argv=None: (_ for _ in ()).throw(Stop("STOP: test"))
+        out = io.StringIO()
+        try:
+            with self.assertRaises(Stop):
+                rb.run([], out=out)
+        finally:
+            rb.main, rb.READER[0] = saved, None
+            pilot.PARTIAL.clear()
+        self.assertEqual(pg.password, FakePg.STANDING)
+        self.assertEqual(json.loads(out.getvalue())["reader"], {"rotated": True, "restored": True})
+
+
+class Signals(unittest.TestCase):
+    def test_sigterm_and_sighup_reach_the_restore(self):
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            pilot.SECRETS.clear()
+            sql = tempfile.NamedTemporaryFile("w", suffix=".sql", delete=False)
+            sql.write("\\echo 'bitmagnet_reader is ready'\n")
+            sql.close()
+            pg = FakePg()
+            r = rb.Reader(admin(), run=pg, role_sql=sql.name)
+
+            def main(argv=None):
+                pg.password = r.rotate()
+                rb.READER[0] = r
+                os.kill(os.getpid(), sig)  # as `systemctl stop` or a closed console would
+                raise AssertionError("the signal didn't stop the run")
+            saved, before = rb.main, signal.getsignal(sig)
+            rb.main = main
+            out = io.StringIO()
+            try:
+                with self.assertRaises(Stop):
+                    rb.run([], out=out)
+            finally:
+                rb.main, rb.READER[0] = saved, None
+                pilot.PARTIAL.clear()
+            self.assertEqual(pg.password, FakePg.STANDING)
+            rep = json.loads(out.getvalue())
+            self.assertEqual(rep["reader"], {"rotated": True, "restored": True})
+            self.assertEqual(rep["stopped"], "STOP: signal %d" % sig)
+            self.assertIs(signal.getsignal(sig), before)  # put back after the run
+
+
+class RuleChange(unittest.TestCase):
+    def test_a_refused_rule_is_recorded_and_the_run_goes_on(self):
+        class Ls:
+            def req(self, path, body):
+                raise urllib.error.HTTPError(path, 409, "conflict", {}, None)
+        self.assertEqual(rb.add_rule(Ls(), "word", {"done": 5, "replayed": 1}), {"dropped": 409})
+
+    def test_an_added_rule_records_where(self):
+        class Ls:
+            def req(self, path, body):
+                self.body = body
+                return io.BytesIO(b'{"applied": true}')
+        ls = Ls()
+        self.assertEqual(rb.add_rule(ls, "word", {"done": 5, "replayed": 1}),
+                         {"added_at_done": 5, "replayed_before": 1})
+        self.assertEqual(ls.body, {"change": {"op": "add_rule", "query": "word", "action": "flag"}})
+
+
+class RssPeak(unittest.TestCase):
+    def test_the_peak_over_sessions(self):
+        a = {"peak": {"total": 10, "total_anon": 7}, "at_total_peak": {"total": 10, "total_anon": 2}}
+        b = {"peak": {"total": 8, "total_anon": 9}, "at_total_peak": {"total": 8, "total_anon": 9}}
+        self.assertEqual(rb.rss_peak([a, b]), {"peak": {"total": 10, "total_anon": 9},
+                                               "at_total_peak": {"total": 10, "total_anon": 2}})
+
+
+class AdminCommands(unittest.TestCase):
+    def test_docker_runs_psql_in_the_container_as_postgres_on_stdin(self):
+        a = rb.Admin("docker:bitmagnet-restore", "/root/x/docker.sock")
+        c = a.psql()
+        self.assertEqual(c[:8], ["docker", "-H", "unix:///root/x/docker.sock", "exec", "-i", "-u",
+                                 "postgres", "bitmagnet-restore"])
+        self.assertIn("ON_ERROR_STOP=1", c)
+        self.assertIn("DBNAME=bitmagnet", c)
+        self.assertNotIn("-c", c)
+        login = a.login(True)
+        self.assertEqual(login[8:10], ["sh", "-c"])
+        self.assertIn('PGPASSWORD="$(head -n 1)"', login[-1])
+        self.assertIn('PGPASSWORD="$(cat /run/secrets/reader_pw)"', a.login(False)[-1])
+
+    def test_anything_else_is_refused(self):
+        for spec in ("docker:", "ssh:x", "local:"):
+            with self.assertRaises(ValueError):
+                rb.Admin(spec, "/s")
+        with self.assertRaises(ValueError):
+            rb.Admin("docker:x", None)
+
+    def test_the_role_sql_is_the_restores_own(self):
+        with open(rb.ROLE_SQL) as f:
+            self.assertIn("bitmagnet_reader is ready", f.read())
+
+
+class OldImport(unittest.TestCase):
+    def test_a_failed_import_stops_without_the_url(self):
+        url = rb.pg_url("a" * 48, "/w/run/pgsock")
+
+        class Ls:
+            n = 7
+
+            def cli(self, *args, check=True, limit=None):
+                self.args, self.check = args, check
+                return subprocess.CompletedProcess(args, 1, "", "error: db error"), 1.0
+        ls = Ls()
+        with self.assertRaises(Stop) as e:
+            rb.old_import(ls, url, 90000)
+        self.assertFalse(ls.check)  # the 1M runner's own message would name the URL
+        self.assertNotIn("a" * 48, str(e.exception))
+        self.assertNotIn("postgresql", str(e.exception))
+
+
+class OldSummary(unittest.TestCase):
+    def test_the_v051_summary_line(self):
+        t = ("x\nImported from bitmagnet: 10000123 read, 9990000 new, 0 already stored, "
+             "10123 skipped. More\n")
+        self.assertEqual(rb.parse_old_summary(t), {"read": 10000123, "new": 9990000,
+                                                   "already_stored": 0, "skipped": 10123})
+
+    def test_no_summary_is_a_stop(self):
+        with self.assertRaises(Stop):
+            rb.parse_old_summary("nothing")
+
+
+class Reads(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.src = os.path.join(self.d, "src")
+        os.makedirs(os.path.join(self.src, "index", "v5-t1", "files"))
+        os.makedirs(os.path.join(self.src, "index", "v8-t2.building"))
+        os.makedirs(os.path.join(self.src, "index", "some name"))
+        for p, n in (("lodestar.db", 100), ("lodestar.db-wal", 10), ("lodestar.pre-v13.db", 40),
+                     ("index/v5-t1/a", 7), ("index/v5-t1/files/b", 5),
+                     ("index/v8-t2.building/c", 3), ("index/.lock", 0)):
+            with open(os.path.join(self.src, p), "wb") as f:
+                f.write(b"x" * n)
+
+    def test_copytree_copies_folders_and_files(self):
+        r = rb.op_copytree(self.src, os.path.join(self.d, "dst"))
+        self.assertEqual(r["bytes"], 165)
+        with open(os.path.join(self.d, "dst", "index", "v5-t1", "files", "b"), "rb") as f:
+            self.assertEqual(f.read(), b"xxxxx")
+        self.assertEqual(os.stat(os.path.join(self.d, "dst")).st_mode & 0o777, 0o700)
+
+    def test_copytree_refuses_a_link_to_a_file_or_folder(self):
+        for name, target in (("l", "lodestar.db"), ("index/ld", "/tmp")):
+            os.symlink(target, os.path.join(self.src, name))
+            with self.assertRaises(SystemExit):
+                rb.op_copytree(self.src, os.path.join(self.d, "dst-" + name.replace("/", "-")))
+            os.unlink(os.path.join(self.src, name))
+
+    def test_copytree_refuses_an_existing_destination(self):
+        os.mkdir(os.path.join(self.d, "there"))
+        with self.assertRaises(FileExistsError):
+            rb.op_copytree(self.src, os.path.join(self.d, "there"))
+
+    def test_parts_by_index_folder(self):
+        p = rb.op_parts(self.src)
+        self.assertEqual((p["db"], p["wal"], p["total"]), (100, 10, 165))
+        self.assertEqual((p["snapshots"], p["snapshot_files"]), (40, 1))
+        self.assertEqual(p["index"], {"v5-t1": 12, "v8-t2.building": 3})
+        self.assertEqual(p["index_other"], 1)  # counted, never named
+        self.assertEqual(p["index_total"], 15)
+
+
+class FakeServer:
+    """A Lodestar-shaped object for the threads: scripted status answers."""
+
+    def __init__(self, answers):
+        self.answers, self.i = answers, 0
+
+    def status(self):
+        a = self.answers[min(self.i, len(self.answers) - 1)]
+        self.i += 1
+        if isinstance(a, Exception):
+            raise a
+        return {"search": {"rebuild": a}}
+
+
+def rb_(phase, done, replayed=0, unavailable=()):
+    return {"phase": phase, "done": done, "total": 100, "replayed": replayed, "errors": 0,
+            "unavailable": list(unavailable), "from": "v5-t1", "to": "v8-t2"}
+
+
+class MonitorPolls(unittest.TestCase):
+    def test_phases_progress_unavailable_and_the_swap(self):
+        m = rb.Monitor()
+        m.ls = FakeServer([None, rb_("building", 10, unavailable=["file_size"]),
+                           rb_("building", 60, 3), OSError("down"),
+                           rb_("finishing", 100, 4), rb_("swapping", 100, 4), None, None])
+        for _ in range(8):
+            try:
+                m.poll()
+            except OSError:
+                pass
+        self.assertEqual(set(m.phases), {"building", "finishing", "swapping"})
+        self.assertEqual(m.progress()["replayed"], 4)
+        self.assertEqual(m.unavailable, {"file_size"})
+        self.assertEqual((m.polls, m.banner, m.poll_errors), (7, 4, 1))
+        self.assertIsNotNone(m.gone_at)
+        self.assertGreaterEqual(m.gone_at, m.phases["swapping"][1])
+
+    def test_a_restart_drops_the_last_servers_progress(self):
+        m = rb.Monitor()
+        m.ls = FakeServer([rb_("building", 60)])
+        m.poll()
+        self.assertEqual(m.progress()["done"], 60)
+        polled = threading.Event()
+
+        class Slow(FakeServer):
+            def status(self):
+                polled.wait(10)
+                return super().status()
+        m.start(Slow([rb_("building", 0)]))  # the restart: a rebuild back at 0
+        try:
+            self.assertIsNone(m.progress())  # not the stopped server's 60
+            with self.assertRaises(Stop):
+                m.fresh(0.3, "the status after restart")
+            polled.set()
+            self.assertEqual(m.fresh(10, "the status after restart")["done"], 0)
+        finally:
+            polled.set()
+            m.stop()
+
+    def test_no_rebuild_before_one_is_seen_is_not_a_swap(self):
+        m = rb.Monitor()
+        m.ls = FakeServer([None, None])
+        m.poll()
+        m.poll()
+        self.assertIsNone(m.gone_at)
+
+
+class LoadFigures(unittest.TestCase):
+    def test_gaps_across_a_window(self):
+        ld = rb.Load([("common", "x")], "x")
+        ld.probe_ok = [10.0, 10.25, 10.5, 12.5, 12.75]
+        ld.probe_fail = [11.0, 11.5, 20.0]
+        g = ld.gaps(10.0, 13.0)
+        self.assertEqual(g, {"answers": 5, "failures": 2, "longest_gap_s": 2.0,
+                             "gaps_over_1s": [[0.5, 2.0]]})
+        self.assertEqual(ld.gaps(30.0, 31.0), {"answers": 0, "failures": 0, "longest_gap_s": 1.0,
+                                               "gaps_over_1s": []})
+
+    def test_summary_by_clients_and_class_within_a_window(self):
+        ld = rb.Load([("common", "x")], "x")
+        ld.lat[1] = {"keyword": [(t, t / 1000) for t in range(1, 101)]}
+        ld.lat[4] = {"file": [(5.0, 0.2), (50.0, 0.4)]}
+        ld.errors[4] = {"URLError": 2}
+        s = ld.summary()
+        self.assertEqual(s["clients_1"]["keyword"], {"n": 100, "p50_ms": 50.0, "p95_ms": 96.0})
+        self.assertEqual(s["clients_4"]["errors"], {"URLError": 2})
+        w = ld.summary((0.0, 10.0))
+        self.assertEqual(w["clients_4"]["file"]["n"], 1)
+        self.assertEqual(w["clients_1"]["keyword"]["n"], 9)
+
+    def test_every_failure_counts_connection_errors_included(self):
+        class Down:
+            def search(self, q, limit=50):
+                raise ConnectionRefusedError()
+        ld = rb.Load([("common", "x")], "x")
+        ld.ls = Down()
+        ld._one(4)
+        self.assertEqual(ld.errors[4], {"ConnectionRefusedError": 1})
+
+    def test_the_duty_cycle_runs_both_client_counts_and_stops(self):
+        class Up:
+            def __init__(self):
+                self.n, self.lock = 0, threading.Lock()
+                self.proc = None
+
+            def search(self, q, limit=50):
+                with self.lock:
+                    self.n += 1
+                time.sleep(0.001)
+                return 0.001, {"hits": [], "unavailable": ["file_size"]}
+        ld = rb.Load([("common", "x"), ("file", "y")], "x", duty=(1, 1, 1))
+        srv = Up()
+        ld.start(srv)
+        deadline = time.monotonic() + 15
+        while ld.cycles < 1 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        ld.stop()
+        self.assertGreaterEqual(ld.cycles, 1)
+        s = ld.summary()
+        self.assertTrue(s["clients_1"]["all"]["n"] > 0 and s["clients_4"]["all"]["n"] > 0)
+        self.assertGreater(len(ld.probe_ok), 0)
+        self.assertEqual(ld.threads, [])
+        self.assertTrue(ld.done.is_set())  # every worker checks it before each query
+
+
+class Compare(unittest.TestCase):
+    def test_totals_approximations_and_first_pages(self):
+        a = [(10, False, ["a"], False), (5, True, ["b"], False), (0, False, [], False),
+             (7, False, ["c", "d"], False), (9, False, ["e"], True)]
+        b = [(10, False, ["a"], False), (6, False, ["b"], False), (0, False, [], False),
+             (7, False, ["d", "c"], False), (9, False, ["e"], False)]
+        self.assertEqual(rb.compare_summary(a, b),
+                         {"queries": 4, "same_total": 3, "approx_either": 1, "exact_both": 3,
+                          "same_total_exact_both": 3, "same_first_page": 3,
+                          "same_first_page_set": 4, "with_hits": 3, "stopped_either": 1})
+
+    def test_every_query_stopped(self):
+        x = [(1, False, [], True)]
+        self.assertEqual(rb.compare_summary(x, x)["queries"], 0)
+
+
+class CompareDeadline(unittest.TestCase):
+    def test_the_comparison_stops_past_its_deadline(self):
+        class Ls:
+            def search(self, q, limit=50):
+                return 0.0, {"total": 1, "total_approx": False, "hits": [{"info_hash": "x"}],
+                             "stopped": True}
+        self.assertEqual(rb.compare(Ls(), [("c", "q")], pilot.now() + 60),
+                         [(1, False, ["x"], True)])
+        with self.assertRaises(Stop):
+            rb.compare(Ls(), [("c", "q")], pilot.now() - 1)
+
+
+class DiskErrorsAfterStop(unittest.TestCase):
+    def test_failed_samples_stay_counted_after_stop(self):
+        class Ls:
+            def as_user(self, op, data):
+                raise Stop("STOP: the read parts failed")
+        saved = pilot.free_bytes
+        pilot.free_bytes = lambda p: 10**12
+        try:
+            d = rb.Disk(Ls(), "/w", "/w/run/data", floor_bytes=1)
+            d.start()
+            deadline = time.monotonic() + 10
+            while d.threads[1].errors < 1 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            d.stop()
+        finally:
+            pilot.free_bytes = saved
+        self.assertGreaterEqual(d.report()["sample_errors"], 1)
+
+
+class Logs(unittest.TestCase):
+    def test_the_swap_lines_high_water(self):
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, "serve.log")
+        with open(p, "w") as f:
+            f.write('{"id":"search.other","disk_high_water_bytes":1}\n'
+                    '{"id":"search.swapped","msg":"Index: swapped to the rebuilt index",'
+                    '"disk_high_water_bytes":"12345678"}\n')
+        self.assertEqual(rb.swapped_high_water(p), 12345678)
+        self.assertIsNone(rb.swapped_high_water(os.path.join(d, "none")))
+
+
+class DiskSampling(unittest.TestCase):
+    def test_high_water_and_the_floor(self):
+        class Ls:
+            def __init__(self):
+                self.k = 0
+
+            def as_user(self, op, data):
+                self.k += 1
+                return {"total": 100 * self.k, "index_total": 10 * self.k, "db": 5, "wal": self.k,
+                        "snapshots": 0, "index": {"v5-t1": 7, "v8-t2.building": 3 * self.k}}
+        saved = pilot.free_bytes
+        frees = iter([1000, 900, 50, 800])
+        pilot.free_bytes = lambda p: next(frees)
+        try:
+            d = rb.Disk(Ls(), "/w", "/w/run/data", floor_bytes=100)
+            d.free()
+            d.free()
+            d.parts()
+            d.parts()
+            d.free()
+        finally:
+            pilot.free_bytes = saved
+        r = d.report()
+        self.assertTrue(d.below)
+        self.assertEqual(r["sample_errors"], 0)
+        self.assertEqual((r["free_at_start"], r["min_free"], r["growth_high_water"]), (1000, 50, 950))
+        self.assertEqual(r["parts_high_water"]["total"], 200)
+        self.assertEqual(r["index_high_water"], {"v5-t1": 7, "v8-t2.building": 6})
+
+
+class Arguments(unittest.TestCase):
+    base = ["--old-bin", "o", "--new-bin", "n", "--work", "w", "--user", "u", "--until", "1",
+            "--pg-socket", "s", "--pg-admin", "docker:bitmagnet-restore"]
+
+    def test_defaults(self):
+        a = rb.args(self.base)
+        self.assertEqual((a.limit, a.catchup, a.sigint_at, a.sigkill_at, a.rule_at),
+                         (10_000_000, 100_000, 0.35, 0.70, 0.10))
+        self.assertEqual((a.duty, a.idle_at), ((20, 20, 60), (60, 180, 600)))
+        self.assertEqual((a.preflight_free_gib, a.min_free_gib), (200, 100))
+        self.assertEqual((a.kind, a.pg_password_file), ("bitmagnet", os.devnull))
+
+    def test_the_triggers_must_be_in_order(self):
+        for extra in (["--sigint-at", "0.8"], ["--rule-at", "0.5"], ["--sigkill-at", "1.0"],
+                      ["--duty", "1,2"], ["--pg-admin", "ssh:x"]):
+            with self.assertRaises(SystemExit):
+                rb.args(self.base + extra)
+
+
+class Limits(unittest.TestCase):
+    def test_the_run_fits_in_10_hours_with_30_minutes_kept(self):
+        self.assertLessEqual(rb.LIMITS["run"], 10 * 3600 - 1800)
+
+    def test_configure_puts_them_on_the_1m_module(self):
+        rb.configure()
+        self.assertEqual(pilot.LIMITS["rebuild"], rb.LIMITS["rebuild"])
+        self.assertEqual(pilot.MIN_FREE, rb.MIN_FREE)
+        with self.assertRaises(ValueError):
+            rb.floor("/", "preflight")
+
+
+if __name__ == "__main__":
+    unittest.main()
