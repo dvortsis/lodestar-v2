@@ -2212,7 +2212,8 @@ mod tests {
             content_type: ContentType::Other,
         };
         for rules in [
-            &[("kalo", true)][..],
+            &[("-path:zzzz", true)][..],
+            &[("kalo", true)],
             &[("kalo", false)],
             &[("-zzzz", true)],
             &[("path:zzzz", false), ("-zzzz", true)],
@@ -2221,8 +2222,8 @@ mod tests {
             assert!(Doc::new(&it, None).too_large());
             assert!(crate::core::too_large(&it));
             let (said, work) = crate::work::counted(|| e.class_correction(&it, None));
-            assert_eq!(said, None, "{rules:?}");
             assert!(work <= 1_000, "{rules:?}: {work}");
+            assert_eq!(said, None, "{rules:?}");
         }
     }
 
@@ -2237,12 +2238,12 @@ mod tests {
             files: &files,
             content_type: ContentType::Other,
         };
-        for q in ["kalo", "-zzzz", "path:zzzz", "-path:zzzz", "name:kalo"] {
+        for q in ["-path:zzzz", "kalo", "-zzzz", "path:zzzz", "name:kalo"] {
             let node = lodestar_search::parse(q).unwrap();
             let doc = Doc::new(&it, None);
             let (m, work) = crate::work::counted(|| doc.matches(&node, &[]));
-            assert!(!m, "{q}");
             assert!(work <= 1_000, "{q}: {work}");
+            assert!(!m, "{q}");
         }
     }
 
