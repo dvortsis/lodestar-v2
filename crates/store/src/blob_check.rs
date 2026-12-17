@@ -1,28 +1,41 @@
-//! A one-time pass at open that brings rows an earlier build wrote to what
-//! this build writes.
+//! A pass at open that holds the torrent rows' side tables to what
+//! [`crate::prepare`] and a commit write: `torrent_extra` is emptied,
+//! archive copies are checked as a commit checks them
+//! ([`crate::raw_fits_row`]), and file trees are written as `prepare`
+//! writes them.
 //!
-//! It runs in batches, each its own transaction that also records how far
-//! it got, so a pass that stops part-way resumes where it stopped and
-//! finishes at a later open. Once finished it costs one settings read.
+//! Each open checks the torrents above a high-water mark, then moves the
+//! mark to the highest id it checked. A new store's first open checks
+//! every row. The pass runs in batches, each its own transaction that also
+//! records how far it got, so a pass that stops part-way resumes where it
+//! stopped at a later open.
 
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::compress::{BlobCodec, Codec};
 use crate::{Error, Result, begin_write, filetree, flags};
 
-/// The `settings` row holding the pass's progress: `done` once finished.
+/// The `settings` row holding the pass's progress.
 pub const BLOB_CHECK_KEY: &str = "store.blob_check";
-const DONE: &str = "done";
 /// Rows read per transaction.
 const BATCH: i64 = 1024;
 
-/// Where the pass is.
+/// Where the pass is. A round checks the ids in `from + 1 ..= to`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
-    Extra,
-    Raw(i64),
-    Files(i64),
-    Done,
+    /// Every id up to the mark has been checked.
+    Done {
+        mark: i64,
+    },
+    Raw {
+        from: i64,
+        to: i64,
+        after: i64,
+    },
+    Files {
+        to: i64,
+        after: i64,
+    },
 }
 
 impl Stage {
@@ -35,15 +48,15 @@ impl Stage {
             )
             .optional()?;
         let Some(v) = v else {
-            return Ok(Stage::Extra);
+            return Ok(Stage::Done { mark: 0 });
         };
-        if v == DONE {
-            return Ok(Stage::Done);
-        }
-        let parse = |rest: &str| rest.parse::<i64>().ok();
-        match v.split_once(':') {
-            Some(("raw", n)) => parse(n).map(Stage::Raw),
-            Some(("files", n)) => parse(n).map(Stage::Files),
+        let mut parts = v.split(':');
+        let kind = parts.next();
+        let nums: Option<Vec<i64>> = parts.map(|n| n.parse().ok()).collect();
+        match (kind, nums.as_deref()) {
+            (Some("done"), Some(&[mark])) => Some(Stage::Done { mark }),
+            (Some("raw"), Some(&[from, to, after])) => Some(Stage::Raw { from, to, after }),
+            (Some("files"), Some(&[to, after])) => Some(Stage::Files { to, after }),
             _ => None,
         }
         .ok_or(Error::Corrupt("unreadable blob check progress"))
@@ -51,10 +64,9 @@ impl Stage {
 
     fn write(self, conn: &Connection) -> Result<()> {
         let v = match self {
-            Stage::Extra => return Ok(()),
-            Stage::Raw(n) => format!("raw:{n}"),
-            Stage::Files(n) => format!("files:{n}"),
-            Stage::Done => DONE.to_string(),
+            Stage::Done { mark } => format!("done:{mark}"),
+            Stage::Raw { from, to, after } => format!("raw:{from}:{to}:{after}"),
+            Stage::Files { to, after } => format!("files:{to}:{after}"),
         };
         conn.execute(
             "INSERT INTO settings (key, value) VALUES (?1, ?2)
@@ -65,100 +77,154 @@ impl Stage {
     }
 }
 
-/// Runs the pass to the end, or does nothing once it has finished.
+/// Runs the pass to the end.
 pub(crate) fn run(conn: &mut Connection, codec: &mut BlobCodec) -> Result<()> {
+    while extra_batch(conn)? {}
     loop {
         let tx = begin_write(conn)?;
         let next = match Stage::read(&tx)? {
-            Stage::Done => return Ok(()),
-            Stage::Extra => extra_batch(&tx)?,
-            Stage::Raw(after) => raw_batch(&tx, codec, after)?,
-            Stage::Files(after) => files_batch(&tx, codec, after)?,
+            Stage::Done { mark } => {
+                let top: i64 =
+                    tx.query_row("SELECT coalesce(max(id), 0) FROM torrents", [], |r| {
+                        r.get(0)
+                    })?;
+                if top <= mark {
+                    // A new store records its mark once; after that an
+                    // open with nothing new writes nothing.
+                    if tx
+                        .query_row(
+                            "SELECT 1 FROM settings WHERE key = ?1",
+                            [BLOB_CHECK_KEY],
+                            |_| Ok(()),
+                        )
+                        .optional()?
+                        .is_none()
+                    {
+                        Stage::Done { mark }.write(&tx)?;
+                        tx.commit()?;
+                    }
+                    return Ok(());
+                }
+                Stage::Raw {
+                    from: mark,
+                    to: top,
+                    after: mark,
+                }
+            }
+            Stage::Raw { from, to, after } => raw_batch(&tx, codec, from, to, after)?,
+            Stage::Files { to, after } => files_batch(&tx, codec, to, after)?,
         };
         next.write(&tx)?;
         tx.commit()?;
     }
 }
 
-/// Deletes the next batch of `torrent_extra` rows.
-fn extra_batch(tx: &Connection) -> Result<Stage> {
+/// Deletes a batch of `torrent_extra` rows, in its own transaction. False
+/// once there were none.
+fn extra_batch(conn: &mut Connection) -> Result<bool> {
+    let tx = begin_write(conn)?;
     let n = tx.execute(
         "DELETE FROM torrent_extra WHERE torrent_id IN
              (SELECT torrent_id FROM torrent_extra ORDER BY torrent_id LIMIT ?1)",
         [BATCH],
     )?;
-    Ok(if n == 0 { Stage::Raw(0) } else { Stage::Extra })
+    tx.commit()?;
+    Ok(n > 0)
 }
 
 /// One archive copy and what its row holds.
 struct RawRow {
     id: i64,
     raw: Vec<u8>,
-    name: String,
-    name_raw: Option<Vec<u8>>,
+    name: Option<String>,
+    name_raw: Option<(Vec<u8>, i64)>,
     files: Option<(i64, Option<i64>, Vec<u8>)>,
 }
 
 /// Drops the archive copies among the next batch that a commit wouldn't
-/// write beside their row now ([`crate::raw_fits_row`]).
-fn raw_batch(tx: &Connection, codec: &BlobCodec, after: i64) -> Result<Stage> {
+/// write beside their row ([`crate::raw_fits_row`]).
+fn raw_batch(tx: &Connection, codec: &BlobCodec, from: i64, to: i64, after: i64) -> Result<Stage> {
     let rows: Vec<RawRow> = tx
         .prepare(
-            "SELECT r.torrent_id, r.data, t.name, t.name_raw, f.codec, f.dict_id, f.data
+            "SELECT r.torrent_id, r.data, t.name, t.name_raw, t.name_enc,
+                    f.codec, f.dict_id, f.data
              FROM torrent_raw r
              LEFT JOIN torrents t ON t.id = r.torrent_id
              LEFT JOIN torrent_files f ON f.torrent_id = r.torrent_id
-             WHERE r.torrent_id > ?1
-             ORDER BY r.torrent_id LIMIT ?2",
+             WHERE r.torrent_id > ?1 AND r.torrent_id <= ?2
+             ORDER BY r.torrent_id LIMIT ?3",
         )?
-        .query_map(params![after, BATCH], |r| {
-            let files = match r.get::<_, Option<i64>>(4)? {
-                Some(c) => Some((c, r.get(5)?, r.get(6)?)),
+        .query_map(params![after, to, BATCH], |r| {
+            let name_raw = match (r.get::<_, Option<Vec<u8>>>(3)?, r.get(4)?) {
+                (Some(raw), Some(enc)) => Some((raw, enc)),
+                (Some(raw), None) => Some((raw, -1)),
+                _ => None,
+            };
+            let files = match r.get::<_, Option<i64>>(5)? {
+                Some(c) => Some((c, r.get(6)?, r.get(7)?)),
                 None => None,
             };
             Ok(RawRow {
                 id: r.get(0)?,
                 raw: r.get(1)?,
-                name: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                name_raw: r.get(3)?,
+                name: r.get(2)?,
+                name_raw,
                 files,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
     let Some(last) = rows.last().map(|r| r.id) else {
-        return Ok(Stage::Files(0));
+        return Ok(Stage::Files { to, after: from });
     };
     let mut delete = tx.prepare_cached("DELETE FROM torrent_raw WHERE torrent_id = ?1")?;
     for row in &rows {
-        let name = row.name_raw.as_deref().unwrap_or(row.name.as_bytes());
-        let fits = row.files.as_ref().is_some_and(|(c, dict_id, data)| {
-            Codec::from_id(*c)
-                .is_some_and(|c| crate::raw_fits_row(codec, &row.raw, name, c, *dict_id, data))
-        });
+        let fits = match (&row.name, &row.files) {
+            (Some(name), Some((c, dict_id, data))) => {
+                let name_raw = match &row.name_raw {
+                    Some((raw, enc)) => match u8::try_from(*enc) {
+                        Ok(enc) => Some((raw.as_slice(), enc)),
+                        Err(_) => None,
+                    }
+                    .map(Some),
+                    None => Some(None),
+                };
+                match (name_raw, Codec::from_id(*c)) {
+                    (Some(name_raw), Some(c)) => {
+                        crate::raw_fits_row(codec, &row.raw, name, name_raw, c, *dict_id, data)
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
         if !fits {
             delete.execute([row.id])?;
         }
     }
-    Ok(Stage::Raw(last))
+    Ok(Stage::Raw {
+        from,
+        to,
+        after: last,
+    })
 }
 
-/// Rewrites the next batch of file trees as [`crate::prepare`] now writes
+/// Rewrites the next batch of file trees as [`crate::prepare`] writes
 /// them. Only torrents with the `SYMLINKS` flag can differ. A tree that
 /// can't be read is left as it is: nothing can read it either.
-fn files_batch(tx: &Connection, codec: &mut BlobCodec, after: i64) -> Result<Stage> {
+fn files_batch(tx: &Connection, codec: &mut BlobCodec, to: i64, after: i64) -> Result<Stage> {
     let rows: Vec<(i64, i64, Option<i64>, Vec<u8>)> = tx
         .prepare(
             "SELECT f.torrent_id, f.codec, f.dict_id, f.data
              FROM torrents t JOIN torrent_files f ON f.torrent_id = t.id
-             WHERE t.id > ?1 AND t.flags & ?2 != 0
-             ORDER BY t.id LIMIT ?3",
+             WHERE t.id > ?1 AND t.id <= ?2 AND t.flags & ?3 != 0
+             ORDER BY t.id LIMIT ?4",
         )?
-        .query_map(params![after, flags::SYMLINKS, BATCH], |r| {
+        .query_map(params![after, to, flags::SYMLINKS, BATCH], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
     let Some(last) = rows.last().map(|r| r.0) else {
-        return Ok(Stage::Done);
+        return Ok(Stage::Done { mark: to });
     };
     let mut update = tx.prepare_cached(
         "UPDATE torrent_files SET codec = ?2, dict_id = ?3, data = ?4 WHERE torrent_id = ?1",
@@ -182,5 +248,5 @@ fn files_batch(tx: &Connection, codec: &mut BlobCodec, after: i64) -> Result<Sta
         let blob = codec.compress(&filetree::encode(&tree.files, tree.encoding)?)?;
         update.execute(params![id, blob.codec as u8, blob.dict_id, blob.data])?;
     }
-    Ok(Stage::Files(last))
+    Ok(Stage::Files { to, after: last })
 }

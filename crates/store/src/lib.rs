@@ -382,8 +382,9 @@ pub struct NewTorrent<'a> {
 }
 
 /// Everything a torrent's rows hold that comes from its info dict: the
-/// derived columns, the compressed file-tree blob, the unknown keys and
-/// (when archiving) the dict minus `pieces`. Built off the writer by a
+/// derived columns, the compressed file-tree blob and (when archiving)
+/// the dict minus `pieces`. `extra` is always `None` from a local
+/// prepare, and a commit doesn't write it. Built off the writer by a
 /// [`Preparer`] ("prepare", §19.4) and owned, so it can cross a thread or
 /// a network; `pieces` is never in it (§3).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -587,7 +588,12 @@ pub(crate) fn local_files(
     {
         return Err(Error::FileListRefused);
     }
-    filetree::decode(&raw).map_err(|_| Error::FileListRefused)
+    let mut tree = filetree::decode(&raw).map_err(|_| Error::FileListRefused)?;
+    // As `prepare` stores them, whatever the row holds.
+    for f in &mut tree.files {
+        f.symlink_target = None;
+    }
+    Ok(tree)
 }
 
 /// Held hashes or stored torrents [`Store::sweep_held_stored`] reads per
@@ -1459,9 +1465,54 @@ impl Store {
         self.blob("SELECT data FROM torrent_extra WHERE torrent_id = ?1", id)
     }
 
-    /// The archived info dictionary minus `pieces`, if archiving was on.
+    /// The archived info dictionary minus `pieces`, if archiving was on
+    /// and the copy passes the check a commit makes ([`raw_fits_row`]).
     pub fn raw_info(&self, id: i64) -> Result<Option<Vec<u8>>> {
-        self.blob("SELECT data FROM torrent_raw WHERE torrent_id = ?1", id)
+        type Row = (
+            Vec<u8>,
+            String,
+            Option<Vec<u8>>,
+            Option<i64>,
+            i64,
+            Option<i64>,
+            Vec<u8>,
+        );
+        let row: Option<Row> = self
+            .conn
+            .prepare_cached(
+                "SELECT r.data, t.name, t.name_raw, t.name_enc, f.codec, f.dict_id, f.data
+                 FROM torrent_raw r
+                 JOIN torrents t ON t.id = r.torrent_id
+                 JOIN torrent_files f ON f.torrent_id = r.torrent_id
+                 WHERE r.torrent_id = ?1",
+            )?
+            .query_row([id], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            })
+            .optional()?;
+        let Some((raw, name, name_raw, name_enc, codec_id, dict_id, files)) = row else {
+            return Ok(None);
+        };
+        let name_raw = match (&name_raw, name_enc) {
+            (None, _) => Some(None),
+            (Some(bytes), Some(enc)) => u8::try_from(enc).ok().map(|e| Some((bytes.as_slice(), e))),
+            (Some(_), None) => None,
+        };
+        let fits = match (name_raw, Codec::from_id(codec_id)) {
+            (Some(name_raw), Some(c)) => {
+                raw_fits_row(&self.codec, &raw, &name, name_raw, c, dict_id, &files)
+            }
+            _ => false,
+        };
+        Ok(fits.then_some(raw))
     }
 
     fn blob(&self, sql: &str, id: i64) -> Result<Option<Vec<u8>>> {
@@ -2666,28 +2717,44 @@ fn stored_files(info: &Info) -> std::borrow::Cow<'_, [File]> {
 /// all in the row's file tree.
 fn kept_raw<'p>(codec: &BlobCodec, p: &'p Prepared) -> Option<&'p [u8]> {
     let raw = p.raw.as_deref()?;
-    let name = p
-        .name_raw
-        .as_ref()
-        .map_or(p.name.as_bytes(), |(raw, _)| raw.as_slice());
+    let name_raw = p.name_raw.as_ref().map(|(raw, enc)| (raw.as_slice(), *enc));
     let files = &p.files;
-    raw_fits_row(codec, raw, name, files.codec, files.dict_id, &files.data).then_some(raw)
+    raw_fits_row(
+        codec,
+        raw,
+        &p.name,
+        name_raw,
+        files.codec,
+        files.dict_id,
+        &files.data,
+    )
+    .then_some(raw)
 }
 
-/// Whether `raw` may be archived beside a row named `name` (its raw bytes)
-/// with the given file-tree blob ([`kept_raw`]).
+/// Whether `raw` may be archived beside a row named `name`, with its raw
+/// name bytes and their encoding id when it has them, and the given
+/// file-tree blob ([`kept_raw`]). Raw name bytes count only when they
+/// decode to `name` exactly.
 pub(crate) fn raw_fits_row(
     codec: &BlobCodec,
     raw: &[u8],
-    name: &[u8],
+    name: &str,
+    name_raw: Option<(&[u8], u8)>,
     files_codec: Codec,
     dict_id: Option<i64>,
     files: &[u8],
 ) -> bool {
+    let row_name = match name_raw {
+        None => name.as_bytes(),
+        Some((bytes, enc)) => match TextEncoding::from_id(enc) {
+            Some(e) if e.decode(bytes) == name => bytes,
+            _ => return false,
+        },
+    };
     let Some(forms) = archive_forms(raw) else {
         return false;
     };
-    if forms.name != name {
+    if forms.name != row_name {
         return false;
     }
     let Ok(data) = codec.decompress_capped(files_codec, dict_id, files, KEPT_RAW_TREE_CAP) else {

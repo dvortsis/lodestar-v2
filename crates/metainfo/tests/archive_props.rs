@@ -131,7 +131,7 @@ fn texts<'a>(v: &'a OwnedValue, under: &[u8], out: &mut Vec<&'a [u8]>) {
         OwnedValue::Dict(d) => {
             for (k, x) in d {
                 // Inside a file tree every key but "" is a name.
-                if under == b"file tree" || !KEYS.contains(&k.as_slice()) {
+                if (under == b"file tree" && !k.is_empty()) || !KEYS.contains(&k.as_slice()) {
                     out.push(k);
                 }
                 let next: &[u8] = if under == b"file tree" && !k.is_empty() {

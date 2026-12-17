@@ -3,7 +3,8 @@
 //!
 //! Each record carries what the plan lists (`docs/plan/2026-11-06-v06-workers.md`
 //! §4.3, WK-6): the leased key and the swarm hashes (v1 and v2), the
-//! prepared row, the compressed file-tree blob, `torrent_extra`, the
+//! prepared row, the compressed file-tree blob, `torrent_extra` (which
+//! the coordinator doesn't store), the
 //! parsed and classified fields, provenance (the sources the worker saw,
 //! the fetch time), the lease's fencing token, and the worker's verdict
 //! with the rule-set version it judged under. The raw info dict goes only

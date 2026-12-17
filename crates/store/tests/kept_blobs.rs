@@ -98,12 +98,37 @@ fn commit(store: &mut Store, p: &Prepared, extra_flags: i64) -> Inserted {
         .prepared[0]
 }
 
+/// Link targets in the stored tree, read from the row itself.
 fn targets(store: &mut Store, id: i64) -> usize {
-    let tree = store.files(id).unwrap().unwrap();
-    tree.files
+    let (c, dict_id, data): (i64, Option<i64>, Vec<u8>) = store
+        .connection()
+        .query_row(
+            "SELECT codec, dict_id, data FROM torrent_files WHERE torrent_id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    let raw = lodestar_store::BlobCodec::new(3)
+        .decompress(Codec::from_id(c).unwrap(), dict_id, &data)
+        .unwrap();
+    filetree::decode(&raw)
+        .unwrap()
+        .files
         .iter()
         .filter(|f| f.symlink_target.is_some())
         .count()
+}
+
+/// The archive copy as stored, read from the row itself.
+fn stored_raw(store: &Store, id: i64) -> Option<Vec<u8>> {
+    store
+        .connection()
+        .query_row(
+            "SELECT data FROM torrent_raw WHERE torrent_id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .ok()
 }
 
 #[test]
@@ -111,7 +136,7 @@ fn prepare_keeps_no_extra() {
     let mut store = Store::open_in_memory(archiving()).unwrap();
     let id = insert(&mut store, &single("a", vec![("zz", b("text"))]));
     assert_eq!(store.extra(id).unwrap(), None);
-    assert_eq!(store.raw_info(id).unwrap(), None);
+    assert_eq!(stored_raw(&store, id), None);
     assert!(store.torrent(id).unwrap().is_some(), "the torrent is kept");
 }
 
@@ -121,7 +146,7 @@ fn prepare_keeps_archive_only_when_safe() {
     let plain = single("a", vec![("name.utf-8", b("a"))]);
     let id = insert(&mut store, &plain);
     assert_eq!(
-        store.raw_info(id).unwrap(),
+        stored_raw(&store, id),
         Some(info_without_pieces(&plain).unwrap())
     );
     for raw in [
@@ -130,7 +155,7 @@ fn prepare_keeps_archive_only_when_safe() {
         linked("e"),
     ] {
         let id = insert(&mut store, &raw);
-        assert_eq!(store.raw_info(id).unwrap(), None);
+        assert_eq!(stored_raw(&store, id), None);
         assert!(store.torrent(id).unwrap().is_some(), "the torrent is kept");
     }
 }
@@ -140,7 +165,7 @@ fn stored_trees_match_prepare() {
     let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
     let id = insert(&mut store, &linked("a"));
     let row = store.torrent(id).unwrap().unwrap();
-    assert_ne!(row.flags & flags::SYMLINKS, 0, "still flagged");
+    assert_ne!(row.flags & flags::SYMLINKS, 0, "flagged");
     assert_eq!(targets(&mut store, id), 0);
 }
 
@@ -159,7 +184,7 @@ fn commits_keep_what_prepare_would() {
     p.raw = Some(unsafe_raw.clone());
     let id = commit(&mut store, &p, 0).id();
     assert_eq!(store.extra(id).unwrap(), None);
-    assert_eq!(store.raw_info(id).unwrap(), None);
+    assert_eq!(stored_raw(&store, id), None);
 
     let raw = single("b", vec![]);
     let real = Info::parse(&raw).unwrap();
@@ -182,7 +207,7 @@ fn commits_keep_what_prepare_would() {
     assert_eq!(commit(&mut store, &p, 0), Inserted::Existing(id));
     assert_eq!(store.files(id).unwrap().unwrap().files.len(), 1, "upgraded");
     assert_eq!(store.extra(id).unwrap(), None);
-    assert_eq!(store.raw_info(id).unwrap(), None);
+    assert_eq!(stored_raw(&store, id), None);
 }
 
 #[test]
@@ -211,7 +236,7 @@ fn measure_refuses_a_tree_prepare_would_not_write() {
     );
 }
 
-/// Writes rows as an earlier build did, behind the store's back.
+/// Writes side rows directly, past the store's checks.
 fn plant(store: &Store, id: i64, raw: Option<&[u8]>, tree: Option<&[lodestar_metainfo::File]>) {
     let conn = store.connection();
     conn.execute(
@@ -248,11 +273,11 @@ fn progress(store: &Store) -> Option<String> {
 }
 
 #[test]
-fn open_brings_earlier_rows_up_to_date() {
+fn open_checks_side_rows() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("lodestar.db");
     let mut store = Store::open(&path, archiving()).unwrap();
-    assert_eq!(progress(&store).as_deref(), Some("done"), "a new store");
+    assert_eq!(progress(&store).as_deref(), Some("done:0"), "a new store");
     let safe_raw = single("a", vec![]);
     let kept = insert(&mut store, &safe_raw);
     let dropped = insert(&mut store, &single("b", vec![]));
@@ -275,26 +300,55 @@ fn open_brings_earlier_rows_up_to_date() {
     drop(store);
 
     let mut store = Store::open(&path, archiving()).unwrap();
-    assert_eq!(progress(&store).as_deref(), Some("done"));
+    assert_eq!(progress(&store), Some(format!("done:{link}")));
     for id in [kept, dropped, link] {
         assert_eq!(store.extra(id).unwrap(), None);
         assert!(store.torrent(id).unwrap().is_some(), "the torrent is kept");
     }
     assert_eq!(
-        store.raw_info(kept).unwrap(),
+        stored_raw(&store, kept),
         Some(info_without_pieces(&safe_raw).unwrap())
     );
-    assert_eq!(store.raw_info(dropped).unwrap(), None);
+    assert_eq!(stored_raw(&store, dropped), None);
     assert_eq!(targets(&mut store, link), 0);
     let tree = store.files(link).unwrap().unwrap();
     assert_eq!(tree.files.len(), 2, "the rest of the tree is kept");
     assert_eq!(tree.files[1].path, vec![b"b.bin".to_vec()]);
+}
 
-    // Done once: rows written behind its back later stay until asked again.
-    plant(&store, kept, None, None);
+/// Rows written past the last open's mark, and side rows of any id, are
+/// checked at the next open.
+#[test]
+fn rows_written_after_a_pass_are_checked_at_the_next_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lodestar.db");
+    let mut store = Store::open(&path, archiving()).unwrap();
+    let first = insert(&mut store, &single("a", vec![]));
     drop(store);
-    let store = Store::open(&path, archiving()).unwrap();
-    assert!(store.extra(kept).unwrap().is_some());
+    let mut store = Store::open(&path, archiving()).unwrap();
+    assert_eq!(progress(&store), Some(format!("done:{first}")));
+    let later = insert(&mut store, &single("b", vec![]));
+    let linked_raw = linked("c");
+    let link = insert(&mut store, &linked_raw);
+    let link_info = Info::parse(&linked_raw).unwrap();
+    plant(&store, first, None, None);
+    plant(
+        &store,
+        later,
+        Some(&info_without_pieces(&single("b", vec![("zz", b("text"))])).unwrap()),
+        None,
+    );
+    plant(&store, link, None, Some(&link_info.files));
+    drop(store);
+
+    let mut store = Store::open(&path, archiving()).unwrap();
+    assert_eq!(progress(&store), Some(format!("done:{link}")));
+    for id in [first, later, link] {
+        assert_eq!(store.extra(id).unwrap(), None);
+    }
+    assert_eq!(stored_raw(&store, later), None);
+    assert_eq!(targets(&mut store, link), 0);
+    assert!(stored_raw(&store, first).is_some(), "checked before");
 }
 
 #[test]
@@ -306,21 +360,27 @@ fn an_interrupted_pass_resumes() {
     let link = insert(&mut store, &linked_raw);
     let info = Info::parse(&linked_raw).unwrap();
     plant(&store, link, None, Some(&info.files));
-    // Stopped after the earlier stages: only the trees are left.
+    plant(
+        &store,
+        link,
+        Some(&info_without_pieces(&single("z", vec![])).unwrap()),
+        None,
+    );
+    // Stopped after the archive stage: only the trees are left.
     store
         .connection()
         .execute(
-            "UPDATE settings SET value = 'files:0' WHERE key = ?1",
-            [BLOB_CHECK_KEY],
+            "UPDATE settings SET value = ?2 WHERE key = ?1",
+            lodestar_store::rusqlite::params![BLOB_CHECK_KEY, format!("files:{link}:0")],
         )
         .unwrap();
     drop(store);
     let mut store = Store::open(&path, archiving()).unwrap();
-    assert_eq!(progress(&store).as_deref(), Some("done"));
+    assert_eq!(progress(&store), Some(format!("done:{link}")));
     assert_eq!(targets(&mut store, link), 0);
     assert!(
-        store.extra(link).unwrap().is_some(),
-        "earlier stages aren't run again"
+        stored_raw(&store, link).is_some(),
+        "a finished stage isn't run again"
     );
 }
 
@@ -360,10 +420,10 @@ fn commits_keep_only_the_rows_own_archive() {
         p.info_hash.0[0] ^= 1 + i as u8;
         p.raw = Some(other);
         let id = commit(&mut store, &p, 0).id();
-        assert_eq!(store.raw_info(id).unwrap(), None, "case {i}");
+        assert_eq!(stored_raw(&store, id), None, "case {i}");
     }
     let id = commit(&mut store, &base, 0).id();
-    assert_eq!(store.raw_info(id).unwrap(), base.raw);
+    assert_eq!(stored_raw(&store, id), base.raw);
 }
 
 fn linked_free(name: &str, paths: &[&str]) -> Vec<u8> {
@@ -398,7 +458,7 @@ fn open_checks_each_copy_against_its_row() {
         .unwrap();
     drop(store);
     let store = Store::open(&path, archiving()).unwrap();
-    assert_eq!(store.raw_info(id).unwrap(), None);
+    assert_eq!(stored_raw(&store, id), None);
 }
 
 #[test]
@@ -426,7 +486,7 @@ fn open_finishes_past_many_rows_and_unreadable_trees() {
         .unwrap();
     drop(store);
     let store = Store::open(&path, archiving()).unwrap();
-    assert_eq!(progress(&store).as_deref(), Some("done"));
+    assert!(progress(&store).unwrap().starts_with("done:"));
     let left: i64 = store
         .connection()
         .query_row("SELECT count(*) FROM torrent_extra", [], |r| r.get(0))
@@ -435,7 +495,7 @@ fn open_finishes_past_many_rows_and_unreadable_trees() {
 }
 
 #[test]
-fn a_restored_earlier_copy_is_brought_up_to_date() {
+fn a_restored_copy_is_checked_at_open() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("lodestar.db");
     let copy = dir.path().join("copy.db");
@@ -452,6 +512,92 @@ fn a_restored_earlier_copy_is_brought_up_to_date() {
         .unwrap();
     drop(store);
     let store = Store::open(&copy, archiving()).unwrap();
-    assert_eq!(progress(&store).as_deref(), Some("done"));
+    assert!(progress(&store).unwrap().starts_with("done:"));
     assert_eq!(store.extra(id).unwrap(), None);
+}
+
+#[test]
+fn a_rows_raw_name_must_be_its_name() {
+    let mut store = Store::open_in_memory(archiving()).unwrap();
+    let raw = single("a", vec![]);
+    let info = Info::parse(&raw).unwrap();
+    let mut p = Preparer::from_dict(None, 3, true)
+        .prepare(&info, Some(&raw))
+        .unwrap();
+    p.name_raw = Some((b"other".to_vec(), 0));
+    p.raw = Some(info_without_pieces(&single("other", vec![])).unwrap());
+    let id = commit(&mut store, &p, 0).id();
+    assert_eq!(stored_raw(&store, id), None);
+
+    // A legacy name whose raw bytes decode to the row's name is kept.
+    let gbk = encoding_rs::GBK.encode("中文名称").0.into_owned();
+    let raw = to_vec(&d(vec![
+        ("length", i(5)),
+        ("name", b(&gbk)),
+        ("piece length", i(16_384)),
+        ("pieces", b([0; 20])),
+    ]));
+    let id = insert(&mut store, &raw);
+    assert_eq!(
+        stored_raw(&store, id),
+        Some(info_without_pieces(&raw).unwrap())
+    );
+
+    // At open too.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lodestar.db");
+    let mut store = Store::open(&path, archiving()).unwrap();
+    let id = insert(&mut store, &single("other", vec![]));
+    store
+        .connection()
+        .execute(
+            "UPDATE torrents SET name = 'a', name_raw = CAST('other' AS BLOB), name_enc = 0
+             WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+    store
+        .connection()
+        .execute("DELETE FROM settings WHERE key = ?1", [BLOB_CHECK_KEY])
+        .unwrap();
+    drop(store);
+    let store = Store::open(&path, archiving()).unwrap();
+    assert_eq!(stored_raw(&store, id), None);
+}
+
+/// Rows below the mark that the open pass doesn't look at again are read
+/// back as a commit would write them.
+#[test]
+fn reads_hold_to_the_commit_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lodestar.db");
+    let mut store = Store::open(&path, archiving()).unwrap();
+    let id = insert(&mut store, &single("a", vec![]));
+    let linked_raw = linked("c");
+    let link = insert(&mut store, &linked_raw);
+    drop(store);
+    let mut store = Store::open(&path, archiving()).unwrap();
+    assert_eq!(progress(&store), Some(format!("done:{link}")));
+    let link_info = Info::parse(&linked_raw).unwrap();
+    plant(
+        &store,
+        id,
+        Some(&info_without_pieces(&single("a", vec![("zz", b("text"))])).unwrap()),
+        None,
+    );
+    plant(&store, link, None, Some(&link_info.files));
+    let stored: Option<Vec<u8>> = store
+        .connection()
+        .query_row(
+            "SELECT data FROM torrent_raw WHERE torrent_id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(stored.is_some(), "planted");
+    assert_eq!(store.raw_info(id).unwrap(), None);
+    assert_eq!(targets(&mut store, link), 1, "planted");
+    let tree = store.files(link).unwrap().unwrap();
+    assert_eq!(tree.files.len(), 2);
+    assert!(tree.files.iter().all(|f| f.symlink_target.is_none()));
 }

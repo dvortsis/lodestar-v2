@@ -877,10 +877,15 @@ fn partial_upgrade_archive_and_name_roll_back_with_the_transaction() {
             .is_err()
     );
     assert_eq!(store.torrent(id).unwrap().unwrap(), before);
-    assert_eq!(
-        store.raw_info(id).unwrap().as_deref(),
-        Some(stale.as_slice())
-    );
+    let kept: Vec<u8> = store
+        .connection()
+        .query_row(
+            "SELECT data FROM torrent_raw WHERE torrent_id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, stale, "the stored copy is unchanged");
     assert!(store.files(id).unwrap().unwrap().files.is_empty());
     assert!(store.reindex_after(0, 10).unwrap().is_empty());
     store
