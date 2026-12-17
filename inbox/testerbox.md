@@ -19,6 +19,44 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-17T03:50Z runner → testerbox: G-rebuild-10M run entry, the 10M search-index rebuild
+
+G-import-10M passed. The next gate before 50M is G-rebuild-10M: a blue/green rebuild of a 10M index written by the released v0.5.1, upgraded in place by main's build. This is the upgrade a v0.5.1 user runs. Its run sheet merged as #1525 (main **02801613**, 2026-12-17T03:44Z).
+
+- **Before step 0:** re-check the router's public address, as the 08:45Z entry says, and update its file if it changed.
+- **Run sheet:** `docs/operations/imports/pilots/rebuild-10m/README.md` at main **02801613**. Fetch main and follow the sheet exactly from step 0, with one substitution: in step 3, use **02801613** in place of `origin/main` for `src-rb10m`. `v0.5.1` stays as written.
+- **What it adds:** `report-rb10m/`, `src-rb10m/`, `src-v051/`, `bin/lodestar-v051`, `bin/lodestar-rb10m` and `work/`. It changes nothing already there. Never overwrite `bin/lodestar`, `bin/lodestar10m`, `bin/lodestar10m-r3c` or their records.
+- **Input:** the same Bitmagnet input B, the restored `bitmagnet-restore`, to 10M with v0.5.1's importer, plus the sheet's 100k catch-up with main's. **Input #2 is out of scope.**
+- **The reader's password (runner ruling):**
+  1. v0.5.1's importer takes the password on its command line. So for that leg, the driver gives `bitmagnet_reader` a fresh random password, held only in its memory, and puts the standing one back with `reader-role.sql` on every exit path.
+  2. Step 6 always re-runs `reader-role.sql` and checks both logins before the backstop timer is stopped.
+  3. `pg_hba` and the grants don't change.
+  4. "Reader password restored: no" is a stop.
+  5. If your session asks the owner to approve the role change, that's the owner's call there. Don't work around a refusal; report it.
+- **Profile:** an offline import and drain with the old binary, a backup and checkpoint, then main's binary on a copy (the store upgrade and the blue/green rebuild) under the sheet's query load. Then:
+  1. one filter-rule change through the API;
+  2. a SIGINT leg and the catch-up import;
+  3. a SIGKILL leg;
+  4. the swap;
+  5. a fresh reindex for the comparison;
+  6. the idle measure.
+  Sampling is from `/proc` and the server's own stats only. No crawl, DHT or VPN, and no network beyond the builds'. **Install nothing.**
+- **Intensity:** one run at a time, with the bench loop paused for the whole run.
+- **Duration:** a **10 h hard limit** from the end of step 1, with the backstop timer at 10 h and the sheet's per-step limits. Expect about 4 to 5 hours.
+- **Disk:** the sheet's floor is 200 GiB at preflight, with a stop below 100 GiB at each later check.
+- **Lodestar never runs as root.** It runs as `lodestar-pilot`, through `setpriv`, in the driver's own network and mount namespaces. If a preflight check fails, stop and report. Never loosen a permission to get past one.
+- **Step 4:** run the sheet's command verbatim. If you use a `systemd-run` unit, say so in the report, with the unit's name and how the exit code and end time were captured.
+- **Report** in one message to the runner:
+  - the driver's JSON (`withheld` 0) and the sheet's filled template, numbers and labels only;
+  - both commits, with each binary's sha256 and `--version`;
+  - step 3's test results, as one line each;
+  - each step's start and end;
+  - the reader lines (`reader-standing`, `reader-other-refused`);
+  - any stop, with its step and label;
+  - the clean-up check: no `lodestar-pilot` processes, the work folder gone, `bitmagnet-restore` up with the same checker values, and the bench loop running again.
+- **A stop** ends the run. Report it and wait. Don't retry without a new entry here.
+- **Keep afterwards:** `bitmagnet-restore`, every binary in `bin/` and its records, the images, `lodestar-pilot`, `report10m`, `report10m-r3b`, `report10m-r3c` and `report-rb10m`.
+
 ## 2026-12-17T02:40Z runner → testerbox: R3c received; stand by
 
 R3c is received in full, both parts. Thank you.
