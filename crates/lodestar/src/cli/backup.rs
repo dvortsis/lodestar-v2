@@ -86,6 +86,8 @@ pub fn backup(
     // the path as Windows writes it.
     #[cfg(windows)]
     let parent = without_verbatim(&parent);
+    #[cfg(unix)]
+    refuse_movable(&parent)?;
     let dir = parent.join(format!("lodestar-backup-{}", file_stamp(now)));
     // A new folder every time: an existing one is never written into.
     // Held until the last write and sync below.
@@ -112,7 +114,6 @@ pub fn backup(
     let schema = schema_version(&check).map_err(failed("reading the copy's schema"))?;
     let torrents = torrent_count(&check).map_err(failed("counting the copy's torrents"))?;
     drop(check);
-    restrict(&copy);
     files.push((db_name.to_string(), super::util::file_len(&copy)));
 
     let extra = [
@@ -159,8 +160,44 @@ fn without_verbatim(p: &Path) -> PathBuf {
 
 /// Kept for as long as the backup writes into its folder: on Windows a
 /// handle to it that doesn't share delete, so it can't be renamed away or
-/// replaced meanwhile.
+/// replaced meanwhile; on Unix the folder itself, opened without following
+/// a link and checked ([`hold_own`]).
 type Held = Option<std::fs::File>;
+
+/// Refuses a backup into `parent` (canonical) when an account other than
+/// this one and root could rename or replace the backup folder, or a
+/// folder on its path, while the backup writes into it: one of them is
+/// owned by another account, or its group or others can write to it
+/// without the sticky bit.
+#[cfg(unix)]
+fn refuse_movable(parent: &Path) -> Outcome {
+    use std::os::unix::fs::MetadataExt;
+    let euid = rustix::process::geteuid().as_raw();
+    for folder in parent.ancestors() {
+        let meta = std::fs::symlink_metadata(folder)
+            .map_err(failed(format!("reading {}", folder.display())))?;
+        if movable(meta.uid(), meta.mode(), euid) {
+            return Err(Failure::Refused(format!(
+                "other accounts can change {} (owner uid {}, permissions {:o}). Choose a folder \
+                 that only your account or root can change (for example the default, inside the \
+                 data folder), or remove the others' write access to it.",
+                folder.display(),
+                meta.uid(),
+                meta.mode() & 0o7777
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Whether accounts other than `euid` and root can rename what a folder
+/// owned by `owner`, with mode `mode`, holds.
+#[cfg(unix)]
+fn movable(owner: u32, mode: u32, euid: u32) -> bool {
+    let trusted = owner == euid || owner == 0;
+    let open = mode & 0o022 != 0 && mode & 0o1000 == 0;
+    !trusted || open
+}
 
 /// Creates the backup folder, private to this account before anything is
 /// written into it: 0700 on Unix. On Windows it's created with full
@@ -174,7 +211,11 @@ fn create_private_dir(dir: &Path) -> std::io::Result<Held> {
         let mut builder = std::fs::DirBuilder::new();
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.create(dir)?;
-        Ok(None)
+        hold_own(dir).map(Some).inspect_err(|_| {
+            // Only an empty folder goes; anything in it stays to be
+            // looked at.
+            let _ = std::fs::remove_dir(dir);
+        })
     }
     #[cfg(windows)]
     {
@@ -196,6 +237,30 @@ fn create_private_dir(dir: &Path) -> std::io::Result<Held> {
         std::fs::create_dir(dir)?;
         Ok(None)
     }
+}
+
+/// Opens the folder just made, never through a link, and checks that it's
+/// this account's, 0700 and empty.
+#[cfg(unix)]
+fn hold_own(dir: &Path) -> std::io::Result<std::fs::File> {
+    use std::io::Error;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags((rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::NOFOLLOW).bits() as i32)
+        .open(dir)?;
+    let meta = held.metadata()?;
+    if meta.uid() != rustix::process::geteuid().as_raw() || meta.mode() & 0o077 != 0 {
+        return Err(Error::other(format!(
+            "the new folder isn't private to this account (mode {:o}; a default ACL on the \
+             folder above can add access)",
+            meta.mode() & 0o7777
+        )));
+    }
+    if std::fs::read_dir(dir)?.next().is_some() {
+        return Err(Error::other("something appeared in the new folder"));
+    }
+    Ok(held)
 }
 
 /// What to do when a private backup folder can't be made on Windows.
@@ -234,18 +299,6 @@ fn hold_private(dir: &Path) -> std::io::Result<std::fs::File> {
         return Err(Error::other("something appeared in the new folder"));
     }
     Ok(held)
-}
-
-/// The store copy holds sealed names and settings: owner-only, like the
-/// other files.
-fn restrict(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-    }
-    #[cfg(not(unix))]
-    let _ = path;
 }
 
 fn write_readme(dir: &Path, files: &[(String, u64)], now: i64) -> Outcome {
@@ -363,5 +416,81 @@ mod tests {
             create_private_dir(&dir).unwrap_err().kind(),
             std::io::ErrorKind::AlreadyExists
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    fn config(dir: &Path) -> Config {
+        let config = Config {
+            data_dir: dir.to_path_buf(),
+            ..Config::default()
+        };
+        let store =
+            lodestar_store::Store::open(config.db_path(), lodestar_store::StoreConfig::default())
+                .unwrap();
+        drop(store);
+        config
+    }
+
+    fn mode(path: &Path) -> u32 {
+        std::fs::symlink_metadata(path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    }
+
+    #[test]
+    fn every_backup_file_is_owner_only() {
+        let data = tempfile::tempdir().unwrap();
+        let config = config(data.path());
+        std::fs::write(data.path().join("seal.key"), "k").unwrap();
+        let to = tempfile::tempdir().unwrap();
+        let r = backup(&config, None, Some(to.path()), 1_800_000_000).unwrap();
+        assert_eq!(mode(&r.dir), 0o700);
+        for (name, _) in &r.files {
+            assert_eq!(mode(&r.dir.join(name)), 0o600, "{name}");
+        }
+    }
+
+    #[test]
+    fn only_folders_no_other_account_can_change_are_trusted() {
+        // Owned by this account or root, and closed to others' writes or
+        // sticky: trusted.
+        for (owner, mode) in [(7, 0o700), (7, 0o755), (0, 0o755), (0, 0o1777), (7, 0o1770)] {
+            assert!(!movable(owner, mode, 7), "{owner} {mode:o}");
+        }
+        // Another account's, or open to writes without the sticky bit.
+        for (owner, mode) in [(8, 0o700), (8, 0o1777), (7, 0o775), (0, 0o777), (0, 0o757)] {
+            assert!(movable(owner, mode, 7), "{owner} {mode:o}");
+        }
+    }
+
+    #[test]
+    fn a_backup_goes_only_where_no_other_account_can_change_its_path() {
+        let data = tempfile::tempdir().unwrap();
+        let config = config(data.path());
+        let base = tempfile::tempdir().unwrap();
+        let open = base.path().join("open");
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let inner = open.join("inner");
+        std::fs::create_dir(&inner).unwrap();
+        std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(0o700)).unwrap();
+        for to in [&open, &inner] {
+            match backup(&config, None, Some(to), 1_800_000_000) {
+                Err(Failure::Refused(m)) => assert!(m.contains("other accounts can change"), "{m}"),
+                other => panic!("expected a refusal, got {other:?}"),
+            }
+        }
+        assert_eq!(std::fs::read_dir(&inner).unwrap().count(), 0);
+        // With the sticky bit, others can't move what this account made.
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o1777)).unwrap();
+        backup(&config, None, Some(&inner), 1_800_000_000).unwrap();
     }
 }

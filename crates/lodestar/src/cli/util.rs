@@ -171,14 +171,20 @@ pub fn quick_check(conn: &Connection) -> Result<(), String> {
 }
 
 /// `VACUUM INTO` a new file, then fsyncs it: a consistent, compact copy
-/// of `conn`'s database, taken inside one read transaction.
+/// of `conn`'s database, taken inside one read transaction. The file is
+/// created first, new, empty and owner-only ([`create_new_private`]), and
+/// SQLite writes the copy into it.
 pub fn vacuum_into(conn: &Connection, to: &Path) -> Outcome {
-    if to.exists() {
+    if fs::symlink_metadata(to).is_ok() {
         return Err(Failure::Failed(format!("{} exists already", to.display())));
     }
     let target = to
         .to_str()
         .ok_or_else(|| Failure::Failed(format!("{} isn't valid UTF-8", to.display())))?;
+    create_new_private(to).map_err(|e| match e.kind() {
+        io::ErrorKind::AlreadyExists => Failure::Failed(format!("{} exists already", to.display())),
+        _ => Failure::Failed(format!("creating {}: {e}", to.display())),
+    })?;
     let written = conn
         .execute("VACUUM INTO ?1", [target])
         .map_err(failed(format!("writing {}", to.display())))
@@ -263,6 +269,68 @@ pub fn remove_if_present(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
+    }
+}
+
+/// Removes the full copies of the store that a command or a migration cut
+/// short left beside it: `<db>.vacuum.tmp` and
+/// `<stem>.pre-v<N>[.<k>].db.tmp`, each with its `-wal`, `-shm` and
+/// `-journal`. Only regular files of exactly those names go; a link or
+/// anything else is left. Run only while this process holds the store
+/// open, so no `lodestar vacuum`, `lodestar rollback` or migration is
+/// writing one (each takes the store for itself). Returns the files that
+/// couldn't be removed.
+pub fn remove_stale_copies(db: &Path) -> Vec<(PathBuf, io::Error)> {
+    let dir = match db.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    let (Some(name), Some(stem)) = (
+        db.file_name().and_then(|n| n.to_str()),
+        db.file_stem().and_then(|s| s.to_str()),
+    ) else {
+        return Vec::new();
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut left = Vec::new();
+    for entry in entries.flatten() {
+        let Some(file) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !is_stale_copy(name, stem, &file) || !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        match fs::remove_file(entry.path()) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => left.push((entry.path(), e)),
+            _ => {}
+        }
+    }
+    left
+}
+
+/// Whether `file` is one of the copies [`remove_stale_copies`] removes,
+/// for the store named `name` (`stem` without its extension).
+fn is_stale_copy(name: &str, stem: &str, file: &str) -> bool {
+    let base = ["-wal", "-shm", "-journal"]
+        .iter()
+        .find_map(|side| file.strip_suffix(side))
+        .unwrap_or(file);
+    if base.strip_prefix(name) == Some(".vacuum.tmp") {
+        return true;
+    }
+    let Some(version) = base
+        .strip_prefix(stem)
+        .and_then(|r| r.strip_prefix(".pre-v"))
+        .and_then(|r| r.strip_suffix(".db.tmp"))
+    else {
+        return false;
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    match version.split_once('.') {
+        Some((n, k)) => digits(n) && digits(k),
+        None => digits(version),
     }
 }
 
@@ -395,6 +463,80 @@ pub fn file_stamp(secs: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_copies_are_removed_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let db = d.join("lodestar.db");
+        let gone = [
+            "lodestar.db.vacuum.tmp",
+            "lodestar.db.vacuum.tmp-journal",
+            "lodestar.db.vacuum.tmp-wal",
+            "lodestar.pre-v12.db.tmp",
+            "lodestar.pre-v12.2.db.tmp",
+            "lodestar.pre-v7.db.tmp-shm",
+        ];
+        let kept = [
+            "lodestar.db",
+            "lodestar.db-wal",
+            "lodestar.pre-v12.db",
+            "lodestar.pre-v.db.tmp",
+            "lodestar.pre-vx.db.tmp",
+            "lodestar.pre-v12.db.tmp.old",
+            "lodestar.rollback-20261112-101010.tmp",
+            "other.db.vacuum.tmp",
+            "other.pre-v12.db.tmp",
+        ];
+        for name in gone.iter().chain(&kept) {
+            fs::write(d.join(name), b"x").unwrap();
+        }
+        // A folder of such a name is left.
+        fs::create_dir(d.join("lodestar.pre-v13.db.tmp")).unwrap();
+        assert!(remove_stale_copies(&db).is_empty());
+        for name in gone {
+            assert!(!d.join(name).exists(), "{name}");
+        }
+        for name in kept {
+            assert!(d.join(name).exists(), "{name}");
+        }
+        assert!(d.join("lodestar.pre-v13.db.tmp").is_dir());
+        #[cfg(unix)]
+        {
+            // A link of such a name is left, and so is what it names.
+            let target = d.join("target");
+            fs::write(&target, b"t").unwrap();
+            let link = d.join("lodestar.db.vacuum.tmp");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(remove_stale_copies(&db).is_empty());
+            assert!(link.is_symlink());
+            assert!(target.exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_vacuum_copy_is_owner_only_from_its_creation() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let conn = Connection::open(dir.path().join("a.db")).unwrap();
+        conn.execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1);")
+            .unwrap();
+        let to = dir.path().join("copy.db");
+        vacuum_into(&conn, &to).unwrap();
+        let mode = fs::metadata(&to).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let copy = Connection::open(&to).unwrap();
+        let n: i64 = copy.query_row("SELECT x FROM t", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+        // An existing name, a link included, is never written through.
+        let elsewhere = dir.path().join("elsewhere");
+        fs::write(&elsewhere, "").unwrap();
+        let link = dir.path().join("link.db");
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        assert!(vacuum_into(&conn, &link).is_err());
+        assert_eq!(fs::read(&elsewhere).unwrap(), b"");
+    }
 
     /// The portable build's journal (PK-win-portable-upd) in `state`.
     fn portable_journal(dir: &Path, state: &str) -> std::path::PathBuf {

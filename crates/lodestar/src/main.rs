@@ -212,6 +212,17 @@ fn run() -> ExitCode {
             if let Err(e) = config::refuse_worker_interface(|k| std::env::var_os(k)) {
                 return cli::report(&cli::LoadError::Config(e));
             }
+            // The folder an implicit config.toml is read from is checked
+            // ahead of that read, as the data folder is below.
+            #[cfg(unix)]
+            if let Err(e) = cli::check_implicit_dir(
+                config_path.as_deref(),
+                |k| std::env::var(k).ok(),
+                cli::Install::here().working.as_deref(),
+                data_dir::Prepare::Serve,
+            ) {
+                return serve_folder_stopped(e);
+            }
             let config = match load(config_path.clone()) {
                 Ok(c) => c,
                 Err(e) => return cli::report(&e),
@@ -220,6 +231,14 @@ fn run() -> ExitCode {
             // folder passed: run once either way.
             #[cfg(windows)]
             windows::STARTUP.run_deferred(|| windows::startup(&config));
+            // A data folder other accounts can write to is refused ahead of
+            // any read or run of what it holds.
+            #[cfg(unix)]
+            if let Err(e) =
+                data_dir::refuse_open_to_writers(&config.data_dir, data_dir::Prepare::Serve)
+            {
+                return serve_folder_stopped(e);
+            }
             // On Unix, `serve` is the supervisor (§12.2), still
             // single-threaded here; the work runs in its `--child`.
             #[cfg(unix)]
@@ -657,6 +676,26 @@ fn get_healthz(bind: SocketAddr) -> Result<(u16, String), String> {
         .and_then(|c| c.parse().ok())
         .unwrap_or(0);
     Ok((code, text.lines().last().unwrap_or(status).to_string()))
+}
+
+/// Prints why `serve` stopped at its data folder's check, and its exit
+/// status: 3 for a refusal; a folder that couldn't be created is a failed
+/// start, told as [`command_failed`] tells one (a full disk included).
+#[cfg(unix)]
+fn serve_folder_stopped(e: data_dir::FolderError) -> ExitCode {
+    match e {
+        data_dir::FolderError::Refused(m) => {
+            eprintln!("lodestar serve: {m}");
+            ExitCode::from(3)
+        }
+        data_dir::FolderError::Create { path, source } => {
+            let error = crate::services::CreateDataDir {
+                path: path.clone(),
+                source,
+            };
+            command_failed("serve", &error, Some(&path))
+        }
+    }
 }
 
 /// A command's error: logged by its kind, and its text, scrubbed of URL

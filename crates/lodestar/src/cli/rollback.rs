@@ -321,6 +321,13 @@ pub fn restore(
             path.display()
         )));
     }
+    if let Some((path, e)) = super::util::remove_stale_copies(&db).into_iter().next() {
+        lock.release()?;
+        return Err(Failure::Failed(format!(
+            "deleting {}, left by an interrupted command or update: {e}",
+            path.display()
+        )));
+    }
     let (snap_schema, snap_torrents) = {
         // A WAL left by an interrupted snapshot purge is folded in first,
         // so the check and the copy below see the purged file.
@@ -609,6 +616,40 @@ mod tests {
         assert_eq!(hashes(&db, "snapshot_deletions"), [vec![1; 20]]);
         // The undo copy is the store as it was.
         assert_eq!(hashes(&r.kept, "torrents"), [vec![2; 20]]);
+    }
+
+    /// While another connection holds the store open (the server's), no
+    /// vacuum or rollback runs, so neither is writing a copy then; a
+    /// rollback removes the copies a command or migration cut short left.
+    #[test]
+    fn rollback_removes_stale_copies_and_runs_only_with_the_store_to_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let (config, snap) = deleted_after_snapshot(dir.path());
+        let db = config.db_path();
+        let held =
+            lodestar_store::Store::open(&db, lodestar_store::StoreConfig::default()).unwrap();
+        assert!(matches!(
+            super::super::vacuum::vacuum(&config),
+            Err(Failure::Refused(_))
+        ));
+        assert!(matches!(
+            restore(&config, &snap, unix_now(), |_| Ok(true)),
+            Err(Failure::Refused(_))
+        ));
+        drop(held);
+        let stale = [
+            dir.path().join("lodestar.db.vacuum.tmp"),
+            dir.path().join("lodestar.pre-v14.db.tmp"),
+        ];
+        for path in &stale {
+            std::fs::write(path, b"copy").unwrap();
+        }
+        restore(&config, &snap, unix_now(), |_| Ok(true))
+            .unwrap()
+            .unwrap();
+        for path in &stale {
+            assert!(!path.exists(), "{}", path.display());
+        }
     }
 
     /// A live store whose schema this build doesn't define: every other

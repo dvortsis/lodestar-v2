@@ -1070,6 +1070,50 @@ impl std::fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
+/// The most of a config file read.
+const CONFIG_MAX: u64 = 4 << 20;
+
+/// Reads a config file: a regular file only, opened without waiting on a
+/// FIFO, without following a link unless `follow`, and at most
+/// [`CONFIG_MAX`] bytes.
+fn read_file(path: &Path, follow: bool) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut flags = rustix::fs::OFlags::NONBLOCK;
+        if !follow {
+            flags |= rustix::fs::OFlags::NOFOLLOW;
+        }
+        options.custom_flags(flags.bits() as i32);
+    }
+    #[cfg(not(unix))]
+    if !follow && std::fs::symlink_metadata(path)?.file_type().is_symlink() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "a link",
+        ));
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(CONFIG_MAX + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > CONFIG_MAX {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("larger than {} MiB", CONFIG_MAX >> 20),
+        ));
+    }
+    String::from_utf8(bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
 impl Config {
     /// Reads `path` if given (it must exist), else `$LODESTAR_DATA_DIR/
     /// config.toml` or `data/config.toml` if present, then applies the
@@ -1078,13 +1122,18 @@ impl Config {
         path: Option<&Path>,
         env: impl Fn(&str) -> Option<String>,
     ) -> Result<Config, ConfigError> {
-        let data_dir = env("LODESTAR_DATA_DIR").map(PathBuf::from);
+        // Blank (a container template's empty field) counts as unset.
+        let data_dir = env("LODESTAR_DATA_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        // The file and whether a link to it is followed: a named file may
+        // be one, the data folder's own may not.
         let file = match path {
-            Some(p) => Some(p.to_path_buf()),
+            Some(p) => Some((p.to_path_buf(), true)),
             None => {
                 let dir = data_dir.clone().unwrap_or_else(|| PathBuf::from("data"));
                 let p = dir.join("config.toml");
-                p.exists().then_some(p)
+                std::fs::symlink_metadata(&p).is_ok().then_some((p, false))
             }
         };
         // A blank variable (a container template's empty field) is unset,
@@ -1095,8 +1144,8 @@ impl Config {
         let allowed_hosts = env("LODESTAR_HTTP_ALLOWED_HOSTS").filter(|v| !v.trim().is_empty());
         let mut file_table = toml::Table::new();
         let mut config: Config = match file {
-            Some(p) => {
-                let text = std::fs::read_to_string(&p)
+            Some((p, follow)) => {
+                let text = read_file(&p, follow)
                     .map_err(|e| ConfigError(format!("reading {}: {e}", p.display())))?;
                 file_table = toml::from_str(&text)
                     .map_err(|e| ConfigError(format!("{}: {e}", p.display())))?;
@@ -1119,6 +1168,7 @@ impl Config {
                 .filter(|k| match *k {
                     "LODESTAR_WATCH_DIR" => watch_dir.is_some(),
                     "LODESTAR_HTTP_ALLOWED_HOSTS" => allowed_hosts.is_some(),
+                    "LODESTAR_DATA_DIR" => data_dir.is_some(),
                     _ => env(k).is_some(),
                 })
                 .collect(),
@@ -1528,6 +1578,78 @@ fn parse_hex20(s: &str) -> Option<[u8; 20]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_config_is_read_within_its_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let with_len = |len: usize| {
+            let line = "log = \"debug\"\n";
+            let mut text = "#".repeat(len - line.len() - 1);
+            text.push('\n');
+            text.push_str(line);
+            std::fs::write(&path, text).unwrap();
+            Config::load(Some(&path), |_| None)
+        };
+        assert_eq!(with_len(CONFIG_MAX as usize).unwrap().log, "debug");
+        let e = with_len(CONFIG_MAX as usize + 1).unwrap_err();
+        assert!(e.0.contains("larger than 4 MiB"), "{e}");
+        // Past the cap inside a character, the size is what's told.
+        let mut text = vec![b'#'; CONFIG_MAX as usize - 1];
+        text.extend_from_slice("é\n".as_bytes());
+        std::fs::write(&path, text).unwrap();
+        let e = Config::load(Some(&path), |_| None).unwrap_err();
+        assert!(e.0.contains("larger than 4 MiB"), "{e}");
+    }
+
+    /// A blank `LODESTAR_DATA_DIR` counts as unset.
+    #[test]
+    fn a_blank_data_dir_variable_counts_as_unset() {
+        let blank = |k: &str| (k == "LODESTAR_DATA_DIR").then(String::new);
+        let c = Config::load(None, blank).unwrap();
+        assert_eq!(c.data_dir, Config::default().data_dir);
+        assert!(!c.layers.env.contains(&"LODESTAR_DATA_DIR"));
+    }
+
+    /// The data folder's own `config.toml` is read only from a regular
+    /// file, never through a link; a named one may be a link.
+    #[cfg(unix)]
+    #[test]
+    fn the_data_folders_config_is_read_only_from_a_regular_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let real = dir.path().join("real.toml");
+        std::fs::write(&real, "log = \"debug\"\n").unwrap();
+        let d = data.to_str().unwrap().to_owned();
+        let load = move || Config::load(None, |k| (k == "LODESTAR_DATA_DIR").then(|| d.clone()));
+        let config = data.join("config.toml");
+        std::os::unix::fs::symlink(&real, &config).unwrap();
+        assert!(load().is_err());
+        assert_eq!(Config::load(Some(&config), |_| None).unwrap().log, "debug");
+        std::fs::remove_file(&config).unwrap();
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &config,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::from_raw_mode(0o600),
+            0,
+        )
+        .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(load().is_err());
+        });
+        let refused = rx
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("reading the config didn't return within 20 s");
+        assert!(refused);
+        std::fs::remove_file(&config).unwrap();
+        std::fs::copy(&real, &config).unwrap();
+        let d = data.to_str().unwrap().to_owned();
+        let c = Config::load(None, |k| (k == "LODESTAR_DATA_DIR").then(|| d.clone())).unwrap();
+        assert_eq!(c.log, "debug");
+    }
 
     /// X-vpn-bind-win: Windows accepts a crawl interface at start, as every
     /// platform does: its sockets are pinned with `IP_UNICAST_IF`.

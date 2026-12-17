@@ -25,8 +25,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
+use super::files::INDEX_MAX;
 use super::format::Stamp;
-use super::names::LogName;
+use super::names::{LogName, open_regular};
 use super::state::FileConfig;
 
 /// The current file's name.
@@ -89,8 +90,16 @@ impl Index {
     /// opt-in, so the next save never drops a badge it can't vouch for.
     pub(super) fn load(dir: &Path) -> Index {
         let path = dir.join(INDEX);
-        let read = match fs::read(&path) {
-            Ok(b) => serde_json::from_slice::<Index>(&b).ok(),
+        // Read as the writer reads every file here ([`open_own`]), and at
+        // most `INDEX_MAX` bytes: anything else counts as unreadable.
+        let read = match open_own(&path) {
+            Ok(f) => {
+                let mut b = Vec::new();
+                match f.take(INDEX_MAX + 1).read_to_end(&mut b) {
+                    Ok(n) if n as u64 <= INDEX_MAX => serde_json::from_slice::<Index>(&b).ok(),
+                    _ => None,
+                }
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Some(Index::default()),
             Err(_) => None,
         };
@@ -139,9 +148,7 @@ impl Index {
 
     fn save(&self) -> io::Result<()> {
         let tmp = self.path.with_extension("json.part");
-        private(OpenOptions::new().write(true).create(true).truncate(true))
-            .open(&tmp)?
-            .write_all(&serde_json::to_vec(self).expect("an index serializes"))?;
+        create_new(&tmp)?.write_all(&serde_json::to_vec(self).expect("an index serializes"))?;
         fs::rename(&tmp, &self.path)
     }
 
@@ -587,6 +594,48 @@ pub(super) fn private(o: &mut OpenOptions) -> &mut OpenOptions {
     o
 }
 
+/// Creates `path` as a new private file, after removing a leftover of
+/// that name: never a file that was there already, whoever made it.
+fn create_new(path: &Path) -> io::Result<File> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    private(OpenOptions::new().write(true).create_new(true)).open(path)
+}
+
+/// Opens a file in the logs folder for the writer to read: as
+/// [`open_regular`] (no link, no FIFO, a regular file only), and on Unix
+/// only a file of Lodestar's own user with no other name (one link).
+fn open_own(path: &Path) -> io::Result<File> {
+    let f = open_regular(path)?;
+    check_own(&f)?;
+    Ok(f)
+}
+
+/// Fails unless `file` is a regular file and, on Unix, Lodestar's own
+/// user's with one name (one link).
+fn check_own(file: &File) -> io::Result<()> {
+    let m = file.metadata()?;
+    if !m.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if m.uid() != rustix::process::geteuid().as_raw() || m.nlink() != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "not a file of Lodestar's own",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The file's mode 0600 whatever it was created with (an older file, a
 /// wider umask).
 fn tighten(file: &File) -> io::Result<()> {
@@ -611,8 +660,8 @@ pub enum Folder {
 }
 
 /// Makes the folder (0700), tightens it when it's Lodestar's own, and
-/// refuses one anyone can write to without the sticky bit, where another
-/// account could replace the files.
+/// refuses another account's folder that anyone can write to, sticky bit
+/// or not.
 fn folder(dir: &Path) -> io::Result<Folder> {
     // Whether Lodestar made the folder just now, from the creation itself
     // (a check before it could miss one planted in between).
@@ -646,17 +695,7 @@ fn folder(dir: &Path) -> io::Result<Folder> {
             }
             return Ok(Folder::Private);
         }
-        if mode & 0o002 != 0 && mode & 0o1000 == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "the logs folder is writable by anyone",
-            ));
-        }
-        Ok(if mode & 0o077 == 0 {
-            Folder::Private
-        } else {
-            Folder::Shared
-        })
+        others_folder(mode)
     }
     #[cfg(windows)]
     {
@@ -693,6 +732,24 @@ fn folder(dir: &Path) -> io::Result<Folder> {
     Ok(Folder::Shared)
 }
 
+/// The decision for an existing logs folder another account owns, with
+/// permission bits `mode`: refused when anyone can write to it (sticky
+/// bit or not), private when only its owner has access, else shared.
+#[cfg(unix)]
+fn others_folder(mode: u32) -> io::Result<Folder> {
+    if mode & 0o002 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the logs folder is writable by anyone",
+        ));
+    }
+    Ok(if mode & 0o077 == 0 {
+        Folder::Private
+    } else {
+        Folder::Shared
+    })
+}
+
 /// Appends a line to `%SystemRoot%\Temp\lodestar-service.log`, where the
 /// Windows service and its installer write the reasons a service operator
 /// needs, never through a planted link (`windows::temp_log`). The line
@@ -704,7 +761,7 @@ fn service_log(why: &str) {
 
 fn last_byte(path: &Path) -> io::Result<Option<u8>> {
     use std::io::{Seek, SeekFrom};
-    let mut f = File::open(path)?;
+    let mut f = open_own(path)?;
     if f.seek(SeekFrom::End(0))? == 0 {
         return Ok(None);
     }
@@ -714,8 +771,27 @@ fn last_byte(path: &Path) -> io::Result<Option<u8>> {
     Ok(Some(b[0]))
 }
 
+/// Opens (or creates) the current file for appending, as [`check_own`]
+/// requires it. On Unix the open doesn't wait on a FIFO (non-blocking),
+/// which the check then refuses; the file is made blocking once checked.
 fn open_append(path: &Path) -> io::Result<File> {
-    let file = private(OpenOptions::new().create(true).append(true)).open(path)?;
+    let mut options = OpenOptions::new();
+    private(options.create(true).append(true));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(
+            (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
+        );
+    }
+    let file = options.open(path)?;
+    check_own(&file)?;
+    // Blocking again for the writes, once it's known to be a regular file.
+    #[cfg(unix)]
+    {
+        use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+        fcntl_setfl(&file, fcntl_getfl(&file)? - OFlags::NONBLOCK)?;
+    }
     tighten(&file)?;
     Ok(file)
 }
@@ -1177,8 +1253,8 @@ fn compress(dir: &Path, name: &str, index: &Mutex<Index>, room: u64) -> io::Resu
     let from = dir.join(name);
     let gz = format!("{name}.gz");
     let part = dir.join(format!("{gz}.part"));
-    let input = File::open(&from)?;
-    let file = private(OpenOptions::new().write(true).create(true).truncate(true)).open(&part)?;
+    let input = open_own(&from)?;
+    let file = create_new(&part)?;
     let mut out = io::BufWriter::new(Capped {
         w: file,
         left: room,
@@ -2287,6 +2363,144 @@ mod tests {
             0o600
         );
     }
+    #[cfg(unix)]
+    #[test]
+    fn another_accounts_folder_anyone_can_write_is_refused() {
+        for mode in 0..0o2000u32 {
+            match others_folder(mode) {
+                Err(_) => assert!(mode & 0o002 != 0, "{mode:o}"),
+                Ok(Folder::Private) => assert_eq!(mode & 0o077, 0, "{mode:o}"),
+                Ok(Folder::Shared) => {
+                    assert!(mode & 0o002 == 0 && mode & 0o077 != 0, "{mode:o}")
+                }
+            }
+        }
+    }
+
+    /// Runs `f` on a thread of its own and waits for it, failing past a
+    /// deadline rather than hanging the run.
+    #[cfg(unix)]
+    fn within_deadline<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        rx.recv_timeout(Duration::from_secs(20))
+            .unwrap_or_else(|_| panic!("{what} didn't return within 20 s"))
+    }
+
+    /// Every way the writer opens a file in its folder takes only a
+    /// regular file of Lodestar's own user with one name, whatever else
+    /// has the name.
+    #[cfg(unix)]
+    #[test]
+    fn the_writer_opens_only_regular_files_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().to_path_buf();
+        let regular = d.join("regular");
+        fs::write(&regular, "x\n").unwrap();
+        fs::write(d.join("other"), "y\n").unwrap();
+        type Make<'a> = Box<dyn Fn(&Path) + 'a>;
+        let kinds: Vec<(&str, Make)> = vec![
+            ("a folder", Box::new(|p| fs::create_dir(p).unwrap())),
+            (
+                "a link",
+                Box::new(|p| std::os::unix::fs::symlink(d.join("regular"), p).unwrap()),
+            ),
+            (
+                "a second name",
+                Box::new(|p| fs::hard_link(d.join("other"), p).unwrap()),
+            ),
+            (
+                "a FIFO",
+                Box::new(|p| {
+                    rustix::fs::mknodat(
+                        rustix::fs::CWD,
+                        p,
+                        rustix::fs::FileType::Fifo,
+                        rustix::fs::Mode::from_raw_mode(0o600),
+                        0,
+                    )
+                    .unwrap()
+                }),
+            ),
+        ];
+        for (i, (kind, make)) in kinds.iter().enumerate() {
+            let path = d.join(format!("kind-{i}"));
+            make(&path);
+            let p = path.clone();
+            let (read, append) = within_deadline(kind, move || {
+                (open_own(&p).is_err(), open_append(&p).is_err())
+            });
+            assert!(
+                read && append,
+                "{kind}: read refused {read}, append refused {append}"
+            );
+        }
+        assert_eq!(fs::read_to_string(&regular).unwrap(), "x\n");
+        // A regular file of its own opens both ways; a missing one is
+        // created for appending.
+        open_own(&regular).unwrap();
+        open_append(&regular).unwrap();
+        open_append(&d.join("new")).unwrap();
+    }
+
+    #[test]
+    fn the_index_is_read_within_its_cap() {
+        let all = Flags {
+            details: true,
+            opt_in: true,
+        };
+        let rotated = "lodestar-20261023T101500.123Z.jsonl.gz";
+        let empty = br#"{"files":{}}"#;
+        let with_index = |len: usize| {
+            let dir = tempfile::tempdir().unwrap();
+            fs::write(dir.path().join(rotated), "x\n").unwrap();
+            let mut bytes = vec![b' '; len - empty.len()];
+            bytes.extend_from_slice(empty);
+            fs::write(dir.path().join(INDEX), bytes).unwrap();
+            Index::load(dir.path())
+        };
+        // At the cap it reads: the file has no badge.
+        assert!(with_index(INDEX_MAX as usize).files.is_empty());
+        // Past it, it counts as unreadable and is rebuilt failing closed.
+        let past = with_index(INDEX_MAX as usize + 1);
+        assert_eq!(past.files.get(rotated), Some(&all), "{:?}", past.files);
+    }
+
+    /// The writer's working files are made new: whatever had the name is
+    /// removed, never written into.
+    #[cfg(unix)]
+    #[test]
+    fn parts_are_created_new() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path();
+        // What the leftover held, read through a handle kept open on it.
+        let held = |p: &Path| {
+            fs::write(p, "leftover").unwrap();
+            File::open(p).unwrap()
+        };
+        let reads = |mut f: File| {
+            let mut s = String::new();
+            f.read_to_string(&mut s).unwrap();
+            s
+        };
+        // The index's part.
+        let left = held(&logs.join("index.json.part"));
+        let mut index = Index::load(logs);
+        index.alive_at = 7;
+        index.save().unwrap();
+        assert_eq!(Index::load(logs).alive_at, 7);
+        assert_eq!(reads(left), "leftover");
+        // A compression's part.
+        let name = "lodestar-20261023T101500.123Z.jsonl";
+        fs::write(logs.join(name), "line\n").unwrap();
+        let left = held(&logs.join(format!("{name}.gz.part")));
+        assert!(compress(logs, name, &Mutex::new(index), 1 << 20).unwrap());
+        assert!(logs.join(format!("{name}.gz")).is_file());
+        assert_eq!(reads(left), "leftover");
+    }
+
     #[test]
     fn leftovers_are_compressed_at_open() {
         let dir = tempfile::tempdir().unwrap();
