@@ -10,6 +10,7 @@ use std::net::{IpAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -30,6 +31,12 @@ pub const PASSWORD_ENV: &str = "LODESTAR_IMPORT_PG_PASSWORD";
 const MAX_PASSWORD: u64 = 4096;
 /// The largest CA file read.
 const MAX_CA_FILE: u64 = 1 << 20;
+/// The largest message the server may send, its header included. A
+/// row the reader asks for is a few KiB at most.
+pub(crate) const MAX_FRAME: u64 = 1 << 20;
+/// How long opening the socket may take, as the TLS path's
+/// `connect_timeout`.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A PostgreSQL password. Zeroed on drop; `Debug` never prints it.
 #[derive(Clone)]
@@ -232,15 +239,24 @@ pub(crate) fn session_sql(statement_timeout: Duration) -> String {
 }
 
 /// Connects and sets the session up. Any failure is a fixed refusal: the
-/// server's own text never leaves this function.
-pub(crate) async fn connect(s: &Settings) -> Result<Client, Refusal> {
+/// server's own text never leaves this function. Everything the server
+/// sends passes through a [`Guard`] reporting to the returned [`Meter`].
+pub(crate) async fn connect(s: &Settings) -> Result<(Client, Meter), Refusal> {
+    let meter = Meter::new();
+    match connect_metered(s, &meter).await {
+        Err(_) if meter.tripped() => Err(Refusal::UnexpectedReply),
+        r => r.map(|c| (c, meter)),
+    }
+}
+
+async fn connect_metered(s: &Settings, meter: &Meter) -> Result<Client, Refusal> {
     let target = target(s)?;
     let mut cfg = Config::new();
     cfg.user(&s.user)
         .dbname(&s.dbname)
         .port(s.port)
         .application_name("lodestar-import-bitmagnet")
-        .connect_timeout(Duration::from_secs(10))
+        .connect_timeout(CONNECT_TIMEOUT)
         // Before the first statement too, in case a role default differs.
         .options(format!(
             "-c default_transaction_read_only=on -c statement_timeout={}",
@@ -253,21 +269,32 @@ pub(crate) async fn connect(s: &Settings) -> Result<Client, Refusal> {
     let client = match (&target, &s.tls) {
         #[cfg(unix)]
         (Target::Socket(dir), _) => {
-            cfg.host_path(dir).ssl_mode(SslMode::Disable);
-            plain(&cfg, deadline).await?
+            cfg.ssl_mode(SslMode::Disable);
+            let path = dir.join(format!(".s.PGSQL.{}", s.port));
+            let socket =
+                tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::UnixStream::connect(path))
+                    .await
+                    .map_err(|_| Refusal::Unavailable("connect_failed"))?
+                    .map_err(|_| Refusal::Unavailable("connect_failed"))?;
+            plain(&cfg, socket, meter, deadline).await?
         }
         #[cfg(not(unix))]
         (Target::Socket(_), _) => return Err(Refusal::BadSettings),
         (Target::Loopback(ip), Tls::PlaintextLoopback) => {
-            cfg.host(ip.to_string())
-                .hostaddr(*ip)
-                .ssl_mode(SslMode::Disable);
-            plain(&cfg, deadline).await?
+            cfg.ssl_mode(SslMode::Disable);
+            let addr = std::net::SocketAddr::new(*ip, s.port);
+            let socket =
+                tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(addr))
+                    .await
+                    .map_err(|_| Refusal::Unavailable("connect_failed"))?
+                    .map_err(|_| Refusal::Unavailable("connect_failed"))?;
+            socket.set_nodelay(true).ok();
+            plain(&cfg, socket, meter, deadline).await?
         }
         (_, Tls::Verify { ca_file }) => {
             cfg.host(s.host.trim_matches(['[', ']']))
                 .ssl_mode(SslMode::Require);
-            let tls = MakeRustls(Arc::new(client_config(ca_file.as_deref())?));
+            let tls = MakeRustls(Arc::new(client_config(ca_file.as_deref())?), meter.clone());
             let (client, connection) = tokio::time::timeout(deadline, cfg.connect(tls))
                 .await
                 .map_err(|_| Refusal::Unavailable("connect_failed"))?
@@ -287,8 +314,18 @@ pub(crate) async fn connect(s: &Settings) -> Result<Client, Refusal> {
     Ok(client)
 }
 
-async fn plain(cfg: &Config, deadline: Duration) -> Result<Client, Refusal> {
-    let (client, connection) = tokio::time::timeout(deadline, cfg.connect(NoTls))
+/// A connection with no TLS over `socket`, which the [`Guard`] reads.
+async fn plain<S>(
+    cfg: &Config,
+    socket: S,
+    meter: &Meter,
+    deadline: Duration,
+) -> Result<Client, Refusal>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let socket = Guard::new(socket, meter.clone());
+    let (client, connection) = tokio::time::timeout(deadline, cfg.connect_raw(socket, NoTls))
         .await
         .map_err(|_| Refusal::Unavailable("connect_failed"))?
         .map_err(|e| connect_error(&e))?;
@@ -354,14 +391,16 @@ fn client_config(ca_file: Option<&Path>) -> Result<ClientConfig, Refusal> {
 /// tokio-postgres's TLS hooks over tokio-rustls. No channel binding: the
 /// certificate check is what authenticates the server.
 #[derive(Clone)]
-struct MakeRustls(Arc<ClientConfig>);
+struct MakeRustls(Arc<ClientConfig>, Meter);
 
 struct RustlsConnect {
     config: Arc<ClientConfig>,
     name: ServerName<'static>,
+    meter: Meter,
 }
 
-struct RustlsStream<S>(tokio_rustls::client::TlsStream<S>);
+/// The TLS stream, read through a [`Guard`] once the handshake is done.
+struct RustlsStream<S>(Guard<tokio_rustls::client::TlsStream<S>>);
 
 impl<S> MakeTlsConnect<S> for MakeRustls
 where
@@ -377,6 +416,7 @@ where
         Ok(RustlsConnect {
             config: self.0.clone(),
             name,
+            meter: self.1.clone(),
         })
     }
 }
@@ -394,7 +434,7 @@ where
             tokio_rustls::TlsConnector::from(self.config)
                 .connect(self.name, stream)
                 .await
-                .map(RustlsStream)
+                .map(|tls| RustlsStream(Guard::new(tls, self.meter)))
         })
     }
 }
@@ -430,5 +470,184 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for RustlsStream<S> {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
+/// What a connection's [`Guard`] has seen: the bytes received, the bytes
+/// it may still receive, and whether the guard stopped the connection.
+#[derive(Clone, Debug)]
+pub(crate) struct Meter(Arc<MeterState>);
+
+#[derive(Debug)]
+struct MeterState {
+    received: AtomicU64,
+    /// Bytes the connection may still receive. Each read takes its bytes
+    /// off in one atomic step, and [`Meter::allow`] sets it in one, so a
+    /// read counts against the budget in force when it arrives.
+    left: AtomicU64,
+    tripped: AtomicBool,
+}
+
+impl Meter {
+    /// A meter allowing [`super::MAX_CHECK_BYTES`]: the startup's budget.
+    pub(crate) fn new() -> Meter {
+        Meter(Arc::new(MeterState {
+            received: AtomicU64::new(0),
+            left: AtomicU64::new(super::MAX_CHECK_BYTES),
+            tripped: AtomicBool::new(false),
+        }))
+    }
+
+    /// Lets the connection receive `n` more bytes from this point, in
+    /// place of what it had left.
+    pub(crate) fn allow(&self, n: u64) {
+        self.0.left.store(n, Ordering::Release);
+    }
+
+    /// Takes `n` received bytes off the budget; `false` when they don't
+    /// fit, which leaves the budget at zero.
+    fn take(&self, n: u64) -> bool {
+        self.0.received.fetch_add(n, Ordering::AcqRel);
+        let left = &self.0.left;
+        let mut current = left.load(Ordering::Acquire);
+        loop {
+            let Some(rest) = current.checked_sub(n) else {
+                left.store(0, Ordering::Release);
+                return false;
+            };
+            match left.compare_exchange_weak(current, rest, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return true,
+                Err(seen) => current = seen,
+            }
+        }
+    }
+
+    /// Whether the guard stopped the connection: a message over
+    /// [`MAX_FRAME`], a malformed header, or more bytes than allowed.
+    pub(crate) fn tripped(&self) -> bool {
+        self.0.tripped.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn received(&self) -> u64 {
+        self.0.received.load(Ordering::Acquire)
+    }
+}
+
+/// Where the guard is in the server's message stream.
+#[derive(Debug, Clone, Copy)]
+enum Frame {
+    /// Collecting a header: the tag and the 4-byte length.
+    Header { have: usize, len: [u8; 4] },
+    /// Inside a body, with this many bytes left.
+    Body(u64),
+}
+
+/// Reads the server's messages (a tag byte, then a big-endian length that
+/// counts itself) and stops the connection with an error once one
+/// declares a length under 4 or over [`MAX_FRAME`], or once more bytes
+/// arrive than the [`Meter`] allows. Writes pass through.
+pub(crate) struct Guard<S> {
+    inner: S,
+    meter: Meter,
+    frame: Frame,
+}
+
+impl<S> Guard<S> {
+    pub(crate) fn new(inner: S, meter: Meter) -> Guard<S> {
+        Guard {
+            inner,
+            meter,
+            frame: Frame::START,
+        }
+    }
+
+    fn trip(&self) -> io::Error {
+        self.meter.0.tripped.store(true, Ordering::Release);
+        io::Error::new(io::ErrorKind::InvalidData, "unexpected reply")
+    }
+}
+
+impl Frame {
+    const START: Frame = Frame::Header {
+        have: 0,
+        len: [0; 4],
+    };
+
+    /// Steps the framing over `bytes`; `false` once a header is refused.
+    fn scan(&mut self, mut bytes: &[u8]) -> bool {
+        while !bytes.is_empty() {
+            match self {
+                Frame::Body(left) => {
+                    let n = (*left).min(bytes.len() as u64);
+                    *left -= n;
+                    bytes = &bytes[n as usize..];
+                    if *left == 0 {
+                        *self = Frame::START;
+                    }
+                }
+                Frame::Header { have, len } => {
+                    // Byte 0 is the tag; bytes 1-4 the length.
+                    if *have > 0 {
+                        len[*have - 1] = bytes[0];
+                    }
+                    *have += 1;
+                    bytes = &bytes[1..];
+                    if *have == 5 {
+                        let n = u64::from(u32::from_be_bytes(*len));
+                        // The length counts itself but not the tag.
+                        if n < 4 || n + 1 > MAX_FRAME {
+                            return false;
+                        }
+                        *self = match n - 4 {
+                            0 => Frame::START,
+                            body => Frame::Body(body),
+                        };
+                    }
+                }
+            }
+        }
+        true
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Guard<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if self.meter.tripped() {
+            return Poll::Ready(Err(self.trip()));
+        }
+        let start = buf.filled().len();
+        std::task::ready!(Pin::new(&mut self.inner).poll_read(cx, buf))?;
+        let fresh = &buf.filled()[start..];
+        let n = fresh.len() as u64;
+        let over = !self.meter.take(n);
+        if over || !self.frame.scan(fresh) {
+            // Nothing of a refused read is handed on.
+            buf.set_filled(start);
+            return Poll::Ready(Err(self.trip()));
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Guard<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }

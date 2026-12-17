@@ -148,6 +148,23 @@ impl Adapter {
     }
 }
 
+/// A batch whose position equals the one it was read from is refused.
+fn advances(
+    position: &[u8],
+    batch: Option<SourceBatch>,
+) -> Result<Option<SourceBatch>, SourceRefusal> {
+    match batch {
+        Some(b) if b.position == position => Err(SourceRefusal {
+            label: "unexpected_reply",
+            job_reason: None,
+            message: "the source's reply didn't move the import forward. Check that the source \
+                      is a supported database, then try again."
+                .into(),
+        }),
+        b => Ok(b),
+    }
+}
+
 impl Rec {
     /// The record as an unverified info dict, when it's a torrent.
     fn info(&self) -> Option<lodestar_metainfo::Info> {
@@ -223,6 +240,10 @@ pub struct Options<'a> {
     /// [`MAX_PREPARE_THREADS`]; `0` takes the machine's cores. The rows and
     /// counters are the same whatever the number (X-import-rate-1m).
     pub threads: usize,
+    /// Asked ahead of each batch's read: whether the store has room for
+    /// one more. When it says no, the job blocks for space
+    /// ([`Reason::NoSpace`]) with nothing more read or committed.
+    pub room: Option<&'a dyn Fn() -> bool>,
 }
 
 impl std::fmt::Debug for Options<'_> {
@@ -420,7 +441,22 @@ pub async fn run(
             return pause(store, job.id, report, opts);
         }
         let now = (opts.now)();
-        let read = adapter.read(&position, now).await;
+        if opts.room.is_some_and(|room| !room()) {
+            report.ended = Ended::Blocked(Reason::NoSpace);
+            return match change(store, job.id, |s, j| {
+                s.block_import_job(j.id, j.revision, Reason::NoSpace, now)
+            })? {
+                Ok(j) => {
+                    report.counters = j.counters;
+                    Ok(report)
+                }
+                Err(c) => not_running(store, job.id, report, c),
+            };
+        }
+        let read = adapter
+            .read(&position, now)
+            .await
+            .and_then(|b| advances(&position, b));
         let batch = match read {
             Ok(Some(b)) => b,
             Ok(None) => {

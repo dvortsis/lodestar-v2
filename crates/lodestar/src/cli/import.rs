@@ -497,22 +497,22 @@ thread_local! {
     static FREE_FOR_TEST: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
-/// Bytes free to this user on `dir`'s volume (Unix); unknown elsewhere.
+/// Bytes free to this user on `dir`'s volume (Unix and Windows); unknown
+/// elsewhere.
 fn free_bytes(dir: &Path) -> Option<u64> {
     #[cfg(test)]
     if let Some(free) = FREE_FOR_TEST.with(|f| f.get()) {
         return Some(free);
     }
-    #[cfg(unix)]
-    {
-        let s = rustix::fs::statvfs(dir).ok()?;
-        s.f_bavail.checked_mul(s.f_frsize)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = dir;
-        None
-    }
+    crate::system::info::free_bytes(dir)
+}
+
+/// The free space one more batch of this run needs: [`space`]'s estimate
+/// for a batch, or for what's left when that's less.
+fn batch_floor(config: &Config, store: &Store, rows: Option<u64>) -> u64 {
+    let batch = magnetico::MAX_PARENTS.max(bitmagnet::MAX_PARENTS) as u64;
+    let rows = rows.map_or(batch, |n| n.min(batch));
+    space(config, store, Some(rows)).needed.unwrap_or(0)
 }
 
 fn short_of_space(s: &Space) -> Failure {
@@ -732,7 +732,17 @@ async fn start(
         bind_legacy_cursor(&mut store, &job, path, &position)?;
     }
     eprintln!("Import job {} started.", job.id);
-    run_job(config, &mut store, job.id, &mut opened.adapter, limit, json).await
+    let rows = to_import(opened.rows, limit);
+    run_job(
+        config,
+        &mut store,
+        job.id,
+        &mut opened.adapter,
+        limit,
+        rows,
+        json,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -840,12 +850,13 @@ async fn resume(
             opened.adapter.name()
         )));
     }
+    // What's left to read, by the job's own share of the source, and no
+    // more than this run's --limit.
+    let left = opened.rows.map(|n| n.saturating_sub(job.counters.read));
+    let rows = to_import(left, limit);
     if job.control != Control::Running {
         let (dataset, schema_sig) = opened.adapter.identity();
-        // What's left to read, by the job's own share of the source, and
-        // no more than this run's --limit.
-        let left = opened.rows.map(|n| n.saturating_sub(job.counters.read));
-        let s = space(config, &store, to_import(left, limit));
+        let s = space(config, &store, rows);
         let resumed = store
             .resume_import_job(
                 id,
@@ -866,7 +877,16 @@ async fn resume(
             )));
         }
     }
-    run_job(config, &mut store, id, &mut opened.adapter, limit, json).await
+    run_job(
+        config,
+        &mut store,
+        id,
+        &mut opened.adapter,
+        limit,
+        rows,
+        json,
+    )
+    .await
 }
 
 /// The filter the server would judge with, built the way it builds it
@@ -957,6 +977,7 @@ async fn run_job(
     id: i64,
     adapter: &mut Adapter,
     limit: Option<u64>,
+    rows: Option<u64>,
     json: bool,
 ) -> Outcome {
     // The import adds torrents (and so last-seen values) the hot-column
@@ -1071,6 +1092,12 @@ async fn run_job(
             );
         }
     };
+    // Each batch needs room for itself, checked ahead of its read: a disk
+    // that fills during the run blocks the job for space, with every
+    // earlier batch committed.
+    let floor = batch_floor(config, store, rows);
+    let data_dir = config.data_dir.clone();
+    let room = move || free_bytes(&data_dir).is_none_or(|free| free >= floor);
     let opts = driver::Options {
         source,
         filter: driver::Filter {
@@ -1084,6 +1111,7 @@ async fn run_job(
         now: unix_now,
         progress: Some(&progress),
         threads: 0,
+        room: Some(&room),
     };
     let report = driver::run(store, id, adapter, &opts).await;
     let _ = store.set_bulk_writes(None);

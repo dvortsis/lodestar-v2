@@ -10,7 +10,9 @@
 //! top of the adapter, until IMP-4 replaces the CLI.
 
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -18,11 +20,14 @@ use std::time::Duration;
 use lodestar_metainfo::{
     File, FileAttrs, FileHashes, Info, InfoHash, MetaVersion, Text, TextEncoding,
 };
+use lodestar_store::Prepared;
 use lodestar_store::import::{
     Completeness, Decision, ImportCandidate, ImportTorrent, Privacy, Reason, Verification, repair,
 };
-use lodestar_store::{NewTorrent, Prepared, SourceId, Store, flags};
+#[cfg(test)]
+use lodestar_store::{NewTorrent, SourceId, Store, flags};
 use sha2::{Digest, Sha256};
+use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, IsolationLevel, Statement};
 
 mod conn;
@@ -38,6 +43,18 @@ pub const ADAPTER_VERSION: i64 = 1;
 pub const MAX_PARENTS: usize = 500;
 /// Memory per batch, and per parent (plan §9).
 pub const MAX_BATCH_BYTES: usize = 8 << 20;
+/// The most a batch's torrents and files reads may receive from the
+/// server, every message counted (runner's number).
+pub const MAX_READ_BYTES: u64 = 64 * MAX_BATCH_BYTES as u64;
+/// The most the connection may receive for anything else: the startup,
+/// the open's checks, a batch's checks and the row estimate, each step on
+/// its own (runner's number). Their replies are a few KiB to a few
+/// hundred KiB.
+pub const MAX_CHECK_BYTES: u64 = 4 << 20;
+/// The most rows the schema's columns and indexes reads take, as their
+/// SQL's own `LIMIT`s (runner's numbers).
+const MAX_COLUMN_ROWS: usize = 2_000;
+const MAX_INDEX_ROWS: usize = 1_000;
 /// Earliest plausible `created_at`: 2008-01-01.
 pub const MIN_DATE: i64 = 1_199_145_600;
 /// How far after the batch time a date may lie (clock skew).
@@ -96,6 +113,10 @@ pub enum Refusal {
     /// The connection's role is a superuser, holds membership in another
     /// role, or may run programs or read or write the server's files.
     Superuser,
+    /// The server's reply isn't one the query allows: a message over the
+    /// frame limit, more bytes or rows than asked for, a value over the
+    /// limit the query set, or rows out of the query's order.
+    UnexpectedReply,
 }
 
 impl Refusal {
@@ -113,6 +134,7 @@ impl Refusal {
             Refusal::BadPosition => "bad_position",
             Refusal::BadKey => "bad_key",
             Refusal::Superuser => "superuser_role",
+            Refusal::UnexpectedReply => "unexpected_reply",
         }
     }
 
@@ -133,6 +155,7 @@ impl Refusal {
             | Refusal::BadPosition
             | Refusal::BadKey
             | Refusal::Superuser
+            | Refusal::UnexpectedReply
             | Refusal::Cancelled => None,
         }
     }
@@ -175,6 +198,10 @@ impl fmt::Display for Refusal {
                  read: connect as the \
                  read-only role in step 6 of the Bitmagnet restore guide \
                  (docs/operations/imports/bitmagnet-restore.md)",
+            ),
+            Refusal::UnexpectedReply => f.write_str(
+                "the server's reply didn't match the query. Check that the address is a \
+                 PostgreSQL server holding Bitmagnet's database, then try again.",
             ),
         }
     }
@@ -299,13 +326,15 @@ impl fmt::Debug for Bytes {
 }
 
 impl Bytes {
-    /// From a guarded column and its `octet_length`.
-    fn guarded(v: Option<Vec<u8>>, len: Option<i32>) -> Bytes {
-        match (v, len) {
+    /// From a guarded column and its `octet_length`. A value over `limit`,
+    /// which the column's SQL withholds, is refused.
+    fn guarded(v: Option<Vec<u8>>, len: Option<i32>, limit: usize) -> Result<Bytes, Refusal> {
+        Ok(match (v, len) {
+            (Some(v), _) if v.len() > limit => return Err(Refusal::UnexpectedReply),
             (Some(v), _) => Bytes::Value(v),
             (None, Some(n)) => Bytes::TooLong(n.max(0) as u64),
             (None, None) => Bytes::Null,
-        }
+        })
     }
 
     fn len(&self) -> usize {
@@ -875,6 +904,7 @@ JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.
 JOIN pg_catalog.pg_type t ON t.oid = a.atttypid \
 WHERE n.nspname = 'public' AND c.relname IN ('torrents', 'torrent_files', 'torrent_pieces') \
 ORDER BY c.relname, a.attnum LIMIT 2000";
+const _: () = assert!(MAX_COLUMN_ROWS == 2_000);
 
 /// Valid, non-partial btree indexes on plain columns of the read tables,
 /// with built-in operator classes only: a source's own class could order
@@ -890,6 +920,7 @@ WHERE i.indrelid = ANY($1) AND am.amname = 'btree' AND i.indisvalid AND i.indisr
                   JOIN pg_catalog.pg_opclass o ON o.oid = u.oc \
                   WHERE o.opcnamespace <> 'pg_catalog'::pg_catalog.regnamespace) \
 ORDER BY i.indexrelid LIMIT 1000";
+const _: () = assert!(MAX_INDEX_ROWS == 1_000);
 
 /// Casts to or from the source's own enum.
 const CASTS_SQL: &str = "\
@@ -1134,7 +1165,7 @@ async fn schema(client: &impl tokio_postgres::GenericClient) -> Result<Schema, R
         rel: Rel,
         type_oid: u32,
     }
-    let rows = client.query(COLUMNS_SQL, &[]).await.map_err(map_err)?;
+    let rows = query_capped(client, COLUMNS_SQL, &[], MAX_COLUMN_ROWS).await?;
     let mut cols = Vec::with_capacity(rows.len());
     for r in &rows {
         cols.push(Col {
@@ -1241,7 +1272,7 @@ async fn schema(client: &impl tokio_postgres::GenericClient) -> Result<Schema, R
         .flatten()
         .map(|r| r.oid)
         .collect();
-    let idx = client.query(INDEXES_SQL, &[&oids]).await.map_err(map_err)?;
+    let idx = query_capped(client, INDEXES_SQL, &[&oids], MAX_INDEX_ROWS).await?;
     let mut indexes: Vec<(u32, Vec<i16>, bool)> = Vec::with_capacity(idx.len());
     for r in &idx {
         indexes.push((
@@ -1431,6 +1462,100 @@ fn col<'a, T: tokio_postgres::types::FromSql<'a>>(
     r.try_get(i).map_err(map_err)
 }
 
+/// Whether a torrents row's key may follow `floor`, the key of the row
+/// ahead of it or the cursor: strictly above it, and at most [`MAX_KEY`] bytes.
+fn follows(key: &[u8], floor: Option<&[u8]>) -> bool {
+    key.len() <= MAX_KEY && floor.is_none_or(|f| key > f)
+}
+
+/// The files read's order: every row's `info_hash` inside the range asked
+/// for and at most [`MAX_KEY`] bytes, and (`info_hash`, `index`) never
+/// going back, with a NULL index last as `ORDER BY` puts it.
+struct FileOrder<'a> {
+    lower: &'a [u8],
+    inclusive: bool,
+    upper: &'a [u8],
+    prev: Option<(Vec<u8>, (u8, i32))>,
+}
+
+impl<'a> FileOrder<'a> {
+    fn new(lower: &'a [u8], inclusive: bool, upper: &'a [u8]) -> FileOrder<'a> {
+        FileOrder {
+            lower,
+            inclusive,
+            upper,
+            prev: None,
+        }
+    }
+
+    /// Whether the next row may follow the ones already read.
+    fn admit(&mut self, key: &[u8], index: Option<i32>) -> bool {
+        let at = index.map_or((1, 0), |i| (0, i));
+        let above = if self.inclusive {
+            key >= self.lower
+        } else {
+            key > self.lower
+        };
+        let ordered = self
+            .prev
+            .as_ref()
+            .is_none_or(|(k, a)| (key, at) >= (&k[..], *a));
+        if key.len() > MAX_KEY || !above || key > self.upper || !ordered {
+            return false;
+        }
+        match &mut self.prev {
+            Some((k, a)) => {
+                if k.as_slice() != key {
+                    k.clear();
+                    k.extend_from_slice(key);
+                }
+                *a = at;
+            }
+            None => self.prev = Some((key.to_vec(), at)),
+        }
+        true
+    }
+}
+
+/// A refusal from a connection its guard stopped is that one.
+fn metered<T>(meter: &conn::Meter, r: Result<T, Refusal>) -> Result<T, Refusal> {
+    match r {
+        Err(_) if meter.tripped() => Err(Refusal::UnexpectedReply),
+        r => r,
+    }
+}
+
+/// A query's rows, read one at a time: at most `cap` of them, and a
+/// reply with more is refused.
+async fn query_capped(
+    client: &impl tokio_postgres::GenericClient,
+    sql: &str,
+    params: &[&(dyn ToSql + Sync)],
+    cap: usize,
+) -> Result<Vec<tokio_postgres::Row>, Refusal> {
+    let rows = client
+        .query_raw(sql, params.iter().copied())
+        .await
+        .map_err(map_err)?;
+    let mut rows = Box::pin(rows);
+    let mut out = Vec::new();
+    while let Some(r) = next_row(rows.as_mut()).await {
+        let r = r.map_err(map_err)?;
+        if out.len() == cap {
+            return Err(Refusal::UnexpectedReply);
+        }
+        out.push(r);
+    }
+    Ok(out)
+}
+
+/// The next row of a stream.
+async fn next_row(
+    mut rows: std::pin::Pin<&mut tokio_postgres::RowStream>,
+) -> Option<Result<tokio_postgres::Row, tokio_postgres::Error>> {
+    std::future::poll_fn(|cx| futures_core::Stream::poll_next(rows.as_mut(), cx)).await
+}
+
 /// A connected, checked Bitmagnet database.
 pub struct Source {
     client: Client,
@@ -1454,6 +1579,8 @@ pub struct Source {
     statement_timeout: Duration,
     cancel: Arc<AtomicBool>,
     max_parents: usize,
+    /// What the connection's guard has received, and its budget.
+    meter: conn::Meter,
 }
 
 impl fmt::Debug for Source {
@@ -1479,14 +1606,24 @@ impl Source {
     /// Connects, sets the session up, checks the schema and that the source
     /// is quiescent, and computes its identity.
     pub async fn open(settings: &Settings) -> Result<Source, Refusal> {
-        let client = conn::connect(settings).await?;
+        let (client, meter) = conn::connect(settings).await?;
+        meter.allow(MAX_CHECK_BYTES);
         let limit = settings.statement_timeout * BATCH_STEPS;
-        tokio::time::timeout(limit, Self::open_on(client, settings.statement_timeout))
-            .await
-            .map_err(|_| Refusal::StatementTimeout)?
+        let opened = tokio::time::timeout(
+            limit,
+            Self::open_on(client, meter.clone(), settings.statement_timeout),
+        )
+        .await
+        .map_err(|_| Refusal::StatementTimeout)
+        .and_then(|r| r);
+        metered(&meter, opened)
     }
 
-    async fn open_on(mut client: Client, statement_timeout: Duration) -> Result<Source, Refusal> {
+    async fn open_on(
+        mut client: Client,
+        meter: conn::Meter,
+        statement_timeout: Duration,
+    ) -> Result<Source, Refusal> {
         // The catalog, the server's version and the role, before any read
         // table is touched.
         catalog(&client, &[]).await?;
@@ -1556,6 +1693,7 @@ impl Source {
             statement_timeout,
             cancel: Arc::new(AtomicBool::new(false)),
             max_parents: MAX_PARENTS,
+            meter,
             client,
         })
     }
@@ -1577,19 +1715,29 @@ impl Source {
 
     /// PostgreSQL's own estimate of the `torrents` rows (`reltuples`, as of
     /// the last `ANALYZE`): what `inspect` estimates from, with no
-    /// `count(*)` scan. `None` when the table was never analysed.
+    /// `count(*)` scan. `None` when the table was never analysed, or the
+    /// estimate isn't a finite, non-negative number. Bounded by the
+    /// statement timeout.
     pub async fn estimate_rows(&self) -> Result<Option<u64>, Refusal> {
-        let row = self
-            .client
-            .query_one(
-                "SELECT c.reltuples::float8 FROM pg_catalog.pg_class c \
-                 WHERE c.oid = 'public.torrents'::pg_catalog.regclass",
-                &[],
-            )
+        self.meter.allow(MAX_CHECK_BYTES);
+        let read = async {
+            let row = self
+                .client
+                .query_one(
+                    "SELECT c.reltuples::float8 FROM pg_catalog.pg_class c \
+                     WHERE c.oid = 'public.torrents'::pg_catalog.regclass",
+                    &[],
+                )
+                .await
+                .map_err(map_err)?;
+            let n: Option<f64> = col(&row, 0)?;
+            Ok(n.filter(|n| n.is_finite() && *n >= 0.0).map(|n| n as u64))
+        };
+        let r = tokio::time::timeout(self.statement_timeout, read)
             .await
-            .map_err(map_err)?;
-        let n: f64 = row.get(0);
-        Ok((n >= 0.0).then_some(n as u64))
+            .map_err(|_| Refusal::StatementTimeout)
+            .and_then(|r| r);
+        metered(&self.meter, r)
     }
 
     /// Reads the next batch after `position` (empty to start). `None` when
@@ -1608,10 +1756,12 @@ impl Source {
             return Err(Refusal::Cancelled);
         }
         let limit = self.statement_timeout * BATCH_STEPS;
-        match tokio::time::timeout(limit, self.read(start, now)).await {
+        self.meter.allow(MAX_CHECK_BYTES);
+        let r = match tokio::time::timeout(limit, self.read(start, now)).await {
             Ok(r) => r,
             Err(_) => Err(Refusal::StatementTimeout),
-        }
+        };
+        metered(&self.meter, r)
     }
 
     async fn read(&mut self, start: Option<Vec<u8>>, now: i64) -> Result<Option<Batch>, Refusal> {
@@ -1651,20 +1801,32 @@ impl Source {
             None => (&self.torrents_first, Vec::new()),
             Some(k) => (&self.torrents_next, k.clone()),
         };
-        let rows = tx
-            .query(stmt, &[&key, &(self.max_parents as i64)])
-            .await
-            .map_err(map_err)?;
-        let mut parents: Vec<Parent> = Vec::with_capacity(rows.len());
+        // The checks are done: the rows may take the batch's whole budget.
+        self.meter.allow(MAX_READ_BYTES);
+        let limit = self.max_parents as i64;
+        let params: [&(dyn ToSql + Sync); 2] = [&key, &limit];
+        let rows = tx.query_raw(stmt, params).await.map_err(map_err)?;
+        let mut rows = Box::pin(rows);
+        let mut parents: Vec<Parent> = Vec::with_capacity(self.max_parents.min(MAX_PARENTS));
         let mut total = 0usize;
-        for r in &rows {
+        // Read a row at a time: at most `max_parents` rows, each key
+        // strictly above the one ahead of it and above the cursor.
+        while let Some(r) = next_row(rows.as_mut()).await {
+            let r = &r.map_err(map_err)?;
+            if parents.len() == self.max_parents {
+                return Err(Refusal::UnexpectedReply);
+            }
             let key: Option<Vec<u8>> = col(r, 0)?;
             let Some(key) = key else {
                 return Err(Refusal::BadKey);
             };
+            let floor = parents.last().map(|p| &p.row.key[..]).or(start.as_deref());
+            if !follows(&key, floor) {
+                return Err(Refusal::UnexpectedReply);
+            }
             let row = RawTorrent {
                 key,
-                name: Bytes::guarded(col(r, 1)?, col(r, 2)?),
+                name: Bytes::guarded(col(r, 1)?, col(r, 2)?, LIMITS.max_name_bytes)?,
                 size: col(r, 3)?,
                 private: col(r, 4)?,
                 status: Status::parse(col(r, 5)?),
@@ -1687,6 +1849,7 @@ impl Source {
                 source,
             });
         }
+        // The stream goes, and the rows past the batch with it.
         drop(rows);
         let (Some(first), Some(last)) = (parents.first(), parents.last()) else {
             return Ok(None);
@@ -1706,20 +1869,29 @@ impl Source {
                 &self.files_next
             };
             let portal = tx.bind(stmt, &[&lower, &upper]).await.map_err(map_err)?;
+            let mut order = FileOrder::new(&lower, inclusive, &upper);
             loop {
                 if self.cancel.load(Ordering::Relaxed) {
                     return Err(Refusal::Cancelled);
                 }
                 let chunk = tx
-                    .query_portal(&portal, FILE_CHUNK)
+                    .query_portal_raw(&portal, FILE_CHUNK)
                     .await
                     .map_err(map_err)?;
-                if chunk.is_empty() {
-                    break 'query;
-                }
-                for r in &chunk {
+                let mut chunk = std::pin::pin!(chunk);
+                let mut got = 0;
+                while let Some(r) = next_row(chunk.as_mut()).await {
+                    let r = &r.map_err(map_err)?;
+                    got += 1;
+                    if got > FILE_CHUNK {
+                        return Err(Refusal::UnexpectedReply);
+                    }
                     let tid: Option<Vec<u8>> = col(r, 0)?;
                     let Some(tid) = tid else { continue };
+                    let index: Option<i32> = col(r, 1)?;
+                    if !order.admit(&tid, index) {
+                        return Err(Refusal::UnexpectedReply);
+                    }
                     while i < parents.len() && parents[i].row.key < tid {
                         before += parents[i].bytes;
                         i += 1;
@@ -1730,8 +1902,8 @@ impl Source {
                         continue;
                     };
                     let f = RawFile {
-                        index: col(r, 1)?,
-                        path: Bytes::guarded(col(r, 2)?, col(r, 3)?),
+                        index,
+                        path: Bytes::guarded(col(r, 2)?, col(r, 3)?, LIMITS.max_path_bytes)?,
                         size: col(r, 4)?,
                     };
                     let read = f.path.len() + 12;
@@ -1761,6 +1933,9 @@ impl Source {
                         keep = i;
                         break 'query;
                     }
+                }
+                if got == 0 {
+                    break 'query;
                 }
             }
         }
@@ -1828,15 +2003,15 @@ async fn current_rels(
     rels: &[Rel],
 ) -> Result<Vec<Rel>, Refusal> {
     let oids: Vec<u32> = rels.iter().map(|r| r.oid).collect();
-    let rows = client
-        .query(
-            "SELECT o, (SELECT pg_catalog.pg_relation_filenode(c.oid) FROM pg_catalog.pg_class c \
-                        WHERE c.oid = u.o) \
-             FROM pg_catalog.unnest($1::oid[]) WITH ORDINALITY u(o, n) ORDER BY n",
-            &[&oids],
-        )
-        .await
-        .map_err(map_err)?;
+    let rows = query_capped(
+        client,
+        "SELECT o, (SELECT pg_catalog.pg_relation_filenode(c.oid) FROM pg_catalog.pg_class c \
+                    WHERE c.oid = u.o) \
+         FROM pg_catalog.unnest($1::oid[]) WITH ORDINALITY u(o, n) ORDER BY n",
+        &[&oids],
+        rels.len(),
+    )
+    .await?;
     rows.iter()
         .map(|r| {
             Ok(Rel {
@@ -1919,8 +2094,11 @@ impl From<lodestar_store::Error> for ImportError {
     }
 }
 
+/// The test-only import: straight into the store, with no filter. Every
+/// import outside tests goes through the driver, which judges each record.
+#[cfg(test)]
 #[derive(Debug, Clone)]
-pub struct Options {
+pub(crate) struct Options {
     /// Torrents per batch, at most [`MAX_PARENTS`].
     pub batch: usize,
     /// Where to remember progress, so a rerun continues where it stopped.
@@ -1929,6 +2107,7 @@ pub struct Options {
     pub limit: Option<u64>,
 }
 
+#[cfg(test)]
 impl Default for Options {
     fn default() -> Self {
         Options {
@@ -1939,8 +2118,9 @@ impl Default for Options {
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Report {
+pub(crate) struct Report {
     /// Torrents read from bitmagnet.
     pub read: u64,
     /// Newly stored.
@@ -1958,6 +2138,7 @@ pub struct Report {
 
 const CURSOR_TAG: &str = "bitmagnet-cursor-v2";
 
+#[cfg(test)]
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -2006,6 +2187,7 @@ pub fn legacy_cursor(path: &Path, dataset: &[u8; 32]) -> Result<Vec<u8>, ImportE
     read_cursor(path, dataset)
 }
 
+#[cfg(test)]
 fn write_cursor(path: &Path, dataset: &[u8; 32], position: &[u8]) -> Result<(), ImportError> {
     let tmp = path.with_extension("tmp");
     let text = format!("{CURSOR_TAG} {} {}\n", hex(dataset), hex(position));
@@ -2014,9 +2196,10 @@ fn write_cursor(path: &Path, dataset: &[u8; 32], position: &[u8]) -> Result<(), 
 }
 
 /// Imports everything after the saved cursor into `store` as `source`,
-/// through the adapter. `progress` is called after each batch with the
-/// totals so far.
-pub async fn import(
+/// through the adapter, with no filter: tests only. `progress` is called
+/// after each batch with the totals so far.
+#[cfg(test)]
+pub(crate) async fn import(
     settings: &Settings,
     store: &mut Store,
     source: SourceId,
