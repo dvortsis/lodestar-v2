@@ -442,6 +442,9 @@ fn read_record(r: &mut Reader<'_>, flags: u64) -> Result<ResultRecord> {
         info_hash_v2,
         name,
         name_raw,
+        // Not in the wire format: the store reads it from the raw name or
+        // the file tree (`lodestar_store::legacy_of`).
+        legacy_enc: None,
         size,
         piece_len,
         piece_count,
@@ -625,6 +628,7 @@ mod tests {
                 info_hash_v2: None,
                 name: String::new(),
                 name_raw: None,
+                legacy_enc: None,
                 size: 0,
                 piece_len: 0,
                 piece_count: 0,

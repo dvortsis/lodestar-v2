@@ -111,9 +111,10 @@ pub(crate) fn advance(tx: &Connection, before: i64) -> Result<()> {
     Ok(())
 }
 
-/// Runs the pass to the end.
-pub(crate) fn run(conn: &mut Connection, codec: &mut BlobCodec) -> Result<()> {
+/// Runs the pass to the end. Returns how many archive copies it dropped.
+pub(crate) fn run(conn: &mut Connection, codec: &mut BlobCodec) -> Result<u64> {
     while extra_batch(conn)? {}
+    let mut dropped = 0;
     loop {
         let tx = begin_write(conn)?;
         let next = match Stage::read(&tx)? {
@@ -134,7 +135,7 @@ pub(crate) fn run(conn: &mut Connection, codec: &mut BlobCodec) -> Result<()> {
                         Stage::Done { mark }.write(&tx)?;
                         tx.commit()?;
                     }
-                    return Ok(());
+                    return Ok(dropped);
                 }
                 Stage::Raw {
                     from: mark,
@@ -142,7 +143,11 @@ pub(crate) fn run(conn: &mut Connection, codec: &mut BlobCodec) -> Result<()> {
                     after: mark,
                 }
             }
-            Stage::Raw { from, to, after } => raw_batch(&tx, codec, from, to, after)?,
+            Stage::Raw { from, to, after } => {
+                let (next, n) = raw_batch(&tx, codec, from, to, after)?;
+                dropped += n;
+                next
+            }
             Stage::Names { from, to, after } => names_batch(&tx, from, to, after)?,
             Stage::Files { to, after } => files_batch(&tx, codec, to, after)?,
         };
@@ -170,16 +175,23 @@ struct RawRow {
     raw: Vec<u8>,
     name: Option<String>,
     name_raw: Option<(Vec<u8>, i64)>,
+    legacy_enc: Option<i64>,
     files: Option<(i64, Option<i64>, Vec<u8>)>,
 }
 
 /// Drops the archive copies among the next batch that a commit wouldn't
-/// write beside their row ([`crate::raw_fits_row`]).
-fn raw_batch(tx: &Connection, codec: &BlobCodec, from: i64, to: i64, after: i64) -> Result<Stage> {
+/// write beside their row ([`crate::raw_fits_row`]), and counts them.
+fn raw_batch(
+    tx: &Connection,
+    codec: &BlobCodec,
+    from: i64,
+    to: i64,
+    after: i64,
+) -> Result<(Stage, u64)> {
     let rows: Vec<RawRow> = tx
         .prepare(
             "SELECT r.torrent_id, r.data, t.name, t.name_raw, t.name_enc,
-                    f.codec, f.dict_id, f.data
+                    f.codec, f.dict_id, f.data, t.legacy_enc
              FROM torrent_raw r
              LEFT JOIN torrents t ON t.id = r.torrent_id
              LEFT JOIN torrent_files f ON f.torrent_id = r.torrent_id
@@ -201,17 +213,20 @@ fn raw_batch(tx: &Connection, codec: &BlobCodec, from: i64, to: i64, after: i64)
                 raw: r.get(1)?,
                 name: r.get(2)?,
                 name_raw,
+                legacy_enc: r.get(8)?,
                 files,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
     let Some(last) = rows.last().map(|r| r.id) else {
-        return Ok(Stage::Names {
+        let next = Stage::Names {
             from,
             to,
             after: from,
-        });
+        };
+        return Ok((next, 0));
     };
+    let mut dropped = 0;
     let mut delete = tx.prepare_cached("DELETE FROM torrent_raw WHERE torrent_id = ?1")?;
     for row in &rows {
         let fits = match (&row.name, &row.files) {
@@ -225,9 +240,16 @@ fn raw_batch(tx: &Connection, codec: &BlobCodec, from: i64, to: i64, after: i64)
                     None => Some(None),
                 };
                 match (name_raw, Codec::from_id(*c)) {
-                    (Some(name_raw), Some(c)) => {
-                        crate::raw_fits_row(codec, &row.raw, name, name_raw, c, *dict_id, data)
-                    }
+                    (Some(name_raw), Some(c)) => crate::raw_fits_row(
+                        codec,
+                        &row.raw,
+                        name,
+                        name_raw,
+                        row.legacy_enc,
+                        c,
+                        *dict_id,
+                        data,
+                    ),
                     _ => false,
                 }
             }
@@ -235,13 +257,15 @@ fn raw_batch(tx: &Connection, codec: &BlobCodec, from: i64, to: i64, after: i64)
         };
         if !fits {
             delete.execute([row.id])?;
+            dropped += 1;
         }
     }
-    Ok(Stage::Raw {
+    let next = Stage::Raw {
         from,
         to,
         after: last,
-    })
+    };
+    Ok((next, dropped))
 }
 
 /// Clears the raw names among the next batch that a commit wouldn't store

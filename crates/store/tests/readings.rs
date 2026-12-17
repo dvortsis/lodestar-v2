@@ -1,0 +1,292 @@
+//! A stored torrent's other readings (`lodestar_metainfo::other_readings`)
+//! read back from its row are the ones its parse gave, and an archive copy
+//! is kept only where each of its text fields reads as those readings
+//! hold. Synthetic, generated inputs only.
+
+use lodestar_bencode::{OwnedValue, to_vec};
+use lodestar_metainfo::{Info, TextEncoding, archive_forms, other_reading, other_readings};
+use lodestar_store::{BLOB_CHECK_KEY, NewTorrent, SourceId, Store, StoreConfig};
+use proptest::prelude::*;
+
+const DHT: SourceId = SourceId::new(0).unwrap();
+const CAP: usize = 1 << 20;
+
+fn d(entries: Vec<(&str, OwnedValue)>) -> OwnedValue {
+    OwnedValue::Dict(
+        entries
+            .into_iter()
+            .map(|(k, v)| (k.as_bytes().to_vec(), v))
+            .collect(),
+    )
+}
+
+fn b(s: impl AsRef<[u8]>) -> OwnedValue {
+    OwnedValue::Bytes(s.as_ref().to_vec())
+}
+
+fn list(segs: &[Vec<u8>]) -> OwnedValue {
+    OwnedValue::List(segs.iter().map(b).collect())
+}
+
+fn enc(label: &str) -> TextEncoding {
+    TextEncoding::for_label(label.as_bytes()).unwrap()
+}
+
+/// A field: its text, and whether it's written in the torrent's legacy
+/// encoding (else as UTF-8).
+type Field = (String, bool);
+
+/// A generated multi-file info dict: each name and path segment is a text
+/// written in UTF-8 or in `legacy`; a file may carry a `path.utf-8` twin
+/// of its path.
+fn info_dict(legacy: TextEncoding, name: &Field, files: &[(Vec<Field>, bool)]) -> Option<Vec<u8>> {
+    let write = |(text, in_legacy): &Field| -> Option<Vec<u8>> {
+        if *in_legacy {
+            legacy.encode_exact(text)
+        } else {
+            Some(text.clone().into_bytes())
+        }
+    };
+    let mut list_v = Vec::new();
+    for (path, twin) in files {
+        let segs: Vec<Vec<u8>> = path.iter().map(write).collect::<Option<_>>()?;
+        let mut f = vec![("length", OwnedValue::Int(1)), ("path", list(&segs))];
+        if *twin {
+            let utf8: Vec<Vec<u8>> = path.iter().map(|(t, _)| t.clone().into_bytes()).collect();
+            f.push(("path.utf-8", list(&utf8)));
+        }
+        list_v.push(d(f));
+    }
+    let n = files.len();
+    Some(to_vec(&d(vec![
+        ("files", OwnedValue::List(list_v)),
+        ("name", b(write(name)?)),
+        ("piece length", OwnedValue::Int(16_384)),
+        ("pieces", b(vec![0; n.div_ceil(16_384) * 20])),
+    ])))
+}
+
+const TEXTS: &[&str] = &[
+    "第一集 高清中文字幕",
+    "日本語のファイル名",
+    "電視劇合集",
+    "한국어 자막",
+    "Sample",
+    "第二季",
+    "ファイル",
+    "合集.mkv",
+    "Ελληνικά",
+];
+
+fn field() -> impl Strategy<Value = Field> {
+    (0..TEXTS.len(), any::<bool>()).prop_map(|(i, l)| (TEXTS[i].to_owned(), l))
+}
+
+fn torrent() -> impl Strategy<Value = (usize, Field, Vec<(Vec<Field>, bool)>)> {
+    let files = prop::collection::vec((prop::collection::vec(field(), 1..3), any::<bool>()), 1..5);
+    (0..4usize, field(), files)
+}
+
+const LEGACY: [&str; 4] = ["gbk", "shift_jis", "big5", "euc-kr"];
+
+fn insert(store: &mut Store, raw: &[u8], info: &Info) -> i64 {
+    store
+        .insert(&[NewTorrent {
+            info,
+            raw_info: Some(raw),
+            discovered_at: 1_700_000_000,
+            metadata_at: 1_700_000_005,
+            extra_flags: 0,
+            source: DHT,
+        }])
+        .unwrap()[0]
+        .id()
+}
+
+/// What the store gives for a row: its name, its tree's paths decoded,
+/// and its legacy encoding.
+fn row_view(store: &mut Store, id: i64) -> Option<lodestar_metainfo::OtherReadings> {
+    let row = store.torrent_any(id).unwrap().unwrap();
+    let tree = store.files(id).unwrap().unwrap();
+    let legacy = store.legacy_encoding(id, tree.encoding).unwrap().unwrap();
+    let paths: Vec<Vec<String>> = tree
+        .files
+        .iter()
+        .map(|f| {
+            f.path
+                .iter()
+                .map(|s| tree.encoding.decode(s).into_owned())
+                .collect()
+        })
+        .collect();
+    other_readings(
+        &row.name,
+        paths.iter().map(|p| p.iter().map(String::as_str)),
+        legacy,
+        CAP,
+    )
+    .unwrap()
+}
+
+/// Whether the view of `text` holds `reading`.
+fn holds(text: &str, legacy: TextEncoding, reading: &str) -> bool {
+    reading == text || other_reading(text, legacy).is_some_and(|v| v.contains(reading))
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    #[test]
+    fn row_readings_equal_parsed_readings((e, name, files) in torrent()) {
+        let legacy = enc(LEGACY[e]);
+        let Some(raw) = info_dict(legacy, &name, &files) else {
+            return Ok(());
+        };
+        let Ok(info) = Info::parse(&raw) else {
+            return Ok(());
+        };
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let id = insert(&mut store, &raw, &info);
+        prop_assert_eq!(row_view(&mut store, id), info.other_readings(CAP).unwrap());
+    }
+
+    #[test]
+    fn an_archived_copy_holds_the_rows_text((e, name, files) in torrent()) {
+        let legacy = enc(LEGACY[e]);
+        let Some(raw) = info_dict(legacy, &name, &files) else {
+            return Ok(());
+        };
+        let Ok(info) = Info::parse(&raw) else {
+            return Ok(());
+        };
+        let mut store = Store::open_in_memory(StoreConfig {
+            archive_raw: true,
+            ..StoreConfig::default()
+        })
+        .unwrap();
+        let id = insert(&mut store, &raw, &info);
+        let Some(copy) = store.raw_info(id).unwrap() else {
+            return Ok(());
+        };
+        // The copy's text, read as UTF-8 and in the torrent's legacy
+        // encoding, reads as the row's view holds.
+        let row = store.torrent_any(id).unwrap().unwrap();
+        let tree = store.files(id).unwrap().unwrap();
+        let l = store.legacy_encoding(id, tree.encoding).unwrap().unwrap();
+        let forms = archive_forms(&copy).unwrap();
+        let read = |raw: &[u8], text: &str| {
+            holds(text, l, &String::from_utf8_lossy(raw)) && holds(text, l, &l.decode(raw))
+        };
+        prop_assert!(read(&forms.name, &row.name));
+        prop_assert_eq!(forms.paths.len(), tree.files.len());
+        for (raw, f) in forms.paths.iter().zip(&tree.files) {
+            for (r, s) in raw.iter().zip(&f.path) {
+                prop_assert!(read(r, &tree.encoding.decode(s)));
+            }
+        }
+    }
+}
+
+/// A copy whose row keeps no legacy encoding, while the copy's text is in
+/// one, is dropped when the store's check runs again, and counted.
+#[test]
+fn a_copy_the_row_cant_read_is_dropped_and_counted() {
+    let gbk = enc("gbk");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lodestar.db");
+    let seg = |t: &str| gbk.encode_exact(t).unwrap();
+    // A legacy path beside a UTF-8 one the legacy encoding can't write:
+    // the tree is kept as UTF-8 text, with a legacy encoding beside it.
+    let files = vec![
+        d(vec![
+            ("length", OwnedValue::Int(1)),
+            ("path", list(&[seg("第一集 高清中文字幕.mkv")])),
+        ]),
+        d(vec![
+            ("length", OwnedValue::Int(1)),
+            ("path", list(&[seg("第二集 高清中文字幕.mkv")])),
+        ]),
+        d(vec![
+            ("length", OwnedValue::Int(1)),
+            ("path", list(&["한국어".as_bytes().to_vec()])),
+        ]),
+    ];
+    let raw = to_vec(&d(vec![
+        ("files", OwnedValue::List(files)),
+        ("name", b("Synthetic")),
+        ("piece length", OwnedValue::Int(16_384)),
+        ("pieces", b([0; 20])),
+    ]));
+    let info = Info::parse(&raw).unwrap();
+    assert_eq!(info.path_encoding, TextEncoding::UTF8);
+    assert_ne!(info.legacy_encoding, TextEncoding::UTF8);
+    let config = StoreConfig {
+        archive_raw: true,
+        ..StoreConfig::default()
+    };
+    let id = {
+        let mut store = Store::open(&path, config.clone()).unwrap();
+        let id = insert(&mut store, &raw, &info);
+        assert!(
+            store.raw_info(id).unwrap().is_some(),
+            "kept, its encoding known"
+        );
+        // As a row stored without the column, its raw name cleared: no
+        // legacy encoding to read.
+        store
+            .connection()
+            .execute_batch(&format!(
+                "UPDATE torrents SET legacy_enc = NULL, name_raw = NULL, name_enc = NULL;
+                 UPDATE settings SET value = 'done:0' WHERE key = '{BLOB_CHECK_KEY}';"
+            ))
+            .unwrap();
+        assert_eq!(store.raw_info(id).unwrap(), None, "read as UTF-8 alone");
+        id
+    };
+    let store = Store::open(&path, config).unwrap();
+    assert_eq!(store.archive_copies_dropped(), 1);
+    let left: i64 = store
+        .connection()
+        .query_row(
+            "SELECT count(*) FROM torrent_raw WHERE torrent_id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+/// Every row a commit writes records its legacy encoding, UTF-8 included;
+/// a row with none recorded reads one from its raw name or file tree, or
+/// has none.
+#[test]
+fn the_legacy_encoding_is_recorded_for_every_row() {
+    let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let raw = info_dict(
+        TextEncoding::UTF8,
+        &("Ελληνικά".to_owned(), false),
+        &[(vec![("Sample.mkv".to_owned(), false)], false)],
+    )
+    .unwrap();
+    let info = Info::parse(&raw).unwrap();
+    let id = insert(&mut store, &raw, &info);
+    let tree = store.files(id).unwrap().unwrap();
+    assert_eq!(
+        store.legacy_encoding(id, tree.encoding).unwrap(),
+        Some(TextEncoding::UTF8)
+    );
+    let recorded: Option<i64> = store
+        .connection()
+        .query_row("SELECT legacy_enc FROM torrents WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(recorded, Some(0));
+    store
+        .connection()
+        .execute("UPDATE torrents SET legacy_enc = NULL", [])
+        .unwrap();
+    assert_eq!(store.legacy_encoding(id, tree.encoding).unwrap(), None);
+    let gbk = enc("gbk");
+    assert_eq!(store.legacy_encoding(id, gbk).unwrap(), Some(gbk));
+}

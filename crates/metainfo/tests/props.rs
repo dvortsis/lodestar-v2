@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use lodestar_bencode::{OwnedValue, to_vec};
-use lodestar_metainfo::{Info, TorrentFile};
+use lodestar_metainfo::{Error, Info, TorrentFile};
 use proptest::prelude::*;
 
 type Path = Vec<Vec<u8>>;
@@ -103,13 +103,21 @@ proptest! {
         piece_exp in 18u32..24,
     ) {
         let raw = to_vec(&v1_info(&name, &files, 1 << piece_exp));
-        let info = Info::parse(&raw).unwrap();
+        let segs = || files.iter().flat_map(|(p, _)| p).chain([&name]);
+        let utf8 = |s: &[u8]| std::str::from_utf8(s).ok().map(String::from);
+        let info = match Info::parse(&raw) {
+            // Only text that isn't UTF-8 can read otherwise once written
+            // back in its encoding.
+            Err(Error::Invalid { reason: "reads otherwise when written back", .. }) => {
+                prop_assert!(segs().any(|s| utf8(s).is_none()));
+                return Ok(());
+            }
+            r => r.unwrap(),
+        };
         prop_assert_eq!(&info.name.raw, &name);
         prop_assert_eq!(info.files.len(), files.len());
         // Raw path bytes are kept exactly unless a segment that is valid
         // UTF-8 (and not ASCII) sits beside one that isn't UTF-8.
-        let segs = || files.iter().flat_map(|(p, _)| p).chain([&name]);
-        let utf8 = |s: &[u8]| std::str::from_utf8(s).ok().map(String::from);
         let all_utf8 = segs().all(|s| utf8(s).is_some());
         let mixed = !all_utf8 && segs().any(|s| !s.is_ascii() && utf8(s).is_some());
         for (f, (p, size)) in info.files.iter().zip(&files) {

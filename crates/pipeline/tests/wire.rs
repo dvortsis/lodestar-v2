@@ -224,6 +224,7 @@ fn golden_results() -> ResultsBatch {
             info_hash_v2: None,
             name: "Invented.Name.2024.1080p".into(),
             name_raw: None,
+            legacy_enc: None,
             size: 1 << 31,
             piece_len: 1 << 21,
             piece_count: 1024,
@@ -256,6 +257,7 @@ fn golden_results() -> ResultsBatch {
             name: "Caf\u{e9}".into(),
             // Windows-1252, where 0xe9 is é.
             name_raw: Some((vec![b'C', b'a', b'f', 0xe9], WINDOWS_1252)),
+            legacy_enc: None,
             size: 5,
             piece_len: 16_384,
             piece_count: 1,
@@ -855,6 +857,7 @@ fn arb_record() -> impl Strategy<Value = ResultRecord> {
                         info_hash_v2: v2,
                         name: name.clone(),
                         name_raw: name_raw.clone(),
+                        legacy_enc: None,
                         size: sources & MAX_I64,
                         piece_len: token & MAX_I64,
                         piece_count: rule & MAX_I64,

@@ -60,8 +60,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use lodestar_metainfo::{
-    File, FileAttrs, Info, InfoHash, InfoHashV2, MetaVersion, Text, TextEncoding, archive_info,
-    archive_safe, info_without_pieces,
+    File, FileAttrs, Info, InfoHash, InfoHashV2, MetaVersion, Text, TextEncoding, archive_forms,
+    archive_info, archive_safe, info_without_pieces, reads_within,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -401,6 +401,9 @@ pub struct Prepared {
     /// Raw name bytes and their encoding id, when the name isn't plain
     /// UTF-8.
     pub name_raw: Option<(Vec<u8>, u8)>,
+    /// The torrent's legacy encoding id ([`Info::legacy_encoding`]), UTF-8
+    /// included; `None` where the preparer doesn't give one.
+    pub legacy_enc: Option<u8>,
     pub size: u64,
     pub piece_len: u64,
     pub piece_count: u64,
@@ -431,6 +434,17 @@ pub struct Enriched {
 }
 
 impl Prepared {
+    /// The torrent's legacy encoding: [`Prepared::legacy_enc`] where it
+    /// holds one, else its raw name's ([`legacy_of`], with no file tree to
+    /// read). `None` where neither gives one.
+    pub fn legacy_encoding(&self) -> Option<TextEncoding> {
+        legacy_of(
+            self.legacy_enc.map(i64::from),
+            self.name_raw.as_ref().map(|(_, e)| i64::from(*e)),
+            TextEncoding::UTF8,
+        )
+    }
+
     /// Every 20-byte hash the swarm announces under: the primary hash,
     /// plus the truncated v2 hash of a hybrid.
     pub fn swarm_hashes(&self) -> impl Iterator<Item = InfoHash> + '_ {
@@ -815,6 +829,8 @@ pub struct Store {
     path: Option<PathBuf>,
     /// How far each snapshot was checked by [`Store::purge_snapshots`].
     snapshot_marks: snapshots::Marks,
+    /// Archive copies this connection's open dropped ([`blob_check`]).
+    copies_dropped: u64,
     /// The always-adult sources whose finds a write marks for the
     /// backfill ([`Store::set_adult_mark`]).
     adult_mark: AdultMark,
@@ -868,7 +884,7 @@ impl Store {
         schema::migrate(&mut conn, path)?;
         schema_check::check(&conn)?;
         let mut store = Store::load(conn, config)?;
-        blob_check::run(&mut store.conn, &mut store.codec)?;
+        store.copies_dropped = blob_check::run(&mut store.conn, &mut store.codec)?;
         store.path = path.map(Path::to_path_buf);
         Ok(store)
     }
@@ -902,6 +918,7 @@ impl Store {
             scrub_pending: false,
             path: None,
             snapshot_marks: Default::default(),
+            copies_dropped: 0,
             adult_mark: AdultMark::default(),
         })
     }
@@ -961,6 +978,7 @@ impl Store {
             scrub_pending: _,
             path: _,
             snapshot_marks: _,
+            copies_dropped: _,
             adult_mark,
         } = self;
         let adult_mark = *adult_mark;
@@ -1475,6 +1493,23 @@ impl Store {
         self.blob("SELECT data FROM torrent_extra WHERE torrent_id = ?1", id)
     }
 
+    /// How many archive copies opening this store dropped: those a commit
+    /// wouldn't write beside their row ([`raw_fits_row`]).
+    pub fn archive_copies_dropped(&self) -> u64 {
+        self.copies_dropped
+    }
+
+    /// Torrent `id`'s legacy encoding ([`legacy_of`]), its file tree being
+    /// in `tree`; `None` when it isn't stored or none is recorded or read.
+    pub fn legacy_encoding(&self, id: i64, tree: TextEncoding) -> Result<Option<TextEncoding>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT legacy_enc, name_enc FROM torrents WHERE id = ?1")?
+            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?
+            .and_then(|(legacy, name)| legacy_of(legacy, name, tree)))
+    }
+
     /// The archived info dictionary minus `pieces`, if archiving was on
     /// and the copy passes the check a commit makes ([`raw_fits_row`]).
     pub fn raw_info(&self, id: i64) -> Result<Option<Vec<u8>>> {
@@ -1486,11 +1521,13 @@ impl Store {
             i64,
             Option<i64>,
             Vec<u8>,
+            Option<i64>,
         );
         let row: Option<Row> = self
             .conn
             .prepare_cached(
-                "SELECT r.data, t.name, t.name_raw, t.name_enc, f.codec, f.dict_id, f.data
+                "SELECT r.data, t.name, t.name_raw, t.name_enc, f.codec, f.dict_id, f.data,
+                        t.legacy_enc
                  FROM torrent_raw r
                  JOIN torrents t ON t.id = r.torrent_id
                  JOIN torrent_files f ON f.torrent_id = r.torrent_id
@@ -1505,10 +1542,11 @@ impl Store {
                     r.get(4)?,
                     r.get(5)?,
                     r.get(6)?,
+                    r.get(7)?,
                 ))
             })
             .optional()?;
-        let Some((raw, name, name_raw, name_enc, codec_id, dict_id, files)) = row else {
+        let Some((raw, name, name_raw, name_enc, codec_id, dict_id, files, legacy)) = row else {
             return Ok(None);
         };
         let name_raw = match (&name_raw, name_enc) {
@@ -1517,9 +1555,16 @@ impl Store {
             (Some(_), None) => None,
         };
         let fits = match (name_raw, Codec::from_id(codec_id)) {
-            (Some(name_raw), Some(c)) => {
-                raw_fits_row(&self.codec, &raw, &name, name_raw, c, dict_id, &files)
-            }
+            (Some(name_raw), Some(c)) => raw_fits_row(
+                &self.codec,
+                &raw,
+                &name,
+                name_raw,
+                legacy,
+                c,
+                dict_id,
+                &files,
+            ),
             _ => false,
         };
         Ok(fits.then_some(raw))
@@ -2186,6 +2231,7 @@ fn prepare(
         info_hash: info.primary_hash(),
         info_hash_v2: info.v2,
         name_raw: (!plain_name).then(|| (info.name.raw.clone(), info.name.encoding.id())),
+        legacy_enc: Some(info.legacy_encoding.id()),
         name: name.into_owned(),
         size: info.total_size,
         piece_len: info.piece_length,
@@ -2352,9 +2398,9 @@ fn insert_new(
     tx.prepare_cached(
         "INSERT INTO torrents (id, info_hash, info_hash_v2, name, name_raw, name_enc,
              size, piece_len, piece_count, file_count, info_size, flags,
-             discovered_at, metadata_at, last_seen_at, sources, first_source)
+             discovered_at, metadata_at, last_seen_at, sources, first_source, legacy_enc)
          VALUES (?14, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?12,
-             ?15, ?16)",
+             ?15, ?16, ?17)",
     )?
     .execute(params![
         &p.info_hash.0[..],
@@ -2373,6 +2419,7 @@ fn insert_new(
         id,
         source.bit(),
         source.get(),
+        stored_legacy(p),
     ])?;
     tx.prepare_cached(
         "INSERT INTO torrent_files (torrent_id, codec, dict_id, data) VALUES (?1, ?2, ?3, ?4)",
@@ -2458,7 +2505,7 @@ fn upgrade_partial(
         "UPDATE torrents SET size = ?2, piece_len = ?3, piece_count = ?4, file_count = ?5,
              info_size = ?6, flags = ?7, metadata_at = ?8,
              info_hash_v2 = coalesce(info_hash_v2, ?9),
-             name = ?10, name_raw = ?11, name_enc = ?12
+             name = ?10, name_raw = ?11, name_enc = ?12, legacy_enc = ?13
          WHERE id = ?1",
     )?
     .execute(params![
@@ -2480,6 +2527,7 @@ fn upgrade_partial(
         p.name,
         stored_name_raw(p).map(|(raw, _)| raw),
         stored_name_raw(p).map(|(_, enc)| enc),
+        stored_legacy(p),
     ])?;
     conn.prepare_cached(
         "INSERT INTO torrent_files (torrent_id, codec, dict_id, data) VALUES (?1, ?2, ?3, ?4)
@@ -2736,6 +2784,37 @@ fn stored_name_raw(p: &Prepared) -> Option<(&[u8], u8)> {
     name_raw_ok(&p.name, raw, *enc).then_some((raw.as_slice(), *enc))
 }
 
+/// The legacy encoding id a commit stores: one metainfo picks for names,
+/// UTF-8 included.
+fn stored_legacy(p: &Prepared) -> Option<u8> {
+    p.legacy_enc.filter(|&e| legacy_ok(e))
+}
+
+/// Whether `enc` is an encoding id a stored legacy encoding may hold: one
+/// metainfo picks for names, UTF-8 included.
+fn legacy_ok(enc: u8) -> bool {
+    TextEncoding::from_id(enc).is_some_and(|e| !NOT_NAME_ENCODINGS.contains(&e.name()))
+}
+
+/// A stored torrent's legacy encoding: its `legacy_enc` where it holds
+/// one (UTF-8 included), else (a row the column is empty for, or from a
+/// worker that doesn't send it) its raw name's encoding or its file
+/// tree's, where either isn't UTF-8. `None` where none of them gives one.
+pub fn legacy_of(
+    legacy_enc: Option<i64>,
+    name_enc: Option<i64>,
+    tree: TextEncoding,
+) -> Option<TextEncoding> {
+    let id = |e: Option<i64>| {
+        e.and_then(|e| u8::try_from(e).ok())
+            .filter(|&e| legacy_ok(e))
+            .and_then(TextEncoding::from_id)
+    };
+    id(legacy_enc)
+        .or_else(|| id(name_enc).filter(|&e| e != TextEncoding::UTF8))
+        .or_else(|| (tree != TextEncoding::UTF8).then_some(tree))
+}
+
 /// Encodings metainfo never picks for a name: a raw name held in one is
 /// never stored (as the results wire decoder refuses them).
 const NOT_NAME_ENCODINGS: [&str; 4] = ["UTF-16BE", "UTF-16LE", "x-user-defined", "replacement"];
@@ -2780,6 +2859,7 @@ fn kept_raw<'p>(codec: &BlobCodec, p: &'p Prepared) -> Option<&'p [u8]> {
         raw,
         &p.name,
         name_raw,
+        stored_legacy(p).map(i64::from),
         files.codec,
         files.dict_id,
         &files.data,
@@ -2788,19 +2868,23 @@ fn kept_raw<'p>(codec: &BlobCodec, p: &'p Prepared) -> Option<&'p [u8]> {
 }
 
 /// Whether `raw` may be archived beside a row named `name`, with its raw
-/// name bytes and their encoding id when it has them, and the given
-/// file-tree blob ([`kept_raw`]).
+/// name bytes and their encoding id when it has them, its `legacy_enc`
+/// column, and the given file-tree blob ([`kept_raw`]).
 ///
 /// The copy must pass [`archive_safe`], and metainfo must derive from it
 /// ([`archive_info`]) exactly the row's name and the row's file paths, in
 /// order, decoded as the row decodes them, with the copy's name and each
-/// path segment passing [`reads_alike`]. The row's raw name, when it has
-/// one, must meet [`name_raw_ok`].
+/// path segment passing [`reads_alike`]. The copy's name and each of its
+/// path segments, as its bytes ([`archive_forms`]), must read only as the
+/// row's other readings hold ([`reads_within`]). The row's raw name,
+/// when it has one, must meet [`name_raw_ok`].
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn raw_fits_row(
     codec: &BlobCodec,
     raw: &[u8],
     name: &str,
     name_raw: Option<(&[u8], u8)>,
+    legacy_enc: Option<i64>,
     files_codec: Codec,
     dict_id: Option<i64>,
     files: &[u8],
@@ -2836,12 +2920,33 @@ pub(crate) fn raw_fits_row(
     let decoded = |enc: TextEncoding, path: &[Vec<u8>]| -> Vec<String> {
         path.iter().map(|s| enc.decode(s).into_owned()).collect()
     };
-    tree.files.len() == info.files.len()
-        && tree
-            .files
-            .iter()
-            .zip(&info.files)
-            .all(|(t, a)| decoded(tree.encoding, &t.path) == decoded(info.path_encoding, &a.path))
+    let same_paths =
+        tree.files.len() == info.files.len()
+            && tree.files.iter().zip(&info.files).all(|(t, a)| {
+                decoded(tree.encoding, &t.path) == decoded(info.path_encoding, &a.path)
+            });
+    if !same_paths {
+        return false;
+    }
+    // The copy's own bytes: each reads only as the row's readings hold.
+    let Some(forms) = archive_forms(raw) else {
+        return false;
+    };
+    let legacy = legacy_of(
+        legacy_enc,
+        name_raw.map(|(_, e)| i64::from(e)),
+        tree.encoding,
+    )
+    .unwrap_or(TextEncoding::UTF8);
+    reads_within(&forms.name, name, legacy)
+        && forms.paths.len() == tree.files.len()
+        && forms.paths.iter().zip(&tree.files).all(|(raw, t)| {
+            raw.len() == t.path.len()
+                && raw
+                    .iter()
+                    .zip(&t.path)
+                    .all(|(r, s)| reads_within(r, &tree.encoding.decode(s), legacy))
+        })
 }
 
 /// The largest file tree [`kept_raw`] decompresses to compare.

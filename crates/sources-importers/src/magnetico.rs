@@ -459,6 +459,7 @@ impl TorrentRecord {
                 })
                 .collect(),
             path_encoding: TextEncoding::UTF8,
+            legacy_encoding: TextEncoding::UTF8,
             extra: None,
             info_size: 0,
             warnings: Vec::new(),
