@@ -563,9 +563,64 @@ class Arguments(unittest.TestCase):
                 rb.args(self.base + extra)
 
 
+class DrainProgress(unittest.TestCase):
+    class Stats:
+        def __init__(self):
+            self.launched = pilot.now()
+            self.n, self.lock = 0, threading.Lock()
+
+        def get(self, path):
+            assert path == "/api/v1/stats"
+            with self.lock:
+                self.n += 1
+                n = self.n
+            return {"stored_torrents": 1000, "searchable_torrents": min(1000, 100 * n),
+                    "index_lag_s": 5}
+
+    def test_samples_land_in_the_series_with_a_rate(self):
+        ls, series = self.Stats(), []
+        p = rb.Progress(ls, series, ls.launched, every=0.01)
+        p.start()
+        deadline = time.monotonic() + 10
+        while len(series) < 3 and time.monotonic() < deadline:
+            time.sleep(0.005)
+        p.stop()
+        self.assertGreaterEqual(len(series), 3)
+        self.assertEqual(set(series[0]), {"t_s", "stored", "searchable", "lag_s"})
+        self.assertEqual((series[0]["stored"], series[0]["searchable"]), (1000, 100))
+        self.assertIn("per_s", series[1])
+
+    def test_a_stopped_drain_still_records_its_last_sample(self):
+        ls, series = self.Stats(), []
+        saved = pilot.drain
+
+        def drain(l, limit, sampler):
+            raise Stop("STOP: the index didn't drain within 1 s")
+        pilot.drain = drain
+        try:
+            with self.assertRaises(Stop):
+                rb.drain_progress(ls, 1, None, series, every=3600)
+        finally:
+            pilot.drain = saved
+        self.assertEqual(len(series), 2)  # the first, at the start, and the last, at the stop
+        self.assertEqual(series[-1]["searchable"], 200)
+
+    def test_a_drain_that_ends_returns_its_result(self):
+        ls, series = self.Stats(), []
+        saved = pilot.drain
+        pilot.drain = lambda l, limit, sampler: (12.5, {"stored_torrents": 1}, {})
+        try:
+            self.assertEqual(rb.drain_progress(ls, 1, None, series, every=3600)[0], 12.5)
+        finally:
+            pilot.drain = saved
+        self.assertGreaterEqual(len(series), 1)
+
+
 class Limits(unittest.TestCase):
-    def test_the_run_fits_in_10_hours_with_30_minutes_kept(self):
-        self.assertLessEqual(rb.LIMITS["run"], 10 * 3600 - 1800)
+    def test_the_run_fits_in_17_hours_with_30_minutes_kept(self):
+        self.assertEqual(rb.LIMITS["run"], 17 * 3600 - 1800)
+        self.assertEqual(rb.LIMITS["drain_old"], 36000)
+        self.assertEqual(rb.PROGRESS_EVERY, 300)
 
     def test_configure_puts_them_on_the_1m_module(self):
         rb.configure()
