@@ -1392,7 +1392,7 @@ impl Store {
             // As `commit_one`: an import's partial file list gets the
             // fetched one.
             if t.extra_flags & flags::FILES_PARTIAL == 0
-                && crate::upgrade_partial(&tx, existing, t)?
+                && crate::upgrade_partial(&tx, &self.codec, existing, t)?
             {
                 crate::workers::record(&tx, Some(existing), worker)?;
             }
@@ -1431,7 +1431,12 @@ impl Store {
             } else {
                 SourceId::new(bits.trailing_zeros() as u8).expect("bit under 64")
             };
-            let got = crate::insert_new(&tx, p, fl, discovered, t.metadata_at, first)?;
+            // Under the item's own id, which the open pass's mark may
+            // already be past. The row is checked at this commit, and reads
+            // apply the same check (`Store::raw_info`, `Store::files`). The
+            // mark isn't moved here: it stops moving until the next open
+            // checks what lies above it.
+            let got = crate::insert_new(&tx, &self.codec, p, fl, discovered, t.metadata_at, first)?;
             tx.execute("UPDATE id_seq SET next = ?1", [next])?;
             if got != id {
                 return Err(Error::Corrupt("promotion took another id"));

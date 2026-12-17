@@ -14,6 +14,7 @@
 //! writer task drives it.
 
 mod api_keys;
+mod blob_check;
 pub mod claims;
 mod collections;
 mod compress;
@@ -59,11 +60,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use lodestar_metainfo::{
-    FileAttrs, Info, InfoHash, InfoHashV2, MetaVersion, Text, TextEncoding, info_without_pieces,
+    File, FileAttrs, Info, InfoHash, InfoHashV2, MetaVersion, Text, TextEncoding, archive_info,
+    archive_safe, info_without_pieces,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
 pub use api_keys::{ApiKey, KeyCheck, KeyKind, NewApiKey};
+pub use blob_check::BLOB_CHECK_KEY;
 pub use collections::{Collection, CollectionItem};
 pub use compress::{BlobCodec, Codec, Compressed};
 pub use filetree::{CodecError, FileTree};
@@ -379,8 +382,9 @@ pub struct NewTorrent<'a> {
 }
 
 /// Everything a torrent's rows hold that comes from its info dict: the
-/// derived columns, the compressed file-tree blob, the unknown keys and
-/// (when archiving) the dict minus `pieces`. Built off the writer by a
+/// derived columns, the compressed file-tree blob and (when archiving)
+/// the dict minus `pieces`. `extra` is always `None` from a local
+/// prepare, and a commit doesn't write it. Built off the writer by a
 /// [`Preparer`] ("prepare", §19.4) and owned, so it can cross a thread or
 /// a network; `pieces` is never in it (§3).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -499,7 +503,8 @@ impl Preparer {
     /// decompressed and its shape checked, with no path built. A caller
     /// that budgets decoding charges the shape here, then decodes
     /// (`filetree::decode`), so a blob that passes its shape and then fails
-    /// to decode still costs what decoding it built.
+    /// to decode still costs what decoding it built. It reads only the
+    /// shape ([`filetree::shape`]) and builds no path, refusals included.
     pub fn measure_files(
         &self,
         blob: &Compressed,
@@ -525,6 +530,12 @@ impl Preparer {
         within_path_limits(&shape)?;
         if shape.components > max_components || shape.path_bytes > max_path_bytes {
             return Err(Error::Corrupt(OVER_BUDGET));
+        }
+        // A blob a local prepare couldn't have written: one with link
+        // targets, or a tree tagged UTF-8 with a name that isn't. Both are
+        // read by the shape pass, which builds no path.
+        if shape.link_depth > 0 || shape.invalid_utf8 {
+            return Err(Error::Corrupt("file tree not as prepared"));
         }
         Ok((raw, shape))
     }
@@ -580,7 +591,12 @@ pub(crate) fn local_files(
     {
         return Err(Error::FileListRefused);
     }
-    filetree::decode(&raw).map_err(|_| Error::FileListRefused)
+    let mut tree = filetree::decode(&raw).map_err(|_| Error::FileListRefused)?;
+    // As `prepare` stores them, whatever the row holds.
+    for f in &mut tree.files {
+        f.symlink_target = None;
+    }
+    Ok(tree)
 }
 
 /// Held hashes or stored torrents [`Store::sweep_held_stored`] reads per
@@ -847,6 +863,7 @@ impl Store {
         schema::migrate(&mut conn, path)?;
         schema_check::check(&conn)?;
         let mut store = Store::load(conn, config)?;
+        blob_check::run(&mut store.conn, &mut store.codec)?;
         store.path = path.map(Path::to_path_buf);
         Ok(store)
     }
@@ -962,6 +979,7 @@ impl Store {
             workers::check_attributed(pt, batch.prepared_by.get(i).copied().unwrap_or(0))?;
         }
         let tx = begin_write(conn)?;
+        let max_before = blob_check::max_id(&tx)?;
         // What the floor-marked lists hold now, for `is_held`: a list
         // version applied after this batch was judged keeps it out.
         floor::sync_lists(&tx)?;
@@ -1064,6 +1082,7 @@ impl Store {
             }
             _ => false,
         };
+        blob_check::advance(&tx, max_before)?;
         tx.commit()?;
         if !deleted.is_empty() {
             self.scrub_wal();
@@ -1451,9 +1470,54 @@ impl Store {
         self.blob("SELECT data FROM torrent_extra WHERE torrent_id = ?1", id)
     }
 
-    /// The archived info dictionary minus `pieces`, if archiving was on.
+    /// The archived info dictionary minus `pieces`, if archiving was on
+    /// and the copy passes the check a commit makes ([`raw_fits_row`]).
     pub fn raw_info(&self, id: i64) -> Result<Option<Vec<u8>>> {
-        self.blob("SELECT data FROM torrent_raw WHERE torrent_id = ?1", id)
+        type Row = (
+            Vec<u8>,
+            String,
+            Option<Vec<u8>>,
+            Option<i64>,
+            i64,
+            Option<i64>,
+            Vec<u8>,
+        );
+        let row: Option<Row> = self
+            .conn
+            .prepare_cached(
+                "SELECT r.data, t.name, t.name_raw, t.name_enc, f.codec, f.dict_id, f.data
+                 FROM torrent_raw r
+                 JOIN torrents t ON t.id = r.torrent_id
+                 JOIN torrent_files f ON f.torrent_id = r.torrent_id
+                 WHERE r.torrent_id = ?1",
+            )?
+            .query_row([id], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            })
+            .optional()?;
+        let Some((raw, name, name_raw, name_enc, codec_id, dict_id, files)) = row else {
+            return Ok(None);
+        };
+        let name_raw = match (&name_raw, name_enc) {
+            (None, _) => Some(None),
+            (Some(bytes), Some(enc)) => u8::try_from(enc).ok().map(|e| Some((bytes.as_slice(), e))),
+            (Some(_), None) => None,
+        };
+        let fits = match (name_raw, Codec::from_id(codec_id)) {
+            (Some(name_raw), Some(c)) => {
+                raw_fits_row(&self.codec, &raw, &name, name_raw, c, dict_id, &files)
+            }
+            _ => false,
+        };
+        Ok(fits.then_some(raw))
     }
 
     fn blob(&self, sql: &str, id: i64) -> Result<Option<Vec<u8>>> {
@@ -2103,12 +2167,13 @@ fn prepare(
     info: &Info,
     raw_info: Option<&[u8]>,
 ) -> Result<Prepared> {
-    let files = codec.compress(&filetree::encode(&info.files, info.path_encoding)?)?;
+    let files = codec.compress(&filetree::encode(&stored_files(info), info.path_encoding)?)?;
     let name = info.name.decode();
     let plain_name = info.name.encoding == TextEncoding::UTF8 && name.as_bytes() == info.name.raw;
     let raw = match raw_info.filter(|_| archive_raw) {
         Some(raw) => {
             Some(info_without_pieces(raw).map_err(|_| Error::Corrupt("raw info does not parse"))?)
+                .filter(|r| archive_safe(r))
         }
         None => None,
     };
@@ -2124,7 +2189,7 @@ fn prepare(
         info_size: info.info_size as u64,
         flags: derive_flags(info),
         files,
-        extra: info.extra.clone(),
+        extra: None,
         raw,
         enrichment: None,
     })
@@ -2249,12 +2314,14 @@ fn commit_one(
         }
         // An import with an incomplete file list gets the real one when
         // the info dict is fetched.
-        let upgraded =
-            t.extra_flags & flags::FILES_PARTIAL == 0 && t.verified && upgrade_partial(tx, id, t)?;
+        let upgraded = t.extra_flags & flags::FILES_PARTIAL == 0
+            && t.verified
+            && upgrade_partial(tx, codec, id, t)?;
         return Ok((Inserted::Existing(id), upgraded));
     }
     let id = insert_new(
         tx,
+        codec,
         p,
         p.flags | t.extra_flags,
         t.discovered_at,
@@ -2269,6 +2336,7 @@ fn commit_one(
 /// `discovered_at`.
 fn insert_new(
     tx: &Connection,
+    codec: &BlobCodec,
     p: &Prepared,
     flags: i64,
     discovered_at: i64,
@@ -2287,8 +2355,8 @@ fn insert_new(
         &p.info_hash.0[..],
         p.info_hash_v2.as_ref().map(|h| &h.0[..]),
         p.name,
-        p.name_raw.as_ref().map(|(raw, _)| &raw[..]),
-        p.name_raw.as_ref().map(|(_, enc)| *enc),
+        stored_name_raw(p).map(|(raw, _)| raw),
+        stored_name_raw(p).map(|(_, enc)| enc),
         to_i64(p.size)?,
         to_i64(p.piece_len)?,
         to_i64(p.piece_count)?,
@@ -2310,11 +2378,7 @@ fn insert_new(
         p.files.dict_id,
         p.files.data
     ])?;
-    if let Some(extra) = &p.extra {
-        tx.prepare_cached("INSERT INTO torrent_extra (torrent_id, data) VALUES (?1, ?2)")?
-            .execute(params![id, extra])?;
-    }
-    if let Some(raw) = &p.raw {
+    if let Some(raw) = kept_raw(codec, p) {
         tx.prepare_cached("INSERT INTO torrent_raw (torrent_id, data) VALUES (?1, ?2)")?
             .execute(params![id, raw])?;
     }
@@ -2363,7 +2427,17 @@ fn write_enrichment(conn: &Connection, id: i64, e: &Enriched) -> Result<()> {
 /// Replaces a `FILES_PARTIAL` torrent's file list and info-derived columns
 /// with those of a verified info dict. Does nothing to complete torrents.
 /// Returns whether it replaced them.
-fn upgrade_partial(conn: &Connection, id: i64, t: &PreparedTorrent<'_>) -> Result<bool> {
+///
+/// It rewrites an existing id, which inserts nothing above the open pass's
+/// mark ([`blob_check::advance`] has nothing to move). What it writes is
+/// checked here (`kept_raw`, `stored_files`), and reads apply the same
+/// check.
+fn upgrade_partial(
+    conn: &Connection,
+    codec: &BlobCodec,
+    id: i64,
+    t: &PreparedTorrent<'_>,
+) -> Result<bool> {
     let p = t.torrent;
     let flags_now: i64 = conn
         .prepare_cached("SELECT flags FROM torrents WHERE id = ?1")?
@@ -2399,8 +2473,8 @@ fn upgrade_partial(conn: &Connection, id: i64, t: &PreparedTorrent<'_>) -> Resul
         t.metadata_at,
         p.info_hash_v2.as_ref().map(|h| &h.0[..]),
         p.name,
-        p.name_raw.as_ref().map(|(raw, _)| &raw[..]),
-        p.name_raw.as_ref().map(|(_, enc)| *enc),
+        stored_name_raw(p).map(|(raw, _)| raw),
+        stored_name_raw(p).map(|(_, enc)| enc),
     ])?;
     conn.prepare_cached(
         "INSERT INTO torrent_files (torrent_id, codec, dict_id, data) VALUES (?1, ?2, ?3, ?4)
@@ -2413,14 +2487,7 @@ fn upgrade_partial(conn: &Connection, id: i64, t: &PreparedTorrent<'_>) -> Resul
         p.files.dict_id,
         p.files.data
     ])?;
-    if let Some(extra) = &p.extra {
-        conn.prepare_cached(
-            "INSERT INTO torrent_extra (torrent_id, data) VALUES (?1, ?2)
-             ON CONFLICT (torrent_id) DO UPDATE SET data = excluded.data",
-        )?
-        .execute(params![id, extra])?;
-    }
-    if let Some(raw) = &p.raw {
+    if let Some(raw) = kept_raw(codec, p) {
         conn.prepare_cached(
             "INSERT INTO torrent_raw (torrent_id, data) VALUES (?1, ?2)
              ON CONFLICT (torrent_id) DO UPDATE SET data = excluded.data",
@@ -2643,6 +2710,138 @@ fn derive_flags(info: &Info) -> i64 {
     f
 }
 
+/// The files as [`prepare`] stores them.
+fn stored_files(info: &Info) -> std::borrow::Cow<'_, [File]> {
+    if info.files.iter().all(|f| f.symlink_target.is_none()) {
+        return std::borrow::Cow::Borrowed(&info.files);
+    }
+    let mut files = info.files.clone();
+    for f in &mut files {
+        f.symlink_target = None;
+    }
+    std::borrow::Cow::Owned(files)
+}
+
+/// The raw name bytes a commit stores, whoever prepared the row: only
+/// bytes that decode under their own encoding, with no replacement
+/// character, to exactly the row's name. Any others are left out and the
+/// name is kept.
+fn stored_name_raw(p: &Prepared) -> Option<(&[u8], u8)> {
+    let (raw, enc) = p.name_raw.as_ref()?;
+    name_raw_ok(&p.name, raw, *enc).then_some((raw.as_slice(), *enc))
+}
+
+/// Encodings metainfo never picks for a name: a raw name held in one is
+/// never stored (as the results wire decoder refuses them).
+const NOT_NAME_ENCODINGS: [&str; 4] = ["UTF-16BE", "UTF-16LE", "x-user-defined", "replacement"];
+
+/// The rule a stored raw name meets: an encoding other than UTF-8 (a
+/// UTF-8 name keeps no raw bytes) that metainfo picks for names, bytes
+/// that decode under it with no replacement character to exactly `name`,
+/// and pass [`reads_alike`].
+pub(crate) fn name_raw_ok(name: &str, raw: &[u8], enc: u8) -> bool {
+    match TextEncoding::from_id(enc) {
+        Some(e) if e != TextEncoding::UTF8 && !NOT_NAME_ENCODINGS.contains(&e.name()) => {
+            e.decode_exact(raw).as_deref() == Some(name) && reads_alike(e, raw)
+        }
+        _ => false,
+    }
+}
+
+/// True when `bytes` decode under `enc` with no replacement character and,
+/// for an `enc` other than UTF-8, either aren't valid UTF-8 or decode as
+/// UTF-8 to the same text.
+pub(crate) fn reads_alike(enc: TextEncoding, bytes: &[u8]) -> bool {
+    let Some(text) = enc.decode_exact(bytes) else {
+        return false;
+    };
+    if enc == TextEncoding::UTF8 {
+        return true;
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(u) => u == text,
+        Err(_) => true,
+    }
+}
+
+/// The archive copy a commit may write, whoever prepared it: one
+/// [`raw_fits_row`] accepts.
+fn kept_raw<'p>(codec: &BlobCodec, p: &'p Prepared) -> Option<&'p [u8]> {
+    let raw = p.raw.as_deref()?;
+    let name_raw = p.name_raw.as_ref().map(|(raw, enc)| (raw.as_slice(), *enc));
+    let files = &p.files;
+    raw_fits_row(
+        codec,
+        raw,
+        &p.name,
+        name_raw,
+        files.codec,
+        files.dict_id,
+        &files.data,
+    )
+    .then_some(raw)
+}
+
+/// Whether `raw` may be archived beside a row named `name`, with its raw
+/// name bytes and their encoding id when it has them, and the given
+/// file-tree blob ([`kept_raw`]).
+///
+/// The copy must pass [`archive_safe`], and metainfo must derive from it
+/// ([`archive_info`]) exactly the row's name and the row's file paths, in
+/// order, decoded as the row decodes them, with the copy's name and each
+/// path segment passing [`reads_alike`]. The row's raw name, when it has
+/// one, must meet [`name_raw_ok`].
+pub(crate) fn raw_fits_row(
+    codec: &BlobCodec,
+    raw: &[u8],
+    name: &str,
+    name_raw: Option<(&[u8], u8)>,
+    files_codec: Codec,
+    dict_id: Option<i64>,
+    files: &[u8],
+) -> bool {
+    if let Some((bytes, enc)) = name_raw
+        && !name_raw_ok(name, bytes, enc)
+    {
+        return false;
+    }
+    if !archive_safe(raw) {
+        return false;
+    }
+    let Some(info) = archive_info(raw) else {
+        return false;
+    };
+    // The copy's name and each path segment must pass [`reads_alike`].
+    if info.name.decode() != name
+        || !reads_alike(info.name.encoding, &info.name.raw)
+        || !info
+            .files
+            .iter()
+            .flat_map(|f| &f.path)
+            .all(|s| reads_alike(info.path_encoding, s))
+    {
+        return false;
+    }
+    let Ok(data) = codec.decompress_capped(files_codec, dict_id, files, KEPT_RAW_TREE_CAP) else {
+        return false;
+    };
+    let Ok(tree) = filetree::decode(&data) else {
+        return false;
+    };
+    let decoded = |enc: TextEncoding, path: &[Vec<u8>]| -> Vec<String> {
+        path.iter().map(|s| enc.decode(s).into_owned()).collect()
+    };
+    tree.files.len() == info.files.len()
+        && tree
+            .files
+            .iter()
+            .zip(&info.files)
+            .all(|(t, a)| decoded(tree.encoding, &t.path) == decoded(info.path_encoding, &a.path))
+}
+
+/// The largest file tree [`kept_raw`] decompresses to compare.
+const KEPT_RAW_TREE_CAP: usize = 64 << 20;
+
 fn to_i64(v: u64) -> Result<i64> {
     i64::try_from(v).map_err(|_| Error::Corrupt("integer out of SQLite range"))
 }
@@ -2658,6 +2857,32 @@ fn get_u64(r: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_alike_cases() {
+        let gbk = TextEncoding::for_label(b"gbk").unwrap();
+        assert!(reads_alike(gbk, &[0xd6, 0xd0, 0xce, 0xc4]));
+        assert!(reads_alike(gbk, b"plain"));
+        assert!(!reads_alike(gbk, b"a\x81"), "case a");
+        assert!(!reads_alike(gbk, "Тест".as_bytes()), "case b");
+        assert!(reads_alike(TextEncoding::UTF8, "Тест".as_bytes()));
+        assert!(!reads_alike(TextEncoding::UTF8, b"a\xff"));
+        let jis = TextEncoding::for_label(b"iso-2022-jp").unwrap();
+        assert!(!reads_alike(jis, b"\x1b(IAB\x1b(B"), "case c");
+    }
+
+    #[test]
+    fn name_raw_ok_cases() {
+        let gbk = TextEncoding::for_label(b"gbk").unwrap();
+        assert!(name_raw_ok("中文", &[0xd6, 0xd0, 0xce, 0xc4], gbk.id()));
+        // Bytes that aren't UTF-8, so only the encoding decides.
+        let le = TextEncoding::for_label(b"utf-16le").unwrap();
+        let bytes = [0x41, 0x8c];
+        let text = le.decode_exact(&bytes).unwrap().into_owned();
+        assert!(reads_alike(le, &bytes));
+        assert!(!name_raw_ok(&text, &bytes, le.id()), "case a");
+        assert!(!name_raw_ok("AB", b"AB", TextEncoding::UTF8.id()), "case b");
+    }
 
     /// X-import-rate-1m: bulk writes change only this connection's page
     /// cache and WAL auto-checkpoint, and setting them back restores
@@ -2979,7 +3204,7 @@ mod tests {
                     ),
                     (b"piece length".to_vec(), OwnedValue::Int(1 << 18)),
                     (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 20 * 24])),
-                    (b"x-extra".to_vec(), OwnedValue::Int(i as i64)),
+                    (b"private".to_vec(), OwnedValue::Int(0)),
                 ]
                 .into_iter()
                 .collect(),

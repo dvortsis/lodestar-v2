@@ -1789,3 +1789,30 @@ fn overlapping_pilots_remove_in_any_order_and_touched_rows_stay() {
         assert_eq!(count(&store, "SELECT count(*) FROM import_membership"), 0);
     }
 }
+
+/// An import batch moves the open pass's mark over the rows it inserts,
+/// as a write does (X-sec-S1-25).
+#[test]
+fn an_import_batch_moves_the_mark_over_its_rows() {
+    let mut store = mem();
+    let src = source(&mut store);
+    let j = reading(&mut store, b"ds-mark");
+    let a = prepared(&store, "Alpha");
+    let out = outcomes(
+        store
+            .commit_import_batch(&batch(j.id, 1, src, &[torrent(&a, Privacy::Public)]))
+            .unwrap(),
+    );
+    let RecordOutcome::New(id) = out[0] else {
+        panic!("{out:?}");
+    };
+    let mark: String = store
+        .connection()
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [lodestar_store::BLOB_CHECK_KEY],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(mark, format!("done:{id}"));
+}

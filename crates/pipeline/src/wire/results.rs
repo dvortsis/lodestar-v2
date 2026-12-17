@@ -3,7 +3,8 @@
 //!
 //! Each record carries what the plan lists (`docs/plan/2026-11-06-v06-workers.md`
 //! §4.3, WK-6): the leased key and the swarm hashes (v1 and v2), the
-//! prepared row, the compressed file-tree blob, `torrent_extra`, the
+//! prepared row, the compressed file-tree blob, `torrent_extra` (which
+//! the coordinator doesn't store), the
 //! parsed and classified fields, provenance (the sources the worker saw,
 //! the fetch time), the lease's fencing token, and the worker's verdict
 //! with the rule-set version it judged under. The raw info dict goes only
@@ -603,6 +604,17 @@ fn check_enrichment(e: &Enriched) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_raw_name_in_a_legacy_encoding_is_accepted() {
+        let gbk = TextEncoding::for_label(b"gbk").unwrap();
+        let mut t = bare(1).torrent;
+        let raw = vec![0xd6, 0xd0, 0xce, 0xc4];
+        assert_eq!(gbk.decode(&raw), "中文");
+        t.name = "中文".into();
+        t.name_raw = Some((raw, gbk.id()));
+        assert!(check_strings(&t).is_ok());
+    }
 
     fn bare(key: u8) -> ResultRecord {
         ResultRecord {

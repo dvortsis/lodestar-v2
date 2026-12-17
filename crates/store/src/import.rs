@@ -944,6 +944,7 @@ impl Store {
         } = self;
         let adult_mark = *adult_mark;
         let tx = begin_write(conn)?;
+        let max_before = crate::blob_check::max_id(&tx)?;
         let job = load(&tx, batch.job)?;
         if batch.seq <= job.seq {
             // The last batch again must resume where it left off: else the
@@ -990,7 +991,7 @@ impl Store {
                         return Err(Error::Corrupt("prepared blob names an unknown dictionary"));
                     }
                     c.files_dropped += u64::from(t.files_dropped);
-                    let o = commit_torrent(&tx, batch, t, adult_mark, &mut deleted)?;
+                    let o = commit_torrent(&tx, codec, batch, t, adult_mark, &mut deleted)?;
                     if let RecordOutcome::New(id) = o {
                         new_ids.push(id);
                         if t.completeness == Completeness::Partial {
@@ -1069,6 +1070,7 @@ impl Store {
         .execute(params![batch.job, i(batch.seq), batch.position, batch.at])?;
         fail_point(Step::Cursor)?;
         let counters = load(&tx, batch.job)?.counters;
+        crate::blob_check::advance(&tx, max_before)?;
         fail_point(Step::Commit)?;
         tx.commit()?;
         if !deleted.is_empty() {
@@ -1842,6 +1844,7 @@ fn held_over_stored(
 
 fn commit_torrent(
     tx: &Transaction<'_>,
+    codec: &crate::BlobCodec,
     batch: &ImportBatch<'_>,
     t: &ImportTorrent<'_>,
     adult_mark: AdultMark,
@@ -1897,7 +1900,7 @@ fn commit_torrent(
         .filter(|at| (1..=batch.at).contains(at))
         .unwrap_or(batch.at);
     // `insert_new` writes the enrichment too.
-    let id = insert_new(tx, p, flags, discovered_at, batch.at, batch.source)?;
+    let id = insert_new(tx, codec, p, flags, discovered_at, batch.at, batch.source)?;
     adult_claimed(tx, id, &hashes, adult_mark)?;
     tx.prepare_cached(
         "INSERT INTO import_quality (torrent_id, completeness, verification, privacy, repair,

@@ -107,6 +107,17 @@ impl TextEncoding {
         }
     }
 
+    /// Decodes raw bytes only when every sequence is well formed: `None`
+    /// where [`decode`](Self::decode) would put a U+FFFD.
+    pub fn decode_exact(self, raw: &[u8]) -> Option<Cow<'_, str>> {
+        if self == TextEncoding::UTF8 {
+            std::str::from_utf8(raw).ok().map(Cow::Borrowed)
+        } else {
+            self.encoding()
+                .decode_without_bom_handling_and_without_replacement(raw)
+        }
+    }
+
     /// Picks one encoding for a set of raw strings from the same torrent.
     /// Valid UTF-8 wins outright; otherwise an explicit hint (a `.torrent`'s
     /// `encoding` key), otherwise statistical detection over all the text at
