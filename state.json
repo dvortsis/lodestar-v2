@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-17T09:25Z",
+    "updated": "2026-12-17T09:30Z",
     "items": [
       {
         "slot": 1,
@@ -11944,12 +11944,8 @@
       },
       {
         "slot": 2,
-        "slice": "X-sec-S8-33-38",
-        "role": "build",
-        "agent": "claude",
-        "doing": "merged; closing",
-        "since": "2026-12-17T09:25Z",
-        "session": "session_01MMjhnCUJbLKcS9HJo8dDkc"
+        "session": "session_01MMjhnCUJbLKcS9HJo8dDkc",
+        "status": "idle"
       },
       {
         "slot": 3,
