@@ -236,8 +236,9 @@ impl Kit {
         limiter: HostLimiter,
     ) -> Kit {
         Kit {
+            // Each poll's time is kept in the plugin's own state (SRC-04).
+            http: Client::new(fetch, limiter).with_state(Arc::clone(&state)),
             state,
-            http: Client::new(fetch, limiter),
             parses: crate::parse::Parses::main(lodestar_metainfo::Limits::DEFAULT.max_info_bytes),
         }
     }
@@ -250,6 +251,11 @@ impl Kit {
 
     pub fn limiter(&self) -> &HostLimiter {
         self.http.limiter()
+    }
+
+    /// What the host keeps to read the plugin's health.
+    pub fn probe(&self) -> crate::health::Probe {
+        crate::health::Probe::new(self.http.clone())
     }
 }
 

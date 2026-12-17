@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Lodestar API",
-    "description": "Every node is a new discovery. The JSON API under `/api/v1` (architecture §9): errors are always the `Error` envelope, and every path but the auth ones and this document needs the session cookie.",
+    "description": "Every node is a new discovery. The JSON API under `/api/v1` (architecture §9): errors are always the `Error` envelope, and every path but the auth ones and this document needs the session cookie, and the search reads also take an API key (`api_key`).",
     "version": "0.5.0"
   },
   "servers": [
@@ -1085,7 +1085,7 @@
             }
           },
           "409": {
-            "description": "`confirmation_mismatch`, `no_target`, `no_temporary_password`, `handover_later`, `installed`, `busy`, `sign_in_refused`, `target_changed`, or the companion's own refusal code.",
+            "description": "`confirmation_mismatch`, `no_target`, `no_temporary_password`, `handover_later`, `installed`, `busy`, `sign_in_refused`, `target_changed`, `listener_untrusted` (with `listener`), `listener_unverified`, `loopback_name` (a name for this computer: enter it as `localhost`), or the companion's own refusal code.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1706,7 +1706,7 @@
         "tags": [
           "companions"
         ],
-        "summary": "Installs or updates it to the pinned version you confirmed. The body\nechoes the offer's `version` and `sha256`; anything else is refused\nbefore anything is fetched.",
+        "summary": "Installs or updates it to the pinned version you confirmed. The body\nechoes the offer's `version` and `sha256`; anything else is refused\nbefore anything is fetched. Where the offer's sandbox level is `none`,\nthe body also sets `accept_unsandboxed`.",
         "operationId": "installCompanion",
         "parameters": [
           {
@@ -1771,7 +1771,7 @@
             }
           },
           "409": {
-            "description": "`confirmation_mismatch`, `not_wired`, `busy`, or why it can't be installed here.",
+            "description": "`confirmation_mismatch`, `unsandboxed_unconfirmed` (sandbox level `none` without `accept_unsandboxed`), `not_wired`, `busy`, or why it can't be installed here.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2022,6 +2022,23 @@
             }
           }
         ],
+        "requestBody": {
+          "description": "Optional: `listener_id` approves the listener a `listener_untrusted` refusal named.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CompanionPlanRequest"
+                  }
+                ]
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "",
@@ -2054,7 +2071,7 @@
             }
           },
           "409": {
-            "description": "`no_target`, `no_temporary_password`, `handover_later`, `installed`, `busy`, `sign_in_refused` (three refused sign-ins in a row), `target_changed`, or the companion's own refusal code.",
+            "description": "`no_target`, `no_temporary_password`, `handover_later`, `installed`, `busy`, `sign_in_refused` (three refused sign-ins in a row), `target_changed`, `listener_untrusted` (with `listener`, the one to approve, when there's exactly one), `listener_unverified`, `loopback_name` (a name for this computer: enter it as `localhost`), or the companion's own refusal code.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2065,6 +2082,16 @@
           },
           "415": {
             "description": "`unsupported_media_type`: not JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`bad_body`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3411,7 +3438,7 @@
             }
           },
           "400": {
-            "description": "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (`tz`, `hidden` or a `limit.<facet>` that isn't a number), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_facet`, `bad_limit`, `unknown_sort`, `bad_tz` or `bad_cursor` (`lease`). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off).",
+            "description": "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (`tz`, `hidden` or a `limit.<facet>` that isn't a number), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_facet`, `bad_limit`, `unknown_sort`, `bad_tz` or `bad_cursor` (`lease`); `key_source` (an API key's `source:` naming no public source). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3427,6 +3454,11 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "api_key": [
+              "search"
+            ]
           }
         ]
       },
@@ -6255,6 +6287,11 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "api_key": [
+              "search"
+            ]
           }
         ]
       }
@@ -6783,7 +6820,7 @@
             }
           },
           "400": {
-            "description": "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (a value of the wrong type), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_sort`, `bad_tz`, `unknown_collapse`, `explain_collapse`, `explain_first_page`, `cursor_and_offset`, `window_too_deep` or `bad_cursor`. Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off).",
+            "description": "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (a value of the wrong type), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_sort`, `bad_tz`, `unknown_collapse`, `explain_collapse`, `explain_first_page`, `cursor_and_offset`, `window_too_deep` or `bad_cursor`; `key_explain` (an API key's `explain`) or `key_source` (an API key's `source:` naming no public source). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off).",
             "content": {
               "application/json": {
                 "schema": {
@@ -6819,6 +6856,11 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "api_key": [
+              "search"
+            ]
           }
         ]
       },
@@ -7506,7 +7548,7 @@
         "tags": [
           "settings"
         ],
-        "summary": "Reads a file from `GET /settings/export` and reports what it would\nchange. Keys that aren't settings, read-only ones, secrets and ones an\nenvironment variable sets are listed in `skipped` and left alone.\nUnless `dry_run=true`, the changes are then saved as one batch with\n`PATCH /settings`' checks: all or nothing.",
+        "summary": "Reads a file from `GET /settings/export` and reports what it would\nchange. Keys that aren't settings, read-only ones, secrets, ones an\nenvironment variable sets, and new values for settings the app confirms\nbefore changing are listed in `skipped` and left alone.\nUnless `dry_run=true`, the changes are then saved as one batch with\n`PATCH /settings`' checks: all or nothing.",
         "operationId": "importSettings",
         "parameters": [
           {
@@ -8043,7 +8085,7 @@
           "crawler"
         ],
         "summary": "Enables or disables a source, or sets its priority. A priority\napplies at once; enabling or disabling at the next start.",
-        "description": "A `none` source is a toggle. A `restricted` or `overlay` source is\nturned on only when the request sends `\"consent\"` naming its class and\nthe `\"consent_version\"` `GET /sources` gives for it, exactly, unless an\nacceptance of that version is already stored, and the admin\n`\"password\"` every time: otherwise `409 consent_required` or `428\nconfirm_required`, and nothing is saved. A new consent text or address\nlist changes the version, and the source asks again. Enabling an\n`external` or `account` source is refused with `400 invalid_setting` on\n`enabled`, before its consent, acknowledgement or credentials are looked\nat, whatever the request sends: this version can't turn it on yet. A\n`\"password\"` sent with the enable is checked first (`401` when it's\nwrong). `needs` and `credential_spec` say what the source needs, and\ncredentials can be stored and removed meanwhile (`PATCH\n/sources/{id}/credentials`). Disabling works for every class.\n\nAgents, egress and the schedule apply at the next start; changing\negress needs the admin `\"password\"` (`428 confirm_required`), and the\n`interface` and `bind_address` routes are refused (`409\nroute_unavailable`). `config` sets the source's settings, for a source\nwhose `editable` lists it: a JSON object of at most 16 KiB, shaped by\nits `config_schema`, that the source's own rules check (`400\ninvalid_config` names the rule, never a value). It applies at the next\nstart; a torrent cache whose new list holds an address its\nacknowledgement doesn't is switched off there. A purge isn't a field:\nit's `POST /sources/{id}/purge` (`409 not_editable` here).",
+        "description": "A `none` source is a toggle. A `restricted` or `overlay` source is\nturned on only when the request sends `\"consent\"` naming its class and\nthe `\"consent_version\"` `GET /sources` gives for it, exactly, unless an\nacceptance of that version is already stored, and the admin\n`\"password\"` every time: otherwise `409 consent_required` or `428\nconfirm_required`, and nothing is saved. A new consent text or address\nlist changes the version, and the source asks again. Enabling an\n`external` or `account` source is refused with `400 invalid_setting` on\n`enabled`, before its consent, acknowledgement or credentials are looked\nat, whatever the request sends: this version can't turn it on yet. A\n`\"password\"` sent with the enable is checked first (`401` when it's\nwrong). `needs` and `credential_spec` say what the source needs, and\ncredentials can be stored and removed meanwhile (`PATCH\n/sources/{id}/credentials`). Disabling works for every class.\n\nAgents, egress and the schedule apply at the next start; changing\negress needs the admin `\"password\"` (`428 confirm_required`), and the\n`interface` and `bind_address` routes are refused (`409\nroute_unavailable`). `config` sets the source's settings, for a source\nwhose `editable` lists it: a JSON object of at most 16 KiB, shaped by\nits `config_schema`, that the source's own rules check (`400\ninvalid_config` names the rule, never a value). Changing an `account`\nsource's `config` needs the admin `\"password\"` (`428\nconfirm_required`, `401` when it's wrong). It applies at the next\nstart; a torrent cache whose new list holds an address its\nacknowledgement doesn't is switched off there. A purge isn't a field:\nit's `POST /sources/{id}/purge` (`409 not_editable` here).",
         "operationId": "patchSource",
         "parameters": [
           {
@@ -8095,7 +8137,8 @@
         "tags": [
           "crawler"
         ],
-        "summary": "Stores or removes a source's credentials: each name maps to a value\n(stored, sealed with the install's key) or `null` (removed). A value\nis stored only under a name the source's `credential_spec` lists, or\none of the two SOCKS5 names; any name can be removed. Values are never\nreturned: the response lists the names stored. Removing what an\nenabled `account` source needs disables it. `400 invalid_credentials`\nnames the rule a change broke, never a name or a value.",
+        "summary": "Stores or removes a source's credentials: each name maps to a value\n(stored, sealed with the install's key) or `null` (removed). A value\nis stored only under a name the source's `credential_spec` lists, or\none of the two SOCKS5 names; any name can be removed. Values are never\nreturned: the response lists the names stored. Storing a value needs\nthe admin `\"password\"` (`428 confirm_required`, `401` when it's\nwrong); removing one doesn't. Removing what an enabled `account`\nsource needs disables it. `400 invalid_credentials`\nnames the rule a change broke, never a name or a value.",
+        "description": "`\"enabled\": true` then turns the source on, as `PATCH /sources/{id}`\nwith `\"enabled\": true` and the password would, so one password check\ncovers both: it always needs the password, checked before anything is\nwritten. A refusal to turn it on (the consent gate's `400\ninvalid_setting` in this version) leaves the values stored and says\nso with `\"reason\": \"credentials_saved\"` when a value was stored; any\nother refusal changed nothing. It sends no consent: a `restricted` or\n`overlay` source's acknowledgement is given with `PATCH\n/sources/{id}` (its `consent`, `consent_version` and the password),\nso a `409 consent_required` here means turning it on there.",
         "operationId": "patchSourceCredentials",
         "parameters": [
           {
@@ -8641,7 +8684,7 @@
             }
           },
           "404": {
-            "description": "`torrent_not_found`, or `adult_hidden`: an Adult torrent while \"Show adult content\" is off.",
+            "description": "`torrent_not_found`, or `adult_hidden`: an Adult torrent while \"Show adult content\" is off. An API key gets `torrent_not_found` for any torrent its search wouldn't show.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8657,6 +8700,11 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "api_key": [
+              "search"
+            ]
           }
         ]
       }
@@ -8721,7 +8769,7 @@
             }
           },
           "404": {
-            "description": "`torrent_not_found`, or `adult_hidden`: an Adult torrent while \"Show adult content\" is off.",
+            "description": "`torrent_not_found`, or `adult_hidden`: an Adult torrent while \"Show adult content\" is off. An API key gets `torrent_not_found` for any torrent its search wouldn't show.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8737,6 +8785,11 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "api_key": [
+              "search"
+            ]
           }
         ]
       }
@@ -13802,6 +13855,7 @@
           "opt_in",
           "refusal",
           "runs",
+          "sandbox",
           "templates"
         ],
         "properties": {
@@ -13908,6 +13962,17 @@
               }
             ],
             "description": "Where it runs, or would run if it were installed here."
+          },
+          "sandbox": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CompanionSandbox",
+                "description": "The sandbox it runs in, or would run in, on this computer. Null\nunless `runs` is `lodestar`."
+              }
+            ]
           },
           "templates": {
             "type": "array",
@@ -14068,12 +14133,16 @@
       },
       "CompanionInstallRequest": {
         "type": "object",
-        "description": "`POST /companions/{id}/install`: the offer's version and SHA-256,\nechoed. Anything else is `409 confirmation_mismatch`.",
+        "description": "`POST /companions/{id}/install`: the offer's version and SHA-256,\nechoed. Anything else is `409 confirmation_mismatch`. When the offer's\nsandbox level is `none`, `accept_unsandboxed` must be true, or it's\n`409 unsandboxed_unconfirmed`.",
         "required": [
           "sha256",
           "version"
         ],
         "properties": {
+          "accept_unsandboxed": {
+            "type": "boolean",
+            "description": "You accept that the companion runs without a sandbox and could read\nLodestar's data. Needed only when the offer's sandbox level is\n`none`; false when left out."
+          },
           "downloads": {
             "type": [
               "string",
@@ -14101,6 +14170,52 @@
             "items": {
               "$ref": "#/components/schemas/Companion"
             }
+          }
+        }
+      },
+      "CompanionListener": {
+        "type": "object",
+        "description": "Who listens on the loopback port a companion you run yourself is\nreached at, as a `listener_untrusted` refusal names it.",
+        "required": [
+          "port",
+          "kind",
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "What to send back as `listener_id` to approve it: the account's id\n(a Unix user id or a Windows SID), or for a program\n`<pid>:<created>:<session>:<path>`."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`account`: the account it runs under. `program`: one run of a\nprogram, named where the account can't be read (Windows only).",
+            "example": "account"
+          },
+          "name": {
+            "type": "string",
+            "description": "The account's name, where the system has one; for a program, its\npath."
+          },
+          "pid": {
+            "type": "integer",
+            "format": "int32",
+            "description": "A program's process id.",
+            "minimum": 0
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "session": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The Windows session a program's process runs in.",
+            "minimum": 0
+          },
+          "started": {
+            "type": "string",
+            "description": "When a program's process started, RFC 3339 UTC.",
+            "example": "2026-12-16T09:45:38Z"
           }
         }
       },
@@ -14155,6 +14270,50 @@
               "type": "string"
             },
             "description": "Setting names, such as `webui.password` or `downloads.save_path`."
+          }
+        }
+      },
+      "CompanionPlanRequest": {
+        "type": "object",
+        "description": "`POST /companions/{id}/plan`'s body, which may be left out.",
+        "properties": {
+          "listener_id": {
+            "type": "string",
+            "description": "The `id` of the listener a `listener_untrusted` refusal named, sent\nback to approve it for the companion's port. It's approved only\nwhile that same listener is the one there."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CompanionSandbox": {
+        "type": "object",
+        "description": "The sandbox a companion runs in, or would run in, on this computer.\nAnything but `full` is shown as a warning in the install confirmation.",
+        "required": [
+          "level",
+          "reason"
+        ],
+        "properties": {
+          "level": {
+            "type": "string",
+            "description": "How much of the sandbox holds for a companion Lodestar runs on this\ncomputer (owner cq3).",
+            "enum": [
+              "full",
+              "partial",
+              "none"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why the sandbox holds as it does, as a stable code from a closed set:\n`landlock` (full: Landlock with Unix-socket mediation);\n`landlock_unix_sockets` (partial: files are confined, Unix sockets\nreached by path are not); `landlock_no_scopes` (partial: also no signal\nor abstract-socket scoping); `landlock_old_abi` (partial: also no\ntruncation control); `landlock_unavailable` (none: the kernel has no\nLandlock, or it's off); `no_safe_wrapper` (none: Windows, where no safe\nsandbox wrapper exists); `unsupported_platform` (none); `unknown` (a\nreason this version doesn't name).",
+            "enum": [
+              "landlock",
+              "landlock_unix_sockets",
+              "landlock_no_scopes",
+              "landlock_old_abi",
+              "landlock_unavailable",
+              "no_safe_wrapper",
+              "unsupported_platform",
+              "unknown"
+            ]
           }
         }
       },
@@ -15054,7 +15213,7 @@
       },
       "CredentialsPatch": {
         "type": "object",
-        "description": "`PATCH /sources/{id}/credentials`: credential names to values (a\nstring stores it, sealed; `null` removes it). Names are 1–64 of\n`a-z`, `0-9` and `_`, or `egress.socks5.username` and\n`egress.socks5.password` for the source's SOCKS5 proxy; values are\n1–4096 bytes; a source holds at most 16. Values are never returned,\nlogged or exported.",
+        "description": "`PATCH /sources/{id}/credentials`: credential names to values (a\nstring stores it, sealed; `null` removes it). Names are 1–64 of\n`a-z`, `0-9` and `_`, or `egress.socks5.username` and\n`egress.socks5.password` for the source's SOCKS5 proxy; values are\n1–4096 bytes; a source holds at most 16. Values are never returned,\nlogged or exported. Storing a value needs the admin `password`\n(`428 confirm_required`); a change that only removes doesn't.\n`\"enabled\": true` also turns the source on, under the same password\ncheck; a refusal to turn it on after the values were stored carries\n`\"reason\": \"credentials_saved\"`.",
         "required": [
           "credentials"
         ],
@@ -15072,6 +15231,18 @@
               "type": "string",
               "writeOnly": true
             }
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "`true` turns the source on after storing, as `PATCH /sources/{id}`\nwith `\"enabled\": true` would, under this request's one password\ncheck. Only `true` turns it on; `false` is refused (turn a source\noff with `PATCH /sources/{id}`)."
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The admin password, when the change stores a value or turns the\nsource on.",
+            "writeOnly": true
           }
         },
         "additionalProperties": false,
@@ -15079,7 +15250,8 @@
           "credentials": {
             "api_key": "…",
             "old_token": null
-          }
+          },
+          "password": "…"
         }
       },
       "DataFilesystem": {
@@ -15881,7 +16053,7 @@
                 ]
               }
             ],
-            "description": "For `socks5`: who resolves names. Left out, it's `proxy` for a\nsource that only reaches its built-in sites, so lookups stay inside\nthe tunnel, and `local` for a source whose sites you enter, so a\npublic name can't reach devices on the proxy's network."
+            "description": "For `socks5`: who resolves names. Left out, it's `local`: names are\nresolved on this machine, outside the tunnel. Choose `proxy` to keep\nlookups inside the tunnel. A source that reaches a plain `http` site\nalways resolves with `local`."
           },
           "proxy": {
             "type": "string",
@@ -16009,7 +16181,7 @@
           },
           "reason": {
             "type": "string",
-            "description": "Why, as a stable snake_case code, when the `code` has several\ncauses (`install_unavailable`'s `busy`, `rollback_unavailable`'s\n`no_previous_version`, …). The `message` names it too."
+            "description": "Why, as a stable snake_case code, when the `code` has several\ncauses (`install_unavailable`'s `busy`, `rollback_unavailable`'s\n`no_previous_version`, …). The `message` names it too. It can also\nname what a refused request did all the same, which the `message`\ndoesn't: `credentials_saved` on `PATCH /sources/{id}/credentials`\nsays the values were stored before turning the source on was\nrefused."
           },
           "start": {
             "type": "integer",
@@ -16031,6 +16203,10 @@
           },
           "error": {
             "$ref": "#/components/schemas/ErrorBody"
+          },
+          "listener": {
+            "$ref": "#/components/schemas/CompanionListener",
+            "description": "On a 409 `listener_untrusted` from a companion's guided steps: the\nlistener to approve."
           },
           "setup_required": {
             "type": "boolean",
@@ -18225,7 +18401,7 @@
           },
           "reason": {
             "type": "string",
-            "description": "`unknown` (no such setting), `read_only`, `secret` (never imported)\nor `set_by_environment`."
+            "description": "`unknown` (no such setting), `read_only`, `secret` (never imported),\n`set_by_environment`, or `confirm_in_app` (a setting the app confirms\nbefore changing, or a folder on disk: change it in the app)."
           }
         }
       },
@@ -18911,6 +19087,7 @@
           "licence",
           "name",
           "replaces",
+          "sandbox",
           "sha256",
           "size_bytes",
           "version"
@@ -18932,6 +19109,10 @@
               "null"
             ],
             "description": "The installed version this update replaces; null for an install."
+          },
+          "sandbox": {
+            "$ref": "#/components/schemas/CompanionSandbox",
+            "description": "The sandbox it would run in on this computer. With level `none`,\nthe install needs `accept_unsandboxed`."
           },
           "sha256": {
             "type": "string",
@@ -21943,7 +22124,8 @@
           "enabled",
           "forced_off",
           "header",
-          "trusted"
+          "trusted",
+          "trusts_gateway"
         ],
         "properties": {
           "allowed_users": {
@@ -21969,7 +22151,11 @@
             "items": {
               "type": "string"
             },
-            "description": "The proxies whose header is believed, as canonical CIDRs."
+            "description": "The proxies whose header is believed, as canonical CIDRs. Behind\none, the forwarded client address is what sign-in and key limits\ncount, even with header sign-in off."
+          },
+          "trusts_gateway": {
+            "type": "boolean",
+            "description": "A trusted range holds a gateway (Docker's default bridge gateway,\nor this machine's default route): clients that don't come through\nthe proxy can arrive from it too. Allowed, but worth a warning."
           }
         },
         "example": {
@@ -21978,8 +22164,9 @@
           "forced_off": false,
           "header": "Remote-User",
           "trusted": [
-            "172.17.0.1/32"
-          ]
+            "172.20.0.5/32"
+          ],
+          "trusts_gateway": false
         }
       },
       "ProxyUpdate": {
@@ -23252,7 +23439,6 @@
           "flags",
           "hash",
           "hash_v2",
-          "id",
           "junk_reasons",
           "junk_score",
           "last_scrape_at",
@@ -23263,7 +23449,6 @@
           "piece_len",
           "resolution",
           "resolved_via",
-          "score",
           "seeders",
           "seeders_approx",
           "size",
@@ -23334,7 +23519,8 @@
           },
           "id": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "description": "The torrent's row id; left out for an API key, whose view also\nbounds ids."
           },
           "imported": {
             "type": "boolean",
@@ -23443,7 +23629,7 @@
           "score": {
             "type": "number",
             "format": "double",
-            "description": "Relevance; 0 under any sort but `relevance`."
+            "description": "Relevance; 0 under any sort but `relevance`. Left out for an API\nkey, whose view also bounds scores."
           },
           "seeders": {
             "type": [
@@ -24859,7 +25045,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "`bad_credentials`, `banned`, `origin_refused`, `session_refused`,\n`address_refused`, `unreachable`, `companion_not_ready`, `rejected`,\n`timeout`, `blocked`, `invalid`, `protocol` or `unsupported`."
+            "description": "`bad_credentials`, `banned`, `origin_refused`, `session_refused`,\n`address_refused`, `unreachable`, `companion_not_ready`,\n`listener_untrusted`, `listener_unverified`, `rejected`, `timeout`,\n`blocked`, `invalid`, `protocol` or `unsupported`.\n`listener_untrusted`: another account on this computer listens on\nthe client's address; `listener_unverified`: which account does\ncan't be told. Nothing was sent to it either way."
           },
           "message": {
             "type": "string",
@@ -25051,6 +25237,7 @@
           "always_adult",
           "companion_need",
           "config_schema",
+          "config",
           "consent",
           "consent_required",
           "consent_version",
@@ -25142,6 +25329,17 @@
               }
             ],
             "description": "The companion it waits for before it runs (§18.10); null when it\nneeds none, or has it and it's healthy. Not the same as `needs`,\nwhich is what enabling it asks for."
+          },
+          "config": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Its saved settings, as `PATCH /sources/{id}`'s `config` last wrote\nthem: the settings form starts from them. Null when its settings\ncan't be written (see `editable`) or none are saved. Never holds a\nsecret: a setting the schema marks as one, or whose name is\ncredential-shaped, is left out (credentials are `credentials`').",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
           },
           "config_schema": {
             "type": "object",
@@ -25317,7 +25515,7 @@
                             ]
                           }
                         ],
-                        "description": "For `socks5`: who resolves names. Left out, it's `proxy` for a\nsource that only reaches its built-in sites, so lookups stay inside\nthe tunnel, and `local` for a source whose sites you enter, so a\npublic name can't reach devices on the proxy's network."
+                        "description": "For `socks5`: who resolves names. Left out, it's `local`: names are\nresolved on this machine, outside the tunnel. Choose `proxy` to keep\nlookups inside the tunnel. A source that reaches a plain `http` site\nalways resolves with `local`."
                       },
                       "proxy": {
                         "type": "string",
@@ -25525,7 +25723,12 @@
         "required": [
           "harvested_24h",
           "last_error",
+          "last_failure",
+          "last_parse",
+          "last_poll",
           "last_run",
+          "last_status",
+          "pacing",
           "running",
           "stored_24h",
           "unverified"
@@ -25543,6 +25746,63 @@
             ],
             "description": "Why it last stopped with an error; null when it didn't."
           },
+          "last_failure": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why its last poll gave nothing, as a code; null when it was fine or\nit hasn't polled. `http_status`: an answer other than a page.\n`blocked`: the source refused it (401, 403, or a `Retry-After`), so\nnothing was sent. `transport`: no answer. `egress`: its egress is\ndown. `setup`: nothing was sent because it can't reach the source\nyet (an address it can't use, a companion not ready). `no_items`: a\npage whose every item was skipped. `not_a_feed`: an answer that\nisn't a feed (an HTML challenge or login page, a body cut short).\n`api_error`:\nthe service answered with an error. `state_unsaved`: its poll times\ncan't be saved, so a restart may poll early."
+          },
+          "last_parse": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "description": "A source's last parsed page: counts only.",
+                "required": [
+                  "at",
+                  "kept",
+                  "skipped",
+                  "stop"
+                ],
+                "properties": {
+                  "at": {
+                    "type": "integer",
+                    "format": "int64",
+                    "description": "Unix seconds."
+                  },
+                  "kept": {
+                    "type": "integer",
+                    "format": "int64",
+                    "description": "Items it kept."
+                  },
+                  "skipped": {
+                    "type": "integer",
+                    "format": "int64",
+                    "description": "Items it skipped (no key, a bad key, a field over a cap)."
+                  },
+                  "stop": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "Why the parse stopped before the end of the page, as a code\n(`bytes`, `not_utf8`, `doctype`, `depth`, `elements`, `items`,\n`malformed`, `namespaces`); null when it read it all."
+                  }
+                }
+              }
+            ],
+            "description": "Its last parsed page; null before one."
+          },
+          "last_poll": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix seconds of its last poll; null before one this run."
+          },
           "last_run": {
             "type": [
               "integer",
@@ -25550,6 +25810,49 @@
             ],
             "format": "int64",
             "description": "Unix seconds it last started; null when it hasn't run since the\nprocess started."
+          },
+          "last_status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its last answer's class: `2xx`, `3xx`, `4xx`, `5xx`, or `transport`\nfor none; null before one."
+          },
+          "pacing": {
+            "oneOf": [
+              {
+                "type": "object",
+                "description": "Whether a source may send now, the worst of its hosts and feeds.",
+                "required": [
+                  "all",
+                  "state",
+                  "until"
+                ],
+                "properties": {
+                  "all": {
+                    "type": "boolean",
+                    "description": "The hold covers everything it asks: every host, or every feed or\nindexer, is held. False when only some are (one indexer of several\nrate-limiting it) and the rest are still asked; false when `ready`."
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "ready",
+                      "backing_off",
+                      "blocked"
+                    ]
+                  },
+                  "until": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "format": "int64",
+                    "description": "Unix seconds the hold ends; null when `ready`."
+                  }
+                }
+              }
+            ],
+            "description": "Whether it may send now (\"blocked by source\" and back-off, §18.1)."
           },
           "running": {
             "type": "boolean"
@@ -25600,6 +25903,7 @@
                 "max": 1
               },
               "companion_need": null,
+              "config": null,
               "config_schema": {
                 "$schema": "https://json-schema.org/draft/2020-12/schema",
                 "additionalProperties": false,
@@ -25643,9 +25947,19 @@
               "health": {
                 "harvested_24h": 1840221,
                 "last_error": null,
+                "last_failure": null,
+                "last_parse": null,
+                "last_poll": null,
                 "last_run": 1792677600,
+                "last_status": null,
+                "pacing": {
+                  "all": false,
+                  "state": "ready",
+                  "until": null
+                },
                 "running": true,
-                "stored_24h": 30115
+                "stored_24h": 30115,
+                "unverified": 0
               },
               "id": 0,
               "kinds": [
@@ -25731,7 +26045,7 @@
                         ]
                       }
                     ],
-                    "description": "For `socks5`: who resolves names. Left out, it's `proxy` for a\nsource that only reaches its built-in sites, so lookups stay inside\nthe tunnel, and `local` for a source whose sites you enter, so a\npublic name can't reach devices on the proxy's network."
+                    "description": "For `socks5`: who resolves names. Left out, it's `local`: names are\nresolved on this machine, outside the tunnel. Choose `proxy` to keep\nlookups inside the tunnel. A source that reaches a plain `http` site\nalways resolves with `local`."
                   },
                   "proxy": {
                     "type": "string",
@@ -27075,7 +27389,6 @@
           "flags",
           "hash",
           "hash_v2",
-          "id",
           "last_scrape_at",
           "last_seen_at",
           "leechers",
@@ -27187,7 +27500,8 @@
           },
           "id": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "description": "The torrent's row id; left out for an API key, whose view also\nbounds ids."
           },
           "identified_as": {
             "$ref": "#/components/schemas/IdentifiedAs",
@@ -27827,7 +28141,7 @@
             "items": {
               "type": "string"
             },
-            "description": "`revoked_key`, `clock_behind`, `clock_ahead`, `trust_damaged`,\n`pending_unwritable`, `bad_overlay`, `rolled_back`,\n`manifest_lapsed`, `channel_unavailable`, `check_not_saved` (the\nlast check's times couldn't be saved and won't survive a\nrestart), `updater_unreadable` (the saved update state couldn't be\nread, so automatic updates are held; pausing or resuming saves a\nnew state, which rewrites the file and ends the hold) and, on\nWindows, `install_failed` (the update helper's last answer, for a version\nnewer than the running one, wasn't `installed`; display only) and\n`install_blocked` (that answer was a blocked install: Windows\nwouldn't start the service, nothing changed, and the helper tries\nagain at the next boot unless updates are switched off or paused\nfirst; display only) and `install_blocked_off` (the same, while\nupdates are already Off: switching to another mode and back to Off\ncancels the retry; display only) and `install_refused_owners` (that\nanswer was the helper's refusal, by itself or its copy, because it\ncouldn't confirm which account owns some running processes: nothing\nwas installed or changed, Install now tries again, and the Windows\nEvent Log entry from the update helper gives their count; display\nonly) and `rollback_unavailable` (an\nupdate is offered, but a failed one couldn't be rolled back: the\nsigned list has no installer for the running version and the update\nhelper isn't known to keep one; display only), …"
+            "description": "`revoked_key`, `clock_behind`, `clock_ahead`, `trust_damaged`,\n`pending_unwritable`, `bad_overlay`, `rolled_back`,\n`manifest_lapsed`, `channel_unavailable`, `channel_moved` (the\nchannel was set to Nightly, which this version doesn't offer, so\nLodestar follows Beta; shown while Beta is followed, until the next\nstart), `check_not_saved` (the\nlast check's times couldn't be saved and won't survive a\nrestart), `updater_unreadable` (the saved update state couldn't be\nread, so automatic updates are held; pausing or resuming saves a\nnew state, which rewrites the file and ends the hold) and, on\nWindows, `install_failed` (the update helper's last answer, for a version\nnewer than the running one, wasn't `installed`; display only) and\n`install_blocked` (that answer was a blocked install: Windows\nwouldn't start the service, nothing changed, and the helper tries\nagain at the next boot unless updates are switched off or paused\nfirst; display only) and `install_blocked_off` (the same, while\nupdates are already Off: switching to another mode and back to Off\ncancels the retry; display only) and `install_refused_owners` (that\nanswer was the helper's refusal, by itself or its copy, because it\ncouldn't confirm which account owns some running processes: nothing\nwas installed or changed, Install now tries again, and the Windows\nEvent Log entry from the update helper gives their count; display\nonly) and `rollback_unavailable` (an\nupdate is offered, but a failed one couldn't be rolled back: the\nsigned list has no installer for the running version and the update\nhelper isn't known to keep one; display only), …"
           },
           "pending": {
             "oneOf": [
@@ -28947,6 +29261,12 @@
       }
     },
     "securitySchemes": {
+      "api_key": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Api-Key",
+        "description": "An API key from Settings → Security (`lsk_…`), on the operations that list this scheme: as `X-Api-Key`, `Authorization: Bearer`, or the `apikey` query parameter. A key reads only (GET), needs the scope the operation's requirement lists (`403 key_scope` otherwise), and never sees a private, hidden, unverified, imported or Adult torrent."
+      },
       "session": {
         "type": "apiKey",
         "in": "cookie",

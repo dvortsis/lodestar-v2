@@ -412,6 +412,10 @@ pub struct SourceStatus {
     /// Its settings can be written through the API
     /// (`SourcePlugin::config_editable`).
     pub config_editable: bool,
+    /// What its own polls report (SRC-06): its limiter's worst state, the
+    /// last answer, poll, parse and failure. Empty for a plugin that never
+    /// started; kept as it was for one that stopped.
+    pub plugin_health: lodestar_sources::PluginHealth,
 }
 
 /// A running plugin's egress: its kill switch's view, the route it was
@@ -439,6 +443,9 @@ struct SourceEntry {
     stop: Option<Arc<watch::Sender<bool>>>,
     /// The plugin's task, to abort one that ignores its stop.
     task: Option<tokio::task::AbortHandle>,
+    /// Its kit's limiter and report, for its health (SRC-06); `None` for
+    /// one that never started.
+    probe: Option<lodestar_sources::Probe>,
 }
 
 /// A cheap, cloneable view of a running pipeline's counters, for metrics
@@ -626,6 +633,10 @@ impl Monitor {
                     }),
                 auto_dns: egress::auto_dns(&*s.plugin),
                 config_editable: s.plugin.config_editable(),
+                plugin_health: s
+                    .probe
+                    .as_ref()
+                    .map_or(lodestar_sources::PluginHealth::NONE, |p| p.health()),
             })
             .collect()
     }
@@ -995,6 +1006,7 @@ impl Pipeline {
                     egress: None,
                     stop: None,
                     task: None,
+                    probe: None,
                 });
                 continue;
             }
@@ -1041,6 +1053,7 @@ impl Pipeline {
                 },
             }
             .with_parses(parses.clone());
+            let probe = kit.probe();
             if trusted_for_hints(m.id) {
                 hint_sources.push(id);
             }
@@ -1118,6 +1131,7 @@ impl Pipeline {
                 egress,
                 stop: Some(stop),
                 task: Some(abort),
+                probe: Some(probe),
             });
         }
         drop(emit_tx);
@@ -1188,6 +1202,9 @@ impl Pipeline {
             remote.set_refetch(r, parses.clone());
         }
         let (pool, pool_task, prepare) = (stages.pool, stages.pool_task, stages.prepare);
+        // X-latency-searchable: the gate splits its latency by the local
+        // pool's admission backlog regime.
+        gate.watch_backlog(pool.stats().backlog_timeline.clone());
 
         let intake_stats = Arc::new(IntakeStats::default());
         let intake = tokio::spawn(intake(
@@ -1798,7 +1815,7 @@ fn prepare(
         .into_iter()
         .map(|r| (r.id, r.state))
         .collect();
-    let state = |id: &SourceId| states.get(id).copied().unwrap_or(SourceState::Enabled);
+    let state = |id: &SourceId| state_of(&states, id);
     let first_run = match store.setting_i64(FIRST_RUN_SETTING)? {
         Some(t) => t,
         None => {
@@ -2440,10 +2457,27 @@ fn trusted_for_hints(id: &str) -> bool {
     id == dht::MANIFEST.id
 }
 
+/// A source's state at a start, as the store has it. A source with no
+/// state row is off: nothing records it as turned on, so it never runs.
+fn state_of(states: &HashMap<SourceId, SourceState>, id: &SourceId) -> SourceState {
+    states.get(id).copied().unwrap_or(SourceState::Disabled)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use lodestar_metainfo::InfoHash;
+
+    #[test]
+    fn start_state_lookup() {
+        let on = SourceId::new(1).unwrap();
+        let off = SourceId::new(2).unwrap();
+        let missing = SourceId::new(3).unwrap();
+        let states = HashMap::from([(on, SourceState::Enabled), (off, SourceState::Disabled)]);
+        assert_eq!(state_of(&states, &on), SourceState::Enabled);
+        assert_eq!(state_of(&states, &off), SourceState::Disabled);
+        assert_eq!(state_of(&states, &missing), SourceState::Disabled);
+    }
 
     /// A store with one torrent, and the path to open it again.
     fn one_torrent_store(dir: &Path) -> PathBuf {

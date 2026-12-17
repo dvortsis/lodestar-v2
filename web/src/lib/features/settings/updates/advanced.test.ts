@@ -111,26 +111,37 @@ describe('Advanced', () => {
 		expect(screen.getByText(/update messages aren.t sent until a later release/)).toBeTruthy();
 	});
 
+	it('offers Stable and Beta only', async () => {
+		// 1.0 has no nightly signing key (owner-decisions §2.113, item 3).
+		await open();
+		const radios = screen
+			.getByTestId('updates-channel')
+			.querySelectorAll<HTMLInputElement>('input[type="radio"]');
+		expect([...radios].map((r) => r.value)).toEqual(['stable', 'beta']);
+		expect(screen.queryByTestId('updates-channel-nightly')).toBeNull();
+		expect(screen.getByTestId('updates-channel').textContent).not.toMatch(/nightly/i);
+	});
+
 	it('Cancel on the channel dialog sends nothing and keeps the channel', async () => {
 		await open();
-		await fireEvent.click(radio('nightly'));
+		await fireEvent.click(radio('beta'));
 		await until(() => expect(asked.questions).toHaveLength(1));
 		await until(() => expect(radio('stable').checked).toBe(true));
-		expect(radio('nightly').checked).toBe(false);
+		expect(radio('beta').checked).toBe(false);
 		expect(sent).toEqual([]);
 	});
 
-	it('says plainly what moving to Beta or Nightly means, then saves on confirm', async () => {
+	it('says plainly what moving to Beta means, then saves on confirm', async () => {
 		await open();
 		asked.answer = 'switch';
-		await fireEvent.click(radio('nightly'));
+		await fireEvent.click(radio('beta'));
 		await until(() => expect(sent).toHaveLength(1));
 		const q = asked.questions[0]!;
-		expect(q.title).toBe('Switch to Nightly?');
-		expect(q.body.join(' ')).toContain('for testing only');
+		expect(q.title).toBe('Switch to Beta?');
+		expect(q.body.join(' ')).toContain('tested less than Stable');
 		expect(q.body.join(' ')).toContain('restore from a snapshot');
-		expect(JSON.parse(sent[0]!)).toMatchObject({ channel: 'nightly' });
-		await until(() => expect(radio('nightly').checked).toBe(true));
+		expect(JSON.parse(sent[0]!)).toMatchObject({ channel: 'beta' });
+		await until(() => expect(radio('beta').checked).toBe(true));
 	});
 
 	it('a locked field can’t be changed', async () => {
@@ -170,7 +181,7 @@ describe('Advanced', () => {
 		asked.answer = 'switch';
 		await fireEvent.click(radio('beta'));
 		await until(() => expect(asked.questions).toHaveLength(1));
-		await fireEvent.click(radio('nightly'));
+		await fireEvent.click(radio('stable'));
 		release();
 		await until(() => expect(sent).toHaveLength(1));
 		expect(asked.questions).toHaveLength(1);
@@ -178,14 +189,14 @@ describe('Advanced', () => {
 	});
 
 	it('moving to a more stable channel doesn’t warn about snapshots', async () => {
-		fields.channel!.value = 'nightly';
+		fields.channel!.value = 'beta';
 		await open();
-		await fireEvent.click(radio('beta'));
+		await fireEvent.click(radio('stable'));
 		await until(() => expect(asked.questions).toHaveLength(1));
+		expect(asked.questions[0]!.title).toBe('Switch to Stable?');
 		const text = asked.questions[0]!.body.join(' ');
 		expect(text).toContain('never goes back to an older version');
 		expect(text).not.toContain('restore from a snapshot');
-		expect(text).toContain('Pre-releases');
 	});
 
 	it('an emptied wait is not saved as 0', async () => {

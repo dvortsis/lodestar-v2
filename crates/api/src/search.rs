@@ -17,9 +17,9 @@ use lodestar_search::natural::{NaturalError, natural};
 use lodestar_search::query::TagKey;
 use lodestar_search::recovery::{self, RECOVERY_BUDGET};
 use lodestar_search::{
-    CancelToken, Cursor, EXPLAIN_MAX, Error as SearchError, Explanation, Lease, Node, ParseError,
-    RebuildProgress, SearchSpec, Sort, Start, Unavailable, Units, WEIGHTS, collapse, parse,
-    parse_with,
+    CancelToken, Cursor, EXPLAIN_MAX, Error as SearchError, Explanation, KeyCursor, Lease, Mark,
+    Node, ParseError, RebuildProgress, SearchSpec, Sort, Start, StepId, Unavailable, Units,
+    WEIGHTS, collapse, parse, parse_with,
 };
 use lodestar_store::{Enriched, RollupBy, Store};
 use rand::RngExt;
@@ -38,7 +38,7 @@ use crate::dto::suggest::CharRange;
 use crate::error::{ApiError, ApiResult, internal};
 use crate::extract::{Json, Query, peer_ip, same_origin_json};
 use crate::insights::codes::metric;
-use crate::torrents::{Catalogue, Viewer};
+use crate::torrents::{Catalogue, PluginNames, Viewer};
 use crate::{ApiState, INTEREST_TOP, auth, swarm, torrents};
 
 /// This module's half of `/openapi.json`.
@@ -233,6 +233,38 @@ pub struct Visibility {
     pub hidden: bool,
     /// Adult torrents are included ("Show adult content", §20.9).
     pub adult: bool,
+    /// The key view (APISEC-01): set for an API key's Search API request
+    /// ([`Visibility::of`], which also turns Adult off) and for every
+    /// Torznab request (Adult as `torznab_adult` says): the view both
+    /// serve a key, whatever the query or `hidden` asks. See
+    /// [`base_query`].
+    pub public: bool,
+}
+
+impl Visibility {
+    /// A session's view: `hidden` as asked, Adult as "Show adult
+    /// content" says.
+    pub fn session(hidden: bool, adult: bool) -> Visibility {
+        Visibility {
+            hidden,
+            adult,
+            public: false,
+        }
+    }
+
+    /// `viewer`'s view. An API key ([`Viewer::Public`]) never sees
+    /// hidden or Adult torrents, whatever was asked: no output setting
+    /// covers the JSON API, so Adult fails closed.
+    pub(crate) fn of(viewer: Viewer, hidden: bool, adult: bool) -> Visibility {
+        match viewer {
+            Viewer::Admin => Visibility::session(hidden, adult),
+            Viewer::Public => Visibility {
+                hidden: false,
+                adult: false,
+                public: true,
+            },
+        }
+    }
 }
 
 /// A query as it runs against the index, with what it left out.
@@ -277,15 +309,90 @@ pub(crate) fn is_import(
     store: &lodestar_store::Store,
     row: &lodestar_store::TorrentRow,
 ) -> lodestar_store::Result<bool> {
+    Ok(stored_verified(store, row)? == lodestar_search::query::Verified::Imported)
+}
+
+/// A stored torrent's `verified:` value, read as the index reads it.
+fn stored_verified(
+    store: &lodestar_store::Store,
+    row: &lodestar_store::TorrentRow,
+) -> lodestar_store::Result<lodestar_search::query::Verified> {
     let record = if row.flags & lodestar_store::flags::IMPORTED != 0 {
         store.import_quality(row.id)?.map(|q| q.verification)
     } else {
         None
     };
-    Ok(
-        lodestar_search::stored_verified(row.flags, row.info_size, record)
-            == lodestar_search::query::Verified::Imported,
-    )
+    Ok(lodestar_search::stored_verified(
+        row.flags,
+        row.info_size,
+        record,
+    ))
+}
+
+/// Refuses a query an API key may not send (APISEC-01), with one fixed
+/// answer, so the refusal tells nothing. (`sig:` by info hash is fine:
+/// the index resolves the reference within the key's view,
+/// X-search-key-view.)
+/// - `source:` naming anything but a source whose results may be public
+///   (`key_source`, §18.7), as the index writes its id
+///   ([`lodestar_search::query::source_value`]). The index holds every
+///   finder's id, private ones included, so `source:<private id>` would
+///   list what that source found and show it's configured. An unknown id
+///   gets the same answer.
+///   `names` empty (the plugins couldn't be listed) refuses every one.
+pub(crate) fn key_query(ast: &Node, v: Visibility, names: &PluginNames) -> ApiResult<()> {
+    fn private_source(n: &Node, public: &[String]) -> bool {
+        match n {
+            Node::Source { any } => any.iter().any(|v| !public.contains(v)),
+            Node::And { of } | Node::Or { of } => of.iter().any(|n| private_source(n, public)),
+            Node::Not { of } | Node::File { of } => private_source(of, public),
+            _ => false,
+        }
+    }
+    if !v.public {
+        return Ok(());
+    }
+    if private_source(ast, &public_sources(names)) {
+        return Err(ApiError::bad_request(
+            "key_source",
+            "An API key can search source: by public sources only.",
+        )
+        .field("q"));
+    }
+    Ok(())
+}
+
+/// The sources whose results may be public (§18.7), as the index writes
+/// their ids ([`lodestar_search::query::source_value`]): what an API key
+/// may name in `source:` and count in the `source` facet. Empty when the
+/// plugins couldn't be listed.
+pub(crate) fn public_sources(names: &PluginNames) -> Vec<String> {
+    names
+        .iter()
+        .filter(|(_, n)| n.public)
+        .filter_map(|(id, _)| lodestar_search::query::source_value(id))
+        .collect()
+}
+
+/// Whether the stored row keeps a torrent from an API key (APISEC-01),
+/// whatever the index says (it may lag): private in any way
+/// ([`lodestar_store::flags::PRIVACY`], §18.7), hidden by a filter rule,
+/// Adult by its stored class, or unverified. A remote worker's find the
+/// coordinator never hashed is private in that sense
+/// (`REMOTE_UNVERIFIED` is one of the privacy bits); an import is shown.
+/// Torznab's rule, which [`base_query`] applies in the index for
+/// `public`.
+pub(crate) fn withheld_from_key(
+    store: &lodestar_store::Store,
+    row: &lodestar_store::TorrentRow,
+    e: Option<&Enriched>,
+) -> lodestar_store::Result<bool> {
+    if row.flags & lodestar_store::flags::PRIVACY != 0
+        || crate::discover::withheld(row, e, false, false)
+    {
+        return Ok(true);
+    }
+    Ok(!lodestar_search::query::Verified::SHOWN.contains(&stored_verified(store, row)?))
 }
 
 /// The query every count of the index runs (search, totals, exact
@@ -308,8 +415,18 @@ pub(crate) fn is_import(
 /// Facets (B6) strip their own clauses from `node`, then run
 /// `restrict(stripped)` for every pass, so `type` never counts Adult
 /// while it's hidden.
+///
+/// **The key view** (`v.public`, APISEC-01: an API key's Search API
+/// request and every Torznab request) is visibility clauses the query
+/// can't widen and no facet strips: never a torrent a filter hid, an
+/// unverified one, a remote worker's find the coordinator never hashed,
+/// or a private or private-source one (§18.7). Imports are shown. Adult
+/// follows `v.adult`, which [`Visibility::of`] turns off for a key. The
+/// view is exact once the index is fully populated; each served row is
+/// checked again on the stored row ([`withheld_from_key`]).
 pub fn base_query(ast: &Node, v: Visibility) -> BaseQuery {
-    let node = if v.hidden {
+    let (hidden, adult) = (v.hidden && !v.public, v.adult);
+    let node = if hidden {
         ast.clone()
     } else {
         ast.clone().without_hidden()
@@ -317,7 +434,26 @@ pub fn base_query(ast: &Node, v: Visibility) -> BaseQuery {
     .without_unverified();
     let mut visibility = Vec::new();
     let mut notices = Vec::new();
-    if !v.adult {
+    if v.public {
+        for flag in ["hidden", "private", "private_source"] {
+            visibility.push(Node::Flag {
+                name: flag.into(),
+                value: false,
+            });
+        }
+        // Imports are shown, as Torznab shows a key, but never a remote
+        // worker's find the coordinator never hashed: its own index term,
+        // which fails closed (every import left out) until the index's
+        // `verified` field is complete in the snapshot searched.
+        visibility.push(Node::Flag {
+            name: lodestar_search::REMOTE_UNVERIFIED_TERM.into(),
+            value: false,
+        });
+        visibility.push(Node::Verified {
+            any: lodestar_search::query::Verified::SHOWN.to_vec(),
+        });
+    }
+    if !adult {
         if asks_for_adult(ast, true) {
             notices.push(SearchNotice::AdultHidden);
         }
@@ -355,19 +491,25 @@ fn asks_for_adult(node: &Node, positive: bool) -> bool {
     }
 }
 
+/// `/parse` and `/search` take an API key with the `search` scope too
+/// (APISEC-01): a key reads only, and sees what Torznab shows one
+/// ([`Visibility::of`]). The index's state and the hidden count stay
+/// the session's.
 pub fn routes() -> Router<ApiState> {
-    auth::protected(
+    auth::key_or_session(
+        Router::new().route("/parse", get(parse_query)).route(
+            "/search",
+            get(search_route)
+                .post(search_post)
+                .route_layer(axum::middleware::from_fn(ast_needs_post)),
+        ),
+        crate::keys::scope::SEARCH,
+    )
+    .merge(auth::protected(
         Router::new()
-            .route("/parse", get(parse_query))
-            .route(
-                "/search",
-                get(search_route)
-                    .post(search_post)
-                    .route_layer(axum::middleware::from_fn(ast_needs_post)),
-            )
             .route("/search/state", get(index_state))
             .route("/search/hidden", post(hidden_count)),
-    )
+    ))
 }
 
 /// What to tell the user when a natural search is refused for its size.
@@ -586,7 +728,7 @@ pub(crate) fn sort_param(s: Option<&str>) -> ApiResult<Sort> {
     ),
     responses(
         (status = 200, body = SearchResponse),
-        (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (a value of the wrong type), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_sort`, `bad_tz`, `unknown_collapse`, `explain_collapse`, `explain_first_page`, `cursor_and_offset`, `window_too_deep` or `bad_cursor`. Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off)."),
+        (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (a value of the wrong type), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_sort`, `bad_tz`, `unknown_collapse`, `explain_collapse`, `explain_first_page`, `cursor_and_offset`, `window_too_deep` or `bad_cursor`; `key_explain` (an API key's `explain`) or `key_source` (an API key's `source:` naming no public source). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off)."),
         (status = 503, body = crate::dto::error::ErrorEnvelope, description = "`search_timeout` (the search ran past its 10 s budget: narrow it), `search_busy` (too many searches are running; with `Retry-After`), `search_cancelled` or `search_disabled`.", headers(("Retry-After" = u32, description = "Seconds to wait, on `search_busy`."))),
     )
 )]
@@ -677,6 +819,14 @@ async fn run_search(
     let explain = p.explain.unwrap_or(false);
     let collapse = collapse_param(p.collapse.as_deref())?;
     let mut limit = p.limit.unwrap_or(50).clamp(1, MAX_LIMIT);
+    // An API key's view also bounds scores: one fixed answer, before any
+    // other check on `explain`.
+    if explain && viewer == Some(Viewer::Public) {
+        return Err(
+            ApiError::bad_request("key_explain", "An API key can't ask for explain.")
+                .field("explain"),
+        );
+    }
     if explain && collapse {
         return Err(ApiError::bad_request(
             "explain_collapse",
@@ -710,33 +860,42 @@ async fn run_search(
         .field("offset"));
     }
     let (hot, events) = (s.hot.clone(), s.events.clone());
-    let visibility = Visibility {
-        hidden: p.hidden.unwrap_or(false),
-        adult: s.adult.shown(),
-    };
-    let base = base_query(&ast, visibility);
-    let shown = base.query();
-    let mut notices = base.notices;
-    let fingerprint = fingerprint(&shown, visibility, sort);
-    let cursor = p
-        .cursor
-        .as_deref()
-        .map(|c| open_cursor(c, &fingerprint))
-        .transpose()?;
-    // A collapsed cursor continues only a collapsed request. (An
-    // ungrouped one may continue `collapse=group` when group data wasn't
-    // ready in its lease: checked against the lease below.)
-    if cursor.is_some_and(|c| c.collapse && !collapse) {
-        return Err(cursor_kind(true));
-    }
-    let exact = p.exact.unwrap_or(false);
-    let reader = s.reader.clone();
+    // Discover's Newest (no viewer) is the session's own page.
+    let visibility = Visibility::of(
+        viewer.unwrap_or(Viewer::Admin),
+        p.hidden.unwrap_or(false),
+        s.adult.shown(),
+    );
     // Provenance only for a caller it's for: Discover Newest (no viewer)
     // neither lists the plugins nor reads the source catalogue.
     let viewer = match viewer {
         Some(v) => Some((v, torrents::plugin_names(&s).await)),
         None => None,
     };
+    if let Some((_, names)) = &viewer {
+        key_query(&ast, visibility, names)?;
+    }
+    let base = base_query(&ast, visibility);
+    let shown = base.query();
+    let mut notices = base.notices;
+    let fingerprint = fingerprint(&shown, visibility, sort);
+    let opened = p
+        .cursor
+        .as_deref()
+        .map(|c| open_cursor(c, &fingerprint, visibility.public))
+        .transpose()?;
+    // A collapsed cursor continues only a collapsed request. (An
+    // ungrouped one may continue `collapse=group` when group data wasn't
+    // ready in its lease: checked against the lease below, which is
+    // where a key's cursor says which it is.)
+    if let Some(Opened::Full(c)) = opened
+        && c.collapse
+        && !collapse
+    {
+        return Err(cursor_kind(true));
+    }
+    let exact = p.exact.unwrap_or(false);
+    let reader = s.reader.clone();
     // Axum drops this future when the client disconnects; the guard then
     // cancels the search running on the blocking pool. The gate gives it
     // a slot and its budget (SEARCH-05).
@@ -755,16 +914,35 @@ async fn run_search(
         // A first page comes from the result cache (§8) unless it's
         // explained, which bypasses it.
         let mut cached = None;
-        let (lease, start, mut served, id) = match cursor {
-            Some(c) => {
+        // The cursor in full: a key's is read from its lease.
+        let cursor = match opened {
+            Some(Opened::Full(c)) => {
                 let lease = search
                     .leases()
                     .get(&c.lease, client)
                     .map_err(search_error)?;
+                Some((lease, c))
+            }
+            Some(Opened::Key(k)) => {
+                let (lease, mark) = search
+                    .leases()
+                    .recall(&k.lease, &k.step, client)
+                    .map_err(search_error)?;
+                Some((lease.clone(), k.with(mark, lease.sort())))
+            }
+            None => None,
+        };
+        let (lease, start, mut served, id) = match &cursor {
+            Some((lease, c)) => {
                 if !lease.fits(&c.position) {
                     return Err(bad_cursor());
                 }
-                (lease, Start::After(c.position), c.served, Some(c.lease))
+                (
+                    lease.clone(),
+                    Start::After(c.position),
+                    c.served,
+                    Some(c.lease),
+                )
             }
             // The result cache keeps ungrouped first pages only.
             None if offset == 0 && !explain && !collapse => {
@@ -807,7 +985,7 @@ async fn run_search(
         // when the cursor was made, so it is always asked for and found
         // again here: only an ungrouped cursor sent with collapse=group
         // can differ. (Either way, the message names the cursor's kind.)
-        if let Some(c) = cursor.filter(|c| c.collapse != collapsed) {
+        if let Some((_, c)) = cursor.as_ref().filter(|(_, c)| c.collapse != collapsed) {
             return Err(cursor_kind(c.collapse));
         }
         // A collapsed search counts torrents and groups together, under
@@ -867,24 +1045,64 @@ async fn run_search(
         if let Some(ev) = &events {
             ev.searched(started.elapsed(), Some(total.value));
         }
-        // The first screenful is what people look at: scrape it soon.
-        if let (Some(ev), 0) = (&events, served) {
+        // The first screenful is what people look at: scrape it soon. A
+        // key's search isn't interest, as Torznab's isn't.
+        if let (Some(ev), 0, false) = (&events, served, visibility.public) {
             for h in page.hits.iter().take(INTEREST_TOP) {
                 ev.interest(h.id as i64);
             }
         }
         // A lease is kept only when there's a next page to read from it.
-        let next_cursor = page.next.map(|position| {
-            let lease_id = id.unwrap_or_else(|| search.leases().insert(lease.clone(), client));
-            seal_cursor(&Cursor {
-                lease: lease_id,
-                fingerprint,
-                sort: lease.sort(),
-                served: served + page.hits.len() as u64,
-                position,
-                collapse: collapsed,
+        // A key's cursor holds only what its view allows: where the page
+        // starts stays in the lease, under a step its cursor names.
+        let next_cursor = page
+            .next
+            .map(|position| {
+                let mark = Mark {
+                    served: served + page.hits.len() as u64,
+                    position,
+                    collapse: collapsed,
+                };
+                if visibility.public {
+                    // A lease evicted since this page was read (its
+                    // client's cap) fails the page with `cursor_expired`,
+                    // where a session's would get a cursor that expires
+                    // on use: rare, and the key starts again either way.
+                    let leases = search.leases();
+                    let fresh = StepId(rand::rng().random());
+                    let (lease_id, step) = match id {
+                        Some(lease_id) => {
+                            (lease_id, leases.remember(&lease_id, client, mark, fresh)?)
+                        }
+                        None => (
+                            leases.insert_remembering(lease.clone(), client, mark, fresh),
+                            fresh,
+                        ),
+                    };
+                    return Ok(seal(
+                        &KeyCursor {
+                            lease: lease_id,
+                            fingerprint,
+                            step,
+                        }
+                        .to_bytes(),
+                    ));
+                }
+                let lease_id = id.unwrap_or_else(|| search.leases().insert(lease.clone(), client));
+                Ok(seal(
+                    &Cursor {
+                        lease: lease_id,
+                        fingerprint,
+                        sort: lease.sort(),
+                        served: mark.served,
+                        position,
+                        collapse: collapsed,
+                    }
+                    .to_bytes(),
+                ))
             })
-        });
+            .transpose()
+            .map_err(search_error)?;
         // Each hit's matched files (§8), for the whole page at once from
         // the lease's index, within the search's budget (SEARCH-05), before
         // the store is locked.
@@ -912,6 +1130,11 @@ async fn run_search(
                 if !visibility.adult && enrichment.as_ref().is_some_and(is_adult) {
                     continue;
                 }
+                if visibility.public
+                    && withheld_from_key(&store, &row, enrichment.as_ref()).map_err(internal)?
+                {
+                    continue;
+                }
                 // Positions in the torrent's file list.
                 let matched_files = ast
                     .has_file_clause()
@@ -920,6 +1143,11 @@ async fn run_search(
                 let mut hit = torrents::hit(&row, h.score, matched_files, swarm);
                 hit.others = others.get(i).copied();
                 enrich(&mut hit, enrichment);
+                // An API key's view also bounds ids and scores.
+                if visibility.public {
+                    hit.id = None;
+                    hit.score = None;
+                }
                 if let Some((viewer, catalogue)) = &provenance {
                     // `torrents` holds verified metadata, imports and
                     // remote workers' unverified finds, read as the index
@@ -1051,10 +1279,7 @@ pub(crate) async fn hidden_count(
     };
     let ast = request_ast(p.ast, p.q)?;
     let tz = tz_param(p.tz)?;
-    let visibility = Visibility {
-        hidden: p.hidden.unwrap_or(false),
-        adult: s.adult.shown(),
-    };
+    let visibility = Visibility::session(p.hidden.unwrap_or(false), s.adult.shown());
     let cancel = CancelToken::new();
     let _guard = cancel.cancel_on_drop();
     tokio::task::spawn_blocking(move || {
@@ -1488,7 +1713,7 @@ pub(crate) fn tz_param(tz: Option<i32>) -> ApiResult<i32> {
 /// What a search may see besides its query, for the result cache's key:
 /// requests that may see different torrents never share an entry.
 pub(crate) fn scope_of(v: Visibility) -> String {
-    format!("hidden={},adult={}", v.hidden, v.adult)
+    format!("hidden={},adult={},public={}", v.hidden, v.adult, v.public)
 }
 
 /// The `explain` block for the hits served, in their order.
@@ -1497,7 +1722,7 @@ fn explanation(e: &Explanation, served: &[SearchHit]) -> SearchExplain {
         e.hits.iter().map(|h| (h.id, h)).collect();
     let hits = served
         .iter()
-        .filter_map(|h| by_id.get(&(h.id as u64)))
+        .filter_map(|h| by_id.get(&(h.id? as u64)))
         .map(|x| ExplainHit {
             id: x.id as i64,
             phase1: x.parts.map(|p| f64::from(p.phase1)),
@@ -1759,16 +1984,26 @@ fn cursor_mac(body: &[u8]) -> Hmac<Sha256> {
 
 /// `epoch ‖ cursor ‖ tag`, in lowercase hex: URL-safe, at most 162
 /// characters.
-fn seal_cursor(c: &Cursor) -> String {
+fn seal(cursor: &[u8]) -> String {
     let mut body = cursor_keys().epoch.to_vec();
-    body.extend(c.to_bytes());
+    body.extend_from_slice(cursor);
     let tag = cursor_mac(&body).finalize().into_bytes();
     body.extend_from_slice(&tag[..TAG]);
     body.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Checks a cursor's form, epoch, tag and search, in that order.
-pub(crate) fn open_cursor(text: &str, fingerprint: &[u8; 8]) -> ApiResult<Cursor> {
+/// An opened cursor: a session's in full, or a key's, whose position
+/// its lease keeps.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Opened {
+    Full(Cursor),
+    Key(KeyCursor),
+}
+
+/// Checks a cursor's form, epoch, tag, its kind for the view (`public`:
+/// an API key's, which reads only a [`KeyCursor`]; anyone else's only a
+/// full [`Cursor`]) and its search, in that order.
+pub(crate) fn open_cursor(text: &str, fingerprint: &[u8; 8], public: bool) -> ApiResult<Opened> {
     if text.len() > MAX_CURSOR || !text.len().is_multiple_of(2) {
         return Err(bad_cursor());
     }
@@ -1776,7 +2011,7 @@ pub(crate) fn open_cursor(text: &str, fingerprint: &[u8; 8]) -> ApiResult<Cursor
         .step_by(2)
         .map(|i| {
             let pair = text.get(i..i + 2)?;
-            // Lowercase only, as `seal_cursor` writes it.
+            // Lowercase only, as `seal` writes it.
             if !pair
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -1796,8 +2031,15 @@ pub(crate) fn open_cursor(text: &str, fingerprint: &[u8; 8]) -> ApiResult<Cursor
     cursor_mac(body)
         .verify_truncated_left(tag)
         .map_err(|_| bad_cursor())?;
-    let cursor = Cursor::from_bytes(&body[4..]).ok_or_else(bad_cursor)?;
-    if cursor.fingerprint != *fingerprint {
+    let body = &body[4..];
+    let (cursor, made_for) = if public {
+        let k = KeyCursor::from_bytes(body).ok_or_else(bad_cursor)?;
+        (Opened::Key(k), k.fingerprint)
+    } else {
+        let c = Cursor::from_bytes(body).ok_or_else(bad_cursor)?;
+        (Opened::Full(c), c.fingerprint)
+    };
+    if made_for != *fingerprint {
         return Err(ApiError::bad_request(
             "bad_cursor",
             "That cursor belongs to another search: send the same q, sort and hidden with it. \
@@ -1913,6 +2155,48 @@ fn stop_fields(lease: &Lease) -> (bool, Option<u64>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each view opens only its own form of cursor, even under a valid
+    /// seal and the right fingerprint: a key only a [`KeyCursor`], anyone
+    /// else only a full [`Cursor`].
+    #[test]
+    fn each_view_opens_only_its_own_form_of_cursor() {
+        let fingerprint = [4; 8];
+        let full = Cursor {
+            lease: lodestar_search::LeaseId([1; 16]),
+            fingerprint,
+            sort: Sort::Relevance,
+            served: 1,
+            position: lodestar_search::Position::Window {
+                start: None,
+                last: None,
+            },
+            collapse: false,
+        };
+        let key = KeyCursor {
+            lease: lodestar_search::LeaseId([1; 16]),
+            fingerprint,
+            step: StepId([2; 16]),
+        };
+        let (full, key) = (seal(&full.to_bytes()), seal(&key.to_bytes()));
+        assert!(matches!(
+            open_cursor(&full, &fingerprint, false),
+            Ok(Opened::Full(_))
+        ));
+        assert!(matches!(
+            open_cursor(&key, &fingerprint, true),
+            Ok(Opened::Key(_))
+        ));
+        for (text, public) in [(&full, true), (&key, false)] {
+            let e = open_cursor(text, &fingerprint, public).unwrap_err();
+            assert_eq!(e.code(), "bad_cursor", "public: {public}");
+        }
+        // And another search's is refused in either form.
+        for (text, public) in [(&full, false), (&key, true)] {
+            let e = open_cursor(text, &[5; 8], public).unwrap_err();
+            assert_eq!(e.code(), "bad_cursor", "public: {public}");
+        }
+    }
 
     /// The slot is the blocking search's: a request that goes away
     /// cancels it, but the slot frees only once the search returns.
@@ -2119,6 +2403,7 @@ mod tests {
     const HIDDEN: Visibility = Visibility {
         hidden: true,
         adult: false,
+        public: false,
     };
 
     fn recovery(totals: &[Option<usize>]) -> SearchRecovery {
@@ -2198,10 +2483,7 @@ mod tests {
     /// their own counts, so alternating between them counts once each.
     #[test]
     fn recovery_keys_hold_limit_and_the_zone_for_time() {
-        let v = Visibility {
-            hidden: false,
-            adult: false,
-        };
+        let v = Visibility::session(false, false);
         let plain = parse("dune").unwrap();
         let timed = parse("dune time:20:00..23:00").unwrap();
         let key = |n: &Node, limit, tz| recovery_key(n, v, Sort::Relevance, limit, tz);
@@ -2297,13 +2579,7 @@ mod tests {
                 of: vec![ast.clone(), verified(), not(tag(TagKey::Type, ADULT))],
             }
         );
-        let shown = base_query(
-            &ast,
-            Visibility {
-                hidden: true,
-                adult: true,
-            },
-        );
+        let shown = base_query(&ast, Visibility::session(true, true));
         assert!(shown.visibility.is_empty());
         assert_eq!(shown.query(), users);
         assert_eq!(
@@ -2324,10 +2600,7 @@ mod tests {
     /// the same node.
     #[test]
     fn the_query_is_what_facets_hold_a_lease_to() {
-        for v in [false, true].map(|adult| Visibility {
-            hidden: false,
-            adult,
-        }) {
+        for v in [false, true].map(|adult| Visibility::session(false, adult)) {
             for ast in [
                 Node::All,
                 word("dark"),
@@ -2359,10 +2632,7 @@ mod tests {
     fn the_hidden_count_is_left_out_past_its_budget_and_with_nothing_to_offer() {
         let index = Arc::new(lodestar_search::SearchIndex::in_memory().unwrap());
         let q = lodestar_search::parse("movie").unwrap();
-        let v = Visibility {
-            hidden: false,
-            adult: false,
-        };
+        let v = Visibility::session(false, false);
         let cancel = CancelToken::new();
         let run = |ast: &Node, v, budget| {
             count_hidden(index.clone(), ast, v, (0, 0), budget, &cancel).unwrap()

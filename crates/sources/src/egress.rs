@@ -46,6 +46,7 @@ use lodestar_integrations::net::{
     Socks5Route, SocksAuth, SystemResolver, TcpRouteError,
 };
 use lodestar_network_policy::host_model::{HostModel, IpInterface};
+use lodestar_network_policy::iface::{self, Down, Interface, Link};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
@@ -124,19 +125,21 @@ pub fn usable_proxy(ip: IpAddr) -> bool {
     !ip.is_unspecified() && !ip.is_multicast() && ip != IpAddr::V4(std::net::Ipv4Addr::BROADCAST)
 }
 
-/// Who resolves names when the user didn't say (runner, #394 review,
-/// replacing the #380 ruling): the proxy (`socks5h`, so no lookup leaves
-/// outside the tunnel) for a plugin pinned to its manifest's hosts, where
-/// a name can't steer a request anywhere else, whatever the proxy's
-/// address. Lodestar (`socks5`, through its address checks) for a plugin
-/// whose endpoints the user enters, where a public name that the proxy
-/// resolves to its own network would otherwise reach that network.
-pub fn default_dns(endpoints: &Endpoints) -> SocksDns {
-    if endpoints.pinned {
-        SocksDns::Proxy
-    } else {
-        SocksDns::Local
+/// Who resolves names when the user didn't say: Lodestar resolves each
+/// name (`socks5`) for every plugin. The lookup leaves outside the
+/// tunnel; choose `proxy` to keep it inside.
+pub fn default_dns(_endpoints: &Endpoints) -> SocksDns {
+    SocksDns::Local
+}
+
+/// Who resolves names on a SOCKS5 route for `endpoints`, given the user's
+/// choice (`None`: [`default_dns`]). A plugin with a plain `http` origin
+/// always resolves through the guard, whatever was chosen.
+pub fn route_dns(chosen: Option<SocksDns>, endpoints: &Endpoints) -> SocksDns {
+    if endpoints.has_plain_http() {
+        return SocksDns::Local;
     }
+    chosen.unwrap_or_else(|| default_dns(endpoints))
 }
 
 /// The per-source credential store's interface for egress (SRC-4 builds
@@ -299,6 +302,14 @@ impl Endpoints {
     /// The hosts are the manifest's own, not ones the user entered.
     pub fn pinned(&self) -> bool {
         self.pinned
+    }
+
+    /// Whether a plain `http` origin is reachable: one is listed, or any
+    /// host is (no list).
+    pub fn has_plain_http(&self) -> bool {
+        self.origins
+            .as_ref()
+            .is_none_or(|o| o.iter().any(|o| o.scheme == "http"))
     }
 
     /// Checks a request's URL before anything is resolved or connected:
@@ -498,6 +509,8 @@ pub struct EgressFactory {
     roots: Roots,
     /// Where a bind address's probe reads Windows' IP interface table.
     host_model: HostModelRead,
+    /// How an interface's probe reads its link.
+    link_check: LinkCheck,
 }
 
 impl fmt::Debug for EgressFactory {
@@ -524,6 +537,7 @@ impl EgressFactory {
             timeout: DEFAULT_TIMEOUT,
             roots: Roots::Platform,
             host_model: read_host_model,
+            link_check: iface::check,
         }
     }
 
@@ -542,6 +556,13 @@ impl EgressFactory {
         self
     }
 
+    /// How an interface's probe reads its link: tests give a fixed one.
+    #[cfg(all(test, target_os = "linux"))]
+    fn with_link_check(mut self, check: LinkCheck) -> EgressFactory {
+        self.link_check = check;
+        self
+    }
+
     /// The per-request timeout, clamped to [`MIN_TIMEOUT`]..=[`MAX_TIMEOUT`].
     pub fn with_timeout(mut self, timeout: Duration) -> EgressFactory {
         self.timeout = timeout.clamp(MIN_TIMEOUT, MAX_TIMEOUT);
@@ -552,6 +573,17 @@ impl EgressFactory {
     /// gives a client whose kill switch is down for good, so the reason is
     /// visible in its status and every request is refused.
     pub async fn build(&self, plugin: &str, egress: &Egress, endpoints: Endpoints) -> PluginEgress {
+        let routed;
+        let egress = match egress {
+            Egress::Socks5 { proxy, dns } => {
+                routed = Egress::Socks5 {
+                    proxy: *proxy,
+                    dns: route_dns(Some(*dns), &endpoints),
+                };
+                &routed
+            }
+            other => other,
+        };
         if !matches!(egress, Egress::Direct) {
             // A routed client's roots are read from the OS store once, on a
             // blocking thread rather than this one.
@@ -563,7 +595,10 @@ impl EgressFactory {
                 ip: *ip,
                 host_model: self.host_model,
             },
-            Egress::Interface(name) => Probe::Interface(name.clone()),
+            Egress::Interface(name) => Probe::Interface {
+                name: name.clone(),
+                link_check: self.link_check,
+            },
             Egress::Socks5 { proxy, .. } => Probe::Socks(*proxy),
         };
         let policy = endpoints.policy;
@@ -616,7 +651,7 @@ impl EgressFactory {
         };
         let egress = Egress::Socks5 {
             proxy: SocketAddr::new(ip, spec.port),
-            dns: spec.dns.unwrap_or_else(|| default_dns(&endpoints)),
+            dns: route_dns(spec.dns, &endpoints),
         };
         (self.build(plugin, &egress, endpoints).await, Some(egress))
     }
@@ -737,7 +772,11 @@ enum Probe {
         ip: IpAddr,
         host_model: HostModelRead,
     },
-    Interface(String),
+    /// An interface, and how its probe reads the link.
+    Interface {
+        name: String,
+        link_check: LinkCheck,
+    },
     Socks(SocketAddr),
 }
 
@@ -759,7 +798,7 @@ impl RouteProbe for Probe {
                     let _ = host_model;
                     Ok(())
                 }
-                Probe::Interface(name) => interface_up(name),
+                Probe::Interface { name, link_check } => interface_up(name, *link_check),
                 Probe::Socks(proxy) => {
                     match tokio::time::timeout(PROBE_TIMEOUT, tokio::net::TcpStream::connect(proxy))
                         .await
@@ -776,46 +815,37 @@ impl RouteProbe for Probe {
         match self {
             Probe::Direct => None,
             Probe::Socks(_) => Some(SOCKS_PROBE_TTL),
-            Probe::Bind { .. } | Probe::Interface(_) => Some(Duration::ZERO),
+            Probe::Bind { .. } | Probe::Interface { .. } => Some(Duration::ZERO),
         }
     }
 }
 
-/// Whether the interface exists and its link is usable: administratively
-/// up (`IFF_UP` in `/sys/class/net/<name>/flags`), an operational state
-/// that isn't down (`operstate`; tunnels report `unknown`), and a carrier
-/// where the kernel reports one. A WireGuard tunnel with no live peer still
-/// reads up: the kernel can't tell. The name is checked first, so it's one
-/// path segment.
+/// Reads an interface's link at call time: [`iface::check`] (tests give a fixed
+/// link).
+type LinkCheck = fn(&Interface) -> Result<Link, Down>;
+
+/// Whether the interface is usable, by the crawl interface's own check
+/// ([`iface::check`]): it exists, its link is up (`IFF_UP`, an
+/// operational state that isn't down, a carrier where the kernel reports
+/// one), and it has a usable address. An interface with no usable
+/// address reads down, as the crawl's interface does. A WireGuard tunnel
+/// with no live peer still reads up: the kernel can't tell. The name is
+/// checked first, so it's one path segment.
 #[cfg(target_os = "linux")]
-fn interface_up(name: &str) -> Result<(), DownReason> {
+fn interface_up(name: &str, link_check: LinkCheck) -> Result<(), DownReason> {
     net::check_interface_name(name).map_err(|_| DownReason::InvalidInterface)?;
-    let flags = std::fs::read_to_string(format!("/sys/class/net/{name}/flags"))
-        .map_err(|_| DownReason::InterfaceMissing)?;
-    let flags = u32::from_str_radix(flags.trim().trim_start_matches("0x"), 16)
-        .map_err(|_| DownReason::InterfaceMissing)?;
-    const IFF_UP: u32 = 0x1;
-    if flags & IFF_UP == 0 {
-        return Err(DownReason::InterfaceDown);
-    }
-    let read = |file: &str| std::fs::read_to_string(format!("/sys/class/net/{name}/{file}"));
-    let oper = read("operstate").map_err(|_| DownReason::InterfaceMissing)?;
-    if matches!(
-        oper.trim(),
-        "down" | "lowerlayerdown" | "notpresent" | "dormant"
-    ) {
-        return Err(DownReason::InterfaceDown);
-    }
-    // `carrier` can't be read while the interface is down; it's 0 when the
-    // link has no carrier.
-    if read("carrier").is_ok_and(|c| c.trim() == "0") {
-        return Err(DownReason::InterfaceDown);
-    }
-    Ok(())
+    let iface = Interface::parse(name).map_err(|_| DownReason::InvalidInterface)?;
+    link_check(&iface).map(drop).map_err(|why| match why {
+        Down::Missing => DownReason::InterfaceMissing,
+        Down::Unsupported => DownReason::Unsupported,
+        Down::Down | Down::NoAddress | Down::BindFailed | Down::HostModel(_) => {
+            DownReason::InterfaceDown
+        }
+    })
 }
 
 #[cfg(not(target_os = "linux"))]
-fn interface_up(_: &str) -> Result<(), DownReason> {
+fn interface_up(_: &str, _: LinkCheck) -> Result<(), DownReason> {
     Err(DownReason::Unsupported)
 }
 

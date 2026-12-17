@@ -62,6 +62,52 @@ pub struct Report {
     /// Each peer request that ended after the warmup, its slot residence
     /// in ms (the dht's `testing` seam). Not in the report text.
     pub lookup_ms: Vec<u64>,
+    /// X-latency-searchable: each stored key's first discovery and its
+    /// wait to storage, in virtual unix seconds (the writer stands in for
+    /// the index here). Not in the report text.
+    pub latency: Vec<(i64, i64)>,
+    /// The pool's admission backlog regime, sampled each virtual second:
+    /// its transitions as (virtual unix seconds, in backlog), backdated
+    /// as the pool's own timeline is. Not in the report text.
+    pub backlog: Vec<(i64, bool)>,
+    /// When each of [`Report::backlog`]'s transitions was noticed (virtual
+    /// unix seconds): a backlog's start is dated back, so the gate, which
+    /// classifies a key when it counts it, sees only those noticed by
+    /// then.
+    pub backlog_noticed: Vec<i64>,
+}
+
+/// Waits to storage split by whether each key met a backlog.
+#[derive(Debug, Default)]
+pub struct Regimes {
+    pub backlog: Vec<i64>,
+    pub clear: Vec<i64>,
+}
+
+impl Report {
+    /// The stored keys' waits by regime, the way the gate splits them: by
+    /// the transitions noticed when each key was stored.
+    pub fn regimes(&self) -> Regimes {
+        let mut r = Regimes::default();
+        for &(found, waited) in &self.latency {
+            let stored = found + waited;
+            let known = self.backlog_noticed.partition_point(|&at| at <= stored);
+            if lodestar_sources::pool::backlog::met_backlog(&self.backlog[..known], found, stored) {
+                r.backlog.push(waited);
+            } else {
+                r.clear.push(waited);
+            }
+        }
+        r
+    }
+}
+
+/// The nearest-rank `q` quantile (0 < q ≤ 1), or `None` with no samples.
+pub fn quantile(waits: &[i64], q: f64) -> Option<i64> {
+    let mut v = waits.to_vec();
+    v.sort_unstable();
+    let rank = ((v.len() as f64) * q).ceil() as usize;
+    v.get(rank.max(1) - 1).copied()
 }
 
 /// One minute of the sampler, from [`Minute`].
@@ -310,10 +356,21 @@ async fn glue(
     dropped
 }
 
-/// The writer: counts what reaches storage.
-async fn writer(mut out: mpsc::Receiver<FetchedKey>, log: Arc<Mutex<Log>>, stored: Arc<AtomicU64>) {
+/// The writer: counts what reaches storage, and when.
+async fn writer(
+    mut out: mpsc::Receiver<FetchedKey>,
+    log: Arc<Mutex<Log>>,
+    stored: Arc<AtomicU64>,
+    latency: Arc<Mutex<Vec<(i64, i64)>>>,
+    start: Instant,
+) {
     while let Some(f) = out.recv().await {
         stored.fetch_add(1, Ordering::Relaxed);
+        let now = T0 + Instant::now().duration_since(start).as_secs() as i64;
+        latency
+            .lock()
+            .expect("latency lock")
+            .push((f.discovered_at, now - f.discovered_at));
         log.lock()
             .expect("log lock")
             .event(format_args!("stored {}", hex(&f.key)));
@@ -335,7 +392,17 @@ pub struct Leg {
     pub funnel: Arc<FunnelCounts>,
     pub fetcher: Arc<SimFetcher>,
     pub stored: Arc<AtomicU64>,
+    /// See [`Report::latency`].
+    pub latency: Arc<Mutex<Vec<(i64, i64)>>>,
+    /// See [`Report::backlog`] and [`Report::backlog_noticed`].
+    pub backlog: Mutex<Backlog>,
+    /// The leg's start, which virtual unix time counts from ([`T0`]).
+    pub start: Instant,
 }
+
+/// A leg's backlog transitions and when each was noticed
+/// ([`Report::backlog`], [`Report::backlog_noticed`]).
+pub type Backlog = (Vec<(i64, bool)>, Vec<i64>);
 
 /// What a stopped leg leaves.
 pub struct Stopped {
@@ -408,7 +475,14 @@ impl Leg {
             stop_rx,
         ));
         let stored = Arc::new(AtomicU64::new(0));
-        let writer_task = tokio::spawn(writer(out_rx, log.clone(), stored.clone()));
+        let latency = Arc::new(Mutex::new(Vec::new()));
+        let writer_task = tokio::spawn(writer(
+            out_rx,
+            log.clone(),
+            stored.clone(),
+            latency.clone(),
+            start,
+        ));
         Leg {
             handle: node.handle(),
             node,
@@ -422,6 +496,9 @@ impl Leg {
             funnel,
             fetcher,
             stored,
+            latency,
+            backlog: Mutex::new((Vec::new(), Vec::new())),
+            start,
         }
     }
 
@@ -463,6 +540,7 @@ impl Leg {
             minute.pool_active.add(p.active.load(Ordering::Relaxed));
             minute.sample_frontier.add(d.sample_frontier);
             minute.sample_cooling.add(d.sample_cooling);
+            self.sample_backlog(p);
             if sec % 60 == 0 {
                 minute.samples_sent = d.samples_sent - last_samples;
                 last_samples = d.samples_sent;
@@ -487,6 +565,22 @@ impl Leg {
             }
         }
         out
+    }
+
+    /// Notes a change of the pool's backlog regime, dated as the pool dates
+    /// it: a backlog from when its oldest waiter was queued.
+    fn sample_backlog(&self, p: &PoolStats) {
+        let now = T0 + Instant::now().duration_since(self.start).as_secs() as i64;
+        let in_backlog = p.admission_backlog.load(Ordering::Relaxed) == 1;
+        let mut b = self.backlog.lock().expect("backlog lock");
+        let (b, noticed) = &mut *b;
+        if b.last().map_or(in_backlog, |&(_, s)| s != in_backlog) {
+            let oldest = p.admission_oldest_wait_secs.load(Ordering::Relaxed) as i64;
+            let at = if in_backlog { now - oldest } else { now };
+            let at = b.last().map_or(at, |&(last, _)| at.max(last));
+            b.push((at, in_backlog));
+            noticed.push(now);
+        }
     }
 
     /// Pool counters at the measurement boundary.
@@ -535,9 +629,9 @@ impl Leg {
 
 pub async fn run(s: &Scenario) -> Report {
     // The node runs on this thread's runtime, so the guard covers it.
-    let _lifted = s
-        .lift_lookup_limits
-        .then(lodestar_dht::node::testing::LiftLookupLimits::set);
+    let _capacity = s
+        .sampler_capacity
+        .map(lodestar_dht::node::testing::SamplerCapacity::set);
     let start = Instant::now();
     let mut seeds = Rng::new(s.seed);
     let (net_seed, node_seed, fetch_seed) = (seeds.next_u64(), seeds.next_u64(), seeds.next_u64());
@@ -597,12 +691,18 @@ pub async fn run(s: &Scenario) -> Report {
         write_ledger(&mut text, &ledger(&minutes));
     }
     write_totals(&mut text, &dht_final, leg.pool.stats(), &leg.funnel);
+    let latency = std::mem::take(&mut *leg.latency.lock().expect("latency lock"));
+    let (backlog, backlog_noticed) =
+        std::mem::take(&mut *leg.backlog.lock().expect("backlog lock"));
     let end = leg.stop().await;
     conservation(&dht_final, end.fetched, end.funnel_fetched, end.stored);
     write_net(&mut text, &end.net.stats, end.dropped, end.queued.len());
     Report {
         asks: end.net.asks,
         lookup_ms,
+        latency,
+        backlog,
+        backlog_noticed,
         ..finish(
             text,
             &log,
@@ -651,6 +751,9 @@ pub fn finish(
             .collect(),
         asks: Vec::new(),
         lookup_ms: Vec::new(),
+        latency: Vec::new(),
+        backlog: Vec::new(),
+        backlog_noticed: Vec::new(),
     }
 }
 
@@ -847,8 +950,15 @@ fn header(s: &Scenario, live: usize, held: usize, distinct: usize) -> String {
     if n.samplers_hold {
         let _ = writeln!(t, "net: samplers_hold=true");
     }
-    if n.stale_permille > 0 {
-        let _ = writeln!(t, "net: stale={}‰", n.stale_permille);
+    if n.stale_permille > 0 || n.near_known_permille < 1_000 || n.nodes_with_values {
+        let _ = writeln!(
+            t,
+            "net: stale={}‰ stale_known={}‰ near_known={}‰ nodes_with_values={}",
+            n.stale_permille, n.stale_known_permille, n.near_known_permille, n.nodes_with_values
+        );
+    }
+    if let Some(c) = s.sampler_capacity {
+        let _ = writeln!(t, "node: sampler_capacity={c}");
     }
     if n.shared_ip_permille > 0 || n.bep42_permille > 0 {
         let _ = writeln!(

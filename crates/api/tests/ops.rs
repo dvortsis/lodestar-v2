@@ -138,6 +138,7 @@ fn dht_source() -> Source {
             enforced: false,
             max: 4,
         },
+        config: None,
         config_schema: json!({
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "type": "object",
@@ -172,7 +173,12 @@ fn dht_source() -> Source {
         health: SourceHealth {
             harvested_24h: 1200,
             last_error: None,
+            last_failure: None,
+            last_parse: None,
+            last_poll: None,
             last_run: Some(1_700_000_000),
+            last_status: None,
+            pacing: Default::default(),
             running: true,
             stored_24h: 31,
             unverified: 0,
@@ -213,7 +219,12 @@ fn restricted_source() -> Source {
         health: SourceHealth {
             harvested_24h: 0,
             last_error: None,
+            last_failure: None,
+            last_parse: None,
+            last_poll: None,
             last_run: None,
+            last_status: None,
+            pacing: Default::default(),
             running: false,
             stored_24h: 0,
             unverified: 412,
@@ -300,6 +311,9 @@ impl OpsApi for FakeOps {
         confirmed: bool,
     ) -> BoxFuture<'_, Result<Source, OpsError>> {
         Box::pin(async move {
+            if patch.config.is_some() {
+                self.calls.lock().unwrap().push(format!("config {id}"));
+            }
             let mut sources = self.sources.lock().unwrap();
             let s = sources
                 .iter_mut()
@@ -852,7 +866,9 @@ async fn sources() {
             "PATCH",
             "/api/v1/sources/1/credentials",
             c,
-            Some(r#"{"credentials":{"api_key":"hunter2-value","old":null}}"#),
+            Some(
+                r#"{"credentials":{"api_key":"hunter2-value","old":null},"password":"correct horse battery"}"#,
+            ),
         ),
     )
     .await;
@@ -904,6 +920,369 @@ async fn sources() {
         req("PATCH", "/api/v1/sources/0", c, Some(r#"{"weight":7}"#)),
     )
     .await;
+}
+
+/// One request that stores one credential and removes another: it asks
+/// for the password, a wrong one changes nothing, and the right one
+/// stores and removes together.
+#[tokio::test]
+async fn a_mixed_credential_save() {
+    let f = fixture();
+    let cookie = session(&f).await;
+    let c = Some(cookie.as_str());
+    let pw = "correct horse battery";
+    let path = "/api/v1/sources/1/credentials";
+    let store = format!(r#"{{"credentials":{{"api_key":"v"}},"password":"{pw}"}}"#);
+    let (status, body) = send(&f, req("PATCH", path, c, Some(&store))).await;
+    assert_eq!(status, 200, "{body}");
+    let mixed = r#""credentials":{"other":"v","api_key":null}"#;
+    for (password, want) in [("", 428), (r#","password":"wrong""#, 401)] {
+        let (status, body) = send(
+            &f,
+            req("PATCH", path, c, Some(&format!("{{{mixed}{password}}}"))),
+        )
+        .await;
+        assert_eq!(status, want, "{body}");
+        assert_eq!(
+            f.ops.sources.lock().unwrap()[1].credentials,
+            ["api_key"],
+            "a refused mixed save changed something"
+        );
+    }
+    let (status, body) = send(
+        &f,
+        req(
+            "PATCH",
+            path,
+            c,
+            Some(&format!(r#"{{{mixed},"password":"{pw}"}}"#)),
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let s: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(s["credentials"], json!(["other"]));
+    assert_eq!(f.ops.sources.lock().unwrap()[1].credentials, ["other"]);
+}
+
+/// `"enabled": true` on `PATCH /sources/{id}/credentials` stores and
+/// turns the source on under one password check. Each such request takes
+/// one try from the password's rate limit (a burst of 5): after one
+/// wrong try, the four tries left all go through, which two checks per
+/// request couldn't. Without the password, or with a wrong one, nothing
+/// is stored or turned on. A refusal to turn on after the store says
+/// the values stayed stored.
+#[tokio::test]
+async fn store_and_enable_take_one_check() {
+    let f = fixture();
+    let cookie = session(&f).await;
+    let c = Some(cookie.as_str());
+    {
+        let mut sources = f.ops.sources.lock().unwrap();
+        let s = &mut sources[1];
+        s.consent = ConsentClass::Account;
+        s.consent_required = false;
+        s.password_required = true;
+        s.enabled = false;
+        s.state = SourceState::Disabled;
+    }
+    let pw = "correct horse battery";
+    let path = "/api/v1/sources/1/credentials";
+    let parse = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let untouched = |f: &Fixture, what: &str| {
+        let s = &f.ops.sources.lock().unwrap()[1];
+        assert!(
+            s.credentials.is_empty() && !s.enabled,
+            "{what}: written without the password"
+        );
+    };
+    let store = r#""credentials":{"api_key":"v"},"enabled":true"#;
+    let (status, body) = send(&f, req("PATCH", path, c, Some(&format!("{{{store}}}")))).await;
+    assert_eq!(status, 428, "{body}");
+    assert_eq!(parse(&body)["error"]["reason"], Value::Null);
+    untouched(&f, "no password");
+    let (status, body) = send(
+        &f,
+        req(
+            "PATCH",
+            path,
+            c,
+            Some(&format!(r#"{{{store},"password":"wrong"}}"#)),
+        ),
+    )
+    .await;
+    assert_eq!(status, 401, "{body}");
+    assert_eq!(parse(&body)["error"]["reason"], Value::Null);
+    untouched(&f, "a wrong password");
+    // Turning on alone asks for it too.
+    let (status, body) = send(
+        &f,
+        req(
+            "PATCH",
+            path,
+            c,
+            Some(r#"{"credentials":{},"enabled":true}"#),
+        ),
+    )
+    .await;
+    assert_eq!(status, 428, "{body}");
+    untouched(&f, "an enable alone");
+
+    // Four tries left: each store-and-enable spends one.
+    for round in 0..4 {
+        let (status, body) = send(
+            &f,
+            req(
+                "PATCH",
+                path,
+                c,
+                Some(&format!(r#"{{{store},"password":"{pw}"}}"#)),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "round {round}: {body}");
+        let s = parse(&body);
+        assert_eq!(
+            (s["enabled"].clone(), s["credentials"].clone()),
+            (json!(true), json!(["api_key"])),
+            "round {round}"
+        );
+        // Off again needs no password.
+        let (status, body) = send(
+            &f,
+            req(
+                "PATCH",
+                "/api/v1/sources/1",
+                c,
+                Some(r#"{"enabled":false}"#),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+    }
+}
+
+/// A refusal to turn the source on that comes after the store carries
+/// `"reason": "credentials_saved"`, and the values stay stored.
+#[tokio::test]
+async fn a_refused_enable_after_the_store_says_so() {
+    let f = fixture();
+    let cookie = session(&f).await;
+    let c = Some(cookie.as_str());
+    {
+        let mut sources = f.ops.sources.lock().unwrap();
+        let s = &mut sources[1];
+        s.consent = ConsentClass::Account;
+        s.consent_required = true;
+        s.enabled = false;
+    }
+    let (status, body) = send(
+        &f,
+        req(
+            "PATCH",
+            "/api/v1/sources/1/credentials",
+            c,
+            Some(
+                r#"{"credentials":{"api_key":"v"},"enabled":true,"password":"correct horse battery"}"#,
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(status, 409, "{body}");
+    let e: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        (e["error"]["code"].clone(), e["error"]["reason"].clone()),
+        (json!("consent_required"), json!("credentials_saved"))
+    );
+    {
+        let s = &f.ops.sources.lock().unwrap()[1];
+        assert_eq!(
+            (s.credentials.as_slice(), s.enabled),
+            (&["api_key".to_string()][..], false)
+        );
+    }
+    // Nothing stored (an enable alone, or a removal): no such reason.
+    for body in [
+        r#"{"credentials":{},"enabled":true,"password":"correct horse battery"}"#,
+        r#"{"credentials":{"api_key":null},"enabled":true,"password":"correct horse battery"}"#,
+    ] {
+        let (status, resp) = send(
+            &f,
+            req("PATCH", "/api/v1/sources/1/credentials", c, Some(body)),
+        )
+        .await;
+        assert_eq!(status, 409, "{resp}");
+        let e: Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(
+            (e["error"]["code"].clone(), e["error"]["reason"].clone()),
+            (json!("consent_required"), Value::Null),
+            "{body}"
+        );
+    }
+}
+
+/// An `account` source's settings, and storing any source's credential,
+/// are confirmed with the admin password: missing is `428`, wrong is
+/// `401`, right goes through. Other classes' settings, and removing a
+/// credential, need none.
+#[tokio::test]
+async fn source_patch_confirmations() {
+    let f = fixture();
+    let cookie = session(&f).await;
+    let c = Some(cookie.as_str());
+    f.ops.sources.lock().unwrap()[1].consent = ConsentClass::Account;
+    let pw = "correct horse battery";
+    let code = |body: &str| -> Value {
+        serde_json::from_str::<Value>(body).unwrap()["error"]["code"].clone()
+    };
+
+    // An `account` source's settings.
+    let config = r#""config":{"url":"https://indexer.example"}"#;
+    let (status, body) = send(
+        &f,
+        req(
+            "PATCH",
+            "/api/v1/sources/1",
+            c,
+            Some(&format!("{{{config}}}")),
+        ),
+    )
+    .await;
+    assert_eq!(status, 428, "{body}");
+    assert_eq!(code(&body), json!("confirm_required"));
+    assert!(
+        !f.ops.calls.lock().unwrap().iter().any(|c| c == "config 1"),
+        "the patch reached the source without the password"
+    );
+    let (status, body) = send(
+        &f,
+        req(
+            "PATCH",
+            "/api/v1/sources/1",
+            c,
+            Some(&format!(r#"{{{config},"password":"{pw}"}}"#)),
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(f.ops.calls.lock().unwrap().iter().any(|c| c == "config 1"));
+    // Another class's settings need none.
+    let (status, body) = send(
+        &f,
+        req(
+            "PATCH",
+            "/api/v1/sources/0",
+            c,
+            Some(&format!("{{{config}}}")),
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+
+    // Storing a credential, on any source.
+    for id in [0, 1] {
+        let path = format!("/api/v1/sources/{id}/credentials");
+        let store = r#""credentials":{"egress.socks5.password":"v"}"#;
+        let (status, body) = send(&f, req("PATCH", &path, c, Some(&format!("{{{store}}}")))).await;
+        assert_eq!(status, 428, "{body}");
+        assert_eq!(code(&body), json!("confirm_required"));
+        if id == 1 {
+            // One wrong try: the password's attempts are rate-limited.
+            let (status, body) = send(
+                &f,
+                req(
+                    "PATCH",
+                    &path,
+                    c,
+                    Some(&format!(r#"{{{store},"password":"wrong"}}"#)),
+                ),
+            )
+            .await;
+            assert_eq!(status, 401, "{body}");
+        }
+        assert!(
+            !f.ops.sources.lock().unwrap()[id]
+                .credentials
+                .iter()
+                .any(|n| n == "egress.socks5.password"),
+            "stored without the password"
+        );
+        let (status, body) = send(
+            &f,
+            req(
+                "PATCH",
+                &path,
+                c,
+                Some(&format!(r#"{{{store},"password":"{pw}"}}"#)),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        // Removing needs none.
+        let (status, body) = send(
+            &f,
+            req(
+                "PATCH",
+                &path,
+                c,
+                Some(r#"{"credentials":{"egress.socks5.password":null}}"#),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+    }
+    // A password sent with a removal is checked all the same: refused
+    // (wrong, or past the rate limit), and nothing is removed.
+    let path = "/api/v1/sources/1/credentials";
+    let store = format!(r#"{{"credentials":{{"api_key":"v"}},"password":"{pw}"}}"#);
+    let (status, body) = send(&f, req("PATCH", path, c, Some(&store))).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = send(
+        &f,
+        req(
+            "PATCH",
+            path,
+            c,
+            Some(r#"{"credentials":{"api_key":null},"password":"wrong"}"#),
+        ),
+    )
+    .await;
+    assert!(status == 401 || status == 429, "{status} {body}");
+    assert!(
+        f.ops.sources.lock().unwrap()[1]
+            .credentials
+            .iter()
+            .any(|n| n == "api_key"),
+        "removed with a refused password"
+    );
+    // A change that stores and removes asks for it too, and stores nothing
+    // without it.
+    let before = f.ops.sources.lock().unwrap()[1].credentials.clone();
+    let (status, body) = send(
+        &f,
+        req(
+            "PATCH",
+            "/api/v1/sources/1/credentials",
+            c,
+            Some(r#"{"credentials":{"other":"v","api_key":null}}"#),
+        ),
+    )
+    .await;
+    assert_eq!(status, 428, "{body}");
+    assert_eq!(code(&body), json!("confirm_required"));
+    assert_eq!(f.ops.sources.lock().unwrap()[1].credentials, before);
+    // A password that isn't a string is refused as a malformed body.
+    let (status, body) = send(
+        &f,
+        req(
+            "PATCH",
+            "/api/v1/sources/0/credentials",
+            c,
+            Some(r#"{"credentials":{"egress.socks5.password":null},"password":1}"#),
+        ),
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
 }
 
 #[tokio::test]

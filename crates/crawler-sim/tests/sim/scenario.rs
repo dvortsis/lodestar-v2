@@ -23,10 +23,10 @@ pub struct Scenario {
     /// Print the capacity ledger (`W`, `q`, `y`, occupancy) in the report.
     /// Off in the baselines, whose goldens predate it.
     pub ledger: bool,
-    /// The node's lookups take every node a reply lists, with no
-    /// per-source share (`testing::LiftLookupLimits`). Off everywhere
-    /// but `live_lookup`.
-    pub lift_lookup_limits: bool,
+    /// The sampler's table bound (`testing::SamplerCapacity`), so a
+    /// network of tens of thousands of nodes fills it as CR-0's millions
+    /// filled the production 200,000. `None` keeps the production bound.
+    pub sampler_capacity: Option<usize>,
 }
 
 /// CR-SIM-restart: leg 1 starts fresh with `dht.safe_restart` on, samples
@@ -76,6 +76,17 @@ pub struct NetConfig {
     /// must time out before a lookup can end (`live-lookup`). 0 in the
     /// baselines.
     pub stale_permille: u32,
+    /// Of each node's stale contacts, the share one responder's table
+    /// still holds, keyed per responder: 1000 lists them all everywhere.
+    /// 1000 in the baselines.
+    pub stale_known_permille: u32,
+    /// Of the other live nodes in a target's neighbourhood, the share one
+    /// responder there has in its table, keyed per responder: 1000 knows
+    /// them all. 1000 in the baselines.
+    pub near_known_permille: u32,
+    /// A holder's `get_peers` reply lists nodes beside its values, as
+    /// libtorrent's does; off, values alone. Off in the baselines.
+    pub nodes_with_values: bool,
     /// Nodes that share the previous node's IP address on another port,
     /// as several clients behind one address do. 0 in the baselines.
     pub shared_ip_permille: u32,
@@ -237,6 +248,9 @@ pub fn base(name: &'static str) -> Scenario {
             held_per_node: 60,
             samplers_hold: false,
             stale_permille: 0,
+            stale_known_permille: 1_000,
+            near_known_permille: 1_000,
+            nodes_with_values: false,
             shared_ip_permille: 0,
             bep42_permille: 0,
         },
@@ -261,7 +275,7 @@ pub fn base(name: &'static str) -> Scenario {
         switches: Switches::default(),
         restart: None,
         ledger: false,
-        lift_lookup_limits: false,
+        sampler_capacity: None,
     }
 }
 
@@ -277,6 +291,23 @@ pub fn shared_prefix() -> Scenario {
     let mut s = base("shared-prefix");
     s.net.shared_ip_permille = 333;
     s.net.bep42_permille = 500;
+    s
+}
+
+/// X-latency-searchable: a steady overload. `high-latency`'s network,
+/// where lookups are slow enough to be the bottleneck, with a catalogue
+/// too large to exhaust (each BEP 51 node cycles through 1,500 held
+/// hashes), so harvest stays above lookup capacity for the whole run, as
+/// it does on the live DHT. The other baselines' finite catalogues drain
+/// within the hour, which hides what a backlog that never clears does.
+/// No golden: it's run only with the round-1 switches on
+/// (`latency_switches` in `main.rs`).
+pub fn steady_overload() -> Scenario {
+    let mut s = high_latency();
+    s.name = "steady-overload";
+    s.minutes = 180;
+    s.net.held_per_node = 1_500;
+    s.swarm.catalogue = 600_000;
     s
 }
 
@@ -328,33 +359,43 @@ pub fn restart_honoured() -> Scenario {
 }
 
 /// X-crawler-sim-calibrate: the live lookup as CR-0's 24 h measured it
-/// (README, "The calibrated scenario"). Keys far outrun the 32 slots, as
-/// live. Stale contacts near every target must each time out (4 s, at
-/// most 3 in flight) before a lookup can end, and each closer responder
-/// lists more, so most lookups run to the 25 s deadline.
+/// (README, "The calibrated scenario"), under the node's real lookup
+/// limits (X-sim-recalibrate). Keys far outrun the 32 slots, as live.
+/// Each responder near a target lists its own K closest, among them
+/// stale contacts that must each time out (4 s, at most 3 in flight)
+/// before a lookup can end; responders' tables differ, so each closer one
+/// lists some the lookup hasn't met, and most lookups run to the 25 s
+/// deadline. The sampler's table is full, as CR-0's was.
 /// The knobs are calibrated, not the outputs: `live_lookup_is_calibrated`
 /// checks what they produce against CR-0 on every `SCREEN_SEEDS` seed.
 pub fn live_lookup() -> Scenario {
     let mut s = base("live-lookup");
     s.minutes = 12;
     s.ledger = true;
-    // Lifts the per-reply and per-source lookup limits until
-    // X-sim-recalibrate gives this scenario realistic replies; the limits
-    // have their own tests.
-    s.lift_lookup_limits = true;
-    s.net.nodes = 5_000;
-    s.net.dead_permille = 30;
+    // Enough nodes that the sampler meets new ones as CR-0's did, and a
+    // sampler table half their number: full, so the sampler's rate is set
+    // by reclaiming, not by the network's size. CR-0 ran at its 200,000
+    // bound for 90% of the baseline. Its size brings the query rate to
+    // CR-0's 76/s.
+    s.net.nodes = 40_000;
+    s.sampler_capacity = Some(20_000);
+    // Live addresses that never answer us (gone, or behind NAT).
+    s.net.dead_permille = 100;
     s.net.loss_permille = 5;
-    // About 1.75 stale contacts beside every node: most lookups end at
-    // the deadline.
-    s.net.stale_permille = 1_750;
+    // Six stale contacts beside every node, of which each responder's
+    // table holds half; and a responder knows 15% of the other live nodes
+    // in a target's neighbourhood. Replies near a target differ, so a
+    // lookup keeps meeting closer contacts that don't answer.
+    s.net.stale_permille = 6_000;
+    s.net.stale_known_permille = 500;
+    s.net.near_known_permille = 150;
+    s.net.nodes_with_values = true;
     s.net.latency = Latency {
         base_ms: 60,
         jitter_ms: 400,
         slow_permille: 150,
         slow_ms: 3_000,
     };
-    // Enough sampling to bring the query rate to CR-0's 76/s.
     s.net.bep51_permille = 700;
     s.net.sample_interval_s = 120;
     s.net.held_per_node = 200;

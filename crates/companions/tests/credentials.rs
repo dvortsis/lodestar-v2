@@ -6,7 +6,8 @@ use std::sync::{Mutex, OnceLock};
 
 use lodestar_companions::CompanionId;
 use lodestar_companions::config_files::{
-    ConfigError, PasswordHash, Username, prowlarr_config, write_prowlarr, write_qbittorrent,
+    ConfigDir, ConfigError, PasswordHash, Username, prowlarr_config, write_prowlarr,
+    write_qbittorrent,
 };
 use lodestar_companions::credentials::{
     CredentialKey, Field, accept_pasted, generate, is_secret_row, open, replace_temporary_password,
@@ -326,19 +327,30 @@ fn prowlarr_refuses_malformed_files_and_bad_keys() {
 
 // ---- Files ----
 
+fn opened(dir: &TestDir) -> ConfigDir {
+    ConfigDir::open(dir.path(), &[]).unwrap()
+}
+
 #[test]
 fn files_are_written_atomically_and_privately() {
     let dir = TestDir::new();
     let qbit = dir.path().join("qBittorrent.conf");
     std::fs::write(&qbit, "[BitTorrent]\nSession\\Port=6881\n").unwrap();
-    write_qbittorrent(&qbit, &Username::default(), &Secret::new(PASSWORD)).unwrap();
+    let d = opened(&dir);
+    write_qbittorrent(
+        &d,
+        "qBittorrent.conf",
+        &Username::default(),
+        &Secret::new(PASSWORD),
+    )
+    .unwrap();
     let text = std::fs::read_to_string(&qbit).unwrap();
     assert!(text.starts_with("[BitTorrent]\nSession\\Port=6881\n\n[Preferences]\n"));
     assert!(text.contains("WebUI\\Password_PBKDF2=\"@ByteArray("));
     assert!(!text.contains(PASSWORD));
 
     let prowlarr = dir.path().join("config.xml");
-    write_prowlarr(&prowlarr, &Secret::new(KEY)).unwrap();
+    write_prowlarr(&d, "config.xml", &Secret::new(KEY)).unwrap();
     assert!(std::fs::read_to_string(&prowlarr).unwrap().contains(KEY));
 
     // No temporary file is left behind.
@@ -369,10 +381,16 @@ fn a_leftover_qbittorrent_new_conf_is_refused() {
     let pending = dir.path().join("qBittorrent_new.conf");
     std::fs::write(&conf, "[Preferences]\nWebUI\\Address=*\n").unwrap();
     std::fs::write(&pending, "[Preferences]\nWebUI\\Address=*\n").unwrap();
-    assert_eq!(
-        write_qbittorrent(&conf, &Username::default(), &Secret::new(PASSWORD)),
-        Err(ConfigError::PendingRewrite)
-    );
+    let d = opened(&dir);
+    let write = || {
+        write_qbittorrent(
+            &d,
+            "qBittorrent.conf",
+            &Username::default(),
+            &Secret::new(PASSWORD),
+        )
+    };
+    assert_eq!(write(), Err(ConfigError::PendingRewrite));
     for p in [&conf, &pending] {
         assert_eq!(
             std::fs::read_to_string(p).unwrap(),
@@ -380,16 +398,18 @@ fn a_leftover_qbittorrent_new_conf_is_refused() {
         );
     }
     std::fs::remove_file(&pending).unwrap();
-    write_qbittorrent(&conf, &Username::default(), &Secret::new(PASSWORD)).unwrap();
+    write().unwrap();
 }
 
 #[test]
 fn a_bad_existing_file_is_left_alone() {
     let dir = TestDir::new();
     let p = dir.path().join("config.xml");
+    let d = opened(&dir);
+    let write = |name: &str| write_prowlarr(&d, name, &Secret::new(KEY));
     std::fs::write(&p, "<Config><Port>1</Port>").unwrap();
     assert!(matches!(
-        write_prowlarr(&p, &Secret::new(KEY)),
+        write("config.xml"),
         Err(ConfigError::Malformed { .. })
     ));
     assert_eq!(
@@ -398,27 +418,20 @@ fn a_bad_existing_file_is_left_alone() {
     );
 
     std::fs::write(&p, vec![b'<'; (1 << 20) + 1]).unwrap();
-    assert_eq!(
-        write_prowlarr(&p, &Secret::new(KEY)),
-        Err(ConfigError::TooLarge)
-    );
+    assert_eq!(write("config.xml"), Err(ConfigError::TooLarge));
     std::fs::write(&p, [0xff, 0xfe]).unwrap();
     assert!(matches!(
-        write_prowlarr(&p, &Secret::new(KEY)),
+        write("config.xml"),
         Err(ConfigError::Malformed { .. })
     ));
 
-    let sub = dir.path().join("folder");
-    std::fs::create_dir(&sub).unwrap();
-    assert_eq!(
-        write_prowlarr(&sub, &Secret::new(KEY)),
-        Err(ConfigError::NotAFile)
-    );
-    let missing = dir.path().join("nope").join("config.xml");
-    assert!(matches!(
-        write_prowlarr(&missing, &Secret::new(KEY)),
-        Err(ConfigError::Io { .. })
-    ));
+    std::fs::create_dir(dir.path().join("folder")).unwrap();
+    assert_eq!(write("folder"), Err(ConfigError::NotAFile));
+    // A file name is one plain name.
+    for bad in ["", ".", "..", "nope/config.xml"] {
+        assert_eq!(write(bad), Err(ConfigError::NotAFile), "{bad:?}");
+    }
+    assert!(!dir.path().join("nope").exists());
 }
 
 #[cfg(unix)]
@@ -429,14 +442,133 @@ fn a_symlink_is_refused() {
     std::fs::write(&target, "<Config></Config>").unwrap();
     let link = dir.path().join("config.xml");
     std::os::unix::fs::symlink(&target, &link).unwrap();
+    let d = opened(&dir);
     assert_eq!(
-        write_prowlarr(&link, &Secret::new(KEY)),
+        write_prowlarr(&d, "config.xml", &Secret::new(KEY)),
         Err(ConfigError::NotAFile)
     );
     assert_eq!(
         std::fs::read_to_string(&target).unwrap(),
         "<Config></Config>"
     );
+    // A link to nowhere is refused as well, and nothing is made there.
+    let gone = dir.path().join("gone.xml");
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&gone, &link).unwrap();
+    assert_eq!(
+        write_prowlarr(&d, "config.xml", &Secret::new(KEY)),
+        Err(ConfigError::NotAFile)
+    );
+    assert!(!gone.exists());
+}
+
+/// The folders below the data folder are made when missing, and a link or
+/// a file at any of them is refused without anything written through it.
+#[cfg(unix)]
+#[test]
+fn a_link_at_any_folder_is_refused() {
+    let below = ["companions", "qbittorrent", "home", "qBittorrent", "config"];
+    for at in 0..below.len() {
+        let root = TestDir::new();
+        let elsewhere = TestDir::new();
+        let mut path = root.path().to_path_buf();
+        for name in &below[..at] {
+            path.push(name);
+            std::fs::create_dir(&path).unwrap();
+        }
+        std::os::unix::fs::symlink(elsewhere.path(), path.join(below[at])).unwrap();
+        assert_eq!(
+            ConfigDir::open(root.path(), &below).err(),
+            Some(ConfigError::FolderLink),
+            "a link at {at}"
+        );
+        assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+
+        // A file in its place is refused too.
+        std::fs::remove_file(path.join(below[at])).unwrap();
+        std::fs::write(path.join(below[at]), "").unwrap();
+        assert_eq!(
+            ConfigDir::open(root.path(), &below).err(),
+            Some(ConfigError::FolderLink),
+            "a file at {at}"
+        );
+    }
+    // Names that aren't one plain name are refused, and nothing is made.
+    let root = TestDir::new();
+    for bad in ["", ".", "..", "a/b"] {
+        assert_eq!(
+            ConfigDir::open(root.path(), &["companions", bad]).err(),
+            Some(ConfigError::FolderLink),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    // All missing: made, private, and the write lands at the end.
+    let d = ConfigDir::open(root.path(), &below).unwrap();
+    write_prowlarr(&d, "config.xml", &Secret::new(KEY)).unwrap();
+    let mut end = root.path().to_path_buf();
+    end.extend(below);
+    assert!(end.join("config.xml").is_file());
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(&end).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+}
+
+/// The data folder itself may be a link (the operator's choice).
+#[cfg(unix)]
+#[test]
+fn the_data_folder_itself_may_be_a_link() {
+    let real = TestDir::new();
+    let holder = TestDir::new();
+    let data = holder.path().join("data");
+    std::os::unix::fs::symlink(real.path(), &data).unwrap();
+    let d = ConfigDir::open(&data, &["companions", "prowlarr", "home"]).unwrap();
+    write_prowlarr(&d, "config.xml", &Secret::new(KEY)).unwrap();
+    assert!(
+        real.path()
+            .join("companions/prowlarr/home/config.xml")
+            .is_file()
+    );
+}
+
+/// A write lands in the folder that was opened.
+#[cfg(unix)]
+#[test]
+fn a_write_lands_in_the_folder_that_was_opened() {
+    let root = TestDir::new();
+    let elsewhere = TestDir::new();
+    let below = ["companions", "qbittorrent", "home", "qBittorrent", "config"];
+    for at in 0..below.len() {
+        let d = ConfigDir::open(root.path(), &below).unwrap();
+        let mut path = root.path().to_path_buf();
+        path.extend(&below[..=at]);
+        let aside = path.with_extension("aside");
+        std::fs::rename(&path, &aside).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), &path).unwrap();
+
+        write_qbittorrent(
+            &d,
+            "qBittorrent.conf",
+            &Username::default(),
+            &Secret::new(PASSWORD),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_dir(elsewhere.path()).unwrap().count(),
+            0,
+            "moved aside at {at}"
+        );
+        let mut landed = aside.clone();
+        landed.extend(&below[at + 1..]);
+        assert!(
+            landed.join("qBittorrent.conf").is_file(),
+            "moved aside at {at}"
+        );
+
+        // Put it back for the next round.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(&aside, &path).unwrap();
+    }
 }
 
 // ---- Sealing and rotation ----
@@ -555,9 +687,15 @@ fn no_plaintext_reaches_logs_or_debug_output() {
     let refused = accept_pasted(&store, &prowlarr, Secret::new("REFUSED-SECRET-VALUE"));
     let hash = PasswordHash::new(&a.secret).unwrap();
     let qpath = dir.path().join("qBittorrent.conf");
-    let ppath = dir.path().join("config.xml");
-    write_qbittorrent(&qpath, &Username::default(), &change.next.secret).unwrap();
-    write_prowlarr(&ppath, &again.secret).unwrap();
+    let d = opened(&dir);
+    write_qbittorrent(
+        &d,
+        "qBittorrent.conf",
+        &Username::default(),
+        &change.next.secret,
+    )
+    .unwrap();
+    write_prowlarr(&d, "config.xml", &again.secret).unwrap();
     let bad_xml = prowlarr_config(
         Some(&format!(
             "<Config><ApiKey>{}</ApiKey>",

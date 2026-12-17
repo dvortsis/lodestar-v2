@@ -29,7 +29,7 @@ Status as of `main` at `f47369b8` (committed 2026-11-12T22:53Z). This table is a
 | **v0.6 remote workers** | 18 of 24 on the roadmap step: the `lodestar worker` command, replication, the sharded DHT, fetch on workers and the spool are merged. In review: WK-11b (#779), WK-18 (#797) | WK-12 → WK-13 → WK-16 → WK-19; then the chaos gate WK-G (it needs WK-11b, WK-13 and WK-16, not the guide) |
 | **v0.6 companions** | 20 of 23: catalogue, signature and checksum checks, supervision, credentials, Settings → Companions. CMP-D in review (#782); X-cmp-egress-api and CMP-12 building | X-cmp-egress-ui, D-companions-guide, then CMP-G |
 | **M6 packaging** | 16 of 17. Windows updates, the release manifest, the settings CLI, the install smoke and the user guide are merged | **G-m6**, which waits only on the owner's manual installs (`ext:owner-m6-manual`). Two Windows rollback slices are follow-ups, not part of the gate: X-win-upd-manual-rollback (#795) and X-win-upd-first-rollback |
-| **Imports** | Tools done (IMP-0..5), SB-6 and X-search-files-3 merged, the smoke stages ran. Only a synthetic figure exists: 100k at ~13,900/s | G-import-1M, G-import-10M, G-rebuild-10M, G-import-50M, all on the owner's import host; then CR-3 |
+| **Imports** | Tools done (IMP-0..5), SB-6 and X-search-files-3 merged, the smoke stages ran. Synthetic: 100k at ~13,900/s. G-import-1M on the owner's data: 2,785/s end to end | G-import-1M (passed 2026-12-16), G-import-10M, G-rebuild-10M, G-import-50M, all on testerbox, the dedicated testing machine (§2.116); then CR-3 |
 | **v0.7 / M7** | 15 of 47: GS-0, GS-1, UP-0, UP-1, UN-0..2, ENR-9, ENR-10, ENR-12, TZ-0, OUT-0, OUT-2 and others. In review: ENR-14 (#764), ENR-13 (#793). Building: GS-2 | §0.2 rung 5 |
 | **v0.8** | 0 of 24 merged; NOS-0 (#789), NOS-2a (#791) and LEM-0 (#787) in review | §0.2 rung 7 |
 | **M8 hardening** | 3 of 30 on the roadmap step (M8-NET-E2E, M8-THEME, M8-WIN-1). In review: M8-REL-1 (#783), M8-PERF-1a (#780), M8-SEC-0 (#786), M8-DOC-2 (#785) | §0.2 rung 8 |
@@ -56,7 +56,7 @@ The runner checks each of these against `runner/slices.yaml` and adds a slice wh
 
 **What decides the date of 1.0.** Building isn't the constraint: about 140 slices remain, and the build lands 40 to 60 PRs a day. Three things are:
 1. **The crawler gate.** 12.3/min measured against 100/min. The comparator shows the target is reachable on this host. The experiment calendar is about 16.5 to 28.5 host-days, three to five weeks with retries (§0.7, r5.1). The comparator's day is done; no A/B run has started. CR-0's counters put the limit in lookup cost (§0.5, "Path to 100").
-2. **One Unraid box serves four queues:** crawler runs, import pilots, the 1.0 Linux soak and the 1.0 crawler re-measure. Every booking is exclusive.
+2. **One Unraid box serves three queues:** crawler runs, the 1.0 Linux soak and the 1.0 crawler re-measure. Every booking is exclusive. The import pilots and the 10M benchmark run on testerbox, the dedicated testing machine (§2.116, §2.117).
 3. **Owner actions** (§0.3).
 
 So: **the host is never idle, and build slots never wait for it.**
@@ -79,7 +79,7 @@ So: **the host is never idle, and build slots never wait for it.**
    - IRC: NOS-2a → IRC-0 → IRC-1 → IRC-2, IRC-3;
    - small: X-unverified-cap-index (ready), X-percolate-promoted-hold (building);
    - then G-v07-scale and **G-v07**.
-6. **Import pilots** (Track I), in the gaps between crawler runs: G-import-1M → G-import-10M and G-rebuild-10M → G-import-50M → the owner approves the numbers → CR-3 and the full library.
+6. **Import pilots** (Track I), on testerbox (§2.116): G-import-1M → G-import-10M and G-rebuild-10M → G-import-50M → the owner approves the numbers → CR-3 and the full library.
 7. **v0.8:** the parsers and transports first, since they wait on no gate (NOS-0, NOS-2a, LEM-0, ADH-0, then NOS-1, NOS-2b, NOS-3, LEM-1); plug-ins and companions on workers (PL-0 to PL-8, CW-0 to CW-3) after WK-G and CMP-G; PL-7b after the owner approves the per-worker consent wording; then DOC-v08 and **G-v08**.
 8. **M8 hardening:** what waits on no gate starts now (M8-SEC-0, then the security reviews as each surface settles; M8-REL-1, M8-REL-2; M8-PERF-1, M8-PERF-3; M8-DOC-2); after WK-G: M8-CHAOS-1 to M8-CHAOS-4, then M8-PERF-2 and M8-CI, which need M8-CHAOS-1; after G-m6, G-v07 and G-v08: M8-POL, M8-PURGE, M8-DR, the other M8-DOC slices and the last security reviews. Each slice's exact `deps` are in `runner/slices.yaml`.
 9. **The 1.0 release candidate:** R-v1-cut, the owner tags the rc, the twelve G-v1-* gates run on it, then **G-v1** and the owner tags v1.0.0. The owner cuts `release/v1.0`: since #1333 the merge-guard hook refuses release-line pushes from every session (runner records r45).
@@ -170,10 +170,10 @@ Each track below lists its steps in order. "Owner" marks a step only the owner c
 | I1 10k and 100k smoke stages (runner) | Opus | — |
 | I1b **SB-6's population contract** (Track M7): each later producer of an SB-6 field ships a resumable backfill, so fields exist and are filled | Opus | SB-6 |
 | I2 X-search-files-3: use the file index's `size` field (added by SB-6; it's an index format change) so cold file-search p95 stays ≤ 150 ms at 10M (`docs/decisions/2026-10-31-X-search-files-2.md`) | Opus | SB-6 |
-| I3 G-import-1M on the owner's data (Bitmagnet dump restored per IMP-0 first) | owner host, runner analyses | `ext:import-host` |
-| I4 G-import-10M: steady-state v6 import at 10M | owner host | I2, I3, SB-6 (which waits on SRC-1 → SRC-2) |
-| I4b **G-rebuild-10M**: the v5 → v6 blue/green rebuild at 10M. Build and checkpoint a 10M v5 corpus and index with a pinned pre-SB-6 binary, upgrade a copy to SB-6, and measure the rebuild, serving during it, catch-up, the disk high-water mark and an interrupted resume. An initial v6 indexing pass doesn't count as blue/green evidence | owner host, runner analyses | I3, SB-6 |
-| I5 G-import-50M: measured numbers go to the owner, naming which SB-6 fields were populated | owner host | I4, I4b |
+| I3 G-import-1M on the owner's data (Bitmagnet dump restored per IMP-0 first): **passed 2026-12-16** (#1509) | testerbox (§2.116), runner analyses | `ext:import-host` |
+| I4 G-import-10M: steady-state v6 import at 10M | testerbox | I2, I3, SB-6 (which waits on SRC-1 → SRC-2) |
+| I4b **G-rebuild-10M**: the v5 → v6 blue/green rebuild at 10M. Build and checkpoint a 10M v5 corpus and index with a pinned pre-SB-6 binary, upgrade a copy to SB-6, and measure the rebuild, serving during it, catch-up, the disk high-water mark and an interrupted resume. An initial v6 indexing pass doesn't count as blue/green evidence | testerbox, runner analyses | I3, SB-6 |
+| I5 G-import-50M: measured numbers go to the owner, naming which SB-6 fields were populated | testerbox | I4, I4b |
 | I6 Full corpus (~40–50M) once the owner approves the 50M numbers (`ext:owner-50m-approval`); then CR-3 (durable partial upgrades, the next free migration), the wizard subset (WIZ-*), IMP-05..08 | Opus | I5 |
 | Parked | B-import-server-2 (import through the running server's writer) adds an API that takes a source path or credentials, which is new attack surface. **Online** import targets (1,000/s, writer-share fairness, search latency under import) belong to it, not to the pilots | **owner** |
 
@@ -231,9 +231,9 @@ What only the owner can do, ordered by what each unblocks. The live list, with t
 | 1 | No booking needed now: the runner runs crawler tests on the experiment host whenever needed, back to back (§2.68; `ext:experiment-host`) | Track C and the v0.6 tag |
 | 2 | Do the M6 manual Unraid and MSI installs and approve the rc's signing (`ext:owner-m6-manual`) | G-m6 |
 | 3 | Tag and publish v0.5.2 once its gate passes | A current release; `ext:release-after-parser` (i9-stage2) |
-| 4 | Book each import pilot on the import host and restore the Bitmagnet dump (`ext:import-host`) | The 1M, 10M and 50M gates |
+| 4 | None now: each import pilot runs on testerbox from a run entry the runner posts (§2.116; `ext:import-host`) | The 10M and 50M gates |
 | 5 | **Checkpoint 1**: delegated to the runner (§2.69): Track C fixes and a new measurement first; if still short, the owner re-decides the number (§2.27: the runner never loosens the gate) (`ext:owner-checkpoint-1` holds) | CR-AB-1, CR-5, CR-COMB |
-| 6 | Register the dedicated benchmark runner (`ext:bench-runner`) | G-v1-10m |
+| 6 | Done 2026-12-16: the benchmark runner is on testerbox (§2.117 to §2.119; `ext:bench-runner` holds). Rotate its key every 90 days | G-v1-10m |
 | 7 | Approve the per-worker consent wording (`ext:owner-v08-q3`) | PL-7b |
 | 8 | Complete the cloud operator setup (`ext:owner-operator-setup`) | OP-G |
 | 9 | Name the Windows host for the 1.0 soak and free the Unraid box for the 1.0 Linux soak (`ext:windows-soak-host`, `ext:unraid-soak-host`) | G-v1-windows, G-v1-soak-linux |
@@ -263,7 +263,7 @@ What only the owner can do, ordered by what each unblocks. The live list, with t
 
 **Runner calls open to your veto (§2.19):** every restore path carries recorded holds and deletions, Windows included (UPDATE-01, UPDATE-05, STORE-01; the rule is already recorded in `docs/decisions/2026-11-12-X-win-upd-manual-rollback.md` follow-up 1); SRC-02, the recorded decision in `docs/decisions/2026-11-02-SRC-2.md`, to be settled before X-consent-gate-lift-external (not yet in `runner/slices.yaml`), the Account r2 or the first Restricted or Overlay plug-in lets more sources run; and TEST-05, the detail drawer's size budget (28 KB in the gate against 15 KB in the architecture, a §2.26 call).
 
-**A choice worth making:** the import pilots share the Unraid box with the crawler runs (§2.52). Running them elsewhere would remove the largest calendar conflict. It changes an owner decision, so it's the owner's to make; until then imports fill the gaps between crawler runs (§0.7).
+**Answered (2026-12-16, §2.116):** the import pilots shared the Unraid box with the crawler runs (§2.52). They run on testerbox, the dedicated testing machine, so that calendar conflict is gone.
 
 Every question the earlier plans raised was answered, except rows 13, 15 and 20 above and the older open points below: §2.28 and §2.37 (Sources, rule packs, required checks, the server-import surface, the upload exception), and the v0.7, companions, workers, M6, v0.8 and M8 questions recorded as met conditions in `runner/dashboard.yaml`. `docs/owner-decisions.md` §3 ("Points still open") predates these; the owner may move answered items into §2.
 
@@ -397,7 +397,7 @@ Checkpoint 1's report carries the measured ledger and this build's state as the 
 - **What counts:** unique infohashes fetched and verified from the network in this run, committed and searchable. Imports, recovery, rediscoveries, filtered or quarantined items and failures are reported separately. Rows a rule hides still count as searchable (`docs/decisions/2026-10-30-CR-gate-metrics.md`).
 - **Where:** one node, one public IP, a fresh data directory with no imports, the Balanced preset.
 - **Target:** ≥ 100 per minute sustained, comparable to a pinned bitmagnet run. The stretch target is 1,000/min, which remote workers serve.
-- **Thresholds** (decided 2026-10-31 under `docs/owner-decisions.md` §2.26): 24 h mean ≥ 100/min, no hour below 70/min, p95 discovery-to-searchable ≤ 10 min. That figure runs from the first sighting of the infohash and includes the metadata fetch; it doesn't replace §1.6's "new torrent → searchable < 5 s", which starts once the metadata is stored.
+- **Thresholds** (decided 2026-10-31 under `docs/owner-decisions.md` §2.26): 24 h mean ≥ 100/min, no hour below 70/min, p95 discovery-to-searchable ≤ 10 min; for 1.0, `docs/owner-decisions.md` §2.115 splits it by backlog (p95 ≤ 10 min with no backlog, p50 ≤ 2 min in one). That figure runs from the first sighting of the infohash and includes the metadata fetch; it doesn't replace §1.6's "new torrent → searchable < 5 s", which starts once the metadata is stored.
 - **How it's measured:** per CR-SPEC (§0.5), frozen before collection and confirmed by the owner: the window's start boundary, 60-minute intervals from that start for the worst hour, the cohort, and the latency-coverage rule under which a p95 counts.
 - *Superseded by §2.85 and §2.86 (§0.0):* politeness comes second to throughput, and round 1 replaced Checkpoint 1; a shortfall no longer holds the 1.0 cut: the crawler is re-measured on the release candidate (G-v1-crawler), which must pass, and if no arm reaches 100 a minute the owner chooses between shipping at the measured rate and holding 1.0 (§2.107). The safety rules still hold: VPN leak protection, private infohashes kept from `get_peers`, the content filters, no fake node identities, one crawler per public IP.
 

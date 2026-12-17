@@ -171,6 +171,9 @@ pub struct Field {
     /// patch leaves them out. A saved item that lacks one keeps lacking it,
     /// and an import never adds one ([`stamp_new_items`]).
     pub new_items_false: &'static [&'static str],
+    /// It names a folder on disk. A settings import never changes it
+    /// (`portable`); it's changed in the app.
+    pub path: bool,
 }
 
 impl Field {
@@ -195,6 +198,7 @@ impl Field {
             secret_keys: &[],
             new_items_false: &[],
             fail_closed: None,
+            path: false,
         }
     }
 
@@ -202,6 +206,13 @@ impl Field {
     /// sealed at rest, never shown, exported or quoted.
     pub const fn holds_secret(&self) -> bool {
         self.secret || !self.secret_keys.is_empty()
+    }
+
+    /// Whether a change to it is confirmed in the app: a `danger` tag other
+    /// than `disruptive` (whose dialog only explains the effect), or a
+    /// folder on disk. A settings import leaves such a field to the app.
+    pub const fn confirmed_in_app(&self) -> bool {
+        self.path || !matches!(self.danger, None | Some(Danger::Disruptive))
     }
 
     pub const fn file(self, path: &'static str) -> Field {
@@ -307,6 +318,11 @@ impl Field {
         }
     }
 
+    /// A folder on disk.
+    pub const fn path(self) -> Field {
+        Field { path: true, ..self }
+    }
+
     /// A credential: sealed at rest, `writeOnly`, never returned.
     pub const fn secret(self) -> Field {
         Field {
@@ -393,9 +409,10 @@ fn secrets_set(field: &Field, value: &Value) -> Vec<String> {
 }
 
 /// Where an endpoint value points, for telling whether a kept secret
-/// would follow it elsewhere: a URL's scheme, host and port; any other
-/// value as it is (an SMTP host name, a port).
-fn endpoint(url: bool, v: Option<&Value>) -> Option<String> {
+/// would follow it elsewhere: a URL's scheme, host and port; with
+/// `whole`, the whole URL as it parses (an equivalent spelling compares
+/// equal); any other value as it is (an SMTP host name, a port).
+fn endpoint(url: bool, whole: bool, v: Option<&Value>) -> Option<String> {
     let v = v?;
     let Some(s) = v.as_str() else {
         return Some(v.to_string());
@@ -406,12 +423,19 @@ fn endpoint(url: bool, v: Option<&Value>) -> Option<String> {
         && matches!(u.scheme(), "http" | "https")
         && let Some(host) = u.host_str()
     {
+        if whole {
+            return Some(u.as_str().to_string());
+        }
         return Some(format!(
             "{}://{}:{}",
             u.scheme(),
             host.to_ascii_lowercase(),
             u.port_or_known_default().unwrap_or_default()
         ));
+    }
+    if whole {
+        // Not an address that parses: compared as written.
+        return Some(s.to_string());
     }
     // A host name, an address (`fd00::25`), a port or a kind: the value
     // itself, never parsed as a URL.
@@ -423,6 +447,8 @@ fn endpoint(url: bool, v: Option<&Value>) -> Option<String> {
 pub enum Endpoint {
     /// An `http(s)` URL, by its scheme, host and port.
     Url(&'static str),
+    /// An `http(s)` URL, whole: the secret goes to that address only.
+    Address(&'static str),
     /// Any other value (an SMTP host, a port, a security mode), whole.
     Value(&'static str),
 }
@@ -430,20 +456,25 @@ pub enum Endpoint {
 impl Endpoint {
     fn field(self) -> &'static str {
         match self {
-            Endpoint::Url(f) | Endpoint::Value(f) => f,
+            Endpoint::Url(f) | Endpoint::Address(f) | Endpoint::Value(f) => f,
         }
     }
 
     fn key(self, v: Option<&Value>) -> Option<String> {
-        endpoint(matches!(self, Endpoint::Url(_)), v)
+        endpoint(
+            !matches!(self, Endpoint::Value(_)),
+            matches!(self, Endpoint::Address(_)),
+            v,
+        )
     }
 }
 
 /// A patched list's items with the secrets they don't re-send: an item
 /// whose `id` matches one in `old` keeps that item's secret when the
 /// patch leaves the key out or sends `null`, as long as its `kind` and its
-/// `url`'s origin are unchanged (a secret never follows an item to another
-/// server unless it's sent again); `""` removes it.
+/// `url` are unchanged, an equivalent spelling of the address included (a
+/// secret never follows an item to another address unless it's sent
+/// again); `""` removes it.
 fn keep_secrets(field: &Field, old: Option<&Value>, new: &mut Value) {
     if field.secret_keys.is_empty() {
         return;
@@ -465,8 +496,8 @@ fn keep_secrets(field: &Field, old: Option<&Value>, new: &mut Value) {
                     .filter(|p| {
                         Endpoint::Value("kind").key(p.get("kind"))
                             == Endpoint::Value("kind").key(item.get("kind"))
-                            && Endpoint::Url("url").key(p.get("url"))
-                                == Endpoint::Url("url").key(item.get("url"))
+                            && Endpoint::Address("url").key(p.get("url"))
+                                == Endpoint::Address("url").key(item.get("url"))
                     })
                     .and_then(|p| p.get(*k))
                 {
@@ -1157,7 +1188,8 @@ impl<T: Section> Entry<T> {
             })?;
             next.insert(name.clone(), value.clone());
         }
-        // A saved secret never follows its endpoint to another server
+        // A saved secret never follows its endpoint to another address
+        // (the Torznab URL, whole as it parses; a notification's server)
         // unless the patch sends it again: it's reset instead.
         let current = self.effective_map(saved);
         let moved = self.effective_map(&next);
@@ -1455,7 +1487,7 @@ impl<T: Section> Erased for Entry<T> {
                 .iter()
                 .filter_map(Value::as_object)
                 .find(|i| i.get("id").and_then(Value::as_str) == Some(id))?;
-            if !same(&[Endpoint::Url("url"), Endpoint::Value("kind")], &|n| {
+            if !same(&[Endpoint::Address("url"), Endpoint::Value("kind")], &|n| {
                 item.get(n).cloned()
             }) {
                 return None;
@@ -1558,6 +1590,9 @@ pub struct Registry {
     send_limits: lodestar_api::settings::SendLimits,
     /// Seals and opens secret fields' saved values.
     sealer: Sealer,
+    /// Where a `nightly` update channel was moved to Beta at this start,
+    /// if the moved value is the one followed (`updates::channel_moved`).
+    channel_moved: Option<crate::config::ChannelMoved>,
 }
 
 /// A checked batch: each patched section (by its index in display order)
@@ -1573,6 +1608,7 @@ impl Registry {
     ) -> Result<Registry, lodestar_store::Error> {
         let mut registry = Registry::empty(store);
         registry.move_log_level()?;
+        let saved_nightly = updates::move_nightly(&mut registry.store.lock().expect("store lock"))?;
         // One line per section, in display order (README.md).
         registry.register::<general::General>(config)?;
         registry.register::<network::Network>(config)?;
@@ -1589,6 +1625,19 @@ impl Registry {
         registry.register::<updates::Updates>(config)?;
         registry.register::<preferences::Preferences>(config)?;
         registry.register::<logging::Logging>(config)?;
+        // One line per moved value: the one followed, and a saved one the
+        // environment shadows.
+        registry.channel_moved = updates::channel_moved(config, saved_nightly, &registry);
+        let shadowed = saved_nightly.then_some(crate::config::ChannelMoved::Db);
+        for source in [
+            registry.channel_moved,
+            shadowed.filter(|s| Some(*s) != registry.channel_moved),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            log_event!(events::UPDATES_CHANNEL_MOVED, source = source.label());
+        }
         Ok(registry)
     }
 
@@ -1625,7 +1674,15 @@ impl Registry {
             write: Mutex::new(()),
             send_limits: lodestar_api::settings::SendLimits::new(),
             sealer: Sealer::default(),
+            channel_moved: None,
         }
+    }
+
+    /// Where a `nightly` update channel was moved to Beta at this start,
+    /// while the moved value is still the one this start follows. The
+    /// update engine shows `channel_moved` on the Updates screen from it.
+    pub fn channel_moved(&self) -> Option<crate::config::ChannelMoved> {
+        self.channel_moved
     }
 
     fn register<T: Section>(&mut self, config: &Config) -> Result<(), lodestar_store::Error> {

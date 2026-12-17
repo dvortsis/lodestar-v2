@@ -50,6 +50,11 @@ use crate::inputs::{CompanionId, InputError, Version};
 /// Lodestar shows this and never fetches it.
 pub const DOWNLOAD_PAGE: &str = "https://www.qbittorrent.org/download";
 
+/// Where the official installer puts qBittorrent, under Program Files: the
+/// one program path a listener can be approved by when its account can't
+/// be read ([`crate::loopback::program_installed`]).
+pub const PROGRAM: &str = r"qBittorrent\qbittorrent.exe";
+
 /// The refusal for a qBittorrent outside the pinned version's range.
 pub const VERSION_UNSUPPORTED: &str = "qbittorrent_version_unsupported";
 /// The refusal when the catalogue has no Windows installer for it.

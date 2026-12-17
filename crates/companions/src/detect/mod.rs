@@ -27,12 +27,13 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::net::IpAddr;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use lodestar_integrations::BoxFuture as NetFuture;
 use lodestar_integrations::net::{
-    GuardedClient, NetError, NetPolicy, Resolve, SystemResolver, read_limited,
+    GuardedClient, ListenerRefusal, NetError, NetPolicy, PeerCheck, Resolve, SystemResolver,
+    read_limited,
 };
 use lodestar_integrations::secret::Secret;
 use lodestar_sources_feeds::json::{self, Walk};
@@ -47,6 +48,7 @@ use crate::adapter::{
 use crate::catalogue::{Catalogue, Entry, Exposure, Proto};
 use crate::flaresolverr;
 use crate::inputs::CompanionId;
+use crate::loopback::{self, Approved, Listener, Listening, PeerGuard, PeerRead, Verdict};
 use crate::supervise::bind::Bindings;
 
 pub mod gluetun;
@@ -281,15 +283,28 @@ impl Resolve for LocalhostIsV4 {
 
 /// The resolver for what an entered URL sends under the local-only rule:
 /// a name's local addresses only, so a companion on a network where its
-/// name also has a public address is still reached at the local one. An
-/// answer with an address the download-client policy refuses outright, or
-/// with no local address, is passed on whole for the guard to refuse.
-struct KeepLocal(Arc<dyn Resolve>);
+/// name also has a public address is reached at the local one. An answer
+/// with an address the download-client policy refuses outright, or with no
+/// local address, is passed on whole for the guard to refuse.
+///
+/// A name other than `localhost` never resolves to an address of this
+/// machine here (loopback, or an address on its interfaces): this machine
+/// is reached by `localhost` or an address, whose listeners
+/// [`CompanionHttp`] checks. A name with only such addresses fails to
+/// resolve.
+struct KeepLocal(Arc<dyn Resolve>, Arc<SharedGuard>);
 
 impl Resolve for KeepLocal {
     fn resolve<'a>(&'a self, host: &'a str) -> NetFuture<'a, io::Result<Vec<IpAddr>>> {
         Box::pin(async move {
-            let addrs = self.0.resolve(host).await?;
+            let mut addrs = self.0.resolve(host).await?;
+            if !is_localhost(host) {
+                let here = self.1.host();
+                addrs.retain(|ip| !loopback::is_local(*ip, &here));
+                if addrs.is_empty() {
+                    return Err(io::Error::other("a name for loopback"));
+                }
+            }
             let base = NetPolicy::download_client();
             if addrs.iter().any(|ip| base.check(*ip).is_err()) {
                 return Ok(addrs);
@@ -363,9 +378,35 @@ fn is_localhost(host: &str) -> bool {
 ///   Bare probes still go (they find it ready), to `127.0.0.1` alone; one
 ///   that finds nothing there gets the same answer.
 /// - **`localhost` in a URL you entered** is `127.0.0.1` alone.
+/// - **A loopback listener Lodestar doesn't run** (Q19's guided path, and a
+///   companion detected or entered on this machine): a request that
+///   carries anything goes to a loopback address only when every listener
+///   that takes connections there runs under a trusted account: Lodestar's
+///   own, the host's administrator (`root` or LocalSystem), or the one
+///   approved for that port ([`Approved`]; see [`crate::loopback`]). They
+///   are read ahead of any connection, for each loopback address the
+///   request may go to: `127.0.0.1` and `::1` for a loopback target, and
+///   the loopback address an entered `http` URL names (`localhost` or an
+///   address). Another name carries nothing to a loopback address
+///   ([`KeepLocal`]). Over TLS, the certificate tells who answers.
+///   - Another account: refused with [`LISTENER_UNTRUSTED`].
+///   - An account that can't be read, or listeners that can't be: refused
+///     with [`LISTENER_UNVERIFIED`].
+///   - Nothing listening there: [`AdapterError::Unreachable`], with no
+///     connection made.
+///
+///   Bare probes go to any listener, so detection finds a companion.
+///   A managed port keeps the rule above.
 pub struct CompanionHttp {
+    /// The loopback and container targets, for what carries something:
+    /// each new connection's server side is judged ([`SharedGuard`]).
     fixed: GuardedClient,
+    /// The same for bare probes, which reach any listener.
+    fixed_bare: GuardedClient,
+    /// Entered URLs, for what carries something over TLS.
     entered: GuardedClient,
+    /// Entered URLs, for bare probes.
+    entered_bare: GuardedClient,
     /// `entered` under the local-only policy, keeping only a name's local
     /// addresses: for what carries something without TLS.
     entered_local: GuardedClient,
@@ -376,6 +417,119 @@ pub struct CompanionHttp {
     /// `127.0.0.1` has answered (for good), `true` while only `::1` has.
     /// At most one entry a port.
     loopback: Mutex<HashMap<u16, bool>>,
+    /// The account approved for each port's listeners.
+    approved: Option<Arc<Approved>>,
+    /// The resolver entered names go through, to tell a name for loopback.
+    names: Arc<dyn Resolve>,
+    /// Who listens on a port ([`loopback::listening`]).
+    seen: Seen,
+    /// The check each new connection that may carry something takes, once
+    /// connected and ahead of anything being sent.
+    guard: Arc<SharedGuard>,
+}
+
+/// The [`PeerGuard`] a [`CompanionHttp`]'s connections take, kept in one
+/// place so the builder methods reach every client's.
+#[derive(Debug)]
+struct SharedGuard(RwLock<PeerGuard>);
+
+impl SharedGuard {
+    fn get(&self) -> PeerGuard {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn update(&self, f: impl FnOnce(PeerGuard) -> PeerGuard) {
+        let mut g = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        *g = f(g.clone());
+    }
+
+    fn host(&self) -> Vec<IpAddr> {
+        self.get().host()
+    }
+}
+
+impl PeerCheck for SharedGuard {
+    fn check(
+        &self,
+        local: SocketAddr,
+        peer: SocketAddr,
+        since: std::time::SystemTime,
+    ) -> NetFuture<'_, Result<(), ListenerRefusal>> {
+        let guard = self.get();
+        Box::pin(async move { guard.check(local, peer, since).await })
+    }
+
+    fn is_local(&self, ip: IpAddr) -> bool {
+        loopback::is_local(ip, &self.host())
+    }
+
+    fn listener(&self, addr: SocketAddr) -> NetFuture<'_, Result<(), ListenerRefusal>> {
+        let guard = self.get();
+        Box::pin(async move { guard.listener(addr).await })
+    }
+}
+
+/// Who listens on a port, as [`loopback::listening`] answers.
+type Seen = Arc<dyn Fn(u16) -> Option<Listening> + Send + Sync>;
+
+/// The refusal for a loopback listener that isn't trusted
+/// ([`loopback::Verdict::Untrusted`]).
+pub const LISTENER_UNTRUSTED: &str = "listener_untrusted";
+/// The refusal for an entered `http` name, other than `localhost`, that
+/// answers only with loopback addresses: enter it as `localhost`.
+pub const LOOPBACK_NAME: &str = "loopback_name";
+/// The refusal for a loopback listener that can't be told
+/// ([`loopback::Verdict::Unverified`]).
+pub const LISTENER_UNVERIFIED: &str = "listener_unverified";
+
+/// What a request must pass at each loopback address for it to connect
+/// there: read once, outside the request's own deadline.
+enum Gate {
+    /// It carries nothing, goes over TLS, or goes nowhere on this
+    /// machine's loopback that Lodestar doesn't run.
+    Open,
+    /// Who listens on the port (`None` when it couldn't be read), and the
+    /// listener approved for it.
+    Check {
+        port: u16,
+        seen: Option<Listening>,
+        approved: Option<Listener>,
+        /// For an entered URL: the loopback address it names.
+        entered: Vec<IpAddr>,
+    },
+    /// A port Lodestar runs: its own rule applies (see [`CompanionHttp`]).
+    /// Should the port stop being one of them, nothing that carries
+    /// something goes there on this gate.
+    Managed,
+}
+
+impl Gate {
+    /// Whether a request may connect to `to` (a loopback address).
+    fn pass(&self, to: IpAddr) -> Result<(), AdapterError> {
+        let Gate::Check { seen, approved, .. } = self else {
+            return match self {
+                Gate::Managed => Err(AdapterError::NotReady),
+                _ => Ok(()),
+            };
+        };
+        match loopback::judge(seen.as_ref(), to, approved.as_ref()) {
+            Verdict::Trusted => Ok(()),
+            Verdict::Nobody => Err(AdapterError::Unreachable),
+            Verdict::Untrusted(_) => Err(AdapterError::Refused(LISTENER_UNTRUSTED)),
+            Verdict::Unverified => Err(AdapterError::Refused(LISTENER_UNVERIFIED)),
+        }
+    }
+
+    /// [`Gate::pass`] at the loopback address an entered URL names.
+    fn pass_entered(&self) -> Result<(), AdapterError> {
+        match self {
+            Gate::Check { entered, .. } => entered.iter().try_for_each(|a| self.pass(*a)),
+            other => other.pass(IpAddr::from([127, 0, 0, 1])),
+        }
+    }
 }
 
 impl std::fmt::Debug for CompanionHttp {
@@ -402,19 +556,188 @@ impl CompanionHttp {
             c.local_only()
                 .map_err(|_| AdapterError::Protocol("HTTP client"))
         };
+        let guard = Arc::new(SharedGuard(RwLock::new(PeerGuard::new(Arc::new(
+            Approved::new(),
+        )))));
+        let check = |c: GuardedClient| {
+            c.with_peer_check(guard.clone())
+                .map_err(|_| AdapterError::Protocol("HTTP client"))
+        };
+        let unchecked = |c: &GuardedClient| {
+            c.without_peer_check()
+                .map_err(|_| AdapterError::Protocol("HTTP client"))
+        };
         let entered = build(Arc::new(LocalhostIsV4(resolver.clone())))?;
-        let keep_local = KeepLocal(Arc::new(LocalhostIsV4(resolver.clone())));
+        let keep_local = KeepLocal(Arc::new(LocalhostIsV4(resolver.clone())), guard.clone());
+        let names: Arc<dyn Resolve> = Arc::new(LocalhostIsV4(resolver.clone()));
+        // The loopback and container targets: this client applies the
+        // managed-port rule itself (bare probes while a companion isn't
+        // ready included), so the process's loopback gate is off for it alone
+        // (X-cmp09-fix-2). Entered URLs keep the gate.
+        let fixed = local(&build(Arc::new(LocalOnly(resolver)))?)?.without_loopback_gate();
         Ok(CompanionHttp {
-            // The loopback and container targets: this client applies the
-            // managed-port rule itself (bare probes before a companion is
-            // ready included), so the process's loopback gate is off for
-            // it alone (X-cmp09-fix-2). Entered URLs keep the gate.
-            fixed: local(&build(Arc::new(LocalOnly(resolver)))?)?.without_loopback_gate(),
-            entered_local: local(&build(Arc::new(keep_local))?)?,
-            entered,
+            fixed_bare: unchecked(&fixed)?,
+            fixed: check(fixed)?,
+            entered_local: check(local(&build(Arc::new(keep_local))?)?)?,
+            entered_bare: unchecked(&entered)?,
+            entered: check(entered)?,
             bindings: None,
             loopback: Mutex::new(HashMap::new()),
+            approved: None,
+            names,
+            seen: Arc::new(loopback::listening),
+            guard,
         })
+    }
+
+    /// The same, reading approvals from `approved` (see the type's notes).
+    pub fn with_approved(mut self, approved: Arc<Approved>) -> CompanionHttp {
+        self.guard.update(|g| g.with_approved(approved.clone()));
+        self.approved = Some(approved);
+        self
+    }
+
+    /// The same, reading who holds a connection's server side from `read`
+    /// (by default, [`loopback::peer`]). What it answers is judged the same
+    /// way.
+    pub fn with_peer(self, read: PeerRead) -> CompanionHttp {
+        self.guard.update(|g| g.with_read(read));
+        self
+    }
+
+    /// The same, reading this machine's interface addresses from `host` (by
+    /// default, [`loopback::host_addresses`]).
+    pub fn with_host(
+        self,
+        host: impl Fn() -> Vec<IpAddr> + Send + Sync + 'static,
+    ) -> CompanionHttp {
+        self.guard.update(|g| g.with_host(host));
+        self
+    }
+
+    /// The same, reading who listens on a port from `seen` (by default,
+    /// [`loopback::listening`]). What it answers is judged the same way.
+    pub fn with_listening(
+        mut self,
+        seen: impl Fn(u16) -> Option<Listening> + Send + Sync + 'static,
+    ) -> CompanionHttp {
+        self.seen = Arc::new(seen);
+        self
+    }
+
+    /// Who listens on `port`, read on a blocking thread.
+    async fn listening(&self, port: u16) -> Option<Listening> {
+        let seen = Arc::clone(&self.seen);
+        tokio::task::spawn_blocking(move || seen(port))
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// How a request that carries something to `target` would be received
+    /// at this moment: the loopback port it would go to and the [`Verdict`] there.
+    /// `None` when no listener check applies (a container target, a port
+    /// Lodestar runs, an entered URL over TLS or with no loopback
+    /// address). For the guided path, to name the listener while
+    /// nothing has been sent.
+    pub async fn listener_verdict(&self, target: &Target) -> Option<(u16, Verdict)> {
+        let probe = ProbeRequest::new(target, RequestPath::parse("/").ok()?, Limits::PROBE)
+            .post(Vec::new());
+        let gate = self.gate(&probe).await;
+        let verdict = |to: IpAddr| match &gate {
+            Gate::Check { seen, approved, .. } => {
+                loopback::judge(seen.as_ref(), to, approved.as_ref())
+            }
+            _ => Verdict::Nobody,
+        };
+        let v4 = IpAddr::from([127, 0, 0, 1]);
+        match (&gate, target) {
+            (Gate::Open | Gate::Managed, _) => None,
+            (Gate::Check { port, .. }, Target::Loopback(_)) => {
+                let at_v4 = verdict(v4);
+                let found_v6 = self.loopback_of(*port) == Some(true);
+                Some(match at_v4 {
+                    Verdict::Nobody if found_v6 => (*port, verdict(Ipv6Addr::LOCALHOST.into())),
+                    v => (*port, v),
+                })
+            }
+            (Gate::Check { port, entered, .. }, _) => {
+                // The gravest answer among them: what can't be told, then
+                // another account, then nothing listening.
+                let rank = |v: &Verdict| match v {
+                    Verdict::Trusted => 0,
+                    Verdict::Nobody => 1,
+                    Verdict::Untrusted(_) => 2,
+                    Verdict::Unverified => 3,
+                };
+                let worst = entered.iter().map(|a| verdict(*a)).max_by_key(rank);
+                Some((*port, worst.unwrap_or(Verdict::Nobody)))
+            }
+        }
+    }
+
+    /// The [`Gate`] for `request`: open for a bare probe, a container
+    /// target, and an entered URL over TLS or that names no loopback
+    /// address (`localhost` or a loopback address); [`Gate::Managed`] for a
+    /// port Lodestar runs; otherwise who listens on the port.
+    async fn gate(&self, request: &ProbeRequest<'_>) -> Gate {
+        if bare(request) {
+            return Gate::Open;
+        }
+        let approved = |p: u16| self.approved.as_ref().and_then(|a| a.get(p));
+        match request.target {
+            Target::Container(..) => Gate::Open,
+            Target::Loopback(port) => {
+                let p = port.get();
+                if self.bindings.as_ref().is_some_and(|b| b.managed(p)) {
+                    return Gate::Managed;
+                }
+                Gate::Check {
+                    port: p,
+                    seen: self.listening(p).await,
+                    approved: approved(p),
+                    entered: Vec::new(),
+                }
+            }
+            Target::Entered(base) => {
+                let Ok(url) = join(base, &request.path) else {
+                    return Gate::Open;
+                };
+                // TLS checks who answers by its certificate.
+                if url.scheme() == "https" {
+                    return Gate::Open;
+                }
+                let Some(port) = url.port_or_known_default() else {
+                    return Gate::Open;
+                };
+                let Some(host) = url.host_str() else {
+                    return Gate::Open;
+                };
+                // A name other than `localhost` never reaches this machine
+                // with something to carry ([`KeepLocal`]), so only these
+                // are checked, with no lookup.
+                let literal = host.trim_start_matches('[').trim_end_matches(']');
+                let named = match literal.parse::<IpAddr>() {
+                    Ok(a) => Some(a.to_canonical()),
+                    Err(_) if is_localhost(host) => Some(IpAddr::from([127, 0, 0, 1])),
+                    Err(_) => None,
+                };
+                let here = self.guard.host();
+                let entered: Vec<IpAddr> = named
+                    .into_iter()
+                    .filter(|a| loopback::is_local(*a, &here))
+                    .collect();
+                if entered.is_empty() {
+                    return Gate::Open;
+                }
+                Gate::Check {
+                    port,
+                    seen: self.listening(port).await,
+                    approved: approved(port),
+                    entered,
+                }
+            }
+        }
     }
 
     /// The same, serving the supervisor too: the ports in `bindings` are
@@ -474,7 +797,11 @@ impl CompanionHttp {
         }
     }
 
-    async fn dispatch(&self, request: &ProbeRequest<'_>) -> Result<ProbeResponse, AdapterError> {
+    async fn dispatch(
+        &self,
+        request: &ProbeRequest<'_>,
+        gate: &Gate,
+    ) -> Result<ProbeResponse, AdapterError> {
         let path = request.path.as_str();
         match request.target {
             Target::Loopback(port) => {
@@ -490,7 +817,9 @@ impl CompanionHttp {
                 // carries something only to the child that's ready there.
                 if let Some(b) = self.bindings.as_ref().filter(|b| b.managed(p)) {
                     if b.ready(p) {
-                        return self.once(&self.fixed, url(false)?, request).await;
+                        return self
+                            .once(self.fixed_for(request), url(false)?, request)
+                            .await;
                     }
                     // Not ready: still starting while a start is under way,
                     // and otherwise not ready (stopped, removed, failed, or
@@ -502,23 +831,40 @@ impl CompanionHttp {
                         return Err(why);
                     }
                     // A bare probe goes, as before; nothing there yet is why.
-                    return match self.once(&self.fixed, url(false)?, request).await {
+                    return match self
+                        .once(self.fixed_for(request), url(false)?, request)
+                        .await
+                    {
                         Err(AdapterError::Unreachable | AdapterError::Timeout) => Err(why),
                         got => got,
                     };
                 }
                 let remembered = self.loopback_of(p);
+                let v4 = IpAddr::from([127, 0, 0, 1]);
                 // `127.0.0.1` keeps a port for good.
                 if remembered == Some(false) {
-                    return self.once(&self.fixed, url(false)?, request).await;
+                    gate.pass(v4)?;
+                    return self
+                        .once(self.fixed_for(request), url(false)?, request)
+                        .await;
                 }
                 // Everything asks `127.0.0.1` first. With nothing there, a
                 // bare probe goes looking on `::1`, and what carries
                 // something follows only where a probe has found the port.
                 let look = bare(request) || remembered == Some(true);
-                match self.once(&self.fixed, url(false)?, request).await {
+                let first = match gate.pass(v4) {
+                    Ok(()) => {
+                        self.once(self.fixed_for(request), url(false)?, request)
+                            .await
+                    }
+                    Err(e) => Err(e),
+                };
+                match first {
                     Err(AdapterError::Unreachable) if look => {
-                        let got = self.once(&self.fixed, url(true)?, request).await;
+                        gate.pass(std::net::Ipv6Addr::LOCALHOST.into())?;
+                        let got = self
+                            .once(self.fixed_for(request), url(true)?, request)
+                            .await;
                         if got.is_ok() && bare(request) {
                             self.remember_loopback(p, true);
                         }
@@ -534,21 +880,68 @@ impl CompanionHttp {
             }
             Target::Container(name, port) => {
                 let url = parse(&format!("http://{}:{}{path}", name.as_str(), port.get()))?;
-                self.once(&self.fixed, url, request).await
+                self.once(self.fixed_for(request), url, request).await
             }
             Target::Entered(base) => {
                 let url = join(base, &request.path)?;
-                let client = match stays_local(&url, request) {
-                    true => &self.entered_local,
-                    false => &self.entered,
+                let local = stays_local(&url, request);
+                let client = match (local, bare(request)) {
+                    (true, _) => &self.entered_local,
+                    (false, true) => &self.entered_bare,
+                    (false, false) => &self.entered,
                 };
-                self.once(client, url, request).await
+                gate.pass_entered()?;
+                let host = url.host_str().map(str::to_owned);
+                let got = self.once(client, url, request).await;
+                // A name that answers only with loopback addresses carries
+                // nothing there ([`KeepLocal`]): say so, so it's entered
+                // as `localhost`.
+                match (got, host) {
+                    (Err(AdapterError::Unreachable), Some(host)) if local => {
+                        Err(match self.names_loopback(&host).await {
+                            true => AdapterError::Refused(LOOPBACK_NAME),
+                            false => AdapterError::Unreachable,
+                        })
+                    }
+                    (got, _) => got,
+                }
             }
         }
     }
 }
 
 impl CompanionHttp {
+    /// The client for a loopback or container target: the unchecked one for
+    /// a bare probe alone, so a connection a probe opened never carries
+    /// anything.
+    fn fixed_for(&self, request: &ProbeRequest<'_>) -> &GuardedClient {
+        if bare(request) {
+            &self.fixed_bare
+        } else {
+            &self.fixed
+        }
+    }
+
+    /// Whether `host` is a name, other than `localhost`, whose every
+    /// address is this machine's own (loopback, or an address on its
+    /// interfaces).
+    async fn names_loopback(&self, host: &str) -> bool {
+        if is_localhost(host)
+            || host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<IpAddr>()
+                .is_ok()
+        {
+            return false;
+        }
+        let here = self.guard.host();
+        match self.names.resolve(host).await {
+            Ok(addrs) => !addrs.is_empty() && addrs.iter().all(|a| loopback::is_local(*a, &here)),
+            Err(_) => false,
+        }
+    }
+
     fn loopback_of(&self, port: u16) -> Option<bool> {
         let map = self.loopback.lock().unwrap_or_else(PoisonError::into_inner);
         map.get(&port).copied()
@@ -628,16 +1021,24 @@ fn listening(got: &Result<ProbeResponse, AdapterError>) -> bool {
 }
 
 impl GuardedHttp for CompanionHttp {
+    fn listener_verdict<'a>(&'a self, target: &'a Target) -> BoxFuture<'a, Option<(u16, Verdict)>> {
+        Box::pin(CompanionHttp::listener_verdict(self, target))
+    }
+
     fn send<'a>(
         &'a self,
         request: ProbeRequest<'a>,
     ) -> BoxFuture<'a, Result<ProbeResponse, AdapterError>> {
         Box::pin(async move {
+            // Who listens is read first, outside the exchange's deadline:
+            // `/proc` on Linux; on Windows, PowerShell, which its own call
+            // bounds at 30 s.
+            let gate = self.gate(&request).await;
             // One deadline for everything, both loopback families and the
             // whole body included, so a slow drip can't outlast it.
             // Past the deadline at a managed port that isn't ready, the
             // answer is the same as a probe that found nothing there.
-            tokio::time::timeout(request.limits.timeout(), self.dispatch(&request))
+            tokio::time::timeout(request.limits.timeout(), self.dispatch(&request, &gate))
                 .await
                 .unwrap_or_else(|_| {
                     Err(match (request.target, self.bindings.as_deref()) {
@@ -688,6 +1089,7 @@ fn net_error(e: NetError) -> AdapterError {
         NetError::Blocked(_) => AdapterError::Blocked,
         NetError::Resolve | NetError::Connect | NetError::Certificate => AdapterError::Unreachable,
         NetError::NotReady => AdapterError::NotReady,
+        NetError::Listener(why) => AdapterError::Refused(why.code()),
         NetError::Timeout => AdapterError::Timeout,
         NetError::TooLarge => AdapterError::TooLarge,
         NetError::InvalidUrl(_) => AdapterError::Protocol("URL"),
@@ -727,6 +1129,64 @@ mod tests {
             let ip = self.0;
             Box::pin(async move { Ok(vec![ip]) })
         }
+    }
+
+    /// A resolver that answers every name with these addresses.
+    struct Many(Vec<IpAddr>);
+    impl Resolve for Many {
+        fn resolve<'a>(&'a self, _: &'a str) -> NetFuture<'a, io::Result<Vec<IpAddr>>> {
+            let ips = self.0.clone();
+            Box::pin(async move { Ok(ips) })
+        }
+    }
+
+    /// What carries something over `http` reaches loopback by `localhost`
+    /// or an address alone: another name's loopback answers are set aside,
+    /// and a name with nothing else doesn't resolve.
+    #[test]
+    fn only_localhost_names_loopback_for_what_carries_something() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        // This machine's one other address is 10.0.0.9.
+        let guard = Arc::new(SharedGuard(RwLock::new(
+            PeerGuard::new(Arc::new(Approved::new())).with_host(move || vec![ip("10.0.0.9")]),
+        )));
+        let keep = |ips: &[&str], host: &str| {
+            let r = KeepLocal(
+                Arc::new(LocalhostIsV4(Arc::new(Many(
+                    ips.iter().map(|s| ip(s)).collect(),
+                )))),
+                guard.clone(),
+            );
+            rt.block_on(r.resolve(host)).ok()
+        };
+        assert_eq!(keep(&["::1"], "localhost"), Some(vec![ip("127.0.0.1")]));
+        assert_eq!(keep(&["::1"], "LocalHost."), Some(vec![ip("127.0.0.1")]));
+        for loops in [
+            &["127.0.0.1"][..],
+            &["127.0.1.1"],
+            &["::1"],
+            &["::ffff:127.0.0.1"],
+        ] {
+            assert_eq!(keep(loops, "box.lan"), None, "{loops:?}");
+        }
+        assert_eq!(
+            keep(&["127.0.1.1", "10.0.0.5"], "box.lan"),
+            Some(vec![ip("10.0.0.5")])
+        );
+        assert_eq!(
+            keep(&["10.0.0.5", "2606:2800:220:1::1"], "box.lan"),
+            Some(vec![ip("10.0.0.5")])
+        );
+        // This machine's own addresses are set aside the same way.
+        assert_eq!(keep(&["10.0.0.9"], "box.lan"), None);
+        assert_eq!(keep(&["::ffff:10.0.0.9"], "box.lan"), None);
+        assert_eq!(
+            keep(&["10.0.0.9", "10.0.0.5"], "box.lan"),
+            Some(vec![ip("10.0.0.5")])
+        );
     }
 
     /// Whether a container name that resolves to `ip` is accepted.

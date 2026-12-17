@@ -22,6 +22,11 @@ vi.setConfig({ testTimeout: 30_000 });
 const until = (check: () => void) => waitFor(check, { timeout: 10_000 });
 
 const SHA = 'a'.repeat(63) + 'b';
+const FULL = { level: 'full', reason: 'landlock' };
+const PARTIAL = { level: 'partial', reason: 'landlock_no_scopes' };
+const NONE = { level: 'none', reason: 'landlock_unavailable' };
+/** The sandbox the offers carry. */
+let sandbox: { level: string; reason: string };
 const row = (o: Record<string, unknown>) => ({
 	available: null,
 	credentials: [],
@@ -36,6 +41,7 @@ const row = (o: Record<string, unknown>) => ({
 	egress: null,
 	interface: null as string | null,
 	templates: [],
+	sandbox: FULL as { level: string; reason: string } | null,
 	...o
 });
 
@@ -58,6 +64,7 @@ beforeEach(() => {
 	sent = [];
 	answers = {};
 	bodies = {};
+	sandbox = FULL;
 	companions = [
 		row({
 			available: '5.0.1',
@@ -92,6 +99,7 @@ beforeEach(() => {
 					licence: 'GPL-2.0-or-later',
 					replaces: '5.0.0',
 					sha256: SHA,
+					sandbox,
 					size_bytes: 12_582_912,
 					version: '5.0.1'
 				});
@@ -238,6 +246,7 @@ describe('the install confirmation', () => {
 				licence: 'GPL-3.0-only',
 				replaces: null,
 				sha256: SHA,
+				sandbox,
 				size_bytes: 1024,
 				version: '1.0.0'
 			});
@@ -281,6 +290,128 @@ describe('the install confirmation', () => {
 		expect(words).toBeTruthy();
 		expect(words).not.toContain('some_new_code_9');
 		expect(wordsFor('__proto__')).toBe(words);
+	});
+});
+
+describe('the sandbox (owner cq3)', () => {
+	const openOffer = async () => {
+		await open();
+		await fireEvent.click(screen.getByRole('button', { name: 'Update' }));
+		return screen.findByRole('dialog', {}, { timeout: 10_000 });
+	};
+	const install = () => within(screen.getByRole('dialog')).getByRole('button', { name: 'Update' });
+
+	it('names a full sandbox and shows no warning or acknowledgement', async () => {
+		const dialog = await openOffer();
+		expect(dialog.textContent).toContain("On: it can't reach Lodestar's data");
+		expect(screen.queryByTestId('offer-sandbox-warning')).toBeNull();
+		expect(screen.queryByTestId('offer-sandbox-accept')).toBeNull();
+		expect((install() as HTMLButtonElement).disabled).toBe(false);
+	});
+	it('warns on a partial sandbox, which needs no acknowledgement', async () => {
+		sandbox = PARTIAL;
+		const dialog = await openOffer();
+		expect(dialog.textContent).toContain('Partly on');
+		const warning = screen.getByTestId('offer-sandbox-warning');
+		expect(warning.dataset.sandboxLevel).toBe('partial');
+		expect(warning.textContent).toContain('might reach');
+		expect(warning.textContent).toContain('install it yourself under another account');
+		expect(screen.queryByTestId('offer-sandbox-accept')).toBeNull();
+		await fireEvent.click(install());
+		await until(() => expect(posts()).toHaveLength(1));
+		expect(bodies['POST /companions/qbittorrent/install']).toEqual({
+			version: '5.0.1',
+			sha256: SHA
+		});
+	});
+	it('with no sandbox, warns and installs only once the acknowledgement is ticked', async () => {
+		sandbox = NONE;
+		const dialog = await openOffer();
+		expect(dialog.textContent).toContain("Off: this computer can't sandbox it");
+		const warning = screen.getByTestId('offer-sandbox-warning');
+		expect(warning.dataset.sandboxLevel).toBe('none');
+		expect(warning.textContent).toContain("could read Lodestar's data");
+		expect(warning.textContent).toContain('install it yourself under another account');
+		const box = screen.getByLabelText(
+			"I understand this program could read Lodestar's data"
+		) as HTMLInputElement;
+		expect(box.checked).toBe(false);
+		expect((install() as HTMLButtonElement).disabled).toBe(true);
+		await fireEvent.click(install());
+		expect(posts()).toEqual([]);
+		await fireEvent.click(box);
+		expect((install() as HTMLButtonElement).disabled).toBe(false);
+		await fireEvent.click(install());
+		await until(() => expect(posts()).toHaveLength(1));
+		expect(bodies['POST /companions/qbittorrent/install']).toEqual({
+			version: '5.0.1',
+			sha256: SHA,
+			accept_unsandboxed: true
+		});
+	});
+	it('a refusal for a missing acknowledgement is plain words', async () => {
+		answers['POST /companions/qbittorrent/install'] = () => fail(409, 'unsandboxed_unconfirmed');
+		await openOffer();
+		await fireEvent.click(install());
+		await until(() =>
+			expect(screen.getByText(/Confirm that you understand this program/)).toBeTruthy()
+		);
+		expect(document.body.textContent).not.toContain('unsandboxed_unconfirmed');
+	});
+	it('reads the offer again when the install asks for the acknowledgement', async () => {
+		let reads = 0;
+		answers['GET /companions/qbittorrent/install'] = () =>
+			reply(200, {
+				id: 'qbittorrent',
+				name: 'qBittorrent',
+				licence: 'GPL-2.0-or-later',
+				replaces: '5.0.0',
+				sha256: SHA,
+				sandbox: ++reads === 1 ? FULL : NONE,
+				size_bytes: 12_582_912,
+				version: '5.0.1'
+			});
+		answers['POST /companions/qbittorrent/install'] = () => fail(409, 'unsandboxed_unconfirmed');
+		await openOffer();
+		expect(screen.queryByTestId('offer-sandbox-accept')).toBeNull();
+		await fireEvent.click(install());
+		const box = (await screen.findByLabelText(
+			"I understand this program could read Lodestar's data",
+			{},
+			{ timeout: 10_000 }
+		)) as HTMLInputElement;
+		expect(box.checked).toBe(false);
+		expect(reads).toBe(2);
+		expect(screen.getByText(/Confirm that you understand this program/)).toBeTruthy();
+		expect(posts()).toHaveLength(1);
+	});
+	it('shows the sandbox from the offer whatever the row says runs it', async () => {
+		companions[0] = { ...companions[0]!, runs: 'yours' };
+		sandbox = NONE;
+		const dialog = await openOffer();
+		expect(dialog.textContent).toContain("Off: this computer can't sandbox it");
+		expect(screen.getByTestId('offer-sandbox-accept')).toBeTruthy();
+	});
+	it("an installed companion's row names a sandbox that isn't full", async () => {
+		companions[0] = { ...companions[0]!, sandbox: NONE };
+		companions.push(
+			row({ id: 'flaresolverr', name: 'FlareSolverr', installed: '3.0.0', sandbox: PARTIAL })
+		);
+		await open();
+		const lines = screen.getAllByTestId('row-sandbox');
+		expect(lines.map((l) => l.dataset.sandboxLevel)).toEqual(['none', 'partial']);
+		expect(lines[0]!.textContent).toContain("Sandbox: Off: this computer can't sandbox it");
+	});
+	it('says nothing on the row for a full sandbox, or one Lodestar does not run', async () => {
+		companions[1] = row({
+			id: 'prowlarr',
+			name: 'Prowlarr',
+			installed: '1.0.0',
+			runs: 'yours',
+			sandbox: null
+		});
+		await open();
+		expect(screen.queryByTestId('row-sandbox')).toBeNull();
 	});
 });
 

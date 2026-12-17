@@ -3,10 +3,12 @@
 	// verbatim, with only what the server asks for beside it: nothing (External) or the admin password
 	// (Restricted, Overlay). Submitting sends the enable the server's own row describes; the answer
 	// decides. A refusal, the X-consent-gate-052 one included, is shown here in plain words.
-	// The Account dialog (SRC-15c) adds the credential fields from `credential_spec`: secrets are
-	// write-only, never prefilled or read back, sent once to `PATCH /sources/{id}/credentials` and
-	// cleared from the component whether that worked or not. Enabling is then asked of the server,
-	// whose answer is shown as it is (the gate stays closed in v0.5.2: no client-side bypass).
+	// The Account dialog (SRC-15c) adds the credential fields from `credential_spec`, and the admin
+	// password: secrets are write-only, never prefilled or read back, sent once to
+	// `PATCH /sources/{id}/credentials` with the password and `"enabled": true`, so one password
+	// check covers storing and turning on, and cleared from the component whether that worked or not.
+	// With nothing typed, the enable alone is sent. The server's answer is shown as it is (the gate
+	// stays closed in v0.5.2: no client-side bypass).
 	import { tick, untrack } from 'svelte';
 	import { api, ApiError } from '$lib/api/client';
 	import { m } from '$lib/paraglide/messages.js';
@@ -27,12 +29,24 @@
 			consent_version?: string;
 			password?: string;
 		}) => Promise<void>;
-		/** Credentials were stored or removed: reload the list so the row shows the server's names. */
+		/**
+		 * Credentials were stored or removed, or may have been (no answer came): reload the list so the
+		 * row shows the server's names.
+		 */
 		onsaved?: () => void;
+		/** Credentials were stored and the source turned on in one request: this is its new row. */
+		onupdated?: (updated: Source) => void;
 		/** The notice changed since the list was read: reload it so the next try sends the new version. */
 		onstale: () => void;
 	}
-	let { open = $bindable(false), source: s, onenable, onstale, onsaved }: Props = $props();
+	let {
+		open = $bindable(false),
+		source: s,
+		onenable,
+		onstale,
+		onsaved,
+		onupdated
+	}: Props = $props();
 
 	const SEPARATOR = ', ';
 	const cls = $derived(s.consent as ConsentClass);
@@ -80,6 +94,7 @@
 	/** Stores what was typed, then asks the server to turn the source on; shows its answer. */
 	async function submitAccount() {
 		credErrors = {};
+		passwordError = '';
 		for (const f of spec)
 			if (f.required && !storedHas(f.name) && (creds[f.name] ?? '') === '')
 				credErrors[f.name] = m.sources_cx_credential_needed();
@@ -91,33 +106,45 @@
 			)?.focus();
 			return;
 		}
+		if (password === '') {
+			passwordError = m.sources_cx_password_needed();
+			return;
+		}
 		problem = '';
 		saved = false;
 		busy = true;
 		const typed = Object.fromEntries(Object.entries(creds).filter(([, v]) => v !== ''));
+		const storing = Object.keys(typed).length > 0;
 		try {
-			if (Object.keys(typed).length > 0) {
+			if (storing) {
+				// One request, one password check: store, then turn on.
+				let updated: Source;
 				try {
-					await api.patch('/sources/{id}/credentials', {
+					updated = await api.patch('/sources/{id}/credentials', {
 						path: { id: s.id },
-						body: { credentials: typed }
+						body: { credentials: typed, password, enabled: true }
 					});
 				} finally {
 					creds = {};
 				}
-				saved = true;
-				onsaved?.();
+				onupdated?.(updated);
+			} else {
+				await onenable({ password });
 			}
-			await onenable({});
 			open = false;
 		} catch (err) {
+			// The server stored the values, then refused to turn the source on.
+			saved = storing && err instanceof ApiError && err.reason === 'credentials_saved';
 			// After a save the refusal is about turning on; "Nothing was changed" would contradict it.
+			// Without an answer (the network), whether the values were stored isn't known.
+			const unknown = storing && !(err instanceof ApiError && err.status !== 0);
 			const r = enableRefusal(err);
-			problem = r.text.replace(/ Nothing was changed\.$/, '');
+			problem = saved || unknown ? r.text.replace(/ Nothing was changed\.$/, '') : r.text;
+			if (r.password) password = '';
 			if (r.stale) {
 				stale = true;
 				onstale();
-			}
+			} else if (saved || unknown) onsaved?.();
 		} finally {
 			creds = {};
 			busy = false;

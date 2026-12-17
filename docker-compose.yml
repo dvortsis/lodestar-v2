@@ -31,6 +31,7 @@ services:
       TZ: Etc/UTC
       # LODESTAR_INTENSITY: balanced   # low | balanced | aggressive
       # LODESTAR_LOG: info             # error | warn | info | debug
+      # LODESTAR_HTTP_ALLOWED_HOSTS: lodestar.example.com   # names you open it by (reverse proxy, ts.net); comma-separated
 
     volumes:
       # Index, database and settings. A named volume keeps ownership simple;

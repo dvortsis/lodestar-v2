@@ -92,6 +92,17 @@ pub fn router(state: AppState, api: ApiState) -> Router {
         .fallback(crate::web::serve)
 }
 
+/// Answers only requests that name a host `allowed` allows
+/// ([`lodestar_api::extract::host_gate`]), on every path: the API, the
+/// status page, metrics, the health check and the UI. Applied last, so it
+/// runs first.
+pub fn answer_hosts(app: Router, allowed: Arc<lodestar_api::extract::AllowedHosts>) -> Router {
+    app.layer(axum::middleware::from_fn_with_state(
+        allowed,
+        lodestar_api::extract::host_gate,
+    ))
+}
+
 /// The status page keeps its own policy: it is one file with its script
 /// and styles inline, and renders peer-supplied names as text only.
 pub const STATUS_CSP: &str = "default-src 'self'; style-src 'unsafe-inline'; \
@@ -549,9 +560,9 @@ mod not_stored_tests {
         req
     }
 
-    /// `/api/status` is kept by no browser or cache, signed in or out.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn the_status_answer_is_not_stored() {
+    /// The full router over a fresh store, its auth, its pipeline (stop
+    /// it when done) and the folder they live in.
+    async fn app() -> (tempfile::TempDir, Router, Arc<Auth>, Pipeline) {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("t.db");
         let store = Store::open(&db, StoreConfig::default()).unwrap();
@@ -594,6 +605,13 @@ mod not_stored_tests {
                 events: None,
             },
         );
+        (dir, app, auth, pipeline)
+    }
+
+    /// `/api/status` is kept by no browser or cache, signed in or out.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_status_answer_is_not_stored() {
+        let (_dir, app, auth, pipeline) = app().await;
         let cache = |cookie: Option<String>| {
             let app = app.clone();
             async move {
@@ -639,6 +657,90 @@ mod not_stored_tests {
             .unwrap()
             .to_string();
         assert_eq!(cache(Some(cookie)).await, (StatusCode::OK, none));
+        drop(app);
+        pipeline.stop().await.unwrap();
+    }
+
+    /// Every path answers only requests that name a host this server
+    /// answers to; the rest get 421, as JSON under `/api/` and as text
+    /// elsewhere.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn requests_must_name_an_allowed_host() {
+        let (_dir, app, _auth, pipeline) = app().await;
+        let allowed = lodestar_api::extract::AllowedHosts::new(&["lodestar.example.com"]).unwrap();
+        let app = answer_hosts(app, Arc::new(allowed));
+        let send = |method: &str, path: &str, host: Option<&str>| {
+            let mut req = request(method, path, None, Body::from("{}"));
+            if let Some(h) = host {
+                req.headers_mut().insert(header::HOST, h.parse().unwrap());
+                req.headers_mut()
+                    .insert(header::ORIGIN, format!("http://{h}").parse().unwrap());
+            }
+            app.clone().oneshot(req)
+        };
+        let paths = [
+            ("GET", "/api/v1/auth"),
+            ("POST", "/api/v1/login"),
+            ("GET", "/api/v1/openapi.json"),
+            ("GET", "/api/status"),
+            ("GET", "/metrics"),
+            ("GET", "/healthz"),
+            ("GET", "/status"),
+            ("GET", "/"),
+            ("GET", "/search"),
+        ];
+        for host in [
+            "elsewhere.example:8090",
+            "elsewhere.example",
+            "tower.example.com",
+        ] {
+            for (method, path) in paths {
+                let resp = send(method, path, Some(host)).await.unwrap();
+                assert_eq!(
+                    resp.status(),
+                    StatusCode::MISDIRECTED_REQUEST,
+                    "{host} {path}"
+                );
+                let kind = resp.headers()[header::CONTENT_TYPE]
+                    .to_str()
+                    .unwrap()
+                    .to_owned();
+                let body = axum::body::to_bytes(resp.into_body(), 1 << 16)
+                    .await
+                    .unwrap();
+                let body = String::from_utf8(body.to_vec()).unwrap();
+                assert!(body.contains("http.allowed_hosts"), "{body}");
+                assert!(body.contains("LODESTAR_HTTP_ALLOWED_HOSTS"), "{body}");
+                assert!(body.contains("IP"), "{body}");
+                if path.starts_with("/api/") {
+                    assert!(kind.starts_with("application/json"), "{path}: {kind}");
+                    let v: Value = serde_json::from_str(&body).unwrap();
+                    assert_eq!(v["error"]["code"], "host_not_allowed", "{body}");
+                } else {
+                    assert!(kind.starts_with("text/plain"), "{path}: {kind}");
+                }
+            }
+        }
+        for host in [
+            Some("192.168.1.20:8090"),
+            Some("[::1]:8090"),
+            Some("localhost:8090"),
+            Some("tower:8090"),
+            Some("tower.local"),
+            Some("LODESTAR.example.com"),
+            None,
+        ] {
+            for (method, path) in paths {
+                let resp = send(method, path, host).await.unwrap();
+                assert_ne!(
+                    resp.status(),
+                    StatusCode::MISDIRECTED_REQUEST,
+                    "{host:?} {path}"
+                );
+            }
+            let health = send("GET", "/healthz", host).await.unwrap();
+            assert_eq!(health.status(), StatusCode::OK, "{host:?}");
+        }
         drop(app);
         pipeline.stop().await.unwrap();
     }

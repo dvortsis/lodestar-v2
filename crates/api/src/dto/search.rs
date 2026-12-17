@@ -573,7 +573,11 @@ pub struct SearchHit {
     /// 64 hex digits; null for a v1-only torrent.
     #[schema(required = true)]
     pub hash_v2: Option<String>,
-    pub id: i64,
+    /// The torrent's row id; left out for an API key, whose view also
+    /// bounds ids.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub id: Option<i64>,
     /// Stable reason keys (`docs/metrics.md` §7.1); empty when there are
     /// none or before classification.
     #[schema(example = json!(["double-extension"]))]
@@ -618,8 +622,11 @@ pub struct SearchHit {
     /// not classified.
     #[schema(required = true)]
     pub resolved_via: Option<String>,
-    /// Relevance; 0 under any sort but `relevance`.
-    pub score: f64,
+    /// Relevance; 0 under any sort but `relevance`. Left out for an API
+    /// key, whose view also bounds scores.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub score: Option<f64>,
     /// Null = never scraped.
     #[schema(required = true)]
     pub seeders: Option<u32>,

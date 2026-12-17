@@ -1305,7 +1305,7 @@ fn list_item_secrets_follow_their_item_by_id_and_never_another_server() {
         assert!(out.fields["clients"].secrets_set.is_empty(), "{moved}");
         assert_eq!(passwords(&r)[0].1, None, "{moved}");
     }
-    // The same server written differently keeps it.
+    // The same address written differently keeps it.
     r.patch(
         "integrations",
         clients(json!([client_item("a", json!({ "password": "pa" }))])),
@@ -1315,7 +1315,7 @@ fn list_item_secrets_follow_their_item_by_id_and_never_another_server() {
         "integrations",
         clients(json!([client_item(
             "a",
-            json!({ "url": "http://192.168.1.5:8080/other" })
+            json!({ "url": "HTTP://192.168.1.5:8080" })
         )])),
     )
     .unwrap();
@@ -1329,7 +1329,7 @@ fn list_item_secrets_follow_their_item_by_id_and_never_another_server() {
         assert_eq!(passwords(&r), [("a".into(), None)]);
         assert_eq!(
             r.get::<Integrations>().clients[0].url,
-            "http://192.168.1.5:8080/other"
+            "HTTP://192.168.1.5:8080"
         );
     });
     assert!(
@@ -1393,10 +1393,10 @@ fn saved_secrets_are_given_only_for_their_own_server() {
         ask(
             "integrations",
             "torznab_api_key",
-            &[("torznab_url", json!("https://prowlarr.lan/2/api"))]
+            &[("torznab_url", json!("https://PROWLARR.lan:443/1/api"))]
         ),
         Some("k1".into()),
-        "another path on the same server"
+        "the same address written differently"
     );
     assert_eq!(ask("integrations", "torznab_api_key", &[]), None);
     assert_eq!(
@@ -1424,6 +1424,207 @@ fn saved_secrets_are_given_only_for_their_own_server() {
 }
 
 #[test]
+fn a_client_secret_follows_its_exact_address() {
+    use super::integrations::Integrations;
+    let dir = tempfile::tempdir().unwrap();
+    let r = registry(dir.path(), &sealed_config(dir.path()));
+    let clients = |v: Value| patch(json!({ "clients": v }));
+    let password = |r: &Registry| {
+        r.get::<Integrations>().clients[0]
+            .password
+            .as_ref()
+            .map(|p| p.0.clone())
+    };
+    for other in [
+        "http://192.168.1.5:8080/x/",
+        "http://192.168.1.5:8080/?a=1",
+        "http://192.168.1.5:8080/#a",
+    ] {
+        r.patch(
+            "integrations",
+            clients(json!([client_item("a", json!({ "password": "pa" }))])),
+        )
+        .unwrap();
+        let out = r
+            .patch(
+                "integrations",
+                clients(json!([client_item("a", json!({ "url": other }))])),
+            )
+            .unwrap();
+        assert!(out.fields["clients"].secrets_set.is_empty(), "{other}");
+        assert_eq!(password(&r), None, "{other}");
+        // Back at the saved address, it isn't restored.
+        r.patch(
+            "integrations",
+            clients(json!([client_item("a", json!({}))])),
+        )
+        .unwrap();
+        assert_eq!(password(&r), None, "{other}");
+        // Sent with the new address, it's kept there.
+        r.patch(
+            "integrations",
+            clients(json!([client_item(
+                "a",
+                json!({ "url": other, "password": "pb" })
+            )])),
+        )
+        .unwrap();
+        assert_eq!(password(&r).as_deref(), Some("pb"), "{other}");
+        r.patch(
+            "integrations",
+            clients(json!([client_item("a", json!({ "url": other }))])),
+        )
+        .unwrap();
+        assert_eq!(password(&r).as_deref(), Some("pb"), "{other}");
+    }
+}
+
+#[test]
+fn the_plain_http_choice_and_the_password_bind_apart() {
+    use super::integrations::Integrations;
+    let dir = tempfile::tempdir().unwrap();
+    let r = registry(dir.path(), &sealed_config(dir.path()));
+    let clients = |v: Value| patch(json!({ "clients": v }));
+    let at = |url: &str, extra: Value| {
+        let mut item = client_item("a", extra);
+        item["url"] = json!(url);
+        item
+    };
+    r.patch(
+        "integrations",
+        clients(json!([at(
+            "http://seedbox.example:8080/",
+            json!({ "allow_plain_http": true, "password": "pa" })
+        )])),
+    )
+    .unwrap();
+    // The same server, another address: the choice stays, the password
+    // doesn't.
+    let out = r
+        .patch(
+            "integrations",
+            clients(json!([at("http://seedbox.example:8080/qb/", json!({}))])),
+        )
+        .unwrap();
+    assert!(out.fields["clients"].secrets_set.is_empty());
+    let saved = r.get::<Integrations>();
+    assert_eq!(saved.clients[0].allow_plain_http, Some(true));
+    assert!(saved.clients[0].password.is_none());
+}
+
+#[test]
+fn the_torznab_key_follows_its_exact_address() {
+    use super::integrations::Integrations;
+    let dir = tempfile::tempdir().unwrap();
+    let r = registry(dir.path(), &sealed_config(dir.path()));
+    for other in [
+        "https://prowlarr.lan/2/api",
+        "https://prowlarr.lan/1/api?t=caps",
+    ] {
+        r.patch(
+            "integrations",
+            patch(json!({ "torznab_url": "https://prowlarr.lan/1/api", "torznab_api_key": "k1" })),
+        )
+        .unwrap();
+        let out = r
+            .patch("integrations", patch(json!({ "torznab_url": other })))
+            .unwrap();
+        assert_eq!(
+            out.fields["torznab_api_key"].source,
+            SettingSource::Default,
+            "{other}"
+        );
+        assert_eq!(r.get::<Integrations>().torznab_api_key.0, "", "{other}");
+        r.patch(
+            "integrations",
+            patch(json!({ "torznab_url": "https://prowlarr.lan/1/api", "torznab_api_key": "k1" })),
+        )
+        .unwrap();
+        // Sent again in the same save, it's kept.
+        r.patch(
+            "integrations",
+            patch(json!({ "torznab_url": other, "torznab_api_key": "k2" })),
+        )
+        .unwrap();
+        assert_eq!(r.get::<Integrations>().torznab_api_key.0, "k2", "{other}");
+    }
+}
+
+#[test]
+fn an_equivalent_address_keeps_the_secret() {
+    use super::integrations::Integrations;
+    let dir = tempfile::tempdir().unwrap();
+    let r = registry(dir.path(), &sealed_config(dir.path()));
+    r.patch(
+        "integrations",
+        patch(json!({
+            "clients": [client_item("a", json!({ "password": "pa" }))],
+            "torznab_url": "https://prowlarr.lan/1/api", "torznab_api_key": "k1"
+        })),
+    )
+    .unwrap();
+    for (client, torznab) in [
+        ("http://192.168.1.5:8080", "https://prowlarr.lan:443/1/api"),
+        ("HTTP://192.168.1.5:8080/", "HTTPS://PROWLARR.LAN/1/api"),
+        (" http://192.168.1.5:8080/ ", "https://prowlarr.lan/1/api"),
+    ] {
+        r.patch(
+            "integrations",
+            patch(json!({
+                "clients": [client_item("a", json!({ "url": client }))],
+                "torznab_url": torznab
+            })),
+        )
+        .unwrap_or_else(|e| panic!("{client} {torznab}: {e:?}"));
+        let s = r.get::<Integrations>();
+        let pw = s.clients[0].password.as_ref().map(|p| p.0.as_str());
+        assert_eq!(pw, Some("pa"), "{client}");
+        assert_eq!(s.torznab_api_key.0, "k1", "{torznab}");
+    }
+}
+
+#[test]
+fn a_saved_secret_is_given_for_its_own_address_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = registry(dir.path(), &sealed_config(dir.path()));
+    r.patch(
+        "integrations",
+        patch(json!({
+            "clients": [client_item("home", json!({ "password": "pa" }))],
+            "torznab_url": "https://prowlarr.lan/1/api", "torznab_api_key": "k1"
+        })),
+    )
+    .unwrap();
+    let kind = json!("qbittorrent");
+    let client = |url: &str| {
+        r.saved_secret(
+            "integrations",
+            "clients.home.password",
+            &[("url", json!(url)), ("kind", kind.clone())],
+        )
+    };
+    let key = |url: &str| {
+        r.saved_secret(
+            "integrations",
+            "torznab_api_key",
+            &[("torznab_url", json!(url))],
+        )
+    };
+    assert_eq!(client("http://192.168.1.5:8080/").as_deref(), Some("pa"));
+    assert_eq!(client("http://192.168.1.5:8080").as_deref(), Some("pa"));
+    assert_eq!(key("https://prowlarr.lan/1/api").as_deref(), Some("k1"));
+    for url in ["http://192.168.1.5:8080/x/", "http://192.168.1.5:8080/?a=1"] {
+        assert_eq!(client(url), None, "{url}");
+    }
+    for url in [
+        "https://prowlarr.lan/2/api",
+        "https://prowlarr.lan/1/api?t=caps",
+    ] {
+        assert_eq!(key(url), None, "{url}");
+    }
+}
+
+#[test]
 fn an_empty_secret_resets_and_a_moved_endpoint_drops_its_secret() {
     use super::integrations::Integrations;
     use super::notifications::Notifications;
@@ -1439,10 +1640,10 @@ fn an_empty_secret_resets_and_a_moved_endpoint_drops_its_secret() {
         patch(json!({ "torznab_url": "https://prowlarr.lan/1/api", "torznab_api_key": "k1" })),
     )
     .unwrap();
-    // Another path on the same server keeps it.
+    // The same address written differently keeps it.
     r.patch(
         "integrations",
-        patch(json!({ "torznab_url": "https://prowlarr.lan/2/api" })),
+        patch(json!({ "torznab_url": "https://Prowlarr.lan:443/1/api" })),
     )
     .unwrap();
     assert_eq!(r.get::<Integrations>().torznab_api_key.0, "k1");
@@ -1788,4 +1989,175 @@ fn checks_see_the_whole_patch() {
             .iter()
             .any(|(k, v)| k == "settings.window.high" && v == "30")
     );
+}
+
+#[test]
+fn import_leaves_settings_confirmed_in_the_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = registry(dir.path(), &config(dir.path(), None, &[]));
+    // A folder that exists, outside the data directory.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let elsewhere = toml_of(&Value::from(elsewhere.path().to_str().unwrap()));
+    let soon = crate::logging::unix_now() + 3600;
+    // An ordinary setting in the same file imports.
+    let mut text = String::from("lodestar_settings = 1\n[crawler]\nintensity = \"low\"\n");
+    let mut same = String::from("lodestar_settings = 1\n");
+    let mut expected = Vec::new();
+    let mut count = 0;
+    for s in &r.sections {
+        let fields: Vec<_> = s
+            .current()
+            .into_iter()
+            .filter(|(f, _, _, env)| {
+                f.confirmed_in_app() && !f.read_only && !f.holds_secret() && !env
+            })
+            .collect();
+        if fields.is_empty() {
+            continue;
+        }
+        text.push_str(&format!("[{}]\n", s.name()));
+        same.push_str(&format!("[{}]\n", s.name()));
+        for (f, now, _, _) in fields {
+            same.push_str(&format!("{} = {}\n", f.name, toml_of(&now)));
+            count += 1;
+            // A valid value other than the current one, so that the
+            // section's own checks accept the file.
+            let other = match (s.name(), f.name, &now) {
+                (_, _, Value::Bool(b)) => (!b).to_string(),
+                ("logging", "data", _) => "\"full\"".to_string(),
+                ("logging", "data_until", _) => "-1".to_string(),
+                ("logging", "kinds", _) => "{ name = -1 }".to_string(),
+                ("logging", "peer_activity_until" | "change_details_until", _) => soon.to_string(),
+                ("logging", "console_detail", _) => "\"file\"".to_string(),
+                _ if f.path => elsewhere.clone(),
+                _ => panic!(
+                    "{}.{}: add a valid value other than {now} here",
+                    s.name(),
+                    f.name
+                ),
+            };
+            assert_ne!(toml_of(&now), other, "{}.{}", s.name(), f.name);
+            text.push_str(&format!("{} = {other}\n", f.name));
+            expected.push(format!("{}.{} confirm_in_app", s.name(), f.name));
+        }
+    }
+    // Both kinds are there: a tagged field and a folder.
+    assert!(r.sections.iter().any(|s| {
+        s.current()
+            .iter()
+            .any(|(f, ..)| f.danger.is_some_and(|d| d != Danger::Disruptive))
+    }));
+    assert!(
+        r.sections
+            .iter()
+            .any(|s| s.current().iter().any(|(f, ..)| f.path))
+    );
+    expected.sort();
+    let others = |r: &Registry| {
+        saved(r)
+            .into_iter()
+            .filter(|(k, _)| !k.starts_with("settings.crawler"))
+            .collect::<Vec<_>>()
+    };
+    let before = others(&r);
+    for dry_run in [true, false] {
+        let done = import(&r, &text, dry_run).unwrap();
+        let changed: Vec<String> = done
+            .report
+            .changes
+            .iter()
+            .map(|c| format!("{}.{}", c.section, c.field))
+            .collect();
+        assert_eq!(changed, ["crawler.intensity"], "dry_run={dry_run}");
+        assert_eq!(done.report.applied, !dry_run);
+        let mut skipped: Vec<String> = done
+            .report
+            .skipped
+            .iter()
+            .map(|s| format!("{} {}", s.key, s.reason))
+            .collect();
+        skipped.sort();
+        assert_eq!(skipped, expected, "dry_run={dry_run}");
+    }
+    assert_eq!(r.get::<Crawler>().intensity, Intensity::Low);
+    assert_eq!(others(&r), before);
+    // Values equal to the current ones are unchanged, not skipped.
+    let done = import(&r, &same, false).unwrap();
+    assert!(done.report.skipped.is_empty() && done.report.changes.is_empty());
+    assert_eq!(done.report.unchanged, count);
+}
+
+/// A JSON value as TOML, for the values these tests write back.
+fn toml_of(v: &Value) -> String {
+    match v {
+        Value::Array(a) => format!("[{}]", a.iter().map(toml_of).collect::<Vec<_>>().join(", ")),
+        Value::Object(m) => format!(
+            "{{ {} }}",
+            m.iter()
+                .map(|(k, v)| format!("{} = {}", Value::from(k.as_str()), toml_of(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        // A JSON string, bool or number is written the same in TOML.
+        other => other.to_string(),
+    }
+}
+
+#[test]
+fn folder_settings_are_marked() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = registry(dir.path(), &config(dir.path(), None, &[]));
+    let names_a_folder = |name: &str| {
+        [
+            "folder",
+            "dir",
+            "path",
+            "directory",
+            "location",
+            "root",
+            "file",
+        ]
+        .iter()
+        .any(|end| name == *end || name.ends_with(&format!("_{end}")))
+    };
+    // Every property name in a schema, nested ones included.
+    fn names(schema: &Value, out: &mut Vec<String>) {
+        match schema {
+            Value::Object(m) => {
+                if let Some(Value::Object(props)) = m.get("properties") {
+                    out.extend(props.keys().cloned());
+                }
+                m.values().for_each(|v| names(v, out));
+            }
+            Value::Array(a) => a.iter().for_each(|v| names(v, out)),
+            _ => {}
+        }
+    }
+    let index = r.index();
+    for s in &r.sections {
+        let schema = &index
+            .sections
+            .iter()
+            .find(|x| x.section == s.name())
+            .unwrap()
+            .schema;
+        for (f, ..) in s.current() {
+            let mut nested = Vec::new();
+            names(&schema["properties"][f.name], &mut nested);
+            let at = format!("{}.{}", s.name(), f.name);
+            if names_a_folder(f.name) {
+                assert!(
+                    f.path || f.read_only,
+                    "{at} names a folder: mark it `.path()`"
+                );
+            }
+            // A field with a folder inside it: import must leave it alone.
+            for n in nested.iter().filter(|n| names_a_folder(n)) {
+                assert!(
+                    f.path || f.read_only || f.holds_secret(),
+                    "{at} holds {n}, a folder: mark it `.path()`"
+                );
+            }
+        }
+    }
 }

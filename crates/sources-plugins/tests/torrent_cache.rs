@@ -1348,3 +1348,89 @@ async fn a_lookup_waiting_for_room_leaves_the_line_at_shutdown() {
     drop(whole);
     assert_eq!((pool.used(), pool.waiting()), (0, 0));
 }
+
+// ---- every cache held (SRC-05) ----
+
+/// The plugin over one cache answering `first`, with its queue kept so a
+/// test can see each lane's room, and `keys` queued.
+fn held_run(
+    first: Answer,
+    keys: &[InfoHash],
+) -> (Arc<TorrentCache>, Queue, Arc<FakeCache>, Running, FakeCtx) {
+    let fake = FakeCache::new(&[("c.example", first)]);
+    let (plugin, queue, _rx) = checked(Config::new(&["https://c.example/{hash}"]).unwrap());
+    for k in keys {
+        assert!(queue.push(unverified(*k)));
+    }
+    let plugin = Arc::new(plugin);
+    let mut ctx = FakeCtx::with_fetch(&*plugin, SourceId::new(9).unwrap(), fake.clone());
+    let running = ctx.start(plugin.clone());
+    (plugin, queue, fake, running, ctx)
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_cache_held_waits_and_drops_nothing() {
+    let keys = [InfoHash([1; 20]), InfoHash([2; 20]), InfoHash([3; 20])];
+    let (plugin, queue, fake, running, _ctx) = held_run(Answer::Status(502), &keys);
+    wait_for("the first lookup to fail", || {
+        n(&plugin.stats().failed) == 1
+    })
+    .await;
+    wait_for("the plugin to wait for the cache", || {
+        n(&plugin.stats().held) >= 1
+    })
+    .await;
+    // The other two stay queued: not taken, not failed, nothing sent.
+    assert_eq!(n(&plugin.stats().lookups), 1);
+    assert_eq!(fake.urls().len(), 1);
+    assert_eq!(queue.room(Why::Unverified), torrent_cache::QUEUE - 2);
+    // Once the back-off ends, both are asked.
+    fake.answers
+        .lock()
+        .unwrap()
+        .insert("c.example".to_owned(), Answer::Status(404));
+    wait_for("both queued lookups to be asked", || {
+        n(&plugin.stats().missed) == 2
+    })
+    .await;
+    assert_eq!(fake.urls().len(), 3);
+    assert_eq!(n(&plugin.stats().failed), 1);
+    assert_eq!(n(&plugin.stats().dropped), 0);
+    running.stop_within().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lookup_queued_while_every_cache_is_held_is_asked_later() {
+    // Interest pushed during the hold waits for the cache as well.
+    let (plugin, queue, fake, running, _ctx) = held_run(Answer::Status(403), &[InfoHash([4; 20])]);
+    wait_for("the plugin to wait for the cache", || {
+        n(&plugin.stats().held) >= 1
+    })
+    .await;
+    let key = InfoHash([5; 20]);
+    assert!(queue.push(Lookup::new(key, Why::Interest, false).unwrap()));
+    assert_eq!(queue.room(Why::Interest), torrent_cache::QUEUE - 1);
+    fake.answers
+        .lock()
+        .unwrap()
+        .insert("c.example".to_owned(), Answer::Status(404));
+    // A 403 blocks for the back-off ceiling; the wait follows the clock.
+    wait_for("the interest lookup to be asked", || {
+        fake.urls().iter().any(|u| u.ends_with(&key.to_string()))
+    })
+    .await;
+    assert_eq!(n(&plugin.stats().missed), 1);
+    running.stop_within().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn stopping_while_every_cache_is_held_ends_the_run() {
+    let keys = [InfoHash([6; 20]), InfoHash([7; 20])];
+    let (plugin, _queue, _fake, running, _ctx) = held_run(Answer::Status(403), &keys);
+    wait_for("the plugin to wait for the cache", || {
+        n(&plugin.stats().held) >= 1
+    })
+    .await;
+    // Blocked for hours; the stop still ends the run within its deadline.
+    running.stop_within().await.unwrap();
+}

@@ -4256,9 +4256,19 @@ pub(crate) async fn apply(
 ) -> ApiResult<Json<ApplyResponse>> {
     same_origin_json(&headers)?;
     let f = filters(&s)?;
+    // A password slot, waited for here so no blocking thread waits.
+    let slot = match body.password.as_deref() {
+        Some(p) if !p.is_empty() => Some(
+            s.auth
+                .hash_slot()
+                .await
+                .map_err(|e| auth_error(e, "password"))?,
+        ),
+        _ => None,
+    };
     let auth = s.auth.clone();
     let api = f.clone();
-    let out = tokio::task::spawn_blocking(move || apply_change(&f, &auth, ip, body))
+    let out = tokio::task::spawn_blocking(move || apply_change(&f, &auth, slot, ip, body))
         .await
         .map_err(internal)??;
     // The engine is reloaded: what stand-ins of rows that read again did
@@ -4270,11 +4280,18 @@ pub(crate) async fn apply(
 fn apply_change(
     f: &FiltersApi,
     auth: &auth::Auth,
+    slot: Option<auth::HashSlot>,
     ip: IpAddr,
     body: ChangeBody,
 ) -> ApiResult<Json<ApplyResponse>> {
     let now = crate::unix_now();
     let assessment = f.assess(&body.change, now)?;
+    // The slot is for the password check alone: freed before the change
+    // applies, or at once when there's nothing to confirm.
+    let mut slot = slot;
+    if !assessment.confirm {
+        slot = None;
+    }
     if assessment.confirm {
         match body.password.as_deref() {
             None | Some("") => {
@@ -4334,7 +4351,11 @@ fn apply_change(
                     )
                     .field("versions"));
                 }
-                auth.confirm(ip, p).map_err(|e| auth_error(e, "password"))?
+                let confirmed = match slot.take() {
+                    Some(slot) => auth.confirm_with(&slot, ip, p),
+                    None => auth.confirm(ip, p),
+                };
+                confirmed.map_err(|e| auth_error(e, "password"))?
             }
         }
     }

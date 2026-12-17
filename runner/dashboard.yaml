@@ -1196,6 +1196,12 @@ placement:
   - X-store02-pipe02-fix
   - X-cmp01-fix
   - X-sec-S6-02-03
+  - X-sec-S6-10
+  - X-sec-S6-15
+  - X-sec-S6-16
+  - X-sec-S6-17
+  - X-sec-S6-18
+  - X-sec-S6-18b
   - X-sec-S8-25
   - X-floor-renew-metrics-nits
   - X-import-progress-visible
@@ -1214,7 +1220,53 @@ placement:
   - X-filter-split-nits
   - X-filter-scratch-trim
   - X-first-run-search-gate
+  - X-sec-S1-26-29
+  - X-sec-S2-01-10
+  - X-sec-S1-21-30
+  - X-sec-S2-02-06
+  - X-sec-S1-24
+  - X-sec-S1-31-33
+  - X-sources-bind-held
+  - X-sec-S2-03-09
+  - X-sec-S2-04-05
+  - X-sec-S2-11
+  - X-sec-PIPE-01
+  - X-sec-S2-07-08-20
+  - X-sec-S3-04
+  - X-sec-S3-19
+  - X-sec-S3-05
+  - X-sec-S1-25
+  - X-sec-S2-11-tests
+  - X-sec-S3-01-08
+  - X-sec-S3-06
+  - X-sec-S3-20
+  - X-sec-S3-02
+  - X-sec-S3-03
+  - X-sim-recalibrate
+  - X-crfix-sources-b
+  - X-dht-worker-control-teeth
+  - X-wk-gate-harness-dedupe
+  - X-nofile-raise
+  - X-prepush-quiet
+  - X-sec-S7-15
+  - X-apisec01-fix
+  - X-allowed-hosts-ui
+  - X-sources-confirm-polish
+  - X-sec-S7-15b
   - D-docker-guide-1115
+  - X-sources-confirm-polish-b
+  - X-search-key-view
+  - X-search-key-cursor
+  - X-torznab-key-view
+  - X-systemd-netlink
+  - X-nightly-off-v1
+  - X-latency-searchable
+  - X-admission-wait-gauge
+  - X-sec-S6-11
+  - X-coldstart-walk
+  - X-cr-latency-regimes
+  - X-search-load-10m
+  - X-search-load-10m-b
 unplaced_workstream: ws-small
 pinned:
   X-required-web-checks: ws-small
@@ -1388,7 +1440,7 @@ conditions:
   import-host:
     met: false
     who: you
-    label: You book each import pilot on the import host (the Unraid box, §2.52) and restore the Bitmagnet dump
+    label: Each import pilot runs on testerbox, your dedicated testing machine, from a run entry the runner posts, with the Bitmagnet dump restored there (§2.116)
   owner-50m-approval:
     met: false
     who: you
@@ -1480,7 +1532,7 @@ conditions:
   owner-m6-manual:
     met: false
     who: you
-    label: 'You install the 1.0 release candidate by hand, on your Unraid server and from the Windows MSI, and approve its signing (M6 Q14; on the 1.0 RC by your D1, §2.93)'
+    label: 'You install the 1.0 release candidate from the Windows MSI by hand and approve its signing; the Root session does the Unraid install (M6 Q14; on the 1.0 RC by your D1, §2.93; §2.113)'
   owner-pk-nightly-host:
     met: true
     who: you
@@ -1527,9 +1579,10 @@ conditions:
     who: you
     label: You complete the cloud operator setup steps (GitHub App, environments, AWS stacks, Akamai tokens, agent, pia-delivery environment); the runner then checks the first-run test
   bench-runner:
-    met: false
+    met: true
     who: you
     label: You register the dedicated benchmark runner and a first run passes
+    note: 'On testerbox (§2.117 to §2.119), registered by a loop with a stored key. The smoke run on main 2a82e38f passed on 2026-12-16 (04:53:59Z to 05:03:42Z). The key is rotated every 90 days (owner queue item 52)'
   windows-soak-host:
     met: false
     who: you
@@ -1704,7 +1757,7 @@ roadmap:
     members: []
   - id: crr1
     label: Round 1 (two days)
-    plain: 'After a rehearsal, day 1 starts at least 12 h after the comparator''s window ended, so no earlier than 2026-11-29T06:00:52Z, then day 2 on swapped VPN exits; the verdict date follows round 1''s start (queue item 63), and the crawler gate is likely 2026-12-12 (estimates as of 2026-12-06T06:03Z). All-on Balanced first, Aggressive as the fallback you authorized, an all-off control (plan §6).'
+    plain: 'Round 1 stopped at its verdict on 2026-12-15: not judged, because the VM''s CPU steal stayed over its limit (§2.112). All-on Balanced, Aggressive and an all-off control ran (plan §6). The crawler is re-measured on the 1.0 release candidate (G-v1-crawler).'
     col: 6
     row: 0
     members:
@@ -1804,7 +1857,7 @@ roadmap:
     - IMP-5
   - id: i1m
     label: Import 1M pilot
-    plain: On your data, on your import host.
+    plain: On your data, on testerbox. Passed 2026-12-16.
     col: 1
     row: 8
     members:
@@ -2246,16 +2299,6 @@ roadmap:
   - - trackq
     - v1
 owner_queue:
-- n: 3
-  type: action
-  action: Create the nightly signing key and its environment (deferred, §2.52)
-  unblocks: Update checks on the Nightly channel
-  when: Before 1.0, only if the Nightly channel is offered
-- n: 5
-  type: action
-  action: Fix your Backups share minimum free space (500 GB) on the Unraid box
-  unblocks: Appdata Backup protection for the soak
-  when: Optional
 - n: 6
   type: action
   action: Submit to Unraid Community Apps
@@ -2276,16 +2319,6 @@ owner_queue:
   action: Run operator-apply.yml again from the Actions tab on main. `OWNER_USER_ID` and `OPERATOR_STOP` are set (§2.67)
   unblocks: Operator runs; after it passes, the runner posts check 5
   when: 'On hold: the operator is unfunded until you fund it again (§2.75)'
-- n: 26
-  type: action
-  action: 'Walk first run → first search → copy a magnet yourself, and say where you got stuck (you said yes, §2.85 D7; emulation is accepted for the screen-reader and phone checks, which closes item 27). Nobody from that audience has used it yet (UI review 04 §6a)'
-  unblocks: Confidence that the first-run and search fixes in Track U are the right ones
-  when: Before the 1.0 design gate (M8-DR)
-- n: 37
-  type: action
-  action: 'Optional: will you, or a person you choose, read TorBox''s current terms (and its abuse-system article) in a browser before v0.7 closes? Debrid cache status was skipped because no provider qualifies (docs/decisions/2026-11-23-ENR-debrid.md): TorBox appears to offer a cache check by hash (its changelog and third-party docs say so), but its docs and terms pages are script-rendered and couldn''t be read by a session. If the terms clearly allow a third-party app to check hashes with the user''s own key, the runner can relaunch ENR-debrid for TorBox within v0.7 under your Q4 answer. If they''re silent or ambiguous, that''s a grey case and comes back to you under §2.28'
-  unblocks: Debrid cache status (a Cached on TorBox badge) in v0.7
-  when: Optional, before v0.7 closes; nothing waits on it
 - n: 38
   type: action
   action: 'Open draft security advisories for S8-25, S8-26 and S8-27 (the runner gives you the detail directly), as item 20 does for the earlier held findings. docs/security/v1/README.md §5 has you open them; Claude sessions here can''t create one'
@@ -2293,7 +2326,7 @@ owner_queue:
   when: Any time; the advisories before the fixes ship
 - n: 47
   type: action
-  action: 'Install the 1.0 release candidate by hand: on your Unraid server from the app template, and on Windows from the MSI, then say whether its signing looks right (M6 Q14). By the runner''s D1 rewiring (§2.93, item 46) this happens on the 1.0 release candidate, not on an earlier release. The runner gives you the steps when the candidate is tagged'
+  action: 'On Windows, install the 1.0 release candidate from the MSI by hand and say whether its signing looks right (M6 Q14). The Root session does the Unraid install from the app template (the runner''s call, §2.113). The runner gives you the steps when the candidate is tagged'
   unblocks: The M6 exit gate (G-m6), and with it the 1.0 tag
   when: After you tag v1.0.0-rc.1
 - n: 51
@@ -2303,9 +2336,9 @@ owner_queue:
   when: Any time
 - n: 52
   type: action
-  action: 'Set up the 10M benchmark runner early: docs/operations/bench-runner.md steps 1 to 4, then a smoke-only run from the Actions tab. While it is registered, approve no workflow runs from forks. On the ruleset screen, check that the release patterns read release/v*.* and release/v*.*.*. The runner also recommends adding runner-guard to the main ruleset''s required checks (step 3)'
-  unblocks: The 1.0 10M gate (G-v1-10m) without a wait for the runner after the cut
-  when: Before the 1.0 cut. You chose it over a cloud 10M run (2026-12-12, §2.107, item 70)
+  action: 'Rotate the benchmark loop''s key on testerbox: make a new fine-grained key (Administration read and write, this repository only, 90 days) and save it with sudo lodestar-bench-save-key at testerbox''s console (§2.119, docs/operations/bench-runner.md). If testerbox is ever suspected of compromise, revoke the key in GitHub first. Approve no workflow runs from forks while the loop runs'
+  unblocks: The 10M benchmark runner keeps registering (G-v1-10m)
+  when: By about 2027-03-16, when the first key's 90 days end
 - n: 54
   type: action
   action: 'Open draft security advisories for S8-28 to S8-42, the held findings from the store and host review (M8-SEC-8, #1201). The runner gives you their detail directly when you say "advisories", as items 20 and 38 do for the earlier ones'
@@ -2316,26 +2349,16 @@ owner_queue:
   action: Take the steps the runner gives you directly for M8-SEC-5's CI fixes; only you can take them (your answer of 2026-12-04, §2.103)
   unblocks: X-sec-S5-05-07 and X-sec-S5-08-09, with the 1.0 cut
   when: Before the 1.0 cut
-- n: 63
-  type: action
-  action: 'Take round 1''s run-sheet steps on lodestar-host, including the two you said yes to on 2026-12-04 (Q3 and Q4, §2.103). The runner posted them on 2026-12-05T18:14Z in the test VM''s inbox: a repeat of day 1 on the same image. Tell it a start time; you are at the box about 2 h to start and again about 25 h later'
-  unblocks: Round 1 (two days), then the new defaults and the crawler gate
-  when: Now; the runner recommends starting between 15:00Z and 02:00Z
 - n: 64
   type: action
   action: 'Allow the pull_request_target trigger for two workflow files: .github/workflows/unsafe-policy-guard.yml and .github/workflows/operator-tripwire.yml. Since 2026-12-02 GitHub blocks that trigger in public repositories unless an Actions event policy (a rule in the repository''s Settings, under Actions, saying which workflows may use an event) allows it. A failed run''s page links to GitHub''s guide, "Governing execution of GitHub Actions workflows". If the setting can only allow the trigger for the whole repository, allow it that way: only these two workflows use it, neither runs code from the pull request, and the runner''s merge check keeps failing any pull request that adds another, for good'
   unblocks: Main's unsafe-code check on pull requests and the tripwire's pull-request leg (X-guard-startup). Until then the runner runs the same check by hand before each merge
   when: When convenient
-- n: 65
-  type: decision
-  action: 'Allow AF_NETLINK in the Linux service unit''s RestrictAddressFamilies? The runner recommends yes, AF_NETLINK only: it reads routing information for the VPN interface setting and qBittorrent''s interface list, and the unit still refuses raw packet sockets'
-  unblocks: The VPN interface setting and qBittorrent's interface list under the systemd unit (X-systemd-netlink if yes)
-  when: Before 1.0
 - n: 71
   type: action
-  action: 'On the repository''s Rules page: add runner-guard to the main ruleset''s required checks now, and unsafe-policy-guard once item 64 is done; add a ruleset for the release branches (release/v*.* and release/v*.*.*) that blocks deletion and force pushes. Only the main ruleset exists today'
-  unblocks: Merge checks the runner now runs by hand; protected release lines (audit 2026-12-12, F-013)
-  when: When convenient; the release ruleset before the 1.0 cut
+  action: 'On the repository''s Rules page: add unsafe-policy-guard to the main ruleset''s required checks once item 64 is done. runner-guard is required and the release branches'' ruleset is active (done 2026-12-16, §2.117)'
+  unblocks: The unsafe-code merge check the runner runs by hand
+  when: When convenient, after item 64
 gates:
 - id: G-v05
   name: v0.5 MVP exit
@@ -2376,7 +2399,7 @@ gates:
   name: Import scale (1M, 10M, 50M)
   plain: Lodestar holds big libraries within its speed and size budgets. The 50M step moves to 1.0.x (your D5, §2.85) unless the host has spare time in weeks 2 to 4.
   slice: G-import-50M
-  measure: 'Only a synthetic figure: 100k at about 13,900/s'
+  measure: '1M passed on testerbox (2026-12-16, #1509): 2,785/s end to end and 895.7 B per torrent all in, on SATA. 10M passed (2026-12-17, R3 and R3c): 3,129/s, 893.7 B, 413 MB idle, cold file search p95 40.6 ms at 4 clients. 50M to come'
   target: Import >= 2,000/s offline; about 2.3 KB per torrent all-in; cold file search p95 <= 150 ms at 10M
   where: build-plan 0.6
 - id: CMP-G
@@ -2454,7 +2477,7 @@ gates:
   plain: The v0.6 crawler gate measured again on the release candidate.
   slice: G-v1-crawler
   measure: ''
-  target: 24 h mean >= 100/min, no hour < 70, p95 discovery-to-searchable <= 10 min
+  target: '24 h mean >= 100/min, no hour < 70; discovery to searchable: p95 <= 10 min with no backlog, p50 <= 2 min in a backlog, the backlog''s size and oldest wait exported (§2.115)'
   where: build-plan 0.6
 - id: G-v1-windows
   name: '1.0: Windows soak'
@@ -2582,7 +2605,7 @@ notes:
       controls and the Internet Archive reader are next. Your answers on terms of service, private sources, caches and
       the Sukebei feed are recorded, so the main plug-in can start once its foundations land.
   - label: Estimates
-    text: 'As of 2026-12-06T06:03Z, from the runner''s 6-hourly review (runner-state tools/estimate.py). They use how long slices actually took from launch to merge over the last 14 days (median 5.7 h, 10.6 h when slow), six build slots, and the live crawls and soaks at their fixed lengths. The crawler at 100 a minute (the v0.6 gate): likely 2026-12-12, 2026-12-12 when slow. 1.0 feature-complete (release/v1.0 cut): likely 2026-12-13, 2026-12-13 when slow. 1.0 ready to tag: likely 2026-12-15, 2026-12-16 when slow. The cut is a day later than the 2026-12-06T00:03Z review''s likely date, and the tag a day later when slow, because round 1 has not started yet and every step after it moves with it; the build work beside the chain keeps pace (42 merges in the last 24 h). Why: after your answers of 2026-12-04 (§2.103) the runner owed you round 1''s next run-sheet steps and sent them only on 2026-12-05T18:14Z. Round 1 now restarts with a repeat of day 1 inside its first attempt, on the same image, which uses 1 of the round''s 2 repeats (day 1 was lost to VPN key drops, an infrastructure cause). The crawler chain still sets the tag date: round 1 (day 1 repeated, then day 2), the change of defaults and its two-day acceptance, the v0.6 gate, the documentation steps, then the 1.0 cut and the side-by-side bitmagnet run on the release candidate. The longest chain is the crawler''s, eight steps to the tag. Round 1 waits on your start time (queue item 63). The dates assume each of your steps is on time. The biggest risk: if no round-1 candidate qualifies, round 2 needs your yes and adds about 4 days or more.'
+    text: 'The dated estimates are withdrawn while the runner redraws the crawler gate''s path after round 1 (§2.112, runner records r57). New ones follow that plan record.'
   - label: Six build sessions and two test sessions
     text: 'By your yes of 2026-11-28 (§2.91), six build sessions run at once, up from D6''s four (§2.85), with the two test sessions beside them, filled only when ready work fits the plan. The two extra slots take low-risk work first, and the runner steps back if CI queues grow. A review runs every 6 h to keep throughput up without lowering the bar, and updates this page''s plan and estimates (§2.92). The runner approves best-practice UX and performance decisions itself, flagged to you (§2.19, §2.26). Since 2026-12-04 (§2.102) the runner session runs all six again, and reviews and merges every PR. The runner keeps the current list in its state file, shown on the slots view.'
   you:
@@ -2601,4 +2624,4 @@ notes:
   - label: Runner calls flagged to you (2026-12-05, records r45)
     text: 'The runner decided these under §2.19 and §2.26 (docs/decisions/2026-12-05-runner-records-r45.md); tell it if you want any changed. (1) The one-off search index rebuild after the tokenizer update (#1325) walks the index in place rather than building a new copy beside it (blue/green): about 18 GB free at 10 million torrents and about 1.5 h, and the walk can run up to about 8 times slower while new torrents are coming in. (2) The published image is a fresh rebuild of the commit that passed the smoke test, so publishing may take up to 90 min instead of 60 (#1333). (3) A tagged release waits for your approval before it publishes (#1333). (4) Packaging PRs start their release caches cold (#1333). (5) Flagged when they merge: on Windows, an update with no way back is never installed unattended, security fixes included (X-win-auto-install); and when a session already has 4 live event streams, a new one replaces its oldest instead of being refused (X-crfix-api-insights). (6) You cut release/v1.0 yourself: since #1333 no session can push a release line (#1333).'
   - label: Also for you
-    text: 'Add web-ok and e2e-ok to the main ruleset''s required checks (you said yes). Paste the new v0.5.1 release text. The nightly signing key is deferred (§2.52); the Unraid Backups share minimum free space is optional. /metrics is open on the LAN by design and shows which sources are on (M8-SEC-7, S7-07): the runner recommends a note on the user guide''s security page now and a setting that puts /metrics behind a login after 1.0; tell it if you want the setting in 1.0.'
+    text: 'Add web-ok and e2e-ok to the main ruleset''s required checks (you said yes). Paste the new v0.5.1 release text. /metrics is open on the LAN by design and shows which sources are on (M8-SEC-7, S7-07): the runner recommends a note on the user guide''s security page now and a setting that puts /metrics behind a login after 1.0; tell it if you want the setting in 1.0.'

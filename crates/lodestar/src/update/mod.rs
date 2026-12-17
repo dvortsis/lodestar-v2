@@ -204,6 +204,7 @@ pub fn start(
             target: lodestar_update::Target::from_triple(env!("LODESTAR_BUILD_TARGET")),
             db: config.db_path(),
             build_channel: env!("LODESTAR_BUILD_CHANNEL").to_string(),
+            channel_moved: settings.channel_moved().is_some(),
             checked_data: crate::windows::service::same_dir(
                 &config.data_dir,
                 &crate::windows::service::default_data_dir(std::env::var("ProgramData").ok()),
@@ -263,6 +264,7 @@ pub fn start(
             repository: env!("CARGO_PKG_REPOSITORY").to_string(),
             db: config.db_path(),
             dev: crate::system::info::channel() == lodestar_api::system::Channel::Dev,
+            channel_moved: settings.channel_moved().is_some(),
         };
         let engine = engine::Engine::new(
             ctx,

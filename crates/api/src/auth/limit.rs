@@ -1,19 +1,69 @@
 //! Token buckets keyed by client IP or key id, bounded in memory.
 //!
-//! Each key gets `burst` tokens, regaining `refill` a second. A map never
-//! holds more than `max` keys: when it's full, keys whose bucket has fully
-//! recovered are forgotten, and if it's still full a newcomer shares one
-//! overflow bucket with every other newcomer. Many addresses can then cost
-//! each other attempts, but never memory.
+//! Each key gets `burst` tokens, regaining `refill` a second. An IPv6
+//! client is keyed by its /64, since one host usually holds a whole /64;
+//! IPv4 by its address. A map never holds more than `max` keys: when it's
+//! full, keys whose bucket has fully recovered are forgotten, and if it's
+//! still full a newcomer shares one of [`OVERFLOW`] overflow buckets,
+//! picked by a seeded hash of its wider network (IPv6 /48, IPv4 /24).
+//! Newcomers from one network can then cost each other attempts, but
+//! rarely anyone else's, and never memory.
 
 use std::collections::HashMap;
-use std::hash::Hash;
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hash};
+use std::net::IpAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+/// Overflow buckets per map.
+const OVERFLOW: usize = 64;
+
+/// A limiter key: what a bucket is kept under, and the wider network that
+/// picks its overflow bucket.
+pub(crate) trait LimitKey: Eq + Hash + Copy {
+    fn bucket(self) -> Self {
+        self
+    }
+    fn network(self) -> u128;
+}
+
+impl LimitKey for i64 {
+    fn network(self) -> u128 {
+        u128::from(self as u64)
+    }
+}
+
+impl LimitKey for u32 {
+    fn network(self) -> u128 {
+        u128::from(self)
+    }
+}
+
+impl LimitKey for IpAddr {
+    fn bucket(self) -> IpAddr {
+        subnet(self)
+    }
+    fn network(self) -> u128 {
+        match super::proxy::canonical(self) {
+            IpAddr::V4(v4) => u128::from(u32::from(v4) & 0xffff_ff00),
+            IpAddr::V6(v6) => (1 << 127) | (u128::from(v6) & !((1u128 << 80) - 1)),
+        }
+    }
+}
+
+/// The address a client's limits are kept under: IPv4 as is, IPv6 its /64.
+pub(crate) fn subnet(ip: IpAddr) -> IpAddr {
+    match super::proxy::canonical(ip) {
+        IpAddr::V6(v6) => IpAddr::V6((u128::from(v6) & !((1u128 << 64) - 1)).into()),
+        v4 => v4,
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct Buckets<K> {
     inner: Mutex<Inner<K>>,
+    seed: RandomState,
     burst: f64,
     /// Tokens regained per second (tests set 0, so slow hashing on a busy
     /// runner can't refill a bucket).
@@ -24,7 +74,7 @@ pub(crate) struct Buckets<K> {
 #[derive(Debug)]
 struct Inner<K> {
     map: HashMap<K, Bucket>,
-    overflow: Bucket,
+    overflow: [Bucket; OVERFLOW],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -33,16 +83,17 @@ struct Bucket {
     at: Instant,
 }
 
-impl<K: Eq + Hash + Copy> Buckets<K> {
+impl<K: LimitKey> Buckets<K> {
     pub(crate) fn new(burst: f64, refill: f64, max: usize) -> Buckets<K> {
         Buckets {
             inner: Mutex::new(Inner {
                 map: HashMap::new(),
-                overflow: Bucket {
+                overflow: [Bucket {
                     tokens: burst,
                     at: Instant::now(),
-                },
+                }; OVERFLOW],
             }),
+            seed: RandomState::new(),
             burst,
             refill,
             max,
@@ -51,7 +102,7 @@ impl<K: Eq + Hash + Copy> Buckets<K> {
 
     /// Takes a token, or says how long until one is back.
     pub(crate) fn take(&self, key: K) -> Result<(), Duration> {
-        self.with(key, true)
+        self.with(key.bucket(), true)
     }
 
     /// Whether a token is there, without taking it. A key with no bucket
@@ -59,16 +110,16 @@ impl<K: Eq + Hash + Copy> Buckets<K> {
     /// tokens can be refused: a flood of new addresses filling the map
     /// can't make a stranger share the overflow bucket on a check.
     pub(crate) fn check(&self, key: K) -> Result<(), Duration> {
-        if !self
-            .inner
-            .lock()
-            .expect("limiter lock")
-            .map
-            .contains_key(&key)
-        {
+        let key = key.bucket();
+        let inner = self.inner.lock().expect("limiter lock");
+        let Some(bucket) = inner.map.get(&key) else {
             return Ok(());
+        };
+        let tokens = self.refilled(bucket, Instant::now());
+        if tokens < 1.0 {
+            return Err(self.wait(tokens));
         }
-        self.with(key, false)
+        Ok(())
     }
 
     /// How many keys are tracked (tests).
@@ -91,7 +142,8 @@ impl<K: Eq + Hash + Copy> Buckets<K> {
                 at: now,
             })
         } else {
-            overflow
+            let shard = self.seed.hash_one(key.network()) as usize % OVERFLOW;
+            &mut overflow[shard]
         };
         bucket.tokens = self.refilled(bucket, now);
         bucket.at = now;
@@ -147,24 +199,66 @@ mod tests {
         assert_eq!(b.check(1), Err(Duration::from_secs(3600)));
     }
 
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
     #[test]
     fn the_map_is_bounded() {
         let b = Buckets::new(2.0, 0.0, 4);
         for k in 0..4u32 {
-            b.take(k).unwrap();
+            b.take(ip(&format!("10.0.0.{k}"))).unwrap();
         }
         assert_eq!(b.len(), 4);
-        // Full of buckets that haven't recovered: newcomers share one.
-        assert!(b.take(100).is_ok());
-        assert!(b.take(101).is_ok());
-        assert!(b.take(102).is_err(), "the overflow bucket is shared");
+        // Full of buckets that haven't recovered: newcomers from one
+        // network share an overflow bucket.
+        assert!(b.take(ip("192.0.2.1")).is_ok());
+        assert!(b.take(ip("192.0.2.2")).is_ok());
+        assert!(b.take(ip("192.0.2.3")).is_err(), "one network shares");
         assert_eq!(b.len(), 4);
         // Known keys keep their own.
-        assert!(b.take(0).is_ok());
-        assert!(b.take(0).is_err());
-        // A check from a newcomer passes and adds nothing, though the
+        assert!(b.take(ip("10.0.0.0")).is_ok());
+        assert!(b.take(ip("10.0.0.0")).is_err());
+        // A check from a newcomer passes and adds nothing, though its
         // overflow bucket is empty.
-        assert!(b.check(103).is_ok());
+        assert!(b.check(ip("192.0.2.4")).is_ok());
+        assert_eq!(b.len(), 4);
+    }
+
+    #[test]
+    fn one_v6_subnet_shares_a_bucket() {
+        let b = Buckets::new(2.0, 0.0, 100);
+        assert!(b.take(ip("2001:db8::1")).is_ok());
+        assert!(b.take(ip("2001:db8::ffff:2")).is_ok());
+        assert!(b.take(ip("2001:db8::3")).is_err(), "same /64");
+        assert!(b.check(ip("2001:db8::4")).is_err());
+        assert!(b.take(ip("2001:db8:0:1::1")).is_ok(), "the next /64");
+        assert!(b.take(ip("10.0.0.1")).is_ok());
+        assert!(b.take(ip("10.0.0.1")).is_ok());
+        assert!(b.take(ip("10.0.0.2")).is_ok(), "IPv4 is per address");
+        assert!(
+            b.take(ip("::ffff:10.0.0.1")).is_err(),
+            "mapped addresses are IPv4"
+        );
+    }
+
+    #[test]
+    fn a_full_map_leaves_other_networks_their_attempts() {
+        let b = Buckets::new(2.0, 0.0, 4);
+        for k in 0..4u32 {
+            b.take(ip(&format!("2001:db8:ffff:{k}::1"))).unwrap();
+        }
+        // One /48's newcomers, each its own /64, empty their overflow
+        // bucket.
+        assert!(b.take(ip("2001:db8:1:1::1")).is_ok());
+        assert!(b.take(ip("2001:db8:1:2::1")).is_ok());
+        assert!(b.take(ip("2001:db8:1:3::1")).is_err());
+        // Newcomers from elsewhere land in other buckets. Each of these
+        // shares the emptied one by chance at 1 in 64; all of them never.
+        let passed = (100..120)
+            .filter(|n| b.take(ip(&format!("2001:db8:{n}::1"))).is_ok())
+            .count();
+        assert!(passed > 0, "every other network was refused");
         assert_eq!(b.len(), 4);
     }
 

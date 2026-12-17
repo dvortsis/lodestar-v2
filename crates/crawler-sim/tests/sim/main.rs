@@ -1015,7 +1015,6 @@ fn lookup_end_runs_deterministically() {
             lookup_end: true,
             ..Switches::default()
         },
-        lift_lookup_limits: false,
         ..scenario::live_lookup()
     };
     let (a, b) = (simulate(&on), simulate(&on));
@@ -1032,7 +1031,6 @@ fn hint_first_marks_and_sends_deterministically() {
     let mut off = scenario::live_lookup();
     off.minutes = 4;
     off.net.samplers_hold = true;
-    off.lift_lookup_limits = false;
     let on = Scenario {
         switches: Switches {
             hint_first: true,
@@ -1176,7 +1174,6 @@ fn soft_timeout_runs_deterministically() {
             soft_timeout: Some(1),
             ..Switches::default()
         },
-        lift_lookup_limits: false,
         ..scenario::live_lookup()
     };
     let (a, b) = (simulate(&on), simulate(&on));
@@ -1185,10 +1182,7 @@ fn soft_timeout_runs_deterministically() {
     assert!(a.dht.soft_timeouts > 0, "queries went soft");
     assert!(a.dht.soft_timeout_late > 0, "the 3 s replies answered late");
     assert!(a.dht.soft_timeout_late <= a.dht.soft_timeouts);
-    let off = simulate(&Scenario {
-        lift_lookup_limits: false,
-        ..scenario::live_lookup()
-    });
+    let off = simulate(&scenario::live_lookup());
     assert_eq!((off.dht.soft_timeouts, off.dht.soft_timeout_late), (0, 0));
 }
 
@@ -1583,4 +1577,235 @@ fn repeats_count_only_nodes_that_never_answered() {
             errors_only: 1
         }
     );
+}
+
+/// X-latency-searchable: the switches both round-1 arms ran with, under
+/// which the fresh band acts (it needs coordinated admission).
+fn latency_switches() -> Switches {
+    Switches {
+        coordinated_admission: true,
+        responder_hints: true,
+        hint_first: true,
+        streaming_peers: true,
+        target_prefixes: true,
+        lookup_end: true,
+        soft_timeout: Some(1),
+        preset_slots: true,
+        ..Switches::default()
+    }
+}
+
+/// `s` under [`latency_switches`], with the fresh band or the old FIFO.
+fn latency_arm(s: Scenario, band: bool) -> Scenario {
+    let mut s = Scenario {
+        switches: latency_switches(),
+        ..s
+    };
+    s.pool.fresh_band = band.then_some(lodestar_sources::pool::FreshBand::DEFAULT);
+    s
+}
+
+/// One arm's latency numbers: (stored, backlog p50, clear p95, backlog
+/// samples, clear samples), quantiles in seconds.
+fn latency_row(r: &run::Report) -> (u64, Option<i64>, Option<i64>, usize, usize) {
+    let g = r.regimes();
+    (
+        r.stored,
+        run::quantile(&g.backlog, 0.5),
+        run::quantile(&g.clear, 0.95),
+        g.backlog.len(),
+        g.clear.len(),
+    )
+}
+
+/// Runs each scenario on its own thread (each has its own runtime, so the
+/// threads don't change any run's result).
+fn simulate_all(arms: &[Scenario]) -> Vec<run::Report> {
+    std::thread::scope(|scope| {
+        let runs: Vec<_> = arms
+            .iter()
+            .map(|s| scope.spawn(move || simulate(s)))
+            .collect();
+        runs.into_iter()
+            .map(|r| r.join().expect("sim thread"))
+            .collect()
+    })
+}
+
+/// X-latency-searchable (owner-decisions §2.115): under a steady overload
+/// the fresh band puts half of the keys that met the backlog in storage
+/// within 120 s, and stores no fewer than the FIFO did beyond the seeds'
+/// noise: at least 95 % of it (the screen's stored spread is 4.7 % for
+/// the FIFO and 5.5 % for the band, in the decisions file). One seed
+/// here; `latency_regimes_screen` runs them all.
+#[test]
+fn the_backlog_regime_meets_its_target_under_steady_overload() {
+    let base = scenario::steady_overload();
+    let runs = simulate_all(&[latency_arm(base.clone(), true), latency_arm(base, false)]);
+    let (band, fifo) = (latency_row(&runs[0]), latency_row(&runs[1]));
+    println!("steady-overload band {band:?} fifo {fifo:?}");
+    assert!(
+        band.3 > 1_000,
+        "the run spent its time in backlog: {band:?}"
+    );
+    let p50 = band.1.expect("backlog samples");
+    assert!(p50 <= 120, "backlog-regime p50 {p50} s: {band:?}");
+    assert!(
+        band.0 as f64 >= 0.95 * fifo.0 as f64,
+        "stored {} against the FIFO's {}",
+        band.0,
+        fifo.0
+    );
+}
+
+/// X-latency-searchable: on the baselines, the keys that never met a
+/// backlog are stored within 600 s at p95, with the band on. Asserted on
+/// healthy, which never enters one, and on any scenario with at least 100
+/// clear samples; the rest are printed with their counts (runner's
+/// ruling). admission-pressure and high-latency spend most of the run in
+/// backlog. high-latency's burst (thousands of keys a minute against a
+/// few hundred lookups) can't put half its backlog within 120 s under any
+/// order; its backlog p50 is printed for the decisions file, not asserted.
+#[test]
+fn the_clear_regime_meets_its_target_on_the_baselines() {
+    let mut arms = Vec::new();
+    for mut s in [
+        scenario::healthy(),
+        scenario::admission_pressure(),
+        scenario::high_latency(),
+    ] {
+        s.minutes = 60;
+        arms.push(latency_arm(s, true));
+    }
+    let runs = simulate_all(&arms);
+    for (s, r) in arms.iter().zip(&runs) {
+        let row = latency_row(r);
+        println!(
+            "{} band (stored, backlog p50, clear p95, backlog n, clear n) {row:?}",
+            s.name
+        );
+        if s.name == "healthy" || row.4 >= 100 {
+            let p95 = row.2.expect("clear samples");
+            assert!(p95 <= 600, "{}: clear-regime p95 {p95} s: {row:?}", s.name);
+        }
+    }
+}
+
+/// X-latency-searchable's screen: FIFO against the band on every
+/// [`SCREEN_SEEDS`] seed, steady overload and the baselines, for the
+/// decisions file.
+/// `cargo test -p lodestar-crawler-sim --test sim latency_regimes_screen -- --ignored --nocapture`
+#[test]
+#[ignore = "measurement: about ten minutes of wall time"]
+fn latency_regimes_screen() {
+    let mut bases = vec![scenario::steady_overload()];
+    for mut s in [
+        scenario::healthy(),
+        scenario::admission_pressure(),
+        scenario::high_latency(),
+    ] {
+        s.minutes = 60;
+        bases.push(s);
+    }
+    println!(
+        "scenario | arm | seed | stored | backlog p50 | clear p95 | backlog n | clear n | mean wait | stored/harvested | backlog p50 by discovery only | samples_sent | harvested"
+    );
+    for base in bases {
+        for band in [false, true] {
+            let arms: Vec<Scenario> = SCREEN_SEEDS
+                .map(|seed| Scenario {
+                    seed,
+                    ..latency_arm(base.clone(), band)
+                })
+                .collect();
+            for (s, r) in arms.iter().zip(simulate_all(&arms)) {
+                let row = latency_row(&r);
+                let mean = r.latency.iter().map(|&(_, w)| w as f64).sum::<f64>()
+                    / r.latency.len().max(1) as f64;
+                // The rule approved at step 0, for comparison: in backlog
+                // when discovered, by the transitions noticed by storage.
+                let at_discovery: Vec<i64> = r
+                    .latency
+                    .iter()
+                    .filter(|&&(found, waited)| {
+                        let known = r
+                            .backlog_noticed
+                            .partition_point(|&at| at <= found + waited);
+                        lodestar_sources::pool::backlog::in_backlog_at(&r.backlog[..known], found)
+                    })
+                    .map(|&(_, w)| w)
+                    .collect();
+                println!(
+                    "{} | {} | {} | {} | {:?} | {:?} | {} | {} | {:.0} | {:.3} | {:?} | {} | {}",
+                    s.name,
+                    ["fifo", "band"][usize::from(band)],
+                    s.seed,
+                    row.0,
+                    row.1,
+                    row.2,
+                    row.3,
+                    row.4,
+                    mean,
+                    row.0 as f64 / r.dht.harvested_sample.max(1) as f64,
+                    run::quantile(&at_discovery, 0.5),
+                    r.dht.samples_sent,
+                    r.dht.harvested_sample
+                );
+            }
+        }
+    }
+}
+
+/// X-latency-searchable: the band's age, for the runner's §2.26 call. The
+/// band at 300 s, 900 s and with no aging (`Duration::MAX`), on every
+/// [`SCREEN_SEEDS`] seed and the four scenarios.
+/// `cargo test -p lodestar-crawler-sim --test sim band_age_screen -- --ignored --nocapture`
+#[test]
+#[ignore = "measurement: about half an hour of wall time"]
+fn band_age_screen() {
+    let mut bases = vec![scenario::steady_overload()];
+    for mut s in [
+        scenario::healthy(),
+        scenario::admission_pressure(),
+        scenario::high_latency(),
+    ] {
+        s.minutes = 60;
+        bases.push(s);
+    }
+    println!("scenario | age | seed | stored | backlog p50 | clear p95 | backlog n | clear n");
+    for base in bases {
+        for age in [300, 900, u64::MAX] {
+            let arms: Vec<Scenario> = SCREEN_SEEDS
+                .map(|seed| {
+                    let mut s = Scenario {
+                        seed,
+                        ..latency_arm(base.clone(), true)
+                    };
+                    s.pool.fresh_band = Some(lodestar_sources::pool::FreshBand {
+                        age: std::time::Duration::from_secs(age),
+                        ..lodestar_sources::pool::FreshBand::DEFAULT
+                    });
+                    s
+                })
+                .collect();
+            for (s, r) in arms.iter().zip(simulate_all(&arms)) {
+                let row = latency_row(&r);
+                println!(
+                    "{} | {} | {} | {} | {:?} | {:?} | {} | {}",
+                    s.name,
+                    if age == u64::MAX {
+                        "none".to_string()
+                    } else {
+                        age.to_string()
+                    },
+                    s.seed,
+                    row.0,
+                    row.1,
+                    row.2,
+                    row.3,
+                    row.4
+                );
+            }
+        }
+    }
 }

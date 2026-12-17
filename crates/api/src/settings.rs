@@ -145,8 +145,8 @@ pub trait SettingsApi: Send + Sync + fmt::Debug {
     /// field (`torznab_api_key`) or a list item's secret
     /// (`clients.<id>.password`). It's given only when `endpoints` (each
     /// field that says where the secret goes, with the value on screen)
-    /// point where the saved values do, so a test can't send it to another
-    /// server; `None` otherwise, or when none is saved.
+    /// point where the saved values do, so a test can't send it anywhere
+    /// else; `None` otherwise, or when none is saved.
     fn saved_secret(
         &self,
         _section: &str,
@@ -775,6 +775,7 @@ fn test_failure(e: &ClientError) -> SettingsTestResult {
         ClientError::Auth(AuthFailure::AddressRefused) => "address_refused",
         ClientError::Unreachable => "unreachable",
         ClientError::NotReady => "companion_not_ready",
+        ClientError::Listener(why) => why.code(),
         ClientError::Rejected(_) | ClientError::AlreadyThere => "rejected",
         ClientError::Unsupported(_) => "unsupported",
         ClientError::Timeout => "timeout",
@@ -862,8 +863,9 @@ pub(crate) async fn export(
 }
 
 /// Reads a file from `GET /settings/export` and reports what it would
-/// change. Keys that aren't settings, read-only ones, secrets and ones an
-/// environment variable sets are listed in `skipped` and left alone.
+/// change. Keys that aren't settings, read-only ones, secrets, ones an
+/// environment variable sets, and new values for settings the app confirms
+/// before changing are listed in `skipped` and left alone.
 /// Unless `dry_run=true`, the changes are then saved as one batch with
 /// `PATCH /settings`' checks: all or nothing.
 #[utoipa::path(
@@ -1105,6 +1107,7 @@ mod tests {
 
     #[test]
     fn failures_read_as_sentences_with_a_code() {
+        use lodestar_integrations::net::ListenerRefusal;
         let r = test_failure(&ClientError::Auth(AuthFailure::BadCredentials));
         let e = r.error.unwrap();
         assert_eq!(e.code, "bad_credentials");
@@ -1118,6 +1121,17 @@ mod tests {
         let e = test_failure(&ClientError::NotReady).error.unwrap();
         assert_eq!(e.code, "companion_not_ready");
         assert_eq!(e.message, lodestar_integrations::net::NOT_READY);
+        // A listener on this computer that isn't trusted, or can't be told:
+        // the guided flow's codes, and words that say what to do.
+        for (why, code) in [
+            (ListenerRefusal::Untrusted, "listener_untrusted"),
+            (ListenerRefusal::Unverified, "listener_unverified"),
+        ] {
+            let e = test_failure(&ClientError::Listener(why)).error.unwrap();
+            assert_eq!(e.code, code);
+            assert_eq!(e.message, why.message());
+            assert!(e.message.contains("HTTPS address"), "{}", e.message);
+        }
         // A refusal never repeats what the server said.
         for (why, want) in [
             (

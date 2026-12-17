@@ -38,7 +38,7 @@ Regenerate only when the change is intended, and say why in the PR.
 | `high-latency` | H1: 35% dead, 6% loss, 0.35–1.75 s replies and 20% at 3.6 s (near the 4 s query timeout), so each owned lookup holds a slot longer |
 | `admission-pressure` | H2: 90% BEP 51 nodes on 60 s intervals over a 200,000-hash catalogue, 15% live, so keys far outrun the 32-request cap and churn through retries and eviction |
 | `restart-honoured` | CR-0d's restored restrictions end to end: `healthy` on 15 min ± 25% intervals, a first start that samples at once, then restarted cleanly with `dht.safe_restart` on (below) |
-| `live-lookup` | The live lookup as CR-0 measured it: slots full, lookups held to the 25 s deadline by stale contacts in the closest set. The calibrated scenario for lookup-cost changes (below) |
+| `live-lookup` | The live lookup as CR-0 measured it, under the node's real lookup limits: slots full, lookups held to the 25 s deadline by stale contacts in the closest set, the sampler's table full. The calibrated scenario for lookup-cost changes (below) |
 | `shared-prefix` | `healthy` with one node in three sharing the previous node's IP (another port) and half the ids BEP 42-valid, so the node's per-prefix limits and BEP 42 preference act (X-sec-cr-dht) |
 
 `admission-pressure` also departs from the production pool defaults:
@@ -137,21 +137,41 @@ on it, off against on, before it takes host time (build-plan §0.5).
 
 ### What makes it live-like
 
-- **Stale contacts** (`NetConfig::stale_permille`, 1,750‰): about 1.75
-  addresses beside every node in id space that never answer. Replies
-  from inside a target's neighbourhood list them next to the nodes they
-  list. Each one in the closest set must time out (4 s, at most 3 in
-  flight) before the lookup can end, and each closer responder lists
-  more, so most lookups run to the 25 s deadline, as live.
-  - Far hops list none, which keeps most of them out of the sampler's frontier.
-  - Some still reach it: in the golden, about 6,000 of 24,572 `sample_infohashes` go to stale contacts.
+The node's real lookup limits apply: it takes at most K (8) nodes from
+one reply, and one source keeps at most K live candidates (X-sim-recalibrate
+removed the testing-only lift that `live-lookup` used before).
+
+- **Replies as a real node's:** a reply lists the responder's K
+  XOR-closest, at most K. A holder's `get_peers` reply lists nodes beside
+  its values, as libtorrent's does (`NetConfig::nodes_with_values`).
+- **Stale contacts** (`NetConfig::stale_permille`, 6,000‰): about 6
+  addresses beside every node in id space that never answer, a bounded
+  set. Near a target they compete with live nodes for a reply's K places.
+  Each one in a lookup's closest set must time out (4 s, at most 3 in
+  flight) before the lookup can end.
+  - Far hops list none: their answers come from well-kept buckets.
+- **Tables differ by responder:** a responder's table holds each stale
+  contact with 50% (`stale_known_permille`) and each other live node in
+  the target's neighbourhood with 15% (`near_known_permille`), fixed per
+  responder. Each closer responder lists contacts the lookup hasn't met,
+  so most lookups run to the 25 s deadline, as live. With whole tables
+  every responder lists the same K: on the 5,000-node network used
+  during calibration, `W` was then 13.1 s.
+- **A full sampler table:** 40,000 nodes and a sampler table bound of
+  20,000 (`Scenario::sampler_capacity`, the `testing::SamplerCapacity`
+  seam). CR-0 ran at its 200,000 bound for 90% of the baseline, with far
+  more nodes than that around it. The sampler's rate is then set by
+  reclaiming, not by the network's size, and it mostly meets new live
+  nodes: in the golden, 40,893 `sample_infohashes`, of which 18,055
+  failed (9,539 of those were KRPC 204s from non-BEP 51 nodes).
 - **Keys far outrun the slots:** 70% BEP 51 nodes on 120 s intervals over
   a 200,000-hash catalogue, with the production pool defaults.
 - **Fetch outcomes per attempt as CR-0's:** 4.4% stored, 10.7% refused,
   14.1% unreachable, the rest timed out. 70% of hashes have a swarm of
   1–16 peers.
-- 5,000 nodes, 3% dead, 0.5% loss each way. Replies take 60–460 ms
-  (uniform), and 15% take 3 s: a mean of about 0.67 s.
+- 10% of the addresses in the network never answer (gone, or behind
+  NAT), 0.5% loss each way. Replies take 60–460 ms (uniform), and 15%
+  take 3 s: a mean of about 0.67 s.
 
 ### The ledger
 
@@ -189,21 +209,21 @@ needs them.
 `SCREEN_SEEDS` within its tolerance, and on every seed within 1.5 times
 it: each seed is a short run, so it varies more than the 24 h aggregate,
 and the mean carries the calibration. It takes about 12 s of wall time (8
-threads; about 40 s of CPU in a debug build), and the whole `sim` test
-about 26 s.
+threads; about 45 s of CPU and 1.3 GB peak in a debug build), and the
+whole `sim` test about 40 s.
 
 | Target (CR-0, 24 h) | Live | Tolerance (mean) | 8-seed mean | Seed range |
 |---|---|---|---|---|
-| Queries unanswered | 0.382 | ±0.03 | 0.387 | 0.382–0.396 |
-| `L`, slots occupied | 30.68 | ±1.0 | 30.82 | 30.80–30.86 |
-| `W`, slot residence | 23.86 s | ±1.5 s | 23.35 s | 23.03–23.93 s |
-| Admitted lookups/s | 1.286 | ±0.10 | 1.320 | 1.289–1.339 |
-| `y`, stored per admitted | 0.160 | ±0.04 | 0.172 | 0.145–0.193 |
-| Fetch attempts per admitted | 3.66 | ±0.6 | 3.94 | 3.65–4.21 |
-| Stored per minute | 12.34 | ±3.1 | 13.64 | 11.44–15.44 |
-| DHT queries/s | 76.1 | ±7.6 | 77.3 | 76.9–77.9 |
-| `q_all`, queries per admitted | 59.2 | ±6.0 | 58.6 | 57.6–60.3 |
-| Mean queries outstanding | 160 | ±24 | 152.0 | 150.4–153.4 |
+| Queries unanswered | 0.382 | ±0.03 | 0.372 | 0.369–0.375 |
+| `L`, slots occupied | 30.68 | ±1.0 | 30.76 | 30.75–30.77 |
+| `W`, slot residence | 23.86 s | ±1.5 s | 23.91 s | 23.56–24.21 s |
+| Admitted lookups/s | 1.286 | ±0.10 | 1.287 | 1.270–1.306 |
+| `y`, stored per admitted | 0.160 | ±0.04 | 0.156 | 0.132–0.184 |
+| Fetch attempts per admitted | 3.66 | ±0.6 | 3.51 | 3.30–3.71 |
+| Stored per minute | 12.34 | ±3.1 | 12.07 | 10.11–14.00 |
+| DHT queries/s | 76.1 | ±7.6 | 77.9 | 77.4–78.3 |
+| `q_all`, queries per admitted | 59.2 | ±6.0 | 60.5 | 59.9–61.3 |
+| Mean queries outstanding | 160 | ±24 | 147.0 | 145.8–147.7 |
 
 The live figures:
 - **From CR-0's counters over the window:** unanswered is `dht_timeouts_total / dht_queries_out_total`; admitted, `y`, fetch attempts and stored per minute come from the same counters.
@@ -214,11 +234,12 @@ The y and stored tolerances are wider: the 9 measured minutes hold about
 110–130 stores per seed, about 9% Poisson noise.
 
 Not calibrated, and why:
-- **`q`, lookups' own queries:** 24.4 per admitted lookup (seeds 24.0–24.8). CR-0 can't separate lookup queries from sampling and maintenance. The review's 40–55 was an estimate, and the sim puts the lookup share lower with sampling taking the rest. CR-LEDGER's queries by purpose will settle it. If live `q` comes out far from 24, recalibrate: fewer stale contacts, and slower sampling to keep the total.
-- **Reply latency:** CR-0 kept no latency histogram. The scripted distribution is constrained only through the mean hold time (outstanding over queries/s: 2.1 s live, 1.96 s here) and `W`.
-- **Lookups that return peers, and how many of the K closest answer:** CR-0 has no live figure for either. The sim reports `peers_found/admitted`, 0.57 on seed 1, so CR-LEDGER's `lookup_without_values_total` can be compared with it later. The share of hashes with a swarm (70%) is set against fetch attempts per admitted lookup, not against a live share.
+- **`q`, lookups' own queries:** 27.0 per admitted lookup (seeds 26.7–27.2). CR-0 can't separate lookup queries from sampling and maintenance. The review's 40–55 was an estimate, and the sim puts the lookup share lower with sampling taking the rest. CR-LEDGER's queries by purpose will settle it. If live `q` comes out far from 27, recalibrate: fewer stale contacts, and a smaller sampler table to keep the total.
+- **Reply latency:** CR-0 kept no latency histogram. The scripted distribution is constrained only through the mean hold time (outstanding over queries/s: 2.1 s live, 1.89 s here) and `W`.
+- **Lookups that return peers, and how many of the K closest answer:** CR-0 has no live figure for either. The sim reports `peers_found/admitted`, 0.49 on seed 1, so CR-LEDGER's `lookup_without_values_total` can be compared with it later. The share of hashes with a swarm (70%) is set against fetch attempts per admitted lookup, not against a live share.
 - **Fetch duration:** CR-0's attempts took about 3.8 s on average (review §3.5). Here, 70% time out at 8 s and unreachable peers fail at 4 s, about 6.3 s. That overstates fetch-socket pressure, so a CR-1c screen that leans on socket use should lower `timeout_ms` first.
-- **Deadlines per completed:** 1.24 here, against CR-0's 1.05. Both include non-owned lookups, and CR-0's also include IPv6 lookups, so it's reported, not matched.
+- **`sample_infohashes` failures:** about 44% fail here (18,055 of 40,893 in the golden), about half of them KRPC 204s from non-BEP 51 nodes. That's plausible against CR-0 but not calibrated: CR-0 doesn't count sample failures apart from other timeouts. They feed the unanswered and `q_all` targets indirectly.
+- **Deadlines per completed:** 0.94 here, against CR-0's 1.05. Both include non-owned lookups, and CR-0's also include IPv6 lookups, so it's reported, not matched.
 
 ### Screening a lookup-cost change on it
 

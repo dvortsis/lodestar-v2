@@ -976,6 +976,132 @@ class ValidityTests(RoundBase):
                 self.assertEqual(self.cand(v)["owner_extra_repeats"], 0)
 
 
+
+class OwnerAfterTestRulingTests(RoundBase):
+    """§2.111 (owner): on r1-a1's day 2, repeat 1, B's and C's after-tests failed after the
+    shutdown and passed on a retest; the day counts. Only that day, those arms, a failure
+    after the shutdown, and a passing retest after it."""
+
+    def history(self, ruled=("B", "C"), repeat=1, fail_at=60, retest_at=(600,), shutdown=True, extra_events=()):
+        """Round 1's history: day 1 twice faulted then valid, day 2 once faulted, then
+        day 2's `repeat` whose `ruled` arms failed an after-test `fail_at` s after the
+        shutdown (with its event) and passed retests at `retest_at` s."""
+        a = mk.archive("L3")
+        for d in (1, 2):
+            self.day(a, d)["archive"]["events"] = [{"class": "infrastructure", "arms": []}]
+        for d, k, valid in ((1, 1, False), (1, 2, True), (2, 1, True)):
+            again = json.loads(json.dumps(self.day(a, d)))
+            again.update(repeat=k)
+            again["archive"]["events"] = [] if valid else [{"class": "infrastructure", "arms": []}]
+            for r in again["reports"].values():
+                r["binding"]["placement"]["repeat"] = k
+                r["binding"]["run_id"] += f"-repeat{k}"
+            a["days"].append(again)
+        day = next(d for d in a["days"] if d["day"] == 2 and d["repeat"] == repeat)
+        arc = day["archive"]
+        end = max(analyze_cr.parse_utc(r["timeline"]["window_end_utc"]) for r in day["reports"].values())
+        off = end + timedelta(minutes=2)
+        if shutdown:
+            arc["shutdown_utc"] = mk.iso(off)
+        for arm in arc["arms"]:
+            tests = [{"utc": mk.iso(off - timedelta(hours=26)), "phase": "before", "result": "pass"}]
+            if arm in ruled:
+                tests.append({"utc": mk.iso(off + timedelta(seconds=fail_at)), "phase": "after", "result": "fail"})
+                tests += [{"utc": mk.iso(off + timedelta(seconds=s)), "phase": "retest", "result": "pass",
+                           "after_start": True} for s in retest_at]
+                arc["arms"][arm]["leak_test"] = {"before": "pass", "after": "fail"}
+                arc["events"].append({"class": "infrastructure", "cause": "leak_test_failed", "arms": [arm],
+                                      "utc": mk.iso(off + timedelta(seconds=fail_at + 1)), "diagnosis": None})
+            else:
+                tests.append({"utc": mk.iso(off + timedelta(seconds=30)), "phase": "after", "result": "pass"})
+            arc["arms"][arm]["leak_tests"] = tests
+        for ev in extra_events:
+            ev = dict(ev)
+            ev["utc"] = mk.iso(off + timedelta(seconds=ev["utc"]))
+            arc["events"].append(ev)
+        return a
+
+    def test_the_ruled_day_counts(self):
+        v = self.gate(self.history())
+        for arm in ("B", "A"):
+            self.assertEqual(self.cand(v, arm)["crawler"], "pass", arm)
+            day2 = [d for d in self.cand(v, arm)["days"] if d["day"] == 2][-1]
+            self.assertEqual(day2["owner_ruled_after_tests"], ["B", "C"])
+        self.assertEqual(v["selection"]["ships"], "B")
+
+    def test_without_a_passing_retest_after_it_the_day_is_repeated(self):
+        for name, kw in {"no retest": {"retest_at": ()}, "retest before the failure": {"retest_at": (30,)},
+                         "no shutdown recorded": {"shutdown": False},
+                         "failure before the shutdown": {"fail_at": -60}}.items():
+            with self.subTest(name):
+                v = self.gate(self.history(**kw))
+                self.assertNotJudged(v, "leak_test_not_passed")
+
+    def test_only_that_day_and_those_arms(self):
+        self.assertNotJudged(self.gate(self.history(ruled=("A",))), "leak_test_not_passed")
+        # Day 2's first run, which repeat 1 replaced: its failure is no note.
+        v = self.gate(self.history(repeat=0))
+        first = [d for d in self.cand(v)["replaced_days"] if d["day"] == 2 and d["repeat"] == 0]
+        self.assertIn("leak_test_not_passed", first[0]["reasons"])
+        saved = analyze_cr.OWNER_AFTER_TEST_RULINGS
+        analyze_cr.OWNER_AFTER_TEST_RULINGS = {(1, "r1-a1", 2, 1): ("C",)}
+        try:
+            v = self.gate(self.history())
+        finally:
+            analyze_cr.OWNER_AFTER_TEST_RULINGS = saved
+        self.assertNotJudged(v, "leak_test_not_passed")
+        self.assertNotJudged(v, "infrastructure_fault")
+
+    def test_another_failed_test_of_a_ruled_arm_still_counts(self):
+        """Only the ruled after-test's own event is a note: a failed retest before the
+        passing one, or an earlier failed after-test, keeps its event."""
+        a = self.history()
+        day = next(d for d in a["days"] if d["day"] == 2 and d["repeat"] == 1)
+        arc = day["archive"]
+        tests = arc["arms"]["B"]["leak_tests"]
+        fail = analyze_cr.parse_utc(tests[1]["utc"])
+        tests.insert(2, {"utc": mk.iso(fail + timedelta(seconds=240)), "phase": "retest", "result": "fail",
+                         "after_start": True})
+        arc["events"].append({"class": "infrastructure", "cause": "leak_test_failed", "arms": ["B"],
+                              "utc": mk.iso(fail + timedelta(seconds=241)), "diagnosis": None})
+        self.assertNotJudged(self.gate(a), "infrastructure_fault")
+        a = self.history()
+        day = next(d for d in a["days"] if d["day"] == 2 and d["repeat"] == 1)
+        arc = day["archive"]
+        tests = arc["arms"]["C"]["leak_tests"]
+        fail = analyze_cr.parse_utc(tests[1]["utc"])
+        tests.insert(1, {"utc": mk.iso(fail - timedelta(seconds=30)), "phase": "after", "result": "fail"})
+        arc["events"].append({"class": "infrastructure", "cause": "leak_test_failed", "arms": ["C"],
+                              "utc": mk.iso(fail - timedelta(seconds=29)), "diagnosis": None})
+        self.assertNotJudged(self.gate(a), "peer_infrastructure_fault")
+
+    def test_a_time_without_a_zone_is_no_evidence(self):
+        a = self.history()
+        day = next(d for d in a["days"] if d["day"] == 2 and d["repeat"] == 1)
+        day["archive"]["shutdown_utc"] = day["archive"]["shutdown_utc"].rstrip("Z")
+        self.assertNotJudged(self.gate(a), "leak_test_not_passed")
+        a = self.history()
+        day = next(d for d in a["days"] if d["day"] == 2 and d["repeat"] == 1)
+        for ev in day["archive"]["events"]:
+            ev["utc"] = ev["utc"].rstrip("Z")
+        self.assertNotJudged(self.gate(a), "infrastructure_fault")
+
+    def test_other_events_still_count(self):
+        cases = {"host-level leak failure": ({"class": "infrastructure", "cause": "leak_test_failed", "arms": [],
+                                              "diagnosis": None, "utc": 120}, "infrastructure_fault"),
+                 "after the passing retest": ({"class": "infrastructure", "cause": "leak_test_failed", "arms": ["B"],
+                                               "diagnosis": None, "utc": 900}, "infrastructure_fault"),
+                 "just before the failed after-test": (
+                     {"class": "infrastructure", "cause": "leak_test_failed", "arms": ["B"], "diagnosis": None,
+                      "utc": 59}, "infrastructure_fault"),
+                 "another cause": ({"class": "infrastructure", "cause": "disk_reserve", "arms": ["C"],
+                                    "diagnosis": None, "utc": 120}, "peer_infrastructure_fault"),
+                 "an unruled arm too": ({"class": "infrastructure", "cause": "leak_test_failed", "arms": ["A", "B"],
+                                         "diagnosis": None, "utc": 120}, "infrastructure_fault")}
+        for name, (ev, reason) in cases.items():
+            with self.subTest(name):
+                self.assertNotJudged(self.gate(self.history(extra_events=[ev])), reason)
+
 def add_attempt(a, layout, attempt, fresh=None, later=None):
     """Append a fresh attempt (from make_archive, or `later`) to archive `a`, with distinct
     run IDs and, by default, days after the existing ones."""
@@ -1899,7 +2025,7 @@ class ManifestTests(RoundBase):
         v = self.gate(mk.archive("L3"))
         v.pop("manifest_sha256")  # the manifest names temporary paths' contents only
         self.assertEqual(v.pop("analyzer_sha256"), analyze_cr.ANALYZER_SHA256)  # changes with every edit
-        self.assertEqual(json.loads(json.dumps(v)), json.loads(GOLDEN.read_text()))
+        self.assertEqual(json.dumps(v, indent=1, sort_keys=True) + "\n", GOLDEN.read_text())  # byte for byte
 
     def test_a_real_segment_report_is_read(self):
         """A report `segment --declaration` wrote, in place of a synthetic one: gate-round

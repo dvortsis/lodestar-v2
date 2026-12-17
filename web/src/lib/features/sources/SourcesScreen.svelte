@@ -109,7 +109,11 @@
 
 	/** Sends one change and takes the reply as the row; throws what the server refused with. */
 	async function apply(s: Source, body: EnableBody): Promise<void> {
-		const updated = await api.patch('/sources/{id}', { path: { id: s.id }, body });
+		took(s, await api.patch('/sources/{id}', { path: { id: s.id }, body }));
+	}
+
+	/** Takes the server's reply to a change of `s` as its row. */
+	function took(s: Source, updated: Source) {
 		if (destroyed) return;
 		replies++;
 		sources = sources!.map((x) => (x.id === s.id ? updated : x));
@@ -158,13 +162,18 @@
 			onenable={(body) => apply(target, { enabled: true, ...body })}
 			onstale={load}
 			onsaved={load}
+			onupdated={(updated) => took(target, updated)}
 		/>
 	{:else if dialog.kind === 'config' && ConfigDialog}
 		{#key target.id}
 			<ConfigDialog
 				bind:open={dialogOpen}
 				source={target}
-				onsave={(config) => apply(target, { config: config as Record<string, never> })}
+				onsave={(config, password) =>
+					apply(target, {
+						config: config as Record<string, never>,
+						...(password === undefined ? {} : { password })
+					})}
 			/>
 		{/key}
 	{:else if dialog.kind === 'purge' && PurgeDialog}

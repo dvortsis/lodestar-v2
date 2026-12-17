@@ -539,8 +539,12 @@ pub struct UsageCleared {
 #[schema(example = json!({ "code": "bad_credentials", "message": "The client refused the user name or password." }))]
 pub struct SettingsTestFailure {
     /// `bad_credentials`, `banned`, `origin_refused`, `session_refused`,
-    /// `address_refused`, `unreachable`, `companion_not_ready`, `rejected`,
-    /// `timeout`, `blocked`, `invalid`, `protocol` or `unsupported`.
+    /// `address_refused`, `unreachable`, `companion_not_ready`,
+    /// `listener_untrusted`, `listener_unverified`, `rejected`, `timeout`,
+    /// `blocked`, `invalid`, `protocol` or `unsupported`.
+    /// `listener_untrusted`: another account on this computer listens on
+    /// the client's address; `listener_unverified`: which account does
+    /// can't be told. Nothing was sent to it either way.
     pub code: String,
     /// A sentence for people; never the URL or a credential.
     pub message: String,
@@ -635,8 +639,9 @@ pub struct ImportSkip {
     pub env: Option<String>,
     /// `section.field`, or the key as the file has it.
     pub key: String,
-    /// `unknown` (no such setting), `read_only`, `secret` (never imported)
-    /// or `set_by_environment`.
+    /// `unknown` (no such setting), `read_only`, `secret` (never imported),
+    /// `set_by_environment`, or `confirm_in_app` (a setting the app confirms
+    /// before changing, or a folder on disk: change it in the app).
     pub reason: String,
 }
 

@@ -21,10 +21,15 @@
 //! - The key is never written back: the documents carry no URL but
 //!   magnet links, and the request log drops the query string.
 //!
-//! **What's never served:**
+//! **What's never served** matches a key's Search API view
+//! ([`search::base_query`]'s key view, for every caller): its clauses
+//! bound the index query, so items and totals agree, and each row is
+//! checked again on the stored row.
 //! - `private_source` and BEP 27 private torrents, and remote rows whose
-//!   private bit isn't verified yet ([`flags::PRIVACY`], §18.7): left out
-//!   by the index query, then checked again on the stored row.
+//!   private bit isn't verified yet ([`flags::PRIVACY`], §18.7).
+//! - A remote worker's find the coordinator never hashed. Imports are
+//!   shown once the index's remote term is complete in the snapshot
+//!   searched, and left out until then, as in a key's search.
 //! - Unverified items, whatever the query says (plan Q17): the AST is
 //!   built from the parameters, never parsed, so `q` can't name
 //!   `verified:`.
@@ -247,7 +252,10 @@ struct Item {
     completed: Option<u32>,
 }
 
-/// Whether a stored row is left out of every Torznab answer.
+/// Whether a stored row is left out of every Torznab answer: what a
+/// key's Search API answer leaves out ([`search::withheld_from_key`]),
+/// with Adult as `torznab_adult` says. (A stored torrent reads as
+/// `verified:yes` or `imported`, both in the view.)
 fn excluded(row: &TorrentRow, e: Option<&Enriched>, adult: bool) -> bool {
     discover::withheld(row, e, false, adult) || row.flags & flags::PRIVACY != 0
 }
@@ -276,9 +284,12 @@ async fn run(
     } else {
         Sort::Relevance
     };
+    // The key view, for every caller: what `/search` shows a key, with
+    // Adult as `torznab_adult` says.
     let visibility = Visibility {
         hidden: false,
         adult,
+        public: true,
     };
     let shown = search::base_query(&ast, visibility).query();
     let (reader, hot) = (s.reader.clone(), s.hot.clone());

@@ -454,6 +454,7 @@ const PROXY = (extra: Record<string, unknown> = {}) => ({
 	forced_off: false,
 	header: 'Remote-User',
 	trusted: [],
+	trusts_gateway: false,
 	allowed_users: [],
 	...extra
 });
@@ -747,6 +748,18 @@ describe('Trusted proxy sign-in', () => {
 		expect(form.textContent).toContain('Recommended: leave this off');
 		expect(form.textContent).toContain("Don't publish Lodestar's port");
 		expect(form.textContent).toContain('Never trust the Docker bridge gateway');
+		expect(within(form).queryByTestId('security-proxy-gateway')).toBeNull();
+	});
+
+	it('warns when a trusted address is a gateway', async () => {
+		replies['GET /auth/proxy'] = () => ({
+			status: 200,
+			body: PROXY({ enabled: true, trusted: ['172.17.0.0/16'], trusts_gateway: true })
+		});
+		const { form } = await proxySection();
+		expect(within(form).getByTestId('security-proxy-gateway').textContent).toContain(
+			'includes a gateway'
+		);
 	});
 
 	it('LODESTAR_PROXY_AUTH=off shows as locked, with its source', async () => {

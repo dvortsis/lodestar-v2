@@ -674,8 +674,9 @@ async fn errors_share_one_envelope() {
             .body(Body::from(r#"{"enabled":false}"#))
             .unwrap(),
         post("/api/v1/sessions/revoke-others", None, json!({})),
-        // A key or the proxy header alone is no session.
-        Request::get("/api/v1/search?q=x")
+        // A key or the proxy header alone is no session (on a route no
+        // key scope opens).
+        Request::get("/api/v1/search/state")
             .header(
                 "x-api-key",
                 "lsk_AAAAAAAA_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",

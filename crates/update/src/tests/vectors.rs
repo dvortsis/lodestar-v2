@@ -9,6 +9,7 @@ use serde_json::json;
 
 use super::*;
 use crate::testing::{envelope, freshness, statement};
+use crate::verify::check_any;
 use crate::{
     ArtifactKind, Checked, DAY, Embedded, Error, Freshness, Notice, Role, Sha256, Target,
     TrustState, check, install,
@@ -550,7 +551,16 @@ fn vectors() {
             "{}: vector differs (bless with LODESTAR_BLESS=1)",
             c.name
         );
-        let got = check(&file, c.channel, c.now, &c.embedded, &c.state);
+        // The nightly chain rules are kept for 1.1 and checked through
+        // `check_any`; the public `check` gives the same answer for an
+        // offered channel and refuses any other before looking.
+        let got = check_any(&file, c.channel, c.now, &c.embedded, &c.state);
+        let public = check(&file, c.channel, c.now, &c.embedded, &c.state);
+        if c.channel.offered() {
+            assert_eq!(public, got, "{}: check and check_any differ", c.name);
+        } else {
+            assert_eq!(public, Err(Error::ChannelNotOffered), "{}", c.name);
+        }
         match (&c.expect, &got) {
             (Expect::Err(e), Err(g)) => assert_eq!(e, g, "{}", c.name),
             (Expect::Ok { current, freshness }, Ok(g)) => {
@@ -563,7 +573,7 @@ fn vectors() {
                 assert_eq!(*freshness, f, "{}: freshness", c.name);
                 // A check that succeeded succeeds again on its own next
                 // state (a refetch), with the same result.
-                let again = check(&file, c.channel, c.now, &c.embedded, &g.next).unwrap();
+                let again = check_any(&file, c.channel, c.now, &c.embedded, &g.next).unwrap();
                 assert_eq!(again.manifest, g.manifest, "{}", c.name);
                 assert_eq!(
                     TrustState::merge(&g.next, again.next.clone()),

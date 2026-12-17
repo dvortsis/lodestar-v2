@@ -8,12 +8,18 @@
 //! Routing is modelled on node ids sorted numerically. A node far from a
 //! target (by rank) answers with nodes about an eighth of the way closer,
 //! so lookups take about log₈(N) hops; a node within the target's
-//! neighbourhood answers with the 8 XOR-closest ids there. The 8 closest
-//! to a live hash hold its swarm and return it as `values`.
+//! neighbourhood answers with the 8 XOR-closest ids it knows there. The 8
+//! closest to a live hash hold its swarm and return it as `values`.
 //!
-//! With [`NetConfig::stale_permille`], a reply also lists stale contacts:
-//! addresses that never answer, with ids beside the live nodes it lists,
-//! so they sit in a lookup's closest set and must time out before it ends.
+//! A reply carries at most K nodes, as a real node's does. Near a
+//! target:
+//! - [`NetConfig::stale_permille`] puts stale contacts in the responder's
+//!   table: addresses that never answer, with ids beside live nodes', so
+//!   they compete for the K places and, once listed, sit in a lookup's
+//!   closest set and must time out before it ends.
+//! - [`NetConfig::stale_known_permille`] and
+//!   [`NetConfig::near_known_permille`] make responders' tables differ, so
+//!   each closer responder can list contacts the lookup hasn't met.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
@@ -45,7 +51,9 @@ struct SimNode {
     addr: SocketAddr,
     alive: bool,
     bep51: bool,
-    held: Vec<InfoHash>,
+    /// What it holds, as indices into [`Net::catalogue`] (a 4-byte index
+    /// in place of a 20-byte hash keeps a large network small).
+    held: Vec<u32>,
     /// Start of the window of `held` this node currently samples, and when
     /// it moves on: until then it answers with the same window (BEP 51).
     window: usize,
@@ -124,6 +132,8 @@ pub struct Net {
     nodes: Vec<SimNode>,
     by_addr: HashMap<SocketAddr, usize>,
     swarms: HashMap<InfoHash, Vec<SocketAddr>>,
+    /// Every hash a node can hold.
+    catalogue: Vec<InfoHash>,
     me: SocketAddr,
     heap: BinaryHeap<InFlight>,
     seq: u64,
@@ -196,7 +206,10 @@ impl Net {
                 let bep51 = alive && rng.chance(cfg.bep51_permille);
                 let held = if bep51 && !catalogue.is_empty() {
                     (0..cfg.held_per_node)
-                        .map(|_| catalogue[rng.below(catalogue.len() as u64) as usize])
+                        .map(|_| {
+                            u32::try_from(rng.below(catalogue.len() as u64))
+                                .expect("a catalogue under 2³² hashes")
+                        })
                         .collect()
                 } else {
                     Vec::new()
@@ -258,6 +271,7 @@ impl Net {
             nodes,
             by_addr,
             swarms,
+            catalogue,
             me,
             heap: BinaryHeap::new(),
             seq: 0,
@@ -419,16 +433,21 @@ impl Net {
                 response.token = Some(b"simtoken");
                 // With `samplers_hold`, a node answers for what it samples.
                 let holder = self.is_holder(&info_hash.0, i)
-                    || (self.cfg.samplers_hold && self.nodes[i].held.contains(info_hash));
+                    || (self.cfg.samplers_hold
+                        && self.nodes[i]
+                            .held
+                            .iter()
+                            .any(|&h| self.catalogue[h as usize] == *info_hash));
                 values = if holder {
                     self.swarms.get(info_hash).cloned().unwrap_or_default()
                 } else {
                     Vec::new()
                 };
-                if values.is_empty() {
+                if values.is_empty() || self.cfg.nodes_with_values {
                     nodes = encode_nodes(&self.closer(&info_hash.0, i), false);
                     response.nodes = CompactNodes::v4(&nodes).expect("whole entries");
-                } else {
+                }
+                if !values.is_empty() {
                     self.stats.values_replies += 1;
                     response.values = values;
                 }
@@ -452,7 +471,9 @@ impl Net {
                     }
                 }
                 samples = (0..take)
-                    .flat_map(|k| node.held[(node.window + k) % node.held.len()].0)
+                    .flat_map(|k| {
+                        self.catalogue[node.held[(node.window + k) % node.held.len()] as usize].0
+                    })
                     .collect::<Vec<u8>>();
                 response.samples = Samples::new(&samples);
                 response.interval = Some(node.interval_s);
@@ -496,38 +517,48 @@ impl Net {
     fn closer(&self, target: &[u8; 20], i: usize) -> Vec<NodeInfo> {
         let pos = self.rank(target);
         let d = i.abs_diff(pos);
-        let picks = if d <= WINDOW {
-            self.closest(target)
-        } else {
+        let info = |j: usize| NodeInfo {
+            id: self.nodes[j].id,
+            addr: self.nodes[j].addr,
+        };
+        if d > WINDOW {
             let step = d / 8;
             let centre = if i >= pos { pos + step } else { pos - step };
             let lo = centre.saturating_sub(K / 2).min(self.nodes.len() - K);
-            (lo..lo + K).collect()
-        };
-        let mut out: Vec<NodeInfo> = picks
-            .iter()
-            .map(|&j| NodeInfo {
-                id: self.nodes[j].id,
-                addr: self.nodes[j].addr,
-            })
-            .collect();
-        // Only near the target: the closest set is where stale entries
-        // pile up, and far hops' answers come from well-kept buckets.
-        if self.cfg.stale_permille > 0 && d <= WINDOW {
-            out.extend(picks.iter().flat_map(|&j| self.stale(j)));
+            return (lo..lo + K).map(info).collect();
         }
+        // Near the target: the K XOR-closest of what `i`'s table holds in
+        // the neighbourhood, live and stale. Only here: the closest set is
+        // where stale entries pile up, and far hops' answers come from
+        // well-kept buckets.
+        let known = u64::from(self.cfg.near_known_permille);
+        let lo = pos.saturating_sub(WINDOW);
+        let hi = (pos + WINDOW).min(self.nodes.len());
+        let mut out: Vec<NodeInfo> = (lo..hi)
+            .filter(|&j| hash(&[self.seed, i as u64, j as u64, 11]) % 1000 < known)
+            .map(info)
+            .collect();
+        if self.cfg.stale_permille > 0 {
+            out.extend((lo..hi).flat_map(|j| self.stale(i, j)));
+        }
+        out.sort_by_key(|n| xor(&n.id.0, target));
+        out.truncate(K);
         out
     }
 
-    /// The stale contacts beside node `j` in id space, which every reply
-    /// listing `j` lists too: `stale_permille / 1000` of them on average,
-    /// fixed per node, so the network holds a bounded set. Each keeps
-    /// `j`'s first 8 bytes, so it's as near any target as `j` is.
-    fn stale(&self, j: usize) -> Vec<NodeInfo> {
+    /// The stale contacts beside node `j` in id space that responder `i`'s
+    /// table holds. `j` has `stale_permille / 1000` of them on average,
+    /// fixed per node, so the network holds a bounded set, and `i` holds
+    /// each with `stale_known_permille`, fixed per (`i`, `j`, contact).
+    /// Each keeps `j`'s first 8 bytes, so it's as near any target as `j`
+    /// is.
+    fn stale(&self, i: usize, j: usize) -> Vec<NodeInfo> {
         let key = |k: u64, purpose: u64| hash(&[self.seed, j as u64, k, purpose]);
         let p = u64::from(self.cfg.stale_permille);
         let n = p / 1000 + u64::from(key(0, 6) % 1000 < p % 1000);
+        let known = u64::from(self.cfg.stale_known_permille);
         (1..=n)
+            .filter(|&k| hash(&[self.seed, i as u64, j as u64, k, 10]) % 1000 < known)
             .filter_map(|k| {
                 let mut id = self.nodes[j].id.0;
                 id[8..16].copy_from_slice(&key(k, 7).to_be_bytes());
@@ -558,8 +589,8 @@ impl Net {
         let mut held = 0;
         for n in &self.nodes {
             held += n.held.len();
-            for h in &n.held {
-                distinct.insert(h.0, ());
+            for &h in &n.held {
+                distinct.insert(h, ());
             }
         }
         (held, distinct.len())
@@ -664,26 +695,125 @@ mod tests {
     }
 
     /// Stale contacts are off by default, listed only near the target,
-    /// fixed per node, beside it in id space and never a live address.
+    /// fixed per node, beside a node in id space and never a live address.
+    /// A reply is the K XOR-closest of both kinds, so stale contacts take
+    /// places live nodes would have had.
     #[tokio::test]
-    async fn stale_contacts_sit_beside_near_picks_only() {
+    async fn near_replies_are_the_k_closest_of_both_kinds() {
         let mut n = net();
         let target = [0x5a; 20];
         let pos = n.rank(&target);
         let near = pos.min(n.nodes.len() - 1);
         let far = (pos + n.nodes.len() / 2) % n.nodes.len();
-        assert_eq!(n.closer(&target, near).len(), K, "off: the K picks only");
+        let in_net = |r: &[NodeInfo]| r.iter().filter(|x| n.by_addr.contains_key(&x.addr)).count();
+        let off = n.closer(&target, near);
+        assert_eq!(off.len(), K);
+        assert_eq!(in_net(&off), K, "off: no stale contacts");
         n.cfg.stale_permille = 1_750;
         let reply = n.closer(&target, near);
-        assert!(reply.len() > K, "near replies list stale contacts");
         assert_eq!(reply, n.closer(&target, near), "fixed per node");
-        let picks = &reply[..K];
-        for s in &reply[K..] {
-            assert!(!n.by_addr.contains_key(&s.addr), "never a live address");
-            assert!(picks.iter().any(|p| p.id.0[..8] == s.id.0[..8]));
+        assert_eq!(reply.len(), K, "at most K");
+        assert!(in_net(&reply) < K, "stale contacts displace live nodes");
+        let dist: Vec<_> = reply.iter().map(|x| xor(&x.id.0, &target)).collect();
+        assert!(dist.is_sorted(), "closest first");
+        let lo = pos.saturating_sub(WINDOW);
+        let hi = (pos + WINDOW).min(n.nodes.len());
+        for s in reply.iter().filter(|x| !n.by_addr.contains_key(&x.addr)) {
+            assert!((lo..hi).any(|j| n.nodes[j].id.0[..8] == s.id.0[..8]));
+        }
+        // Every neighbour left out is farther than the farthest listed.
+        for node in &n.nodes[lo..hi] {
+            if !reply.iter().any(|x| x.id == node.id) {
+                assert!(xor(&node.id.0, &target) > dist[K - 1]);
+            }
         }
         assert!(far.abs_diff(pos) > WINDOW);
-        assert_eq!(n.closer(&target, far).len(), K, "far replies list none");
+        assert_eq!(in_net(&n.closer(&target, far)), K, "far replies list none");
+    }
+
+    /// With every table whole, every responder near a target lists the
+    /// same K. With partial tables, responders differ, each one's reply
+    /// is fixed, and the stale contacts they list all come from the
+    /// network's bounded set.
+    #[tokio::test]
+    async fn partial_tables_make_near_replies_differ() {
+        let mut n = net();
+        n.cfg.stale_permille = 3_000;
+        let target = [0x5a; 20];
+        let pos = n.rank(&target);
+        let lo = pos.saturating_sub(WINDOW);
+        let hi = (pos + WINDOW).min(n.nodes.len());
+        let replies =
+            |n: &Net| -> Vec<Vec<NodeInfo>> { (lo..hi).map(|i| n.closer(&target, i)).collect() };
+        let whole = replies(&n);
+        assert!(whole.iter().all(|r| *r == whole[0]), "whole tables agree");
+        // Every stale contact the neighbourhood holds, from whole tables.
+        let pool: HashSet<SocketAddr> = (lo..hi)
+            .flat_map(|j| n.stale(lo, j))
+            .map(|x| x.addr)
+            .collect();
+        n.cfg.stale_known_permille = 500;
+        n.cfg.near_known_permille = 150;
+        let partial = replies(&n);
+        assert_eq!(partial, replies(&n), "fixed per responder");
+        let distinct: HashSet<&Vec<NodeInfo>> = partial.iter().collect();
+        assert!(distinct.len() > partial.len() / 2, "responders differ");
+        let listed: HashSet<SocketAddr> = partial
+            .iter()
+            .flatten()
+            .filter(|x| !n.by_addr.contains_key(&x.addr))
+            .map(|x| x.addr)
+            .collect();
+        assert!(
+            listed.is_subset(&pool),
+            "stale contacts from the bounded set"
+        );
+        let first: HashSet<SocketAddr> = whole[0].iter().map(|x| x.addr).collect();
+        assert!(!listed.is_subset(&first), "partial tables reach deeper");
+        // A responder holds about half of the pool.
+        let held: usize = (lo..hi).map(|j| n.stale(lo, j).len()).sum();
+        assert!(
+            (pool.len() / 4..pool.len() * 3 / 4).contains(&held),
+            "{held} of {}",
+            pool.len()
+        );
+    }
+
+    /// With `nodes_with_values`, a holder's `get_peers` reply lists nodes
+    /// beside its values; off, values alone.
+    #[tokio::test]
+    async fn holders_list_nodes_with_values_when_asked() {
+        let mut n = net();
+        // Catalogue order, not the swarms map's: the same pick every run.
+        let hash = *n
+            .catalogue
+            .iter()
+            .find(|h| n.swarms.contains_key(*h))
+            .expect("a live hash");
+        let i = n.closest(&hash.0)[0];
+        let ask = |n: &mut Net| {
+            let reply = n.answer(
+                i,
+                b"t1",
+                &Method::GetPeers {
+                    info_hash: hash,
+                    want: Default::default(),
+                    scrape: false,
+                    noseed: false,
+                },
+            );
+            let Body::Response(r) = krpc::parse(&reply).unwrap().body else {
+                panic!("expected a response")
+            };
+            (r.values.len(), r.nodes.raw().len() / 26)
+        };
+        let (values, nodes) = ask(&mut n);
+        assert!(values > 0);
+        assert_eq!(nodes, 0, "off: values alone");
+        n.cfg.nodes_with_values = true;
+        let (values, nodes) = ask(&mut n);
+        assert!(values > 0);
+        assert_eq!(nodes, K, "on: nodes beside the values");
     }
 
     /// Samples rotate through what a node holds once per interval, and
@@ -721,7 +851,8 @@ mod tests {
             seen.extend(window);
         }
         assert_eq!(n.stats.sample_early, (held / size + 2) as u64);
-        assert_eq!(&seen[..held], &n.nodes[i].held[..]);
-        assert_eq!(seen[held], n.nodes[i].held[0], "wraps to the start");
+        let hash = |k: usize| n.catalogue[n.nodes[i].held[k] as usize];
+        assert_eq!(seen[..held], (0..held).map(hash).collect::<Vec<_>>());
+        assert_eq!(seen[held], hash(0), "wraps to the start");
     }
 }

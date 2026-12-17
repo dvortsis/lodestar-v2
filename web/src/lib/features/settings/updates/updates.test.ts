@@ -240,6 +240,15 @@ describe('logic', () => {
 			'something_new'
 		]);
 	});
+	it('lists the channel-moved notice in its place', () => {
+		const s = base();
+		s.notices = ['rollback_unavailable', 'channel_moved', 'channel_unavailable'];
+		expect(noticesOf(s as never)).toEqual([
+			'channel_unavailable',
+			'channel_moved',
+			'rollback_unavailable'
+		]);
+	});
 	it('lists the no-way-back notice', () => {
 		const s = base();
 		s.notices = ['something_new', 'rollback_unavailable'];
@@ -476,6 +485,17 @@ describe('the Updates screen', () => {
 		const t = (await screen.findByTestId('updates-notice-rollback_unavailable')).textContent ?? '';
 		expect(t).toContain("the installer for it isn't available");
 		expect(t).toContain('Take a backup');
+	});
+
+	it('says when a Nightly channel now follows Beta', async () => {
+		// 1.0 offers no Nightly (owner-decisions §2.113, item 3); the server moved it to Beta.
+		status.notices = ['channel_moved'];
+		render(UpdatesScreen);
+		const n = await screen.findByTestId('updates-notice-channel_moved');
+		expect(n.textContent).toContain("doesn't offer");
+		expect(n.textContent).toContain('Lodestar follows Beta');
+		expect(n.textContent).toContain('LODESTAR_UPDATES_CHANNEL');
+		expect(screen.getByText('Now following Beta')).toBeTruthy();
 	});
 
 	it('shows the three F-updater notices', async () => {

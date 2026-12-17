@@ -12,6 +12,9 @@ repository.workspace = true
 # Lets tests and later crates' dev-dependencies load a catalogue other than
 # the compiled-in one (`Catalogue::from_json`). Never enabled by a shipped
 # build: a release reads only `data/catalogue.json`.
+# It also turns off `supervise::contain` (`contain::ENABLED`), so it must
+# only ever be enabled from `[dev-dependencies]` or a test-only crate, never
+# from a normal dependency.
 testing = []
 
 [dependencies]
@@ -47,6 +50,11 @@ rustix = { version = "=1.1.6", features = ["fs", "process"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 # The Q3 (b) sandbox (CMP-4b, plan Q13): safe Landlock bindings.
 landlock = "=0.4.7"
+
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+# This machine's own addresses (`loopback::host_addresses`), as
+# lodestar-network-policy reads them; already in the lock file.
+if-addrs = "=0.15.0"
 
 [target.'cfg(windows)'.dependencies]
 # One Job Object with kill-on-job-close for every companion (CMP-4b, plan

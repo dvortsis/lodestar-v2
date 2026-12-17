@@ -372,6 +372,9 @@ async fn a_companion_not_running_gets_no_credentialed_request() {
     assert!(bindings.managed(port) && !bindings.ready(port));
     let client = CompanionHttp::new()
         .unwrap()
+        .with_peer(std::sync::Arc::new(
+            lodestar_companions::loopback::peer_or_own,
+        ))
         .with_bindings(bindings.clone());
     let limits = || ProbeLimits::new(Duration::from_secs(15), 1024).unwrap();
     let path = || RequestPath::parse("/api/v1/system/status").unwrap();

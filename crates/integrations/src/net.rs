@@ -31,6 +31,12 @@
 //!   fails with [`NetError::NotReady`] before anything is sent: a literal
 //!   address or a name that resolves to loopback, checked on every request
 //!   (redirects included) and every new connection a request makes.
+//! - **The peer check** ([`set_peer_check`]): each new plain connection's
+//!   two ends are handed to the check ahead of anything being written, and a
+//!   peer it refuses fails the request with [`NetError::Listener`]. Behind
+//!   a SOCKS5 proxy, a destination on this machine's own addresses is
+//!   refused ahead of connecting, since the proxy would reach it out of
+//!   the check's sight.
 //! - **No URL in any error or log.** URLs can carry tokens (Discord webhooks
 //!   do), so errors name only the address class; [`redact`] gives a safe
 //!   form for logs.
@@ -42,6 +48,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use lodestar_network_policy::iface;
 use reqwest::header::{HeaderMap, HeaderName, LOCATION};
 use reqwest::{Method, Request, Response, Url};
 
@@ -49,10 +56,16 @@ use crate::BoxFuture;
 use crate::secret::Secret;
 
 mod loopback_gate;
+mod peer;
 pub mod socks;
 mod tracker;
 use loopback_gate::{Entered, Pending};
 pub use loopback_gate::{GateAlreadySet, LoopbackGate, loopback_gate_is_set, set_loopback_gate};
+pub use peer::{
+    LISTENER_UNTRUSTED, LISTENER_UNVERIFIED, ListenerRefusal, PeerCheck, PeerCheckAlreadySet,
+    peer_check_is_set, set_peer_check,
+};
+use peer::{PeerLayer, PeerSlot};
 pub use tracker::public_tracker_url;
 
 /// The class of an IP address, for [`NetPolicy`].
@@ -321,6 +334,9 @@ pub enum NetError {
     /// A loopback port the loopback gate refuses now: a local service
     /// Lodestar runs that isn't ready ([`set_loopback_gate`]).
     NotReady,
+    /// The peer check refused the connection's other end, so nothing was
+    /// sent ([`set_peer_check`]).
+    Listener(ListenerRefusal),
 }
 
 impl fmt::Display for NetError {
@@ -338,6 +354,7 @@ impl fmt::Display for NetError {
             NetError::Redirect => f.write_str("too many redirects, or an unsafe redirect"),
             NetError::Http => f.write_str("the HTTP exchange failed"),
             NetError::NotReady => f.write_str(NOT_READY),
+            NetError::Listener(why) => f.write_str(why.message()),
         }
     }
 }
@@ -444,9 +461,15 @@ struct GuardResolver {
     /// A bind-address route binds one address family only; the other
     /// family's sockets would connect unbound, so its answers are dropped.
     family: Option<Family>,
+    /// An interface route's link: only answers in an address family the
+    /// interface has a usable address in are kept ([`OnLink`]).
+    link: Option<OnLink>,
     /// The ports this client's requests send each name to now, for the
     /// loopback gate's check of each new connection.
     pending: Arc<Pending>,
+    /// On a SOCKS5 route with local DNS: the peer check whose machine's own
+    /// addresses a name's answers may not include ([`local_behind_proxy`]).
+    behind_proxy: Option<PeerSlot>,
 }
 
 /// An IP address family.
@@ -462,12 +485,58 @@ impl Family {
     }
 }
 
+/// Reads an interface's link at call time: [`iface::check`], the crawl
+/// interface's own check (tests give a fixed link).
+pub(crate) type LinkCheck = fn(&iface::Interface) -> Result<iface::Link, iface::Down>;
+
+/// An interface route's link, read for each new connection. Connections
+/// go only to destinations in an address family the interface has a
+/// usable address in, as the crawl interface's do
+/// ([`iface::Guard::has_family`]); a link the check finds unusable fails
+/// the connection.
+#[derive(Clone)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct OnLink {
+    iface: iface::Interface,
+    check: LinkCheck,
+}
+
+impl OnLink {
+    /// The link as the check reads it, on the blocking pool (it reads
+    /// sysfs and the system's address list).
+    async fn read(&self) -> Result<iface::Link, NetError> {
+        let (iface, check) = (self.iface.clone(), self.check);
+        tokio::task::spawn_blocking(move || check(&iface))
+            .await
+            .map_err(|_| NetError::Connect)?
+            .map_err(|_| NetError::Connect)
+    }
+}
+
+/// Whether `link` has a usable address in `ip`'s address family. An
+/// IPv4-mapped IPv6 address counts as the IPv4 address it carries.
+fn link_has_family(link: &iface::Link, ip: IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    link.addrs.iter().any(|a| a.is_ipv6() == ip.is_ipv6())
+}
+
+/// Whether a SOCKS5 route's destination `ip` is on this machine: loopback,
+/// or an address the peer check counts as its own. The proxy would connect
+/// to it out of the peer check's sight, so such a destination is refused
+/// whenever a peer check applies.
+fn local_behind_proxy(slot: &PeerSlot, ip: IpAddr) -> bool {
+    slot.get()
+        .is_some_and(|check| classify(ip) == AddrClass::Loopback || check.is_local(ip))
+}
+
 impl reqwest::dns::Resolve for GuardResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let inner = Arc::clone(&self.inner);
         let policy = self.policy;
         let family = self.family;
+        let link = self.link.clone();
         let pending = Arc::clone(&self.pending);
+        let behind_proxy = self.behind_proxy.clone();
         Box::pin(async move {
             // A SOCKS5 route with local DNS hands IP literals here too.
             // reqwest passes an IPv6 literal in brackets.
@@ -493,8 +562,24 @@ impl reqwest::dns::Resolve for GuardResolver {
                     Box::new(loopback_gate::refuse(port)) as Box<dyn StdError + Send + Sync>
                 );
             }
+            if let Some(slot) = &behind_proxy
+                && addrs.iter().any(|ip| local_behind_proxy(slot, *ip))
+            {
+                return Err(Box::new(NetError::Listener(ListenerRefusal::Unverified))
+                    as Box<dyn StdError + Send + Sync>);
+            }
             if let Some(family) = family {
                 addrs.retain(|ip| Family::of(*ip) == family);
+                if addrs.is_empty() {
+                    return Err(Box::new(NetError::Resolve) as Box<dyn StdError + Send + Sync>);
+                }
+            }
+            if let Some(link) = link {
+                let seen = link
+                    .read()
+                    .await
+                    .map_err(|e| Box::new(e) as Box<dyn StdError + Send + Sync>)?;
+                addrs.retain(|ip| link_has_family(&seen, *ip));
                 if addrs.is_empty() {
                     return Err(Box::new(NetError::Resolve) as Box<dyn StdError + Send + Sync>);
                 }
@@ -576,13 +661,13 @@ pub enum SocksDns {
     /// so it checks what it can: literal IP hosts, and names that are
     /// plainly local (`localhost`, single labels, `.local`, `.lan`,
     /// `.home.arpa`, `.internal`) are refused unless the policy allows
-    /// loopback or private addresses. Rebinding on the proxy's side can't
-    /// be caught.
-    #[default]
+    /// loopback or private addresses, and a plain `http` URL with a name
+    /// is refused.
     Proxy,
     /// Lodestar resolves names through the guard, refuses the name if any
     /// answer is disallowed, and sends the proxy a checked address. The
-    /// lookup happens outside the tunnel.
+    /// lookup happens outside the tunnel. The default.
+    #[default]
     Local,
 }
 
@@ -713,6 +798,10 @@ pub struct GuardedClient {
     remote_dns: bool,
     /// The only address family a bind-address route can connect to.
     family: Option<Family>,
+    /// An interface route's link ([`OnLink`]).
+    link: Option<OnLink>,
+    /// How [`local_only`](Self::local_only) reads the link again.
+    link_check: LinkCheck,
     /// The resolver, also asked by the loopback gate's check.
     resolver: Arc<dyn Resolve>,
     /// Shared with the resolver hook ([`GuardResolver::pending`]).
@@ -720,6 +809,8 @@ pub struct GuardedClient {
     /// Whether the loopback gate applies; only
     /// [`without_loopback_gate`](Self::without_loopback_gate) turns it off.
     gated: bool,
+    /// Which peer check this client's connections take ([`set_peer_check`]).
+    peer: PeerSlot,
     /// What [`local_only`](Self::local_only) needs to build the same client
     /// again under a narrower policy.
     timeout: Duration,
@@ -773,6 +864,42 @@ impl GuardedClient {
         route: &Route,
         roots: Option<Arc<rustls::RootCertStore>>,
     ) -> Result<GuardedClient, RouteError> {
+        GuardedClient::with_route_checking(policy, timeout, resolver, route, roots, iface::check)
+    }
+
+    /// [`with_route_trusting`](Self::with_route_trusting), with an
+    /// interface route's link read by `link_check` (tests give a fixed
+    /// link).
+    pub(crate) fn with_route_checking(
+        policy: NetPolicy,
+        timeout: Duration,
+        resolver: Arc<dyn Resolve>,
+        route: &Route,
+        roots: Option<Arc<rustls::RootCertStore>>,
+        link_check: LinkCheck,
+    ) -> Result<GuardedClient, RouteError> {
+        GuardedClient::build(
+            policy,
+            timeout,
+            resolver,
+            route,
+            roots,
+            link_check,
+            PeerSlot::Process,
+        )
+    }
+
+    /// [`with_route_checking`](Self::with_route_checking), with the peer
+    /// check `peer`.
+    fn build(
+        policy: NetPolicy,
+        timeout: Duration,
+        resolver: Arc<dyn Resolve>,
+        route: &Route,
+        roots: Option<Arc<rustls::RootCertStore>>,
+        link_check: LinkCheck,
+        peer: PeerSlot,
+    ) -> Result<GuardedClient, RouteError> {
         // The workspace's TLS provider (§16). Only the first install wins,
         // and one installed by the host process is fine too.
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -780,6 +907,17 @@ impl GuardedClient {
             Route::BindAddress(ip) => Some(Family::of(*ip)),
             _ => None,
         };
+        // An interface route reads its link for each new connection.
+        let link = match route {
+            #[cfg(target_os = "linux")]
+            Route::Interface(name) => Some(OnLink {
+                iface: iface::Interface::parse(name).map_err(|_| RouteError::InvalidInterface)?,
+                check: link_check,
+            }),
+            _ => None,
+        };
+        #[cfg(not(target_os = "linux"))]
+        let _ = link_check;
         // `no_proxy` first: it clears the proxy list, and turns system
         // proxies (and `NO_PROXY`) off.
         let pending = Arc::new(Pending::default());
@@ -791,8 +929,18 @@ impl GuardedClient {
                 inner: Arc::clone(&resolver),
                 policy,
                 family,
+                link: link.clone(),
                 pending: Arc::clone(&pending),
+                behind_proxy: match route {
+                    Route::Socks5(s) if s.dns == SocksDns::Local => Some(peer.clone()),
+                    _ => None,
+                },
             }))
+            // Each new connection's two ends go to the peer check ahead of
+            // anything being written; TLS connections are told apart by their
+            // handshake's record.
+            .connector_layer(PeerLayer { slot: peer.clone() })
+            .tls_info(true)
             .connect_timeout(timeout.min(Duration::from_secs(10)))
             .timeout(timeout)
             .user_agent(crate::USER_AGENT);
@@ -849,9 +997,12 @@ impl GuardedClient {
             policy,
             remote_dns,
             family,
+            link,
+            link_check,
             resolver,
             pending,
             gated: true,
+            peer,
             timeout,
             route: route.clone(),
             roots,
@@ -863,16 +1014,38 @@ impl GuardedClient {
     /// loopback addresses this client's policy allows, as resolved and
     /// connected. For a request that would send a credential unencrypted.
     pub fn local_only(&self) -> Result<GuardedClient, NetError> {
-        let mut client = GuardedClient::with_route_trusting(
-            self.policy.local_only(),
+        self.rebuilt(self.policy.local_only(), self.peer.clone())
+    }
+
+    /// The same client with `policy` and `peer`, its gate kept.
+    fn rebuilt(&self, policy: NetPolicy, peer: PeerSlot) -> Result<GuardedClient, NetError> {
+        let mut client = GuardedClient::build(
+            policy,
             self.timeout,
             Arc::clone(&self.resolver),
             &self.route,
             self.roots.clone(),
+            self.link_check,
+            peer,
         )
         .map_err(|_| NetError::Http)?;
         client.gated = self.gated;
         Ok(client)
+    }
+
+    /// The same client with its own peer check in place of the process's
+    /// ([`set_peer_check`]).
+    pub fn with_peer_check(&self, check: Arc<dyn PeerCheck>) -> Result<GuardedClient, NetError> {
+        self.rebuilt(self.policy, PeerSlot::Own(check))
+    }
+
+    /// The same client with no peer check. Only the companions crate's own
+    /// client takes this, for bare probes that carry nothing
+    /// (`lodestar_companions::detect::CompanionHttp`); a test in this crate
+    /// fails if anything else calls it.
+    #[doc(hidden)]
+    pub fn without_peer_check(&self) -> Result<GuardedClient, NetError> {
+        self.rebuilt(self.policy, PeerSlot::Off)
     }
 
     /// The same client without the loopback gate. Only the companions
@@ -960,12 +1133,76 @@ impl GuardedClient {
         // Literal IP hosts never reach the resolver, so check them here.
         check_url(req.url(), self.policy)?;
         self.check_route(req.url())?;
+        self.check_behind_proxy(req.url())?;
+        self.check_proxy().await?;
+        self.check_link(req.url()).await?;
         // Held until the request is sent, so the resolver can check each
         // connection it makes.
         let _entered = self.gate(req.url()).await?;
         #[allow(clippy::disallowed_methods)] // the one checked call site
         let sent = self.http.execute(req).await;
         sent.map_err(map_reqwest)
+    }
+
+    /// What an interface route adds for a literal IP host, which never
+    /// reaches the resolver: the interface must have a usable address in
+    /// its address family ([`OnLink`]).
+    async fn check_link(&self, url: &Url) -> Result<(), NetError> {
+        let (Some(link), Some(ip)) = (&self.link, literal_ip(url)) else {
+            return Ok(());
+        };
+        if link_has_family(&link.read().await?, ip) {
+            Ok(())
+        } else {
+            Err(NetError::InvalidUrl(
+                "the interface can't reach that address family",
+            ))
+        }
+    }
+
+    /// On a SOCKS5 route, a destination on this machine is refused while a
+    /// peer check applies: a literal that is loopback or one of its own
+    /// addresses, or a `localhost` name (names the proxy resolves can't be
+    /// told otherwise; those resolved here are checked by the resolver).
+    /// With a proxy on this machine that resolves names, any plain `http`
+    /// request is refused.
+    fn check_behind_proxy(&self, url: &Url) -> Result<(), NetError> {
+        let (Route::Socks5(socks), Some(_)) = (&self.route, self.peer.get()) else {
+            return Ok(());
+        };
+        // A proxy on this machine that resolves names itself could reach
+        // this machine by a name out of sight: plain `http` there goes no
+        // further.
+        if self.remote_dns
+            && url.scheme() == "http"
+            && local_behind_proxy(&self.peer, socks.proxy.ip())
+        {
+            return Err(NetError::Listener(ListenerRefusal::Unverified));
+        }
+        let local = match literal_ip(url) {
+            Some(ip) => local_behind_proxy(&self.peer, ip),
+            None => url
+                .host_str()
+                .is_some_and(|h| local_name_class(h) == Some(AddrClass::Loopback)),
+        };
+        if local {
+            return Err(NetError::Listener(ListenerRefusal::Unverified));
+        }
+        Ok(())
+    }
+
+    /// On a SOCKS5 route, the proxy's listener is judged ahead of the
+    /// request while a peer check applies: its handshake, which carries
+    /// the proxy's credentials and the destination, completes ahead of the
+    /// connection's own check.
+    async fn check_proxy(&self) -> Result<(), NetError> {
+        let (Route::Socks5(socks), Some(check)) = (&self.route, self.peer.get()) else {
+            return Ok(());
+        };
+        check
+            .listener(socks.proxy)
+            .await
+            .map_err(NetError::Listener)
     }
 
     /// What the route adds to [`check_url`]: a literal of the other family
@@ -989,6 +1226,13 @@ impl GuardedClient {
                 // policy can't be held for any name there.
                 if !self.policy.public {
                     return Err(NetError::Blocked(AddrClass::Public));
+                }
+                // A plain `http` URL with a name needs Lodestar to resolve
+                // it.
+                if url.scheme() == "http" {
+                    return Err(NetError::InvalidUrl(
+                        "a plain http address needs Lodestar to resolve its name",
+                    ));
                 }
                 if let Some(class) = local_name_class(host) {
                     self.policy.check_class(class)?;
@@ -1514,9 +1758,12 @@ pub async fn connect_tcp_routed(
     }
     check_route(route)?;
     let work = async {
-        tokio::time::timeout(timeout, connect_on(resolver, host, port, policy, route))
-            .await
-            .map_err(|_| TcpRouteError::Net(NetError::Timeout))?
+        tokio::time::timeout(
+            timeout,
+            connect_on(resolver, host, port, policy, route, iface::check),
+        )
+        .await
+        .map_err(|_| TcpRouteError::Net(NetError::Timeout))?
     };
     let stream = match kill {
         None => work.await?,
@@ -1572,7 +1819,10 @@ async fn connect_on(
     port: u16,
     policy: NetPolicy,
     route: &Route,
+    link_check: LinkCheck,
 ) -> Result<tokio::net::TcpStream, TcpRouteError> {
+    #[cfg(not(target_os = "linux"))]
+    let _ = link_check;
     let socket_for = |addr: SocketAddr| {
         if addr.is_ipv4() {
             tokio::net::TcpSocket::new_v4()
@@ -1604,7 +1854,13 @@ async fn connect_on(
         }
         #[cfg(target_os = "linux")]
         Route::Interface(name) => {
-            for addr in resolve_tcp(resolver, host, port, policy).await? {
+            let link = OnLink {
+                iface: iface::Interface::parse(name).map_err(|_| RouteError::InvalidInterface)?,
+                check: link_check,
+            };
+            let seen = link.read().await?;
+            let addrs = resolve_tcp(resolver, host, port, policy).await?;
+            for addr in addrs.into_iter().filter(|a| link_has_family(&seen, a.ip())) {
                 let Ok(sock) = socket_for(addr) else { continue };
                 if sock.bind_device(Some(name.as_bytes())).is_err() {
                     break;
@@ -2899,7 +3155,9 @@ pub(crate) mod tests {
             inner: inner.clone(),
             policy: NetPolicy::notification(false),
             family: None,
+            link: None,
             pending: Arc::default(),
+            behind_proxy: None,
         };
         let name = |s: &str| s.parse::<reqwest::dns::Name>().unwrap();
         assert!(guard.resolve(name("127.0.0.1")).await.is_err());
@@ -2920,7 +3178,9 @@ pub(crate) mod tests {
             inner: inner.clone(),
             policy: NetPolicy::notification(false),
             family: Some(Family::V6),
+            link: None,
             pending: Arc::default(),
+            behind_proxy: None,
         };
         assert!(guard.resolve(name("8.8.8.8")).await.is_err());
         assert_eq!(inner.lookups.load(Ordering::SeqCst), 0);
@@ -2940,6 +3200,198 @@ pub(crate) mod tests {
         ] {
             let text = format!("{e} {e:?}");
             assert!(!text.contains("http://") && !text.contains("https://"));
+        }
+    }
+
+    /// A link with one usable IPv4 address and no IPv6 one.
+    fn v4_link(_: &iface::Interface) -> Result<iface::Link, iface::Down> {
+        Ok(iface::Link {
+            index: Some(7),
+            addrs: vec!["10.8.0.2".parse().unwrap()],
+        })
+    }
+
+    /// A link with one usable address of each family.
+    fn dual_link(_: &iface::Interface) -> Result<iface::Link, iface::Down> {
+        Ok(iface::Link {
+            index: Some(7),
+            addrs: vec!["10.8.0.2".parse().unwrap(), "fd00::2".parse().unwrap()],
+        })
+    }
+
+    /// A link the check finds unusable.
+    fn no_address_link(_: &iface::Interface) -> Result<iface::Link, iface::Down> {
+        Err(iface::Down::NoAddress)
+    }
+
+    fn on_link(check: LinkCheck) -> Option<OnLink> {
+        Some(OnLink {
+            iface: iface::Interface::parse("wg0").unwrap(),
+            check,
+        })
+    }
+
+    #[test]
+    fn link_family_follows_the_links_addresses() {
+        let v4 = v4_link(&iface::Interface::parse("wg0").unwrap()).unwrap();
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        assert!(link_has_family(&v4, ip("8.8.8.8")));
+        assert!(!link_has_family(&v4, ip("2606:4700:4700::1111")));
+        // A mapped address is the IPv4 address it carries.
+        assert!(link_has_family(&v4, ip("::ffff:8.8.8.8")));
+        let dual = dual_link(&iface::Interface::parse("wg0").unwrap()).unwrap();
+        assert!(link_has_family(&dual, ip("2606:4700:4700::1111")));
+        let none = iface::Link::default();
+        assert!(!link_has_family(&none, ip("8.8.8.8")));
+        assert!(!link_has_family(&none, ip("2606:4700:4700::1111")));
+    }
+
+    #[tokio::test]
+    async fn interface_route_keeps_answers_in_the_links_families() {
+        use reqwest::dns::Resolve as _;
+        let inner = ScriptedResolver::new(&[
+            ("both.example", &[&["8.8.8.8", "2606:4700:4700::1111"]]),
+            ("v6.example", &[&["2606:4700:4700::1111"]]),
+        ]);
+        let guard = |check| GuardResolver {
+            inner: inner.clone(),
+            policy: NetPolicy::notification(false),
+            family: None,
+            link: on_link(check),
+            pending: Arc::default(),
+            behind_proxy: None,
+        };
+        let name = |s: &str| s.parse::<reqwest::dns::Name>().unwrap();
+        let got: Vec<_> = guard(v4_link)
+            .resolve(name("both.example"))
+            .await
+            .unwrap()
+            .collect();
+        assert_eq!(got, vec!["8.8.8.8:0".parse::<SocketAddr>().unwrap()]);
+        assert!(guard(v4_link).resolve(name("v6.example")).await.is_err());
+        assert!(
+            guard(v4_link)
+                .resolve(name("[2606:4700:4700::1111]"))
+                .await
+                .is_err()
+        );
+        let got: Vec<_> = guard(dual_link)
+            .resolve(name("both.example"))
+            .await
+            .unwrap()
+            .collect();
+        assert_eq!(got.len(), 2, "{got:?}");
+    }
+
+    #[tokio::test]
+    async fn interface_route_refuses_while_the_link_is_unusable() {
+        use reqwest::dns::Resolve as _;
+        let inner =
+            ScriptedResolver::new(&[("both.example", &[&["8.8.8.8", "2606:4700:4700::1111"]])]);
+        let guard = GuardResolver {
+            inner,
+            policy: NetPolicy::notification(false),
+            family: None,
+            link: on_link(no_address_link),
+            pending: Arc::default(),
+            behind_proxy: None,
+        };
+        let name = |s: &str| s.parse::<reqwest::dns::Name>().unwrap();
+        assert!(guard.resolve(name("both.example")).await.is_err());
+        assert!(guard.resolve(name("8.8.8.8")).await.is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn interface_route_checks_literal_hosts_against_the_link() {
+        let client = |check| {
+            GuardedClient::with_route_checking(
+                NetPolicy::notification(false),
+                Duration::from_secs(10),
+                ScriptedResolver::new(&[]),
+                &Route::Interface("wg0".into()),
+                None,
+                check,
+            )
+            .unwrap()
+        };
+        let url = |s: &str| Url::parse(s).unwrap();
+        let v4 = client(v4_link);
+        assert_eq!(v4.check_link(&url("https://8.8.8.8/")).await, Ok(()));
+        assert!(matches!(
+            v4.check_link(&url("https://[2606:4700:4700::1111]/")).await,
+            Err(NetError::InvalidUrl(_))
+        ));
+        // A request to such a literal fails before anything is sent.
+        let req = v4
+            .request(Method::GET, url("https://[2606:4700:4700::1111]/"))
+            .build()
+            .unwrap();
+        assert!(matches!(v4.send(req).await, Err(NetError::InvalidUrl(_))));
+        // The narrower client reads the same link.
+        let local = v4.local_only().unwrap();
+        assert!(local.check_link(&url("https://[fd00::1]/")).await.is_err());
+        let dual = client(dual_link);
+        assert_eq!(
+            dual.check_link(&url("https://[2606:4700:4700::1111]/"))
+                .await,
+            Ok(())
+        );
+        let none = client(no_address_link);
+        assert_eq!(
+            none.check_link(&url("https://8.8.8.8/")).await,
+            Err(NetError::Connect)
+        );
+    }
+
+    /// A link with one usable IPv6 address and no IPv4 one.
+    #[cfg(target_os = "linux")]
+    fn v6_link(_: &iface::Interface) -> Result<iface::Link, iface::Down> {
+        Ok(iface::Link {
+            index: Some(1),
+            addrs: vec!["fd00::2".parse().unwrap()],
+        })
+    }
+
+    /// On the loopback device, against an IPv4 listener: a link with an
+    /// IPv4 address connects, and a link with only an IPv6 address
+    /// connects to nothing. Kernels before 5.7 refuse the device without
+    /// CAP_NET_RAW; the test then has nothing to show and returns.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn interface_route_reaches_only_the_links_families_on_loopback() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let resolver = ScriptedResolver::new(&[]);
+        let lo = Route::Interface("lo".into());
+        let policy = NetPolicy::download_client();
+        let reach = |check| connect_on(&*resolver, "127.0.0.1", port, policy, &lo, check);
+        if reach(v4_link).await.is_err() {
+            return;
+        }
+        assert_eq!(
+            reach(v6_link).await.err(),
+            Some(TcpRouteError::Net(NetError::Connect))
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn interface_route_connects_only_in_the_links_families() {
+        let resolver = ScriptedResolver::new(&[("v6.example", &[&["2606:4700:4700::1111"]])]);
+        let route = Route::Interface("wg0".into());
+        let policy = NetPolicy::notification(false);
+        for (host, check) in [
+            ("v6.example", v4_link as LinkCheck),
+            ("2606:4700:4700::1111", v4_link),
+            ("8.8.8.8", no_address_link),
+        ] {
+            let got = connect_on(&*resolver, host, 443, policy, &route, check).await;
+            assert_eq!(
+                got.err(),
+                Some(TcpRouteError::Net(NetError::Connect)),
+                "{host}"
+            );
         }
     }
 }

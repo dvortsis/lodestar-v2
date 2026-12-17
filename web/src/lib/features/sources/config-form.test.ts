@@ -109,6 +109,29 @@ describe('values and checks', () => {
 		expect(v).toEqual({ url: '', manager: 'prowlarr', agents: '2', verbose: true });
 	});
 
+	it('starts from saved settings, and from defaults for what was not saved (WEBFEAT-03)', () => {
+		const f = parseSchema(prowlarr)!;
+		const saved = { url: 'http://prowlarr:9696', agents: 4, verbose: false };
+		expect(initialValues(f, saved)).toEqual({
+			url: 'http://prowlarr:9696',
+			manager: 'prowlarr',
+			agents: '4',
+			verbose: false
+		});
+		// A saved value of another shape starts from the default, as the server reads it.
+		expect(initialValues(f, { agents: 'four', verbose: 'yes' })).toMatchObject({
+			agents: '2',
+			verbose: true
+		});
+		// A saved list is kept as saved, even when empty.
+		const l = parseSchema(caches)!;
+		expect(initialValues(l, { caches: ['https://a/{hash}', 'https://b/{hash}'] })).toEqual({
+			caches: ['https://a/{hash}', 'https://b/{hash}']
+		});
+		expect(initialValues(l, { caches: [] })).toEqual({ caches: [] });
+		expect(initialValues(l, null)).toEqual(initialValues(l));
+	});
+
 	it('checks required, type and bounds like the server', () => {
 		const f = parseSchema(prowlarr)!;
 		const v = initialValues(f);
@@ -158,6 +181,21 @@ describe('values and checks', () => {
 });
 
 describe('toConfig', () => {
+	it('sends back a saved setting the form does not show (WEBFEAT-03)', () => {
+		const f = parseSchema(prowlarr)!;
+		const saved = { url: 'http://old', manager: 'prowlarr', agents: 2, usenet: true };
+		const v = { ...initialValues(f, saved), agents: '3' };
+		expect(toConfig(f, v, saved)).toEqual({
+			url: 'http://old',
+			manager: 'prowlarr',
+			agents: 3,
+			verbose: true,
+			usenet: true
+		});
+		// A setting the form shows is never taken from what was saved.
+		expect(toConfig(f, { ...v, url: 'http://new' }, saved).url).toBe('http://new');
+	});
+
 	it('types the values and leaves blank optional ones out', () => {
 		const f = parseSchema(prowlarr)!;
 		const v = { ...initialValues(f), url: ' http://x ', agents: '' };

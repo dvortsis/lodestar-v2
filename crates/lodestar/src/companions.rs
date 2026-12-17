@@ -25,8 +25,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use lodestar_api::companions::{CompanionsApi, CompanionsError, Revealed};
 use lodestar_api::dto::companions::{
     Companion, CompanionEgress, CompanionEgressChanged, CompanionHealth, CompanionInterface,
-    CompanionRuns, CompanionTemplate, EgressFrom, InstallOffer, RemovalItem, RemovalItemKind,
-    RemovalPlan, TemplateKind, TemplateRequest, TemplateRoute, UnraidField, UnraidFile,
+    CompanionRuns, CompanionSandbox, CompanionTemplate, EgressFrom, InstallOffer, RemovalItem,
+    RemovalItemKind, RemovalPlan, SandboxLevel, SandboxReason, TemplateKind, TemplateRequest,
+    TemplateRoute, UnraidField, UnraidFile,
 };
 use lodestar_companions::adapter::{AdapterError, BoxFuture, Credentials, Target};
 use lodestar_companions::catalogue::{Sha256, TemplateId};
@@ -39,6 +40,7 @@ use lodestar_companions::detect::CompanionHttp;
 use lodestar_companions::fetch::{self, Guarded};
 use lodestar_companions::inputs::{ContainerName, HostPath, NetworkName, Pgid, Puid};
 use lodestar_companions::log_events::INSTALL_FAILED;
+use lodestar_companions::loopback::Approved;
 use lodestar_companions::manager::{
     Api, ApiConfigure, Downloader, Health, Host, InstallToken, Launch, Manager, ManagerError,
     Parts, Prelaunch, Refusal, Routes, RowError, Rows, Run, Snapshot, Supervised, field_of,
@@ -46,6 +48,7 @@ use lodestar_companions::manager::{
 };
 use lodestar_companions::supervise::bind::Bindings;
 use lodestar_companions::supervise::egress::Follows;
+use lodestar_companions::supervise::limits::{Level, Sandboxed};
 use lodestar_companions::supervise::limits::{LimitsError, check_downloads};
 use lodestar_companions::supervise::logs::Redactor;
 use lodestar_companions::supervise::{Launcher, Limits, Sandbox, Status, Supervisor, Timings};
@@ -348,10 +351,17 @@ pub struct Companions {
     /// the child started there is running and was found ready. `None`
     /// when it couldn't be built (logged as `companion_http`).
     pub(crate) http: Option<Arc<CompanionHttp>>,
+    /// The listener you approved on each loopback port of a companion you
+    /// run yourself, read by `http` (`lodestar_companions::loopback`) and
+    /// written by the guided path.
+    pub(crate) approved: Arc<Approved>,
     /// The companions' ports and readiness, behind the loopback gate and
     /// `http`: read by tests.
     #[cfg(test)]
     pub(crate) bindings: Arc<Bindings>,
+    /// The peer check this start built, handed to `set_peer_check`.
+    #[cfg(test)]
+    pub(crate) peer: Arc<lodestar_companions::loopback::PeerGuard>,
 }
 
 impl Companions {
@@ -439,9 +449,21 @@ async fn start_with(
     // keeps the first.
     reserve_installed(&bindings, &data, catalogue, host);
     let _ = lodestar_integrations::net::set_loopback_gate(Arc::new(ReadyPorts(bindings.clone())));
-    let http = CompanionHttp::new()
-        .ok()
-        .map(|h| Arc::new(h.with_bindings(bindings.clone())));
+    // The same approvals, read by the companions' own client and by every
+    // other guarded client's connections to this machine: a connection to
+    // loopback or one of the host's addresses goes ahead only when its
+    // server side is trusted (`lodestar_companions::loopback::PeerGuard`).
+    // Set once per process, like the gate.
+    let approved = Arc::new(Approved::new());
+    let peer = Arc::new(peer_guard(approved.clone()));
+    let _ = lodestar_integrations::net::set_peer_check(peer.clone());
+    let http = CompanionHttp::new().ok().map(|h| {
+        Arc::new(
+            own_peers_in_tests(h)
+                .with_bindings(bindings.clone())
+                .with_approved(approved.clone()),
+        )
+    });
     let opened =
         tokio::task::spawn_blocking(move || manager_with(data, store, catalogue, host, run, api))
             .await
@@ -547,8 +569,50 @@ async fn start_with(
         tasks,
         release: Mutex::new(None),
         http,
+        approved,
         #[cfg(test)]
         bindings,
+        #[cfg(test)]
+        peer,
+    })
+}
+
+/// The process's peer check, over `approved`.
+fn peer_guard(approved: Arc<Approved>) -> lodestar_companions::loopback::PeerGuard {
+    let guard = lodestar_companions::loopback::PeerGuard::new(approved);
+    // Tests' servers run in this process; where the system can't tell
+    // (macOS, where no companion runs natively), they're taken as its own.
+    #[cfg(all(test, not(any(target_os = "linux", windows))))]
+    let guard = guard.with_read(Arc::new(own_peer));
+    guard
+}
+
+/// The companions' client, reading connections' server sides as
+/// [`peer_guard`] does.
+fn own_peers_in_tests(http: CompanionHttp) -> CompanionHttp {
+    #[cfg(all(test, not(any(target_os = "linux", windows))))]
+    let http = http.with_peer(Arc::new(own_peer));
+    http
+}
+
+/// A connection's server side taken as this process's own (tests, where
+/// the system can't tell).
+#[cfg(all(test, not(any(target_os = "linux", windows))))]
+pub(crate) fn own_peer(
+    _: std::net::SocketAddr,
+    remote: std::net::SocketAddr,
+    _: std::time::SystemTime,
+) -> Option<lodestar_companions::loopback::Listening> {
+    use lodestar_companions::loopback::{Account, Holder, Listening};
+    let own = Account::Uid(u32::MAX - 1);
+    Some(Listening {
+        holders: vec![Holder {
+            bound: remote.ip(),
+            account: Some(own.clone()),
+            program: None,
+        }],
+        own,
+        console: None,
     })
 }
 
@@ -1429,6 +1493,9 @@ impl Service {
             None
         };
         let interface = self.interface(&e.id, runs, egress.as_ref());
+        // The sandbox only where Lodestar runs it, or would.
+        let sandbox =
+            (runs == CompanionRuns::Lodestar).then(|| sandbox_dto(self.manager.sandbox()));
         Ok(Companion {
             available,
             credentials: self
@@ -1449,6 +1516,7 @@ impl Service {
             opt_in: e.opt_in,
             refusal,
             runs,
+            sandbox,
             templates: e
                 .templates
                 .iter()
@@ -2052,6 +2120,27 @@ pub(crate) fn save_downloads(
 /// folder (CMP-03).
 pub const DATA_DIR_REQUIRED: &str = "data_dir_required";
 
+/// The sandbox a companion runs in, as the API shows it: a level and a
+/// reason from the API's closed set.
+fn sandbox_dto(s: Sandboxed) -> CompanionSandbox {
+    let level = match s.level {
+        Level::Full => SandboxLevel::Full,
+        Level::Partial => SandboxLevel::Partial,
+        Level::None => SandboxLevel::None,
+    };
+    let reason = match s.reason {
+        "landlock" => SandboxReason::Landlock,
+        "landlock_unix_sockets" => SandboxReason::LandlockUnixSockets,
+        "landlock_no_scopes" => SandboxReason::LandlockNoScopes,
+        "landlock_old_abi" => SandboxReason::LandlockOldAbi,
+        "landlock_unavailable" => SandboxReason::LandlockUnavailable,
+        "no_safe_wrapper" => SandboxReason::NoSafeWrapper,
+        "unsupported_platform" => SandboxReason::UnsupportedPlatform,
+        _ => SandboxReason::Unknown,
+    };
+    CompanionSandbox { level, reason }
+}
+
 impl CompanionsApi for Service {
     fn list(&self) -> lodestar_api::ops::BoxFuture<'_, Result<Vec<Companion>, CompanionsError>> {
         Box::pin(self.off(|s| s.catalogue.entries().iter().map(|e| s.row(e)).collect()))
@@ -2081,6 +2170,7 @@ impl CompanionsApi for Service {
                 licence: o.licence,
                 name: o.name,
                 replaces: o.replaces.map(|v| v.as_str().to_owned()),
+                sandbox: sandbox_dto(o.sandbox),
                 sha256: o.sha256.to_hex(),
                 size_bytes: o.size,
                 version: o.version.as_str().to_owned(),
@@ -2094,6 +2184,7 @@ impl CompanionsApi for Service {
         version: String,
         sha256: String,
         downloads: Option<String>,
+        accept_unsandboxed: bool,
     ) -> lodestar_api::ops::BoxFuture<'_, Result<Companion, CompanionsError>> {
         Box::pin(async move {
             let e = self.entry(&id)?;
@@ -2101,6 +2192,7 @@ impl CompanionsApi for Service {
                 id: e.id.clone(),
                 version: Version::parse(&version).map_err(|_| CompanionsError::Mismatch)?,
                 sha256: Sha256::parse_hex(&sha256).map_err(|_| CompanionsError::Mismatch)?,
+                accept_unsandboxed,
             };
             // A companion that hands over to settings (qBittorrent, and
             // Prowlarr since CMP-05): held through the install, its
@@ -3459,7 +3551,13 @@ mod tests {
             Err(CompanionsError::Refused("awaiting_pin"))
         );
         let got = s
-            .install("qbittorrent".into(), "5.1.2".into(), "ab".repeat(32), None)
+            .install(
+                "qbittorrent".into(),
+                "5.1.2".into(),
+                "ab".repeat(32),
+                None,
+                false,
+            )
             .await;
         assert_eq!(got, Err(CompanionsError::Refused("awaiting_pin")));
         assert!(!dir.path().join("companions/qbittorrent").exists());
@@ -3468,14 +3566,51 @@ mod tests {
             ("not a version!", "ab".repeat(32)),
         ] {
             assert_eq!(
-                s.install("qbittorrent".into(), v.into(), sha, None).await,
+                s.install("qbittorrent".into(), v.into(), sha, None, false)
+                    .await,
                 Err(CompanionsError::Mismatch)
             );
         }
         assert_eq!(
-            s.install("nope".into(), "1".into(), "ab".repeat(32), None)
+            s.install("nope".into(), "1".into(), "ab".repeat(32), None, false)
                 .await,
             Err(CompanionsError::Unknown)
+        );
+    }
+
+    /// The API's sandbox carries the manager's level, and every reason the
+    /// manager can give maps to a named code of the API's closed set.
+    #[test]
+    fn the_sandbox_maps_onto_the_api() {
+        for (level, want) in [
+            (Level::Full, SandboxLevel::Full),
+            (Level::Partial, SandboxLevel::Partial),
+            (Level::None, SandboxLevel::None),
+        ] {
+            let got = sandbox_dto(Sandboxed {
+                level,
+                reason: "landlock",
+            });
+            assert_eq!(got.level, want);
+        }
+        for reason in lodestar_companions::supervise::limits::SANDBOX_REASONS {
+            let got = sandbox_dto(Sandboxed {
+                level: Level::None,
+                reason,
+            });
+            assert_ne!(got.reason, SandboxReason::Unknown, "{reason}");
+            assert_eq!(
+                serde_json::to_value(got.reason).unwrap(),
+                serde_json::Value::String(reason.to_owned())
+            );
+        }
+        assert_eq!(
+            sandbox_dto(Sandboxed {
+                level: Level::None,
+                reason: "something_else",
+            })
+            .reason,
+            SandboxReason::Unknown
         );
     }
 
@@ -4269,7 +4404,158 @@ mod tests {
         // Set by this start or an earlier one in this process; nothing
         // else sets it.
         assert!(lodestar_integrations::net::loopback_gate_is_set());
+        assert!(lodestar_integrations::net::peer_check_is_set());
+        // The check it hands the process reads the approvals the guided
+        // flow records, the same ones the companions' client reads.
+        use lodestar_companions::loopback::{Account, Holder, Listening};
+        let other = Account::Uid(1001);
+        let held = other.clone();
+        let guard =
+            (*c.peer)
+                .clone()
+                .with_read(Arc::new(move |_, remote: std::net::SocketAddr, _| {
+                    Some(Listening {
+                        own: Account::Uid(7),
+                        holders: vec![Holder {
+                            bound: remote.ip(),
+                            account: Some(held.clone()),
+                            program: None,
+                        }],
+                        console: None,
+                    })
+                }));
+        let (from, to) = (
+            "127.0.0.1:50000".parse().unwrap(),
+            "127.0.0.1:8080".parse().unwrap(),
+        );
+        use lodestar_integrations::net::{ListenerRefusal, PeerCheck};
+        assert_eq!(
+            guard.check(from, to, std::time::SystemTime::now()).await,
+            Err(ListenerRefusal::Untrusted)
+        );
+        c.approved.set(
+            8080,
+            lodestar_companions::loopback::Listener::Account(other),
+        );
+        assert_eq!(
+            guard.check(from, to, std::time::SystemTime::now()).await,
+            Ok(())
+        );
+        c.approved.clear(8080);
         c.shutdown().await;
+    }
+
+    /// The process's peer check reads the approvals the guided flow
+    /// records: a guarded client's connection to a listener under another
+    /// account goes ahead once that listener is approved for its port, and
+    /// nothing is sent to it otherwise.
+    #[tokio::test]
+    async fn the_download_client_follows_the_guided_approval() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use lodestar_companions::loopback::{Account, Holder, Listener, Listening};
+        use lodestar_integrations::net::{GuardedClient, ListenerRefusal, NetError, NetPolicy};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        const OTHER: Account = Account::Uid(1001);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let bytes = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::new(AtomicUsize::new(0));
+        let sent = bytes.clone();
+        let done = finished.clone();
+        tokio::spawn(async move {
+            while let Ok((mut tcp, _)) = listener.accept().await {
+                let sent = sent.clone();
+                let done = done.clone();
+                tokio::spawn(async move {
+                    // Counted as finished once it returns, every byte read.
+                    struct Done(Arc<AtomicUsize>);
+                    impl Drop for Done {
+                        fn drop(&mut self) {
+                            self.0.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                    let _done = Done(done);
+                    let mut buf = [0u8; 4096];
+                    let mut got = Vec::new();
+                    while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match tcp.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => {
+                                sent.fetch_add(n, Ordering::SeqCst);
+                                got.extend_from_slice(&buf[..n]);
+                            }
+                        }
+                    }
+                    let _ = tcp
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                        )
+                        .await;
+                });
+            }
+        });
+        let approved = Arc::new(Approved::new());
+        // Every connection's server side is held by another account.
+        let guard = peer_guard(approved.clone()).with_read(Arc::new(|_, remote, _| {
+            Some(Listening {
+                own: Account::Uid(7),
+                holders: vec![Holder {
+                    bound: remote.ip(),
+                    account: Some(OTHER),
+                    program: None,
+                }],
+                console: None,
+            })
+        }));
+        let client = GuardedClient::new(
+            NetPolicy::download_client(),
+            std::time::Duration::from_secs(15),
+        )
+        .unwrap()
+        .with_peer_check(Arc::new(guard))
+        .unwrap();
+        let get = || {
+            let url = format!("http://127.0.0.1:{port}/api/v2/auth/login")
+                .parse()
+                .unwrap();
+            client.send(reqwest::Request::new(reqwest::Method::POST, url))
+        };
+        // Waits until the server has finished with `n` connections, so the
+        // bytes counted are all that reached it.
+        let settled = |n: usize| {
+            let finished = finished.clone();
+            async move {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while finished.load(Ordering::SeqCst) < n {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "finished {finished:?} of {n}"
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            }
+        };
+        assert_eq!(
+            get().await.map(|r| r.status().as_u16()),
+            Err(NetError::Listener(ListenerRefusal::Untrusted))
+        );
+        settled(1).await;
+        assert_eq!(bytes.load(Ordering::SeqCst), 0);
+        approved.set(port, Listener::Account(OTHER));
+        assert_eq!(get().await.map(|r| r.status().as_u16()), Ok(200));
+        settled(2).await;
+        assert!(bytes.load(Ordering::SeqCst) > 0);
+        // Taken back (a new address, or forget), it's refused again.
+        approved.clear(port);
+        let before = bytes.load(Ordering::SeqCst);
+        assert_eq!(
+            get().await.map(|r| r.status().as_u16()),
+            Err(NetError::Listener(ListenerRefusal::Untrusted))
+        );
+        settled(3).await;
+        assert_eq!(bytes.load(Ordering::SeqCst), before);
     }
 
     /// The gate allows a port no companion holds, and not a held one
@@ -4682,7 +4968,15 @@ mod tests {
     async fn an_added_companion_is_not_installed_over() {
         let dir = tempfile::tempdir().unwrap();
         let s = service(dir.path(), pinned(), NATIVE, Arc::new(Unwired));
-        let install = || s.install("qbittorrent".into(), "5.1.2".into(), "ab".repeat(32), None);
+        let install = || {
+            s.install(
+                "qbittorrent".into(),
+                "5.1.2".into(),
+                "ab".repeat(32),
+                None,
+                false,
+            )
+        };
         assert_eq!(
             install().await,
             Err(CompanionsError::Refused("awaiting_pin"))
@@ -4995,13 +5289,22 @@ mod tests {
 
     /// CMP-9a's "where it runs": Lodestar's own on this computer, yours
     /// once you added it, or its own container when Lodestar runs in one.
+    /// Each row names the sandbox only where Lodestar runs it.
     #[tokio::test]
     async fn get_says_where_it_runs() {
         let dir = tempfile::tempdir().unwrap();
         let s = service(dir.path(), pinned(), NATIVE, Arc::new(Unwired));
         let runs = |s: &Service, id: &'static str| {
             let s = s.clone_parts();
-            async move { s.get(id.into()).await.unwrap().runs }
+            async move {
+                let c = s.get(id.into()).await.unwrap();
+                // The sandbox is named exactly where Lodestar runs it, as the
+                // manager reports it.
+                let want =
+                    (c.runs == CompanionRuns::Lodestar).then(|| sandbox_dto(s.manager.sandbox()));
+                assert_eq!(c.sandbox, want, "{id}");
+                c.runs
+            }
         };
         // Nothing in this catalogue is pinned: none can be installed here.
         assert_eq!(runs(&s, "qbittorrent").await, CompanionRuns::NotHere);

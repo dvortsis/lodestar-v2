@@ -20,6 +20,7 @@ const CODES: Record<string, () => string> = {
 	guided_only: m.settings_companions_code_guided_only,
 	already_current: m.settings_companions_code_already_current,
 	confirmation_mismatch: m.settings_companions_code_confirmation_mismatch,
+	unsandboxed_unconfirmed: m.settings_companions_code_unsandboxed_unconfirmed,
 	not_wired: m.settings_companions_code_not_wired,
 	busy: m.settings_companions_code_busy,
 	not_installed: m.settings_companions_code_not_installed,
@@ -75,6 +76,13 @@ export function interfaceWords(code: string | null | undefined): string | null {
 export function isStarting(e: unknown): boolean {
 	return e instanceof ApiError && e.code === 'companion_starting';
 }
+
+/**
+ * Whether an install was refused for want of the sandbox acknowledgement: its offer is fetched
+ * again, so the dialog shows the current level and, for none, the checkbox.
+ */
+export const needsFreshOffer = (e: unknown): boolean =>
+	e instanceof ApiError && e.code === 'unsandboxed_unconfirmed';
 
 /** A plain sentence for a failed request. Never the error's own text. */
 export function failureWords(e: unknown): string {

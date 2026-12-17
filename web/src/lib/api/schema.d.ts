@@ -463,7 +463,8 @@ export interface paths {
         /**
          * Installs or updates it to the pinned version you confirmed. The body
          *     echoes the offer's `version` and `sha256`; anything else is refused
-         *     before anything is fetched.
+         *     before anything is fetched. Where the offer's sandbox level is `none`,
+         *     the body also sets `accept_unsandboxed`.
          */
         post: operations["installCompanion"];
         delete?: never;
@@ -2031,8 +2032,9 @@ export interface paths {
         put?: never;
         /**
          * Reads a file from `GET /settings/export` and reports what it would
-         *     change. Keys that aren't settings, read-only ones, secrets and ones an
-         *     environment variable sets are listed in `skipped` and left alone.
+         *     change. Keys that aren't settings, read-only ones, secrets, ones an
+         *     environment variable sets, and new values for settings the app confirms
+         *     before changing are listed in `skipped` and left alone.
          *     Unless `dry_run=true`, the changes are then saved as one batch with
          *     `PATCH /settings`' checks: all or nothing.
          */
@@ -2223,7 +2225,9 @@ export interface paths {
          *     route_unavailable`). `config` sets the source's settings, for a source
          *     whose `editable` lists it: a JSON object of at most 16 KiB, shaped by
          *     its `config_schema`, that the source's own rules check (`400
-         *     invalid_config` names the rule, never a value). It applies at the next
+         *     invalid_config` names the rule, never a value). Changing an `account`
+         *     source's `config` needs the admin `"password"` (`428
+         *     confirm_required`, `401` when it's wrong). It applies at the next
          *     start; a torrent cache whose new list holds an address its
          *     acknowledgement doesn't is switched off there. A purge isn't a field:
          *     it's `POST /sources/{id}/purge` (`409 not_editable` here).
@@ -2249,9 +2253,21 @@ export interface paths {
          *     (stored, sealed with the install's key) or `null` (removed). A value
          *     is stored only under a name the source's `credential_spec` lists, or
          *     one of the two SOCKS5 names; any name can be removed. Values are never
-         *     returned: the response lists the names stored. Removing what an
-         *     enabled `account` source needs disables it. `400 invalid_credentials`
+         *     returned: the response lists the names stored. Storing a value needs
+         *     the admin `"password"` (`428 confirm_required`, `401` when it's
+         *     wrong); removing one doesn't. Removing what an enabled `account`
+         *     source needs disables it. `400 invalid_credentials`
          *     names the rule a change broke, never a name or a value.
+         * @description `"enabled": true` then turns the source on, as `PATCH /sources/{id}`
+         *     with `"enabled": true` and the password would, so one password check
+         *     covers both: it always needs the password, checked before anything is
+         *     written. A refusal to turn it on (the consent gate's `400
+         *     invalid_setting` in this version) leaves the values stored and says
+         *     so with `"reason": "credentials_saved"` when a value was stored; any
+         *     other refusal changed nothing. It sends no consent: a `restricted` or
+         *     `overlay` source's acknowledgement is given with `PATCH
+         *     /sources/{id}` (its `consent`, `consent_version` and the password),
+         *     so a `409 consent_required` here means turning it on there.
          */
         patch: operations["patchSourceCredentials"];
         trace?: never;
@@ -4258,6 +4274,7 @@ export interface components {
             refusal: string | null;
             /** @description Where it runs, or would run if it were installed here. */
             runs: "lodestar" | "own_container" | "yours" | "not_here";
+            sandbox: null | components["schemas"]["CompanionSandbox"];
             /** @description The templates it offers. */
             templates: ("compose" | "unraid")[];
         };
@@ -4334,9 +4351,17 @@ export interface components {
         };
         /**
          * @description `POST /companions/{id}/install`: the offer's version and SHA-256,
-         *     echoed. Anything else is `409 confirmation_mismatch`.
+         *     echoed. Anything else is `409 confirmation_mismatch`. When the offer's
+         *     sandbox level is `none`, `accept_unsandboxed` must be true, or it's
+         *     `409 unsandboxed_unconfirmed`.
          */
         CompanionInstallRequest: {
+            /**
+             * @description You accept that the companion runs without a sandbox and could read
+             *     Lodestar's data. Needed only when the offer's sandbox level is
+             *     `none`; false when left out.
+             */
+            accept_unsandboxed?: boolean;
             /**
              * @description Where a native qBittorrent saves what it downloads: an existing
              *     folder outside Lodestar's data folder, an absolute path on this
@@ -4351,6 +4376,46 @@ export interface components {
         };
         CompanionList: {
             companions: components["schemas"]["Companion"][];
+        };
+        /**
+         * @description Who listens on the loopback port a companion you run yourself is
+         *     reached at, as a `listener_untrusted` refusal names it.
+         */
+        CompanionListener: {
+            /**
+             * @description What to send back as `listener_id` to approve it: the account's id
+             *     (a Unix user id or a Windows SID), or for a program
+             *     `<pid>:<created>:<session>:<path>`.
+             */
+            id: string;
+            /**
+             * @description `account`: the account it runs under. `program`: one run of a
+             *     program, named where the account can't be read (Windows only).
+             * @example account
+             */
+            kind: string;
+            /**
+             * @description The account's name, where the system has one; for a program, its
+             *     path.
+             */
+            name?: string;
+            /**
+             * Format: int32
+             * @description A program's process id.
+             */
+            pid?: number;
+            /** Format: int32 */
+            port: number;
+            /**
+             * Format: int32
+             * @description The Windows session a program's process runs in.
+             */
+            session?: number;
+            /**
+             * @description When a program's process started, RFC 3339 UTC.
+             * @example 2026-12-16T09:45:38Z
+             */
+            started?: string;
         };
         /** @description A companion's recent output, redacted again on the way out. */
         CompanionLogs: {
@@ -4374,6 +4439,40 @@ export interface components {
             id: string;
             /** @description Setting names, such as `webui.password` or `downloads.save_path`. */
             settings: string[];
+        };
+        /** @description `POST /companions/{id}/plan`'s body, which may be left out. */
+        CompanionPlanRequest: {
+            /**
+             * @description The `id` of the listener a `listener_untrusted` refusal named, sent
+             *     back to approve it for the companion's port. It's approved only
+             *     while that same listener is the one there.
+             */
+            listener_id?: string;
+        };
+        /**
+         * @description The sandbox a companion runs in, or would run in, on this computer.
+         *     Anything but `full` is shown as a warning in the install confirmation.
+         */
+        CompanionSandbox: {
+            /**
+             * @description How much of the sandbox holds for a companion Lodestar runs on this
+             *     computer (owner cq3).
+             * @enum {string}
+             */
+            level: "full" | "partial" | "none";
+            /**
+             * @description Why the sandbox holds as it does, as a stable code from a closed set:
+             *     `landlock` (full: Landlock with Unix-socket mediation);
+             *     `landlock_unix_sockets` (partial: files are confined, Unix sockets
+             *     reached by path are not); `landlock_no_scopes` (partial: also no signal
+             *     or abstract-socket scoping); `landlock_old_abi` (partial: also no
+             *     truncation control); `landlock_unavailable` (none: the kernel has no
+             *     Landlock, or it's off); `no_safe_wrapper` (none: Windows, where no safe
+             *     sandbox wrapper exists); `unsupported_platform` (none); `unknown` (a
+             *     reason this version doesn't name).
+             * @enum {string}
+             */
+            reason: "landlock" | "landlock_unix_sockets" | "landlock_no_scopes" | "landlock_old_abi" | "landlock_unavailable" | "no_safe_wrapper" | "unsupported_platform" | "unknown";
         };
         /**
          * @description Where a companion is: loopback or Docker's network on one of its
@@ -4841,18 +4940,35 @@ export interface components {
          *     `a-z`, `0-9` and `_`, or `egress.socks5.username` and
          *     `egress.socks5.password` for the source's SOCKS5 proxy; values are
          *     1–4096 bytes; a source holds at most 16. Values are never returned,
-         *     logged or exported.
+         *     logged or exported. Storing a value needs the admin `password`
+         *     (`428 confirm_required`); a change that only removes doesn't.
+         *     `"enabled": true` also turns the source on, under the same password
+         *     check; a refusal to turn it on after the values were stored carries
+         *     `"reason": "credentials_saved"`.
          * @example {
          *       "credentials": {
          *         "api_key": "…",
          *         "old_token": null
-         *       }
+         *       },
+         *       "password": "…"
          *     }
          */
         CredentialsPatch: {
             credentials: {
                 [key: string]: string | null;
             };
+            /**
+             * @description `true` turns the source on after storing, as `PATCH /sources/{id}`
+             *     with `"enabled": true` would, under this request's one password
+             *     check. Only `true` turns it on; `false` is refused (turn a source
+             *     off with `PATCH /sources/{id}`).
+             */
+            enabled?: boolean;
+            /**
+             * @description The admin password, when the change stores a value or turns the
+             *     source on.
+             */
+            password?: string | null;
         };
         /**
          * @description A `data_filesystem` exception's detail: the data folder sits on a
@@ -5238,10 +5354,10 @@ export interface components {
          */
         EgressSetting: {
             /**
-             * @description For `socks5`: who resolves names. Left out, it's `proxy` for a
-             *     source that only reaches its built-in sites, so lookups stay inside
-             *     the tunnel, and `local` for a source whose sites you enter, so a
-             *     public name can't reach devices on the proxy's network.
+             * @description For `socks5`: who resolves names. Left out, it's `local`: names are
+             *     resolved on this machine, outside the tunnel. Choose `proxy` to keep
+             *     lookups inside the tunnel. A source that reaches a plain `http` site
+             *     always resolves with `local`.
              */
             dns?: "proxy" | "local";
             /**
@@ -5311,7 +5427,11 @@ export interface components {
             /**
              * @description Why, as a stable snake_case code, when the `code` has several
              *     causes (`install_unavailable`'s `busy`, `rollback_unavailable`'s
-             *     `no_previous_version`, …). The `message` names it too.
+             *     `no_previous_version`, …). The `message` names it too. It can also
+             *     name what a refused request did all the same, which the `message`
+             *     doesn't: `credentials_saved` on `PATCH /sources/{id}/credentials`
+             *     says the values were stored before turning the source on was
+             *     refused.
              */
             reason?: string;
             /** @description The start of the fault's byte span within `field`. */
@@ -5328,6 +5448,11 @@ export interface components {
              */
             assessment?: components["schemas"]["Assessment"];
             error: components["schemas"]["ErrorBody"];
+            /**
+             * @description On a 409 `listener_untrusted` from a companion's guided steps: the
+             *     listener to approve.
+             */
+            listener?: components["schemas"]["CompanionListener"];
             /** @description On a 401: whether the instance still needs its first-run setup. */
             setup_required?: boolean;
         };
@@ -6408,8 +6533,9 @@ export interface components {
             /** @description `section.field`, or the key as the file has it. */
             key: string;
             /**
-             * @description `unknown` (no such setting), `read_only`, `secret` (never imported)
-             *     or `set_by_environment`.
+             * @description `unknown` (no such setting), `read_only`, `secret` (never imported),
+             *     `set_by_environment`, or `confirm_in_app` (a setting the app confirms
+             *     before changing, or a folder on disk: change it in the app).
              */
             reason: string;
         };
@@ -6743,6 +6869,11 @@ export interface components {
             name: string;
             /** @description The installed version this update replaces; null for an install. */
             replaces: string | null;
+            /**
+             * @description The sandbox it would run in on this computer. With level `none`,
+             *     the install needs `accept_unsandboxed`.
+             */
+            sandbox: components["schemas"]["CompanionSandbox"];
             /** @description The pinned SHA-256 of the download, 64 lowercase hex digits. */
             sha256: string;
             /** Format: int64 */
@@ -8242,8 +8373,9 @@ export interface components {
          *       "forced_off": false,
          *       "header": "Remote-User",
          *       "trusted": [
-         *         "172.17.0.1/32"
-         *       ]
+         *         "172.20.0.5/32"
+         *       ],
+         *       "trusts_gateway": false
          *     }
          */
         ProxySettings: {
@@ -8257,8 +8389,18 @@ export interface components {
             forced_off: boolean;
             /** @description The header the proxy names the signed-in user in. */
             header: string;
-            /** @description The proxies whose header is believed, as canonical CIDRs. */
+            /**
+             * @description The proxies whose header is believed, as canonical CIDRs. Behind
+             *     one, the forwarded client address is what sign-in and key limits
+             *     count, even with header sign-in off.
+             */
             trusted: string[];
+            /**
+             * @description A trusted range holds a gateway (Docker's default bridge gateway,
+             *     or this machine's default route): clients that don't come through
+             *     the proxy can arrive from it too. Allowed, but worth a warning.
+             */
+            trusts_gateway: boolean;
         };
         /** @description `PUT /auth/proxy`. `Debug` redacts the password. */
         ProxyUpdate: {
@@ -9000,8 +9142,12 @@ export interface components {
             hash: string;
             /** @description 64 hex digits; null for a v1-only torrent. */
             hash_v2: string | null;
-            /** Format: int64 */
-            id: number;
+            /**
+             * Format: int64
+             * @description The torrent's row id; left out for an API key, whose view also
+             *     bounds ids.
+             */
+            id?: number;
             /**
              * @description Not checked against the hash here: from another indexer's database,
              *     or a remote worker's find not yet re-verified (the "Imported"
@@ -9078,9 +9224,10 @@ export interface components {
             resolved_via: string | null;
             /**
              * Format: double
-             * @description Relevance; 0 under any sort but `relevance`.
+             * @description Relevance; 0 under any sort but `relevance`. Left out for an API
+             *     key, whose view also bounds scores.
              */
-            score: number;
+            score?: number;
             /**
              * Format: int32
              * @description Null = never scraped.
@@ -9869,8 +10016,12 @@ export interface components {
         SettingsTestFailure: {
             /**
              * @description `bad_credentials`, `banned`, `origin_refused`, `session_refused`,
-             *     `address_refused`, `unreachable`, `companion_not_ready`, `rejected`,
-             *     `timeout`, `blocked`, `invalid`, `protocol` or `unsupported`.
+             *     `address_refused`, `unreachable`, `companion_not_ready`,
+             *     `listener_untrusted`, `listener_unverified`, `rejected`, `timeout`,
+             *     `blocked`, `invalid`, `protocol` or `unsupported`.
+             *     `listener_untrusted`: another account on this computer listens on
+             *     the client's address; `listener_unverified`: which account does
+             *     can't be told. Nothing was sent to it either way.
              */
             code: string;
             /** @description A sentence for people; never the URL or a credential. */
@@ -10045,6 +10196,16 @@ export interface components {
                 state: "missing" | "unhealthy";
             };
             /**
+             * @description Its saved settings, as `PATCH /sources/{id}`'s `config` last wrote
+             *     them: the settings form starts from them. Null when its settings
+             *     can't be written (see `editable`) or none are saved. Never holds a
+             *     secret: a setting the schema marks as one, or whose name is
+             *     credential-shaped, is left out (credentials are `credentials`').
+             */
+            config: {
+                [key: string]: unknown;
+            } | null;
+            /**
              * @description The JSON Schema (draft 2020-12) of its settings, as its plugin
              *     declares it: the settings form is generated from it, and `config`
              *     in `PATCH /sources/{id}` is checked against the plugin's own rules
@@ -10159,10 +10320,10 @@ export interface components {
                  */
                 setting: null | {
                     /**
-                     * @description For `socks5`: who resolves names. Left out, it's `proxy` for a
-                     *     source that only reaches its built-in sites, so lookups stay inside
-                     *     the tunnel, and `local` for a source whose sites you enter, so a
-                     *     public name can't reach devices on the proxy's network.
+                     * @description For `socks5`: who resolves names. Left out, it's `local`: names are
+                     *     resolved on this machine, outside the tunnel. Choose `proxy` to keep
+                     *     lookups inside the tunnel. A source that reaches a plain `http` site
+                     *     always resolves with `local`.
                      */
                     dns?: "proxy" | "local";
                     /**
@@ -10300,11 +10461,75 @@ export interface components {
             /** @description Why it last stopped with an error; null when it didn't. */
             last_error: string | null;
             /**
+             * @description Why its last poll gave nothing, as a code; null when it was fine or
+             *     it hasn't polled. `http_status`: an answer other than a page.
+             *     `blocked`: the source refused it (401, 403, or a `Retry-After`), so
+             *     nothing was sent. `transport`: no answer. `egress`: its egress is
+             *     down. `setup`: nothing was sent because it can't reach the source
+             *     yet (an address it can't use, a companion not ready). `no_items`: a
+             *     page whose every item was skipped. `not_a_feed`: an answer that
+             *     isn't a feed (an HTML challenge or login page, a body cut short).
+             *     `api_error`:
+             *     the service answered with an error. `state_unsaved`: its poll times
+             *     can't be saved, so a restart may poll early.
+             */
+            last_failure: string | null;
+            /** @description Its last parsed page; null before one. */
+            last_parse: null | {
+                /**
+                 * Format: int64
+                 * @description Unix seconds.
+                 */
+                at: number;
+                /**
+                 * Format: int64
+                 * @description Items it kept.
+                 */
+                kept: number;
+                /**
+                 * Format: int64
+                 * @description Items it skipped (no key, a bad key, a field over a cap).
+                 */
+                skipped: number;
+                /**
+                 * @description Why the parse stopped before the end of the page, as a code
+                 *     (`bytes`, `not_utf8`, `doctype`, `depth`, `elements`, `items`,
+                 *     `malformed`, `namespaces`); null when it read it all.
+                 */
+                stop: string | null;
+            };
+            /**
+             * Format: int64
+             * @description Unix seconds of its last poll; null before one this run.
+             */
+            last_poll: number | null;
+            /**
              * Format: int64
              * @description Unix seconds it last started; null when it hasn't run since the
              *     process started.
              */
             last_run: number | null;
+            /**
+             * @description Its last answer's class: `2xx`, `3xx`, `4xx`, `5xx`, or `transport`
+             *     for none; null before one.
+             */
+            last_status: string | null;
+            /** @description Whether it may send now ("blocked by source" and back-off, §18.1). */
+            pacing: {
+                /**
+                 * @description The hold covers everything it asks: every host, or every feed or
+                 *     indexer, is held. False when only some are (one indexer of several
+                 *     rate-limiting it) and the rest are still asked; false when `ready`.
+                 */
+                all: boolean;
+                /** @enum {string} */
+                state: "ready" | "backing_off" | "blocked";
+                /**
+                 * Format: int64
+                 * @description Unix seconds the hold ends; null when `ready`.
+                 */
+                until: number | null;
+            };
             running: boolean;
             /**
              * Format: int64
@@ -10330,6 +10555,7 @@ export interface components {
          *             "max": 1
          *           },
          *           "companion_need": null,
+         *           "config": null,
          *           "config_schema": {
          *             "$schema": "https://json-schema.org/draft/2020-12/schema",
          *             "additionalProperties": false,
@@ -10373,9 +10599,19 @@ export interface components {
          *           "health": {
          *             "harvested_24h": 1840221,
          *             "last_error": null,
+         *             "last_failure": null,
+         *             "last_parse": null,
+         *             "last_poll": null,
          *             "last_run": 1792677600,
+         *             "last_status": null,
+         *             "pacing": {
+         *               "all": false,
+         *               "state": "ready",
+         *               "until": null
+         *             },
          *             "running": true,
-         *             "stored_24h": 30115
+         *             "stored_24h": 30115,
+         *             "unverified": 0
          *           },
          *           "id": 0,
          *           "kinds": [
@@ -10456,10 +10692,10 @@ export interface components {
              */
             egress?: {
                 /**
-                 * @description For `socks5`: who resolves names. Left out, it's `proxy` for a
-                 *     source that only reaches its built-in sites, so lookups stay inside
-                 *     the tunnel, and `local` for a source whose sites you enter, so a
-                 *     public name can't reach devices on the proxy's network.
+                 * @description For `socks5`: who resolves names. Left out, it's `local`: names are
+                 *     resolved on this machine, outside the tunnel. Choose `proxy` to keep
+                 *     lookups inside the tunnel. A source that reaches a plain `http` site
+                 *     always resolves with `local`.
                  */
                 dns?: "proxy" | "local";
                 /**
@@ -11220,8 +11456,12 @@ export interface components {
             hash: string;
             /** @description 64 hex digits; null for a v1-only torrent. */
             hash_v2: string | null;
-            /** Format: int64 */
-            id: number;
+            /**
+             * Format: int64
+             * @description The torrent's row id; left out for an API key, whose view also
+             *     bounds ids.
+             */
+            id?: number;
             /**
              * @description What general enrichment identified the torrent as (ENR-10, §6):
              *     each plugin's answer, surest first. **Absent**, never null or
@@ -11521,7 +11761,10 @@ export interface components {
             /**
              * @description `revoked_key`, `clock_behind`, `clock_ahead`, `trust_damaged`,
              *     `pending_unwritable`, `bad_overlay`, `rolled_back`,
-             *     `manifest_lapsed`, `channel_unavailable`, `check_not_saved` (the
+             *     `manifest_lapsed`, `channel_unavailable`, `channel_moved` (the
+             *     channel was set to Nightly, which this version doesn't offer, so
+             *     Lodestar follows Beta; shown while Beta is followed, until the next
+             *     start), `check_not_saved` (the
              *     last check's times couldn't be saved and won't survive a
              *     restart), `updater_unreadable` (the saved update state couldn't be
              *     read, so automatic updates are held; pausing or resuming saves a
@@ -12871,7 +13114,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `confirmation_mismatch`, `no_target`, `no_temporary_password`, `handover_later`, `installed`, `busy`, `sign_in_refused`, `target_changed`, or the companion's own refusal code. */
+            /** @description `confirmation_mismatch`, `no_target`, `no_temporary_password`, `handover_later`, `installed`, `busy`, `sign_in_refused`, `target_changed`, `listener_untrusted` (with `listener`), `listener_unverified`, `loopback_name` (a name for this computer: enter it as `localhost`), or the companion's own refusal code. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -13380,7 +13623,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `confirmation_mismatch`, `not_wired`, `busy`, or why it can't be installed here. */
+            /** @description `confirmation_mismatch`, `unsandboxed_unconfirmed` (sandbox level `none` without `accept_unsandboxed`), `not_wired`, `busy`, or why it can't be installed here. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -13568,7 +13811,12 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        /** @description Optional: `listener_id` approves the listener a `listener_untrusted` refusal named. */
+        requestBody?: {
+            content: {
+                "application/json": null | components["schemas"]["CompanionPlanRequest"];
+            };
+        };
         responses: {
             200: {
                 headers: {
@@ -13596,7 +13844,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `no_target`, `no_temporary_password`, `handover_later`, `installed`, `busy`, `sign_in_refused` (three refused sign-ins in a row), `target_changed`, or the companion's own refusal code. */
+            /** @description `no_target`, `no_temporary_password`, `handover_later`, `installed`, `busy`, `sign_in_refused` (three refused sign-ins in a row), `target_changed`, `listener_untrusted` (with `listener`, the one to approve, when there's exactly one), `listener_unverified`, `loopback_name` (a name for this computer: enter it as `localhost`), or the companion's own refusal code. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -13607,6 +13855,15 @@ export interface operations {
             };
             /** @description `unsupported_media_type`: not JSON. */
             415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `bad_body`. */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14480,7 +14737,7 @@ export interface operations {
                     "application/json": components["schemas"]["FacetsResponse"];
                 };
             };
-            /** @description `repeated_parameter` (a parameter sent more than once), `bad_parameter` (`tz`, `hidden` or a `limit.<facet>` that isn't a number), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_facet`, `bad_limit`, `unknown_sort`, `bad_tz` or `bad_cursor` (`lease`). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off). */
+            /** @description `repeated_parameter` (a parameter sent more than once), `bad_parameter` (`tz`, `hidden` or a `limit.<facet>` that isn't a number), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_facet`, `bad_limit`, `unknown_sort`, `bad_tz` or `bad_cursor` (`lease`); `key_source` (an API key's `source:` naming no public source). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off). */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -16500,7 +16757,7 @@ export interface operations {
                     "application/json": components["schemas"]["SearchResponse"];
                 };
             };
-            /** @description `repeated_parameter` (a parameter sent more than once), `bad_parameter` (a value of the wrong type), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_sort`, `bad_tz`, `unknown_collapse`, `explain_collapse`, `explain_first_page`, `cursor_and_offset`, `window_too_deep` or `bad_cursor`. Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off). */
+            /** @description `repeated_parameter` (a parameter sent more than once), `bad_parameter` (a value of the wrong type), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_sort`, `bad_tz`, `unknown_collapse`, `explain_collapse`, `explain_first_page`, `cursor_and_offset`, `window_too_deep` or `bad_cursor`; `key_explain` (an API key's `explain`) or `key_source` (an API key's `source:` naming no public source). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off). */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -17762,7 +18019,7 @@ export interface operations {
                     "application/json": components["schemas"]["TorrentDetail"];
                 };
             };
-            /** @description `torrent_not_found`, or `adult_hidden`: an Adult torrent while "Show adult content" is off. */
+            /** @description `torrent_not_found`, or `adult_hidden`: an Adult torrent while "Show adult content" is off. An API key gets `torrent_not_found` for any torrent its search wouldn't show. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -17808,7 +18065,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `torrent_not_found`, or `adult_hidden`: an Adult torrent while "Show adult content" is off. */
+            /** @description `torrent_not_found`, or `adult_hidden`: an Adult torrent while "Show adult content" is off. An API key gets `torrent_not_found` for any torrent its search wouldn't show. */
             404: {
                 headers: {
                     [name: string]: unknown;

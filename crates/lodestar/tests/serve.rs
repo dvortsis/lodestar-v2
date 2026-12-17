@@ -285,3 +285,74 @@ fn serves_status_and_stops_cleanly() {
             .success()
     );
 }
+
+/// A GET whose `Host` header is `host`.
+fn get_as(port: u16, path: &str, host: &str) -> Option<String> {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    write!(s, "GET {path} HTTP/1.0\r\nHost: {host}\r\n\r\n").ok()?;
+    let mut out = String::new();
+    s.read_to_string(&mut out).ok()?;
+    Some(out)
+}
+
+/// The served app, as `serve` builds it, answers by the names it accepts
+/// and a listed one, and refuses others with 421.
+#[test]
+fn served_router_checks_the_host() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[scrape]\ntrackers = [\"udp://127.0.0.1:9\"]\n",
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lodestar"))
+        .env("LODESTAR_DATA_DIR", dir.path())
+        .env("LODESTAR_HTTP_BIND", common::ANY_PORT)
+        .env("LODESTAR_HTTP_ALLOWED_HOSTS", "lodestar.example.com")
+        .env("LODESTAR_DHT_PORT", "0")
+        .env("LODESTAR_LOG", "info")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (port_tx, port_rx) = std::sync::mpsc::channel();
+    let log = std::thread::spawn(move || {
+        use std::io::BufRead;
+        for line in std::io::BufReader::new(stderr)
+            .lines()
+            .map_while(Result::ok)
+        {
+            if let Some(port) = common::serving_port(&line) {
+                let _ = port_tx.send(port);
+            }
+        }
+    });
+    let port = port_rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the port it serves on");
+    let start = Instant::now();
+    let local = loop {
+        if let Some(r) = get_as(port, "/healthz", &format!("localhost:{port}")) {
+            break r;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "server didn't come up"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(local.starts_with("HTTP/1.0 200"), "{local}");
+    for host in [format!("127.0.0.1:{port}"), "lodestar.example.com".into()] {
+        let r = get_as(port, "/healthz", &host).unwrap();
+        assert!(r.starts_with("HTTP/1.0 200"), "{host}: {r}");
+    }
+    for path in ["/healthz", "/api/v1/auth", "/"] {
+        let r = get_as(port, path, &format!("elsewhere.example:{port}")).unwrap();
+        assert!(r.starts_with("HTTP/1.0 421"), "{path}: {r}");
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    log.join().unwrap();
+}

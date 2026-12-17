@@ -46,11 +46,14 @@ pub(crate) struct ApiDoc;
 pub const DETAIL_FILES: usize = 500;
 const MAX_FILES_PAGE: usize = 1000;
 
+/// Takes an API key with the `search` scope too (APISEC-01): a torrent
+/// a key's search wouldn't show is `404 torrent_not_found` to it.
 pub fn routes() -> Router<ApiState> {
-    auth::protected(
+    auth::key_or_session(
         Router::new()
             .route("/torrents/{hash}", get(detail))
             .route("/torrents/{hash}/files", get(files)),
+        crate::keys::scope::SEARCH,
     )
 }
 
@@ -610,7 +613,7 @@ pub(crate) fn hit(
         flags: flags(row),
         hash: hex(&row.info_hash.0),
         hash_v2: row.info_hash_v2.map(|h| hex(&h.0)),
-        id: row.id,
+        id: Some(row.id),
         junk_reasons: Vec::new(),
         junk_score: None,
         last_scrape_at: swarm.last_scrape_at,
@@ -625,7 +628,7 @@ pub(crate) fn hit(
         resolution: None,
         resolved_via: None,
         // As `json!` widened it.
-        score: f64::from(score),
+        score: Some(f64::from(score)),
         seeders: swarm.seeders,
         seeders_approx: swarm.seeders_approx,
         size: row.size,
@@ -674,7 +677,15 @@ fn file_entry(tree: &FileTree, f: &lodestar_metainfo::File) -> FileEntry {
 /// while "Show adult content" is off (`adult_shown`) is a 404
 /// `adult_hidden`, so a pasted hash doesn't get round the preference
 /// (§20.9).
-fn load(s: &ApiState, hash: &str, adult_shown: bool) -> ApiResult<(TorrentRow, FileTree)> {
+/// For [`Viewer::Public`] (an API key), a torrent its search wouldn't
+/// show ([`crate::search::withheld_from_key`]) is no torrent at all:
+/// the same 404 as an unknown hash, so a key can't tell it exists.
+fn load(
+    s: &ApiState,
+    hash: &str,
+    adult_shown: bool,
+    viewer: Viewer,
+) -> ApiResult<(TorrentRow, FileTree)> {
     let hash = parse_hash(hash)?;
     let mut store = s.reader.lock().expect("reader lock");
     let not_found = || {
@@ -688,6 +699,12 @@ fn load(s: &ApiState, hash: &str, adult_shown: bool) -> ApiResult<(TorrentRow, F
     // One the store doesn't serve is no torrent here; this is checked
     // first.
     let row = store.torrent(id).map_err(internal)?.ok_or_else(not_found)?;
+    if viewer == Viewer::Public {
+        let e = store.enrichment(id).map_err(internal)?;
+        if crate::search::withheld_from_key(&store, &row, e.as_ref()).map_err(internal)? {
+            return Err(not_found());
+        }
+    }
     if !adult_shown
         && store
             .enrichment(id)
@@ -757,7 +774,7 @@ fn detail_of(
         flags: flags(row),
         hash: hex(&row.info_hash.0),
         hash_v2: row.info_hash_v2.map(|h| hex(&h.0)),
-        id: row.id,
+        id: Some(row.id),
         last_scrape_at: swarm.last_scrape_at,
         last_seen_at: swarm.last_seen_at,
         leechers: swarm.leechers,
@@ -789,7 +806,7 @@ fn detail_of(
     params(("hash" = String, Path, description = "A 40-character hex info hash.")),
     responses(
         (status = 200, body = TorrentDetail),
-        (status = 404, body = ErrorEnvelope, description = "`torrent_not_found`, or `adult_hidden`: an Adult torrent while \"Show adult content\" is off."),
+        (status = 404, body = ErrorEnvelope, description = "`torrent_not_found`, or `adult_hidden`: an Adult torrent while \"Show adult content\" is off. An API key gets `torrent_not_found` for any torrent its search wouldn't show."),
     )
 )]
 pub(crate) async fn detail(
@@ -809,9 +826,10 @@ pub(crate) async fn detail(
     // manifests); the union keeps any extra drawer bit.
     let drawer_adult = interest.as_ref().map_or(0, |i| i.0.0.always_adult);
     let (detail, wanted) = tokio::task::spawn_blocking(move || {
-        let (row, tree) = load(&s, &hash, adult_shown)?;
-        // Opening a torrent is interest: scrape it soon (§15).
-        if let Some(e) = &s.events {
+        let (row, tree) = load(&s, &hash, adult_shown, viewer)?;
+        // Opening a torrent is interest: scrape it soon (§15). A key's
+        // read isn't, as Torznab's isn't.
+        if let (Some(e), Viewer::Admin) = (&s.events, viewer) {
             e.interest(row.id);
         }
         let store = s.reader.lock().expect("reader lock");
@@ -882,9 +900,13 @@ pub(crate) async fn detail(
         };
         drop(store);
         let id = row.id;
-        let detail = detail_of(
+        let mut detail = detail_of(
             &row, &tree, summary, more, provenance, section, identified, attributes,
         );
+        // An API key's view also bounds ids.
+        if viewer == Viewer::Public {
+            detail.id = None;
+        }
         Ok::<_, ApiError>((detail, wanted.then_some(id)))
     })
     .await
@@ -910,16 +932,18 @@ pub(crate) async fn detail(
     responses(
         (status = 200, body = FilesPage),
         (status = 400, body = ErrorEnvelope, description = "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (`offset` or `limit` isn't a whole number) or `bad_hash` (not a 40-character hex info hash). Each names the parameter at fault in `field` where there is one."),
-        (status = 404, body = ErrorEnvelope, description = "`torrent_not_found`, or `adult_hidden`: an Adult torrent while \"Show adult content\" is off."),
+        (status = 404, body = ErrorEnvelope, description = "`torrent_not_found`, or `adult_hidden`: an Adult torrent while \"Show adult content\" is off. An API key gets `torrent_not_found` for any torrent its search wouldn't show."),
     )
 )]
 pub(crate) async fn files(
     State(s): State<ApiState>,
+    access: Option<Extension<Access>>,
     Path(hash): Path<String>,
     Query(p): Query<FilesQuery>,
 ) -> ApiResult<Json<FilesPage>> {
+    let viewer = Viewer::of(access.as_ref().map(|a| &a.0));
     tokio::task::spawn_blocking(move || {
-        let (_, tree) = load(&s, &hash, s.adult.shown())?;
+        let (_, tree) = load(&s, &hash, s.adult.shown(), viewer)?;
         let limit = p.limit.unwrap_or(MAX_FILES_PAGE).clamp(1, MAX_FILES_PAGE);
         let files = tree
             .files

@@ -410,7 +410,19 @@ struct Opts {
 fn build(db: &std::path::Path, ts: &[T], unverified: Option<&str>) -> (Store, Vec<String>) {
     let mut store = Store::open(db, StoreConfig::default()).unwrap();
     let raws: Vec<Vec<u8>> = ts.iter().map(|t| metainfo(&t.name)).collect();
-    let infos: Vec<Info> = raws.iter().map(|r| Info::parse(r).unwrap()).collect();
+    // An import from another indexer's database carries no info dict, so
+    // its metadata was never hashed here: it reads as `imported`.
+    let infos: Vec<Info> = raws
+        .iter()
+        .zip(ts)
+        .map(|(r, t)| {
+            let mut info = Info::parse(r).unwrap();
+            if t.flags & flags::IMPORTED != 0 {
+                info.info_size = 0;
+            }
+            info
+        })
+        .collect();
     let batch: Vec<NewTorrent<'_>> = infos
         .iter()
         .zip(&raws)
@@ -418,7 +430,7 @@ fn build(db: &std::path::Path, ts: &[T], unverified: Option<&str>) -> (Store, Ve
         .enumerate()
         .map(|(i, ((info, raw), t))| NewTorrent {
             info,
-            raw_info: Some(raw),
+            raw_info: (t.flags & flags::IMPORTED == 0).then_some(raw.as_slice()),
             discovered_at: 1_700_000_000 + i as i64,
             metadata_at: 1_700_000_001 + i as i64,
             extra_flags: t.flags & !flags::REMOTE_UNVERIFIED,
@@ -1180,13 +1192,11 @@ async fn private_hidden_and_unverified_are_never_served() {
         f.titles(&key, "t=search&q=thing").await,
         ["Visible Thing.txt"]
     );
-    // Counts leave them out too, but for the remote row whose private
-    // bit isn't verified yet: the index has no term for that, so it's
-    // counted, and only the stored row's check keeps it out.
+    // Counts leave them out too.
     let all = f.feed(&key, "t=search").await;
     assert_eq!(
         all.child("torznab:response").unwrap().attr("total"),
-        Some("2")
+        Some("1")
     );
     assert_eq!(all.all("item").count(), 1);
 }
@@ -1242,6 +1252,130 @@ async fn adult_follows_torznab_adult_not_search() {
     assert_eq!(
         bare.titles(&key, "t=search&q=clip").await,
         ["Plain Clip Thing.mp4"]
+    );
+}
+
+/// What a key's Search API answer withholds (`tests/search_keys.rs`
+/// `withheld_library`), with two visible torrents and an import, which
+/// both views show.
+fn key_view_library() -> Vec<T> {
+    let mut ts = vec![t("Visible Thing One.txt"), t("Visible Thing Two.txt")];
+    for (name, flag) in [
+        ("Secret Private Source Thing.txt", flags::PRIVATE_SOURCE),
+        ("Secret Bep27 Private Thing.txt", flags::PRIVATE),
+        (
+            "Secret Remote Unverified Thing.txt",
+            flags::REMOTE_UNVERIFIED,
+        ),
+        ("Secret Hidden Thing.txt", flags::HIDDEN),
+        ("Visible Imported Thing.txt", flags::IMPORTED),
+    ] {
+        let mut x = t(name);
+        x.flags = flag;
+        ts.push(x);
+    }
+    let mut adult = t("Secret.Adult.Thing.XXX.mp4");
+    adult.adult = true;
+    ts.push(adult);
+    ts
+}
+
+impl Fixture {
+    /// `GET /api/v1/search?<query>` with `X-Api-Key: key`: the total and
+    /// the hits' names, sorted.
+    async fn key_search(&self, key: &str, query: &str) -> (u64, Vec<String>) {
+        let req = Request::builder()
+            .uri(format!("/api/v1/search?{query}&limit=100"))
+            .header("x-api-key", key)
+            .body(Body::empty())
+            .unwrap();
+        let r = self.send(req).await;
+        assert_eq!(r.status, StatusCode::OK, "{query}: {}", r.body);
+        let v: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+        let mut names: Vec<String> = v["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h["name"].as_str().unwrap().to_string())
+            .collect();
+        names.sort();
+        (v["total"].as_u64().unwrap(), names)
+    }
+
+    /// A Torznab search's total and its items' titles, sorted.
+    async fn torznab_view(&self, key: &str, query: &str) -> (u64, Vec<String>) {
+        let channel = self.feed(key, &format!("{query}&limit=100")).await;
+        let total = channel
+            .child("torznab:response")
+            .unwrap()
+            .attr("total")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let mut titles: Vec<String> = channel
+            .all("item")
+            .map(|i| i.child("title").unwrap().text.clone())
+            .collect();
+        titles.sort();
+        (total, titles)
+    }
+}
+
+/// A key's Torznab answer matches its Search API view: for the same
+/// words, the same total and the same torrents, with Torznab's own Adult
+/// setting off. With it on, Adult is added and nothing else changes.
+/// Search's own "Show adult content" is on and changes neither side.
+#[tokio::test]
+async fn a_keys_torznab_answer_matches_its_search_api_view() {
+    let f = fixture(
+        &key_view_library(),
+        Opts {
+            unverified: Some("Secret Unverified Claim Thing"),
+            show_adult: true,
+            ..Opts::default()
+        },
+    );
+    let (_, key) = f.key(KeyKind::ApiKey, scope::TORZNAB | scope::SEARCH);
+    let pairs = [
+        ("t=search&q=thing", "q=thing"),
+        ("t=search&q=secret", "q=secret"),
+        ("t=search&q=visible+thing", "q=visible+thing"),
+        ("t=search&q=imported", "q=imported"),
+        ("t=search&q=unverified", "q=unverified"),
+    ];
+    for (tz, search) in pairs {
+        let (total, titles) = f.torznab_view(&key, tz).await;
+        let (want_total, want) = f.key_search(&key, search).await;
+        assert_eq!((total, &titles), (want_total, &want), "{tz}");
+    }
+    let (total, titles) = f.torznab_view(&key, "t=search&q=thing").await;
+    assert_eq!(total, 3);
+    assert_eq!(
+        titles,
+        [
+            "Visible Imported Thing.txt",
+            "Visible Thing One.txt",
+            "Visible Thing Two.txt"
+        ]
+    );
+    // With no words, the newest first: everything the view holds.
+    assert_eq!(f.torznab_view(&key, "t=search").await, (3, titles.clone()));
+    // Torznab's Adult setting on: Adult joins, and only Adult.
+    f.torznab_adult.store(true, Ordering::SeqCst);
+    let (want_total, want) = f.key_search(&key, "q=thing").await;
+    let mut with_adult = want.clone();
+    with_adult.push("Secret.Adult.Thing.XXX.mp4".to_string());
+    with_adult.sort();
+    for tz in ["t=search&q=thing", "t=search"] {
+        assert_eq!(
+            f.torznab_view(&key, tz).await,
+            (want_total + 1, with_adult.clone()),
+            "{tz}"
+        );
+    }
+    assert_eq!(
+        f.torznab_view(&key, "t=search&q=secret").await,
+        (1, vec!["Secret.Adult.Thing.XXX.mp4".to_string()])
     );
 }
 
@@ -1496,7 +1630,11 @@ async fn failed_checks_are_rate_limited_as_a_torznab_error() {
 /// and a page is filled past the rows it leaves out.
 #[tokio::test]
 async fn stored_rows_decide_when_the_index_lags() {
-    let mut ts = vec![t("Lagging Visible Thing.txt")];
+    // The oldest first: a remote worker's find the index reads as any
+    // other row.
+    let mut remote = t("Lagging Remote Thing.txt");
+    remote.flags = flags::REMOTE_UNVERIFIED;
+    let mut ts = vec![remote, t("Lagging Visible Thing.txt")];
     for (name, flag) in [
         ("Lagging Private Source Thing.txt", flags::PRIVATE_SOURCE),
         ("Lagging Hidden Thing.txt", flags::HIDDEN),
@@ -1517,15 +1655,15 @@ async fn stored_rows_decide_when_the_index_lags() {
         },
     );
     let key = f.torznab_key();
-    // The index finds all five; only the visible one is served.
+    // The index finds all six; only the visible one is served.
     let all = f.feed(&key, "t=search&q=lagging").await;
     let titles: Vec<&str> = all
         .all("item")
         .map(|i| i.child("title").unwrap().text.as_str())
         .collect();
     assert_eq!(titles, ["Lagging Visible Thing.txt"]);
-    // Newest first, the four left out come before it: a one-item page
-    // reads on past them rather than coming back empty.
+    // Newest first, four left out come before it: a one-item page reads
+    // on past them rather than coming back empty.
     assert_eq!(
         f.titles(&key, "t=search&limit=1").await,
         ["Lagging Visible Thing.txt"]

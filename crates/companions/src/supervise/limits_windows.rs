@@ -23,7 +23,7 @@
 
 use win32job::{ExtendedLimitInfo, Job};
 
-use super::limits::{Applied, Level, Limits, LimitsError, Mechanism, Report, Sandboxed};
+use super::limits::{Applied, Limits, LimitsError, Mechanism, Report};
 use super::process::AfterSpawn;
 
 /// The Job Object and the hook that assigns each companion to it.
@@ -69,10 +69,7 @@ impl AfterSpawn for JobHook {
 /// What every Windows companion gets.
 pub(crate) fn report(_: &Limits) -> Report {
     Report {
-        sandbox: Sandboxed {
-            level: Level::None,
-            reason: "no_safe_wrapper",
-        },
+        sandbox: super::limits::host_sandbox(),
         limits: Applied {
             mechanism: Mechanism::JobObject,
             open_files: None,

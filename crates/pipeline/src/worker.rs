@@ -248,6 +248,20 @@ impl WorkerLeases {
         }
     }
 
+    /// Gives a held key `token` in place of the one it's held under;
+    /// `false`, and nothing changed, when the key isn't held. One lock, so
+    /// the key's result goes out under one token or the other, never
+    /// neither.
+    pub fn retoken(&self, key: InfoHash, token: Token) -> bool {
+        match self.lock().held.get_mut(&key) {
+            Some(t) => {
+                *t = token;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// The key's token, removed: the lease ends with this report.
     pub fn take(&self, key: &InfoHash) -> Option<Token> {
         self.lock().held.remove(key)
@@ -795,6 +809,20 @@ mod tests {
         assert_eq!(l.insert(K, Token(8)), Insert::New);
         assert_eq!((l.len(), l.pending_len()), (1, 1));
         assert_eq!(l.take(&K), Some(Token(8)));
+    }
+
+    #[test]
+    fn retoken_replaces_the_token_only_for_a_held_key() {
+        let l = tracking();
+        assert!(!l.retoken(K, Token(9)), "not held");
+        assert_eq!(l.len(), 0);
+        assert_eq!(l.insert(K, Token(7)), Insert::New);
+        assert!(l.retoken(K, Token(9)));
+        assert_eq!(l.len(), 1);
+        assert_eq!(l.send_out(&K), Some(Token(9)));
+        // Out, no longer held: nothing to re-token.
+        assert!(!l.retoken(K, Token(10)));
+        assert_eq!(l.len(), 0);
     }
 
     /// The reconcile list (WK-11b) names keys held and every out entry,

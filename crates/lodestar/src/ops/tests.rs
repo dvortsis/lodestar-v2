@@ -1199,6 +1199,9 @@ fn gated() -> Vec<(Arc<dyn SourcePlugin>, Arc<std::sync::atomic::AtomicBool>)> {
 
 struct GatedFixture {
     app: Router,
+    ops: Arc<Ops>,
+    /// The store `Control` locks for every read.
+    control_store: Arc<Mutex<Store>>,
     auth: Arc<Auth>,
     pipeline: Pipeline,
     dir: tempfile::TempDir,
@@ -1225,7 +1228,7 @@ async fn gated_fixture(
     let control = Control::start(
         pipeline.monitor(),
         None,
-        control_store,
+        control_store.clone(),
         false,
         Intensity::Balanced,
     )
@@ -1248,7 +1251,7 @@ async fn gated_fixture(
             reader: Arc::new(Mutex::new(reader)),
             filters: None,
             settings: Some(registry),
-            ops: Some(ops),
+            ops: Some(ops.clone()),
             user_data: None,
             adult: Default::default(),
             insights: None,
@@ -1258,6 +1261,8 @@ async fn gated_fixture(
     );
     GatedFixture {
         app,
+        ops,
+        control_store,
         auth,
         pipeline,
         dir,
@@ -1367,6 +1372,121 @@ fn assert_no_plaintext(dir: &std::path::Path) {
             }
         }
     }
+}
+
+/// `source_consent` answers from the running sources' manifests: each
+/// class as its plugin declares it, `None` for an id with no source, the
+/// same as the full list, and at once while the store `Control` reads is
+/// locked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn source_consent_names_each_class() {
+    let plugins = gated();
+    let f = gated_fixture(
+        tempfile::tempdir().unwrap(),
+        plugins.iter().map(|(p, _)| p.clone()).collect(),
+    )
+    .await;
+    let c = f.session().await;
+    for (plugin, class) in [
+        ("none", ConsentClass::None),
+        ("external", ConsentClass::External),
+        ("account", ConsentClass::Account),
+        ("restricted", ConsentClass::Restricted),
+        ("overlay", ConsentClass::Overlay),
+    ] {
+        let id = f.source(&c, plugin).await["id"].as_u64().unwrap();
+        let id = u8::try_from(id).unwrap();
+        assert_eq!(
+            f.ops.source_consent(id).await.unwrap(),
+            Some(class),
+            "{plugin}"
+        );
+    }
+    // It reads no store: it answers at once while the store is locked,
+    // where reading the full list would wait for the lock.
+    {
+        let _held = f.control_store.lock().unwrap();
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        for id in 0..=u8::MAX {
+            let mut answer = f.ops.source_consent(id);
+            assert!(
+                answer.as_mut().poll(&mut cx).is_ready(),
+                "id {id}: waited for the store"
+            );
+        }
+    }
+    // The same answer as the full list, for every id.
+    let all = f.ops.sources().await.unwrap();
+    for id in 0..=u8::MAX {
+        let want = all.iter().find(|s| s.id == id).map(|s| s.consent);
+        assert_eq!(f.ops.source_consent(id).await.unwrap(), want, "id {id}");
+    }
+    f.pipeline.shutdown().await.unwrap();
+}
+
+/// `PATCH /sources/{id}/credentials` with `"enabled": true`: one request,
+/// one password check, for storing and turning on. Without the password,
+/// or with a wrong one, nothing is stored and nothing turned on. With it,
+/// the values are stored and the enable is refused by the consent gate,
+/// saying the values stayed stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn account_credentials_and_enable_share_one_check() {
+    let plugins = gated();
+    let f = gated_fixture(
+        tempfile::tempdir().unwrap(),
+        plugins.iter().map(|(p, _)| p.clone()).collect(),
+    )
+    .await;
+    let c = f.session().await;
+    let id = f.source(&c, "account").await["id"].clone();
+    let creds = |body: Value| {
+        req(
+            "PATCH",
+            &format!("/api/v1/sources/{id}/credentials"),
+            &c,
+            Some(&body.to_string()),
+        )
+    };
+    for (body, want) in [
+        (
+            json!({ "credentials": { "api_key": SECRET }, "enabled": true }),
+            (428, json!("confirm_required")),
+        ),
+        (
+            json!({ "credentials": { "api_key": SECRET }, "enabled": true,
+                    "password": "wrong horse battery" }),
+            (401, json!("bad_password")),
+        ),
+        // Turning on alone needs it too.
+        (
+            json!({ "credentials": {}, "enabled": true }),
+            (428, json!("confirm_required")),
+        ),
+    ] {
+        let (status, e) = f.send(creds(body.clone())).await;
+        assert_eq!((status, e["error"]["code"].clone()), want, "{body}: {e}");
+        assert_eq!(e["error"]["reason"], Value::Null, "{e}");
+        let s = f.source(&c, "account").await;
+        assert_eq!(
+            (s["credentials"].clone(), s["state"].clone()),
+            (json!([]), json!("disabled")),
+            "nothing written: {body}"
+        );
+    }
+    let (status, e) = f
+        .send(creds(
+            json!({ "credentials": { "api_key": SECRET }, "enabled": true,
+                            "password": "correct horse battery" }),
+        ))
+        .await;
+    assert_gated((status, e.clone()), "store and turn on");
+    assert_eq!(e["error"]["reason"], json!("credentials_saved"), "{e}");
+    let s = f.source(&c, "account").await;
+    assert_eq!(
+        (s["credentials"].clone(), s["state"].clone()),
+        (json!(["api_key"]), json!("disabled"))
+    );
+    f.pipeline.shutdown().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1511,14 +1631,18 @@ async fn no_class_can_be_enabled_past_its_condition() {
         )
     };
     let (status, s) = f
-        .send(creds(json!({ "credentials": { "api_key": SECRET } })))
+        .send(creds(
+            json!({ "credentials": { "api_key": SECRET }, "password": "correct horse battery" }),
+        ))
         .await;
     assert_eq!(
         (status, s["credentials"].clone()),
         (200, json!(["api_key"]))
     );
     let (status, e) = f
-        .send(creds(json!({ "credentials": { "Bad/Name": SECRET } })))
+        .send(creds(
+            json!({ "credentials": { "Bad/Name": SECRET }, "password": "correct horse battery" }),
+        ))
         .await;
     assert_eq!(
         (status, e["error"]["code"].clone()),
@@ -1527,7 +1651,9 @@ async fn no_class_can_be_enabled_past_its_condition() {
     // A well-formed name the plugin doesn't declare is refused the same
     // way, naming neither the name nor the value (X-consent-gate-lift r2).
     let (status, e) = f
-        .send(creds(json!({ "credentials": { "apikey": SECRET } })))
+        .send(creds(
+            json!({ "credentials": { "apikey": SECRET }, "password": "correct horse battery" }),
+        ))
         .await;
     assert_eq!(
         (status, e["error"]["code"].clone()),

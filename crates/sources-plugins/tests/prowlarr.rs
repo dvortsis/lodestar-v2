@@ -912,3 +912,32 @@ proptest! {
         }
     }
 }
+
+/// SRC-04: a poll saved a minute before a restart is waited out: the
+/// first request comes no earlier than the rest of the interval.
+#[tokio::test(start_paused = true)]
+async fn a_restart_does_not_poll_early() {
+    use lodestar_sources::PluginState as _;
+    let p = plugin("http://prowlarr.example:9696", Manager::Prowlarr);
+    let replayer = Arc::new(Replayer::load(&fixture("prowlarr_rss")).unwrap());
+    let mut ctx = FakeCtx::with_fetch(&*p, SourceId::new(6).unwrap(), replayer.clone());
+    let ago = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        - 60;
+    ctx.state
+        .set(
+            &lodestar_sources::http::poll_key("indexers"),
+            ago.to_string().into_bytes(),
+        )
+        .await
+        .unwrap();
+    let start = tokio::time::Instant::now();
+    let running = ctx.start(p.clone());
+    wait_for("the first request", || !replayer.requests().is_empty()).await;
+    let waited = replayer.requests()[0].0 - start;
+    // The wall clock may tick a second or two meanwhile.
+    assert!(waited >= POLL - Duration::from_secs(62), "{waited:?}");
+    running.stop_within().await.unwrap();
+}

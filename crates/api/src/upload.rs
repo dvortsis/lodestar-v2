@@ -399,7 +399,7 @@ async fn read_limited(mut body: Body, declared: Option<u64>) -> Result<Vec<u8>, 
     }
 }
 
-/// Token buckets per client address: `burst` tokens, regaining
+/// Token buckets per client address (IPv6 by its /64): `burst` tokens, regaining
 /// `per_sec` a second, at most `max` addresses. When the map is full, a
 /// bucket that has fully refilled is forgotten (it's the same as a new
 /// one, so nothing is reset); if it's still full, an address with no
@@ -444,6 +444,7 @@ impl Limiter {
 
     /// Takes a token for `ip`, or says how long until one is back.
     pub(crate) fn take(&self, ip: IpAddr, now: Instant) -> Result<(), Duration> {
+        let ip = crate::auth::limit::subnet(ip);
         let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
         if !map.contains_key(&ip) && map.len() >= self.max {
             map.retain(|_, b| self.refilled(b, now) < self.burst);
@@ -621,6 +622,17 @@ mod tests {
         assert_eq!(l.len(), 2);
         assert!(l.take(ip(1), t4).is_ok());
         assert!(l.take(ip(1), t4).is_err(), "ip 1 kept its own count");
+    }
+
+    #[test]
+    fn one_v6_subnet_shares_an_upload_bucket() {
+        let l = Limiter::new(2.0, 0.0, 10);
+        let t = Instant::now();
+        let v6 = |s: &str| s.parse::<IpAddr>().unwrap();
+        assert!(l.take(v6("2001:db8::1"), t).is_ok());
+        assert!(l.take(v6("2001:db8::2"), t).is_ok());
+        assert!(l.take(v6("2001:db8::3"), t).is_err(), "same /64");
+        assert!(l.take(v6("2001:db8:0:1::1"), t).is_ok(), "the next /64");
     }
 
     #[test]

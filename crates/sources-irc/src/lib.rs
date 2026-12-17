@@ -19,9 +19,9 @@ pub mod announce;
 pub mod client;
 pub mod line;
 
-pub use announce::{Announce, Definition, DefinitionError, Matcher, Outcome, SecretUrl};
+pub use announce::{Announce, Definition, DefinitionError, Matcher, Outcome, SecretUrl, Status};
 pub use client::{
-    Auth, Channel, Config, ConfigError, Disconnect, Egress, Events, Flood, Handle, Reconnect,
-    Roots, SendError, State, Stats, StatsSnapshot, Stop, Timeouts, Transport, spawn,
+    Auth, Channel, Config, ConfigError, Disconnect, Egress, Event, Events, Flood, Handle,
+    Reconnect, Roots, SendError, State, Stats, StatsSnapshot, Stop, Timeouts, Transport, spawn,
 };
 pub use line::{Message, ParseError, Tag};

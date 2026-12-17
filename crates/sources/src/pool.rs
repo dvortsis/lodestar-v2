@@ -41,6 +41,8 @@ use crate::funnel::{Funnel, Loss, Stage};
 use crate::plugin::{BoxFuture, Discovery, LookupSession, PeerRequest, Shutdown, Terminal};
 
 mod admission;
+pub mod backlog;
+pub use admission::FreshBand;
 use admission::{Admission, Class, Grant, T1_BURST, T1_MAX_WAIT, T1_WAITING, WaitKind, Waiter};
 
 /// Why the pool asked a finder for a key's peers (`PeerRequest::ask`,
@@ -241,6 +243,11 @@ pub struct PoolConfig {
     /// The sources whose hint marks are honoured: the DHT plugin's alone,
     /// which the pipeline fills in with the switch on. Empty trusts none.
     pub hint_sources: Vec<SourceId>,
+    /// X-latency-searchable, under coordinated admission: a key's first
+    /// lookup waits in a fresh band served newest first, ahead of the
+    /// background FIFO (`admission::FreshBand`, owner-decisions §2.115).
+    /// `None` keeps the one FIFO.
+    pub fresh_band: Option<FreshBand>,
 }
 
 /// The largest info dict a pool with a budget of `max_held_bytes` fetches:
@@ -1242,6 +1249,7 @@ impl Default for PoolConfig {
             max_held_bytes: MAX_HELD_BYTES,
             hint_first: false,
             hint_sources: Vec::new(),
+            fresh_band: Some(FreshBand::DEFAULT),
         }
     }
 }
@@ -1302,6 +1310,18 @@ pub struct PoolStats {
     /// Gauges: keys waiting for a lookup, and permits requests hold.
     pub admission_waiters: AtomicU64,
     pub admission_permits_in_use: AtomicU64,
+    /// X-latency-searchable: 1 while the admission backlog regime holds
+    /// ([`backlog`]), else 0.
+    pub admission_backlog: AtomicU64,
+    /// Times the backlog regime began.
+    pub admission_backlog_entered: AtomicU64,
+    /// Whole seconds spent in the backlog regime.
+    pub admission_backlog_secs: AtomicU64,
+    /// The regime's transitions, for the gate's backlog histogram.
+    pub backlog_timeline: Arc<backlog::BacklogTimeline>,
+    /// X-admission-wait-gauge: seconds the longest-waiting head of an
+    /// admission queue has waited for a permit (`Admission::oldest_wait`).
+    pub admission_oldest_wait_secs: AtomicU64,
     /// Streaming peers (CR-1a-S); all zero with the switch off. Batches
     /// read from sessions, and their peers an entry turned away because it
     /// already held `max_peers_per_key` (not producer backpressure).
@@ -1516,13 +1536,18 @@ pub fn spawn(
 ) -> (PoolHandle, JoinHandle<Vec<QueuedKey>>) {
     let (cmd_tx, cmd_rx) = mpsc::channel(CMD_DRAIN);
     let stats = Arc::new(PoolStats::default());
-    let admission = config
-        .coordinated_admission
-        .then(|| Admission::new(io.peer_finders.len(), config.finder_capacity.max(1)));
+    let admission = config.coordinated_admission.then(|| {
+        Admission::new(
+            io.peer_finders.len(),
+            config.finder_capacity.max(1),
+            config.fresh_band,
+        )
+    });
     let limit_addresses = !io.peer_finders.is_empty();
     let places = Places::new(config.max_pending);
     let budget = Arc::new(Budget::new(config.max_held_bytes));
     let mut pool = Pool {
+        backlog: backlog::Detector::default(),
         cfg: config,
         fetcher,
         funnel: io.funnel,
@@ -2280,6 +2305,9 @@ struct Request {
 
 struct Pool {
     cfg: PoolConfig,
+    /// X-latency-searchable: the admission backlog regime (coordinated
+    /// admission only).
+    backlog: backlog::Detector,
     fetcher: Arc<dyn Fetcher>,
     funnel: Arc<dyn Funnel>,
     finders: Vec<mpsc::Sender<PeerRequest>>,
@@ -3030,6 +3058,7 @@ impl Pool {
                     key,
                     generation: e.generation,
                     kind,
+                    since: Instant::now(),
                 };
                 if let Some(a) = &mut self.admission {
                     a.push(Class::Interactive, waiter, false);
@@ -3105,7 +3134,8 @@ impl Pool {
                 let entries = &self.entries;
                 let a = self.admission.as_mut().expect("coordinated");
                 // A key already waiting goes first: no arrival or retry
-                // overtakes one.
+                // overtakes the queue (within it, the fresh band serves
+                // the newest arrival first).
                 let permits = if a.has_live_waiter(|w| is_waiting(entries, w)) {
                     None
                 } else {
@@ -3242,6 +3272,7 @@ impl Pool {
             key,
             generation: e.generation,
             kind,
+            since: Instant::now(),
         };
         self.stats.admission_waits[kind as usize].fetch_add(1, Ordering::Relaxed);
         let entries = &self.entries;
@@ -3250,8 +3281,13 @@ impl Pool {
         // holds one place. A full T1 sends its oldest to background.
         let left = if hinted {
             a.push_t1(waiter, Instant::now(), |w| is_waiting(entries, w))
+        } else if front {
+            // Stamped no later than the head it goes before, so the
+            // gauge keeps the backlog's age through a pause.
+            a.requeue(class, waiter, |w| is_waiting(entries, w));
+            None
         } else {
-            a.push(class, waiter, front);
+            a.push(class, waiter, false);
             None
         };
         a.compact(self.waiting, |w| is_waiting(entries, w));
@@ -3272,7 +3308,9 @@ impl Pool {
         if let Some(a) = &mut self.admission {
             // Their hints have expired: a requeue mustn't take T1 again.
             let entries = &self.entries;
-            let aged = a.age_t1(Instant::now(), |w| is_waiting(entries, w));
+            let now = Instant::now();
+            a.age_fresh(now, |w| is_waiting(entries, w));
+            let aged = a.age_t1(now, |w| is_waiting(entries, w));
             for w in aged {
                 if let Some(e) = self.entries.get_mut(&w.key) {
                     e.hint = false;
@@ -4218,8 +4256,9 @@ impl Pool {
     /// Drops the oldest key that's still looking for peers and isn't wanted
     /// by a user. Keys with peers are the likeliest to succeed, so they stay.
     /// Under coordinated admission a key whose lookup holds a permit stays
-    /// too: the oldest waiter is the next one granted, so evicting granted
-    /// work would cancel nearly every lookup just after admission.
+    /// too: evicting granted work would cancel lookups just after
+    /// admission. With the fresh band the oldest waiter is the last one
+    /// granted, not the next (X-latency-searchable), which is why it goes.
     fn evict_one(&mut self) -> bool {
         for _ in 0..64.min(self.admitted.len()) {
             let Some(key) = self.admitted.pop_front() else {
@@ -4447,13 +4486,40 @@ impl Pool {
             .store(self.lookup_backlog.len() as u64, Ordering::Relaxed);
         let t1 = self.t1_backlog.len() + self.admission.as_ref().map_or(0, Admission::t1_len);
         s.hint_t1_waiting.store(t1 as u64, Ordering::Relaxed);
-        if let Some(a) = &self.admission {
+        let entries = &self.entries;
+        if let Some(a) = &mut self.admission {
             s.admission_waiters
                 .store(self.waiting as u64, Ordering::Relaxed);
             s.admission_permits_in_use
                 .store(a.in_use() as u64, Ordering::Relaxed);
+            let now = Instant::now();
+            let oldest = a.oldest_wait(now, |w| is_waiting(entries, w));
+            s.admission_oldest_wait_secs
+                .store(oldest.as_secs(), Ordering::Relaxed);
+            let evicted = s.admission_wait_cancelled[0].load(Ordering::Relaxed);
+            if let Some((in_backlog, ago)) = self.backlog.observe(now, oldest, evicted) {
+                // The timeline first, so the gauge never leads it.
+                let ago = i64::try_from(ago.as_secs()).unwrap_or(i64::MAX);
+                s.backlog_timeline
+                    .record(unix_secs().saturating_sub(ago), in_backlog);
+                s.admission_backlog
+                    .store(u64::from(in_backlog), Ordering::Relaxed);
+                if in_backlog {
+                    s.admission_backlog_entered.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            s.admission_backlog_secs
+                .store(self.backlog.in_backlog_for().as_secs(), Ordering::Relaxed);
         }
     }
+}
+
+/// The wall clock in unix seconds, as discoveries are stamped: the backlog
+/// timeline is read against them.
+fn unix_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 /// The saved queue's order: interest first, then the oldest cohort.
@@ -5008,6 +5074,383 @@ mod pool_ask {
         p.discover(6, |f| f.hint = true).await;
         let r = p.next().await;
         assert_eq!((r.key, r.ask), (InfoHash([6; 20]), ask(Arrival, Hinted)));
+        p.stop().await;
+    }
+
+    /// X-admission-wait-gauge: with nobody waiting the gauge reads zero;
+    /// with the finder's one permit held, the keys behind it wait, and the
+    /// gauge reads how long the head has.
+    #[tokio::test(start_paused = true)]
+    async fn the_oldest_wait_gauge_reads_the_head_of_the_queue() {
+        let mut p = pool(PoolConfig {
+            coordinated_admission: true,
+            finder_capacity: 1,
+            ..PoolConfig::default()
+        });
+        let gauge = |p: &Pool| {
+            p.handle
+                .stats()
+                .admission_oldest_wait_secs
+                .load(Ordering::Relaxed)
+        };
+        let waiters = |p: &Pool| p.handle.stats().admission_waiters.load(Ordering::Relaxed);
+        p.discover(1, |_| {}).await;
+        let held = p.next().await;
+        assert!(held.permit.is_some());
+        // Granted at once, so nobody waits: zero.
+        assert_eq!((waiters(&p), gauge(&p)), (0, 0));
+        p.discover(2, |_| {}).await;
+        p.discover(3, |_| {}).await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while waiters(&p) != 2 {
+            assert!(Instant::now() < deadline, "keys 2 and 3 never queued");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // The clock moves on while they wait (paced, not awaited); the
+        // gauge follows it within a refresh.
+        tokio::time::sleep(Duration::from_secs(90)).await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while gauge(&p) < 90 {
+            assert!(Instant::now() < deadline, "the gauge read {}", gauge(&p));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(gauge(&p) < 100, "{}", gauge(&p));
+        drop(held);
+        p.stop().await;
+    }
+
+    /// X-admission-wait-gauge: a pause drops accepted work back to the
+    /// front of the queue; stamped no later than the head it goes before,
+    /// it keeps the gauge on the backlog's age, not the time since the
+    /// pause.
+    #[tokio::test(start_paused = true)]
+    async fn a_requeue_at_the_front_keeps_the_backlogs_age() {
+        let mut p = pool(PoolConfig {
+            coordinated_admission: true,
+            finder_capacity: 1,
+            ..PoolConfig::default()
+        });
+        let gauge = |p: &Pool| {
+            p.handle
+                .stats()
+                .admission_oldest_wait_secs
+                .load(Ordering::Relaxed)
+        };
+        let waiters = |p: &Pool| p.handle.stats().admission_waiters.load(Ordering::Relaxed);
+        p.discover(1, |_| {}).await;
+        let PeerRequest { admit, permit, .. } = p.next().await;
+        let (done, rx) = oneshot::channel::<Vec<SocketAddr>>();
+        admit.send(Some(rx)).unwrap();
+        p.discover(2, |_| {}).await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while waiters(&p) != 1 {
+            assert!(Instant::now() < deadline, "key 2 never queued");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // Key 2 waits behind key 1's lookup for 500 s (paced, not awaited),
+        // inside the harness's 600 s lookup deadline, so key 1 is still
+        // out when the pause comes.
+        tokio::time::sleep(Duration::from_secs(500)).await;
+        assert_eq!(waiters(&p), 1, "key 1's lookup is still out");
+        // The crawler's pause; then key 1's finder drops its accepted work,
+        // which requeues key 1 at the front.
+        p.handle.set_paused(true).await;
+        p.handle.snapshot().await;
+        drop(done);
+        drop(permit);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while waiters(&p) != 2 || gauge(&p) < 500 {
+            assert!(
+                Instant::now() < deadline,
+                "{} waiting, the gauge read {}",
+                waiters(&p),
+                gauge(&p)
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        p.stop().await;
+    }
+
+    /// X-latency-searchable (runner's condition on the default-on band):
+    /// the band draws on the finder's permits like any background key.
+    /// With two permits, two lookups go out and the rest wait; each permit
+    /// that comes back goes to the newest waiting arrival, never to an
+    /// extra request.
+    #[tokio::test(start_paused = true)]
+    async fn the_band_uses_the_same_permits() {
+        let mut p = pool(PoolConfig {
+            coordinated_admission: true,
+            finder_capacity: 2,
+            ..PoolConfig::default()
+        });
+        assert_eq!(
+            PoolConfig::default().fresh_band,
+            Some(FreshBand::DEFAULT),
+            "on by default"
+        );
+        for n in 1..=5 {
+            p.discover(n, |_| {}).await;
+        }
+        let mut out = vec![p.next().await, p.next().await];
+        assert!(out.iter().all(|r| r.permit.is_some()));
+        assert_eq!(out.iter().map(|r| r.key.0[0]).collect::<Vec<_>>(), [1, 2]);
+        // Both permits are out: nothing more is asked while they're held.
+        let quiet = tokio::time::timeout(Duration::from_secs(60), p.requests.recv()).await;
+        assert!(quiet.is_err(), "a third request without a permit");
+        let in_use = |p: &Pool| {
+            p.handle
+                .stats()
+                .admission_permits_in_use
+                .load(Ordering::Relaxed)
+        };
+        assert_eq!(in_use(&p), 2);
+        // Each permit that comes back, a lookup finished with no peers,
+        // goes to the newest waiting arrival.
+        for want in [5, 4, 3] {
+            let PeerRequest { admit, permit, .. } = out.remove(0);
+            let (done, rx) = oneshot::channel::<Vec<SocketAddr>>();
+            admit.send(Some(rx)).unwrap();
+            done.send(Vec::new()).unwrap();
+            drop(permit);
+            let r = p.next().await;
+            assert!(r.permit.is_some());
+            assert_eq!(r.key.0[0], want);
+            out.push(r);
+            assert!(in_use(&p) <= 2, "{} permits in use", in_use(&p));
+        }
+        drop(out);
+        p.stop().await;
+    }
+
+    /// Finishes a granted lookup with no peers, giving its permit back:
+    /// the key backs off, and nothing is requeued.
+    fn finish_empty(r: PeerRequest) {
+        let PeerRequest { admit, permit, .. } = r;
+        let (done, rx) = oneshot::channel::<Vec<SocketAddr>>();
+        admit.send(Some(rx)).unwrap();
+        done.send(Vec::new()).unwrap();
+        drop(permit);
+    }
+
+    /// X-latency-searchable: with the FIFO empty and only band keys
+    /// waiting, a returned permit still grants one. The pool runs on its
+    /// own thread and runtime, on real time, so a pool that loses sight of
+    /// the band (and spins instead of waiting) fails this thread's 10 s
+    /// deadline instead of hanging a shared, paused clock.
+    #[test]
+    fn band_only_waiters_are_granted() {
+        let (pool_tx, pool_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = oneshot::channel::<()>();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("pool runtime");
+            rt.block_on(async move {
+                pool_tx
+                    .send(pool(PoolConfig {
+                        coordinated_admission: true,
+                        finder_capacity: 1,
+                        ..PoolConfig::default()
+                    }))
+                    .expect("test thread");
+                let _ = done_rx.await;
+            });
+        });
+        let mut p = pool_rx.recv().expect("the pool");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        rt.block_on(async {
+            p.discover(1, |_| {}).await;
+            let held = p.next().await;
+            p.discover(2, |_| {}).await;
+            p.discover(3, |_| {}).await;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while p.handle.stats().admission_waiters.load(Ordering::Relaxed) != 2 {
+                assert!(Instant::now() < deadline, "keys 2 and 3 never queued");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            finish_empty(held);
+            assert_eq!(p.next().await.key.0[0], 3, "the band's newest");
+            p.stop().await;
+        });
+        let _ = done_tx.send(());
+    }
+
+    /// X-latency-searchable: band keys that wait past the band's age join
+    /// the FIFO in arrival order, so once the band is empty they're granted
+    /// oldest first (`age_fresh` runs on the pool's turns).
+    #[tokio::test(start_paused = true)]
+    async fn band_keys_past_its_age_are_granted_oldest_first() {
+        // The default doesn't age; the aging path is kept for a later
+        // screen and pinned here with a finite age.
+        let band = FreshBand {
+            age: Duration::from_secs(300),
+            burst: u32::MAX,
+        };
+        let mut p = pool(PoolConfig {
+            coordinated_admission: true,
+            finder_capacity: 1,
+            fresh_band: Some(band),
+            ..PoolConfig::default()
+        });
+        p.discover(9, |_| {}).await;
+        let held = p.next().await;
+        p.discover(1, |_| {}).await;
+        p.discover(2, |_| {}).await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while p.handle.stats().admission_waiters.load(Ordering::Relaxed) != 2 {
+            assert!(Instant::now() < deadline, "keys 1 and 2 never queued");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // Past the band's age (paced, not awaited), inside the harness's
+        // 600 s lookup deadline.
+        tokio::time::sleep(band.age + Duration::from_secs(1)).await;
+        finish_empty(held);
+        let first = p.next().await;
+        assert_eq!(first.key.0[0], 1, "aged into the FIFO, oldest first");
+        finish_empty(first);
+        assert_eq!(p.next().await.key.0[0], 2);
+        p.stop().await;
+    }
+
+    /// X-latency-searchable: an evicted waiting key puts the pool in the
+    /// backlog regime, however short the waits.
+    #[tokio::test(start_paused = true)]
+    async fn an_evicted_waiter_enters_the_backlog_regime() {
+        let mut p = pool(PoolConfig {
+            coordinated_admission: true,
+            finder_capacity: 1,
+            max_pending: 2,
+            ..PoolConfig::default()
+        });
+        p.discover(1, |_| {}).await;
+        let held = p.next().await;
+        p.discover(2, |_| {}).await;
+        p.discover(3, |_| {}).await;
+        let s = p.handle.stats();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while s.admission_wait_cancelled[0].load(Ordering::Relaxed) == 0
+            || s.admission_backlog.load(Ordering::Relaxed) != 1
+        {
+            assert!(
+                Instant::now() < deadline,
+                "evicted {}, backlog {}",
+                s.admission_wait_cancelled[0].load(Ordering::Relaxed),
+                s.admission_backlog.load(Ordering::Relaxed)
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            s.admission_oldest_wait_secs.load(Ordering::Relaxed) < backlog::ENTER_WAIT.as_secs(),
+            "entered by the eviction, not the wait"
+        );
+        drop(held);
+        p.stop().await;
+    }
+
+    /// X-latency-searchable (runner's ruling): lookups a pause drops go to
+    /// the band's serving end, so after the resume they're granted before
+    /// the arrivals that waited behind them, not stranded in the FIFO.
+    #[tokio::test(start_paused = true)]
+    async fn after_a_pause_the_dropped_lookups_go_next() {
+        let mut p = pool(PoolConfig {
+            coordinated_admission: true,
+            finder_capacity: 2,
+            ..PoolConfig::default()
+        });
+        p.discover(1, |_| {}).await;
+        p.discover(2, |_| {}).await;
+        let mut accepted = Vec::new();
+        for _ in 0..2 {
+            let PeerRequest { admit, permit, .. } = p.next().await;
+            let (done, rx) = oneshot::channel::<Vec<SocketAddr>>();
+            admit.send(Some(rx)).unwrap();
+            accepted.push((done, permit));
+        }
+        for n in 3..=5 {
+            p.discover(n, |_| {}).await;
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while p.handle.stats().admission_waiters.load(Ordering::Relaxed) != 3
+            || p.handle.stats().lookups.load(Ordering::Relaxed) != 2
+        {
+            assert!(Instant::now() < deadline, "keys 3 to 5 never queued");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // The crawler's pause drops the accepted work unanswered.
+        p.handle.set_paused(true).await;
+        p.handle.snapshot().await;
+        drop(accepted);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while p.handle.stats().admission_waiters.load(Ordering::Relaxed) != 5 {
+            assert!(Instant::now() < deadline, "the dropped keys never requeued");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        p.handle.set_paused(false).await;
+        let mut next: Vec<u8> = Vec::new();
+        for _ in 0..2 {
+            let r = p.next().await;
+            next.push(r.key.0[0]);
+            finish_empty(r);
+        }
+        next.sort_unstable();
+        assert_eq!(next, [1, 2], "the dropped lookups first");
+        p.stop().await;
+    }
+
+    /// X-latency-searchable: a key that waits 120 s for a permit puts the
+    /// pool in the backlog regime: the gauge, the counter and the timeline
+    /// the gate reads all say so.
+    #[tokio::test(start_paused = true)]
+    async fn a_long_wait_enters_the_backlog_regime() {
+        let mut p = pool(PoolConfig {
+            coordinated_admission: true,
+            finder_capacity: 1,
+            ..PoolConfig::default()
+        });
+        let stats = |p: &Pool| {
+            let s = p.handle.stats();
+            (
+                s.admission_backlog.load(Ordering::Relaxed),
+                s.admission_backlog_entered.load(Ordering::Relaxed),
+            )
+        };
+        p.discover(1, |_| {}).await;
+        let held = p.next().await;
+        p.discover(2, |_| {}).await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while p.handle.stats().admission_waiters.load(Ordering::Relaxed) != 1 {
+            assert!(Instant::now() < deadline, "key 2 never queued");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(stats(&p), (0, 0));
+        // Key 2 waits past the entry threshold (paced, not awaited).
+        tokio::time::sleep(backlog::ENTER_WAIT + Duration::from_secs(10)).await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while stats(&p) != (1, 1) {
+            assert!(Instant::now() < deadline, "still {:?}", stats(&p));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let timeline = p.handle.stats().backlog_timeline.snapshot();
+        assert_eq!(timeline.len(), 1);
+        assert!(timeline[0].1, "a transition into backlog");
+        // The time in backlog accrues while it holds (paced, not awaited).
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let secs = |p: &Pool| {
+            p.handle
+                .stats()
+                .admission_backlog_secs
+                .load(Ordering::Relaxed)
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while secs(&p) < 60 {
+            assert!(Instant::now() < deadline, "{} s in backlog", secs(&p));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        drop(held);
         p.stop().await;
     }
 

@@ -15,7 +15,11 @@
 //! parser bounds its own nesting), lists every key it leaves alone
 //! (unknown, read-only, secret, set by the environment) and every value
 //! it changes, then saves the changes as one batch, all or nothing. A
-//! file's values equal to the current ones aren't changes.
+//! file's values equal to the current ones aren't changes. A setting the
+//! app confirms before changing ([`super::Field::confirmed_in_app`]:
+//! privacy and security ones, and folders on disk) is never changed by an
+//! import: a new value for it is listed as skipped, `confirm_in_app`, to
+//! change in the app.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -236,6 +240,10 @@ pub(super) fn import(
                 };
                 if &to == now {
                     unchanged += 1;
+                    continue;
+                }
+                if f.confirmed_in_app() {
+                    skipped.push(skip(full, "confirm_in_app", None));
                     continue;
                 }
                 changes.push(ImportChange {

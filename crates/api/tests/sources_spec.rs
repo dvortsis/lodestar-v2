@@ -86,6 +86,7 @@ impl StoreOps {
                 enforced: false,
                 max: 1,
             },
+            config: None,
             config_schema: if account {
                 schema(
                     json!({ "url": { "type": "string", "format": "uri", "title": "Address" } }),
@@ -137,7 +138,12 @@ impl StoreOps {
             health: SourceHealth {
                 harvested_24h: 0,
                 last_error: None,
+                last_failure: None,
+                last_parse: None,
+                last_poll: None,
                 last_run: None,
+                last_status: None,
+                pacing: Default::default(),
                 running: false,
                 stored_24h: 0,
                 unverified: 0,
@@ -571,13 +577,31 @@ async fn each_source_lists_its_credential_spec_and_settings_schema() {
         .map(|v| v.as_str().unwrap())
         .collect();
     assert!(required.contains(&"credential_spec") && required.contains(&"config_schema"));
+    // WEBFEAT-03 and SRC-06: always sent, null when there's nothing.
+    assert!(required.contains(&"config"));
+    let health = &doc["components"]["schemas"]["SourceHealth"];
+    let required: Vec<&str> = health["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    for field in [
+        "last_failure",
+        "last_parse",
+        "last_poll",
+        "last_status",
+        "pacing",
+    ] {
+        assert!(required.contains(&field), "{field}: {required:?}");
+    }
 }
 
 #[tokio::test]
 async fn no_credential_value_is_ever_returned() {
     let f = fixture();
     let cookie = session(&f).await;
-    let patch = json!({ "credentials": { "api_key": VALUE } }).to_string();
+    let patch = json!({ "credentials": { "api_key": VALUE }, "password": PASSWORD }).to_string();
     let (status, body) = send(
         &f,
         req(

@@ -351,7 +351,7 @@ Day folder: `<round>/<attempt>/day<1|2>`. A repeated day gets a new folder `day<
    3. Save no other settings.
    4. Write the claim time (UTC) in the run record.
 9. **During the day:** touch nothing. Write a host-activity note for any event, in each running arm's evidence folder (`python3 docs/soak/tools/linux/collect.py note --root <day dir>/<arm> --category <category>`). Don't read rates.
-10. **After the watch ends:** the tunnel watchers end within about 15 s of the coordinator stopping the stacks. Check `tmux ls` lists no `tunnel-<arm>` session; end any that's left with `tmux kill-session -t tunnel-<arm>`. This matters: a watcher still waiting in its restart loop would otherwise start again and attach to the gluetun the `after` leak test recreates. Then leak tests after, every arm, `--phase after`. Then rewrite the archive with them in it. The watch's archive already saved each arm's gluetun log for the day as `<arm>/gluetun.log`, with addresses and keys removed (X-cr-round1-spec-fixes). Each leak test recreates its arm's gluetun, so this rewrite keeps those saved logs and their hashes and never reads the new containers (X-cr-round1-day1-fixes); an arm whose log the watch couldn't save gets a note, not an empty log. Run:
+10. **After the watch ends:** start this step within minutes of the shutdown (owner-decisions §2.111). Be there for it: a key left unused for hours can go stale, and then the after-test fails without a leak. Anything that watches for the end on your behalf must tell you if it stops. The tunnel watchers end within about 15 s of the coordinator stopping the stacks. Check `tmux ls` lists no `tunnel-<arm>` session; end any that's left with `tmux kill-session -t tunnel-<arm>`. This matters: a watcher still waiting in its restart loop would otherwise start again and attach to the gluetun the `after` leak test recreates. Then leak tests after, every arm, `--phase after`. Then rewrite the archive with them in it. The watch's archive already saved each arm's gluetun log for the day as `<arm>/gluetun.log`, with addresses and keys removed (X-cr-round1-spec-fixes). Each leak test recreates its arm's gluetun, so this rewrite keeps those saved logs and their hashes and never reads the new containers (X-cr-round1-day1-fixes); an arm whose log the watch couldn't save gets a note, not an empty log. Run:
 
     ```bash
     $C archive $D
@@ -371,6 +371,8 @@ Day folder: `<round>/<attempt>/day<1|2>`. A repeated day gets a new folder `day<
 | A parity operation, sync, rebuild or mover run | Write the note in each running arm's evidence folder, saying what ran and on which pool: `collect.py note --root <day dir>/<arm> --category array_operation --kind <mover, parity or other> --pool <name>`, with one `--pool` for **every** pool it touches (the mover moves files between a cache pool and the array: name both). A mover run or parity check spares a window only when none of the pools it touched holds that arm's `/data` (§8 item 6, D3); a sync or rebuild is `--kind other` and always counts. Tell the runner either way |
 
 ## 7. After each day, before the exit swap
+
+Run steps 1 to 3 for **every** day, a replaced or invalid one too: `manifest` refuses a round with a day that has no segment reports or no `host-samples.json` (runner records r57).
 
 1. **Each arm's segment report,** against the declaration. List the layout's arms for today (L3: `B A C`; L2: `B A`; L2b: `B C`; L2c: `A C`; S: the candidate):
 

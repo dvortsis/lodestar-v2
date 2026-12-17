@@ -119,6 +119,9 @@ pub enum SpawnError {
     Hook(&'static str),
     /// It couldn't be recorded for orphan cleanup; it was killed.
     Record(PidfileError),
+    /// What an earlier run started couldn't all be stopped in time
+    /// ([`super::contain::sweep`]); nothing was started.
+    Lingering,
 }
 
 impl SpawnError {
@@ -133,6 +136,7 @@ impl SpawnError {
             SpawnError::Start(_) => "start_failed",
             SpawnError::Hook(code) => code,
             SpawnError::Record(e) => e.code(),
+            SpawnError::Lingering => "stop_incomplete",
         }
     }
 }
@@ -292,6 +296,10 @@ fn kill_group(pid: u32) {
 pub struct Started {
     pub child: tokio::process::Child,
     pub pid: u32,
+    /// Its entry among the companions this process started
+    /// ([`super::contain`]); [`super::contain::Leader::reaped`] once its
+    /// wait has collected it.
+    pub leader: super::contain::Leader,
 }
 
 /// Starts the companion: checks, folders, spawn, the hook, the record.
@@ -334,8 +342,15 @@ pub fn spawn(spec: &SpawnSpec, hook: &dyn AfterSpawn) -> Result<Started, SpawnEr
     cmd.process_group(0);
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    // Registered under the lock a sweep takes, so no sweep lists it as a stray.
+    let spawning = super::contain::Spawning::begin();
     let mut child = cmd.spawn().map_err(|e| SpawnError::Start(e.kind()))?;
     let Some(pid) = child.id() else {
+        return Err(SpawnError::Start(io::ErrorKind::Other));
+    };
+    let Ok(leader) = spawning.register(pid) else {
+        kill_group(pid);
+        let _ = child.start_kill();
         return Err(SpawnError::Start(io::ErrorKind::Other));
     };
     if let Err(code) = hook.applied(&child) {
@@ -356,7 +371,7 @@ pub fn spawn(spec: &SpawnSpec, hook: &dyn AfterSpawn) -> Result<Started, SpawnEr
             return Err(SpawnError::Record(e));
         }
     }
-    Ok(Started { child, pid })
+    Ok(Started { child, pid, leader })
 }
 
 #[cfg(test)]

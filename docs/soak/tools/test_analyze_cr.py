@@ -776,14 +776,19 @@ class GateTests(unittest.TestCase):
                 "latency": {"measured": measured, "passes_p95_600": passes, "p95_seconds": 300, "coverage": 0.99}}
 
     def test_gate(self):
-        self.assertEqual(analyze_cr.gate(self.comb())["gate"], "pass")
-        self.assertEqual(analyze_cr.gate(self.comb(mean=99.9))["gate"], "fail")
-        self.assertEqual(analyze_cr.gate(self.comb(hours=[120] * 23 + [69.9]))["gate"], "fail")
-        out = analyze_cr.gate(self.comb(measured=False))
+        """Rule 4.3 on every sample, as round 1 ran it (`rule="total"`); the default's
+        backlog split is test_analyze_cr_regimes.GateTests."""
+        gate = lambda comb: analyze_cr.gate(comb, rule="total")
+        self.assertEqual(gate(self.comb())["gate"], "pass")
+        self.assertEqual(gate(self.comb(mean=99.9))["gate"], "fail")
+        self.assertEqual(gate(self.comb(hours=[120] * 23 + [69.9]))["gate"], "fail")
+        out = gate(self.comb(measured=False))
         self.assertEqual((out["gate"], out["p95"]), ("fail", "not_measured"))
-        self.assertEqual(analyze_cr.gate(self.comb(passes=False))["gate"], "fail")
-        self.assertEqual(analyze_cr.gate(self.comb(verdict="invalid"))["gate"], "not_judged")
-        self.assertEqual(analyze_cr.gate(self.comb(rehearsal=True))["gate"], "not_judged")
+        self.assertEqual(gate(self.comb(passes=False))["gate"], "fail")
+        self.assertEqual(gate(self.comb(verdict="invalid"))["gate"], "not_judged")
+        self.assertEqual(gate(self.comb(rehearsal=True))["gate"], "not_judged")
+        # By default a report without §2.115's split isn't judged, never clear.
+        self.assertEqual(analyze_cr.gate(self.comb())["gate"], "not_judged")
 
 
 class CheckpointTests(unittest.TestCase):

@@ -33,6 +33,7 @@
 //! step is bounded, so the whole is bounded.
 
 pub mod bind;
+pub mod contain;
 pub mod egress;
 pub mod kinds;
 pub mod limits;
@@ -344,10 +345,20 @@ impl Supervisor {
     ) -> Result<Supervisor, SuperviseError> {
         let dir = data_dir.clone();
         // Blocking: on Windows each identity check runs PowerShell.
-        let orphans = tokio::task::spawn_blocking(move || pidfile::kill_orphans(&dir))
-            .await
-            .unwrap_or(Err(pidfile::PidfileError::Io(std::io::ErrorKind::Other)))
-            .map_err(SuperviseError::Records)?;
+        let orphans = tokio::task::spawn_blocking(move || {
+            if contain::is_on() && !contain::start() {
+                // Every sweep reports strays left, so nothing starts.
+                lodestar_log::log_event!(crate::log_events::STOP_INCOMPLETE, companion = "all");
+            }
+            let done = pidfile::kill_orphans(&dir);
+            // What an earlier run in this same process left (a re-exec
+            // keeps the process and its children).
+            contain::sweep(contain::SWEEP_WAIT);
+            done
+        })
+        .await
+        .unwrap_or(Err(pidfile::PidfileError::Io(std::io::ErrorKind::Other)))
+        .map_err(SuperviseError::Records)?;
         Ok(Supervisor {
             data_dir,
             hook,
@@ -522,6 +533,9 @@ async fn supervise(
     // Needs attention survives a hold: a route that comes back doesn't
     // clear it, only your restart does.
     let mut parked: Option<Attention> = None;
+    // A run whose leader wasn't reaped within the kill wait: nothing
+    // starts until it's gone.
+    let mut lingering: Option<contain::Leader> = None;
     loop {
         if held {
             set(State::Held);
@@ -579,11 +593,30 @@ async fn supervise(
         // A port another program holds already: it isn't started, and the
         // try counts as a crash, so it backs off and, if the port stays
         // taken, waits for you (X-cmp09-fix).
+        // Everything an earlier run started is gone once this sweep ends,
+        // or nothing starts: the try counts as a crash.
+        if let Some(l) = lingering.take() {
+            if l.gone() {
+                l.reaped();
+            } else {
+                l.kill();
+                lingering = Some(l);
+            }
+        }
+        let cleared = lingering.is_none()
+            && tokio::task::spawn_blocking(|| contain::sweep(contain::SWEEP_WAIT))
+                .await
+                .is_ok_and(|s| s.complete());
+        if !cleared {
+            stop_incomplete(&c.spawn.id);
+        }
         let port_busy = match loopback_port(&c) {
-            Some(p) => still_taken(p).await,
-            None => false,
+            Some(p) if cleared => still_taken(p).await,
+            _ => false,
         };
-        let spawned = if port_busy {
+        let spawned = if !cleared {
+            Err(SpawnError::Lingering)
+        } else if port_busy {
             Err(SpawnError::Start(std::io::ErrorKind::AddrInUse))
         } else {
             let (spec, h) = (c.spawn.clone(), hook.clone());
@@ -592,7 +625,12 @@ async fn supervise(
                 .unwrap_or(Err(SpawnError::Start(std::io::ErrorKind::Other)))
         };
         let ended = match spawned {
-            Ok(started) => run(&c, started, &t, &status, &logs, &redactor, &mut control).await,
+            Ok(started) => {
+                let (ended, left) =
+                    run(&c, started, &t, &status, &logs, &redactor, &mut control).await;
+                lingering = left;
+                ended
+            }
             Err(
                 e @ (SpawnError::Privileged
                 | SpawnError::PrivilegeUnknown
@@ -724,8 +762,12 @@ async fn run(
     ring: &LogRing,
     redactor: &Arc<logs::Redactor>,
     control: &mut mpsc::UnboundedReceiver<Control>,
-) -> Ended {
-    let process::Started { mut child, pid } = started;
+) -> (Ended, Option<contain::Leader>) {
+    let process::Started {
+        mut child,
+        pid,
+        leader,
+    } = started;
     // Whatever the companion started is killed once it has gone (below),
     // or when this future is dropped: `group` is declared after `child`,
     // so it drops first, while the leader is still unreaped and holds the
@@ -753,6 +795,10 @@ async fn run(
     let began = Instant::now();
     let mut tick = tokio::time::interval_at(began + t.health_every, t.health_every);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Strays that have exited are collected on the same beat, so none
+    // lingers as a zombie between sweeps.
+    let mut collect = tokio::time::interval_at(began + t.health_every, t.health_every);
+    collect.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut failures = 0u32;
     let mut check: Option<Check<'_>> = None;
     let (ended, exit) = loop {
@@ -760,6 +806,9 @@ async fn run(
             r = child.wait() => {
                 down();
                 break (Ended::Crashed { ran: began.elapsed() }, r.ok().map(exit_code));
+            }
+            _ = collect.tick(), if contain::is_on() => {
+                drop(tokio::task::spawn_blocking(contain::reap_exited));
             }
             _ = tick.tick(), if c.probe.is_some() && check.is_none() => {
                 check = c.probe.as_ref().map(|p| -> Check<'_> {
@@ -810,14 +859,33 @@ async fn run(
     status.send_modify(|s| s.last_exit = exit);
     // Reaped: its pid isn't ours any more. One that didn't die within the
     // kill wait keeps its record, so the init's hook and the next start
-    // still find it.
-    if exit.is_some() {
+    // find it too, and stays registered, so no sweep reaps it.
+    let lingering = if exit.is_some() {
+        leader.reaped();
         pidfile::remove(&c.spawn.data_dir, &c.spawn.id);
+        None
+    } else {
+        Some(leader)
+    };
+    // Everything else it started is swept here, once the leader is
+    // reaped. One left over fails the next start until a sweep clears it.
+    let swept = tokio::task::spawn_blocking(|| contain::sweep(contain::SWEEP_WAIT)).await;
+    if !swept.is_ok_and(|s| s.complete()) {
+        stop_incomplete(&c.spawn.id);
     }
     for r in &mut readers.0 {
         let _ = tokio::time::timeout(READER_WAIT, r).await;
     }
-    ended
+    (ended, lingering)
+}
+
+/// Logs that `id` didn't stop cleanly: its catalogue id only.
+fn stop_incomplete(id: &CompanionId) {
+    let label = crate::catalogue::builtin()
+        .ok()
+        .and_then(|c| c.get(id.as_str()))
+        .map_or("unknown", |e| e.id.as_str());
+    lodestar_log::log_event!(crate::log_events::STOP_INCOMPLETE, companion = label);
 }
 
 /// The output readers, aborted when dropped, so none outlives its run
@@ -852,7 +920,12 @@ impl Group {
 
 impl Drop for Group {
     fn drop(&mut self) {
-        self.kill();
+        // Dropped mid-run (a cancelled task): one quick pass, unless a
+        // sweep is running already; the next start's sweep finishes it.
+        if self.0.is_some() {
+            self.kill();
+            let _ = contain::sweep_if_idle();
+        }
     }
 }
 

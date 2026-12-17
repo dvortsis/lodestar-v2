@@ -2,6 +2,10 @@
 
 Terms used in this guide, A to Z. Each chapter links a term here the first time it uses it.
 
+## Allowed host names
+
+The names, beyond IP addresses and local names, that Lodestar answers to (`LODESTAR_HTTP_ALLOWED_HOSTS`). Any other name gets 421. See [section 3.1](03-keep-lodestar-safe.md#open-lodestar-by-a-name-newer-than-v051).
+
 ## Bind to an interface
 
 To tie a program's network traffic to one network interface. A program bound to your VPN's interface can't send its traffic out any other way.

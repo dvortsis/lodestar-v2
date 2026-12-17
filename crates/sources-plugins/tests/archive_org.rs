@@ -857,3 +857,72 @@ async fn a_floor_inside_the_lookback_window_is_where_the_poll_starts() {
     let floor = cursor - LOOKBACK + 1000;
     start_with_floor("floor_inside", floor, floor).await;
 }
+
+/// SRC-04: a poll saved a minute before a restart is waited out: the
+/// first request comes no earlier than the rest of the interval.
+#[tokio::test(start_paused = true)]
+async fn a_restart_does_not_poll_early() {
+    use lodestar_sources::PluginState as _;
+    let p = Arc::new(ArchiveOrg::new());
+    let replayer = Arc::new(Replayer::load(&fixture("archive_empty")).unwrap());
+    let mut ctx = FakeCtx::with_fetch(&*p, SourceId::new(6).unwrap(), replayer.clone());
+    let ago = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        - 60;
+    ctx.state
+        .set(
+            &lodestar_sources::http::poll_key("search"),
+            ago.to_string().into_bytes(),
+        )
+        .await
+        .unwrap();
+    let start = tokio::time::Instant::now();
+    let running = ctx.start(p.clone());
+    wait_for("the first request", || !replayer.requests().is_empty()).await;
+    let waited = replayer.requests()[0].0 - start;
+    // The wall clock may tick a second or two meanwhile.
+    assert!(waited >= POLL - Duration::from_secs(62), "{waited:?}");
+    running.stop_within().await.unwrap();
+}
+
+/// SRC-06: a 5xx shows in the source's health as a failed poll and a
+/// back-off.
+#[tokio::test(start_paused = true)]
+async fn a_5xx_shows_in_health() {
+    use lodestar_sources::health::{Failure, Pacing};
+    /// Every request answers 503, so the failure can't be overtaken by a
+    /// later page.
+    struct Down;
+    impl lodestar_sources::Fetch for Down {
+        fn fetch<'a>(
+            &'a self,
+            _: &'a lodestar_sources::Request,
+        ) -> lodestar_sources::BoxFuture<
+            'a,
+            Result<lodestar_sources::Response, lodestar_sources::HttpError>,
+        > {
+            Box::pin(async {
+                Ok(lodestar_sources::Response {
+                    status: 503,
+                    headers: vec![],
+                    body: vec![],
+                })
+            })
+        }
+    }
+    let p = Arc::new(ArchiveOrg::new());
+    let mut ctx = FakeCtx::with_fetch(&*p, SourceId::new(6).unwrap(), Arc::new(Down));
+    let probe = ctx.probe();
+    let running = ctx.start(p.clone());
+    wait_for("the failure to be reported", || {
+        probe.health().last_failure.is_some()
+    })
+    .await;
+    let h = probe.health();
+    assert_eq!(h.last_failure, Some(Failure::HttpStatus));
+    assert_eq!(h.last_status.map(|c| c.as_str()), Some("5xx"));
+    assert!(matches!(h.pacing, Pacing::BackingOff { .. }), "{h:?}");
+    running.stop_within().await.unwrap();
+}

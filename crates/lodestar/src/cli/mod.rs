@@ -46,7 +46,7 @@ use util::Failure;
 const AFTER_HELP: &str = "\
 Environment: LODESTAR_DATA_DIR, LODESTAR_HTTP_BIND, LODESTAR_DHT_PORT,
 LODESTAR_DHT_ENABLED, LODESTAR_INTENSITY, LODESTAR_SCRAPE_ENABLED, LODESTAR_LOG,
-LODESTAR_SECURE_COOKIES
+LODESTAR_SECURE_COOKIES, LODESTAR_HTTP_ALLOWED_HOSTS
 
 Exit status: 0 done, 1 failed, 2 bad arguments, 3 refused for safety
 (nothing was changed).";
@@ -1466,8 +1466,23 @@ mod tests {
             Some(Command::Companion(CompanionArgs {
                 command: CompanionCommand::Install {
                     id: "qbittorrent".into(),
+                    sha256: Some(hex.clone()),
+                    downloads: None,
+                    accept_unsandboxed: false,
+                }
+            }))
+        );
+        assert_eq!(
+            cmd(&format!(
+                "companion install qbittorrent --sha256 {hex} --accept-unsandboxed"
+            ))
+            .1,
+            Some(Command::Companion(CompanionArgs {
+                command: CompanionCommand::Install {
+                    id: "qbittorrent".into(),
                     sha256: Some(hex),
                     downloads: None,
+                    accept_unsandboxed: true,
                 }
             }))
         );

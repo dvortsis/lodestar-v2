@@ -489,7 +489,10 @@ fn attribution(id: &str) -> Option<SourceAttribution> {
 }
 
 fn source(v: SourceView, companion: CompanionState) -> Source {
+    use lodestar_api::dto::ops::{PacingState, SourcePacing, SourceParse};
+    use lodestar_sources::health::Pacing;
     let m = &v.status.manifest;
+    let h = &v.status.plugin_health;
     let state = match v.state {
         lodestar_store::SourceState::Enabled => SourceState::Enabled,
         lodestar_store::SourceState::Paused => SourceState::Paused,
@@ -504,6 +507,15 @@ fn source(v: SourceView, companion: CompanionState) -> Source {
             enforced: false,
             max: policy.max_agents.max(1),
         },
+        config: v
+            .status
+            .config_editable
+            .then(|| {
+                let names: Vec<&str> = policy.credentials.iter().map(|c| c.name).collect();
+                let schema = config_schema(policy.config_schema, policy.credentials);
+                lodestar_api::dto::ops::public_config(v.config.as_deref(), &schema, &names)
+            })
+            .flatten(),
         config_schema: config_schema(policy.config_schema, policy.credentials),
         consent: consent(m.consent),
         consent_required: consent_rules::needs_ack(m.consent),
@@ -525,7 +537,29 @@ fn source(v: SourceView, companion: CompanionState) -> Source {
         health: SourceHealth {
             harvested_24h: v.harvested_24h,
             last_error: v.status.last_error.clone(),
+            last_failure: h.last_failure.map(|f| f.as_str().to_owned()),
+            last_parse: h.last_parse.map(|p| SourceParse {
+                at: p.at,
+                kept: i64::from(p.kept),
+                skipped: i64::from(p.skipped),
+                stop: p.stop.map(str::to_owned),
+            }),
+            last_poll: h.last_poll,
             last_run: v.last_run,
+            last_status: h.last_status.map(|c| c.as_str().to_owned()),
+            pacing: match h.pacing {
+                Pacing::Ready => SourcePacing::default(),
+                Pacing::BackingOff { until, all } => SourcePacing {
+                    all,
+                    state: PacingState::BackingOff,
+                    until: Some(until),
+                },
+                Pacing::Blocked { until, all } => SourcePacing {
+                    all,
+                    state: PacingState::Blocked,
+                    until: Some(until),
+                },
+            },
             running: v.status.running,
             stored_24h: v.stored_24h,
             unverified: i64::try_from(v.unverified).unwrap_or(i64::MAX),
@@ -719,6 +753,17 @@ impl OpsApi for Ops {
                 .map_err(internal)?;
             Ok(views.into_iter().map(|v| self.source(v)).collect())
         })
+    }
+
+    /// From the running sources' manifests, in memory: no store read.
+    fn source_consent(&self, id: u8) -> BoxFuture<'_, Result<Option<ConsentClass>, OpsError>> {
+        let class = self
+            .monitor
+            .sources()
+            .into_iter()
+            .find(|s| s.id.get() == id)
+            .map(|s| consent(s.manifest.consent));
+        Box::pin(async move { Ok(class) })
     }
 
     fn patch_source(

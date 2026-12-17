@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use lodestar_api::companions::CompanionsError;
 use lodestar_api::companions_guided::{CompanionsGuidedApi, GuidedError};
-use lodestar_api::dto::companions_guided::CompanionTarget;
+use lodestar_api::dto::companions_guided::{CompanionListener, CompanionTarget};
 use lodestar_companions::adapter::{
     AdapterError, BoxFuture, GuardedHttp, ProbeRequest, ProbeResponse, Target,
 };
@@ -24,6 +24,7 @@ use lodestar_companions::configure::{
 use lodestar_companions::credentials::{CredentialKey, Field};
 use lodestar_companions::detect::{CompanionHttp, Runtime};
 use lodestar_companions::guided::{self, StoredTarget};
+use lodestar_companions::loopback::{Account, Approved, Holder, Listener, Listening};
 use lodestar_companions::manager::Rows as _;
 use lodestar_companions::{CompanionId, Version};
 use lodestar_store::Store;
@@ -277,6 +278,12 @@ struct Fixture {
 }
 
 fn fixture_with(http: Arc<dyn GuardedHttp>) -> Fixture {
+    fixture_sharing(http, Arc::new(Approved::new()))
+}
+
+/// [`fixture_with`], the guided steps recording approvals in `approved`,
+/// which `http` reads, as serve shares them.
+fn fixture_sharing(http: Arc<dyn GuardedHttp>, approved: Arc<Approved>) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(Mutex::new(
         Store::open(dir.path().join("db"), Default::default()).unwrap(),
@@ -291,6 +298,7 @@ fn fixture_with(http: Arc<dyn GuardedHttp>) -> Fixture {
         http,
         sink.clone(),
         tx,
+        approved,
     ));
     Fixture {
         guided,
@@ -311,17 +319,65 @@ fn fixture_parked(park: Arc<(tokio::sync::Notify, tokio::sync::Notify)>) -> Fixt
         parked.clone(),
         f.store.clone(),
         Runtime::Native,
-        Arc::new(CompanionHttp::new().unwrap()),
+        Arc::new(http()),
         f.sink.clone(),
         tx,
+        Arc::new(Approved::new()),
     ));
     f.service = parked;
     f.added = added;
     f
 }
 
+/// Who listens on a port, as the system tells it where it can (Linux,
+/// Windows). Elsewhere (macOS, where no companion runs natively), every
+/// listener taken as this process's own, so the tests' servers, which run
+/// in this process, are reached there too.
+fn listening_or_own(port: u16) -> Option<Listening> {
+    #[cfg(any(target_os = "linux", windows))]
+    {
+        lodestar_companions::loopback::listening(port)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let _ = port;
+        let own = Account::Uid(u32::MAX - 1);
+        let holders = ["0.0.0.0", "::"]
+            .iter()
+            .map(|b| Holder {
+                bound: b.parse().unwrap(),
+                account: Some(own.clone()),
+                program: None,
+            })
+            .collect();
+        Some(Listening {
+            own,
+            holders,
+            console: None,
+        })
+    }
+}
+
+/// The companions' client, as serve builds it, taking a listener in this
+/// process for its own where the system can't tell.
+fn http() -> CompanionHttp {
+    own_peers(
+        CompanionHttp::new()
+            .unwrap()
+            .with_listening(listening_or_own),
+    )
+}
+
+/// `http` reading a connection's server side as the system tells it where
+/// it can (Linux, Windows), and elsewhere taking it as this process's own.
+fn own_peers(http: CompanionHttp) -> CompanionHttp {
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let http = http.with_peer(Arc::new(crate::companions::own_peer));
+    http
+}
+
 fn fixture() -> Fixture {
-    fixture_with(Arc::new(CompanionHttp::new().unwrap()))
+    fixture_with(Arc::new(http()))
 }
 
 impl Fixture {
@@ -465,7 +521,7 @@ async fn only_qbittorrent_is_handed_over_in_this_version() {
             "handover_later"
         );
         assert_eq!(
-            refused(g.plan(id.into()).await.unwrap_err()),
+            refused(g.plan(id.into(), None).await.unwrap_err()),
             "handover_later"
         );
         assert_eq!(
@@ -475,7 +531,7 @@ async fn only_qbittorrent_is_handed_over_in_this_version() {
     }
     for id in ["nope", "Q", "../x"] {
         assert_eq!(
-            refused(f.guided.plan(id.into()).await.unwrap_err()),
+            refused(f.guided.plan(id.into(), None).await.unwrap_err()),
             "unknown_companion"
         );
     }
@@ -508,7 +564,7 @@ async fn an_installed_companion_is_refused() {
         refused(g.paste(id(), TEMPORARY.into()).await.unwrap_err()),
         "installed"
     );
-    assert_eq!(refused(g.plan(id()).await.unwrap_err()), "installed");
+    assert_eq!(refused(g.plan(id(), None).await.unwrap_err()), "installed");
     assert_eq!(
         refused(g.confirm(id(), vec![]).await.unwrap_err()),
         "installed"
@@ -534,7 +590,7 @@ async fn the_guided_flow_hands_qbittorrent_over() {
         refused(g.paste(id(), TEMPORARY.into()).await.unwrap_err()),
         "no_target"
     );
-    assert_eq!(refused(g.plan(id()).await.unwrap_err()), "no_target");
+    assert_eq!(refused(g.plan(id(), None).await.unwrap_err()), "no_target");
 
     let found = g.set_target(id(), url(addr)).await.unwrap();
     assert_eq!(found.target, url(addr));
@@ -547,21 +603,21 @@ async fn the_guided_flow_hands_qbittorrent_over() {
     assert_eq!(f.row(&guided::origin_key(&qbt())), None);
 
     assert_eq!(
-        refused(g.plan(id()).await.unwrap_err()),
+        refused(g.plan(id(), None).await.unwrap_err()),
         "no_temporary_password"
     );
     g.paste(id(), TEMPORARY.into()).await.unwrap();
     assert_eq!(f.provenance().as_deref(), Some("pasted"));
     assert_eq!(f.credential().as_deref(), Some(TEMPORARY));
 
-    let plan = g.plan(id()).await.unwrap();
+    let plan = g.plan(id(), None).await.unwrap();
     assert_eq!(plan, ["webui.password"]);
     assert_eq!(
         q.lock().unwrap().password,
         TEMPORARY,
         "a plan changes nothing"
     );
-    match g.plan(id()).await.unwrap_err() {
+    match g.plan(id(), None).await.unwrap_err() {
         GuidedError::RateLimited { retry_after } => {
             assert!((1..=PLAN_EVERY.as_secs()).contains(&retry_after));
         }
@@ -616,7 +672,7 @@ async fn the_guided_flow_hands_qbittorrent_over() {
     for e in [
         g.set_target(id(), url(addr)).await.unwrap_err(),
         g.paste(id(), TEMPORARY.into()).await.unwrap_err(),
-        g.plan(id()).await.unwrap_err(),
+        g.plan(id(), None).await.unwrap_err(),
         g.confirm(id(), vec![]).await.unwrap_err(),
     ] {
         assert_eq!(refused(e), "already_added");
@@ -657,7 +713,7 @@ async fn confirming_your_bound_qbittorrent_leaves_its_binding() {
     let id = || "qbittorrent".to_owned();
     g.set_target(id(), url(addr)).await.unwrap();
     g.paste(id(), TEMPORARY.into()).await.unwrap();
-    let plan = g.plan(id()).await.unwrap();
+    let plan = g.plan(id(), None).await.unwrap();
     assert_eq!(plan, ["webui.password"]);
     g.confirm(id(), plan).await.unwrap();
     let writes = q.lock().unwrap().writes.clone();
@@ -690,7 +746,7 @@ async fn a_mismatch_or_failed_replan_keeps_the_temporary_password() {
         ),
         "confirmation_mismatch"
     );
-    let plan = g.plan(id()).await.unwrap();
+    let plan = g.plan(id(), None).await.unwrap();
     let logins = q.lock().unwrap().logins;
     for wrong in [
         vec![],
@@ -718,7 +774,7 @@ async fn a_mismatch_or_failed_replan_keeps_the_temporary_password() {
     // A re-plan that can't sign in: nothing applied, the temporary password
     // restored.
     f.a_minute_passes();
-    let plan = g.plan(id()).await.unwrap();
+    let plan = g.plan(id(), None).await.unwrap();
     q.lock().unwrap().banned = true;
     let e = g.confirm(id(), plan).await.unwrap_err();
     assert_eq!(refused(e), "companion_unauthorized");
@@ -872,7 +928,7 @@ async fn guided_changes_run_one_at_a_time() {
     for e in [
         g.set_target(id(), t).await.unwrap_err(),
         g.paste(id(), TEMPORARY.into()).await.unwrap_err(),
-        g.plan(id()).await.unwrap_err(),
+        g.plan(id(), None).await.unwrap_err(),
         g.confirm(id(), vec!["webui.password".into()])
             .await
             .unwrap_err(),
@@ -894,8 +950,13 @@ async fn a_native_install_and_the_guided_steps_exclude_each_other() {
     let f = fixture();
     let g = &f.guided;
     let install = || {
-        f.service
-            .install("qbittorrent".into(), "5.1.2".into(), "ab".repeat(32), None)
+        f.service.install(
+            "qbittorrent".into(),
+            "5.1.2".into(),
+            "ab".repeat(32),
+            None,
+            true,
+        )
     };
     let guided_step = g.changing.clone().try_lock_owned().unwrap();
     assert_eq!(install().await, Err(CompanionsError::Refused("busy")));
@@ -904,7 +965,7 @@ async fn a_native_install_and_the_guided_steps_exclude_each_other() {
     // self-review I1).
     let other = |id: &str| {
         f.service
-            .install(id.into(), "1.0.0".into(), "ab".repeat(32), None)
+            .install(id.into(), "1.0.0".into(), "ab".repeat(32), None, true)
     };
     assert_eq!(
         other("prowlarr").await,
@@ -926,7 +987,7 @@ async fn a_native_install_and_the_guided_steps_exclude_each_other() {
     for e in [
         g.set_target(id(), t).await.unwrap_err(),
         g.paste(id(), TEMPORARY.into()).await.unwrap_err(),
-        g.plan(id()).await.unwrap_err(),
+        g.plan(id(), None).await.unwrap_err(),
         g.confirm(id(), vec!["webui.password".into()])
             .await
             .unwrap_err(),
@@ -961,6 +1022,7 @@ async fn a_dropped_install_request_keeps_the_guided_steps_out() {
                 "5.1.2".into(),
                 "ab".repeat(32),
                 Some(folder),
+                true,
             )
             .await
     });
@@ -1001,7 +1063,7 @@ async fn a_guided_confirmation_clears_a_pending_release() {
     std::fs::write(&marker, b"").unwrap();
     g.set_target(id(), url(addr)).await.unwrap();
     g.paste(id(), TEMPORARY.into()).await.unwrap();
-    let plan = g.plan(id()).await.unwrap();
+    let plan = g.plan(id(), None).await.unwrap();
     g.confirm(id(), plan).await.unwrap();
     assert!(!marker.exists(), "the marker would release your entry");
 }
@@ -1018,7 +1080,7 @@ async fn a_dropped_confirmation_keeps_the_lock_until_its_save_lands() {
     let id = || "qbittorrent".to_owned();
     g.set_target(id(), url(addr)).await.unwrap();
     g.paste(id(), TEMPORARY.into()).await.unwrap();
-    let plan = g.plan(id()).await.unwrap();
+    let plan = g.plan(id(), None).await.unwrap();
     let park = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
     *f.sink.2.lock().unwrap() = Some(park.clone());
     let request = tokio::spawn(async move { g.confirm(id(), plan).await });
@@ -1028,8 +1090,13 @@ async fn a_dropped_confirmation_keeps_the_lock_until_its_save_lands() {
     request.abort();
     assert!(request.await.unwrap_err().is_cancelled());
     let install = || {
-        f.service
-            .install("qbittorrent".into(), "5.1.2".into(), "ab".repeat(32), None)
+        f.service.install(
+            "qbittorrent".into(),
+            "5.1.2".into(),
+            "ab".repeat(32),
+            None,
+            true,
+        )
     };
     assert_eq!(install().await, Err(CompanionsError::Refused("busy")));
     park.1.notify_one();
@@ -1071,7 +1138,7 @@ async fn a_failed_hand_over_is_retried_with_the_generated_password() {
     g.paste(id(), TEMPORARY.into()).await.unwrap();
 
     // The hand-over fails after qBittorrent took the new password.
-    let plan = g.plan(id()).await.unwrap();
+    let plan = g.plan(id(), None).await.unwrap();
     f.sink.1.store(true, Ordering::SeqCst);
     assert!(g.confirm(id(), plan).await.is_err());
     let generated = f.credential().unwrap();
@@ -1117,7 +1184,10 @@ async fn a_failed_hand_over_is_retried_with_the_generated_password() {
         .set_settings_text(&[(&key, &moved)])
         .unwrap();
     f.a_minute_passes();
-    assert_eq!(refused(g.plan(id()).await.unwrap_err()), "target_changed");
+    assert_eq!(
+        refused(g.plan(id(), None).await.unwrap_err()),
+        "target_changed"
+    );
     *f.guided.planned.lock().unwrap() = Some(vec![]);
     assert_eq!(
         refused(g.confirm(id(), vec![]).await.unwrap_err()),
@@ -1138,7 +1208,7 @@ async fn a_failed_hand_over_is_retried_with_the_generated_password() {
     f.sink.1.store(false, Ordering::SeqCst);
     f.a_minute_passes();
     let failed = q.lock().unwrap().failed;
-    let plan = g.plan(id()).await.unwrap();
+    let plan = g.plan(id(), None).await.unwrap();
     g.confirm(id(), plan).await.unwrap();
     assert_eq!(q.lock().unwrap().failed, failed, "no refused sign-in");
     assert_eq!(q.lock().unwrap().password, generated);
@@ -1169,7 +1239,7 @@ async fn a_refused_apply_can_be_forgotten_and_added_again() {
     g.set_target(id(), url(addr)).await.unwrap();
     g.paste(id(), TEMPORARY.into()).await.unwrap();
     q.lock().unwrap().refuse_writes = true;
-    let plan = g.plan(id()).await.unwrap();
+    let plan = g.plan(id(), None).await.unwrap();
     assert!(g.confirm(id(), plan).await.is_err());
     assert_eq!(
         q.lock().unwrap().password,
@@ -1183,7 +1253,7 @@ async fn a_refused_apply_can_be_forgotten_and_added_again() {
     );
     f.a_minute_passes();
     assert_eq!(
-        refused(g.plan(id()).await.unwrap_err()),
+        refused(g.plan(id(), None).await.unwrap_err()),
         "companion_unauthorized"
     );
 
@@ -1194,7 +1264,7 @@ async fn a_refused_apply_can_be_forgotten_and_added_again() {
     g.set_target(id(), url(addr)).await.unwrap();
     g.paste(id(), TEMPORARY.into()).await.unwrap();
     f.a_minute_passes();
-    let plan = g.plan(id()).await.unwrap();
+    let plan = g.plan(id(), None).await.unwrap();
     g.confirm(id(), plan).await.unwrap();
     assert_eq!(q.lock().unwrap().password, f.credential().unwrap());
 }
@@ -1213,7 +1283,7 @@ async fn wrong_passwords_stop_before_qbittorrents_ban() {
         g.paste(id(), "not the password".into()).await.unwrap();
         f.a_minute_passes();
         assert_eq!(
-            refused(g.plan(id()).await.unwrap_err()),
+            refused(g.plan(id(), None).await.unwrap_err()),
             "companion_unauthorized"
         );
         assert_eq!(
@@ -1225,14 +1295,17 @@ async fn wrong_passwords_stop_before_qbittorrents_ban() {
     g.paste(id(), TEMPORARY.into()).await.unwrap();
     f.a_minute_passes();
     let logins = q.lock().unwrap().logins;
-    assert_eq!(refused(g.plan(id()).await.unwrap_err()), "sign_in_refused");
+    assert_eq!(
+        refused(g.plan(id(), None).await.unwrap_err()),
+        "sign_in_refused"
+    );
     assert_eq!(q.lock().unwrap().logins, logins, "qBittorrent wasn't asked");
 
     g.forget(id()).await.unwrap();
     g.set_target(id(), url(addr)).await.unwrap();
     g.paste(id(), TEMPORARY.into()).await.unwrap();
     f.a_minute_passes();
-    assert_eq!(g.plan(id()).await.unwrap(), ["webui.password"]);
+    assert_eq!(g.plan(id(), None).await.unwrap(), ["webui.password"]);
 }
 
 /// While Lodestar installs qBittorrent itself, no guided step races it
@@ -1260,7 +1333,7 @@ async fn a_guided_step_waits_for_an_install_under_way() {
     for e in [
         g.set_target(id(), t).await.unwrap_err(),
         g.paste(id(), TEMPORARY.into()).await.unwrap_err(),
-        g.plan(id()).await.unwrap_err(),
+        g.plan(id(), None).await.unwrap_err(),
         g.confirm(id(), vec![]).await.unwrap_err(),
         g.forget(id()).await.unwrap_err(),
     ] {
@@ -1296,7 +1369,7 @@ async fn a_replan_that_differs_from_the_confirmation_is_refused() {
     assert_eq!(q.lock().unwrap().password, TEMPORARY);
 
     // A retry: its re-plan is empty.
-    let plan = g.plan(id()).await.unwrap();
+    let plan = g.plan(id(), None).await.unwrap();
     f.sink.1.store(true, Ordering::SeqCst);
     assert!(g.confirm(id(), plan).await.is_err());
     f.sink.1.store(false, Ordering::SeqCst);
@@ -1308,4 +1381,277 @@ async fn a_replan_that_differs_from_the_confirmation_is_refused() {
     );
     assert_eq!(f.row(&guided::origin_key(&qbt())), None);
     assert!(f.sink.0.lock().unwrap().is_empty());
+}
+
+// ─── Who listens on the companion's port ───────────────────────────────
+
+/// Lodestar's own account, as the listener tests tell it.
+const OWN: u32 = 1000;
+
+/// A fixture whose client is told every listener runs under the uid in
+/// `uid` (`None`: can't be read), with approvals shared as serve does.
+fn fixture_told(uid: Arc<Mutex<Option<u32>>>) -> Fixture {
+    fixture_listening(move || Holder {
+        bound: "0.0.0.0".parse().unwrap(),
+        account: uid.lock().unwrap().map(Account::Uid),
+        program: None,
+    })
+}
+
+/// A fixture whose client is told one listener, as `holder` gives it.
+fn fixture_listening(holder: impl Fn() -> Holder + Send + Sync + 'static) -> Fixture {
+    let approved = Arc::new(Approved::new());
+    let http = CompanionHttp::new()
+        .unwrap()
+        .with_approved(approved.clone())
+        .with_listening(move |_| {
+            Some(Listening {
+                own: Account::Uid(OWN),
+                holders: vec![holder()],
+                console: Some(1),
+            })
+        });
+    fixture_sharing(Arc::new(own_peers(http)), approved)
+}
+
+/// A program path counts only where qBittorrent is installed under Program
+/// Files on this machine. Where it isn't (here), the listener can't be
+/// told, and nothing is offered to approve.
+#[tokio::test]
+async fn a_program_not_installed_under_program_files_cant_be_approved() {
+    let (addr, q) = qbittorrent(TEMPORARY).await;
+    let path = r"C:\Program Files\qBittorrent\qbittorrent.exe";
+    let f = fixture_listening(move || Holder {
+        bound: "0.0.0.0".parse().unwrap(),
+        account: None,
+        program: Some(lodestar_companions::loopback::Program {
+            path: path.to_owned(),
+            pid: 40,
+            created: 7,
+            session: 1,
+        }),
+    });
+    let g = &f.guided;
+    let id = || "qbittorrent".to_owned();
+    g.set_target(id(), url(addr)).await.unwrap();
+    g.paste(id(), TEMPORARY.into()).await.unwrap();
+    let unverified = GuidedError::Listener {
+        code: "listener_unverified",
+        listener: None,
+    };
+    assert_eq!(g.plan(id(), None).await.unwrap_err(), unverified);
+    assert_eq!(
+        g.plan(id(), Some(format!("40:7:1:{path}")))
+            .await
+            .unwrap_err(),
+        unverified
+    );
+    assert_eq!(q.lock().unwrap().logins, 0);
+    assert_eq!(f.row(&guided::listener_key(&qbt())), None);
+}
+
+fn other(id: &str) -> GuidedError {
+    GuidedError::Listener {
+        code: "listener_untrusted",
+        listener: Some(Box::new(CompanionListener {
+            port: 0,
+            kind: "account".into(),
+            id: id.into(),
+            name: None,
+            pid: None,
+            started: None,
+            session: None,
+        })),
+    }
+}
+
+/// The refusal with its port and name set aside, which depend on the test
+/// server's port and the host's accounts.
+fn listener_refusal(e: GuidedError) -> GuidedError {
+    match e {
+        GuidedError::Listener {
+            code,
+            listener: Some(l),
+        } => GuidedError::Listener {
+            code,
+            listener: Some(Box::new(CompanionListener {
+                port: 0,
+                name: None,
+                ..*l
+            })),
+        },
+        other => other,
+    }
+}
+
+/// A listener under another account is named and nothing is sent to it;
+/// its id sent back approves it, for that port, stored, and the flow
+/// goes on. An echo that doesn't match approves nothing. A listener that
+/// changes account after its approval is refused at the confirmation,
+/// with nothing sent; forget takes the approval back.
+#[tokio::test]
+async fn a_listener_under_another_account_needs_its_approval() {
+    let (addr, q) = qbittorrent(TEMPORARY).await;
+    let uid = Arc::new(Mutex::new(Some(1001)));
+    let f = fixture_told(uid.clone());
+    let g = &f.guided;
+    let id = || "qbittorrent".to_owned();
+    // Detection's bare probes go to any listener.
+    g.set_target(id(), url(addr)).await.unwrap();
+    g.paste(id(), TEMPORARY.into()).await.unwrap();
+
+    let e = g.plan(id(), None).await.unwrap_err();
+    match &e {
+        GuidedError::Listener {
+            listener: Some(l), ..
+        } => assert_eq!(l.port, addr.port()),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(listener_refusal(e), other("1001"));
+    // Another id approves nothing.
+    assert_eq!(
+        listener_refusal(g.plan(id(), Some("1002".into())).await.unwrap_err()),
+        other("1001")
+    );
+    assert_eq!(q.lock().unwrap().logins, 0, "nothing reached it");
+    assert_eq!(f.row(&guided::listener_key(&qbt())), None);
+    assert_eq!(f.guided.approved.get(addr.port()), None);
+
+    // Its own id approves it, and the plan is made.
+    let plan = g.plan(id(), Some("1001".into())).await.unwrap();
+    assert_eq!(plan, ["webui.password"]);
+    assert_eq!(
+        f.row(&guided::listener_key(&qbt())).as_deref(),
+        Some(format!(r#"{{"port":{},"kind":"account","id":"1001"}}"#, addr.port()).as_str())
+    );
+    assert_eq!(
+        f.guided.approved.get(addr.port()),
+        Some(Listener::Account(Account::Uid(1001)))
+    );
+    let logins = q.lock().unwrap().logins;
+    assert!(logins > 0);
+
+    // The listener's account changes: the confirmation is refused, and
+    // nothing reaches it.
+    *uid.lock().unwrap() = Some(1002);
+    assert_eq!(
+        listener_refusal(g.confirm(id(), plan.clone()).await.unwrap_err()),
+        other("1002")
+    );
+    assert_eq!(q.lock().unwrap().logins, logins);
+    assert_eq!(q.lock().unwrap().password, TEMPORARY);
+
+    g.forget(id()).await.unwrap();
+    assert_eq!(f.row(&guided::listener_key(&qbt())), None);
+    assert_eq!(f.guided.approved.get(addr.port()), None);
+}
+
+/// Lodestar's own account needs no approval, and nothing is stored.
+#[tokio::test]
+async fn a_listener_under_lodestars_account_needs_no_approval() {
+    let (addr, _q) = qbittorrent(TEMPORARY).await;
+    let f = fixture_told(Arc::new(Mutex::new(Some(OWN))));
+    let g = &f.guided;
+    let id = || "qbittorrent".to_owned();
+    g.set_target(id(), url(addr)).await.unwrap();
+    g.paste(id(), TEMPORARY.into()).await.unwrap();
+    let plan = g.plan(id(), None).await.unwrap();
+    g.confirm(id(), plan).await.unwrap();
+    assert_eq!(f.row(&guided::listener_key(&qbt())), None);
+}
+
+/// A listener whose account can't be read is refused with nothing to
+/// approve, whatever id is sent, and nothing reaches it.
+#[tokio::test]
+async fn a_listener_that_cant_be_told_is_refused() {
+    let (addr, q) = qbittorrent(TEMPORARY).await;
+    let f = fixture_told(Arc::new(Mutex::new(None)));
+    let g = &f.guided;
+    let id = || "qbittorrent".to_owned();
+    g.set_target(id(), url(addr)).await.unwrap();
+    g.paste(id(), TEMPORARY.into()).await.unwrap();
+    let unverified = GuidedError::Listener {
+        code: "listener_unverified",
+        listener: None,
+    };
+    assert_eq!(g.plan(id(), None).await.unwrap_err(), unverified);
+    assert_eq!(
+        g.plan(id(), Some("1001".into())).await.unwrap_err(),
+        unverified
+    );
+    assert_eq!(q.lock().unwrap().logins, 0);
+    assert_eq!(f.row(&guided::listener_key(&qbt())), None);
+}
+
+/// A new address takes back the approval given at the old one.
+#[tokio::test]
+async fn a_new_address_takes_back_the_approval() {
+    let (addr, _q) = qbittorrent(TEMPORARY).await;
+    let f = fixture_told(Arc::new(Mutex::new(Some(1001))));
+    let g = &f.guided;
+    let id = || "qbittorrent".to_owned();
+    g.set_target(id(), url(addr)).await.unwrap();
+    g.paste(id(), TEMPORARY.into()).await.unwrap();
+    g.plan(id(), Some("1001".into())).await.unwrap();
+    assert!(f.guided.approved.get(addr.port()).is_some());
+    g.set_target(id(), url(addr)).await.unwrap();
+    assert_eq!(f.row(&guided::listener_key(&qbt())), None);
+    assert_eq!(f.guided.approved.get(addr.port()), None);
+}
+
+/// At serve, an account approval stored for a companion reads back into
+/// the shared approvals only for the loopback port of that companion's
+/// stored target. A row that doesn't read as one, a port that isn't the
+/// target's, a companion with no target, and an approval by program (which
+/// holds for one run) set nothing.
+#[test]
+fn stored_approvals_are_read_back_at_start() {
+    let f = fixture();
+    let set = |rows: &[(&str, &str)]| {
+        f.store.lock().unwrap().set_settings_text(rows).unwrap();
+    };
+    let load = || {
+        let approved = Approved::new();
+        super::load_approved(&f.store, f.service.catalogue(), Runtime::Native, &approved);
+        approved
+    };
+    let q = guided::listener_key(&qbt());
+    let t = guided::target_key(&qbt());
+    let p = guided::listener_key(&CompanionId::parse("prowlarr").unwrap());
+    let account = r#"{"port":8080,"kind":"account","id":"1001"}"#;
+    set(&[
+        (q.as_str(), account),
+        (p.as_str(), r#"{"port":9696,"kind":"account","id":"1001"}"#),
+    ]);
+    // No target stored for either.
+    let none = load();
+    assert_eq!((none.get(8080), none.get(9696)), (None, None));
+    set(&[(
+        t.as_str(),
+        r#"{"kind":"url","url":"http://localhost:8080"}"#,
+    )]);
+    assert_eq!(
+        load().get(8080),
+        Some(Listener::Account(Account::Uid(1001)))
+    );
+    assert_eq!(load().get(9696), None);
+    // The target on another port: the approval isn't for it.
+    set(&[(
+        t.as_str(),
+        r#"{"kind":"url","url":"http://localhost:8081"}"#,
+    )]);
+    let moved = load();
+    assert_eq!((moved.get(8080), moved.get(8081)), (None, None));
+    // A program's run, or a row that doesn't read.
+    set(&[(
+        t.as_str(),
+        r#"{"kind":"url","url":"http://localhost:8080"}"#,
+    )]);
+    for row in [
+        r#"{"port":8080,"kind":"program","id":"40:7:1:C:\\Program Files\\qBittorrent\\qbittorrent.exe"}"#,
+        r#"{"port":8080,"kind":"pid","id":"40"}"#,
+    ] {
+        set(&[(q.as_str(), row)]);
+        assert_eq!(load().get(8080), None, "{row}");
+    }
 }

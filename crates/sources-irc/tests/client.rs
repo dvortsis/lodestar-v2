@@ -204,10 +204,14 @@ async fn ready(h: &Handle) {
 }
 
 async fn next_event(ev: &mut Events) -> lodestar_sources_irc::Message {
-    tokio::time::timeout(WAIT, ev.recv())
+    let event = tokio::time::timeout(WAIT, ev.recv())
         .await
         .expect("no event within the deadline")
-        .expect("the client stopped")
+        .expect("the client stopped");
+    match event {
+        lodestar_sources_irc::Event::Message(m) => m,
+        lodestar_sources_irc::Event::Gap => panic!("an event was dropped"),
+    }
 }
 
 #[tokio::test]
@@ -433,6 +437,9 @@ async fn overlong_and_malformed_lines_are_dropped_not_buffered() {
     conn.send_bytes(&big).await;
     conn.send_bytes(b"\r\nPRIVMSG #a :bad\0byte\r\n").await;
     conn.send(":n!u@h PRIVMSG #a :after").await;
+    // The dropped lines leave a gap before the next message.
+    let gap = tokio::time::timeout(WAIT, ev.recv()).await;
+    assert_eq!(gap.ok().flatten(), Some(lodestar_sources_irc::Event::Gap));
     let m = next_event(&mut ev).await;
     assert_eq!(m.param(1), Some("after"));
     let stats = h.stats();

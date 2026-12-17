@@ -1,96 +1,97 @@
 # crawler-sim scenario `live-lookup`
 # Golden output. Regenerate: CRAWLER_SIM_BLESS=1 cargo test -p lodestar-crawler-sim --test sim
 seed=1 minutes=12 intensity=Balanced switches=none
-net: nodes=5000 dead=30‰ loss=5‰ error=5‰ rate_limit=Some(20) latency=60+U(400)ms slow=150‰@3000ms bep51=700‰ interval=120s sample_size=20
-net: stale=1750‰
-swarm: catalogue=200000 live=139716 held=672000 distinct_held=193173 max_peers=16
+net: nodes=40000 dead=100‰ loss=5‰ error=5‰ rate_limit=Some(20) latency=60+U(400)ms slow=150‰@3000ms bep51=700‰ interval=120s sample_size=20
+net: stale=6000‰ stale_known=500‰ near_known=150‰ nodes_with_values=true
+node: sampler_capacity=20000
+swarm: catalogue=200000 live=140178 held=5044800 distinct_held=200000 max_peers=16
 fetch: unreachable=141‰ ok=51‰@900ms slow=0‰@6000ms refuse=125‰@80ms connect_timeout=4000ms timeout=8000ms
 pool: sockets=400 per_ip=2 max_pending=200000 max_lookups=256 lookup_wait=30s retry_backoff=120s max_attempts=4
 
 # per minute: counter deltas; gauges sampled each second as mean/max
 min admitted rejected completed peers_found fetch_started fetched stored harvested dht_active dht_queued pool_lookups pool_active
-  1 102 5762 70 48 146 6 6 5919 29/32 0/0 31/32 13/35
-  2 72 991 72 45 323 14 14 1063 25/32 0/0 26/32 33/45
-  3 76 5517 76 52 355 10 10 456 30/32 0/0 31/32 36/47
-  4 71 6822 71 47 422 22 22 5868 30/32 0/0 31/32 44/56
-  5 86 8031 86 56 397 16 16 2559 30/32 0/0 31/32 40/50
-  6 79 8864 79 43 262 12 12 2178 30/32 0/0 32/32 27/38
-  7 76 12271 76 46 309 10 10 4263 30/32 0/0 31/33 32/45
-  8 78 11803 78 49 360 25 25 2984 30/32 0/0 31/32 36/44
-  9 90 15112 90 44 277 9 9 2999 30/32 0/0 32/32 29/37
- 10 75 14790 75 36 284 13 13 3016 30/32 0/0 31/32 30/38
- 11 78 18037 78 50 337 13 13 3001 30/32 0/0 31/32 34/42
- 12 79 17491 79 40 285 13 13 2710 30/32 0/0 31/32 30/35
-steady (after 3 warmup min), per min: admitted=79.1 rejected=12580.1 completed=79.1 fetched=14.8 stored=14.8
+  1 100 5754 69 41 113 11 11 5918 29/32 0/0 31/32 10/28
+  2 66 2934 65 45 307 15 15 3000 30/32 0/0 31/32 30/41
+  3 71 8304 71 44 298 4 4 3000 30/32 0/0 32/32 32/43
+  4 88 5892 88 42 339 8 8 3000 30/32 0/0 31/32 36/43
+  5 76 11280 76 42 312 9 9 2999 30/32 0/0 32/32 33/40
+  6 66 8899 66 31 254 9 9 3001 30/32 0/0 32/32 27/36
+  7 84 14239 84 40 257 12 12 2998 30/32 0/0 31/32 26/33
+  8 78 11881 79 46 249 16 16 3000 30/32 0/0 31/32 27/33
+  9 71 17208 70 29 254 14 14 2998 30/32 0/0 31/32 27/31
+ 10 81 14851 81 33 231 13 13 3003 30/32 0/0 31/32 23/31
+ 11 77 20186 77 40 268 10 10 3001 30/32 0/0 31/32 27/33
+ 12 73 17831 73 38 287 10 10 2995 30/32 0/0 32/32 30/36
+steady (after 3 warmup min), per min: admitted=77.1 rejected=13585.2 completed=77.1 fetched=11.2 stored=11.2
 
 # capacity ledger after 3 warmup min, named after CR-LEDGER's metrics (README, "The calibrated scenario")
-lookup_slots_occupied=30.85  (L: peer_active each second, of lookup_slots_capacity=32)
-peer_admitted_per_s=1.319  (λ)
-W_little=23.40s  (L / λ, CR-0's method)
-lookup_residence_seconds_total/lookup_ended_total=23.13s  (W per ended lookup, every reason)
-queries_sent_total{purpose=peer_lookup|hint}/lookup_ended_total=24.4  (q)
-queries_out_total/admitted=53.5  (q_all)
-stored/admitted=0.187  (y: what reached the writer)
-fetches/admitted=4.12  (peers tried)
-peers_found/admitted=0.577  (lookups that found peers)
-stored/min=14.78
-queries_out_total/s=70.5
-outstanding=145.6  (mean, each second)
-timeouts/queries_out=0.411  (unanswered)
-lookup_deadlines/completed=1.22  (includes find_node and non-owned get_peers lookups)
-lookup_ended_total{reason=values}=0.131  (share of ends)
-lookup_ended_total{reason=no_values}=0.053  (share of ends)
-lookup_ended_total{reason=deadline}=0.816  (share of ends)
+lookup_slots_occupied=30.76  (L: peer_active each second, of lookup_slots_capacity=32)
+peer_admitted_per_s=1.285  (λ)
+W_little=23.93s  (L / λ, CR-0's method)
+lookup_residence_seconds_total/lookup_ended_total=24.10s  (W per ended lookup, every reason)
+queries_sent_total{purpose=peer_lookup|hint}/lookup_ended_total=26.9  (q)
+queries_out_total/admitted=60.4  (q_all)
+stored/admitted=0.146  (y: what reached the writer)
+fetches/admitted=3.53  (peers tried)
+peers_found/admitted=0.491  (lookups that found peers)
+stored/min=11.22
+queries_out_total/s=77.6
+outstanding=146.5  (mean, each second)
+timeouts/queries_out=0.371  (unanswered)
+lookup_deadlines/completed=0.94  (includes find_node and non-owned get_peers lookups)
+lookup_ended_total{reason=values}=0.006  (share of ends)
+lookup_ended_total{reason=no_values}=0.055  (share of ends)
+lookup_ended_total{reason=deadline}=0.939  (share of ends)
 lookup_ended_total{reason=query_cap}=0.000  (share of ends)
 lookup_ended_total{reason=cancelled}=0.000  (share of ends)
 lookup_ended_total{reason=shutdown}=0.000  (share of ends)
 lookup_ended_total{reason=enough_values}=0.000  (share of ends)
 
 # DHT node stats at the end (node::StatsSnapshot), one per line
-packets_in=30703
-packets_out=53058
+packets_in=42647
+packets_out=66263
 malformed_in=0
 queries_in=0
-responses_in=29081
-errors_in=1622
-queries_out=53058
-timeouts=21422
-throttled=12
+responses_in=32956
+errors_in=9691
+queries_out=66263
+timeouts=21851
+throttled=17
 send_errors=0
 spoofed=0
-routing_nodes=79
-outstanding=111
-harvested_sample=37016
+routing_nodes=108
+outstanding=115
+harvested_sample=38913
 harvest_dropped=0
-lookups_completed=930
-samples_sent=19571
-sample_failures=7225
-sample_cooling=10098
-sample_inflight=10
+lookups_completed=899
+samples_sent=40893
+sample_failures=18055
+sample_cooling=19970
+sample_inflight=20
 sample_stale=0
-sample_frontier=0
+sample_frontier=19990
 sample_deferred=0
-peer_admitted=962
-peer_rejected=125491
-peer_rejected_capacity=125491
+peer_admitted=931
+peer_rejected=139259
+peer_rejected_capacity=139259
 peer_rejected_paused=0
 peer_rejected_caller_closed=0
 peer_ack_failed=0
-peer_command_full=4577
+peer_command_full=2518
 peer_command_closed=0
 peer_cancelled=0
 peer_queued_dropped_caller_closed=0
 peer_queued_dropped_paused=0
-peer_active=30
+peer_active=32
 peer_queued=0
-lookup_scheduled=46
-lookup_deadlines=1105
+lookup_scheduled=32
+lookup_deadlines=854
 denied=0
 
 # fetch pool stats at the end (PoolStats)
-pending=36853 active=26 waiting=36827 lookups=32 lookup_backlog=0
-fetched=163 duplicates=0 finder_full=0 finder_closed=0 lookup_unaccepted=130068 retry_unaccepted=92721
-failures: Unreachable=530 TimedOut=2642 Refused=396 EncryptionFailed=0 Invalid=0 Oversize=0 HashMismatch=0
+pending=38782 active=29 waiting=38753 lookups=32 lookup_backlog=0
+fetched=131 duplicates=0 finder_full=0 finder_closed=0 lookup_unaccepted=141777 retry_unaccepted=102430
+failures: Unreachable=433 TimedOut=2250 Refused=326 EncryptionFailed=0 Invalid=0 Oversize=0 HashMismatch=0
 lost: NoPeers=0 TimedOut=0 Refused=0 EncryptionFailed=0 Oversize=0 Invalid=0 Blocked=0 Evicted=0 GaveUp=0 Unreachable=0
 evicted_service: unaccepted=0 lookup=0 peers=0 fetch=0
 admission_waits=0
@@ -113,12 +114,12 @@ dht_stream_seen_full=0
 dht_stream_terminals=0
 dht_stream_first_batches=0
 dht_stream_first_batch_millis=0
-funnel: Harvested=37016 PeerFound=556 Fetched=163 Lost=0
+funnel: Harvested=38913 PeerFound=471 Fetched=131 Lost=0
 
 # scripted network
-queries=53058 ping=0 find_node=10374 get_peers=23113 sample=19571 other=0
-to_dead=544 to_unknown=21493 lost=308 rate_limited=0 errors=153 unsupported=1479 sample_early=0 replies=30713 values_replies=4545
-discoveries_dropped=0 pool_queue_at_end=36853
+queries=66263 ping=0 find_node=444 get_peers=24926 sample=40893 other=0
+to_dead=4385 to_unknown=18787 lost=437 rate_limited=0 errors=199 unsupported=9539 sample_early=0 replies=42654 values_replies=1757
+discoveries_dropped=0 pool_queue_at_end=38782
 
-outcome_log events=40936 fnv64=5338c34fea44d430
-fingerprint=4b3a38c145c5f3b4
+outcome_log events=42213 fnv64=fe82752bf194527a
+fingerprint=bd0ef908e3b63930

@@ -111,6 +111,7 @@ pub const ENV_VARS: &[&str] = &[
     "LODESTAR_DATA_DIR",
     "LODESTAR_LOG",
     "LODESTAR_HTTP_BIND",
+    "LODESTAR_HTTP_ALLOWED_HOSTS",
     "LODESTAR_DHT_PORT",
     "LODESTAR_INTENSITY",
     "LODESTAR_DHT_ENABLED",
@@ -139,6 +140,13 @@ pub struct Http {
     /// Mark the session cookie `Secure` (set when serving over HTTPS,
     /// e.g. behind a TLS reverse proxy).
     pub secure_cookies: bool,
+    /// Names the web UI and API answer to beyond the built-in ones (IP
+    /// addresses, `localhost`, one-label names, `.local` and other local
+    /// endings): an exact name, or `.example.com` for that domain and its
+    /// subdomains. A reverse proxy's public name goes here.
+    /// `LODESTAR_HTTP_ALLOWED_HOSTS` takes a comma-separated list and
+    /// replaces the file's.
+    pub allowed_hosts: Vec<String>,
 }
 
 impl Default for Http {
@@ -146,7 +154,21 @@ impl Default for Http {
         Http {
             bind: SocketAddr::from(([0, 0, 0, 0], 8090)),
             secure_cookies: false,
+            allowed_hosts: Vec::new(),
         }
+    }
+}
+
+impl Http {
+    /// [`Http::allowed_hosts`] as the server checks them; refuses an
+    /// entry that isn't a host name.
+    pub fn allowed_hosts(&self) -> Result<lodestar_api::extract::AllowedHosts, ConfigError> {
+        lodestar_api::extract::AllowedHosts::new(&self.allowed_hosts).map_err(|bad| {
+            ConfigError(format!(
+                "http.allowed_hosts: {bad:?} isn't a host name (write a name such as \
+                 lodestar.example.com, or .example.com for a whole domain)"
+            ))
+        })
     }
 }
 
@@ -708,6 +730,10 @@ pub struct Updates {
     pub level: UpdateLevel,
     pub security_fixes: SecurityFixes,
     pub channel: UpdateChannel,
+    /// Set when `channel` said `nightly` and now reads as Beta: where it
+    /// was said. Never read from the file itself.
+    #[serde(skip)]
+    pub channel_moved: Option<ChannelMoved>,
     /// Days a release waits after its date before it installs (0–14).
     pub wait_days: u32,
     /// The install window, local time, `HH:MM-HH:MM` (may wrap midnight).
@@ -726,6 +752,7 @@ impl Default for Updates {
             level: UpdateLevel::Fixes,
             security_fixes: SecurityFixes::Auto,
             channel: UpdateChannel::Stable,
+            channel_moved: None,
             wait_days: 3,
             window: "03:00-05:00".into(),
             allow_reindex: true,
@@ -904,13 +931,59 @@ pub enum SecurityFixes {
     Off,
 }
 
+/// The update channel. 1.0 offers Stable and Beta only
+/// (`docs/owner-decisions.md` §2.113, item 3): there's no nightly signing
+/// key, so `nightly` in `config.toml` or `LODESTAR_UPDATES_CHANNEL` reads
+/// as Beta, and [`Updates::channel_moved`] records that it did. The start
+/// never fails on it: an install set to Nightly keeps starting, on a
+/// channel it can verify.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(from = "ChannelWord")]
 pub enum UpdateChannel {
     #[default]
     Stable,
     Beta,
+}
+
+/// What `config.toml` and the environment may say for the channel.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ChannelWord {
+    Stable,
+    Beta,
     Nightly,
+}
+
+impl From<ChannelWord> for UpdateChannel {
+    fn from(w: ChannelWord) -> Self {
+        match w {
+            ChannelWord::Stable => UpdateChannel::Stable,
+            // For 1.1: Nightly returns with its signing key.
+            ChannelWord::Beta | ChannelWord::Nightly => UpdateChannel::Beta,
+        }
+    }
+}
+
+/// Where a `nightly` channel was read and moved to Beta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelMoved {
+    /// `updates.channel` in `config.toml`.
+    File,
+    /// `LODESTAR_UPDATES_CHANNEL`.
+    Env,
+    /// A value saved in the app, rewritten to `beta` at start
+    /// (`settings::Registry::load`).
+    Db,
+}
+
+impl ChannelMoved {
+    pub fn label(self) -> &'static str {
+        match self {
+            ChannelMoved::File => "file",
+            ChannelMoved::Env => "env",
+            ChannelMoved::Db => "db",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1017,6 +1090,9 @@ impl Config {
         // A blank variable (a container template's empty field) is unset,
         // so it neither turns the watch off nor locks the setting.
         let watch_dir = env("LODESTAR_WATCH_DIR").filter(|v| !v.trim().is_empty());
+        // A blank `LODESTAR_HTTP_ALLOWED_HOSTS` (a container template's empty field) is
+        // unset too, so it leaves the file's list in place.
+        let allowed_hosts = env("LODESTAR_HTTP_ALLOWED_HOSTS").filter(|v| !v.trim().is_empty());
         let mut file_table = toml::Table::new();
         let mut config: Config = match file {
             Some(p) => {
@@ -1028,6 +1104,13 @@ impl Config {
             }
             None => Config::default(),
         };
+        let file_channel = file_table
+            .get("updates")
+            .and_then(|u| u.get("channel"))
+            .and_then(|c| c.as_str());
+        if file_channel == Some("nightly") {
+            config.updates.channel_moved = Some(ChannelMoved::File);
+        }
         config.layers = Layers {
             file: file_table,
             env: ENV_VARS
@@ -1035,6 +1118,7 @@ impl Config {
                 .copied()
                 .filter(|k| match *k {
                     "LODESTAR_WATCH_DIR" => watch_dir.is_some(),
+                    "LODESTAR_HTTP_ALLOWED_HOSTS" => allowed_hosts.is_some(),
                     _ => env(k).is_some(),
                 })
                 .collect(),
@@ -1048,6 +1132,14 @@ impl Config {
         }
         if let Some(v) = env("LODESTAR_HTTP_BIND") {
             config.http.bind = v.parse().map_err(|_| parse("LODESTAR_HTTP_BIND", &v))?;
+        }
+        if let Some(v) = allowed_hosts {
+            config.http.allowed_hosts = v
+                .split(',')
+                .map(str::trim)
+                .filter(|h| !h.is_empty())
+                .map(str::to_owned)
+                .collect();
         }
         if let Some(v) = env("LODESTAR_DHT_PORT") {
             let port: u16 = v.parse().map_err(|_| parse("LODESTAR_DHT_PORT", &v))?;
@@ -1162,6 +1254,7 @@ impl Config {
                 Some(()) => ConfigError(for_worker(&e.0)),
                 None => e,
             })?;
+        config.http.allowed_hosts()?;
         config.ranking.check()?;
         config.updates.check()?;
         config.cluster.check()?;
@@ -1301,6 +1394,7 @@ impl Config {
         }
         if let Some(v) = env("LODESTAR_UPDATES_CHANNEL") {
             u.channel = word("LODESTAR_UPDATES_CHANNEL", &v)?;
+            u.channel_moved = (v == "nightly").then_some(ChannelMoved::Env);
         }
         if let Some(v) = env("LODESTAR_UPDATES_WAIT_DAYS") {
             u.wait_days = v.parse().map_err(|_| {
@@ -1740,6 +1834,53 @@ mod tests {
         assert!(readme.contains(&url), "{readme}");
     }
 
+    /// `http.allowed_hosts` from the file, replaced by the environment's
+    /// comma-separated list; an entry that isn't a host name stops the
+    /// load and is named.
+    #[test]
+    fn allowed_hosts_come_from_the_file_or_the_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[http]\nallowed_hosts = [\"lodestar.example.com\", \".home.example.net\"]\n",
+        )
+        .unwrap();
+        let c = Config::load(Some(&path), no_env).unwrap();
+        assert_eq!(
+            c.http.allowed_hosts,
+            ["lodestar.example.com", ".home.example.net"]
+        );
+        let hosts = c.http.allowed_hosts().unwrap();
+        assert!(hosts.allows("lodestar.example.com:443") && hosts.allows("nas.home.example.net"));
+        assert!(!hosts.allows("example.com"));
+        assert!(Config::default().http.allowed_hosts.is_empty());
+
+        let env = |k: &str| {
+            (k == "LODESTAR_HTTP_ALLOWED_HOSTS").then(|| " a.example.com, ,b.example.org ".into())
+        };
+        let c = Config::load(Some(&path), env).unwrap();
+        assert_eq!(c.http.allowed_hosts, ["a.example.com", "b.example.org"]);
+        assert!(c.layers.in_env("LODESTAR_HTTP_ALLOWED_HOSTS"));
+
+        // Blank is unset: the file's list stays, and the setting isn't marked as set there.
+        let blank = |k: &str| (k == "LODESTAR_HTTP_ALLOWED_HOSTS").then(|| "  ".into());
+        let c = Config::load(Some(&path), blank).unwrap();
+        assert_eq!(
+            c.http.allowed_hosts,
+            ["lodestar.example.com", ".home.example.net"]
+        );
+        assert!(!c.layers.in_env("LODESTAR_HTTP_ALLOWED_HOSTS"));
+
+        let bad = |k: &str| (k == "LODESTAR_HTTP_ALLOWED_HOSTS").then(|| "*.example.com".into());
+        let e = Config::load(None, bad).unwrap_err();
+        assert!(
+            e.0.contains("http.allowed_hosts") && e.0.contains("*.example.com"),
+            "{}",
+            e.0
+        );
+    }
+
     #[test]
     fn layers_record_what_the_file_and_environment_set() {
         let dir = tempfile::tempdir().unwrap();
@@ -1814,6 +1955,47 @@ mod tests {
         );
         assert!(!c.updates.notify_after);
         assert!(c.layers.in_env("LODESTAR_UPDATES"));
+    }
+
+    /// 1.0 offers no Nightly (owner-decisions §2.113, item 3): a
+    /// `nightly` channel in the file or the environment reads as Beta,
+    /// says where it was set, and never fails the start.
+    #[test]
+    fn a_nightly_channel_reads_as_beta() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[updates]\nchannel = \"nightly\"\n").unwrap();
+        let c = Config::load(Some(&path), no_env).unwrap();
+        assert_eq!(c.updates.channel, UpdateChannel::Beta);
+        assert_eq!(c.updates.channel_moved, Some(ChannelMoved::File));
+
+        let env = |v: &'static str| {
+            move |k: &str| (k == "LODESTAR_UPDATES_CHANNEL").then(|| v.to_string())
+        };
+        let c = Config::load(None, env("nightly")).unwrap();
+        assert_eq!(c.updates.channel, UpdateChannel::Beta);
+        assert_eq!(c.updates.channel_moved, Some(ChannelMoved::Env));
+        // The environment wins over the file, and so does its word.
+        let c = Config::load(Some(&path), env("stable")).unwrap();
+        assert_eq!(c.updates.channel, UpdateChannel::Stable);
+        assert_eq!(c.updates.channel_moved, None);
+        let c = Config::load(Some(&path), env("nightly")).unwrap();
+        assert_eq!(c.updates.channel_moved, Some(ChannelMoved::Env));
+        // Stable and Beta are read as they are, with nothing moved.
+        for (word, channel) in [
+            ("stable", UpdateChannel::Stable),
+            ("beta", UpdateChannel::Beta),
+        ] {
+            std::fs::write(&path, format!("[updates]\nchannel = \"{word}\"\n")).unwrap();
+            let c = Config::load(Some(&path), no_env).unwrap();
+            assert_eq!(
+                (c.updates.channel, c.updates.channel_moved),
+                (channel, None)
+            );
+        }
+        // Anything else is still an error.
+        assert!(Config::load(None, env("Nightly")).is_err());
+        assert!(Config::load(None, env("dev")).is_err());
     }
 
     #[test]

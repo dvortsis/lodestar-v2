@@ -1,7 +1,7 @@
 <script lang="ts">
-	// A source's settings (SRC-15c, §18.8), a form generated from its `config_schema`. The API doesn't
-	// return saved values, so the form starts from each setting's default and a save replaces the
-	// settings, which the text says. The checks save a round trip; the server judges and its
+	// A source's settings (SRC-15c, §18.8), a form generated from its `config_schema`. It starts from
+	// the saved `config` (WEBFEAT-03), or each setting's default when nothing is saved; a save
+	// replaces the settings, which the text says. The checks save a round trip; the server judges and its
 	// sentence is shown. Settings the form can't draw are named, never guessed at.
 	import { untrack } from 'svelte';
 	import { ApiError } from '$lib/api/client';
@@ -31,8 +31,11 @@
 	interface Props {
 		open?: boolean;
 		source: Source;
-		/** Sends `PATCH /sources/{id}` with this `config`; resolves when the server took it. */
-		onsave: (config: Record<string, unknown>) => Promise<void>;
+		/**
+		 * Sends `PATCH /sources/{id}` with this `config`, and the admin password for an account
+		 * source; resolves when the server took it.
+		 */
+		onsave: (config: Record<string, unknown>, password?: string) => Promise<void>;
 	}
 	let { open = $bindable(false), source: s, onsave }: Props = $props();
 
@@ -48,9 +51,13 @@
 	let errors = $state<Errors>({});
 	let problem = $state('');
 	let busy = $state(false);
+	// An account source's settings are saved with the admin password. Never kept past the dialog.
+	const asksPassword = $derived(s.consent === 'account');
+	let password = $state('');
+	let passwordError = $state('');
 
 	function reset() {
-		const v = initialValues(fields);
+		const v = initialValues(fields, s.config);
 		scalars = {};
 		lists = {};
 		for (const [k, x] of Object.entries(v))
@@ -58,9 +65,14 @@
 			else scalars[k] = x;
 		errors = {};
 		problem = '';
+		password = '';
+		passwordError = '';
 	}
 	$effect(() => {
 		if (open) untrack(reset);
+	});
+	$effect(() => {
+		if (!open) untrack(() => (password = ''));
 	});
 
 	async function submit(e: Event) {
@@ -72,14 +84,25 @@
 			problem = m.sources_cfg_fix();
 			return;
 		}
+		passwordError = '';
+		if (asksPassword && password === '') {
+			passwordError = m.sources_cx_password_needed();
+			return;
+		}
 		problem = '';
 		busy = true;
 		try {
-			await onsave(toConfig(fields, values));
+			await onsave(toConfig(fields, values, s.config), asksPassword ? password : undefined);
 			open = false;
 		} catch (err) {
 			if (!(err instanceof ApiError) || err.status === 0) problem = m.sources_error_network();
-			else
+			else if (err.code === 'bad_password' || err.code === 'confirm_required') {
+				problem =
+					err.code === 'bad_password'
+						? m.sources_cx_wrong_password()
+						: m.sources_cx_password_needed();
+				password = '';
+			} else
 				problem = err.message
 					? m.sources_cx_gate({ reason: err.message })
 					: m.sources_error_code({ code: err.code });
@@ -181,7 +204,9 @@
 	initialFocus={() => document.getElementById(cancelId)}
 >
 	<form id={formId} class="flex flex-col gap-4" onsubmit={submit} autocomplete="off" novalidate>
-		<p data-testid="cfg-intro">{m.sources_cfg_intro()}</p>
+		<p data-testid="cfg-intro">
+			{s.config ? m.sources_cfg_intro_saved() : m.sources_cfg_intro()}
+		</p>
 		{#each drawn as f (f.name)}
 			{#if isList(f)}
 				{@render list(f)}
@@ -201,6 +226,24 @@
 		{/if}
 		{#if fields.length === 0}
 			<p class="text-muted-text" data-testid="cfg-unsupported">{m.sources_cfg_none()}</p>
+		{/if}
+		{#if asksPassword && drawn.length > 0 && skipped.length === 0}
+			<Field
+				label={m.sources_cx_password()}
+				help={m.sources_cx_password_help()}
+				error={passwordError}
+				required
+			>
+				{#snippet children(c)}
+					<Input
+						{...c}
+						type="password"
+						bind:value={password}
+						autocomplete="current-password"
+						data-testid="cfg-password"
+					/>
+				{/snippet}
+			</Field>
 		{/if}
 		{#if problem}<div data-testid="cfg-problem"><Banner kind="error">{problem}</Banner></div>{/if}
 	</form>

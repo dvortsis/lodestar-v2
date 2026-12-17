@@ -61,6 +61,17 @@ pub enum Channel {
 impl Channel {
     pub const ALL: [Channel; 3] = [Channel::Stable, Channel::Beta, Channel::Nightly];
 
+    /// The channels this release offers. 1.0 has no nightly signing key
+    /// (`docs/owner-decisions.md` §2.113, item 3), so Nightly isn't
+    /// offered: [`check`] and [`overlay`] refuse it before any key or
+    /// chain lookup. Nightly comes back in 1.1 with its key.
+    pub const OFFERED: [Channel; 2] = [Channel::Stable, Channel::Beta];
+
+    /// Whether this release offers the channel ([`Channel::OFFERED`]).
+    pub fn offered(self) -> bool {
+        Self::OFFERED.contains(&self)
+    }
+
     /// The key role that signs this channel's manifests.
     pub fn role(self) -> Role {
         match self {
@@ -189,6 +200,8 @@ pub enum Error {
     BadExpiry,
     /// The manifest names another channel than the one asked for.
     WrongChannel,
+    /// The channel isn't offered by this release ([`Channel::OFFERED`]).
+    ChannelNotOffered,
     /// Older than the channel's high-water mark.
     Older,
     /// The same timestamp as the high-water mark with another body.
@@ -239,6 +252,7 @@ impl Error {
             Error::Ahead => "ahead_of_clock",
             Error::BadExpiry => "bad_expiry",
             Error::WrongChannel => "wrong_channel",
+            Error::ChannelNotOffered => "channel_not_offered",
             Error::Older => "older_than_mark",
             Error::SameTimestamp => "same_timestamp",
             Error::Replayed => "replayed",
@@ -260,7 +274,7 @@ impl Error {
             Error::Ahead => Some(Notice::ClockBehind),
             Error::Equivocation => Some(Notice::Equivocation),
             Error::NoKey(Role::Freshness) => Some(Notice::FreshnessUnavailable),
-            Error::NoKey(_) => Some(Notice::ChannelUnavailable),
+            Error::NoKey(_) | Error::ChannelNotOffered => Some(Notice::ChannelUnavailable),
             Error::TrustDamaged => Some(Notice::TrustDamaged),
             _ => None,
         }

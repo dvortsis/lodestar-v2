@@ -1066,7 +1066,7 @@ async fn a_source_runs_on_its_saved_egress_and_its_settings_are_checked() {
     let saved = EgressSetting::Socks5(ProxySpec {
         host: "127.0.0.1".into(),
         port: dead.port(),
-        dns: None,
+        dns: Some(SocksDns::Proxy),
     });
     let mut store = Store::open(&db, StoreConfig::default()).unwrap();
     let id = store
@@ -1126,8 +1126,7 @@ async fn a_source_runs_on_its_saved_egress_and_its_settings_are_checked() {
     );
     assert_eq!(live.status.counters.kill_switch_refusals, 1);
     assert_eq!(live.status.counters.answered, 0);
-    // Left on `auto`, a plugin pinned to its manifest's hosts lets the
-    // proxy resolve names, wherever the proxy is (runner, #394).
+    // The proxy resolves names, as chosen.
     assert_eq!(
         live.route,
         Some(Egress::Socks5 {
@@ -1138,9 +1137,17 @@ async fn a_source_runs_on_its_saved_egress_and_its_settings_are_checked() {
     assert_eq!(live.setting, Ok(saved.clone()));
     // Proxy DNS on a proxy on this machine: the trade is named.
     assert_eq!(
-        egress_warnings(&Ok(saved.clone()), Some(&live), false, SocksDns::Proxy),
+        egress_warnings(&Ok(saved.clone()), Some(&live), false, status.auto_dns),
         [lodestar_pipeline::control::WARN_LAN_PROXY_DNS]
     );
+    // Left on `auto`, Lodestar resolves names, and nothing is warned.
+    assert_eq!(status.auto_dns, SocksDns::Local);
+    let auto = EgressSetting::Socks5(ProxySpec {
+        host: "127.0.0.1".into(),
+        port: dead.port(),
+        dns: None,
+    });
+    assert!(egress_warnings(&Ok(auto), None, false, status.auto_dns).is_empty());
 
     let control = Control::start(
         pipeline.monitor(),
@@ -2361,5 +2368,43 @@ async fn a_sources_view_counts_its_unverified_items() {
     let count = |id| views.iter().find(|v| v.status.id == id).unwrap().unverified;
     assert_eq!(count(a), 2);
     assert_eq!(count(b), 0);
+    pipeline.shutdown().await.unwrap();
+}
+
+/// A source with no state row reads as off, and switching it on or off
+/// is refused as unknown, with nothing written: only a stored state can
+/// turn a source on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn source_state_cases() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("t.db");
+    let (p, ran) = probe("nyaa", Consent::None);
+    let (pipeline, control, store) = started(&db, p).await;
+    let id = pipeline.sources()[0].id;
+    store
+        .lock()
+        .unwrap()
+        .connection()
+        .execute("DELETE FROM sources WHERE id = ?1", [id.get()])
+        .unwrap();
+
+    let view = control
+        .sources()
+        .unwrap()
+        .into_iter()
+        .find(|v| v.status.id == id)
+        .unwrap();
+    assert_eq!(view.state, SourceState::Disabled);
+    for enabled in [true, false] {
+        let change = SourceChange {
+            enabled: Some(enabled),
+            ..SourceChange::default()
+        };
+        let got = control.update_source(id, change).await;
+        assert!(matches!(got, Err(SourceError::Unknown)), "{got:?}");
+    }
+    let rows = store.lock().unwrap().sources().unwrap();
+    assert!(rows.iter().all(|r| r.id != id), "a row was written");
+    assert!(!ran.load(Ordering::SeqCst), "it ran");
     pipeline.shutdown().await.unwrap();
 }

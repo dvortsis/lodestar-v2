@@ -7,6 +7,7 @@
 	import { formatBytes } from '$lib/format';
 	import Button from '$lib/ui/controls/Button.svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
+	import Checkbox from '$lib/ui/fields/Checkbox.svelte';
 	import Field from '$lib/ui/fields/Field.svelte';
 	import Input from '$lib/ui/fields/Input.svelte';
 	import { createInstall, type DownloadsCode, type Failure } from './install.svelte';
@@ -47,6 +48,7 @@
 		guided_only: () => m.wizard_cmp_err_guided(),
 		already_current: () => m.wizard_cmp_err_current(),
 		confirmation_mismatch: () => m.wizard_cmp_err_mismatch(),
+		unsandboxed_unconfirmed: () => m.wizard_cmp_err_unsandboxed(),
 		not_wired: () => m.wizard_cmp_err_not_wired(),
 		busy: () => m.wizard_cmp_err_busy(),
 		companions_unavailable: () => m.wizard_cmp_err_off(),
@@ -57,9 +59,27 @@
 	const retryable = $derived(
 		install.failure === 'busy' ||
 			install.failure === 'confirmation_mismatch' ||
+			install.failure === 'unsandboxed_unconfirmed' ||
 			install.failure === 'other'
 	);
 	const offer = $derived(install.offer);
+	// The sandbox it would run in here (owner cq3): anything but full warns; none needs the
+	// acknowledgement for the install button to be enabled.
+	const sandboxLevel = $derived(offer?.sandbox.level ?? 'full');
+	const sandboxWords = $derived(
+		sandboxLevel === 'none'
+			? m.wizard_cmp_sandbox_none()
+			: sandboxLevel === 'partial'
+				? m.wizard_cmp_sandbox_partial()
+				: m.wizard_cmp_sandbox_full()
+	);
+	let accepted = $state(false);
+	const needsAccept = $derived(sandboxLevel === 'none');
+	// Each offer is acknowledged on its own: a fresh one starts unticked.
+	$effect.pre(() => {
+		void offer;
+		accepted = false;
+	});
 	let downloads = $state('');
 	const downloadsWords: Record<DownloadsCode, () => string> = {
 		downloads_required: () => m.settings_companions_downloads_required(),
@@ -121,7 +141,27 @@
 					<dt class="text-muted-text">{m.wizard_cmp_where()}</dt>
 					<dd>{m.wizard_cmp_where_value()}</dd>
 				</div>
+				<div class="flex flex-col">
+					<dt class="text-muted-text">{m.wizard_cmp_sandbox()}</dt>
+					<dd data-testid="wizard-cmp-sandbox">{sandboxWords}</dd>
+				</div>
 			</dl>
+			{#if sandboxLevel !== 'full'}
+				<Banner kind="warning">
+					<span data-testid="wizard-cmp-sandbox-warning" data-sandbox-level={sandboxLevel}
+						>{sandboxLevel === 'none'
+							? m.wizard_cmp_sandbox_warning_none()
+							: m.wizard_cmp_sandbox_warning_partial()}</span
+					>
+				</Banner>
+			{/if}
+			{#if needsAccept}
+				<Checkbox
+					label={m.wizard_cmp_sandbox_accept()}
+					bind:checked={accepted}
+					data-testid="wizard-cmp-sandbox-accept"
+				/>
+			{/if}
 			<Field
 				label={m.settings_companions_downloads_label()}
 				help={offer.replaces
@@ -142,8 +182,11 @@
 			<div class="flex flex-wrap gap-2">
 				<Button
 					variant="primary"
-					onclick={() => void install.confirm(downloads.trim() || undefined)}
-					>{m.wizard_cmp_confirm()}</Button
+					disabled={needsAccept && !accepted}
+					onclick={() => {
+						if (needsAccept && !accepted) return;
+						void install.confirm(downloads.trim() || undefined, needsAccept && accepted);
+					}}>{m.wizard_cmp_confirm()}</Button
 				>
 				<Button variant="quiet" onclick={() => install.decline()}>{m.wizard_cmp_decline()}</Button>
 			</div>

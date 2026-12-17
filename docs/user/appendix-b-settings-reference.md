@@ -12,6 +12,7 @@ Every field in the Lodestar Unraid template in one table. The recommended value 
 | PGID | Group ID Lodestar runs as | `100` | Recommended: leave `100` (`users`). Never `0` (root group). |
 | TZ | Time zone | `Etc/UTC` | Log timestamps are UTC today. |
 | Intensity | Crawler effort (`LODESTAR_INTENSITY`) | `balanced` | `aggressive` can overload home routers. |
+| Allowed host names | Extra names Lodestar answers to (`LODESTAR_HTTP_ALLOWED_HOSTS`, newer than v0.5.1) | Empty | Only the names you use; no wildcards. Restart to apply ([section 3.1](03-keep-lodestar-safe.md#open-lodestar-by-a-name-newer-than-v051)). |
 | DHT port | Gluetun template only (`LODESTAR_DHT_PORT`) | `6881` | Match the port your VPN provider forwards. |
 
 ## Updates settings on Windows (newer than v0.5.1)
@@ -23,7 +24,7 @@ These are in **Settings → Updates**. Each can also be set in `config.toml` or 
 | `updates.mode` (`LODESTAR_UPDATES`) | How to update | Off | Install automatically, with Fixes only, once you choose to turn updates on | Install automatically installs inside the install window. It never installs a release that needs manual steps. The MSI service installs by itself only when a failed update can be rolled back. Container image updates is for Docker and Unraid. | `off`, `notify`, `auto` or `image` |
 | `updates.level` (`LODESTAR_UPDATES_LEVEL`) | Which releases | Fixes only | Fixes only | Which releases Install automatically installs. **Install now** installs any release you pick. | `fixes`, `features` or `all` |
 | `updates.security_fixes` (`LODESTAR_UPDATES_SECURITY_FIXES`) | Always install security fixes | On under Install automatically, off under Check and notify | On | Installs a security release at the next install window, whatever the level, without the days to wait. Under Check and notify it is the one thing that installs without you. | `auto`, `on` or `off` |
-| `updates.channel` (`LODESTAR_UPDATES_CHANNEL`) | Channel | Stable | Stable | Nightly is for testing only. | `stable`, `beta` or `nightly` |
+| `updates.channel` (`LODESTAR_UPDATES_CHANNEL`) | Channel | Stable | Stable | Beta gets pre-releases, which are tested less than Stable. Newer than v0.5.1: an older `nightly` value still lets Lodestar start, but Lodestar follows Beta and says so in the log and on the Updates screen. If `config.toml` or the variable says `nightly`, change it to `stable` or `beta` and restart Lodestar to clear the notice. A value saved in the app is changed to `beta` for you, and the notice ends at the next restart. | `stable` or `beta` |
 | `updates.wait_days` (`LODESTAR_UPDATES_WAIT_DAYS`) | Days to wait after a release | 3 | 3 | 0 to 14. **Install now** ignores it. | A whole number, `0` to `14` |
 | `updates.window` (`LODESTAR_UPDATES_WINDOW`) | Install window | `03:00-05:00` | Leave as it is | Local time. Automatic installs only; **Install now** ignores it. | A range like `03:00-05:00` |
 | `updates.allow_reindex` (`LODESTAR_UPDATES_ALLOW_REINDEX`) | Allow search index rebuilds | On | On | Applies to automatic installs. | `true` or `false` |
@@ -37,7 +38,7 @@ This is in **Settings → Crawler**, under **VPN**. v0.5.1 doesn't have it.
 
 | Setting (key) | Label | Default | Recommended | Notes |
 |---|---|---|---|---|
-| `crawler.interface` (`dht.interface` in `config.toml`) | VPN interface | Empty: any connection | Empty, unless you use a system-wide VPN, or want an extra check inside gluetun ([section 3.3](03-keep-lodestar-safe.md#33-use-a-vpn-optional)) | Limits crawling to one network interface, such as `wg0`, `tun0` or a Windows adapter's name. If it goes down, crawling stops (**VPN down**) and resumes when it's back. Applies after restart. No container variable. Windows, or Linux 5.7 or later; Lodestar's Linux service can't use it yet. A remote worker with it refuses to start. |
+| `crawler.interface` (`dht.interface` in `config.toml`) | VPN interface | Empty: any connection | Empty, unless you use a system-wide VPN, or want an extra check inside gluetun ([section 3.3](03-keep-lodestar-safe.md#33-use-a-vpn-optional)) | Limits crawling to one network interface, such as `wg0`, `tun0` or a Windows adapter's name. If it goes down, crawling stops (**VPN down**) and resumes when it's back. Applies after restart. No container variable. Windows, or Linux 5.7 or later. Lodestar's Linux service needs the `lodestar.service` from the same download ([section 3.3](03-keep-lodestar-safe.md#route-b-use-a-system-wide-vpn-newer-than-v051)). A remote worker with it refuses to start. |
 
 ## Search settings (newer than v0.5.1)
 

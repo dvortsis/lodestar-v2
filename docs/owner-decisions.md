@@ -990,6 +990,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
      - **Unchanged:** the quality bar, the owner's numbers and security decisions, and §2.100. The owner hears only about what only they can do, or a P1 that lasts past one review.
 
 106. **The Duet builder runs the build; the runner session keeps round 1** (owner, 2026-12-08T17:00:39Z, through the Duet builder's thread: "Take over as builder. Manage 4 build slices."; the runner confirmed it and stood down at 18:40Z).
+     - *The runner session builds again from 2026-12-13 (§2.110).*
      - **The Duet builder is "the runner" for building** wherever §2.102 named the runner session: slot assignments, launches, step-0 rulings, reviews, merges of slice PRs, and runner-state's `pause` and `slots`. It lifts the 2026-12-06 pause for slots 1 to 4 only; slots 5 and 6 stay paused.
      - **The runner session keeps:** round 1 on lodestar-host and the crawler run path; the X-test-vm inbox; the owner desk; the blocker sweep and the unsafe-code guard on `main`, with findings for the builder; its records PRs; and custody of held detail. It sends each held fix session only its own part, by private message, to the session the builder names, and reviews each push of a held branch for hygiene.
      - **Unchanged:** §2.89's night hours, §2.99, §2.100 and the held-findings rule. §2.91's six slots stay the limit; four run.
@@ -1011,6 +1012,74 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
 109. **The night hours for CPU load tests are cancelled** (owner, 2026-12-13, about 06:48Z, relayed to the runner through the owner desk: "I cancelled the no-cpu window going forward. It is no longer needed.").
      - **What ends:** §2.89's night hours (06:00Z–15:00Z, or 05:00Z–14:00Z in its summer-time window). From now on, CPU load tests may start and run at any hour, and the later entries that carry them over (§2.94's night rule for Duet, and the "unchanged" lists of §2.101, §2.102 and §2.106) no longer hold them.
      - **What stays, as the runner reads it:** §2.89's uplink point. The test VM shares the owner's internet connection, so the X-test-vm Aggressive screen still never runs during a measured window on the box (round 1's days, the drills). That rule comes from the shared uplink, not the night hours. Flagged to the owner under §2.19.
+
+110. **The runner session builds again, with four slots** (owner, 2026-12-13, about 16:25Z, in the runner session: "Continue as the orchestrator with up to 4 slots"; as the runner reads it, flagged to the owner under §2.19).
+     - **The runner session is "the runner" for building** wherever §2.106 named the Duet builder: slot assignments, launches, step-0 rulings, reviews, merges of slice PRs, and runner-state's `pause` and `slots`. Slots 1 to 4 run; slots 5 and 6 stay paused.
+     - **It keeps what §2.106 left with it:** round 1 on lodestar-host and the crawler run path, the X-test-vm inbox, the owner desk, the blocker sweep and the unsafe-code guard on `main`, its records PRs, and custody of held detail.
+     - **Unchanged:** §2.99, §2.100, §2.109 and the held-findings rule. §2.91's six slots stay the limit; four run.
+
+111. **Round 1's day 2 counts despite B's and C's late after-tests** (owner, 2026-12-15, about 04:24Z, relayed through the owner desk, choosing the first of the runner's two options).
+     - **What happened:** on `r1-a1`'s day 2, repeat 1, the after-tests started about 11 h after the shutdown. A's passed. B's and C's failed because the WireGuard handshake never completed; every other failure in them followed from that. No arm sent traffic outside its tunnel. With fresh configuration files for the same servers, a retest of each passed.
+     - **The ruling:** those two failures are a note, not an infrastructure fault, and the day counts. The runner's reading, which the owner accepted: the key went stale while the stacks sat stopped after the day, and nothing leaked.
+     - **How far it reaches:** that day, those two arms, each one's latest after-test, and only with a passing retest after it. Any other failed leak test, a failed retest included, still repeats its day (§6.3). `docs/soak/tools/analyze_cr.py` carries it as `OWNER_AFTER_TEST_RULINGS` (runner records r56).
+     - **New run-sheet rule:** the after-tests start within minutes of the shutdown, and whatever watches for the day's end must say so if it stops.
+
+112. **Round 1 stops at its verdict, not judged** (owner, 2026-12-15, about 06:42Z, relayed through the owner desk, choosing the first of the runner's two options).
+     - **The verdict:** every counting day for A, B and C read `not_judged`, because the VM's CPU steal stayed over its limit (p95 about 6.5 %, against 5 %). The selection is `pending_retry`. The verdict reproduced from the off-host copy with an identical hash.
+     - **The finding that stands without it:** on both counting days, both candidates' p95 discovery-to-searchable was 3600 s, against rule 4.3's 600 s. Between 9 and 19 % of each candidate's torrents took longer than 10 minutes, most of them under an hour. That gap doesn't come from steal, so it gets a fix slice (X-latency-searchable).
+     - **What the owner chose:** stop round 1 here, rather than a solo confirmation of B. The crawler is re-measured on the 1.0 release candidate (§2.107, item 66), on a VM with less CPU steal.
+     - **Teardown (run sheet §9):** done on 2026-12-15. The stores, the stack folders, the salt, the watchers' PIA login and the round's working files on the host are deleted. The round's folder of reports and archives, and its off-host copy, are kept.
+
+113. **The runner decides the open owner-queue items, and the Root session runs the benchmark** (owner, 2026-12-15, about 07:25Z, relayed through the owner desk, about items 65, 20, 62, 52, 71, 26, 47, 64, 5, 37 and 3).
+     - **The runner's decisions** (runner records r57):
+       - **65:** the Linux service unit allows AF_NETLINK, and no other new family (X-systemd-netlink).
+       - **3:** 1.0 offers no Nightly channel, so no nightly signing key is made (X-nightly-off-v1).
+       - **5 and 37:** closed. The Backups share change isn't needed. Debrid cache status stays out until after 1.0.
+       - **26:** the owner's own walk-through is no longer a gate. A fresh session with no project context walks the release candidate cold, from first run to a copied magnet, and reports where it got stuck (X-coldstart-walk). The owner's own walk is still welcome.
+       - **47:** the Root session installs the release candidate on Unraid from the app template. The Windows MSI install and its signing check stay with the owner.
+       - **52:** the Root session builds the benchmark runner on a new, dedicated VM on the Unraid box. It must not be lodestar-host, and it never runs while a crawler run is on. Its network reaches the internet only, enforced on the Unraid side.
+     - **Still the owner's own steps, which no session can take:** 20, 62, 64 and 71 (GitHub settings, branch deletions, advisories); bench-runner step 4 (approval for all outside contributors); typing the runner's registration token each time a runner starts; and 47's Windows half.
+
+114. **The benchmark runner goes on a dedicated machine the owner sets up** (owner, 2026-12-15, about 07:56Z, relayed through the owner desk, about item 52).
+     - **What changes:** §2.113's item 52 is withdrawn: no Root session builds a VM on the Unraid box, and no Root step was taken for it. The owner sets up a dedicated testing machine and takes `docs/operations/bench-runner.md` steps 1 to 4 (the machine and the runner image there, then the GitHub settings), when they choose. The runner's §2.19 flag in runner records r57 (a VM on the Unraid box, not a host used for nothing else) is withdrawn with it.
+     - **What stands:** the rest of §2.113, and the bench-runner doc's own safeguards: internet-only network, a fresh container per job, no credential kept on the machine, and no fork runs approved while a runner is registered (its step 4). Runner records r58.
+
+115. **The 1.0 latency target is split by backlog: newest finds first** (owner, 2026-12-15, about 17:30Z, relayed through the owner desk, choosing B of queue item 72's three options).
+     - **What the owner chose:** the crawler fetches its newest finds first. While there's a backlog (discovery outrunning fetching, as on the real network), the target is at least half of new torrents searchable within 2 minutes, and the backlog's size and its oldest wait are exported. Without a backlog, 95 % within 10 minutes stays as written (build-plan §0.6, CR-SPEC-R1 rule 4.3).
+     - **What it changes:** G-v1-crawler measures both parts on the release candidate. The desk told the owner that, because the real network is usually in backlog, B loosens the 10-minute number for most of a run; the owner chose B knowing that.
+     - **Not taken:** A (finding about 14 % fewer torrents to meet the 600 s p95) and C (querying other DHT nodes twice as hard). Runner records r59; queue item 72 is closed.
+
+116. **The import pilots run on testerbox, the dedicated testing machine** (owner, 2026-12-16, by 04:13Z, relayed through testerbox's session, answering the runner's question).
+     - **What changes:** §2.52's "the import host is the Unraid box" no longer applies to imports. G-import-1M, G-import-10M, G-rebuild-10M and G-import-50M run on testerbox, the machine the owner set up under §2.114, which holds the owner's import data. The rest of §2.52 stands.
+     - **What it means for the plan:** the pilots leave the Unraid box's calendar, so they no longer wait for gaps between crawler runs (build-plan §0). `ext:import-host` holds for each run the runner posts to testerbox as a run entry naming its run sheet.
+     - **How it was acted on:** as a relayed decision. It changes no security or content-safety decision and no owner-set number, so the runner acted on it without a confirmation in its own session. The owner can veto it there. Runner records r61.
+
+117. **Testerbox is also the 10M benchmark runner, with the owner's login and import data on it** (owner, 2026-12-16T04:17Z, in the runner session, confirming what testerbox's session had relayed).
+     - **The trade-off the owner accepted:** `docs/operations/bench-runner.md` safeguard (a) keeps the runner's machine free of logins and private data. Testerbox also holds a Remote Control login, with a Claude session that has root, and the owner's import dumps. A job that escaped its container could reach both.
+     - **Why the runner asked in its own session:** this loosens a security safeguard, so a relayed yes wasn't enough. Nothing toward the runner was done until this confirmation.
+     - **What stands** (the owner did steps 3 and 4 on 2026-12-16):
+       - a fresh container for every job, on a Docker network of its own with no route to private addresses (§2.118);
+       - the release-branch ruleset and `runner-guard` as a required check (the guide's step 3);
+       - no fork runs approved while a runner is registered (its step 4).
+     - **The disk:** testerbox's only disk is a SATA SSD. The runner accepted it under §2.26 as a measuring condition: the §3 budgets stay as set, and testerbox's results are a series of their own (runner records r61).
+     - `ext:bench-runner` holds: the first smoke run passed on testerbox on 2026-12-16. Runner records r61.
+
+118. **Testerbox sits on the ISP's router, apart from the home network** (owner, 2026-12-16T04:19Z, in the runner session).
+     - This meets the bench guide's step 1, point 2: the machine doesn't share a network with the owner's other machines.
+     - The job network's drop rules to private ranges are kept anyway. They keep a job off the router's private address and the rest of that segment, at little cost (runner).
+
+119. **Option B: a stored key and a loop that registers one ephemeral runner at a time** (owner, 2026-12-16T04:29Z, in the runner session).
+     - **What it is:**
+       - a fine-grained GitHub key with Administration read and write on this repository only, for 90 days;
+       - kept in a root-only file on testerbox (mode 600), which never enters a container, a command line, an environment variable, a log or a message;
+       - a root service that fetches a short-lived registration token before each job and starts one ephemeral runner container with it.
+     - **What it changes:** typing the runner's registration token each time a runner starts is no longer an owner step (§2.113). §2.114's "no credential kept on the machine" is loosened for this one key.
+     - **The trade-off the owner accepted:** anyone with root on testerbox, the Claude session there included, or a job that escaped its container, could use the key to change the repository's settings until it's revoked.
+     - **Rotation and revoking:**
+       - at 90 days, the owner makes a new key and saves it with the save script again;
+       - if testerbox is ever suspected of compromise, the owner revokes the key in GitHub first;
+       - to retire it, the owner stops and disables the service, deletes the key's folder, and revokes the key.
+     - The loop pauses while testerbox does other heavy work, such as an import pilot. Steps and scripts: `docs/operations/bench-runner.md`, "Optional: automatic restarts". Runner records r61; owner queue item 52 becomes the rotation.
 
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.

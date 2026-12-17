@@ -55,6 +55,7 @@ use crate::log_events::{INSTALL_FAILED, INSTALLED, RECOVERED, REMOVED, ROLLED_BA
 use crate::state::{self, Op, OpKind, Record, StateError, Step};
 use crate::supervise::bind::Bindings;
 use crate::supervise::egress::{self, Follows, Gated, Route};
+use crate::supervise::limits::{Level, Sandboxed, host_sandbox};
 use crate::supervise::{
     Companion, Confinement, EnvName, LogRing, Probe, Sandbox, SpawnSpec, State, Status, Supervisor,
 };
@@ -131,6 +132,10 @@ pub enum Refusal {
     /// (a compose companion's host folder can sit there): it's never
     /// installed over or deleted.
     FolderInUse,
+    /// No sandbox applies on this computer (sandbox level `none`), and the
+    /// confirmation doesn't say you accept that the companion could read
+    /// Lodestar's data ([`InstallToken::accept_unsandboxed`]).
+    Unsandboxed,
 }
 
 impl Refusal {
@@ -149,6 +154,7 @@ impl Refusal {
             Refusal::NotInstalled => "not_installed",
             Refusal::Present => "credential_present",
             Refusal::FolderInUse => "folder_in_use",
+            Refusal::Unsandboxed => "unsandboxed_unconfirmed",
         }
     }
 }
@@ -221,6 +227,10 @@ pub struct InstallToken {
     pub id: CompanionId,
     pub version: Version,
     pub sha256: Sha256,
+    /// You accept that the companion runs without a sandbox and could read
+    /// Lodestar's data. Required when the offer's sandbox level is `none`
+    /// ([`Refusal::Unsandboxed`]); not read otherwise.
+    pub accept_unsandboxed: bool,
 }
 
 /// What an install or update would put on disk, to show before you
@@ -235,6 +245,10 @@ pub struct Offer {
     pub licence: String,
     /// The installed version this replaces, for an update.
     pub replaces: Option<Version>,
+    /// The sandbox it would run in on this computer (owner cq3): anything
+    /// but `full` is shown as a warning in the confirmation, and `none`
+    /// needs [`InstallToken::accept_unsandboxed`].
+    pub sandbox: Sandboxed,
 }
 
 /// What an uninstall deletes, exactly.
@@ -467,6 +481,8 @@ struct Inner {
     /// journal writer per data folder across processes (serve and the CLI).
     _lock: std::fs::File,
     busy: Mutex<Vec<CompanionId>>,
+    /// The sandbox level the companions it starts get ([`host_sandbox`]).
+    sandbox: Mutex<Sandboxed>,
     snapshot: watch::Sender<Snapshot>,
     /// Each companion's run, counted up on every start and stop the
     /// manager makes: a follower publishes only for the run it follows.
@@ -545,36 +561,23 @@ fn executable(id: &CompanionId, a: &Artifact) -> Result<RelPath, ManagerError> {
     }
 }
 
-/// Creates `home/<parts…>` one folder at a time, refusing a link or
-/// anything but a directory at each step, so a config writer never
-/// follows a link a companion left in its own home (#608's follow-up).
-/// The companion is stopped while this runs.
-fn config_dir(home: &Path, parts: &[&str]) -> Result<PathBuf, ManagerError> {
+/// Opens `<data>/companions/<id>/home/<parts…>`, creating what's
+/// missing, each folder below the data folder opened without following a
+/// link ([`config_files::ConfigDir`]), so a config writer never follows a
+/// link a companion left in its own home (#608's follow-up). The companion
+/// is stopped while this runs.
+fn config_dir(
+    data: &Path,
+    id: &CompanionId,
+    parts: &[&str],
+) -> Result<config_files::ConfigDir, ManagerError> {
     let bad = failed("files");
-    let mut dir = home.to_path_buf();
-    for p in std::iter::once("").chain(parts.iter().copied()) {
-        if !p.is_empty() {
-            dir.push(p);
-        }
-        #[cfg_attr(not(unix), allow(unused_mut))] // only Unix sets a mode
-        let mut b = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            b.mode(0o700);
-        }
-        match b.create(&dir) {
-            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(bad("io")),
-            _ => {}
-        }
-        let ft = std::fs::symlink_metadata(&dir)
-            .map_err(|_| bad("io"))?
-            .file_type();
-        if !ft.is_dir() || ft.is_symlink() {
-            return Err(bad("config_path_link"));
-        }
-    }
-    Ok(dir)
+    let mut below = vec!["companions", id.as_str(), "home"];
+    below.extend_from_slice(parts);
+    config_files::ConfigDir::open(data, &below).map_err(|e| match e {
+        config_files::ConfigError::FolderLink => bad("config_path_link"),
+        _ => bad("io"),
+    })
 }
 
 /// A companion's stored credential, opened on demand for CMP-8b.
@@ -829,6 +832,10 @@ impl Inner {
         }
     }
 
+    fn sandbox(&self) -> Sandboxed {
+        *self.sandbox.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn offer(&self, id: &CompanionId) -> Result<Offer, ManagerError> {
         let (entry, _, pin) = self.installable(id)?;
         let replaces = self.record(id)?.and_then(|r| r.installed);
@@ -846,6 +853,7 @@ impl Inner {
             size: pin.size,
             licence: entry.licence.spdx.clone(),
             replaces,
+            sandbox: self.sandbox(),
         })
     }
 
@@ -1003,13 +1011,13 @@ impl Inner {
     ) -> Result<(), ManagerError> {
         let home = crate::supervise::process::home_dir(&self.p.data, id);
         let prof = profile(id, &home, 0).ok_or(Refusal::NoProfile)?;
-        let dir = config_dir(&home, prof.config.0)?;
-        let path = dir.join(prof.config.1);
+        let dir = config_dir(&self.p.data, id, prof.config.0)?;
+        let name = prof.config.1;
         let written = match field {
             Field::WebUiPassword => {
-                config_files::write_qbittorrent(&path, &Username::default(), secret)
+                config_files::write_qbittorrent(&dir, name, &Username::default(), secret)
             }
-            Field::ApiKey => config_files::write_prowlarr(&path, secret),
+            Field::ApiKey => config_files::write_prowlarr(&dir, name, secret),
         };
         written.map_err(|_| failed("files")("write"))
     }
@@ -1278,6 +1286,7 @@ impl Manager {
             p: parts,
             _lock: lock,
             busy: Mutex::new(Vec::new()),
+            sandbox: Mutex::new(host_sandbox()),
             snapshot: watch::channel(Snapshot::default()).0,
             runs: Mutex::new(HashMap::new()),
             deadline: Mutex::new(LIVE_DEADLINE),
@@ -1303,6 +1312,17 @@ impl Manager {
     #[cfg(any(test, feature = "testing"))]
     pub fn set_live_deadline(&self, d: Duration) {
         *self.0.deadline.lock().unwrap_or_else(|e| e.into_inner()) = d;
+    }
+
+    /// Sets the sandbox level its offers carry and its installs check.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn set_sandbox(&self, s: Sandboxed) {
+        *self.0.sandbox.lock().unwrap_or_else(|e| e.into_inner()) = s;
+    }
+
+    /// The sandbox level the companions it starts get on this computer.
+    pub fn sandbox(&self) -> Sandboxed {
+        self.0.sandbox()
     }
 
     /// Stops the next operation at `fault`, as a crash would.
@@ -1364,6 +1384,9 @@ impl Manager {
         let (entry, artifact, pin) = m.installable(&token.id)?;
         if token.version.as_str() != pin.version.as_str() || token.sha256 != pin.sha256 {
             return Err(Refusal::Confirmation.into());
+        }
+        if m.sandbox().level == Level::None && !token.accept_unsandboxed {
+            return Err(Refusal::Unsandboxed.into());
         }
         let id = &entry.id;
         m.p.run.ready().map_err(failed("start"))?;
@@ -2373,8 +2396,8 @@ pub fn bind_interface(
     }
     let home = crate::supervise::process::home_dir(data, id);
     let prof = profile(id, &home, 0).ok_or("route_not_expressible")?;
-    let dir = config_dir(&home, prof.config.0).map_err(|_| INTERFACE_NOT_WRITTEN)?;
-    config_files::write_qbittorrent_interface(&dir.join(prof.config.1), interface)
+    let dir = config_dir(data, id, prof.config.0).map_err(|_| INTERFACE_NOT_WRITTEN)?;
+    config_files::write_qbittorrent_interface(&dir, prof.config.1, interface)
         .map_err(|_| INTERFACE_NOT_WRITTEN)
 }
 

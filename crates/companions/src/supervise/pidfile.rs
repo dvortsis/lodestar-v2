@@ -254,6 +254,30 @@ pub fn kill_adopted(data_dir: &Path, parent: u32) -> Result<Cleanup, PidfileErro
     Ok(done)
 }
 
+/// For the init when its work child has died and been reaped (Linux):
+/// kills every remaining child of `parent`, this process (any other
+/// `parent` signals nothing), which by then is only what the work child's
+/// companions left and the init adopted. Each one is confirmed as
+/// `parent`'s child once its pidfd is open, and signalled through that
+/// pidfd. Passes repeat, waiting for each to exit, so what a killed child
+/// leaves on exiting is taken too, until one finds none or
+/// [`super::contain::SWEEP_WAIT`] has passed (then `left` is non-zero).
+/// `parent` reaps them as it reaps any adopted child. Must run after the
+/// work child is reaped and ahead of the next one's start.
+#[cfg(target_os = "linux")]
+pub fn kill_all_adopted(parent: u32) -> super::contain::Swept {
+    if parent != std::process::id() {
+        return super::contain::Swept::default();
+    }
+    super::contain::kill_all_children(super::contain::SWEEP_WAIT)
+}
+
+/// Other platforms: nothing is adopted.
+#[cfg(not(target_os = "linux"))]
+pub fn kill_all_adopted(_: u32) -> super::contain::Swept {
+    super::contain::Swept::default()
+}
+
 /// Whether a record may lead to a kill at all, before its identity is
 /// checked: never Lodestar itself, its parent, its group, pid 1 or below
 /// (a group kill of 1 is `kill(-1)`: everything), and only a program
@@ -481,13 +505,18 @@ pub(crate) mod windows {
     const LIMIT: Duration = Duration::from_secs(30);
 
     /// Runs Windows PowerShell 5.1 from System32 by absolute path; its
-    /// standard output, or `None` if it failed or overran [`LIMIT`]. It
-    /// blocks: call it from a blocking thread.
+    /// standard output, or `None` if it failed or overran [`LIMIT`]. The
+    /// script writes UTF-8 whatever the system's code page, and what it
+    /// writes is read as UTF-8 with anything else marked as replaced, so a
+    /// localized program it runs leaves the ASCII fields readable; a field
+    /// that isn't plain fails its own parse. It blocks: call it from a
+    /// blocking thread.
     pub(crate) fn powershell(script: &str) -> Option<String> {
         let root = std::env::var_os("SystemRoot")?;
         let exe = Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        let script = format!("[Console]::OutputEncoding = [Text.Encoding]::UTF8; {script}");
         let mut child = Command::new(exe)
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
             .env_remove("PSModulePath")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -519,7 +548,7 @@ pub(crate) mod windows {
         if !status.success() {
             return None;
         }
-        String::from_utf8(out).ok()
+        Some(String::from_utf8_lossy(&out).into_owned())
     }
 }
 

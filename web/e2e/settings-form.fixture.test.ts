@@ -7,7 +7,7 @@
 //
 // against `LODESTAR_FIXTURE_PASSWORD=<pw> LODESTAR_HTTP_BIND=127.0.0.1:18092 \
 //   target/debug/lodestar serve --fixture <dir>`, built after `VITE_DEV_ROUTES=1 npm run build`.
-import { expect, test, type Browser, type Page } from '@playwright/test';
+import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { FIXTURE_STATE } from './support/fixture-session';
 
 const URL_ = process.env.E2E_FIXTURE_URL ?? '';
@@ -17,9 +17,17 @@ test.use({ baseURL: URL_ });
 
 const PAGE = '/dev/settings-form?sections=crawler,network&id=fixture';
 
+// The contexts a test opened, closed after it. An open one keeps its page's event stream and
+// kept-alive sockets, and the server takes at most 32 connections from one address.
+const opened: BrowserContext[] = [];
+test.afterEach(async () => {
+	await Promise.all(opened.splice(0).map((c) => c.close()));
+});
+
 async function signedIn(browser: Browser): Promise<Page> {
 	// Two contexts with one session: the global setup signed in once (the server limits logins).
 	const context = await browser.newContext({ baseURL: URL_, storageState: FIXTURE_STATE });
+	opened.push(context);
 	return context.newPage();
 }
 

@@ -1,0 +1,474 @@
+{
+ "after_import_offline": {
+  "db": 380485632,
+  "file_index": 2163,
+  "hot": 240,
+  "index": 12989,
+  "index_live": {
+   "deleted": 0,
+   "files": 0,
+   "other_versions": 0,
+   "segments": 0,
+   "stale": 0,
+   "torrent": 0
+  },
+  "total": 380535595,
+  "wal": 0
+ },
+ "backup_post": {
+  "bytes": 373556487,
+  "s": 2.289
+ },
+ "backup_pre": {
+  "bytes": 1803527,
+  "s": 0.044
+ },
+ "bytes_per_record": {
+  "all_in": 895.7,
+  "basis": 998980,
+  "file_index": 84.9,
+  "file_index_on_disk": 84.9,
+  "hot": 24.0,
+  "index_other_versions": 0.0,
+  "index_stale": 0.0,
+  "provenance": 44.6,
+  "search_index": 492.6,
+  "sqlite_file": 379.1,
+  "sqlite_indexes": 34.4,
+  "sqlite_tables": 299.9,
+  "torrent_index": 407.8,
+  "torrent_index_on_disk": 407.8
+ },
+ "cold": {
+  "first_file_search_hits": 50,
+  "first_file_search_ms": 98.0,
+  "second_same_ms": 16.3,
+  "start_s": 0.948
+ },
+ "cold_start_empty_s": 0.127,
+ "drain": {
+  "rss_peak": {
+   "anon": 235614208,
+   "child": 689741824,
+   "total": 701964288
+  },
+  "rss_peak_to_40s_after": {
+   "anon": 235614208,
+   "child": 689741824,
+   "total": 701964288
+  },
+  "searchable": 998980,
+  "searchable_s": 174.203,
+  "server_start_s": 0.412,
+  "stored": 998980
+ },
+ "edited": "free_bytes_at_start and free_bytes_at_end replaced by free_gib_at_start and free_gib_at_end (whole GiB) in the repository copy (runner, #1509); everything else verbatim",
+ "empty": {
+  "counts": {
+   "filter_hits": 0,
+   "filter_hits_by_action": {},
+   "flagged": 0,
+   "hidden": 0,
+   "import_candidates": 0,
+   "import_membership": 0,
+   "quarantine": 0,
+   "tombstones": 0,
+   "torrents": 0,
+   "unverified_items": 0
+  },
+  "db": 1802240,
+  "file_index": 2163,
+  "hot": 240,
+  "index": 12989,
+  "index_live": {
+   "deleted": 0,
+   "files": 0,
+   "other_versions": 0,
+   "segments": 0,
+   "stale": 0,
+   "torrent": 0
+  },
+  "store": {
+   "free": 0,
+   "indexes": 442368,
+   "provenance": 344064,
+   "tables": 999424
+  },
+  "total": 1852203,
+  "wal": 0
+ },
+ "free_gib_at_end": 744,
+ "free_gib_at_start": 746,
+ "have_filter": {
+  "lodestar_cluster_have_filter_at_cap": 0.0,
+  "lodestar_cluster_have_filter_bytes": 0.0,
+  "lodestar_cluster_have_rebuild_failures_total": 0.0,
+  "lodestar_cluster_have_rebuilds_total": 0.0,
+  "lodestar_have_bytes": 2497456.0,
+  "lodestar_have_capacity": 1997960.0,
+  "lodestar_have_entries": 998947.0
+ },
+ "import": {
+  "control": "paused",
+  "counters": {
+   "candidates": 246,
+   "files_dropped": 156,
+   "filtered": 3,
+   "invalid": 0,
+   "merged": 0,
+   "new": 998980,
+   "partial": 857983,
+   "quarantined": 771,
+   "read": 1000000,
+   "source_bytes": 215860887
+  },
+  "drain_per_s": 5734.6,
+  "end_to_end_per_s": 2785.3,
+  "end_to_end_s": 359.032,
+  "gap_s": 0.0,
+  "leg1": {
+   "findings": {
+    "file_malformed": 62,
+    "files_incomplete": 18,
+    "missing_name": 109,
+    "no_files": 348929,
+    "no_info": 348929,
+    "over_threshold": 2810,
+    "size_mismatch": 70
+   },
+   "s": 96.384,
+   "this_run": {
+    "batches": 818,
+    "records": 409000
+   }
+  },
+  "leg2": {
+   "findings": {
+    "file_malformed": 94,
+    "files_incomplete": 33,
+    "missing_name": 137,
+    "no_files": 502172,
+    "no_info": 502172,
+    "over_threshold": 4367,
+    "size_mismatch": 151
+   },
+   "limit": 591000,
+   "s": 88.445,
+   "this_run": {
+    "batches": 1182,
+    "records": 591000
+   }
+  },
+  "limit": 1000000,
+  "overshoot": 0,
+  "pause_at": 400000,
+  "phase": "reading",
+  "read": 1000000,
+  "sigint": {
+   "at_s": 96.219,
+   "read_seen": 403000
+  },
+  "write_per_s": 5410.4,
+  "write_s": 184.829
+ },
+ "insights_round_ms": {
+  "max": 8.7,
+  "mean": 2.3,
+  "share_of_30s_pct": 0.008
+ },
+ "inspect": {
+  "enough_space": true,
+  "exit": 0,
+  "label": null,
+  "rows": 10893401,
+  "rows_counted": false,
+  "s": 0.148,
+  "source": "bitmagnet"
+ },
+ "kind": "bitmagnet",
+ "limits_s": {
+  "backup": 1800,
+  "cli": 1800,
+  "drain": 3600,
+  "healthz": 600,
+  "inspect": 3600,
+  "remove": 3600,
+  "restore": 3600,
+  "run": 21600,
+  "write": 3600
+ },
+ "load": {
+  "all": {
+   "n": 7172,
+   "p95_ms": 25.0,
+   "qps": 358.6
+  },
+  "common": {
+   "max_ms": 19.0,
+   "n": 1012,
+   "p50_ms": 6.8,
+   "p95_ms": 11.9
+  },
+  "field": {
+   "max_ms": 20.6,
+   "n": 1030,
+   "p50_ms": 6.3,
+   "p95_ms": 11.3
+  },
+  "file": {
+   "max_ms": 54.3,
+   "n": 2056,
+   "p50_ms": 18.5,
+   "p95_ms": 33.2
+  },
+  "keyword": {
+   "max_ms": 22.8,
+   "n": 2047,
+   "p50_ms": 7.8,
+   "p95_ms": 13.5
+  },
+  "peak_rss": 887652352,
+  "rare": {
+   "max_ms": 18.2,
+   "n": 1027,
+   "p50_ms": 5.7,
+   "p95_ms": 10.8
+  }
+ },
+ "load_1client": {
+  "all": {
+   "n": 3584,
+   "p95_ms": 12.7,
+   "qps": 179.2
+  },
+  "common": {
+   "max_ms": 12.9,
+   "n": 510,
+   "p50_ms": 3.6,
+   "p95_ms": 5.9
+  },
+  "field": {
+   "max_ms": 24.6,
+   "n": 508,
+   "p50_ms": 3.3,
+   "p95_ms": 3.6
+  },
+  "file": {
+   "max_ms": 25.0,
+   "n": 1028,
+   "p50_ms": 9.8,
+   "p95_ms": 15.5
+  },
+  "keyword": {
+   "max_ms": 66.0,
+   "n": 1029,
+   "p50_ms": 3.6,
+   "p95_ms": 5.2
+  },
+  "peak_rss": 866164736,
+  "rare": {
+   "max_ms": 19.6,
+   "n": 509,
+   "p50_ms": 1.6,
+   "p95_ms": 5.0
+  }
+ },
+ "load_insights_1s": {
+  "all": {
+   "n": 7193,
+   "p95_ms": 25.0,
+   "qps": 359.6
+  },
+  "common": {
+   "max_ms": 18.7,
+   "n": 1016,
+   "p50_ms": 7.1,
+   "p95_ms": 12.2
+  },
+  "field": {
+   "max_ms": 18.8,
+   "n": 1034,
+   "p50_ms": 6.3,
+   "p95_ms": 11.3
+  },
+  "file": {
+   "max_ms": 61.5,
+   "n": 2062,
+   "p50_ms": 18.5,
+   "p95_ms": 33.3
+  },
+  "insights_round_ms_mean": 14.8,
+  "keyword": {
+   "max_ms": 26.5,
+   "n": 2053,
+   "p50_ms": 7.6,
+   "p95_ms": 13.4
+  },
+  "peak_rss": 643452928,
+  "rare": {
+   "max_ms": 19.1,
+   "n": 1028,
+   "p50_ms": 5.6,
+   "p95_ms": 10.4
+  }
+ },
+ "machine": {
+  "cpu": "Intel(R) Core(TM) i5-7400 CPU @ 3.00GHz",
+  "kernel": "7.0.0-48-generic",
+  "mem_bytes": 16131194880,
+  "nproc": 4,
+  "python": "3.14.4",
+  "sqlite": "3.46.1"
+ },
+ "overlap_import": {
+  "counters": {
+   "candidates": 0,
+   "files_dropped": 0,
+   "filtered": 0,
+   "invalid": 0,
+   "merged": 500,
+   "new": 500,
+   "partial": 0,
+   "quarantined": 0,
+   "read": 1000,
+   "source_bytes": 449936
+  },
+  "s": 0.275
+ },
+ "page_cache_dropped": true,
+ "remove": {
+  "check": {
+   "expected_after": 1000,
+   "hidden": {
+    "job1_only": 23489,
+    "job2_new": 180,
+    "shared": 11
+   },
+   "import_quality_rows": 1000,
+   "job1_membership_rows_left": 0,
+   "job1_only_left_in_store": 0,
+   "job1_sample": 50,
+   "job1_sample_found_by_search": 0,
+   "job2_membership_rows": 1000,
+   "job2_missing_from_store": 0,
+   "job2_sample": 50,
+   "job2_sample_found_by_search": 46,
+   "reindex_s": 41.033,
+   "searchable_after": 1000,
+   "stored_after": 1000
+  },
+  "job1_members": 998980,
+  "job2_members": 1000,
+  "report": {
+   "candidates_deleted": 246,
+   "deleted": 998480,
+   "job": 1,
+   "kept_seen": 0,
+   "kept_shared": 500,
+   "kept_verified": 0,
+   "kept_yours": 0,
+   "private_candidates_kept": 0,
+   "provenance_removed": 0
+  },
+  "s": 74.936,
+  "shared_members": 500,
+  "stored_before": 999480
+ },
+ "restore": {
+  "copy_s": 0.107,
+  "rss_peak": {
+   "anon": 258084864,
+   "child": 528035840,
+   "total": 539418624
+  },
+  "searchable": 998980,
+  "start_s": 0.302,
+  "stored": 998980,
+  "total_to_searchable_s": 172.793
+ },
+ "review_queue": {
+  "decisions_30d_page": 22,
+  "more": false,
+  "quarantine_page": 771
+ },
+ "rss_after_cold_start": [
+  352919552,
+  363216896,
+  81620992,
+  353894400
+ ],
+ "rss_after_load": [
+  623017984,
+  633315328,
+  129130496,
+  877793280
+ ],
+ "rss_empty_idle": [
+  57860096,
+  70410240,
+  22446080,
+  76374016
+ ],
+ "rss_idle": [
+  608141312,
+  620363776,
+  140849152,
+  691548160
+ ],
+ "run_s": 780.2,
+ "sizes": {
+  "counts": {
+   "filter_hits": 82237,
+   "filter_hits_by_action": {
+    "0": 50,
+    "1": 57913,
+    "2": 23500,
+    "3": 771,
+    "4": 3
+   },
+   "flagged": 50,
+   "hidden": 23500,
+   "import_candidates": 246,
+   "import_membership": 998980,
+   "quarantine": 771,
+   "tombstones": 3,
+   "torrents": 998980,
+   "unverified_items": 0
+  },
+  "db": 380485632,
+  "file_index": 84784026,
+  "hot": 23975784,
+  "index": 492138133,
+  "index_live": {
+   "deleted": 0,
+   "files": 84780290,
+   "other_versions": 0,
+   "segments": 4,
+   "stale": 0,
+   "torrent": 407341627
+  },
+  "store": {
+   "free": 0,
+   "indexes": 34799616,
+   "provenance": 44941312,
+   "tables": 300613632
+  },
+  "top_objects": {
+   "filter_hits": 3506176,
+   "filter_hits_at": 1196032,
+   "import_membership": 11386880,
+   "import_membership_job": 10256384,
+   "import_quality": 23003136,
+   "quarantine": 147456,
+   "quarantine_expiry": 49152,
+   "sqlite_autoindex_torrents_1": 33128448,
+   "sqlite_schema": 65536,
+   "torrent_files": 52133888,
+   "torrent_parsed": 121683968,
+   "torrents": 122224640
+  },
+  "total": 896639361,
+  "wal": 0
+ },
+ "withheld": 0
+}

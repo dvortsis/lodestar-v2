@@ -239,6 +239,9 @@ fn fixture_with(import: bool, remote: bool) -> Fixture {
     let prowlarr = store
         .register_source("prowlarr", "1", 1_700_000_000)
         .unwrap();
+    // A source the store remembers but no plugin of this build lists
+    // (removed since): never public.
+    store.register_source("gone", "1", 1_700_000_000).unwrap();
     let raws = [
         metainfo(
             "Public.Show.S01.1080p",
@@ -622,21 +625,25 @@ async fn the_admin_sees_every_source_and_claim() {
     assert_eq!(yes["selected"], true);
 }
 
+/// A key with the search scope reads search, facets and detail
+/// (APISEC-01) as a public caller (§18.7): never a private source's name
+/// or claim, and a private-source torrent is no torrent at all. A feed
+/// token is a token on feed routes only, so it's no session here.
 #[tokio::test]
-async fn keys_and_tokens_never_reach_provenance() {
+async fn keys_and_tokens_never_reach_private_provenance() {
     let f = fixture();
     let c = signed_in(&f).await;
     let key = make_key(&f, &c, "api_key").await;
     let token = make_key(&f, &c, "feed_token").await;
     let bearer = format!("Bearer {key}");
+    let private = format!("/api/v1/torrents/{}", f.hashes[1]);
     for uri in [
         "/api/v1/search".to_string(),
         "/api/v1/facets".to_string(),
         format!("/api/v1/torrents/{}", f.hashes[0]),
-        format!("/api/v1/torrents/{}", f.hashes[1]),
+        private.clone(),
     ] {
-        // These routes are the session's only (§12): a key, even with the
-        // search scope, is refused before anything is read.
+        let sep = if uri.contains('?') { '&' } else { '?' };
         for r in [
             send(
                 &f,
@@ -650,20 +657,229 @@ async fn keys_and_tokens_never_reach_provenance() {
             .await,
             send(
                 &f,
-                req(Method::GET, &format!("{uri}?apikey={key}"), &[], None),
-            )
-            .await,
-            send(
-                &f,
-                req(Method::GET, &format!("{uri}?token={token}"), &[], None),
+                req(Method::GET, &format!("{uri}{sep}apikey={key}"), &[], None),
             )
             .await,
         ] {
-            assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{uri}: {}", r.text);
-            for s in SECRET.iter().chain(&["nyaa", "provenance"]) {
+            let want = if uri == private {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::OK
+            };
+            assert_eq!(r.status, want, "{uri}: {}", r.text);
+            for s in SECRET {
                 assert!(!r.text.contains(s), "{uri}: {s} in {}", r.text);
             }
         }
+        let r = send(
+            &f,
+            req(Method::GET, &format!("{uri}{sep}token={token}"), &[], None),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{uri}: {}", r.text);
+        for s in SECRET.iter().chain(&["nyaa", "provenance"]) {
+            assert!(!r.text.contains(s), "{uri}: {s} in {}", r.text);
+        }
+    }
+}
+
+/// `source:` from a key names public sources only (APISEC-01): the index
+/// holds every finder's id, so a private one would list what it found
+/// and show it's configured. A private id, an unknown one and one no
+/// source ever had get one identical refusal; a public source works, and
+/// the session asks for any.
+#[tokio::test]
+async fn a_key_searches_public_sources_only() {
+    let f = fixture();
+    let c = signed_in(&f).await;
+    let key = make_key(&f, &c, "api_key").await;
+    let as_key = |uri: String| {
+        req(
+            Method::GET,
+            &uri,
+            &[(header::HeaderName::from_static("x-api-key"), key.as_str())],
+            None,
+        )
+    };
+    for route in ["search", "facets"] {
+        let mut refusals = Vec::new();
+        for q in [
+            "source:prowlarr",
+            "source:ghostsource",
+            "source:gone",
+            "source:dht+OR+source:prowlarr",
+            "public+-source:prowlarr",
+            "source:never-registered",
+        ] {
+            let r = send(&f, as_key(format!("/api/v1/{route}?q={q}"))).await;
+            assert_eq!(r.status, StatusCode::BAD_REQUEST, "{route} {q}: {}", r.text);
+            assert_eq!(r.json()["error"]["code"], "key_source", "{route} {q}");
+            for s in SECRET {
+                assert!(!r.text.contains(s), "{route} {q}: {s} in {}", r.text);
+            }
+            refusals.push(r.text);
+        }
+        assert!(refusals.windows(2).all(|w| w[0] == w[1]), "{refusals:#?}");
+        for q in ["source:dht", "source:nyaa", "source:DHT"] {
+            let r = send(&f, as_key(format!("/api/v1/{route}?q={q}"))).await;
+            assert_eq!(r.status, StatusCode::OK, "{route} {q}: {}", r.text);
+        }
+        let r = send(
+            &f,
+            req(
+                Method::GET,
+                &format!("/api/v1/{route}?q=source:prowlarr"),
+                &[(header::COOKIE, c.as_str())],
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::OK, "{route}: {}", r.text);
+    }
+}
+
+/// An import (never hashed here, `verified:imported`) is in a key's view,
+/// as Torznab serves one: its detail and files open, and the key's search
+/// finds it, as the session's does. A remote worker's unhashed find
+/// isn't: the same 404 as a hash nobody has, and nothing counted.
+#[tokio::test]
+async fn a_key_sees_an_import() {
+    let f = fixture_with(true, true);
+    let c = signed_in(&f).await;
+    let key = make_key(&f, &c, "api_key").await;
+    let imported = f.imported.clone().unwrap();
+    let remote = f.remote.clone().unwrap();
+    let as_key = |uri: &str| {
+        req(
+            Method::GET,
+            uri,
+            &[(header::HeaderName::from_static("x-api-key"), key.as_str())],
+            None,
+        )
+    };
+    let unknown = "cd".repeat(20);
+    for tail in ["", "/files"] {
+        let r = send(&f, as_key(&format!("/api/v1/torrents/{imported}{tail}"))).await;
+        assert_eq!(r.status, StatusCode::OK, "{tail}: {}", r.text);
+        let r = send(&f, as_key(&format!("/api/v1/torrents/{remote}{tail}"))).await;
+        let none = send(&f, as_key(&format!("/api/v1/torrents/{unknown}{tail}"))).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{tail}: {}", r.text);
+        assert_eq!(r.text, none.text, "{tail}");
+    }
+    let r = send(&f, as_key("/api/v1/search?q=Imported.Library.Item")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(r.json()["total"], 1, "{}", r.text);
+    assert_eq!(r.json()["hits"][0]["imported"], true, "{}", r.text);
+    let r = send(&f, as_key("/api/v1/search?q=Remote.Worker.Find")).await;
+    assert_eq!(r.json()["total"], 0, "{}", r.text);
+    let s = get_as(&f, "/api/v1/search?q=Imported.Library.Item", &c).await;
+    assert_eq!(s["total"], 1, "{s}");
+}
+
+/// A key's source facet counts only public sources; a session counts
+/// every source.
+#[tokio::test]
+async fn a_keys_source_facet_counts_public_sources() {
+    let f = fixture_with(true, true);
+    let c = signed_in(&f).await;
+    let key = make_key(&f, &c, "api_key").await;
+    let facet = |v: &Value| v["facets"]["source"].clone();
+    for q in ["", "?q=public", "?limit.source=1"] {
+        let uri = format!("/api/v1/facets{q}");
+        let r = send(
+            &f,
+            req(
+                Method::GET,
+                &uri,
+                &[(header::HeaderName::from_static("x-api-key"), key.as_str())],
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::OK, "{q}: {}", r.text);
+        let got = facet(&r.json());
+        let listed: Vec<&str> = got["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["value"].as_str().unwrap())
+            .collect();
+        assert!(
+            listed.iter().all(|v| ["dht", "nyaa"].contains(v)),
+            "{q}: {got}"
+        );
+        let public_count = ["dht", "nyaa"]
+            .iter()
+            .filter(|p| {
+                got["values"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|v| v["value"] == **p && v["count"].as_u64() > Some(0))
+            })
+            .count() as u64;
+        let other = got["other"].as_u64().unwrap();
+        assert!(
+            got["distinct"].as_u64().unwrap() <= public_count + u64::from(other > 0),
+            "{q}: {got}"
+        );
+        for s in SECRET {
+            assert!(!r.text.contains(s), "{q}: {s} in {}", r.text);
+        }
+        let session = facet(&get_as(&f, &uri, &c).await);
+        assert!(
+            session["distinct"].as_u64() > got["distinct"].as_u64(),
+            "{q}: the session counts more sources: {session} {got}"
+        );
+    }
+}
+
+/// A key's negated public source stays in its view: it counts only what
+/// the key's own search shows, and a negated id that isn't public gets
+/// the same refusal as a positive one.
+#[tokio::test]
+async fn a_keys_negated_source_stays_in_its_view() {
+    let f = fixture_with(true, true);
+    let c = signed_in(&f).await;
+    let key = make_key(&f, &c, "api_key").await;
+    let as_key = |uri: String| {
+        req(
+            Method::GET,
+            &uri,
+            &[(header::HeaderName::from_static("x-api-key"), key.as_str())],
+            None,
+        )
+    };
+    let total = |v: &Value| v["total"].as_u64().unwrap();
+    let all = send(&f, as_key("/api/v1/search".into())).await.json();
+    for p in ["dht", "nyaa"] {
+        let with = send(&f, as_key(format!("/api/v1/search?q=source:{p}")))
+            .await
+            .json();
+        let without = send(&f, as_key(format!("/api/v1/search?q=-source:{p}")))
+            .await
+            .json();
+        assert_eq!(total(&with) + total(&without), total(&all), "{p}");
+        assert_eq!(
+            without["hits"].as_array().unwrap().len() as u64,
+            total(&without),
+            "{p}: {without}"
+        );
+        for s in ["Members.Only", "Remote.Worker"] {
+            assert!(!without.to_string().contains(s), "{p}: {without}");
+        }
+        let session = get_as(&f, &format!("/api/v1/search?q=-source:{p}"), &c).await;
+        assert!(total(&session) > total(&without), "{p}: {session}");
+    }
+    let refusal = send(&f, as_key("/api/v1/search?q=source:prowlarr".into())).await;
+    for q in [
+        "-source:prowlarr",
+        "-source:never-registered",
+        "public+-source:gone",
+    ] {
+        let r = send(&f, as_key(format!("/api/v1/search?q={q}"))).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{q}: {}", r.text);
+        assert_eq!(r.text, refusal.text, "{q}");
     }
 }
 

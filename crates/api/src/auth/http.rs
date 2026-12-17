@@ -287,10 +287,15 @@ pub(crate) async fn setup(
     Json(body): Json<SetupRequest>,
 ) -> ApiResult<Response> {
     same_origin_json(&headers)?;
+    let slot = s
+        .auth
+        .hash_slot()
+        .await
+        .map_err(|e| auth_error(e, "password"))?;
     let auth = s.auth.clone();
     // Argon2 is deliberately slow; keep it off the async workers.
     let cookie = tokio::task::spawn_blocking(move || {
-        auth.setup_with_notice(ip, &body.token, &body.password, body.notice_version)
+        auth.setup_with_notice(&slot, ip, &body.token, &body.password, body.notice_version)
     })
     .await
     .map_err(internal)?
@@ -351,8 +356,13 @@ pub(crate) async fn login(
     Json(body): Json<LoginRequest>,
 ) -> ApiResult<Response> {
     same_origin_json(&headers)?;
+    let slot = s
+        .auth
+        .hash_slot()
+        .await
+        .map_err(|e| auth_error(e, "password"))?;
     let auth = s.auth.clone();
-    let cookie = tokio::task::spawn_blocking(move || auth.login(ip, &body.password))
+    let cookie = tokio::task::spawn_blocking(move || auth.login_with(&slot, ip, &body.password))
         .await
         .map_err(internal)?
         .map_err(|e| auth_error(e, "password"))?;
@@ -398,17 +408,19 @@ pub(crate) async fn change_password(
     Json(body): Json<PasswordRequest>,
 ) -> ApiResult<Response> {
     same_origin_json(&headers)?;
+    let slot = s.auth.hash_slot().await.map_err(|e| auth_error(e, "old"))?;
     let auth = s.auth.clone();
-    let cookie =
-        tokio::task::spawn_blocking(move || auth.change_password(ip, &body.old, &body.new))
-            .await
-            .map_err(internal)?
-            .map_err(|e| match e {
-                // The old password is the one that's wrong; the new one
-                // is the one that's weak.
-                AuthError::BadPassword => auth_error(e, "old"),
-                e => auth_error(e, "new"),
-            })?;
+    let cookie = tokio::task::spawn_blocking(move || {
+        auth.change_password_with(&slot, ip, &body.old, &body.new)
+    })
+    .await
+    .map_err(internal)?
+    .map_err(|e| match e {
+        // The old password is the one that's wrong; the new one
+        // is the one that's weak.
+        AuthError::BadPassword => auth_error(e, "old"),
+        e => auth_error(e, "new"),
+    })?;
     Ok(with_cookie(cookie))
 }
 
@@ -420,6 +432,7 @@ fn proxy_settings(auth: &Auth) -> ProxySettings {
         forced_off: auth.proxy_forced_off(),
         header: c.header,
         trusted: c.trusted,
+        trusts_gateway: auth.proxy_trusts_gateway(),
     }
 }
 

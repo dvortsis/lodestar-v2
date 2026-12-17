@@ -1,0 +1,859 @@
+{
+ "classification": {
+  "file_4": {
+   "cold_majflt_per_query": 2.074,
+   "cold_p95_ms": 40.6,
+   "cold_read_bytes_per_query": 229096.563,
+   "line_ms": 150.0,
+   "quiet": true,
+   "verdict": "unsettled",
+   "warm_busy_share": 0.764,
+   "warm_client_cores": 0.26,
+   "warm_iowait_share": 0.0,
+   "warm_majflt_per_query": 0.0,
+   "warm_p95_ms": 39.6,
+   "warm_read_bytes_per_query": 3.368,
+   "warm_server_cores": 2.77,
+   "warm_server_share_of_busy": 0.923
+  },
+  "keyword_1": {
+   "cold_majflt_per_query": 5.319,
+   "cold_p95_ms": 24.3,
+   "cold_read_bytes_per_query": 591659.7,
+   "line_ms": 30.0,
+   "quiet": true,
+   "verdict": "unsettled",
+   "warm_busy_share": 0.382,
+   "warm_client_cores": 0.13,
+   "warm_iowait_share": 0.0,
+   "warm_majflt_per_query": 0.0,
+   "warm_p95_ms": 8.7,
+   "warm_read_bytes_per_query": 0.0,
+   "warm_server_cores": 1.35,
+   "warm_server_share_of_busy": 0.885
+  },
+  "keyword_4": {
+   "cold_majflt_per_query": 2.074,
+   "cold_p95_ms": 25.4,
+   "cold_read_bytes_per_query": 229096.563,
+   "line_ms": 30.0,
+   "quiet": true,
+   "verdict": "unsettled",
+   "warm_busy_share": 0.764,
+   "warm_client_cores": 0.26,
+   "warm_iowait_share": 0.0,
+   "warm_majflt_per_query": 0.0,
+   "warm_p95_ms": 20.9,
+   "warm_read_bytes_per_query": 3.368,
+   "warm_server_cores": 2.77,
+   "warm_server_share_of_busy": 0.923
+  }
+ },
+ "cold": {
+  "first_file_search_ms": 712.1,
+  "second_same_ms": 18.2,
+  "start_s": 3.503
+ },
+ "cold_phases": {
+  "load": {
+   "all": {
+    "n": 4544,
+    "p95_ms": 35.6,
+    "qps": 227.2
+   },
+   "common": {
+    "max_ms": 94.9,
+    "n": 642,
+    "p50_ms": 9.5,
+    "p95_ms": 21.7
+   },
+   "diag": {
+    "client_cores": 0.25,
+    "final_sample": true,
+    "interval_s": 1.0,
+    "machine_busy_share": 0.729,
+    "machine_iowait_share": 0.051,
+    "majflt_per_query": 2.074,
+    "max_iowait_share": 0.302,
+    "max_server_cores": 2.91,
+    "mem_available_end": 14432772096,
+    "ncpu": 4,
+    "page_cache_end": 6778064896,
+    "page_cache_start": 5736984576,
+    "read_bytes_per_query": 229096.563,
+    "samples": 22,
+    "server_cores": 2.64,
+    "server_majflt": 9424,
+    "server_minflt": 128320,
+    "server_read_bytes": 1041014784,
+    "server_share_of_busy": 0.919,
+    "wall_s": 20.2
+   },
+   "field": {
+    "max_ms": 343.8,
+    "n": 646,
+    "p50_ms": 8.4,
+    "p95_ms": 14.8
+   },
+   "file": {
+    "max_ms": 205.5,
+    "n": 1315,
+    "p50_ms": 26.1,
+    "p95_ms": 40.6
+   },
+   "keyword": {
+    "max_ms": 176.2,
+    "n": 1296,
+    "p50_ms": 14.0,
+    "p95_ms": 25.4
+   },
+   "nice": 0,
+   "peak_rss": 2118553600,
+   "quiet": {
+    "last_cores": 0.002,
+    "quiet": true,
+    "waited_s": 85.0
+   },
+   "rare": {
+    "max_ms": 140.4,
+    "n": 645,
+    "p50_ms": 11.8,
+    "p95_ms": 25.4
+   },
+   "restart": {
+    "page_cache_dropped": true,
+    "s": 11.1,
+    "start_s": 3.611
+   },
+   "rss": {
+    "at_total_peak": {
+     "child": 2107162624,
+     "child_anon": 454725632,
+     "child_file": 1652436992,
+     "child_hwm": 2107162624,
+     "child_shmem": 0,
+     "total": 2117439488,
+     "total_anon": 459169792,
+     "total_file": 1658269696
+    },
+    "peak": {
+     "child": 2107162624,
+     "child_anon": 468709376,
+     "child_file": 1652436992,
+     "child_hwm": 2110693376,
+     "child_shmem": 0,
+     "total": 2117439488,
+     "total_anon": 473153536,
+     "total_file": 1658269696
+    }
+   }
+  },
+  "load_1client": {
+   "all": {
+    "n": 1611,
+    "p95_ms": 27.2,
+    "qps": 80.5
+   },
+   "common": {
+    "max_ms": 67.6,
+    "n": 234,
+    "p50_ms": 4.4,
+    "p95_ms": 24.3
+   },
+   "diag": {
+    "client_cores": 0.11,
+    "final_sample": true,
+    "interval_s": 1.0,
+    "machine_busy_share": 0.318,
+    "machine_iowait_share": 0.091,
+    "majflt_per_query": 5.319,
+    "max_iowait_share": 0.238,
+    "max_server_cores": 1.33,
+    "mem_available_end": 14504615936,
+    "ncpu": 4,
+    "page_cache_end": 6725382144,
+    "page_cache_start": 5772075008,
+    "read_bytes_per_query": 591659.7,
+    "samples": 22,
+    "server_cores": 1.12,
+    "server_majflt": 8569,
+    "server_minflt": 76908,
+    "server_read_bytes": 953163776,
+    "server_share_of_busy": 0.887,
+    "wall_s": 20.2
+   },
+   "field": {
+    "max_ms": 215.2,
+    "n": 229,
+    "p50_ms": 3.7,
+    "p95_ms": 6.7
+   },
+   "file": {
+    "max_ms": 72.9,
+    "n": 463,
+    "p50_ms": 17.5,
+    "p95_ms": 31.5
+   },
+   "keyword": {
+    "max_ms": 136.7,
+    "n": 463,
+    "p50_ms": 8.3,
+    "p95_ms": 24.3
+   },
+   "nice": 0,
+   "peak_rss": 1925828608,
+   "quiet": {
+    "last_cores": 0.032,
+    "quiet": true,
+    "waited_s": 85.0
+   },
+   "rare": {
+    "max_ms": 115.7,
+    "n": 222,
+    "p50_ms": 8.3,
+    "p95_ms": 37.5
+   },
+   "restart": {
+    "page_cache_dropped": true,
+    "s": 11.9,
+    "start_s": 3.599
+   },
+   "rss": {
+    "at_total_peak": {
+     "child": 1920675840,
+     "child_anon": 414150656,
+     "child_file": 1506525184,
+     "child_hwm": 1920675840,
+     "child_shmem": 0,
+     "total": 1930948608,
+     "total_anon": 418590720,
+     "total_file": 1512357888
+    },
+    "peak": {
+     "child": 1920675840,
+     "child_anon": 418631680,
+     "child_file": 1506525184,
+     "child_hwm": 1921056768,
+     "child_shmem": 0,
+     "total": 1930948608,
+     "total_anon": 423071744,
+     "total_file": 1512357888
+    }
+   }
+  },
+  "load_insights_1s": {
+   "all": {
+    "n": 4540,
+    "p95_ms": 35.8,
+    "qps": 227.0
+   },
+   "common": {
+    "max_ms": 112.0,
+    "n": 642,
+    "p50_ms": 9.6,
+    "p95_ms": 19.9
+   },
+   "diag": {
+    "client_cores": 0.23,
+    "final_sample": true,
+    "interval_s": 1.0,
+    "machine_busy_share": 0.728,
+    "machine_iowait_share": 0.052,
+    "majflt_per_query": 2.069,
+    "max_iowait_share": 0.313,
+    "max_server_cores": 2.93,
+    "mem_available_end": 14423703552,
+    "ncpu": 4,
+    "page_cache_end": 6781816832,
+    "page_cache_start": 5739511808,
+    "read_bytes_per_query": 229553.734,
+    "samples": 22,
+    "server_cores": 2.64,
+    "server_majflt": 9395,
+    "server_minflt": 140110,
+    "server_read_bytes": 1042173952,
+    "server_share_of_busy": 0.922,
+    "wall_s": 20.2
+   },
+   "field": {
+    "max_ms": 322.4,
+    "n": 646,
+    "p50_ms": 8.4,
+    "p95_ms": 14.3
+   },
+   "file": {
+    "max_ms": 200.0,
+    "n": 1314,
+    "p50_ms": 26.2,
+    "p95_ms": 41.6
+   },
+   "insights_round_ms_mean": 17.4,
+   "keyword": {
+    "max_ms": 167.8,
+    "n": 1294,
+    "p50_ms": 13.9,
+    "p95_ms": 25.8
+   },
+   "nice": 0,
+   "peak_rss": 2123849728,
+   "quiet": {
+    "last_cores": 0.038,
+    "quiet": true,
+    "waited_s": 85.0
+   },
+   "rare": {
+    "max_ms": 149.3,
+    "n": 644,
+    "p50_ms": 12.1,
+    "p95_ms": 26.9
+   },
+   "restart": {
+    "page_cache_dropped": true,
+    "s": 11.2,
+    "start_s": 3.593
+   },
+   "rss": {
+    "at_total_peak": {
+     "child": 2117525504,
+     "child_anon": 463790080,
+     "child_file": 1653735424,
+     "child_hwm": 2120511488,
+     "child_shmem": 0,
+     "total": 2127794176,
+     "total_anon": 468226048,
+     "total_file": 1659568128
+    },
+    "peak": {
+     "child": 2117525504,
+     "child_anon": 473284608,
+     "child_file": 1653735424,
+     "child_hwm": 2120511488,
+     "child_shmem": 0,
+     "total": 2127794176,
+     "total_anon": 477720576,
+     "total_file": 1659568128
+    }
+   }
+  }
+ },
+ "drain": {
+  "searchable": 9989748,
+  "searchable_s": 1800.086,
+  "stored": 9989748
+ },
+ "free_gib_at_end": 736,
+ "free_gib_at_start": 744,
+ "import": {
+  "control": "paused",
+  "counters": {
+   "candidates": 2667,
+   "files_dropped": 4419,
+   "filtered": 21,
+   "invalid": 0,
+   "merged": 0,
+   "new": 9989748,
+   "partial": 8302796,
+   "quarantined": 7564,
+   "read": 10000000,
+   "source_bytes": 2378910853
+  },
+  "end_to_end_per_s": 3144.6,
+  "gap_s": 0.0,
+  "leg1": {
+   "findings": {
+    "file_malformed": 1400,
+    "files_incomplete": 213,
+    "missing_name": 1070,
+    "no_files": 3409556,
+    "no_info": 3409556,
+    "over_threshold": 30483,
+    "size_mismatch": 926
+   },
+   "s": 577.693,
+   "this_run": {
+    "batches": 8090,
+    "records": 4045000
+   }
+  },
+  "leg2": {
+   "findings": {
+    "file_malformed": 3019,
+    "files_incomplete": 349,
+    "missing_name": 1597,
+    "no_files": 4809332,
+    "no_info": 4809332,
+    "over_threshold": 55341,
+    "size_mismatch": 1677
+   },
+   "limit": 5955000,
+   "s": 802.313,
+   "this_run": {
+    "batches": 11910,
+    "records": 5955000
+   }
+  },
+  "limit": 10000000,
+  "overshoot": 0,
+  "pause_at": 4000000,
+  "phase": "reading",
+  "read": 10000000,
+  "sigint": {
+   "at_s": 577.227,
+   "read_seen": 4037500
+  },
+  "write_per_s": 7246.3,
+  "write_s": 1380.005
+ },
+ "interval_s": 1.0,
+ "kind": "bitmagnet",
+ "limits_s": {
+  "backup": 1800,
+  "cli": 1800,
+  "drain": 3600,
+  "healthz": 600,
+  "inspect": 1800,
+  "remove": 1800,
+  "restore": 1800,
+  "run": 8100,
+  "write": 3600
+ },
+ "machine": {
+  "cpu": "Intel(R) Core(TM) i5-7400 CPU @ 3.00GHz",
+  "kernel": "7.0.0-48-generic",
+  "mem_bytes": 16131194880,
+  "nproc": 4,
+  "python": "3.14.4",
+  "sqlite": "3.46.1"
+ },
+ "nice": 10,
+ "page_cache_dropped": true,
+ "rule": {
+  "busy_near_all": 0.9,
+  "cold_majflt_per_query": 1.0,
+  "cold_over_warm": 10.0,
+  "few_majflt_per_query": 0.1,
+  "lines_ms": {
+   "file_4": 150.0,
+   "keyword_1": 30.0,
+   "keyword_4": 30.0
+  },
+  "little_iowait": 0.05,
+  "one_client_server_cores": 0.9,
+  "quiet_cores": 0.05,
+  "quiet_deadline_s": 600,
+  "quiet_window_s": 5.0,
+  "server_share": 0.6
+ },
+ "run_s": 4040.3,
+ "seeds": {
+  "names": 20261217,
+  "names_read": 1000000,
+  "queries": 20261216
+ },
+ "stage": "R3b diagnostics",
+ "warm_nice_phases": {
+  "load": {
+   "all": {
+    "n": 4871,
+    "p95_ms": 33.5,
+    "qps": 243.6
+   },
+   "common": {
+    "max_ms": 54.1,
+    "n": 687,
+    "p50_ms": 9.9,
+    "p95_ms": 21.2
+   },
+   "diag": {
+    "client_cores": 0.27,
+    "final_sample": true,
+    "interval_s": 1.0,
+    "machine_busy_share": 0.768,
+    "machine_iowait_share": 0.0,
+    "majflt_per_query": 0.0,
+    "max_iowait_share": 0.003,
+    "max_server_cores": 3.02,
+    "mem_available_end": 14476685312,
+    "ncpu": 4,
+    "page_cache_end": 6787907584,
+    "page_cache_start": 6787842048,
+    "read_bytes_per_query": 0.0,
+    "samples": 22,
+    "server_cores": 2.78,
+    "server_majflt": 0,
+    "server_minflt": 140505,
+    "server_read_bytes": 0,
+    "server_share_of_busy": 0.924,
+    "wall_s": 20.2
+   },
+   "field": {
+    "max_ms": 85.0,
+    "n": 695,
+    "p50_ms": 8.5,
+    "p95_ms": 14.0
+   },
+   "file": {
+    "max_ms": 84.4,
+    "n": 1404,
+    "p50_ms": 25.4,
+    "p95_ms": 39.6
+   },
+   "keyword": {
+    "max_ms": 84.7,
+    "n": 1389,
+    "p50_ms": 13.5,
+    "p95_ms": 21.2
+   },
+   "nice": 10,
+   "peak_rss": 2106015744,
+   "quiet": {
+    "last_cores": 0.002,
+    "quiet": true,
+    "waited_s": 95.0
+   },
+   "rare": {
+    "max_ms": 33.4,
+    "n": 696,
+    "p50_ms": 11.2,
+    "p95_ms": 17.2
+   },
+   "restart": {
+    "page_cache_dropped": null,
+    "s": 3.1,
+    "start_s": 0.731
+   },
+   "rss": {
+    "at_total_peak": {
+     "child": 2094071808,
+     "child_anon": 435982336,
+     "child_file": 1658089472,
+     "child_hwm": 2094071808,
+     "child_shmem": 0,
+     "total": 2105298944,
+     "total_anon": 440418304,
+     "total_file": 1664880640
+    },
+    "peak": {
+     "child": 2094071808,
+     "child_anon": 437850112,
+     "child_file": 1667874816,
+     "child_hwm": 2096726016,
+     "child_shmem": 0,
+     "total": 2105298944,
+     "total_anon": 442286080,
+     "total_file": 1674665984
+    }
+   }
+  }
+ },
+ "warm_phases": {
+  "load": {
+   "all": {
+    "n": 4864,
+    "p95_ms": 33.6,
+    "qps": 243.2
+   },
+   "common": {
+    "max_ms": 76.1,
+    "n": 687,
+    "p50_ms": 9.7,
+    "p95_ms": 20.7
+   },
+   "diag": {
+    "client_cores": 0.26,
+    "final_sample": true,
+    "interval_s": 1.0,
+    "machine_busy_share": 0.764,
+    "machine_iowait_share": 0.0,
+    "majflt_per_query": 0.0,
+    "max_iowait_share": 0.003,
+    "max_server_cores": 2.94,
+    "mem_available_end": 14473732096,
+    "ncpu": 4,
+    "page_cache_end": 6786478080,
+    "page_cache_start": 6786387968,
+    "read_bytes_per_query": 3.368,
+    "samples": 22,
+    "server_cores": 2.77,
+    "server_majflt": 0,
+    "server_minflt": 141164,
+    "server_read_bytes": 16384,
+    "server_share_of_busy": 0.923,
+    "wall_s": 20.2
+   },
+   "field": {
+    "max_ms": 94.1,
+    "n": 694,
+    "p50_ms": 8.6,
+    "p95_ms": 14.2
+   },
+   "file": {
+    "max_ms": 96.4,
+    "n": 1401,
+    "p50_ms": 25.4,
+    "p95_ms": 39.6
+   },
+   "keyword": {
+    "max_ms": 81.7,
+    "n": 1386,
+    "p50_ms": 13.6,
+    "p95_ms": 20.9
+   },
+   "nice": 0,
+   "peak_rss": 2113687552,
+   "quiet": {
+    "last_cores": 0.046,
+    "quiet": true,
+    "waited_s": 90.0
+   },
+   "rare": {
+    "max_ms": 37.9,
+    "n": 696,
+    "p50_ms": 11.2,
+    "p95_ms": 17.7
+   },
+   "restart": {
+    "page_cache_dropped": null,
+    "s": 3.2,
+    "start_s": 0.725
+   },
+   "rss": {
+    "at_total_peak": {
+     "child": 2104672256,
+     "child_anon": 436887552,
+     "child_file": 1667784704,
+     "child_hwm": 2104672256,
+     "child_shmem": 0,
+     "total": 2115899392,
+     "total_anon": 441323520,
+     "total_file": 1674575872
+    },
+    "peak": {
+     "child": 2104672256,
+     "child_anon": 441569280,
+     "child_file": 1667784704,
+     "child_hwm": 2105577472,
+     "child_shmem": 0,
+     "total": 2115899392,
+     "total_anon": 446005248,
+     "total_file": 1674575872
+    }
+   }
+  },
+  "load_1client": {
+   "all": {
+    "n": 2380,
+    "p95_ms": 18.0,
+    "qps": 119.0
+   },
+   "common": {
+    "max_ms": 25.1,
+    "n": 338,
+    "p50_ms": 4.3,
+    "p95_ms": 13.1
+   },
+   "diag": {
+    "client_cores": 0.13,
+    "final_sample": true,
+    "interval_s": 1.0,
+    "machine_busy_share": 0.382,
+    "machine_iowait_share": 0.0,
+    "majflt_per_query": 0.0,
+    "max_iowait_share": 0.003,
+    "max_server_cores": 1.7,
+    "mem_available_end": 14525222912,
+    "ncpu": 4,
+    "page_cache_end": 6782046208,
+    "page_cache_start": 6781980672,
+    "read_bytes_per_query": 0.0,
+    "samples": 22,
+    "server_cores": 1.35,
+    "server_majflt": 0,
+    "server_minflt": 98502,
+    "server_read_bytes": 0,
+    "server_share_of_busy": 0.885,
+    "wall_s": 20.1
+   },
+   "field": {
+    "max_ms": 74.4,
+    "n": 340,
+    "p50_ms": 3.6,
+    "p95_ms": 3.9
+   },
+   "file": {
+    "max_ms": 24.9,
+    "n": 691,
+    "p50_ms": 13.1,
+    "p95_ms": 19.7
+   },
+   "keyword": {
+    "max_ms": 44.4,
+    "n": 673,
+    "p50_ms": 6.9,
+    "p95_ms": 8.7
+   },
+   "nice": 0,
+   "peak_rss": 2015309824,
+   "quiet": {
+    "last_cores": 0.036,
+    "quiet": true,
+    "waited_s": 90.0
+   },
+   "rare": {
+    "max_ms": 16.2,
+    "n": 338,
+    "p50_ms": 5.0,
+    "p95_ms": 7.1
+   },
+   "restart": {
+    "page_cache_dropped": null,
+    "s": 3.2,
+    "start_s": 0.735
+   },
+   "rss": {
+    "at_total_peak": {
+     "child": 2007121920,
+     "child_anon": 391409664,
+     "child_file": 1615712256,
+     "child_hwm": 2007121920,
+     "child_shmem": 0,
+     "total": 2018353152,
+     "total_anon": 395849728,
+     "total_file": 1622503424
+    },
+    "peak": {
+     "child": 2007121920,
+     "child_anon": 399355904,
+     "child_file": 1615712256,
+     "child_hwm": 2008834048,
+     "child_shmem": 0,
+     "total": 2018353152,
+     "total_anon": 403795968,
+     "total_file": 1622503424
+    }
+   }
+  },
+  "load_insights_1s": {
+   "all": {
+    "n": 4843,
+    "p95_ms": 34.0,
+    "qps": 242.2
+   },
+   "common": {
+    "max_ms": 47.8,
+    "n": 685,
+    "p50_ms": 9.6,
+    "p95_ms": 21.4
+   },
+   "diag": {
+    "client_cores": 0.25,
+    "final_sample": true,
+    "interval_s": 1.0,
+    "machine_busy_share": 0.757,
+    "machine_iowait_share": 0.0,
+    "majflt_per_query": 0.0,
+    "max_iowait_share": 0.0,
+    "max_server_cores": 2.96,
+    "mem_available_end": 14445838336,
+    "ncpu": 4,
+    "page_cache_end": 6786637824,
+    "page_cache_start": 6786572288,
+    "read_bytes_per_query": 0.0,
+    "samples": 22,
+    "server_cores": 2.75,
+    "server_majflt": 0,
+    "server_minflt": 139696,
+    "server_read_bytes": 0,
+    "server_share_of_busy": 0.928,
+    "wall_s": 20.2
+   },
+   "field": {
+    "max_ms": 190.9,
+    "n": 691,
+    "p50_ms": 8.4,
+    "p95_ms": 14.0
+   },
+   "file": {
+    "max_ms": 143.7,
+    "n": 1395,
+    "p50_ms": 25.7,
+    "p95_ms": 39.4
+   },
+   "insights_round_ms_mean": 16.9,
+   "keyword": {
+    "max_ms": 64.1,
+    "n": 1381,
+    "p50_ms": 13.4,
+    "p95_ms": 21.5
+   },
+   "nice": 0,
+   "peak_rss": 2112790528,
+   "quiet": {
+    "last_cores": 0.002,
+    "quiet": true,
+    "waited_s": 95.0
+   },
+   "rare": {
+    "max_ms": 30.6,
+    "n": 691,
+    "p50_ms": 11.4,
+    "p95_ms": 17.9
+   },
+   "restart": {
+    "page_cache_dropped": null,
+    "s": 3.1,
+    "start_s": 0.737
+   },
+   "rss": {
+    "at_total_peak": {
+     "child": 2121306112,
+     "child_anon": 461221888,
+     "child_file": 1660084224,
+     "child_hwm": 2121306112,
+     "child_shmem": 0,
+     "total": 2132537344,
+     "total_anon": 465661952,
+     "total_file": 1666875392
+    },
+    "peak": {
+     "child": 2121306112,
+     "child_anon": 464912384,
+     "child_file": 1665802240,
+     "child_hwm": 2122334208,
+     "child_shmem": 0,
+     "total": 2132537344,
+     "total_anon": 469352448,
+     "total_file": 1672593408
+    }
+   }
+  }
+ },
+ "warmup": {
+  "diag": {
+   "client_cores": 0.11,
+   "final_sample": true,
+   "interval_s": 1.0,
+   "machine_busy_share": 0.367,
+   "machine_iowait_share": 0.001,
+   "majflt_per_query": 0.0,
+   "max_iowait_share": 0.003,
+   "max_server_cores": 1.46,
+   "mem_available_end": 14462849024,
+   "ncpu": 4,
+   "page_cache_end": 6781931520,
+   "page_cache_start": 6781816832,
+   "read_bytes_per_query": 0.0,
+   "samples": 18,
+   "server_cores": 1.32,
+   "server_majflt": 0,
+   "server_minflt": 70307,
+   "server_read_bytes": 0,
+   "server_share_of_busy": 0.901,
+   "wall_s": 16.7
+  },
+  "errors": 0,
+  "queries": 2100,
+  "s": 16.7
+ },
+ "withheld": 0
+}

@@ -557,6 +557,12 @@ pub struct SourceView {
     /// or purged (X-tcache-recheck). Turned on again, it runs only from
     /// the next start.
     pub stopped: bool,
+    /// Its saved settings as JSON, in the form the plugin's own check reads
+    /// them back (`SourcePlugin::check_config`), for a source whose
+    /// settings can be written; `None` otherwise, when none are saved, or
+    /// when the check refuses them (a start then builds from defaults)
+    /// (WEBFEAT-03). The API leaves out anything secret-shaped.
+    pub config: Option<String>,
 }
 
 /// `HTTPS_PROXY` or `ALL_PROXY` is set while a source connects directly.
@@ -1417,9 +1423,9 @@ impl Control {
                 // Compared in the plugin's saved form. Settings it refuses
                 // are built as its defaults at the start, so they aren't
                 // pending either.
-                let config_pending = saved_config.is_some_and(|saved| {
+                let config_pending = saved_config.as_ref().is_some_and(|saved| {
                     let monitor = &self.inner.monitor;
-                    match monitor.check_config(status.id, &saved) {
+                    match monitor.check_config(status.id, saved) {
                         Some(Ok(form)) => monitor.running_config(status.id) != Some(form),
                         _ => false,
                     }
@@ -1438,7 +1444,9 @@ impl Control {
                         .sum()
                 };
                 SourceView {
-                    state: row.map_or(SourceState::Enabled, |r| r.state),
+                    // A source with no state row is off: nothing records
+                    // it as turned on.
+                    state: row.map_or(SourceState::Disabled, |r| r.state),
                     version: row.map_or_else(String::new, |r| r.version.clone()),
                     priority: priorities
                         .get(&status.id)
@@ -1456,6 +1464,14 @@ impl Control {
                     purge_pending,
                     config_pending,
                     stopped: stopped.contains(&status.id),
+                    // As the plugin's own check reads it back: what a
+                    // start would build from, and nothing the check refuses.
+                    config: saved_config.and_then(|saved| {
+                        match self.inner.monitor.check_config(status.id, &saved) {
+                            Some(Ok(form)) => Some(form),
+                            _ => None,
+                        }
+                    }),
                     status,
                 }
             })
@@ -1513,11 +1529,15 @@ impl Control {
         let rt = tokio::runtime::Handle::current();
         let disabled = tokio::task::spawn_blocking(move || {
             let mut store = this.inner.store.lock().expect("store lock");
+            // A source with no state row can't be switched on or off:
+            // there's nothing to record the change in. Refused before
+            // anything is written.
             let current = store
                 .sources()?
                 .into_iter()
                 .find(|r| r.id == id)
-                .map_or(SourceState::Enabled, |r| r.state);
+                .ok_or(SourceError::Unknown)?
+                .state;
             let mut ack = None;
             let state = match change.enabled {
                 Some(true) if current != SourceState::Enabled => {

@@ -27,11 +27,22 @@ pub struct ApiError {
     message: Cow<'static, str>,
     field: Option<Cow<'static, str>>,
     span: Option<(usize, usize)>,
-    /// A stable code for the cause, when `code` has several.
+    /// A stable code for the cause, when `code` has several, or for what
+    /// a refused request did all the same ([`ErrorBody::reason`]).
     reason: Option<&'static str>,
     /// Top-level keys beside `error` (keep these rare).
     setup_required: Option<bool>,
-    assessment: Option<Box<Assessment>>,
+    /// The rare top-level keys beside `error`, boxed together so the
+    /// error stays small.
+    beside: Option<Box<Beside>>,
+}
+
+/// [`ApiError`]'s top-level keys beside `error`, other than
+/// `setup_required`.
+#[derive(Debug, Clone, Default)]
+struct Beside {
+    assessment: Option<Assessment>,
+    listener: Option<crate::dto::companions_guided::CompanionListener>,
 }
 
 pub type ApiResult<T> = Result<T, ApiError>;
@@ -57,7 +68,7 @@ impl ApiError {
             span: None,
             reason: None,
             setup_required: None,
-            assessment: None,
+            beside: None,
         }
     }
 
@@ -78,7 +89,9 @@ impl ApiError {
     }
 
     /// The cause as a stable snake_case code (`error.reason`), for a
-    /// `code` with several; the message names it too.
+    /// `code` with several; the message names it too. Or what the
+    /// refused request did all the same (`credentials_saved`), which the
+    /// message doesn't.
     pub fn reason(mut self, reason: &'static str) -> ApiError {
         self.reason = Some(reason);
         self
@@ -94,7 +107,16 @@ impl ApiError {
     /// The 428's `assessment` beside `error`: the warning the client
     /// shows before asking for the password.
     pub fn assessment(mut self, assessment: Assessment) -> ApiError {
-        self.assessment = Some(Box::new(assessment));
+        self.beside.get_or_insert_default().assessment = Some(assessment);
+        self
+    }
+
+    /// The 409 `listener_untrusted`'s `listener` beside `error`.
+    pub fn listener(
+        mut self,
+        listener: crate::dto::companions_guided::CompanionListener,
+    ) -> ApiError {
+        self.beside.get_or_insert_default().listener = Some(listener);
         self
     }
 
@@ -121,8 +143,9 @@ impl ApiError {
     /// The response body: the envelope plus any top-level keys.
     pub fn envelope(&self) -> ErrorEnvelope {
         ErrorEnvelope {
-            assessment: self.assessment.as_deref().cloned(),
+            assessment: self.beside.as_ref().and_then(|b| b.assessment.clone()),
             error: self.error_body(),
+            listener: self.beside.as_ref().and_then(|b| b.listener.clone()),
             setup_required: self.setup_required,
         }
     }

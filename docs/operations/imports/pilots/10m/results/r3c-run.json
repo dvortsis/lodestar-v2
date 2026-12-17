@@ -1,0 +1,67 @@
+{
+ "binary": "rebuilt at 32266327 (#1518's merge) (step 3: base ok, binary same, paths CHANGED: 48 files beyond #1506's four, 13 of them under crates/search)",
+ "binary_path": "bin/lodestar10m-r3c (the 1M binary, R3b's binary and their records untouched)",
+ "binary_sha256_abbrev": "f9ea14a4…aac2",
+ "build_s": 389,
+ "checker": {
+  "after_exit": 0,
+  "before_exit": 0,
+  "samples": "same (and the same as R3's)",
+  "torrents": 12403806
+ },
+ "driver_tests": "test_diag10m + test_pilot10m: 68 OK",
+ "image_id_abbrev": "sha256:bb07829…e3d3",
+ "machine": {
+  "cores": 4,
+  "cpu": "Intel Core i5-7400",
+  "disk": "SATA SSD",
+  "docker": "Docker CE",
+  "kernel": "7.0.0-48",
+  "os": "Ubuntu 26.04",
+  "ram_gib": 15,
+  "sqlite": "3.46.1"
+ },
+ "machine_source": "R3c's run.json reports CPU, kernel, RAM and SQLite; the disk, OS and Docker figures are R3's, the same machine",
+ "operator_notes": [
+  "Step 3 had started before the runner's 01:50Z inbox entry (use #1519's merge, 102d70e8, if step 3 hadn't started), so the run stayed at 32266327 as that entry allowed.",
+  "Step 4 ran under systemd-run (transient unit r3c-driver, --collect), the sheet's command verbatim in a root script that writes run-start, then the exit code and run-end after the command. No runtime limit was set (RuntimeMaxUSec=infinity).",
+  "Server RSS under the 4-client load peaked at 2.13 GB total against R3b's 1.89 GB; the rise is file-backed (1.67 against 1.41 GB), anonymous memory about the same (473 against 486 MB). R3b's profile has no idle wait, so no idle figure."
+ ],
+ "search_index": {
+  "schema": 8,
+  "tokenizer": 2
+ },
+ "sheet_commit": "32266327",
+ "stage": "R3c, G-import-10M search re-measure (R3b's driver and rule; Bitmagnet input B, first 10M by --limit)",
+ "steps_utc": {
+  "0_preflight": "2026-12-17T00:46:31Z",
+  "1_paused": "2026-12-17T00:46:51Z",
+  "2_checker_before": [
+   "2026-12-17T00:47:01Z",
+   "2026-12-17T00:47:03Z"
+  ],
+  "3_build": [
+   "2026-12-17T00:47:14Z",
+   "2026-12-17T00:53:43Z"
+  ],
+  "3_checks_and_build": [
+   "2026-12-17T00:47:03Z",
+   "2026-12-17T00:53:47Z"
+  ],
+  "4_driver": [
+   "2026-12-17T00:53:50Z",
+   "2026-12-17T02:01:10Z"
+  ],
+  "5_checker_after": [
+   "2026-12-17T02:01:37Z",
+   "2026-12-17T02:01:50Z"
+  ],
+  "6_cleanup_resumed": "2026-12-17T02:01:59Z",
+  "backstop": "2026-12-17T03:16:51Z",
+  "loop_listening": "2026-12-17T02:02:52Z",
+  "started": "2026-12-17T00:46:22Z",
+  "until": "2026-12-17T03:01:51Z"
+ },
+ "stops": 0,
+ "version": "lodestar 0.5.0"
+}
