@@ -1,4 +1,4 @@
-# X-delete-weight-lite decisions
+# X-delete-weight-lite decisions (#1540)
 
 A lighter delete target for the search index, the follow-up `2026-12-17-X-rebuild-swap-mem.md` named. The runner's brief and go, 2026-12-17.
 
