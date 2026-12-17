@@ -87,8 +87,6 @@ impl From<DecodeError> for Error {
 pub enum Warning {
     /// `pieces` doesn't match `ceil(total size / piece length)`.
     PieceCountMismatch { expected: u64, actual: u64 },
-    /// A hybrid torrent's v1 file list and v2 file tree disagree.
-    HybridMismatch,
     /// A path segment is empty, `.`, `..`, or contains `/`, `\` or NUL.
     SuspiciousPath,
     /// A per-file `md5sum`/`sha1`/`ed2k` value was malformed and ignored.

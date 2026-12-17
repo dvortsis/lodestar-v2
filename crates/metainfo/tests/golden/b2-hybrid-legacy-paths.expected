@@ -1,0 +1,10 @@
+version: Hybrid
+name: "中文资料合集 第一季" (GBK)
+path encoding: GBK
+total size: 20005
+piece count: 3
+warnings: []
+file: "空白文件.dat" size=0 attrs=""
+file: "第一集 介绍说明.txt" size=5 attrs="" root
+file: ".pad/16379" size=16379 attrs="p"
+file: "第二集 正片内容.mkv" size=20000 attrs="" root

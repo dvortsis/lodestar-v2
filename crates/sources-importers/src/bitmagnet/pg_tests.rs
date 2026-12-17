@@ -1067,6 +1067,7 @@ async fn the_driver_imports_through_the_filter() {
         now: || NOW,
         progress: None,
         threads: 0,
+        room: None,
     };
     let mut a = Adapter::Bitmagnet(fx.open().await);
     let id = reading_job(
@@ -1503,5 +1504,394 @@ async fn a_batch_holds_the_read_tables_until_it_ends() {
     held.rollback().await.unwrap();
     drop(src);
     drop(other);
+    fx.drop_db().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_row_estimate_is_none_until_analysed_then_the_count() {
+    let Some((base, _serial)) = base().await else {
+        return;
+    };
+    let fx = Fixture::new(&base, "estimate", Some(Layout::V0_10)).await;
+    many(&fx.db, 1_100).await;
+    let src = fx.open().await;
+    assert_eq!(src.estimate_rows().await, Ok(None));
+    drop(src);
+    fx.db.batch_execute("ANALYZE torrents").await.unwrap();
+    let src = fx.open().await;
+    assert_eq!(src.estimate_rows().await, Ok(Some(1_100)));
+    drop(src);
+    fx.drop_db().await;
+}
+
+/// Reads a 100k-torrent source, three files each, batch by batch, and
+/// prints the time: the decisions file's measurement.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "a measurement: run in release, see the decisions file"]
+async fn read_throughput_on_a_100k_source() {
+    let Some((base, _serial)) = base().await else {
+        return;
+    };
+    let fx = Fixture::new(&base, "throughput", Some(Layout::V0_10)).await;
+    fx.db
+        .batch_execute(
+            "INSERT INTO torrents (info_hash, name, size, private, files_status, files_count, \
+                                   created_at, updated_at) \
+             SELECT decode(lpad(to_hex(g), 40, '0'), 'hex'), \
+                    'Some.Show.S01E' || (g % 24) || '.1080p.WEB.h264-GROUP ' || g, \
+                    1050900, false, 'multi', 3, now(), now() \
+             FROM generate_series(1, 100000) g; \
+             INSERT INTO torrent_files SELECT info_hash, i, p, s, now(), now() FROM torrents, \
+                 (VALUES (0, 'Show/ep.mkv', 1000000), (1, 'Show/ep.nfo', 900), \
+                         (2, 'Show/Sample/s.mkv', 50000)) AS f(i, p, s); \
+             INSERT INTO torrent_pieces SELECT info_hash, 262144, \
+                    '\\x0000000000000000000000000000000000000000'::bytea, now() FROM torrents; \
+             ANALYZE",
+        )
+        .await
+        .unwrap();
+    let mut src = fx.open().await;
+    let started = Instant::now();
+    let batches = all(&mut src).await;
+    let took = started.elapsed();
+    let n: usize = batches.iter().map(|b| b.records.len()).sum();
+    assert_eq!(n, 100_000);
+    eprintln!(
+        "read {n} torrents in {} batches: {:.2} s, {:.0} a second",
+        batches.len(),
+        took.as_secs_f64(),
+        n as f64 / took.as_secs_f64()
+    );
+    drop(src);
+    fx.drop_db().await;
+}
+
+/// What [`Relay`] does to the server's messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rewrite {
+    /// Passes everything through.
+    Pass,
+    /// Ends the connection at the next message.
+    End,
+    /// Holds every message from this point.
+    Hold,
+    /// Sends this value (its bits) in place of a `float8` result.
+    Float(u64),
+    /// Describes a `float8` result as `text`.
+    FloatAsText,
+}
+
+/// PostgreSQL's type OIDs for `float8` and `text`.
+const FLOAT8: u32 = 701;
+const TEXT: u32 = 25;
+
+/// Where a one-field row description keeps the field's type OID.
+fn one_field_type_at(body: &[u8]) -> Option<usize> {
+    if body.len() < 2 || i16::from_be_bytes([body[0], body[1]]) != 1 {
+        return None;
+    }
+    let name_end = 2 + body[2..].iter().position(|b| *b == 0)?;
+    Some(name_end + 1 + 4 + 2)
+}
+
+/// A relay between the reader and the fixture's server on 127.0.0.1 that
+/// can hold, end or rewrite what the server sends.
+struct Relay {
+    port: u16,
+    rewrite: Arc<std::sync::Mutex<Rewrite>>,
+}
+
+impl Relay {
+    async fn new(upstream: u16) -> Relay {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let rewrite = Arc::new(std::sync::Mutex::new(Rewrite::Pass));
+        let shared = rewrite.clone();
+        tokio::spawn(async move {
+            while let Ok((client, _)) = listener.accept().await {
+                let server = tokio::net::TcpStream::connect(("127.0.0.1", upstream))
+                    .await
+                    .unwrap();
+                // Each message as it comes, as with a direct connection.
+                client.set_nodelay(true).unwrap();
+                server.set_nodelay(true).unwrap();
+                let (mut cr, mut cw) = client.into_split();
+                let (mut sr, mut sw) = server.into_split();
+                tokio::spawn(async move { tokio::io::copy(&mut cr, &mut sw).await });
+                let rewrite = shared.clone();
+                tokio::spawn(async move {
+                    loop {
+                        let mut head = [0u8; 5];
+                        if sr.read_exact(&mut head).await.is_err() {
+                            return;
+                        }
+                        let len = u32::from_be_bytes(head[1..].try_into().unwrap()) as usize;
+                        let mut body = vec![0; len - 4];
+                        if sr.read_exact(&mut body).await.is_err() {
+                            return;
+                        }
+                        let mode = *rewrite.lock().unwrap();
+                        let out = rewrite_message(mode, head[0], body);
+                        if mode == Rewrite::End {
+                            return;
+                        }
+                        if mode == Rewrite::Hold {
+                            // The reader's own deadline ends the wait.
+                            let mut rest = Vec::new();
+                            let _ = sr.read_to_end(&mut rest).await;
+                            return;
+                        }
+                        if cw.write_all(&out).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        Relay { port, rewrite }
+    }
+
+    fn set(&self, r: Rewrite) {
+        *self.rewrite.lock().unwrap() = r;
+    }
+}
+
+fn frame(tag: u8, body: &[u8]) -> Vec<u8> {
+    let mut m = vec![tag];
+    m.extend_from_slice(&(body.len() as u32 + 4).to_be_bytes());
+    m.extend_from_slice(body);
+    m
+}
+
+/// A data row's columns: `None` for NULL.
+fn columns(body: &[u8]) -> Vec<Option<Vec<u8>>> {
+    let n = i16::from_be_bytes([body[0], body[1]]) as usize;
+    let mut at = 2;
+    (0..n)
+        .map(|_| {
+            let len = i32::from_be_bytes(body[at..at + 4].try_into().unwrap());
+            at += 4;
+            (len >= 0).then(|| {
+                let v = body[at..at + len as usize].to_vec();
+                at += len as usize;
+                v
+            })
+        })
+        .collect()
+}
+
+fn data_row(cols: &[Option<Vec<u8>>]) -> Vec<u8> {
+    let mut body = (cols.len() as i16).to_be_bytes().to_vec();
+    for c in cols {
+        match c {
+            Some(v) => {
+                body.extend_from_slice(&(v.len() as i32).to_be_bytes());
+                body.extend_from_slice(v);
+            }
+            None => body.extend_from_slice(&(-1i32).to_be_bytes()),
+        }
+    }
+    frame(b'D', &body)
+}
+
+/// The message, rewritten as `mode` says.
+fn rewrite_message(mode: Rewrite, tag: u8, body: Vec<u8>) -> Vec<u8> {
+    let cols = if tag == b'D' {
+        columns(&body)
+    } else {
+        Vec::new()
+    };
+    let original = frame(tag, &body);
+    match (mode, tag) {
+        (Rewrite::FloatAsText, b'T') => {
+            let mut body = body;
+            if let Some(at) = one_field_type_at(&body)
+                && body[at..at + 4] == FLOAT8.to_be_bytes()
+            {
+                body[at..at + 4].copy_from_slice(&TEXT.to_be_bytes());
+            }
+            return frame(tag, &body);
+        }
+        (Rewrite::Float(bits), b'D')
+            if cols.len() == 1 && matches!(&cols[0], Some(v) if v.len() == 8) =>
+        {
+            return data_row(&[Some(bits.to_be_bytes().to_vec())]);
+        }
+        _ => {}
+    }
+    original
+}
+
+/// The fixture's settings, through a relay.
+fn via(fx: &Fixture, relay: &Relay) -> Settings {
+    let mut s = fx.settings();
+    s.host = "127.0.0.1".into();
+    s.port = relay.port;
+    s.statement_timeout = Duration::from_secs(1);
+    s
+}
+
+async fn relay_for(fx: &Fixture) -> Relay {
+    let port = fx.settings().port;
+    Relay::new(port).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_the_query_allows_is_read_whole() {
+    let Some((base, _serial)) = base().await else {
+        return;
+    };
+    let fx = Fixture::new(&base, "relay", Some(Layout::V0_10)).await;
+    // Three files each, so a batch's files take more than one round trip.
+    fx.db
+        .batch_execute(
+            "INSERT INTO torrents (info_hash, name, size, private, files_status, files_count, \
+                                   created_at, updated_at) \
+             SELECT decode(lpad(to_hex(g), 40, '0'), 'hex'), 'T' || g, 3, false, 'multi', \
+                    3, now(), now() FROM generate_series(1, 1200) g; \
+             INSERT INTO torrent_files SELECT info_hash, i, 'f' || i, 1, now(), now() \
+             FROM torrents, generate_series(0, 2) i; \
+             INSERT INTO torrent_pieces SELECT info_hash, 262144, \
+                    '\\x0000000000000000000000000000000000000000'::bytea, now() FROM torrents",
+        )
+        .await
+        .unwrap();
+    fx.settle().await;
+    let relay = relay_for(&fx).await;
+
+    // Through the relay, the source reads whole, batch by batch, each
+    // batch moving the cursor, as it reads directly.
+    let mut src = Source::open(&via(&fx, &relay)).await.unwrap();
+    let batches = all(&mut src).await;
+    drop(src);
+    let mut direct = fx.open().await;
+    let want = all(&mut direct).await;
+    drop(direct);
+    assert_eq!(
+        batches.iter().map(|b| b.records.len()).collect::<Vec<_>>(),
+        [500, 500, 200]
+    );
+    let positions: Vec<&Vec<u8>> = batches.iter().map(|b| &b.position).collect();
+    assert!(positions.windows(2).all(|w| w[0] < w[1]));
+    assert_eq!(
+        positions,
+        want.iter().map(|b| &b.position).collect::<Vec<_>>()
+    );
+    let read = torrents(&batches);
+    assert_eq!(read.len(), 1_200);
+    assert!(read.iter().all(|t| t.files.len() == 3));
+    assert_eq!(read, torrents(&want));
+
+    // A reply that ends part-way, or is held past the batch's deadline,
+    // reads nothing; the next run carries on from the cursor.
+    relay.set(Rewrite::Pass);
+    let mut src = Source::open(&via(&fx, &relay)).await.unwrap();
+    let first = src.read_batch(&[], NOW).await.unwrap().unwrap();
+    for (rewrite, want) in [
+        (Rewrite::End, Refusal::Unavailable("connection_lost")),
+        (Rewrite::Hold, Refusal::StatementTimeout),
+    ] {
+        relay.set(Rewrite::Pass);
+        let mut src = Source::open(&via(&fx, &relay)).await.unwrap();
+        relay.set(rewrite);
+        let r = src.read_batch(&first.position, NOW).await;
+        assert_eq!(r.map(|_| ()), Err(want), "{rewrite:?}");
+        drop(src);
+    }
+    drop(src);
+    relay.set(Rewrite::Pass);
+    let mut src = Source::open(&via(&fx, &relay)).await.unwrap();
+    let rest = all_from(&mut src, first.position.clone()).await;
+    assert_eq!(
+        rest.iter().map(|b| b.records.len()).sum::<usize>() + first.records.len(),
+        1_200
+    );
+    drop(src);
+    fx.drop_db().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_row_estimate_reads_only_a_finite_count_in_time() {
+    let Some((base, _serial)) = base().await else {
+        return;
+    };
+    let fx = Fixture::new(&base, "estimate_relay", Some(Layout::V0_10)).await;
+    many(&fx.db, 10).await;
+    fx.db.batch_execute("ANALYZE torrents").await.unwrap();
+    fx.settle().await;
+    let relay = relay_for(&fx).await;
+    for (rewrite, want) in [
+        (Rewrite::Pass, Ok(Some(10))),
+        (Rewrite::Float(f64::NAN.to_bits()), Ok(None)),
+        (Rewrite::Float(f64::INFINITY.to_bits()), Ok(None)),
+        (Rewrite::Float((-5.0f64).to_bits()), Ok(None)),
+        (Rewrite::Float(7.0f64.to_bits()), Ok(Some(7))),
+        (
+            Rewrite::FloatAsText,
+            Err(Refusal::Unavailable("read_failed")),
+        ),
+        (Rewrite::Hold, Err(Refusal::StatementTimeout)),
+    ] {
+        relay.set(Rewrite::Pass);
+        let src = Source::open(&via(&fx, &relay)).await.unwrap();
+        relay.set(rewrite);
+        // The reader's own bound is the 1 s statement timeout; the test's
+        // deadline is far past it.
+        let got = tokio::time::timeout(Duration::from_secs(10), src.estimate_rows())
+            .await
+            .expect("the estimate ends within its statement timeout");
+        assert_eq!(got, want, "{rewrite:?}");
+        drop(src);
+    }
+    relay.set(Rewrite::Pass);
+    fx.drop_db().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_capped_query_takes_at_most_its_cap() {
+    let Some((base, _serial)) = base().await else {
+        return;
+    };
+    let db = admin(&base, None).await;
+    let sql = "SELECT g FROM pg_catalog.generate_series(1, $1) g";
+    for (n, cap, ok) in [
+        (0, 0, true),
+        (5, 5, true),
+        (6, 5, false),
+        (2_001, 2_000, false),
+    ] {
+        let r = query_capped(&db, sql, &[&(n as i32)], cap).await;
+        match r {
+            Ok(rows) => {
+                assert!(ok, "{n} rows, cap {cap}");
+                assert_eq!(rows.len(), n);
+            }
+            Err(e) => {
+                assert!(!ok, "{n} rows, cap {cap}: {e:?}");
+                assert_eq!(e, Refusal::UnexpectedReply);
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_over_the_step_budget_stops_the_connection() {
+    let Some((base, _serial)) = base().await else {
+        return;
+    };
+    let fx = Fixture::new(&base, "budget", Some(Layout::V0_10)).await;
+    let src = fx.open().await;
+    src.meter.allow(1_000);
+    let r = query_capped(src.client(), "SELECT pg_catalog.repeat('x', 5000)", &[], 1).await;
+    assert_eq!(
+        metered(&src.meter, r.map(|_| ())),
+        Err(Refusal::UnexpectedReply)
+    );
+    drop(src);
+    // A fresh connection reads the source as usual.
+    let mut src = fx.open().await;
+    assert!(all(&mut src).await.is_empty());
+    drop(src);
     fx.drop_db().await;
 }

@@ -1198,3 +1198,46 @@ fn an_import_that_dies_after_its_first_batch_still_forces_a_rebuild() {
     assert!(!from_snapshot, "the clear must come before the first batch");
     assert!(ids.iter().all(|&id| hot.get(Col::LastSeen, id) != NEVER));
 }
+
+#[test]
+fn a_disk_that_fills_during_a_run_blocks_the_job_between_batches() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("database.sqlite3");
+    magnetico_db(&src, 1_200);
+    let config = data(&dir.path().join("data"));
+    let args = magnetico(&src);
+    let plenty = 10_000 * DEFAULT_RECORD_BYTES + lodestar_store::BULK_WAL_BYTES;
+    // Room for the whole source at the start; after the first batch
+    // commits, the disk holds less than one more batch needs.
+    super::AFTER_BATCH.with(|h| {
+        *h.borrow_mut() = Some(Box::new(|_: &ImportCounters| {
+            FREE_FOR_TEST.with(|c| c.set(Some(lodestar_store::BULK_WAL_BYTES)));
+        }))
+    });
+    let r = with_free(plenty, || block_on(start(&config, &args, None, true, None)));
+    super::AFTER_BATCH.with(|h| *h.borrow_mut() = None);
+    assert!(
+        matches!(&r, Err(Failure::Failed(m))
+            if m.contains("is blocked") && m.contains("enough free space")),
+        "{r:?}"
+    );
+    let j = job(&config, 1);
+    assert_eq!(
+        (j.control, j.reason, j.counters.read, j.seq),
+        (Control::Blocked, Some(Reason::NoSpace), 500, 1)
+    );
+
+    // Resuming is checked the same way as at the start: while short, it
+    // stays blocked with nothing more read.
+    let r = with_free(lodestar_store::BULK_WAL_BYTES, || {
+        block_on(resume(&config, 1, &args, None, true))
+    });
+    assert!(
+        matches!(&r, Err(Failure::Failed(m)) if m.contains("enough free space")),
+        "{r:?}"
+    );
+    assert_eq!(job(&config, 1).counters.read, 500);
+    // With room again, it carries on from its cursor and finishes.
+    with_free(plenty, || block_on(resume(&config, 1, &args, None, true))).unwrap();
+    assert_eq!(job(&config, 1).counters.read, 1_200);
+}

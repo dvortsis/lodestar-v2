@@ -1658,6 +1658,7 @@ dependencies = [
 name = "lodestar-sources-importers"
 version = "0.5.0"
 dependencies = [
+ "futures-core",
  "lodestar-classify",
  "lodestar-filter",
  "lodestar-metainfo",

@@ -101,6 +101,7 @@ fn opts<'a>(source: SourceId, engine: &'a Engine, stop: &'a AtomicBool) -> Optio
         now,
         progress: None,
         threads: 0,
+        room: None,
     }
 }
 
@@ -1080,4 +1081,64 @@ fn exception_scope_on_import() {
     assert_eq!(r.ended, Ended::Exhausted);
     assert!(stored(&store, 1).is_some(), "complete: released");
     assert!(stored(&store, 2).is_none(), "partial: held");
+}
+
+#[test]
+fn no_room_blocks_the_next_batch_with_nothing_committed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = fixture(dir.path(), "a.sqlite3", &rows(1..=ROWS));
+    let (mut store, source) = mem();
+    let engine = engine();
+    let stop = AtomicBool::new(false);
+    let mut a = adapter(&path);
+    let id = create(&mut store, &a);
+    // Room for one batch, then none.
+    let left = std::cell::Cell::new(1u32);
+    let room = || {
+        let n = left.get();
+        left.set(n.saturating_sub(1));
+        n > 0
+    };
+    let o = Options {
+        room: Some(&room),
+        ..opts(source, &engine, &stop)
+    };
+    let r = block_on(run(&mut store, id, &mut a, &o)).unwrap();
+    assert_eq!((r.ended, r.batches), (Ended::Blocked(Reason::NoSpace), 1));
+    let j = job(&store, id);
+    assert_eq!(
+        (j.control, j.reason, j.seq),
+        (Control::Blocked, Some(Reason::NoSpace), 1)
+    );
+    assert_eq!(store.count().unwrap(), 500);
+    assert_eq!(j.counters.read, 500);
+    assert!(j.counters.conserved());
+
+    // With room again, the job resumes from its cursor and finishes.
+    resume(&mut store, id, &a);
+    let r = block_on(run(&mut store, id, &mut a, &opts(source, &engine, &stop))).unwrap();
+    assert_eq!(r.ended, Ended::Exhausted);
+    assert_eq!(store.count().unwrap(), u64::from(ROWS));
+}
+
+#[test]
+fn a_batch_must_move_the_cursor() {
+    let batch = |position: &[u8]| SourceBatch {
+        records: Vec::new(),
+        position: position.to_vec(),
+        source_bytes: 0,
+        findings: Vec::new(),
+    };
+    let refused = advances(b"\x01ab", Some(batch(b"\x01ab"))).err().unwrap();
+    assert_eq!(
+        (refused.label, refused.job_reason),
+        ("unexpected_reply", None)
+    );
+    assert!(
+        advances(b"\x01ab", Some(batch(b"\x01ac")))
+            .unwrap()
+            .is_some()
+    );
+    assert!(advances(b"", Some(batch(b"\x01"))).unwrap().is_some());
+    assert!(advances(b"\x01ab", None).unwrap().is_none());
 }
