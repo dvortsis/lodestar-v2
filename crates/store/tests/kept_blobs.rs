@@ -835,6 +835,35 @@ fn archived_name_and_path_rule() {
     assert_eq!(stored_raw(&store, id), Some(copy));
 }
 
+/// A GBK torrent whose stored path segment doesn't read alike as UTF-8.
+/// The row and the copy agree; no copy is kept.
+#[test]
+fn archived_text_must_read_alike() {
+    let mut store = Store::open_in_memory(archiving()).unwrap();
+    let gbk_text = |s: &str| encoding_rs::GBK.encode(s).0.into_owned();
+    let segment = "专a.mkv";
+    let dict = named_files(
+        GBK_PATH,
+        &[
+            &gbk_text("第一集 高清中文字幕版本.mkv"),
+            &gbk_text("第二集 高清中文字幕版本.mkv"),
+            segment.as_bytes(),
+        ],
+    );
+    let info = Info::parse(&dict).unwrap();
+    assert_eq!(info.path_encoding, gbk());
+    let stored = &info.files[2].path[0];
+    assert_eq!(info.path_encoding.decode(stored), segment);
+    assert!(std::str::from_utf8(stored).is_ok_and(|t| t != segment));
+    let mut p = Preparer::from_dict(None, 3, true)
+        .prepare(&info, Some(&dict))
+        .unwrap();
+    p.raw = Some(info_without_pieces(&dict).unwrap());
+    let id = commit(&mut store, &p, 0).id();
+    assert!(store.torrent(id).unwrap().is_some(), "the torrent is kept");
+    assert_eq!(stored_raw(&store, id), None);
+}
+
 #[test]
 fn open_clears_raw_names_a_commit_would_not_store() {
     let dir = tempfile::tempdir().unwrap();

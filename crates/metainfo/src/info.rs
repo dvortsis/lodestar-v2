@@ -401,10 +401,13 @@ impl Info {
         }
 
         let name_raw = get_bytes(dict, "name")?.ok_or(Error::MissingField("name"))?;
-        let name_utf8 = get_bytes(dict, "name.utf-8")
-            .ok()
-            .flatten()
-            .filter(|n| std::str::from_utf8(n).is_ok());
+        // A `name.utf-8` that can't be read must hold the name's own bytes.
+        let name_utf8 = match (dict.get(b"name.utf-8"), get_bytes(dict, "name.utf-8")) {
+            (None, _) => None,
+            (Some(_), Ok(Some(n))) if std::str::from_utf8(n).is_ok() => Some(n),
+            (Some(_), Ok(Some(n))) if n == name_raw => None,
+            (Some(_), _) => return Err(invalid("name.utf-8", "can't be read")),
+        };
         // A name is held to the name limit in both its forms.
         if name_raw.len().max(name_utf8.map_or(0, <[u8]>::len)) > limits.max_name_bytes {
             return Err(Error::LimitExceeded {
@@ -898,11 +901,21 @@ fn parse_v1_files<'a>(
                         Some(_) => invalid("path", "empty path"),
                     });
                 }
-                // A broken `path.utf-8` just falls back to `path`.
-                draft.path_utf8 = f
-                    .get(b"path.utf-8")
-                    .and_then(|p| path_list(p, "path.utf-8", limits).ok())
-                    .filter(|p| !p.is_empty() && p.iter().all(|s| std::str::from_utf8(s).is_ok()));
+                // A `path.utf-8` that can't be read must hold the path's own
+                // bytes, and then `path` is used.
+                draft.path_utf8 = match f.get(b"path.utf-8") {
+                    None => None,
+                    Some(p) => match path_list(p, "path.utf-8", limits) {
+                        Ok(p)
+                            if !p.is_empty()
+                                && p.iter().all(|s| std::str::from_utf8(s).is_ok()) =>
+                        {
+                            Some(p)
+                        }
+                        Ok(p) if p == draft.path => None,
+                        _ => return Err(invalid("path.utf-8", "can't be read")),
+                    },
+                };
                 if let Some(twin) = &draft.path_utf8
                     && twin_differs(&draft.path, twin)
                 {

@@ -1032,3 +1032,62 @@ fn a_legacy_field_and_its_twin_agree() {
         );
     }
 }
+
+/// A `.utf-8` key that is present but can't be read refuses the torrent,
+/// unless it holds the plain field's own bytes.
+#[test]
+fn an_unreadable_twin_must_hold_the_plain_bytes() {
+    let long = vec![b'a'; Limits::DEFAULT.max_path_bytes + 1];
+    let pathed = |legacy: OwnedValue, twin: OwnedValue| {
+        let f = d(vec![
+            ("length", i(1)),
+            ("path", legacy),
+            ("path.utf-8", twin),
+        ]);
+        parse(&multi("x", vec![f], 16_384, 1))
+    };
+    let refused = [
+        (l(vec![b("a.txt")]), l(vec![b(b"b\xff.txt")])),
+        (l(vec![b("a.txt")]), l(vec![b(&long)])),
+        (l(vec![b("a.txt")]), l(vec![i(1)])),
+        (l(vec![b("a.txt")]), b("a.txt")),
+        (l(vec![b("a.txt")]), l(vec![])),
+    ];
+    for (legacy, twin) in refused {
+        let got = pathed(legacy, twin.clone());
+        assert!(
+            matches!(
+                got,
+                Err(Error::Invalid {
+                    field: "path.utf-8",
+                    ..
+                })
+            ),
+            "{twin:?}: {got:?}"
+        );
+    }
+    // Byte-equal to `path`: `path` is used.
+    let info = pathed(l(vec![b(b"a\xff.txt")]), l(vec![b(b"a\xff.txt")])).unwrap();
+    assert_eq!(info.files[0].path, vec![b"a\xff.txt".to_vec()]);
+
+    let named = |name: &[u8], twin: OwnedValue| {
+        let v = multi("x", vec![v1_file(&["a"], 1)], 16_384, 1);
+        parse(&with(with(v, "name", b(name)), "name.utf-8", twin))
+    };
+    let long = vec![0xff; Limits::DEFAULT.max_name_bytes + 1];
+    for twin in [b(b"b\xff"), b(&long), i(1)] {
+        let got = named(b"a", twin.clone());
+        assert!(
+            matches!(
+                got,
+                Err(Error::Invalid {
+                    field: "name.utf-8",
+                    ..
+                })
+            ),
+            "{twin:?}: {got:?}"
+        );
+    }
+    let info = named(b"a\xff", b(b"a\xff")).unwrap();
+    assert_eq!(info.name.raw, b"a\xff");
+}
