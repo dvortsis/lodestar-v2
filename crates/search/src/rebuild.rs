@@ -2996,15 +2996,17 @@ mod tests {
     /// Logs `n` `reindex_log` entries, cycling over torrent ids 1..=`ids`:
     /// as an enrichment pass does, one entry a torrent.
     fn log_entries(store: &Store, ids: i64, n: i64) {
+        // One transaction: a commit per row is slow enough on Windows to
+        // run a test past its deadline.
+        let tx = store.connection().unchecked_transaction().unwrap();
         for i in 0..n {
-            store
-                .connection()
-                .execute(
-                    "INSERT INTO reindex_log (torrent_id) VALUES (?1)",
-                    [i % ids + 1],
-                )
-                .unwrap();
+            tx.execute(
+                "INSERT INTO reindex_log (torrent_id) VALUES (?1)",
+                [i % ids + 1],
+            )
+            .unwrap();
         }
+        tx.commit().unwrap();
     }
 
     /// X-rebuild-swap-mem: the swap's catch-up commits every
@@ -3182,7 +3184,9 @@ mod tests {
 
     /// Builds 300 torrents' index, then has the follow loop see `grow(n)`
     /// new log entries in its round n (none past round ten, so a broken
-    /// rule ends rather than hangs). Checks the swap took the rest, with
+    /// rule ends rather than hangs). Each round's growth stays above the
+    /// follow threshold (100) but small: every 100 replayed is a commit,
+    /// slow on Windows. Checks the swap took the rest, with
     /// its catch-up bounded, and returns the rounds followed.
     fn follow_rounds(grow: fn(i64) -> i64) -> usize {
         let tmp = tempfile::tempdir().unwrap();
@@ -3234,7 +3238,7 @@ mod tests {
         // One round that set a low (the first), then FOLLOW_PATIENCE that
         // didn't.
         assert_eq!(
-            follow_rounds(|n| 300 * n),
+            follow_rounds(|n| 150 * n),
             1 + FOLLOW_PATIENCE as usize,
             "followed for too long, or not at all"
         );
@@ -3242,11 +3246,11 @@ mod tests {
 
     #[test]
     fn an_oscillating_log_is_followed_only_so_long() {
-        // 400, 399, 400, 399, ...: two new lows, then FOLLOW_PATIENCE
+        // 200, 199, 200, 199, ...: two new lows, then FOLLOW_PATIENCE
         // rounds at or above the lowest. Measured against the round
         // before, it would never end (only the test's ten-round cap would).
         assert_eq!(
-            follow_rounds(|n| if n % 2 == 1 { 400 } else { 399 }),
+            follow_rounds(|n| if n % 2 == 1 { 200 } else { 199 }),
             2 + FOLLOW_PATIENCE as usize,
             "followed for too long, or not at all"
         );

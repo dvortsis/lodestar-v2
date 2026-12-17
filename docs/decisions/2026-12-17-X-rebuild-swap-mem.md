@@ -49,5 +49,5 @@ The upgrade as G-rebuild-10M runs it, on a 4-core, 15 GiB container. A synthetic
 - `the_build_follows_the_log_past_its_snapshot`: 600 entries logged after a resumed build's snapshot leave the swap at most `rebuild_commit_docs` behind (600 without the fix).
 - `a_log_growing_at_the_finish_is_left_to_the_bounded_swap`: 2,000 entries logged once the build waits to finish are taken by the swap within the bound.
 - `a_log_outgrowing_the_build_is_followed_only_so_long`: a log growing more each round is followed for one round that set a low plus `FOLLOW_PATIENCE` that didn't, then left to the swap within the bound.
-- `an_oscillating_log_is_followed_only_so_long`: 400, 399, 400, 399 … entries a round: two lows, then `FOLLOW_PATIENCE` rounds; it fails if the rule compares with the round before.
+- `an_oscillating_log_is_followed_only_so_long`: 200, 199, 200, 199 … entries a round: two lows, then `FOLLOW_PATIENCE` rounds; it fails if the rule compares with the round before.
 - The commit-cadence tests fail with the swap's commits removed, the follow test with the following removed, and the last with the patience rule removed or cut to one round.
