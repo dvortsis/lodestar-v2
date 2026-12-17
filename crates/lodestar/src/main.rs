@@ -219,9 +219,9 @@ fn run() -> ExitCode {
                 config_path.as_deref(),
                 |k| std::env::var(k).ok(),
                 cli::Install::here().working.as_deref(),
-                true,
+                data_dir::Prepare::Serve,
             ) {
-                return cli::report(&e);
+                return serve_folder_stopped(e);
             }
             let config = match load(config_path.clone()) {
                 Ok(c) => c,
@@ -234,9 +234,10 @@ fn run() -> ExitCode {
             // A data folder other accounts can write to is refused ahead of
             // any read or run of what it holds.
             #[cfg(unix)]
-            if let Err(e) = data_dir::refuse_open_to_writers(&config.data_dir, true) {
-                eprintln!("lodestar serve: {e}");
-                return ExitCode::from(3);
+            if let Err(e) =
+                data_dir::refuse_open_to_writers(&config.data_dir, data_dir::Prepare::Serve)
+            {
+                return serve_folder_stopped(e);
             }
             // On Unix, `serve` is the supervisor (§12.2), still
             // single-threaded here; the work runs in its `--child`.
@@ -681,6 +682,26 @@ fn get_healthz(bind: SocketAddr) -> Result<(u16, String), String> {
 /// credentials (an import's database URL can hold a password), to stderr.
 /// With `data_dir`, a full disk under it is said plainly
 /// (X-diskfull-start-message).
+/// Prints why `serve` stopped at its data folder's check, and its exit
+/// status: 3 for a refusal; a folder that couldn't be created is a failed
+/// start, told as [`command_failed`] tells one (a full disk included).
+#[cfg(unix)]
+fn serve_folder_stopped(e: data_dir::FolderError) -> ExitCode {
+    match e {
+        data_dir::FolderError::Refused(m) => {
+            eprintln!("lodestar serve: {m}");
+            ExitCode::from(3)
+        }
+        data_dir::FolderError::Create { path, source } => {
+            let error = crate::services::CreateDataDir {
+                path: path.clone(),
+                source,
+            };
+            command_failed("serve", &error, Some(&path))
+        }
+    }
+}
+
 fn command_failed(
     command: &'static str,
     e: &(dyn std::error::Error + 'static),

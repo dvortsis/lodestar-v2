@@ -55,10 +55,27 @@ pub const MARKERS: [&std::ffi::CStr; 3] = [c"lodestar.db", c"config.toml", c"ind
 /// folder, a whole share) is neither, so it's never changed as a whole.
 #[cfg(unix)]
 pub fn looks_like_data(dir: rustix::fd::BorrowedFd<'_>) -> io::Result<bool> {
+    looks_like(dir, &MARKERS)
+}
+
+/// A worker's folder: [`MARKERS`], and what the worker itself leaves
+/// there (`secrets.key`, `cluster`).
+#[cfg(unix)]
+pub const WORKER_MARKERS: [&std::ffi::CStr; 5] = [
+    c"lodestar.db",
+    c"config.toml",
+    c"index",
+    c"secrets.key",
+    c"cluster",
+];
+
+/// [`looks_like_data`] with `markers`.
+#[cfg(unix)]
+fn looks_like(dir: rustix::fd::BorrowedFd<'_>, markers: &[&std::ffi::CStr]) -> io::Result<bool> {
     use rustix::fs::{AtFlags, Dir};
     let found =
         |name: &std::ffi::CStr| rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).is_ok();
-    if MARKERS.iter().any(|m| found(m)) {
+    if markers.iter().any(|m| found(m)) {
         return Ok(true);
     }
     let mut entries = Dir::read_from(dir)?;
@@ -111,6 +128,12 @@ pub fn action(mode: u32, owner: u32, euid: u32) -> Action {
 /// caller warns only if the folder really is open.
 #[cfg(unix)]
 pub fn tighten(dir: &Path) -> Action {
+    tighten_with(dir, &MARKERS)
+}
+
+/// [`tighten`], vouching for a folder that holds one of `markers`.
+#[cfg(unix)]
+fn tighten_with(dir: &Path, markers: &[&std::ffi::CStr]) -> Action {
     use rustix::fd::AsFd;
     use rustix::fs::{Mode, OFlags};
     let Ok(fd) = rustix::fs::open(
@@ -135,7 +158,7 @@ pub fn tighten(dir: &Path) -> Action {
     let Ok(root) = rustix::fs::stat("/") else {
         return Action::Warn;
     };
-    if same_dir(&st, &root) || !matches!(looks_like_data(fd.as_fd()), Ok(true)) {
+    if same_dir(&st, &root) || !matches!(looks_like(fd.as_fd(), markers), Ok(true)) {
         return Action::Warn;
     }
     match rustix::fs::fchmod(&fd, Mode::from_raw_mode(MODE as _)) {
@@ -144,50 +167,89 @@ pub fn tighten(dir: &Path) -> Action {
     }
 }
 
+/// What [`refuse_open_to_writers`] may do to the folder first.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Prepare {
+    /// Nothing (the offline commands): a missing folder passes, for the
+    /// command to report.
+    No,
+    /// `serve`: create a missing folder owner-only, then [`tighten`] it.
+    Serve,
+    /// `worker`: as `Serve`, vouching for a worker's folder by
+    /// [`WORKER_MARKERS`].
+    Worker,
+}
+
+/// Why [`refuse_open_to_writers`] stopped.
+#[cfg(unix)]
+#[derive(Debug)]
+pub enum FolderError {
+    /// The folder couldn't be created.
+    Create {
+        path: std::path::PathBuf,
+        source: io::Error,
+    },
+    /// The folder is refused; the text names the fixes.
+    Refused(String),
+}
+
 /// On Unix, ahead of any read from the data folder: refuses it unless
 /// it belongs to Lodestar's user or root (any owner, when Lodestar runs as
-/// root) and neither its group nor others can write to it, sticky bit or not (a POSIX ACL entry granting write
-/// shows in the group bits). With `make` (`serve`), a missing folder is
-/// created owner-only and [`tighten`]ed first; without it (the offline
-/// commands), nothing is changed and a missing folder passes, for the
-/// command to report. The folder is judged through one handle opened on
-/// it, so what's judged is what's opened. A folder reached through a link
-/// is judged by the folder it names. The error names the fixes.
+/// root) and neither its group nor others can write to it, sticky bit or
+/// not (a POSIX ACL entry granting write shows in the group bits). With
+/// [`Prepare::Serve`] or [`Prepare::Worker`], a missing folder is created
+/// owner-only and [`tighten`]ed first, and one that can't be created is
+/// [`FolderError::Create`]. The folder is judged through one handle opened
+/// on it, so what's judged is what's opened. A folder reached through a
+/// link is judged by the folder it names. A refusal names the fixes.
 #[cfg(unix)]
-pub fn refuse_open_to_writers(dir: &Path, make: bool) -> Result<(), String> {
+pub fn refuse_open_to_writers(dir: &Path, prepare: Prepare) -> Result<(), FolderError> {
     use rustix::fs::{Mode, OFlags};
-    if make {
-        // A folder that can't be made fails the open below.
-        if ensure(dir).is_ok() {
-            let was = std::fs::metadata(dir).ok();
-            if tighten(dir) == Action::Tighten {
-                // Ahead of logging: one line on standard error, which the
-                // service manager or container keeps.
-                use std::os::unix::fs::PermissionsExt;
-                let was = was.map_or_else(|| "unknown".into(), |m| rwx(m.permissions().mode()));
-                eprintln!(
-                    "lodestar: made the data folder {} owner-only (permissions were {was})",
-                    dir.display()
-                );
-            }
+    if prepare != Prepare::No {
+        ensure(dir).map_err(|source| FolderError::Create {
+            path: dir.to_path_buf(),
+            source,
+        })?;
+        let markers: &[&std::ffi::CStr] = match prepare {
+            Prepare::Worker => &WORKER_MARKERS,
+            _ => &MARKERS,
+        };
+        let was = std::fs::metadata(dir).ok();
+        if tighten_with(dir, markers) == Action::Tighten {
+            // Ahead of logging: one line on standard error, which the
+            // service manager or container keeps.
+            use std::os::unix::fs::PermissionsExt;
+            let was = was.map_or_else(|| "unknown".into(), |m| rwx(m.permissions().mode()));
+            eprintln!(
+                "lodestar: made the data folder {} owner-only (permissions were {was})",
+                dir.display()
+            );
         }
     }
+    let refused = |m: String| FolderError::Refused(m);
     let fd = match rustix::fs::open(
         dir,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
     ) {
         Ok(fd) => fd,
-        Err(rustix::io::Errno::NOENT) if !make => return Ok(()),
-        Err(e) => return Err(format!("opening the data folder {}: {e}", dir.display())),
+        Err(rustix::io::Errno::NOENT) if prepare == Prepare::No => return Ok(()),
+        Err(e) => {
+            return Err(refused(format!(
+                "opening the data folder {}: {e}",
+                dir.display()
+            )));
+        }
     };
-    let st = rustix::fs::fstat(&fd).map_err(|e| format!("reading {}: {e}", dir.display()))?;
+    let st =
+        rustix::fs::fstat(&fd).map_err(|e| refused(format!("reading {}: {e}", dir.display())))?;
     #[allow(
         clippy::unnecessary_cast,
         reason = "st_mode is u16 on some Unix targets"
     )]
     let mode = st.st_mode as u32;
-    judge(dir, mode, st.st_uid, rustix::process::geteuid().as_raw())
+    judge(dir, mode, st.st_uid, rustix::process::geteuid().as_raw()).map_err(refused)
 }
 
 /// The decision for a data folder owned by `owner`, with mode `mode`,
@@ -438,34 +500,34 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         // Missing: made owner-only with `make`; left to the command without.
         let missing = base.path().join("missing");
-        assert_eq!(refuse_open_to_writers(&missing, false), Ok(()));
+        assert!(refuse_open_to_writers(&missing, Prepare::No).is_ok());
         assert!(!missing.exists());
-        assert_eq!(refuse_open_to_writers(&missing, true), Ok(()));
+        assert!(refuse_open_to_writers(&missing, Prepare::Serve).is_ok());
         assert_eq!(mode_of(&missing), 0o700);
         // Lodestar's own: tightened, then fine.
         let data = base.path().join("data");
         std::fs::create_dir(&data).unwrap();
         std::fs::write(data.join("lodestar.db"), b"").unwrap();
         set_mode(&data, 0o777);
-        assert!(refuse_open_to_writers(&data, false).is_err());
+        assert!(refuse_open_to_writers(&data, Prepare::No).is_err());
         assert_eq!(mode_of(&data), 0o777);
-        assert_eq!(refuse_open_to_writers(&data, true), Ok(()));
+        assert!(refuse_open_to_writers(&data, Prepare::Serve).is_ok());
         assert_eq!(mode_of(&data), 0o700);
         // Not plainly Lodestar's: left as it is, and refused.
         let share = base.path().join("share");
         std::fs::create_dir(&share).unwrap();
         std::fs::write(share.join("notes.txt"), b"").unwrap();
         set_mode(&share, 0o777);
-        assert!(refuse_open_to_writers(&share, true).is_err());
+        assert!(refuse_open_to_writers(&share, Prepare::Serve).is_err());
         assert_eq!(mode_of(&share), 0o777);
         // Readable by others only: passes, with the start's warning.
         set_mode(&share, 0o755);
-        assert_eq!(refuse_open_to_writers(&share, true), Ok(()));
+        assert!(refuse_open_to_writers(&share, Prepare::Serve).is_ok());
         // Through a link, the folder it names decides.
         let link = base.path().join("via-link");
         std::os::unix::fs::symlink(&share, &link).unwrap();
         set_mode(&share, 0o1777);
-        assert!(refuse_open_to_writers(&link, true).is_err());
+        assert!(refuse_open_to_writers(&link, Prepare::Serve).is_err());
         assert_eq!(mode_of(&share), 0o777);
     }
 
@@ -476,8 +538,28 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let path = base.path().join("data");
         std::fs::write(&path, b"x").unwrap();
-        assert!(refuse_open_to_writers(&path, true).is_err());
-        assert!(refuse_open_to_writers(&path.join("inside"), true).is_err());
+        for dir in [path.clone(), path.join("inside")] {
+            match refuse_open_to_writers(&dir, Prepare::Serve) {
+                Err(FolderError::Create { path, .. }) => assert_eq!(path, dir),
+                other => panic!("expected a creation error, got {other:?}"),
+            }
+        }
+    }
+
+    /// A worker's established folder, open to everyone, is made
+    /// owner-only for the worker; as a data folder it's refused.
+    #[cfg(unix)]
+    #[test]
+    fn an_open_worker_folder_is_tightened_for_the_worker() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("worker");
+        std::fs::create_dir_all(dir.join("cluster")).unwrap();
+        std::fs::write(dir.join("secrets.key"), b"").unwrap();
+        set_mode(&dir, 0o777);
+        assert!(refuse_open_to_writers(&dir, Prepare::Serve).is_err());
+        assert_eq!(mode_of(&dir), 0o777);
+        assert!(refuse_open_to_writers(&dir, Prepare::Worker).is_ok());
+        assert_eq!(mode_of(&dir), 0o700);
     }
 
     #[test]

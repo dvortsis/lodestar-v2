@@ -599,7 +599,18 @@ fn load_config_on(
         _ => env(k),
     };
     #[cfg(unix)]
-    check_implicit_dir(config_path, env, install.working.as_deref(), false)?;
+    check_implicit_dir(
+        config_path,
+        env,
+        install.working.as_deref(),
+        crate::data_dir::Prepare::No,
+    )
+    .map_err(|e| match e {
+        crate::data_dir::FolderError::Refused(m) => LoadError::Folder(Failure::Refused(m)),
+        crate::data_dir::FolderError::Create { path, source } => LoadError::Folder(
+            Failure::Failed(format!("creating {}: {source}", path.display())),
+        ),
+    })?;
     let mut guard = ServiceGuard::new(install, check);
     let msi = msi_data_dir(install)
         .filter(|_| env("LODESTAR_DATA_DIR").is_none())
@@ -680,6 +691,24 @@ pub fn run(command: Command, config_path: Option<&Path>, dropped: &privdrop::Rep
         return update_helper::run(&a, config_path);
     }
     let install = Install::here();
+    // A worker's folder is made owner-only where it can be, as `serve`'s
+    // is, ahead of the check every command makes when it loads the config.
+    #[cfg(unix)]
+    if let Command::Worker(a) = &command {
+        let data = a.data.as_ref().and_then(|d| d.to_str()).map(str::to_owned);
+        let env = |k: &str| match (k, &data) {
+            ("LODESTAR_DATA_DIR", Some(d)) => Some(d.clone()),
+            _ => std::env::var(k).ok(),
+        };
+        if let Err(e) = check_implicit_dir(
+            config_path,
+            env,
+            install.working.as_deref(),
+            crate::data_dir::Prepare::Worker,
+        ) {
+            return folder_stopped("worker", e);
+        }
+    }
     let loaded = load_config(
         &command,
         config_path,
@@ -706,16 +735,26 @@ pub fn run(command: Command, config_path: Option<&Path>, dropped: &privdrop::Rep
         command,
         Command::Backup(_) | Command::Rollback(_) | Command::Vacuum
     ) {
-        if let Err(e) = crate::data_dir::refuse_open_to_writers(&config.data_dir, false) {
+        use crate::data_dir::Prepare;
+        if let Err(e) = crate::data_dir::refuse_open_to_writers(&config.data_dir, Prepare::No) {
             let name = match command {
                 Command::Backup(_) => "backup",
                 Command::Rollback(_) => "rollback",
                 _ => "vacuum",
             };
-            eprintln!("lodestar {name}: {e}");
-            return ExitCode::from(3);
+            return folder_stopped(name, e);
         }
         rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
+    }
+    // The worker's folder as the config names it, prepared as above.
+    #[cfg(unix)]
+    if matches!(command, Command::Worker(_))
+        && let Err(e) = crate::data_dir::refuse_open_to_writers(
+            &config.data_dir,
+            crate::data_dir::Prepare::Worker,
+        )
+    {
+        return folder_stopped("worker", e);
     }
     let (name, outcome) = match command {
         Command::Backup(a) => (
@@ -780,21 +819,37 @@ fn config_file(
 /// With no `--config`, on Unix: checks the folder the data folder's own
 /// `config.toml` is read from ([`config_candidate`]'s), ahead of any read
 /// of it, as [`crate::data_dir::refuse_open_to_writers`] checks a data
-/// folder; `make` for `serve`. A refusal is exit status 3.
+/// folder (`prepare` for `serve` and `worker`).
 #[cfg(unix)]
 pub(crate) fn check_implicit_dir(
     config_path: Option<&Path>,
     env: impl Fn(&str) -> Option<String>,
     working: Option<&Path>,
-    make: bool,
-) -> Result<(), LoadError> {
+    prepare: crate::data_dir::Prepare,
+) -> Result<(), crate::data_dir::FolderError> {
     if config_path.is_some() {
         return Ok(());
     }
     let file = config_candidate(None, env, working);
     let dir = file.parent().unwrap_or(Path::new("."));
-    crate::data_dir::refuse_open_to_writers(dir, make)
-        .map_err(|m| LoadError::Folder(Failure::Refused(m)))
+    crate::data_dir::refuse_open_to_writers(dir, prepare)
+}
+
+/// Prints why `command` stopped at its data folder's check, and its exit
+/// status: 3 for a refusal, 1 for a folder that couldn't be created.
+#[cfg(unix)]
+fn folder_stopped(command: &str, e: crate::data_dir::FolderError) -> ExitCode {
+    use crate::data_dir::FolderError;
+    match e {
+        FolderError::Refused(m) => {
+            eprintln!("lodestar {command}: {m}");
+            ExitCode::from(3)
+        }
+        FolderError::Create { path, source } => {
+            eprintln!("lodestar {command}: creating {}: {source}", path.display());
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// The `config.toml` [`config_file`] looks for, whether it exists or not.

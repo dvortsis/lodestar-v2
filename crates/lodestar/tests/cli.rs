@@ -549,36 +549,67 @@ fn store_openers_refuse_during_an_update_rollback() {
     assert_eq!(data.marker(), "first");
 }
 
-/// Runs `serve` with `env` in `cwd` and waits for it to exit, failing
-/// past a deadline (a start that wasn't refused keeps serving).
+/// Runs `lodestar <args>` in `cwd` with no data folder variable but those
+/// in `env`, and waits for it to exit, failing past a deadline (a `serve`
+/// that wasn't refused keeps serving). `unprivileged`: as an account of
+/// its own when the test runs as root, from a copy of the binary that
+/// account can run; `None` when this system can't start one (a rootless
+/// container), with a note. Otherwise as the test runs, staying root.
 #[cfg(unix)]
-fn serve_exits(cwd: &Path, env: &[(&str, &Path)]) -> Output {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_lodestar"));
-    c.arg("serve")
+fn exits(cwd: &Path, args: &[&str], env: &[(&str, &Path)], unprivileged: bool) -> Option<Output> {
+    use std::os::unix::process::CommandExt;
+    let root = rustix::process::geteuid().is_root();
+    let program = match unprivileged && root {
+        true => {
+            let copy = cwd.join("lodestar-under-test");
+            std::fs::copy(env!("CARGO_BIN_EXE_lodestar"), &copy).unwrap();
+            copy
+        }
+        false => PathBuf::from(env!("CARGO_BIN_EXE_lodestar")),
+    };
+    let mut c = Command::new(&program);
+    c.args(args)
         .current_dir(cwd)
         .env_remove("LODESTAR_DATA_DIR")
         .env("LODESTAR_HTTP_BIND", format!("127.0.0.1:{}", test_port()))
         .env("LODESTAR_LOG", "warn")
-        .env("PUID", "0")
-        .env("PGID", "0")
-        .env("LODESTAR_ALLOW_ROOT", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    match unprivileged {
+        true => {
+            c.env_remove("PUID").env_remove("PGID");
+            if root {
+                c.uid(65532).gid(65532);
+            }
+        }
+        false => {
+            c.env("PUID", "0")
+                .env("PGID", "0")
+                .env("LODESTAR_ALLOW_ROOT", "1");
+        }
+    }
     for (k, v) in env {
         c.env(k, v);
     }
-    let mut child = c.spawn().unwrap();
+    let mut child = match c.spawn() {
+        Ok(child) => child,
+        Err(e) if unprivileged && matches!(e.raw_os_error(), Some(1 | 13 | 22)) => {
+            eprintln!("skipping: can't start an unprivileged process here ({e})");
+            return None;
+        }
+        Err(e) => panic!("starting {args:?}: {e}"),
+    };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while child.try_wait().unwrap().is_none() {
         if std::time::Instant::now() > deadline {
             let _ = child.kill();
             let out = child.wait_with_output().unwrap();
-            panic!("serve didn't exit within 20 s: {}", text(&out));
+            panic!("{args:?} didn't exit within 20 s: {}", text(&out));
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    child.wait_with_output().unwrap()
+    Some(child.wait_with_output().unwrap())
 }
 
 /// `serve` refuses a data folder other accounts can write to that it
@@ -595,19 +626,25 @@ fn serve_refuses_a_data_folder_others_can_write() {
     };
     let named = base.path().join("named");
     open(&named);
-    let out = serve_exits(base.path(), &[("LODESTAR_DATA_DIR", &named)]);
+    let out = exits(
+        base.path(),
+        &["serve"],
+        &[("LODESTAR_DATA_DIR", &named)],
+        false,
+    )
+    .unwrap();
     status(&out, 3);
     assert!(
-        text(&out).contains("other accounts can change the data folder"),
+        text(&out).contains("lodestar serve: other accounts can change the data folder"),
         "{}",
         text(&out)
     );
     let implicit = base.path().join("data");
     open(&implicit);
-    let out = serve_exits(base.path(), &[]);
+    let out = exits(base.path(), &["serve"], &[], false).unwrap();
     status(&out, 3);
     assert!(
-        text(&out).contains("other accounts can change the data folder data"),
+        text(&out).contains("lodestar serve: other accounts can change the data folder data"),
         "{}",
         text(&out)
     );
@@ -617,37 +654,30 @@ fn serve_refuses_a_data_folder_others_can_write() {
     }
 }
 
-/// Runs `lodestar <args>` in `cwd` with no data folder variable, as an
-/// unprivileged account (one of its own when the test runs as root), and
-/// waits for it to exit, failing past a deadline.
+/// A data folder `serve` can't create fails the start, naming the folder;
+/// it isn't a refusal.
 #[cfg(unix)]
-fn unprivileged_exits(cwd: &Path, args: &[&str]) -> Output {
-    use std::os::unix::process::CommandExt;
-    let mut c = Command::new(env!("CARGO_BIN_EXE_lodestar"));
-    c.args(args)
-        .current_dir(cwd)
-        .env_remove("LODESTAR_DATA_DIR")
-        .env_remove("PUID")
-        .env_remove("PGID")
-        .env("LODESTAR_HTTP_BIND", format!("127.0.0.1:{}", test_port()))
-        .env("LODESTAR_LOG", "warn")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if rustix::process::geteuid().is_root() {
-        c.uid(65532).gid(65532);
-    }
-    let mut child = c.spawn().unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while child.try_wait().unwrap().is_none() {
-        if std::time::Instant::now() > deadline {
-            let _ = child.kill();
-            let out = child.wait_with_output().unwrap();
-            panic!("{args:?} didn't exit within 20 s: {}", text(&out));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    child.wait_with_output().unwrap()
+#[test]
+fn a_data_folder_serve_cant_create_fails_the_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(base.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+    std::fs::write(base.path().join("file"), "in the way").unwrap();
+    let data = base.path().join("file").join("data");
+    let Some(out) = exits(
+        base.path(),
+        &["serve"],
+        &[("LODESTAR_DATA_DIR", &data)],
+        true,
+    ) else {
+        return;
+    };
+    status(&out, 1);
+    assert!(
+        text(&out).contains(&format!("creating {}", data.display())),
+        "{}",
+        text(&out)
+    );
 }
 
 /// With no `--config`, the folder the data folder's own `config.toml` is
@@ -673,7 +703,9 @@ fn the_implicit_config_folder_is_judged_ahead_of_its_read() {
     .unwrap();
     std::os::unix::fs::symlink(&open, b.join("data")).unwrap();
     for args in [&["serve"][..], &["vacuum"][..]] {
-        let out = unprivileged_exits(b, args);
+        let Some(out) = exits(b, args, &[], true) else {
+            return;
+        };
         status(&out, 3);
         assert!(
             text(&out).contains("other accounts can change the data folder"),

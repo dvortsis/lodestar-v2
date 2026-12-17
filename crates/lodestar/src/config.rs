@@ -1103,15 +1103,15 @@ fn read_file(path: &Path, follow: bool) -> std::io::Result<String> {
             "not a regular file",
         ));
     }
-    let mut text = String::new();
-    file.take(CONFIG_MAX + 1).read_to_string(&mut text)?;
-    if text.len() as u64 > CONFIG_MAX {
+    let mut bytes = Vec::new();
+    file.take(CONFIG_MAX + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > CONFIG_MAX {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            "larger than 4 MiB",
+            format!("larger than {} MiB", CONFIG_MAX >> 20),
         ));
     }
-    Ok(text)
+    String::from_utf8(bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
 impl Config {
@@ -1593,6 +1593,12 @@ mod tests {
         };
         assert_eq!(with_len(CONFIG_MAX as usize).unwrap().log, "debug");
         let e = with_len(CONFIG_MAX as usize + 1).unwrap_err();
+        assert!(e.0.contains("larger than 4 MiB"), "{e}");
+        // Past the cap inside a character, the size is what's told.
+        let mut text = vec![b'#'; CONFIG_MAX as usize - 1];
+        text.extend_from_slice("é\n".as_bytes());
+        std::fs::write(&path, text).unwrap();
+        let e = Config::load(Some(&path), |_| None).unwrap_err();
         assert!(e.0.contains("larger than 4 MiB"), "{e}");
     }
 

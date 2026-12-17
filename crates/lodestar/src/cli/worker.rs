@@ -244,6 +244,12 @@ const TOKEN_IGNORED: &str = "LODESTAR_TOKEN_IGNORED";
 ///   start-up environment would keep it anyway.)
 ///
 /// Returns the `--data` folder as text, for the drop and the config.
+/// A variable's value, with a blank one (a container template's empty
+/// field) counted as unset.
+fn non_blank(v: Option<std::ffi::OsString>) -> Option<std::ffi::OsString> {
+    v.filter(|v| !v.is_empty())
+}
+
 pub fn prepare(args: &WorkerArgs) -> Result<Option<String>, std::process::ExitCode> {
     let refuse = |m: String| {
         eprintln!("lodestar worker: {m}");
@@ -256,7 +262,7 @@ pub fn prepare(args: &WorkerArgs) -> Result<Option<String>, std::process::ExitCo
             None => return refuse("--data must be a path in UTF-8.".to_owned()),
         },
     };
-    let var = std::env::var_os("LODESTAR_DATA_DIR");
+    let var = non_blank(std::env::var_os("LODESTAR_DATA_DIR"));
     if let (Some(flag), Some(var)) = (&data, &var)
         && Path::new(flag) != Path::new(var)
     {
@@ -1543,6 +1549,13 @@ mod tests {
             plan(&args(None, None), &env, false).unwrap().warnings,
             Vec::<&str>::new()
         );
+    }
+
+    #[test]
+    fn a_blank_data_dir_variable_counts_as_unset() {
+        assert_eq!(non_blank(Some("".into())), None);
+        assert_eq!(non_blank(None), None);
+        assert_eq!(non_blank(Some("/data".into())), Some("/data".into()));
     }
 
     #[test]
