@@ -252,9 +252,14 @@ fn hybrid_attaches_pieces_roots() {
 }
 
 #[test]
-fn hybrid_mismatch_is_flagged() {
-    let info = parse(&hybrid((10, 69_999))).unwrap();
-    assert!(info.warnings.contains(&Warning::HybridMismatch));
+fn hybrid_sizes_must_agree() {
+    assert_eq!(
+        Info::parse(&to_vec(&hybrid((10, 69_999)))),
+        Err(Error::Invalid {
+            field: "file tree",
+            reason: "doesn't match the file list"
+        })
+    );
 }
 
 #[test]
@@ -746,7 +751,20 @@ fn budget(segments: usize, bytes: usize) -> ParseOptions {
 
 /// Parses `v` at exactly its cost, then one segment and one byte under it.
 fn holds_at_the_edge(v: &OwnedValue, segments: usize, bytes: usize) {
+    holds_at_the_edge_in(v, segments, bytes, None);
+}
+
+fn holds_at_the_edge_in(
+    v: &OwnedValue,
+    segments: usize,
+    bytes: usize,
+    encoding_hint: Option<TextEncoding>,
+) {
     let raw = to_vec(v);
+    let budget = |segments, bytes| ParseOptions {
+        encoding_hint,
+        ..budget(segments, bytes)
+    };
     assert!(Info::parse_with(&raw, &budget(segments, bytes)).is_ok());
     assert_eq!(
         Info::parse_with(&raw, &budget(segments - 1, bytes)),
@@ -800,20 +818,17 @@ fn combined_path_budget_counts_every_layout() {
     holds_at_the_edge(&hybrid((10, 70_000)), 2 + 2 + 2 + 2 + 1, 8 + 9 + 8 + 9 + 9);
 
     // Hybrid: here the tree costs more than the v1 list, so it decides.
-    let tree = d(vec![(
-        "dir",
-        d(vec![("sub", d(vec![("a", v2_leaf(1, 1))]))]),
-    )]);
-    let deep_tree = with(
-        with(
-            multi("hy", vec![v1_file(&["a"], 1)], 16_384, 1),
-            "file tree",
-            tree,
-        ),
+    // The v1 path is GBK (2 bytes a character), the tree's UTF-8 (3).
+    let gbk = encoding_rs::GBK.encode("第一集").0.into_owned();
+    let v1 = d(vec![("length", i(1)), ("path", l(vec![b(gbk)]))]);
+    let tree = d(vec![("第一集", v2_leaf(1, 1))]);
+    let wide_tree = with(
+        with(multi("hy", vec![v1], 16_384, 1), "file tree", tree),
         "meta version",
         i(2),
     );
-    holds_at_the_edge(&deep_tree, 3, 3 + 3 + 1);
+    let hint = Some(TextEncoding::from_encoding(encoding_rs::GBK));
+    holds_at_the_edge_in(&wide_tree, 1, 9, hint);
 }
 
 #[test]
@@ -864,9 +879,20 @@ fn budget_fuzz_seeds_reach_the_file_tree() {
     assert_eq!(deep.files.len(), 1);
     assert_eq!(deep.files[0].path.len(), Limits::DEFAULT.max_path_depth);
     assert_eq!(seed("budget-wide-tree.info").files.len(), 256);
-    let hybrid = seed("budget-hybrid-mismatch.info");
-    assert_eq!(hybrid.version, MetaVersion::Hybrid);
-    assert!(hybrid.warnings.contains(&Warning::HybridMismatch));
+    // The tree is walked and paired with the file list, which differs.
+    let raw = |name: &str| {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fuzz/seeds/metainfo")
+            .join(name);
+        std::fs::read(path).unwrap()
+    };
+    assert_eq!(
+        Info::parse(&raw("budget-hybrid-mismatch.info")),
+        Err(Error::Invalid {
+            field: "file tree",
+            reason: "doesn't match the file list"
+        })
+    );
     let paths: Vec<_> = seed("budget-noncanonical.info")
         .files
         .iter()
