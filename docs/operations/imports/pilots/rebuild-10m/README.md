@@ -115,7 +115,7 @@ Any of these ends the run:
 - a `stopped` key in the driver's JSON;
 - `reader.restored` false (the standing password doesn't log in, or the leg's isn't refused);
 - a step over its limit;
-- the server exiting on its own during the run (`STOP: the server exited`, with `server_exit` its status: 137 is the supervisor reporting its child killed by SIGKILL, as the kernel's OOM killer does, and -9 the supervisor itself killed);
+- the server exiting on its own anywhere in the run (`STOP: the server exited`, or whatever stop it led to, with `server_exit` its status either way: 137 is the supervisor reporting its child killed by SIGKILL, as the kernel's OOM killer does, and -9 the supervisor itself killed);
 - free space under 200 GiB at preflight, or under 100 GiB at any later check;
 - the checker's counts or sample hashes changing between steps 2 and 5, or step 5's checker refused at login;
 - an unplanned gap.
@@ -291,12 +291,7 @@ cd ../1m && python3 -I -m unittest discover -s . 2>&1 | tail -3
 - **`-p OOMPolicy=continue`**: when the kernel's OOM killer takes the server, systemd's default (`OOMPolicy=stop`) stops the whole unit, driver and all. With `continue`, the driver sees the server's exit itself and stops cleanly, with its partial report and the server's exit status (`server_exit`).
 - **`-p TimeoutStopSec=600`**: a stopped unit gives the driver time to put the reader's password back and write its report before systemd kills what's left.
 
-For example, with the block below saved as a root-only script `"$R/driver.sh"` (mode 700), and its exit code and end time written by the script itself:
-
-```sh
-systemd-run --unit=rb10m-driver -p OOMPolicy=continue -p TimeoutStopSec=600 /bin/sh "$R/driver.sh"
-systemctl show rb10m-driver -p OOMPolicy -p TimeoutStopUSec   # OOMPolicy=continue, TimeoutStopUSec=10min
-```
+**In the foreground,** run this block as root:
 
 ```sh
 : "${RUN:?set RUN first}"                       # a failure here is a stop: set RUN (step 0) and start the block again
@@ -309,8 +304,35 @@ unshare --net --mount --propagation private \
     --work "$BASE/work" --user lodestar-pilot --until "$(cat "$R/until")" \
     --pg-socket "$SOCK" --pg-admin docker:bitmagnet-restore \
   > "$R/run.json" 2>> "$R/run.err"
-echo "exit $?"; date -u +%FT%TZ > "$R/run-end"
+rc=$?; echo "$rc" > "$R/run.exit"; echo "exit $rc"; date -u +%FT%TZ > "$R/run-end"
 ```
+
+**As a unit,** write the same block into a root-only script with the three values it needs, check that systemd-oomd won't stop the unit on its own, then start it:
+
+```sh
+: "${RUN:?set RUN first}" "${BASE:?}" "${R:?}"
+install -m 700 /dev/null "$R/driver.sh"
+{ printf "BASE='%s'\nRUN='%s'\nR='%s'\n" "$BASE" "$RUN" "$R"; cat <<'EOF'
+cd "$BASE/src-rb10m-${RUN:?}/docs/operations/imports/pilots/rebuild-10m" || exit 2
+SOCK=$(docker volume inspect -f '{{.Mountpoint}}' bitmagnet-socket)
+date -u +%FT%TZ > "$R/run-start"
+install -m 600 /dev/null "$R/run.err"
+unshare --net --mount --propagation private \
+  python3 -I rebuild10m.py --old-bin "$BASE/bin/lodestar-v051-$RUN" --new-bin "$BASE/bin/lodestar-rb10m-$RUN" \
+    --work "$BASE/work" --user lodestar-pilot --until "$(cat "$R/until")" \
+    --pg-socket "$SOCK" --pg-admin docker:bitmagnet-restore \
+  > "$R/run.json" 2>> "$R/run.err"
+rc=$?; echo "$rc" > "$R/run.exit"; date -u +%FT%TZ > "$R/run-end"; exit "$rc"
+EOF
+} > "$R/driver.sh"
+systemctl is-active systemd-oomd 2>/dev/null; systemctl show -p ManagedOOMSwap -p ManagedOOMMemoryPressure -- -.slice system.slice
+systemctl reset-failed rb10m-driver 2>/dev/null || true
+systemd-run --unit=rb10m-driver -p OOMPolicy=continue -p TimeoutStopSec=600 /bin/sh "$R/driver.sh"
+systemctl show rb10m-driver -p OOMPolicy -p TimeoutStopUSec   # OOMPolicy=continue, TimeoutStopUSec=10min
+```
+
+- **systemd-oomd:** if it's `active` and either slice shows `kill`, it may stop the unit under memory pressure, which `OOMPolicy` doesn't cover. That's a stop before the run: report it, and don't change its settings.
+- **Wait for the unit** with `systemctl is-active rb10m-driver` (`inactive` or `failed` once it's done). If `run.err` is empty, read the unit's stderr with `journalctl -u rb10m-driver --no-pager`. The driver's exit code is in `$R/run.exit`; no file means the script itself was killed.
 
 The defaults are `--limit 10000000`, `--catchup 100000`, `--rule-at 0.10`, `--sigint-at 0.35`, `--sigkill-at 0.70`, `--duty 20,20,60`, `--idle-at 60,180,600` and `--names-sample 1000000`, with the floors at 200 and 100 GiB. Don't change them.
 
@@ -386,7 +408,7 @@ cd /                                                  # out of the worktrees bef
 pgrep -f "rebuild10m[.]py" || echo none               # none
 ```
 
-**A pid means the driver still runs.** Stop it with `pkill -INT -f "rebuild10m[.]py"`, which makes it put the reader's password back, clean up and print its partial JSON; wait up to two minutes and check again; if it still runs, `pkill -KILL -f "rebuild10m[.]py"`. Don't go on until the check prints `none`. Then:
+**A pid means the driver still runs.** Stop it with `pkill -INT -f "rebuild10m[.]py"`, which makes it put the reader's password back, clean up and print its partial JSON. If it's already stopping, it ignores this and goes on with its clean-up. Wait up to two minutes and check again; if it still runs, `pkill -KILL -f "rebuild10m[.]py"`. Don't go on until the check prints `none`. Then:
 
 ```sh
 pkill -KILL -u lodestar-pilot || true                # the driver kills its own; this is the backstop
@@ -607,5 +629,5 @@ The sandbox's numbers aren't reported, because its disk, data and binaries aren'
 ## Files
 
 - **`rebuild10m.py`:** the driver. It imports `../10m/pilot10m.py` (and through it `../1m/pilot.py`, `../1m/overlap.py` and `../smoke/smoke.py`) and `../10m/diag10m.py`, and reuses their safety and measuring parts unchanged: the preflight, the setpriv runner and its reads, the drain, the RSS split and its sampler, the names sample, the query mix, the per-phase CPU figures, the scrub and the clean-up. It sets this run's limits and floors on those modules. It adds the reader's rotation, the tree copy, the status monitor, the duty-cycled load and probe, the disk sampling, the two interrupted legs with the catch-up, the rule change, and the comparison. Its `--as-user` reads run through this file.
-- **`test_rebuild10m.py`:** its tests (67): the SCRAM verifier's derivation, the source URL, the reader's rotation against a fake psql (only a verifier sent, no password on any command line, statement logging off, `reader-role.sql` re-run and both logins checked, a standing password that fails stopping with nothing changed, a failed restore reported and retried, and `run()` restoring on a stop, on SIGTERM and on SIGHUP, and still writing its report when a second SIGTERM arrives during the restore), a server that exits being a stop with its status, the status wait after a restart stopping at a dead server, a refused rule change recorded and the run going on, the RSS peak over sessions, the admin command, v0.5.1's summary line, the tree copy (links refused), the parts by index folder (other names counted, never named), the status monitor (phases, replay, unavailable groups, the swap, and a restart dropping the stopped server's progress), v0.5.1's stop message without the URL, the load's figures (windows, every failure counted, the duty cycle), the swap's gaps, the comparison (queries stopped early left out), the logged high-water, the disk sampler, its floor and its failed samples kept after a stop, the comparison's deadline, each drain's progress series (a rate per sample, a 10 s limit per request, a last sample on a stop, failed samples counted, and a SIGTERM during the last sample still stopping the run), the drain's end at the store's live count (run 2's plateau ending there, the live count read only with the lag 0 and at most every 30 s, a plateau short of it a stop, a live count still falling not one, a flickering lag ending at the limit, the last figures kept on a stop, the end at the matching stats read, an earlier live read once searchable moves, the limit), the live read on a WAL store beside an uncommitted write (committed counts, and no write through the read-only connection), the gap's reconciliation (a null stats count recorded, a gap that doesn't reconcile stopping the old side), the live counts read-only, the arguments and the limits. Run them from this folder with `python3 -I -m unittest discover -s .` (the 10M and 1M drivers' the same way from theirs). CI doesn't run them.
+- **`test_rebuild10m.py`:** its tests (72): the SCRAM verifier's derivation, the source URL, the reader's rotation against a fake psql (only a verifier sent, no password on any command line, statement logging off, `reader-role.sql` re-run and both logins checked, a standing password that fails stopping with nothing changed, a failed restore reported and retried, and `run()` restoring on a stop, on SIGTERM and on SIGHUP, and still writing its report when a second SIGTERM arrives during the restore), a server that exits being a stop with its status, the rebuild's checks putting that stop before the disk floor and `failed`, any other stop while a server is dead still reporting its status, the partial report flushed, commands started after a stop still interruptible, the status wait after a restart stopping at a dead server, a refused rule change recorded and the run going on, the RSS peak over sessions, the admin command, v0.5.1's summary line, the tree copy (links refused), the parts by index folder (other names counted, never named), the status monitor (phases, replay, unavailable groups, the swap, and a restart dropping the stopped server's progress), v0.5.1's stop message without the URL, the load's figures (windows, every failure counted, the duty cycle), the swap's gaps, the comparison (queries stopped early left out), the logged high-water, the disk sampler, its floor and its failed samples kept after a stop, the comparison's deadline, each drain's progress series (a rate per sample, a 10 s limit per request, a last sample on a stop, failed samples counted, and a SIGTERM during the last sample still stopping the run), the drain's end at the store's live count (run 2's plateau ending there, the live count read only with the lag 0 and at most every 30 s, a plateau short of it a stop, a live count still falling not one, a flickering lag ending at the limit, the last figures kept on a stop, the end at the matching stats read, an earlier live read once searchable moves, the limit), the live read on a WAL store beside an uncommitted write (committed counts, and no write through the read-only connection), the gap's reconciliation (a null stats count recorded, a gap that doesn't reconcile stopping the old side), the live counts read-only, the arguments and the limits. Run them from this folder with `python3 -I -m unittest discover -s .` (the 10M and 1M drivers' the same way from theirs). CI doesn't run them.
 - **`results/`:** added by the second PR.

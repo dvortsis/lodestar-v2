@@ -347,6 +347,10 @@ class Pilot(pilot10m.Pilot10):
     (so they reach the ops above) and a signal sent to the server's whole
     session (supervisor and child), as Ctrl-C or a crash would."""
 
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        SERVERS.append(self)
+
     def as_user(self, op, *args, limit=None):
         lim = pilot.capped(limit or pilot.LIMITS["cli"])
         try:
@@ -865,6 +869,33 @@ def rss_peak(snaps):
     return {"peak": peak, "at_total_peak": at}
 
 
+def rebuild_check(ln, report, disk, mon):
+    """The checks every wait of the rebuild makes, in this order: the
+    server still running (its exit is the stop to report, whatever else
+    follows from it), the disk floor, and the rebuild not `failed`."""
+    server_down(ln, report)
+    if disk.below:
+        raise Stop("STOP: free space under %d GiB during the rebuild" % (MIN_FREE // GIB))
+    if mon.failed:
+        p = mon.progress() or {}
+        report["rebuild_failed"] = {"done": p.get("done"), "total": p.get("total"),
+                                    "polls_failed": mon.failed}
+        raise Stop("STOP: the rebuild reported failed")
+
+
+SERVERS = []  # every Pilot this run started: run() checks them on a stop
+
+
+def exited_server():
+    """The exit status of a server that exited on its own (one the driver
+    didn't stop: its `proc` is still set), or None."""
+    for ls in SERVERS:
+        p = getattr(ls, "proc", None)
+        if p is not None and p.poll() is not None:
+            return p.returncode
+    return None
+
+
 def server_down(ls, report):
     """A server that has exited (the kernel's OOM killer, a crash) is a stop
     at once, with its exit status in the report: the status polls alone
@@ -872,6 +903,7 @@ def server_down(ls, report):
     p = ls.proc
     if p is not None and p.poll() is not None:
         report["server_exit"] = p.returncode
+        ignore_stops()  # this is the stop to report: a signal mustn't replace it
         raise Stop("STOP: the server exited (status %s, log %02d)" % (p.returncode, ls.n))
 
 
@@ -1163,14 +1195,7 @@ def main(argv=None):
         return ln.signal_and_wait(sig, min(limit, left())), r
 
     def check_disk():
-        server_down(ln, R)
-        if disk.below:
-            raise Stop("STOP: free space under %d GiB during the rebuild" % (MIN_FREE // GIB))
-        if mon.failed:
-            p = mon.progress() or {}
-            R["rebuild_failed"] = {"done": p.get("done"), "total": p.get("total"),
-                                   "polls_failed": mon.failed}
-            raise Stop("STOP: the rebuild reported failed")
+        rebuild_check(ln, R, disk, mon)
 
     counts_before_start()
     t_launch = now()
@@ -1398,6 +1423,9 @@ def run(argv=None, out=None):
         # (r3: run.json was empty).
         ignore_stops()
         pilot.PARTIAL["stopped"] = str(e) if isinstance(e, SystemExit) else type(e).__name__
+        code = exited_server()
+        if code is not None:  # whatever stop came of it (a failed request, a read)
+            pilot.PARTIAL.setdefault("server_exit", code)
         if READER[0] is not None:
             pilot.PARTIAL["reader"] = {"rotated": READER[0].rotated,
                                        "restored": READER[0].restore()}
@@ -1412,13 +1440,19 @@ def run(argv=None, out=None):
             signal.signal(sig, old)
 
 
+def _ignored(_sig, _frame):
+    pass
+
+
 def ignore_stops():
-    """From the first stop on: SIGTERM, SIGHUP and SIGINT are ignored, so
+    """From the first stop on: SIGTERM, SIGHUP and SIGINT do nothing, so
     the reader's password is put back and the partial report written. A
-    kill that can't be ignored (SIGKILL) is the sheet's step 6's to clean
-    up after."""
+    kill that can't be caught (SIGKILL) is the sheet's step 6's to clean
+    up after. A Python handler, not SIG_IGN: the commands the clean-up
+    starts (the restore's psql) get the default dispositions back on
+    exec, so they can still be interrupted."""
     for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-        signal.signal(sig, signal.SIG_IGN)
+        signal.signal(sig, _ignored)
 
 
 def install_stops():
@@ -1427,6 +1461,7 @@ def install_stops():
     on any other stop. SIGINT already does (KeyboardInterrupt). Returns the
     handlers they replace."""
     def stop(sig, _frame):
+        ignore_stops()  # the first is the stop to report
         raise Stop("STOP: signal %d" % sig)
     old = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGHUP)}
     old[signal.SIGINT] = signal.getsignal(signal.SIGINT)

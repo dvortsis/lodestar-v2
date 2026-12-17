@@ -13,6 +13,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -283,6 +284,94 @@ class ServerDown(unittest.TestCase):
             m.fresh(60, "the status after restart", check)
         self.assertIn("server exited", str(e.exception))
         self.assertLess(time.monotonic() - t, 10)  # at once, not after 60 s
+
+    class Disk:
+        below = False
+
+    class Mon:
+        failed = 0
+
+        def progress(self):
+            return {"done": 7, "total": 9}
+
+    def test_the_rebuilds_checks_put_the_servers_exit_first(self):
+        disk, mon, report = self.Disk(), self.Mon(), {}
+        disk.below, mon.failed = True, 2  # what a dead server leads to
+        with self.assertRaises(Stop) as e:
+            rb.rebuild_check(self.Ls(self.Proc(137)), report, disk, mon)
+        self.assertIn("server exited (status 137, log 04)", str(e.exception))
+        self.assertEqual(report, {"server_exit": 137})
+
+    def test_a_running_servers_rebuild_stops_at_the_disk_floor_then_failed(self):
+        ls, disk, mon, report = self.Ls(self.Proc(None)), self.Disk(), self.Mon(), {}
+        rb.rebuild_check(ls, report, disk, mon)  # all well: nothing
+        mon.failed = 1
+        disk.below = True
+        with self.assertRaises(Stop) as e:
+            rb.rebuild_check(ls, report, disk, mon)
+        self.assertIn("free space under", str(e.exception))
+        disk.below = False
+        with self.assertRaises(Stop) as e:
+            rb.rebuild_check(ls, report, disk, mon)
+        self.assertIn("reported failed", str(e.exception))
+        self.assertEqual(report, {"rebuild_failed": {"done": 7, "total": 9, "polls_failed": 1}})
+
+    def test_exited_server_finds_only_a_server_that_exited_on_its_own(self):
+        saved = rb.SERVERS[:]
+        try:
+            rb.SERVERS[:] = [self.Ls(None), self.Ls(self.Proc(None))]
+            self.assertIsNone(rb.exited_server())  # stopped by the driver, running
+            rb.SERVERS.append(self.Ls(self.Proc(137)))
+            self.assertEqual(rb.exited_server(), 137)
+        finally:
+            rb.SERVERS[:] = saved
+
+    def test_any_stop_while_a_server_is_dead_reports_its_exit_and_flushes(self):
+        """A dead server can surface as some other stop (a refused
+        request, a read): the report still carries its status, and the
+        partial report is flushed before the stop is raised again."""
+        class Out(io.StringIO):
+            flushed = 0
+
+            def flush(self):
+                self.flushed += 1
+                super().flush()
+
+        def main(argv=None):
+            raise Stop("STOP: a read failed")
+        saved, saved_servers = rb.main, rb.SERVERS[:]
+        rb.main, rb.SERVERS[:] = main, [self.Ls(self.Proc(137))]
+        out = Out()
+        try:
+            with self.assertRaises(Stop):
+                rb.run([], out=out)
+        finally:
+            rb.main, rb.SERVERS[:] = saved, saved_servers
+            pilot.PARTIAL.clear()
+        rep = json.loads(out.getvalue())
+        self.assertEqual(rep["server_exit"], 137)
+        self.assertEqual(rep["stopped"], "STOP: a read failed")
+        self.assertGreaterEqual(out.flushed, 1)
+
+
+class IgnoredStops(unittest.TestCase):
+    def test_commands_started_after_a_stop_can_still_be_interrupted(self):
+        """No SIG_IGN: it would be inherited, and the restore's psql
+        couldn't be stopped."""
+        before = {s_: signal.getsignal(s_) for s_ in
+                  (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
+        try:
+            rb.ignore_stops()
+            os.kill(os.getpid(), signal.SIGTERM)  # does nothing now
+            got = subprocess.run(
+                [sys.executable, "-I", "-c",
+                 "import signal as s; print([s.getsignal(x) == s.SIG_DFL"
+                 " for x in (s.SIGTERM, s.SIGHUP)])"],
+                capture_output=True, text=True, check=True).stdout.strip()
+        finally:
+            for s_, h in before.items():
+                signal.signal(s_, h)
+        self.assertEqual(got, "[True, True]")
 
 
 class RuleChange(unittest.TestCase):
