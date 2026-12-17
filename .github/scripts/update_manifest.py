@@ -16,6 +16,8 @@ Usage:
   update_manifest.py extract ENVELOPE BODY_OUT MINISIG_OUT
   update_manifest.py envelope BODY MINISIG OUT
   update_manifest.py check-version VERSION
+  update_manifest.py floor --channel C --releases FILE BODY
+  update_manifest.py image-tags --releases FILE [--also VERSION ...] TAG
 
 Every artifact URL is under `https://github.com/dvortsis/lodestar-v2/releases/download/`
 (`--repo` must be that repository), and this release's under its own tag (`v<version>`; `nightly` for a
@@ -27,6 +29,23 @@ and a warning.
 version: a re-run never replaces a published release's entry. Every
 other refusal exits 1 with the reason; output past a cap is refused,
 never cut.
+
+`floor` and `image-tags` read FILE, the repository's published releases as
+`gh release list --exclude-drafts --json tagName,isDraft` prints them. A tag
+counts as a release only when it is `v` plus strict semver; any other tag
+(`update-manifest`, for one) is ignored.
+
+`floor` exits 1 unless the manifest BODY lists the newest published release
+its channel receives (Stable: releases without a pre-release part; Beta:
+every release; Nightly: no floor). With no published release for the
+channel, any manifest passes.
+
+`image-tags` prints `latest=true|false` and `line=true|false` for TAG, a tag
+being published: `latest` when no published release without a pre-release
+part is higher, `line` when none in TAG's MAJOR.MINOR line is higher. Each
+`--also` version (the versions the image's moving tags carry) counts as a
+published release; one that isn't strict semver is ignored. A pre-release
+tag gets neither.
 
 Standard library only.
 """
@@ -378,6 +397,78 @@ def check_version_cmd(a: argparse.Namespace) -> int:
     return 0
 
 
+def published_versions(path: Path) -> list[str]:
+    """The published releases' versions, from `gh release list --json`."""
+    raw = Path(path).read_bytes()
+    if len(raw) > 4 * 1024 * 1024:
+        raise Refused("the release list is over 4 MiB")
+    items = strict_json(raw)
+    if not isinstance(items, list):
+        raise Refused("the release list must be a JSON array")
+    out = []
+    for i, item in enumerate(items):
+        if not isinstance(item, dict) or not isinstance(item.get("tagName"), str):
+            raise Refused(f"release list entry {i} has no tagName")
+        if not isinstance(item.get("isDraft"), bool):
+            raise Refused(f"release list entry {i} has no isDraft")
+        if item["isDraft"]:
+            continue
+        tag = item["tagName"]
+        if tag.startswith("v") and len(tag[1:].encode()) <= MAX_VERSION and SEMVER.fullmatch(tag[1:]):
+            out.append(tag[1:])
+    return out
+
+
+def is_prerelease(v: str) -> bool:
+    return SEMVER.fullmatch(v).group(4) is not None
+
+
+def floor(a: argparse.Namespace) -> int:
+    """A channel manifest lists the newest published release the channel receives."""
+    raw = Path(a.body).read_bytes()
+    if len(raw) > MAX_MANIFEST:
+        raise Refused(f"the manifest body is over {MAX_MANIFEST} bytes")
+    m = strict_json(raw)
+    if not isinstance(m, dict) or m.get("type") != "lodestar-manifest" or m.get("channel") != a.channel:
+        raise Refused(f"the manifest isn't a {a.channel} manifest")
+    if a.channel == "nightly":
+        return 0
+    versions = published_versions(a.releases)
+    if a.channel == "stable":
+        versions = [v for v in versions if not is_prerelease(v)]
+    if not versions:
+        return 0
+    newest = max(versions, key=version_key)
+    releases = m.get("releases")
+    if not isinstance(releases, list):
+        raise Refused("the manifest's releases must be a list")
+    listed = {r.get("version") for r in releases if isinstance(r, dict)}
+    if newest not in listed:
+        raise Refused(f"the {a.channel} manifest doesn't list {newest}, the newest published release "
+                      f"for {a.channel}; not signing it")
+    print(f"the {a.channel} manifest lists {newest}, the newest published release for {a.channel}",
+          file=sys.stderr)
+    return 0
+
+
+def image_tags(a: argparse.Namespace) -> int:
+    """Whether the image tag being published takes `latest` and its `MAJOR.MINOR` tag."""
+    if not a.tag.startswith("v"):
+        raise Refused(f"{a.tag!r} is not v plus a version")
+    version = check_version(a.tag[1:], "tag")
+    latest = line = False
+    if not is_prerelease(version):
+        mine = version_key(version)
+        also = [v for v in a.also if len(v.encode()) <= MAX_VERSION and SEMVER.fullmatch(v)]
+        stable = [v for v in published_versions(a.releases) + also if not is_prerelease(v)]
+        same_line = [v for v in stable if version_key(v)[0][:2] == mine[0][:2]]
+        latest = all(version_key(v) <= mine for v in stable)
+        line = all(version_key(v) <= mine for v in same_line)
+    print(f"latest={str(latest).lower()}")
+    print(f"line={str(line).lower()}")
+    return 0
+
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="command", required=True)
@@ -407,6 +498,16 @@ def parser() -> argparse.ArgumentParser:
     c = sub.add_parser("check-version", add_help=False)
     c.add_argument("version")
     c.set_defaults(run=check_version_cmd)
+    f = sub.add_parser("floor")
+    f.add_argument("--channel", required=True, choices=CHANNELS)
+    f.add_argument("--releases", required=True)
+    f.add_argument("body")
+    f.set_defaults(run=floor)
+    t = sub.add_parser("image-tags", add_help=False)
+    t.add_argument("--releases", required=True)
+    t.add_argument("--also", action="append", default=[])
+    t.add_argument("tag")
+    t.set_defaults(run=image_tags)
     return p
 
 

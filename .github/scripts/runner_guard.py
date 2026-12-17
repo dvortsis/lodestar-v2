@@ -27,7 +27,10 @@ check fails when:
 - a step in any workflow uses an action that isn't pinned to a full commit
   SHA (a local `./` action and a `docker://` image pinned by digest are
   fine), or a workflow has no top-level `permissions:` mapping;
-- a job other than release.yml's `publish` can hold `packages: write`;
+- a job other than release.yml's `publish` can hold `packages: write` or
+  `attestations: write`, or another release.yml job `id-token: write`;
+- release.yml's `publish` doesn't push by digest, check, attest and only
+  then tag, in that order (publish_order_problems);
 - release.yml or status-connector-deploy.yml loses one of the settings that
   keep publishing and deploying on the reviewed path (see release_problems
   and deploy_problems; X-sec-S5-05-07).
@@ -374,12 +377,16 @@ def pin_problems(name, wf):
     return out
 
 
-def grants_packages_write(perms):
+def grants_write(perms, scope):
     if isinstance(perms, str):
         return perms.strip().lower() == "write-all"
     if isinstance(perms, dict):
-        return any(str(k).strip().lower() == "packages" and str(v).strip().lower() == "write" for k, v in perms.items())
+        return any(str(k).strip().lower() == scope and str(v).strip().lower() == "write" for k, v in perms.items())
     return False
+
+
+def grants_packages_write(perms):
+    return grants_write(perms, "packages")
 
 
 def permission_problems(name, wf):
@@ -391,9 +398,19 @@ def permission_problems(name, wf):
         out.append(f"{name}: needs a top-level permissions mapping, not {top!r}")
     elif grants_packages_write(top):
         out.append(f"{name}: packages: write at the top level; only {RELEASE} job {PUBLISH_JOB} may hold it")
+    elif grants_write(top, "attestations"):
+        out.append(f"{name}: attestations: write at the top level; only {RELEASE} job {PUBLISH_JOB} may hold it")
+    elif name == RELEASE and grants_write(top, "id-token"):
+        out.append(f"{name}: id-token: write at the top level; only job {PUBLISH_JOB} may hold it")
     for job_id, job in jobs_of(wf).items():
-        if grants_packages_write(job.get("permissions")) and (name, job_id) != (RELEASE, PUBLISH_JOB):
+        perms = job.get("permissions")
+        publish = (name, job_id) == (RELEASE, PUBLISH_JOB)
+        if grants_packages_write(perms) and not publish:
             out.append(f"{name}: job {job_id}: packages: write; only {RELEASE} job {PUBLISH_JOB} may hold it")
+        if grants_write(perms, "attestations") and not publish:
+            out.append(f"{name}: job {job_id}: attestations: write; only {RELEASE} job {PUBLISH_JOB} may hold it")
+        if name == RELEASE and grants_write(perms, "id-token") and not publish:
+            out.append(f"{name}: job {job_id}: id-token: write; only job {PUBLISH_JOB} may hold it")
     return out
 
 
@@ -460,6 +477,7 @@ def release_problems(wf):
             w = step.get("with") or {}
             if "cache-from" in w or "cache-to" in w or w.get("no-cache") is not True:
                 out.append(f"{name}: job {PUBLISH_JOB} builds with no-cache: true and no cache-from or cache-to")
+    out += publish_order_problems(publish)
     # Shared caches on pull requests only, everywhere else in the file.
     for job_id, job in jobs.items():
         for step in steps_of(job):
@@ -486,6 +504,53 @@ def release_problems(wf):
                         or not all(any(g in ln for g in TOOL_SHORTCUT_GUARDS) for ln in shortcuts)):
                     out.append(f"{name}: job {job_id}: a tool install must use cargo install --locked --force, "
                                "and may reuse a cached copy only on pull requests (EVENT)")
+    return out
+
+
+def publish_order_problems(publish):
+    """The image is pushed by digest with no tag, and tagged only after the
+    pushed image's checks and its attestation, with the moving tags decided
+    after the attestation."""
+    name, out = RELEASE, []
+    steps = steps_of(publish)
+    def index(pred):
+        return next((i for i, st in enumerate(steps) if pred(st)), None)
+    builds = [i for i, st in enumerate(steps) if str(st.get("uses", "")).startswith("docker/build-push-action@")]
+    build = builds[0] if len(builds) == 1 else None
+    platforms = index(lambda st: "imagetools inspect --raw" in str(st.get("run", ""))
+                      and ".platform.architecture" in str(st.get("run", "")))
+    check = index(lambda st: "flow.py search" in str(st.get("run", "")))
+    attest = index(lambda st: str(st.get("uses", "")).startswith("actions/attest-build-provenance@"))
+    lines = index(lambda st: "image-tags" in str(st.get("run", "")))
+    tags = index(lambda st: str(st.get("uses", "")).startswith("docker/metadata-action@")
+                 and str(st.get("id", "")) == "tags")
+    tag = index(lambda st: "imagetools create" in str(st.get("run", "")))
+    if build is not None:
+        w = steps[build].get("with") or {}
+        if "tags" in w or w.get("push") is not None or "push-by-digest=true" not in str(w.get("outputs", "")):
+            out.append(f"{name}: job {PUBLISH_JOB} pushes by digest only (outputs push-by-digest=true, no tags or push)")
+    order = [build, platforms, check, attest, lines, tags, tag]
+    if None in order or order != sorted(order):
+        out.append(f"{name}: job {PUBLISH_JOB} builds and pushes by digest (one build step), checks both "
+                   "platforms, checks the pushed amd64 image, attests the digest, decides the moving tags "
+                   "(image-tags, then the `tags` metadata step), then tags it, in that order")
+        return out
+    for i in order:
+        if "if" in steps[i] or "continue-on-error" in steps[i]:
+            out.append(f"{name}: job {PUBLISH_JOB}: step {i} of the publish sequence has an if or continue-on-error")
+    digest = "${{ steps.build.outputs.digest }}"
+    if str(steps[build].get("id", "")) != "build":
+        out.append(f"{name}: job {PUBLISH_JOB}: the build step needs id: build")
+    for i, where in ((platforms, "env"), (attest, "with"), (tag, "env")):
+        if digest not in [str(v).strip() for v in (steps[i].get(where) or {}).values()]:
+            out.append(f"{name}: job {PUBLISH_JOB}: step {i} must take the digest from {digest}")
+    wants = ((check, "AMD64", "${{ steps.platforms.outputs.amd64 }}"),
+             (tag, "TAGS", "${{ steps.tags.outputs.tags }}"))
+    for i, key, value in wants:
+        if str((steps[i].get("env") or {}).get(key, "")).strip() != value:
+            out.append(f"{name}: job {PUBLISH_JOB}: step {i} needs env {key}: {value}")
+    if str(steps[platforms].get("id", "")) != "platforms":
+        out.append(f"{name}: job {PUBLISH_JOB}: the platform check needs id: platforms")
     return out
 
 

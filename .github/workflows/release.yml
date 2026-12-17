@@ -1,10 +1,13 @@
 name: Release
 
 # Docker image (architecture §11, §12):
-#   tag vX.Y.Z       -> ghcr.io/dvortsis/lodestar-v2:X.Y.Z, :X.Y, :latest
+#   tag vX.Y.Z       -> ghcr.io/dvortsis/lodestar-v2:X.Y.Z; :X.Y when it is the
+#                       highest release in its line, :latest when it is the
+#                       highest release (pre-releases get :X.Y.Z-pre only)
 #   daily/manual run -> ghcr.io/dvortsis/lodestar-v2:nightly   (main only)
 #   pull request     -> build and smoke test only; nothing is pushed
-# Every trigger runs the smoke job before anything can be pushed.
+# Nothing is pushed unless the smoke job passed. A published image is pushed
+# by digest, checked and attested, and only then tagged.
 #
 # Packages (architecture §11, §12.2; the package-* jobs below):
 #   tag vX.Y.Z       -> Linux tarballs (x86_64, aarch64), Windows MSI and portable
@@ -358,8 +361,13 @@ jobs:
     permissions:
       contents: read
       packages: write
+      # The build provenance attestation (Attest the pushed digest).
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Tag is a semantic version
         if: startsWith(github.ref, 'refs/tags/')
@@ -380,25 +388,27 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # The build's labels and version; the tags themselves come from `Tags`.
       - name: Tags and labels
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.IMAGE }}
-          flavor: latest=auto
+          flavor: latest=false
           tags: |
             type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
             type=raw,value=nightly,enable=${{ !startsWith(github.ref, 'refs/tags/') }}
 
-      - name: Build and push
+      # Pushed by digest with no tag: the tags are added below, to this same
+      # digest, once its amd64 image passes the checks and is attested.
+      - name: Build and push by digest
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: packaging/docker/Dockerfile
           platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             VERSION=${{ steps.meta.outputs.version }}
@@ -409,6 +419,170 @@ jobs:
           # No build cache: a published image is built from scratch, from the
           # same commit and build arguments as the image `smoke` tested.
           no-cache: true
+
+      # The pushed image list holds exactly one linux/amd64 and one
+      # linux/arm64 image; the amd64 one is pulled by digest for the checks.
+      - name: Pushed image has both platforms
+        id: platforms
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          case "$DIGEST" in sha256:*) ;; *) echo "::error::the build gave no digest ($DIGEST)"; exit 1 ;; esac
+          docker buildx imagetools inspect --raw "$IMAGE@$DIGEST" >"$RUNNER_TEMP/index.json"
+          for arch in amd64 arm64; do
+            n=$(jq --arg a "$arch" '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == $a)] | length' "$RUNNER_TEMP/index.json")
+            [ "$n" = 1 ] || { echo "::error::$IMAGE@$DIGEST has $n linux/$arch images, not 1"; exit 1; }
+          done
+          amd64=$(jq -r '.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64") | .digest' "$RUNNER_TEMP/index.json")
+          echo "amd64=$amd64" | tee -a "$GITHUB_OUTPUT"
+
+      # The pushed amd64 image: it carries the build date, has no fixture
+      # backend, starts healthy, serves the UI, completes setup by token,
+      # imports a fixture and answers a search, and stops with exit code 0.
+      - name: Check the pushed amd64 image
+        env:
+          AMD64: ${{ steps.platforms.outputs.amd64 }}
+          EPOCH: ${{ needs.package-gate.outputs.source_date_epoch }}
+        run: |
+          set -euo pipefail
+          redact() { sed -E 's/(setup token )[0-9A-Fa-f]{4}(-[0-9A-Fa-f]{4}){3}/\1XXXX-XXXX-XXXX-XXXX/'; }
+          state=$(mktemp -d); data=$(mktemp -d); fixture=$(mktemp -d)
+          # On failure, the container log's last 40 lines, setup token redacted.
+          trap 'rc=$?; if [ "$rc" != 0 ]; then docker logs lodestar-published 2>&1 | tail -n 40 | redact || true; fi; rm -rf "$state" "$fixture"' EXIT
+          docker pull "$IMAGE@$AMD64"
+          docker tag "$IMAGE@$AMD64" lodestar:published
+
+          id=$(docker create lodestar:published)
+          docker cp "$id:/lodestar" "$RUNNER_TEMP/lodestar-published"
+          docker rm "$id" >/dev/null
+          grep -qaF -- "$EPOCH" "$RUNNER_TEMP/lodestar-published" ||
+            { echo "::error::the pushed amd64 image doesn't carry build date $EPOCH"; exit 1; }
+          out=$(docker run --rm lodestar:published serve --fixture /tmp/fixture 2>&1 || true)
+          grep -q "no fixture backend" <<<"$out" ||
+            { echo "::error::the pushed image has the fixture feature"; exit 1; }
+
+          healthy() {
+            for i in $(seq 1 60); do
+              state_=$(docker inspect --format '{{.State.Status}}' lodestar-published)
+              health=$(docker inspect --format '{{.State.Health.Status}}' lodestar-published)
+              echo "lodestar-published [$i] state=$state_ health=$health"
+              [ "$health" = healthy ] && return 0
+              { [ "$state_" != running ] || [ "$health" = unhealthy ]; } && break
+              sleep 2
+            done
+            echo "::error::the pushed image did not become healthy"; return 1
+          }
+          stop_clean() {
+            docker stop --time 60 lodestar-published
+            code=$(docker inspect --format '{{.State.ExitCode}}' lodestar-published)
+            [ "$code" = 0 ] || { echo "::error::the pushed image exited with $code after docker stop"; return 1; }
+          }
+
+          sudo chown 65532:65532 "$data"
+          docker run -d --name lodestar-published --user 65532:65532 \
+            --health-interval 2s --health-timeout 5s \
+            --health-start-period 30s --health-retries 5 \
+            -p 8090:8090 -v "$data:/data" \
+            lodestar:published
+          healthy
+          curl --fail --silent --show-error --max-time 10 http://127.0.0.1:8090/healthz
+          curl --fail --silent --show-error --max-time 10 --output "$state/index.html" http://127.0.0.1:8090/
+          asset=$(grep -oE '_app/[^"'"'"' )]+\.js' "$state/index.html" | head -n 1 || true)
+          [ -n "$asset" ] || { echo "::error::/ is not the SvelteKit index.html"; exit 1; }
+          curl --fail --silent --show-error --max-time 10 --output /dev/null "http://127.0.0.1:8090/$asset"
+
+          docker logs lodestar-published >"$state/log.txt" 2>&1
+          python3 -I packaging/smoke/flow.py setup --url http://127.0.0.1:8090 --log "$state/log.txt" --state "$state"
+          stop_clean
+
+          python3 -I packaging/smoke/flow.py fixture "$fixture/database.sqlite3"
+          chmod 755 "$fixture"
+          chmod 644 "$fixture/database.sqlite3"
+          docker run --rm --network none --user 65532:65532 -v "$data:/data" -v "$fixture:/fixture:ro" \
+            lodestar:published import start --source magnetico --path /fixture/database.sqlite3
+          docker start lodestar-published
+          healthy
+          python3 -I packaging/smoke/flow.py search --url http://127.0.0.1:8090 --state "$state"
+          stop_clean
+
+      # Build provenance for the pushed digest, stored with the image in the
+      # registry and in the repository's attestations (`gh attestation verify`).
+      - name: Attest the pushed digest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+
+      # Decided right after the attestation, from the releases and image tags
+      # at that moment. On a tag: `latest` goes to the highest published
+      # release without a pre-release part, and `MAJOR.MINOR` to the highest
+      # in its line (update_manifest.py image-tags). The versions the image's
+      # `latest` and `MAJOR.MINOR` tags carry count as published. The nightly
+      # takes `nightly` only.
+      - name: Which moving tags this version takes
+        id: lines
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+            printf 'latest=false\nline=false\n' | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh release list --repo "$REPO" --exclude-drafts --limit 1000 --json tagName,isDraft >"$RUNNER_TEMP/releases.json"
+          also=()
+          line=$(cut -d. -f1-2 <<<"${GITHUB_REF_NAME#v}")
+          for ref in "$IMAGE:latest" "$IMAGE:$line"; do
+            if ! config=$(docker buildx imagetools inspect "$ref" --format '{{json .Image}}' 2>"$RUNNER_TEMP/inspect.err"); then
+              grep -qF "$ref: not found" "$RUNNER_TEMP/inspect.err" || { cat "$RUNNER_TEMP/inspect.err" >&2; exit 1; }
+              echo "$ref: not published yet"
+              continue
+            fi
+            versions=$(jq -r '(if has("config") then [.] else [.[]] end) | .[] | .config.Labels["org.opencontainers.image.version"] // empty' <<<"$config")
+            while IFS= read -r v; do
+              [ -n "$v" ] || continue
+              echo "$ref carries $v"
+              also+=("--also=$v")
+            done <<<"$versions"
+          done
+          python3 .github/scripts/update_manifest.py image-tags --releases "$RUNNER_TEMP/releases.json" "${also[@]}" -- "$GITHUB_REF_NAME" |
+            tee -a "$GITHUB_OUTPUT"
+
+      - name: Tags
+        id: tags
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: latest=false
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ steps.lines.outputs.line == 'true' }}
+            type=raw,value=latest,enable=${{ steps.lines.outputs.latest == 'true' }}
+            type=raw,value=nightly,enable=${{ !startsWith(github.ref, 'refs/tags/') }}
+
+      # The tags from `Tags`, all on the digest checked above.
+      - name: Tag the checked digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAGS: ${{ steps.tags.outputs.tags }}
+        run: |
+          set -euo pipefail
+          args=()
+          while IFS= read -r tag; do
+            [ -n "$tag" ] && args+=(--tag "$tag")
+          done <<<"$TAGS"
+          [ "${#args[@]}" -gt 0 ] || { echo "::error::no tags to add"; exit 1; }
+          docker buildx imagetools create "${args[@]}" "$IMAGE@$DIGEST"
+          while IFS= read -r tag; do
+            [ -n "$tag" ] || continue
+            got=$(docker buildx imagetools inspect "$tag" --format '{{json .Manifest}}' | jq -r .digest)
+            [ "$got" = "$DIGEST" ] || { echo "::error::$tag is $got, not $DIGEST"; exit 1; }
+          done <<<"$TAGS"
+          printf 'Published %s@%s as:\n%s\n' "$IMAGE" "$DIGEST" "$TAGS" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # ===========================================================================
   # Packages: Linux tarballs, Windows MSI and portable zip (architecture §11).
@@ -1129,6 +1303,9 @@ jobs:
               { echo "::error::$name isn't in the signed SHA256SUMS with its hash."; exit 1; }
           done
           gh release view "$TAG" --repo "$REPO" --json body --jq .body >"$work/notes.md"
+          # The published releases: a channel's manifest is signed only when it
+          # lists the newest one that channel receives.
+          gh release list --repo "$REPO" --exclude-drafts --limit 1000 --json tagName,isDraft >"$work/releases.json"
 
           # The published envelopes. Starting fresh is only for a channel
           # with no envelope yet; any other error, or one that doesn't
@@ -1183,6 +1360,8 @@ jobs:
               continue
             fi
             [ "$code" = 0 ] || exit "$code"
+            um floor --channel "$channel" --releases "$work/releases.json" "$work/$channel.body" ||
+              { echo "::error::The $channel manifest built for $TAG doesn't list the newest published release: not signed. Re-run the update manifest job of that release's tag first."; exit 1; }
             ts=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["timestamp"])' "$work/$channel.body")
             sign -t "lodestar $channel manifest $ts" -m "$work/$channel.body" -x "$work/$channel.minisig"
             minisign -V -q -p "$pub" -m "$work/$channel.body" -x "$work/$channel.minisig"

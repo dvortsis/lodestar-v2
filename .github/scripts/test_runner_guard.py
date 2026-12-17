@@ -517,6 +517,25 @@ class Permissions(unittest.TestCase):
         self.assertIn("      packages: write\n", real("release.yml"))
         self.assertEqual(g.check_workflow("release.yml", real("release.yml")), [])
 
+    def test_attestations_and_id_token_write_only_in_the_publish_job(self):
+        for scope in ("attestations", "id-token"):
+            grant = f"    permissions:\n      contents: read\n      {scope}: write\n"
+            with self.subTest(scope=scope):
+                text = self.wf(job=grant)
+                self.assertTrue(any(f"{scope}: write" in p for p in g.check_workflow("release.yml", text)))
+                self.assertTrue(any(f"{scope}: write" in p for p in g.check_workflow(
+                    "release.yml", self.wf(f"permissions:\n  {scope}: write\n"))))
+                publish = text.replace("  a:\n", "  publish:\n")
+                self.assertFalse(any(f"{scope}: write" in p for p in g.check_workflow("release.yml", publish)))
+        # attestations anywhere else; id-token only within release.yml.
+        att = "    permissions:\n      attestations: write\n"
+        self.assertTrue(any("attestations: write" in p for p in g.check_workflow("x.yml", self.wf(job=att))))
+        oidc = "    permissions:\n      id-token: write\n"
+        self.assertFalse(any("id-token" in p for p in g.check_workflow("x.yml", self.wf(job=oidc))))
+        self.assertTrue(any("attestations: write" in p for p in g.check_workflow(
+            "x.yml", self.wf(job="    permissions: write-all\n"))))
+        self.assertIn("      attestations: write\n", real("release.yml"))
+
     def test_secrets_read_all_at_once_or_by_a_computed_name(self):
         for expr in ["${{ toJSON(secrets) }}", "${{ tojson( secrets ) }}", "${{ secrets[format('A{0}', 'B')] }}",
                      "${{ secrets['X'] }}"]:
@@ -556,6 +575,56 @@ class Release(unittest.TestCase):
         # Reflowing the same condition is fine.
         self.assertEqual(self.problems(swap(text, cond, "      (startsWith(github.ref, 'refs/tags/v') ||\n"
                                                          "       github.ref == 'refs/heads/main')\n")), [])
+
+    def test_publish_tags_only_the_checked_and_attested_digest(self):
+        text = real("release.yml")
+        whole = text[text.index("  publish:\n"):text.index("  package-gate:\n")]
+        def steps(name):
+            i = whole.index(f"      - name: {name}\n")
+            ends = [k for k in (whole.find(m, i + 1) for m in ("\n      - ", "\n      # ", "\n\n  # ")) if k != -1]
+            return whole[i:min(ends, default=len(whole) - 1) + 1]
+        tag, check, attest = steps("Tag the checked digest"), steps("Check the pushed amd64 image"), \
+            steps("Attest the pushed digest")
+        both = steps("Pushed image has both platforms")
+        lines = steps("Which moving tags this version takes")
+        for moved in (tag, check, attest, both, lines):
+            with self.subTest(step=moved.splitlines()[0]):
+                # The same step moved to just after the build: out of order.
+                self.assertIn(moved, text)
+                cut = text.replace(moved, "", 1)
+                anchor = "      # Pushed by digest with no tag"
+                self.assertTrue(any("in that order" in p for p in self.problems(
+                    cut.replace(anchor, moved + anchor, 1))))
+                self.assertTrue(any("in that order" in p for p in self.problems(cut)))
+        outputs = "          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true\n"
+        self.assertIn(outputs, text)
+        for new in ["          push: true\n          tags: ${{ steps.meta.outputs.tags }}\n",
+                    outputs + "          tags: ${{ steps.meta.outputs.tags }}\n",
+                    outputs.replace("push-by-digest=true,", "")]:
+            with self.subTest(new=new):
+                self.assertTrue(any("by digest" in p for p in self.problems(swap(text, outputs, new))))
+        # A step of the sequence that can be skipped, or a digest from anywhere else.
+        self.assertTrue(any("continue-on-error" in p for p in self.problems(swap(
+            text, "      - name: Attest the pushed digest\n",
+            "      - name: Attest the pushed digest\n        continue-on-error: true\n"))))
+        self.assertTrue(any("take the digest" in p for p in self.problems(swap(
+            text, "          subject-digest: ${{ steps.build.outputs.digest }}\n",
+            "          subject-digest: ${{ steps.other.outputs.digest }}\n"))))
+        self.assertTrue(any("take the digest" in p for p in self.problems(swap(
+            text, "          DIGEST: ${{ steps.build.outputs.digest }}\n          TAGS:",
+            "          DIGEST: ${{ steps.other.outputs.digest }}\n          TAGS:"))))
+        # The tags come from the `tags` step, and the check takes the platform check's amd64 digest.
+        self.assertTrue(any("needs env TAGS" in p for p in self.problems(swap(
+            text, "          TAGS: ${{ steps.tags.outputs.tags }}\n", "          TAGS: ${{ steps.meta.outputs.tags }}\n"))))
+        self.assertTrue(any("needs env AMD64" in p for p in self.problems(swap(
+            text, "          AMD64: ${{ steps.platforms.outputs.amd64 }}\n", "          AMD64: ${{ inputs.x }}\n"))))
+        # The moving tags decided at the start of the job, ahead of the build: out of order.
+        tags_meta = whole[whole.index("      - name: Tags\n"):whole.index("      # The tags from `Tags`")]
+        moved = lines + tags_meta
+        self.assertIn(moved, text)
+        cut = text.replace(moved, "", 1)
+        anchor = "      # Pushed by digest with no tag"
+        self.assertTrue(any("in that order" in p for p in self.problems(cut.replace(anchor, moved + anchor, 1))))
 
     def test_publish_builds_without_a_cache(self):
         text = real("release.yml")

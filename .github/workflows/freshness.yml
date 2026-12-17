@@ -36,6 +36,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: |
+            .github/scripts
             packaging/keys
             crates/update/keys
           persist-credentials: false
@@ -87,6 +88,9 @@ jobs:
           now=$(date -u +%s)
           expires=$((now + 30 * 86400))
           statements=$(jq -c '.' crates/update/keys/statements.json)
+          # The published releases: a channel's manifest is re-signed only
+          # when it lists the newest one that channel receives.
+          gh release list --repo "$REPO" --exclude-drafts --limit 1000 --json tagName,isDraft >"$work/releases.json"
 
           sign() {
             if [ -n "$FRESHNESS_SIGNING_KEY_PASSWORD" ]; then
@@ -121,6 +125,12 @@ jobs:
             jq -r '.manifest.minisig' "$env_file" >"$work/${channel}.manifest.minisig"
             if ! minisign -V -p "$pub" -m "$work/${channel}.manifest.body" -x "$work/${channel}.manifest.minisig"; then
               echo "::error::Channel ${channel}: the published manifest doesn't verify against $pub; not refreshed."
+              failed=1
+              continue
+            fi
+            if ! python3 .github/scripts/update_manifest.py floor --channel "$channel" \
+                --releases "$work/releases.json" "$work/${channel}.manifest.body"; then
+              echo "::error::Channel ${channel}: the published manifest doesn't list the newest published release; not refreshed."
               failed=1
               continue
             fi

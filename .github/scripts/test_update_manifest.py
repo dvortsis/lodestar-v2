@@ -346,5 +346,141 @@ class Builder(unittest.TestCase):
         self.assertNotIn("environ", source, "the builder reads no environment, so no key")
 
 
+class ReleaseList(unittest.TestCase):
+    """`floor` and `image-tags`, which read the published release list."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+
+    def releases(self, *tags, drafts=()):
+        items = [{"tagName": t, "isDraft": False} for t in tags]
+        items += [{"tagName": t, "isDraft": True} for t in drafts]
+        path = self.tmp / "releases.json"
+        path.write_text(json.dumps(items))
+        return path
+
+    def body(self, channel, *versions):
+        path = self.tmp / f"{channel}.body"
+        path.write_text(json.dumps({"type": "lodestar-manifest", "format": 1, "channel": channel,
+                                    "releases": [{"version": v} for v in versions]}))
+        return path
+
+    def cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = um.main([str(a) for a in argv])
+        return code, out.getvalue(), err.getvalue()
+
+    def floor(self, channel, body, rel, *extra):
+        return self.cli("floor", "--channel", channel, "--releases", rel, *extra, body)[0]
+
+    def test_a_manifest_that_lists_the_newest_release_passes(self):
+        rel = self.releases("v0.5.1", "v0.6.0", "v0.6.1-rc.1", "update-manifest")
+        self.assertEqual(self.floor("stable", self.body("stable", "0.6.0", "0.5.1"), rel), 0)
+        self.assertEqual(self.floor("beta", self.body("beta", "0.6.1-rc.1", "0.6.0"), rel), 0)
+
+    def test_a_manifest_without_the_newest_release_is_refused(self):
+        rel = self.releases("v0.5.1", "v0.6.0", "v0.6.1-rc.1")
+        self.assertEqual(self.floor("stable", self.body("stable", "0.5.1"), rel), 1)
+        self.assertEqual(self.floor("beta", self.body("beta", "0.6.0", "0.5.1"), rel), 1)
+        self.assertEqual(self.floor("stable", self.body("stable"), rel), 1)
+
+    def test_stable_ignores_pre_releases(self):
+        rel = self.releases("v0.6.0", "v0.7.0-rc.1")
+        self.assertEqual(self.floor("stable", self.body("stable", "0.6.0"), rel), 0)
+        self.assertEqual(self.floor("beta", self.body("beta", "0.6.0"), rel), 1)
+
+    def test_precedence_is_semver_not_text(self):
+        rel = self.releases("v0.9.0", "v0.10.0", "v0.10.0-rc.2", "v0.10.0-rc.10")
+        self.assertEqual(self.floor("stable", self.body("stable", "0.9.0"), rel), 1)
+        self.assertEqual(self.floor("stable", self.body("stable", "0.10.0"), rel), 0)
+        self.assertEqual(self.floor("beta", self.body("beta", "0.10.0"), rel), 0)
+
+    def test_drafts_and_other_tags_dont_count_for_the_floor(self):
+        rel = self.releases("v0.6.0", "update-manifest", "nightly", "v1.0", "v01.0.0", "0.9.0",
+                            drafts=("v0.9.0",))
+        self.assertEqual(self.floor("stable", self.body("stable", "0.6.0"), rel), 0)
+
+    def test_a_built_manifest_meets_the_floor_whichever_release_it_adds(self):
+        # Two published releases, the published manifest listing neither: a
+        # manifest built for either one carries what the published one lists.
+        rel = self.releases("v0.5.1", "v0.6.0", "v0.6.1")
+        self.assertEqual(self.floor("stable", self.body("stable", "0.6.1", "0.5.1"), rel), 0)
+        self.assertEqual(self.floor("stable", self.body("stable", "0.6.0", "0.5.1"), rel), 1)
+        self.assertEqual(self.floor("stable", self.body("stable", "0.6.1", "0.6.0", "0.5.1"), rel), 0)
+        # A fix on an older line keeps the newer release the manifest lists.
+        rel = self.releases("v0.6.0", "v0.5.2")
+        self.assertEqual(self.floor("stable", self.body("stable", "0.6.0", "0.5.2"), rel), 0)
+
+    def test_no_published_release_passes_and_nightly_has_no_floor(self):
+        self.assertEqual(self.floor("stable", self.body("stable"), self.releases()), 0)
+        self.assertEqual(self.floor("beta", self.body("beta"), self.releases(drafts=("v0.6.0-rc.1",))), 0)
+        self.assertEqual(self.floor("nightly", self.body("nightly"), self.releases("v0.6.0")), 0)
+
+    def test_the_body_must_be_that_channels_manifest(self):
+        rel = self.releases("v0.6.0")
+        self.assertEqual(self.floor("stable", self.body("beta", "0.6.0"), rel), 1)
+        bad = self.tmp / "bad.body"
+        for text in ["[]", "{", '{"type":"x","channel":"stable","releases":[{"version":"0.6.0"}]}',
+                     '{"type":"lodestar-manifest","channel":"stable","releases":{}}']:
+            with self.subTest(text=text):
+                bad.write_text(text)
+                self.assertEqual(self.floor("stable", bad, rel), 1)
+
+    def test_a_malformed_release_list_is_refused(self):
+        body = self.body("stable", "0.6.0")
+        bad = self.tmp / "rel.json"
+        for text in ["{}", "[1]", '[{"name":"v0.6.0"}]', "not json", '[{"tagName":"v0.6.0"}]',
+                     '[{"tagName":"v0.6.0","isDraft":"false"}]']:
+            with self.subTest(text=text):
+                bad.write_text(text)
+                self.assertEqual(self.floor("stable", body, bad), 1)
+
+    def image_tags(self, tag, rel, *also):
+        extra = [x for v in also for x in ("--also", v)]
+        code, out, _ = self.cli("image-tags", "--releases", rel, *extra, "--", tag)
+        self.assertEqual(code, 0)
+        return dict(line.split("=") for line in out.split())
+
+    def test_the_highest_release_takes_latest_and_its_line(self):
+        rel = self.releases("v0.5.1", "v0.6.0", "v0.7.0-rc.1")
+        self.assertEqual(self.image_tags("v0.6.1", rel), {"latest": "true", "line": "true"})
+        self.assertEqual(self.image_tags("v0.7.0", rel), {"latest": "true", "line": "true"})
+        # A re-run once its own release is published.
+        self.assertEqual(self.image_tags("v0.6.0", rel), {"latest": "true", "line": "true"})
+
+    def test_a_fix_on_an_older_line_takes_only_its_line(self):
+        rel = self.releases("v0.5.1", "v0.6.0")
+        self.assertEqual(self.image_tags("v0.5.2", rel), {"latest": "false", "line": "true"})
+        rel = self.releases("v0.5.3", "v0.6.0")
+        self.assertEqual(self.image_tags("v0.5.2", rel), {"latest": "false", "line": "false"})
+        rel = self.releases("v0.10.0")
+        self.assertEqual(self.image_tags("v0.9.5", rel), {"latest": "false", "line": "true"})
+
+    def test_the_versions_the_moving_tags_carry_count(self):
+        rel = self.releases("v0.5.2")
+        self.assertEqual(self.image_tags("v0.5.3", rel, "0.6.0", "0.5.2"), {"latest": "false", "line": "true"})
+        self.assertEqual(self.image_tags("v0.5.3", rel, "0.5.4"), {"latest": "false", "line": "false"})
+        self.assertEqual(self.image_tags("v0.6.1", rel, "0.6.0"), {"latest": "true", "line": "true"})
+        for odd in ("nightly", "", "0.7", "0.9.0-rc.1"):
+            with self.subTest(also=odd):
+                self.assertEqual(self.image_tags("v0.6.1", rel, odd), {"latest": "true", "line": "true"})
+
+    def test_a_pre_release_takes_neither(self):
+        rel = self.releases("v0.5.1")
+        self.assertEqual(self.image_tags("v0.6.0-rc.1", rel), {"latest": "false", "line": "false"})
+
+    def test_drafts_and_other_tags_dont_count_for_image_tags(self):
+        rel = self.releases("v0.6.0", "update-manifest", "v9", drafts=("v9.9.9",))
+        self.assertEqual(self.image_tags("v0.6.1", rel), {"latest": "true", "line": "true"})
+
+    def test_a_tag_that_isnt_a_version_is_refused(self):
+        rel = self.releases()
+        for tag in ["0.6.0", "v0.6", "v01.0.0", "nightly"]:
+            with self.subTest(tag=tag):
+                self.assertEqual(self.cli("image-tags", "--releases", rel, tag)[0], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
