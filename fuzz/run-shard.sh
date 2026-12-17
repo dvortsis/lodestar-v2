@@ -50,13 +50,8 @@ if [ "${1:-}" = "--check" ]; then
     fi
   done
   # A one-byte seed is only a target's selector byte, with nothing behind it
-  # for the parser (the torrent_cache mismatch seeds once were). The listed
-  # file is another slice's to regenerate (runner, 2026-12-17); drop it here
-  # when that lands.
+  # for the parser (the torrent_cache mismatch seeds once were).
   while IFS= read -r seed; do
-    case "$seed" in
-      fuzz/seeds/torrent_cache/a3-hybrid-padding-without-path-mismatch) continue ;;
-    esac
     echo "::error::$seed is one byte: a selector with no input behind it"; bad=1
   done < <(find fuzz/seeds -type f -size 1c 2>/dev/null | sort)
   if [ "$bad" -eq 0 ]; then echo "fuzz/options.tsv has one row for each of ${#targets[@]} targets; no seed is only a selector byte"; fi
