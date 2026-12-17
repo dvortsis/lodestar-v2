@@ -484,6 +484,20 @@ fn refusals_map_to_job_reasons() {
 /// issued by `testdata/ca.pem`), and then refuses the password. Reaching
 /// that refusal proves the handshake verified.
 async fn fake_tls_server() -> u16 {
+    fake_tls_server_with(auth_refusal()).await
+}
+
+/// The server's password refusal: an ErrorResponse with SQLSTATE 28P01.
+fn auth_refusal() -> Vec<u8> {
+    let fields = b"SFATAL\0VFATAL\0C28P01\0Mno\0\0";
+    let mut msg = vec![b'E'];
+    msg.extend_from_slice(&(fields.len() as u32 + 4).to_be_bytes());
+    msg.extend_from_slice(fields);
+    msg
+}
+
+/// [`fake_tls_server`], answering the startup message with `reply`.
+async fn fake_tls_server_with(reply: Vec<u8>) -> u16 {
     use rustls::pki_types::PrivateKeyDer;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let chain: Vec<CertificateDer<'static>> =
@@ -508,6 +522,7 @@ async fn fake_tls_server() -> u16 {
                 return;
             };
             let acceptor = acceptor.clone();
+            let msg = reply.clone();
             tokio::spawn(async move {
                 let mut ssl_request = [0u8; 8];
                 tcp.read_exact(&mut ssl_request).await?;
@@ -516,10 +531,6 @@ async fn fake_tls_server() -> u16 {
                 let len = tls.read_u32().await? as usize;
                 let mut startup = vec![0; len.saturating_sub(4).min(4096)];
                 tls.read_exact(&mut startup).await?;
-                let fields = b"SFATAL\0VFATAL\0C28P01\0Mno\0\0";
-                let mut msg = vec![b'E'];
-                msg.extend_from_slice(&(fields.len() as u32 + 4).to_be_bytes());
-                msg.extend_from_slice(fields);
                 tls.write_all(&msg).await?;
                 tls.shutdown().await
             });
@@ -729,4 +740,287 @@ fn named_objects_are_safe_text_and_bounded() {
     assert!(kept[0].starts_with("index own_0 ?"));
     let long = super::named(&[vec![b'a'; 1000]]);
     assert_eq!(long[0].len(), MAX_NAMED);
+}
+
+/// A fake PostgreSQL server on 127.0.0.1 with no TLS that answers the
+/// startup message with `reply`, then holds the connection open.
+async fn fake_plain_server(reply: Vec<u8>) -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut tcp, _)) = listener.accept().await else {
+                return;
+            };
+            let msg = reply.clone();
+            tokio::spawn(async move {
+                let len = tcp.read_u32().await? as usize;
+                let mut startup = vec![0; len.saturating_sub(4).min(4096)];
+                tcp.read_exact(&mut startup).await?;
+                tcp.write_all(&msg).await?;
+                // Held open until the client goes.
+                let mut rest = Vec::new();
+                tcp.read_to_end(&mut rest).await.map(|_| ())
+            });
+        }
+    });
+    port
+}
+
+/// A message header: a tag and a length that counts itself.
+fn header(tag: u8, len: u32) -> Vec<u8> {
+    let mut h = vec![tag];
+    h.extend_from_slice(&len.to_be_bytes());
+    h
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_over_the_frame_limit_is_refused_on_either_transport() {
+    let over = || header(b'R', conn::MAX_FRAME as u32);
+    let at_limit = || {
+        // An ErrorResponse padded to exactly the limit reaches the
+        // password refusal.
+        let fields = b"SFATAL\0VFATAL\0C28P01\0Mno\0";
+        let pad = conn::MAX_FRAME as usize - 1 - 4 - fields.len() - 1;
+        let mut body = fields.to_vec();
+        body.extend(std::iter::repeat_n(b'x', pad - 1));
+        body.extend_from_slice(b"\0\0");
+        let mut msg = header(b'E', body.len() as u32 + 4);
+        msg.extend_from_slice(&body);
+        assert_eq!(msg.len() as u64, conn::MAX_FRAME);
+        msg
+    };
+    let testdata = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bitmagnet/testdata");
+    let tls = |port: u16| {
+        let mut s = Settings::new("localhost", "bitmagnet", "reader");
+        s.port = port;
+        s.tls = Tls::Verify {
+            ca_file: Some(testdata.join("ca.pem")),
+        };
+        s
+    };
+    let plain = |port: u16| {
+        let mut s = Settings::new("127.0.0.1", "bitmagnet", "reader");
+        s.port = port;
+        s.tls = Tls::PlaintextLoopback;
+        s
+    };
+    let connect = |s: Settings| async move { conn::connect(&s).await.map(|_| ()) };
+    for (reply, want) in [
+        (over(), Refusal::UnexpectedReply),
+        (header(b'R', 3), Refusal::UnexpectedReply),
+        (at_limit(), Refusal::Unavailable("auth_failed")),
+        (auth_refusal(), Refusal::Unavailable("auth_failed")),
+    ] {
+        let port = fake_tls_server_with(reply.clone()).await;
+        assert_eq!(connect(tls(port)).await, Err(want.clone()), "TLS");
+        let port = fake_plain_server(reply).await;
+        assert_eq!(connect(plain(port)).await, Err(want), "plaintext");
+    }
+}
+
+/// Yields its bytes in chunks of the given sizes, cycling.
+struct Chunked {
+    data: Vec<u8>,
+    at: usize,
+    sizes: Vec<usize>,
+    turn: usize,
+}
+
+impl tokio::io::AsyncRead for Chunked {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let size = self.sizes[self.turn % self.sizes.len()].max(1);
+        self.turn += 1;
+        let n = size.min(buf.remaining()).min(self.data.len() - self.at);
+        let at = self.at;
+        buf.put_slice(&self.data[at..at + n]);
+        self.at += n;
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+/// Reads everything through a guard; the bytes, or the error.
+fn through_guard(
+    data: Vec<u8>,
+    sizes: Vec<usize>,
+    meter: &conn::Meter,
+) -> std::io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut g = conn::Guard::new(
+        Chunked {
+            data,
+            at: 0,
+            sizes,
+            turn: 0,
+        },
+        meter.clone(),
+    );
+    let mut out = Vec::new();
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(g.read_to_end(&mut out))
+        .map(|_| out)
+}
+
+fn frames(bodies: &[usize]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (i, n) in bodies.iter().enumerate() {
+        out.extend(header(b'D', *n as u32 + 4));
+        out.extend(std::iter::repeat_n(i as u8, *n));
+    }
+    out
+}
+
+proptest! {
+    #[test]
+    fn the_guard_passes_well_formed_messages_however_they_are_split(
+        bodies in prop::collection::vec(prop_oneof![0usize..64, 60_000usize..70_000], 0..20),
+        sizes in prop::collection::vec(1usize..9_000, 1..8),
+    ) {
+        let data = frames(&bodies);
+        let meter = conn::Meter::new();
+        let out = through_guard(data.clone(), sizes, &meter).unwrap();
+        prop_assert_eq!(&out, &data);
+        prop_assert_eq!(meter.received(), data.len() as u64);
+        prop_assert!(!meter.tripped());
+    }
+
+    #[test]
+    fn the_guard_stops_at_the_first_bad_length(
+        bodies in prop::collection::vec(0usize..200, 0..10),
+        bad in prop_oneof![0u32..4, (conn::MAX_FRAME as u32)..=u32::MAX],
+        sizes in prop::collection::vec(1usize..300, 1..8),
+    ) {
+        let mut data = frames(&bodies);
+        data.extend(header(b'D', bad));
+        data.extend([0; 64]);
+        let meter = conn::Meter::new();
+        prop_assert!(through_guard(data, sizes, &meter).is_err());
+        prop_assert!(meter.tripped());
+    }
+
+    #[test]
+    fn the_guard_stops_past_its_budget(
+        bodies in prop::collection::vec(0usize..2_000, 1..20),
+        allow in 0u64..20_000,
+    ) {
+        let data = frames(&bodies);
+        let meter = conn::Meter::new();
+        meter.allow(allow);
+        let r = through_guard(data.clone(), vec![512], &meter);
+        prop_assert_eq!(r.is_err(), data.len() as u64 > allow);
+        prop_assert_eq!(meter.tripped(), data.len() as u64 > allow);
+    }
+}
+
+#[test]
+fn a_tripped_guard_stays_stopped() {
+    let meter = conn::Meter::new();
+    assert!(through_guard(header(b'D', 2), vec![5], &meter).is_err());
+    assert!(through_guard(frames(&[1]), vec![5], &meter).is_err());
+}
+
+fn file_key() -> impl Strategy<Value = (Vec<u8>, Option<i32>)> {
+    (
+        prop::collection::vec(0u8..4, 0..3),
+        prop::option::of(-2i32..3),
+    )
+}
+
+/// `ORDER BY info_hash, index` with NULL last.
+fn sort_key(k: &(Vec<u8>, Option<i32>)) -> (Vec<u8>, (u8, i32)) {
+    (k.0.clone(), k.1.map_or((1, 0), |i| (0, i)))
+}
+
+proptest! {
+    #[test]
+    fn file_rows_in_order_inside_the_range_are_admitted(
+        mut rows in prop::collection::vec(file_key(), 0..12),
+        inclusive in any::<bool>(),
+    ) {
+        rows.sort_by_key(sort_key);
+        let (lower, upper) = (vec![], vec![9; 3]);
+        let mut order = FileOrder::new(&lower, true, &upper);
+        for (k, i) in &rows {
+            prop_assert!(order.admit(k, *i));
+        }
+        // An exclusive lower bound admits only keys above it.
+        let lower = vec![1];
+        let mut order = FileOrder::new(&lower, inclusive, &upper);
+        let inside: Vec<_> = rows
+            .iter()
+            .filter(|(k, _)| if inclusive { *k >= lower } else { *k > lower })
+            .collect();
+        for (k, i) in inside {
+            prop_assert!(order.admit(k, *i));
+        }
+    }
+
+    #[test]
+    fn a_file_row_that_goes_back_or_leaves_the_range_is_refused(
+        rows in prop::collection::vec(file_key(), 0..12),
+    ) {
+        let (lower, upper) = (vec![1], vec![2, 2]);
+        let mut order = FileOrder::new(&lower, false, &upper);
+        let mut last: Option<(Vec<u8>, (u8, i32))> = None;
+        for row in &rows {
+            let key = sort_key(row);
+            let want = row.0 > lower
+                && row.0 <= upper
+                && last.as_ref().is_none_or(|l| key >= *l);
+            prop_assert_eq!(order.admit(&row.0, row.1), want, "{:?}", row);
+            if !want {
+                break;
+            }
+            last = Some(key);
+        }
+    }
+}
+
+#[test]
+fn a_file_key_over_the_keyset_limit_is_refused() {
+    let upper = vec![0xff; MAX_KEY + 2];
+    let mut order = FileOrder::new(&[], true, &upper);
+    assert!(order.admit(&[0xff; MAX_KEY], Some(0)));
+    assert!(!order.admit(&[0xff; MAX_KEY + 1], Some(0)));
+}
+
+#[test]
+fn a_guarded_value_over_its_limit_is_refused() {
+    assert_eq!(
+        Bytes::guarded(Some(vec![b'a'; 10]), Some(10), 10),
+        Ok(Bytes::Value(vec![b'a'; 10]))
+    );
+    assert_eq!(
+        Bytes::guarded(Some(vec![b'a'; 11]), Some(11), 10),
+        Err(Refusal::UnexpectedReply)
+    );
+    assert_eq!(Bytes::guarded(None, Some(11), 10), Ok(Bytes::TooLong(11)));
+    assert_eq!(Bytes::guarded(None, None, 10), Ok(Bytes::Null));
+}
+
+proptest! {
+    #[test]
+    fn a_torrent_key_follows_only_a_lower_one(
+        key in prop::collection::vec(any::<u8>(), 0..24),
+        floor in prop::option::of(prop::collection::vec(any::<u8>(), 0..24)),
+    ) {
+        let want = floor.as_ref().is_none_or(|f| key > *f);
+        prop_assert_eq!(follows(&key, floor.as_deref()), want);
+        // A repeat never follows.
+        prop_assert!(!follows(&key, Some(&key)));
+    }
+}
+
+#[test]
+fn a_torrent_key_over_the_keyset_limit_never_follows() {
+    assert!(follows(&[1; MAX_KEY], None));
+    assert!(!follows(&[1; MAX_KEY + 1], None));
+    assert!(!follows(&[1; MAX_KEY + 1], Some(&[0])));
 }
