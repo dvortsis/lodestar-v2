@@ -726,9 +726,45 @@ class ReconciledDrain(unittest.TestCase):
             rb.drain_reconciled(ls, 7200, lambda: {"torrents": 9990, "quarantine": 0,
                                                     "tombstones": 0},
                                 plateau_s=900, clock=clock, sleep=clock.sleep)
-        self.assertIn("stayed at 9970 with lag 0 for 900 s, short of the store's 9990",
+        self.assertIn("stayed at 9970 with lag 0 for 900 s while the store held 9990",
                       str(e.exception))
         self.assertLess(clock() - ls.launched, 1000)  # not the whole 7,200 s limit
+
+    def test_a_live_count_still_falling_is_not_a_plateau(self):
+        """v0.5.1's lag ignores reindex_log: searchable can sit still at lag
+        0 while the store is still deleting. That's not a finding."""
+        clock = FakeClock()
+        ls = self.server([(10000, 9970, 0)], clock)
+
+        def counts():
+            # one torrent deleted every 120 s until the store reaches 9,970
+            return {"torrents": max(9970, 9990 - int((clock() - ls.launched) // 120)),
+                    "quarantine": 0, "tombstones": 0}
+        took, _, live = rb.drain_reconciled(ls, 7200, counts, plateau_s=900, clock=clock,
+                                            sleep=clock.sleep)
+        self.assertEqual(live["torrents"], 9970)
+        self.assertGreater(took, 900)  # past one plateau window, and no stop
+
+    def test_a_lag_that_flickers_never_counts_as_a_plateau(self):
+        """The other side: a lag that keeps leaving 0 restarts the plateau
+        window, so such a run ends at its limit, not as a finding."""
+        clock = FakeClock()
+        ls = self.server([(100, 90, i % 2) for i in range(20000)], clock)
+        with self.assertRaises(Stop) as e:
+            rb.drain_reconciled(ls, 1800, lambda: {"torrents": 95, "quarantine": 0,
+                                                    "tombstones": 0},
+                                plateau_s=900, clock=clock, sleep=clock.sleep)
+        self.assertIn("within 1800 s", str(e.exception))
+
+    def test_a_stop_keeps_the_last_stats_and_live_counts(self):
+        clock = FakeClock()
+        ls = self.server([(100, 90, 0)], clock)
+        seen = {}
+        with self.assertRaises(Stop):
+            rb.drain_reconciled(ls, 7200, lambda: {"torrents": 95, "quarantine": 1,
+                                                    "tombstones": 0},
+                                plateau_s=900, clock=clock, sleep=clock.sleep, seen=seen)
+        self.assertEqual((seen["stats"]["searchable_torrents"], seen["live"]["torrents"]), (90, 95))
 
     def test_progress_resets_the_plateau(self):
         clock = FakeClock()
@@ -769,6 +805,45 @@ class Unindexed(unittest.TestCase):
         end = {"torrents": 90, "quarantine": 10, "tombstones": 0}
         u = rb.unindexed({"stored_torrents": 95, "searchable_torrents": 90}, start, end)
         self.assertFalse(u["reconciled"])
+
+    def test_a_null_stats_count_is_recorded_not_a_crash(self):
+        u = rb.unindexed({"stored_torrents": None, "searchable_torrents": 97},
+                         {"torrents": 97, "quarantine": 0, "tombstones": 0},
+                         {"torrents": 97, "quarantine": 0, "tombstones": 0})
+        self.assertIsNone(u["unindexed"])
+        self.assertFalse(u["reconciled"])
+
+    def test_a_gap_that_doesnt_reconcile_stops_the_old_side(self):
+        with self.assertRaises(Stop) as e:
+            rb.check_reconciled({"reconciled": False})
+        self.assertIn("don't reconcile", str(e.exception))
+        with self.assertRaises(Stop):
+            rb.check_reconciled({})  # a drain that never got its figures
+        rb.check_reconciled({"reconciled": True})
+
+    def test_the_drains_figures_reach_the_report_on_a_stop(self):
+        class Ls:
+            launched = pilot.now()
+
+            def get(self, path):
+                return {"stored_torrents": 100, "searchable_torrents": 90, "index_lag_s": 0}
+
+            def req(self, path, timeout=60):
+                return io.BytesIO(json.dumps(self.get(path)).encode())
+
+            def as_user(self, op, db):
+                return {"torrents": 95, "quarantine": 5, "tombstones": 0}
+        holder, start = {}, {"torrents": 100, "quarantine": 0, "tombstones": 0}
+        saved = rb.PLATEAU_S
+        rb.PLATEAU_S = 0.05  # a plateau at once
+        try:
+            with self.assertRaises(Stop):
+                rb.drain_with_counts(Ls(), 3600, "/db", start, [], {}, holder)
+        finally:
+            rb.PLATEAU_S = saved
+        self.assertEqual((holder["live_start"], holder["live_end"], holder["deleted_since_start"],
+                          holder["quarantine_added"]), (100, 95, 5, 5))
+        self.assertFalse(holder["reconciled"])  # 10 unindexed against 5 deleted
 
     def test_without_a_start_it_records_only(self):
         u = rb.unindexed({"stored_torrents": 100, "searchable_torrents": 97},
