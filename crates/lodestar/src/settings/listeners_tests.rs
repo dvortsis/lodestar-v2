@@ -1,4 +1,3 @@
-use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
 use lodestar_api::settings::ListenerRefusal;
@@ -201,7 +200,6 @@ fn a_different_listener_is_not_approved_by_its_port() {
     // A listener id of the wrong form.
     *holding.lock().unwrap() = account(1001);
     assert_eq!(l.approve(8080, "not-an-id"), Err(ListenerRefusal::BadId));
-    let _: IpAddr = "127.0.0.1".parse().unwrap();
 }
 
 /// Through the registry, as serve attaches it: kept approvals come back for
@@ -309,4 +307,22 @@ fn at_start_the_guided_approval_for_a_port_is_kept() {
     fresh.set(8080, Listener::Account(Account::Uid(1001)));
     listeners(fresh.clone(), db, held(None)).restore(&[8080]);
     assert_eq!(fresh.get(8080), Some(Listener::Account(Account::Uid(1001))));
+}
+
+#[test]
+fn a_port_the_guided_path_takes_has_no_approval_made_here() {
+    let dir = tempfile::tempdir().unwrap();
+    let (approved, db) = (Arc::new(Approved::new()), store(&dir));
+    let l = listeners(approved.clone(), db, held(account(1001)));
+    l.named("http://127.0.0.1:8080/").unwrap();
+    l.approve(8080, &Listener::Account(Account::Uid(1001)).id())
+        .unwrap();
+    // The guided path approves the same listener for the port.
+    l.release(8080);
+    assert!(l.list().is_empty());
+    assert!(!l.remove(8080));
+    assert_eq!(
+        approved.get(8080),
+        Some(Listener::Account(Account::Uid(1001)))
+    );
 }

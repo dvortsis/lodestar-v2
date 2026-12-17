@@ -317,8 +317,7 @@ pub async fn serve(
     // The listeners you approved, read ahead of anything the guided
     // steps or the watch send.
     let approved = companions.approved.clone();
-    let (read, loaded) = (store.clone(), approved.clone());
-    let _ = tokio::task::spawn_blocking(move || load_approved(&read, catalogue, rt, &loaded)).await;
+    read_back(store.clone(), catalogue, rt, approved.clone(), &settings).await;
     let wired = match start(
         added_of(&stored),
         companions.snapshot.clone(),
@@ -334,15 +333,19 @@ pub async fn serve(
             return None;
         }
     };
-    let guided = Arc::new(Guided::new(
-        service.clone(),
-        store,
-        rt,
-        http,
-        sink,
-        wired.added.clone(),
-        approved,
-    ));
+    let releasing = settings.clone();
+    let guided = Arc::new(
+        Guided::new(
+            service.clone(),
+            store,
+            rt,
+            http,
+            sink,
+            wired.added.clone(),
+            approved,
+        )
+        .releasing(Arc::new(move |port| releasing.release_listener(port))),
+    );
     Some((wired, guided))
 }
 
@@ -1052,6 +1055,22 @@ fn stored_listener(store: &Mutex<Store>, id: &CompanionId) -> Result<Option<(u16
         .and_then(|l| l.listener()))
 }
 
+/// At serve: the approvals read back into `approved`, the guided path's
+/// first, then the listeners approved for integrations' ports
+/// (X-sec-S6-18b), so a port the guided path holds keeps its own.
+async fn read_back(
+    store: Arc<Mutex<Store>>,
+    catalogue: &'static Catalogue,
+    rt: Runtime,
+    approved: Arc<Approved>,
+    settings: &crate::settings::Registry,
+) {
+    let loaded = approved.clone();
+    let _ =
+        tokio::task::spawn_blocking(move || load_approved(&store, catalogue, rt, &loaded)).await;
+    settings.attach_listeners(approved);
+}
+
 /// Sets into `approved` each account approval stored for a catalogue
 /// companion, when it's for the loopback port of that companion's stored
 /// target. An approval by program holds for one run, so none is read back.
@@ -1219,6 +1238,10 @@ pub struct Guided {
     /// The listener you approved on each loopback port, shared with the
     /// companions' client (`lodestar_companions::loopback`).
     approved: Arc<Approved>,
+    /// Told each port the guided path approves or takes back, after the
+    /// port's integrations row is removed in the same write
+    /// ([`crate::settings::Registry::release_listener`]).
+    released: Arc<dyn Fn(u16) + Send + Sync>,
 }
 
 impl std::fmt::Debug for Guided {
@@ -1253,7 +1276,14 @@ impl Guided {
             planned: Mutex::new(None),
             failures: Mutex::new(0),
             approved,
+            released: Arc::new(|_| {}),
         }
+    }
+
+    /// The same, telling `released` each port it approves or takes back.
+    pub fn releasing(mut self, released: Arc<dyn Fn(u16) + Send + Sync>) -> Guided {
+        self.released = released;
+        self
     }
 
     /// Checks who listens on `target`'s loopback port, with nothing yet
@@ -1306,14 +1336,18 @@ impl Guided {
         if echo.is_some_and(|id| Listener::parse(listener.kind(), id).as_ref() == Some(&listener)) {
             let key = guided::listener_key(&e.id);
             let row = guided::StoredListener::of(port, &listener).to_row();
+            // One approval a port: an integration's kept row for it goes
+            // in the same write.
+            let theirs = crate::settings::listeners::row_key(port);
             self.blocking(move |s| {
                 s.lock()
                     .map_err(|_| ())?
-                    .set_settings_text(&[(&key, &row)])
+                    .update_settings_text(&[(&key, &row)], &[theirs.as_str()])
                     .map_err(|_| ())
             })
             .await?;
             self.approved.set(port, listener);
+            (self.released)(port);
             return Ok(());
         }
         let name = match &listener {
@@ -1353,15 +1387,23 @@ impl Guided {
         let old = self
             .blocking(move |s| {
                 let old = stored_listener(s, &id)?;
+                // The port's approval is cleared whatever holds it, so an
+                // integration's kept row for it goes in the same write.
+                let theirs = old
+                    .as_ref()
+                    .map(|(port, _)| crate::settings::listeners::row_key(*port));
+                let mut gone = vec![key.as_str()];
+                gone.extend(theirs.as_deref());
                 s.lock()
                     .map_err(|_| ())?
-                    .update_settings_text(&[], &[key.as_str()])
+                    .update_settings_text(&[], &gone)
                     .map_err(|_| ())?;
                 Ok(old)
             })
             .await?;
         if let Some((port, _)) = old {
             self.approved.clear(port);
+            (self.released)(port);
         }
         Ok(())
     }

@@ -1655,3 +1655,108 @@ fn stored_approvals_are_read_back_at_start() {
         assert_eq!(load().get(8080), None, "{row}");
     }
 }
+
+/// At serve, the approvals come back in order: the guided path's first,
+/// then the ones kept for integrations' ports. A port both name keeps the
+/// guided path's approval, and the integrations row for it is removed.
+#[tokio::test]
+async fn at_serve_the_guided_approval_for_a_port_comes_back_first() {
+    use lodestar_api::settings::SettingsApi;
+    let f = fixture();
+    let config = crate::config::Config::load(None, |_| None).unwrap();
+    let r = crate::settings::Registry::load(&config, f.store.clone()).unwrap();
+    let serde_json::Value::Object(saved) = serde_json::json!({
+        "clients": [{ "id": "home", "name": "Home", "kind": "qbittorrent", "url": "http://localhost:8080/" }],
+        "default_client": "home",
+    }) else {
+        unreachable!()
+    };
+    r.patch(
+        "integrations",
+        lodestar_api::dto::settings::SettingsPatch(saved),
+    )
+    .unwrap();
+    let theirs = crate::settings::listeners::row_key(8080);
+    let kept = guided::StoredListener::of(8080, &Listener::Account(Account::Uid(1001))).to_row();
+    f.store
+        .lock()
+        .unwrap()
+        .set_settings_text(&[
+            (
+                guided::target_key(&qbt()).as_str(),
+                r#"{"kind":"url","url":"http://localhost:8080"}"#,
+            ),
+            (
+                guided::listener_key(&qbt()).as_str(),
+                r#"{"port":8080,"kind":"account","id":"1002"}"#,
+            ),
+            (theirs.as_str(), kept.as_str()),
+        ])
+        .unwrap();
+    let approved = Arc::new(Approved::new());
+    super::read_back(
+        f.store.clone(),
+        f.service.catalogue(),
+        Runtime::Native,
+        approved.clone(),
+        &r,
+    )
+    .await;
+    assert_eq!(
+        approved.get(8080),
+        Some(Listener::Account(Account::Uid(1002)))
+    );
+    assert!(r.listener_approvals().is_empty());
+    assert_eq!(f.row(&theirs), None);
+    assert!(f.row(&guided::listener_key(&qbt())).is_some());
+}
+
+/// The guided path approving a port, and then taking its approval back,
+/// leaves nothing kept for an integration on that port: its row goes in
+/// the same write each time, the port is passed on, and nothing comes back
+/// at the next start.
+#[tokio::test]
+async fn a_guided_approval_and_its_take_back_leave_no_other_for_the_port() {
+    let (addr, _q) = qbittorrent(TEMPORARY).await;
+    let port = addr.port();
+    let mut f = fixture_told(Arc::new(Mutex::new(Some(1001))));
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let seen = told.clone();
+    f.guided = Arc::new(
+        Arc::try_unwrap(f.guided)
+            .unwrap()
+            .releasing(Arc::new(move |p| seen.lock().unwrap().push(p))),
+    );
+    let theirs = crate::settings::listeners::row_key(port);
+    let kept = guided::StoredListener::of(port, &Listener::Account(Account::Uid(1003))).to_row();
+    let keep = || {
+        f.store
+            .lock()
+            .unwrap()
+            .set_settings_text(&[(theirs.as_str(), kept.as_str())])
+            .unwrap();
+    };
+    keep();
+    let g = &f.guided;
+    let id = || "qbittorrent".to_owned();
+    g.set_target(id(), url(addr)).await.unwrap();
+    g.paste(id(), TEMPORARY.into()).await.unwrap();
+    g.plan(id(), Some("1001".into())).await.unwrap();
+    assert_eq!(f.row(&theirs), None);
+    assert_eq!(*told.lock().unwrap(), [port]);
+
+    // An approval for an integration on the port, made after it.
+    keep();
+    g.approved.set(port, Listener::Account(Account::Uid(1003)));
+    g.forget(id()).await.unwrap();
+    assert_eq!(f.row(&theirs), None);
+    assert_eq!(f.row(&guided::listener_key(&qbt())), None);
+    assert_eq!(g.approved.get(port), None);
+    assert_eq!(*told.lock().unwrap(), [port, port]);
+
+    // The next start.
+    let fresh = Arc::new(Approved::new());
+    super::load_approved(&f.store, f.service.catalogue(), Runtime::Native, &fresh);
+    crate::settings::listeners::Listeners::new(fresh.clone(), f.store.clone()).restore(&[port]);
+    assert_eq!(fresh.get(port), None);
+}

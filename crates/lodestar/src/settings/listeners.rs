@@ -15,13 +15,17 @@
 //!   peer check reads (`lodestar_companions::loopback::Approved`, shared
 //!   with the companion manager), per port. An approval by account is kept
 //!   in the settings row `integrations.listener.<port>` and read back at
-//!   start, only for a port a saved download client or the Torznab
-//!   endpoint names; one by program (Windows) lasts for that run of the
-//!   program and isn't kept.
+//!   start, after the companion manager's guided path reads back its own,
+//!   only for a port a saved download client or the Torznab endpoint names
+//!   and the guided path holds no other approval for. One by program
+//!   (Windows) lasts for that run of the program and isn't kept.
 //! - **Taking back:** on request, and when the integrations settings are
 //!   saved without a download client or the Torznab endpoint that names
 //!   the port. Only an approval made here is taken back; one the companion
-//!   manager's guided path made for a port is its own.
+//!   manager's guided path made for a port is its own. When the guided path
+//!   approves a port or takes its approval back, it removes the port's row
+//!   here, and the approval made here for the port is dropped
+//!   ([`Listeners::release`]).
 //!
 //! Every function here blocks: the routes call it off the async runtime.
 
@@ -45,6 +49,11 @@ pub(crate) const NAMED_FOR: Duration = Duration::from_secs(10 * 60);
 /// The settings rows that keep approvals by account.
 const ROW_PREFIX: &str = "integrations.listener.";
 
+/// The settings row that keeps the approval by account for `port`.
+pub(crate) fn row_key(port: u16) -> String {
+    format!("{ROW_PREFIX}{port}")
+}
+
 /// Who listens on a port.
 type ReadListening = Arc<dyn Fn(u16) -> Option<Listening> + Send + Sync>;
 /// This computer's interface addresses (`None`: they can't be read).
@@ -61,6 +70,9 @@ pub(crate) struct Listeners {
     named: Mutex<HashMap<u16, (Instant, Vec<IpAddr>)>>,
     /// The approvals made here, by port.
     ours: Mutex<HashMap<u16, Listener>>,
+    /// Held across a change's store write and its state change, so the
+    /// kept rows and the approvals in force agree.
+    changing: Mutex<()>,
     listening: ReadListening,
     host: ReadHost,
     names: ReadNames,
@@ -103,6 +115,7 @@ impl Listeners {
             store,
             named: Mutex::default(),
             ours: Mutex::default(),
+            changing: Mutex::default(),
             listening: Arc::new(loopback::listening),
             host: Arc::new(loopback::host_addresses),
             names: Arc::new(system_names),
@@ -190,6 +203,7 @@ impl Listeners {
         port: u16,
         id: &str,
     ) -> Result<CompanionListener, ListenerRefusal> {
+        let _changing = lock(&self.changing);
         let addrs = match lock(&self.named).get(&port) {
             Some((at, addrs)) if at.elapsed() < NAMED_FOR => addrs.clone(),
             _ => return Err(ListenerRefusal::NotNamed),
@@ -201,7 +215,7 @@ impl Listeners {
         }
         // One approval a port: an account's row holds it across starts; a
         // program's approval keeps no row, so any row for the port goes.
-        let key = format!("{ROW_PREFIX}{port}");
+        let key = row_key(port);
         let kept = match &l {
             Listener::Account(_) => {
                 let row = StoredListener::of(port, &l).to_row();
@@ -230,13 +244,14 @@ impl Listeners {
 
     /// Takes back the approval made here for `port`; whether there was one.
     pub(crate) fn remove(&self, port: u16) -> bool {
+        let _changing = lock(&self.changing);
         let Some(l) = lock(&self.ours).remove(&port) else {
             return false;
         };
         if self.approved.get(port).as_ref() == Some(&l) {
             self.approved.clear(port);
         }
-        let key = format!("{ROW_PREFIX}{port}");
+        let key = row_key(port);
         // A row that can't be removed here is set aside at the next start:
         // its port is read back only while a saved client names it.
         let _ = lock(&self.store).update_settings_text(&[], &[key.as_str()]);
@@ -257,7 +272,7 @@ impl Listeners {
                 .and_then(|s| s.listener())
                 .filter(|(port, l)| {
                     saved.contains(port)
-                        && key == format!("{ROW_PREFIX}{port}")
+                        && key == row_key(*port)
                         && matches!(l, Listener::Account(_))
                         && self.approved.get(*port).is_none_or(|g| &g == l)
                 });
@@ -273,6 +288,15 @@ impl Listeners {
             let keys: Vec<&str> = stale.iter().map(String::as_str).collect();
             let _ = lock(&self.store).update_settings_text(&[], &keys);
         }
+    }
+
+    /// After the companion manager's guided path approved `port`, or took
+    /// its approval back: the approval made here for the port is dropped.
+    /// The guided path removes the port's row itself, in the same write as
+    /// its own, and sets what's in force.
+    pub(crate) fn release(&self, port: u16) {
+        let _changing = lock(&self.changing);
+        lock(&self.ours).remove(&port);
     }
 
     /// After the integrations settings change: an approval made here for a

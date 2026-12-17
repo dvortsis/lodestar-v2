@@ -1687,8 +1687,10 @@ impl Registry {
     /// the approvals every guarded client's peer check reads: the kept
     /// ones are read back here, for the ports the saved integrations name,
     /// and an approval for a port none of them names is taken back each
-    /// time they change. Once only; a later call does nothing. It reads the
-    /// store, as the rest of the registry's start does.
+    /// time they change. Called once the companion manager's guided path
+    /// has read back its own approvals into `approved`, so a port it holds
+    /// keeps its approval. Once only; a later call does nothing. It reads
+    /// the store, as the rest of the registry's start does.
     pub fn attach_listeners(&self, approved: Arc<lodestar_companions::loopback::Approved>) {
         if self.listeners.get().is_some() {
             return;
@@ -1707,6 +1709,15 @@ impl Registry {
                 let _ = tokio::task::spawn_blocking(move || l.sweep(&saved)).await;
             }
         });
+    }
+
+    /// The companion manager's guided path approved `port`, or took its
+    /// approval back: the approval made for an integration there is
+    /// dropped ([`listeners::Listeners::release`]).
+    pub fn release_listener(&self, port: u16) {
+        if let Some(l) = self.listeners.get() {
+            l.release(port);
+        }
     }
 
     /// Where a `nightly` update channel was moved to Beta at this start,
