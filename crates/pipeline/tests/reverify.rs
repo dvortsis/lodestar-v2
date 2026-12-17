@@ -6,7 +6,7 @@
 //! a dict for another key or a row that isn't the worker's gives no
 //! verdict.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -19,8 +19,8 @@ use lodestar_metainfo::{Info, InfoHash};
 use lodestar_peer_wire::{FailureKind, Fetched};
 use lodestar_pipeline::enrich::file_infos;
 use lodestar_pipeline::reverify::{
-    Claim, Floor, Mismatch, ONE_IN, Offers, PoolRefetch, QUEUE, Refetch, Reverifier, ReverifyStats,
-    Sampler, Verdicts,
+    CHECKS, Claim, FLAG_AFTER, Floor, Mismatch, ONE_IN, Offers, PER_WORKER, PoolRefetch, QUEUE,
+    Refetch, Reverifier, ReverifyStats, Sampler, Verdicts,
 };
 use lodestar_sources::{BoxFuture, Fetcher, PeerRequest};
 use lodestar_store::{Prepared, PreparedTorrent, SourceId, Store, StoreConfig, WriteBatch, flags};
@@ -54,6 +54,43 @@ fn info_bytes(name: &str, private: bool) -> Vec<u8> {
         e.push((b"private".to_vec(), OwnedValue::Int(1)));
     }
     to_vec(&OwnedValue::Dict(e.into_iter().collect()))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Form {
+    V1,
+    V2,
+    Hybrid,
+}
+
+/// A single-file info dict in `form`, named `name`.
+fn form_bytes(name: &str, form: Form) -> Vec<u8> {
+    let b = |s: &[u8]| OwnedValue::Bytes(s.to_vec());
+    let d = |e: Vec<(&str, OwnedValue)>| {
+        OwnedValue::Dict(
+            e.into_iter()
+                .map(|(k, v)| (k.as_bytes().to_vec(), v))
+                .collect(),
+        )
+    };
+    let leaf = d(vec![
+        ("length", OwnedValue::Int(100)),
+        ("pieces root", b(&[5; 32])),
+    ]);
+    let tree = || d(vec![(name, d(vec![("", leaf.clone())]))]);
+    let mut e = vec![
+        ("name", b(name.as_bytes())),
+        ("piece length", OwnedValue::Int(16_384)),
+    ];
+    if form != Form::V2 {
+        e.push(("length", OwnedValue::Int(100)));
+        e.push(("pieces", b(&[9; 20])));
+    }
+    if form != Form::V1 {
+        e.push(("file tree", tree()));
+        e.push(("meta version", OwnedValue::Int(2)));
+    }
+    to_vec(&d(e))
 }
 
 /// A torrent as a worker's record carries it: prepared, with its files.
@@ -154,14 +191,81 @@ impl Refetch for FakeRefetch {
     }
 }
 
+/// Failed checks, and flagged workers with their counts.
 #[derive(Default)]
-struct Recorded(Mutex<Vec<(WorkerId, Mismatch)>>);
+struct Recorded(
+    Mutex<Vec<(WorkerId, Mismatch)>>,
+    Mutex<Vec<(WorkerId, u64, u64)>>,
+);
 
 impl Verdicts for Recorded {
     fn failed(&self, w: WorkerId, m: Mismatch) -> BoxFuture<'static, ()> {
         self.0.lock().unwrap().push((w, m));
         Box::pin(async {})
     }
+
+    fn flagged(&self, w: WorkerId, checked: u64, unverifiable: u64) {
+        self.1.lock().unwrap().push((w, checked, unverifiable));
+    }
+}
+
+/// Hands back a dict by the hash it's asked for, never answers for the
+/// hashes in `hangs`, and records what it was asked.
+#[derive(Default)]
+struct KeyedRefetch {
+    dicts: HashMap<[u8; 20], Vec<u8>>,
+    hangs: HashSet<[u8; 20]>,
+    asked: Mutex<Vec<InfoHash>>,
+}
+
+impl KeyedRefetch {
+    fn asked(&self) -> Vec<InfoHash> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl Refetch for KeyedRefetch {
+    fn refetch(&self, key: InfoHash) -> BoxFuture<'static, Option<Vec<u8>>> {
+        self.asked.lock().unwrap().push(key);
+        if self.hangs.contains(&key.0) {
+            return Box::pin(std::future::pending());
+        }
+        let raw = self.dicts.get(&key.0).cloned();
+        Box::pin(async move { raw })
+    }
+}
+
+/// A reverifier running on `rig`'s store, and the offers that feed it.
+fn running(
+    rig: &Rig,
+    refetch: Arc<dyn Refetch>,
+    verdicts: Arc<Recorded>,
+    stats: Arc<ReverifyStats>,
+) -> (Offers, tokio::task::JoinHandle<()>) {
+    let sampler = Arc::new(Sampler::new(KEY, 1));
+    let (offers, queue) = Offers::channel(sampler.clone(), stats.clone());
+    let task = Reverifier {
+        parses: lodestar_pipeline::parse::Parses::main(16 << 20),
+        sampler,
+        refetch,
+        verdicts,
+        floor: Arc::new(|_: &[[u8; 20]]| false),
+        store: rig.reader(),
+        stats,
+        settle: Duration::ZERO,
+    };
+    (offers, tokio::spawn(task.run(queue)))
+}
+
+/// Waits for `f`, for at most 20 s.
+async fn until(what: &str, f: impl Fn() -> bool) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !f() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting: {what}"));
 }
 
 /// Runs the reverifier over `offer`'s results until they're all checked.
@@ -249,13 +353,70 @@ async fn private_results_are_never_queued_and_a_full_queue_drops() {
     offers.offer(p.info_hash, w, &p, &files, true);
     assert_eq!(n(&stats.skipped_private), 3);
     assert!(rx.try_recv().is_err());
-    for _ in 0..QUEUE + 5 {
+    // One worker's queue holds `PER_WORKER` picks; the rest are dropped,
+    // and counted for it.
+    for _ in 0..PER_WORKER + 5 {
         offers.offer(p.info_hash, w, &p, &files, false);
     }
     assert_eq!(n(&stats.dropped), 5);
-    assert_eq!(n(&stats.sampled), QUEUE as u64 + 8);
+    assert_eq!(stats.worker(w).dropped, 5);
+    assert_eq!(n(&stats.sampled), PER_WORKER as u64 + 8);
+    // Another worker's picks queue, and the workers take turns.
+    let v = WorkerId(8);
+    offers.offer(p.info_hash, v, &p, &files, false);
+    assert_eq!(stats.worker(v).dropped, 0);
+    let order: Vec<WorkerId> = (0..3).map(|_| rx.try_recv().unwrap().worker).collect();
+    assert_eq!(order, vec![w, v, w]);
     let c: Claim = rx.try_recv().unwrap();
-    assert_eq!((c.key, c.worker), (p.info_hash, w));
+    assert_eq!((c.key, c.primary, c.worker), (p.info_hash, p.info_hash, w));
+}
+
+/// The whole queue holds `QUEUE` picks, across workers.
+#[test]
+fn the_whole_queue_is_bounded_across_workers() {
+    let store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let (p, files) = prepared(&store, &info_bytes("many", false));
+    let stats = Arc::new(ReverifyStats::default());
+    let (offers, mut rx) = Offers::channel(Arc::new(Sampler::new(KEY, 1)), stats.clone());
+    let workers = QUEUE / PER_WORKER + 2;
+    for w in 0..workers {
+        for _ in 0..PER_WORKER {
+            offers.offer(p.info_hash, WorkerId(w as u32 + 1), &p, &files, false);
+        }
+    }
+    assert_eq!(n(&stats.dropped), (2 * PER_WORKER) as u64);
+    let mut queued = 0;
+    while rx.try_recv().is_ok() {
+        queued += 1;
+    }
+    assert_eq!(queued, QUEUE);
+    drop(offers);
+    assert!(matches!(
+        rx.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+    ));
+}
+
+/// A result whose key isn't the hash it's stored under is always picked,
+/// whatever the sampler says; the rest follow the sampler.
+#[test]
+fn a_result_whose_key_is_not_its_primary_hash_is_always_picked() {
+    let store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let (p, files) = prepared(&store, &form_bytes("by v2", Form::Hybrid));
+    let v2 = p.info_hash_v2.unwrap().truncated();
+    assert_ne!(v2, p.info_hash);
+    let stats = Arc::new(ReverifyStats::default());
+    // A sampler that picks next to nothing.
+    let (offers, mut rx) = Offers::channel(Arc::new(Sampler::new(KEY, u64::MAX)), stats.clone());
+    let w = WorkerId(7);
+    offers.offer(v2, w, &p, &files, false);
+    let c = rx.try_recv().unwrap();
+    assert_eq!((c.key, c.primary), (v2, p.info_hash));
+    assert_eq!(n(&stats.not_primary), 1);
+    if !Sampler::new(KEY, u64::MAX).picks(&p.info_hash) {
+        offers.offer(p.info_hash, w, &p, &files, false);
+        assert!(rx.try_recv().is_err());
+    }
 }
 
 #[tokio::test]
@@ -621,4 +782,214 @@ async fn a_stop_during_a_fetch_ends_it() {
         0
     );
     assert_ne!(rig.flags(id) & flags::REMOTE_UNVERIFIED, 0);
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(12))]
+
+    /// Every hash a remote row is stored under leads its check to that
+    /// row: a v1, v2 or hybrid torrent, offered by any of its swarm hashes,
+    /// is read by its stored primary hash and looked up by the key it was
+    /// offered under, and passes when a peer answers for that key.
+    #[test]
+    fn every_swarm_hash_of_a_stored_row_can_be_checked(
+        name in "[A-Za-z0-9.]{1,24}",
+        form in proptest::prop_oneof![
+            proptest::strategy::Just(Form::V1),
+            proptest::strategy::Just(Form::V2),
+            proptest::strategy::Just(Form::Hybrid),
+        ],
+        by_other in proptest::bool::ANY,
+        answers_key in proptest::bool::ANY,
+    ) {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let mut rig = Rig::new();
+            let raw = form_bytes(&name, form);
+            let (p, files) = prepared(&rig.store, &raw);
+            let primary = p.info_hash;
+            let other = p
+                .info_hash_v2
+                .map(|h| h.truncated())
+                .filter(|h| *h != primary);
+            let key = if by_other { other.unwrap_or(primary) } else { primary };
+            let id = rig.commit_remote(&p, 7);
+            let mut refetch = KeyedRefetch::default();
+            // A peer answers for the key, or only for a hash it wasn't
+            // offered under.
+            let answer = if answers_key {
+                Some(key)
+            } else {
+                [primary].into_iter().chain(other).find(|h| *h != key)
+            };
+            if let Some(h) = answer {
+                refetch.dicts.insert(h.0, raw.clone());
+            }
+            let refetch = Arc::new(refetch);
+            let stats = Arc::new(ReverifyStats::default());
+            let verdicts = Arc::new(Recorded::default());
+            let (offers, run) = running(&rig, refetch.clone(), verdicts.clone(), stats.clone());
+            offers.offer(key, WorkerId(7), &p, &files, false);
+            drop(offers);
+            tokio::time::timeout(Duration::from_secs(20), run)
+                .await
+                .expect("the check ends")
+                .unwrap();
+            assert_eq!(refetch.asked(), vec![key], "looked up by its key alone");
+            assert!(verdicts.0.lock().unwrap().is_empty());
+            if answers_key {
+                assert_eq!(n(&stats.passed), 1, "{form:?}");
+                assert_eq!(rig.flags(id) & flags::REMOTE_UNVERIFIED, 0);
+            } else {
+                assert_eq!(n(&stats.unverifiable), 1, "{form:?}");
+                assert_ne!(rig.flags(id) & flags::REMOTE_UNVERIFIED, 0);
+            }
+        });
+    }
+}
+
+/// A dict that hashes to one of a row's stored hashes must hash to every
+/// one of them: when another stored hash differs, the check fails, that
+/// worker is quarantined and the row keeps the bit.
+#[tokio::test]
+async fn every_stored_hash_must_match_the_dict() {
+    let raw = form_bytes("both hashes", Form::Hybrid);
+    let other_raw = form_bytes("another torrent", Form::Hybrid);
+    let store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let (real, files) = prepared(&store, &raw);
+    let (other, _) = prepared(&store, &other_raw);
+    // Rows whose stored hashes aren't all the dict's.
+    let mut v2_differs = real.clone();
+    v2_differs.info_hash_v2 = other.info_hash_v2;
+    let mut primary_differs = real.clone();
+    primary_differs.info_hash = other.info_hash;
+    for (row, key) in [
+        (v2_differs, real.info_hash),
+        (primary_differs, real.info_hash_v2.unwrap().truncated()),
+    ] {
+        let mut rig = Rig::new();
+        let id = rig.commit_remote(&row, 7);
+        let mut refetch = KeyedRefetch::default();
+        refetch.dicts.insert(key.0, raw.clone());
+        let refetch = Arc::new(refetch);
+        let stats = Arc::new(ReverifyStats::default());
+        let verdicts = Arc::new(Recorded::default());
+        let (offers, run) = running(&rig, refetch.clone(), verdicts.clone(), stats.clone());
+        offers.offer(key, WorkerId(7), &row, &files, false);
+        drop(offers);
+        tokio::time::timeout(Duration::from_secs(20), run)
+            .await
+            .expect("the check ends")
+            .unwrap();
+        assert_eq!(refetch.asked(), vec![key]);
+        assert_eq!((n(&stats.passed), n(&stats.failed)), (0, 1));
+        assert_eq!(
+            *verdicts.0.lock().unwrap(),
+            vec![(WorkerId(7), Mismatch::Pieces)]
+        );
+        assert_ne!(rig.flags(id) & flags::REMOTE_UNVERIFIED, 0);
+    }
+}
+
+/// Checks take workers in turn, at most one of a worker's at a time: a
+/// worker whose checks never end holds one of the `CHECKS` slots, and
+/// another worker's result is checked beside it.
+#[tokio::test]
+async fn one_workers_checks_never_hold_up_anothers() {
+    let mut rig = Rig::new();
+    let mut refetch = KeyedRefetch::default();
+    let mut slow = Vec::new();
+    for i in 0..PER_WORKER {
+        let (p, files) = prepared(&rig.store, &info_bytes(&format!("slow {i}"), false));
+        rig.commit_remote(&p, 7);
+        refetch.hangs.insert(p.info_hash.0);
+        slow.push((p, files));
+    }
+    let raw = info_bytes("quick", false);
+    let (quick, quick_files) = prepared(&rig.store, &raw);
+    let id = rig.commit_remote(&quick, 8);
+    refetch.dicts.insert(quick.info_hash.0, raw);
+    let refetch = Arc::new(refetch);
+    let stats = Arc::new(ReverifyStats::default());
+    let (offers, run) = running(
+        &rig,
+        refetch.clone(),
+        Arc::new(Recorded::default()),
+        stats.clone(),
+    );
+    for (p, files) in &slow {
+        offers.offer(p.info_hash, WorkerId(7), p, files, false);
+    }
+    offers.offer(quick.info_hash, WorkerId(8), &quick, &quick_files, false);
+    until("the other worker's result is checked", || {
+        n(&stats.passed) == 1
+    })
+    .await;
+    assert_eq!(rig.flags(id) & flags::REMOTE_UNVERIFIED, 0);
+    let slow_asked = || {
+        refetch
+            .asked()
+            .iter()
+            .filter(|k| slow.iter().any(|(p, _)| p.info_hash == **k))
+            .count()
+    };
+    until("the first slow check starts", || slow_asked() >= 1).await;
+    assert_eq!(slow_asked(), 1, "one of a worker's checks at a time");
+    const { assert!(CHECKS > 1) };
+    offers.stop();
+    tokio::time::timeout(Duration::from_secs(10), run)
+        .await
+        .expect("a stop ends the checks")
+        .unwrap();
+}
+
+/// A worker whose checks are mostly unverifiable is flagged, once, with
+/// its counts; its rows keep the bit.
+#[tokio::test]
+async fn a_mostly_unverifiable_worker_is_flagged_once() {
+    let mut rig = Rig::new();
+    let total = FLAG_AFTER as usize + 4;
+    let rows: Vec<_> = (0..total)
+        .map(|i| {
+            let (p, files) = prepared(&rig.store, &info_bytes(&format!("dark {i}"), false));
+            rig.commit_remote(&p, 7);
+            (p, files)
+        })
+        .collect();
+    let stats = Arc::new(ReverifyStats::default());
+    let verdicts = Arc::new(Recorded::default());
+    let (offers, run) = running(
+        &rig,
+        Arc::new(KeyedRefetch::default()),
+        verdicts.clone(),
+        stats.clone(),
+    );
+    for chunk in rows.chunks(PER_WORKER) {
+        let done = stats.worker(WorkerId(7)).checked;
+        for (p, files) in chunk {
+            offers.offer(p.info_hash, WorkerId(7), p, files, false);
+        }
+        let want = done + chunk.len() as u64;
+        until("the chunk is checked", || {
+            stats.worker(WorkerId(7)).checked == want
+        })
+        .await;
+    }
+    drop(offers);
+    tokio::time::timeout(Duration::from_secs(20), run)
+        .await
+        .expect("the checks end")
+        .unwrap();
+    assert_eq!(
+        *verdicts.1.lock().unwrap(),
+        vec![(WorkerId(7), FLAG_AFTER, FLAG_AFTER)]
+    );
+    let counts = stats.worker(WorkerId(7));
+    assert!(counts.flagged);
+    assert_eq!(
+        (counts.checked, counts.unverifiable),
+        (total as u64, total as u64)
+    );
+    assert_eq!(n(&stats.flagged), 1);
+    assert!(verdicts.0.lock().unwrap().is_empty());
 }

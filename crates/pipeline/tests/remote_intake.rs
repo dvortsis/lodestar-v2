@@ -1419,6 +1419,11 @@ async fn a_refused_late_result_is_rebuilt_at_most_once() {
     t.size += 1;
     let earlier = Token(((now() as u64 - 3_600) << 32) | 9);
     for batch in 1..=6 {
+        // One batch at a time: a worker's share of the queue is small.
+        until("the worker's last batch is taken", || {
+            rig.sink.queued_from(W) == 0
+        })
+        .await;
         assert!(
             rig.sink
                 .results(W, payload(100 + batch, vec![record(t.clone(), earlier)]))
@@ -2492,6 +2497,12 @@ async fn only_records_that_open_are_taken() {
     unflagged.splice(3..5, [0u8]);
     payloads.push(unflagged);
     for (i, bytes) in payloads.into_iter().enumerate() {
+        // One batch at a time: a worker's share of the queue is small, and
+        // one of mostly refused records shrinks it.
+        until("the worker's last batch is taken", || {
+            rig.sink.queued_from(W) == 0
+        })
+        .await;
         assert!(rig.sink.results(
             W,
             Payload {
@@ -2839,4 +2850,214 @@ async fn an_honest_result_from_the_intake_passes_its_check() {
     assert_eq!(row.flags & flags::REMOTE_UNVERIFIED, 0, "{:#x}", row.flags);
     remote.stop_reverify();
     rig.pipeline.shutdown().await.unwrap();
+}
+
+/// A single-file hybrid info dict (v1 and v2), named `name`.
+fn hybrid_info(name: &str) -> Vec<u8> {
+    format!(
+        "d9:file treed{}d0:d6:lengthi100e11:pieces root32:{}eee\
+         6:lengthi100e12:meta versioni2e4:name{}12:piece lengthi16384e6:pieces20:{}e",
+        bytes(name),
+        "\u{5}".repeat(32),
+        bytes(name),
+        "\u{9}".repeat(20)
+    )
+    .into_bytes()
+}
+
+/// A hybrid's record is taken only while its other hash is neither stored
+/// nor leased or waiting for a lease: one whose other hash another worker
+/// holds is refused, and its lease ends; one whose other hash is free is
+/// stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_record_whose_other_hash_is_in_flight_is_refused() {
+    let rig = Rig::new(&[], 0).await;
+    let remote = rig.remote();
+    let held = prepared(&rig.worker_store, &hybrid_info("Sintel.2010.mkv"));
+    let free = prepared(
+        &rig.worker_store,
+        &hybrid_info("Cosmos.Laundromat.2015.mkv"),
+    );
+    let v2 = held.info_hash_v2.unwrap().truncated();
+    assert_ne!(v2, held.info_hash);
+    let token = rig.lease(W, held.info_hash, 1);
+    let other = WorkerId(8);
+    rig.lease(other, v2, 1);
+    let free_token = rig.lease(W, free.info_hash, 1);
+    assert!(rig.sink.results(
+        W,
+        payload(
+            60,
+            vec![
+                record(held.clone(), token),
+                record(free.clone(), free_token)
+            ]
+        )
+    ));
+    rig.wait_stored(&free.info_hash).await;
+    rig.wait_records(2).await;
+    assert_eq!(stat(&remote, |s| &s.refused), 1);
+    assert!(rig.stored(&held.info_hash).is_none());
+    let authority = rig.authority();
+    assert!(!authority.in_flight(&held.info_hash), "its lease ended");
+    assert_eq!(authority.get(&v2).unwrap().holder, other);
+    rig.pipeline.shutdown().await.unwrap();
+}
+
+/// A remote worker's record whose key isn't the hash it would be stored
+/// under is never stored: the key's lease goes to the built-in worker,
+/// its cohort kept and no loss counted, and no remote worker is granted
+/// the key while the built-in worker holds it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_non_primary_key_from_a_remote_worker_is_re_leased_locally() {
+    let rig = Rig::new(&[], 0).await;
+    let remote = rig.remote();
+    let hybrid = prepared(&rig.worker_store, &hybrid_info("Spring.2019.mkv"));
+    let key = hybrid.info_hash_v2.unwrap().truncated();
+    assert_ne!(key, hybrid.info_hash);
+    let token = rig.lease(W, key, 1);
+    let authority = rig.authority();
+    let cohort = authority.get(&key).unwrap().cohort;
+    let mut rec = record(hybrid.clone(), token);
+    rec.key = key;
+    assert!(rig.sink.results(W, payload(61, vec![rec])));
+    rig.wait_records(1).await;
+    assert_eq!(stat(&remote, |s| &s.handed_local), 1);
+    assert_eq!(stat(&remote, |s| &s.committed), 0);
+    assert_eq!(remote.stats.worker(W).not_primary, 1);
+    let lease = authority.get(&key).unwrap();
+    assert_eq!((lease.holder, lease.cohort), (WorkerId::LOCAL, cohort));
+    assert!(rig.stored(&hybrid.info_hash).is_none());
+    let c = Claim {
+        key,
+        source: src(1),
+        strategy: 3,
+        at: now() - 30,
+    };
+    assert!(!matches!(
+        authority.claim_batch(WorkerId(8), &[c], now(), None, None)[0],
+        BatchAnswer::Claimed {
+            claimed: Claimed::Granted(_),
+            ..
+        }
+    ));
+    rig.pipeline.shutdown().await.unwrap();
+}
+
+/// An intake with no pipeline: a writer that never reads, with room for
+/// 64 results. The last part keeps the writer's and the pool's ends.
+fn light_intake() -> (
+    Arc<RemoteIntake>,
+    Arc<lodestar_pipeline::remote::RemoteSink>,
+    Box<dyn std::any::Any>,
+) {
+    use lodestar_pipeline::remote::{NoStanding, Prior, RemoteParts};
+    let store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let epoch = (now() as u32).wrapping_sub(10);
+    let authority = Arc::new(LeaseAuthority::new(
+        epoch,
+        600,
+        Arc::new(lodestar_cluster::NoEvents),
+    ));
+    let (writer, hold) =
+        lodestar_pipeline::stages::byte_queue(lodestar_pipeline::stages::RESULTS_BYTES, 64);
+    let (pool, p) = tokio::sync::mpsc::channel(8);
+    let intake = Arc::new(RemoteIntake::new(RemoteParts {
+        authority,
+        writer,
+        pool,
+        rollups: Arc::new(lodestar_pipeline::Rollups::default()),
+        epoch,
+        prior: Prior::default(),
+        private_sources: 0,
+        leases: Arc::new(lodestar_pipeline::stages::WorkerLeases::default()),
+        refusals: None,
+    }));
+    let reads = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let sink = intake.sink(SinkParts {
+        preparer: Mutex::new(store.preparer()),
+        standing: Arc::new(NoStanding),
+        keys: test_keys(),
+        stored: Arc::new(Reader(Mutex::new(reads))),
+        clocks: Arc::new(Offset(0)),
+        hints_allow_private: false,
+    });
+    (intake, sink, Box::new((hold, p)))
+}
+
+fn junk(batch: u64) -> Payload {
+    Payload {
+        batch,
+        bytes: vec![1, 2, 3],
+    }
+}
+
+/// Each worker has its own share of the intake's queue: past it, its
+/// batches wait in its spool and it gets no new lease, while another
+/// worker's batches are taken and its leases granted. A worker with none
+/// waiting is taken even when the whole queue is full. The feed then
+/// drains the queue. (One thread: the feed runs only at an await.)
+#[tokio::test]
+async fn each_worker_has_its_own_share_of_the_intake() {
+    use lodestar_cluster::GrantAdmission;
+    use lodestar_pipeline::remote::{INTAKE_QUEUE, INTAKE_RESERVE, INTAKE_SHARE};
+    let (intake, sink, _ends) = light_intake();
+    let (a, b) = (WorkerId(1), WorkerId(2));
+    for n in 0..INTAKE_SHARE as u64 {
+        assert!(sink.results(a, junk(n)));
+    }
+    assert!(!sink.results(a, junk(99)));
+    assert_eq!(sink.queued_from(a), INTAKE_SHARE);
+    assert_eq!(sink.admit(a, 10), 0);
+    assert_eq!(sink.admit(b, 10), 10);
+    assert!(sink.results(b, junk(100)));
+    let counts = intake.stats.worker(a);
+    assert_eq!((counts.backpressure, counts.held_back), (1, 10));
+    assert_eq!(intake.stats.worker(b).backpressure, 0);
+    // Fill the whole queue from more workers.
+    let mut w = 3;
+    while sink.queued() < INTAKE_QUEUE {
+        for n in 0..INTAKE_SHARE as u64 {
+            if !sink.results(WorkerId(w), junk(n)) {
+                break;
+            }
+        }
+        w += 1;
+    }
+    let late = WorkerId(50);
+    assert!(sink.results(late, junk(1)), "one with none waiting");
+    assert!(!sink.results(late, junk(2)));
+    assert!(sink.queued() <= INTAKE_QUEUE + INTAKE_RESERVE);
+    until("the feed drains the queue", || sink.queued() == 0).await;
+    assert_eq!(sink.admit(a, 10), 10);
+}
+
+/// A worker that sends more than `INVALID_RATE` invalid batches within
+/// the window has a share of one batch and no new lease; another worker
+/// is unaffected.
+#[tokio::test]
+async fn a_worker_past_the_invalid_rate_has_one_slot() {
+    use lodestar_cluster::GrantAdmission;
+    use lodestar_pipeline::remote::INVALID_RATE;
+    let (intake, sink, _ends) = light_intake();
+    let (a, b) = (WorkerId(1), WorkerId(2));
+    for n in 0..=u64::from(INVALID_RATE) {
+        assert!(sink.results(a, junk(n)));
+        until("the batch is read", || {
+            stat(&intake, |s| &s.invalid_batches) == n + 1
+        })
+        .await;
+    }
+    let counts = intake.stats.worker(a);
+    assert_eq!(
+        (counts.invalid_batches, counts.slowed),
+        (u64::from(INVALID_RATE) + 1, 1)
+    );
+    assert_eq!(stat(&intake, |s| &s.slowed), 1);
+    assert_eq!(sink.admit(a, 10), 0);
+    assert_eq!(sink.admit(b, 10), 10);
+    assert!(sink.results(a, junk(90)));
+    assert!(!sink.results(a, junk(91)));
+    assert!(sink.results(b, junk(92)));
+    assert!(sink.results(b, junk(93)));
 }

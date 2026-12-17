@@ -4,44 +4,57 @@
 //! A remote worker's record is stored on its word: every privacy gate
 //! treats the row as private until this node has checked it
 //! (`flags::REMOTE_UNVERIFIED`, WK-9). About one result in
-//! [`ONE_IN`] is checked here:
+//! [`ONE_IN`] is checked here, and every result whose leased key isn't
+//! the hash it's stored under (a hybrid found by its v2 key):
 //!
 //! - **Sample.** [`Sampler`] picks a result by a keyed hash of its key. The
 //!   key is new at every start, from the system's random source, and never
 //!   leaves the process (no setting, export, log, event or metric holds
-//!   it), so a worker can't tell which of its results are checked.
-//! - **Offer.** The remote intake offers each picked result ([`Offers`]) to
-//!   a small queue; a full queue drops it and counts it. A result the
-//!   worker marked private (BEP 27), or that only private sources reported
-//!   by the coordinator's own record, is never checked: its key must never
-//!   reach a public peer finder (§18.7). It's counted, and the intake also
+//!   it), so a worker can't tell which of its other results are checked.
+//! - **Offer.** The remote intake offers each picked result ([`Offers`]).
+//!   Each worker has its own queue of at most [`PER_WORKER`] picks, and
+//!   all of them together at most [`QUEUE`]; a pick past either is
+//!   dropped and counted, for that worker too. A result the worker marked
+//!   private (BEP 27), or that only private sources reported by the
+//!   coordinator's own record, is never checked: its key must never reach
+//!   a public peer finder (§18.7). It's counted, and the intake also
 //!   counts each worker's private claims in Insights.
-//! - **Check.** [`Reverifier`] waits for the writer to commit the result,
-//!   then checks that the stored row is still unverified, still that
-//!   worker's and not private ([`RemoteRow::Pending`]), and that the
-//!   content-safety floor refuses none of its hashes ([`Floor`]; a refused
-//!   key is never fetched and counts as unverifiable). It fetches the info
-//!   dict with the coordinator's own fetcher ([`Refetch`], peers from its
-//!   own peer finders, the fetch options' size cap and timeouts), and
-//!   derives the same facts the worker's record gave ([`Facts`]).
-//! - **Verdict.** Every fact matches: the bit is cleared on that one row
-//!   ([`Store::clear_remote_unverified`]), the only path that clears it.
-//!   A fact differs: that worker is quarantined ([`Verdicts`]); nothing
-//!   else changes. No dict (no peers, a refused or oversize fetch, a dict
-//!   that doesn't hash to the key, the coordinator's own failure to
-//!   prepare it): unverifiable, counted, the row unchanged, never a
-//!   verdict.
+//! - **Turns.** [`Reverifier`] runs up to [`CHECKS`] checks at once, at
+//!   most one per worker, taking the workers in turn, each pick once its
+//!   [`SETTLE`] time has passed. One worker holds at most one of the
+//!   [`CHECKS`] slots.
+//! - **Check.** It reads the row stored under the result's primary hash
+//!   and checks that it's unverified, that worker's and not private
+//!   ([`RemoteRow::Pending`]), and that the content-safety floor refuses
+//!   none of its hashes ([`Floor`]; a refused key is never fetched
+//!   and counts as unverifiable). It fetches the info dict with the
+//!   coordinator's own fetcher ([`Refetch`], peers from its own peer
+//!   finders, the fetch options' size cap and timeouts) by the key the
+//!   worker was leased, a key a public source reported. The dict must
+//!   hash to every one of the row's stored hashes, and the facts
+//!   the coordinator derives from it ([`Facts`]) must equal the worker's.
+//! - **Verdict.** Every hash and fact matches: the bit is cleared on that
+//!   one row ([`Store::clear_remote_unverified`]), the only path that
+//!   clears it. A hash or fact differs: that worker is quarantined
+//!   ([`Verdicts::failed`]); nothing else changes. No dict (no peers, a
+//!   refused or oversize fetch, a dict that hashes to none of the row's
+//!   hashes, the coordinator's own failure to prepare it): unverifiable,
+//!   counted, the row as it is, never a verdict.
+//! - **Flag.** A worker whose checks are mostly unverifiable, at least
+//!   [`FLAG_AFTER`] of them and [`FLAG_PERCENT`] % or more, is flagged
+//!   once per run ([`Verdicts::flagged`]).
 //! - **Stop.** When the cluster server or the pipeline closes, the intake
 //!   stops the checks ([`Offers::stop`]): a wait or fetch under way ends,
-//!   and the rest of the queue is dropped.
+//!   and the queued picks are dropped.
 //!
 //! The coordinator's lookup of a sampled key is the one public lookup of a
 //! `REMOTE_UNVERIFIED` key: a key a public source reported, which the
 //! worker didn't mark private, is no secret (decisions file).
 
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use lodestar_classify::FileInfo;
@@ -50,19 +63,33 @@ use lodestar_metainfo::InfoHash;
 use lodestar_sources::{BoxFuture, Fetcher, PeerRequest};
 
 use crate::parse::{Parses, Refused, STORED_LIMITS};
-use lodestar_store::workers::RemoteRow;
+use lodestar_store::workers::{RemoteRow, StoredHashes};
 use lodestar_store::{Prepared, Preparer, Store, flags};
 use siphasher::sip::SipHasher13;
 use siphasher::sip128::{Hasher128, SipHasher13 as SipHasher13x128};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
+use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout_at};
 
 /// One result in this many is checked: 0.5% (§19.4).
 pub const ONE_IN: u64 = 200;
 
-/// Picked results waiting for their check, at most. Checks run one at a
-/// time; a busy fleet's picks beyond this are dropped and counted.
-pub const QUEUE: usize = 32;
+/// Picked results waiting for their check, at most, from all workers
+/// together.
+pub const QUEUE: usize = 256;
+
+/// Picked results waiting for their check, at most, from one worker.
+pub const PER_WORKER: usize = 8;
+
+/// Checks under way at once, at most; never two of one worker's.
+pub const CHECKS: usize = 4;
+
+/// A worker is flagged once at least this many of its checks are done
+/// and [`FLAG_PERCENT`] % or more of them were unverifiable.
+pub const FLAG_AFTER: u64 = 16;
+
+/// See [`FLAG_AFTER`].
+pub const FLAG_PERCENT: u64 = 75;
 
 /// How long after its offer a result is checked: the writer commits well
 /// within it, so the row it wrote is there to check.
@@ -197,8 +224,8 @@ pub enum Mismatch {
     Size,
     /// Its file list (paths, sizes, padding).
     Files,
-    /// Its piece length or count, its info dict's size, or a hybrid's v2
-    /// hash.
+    /// Its piece length or count, its info dict's size, or a swarm hash
+    /// the row is stored under.
     Pieces,
     /// Another dict-derived flag.
     Flags,
@@ -225,39 +252,161 @@ impl Mismatch {
 /// A picked result, waiting for its check.
 #[derive(Debug, Clone)]
 pub struct Claim {
+    /// The key the worker was leased.
     pub key: InfoHash,
+    /// The hash its record is stored under (its primary hash).
+    pub primary: InfoHash,
     pub worker: WorkerId,
     pub facts: Facts,
     /// When it was offered.
     pub at: Instant,
 }
 
+/// One worker's re-verification counts ([`ReverifyStats::worker`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WorkerChecks {
+    /// Its picks dropped because its queue, or the whole queue, was full.
+    pub dropped: u64,
+    /// Its checks that ended passed, failed or unverifiable.
+    pub checked: u64,
+    /// Of those, the unverifiable ones.
+    pub unverifiable: u64,
+    /// Whether it was flagged ([`FLAG_AFTER`]).
+    pub flagged: bool,
+}
+
+impl WorkerChecks {
+    /// At least [`FLAG_AFTER`] checks, and [`FLAG_PERCENT`] % or more of
+    /// them unverifiable.
+    fn mostly_unverifiable(&self) -> bool {
+        self.checked >= FLAG_AFTER
+            && self.unverifiable.saturating_mul(100) >= self.checked.saturating_mul(FLAG_PERCENT)
+    }
+}
+
 /// What re-verification did, for tests and diagnostics.
 #[derive(Debug, Default)]
 pub struct ReverifyStats {
-    /// Results the sampler picked.
+    /// Results the sampler picked, and those always checked because their
+    /// key isn't their primary hash (counted in `sampled` too).
     pub sampled: AtomicU64,
+    pub not_primary: AtomicU64,
     /// Picked results never checked because they're private (the worker's
     /// claim, the coordinator's own record of private-only sources, or the
     /// stored row's flags).
     pub skipped_private: AtomicU64,
-    /// Picked results dropped because the queue was full.
+    /// Picked results dropped because a queue was full.
     pub dropped: AtomicU64,
     /// Checked results whose row was gone, verified already or another
     /// worker's by the time of the check.
     pub gone: AtomicU64,
-    /// Checks that got no dict, or one that doesn't hash to the key.
+    /// Checks that got no dict, or one that hashes to none of the row's
+    /// hashes.
     pub unverifiable: AtomicU64,
-    /// Checks where every fact matched, and the bit was cleared.
+    /// Checks where every hash and fact matched, and the bit was cleared.
     pub passed: AtomicU64,
-    /// Checks where a fact differed.
+    /// Checks where a hash or fact differed.
     pub failed: AtomicU64,
     /// Checks that couldn't read or write the store.
     pub store_errors: AtomicU64,
+    /// Workers flagged as mostly unverifiable.
+    pub flagged: AtomicU64,
+    /// Each worker's counts. One entry per worker that had a pick, and
+    /// workers are the coordinator's own enrolled ones.
+    workers: Mutex<HashMap<WorkerId, WorkerChecks>>,
+}
+
+impl ReverifyStats {
+    /// `worker`'s counts.
+    pub fn worker(&self, worker: WorkerId) -> WorkerChecks {
+        lock(&self.workers)
+            .get(&worker)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn with_worker<T>(&self, worker: WorkerId, f: impl FnOnce(&mut WorkerChecks) -> T) -> T {
+        f(lock(&self.workers).entry(worker).or_default())
+    }
 }
 
 fn bump(c: &AtomicU64) {
     c.fetch_add(1, Ordering::Relaxed);
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The picks waiting for their check: a queue per worker, and the order
+/// the workers take their turns in.
+#[derive(Debug)]
+struct Pending {
+    by_worker: HashMap<WorkerId, VecDeque<Claim>>,
+    /// Each worker with a pick waiting, once, next turn first.
+    turns: VecDeque<WorkerId>,
+    total: usize,
+    /// `false` once the [`Offers`] is dropped: what's queued drains.
+    open: bool,
+}
+
+impl Pending {
+    /// Queues `claim`: `false`, with nothing queued, when its worker's
+    /// queue or the whole queue is full.
+    fn push(&mut self, claim: Claim) -> bool {
+        let w = claim.worker;
+        let mine = self.by_worker.get(&w).map_or(0, VecDeque::len);
+        if mine >= PER_WORKER || self.total >= QUEUE {
+            return false;
+        }
+        if mine == 0 {
+            self.turns.push_back(w);
+        }
+        self.by_worker.entry(w).or_default().push_back(claim);
+        self.total += 1;
+        true
+    }
+
+    /// The next pick that's `due`, from the first worker in turn that
+    /// isn't `busy`; that worker's turn then goes to the back.
+    fn take(&mut self, busy: &HashSet<WorkerId>, due: impl Fn(&Claim) -> bool) -> Option<Claim> {
+        let i = self.turns.iter().position(|w| {
+            !busy.contains(w)
+                && self
+                    .by_worker
+                    .get(w)
+                    .and_then(VecDeque::front)
+                    .is_some_and(&due)
+        })?;
+        let w = self.turns.remove(i)?;
+        let queue = self.by_worker.get_mut(&w)?;
+        let claim = queue.pop_front()?;
+        self.total -= 1;
+        if queue.is_empty() {
+            self.by_worker.remove(&w);
+        } else {
+            self.turns.push_back(w);
+        }
+        Some(claim)
+    }
+
+    /// The earliest offer time among the next picks of workers that
+    /// aren't `busy`.
+    fn first_at(&self, busy: &HashSet<WorkerId>) -> Option<Instant> {
+        self.by_worker
+            .iter()
+            .filter(|(w, _)| !busy.contains(w))
+            .filter_map(|(_, q)| q.front().map(|c| c.at))
+            .min()
+    }
+}
+
+/// What [`Offers`] and its [`Queue`] share.
+#[derive(Debug)]
+struct Shared {
+    pending: Mutex<Pending>,
+    /// A pick was queued, or the offers were dropped.
+    wake: Notify,
 }
 
 /// The remote intake's side: picks results and queues them for their
@@ -265,7 +414,7 @@ fn bump(c: &AtomicU64) {
 #[derive(Debug)]
 pub struct Offers {
     sampler: Arc<Sampler>,
-    queue: mpsc::Sender<Claim>,
+    shared: Arc<Shared>,
     stop: watch::Sender<bool>,
     stats: Arc<ReverifyStats>,
 }
@@ -273,43 +422,61 @@ pub struct Offers {
 /// The checking side of [`Offers::channel`], for [`Reverifier::run`].
 #[derive(Debug)]
 pub struct Queue {
-    rx: mpsc::Receiver<Claim>,
+    shared: Arc<Shared>,
     stop: watch::Receiver<bool>,
 }
 
 impl Queue {
-    /// The next queued claim, without waiting.
+    /// The next queued pick, workers in turn, without waiting for it to
+    /// be due.
     pub fn try_recv(&mut self) -> Result<Claim, mpsc::error::TryRecvError> {
-        self.rx.try_recv()
+        let mut p = lock(&self.shared.pending);
+        match p.take(&HashSet::new(), |_| true) {
+            Some(c) => Ok(c),
+            None if p.open => Err(mpsc::error::TryRecvError::Empty),
+            None => Err(mpsc::error::TryRecvError::Disconnected),
+        }
     }
 }
 
 impl Offers {
     /// Offers and the queue's checking end, for [`Reverifier::run`].
     pub fn channel(sampler: Arc<Sampler>, stats: Arc<ReverifyStats>) -> (Offers, Queue) {
-        let (queue, rx) = mpsc::channel(QUEUE);
+        let shared = Arc::new(Shared {
+            pending: Mutex::new(Pending {
+                by_worker: HashMap::new(),
+                turns: VecDeque::new(),
+                total: 0,
+                open: true,
+            }),
+            wake: Notify::new(),
+        });
         let (stop, stopped) = watch::channel(false);
         (
             Offers {
                 sampler,
-                queue,
+                shared: shared.clone(),
                 stop,
                 stats,
             },
-            Queue { rx, stop: stopped },
+            Queue {
+                shared,
+                stop: stopped,
+            },
         )
     }
 
-    /// Stops the checks now: the one waiting or fetching ends, and the
-    /// rest of the queue is dropped (the server or the pipeline closed).
-    /// Dropping every `Offers` without this lets the queue drain.
+    /// Stops the checks at once: those waiting or fetching end, and the rest
+    /// of the queue is dropped (the server or the pipeline closed).
+    /// Dropping the `Offers` without this lets the queue drain.
     pub fn stop(&self) {
         self.stop.send_replace(true);
     }
 
     /// Offers one result handed to the writer: `worker`'s record of `key`,
     /// prepared as `torrent` with `files`. `private_source`: only private
-    /// sources reported the key, by the coordinator's own record.
+    /// sources reported the key, by the coordinator's own record. A
+    /// result whose key isn't `torrent`'s primary hash is always picked.
     pub fn offer(
         &self,
         key: InfoHash,
@@ -318,23 +485,38 @@ impl Offers {
         files: &[FileInfo],
         private_source: bool,
     ) {
-        if !self.sampler.picks(&key) {
+        let not_primary = key != torrent.info_hash;
+        if !not_primary && !self.sampler.picks(&key) {
             return;
         }
         bump(&self.stats.sampled);
+        if not_primary {
+            bump(&self.stats.not_primary);
+        }
         if private_source || torrent.flags & (flags::PRIVATE | flags::PRIVATE_SOURCE) != 0 {
             bump(&self.stats.skipped_private);
             return;
         }
         let claim = Claim {
             key,
+            primary: torrent.info_hash,
             worker,
             facts: Facts::of(torrent, files, &self.sampler),
             at: Instant::now(),
         };
-        if self.queue.try_send(claim).is_err() {
+        if lock(&self.shared.pending).push(claim) {
+            self.shared.wake.notify_one();
+        } else {
             bump(&self.stats.dropped);
+            self.stats.with_worker(worker, |c| c.dropped += 1);
         }
+    }
+}
+
+impl Drop for Offers {
+    fn drop(&mut self) {
+        lock(&self.shared.pending).open = false;
+        self.shared.wake.notify_one();
     }
 }
 
@@ -410,14 +592,21 @@ impl Refetch for PoolRefetch {
 /// never fetched, and counts as unverifiable.
 pub type Floor = Arc<dyn Fn(&[[u8; 20]]) -> bool + Send + Sync>;
 
-/// Where a failed check's verdict goes: that worker, and only it, is
-/// quarantined.
+/// Where re-verification's verdicts go.
 pub trait Verdicts: Send + Sync + 'static {
+    /// A check failed: that worker, and only it, is quarantined.
     fn failed(&self, worker: WorkerId, mismatch: Mismatch) -> BoxFuture<'static, ()>;
+
+    /// `worker`'s checks are mostly unverifiable ([`FLAG_AFTER`]): `checked`
+    /// of them done, `unverifiable` of those. Called once per worker per
+    /// run. Nothing by default.
+    fn flagged(&self, worker: WorkerId, checked: u64, unverifiable: u64) {
+        let _ = (worker, checked, unverifiable);
+    }
 }
 
-/// Checks the offered results, one at a time, until every [`Offers`] is
-/// dropped (the queue drains) or one is stopped ([`Offers::stop`]).
+/// Checks the offered results, up to [`CHECKS`] at once, until the
+/// [`Offers`] is dropped (the queue drains) or stopped ([`Offers::stop`]).
 pub struct Reverifier {
     /// The node's parse pool; a refetched dict is parsed within it under
     /// [`STORED_LIMITS`](crate::parse::STORED_LIMITS).
@@ -447,36 +636,99 @@ enum Found {
     Differs(Mismatch),
 }
 
+/// How a check ended, for its worker's counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /// Passed or failed.
+    Judged,
+    Unverifiable,
+    /// Not checked: gone, private, a store error, or stopped.
+    Other,
+}
+
 impl Reverifier {
     pub async fn run(self, queue: Queue) {
-        let Queue { mut rx, stop } = queue;
-        let mut checks = Checks {
+        let Queue { shared, mut stop } = queue;
+        let settle = self.settle;
+        let checks = Arc::new(Checks {
             parses: self.parses,
-            store: Some(self.store),
+            store: Arc::new(Mutex::new(self.store)),
             sampler: self.sampler,
             refetch: self.refetch,
             verdicts: self.verdicts,
             floor: self.floor,
             stats: self.stats,
-            stop,
-        };
+            stop: stop.clone(),
+        });
+        let mut running: JoinSet<Outcome> = JoinSet::new();
+        let mut workers: HashMap<tokio::task::Id, WorkerId> = HashMap::new();
+        let mut busy: HashSet<WorkerId> = HashSet::new();
         loop {
-            let mut stop = checks.stop.clone();
-            let claim = tokio::select! {
-                biased;
-                () = stopped(&mut stop) => return,
-                claim = rx.recv() => match claim {
-                    Some(claim) => claim,
-                    None => return,
-                },
+            let now = Instant::now();
+            let (next, done) = {
+                let mut p = lock(&shared.pending);
+                while running.len() < CHECKS {
+                    let Some(claim) = p.take(&busy, |c| c.at + settle <= now) else {
+                        break;
+                    };
+                    busy.insert(claim.worker);
+                    let w = claim.worker;
+                    let c = checks.clone();
+                    let id = running.spawn(async move { c.check(claim).await }).id();
+                    workers.insert(id, w);
+                }
+                (
+                    next_wake(&p, &busy, running.len(), settle),
+                    !p.open && p.total == 0,
+                )
             };
+            if done && running.is_empty() {
+                return;
+            }
             tokio::select! {
                 biased;
-                () = stopped(&mut stop) => return,
-                () = tokio::time::sleep_until(claim.at + self.settle) => {}
+                () = stopped(&mut stop) => {
+                    // Each check ends its own network part at the stop; the
+                    // store's and a verdict's finish.
+                    while running.join_next().await.is_some() {}
+                    return;
+                }
+                Some(ended) = running.join_next_with_id() => {
+                    let (id, outcome) = match ended {
+                        Ok((id, outcome)) => (id, outcome),
+                        Err(e) => (e.id(), Outcome::Other),
+                    };
+                    if let Some(w) = workers.remove(&id) {
+                        busy.remove(&w);
+                        checks.counted(w, outcome);
+                    }
+                }
+                () = shared.wake.notified() => {}
+                () = sleep_until_some(next) => {}
             }
-            checks.check(claim).await;
         }
+    }
+}
+
+/// When the run loop next looks for a due pick by the clock: the first
+/// pick of a worker without a check under way comes due, while a slot is
+/// free. With every slot taken, a check's end wakes the loop.
+fn next_wake(
+    p: &Pending,
+    busy: &HashSet<WorkerId>,
+    running: usize,
+    settle: Duration,
+) -> Option<Instant> {
+    (running < CHECKS)
+        .then(|| p.first_at(busy).map(|at| at + settle))
+        .flatten()
+}
+
+/// Resolves at `at`; never when there's none.
+async fn sleep_until_some(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -489,11 +741,11 @@ async fn stopped(stop: &mut watch::Receiver<bool>) {
     }
 }
 
-/// [`Reverifier`]'s state while it runs: the store is on a blocking thread
-/// during each of its calls.
+/// [`Reverifier`]'s state while it runs, shared by its checks: the store
+/// is used on a blocking thread, one call at a time.
 struct Checks {
     parses: Parses,
-    store: Option<Store>,
+    store: Arc<Mutex<Store>>,
     sampler: Arc<Sampler>,
     refetch: Arc<dyn Refetch>,
     verdicts: Arc<dyn Verdicts>,
@@ -505,60 +757,103 @@ struct Checks {
 impl Checks {
     /// `f` on the store, on a blocking thread.
     async fn with_store<T: Send + 'static>(
-        &mut self,
+        &self,
         f: impl FnOnce(&mut Store) -> T + Send + 'static,
     ) -> T {
-        let mut store = self
-            .store
-            .take()
-            .expect("the store is back after each call");
-        let (store, out) = tokio::task::spawn_blocking(move || {
-            let out = f(&mut store);
-            (store, out)
-        })
-        .await
-        .expect("re-verification store task");
-        self.store = Some(store);
-        out
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || f(&mut lock(&store)))
+            .await
+            .expect("re-verification store task")
     }
 
-    async fn check(&mut self, claim: Claim) {
-        let (key, worker) = (claim.key.0, claim.worker.0);
-        // The row, and every hash it's stored under (a hybrid's pair, a
-        // hold on its partner) for the floor.
+    /// Adds a check's `outcome` to `worker`'s counts, and flags the worker
+    /// the first time they're mostly unverifiable.
+    fn counted(&self, worker: WorkerId, outcome: Outcome) {
+        if outcome == Outcome::Other {
+            return;
+        }
+        let flag = self.stats.with_worker(worker, |c| {
+            c.checked += 1;
+            if outcome == Outcome::Unverifiable {
+                c.unverifiable += 1;
+            }
+            let flag = !c.flagged && c.mostly_unverifiable();
+            c.flagged |= flag;
+            flag.then_some((c.checked, c.unverifiable))
+        });
+        if let Some((checked, unverifiable)) = flag {
+            bump(&self.stats.flagged);
+            self.verdicts.flagged(worker, checked, unverifiable);
+        }
+    }
+
+    fn unverifiable(&self) -> Outcome {
+        bump(&self.stats.unverifiable);
+        Outcome::Unverifiable
+    }
+
+    async fn check(&self, claim: Claim) -> Outcome {
+        let (key, primary, worker) = (claim.key.0, claim.primary.0, claim.worker.0);
+        // The row stored under the primary hash, the hashes it's stored
+        // under, and every hash it goes by (a hybrid's pair, a hold on its
+        // partner) for the floor.
         let row = self
             .with_store(move |s| -> Result<_, lodestar_store::Error> {
-                let row = s.remote_unverified(&key, worker)?;
+                let row = s.remote_unverified(&primary, worker)?;
                 let RemoteRow::Pending(id) = row else {
-                    return Ok((row, Vec::new(), false));
+                    return Ok((row, None, false));
                 };
-                let mut hashes = vec![key];
+                let Some(stored) = s.stored_hashes(id)? else {
+                    return Ok((RemoteRow::NotStored, None, false));
+                };
+                let mut hashes = stored.swarm();
                 let pairs = s.torrent_swarm_hashes(id)?.unwrap_or_default();
-                hashes.extend(pairs.into_iter().filter(|h| *h != key));
+                for h in pairs.into_iter().chain([key]) {
+                    if !hashes.contains(&h) {
+                        hashes.push(h);
+                    }
+                }
                 let held = s.held_with_partners(&hashes)?;
-                Ok((RemoteRow::Pending(id), hashes, held))
+                Ok((RemoteRow::Pending(id), Some((stored, hashes)), held))
             })
             .await;
-        match row {
-            Ok((RemoteRow::Pending(_), hashes, held)) => {
+        let stored = match row {
+            Ok((RemoteRow::Pending(_), Some((stored, hashes)), held)) => {
                 if held || (self.floor)(&hashes) {
-                    return bump(&self.stats.unverifiable);
+                    return self.unverifiable();
                 }
+                stored
             }
-            Ok((RemoteRow::Private, ..)) => return bump(&self.stats.skipped_private),
-            Ok(_) => return bump(&self.stats.gone),
-            Err(_) => return bump(&self.stats.store_errors),
-        }
+            Ok((RemoteRow::Private, ..)) => {
+                bump(&self.stats.skipped_private);
+                return Outcome::Other;
+            }
+            Ok(_) => {
+                bump(&self.stats.gone);
+                return Outcome::Other;
+            }
+            Err(_) => {
+                bump(&self.stats.store_errors);
+                return Outcome::Other;
+            }
+        };
         // The network part ends at a stop; the store's and a verdict's
         // never start half-way.
         let mut stop = self.stop.clone();
-        let raw = tokio::select! {
-            biased;
-            () = stopped(&mut stop) => return,
-            raw = self.refetch.refetch(claim.key) => raw,
-        };
-        let Some(raw) = raw else {
-            return bump(&self.stats.unverifiable);
+        let mut fetched = None;
+        for by in lookups(&claim, &stored) {
+            let raw = tokio::select! {
+                biased;
+                () = stopped(&mut stop) => return Outcome::Other,
+                raw = self.refetch.refetch(by) => raw,
+            };
+            if let Some(raw) = raw {
+                fetched = Some((by, raw));
+                break;
+            }
+        }
+        let Some((by, raw)) = fetched else {
+            return self.unverifiable();
         };
         let sampler = self.sampler.clone();
         let parses = self.parses.clone();
@@ -566,43 +861,74 @@ impl Checks {
         let found = self
             .with_store(move |s| {
                 let mut preparer = s.preparer();
-                judge(&mut preparer, &parses, &sampler, &claim.key, &raw, &theirs)
+                judge(
+                    &mut preparer,
+                    &parses,
+                    &sampler,
+                    &by,
+                    &stored,
+                    &raw,
+                    &theirs,
+                )
             })
             .await;
         match found {
-            Found::Skip => bump(&self.stats.unverifiable),
+            Found::Skip => self.unverifiable(),
             Found::Differs(m) => {
                 bump(&self.stats.failed);
                 self.verdicts.failed(claim.worker, m).await;
+                Outcome::Judged
             }
             Found::Matched => {
                 match self
-                    .with_store(move |s| s.clear_remote_unverified(&key, worker))
+                    .with_store(move |s| s.clear_remote_unverified(&primary, worker))
                     .await
                 {
-                    Ok(RemoteRow::Pending(_)) => bump(&self.stats.passed),
-                    Ok(RemoteRow::Private) => bump(&self.stats.skipped_private),
-                    Ok(_) => bump(&self.stats.gone),
-                    Err(_) => bump(&self.stats.store_errors),
+                    Ok(RemoteRow::Pending(_)) => {
+                        bump(&self.stats.passed);
+                        Outcome::Judged
+                    }
+                    Ok(RemoteRow::Private) => {
+                        bump(&self.stats.skipped_private);
+                        Outcome::Other
+                    }
+                    Ok(_) => {
+                        bump(&self.stats.gone);
+                        Outcome::Other
+                    }
+                    Err(_) => {
+                        bump(&self.stats.store_errors);
+                        Outcome::Other
+                    }
                 }
             }
         }
     }
 }
 
-/// Compares the coordinator's own facts of `raw` with the worker's.
+/// The hashes a check looks up on the coordinator's own peer finders, in
+/// turn: the key the worker was leased, which a public source reported
+/// (§18.7). The dict that comes back must hash to every one of the row's
+/// stored hashes ([`judge`]).
+fn lookups(claim: &Claim, _stored: &StoredHashes) -> Vec<InfoHash> {
+    vec![claim.key]
+}
+
+/// Compares the coordinator's own reading of `raw`, fetched by `by`, with
+/// the row's `stored` hashes and the worker's facts.
 fn judge(
     preparer: &mut Preparer,
     parses: &Parses,
     sampler: &Sampler,
-    key: &InfoHash,
+    by: &InfoHash,
+    stored: &StoredHashes,
     raw: &[u8],
     theirs: &Facts,
 ) -> Found {
-    // Only bytes that hash to the key say anything about the worker's
-    // record. The fetcher checks it too; this doesn't rely on any
+    // Only bytes that hash to the hash they were fetched by say anything
+    // about the row. The fetcher checks it too; this doesn't rely on any
     // [`Refetch`] having done so.
-    if !hashes_to(raw, key) {
+    if !hashes_to(raw, by) {
         return Found::Skip;
     }
     // A stored dict's limits: whatever the worker could store, this reads.
@@ -615,10 +941,10 @@ fn judge(
         // unverifiable, never a fail.
         Err(Refused::Oversize | Refused::Busy) => return Found::Skip,
     };
-    if info.primary_hash() != *key {
-        // A hybrid found by its v2 key: stored under its v1 hash, which
-        // the row lookup already counted as gone.
-        return Found::Skip;
+    // The dict hashes to one of the row's hashes: it must hash to every
+    // one of them.
+    if info.primary_hash().0 != stored.primary || info.v2.map(|h| h.0) != stored.v2 {
+        return Found::Differs(Mismatch::Pieces);
     }
     // A failure here is the coordinator's own (compressing the file list,
     // its limits), not the worker's: unverifiable, never a fail.
@@ -637,7 +963,7 @@ fn judge(
 }
 
 /// Whether `raw` hashes to `key`: its SHA-1 (a v1 or hybrid key) or its
-/// truncated SHA-256 (a pure v2 key).
+/// truncated SHA-256 (a v2 key).
 fn hashes_to(raw: &[u8], key: &InfoHash) -> bool {
     use sha1::Digest as _;
     let v1: [u8; 20] = sha1::Sha1::digest(raw).into();
@@ -648,6 +974,28 @@ fn hashes_to(raw: &[u8], key: &InfoHash) -> bool {
 mod tests {
     use super::*;
     use crate::parse::tests::dict;
+
+    /// The run loop sleeps until a pick comes due only while a slot is
+    /// free; with every slot taken, it waits for a check to end.
+    #[test]
+    fn the_loop_waits_by_the_clock_only_with_a_free_slot() {
+        let store = Store::open_in_memory(lodestar_store::StoreConfig::default()).unwrap();
+        let info = lodestar_metainfo::Info::parse(&dict(1, 1, 1, 4, 20)).unwrap();
+        let p = store.preparer().prepare(&info, None).unwrap();
+        let sampler = Sampler::new([7; 16], 1);
+        let (offers, queue) =
+            Offers::channel(Arc::new(sampler), Arc::new(ReverifyStats::default()));
+        for w in 0..=CHECKS as u32 {
+            offers.offer(p.info_hash, WorkerId(w), &p, &[], false);
+        }
+        let pending = lock(&queue.shared.pending);
+        let busy: HashSet<WorkerId> = (0..CHECKS as u32).map(WorkerId).collect();
+        let settle = Duration::from_secs(5);
+        assert!(next_wake(&pending, &busy, CHECKS - 1, settle).is_some());
+        assert_eq!(next_wake(&pending, &busy, CHECKS, settle), None);
+        let all: HashSet<WorkerId> = (0..=CHECKS as u32).map(WorkerId).collect();
+        assert_eq!(next_wake(&pending, &all, 0, settle), None);
+    }
 
     /// A refetched dict the coordinator can't read within its own limits
     /// or room is unverifiable, never the worker's fault; one that isn't
@@ -665,7 +1013,11 @@ mod tests {
             let info = lodestar_metainfo::Info::parse(&dict(1, 1, 1, 4, 20)).unwrap();
             let own = preparer.prepare(&info, None).unwrap();
             let theirs = Facts::of(&own, &[], &sampler);
-            judge(preparer, parses, &sampler, &key, raw, &theirs)
+            let stored = StoredHashes {
+                primary: key.0,
+                v2: None,
+            };
+            judge(preparer, parses, &sampler, &key, &stored, raw, &theirs)
         };
         let many = dict(20_000, 4, 1, 8, 20);
         let small = Parses::within(16 << 20, 4 << 20);
