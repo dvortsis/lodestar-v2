@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-17T05:27:22Z",
+    "updated": "2026-12-17T05:53:52Z",
     "items": [
       {
         "slot": 1,
@@ -11948,7 +11948,7 @@
         "slice": "X-sec-S8-33-38",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0",
+        "doing": "coding",
         "since": "2026-12-17T05:27:22Z",
         "session": "session_01MMjhnCUJbLKcS9HJo8dDkc"
       },
@@ -11957,7 +11957,7 @@
         "slice": "X-sec-cr-release",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0",
+        "doing": "PR open; CI and review",
         "since": "2026-12-17T05:27:22Z",
         "session": "session_01MMjhnBduWwErrDaLmWugG8"
       },
