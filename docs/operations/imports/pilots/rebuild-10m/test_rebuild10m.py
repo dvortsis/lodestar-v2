@@ -11,11 +11,13 @@ import hmac
 import io
 import json
 import os
+import signal
 import subprocess
 import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 import urllib.parse
 
 import rebuild10m as rb
@@ -174,6 +176,63 @@ class ReaderRotation(unittest.TestCase):
         self.assertEqual(json.loads(out.getvalue())["reader"], {"rotated": True, "restored": True})
 
 
+class Signals(unittest.TestCase):
+    def test_sigterm_and_sighup_reach_the_restore(self):
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            pilot.SECRETS.clear()
+            sql = tempfile.NamedTemporaryFile("w", suffix=".sql", delete=False)
+            sql.write("\\echo 'bitmagnet_reader is ready'\n")
+            sql.close()
+            pg = FakePg()
+            r = rb.Reader(admin(), run=pg, role_sql=sql.name)
+
+            def main(argv=None):
+                pg.password = r.rotate()
+                rb.READER[0] = r
+                os.kill(os.getpid(), sig)  # as `systemctl stop` or a closed console would
+                raise AssertionError("the signal didn't stop the run")
+            saved, before = rb.main, signal.getsignal(sig)
+            rb.main = main
+            out = io.StringIO()
+            try:
+                with self.assertRaises(Stop):
+                    rb.run([], out=out)
+            finally:
+                rb.main, rb.READER[0] = saved, None
+                pilot.PARTIAL.clear()
+            self.assertEqual(pg.password, FakePg.STANDING)
+            rep = json.loads(out.getvalue())
+            self.assertEqual(rep["reader"], {"rotated": True, "restored": True})
+            self.assertEqual(rep["stopped"], "STOP: signal %d" % sig)
+            self.assertIs(signal.getsignal(sig), before)  # put back after the run
+
+
+class RuleChange(unittest.TestCase):
+    def test_a_refused_rule_is_recorded_and_the_run_goes_on(self):
+        class Ls:
+            def req(self, path, body):
+                raise urllib.error.HTTPError(path, 409, "conflict", {}, None)
+        self.assertEqual(rb.add_rule(Ls(), "word", {"done": 5, "replayed": 1}), {"dropped": 409})
+
+    def test_an_added_rule_records_where(self):
+        class Ls:
+            def req(self, path, body):
+                self.body = body
+                return io.BytesIO(b'{"applied": true}')
+        ls = Ls()
+        self.assertEqual(rb.add_rule(ls, "word", {"done": 5, "replayed": 1}),
+                         {"added_at_done": 5, "replayed_before": 1})
+        self.assertEqual(ls.body, {"change": {"op": "add_rule", "query": "word", "action": "flag"}})
+
+
+class RssPeak(unittest.TestCase):
+    def test_the_peak_over_sessions(self):
+        a = {"peak": {"total": 10, "total_anon": 7}, "at_total_peak": {"total": 10, "total_anon": 2}}
+        b = {"peak": {"total": 8, "total_anon": 9}, "at_total_peak": {"total": 8, "total_anon": 9}}
+        self.assertEqual(rb.rss_peak([a, b]), {"peak": {"total": 10, "total_anon": 9},
+                                               "at_total_peak": {"total": 10, "total_anon": 2}})
+
+
 class AdminCommands(unittest.TestCase):
     def test_docker_runs_psql_in_the_container_as_postgres_on_stdin(self):
         a = rb.Admin("docker:bitmagnet-restore", "/root/x/docker.sock")
@@ -236,6 +295,7 @@ class Reads(unittest.TestCase):
         self.src = os.path.join(self.d, "src")
         os.makedirs(os.path.join(self.src, "index", "v5-t1", "files"))
         os.makedirs(os.path.join(self.src, "index", "v8-t2.building"))
+        os.makedirs(os.path.join(self.src, "index", "some name"))
         for p, n in (("lodestar.db", 100), ("lodestar.db-wal", 10), ("lodestar.pre-v13.db", 40),
                      ("index/v5-t1/a", 7), ("index/v5-t1/files/b", 5),
                      ("index/v8-t2.building/c", 3), ("index/.lock", 0)):
@@ -266,6 +326,7 @@ class Reads(unittest.TestCase):
         self.assertEqual((p["db"], p["wal"], p["total"]), (100, 10, 165))
         self.assertEqual((p["snapshots"], p["snapshot_files"]), (40, 1))
         self.assertEqual(p["index"], {"v5-t1": 12, "v8-t2.building": 3})
+        self.assertEqual(p["index_other"], 1)  # counted, never named
         self.assertEqual(p["index_total"], 15)
 
 
@@ -389,7 +450,6 @@ class LoadFigures(unittest.TestCase):
         self.assertGreaterEqual(ld.cycles, 1)
         s = ld.summary()
         self.assertTrue(s["clients_1"]["all"]["n"] > 0 and s["clients_4"]["all"]["n"] > 0)
-        self.assertEqual(ld.unavailable, {"file_size"})
         self.assertGreater(len(ld.probe_ok), 0)
         self.assertEqual(ld.threads, [])
         self.assertTrue(ld.done.is_set())  # every worker checks it before each query
@@ -397,20 +457,28 @@ class LoadFigures(unittest.TestCase):
 
 class Compare(unittest.TestCase):
     def test_totals_approximations_and_first_pages(self):
-        a = [(10, False, ["a"]), (5, True, ["b"]), (0, False, []), (7, False, ["c", "d"])]
-        b = [(10, False, ["a"]), (6, False, ["b"]), (0, False, []), (7, False, ["d", "c"])]
+        a = [(10, False, ["a"], False), (5, True, ["b"], False), (0, False, [], False),
+             (7, False, ["c", "d"], False), (9, False, ["e"], True)]
+        b = [(10, False, ["a"], False), (6, False, ["b"], False), (0, False, [], False),
+             (7, False, ["d", "c"], False), (9, False, ["e"], False)]
         self.assertEqual(rb.compare_summary(a, b),
                          {"queries": 4, "same_total": 3, "approx_either": 1, "exact_both": 3,
                           "same_total_exact_both": 3, "same_first_page": 3,
-                          "same_first_page_set": 4, "with_hits": 3})
+                          "same_first_page_set": 4, "with_hits": 3, "stopped_either": 1})
+
+    def test_every_query_stopped(self):
+        x = [(1, False, [], True)]
+        self.assertEqual(rb.compare_summary(x, x)["queries"], 0)
 
 
 class CompareDeadline(unittest.TestCase):
     def test_the_comparison_stops_past_its_deadline(self):
         class Ls:
             def search(self, q, limit=50):
-                return 0.0, {"total": 1, "total_approx": False, "hits": [{"info_hash": "x"}]}
-        self.assertEqual(rb.compare(Ls(), [("c", "q")], pilot.now() + 60), [(1, False, ["x"])])
+                return 0.0, {"total": 1, "total_approx": False, "hits": [{"info_hash": "x"}],
+                             "stopped": True}
+        self.assertEqual(rb.compare(Ls(), [("c", "q")], pilot.now() + 60),
+                         [(1, False, ["x"], True)])
         with self.assertRaises(Stop):
             rb.compare(Ls(), [("c", "q")], pilot.now() - 1)
 

@@ -297,11 +297,16 @@ def op_parts(data):
     size = lambda p: os.lstat(p).st_size if os.path.exists(p) else 0  # noqa: E731
     out = {"db": size(db), "wal": size(db + "-wal"), "total": du(data), "index": {}}
     idx = os.path.join(data, "index")
+    out["index_other"] = 0  # anything else there, counted, never named
     if os.path.isdir(idx):
         for n in sorted(os.listdir(idx)):
             p = os.path.join(idx, n)
-            if os.path.isdir(p) and not os.path.islink(p):
+            if not os.path.isdir(p) or os.path.islink(p):
+                continue
+            if re.fullmatch(r"v\d+-t\d+(\.building)?", n):
                 out["index"][n] = du(p)
+            else:
+                out["index_other"] += 1
     out["index_total"] = du(idx) if os.path.isdir(idx) else 0
     # The store's pre-migration snapshots: `lodestar.pre-v<n>.db` beside it.
     snaps = [os.path.join(data, n) for n in os.listdir(data)
@@ -377,6 +382,14 @@ class Pilot(pilot10m.Pilot10):
     def status(self):
         return self.get("/api/status")
 
+    LOG_LOCK = threading.Lock()
+
+    def logfile(self, name):
+        """As pilot.Pilot.logfile, with its counter under a lock: the disk
+        sampler's reads run beside the main thread's commands."""
+        with self.LOG_LOCK:
+            return super().logfile(name)
+
 
 def old_import(ls, url, limit):
     """v0.5.1's `import-bitmagnet URL --limit N`, one leg. Returns its counts
@@ -387,7 +400,7 @@ def old_import(ls, url, limit):
                    limit=pilot.LIMITS["write_old"])
     if r.returncode != 0:
         raise Stop("STOP: v0.5.1's import exited %d (label %s; log %02d)"
-                   % (r.returncode, pilot.refusal_label(r.stderr), ls.n))
+                   % (r.returncode, pilot.refusal_label(r.stderr), ls.n)) from None
     return parse_old_summary(r.stdout + "\n" + r.stderr), dt
 
 
@@ -505,7 +518,6 @@ class Load:
         self.lat = {1: {}, 4: {}}
         self.errors = {1: {}, 4: {}}
         self.probe_ok, self.probe_fail = [], []
-        self.unavailable = set()
         self.cpu = {1: [], 4: []}
         self.it = itertools.cycle(qs)
         self.done = threading.Event()
@@ -518,7 +530,7 @@ class Load:
             cls, q = next(self.it)
         t = now()
         try:
-            dt, body = self.ls.search(q)
+            dt, _ = self.ls.search(q)
         except urllib.error.HTTPError as e:
             self._err(n, "http_%d" % e.code)
             return
@@ -527,7 +539,6 @@ class Load:
             return
         with self.lock:
             self.lat[n].setdefault(cls, []).append((t, dt))
-            self.unavailable.update(body.get("unavailable") or [])
 
     def _err(self, n, what):
         with self.lock:
@@ -682,6 +693,19 @@ class Disk:
 
 # ---------------------------------------------------------------- helpers
 
+def rss_peak(snaps):
+    """The peak over several samplers' snapshots (one per server session):
+    each figure's own highest, and the whole split where the total was
+    highest."""
+    peak, at = {}, {}
+    for sn in snaps:
+        for k, v in sn.get("peak", {}).items():
+            peak[k] = max(peak.get(k, 0), v)
+        if sn.get("at_total_peak", {}).get("total", -1) > at.get("total", -1):
+            at = dict(sn["at_total_peak"])
+    return {"peak": peak, "at_total_peak": at}
+
+
 def wait_for(cond, limit, what, every=0.25):
     """Polls `cond()` until true; a stop past `limit` seconds."""
     lim = pilot.capped(limit)
@@ -720,6 +744,16 @@ def apply_change(ls, change, password=None):
     return json.load(ls.req("/api/v1/filters/apply", body))
 
 
+def add_rule(ls, word, before):
+    """The mid-rebuild rule change: a `flag` rule on `word`. A refusal is
+    recorded (`dropped`, with the HTTP code) and the run carries on."""
+    try:
+        apply_change(ls, {"op": "add_rule", "query": word, "action": "flag"})
+    except urllib.error.HTTPError as e:
+        return {"dropped": e.code}
+    return {"added_at_done": before["done"], "replayed_before": before["replayed"]}
+
+
 def compare(ls, qs, deadline):
     """Each query's total (and whether it's approximate) and first page.
     Stops once `deadline` (monotonic) has passed."""
@@ -729,11 +763,23 @@ def compare(ls, qs, deadline):
             raise Stop("STOP: the comparison passed its limit")
         _, body = ls.search(q, limit=10)
         out.append((body.get("total"), body.get("total_approx"),
-                    [h.get("info_hash") or h.get("hash") for h in body.get("hits", [])]))
+                    [h.get("info_hash") or h.get("hash") for h in body.get("hits", [])],
+                    bool(body.get("stopped"))))
     return out
 
 
 def compare_summary(a, b):
+    """The two indexes' answers to the same queries. A query either index
+    stopped early (its cost guard) is left out and counted on its own."""
+    pairs = list(zip(a, b))
+    stopped = sum(1 for x, y in pairs if x[3] or y[3])
+    a, b = zip(*[(x, y) for x, y in pairs if not (x[3] or y[3])]) if stopped < len(pairs) else ((), ())
+    out = _summary(a, b)
+    out["stopped_either"] = stopped
+    return out
+
+
+def _summary(a, b):
     same_total = sum(1 for x, y in zip(a, b) if x[0] == y[0])
     approx = sum(1 for x, y in zip(a, b) if x[1] or y[1])
     same_exact = sum(1 for x, y in zip(a, b) if x[0] == y[0] and not (x[1] or y[1]))
@@ -961,11 +1007,10 @@ def main(argv=None):
     # the filter-rule change: a flag rule on a word in about 1 % of names
     R["rule"] = {"names_with_token": rule_tok[1], "action": "flag"}
     if reach(a.rule_at, "the rule's point"):
-        before = mon.progress()
-        apply_change(ln, {"op": "add_rule", "query": rule_tok[0], "action": "flag"})
-        R["rule"] |= {"added_at_done": before["done"], "replayed_before": before["replayed"]}
+        R["rule"] |= add_rule(ln, rule_tok[0], mon.progress())
     else:
         R["rule"]["missed"] = True
+    rule_on = "added_at_done" in R["rule"]
 
     # leg A: SIGINT, the catch-up import while stopped, restart
     for leg, share, sig in (("sigint", a.sigint_at, signal.SIGINT),
@@ -1033,10 +1078,18 @@ def main(argv=None):
                     "to_finishing_s": round(built_s - t_launch, 3), "total": total,
                     "polls": mon.polls, "banner_polls": mon.banner, "failed_polls": mon.failed,
                     "poll_errors": mon.poll_errors,
-                    "unavailable": sorted(mon.unavailable | load.unavailable)}
+                    "unavailable": sorted(mon.unavailable)}
     R["rebuild"]["per_s_active"] = round(total / R["rebuild"]["active_s"], 1) \
         if R["rebuild"]["active_s"] > 0 else None
     R["legs"] = legs
+    if rule_on and legs and "replayed_before" in legs[0]:
+        # `replayed` restarts at 0 with each start, so the rule's window is
+        # the first session's: from the rule to the SIGINT. It counts every
+        # entry replayed in that window, the rule's among them.
+        R["rule"]["replayed_rule_to_sigint"] = legs[0]["replayed_before"] - \
+            R["rule"]["replayed_before"]
+    if last:
+        R["rule"]["replayed_at_swap_since_last_start"] = last.get("replayed")
     R["serving"] = load.summary((t_launch, t_gone))
     R["serving"]["cpu"] = {"clients_%d" % n: load.cpu[n] for n in (1, 4)}
     R["serving"]["cycles"] = load.cycles
@@ -1055,7 +1108,7 @@ def main(argv=None):
     R["catchup"]["sample"] = len(sample)
     R["catchup"]["sample_found_by_search"] = sum(
         1 for h in sample if ln.search("hash:" + (h.hex() if isinstance(h, bytes) else h))[1]["hits"])
-    pilot.drain(ln, pilot.LIMITS["drain"], sampler)
+    check_disk()  # the floor holds after the swap too
     mon.stop()
     disk.stop()
     disk.parts()
@@ -1064,7 +1117,9 @@ def main(argv=None):
     R["disk_logged_high_water"] = swapped_high_water(ln.log)
 
     # idle: nothing runs but the server, to 10 min after the swap
-    R["rss_rebuild"] = sampler.stop()
+    last_rss = sampler.stop()
+    R["rss_rebuild"] = rss_peak([L["rss"] for L in legs if "rss" in L] + [last_rss])
+    R["rss_rebuild"]["sessions"] = [L["rss"] for L in legs if "rss" in L] + [last_rss]
     R["rss_idle_points"] = pilot10m.idle_points(ln, t_gone, a.idle_at)
     R["rss_idle"] = R["rss_idle_points"]["%ds" % a.idle_at[-1]]
     ln.stop()
@@ -1078,17 +1133,19 @@ def main(argv=None):
     # One limit for the whole fresh index: reindex and drain share it.
     left_f = lambda: max(1, t + pilot.LIMITS["reindex"] - now())  # noqa: E731
     _, rdt = lf.cli("reindex", limit=left_f())
+    floor(work, "fresh")
     lf.start()
     lf.login()
     fs = pilot10m.SplitSampler(lf)
     searchable, fstats, _ = pilot.drain(lf, left_f(), fs)
+    floor(work, "fresh")
     R["fresh"] = {"reindex_cli_s": round(rdt, 3), "to_searchable_s": round(now() - t, 3),
                   "stored": fstats["stored_torrents"], "searchable": fstats["searchable_torrents"],
                   "rss": fs.stop()}
     # The comparison set, plus the rule's own check: both indexes were
     # built with the rule in force, so each must count the same flagged
     # torrents, and those with the rule's word.
-    rule_qs = [("rule", "flagged:yes"), ("rule", "flagged:yes " + rule_tok[0])]
+    rule_qs = [("rule", "flagged:yes"), ("rule", "flagged:yes " + rule_tok[0])] if rule_on else []
     deadline = now() + pilot.capped(pilot.LIMITS["compare"])
     fresh_answers = compare(lf, cmp_qs + rule_qs, deadline)
     lf.stop()
@@ -1098,16 +1155,19 @@ def main(argv=None):
     swapped_answers = compare(ln, cmp_qs + rule_qs, deadline)
     n = len(cmp_qs)
     R["compare"] = compare_summary(swapped_answers[:n], fresh_answers[:n])
-    R["rule"]["check"] = {
-        "flagged_swapped": swapped_answers[n][0], "flagged_fresh": fresh_answers[n][0],
-        "flagged_with_word_swapped": swapped_answers[n + 1][0],
-        "flagged_with_word_fresh": fresh_answers[n + 1][0],
-        "approx_any": any(x[1] for x in swapped_answers[n:] + fresh_answers[n:])}
+    if rule_on:
+        R["rule"]["check"] = {
+            "flagged_swapped": swapped_answers[n][0], "flagged_fresh": fresh_answers[n][0],
+            "flagged_with_word_swapped": swapped_answers[n + 1][0],
+            "flagged_with_word_fresh": fresh_answers[n + 1][0],
+            "approx_any": any(x[1] for x in swapped_answers[n:] + fresh_answers[n:])}
 
     # the rule is reverted, through the API, as the UI would (a weakening
     # change: the admin password goes with it)
-    rid = rules(ln).get(rule_tok[0])
-    if rid is None:
+    rid = rules(ln).get(rule_tok[0]) if rule_on else None
+    if not rule_on:
+        pass
+    elif rid is None:
         R["rule"]["reverted"] = False
     else:
         try:
@@ -1126,6 +1186,7 @@ def run(argv=None, out=None):
     """The command: the report on success; on a stop, the partial report
     with `stopped`, and the stop raised again. The reader's password is put
     back and clean-up runs either way."""
+    stops = install_stops()
     try:
         pilot.finish(main(argv), pilot.SECRETS, out)
     except BaseException as e:
@@ -1139,6 +1200,18 @@ def run(argv=None, out=None):
         if READER[0] is not None:
             READER[0].restore()
         pilot.cleanup()
+        for sig, old in stops.items():
+            signal.signal(sig, old)
+
+
+def install_stops():
+    """SIGTERM (a stopped unit, a shutdown) and SIGHUP (a closed console)
+    raise a Stop, so the reader's password is put back and clean-up runs as
+    on any other stop. SIGINT already does (KeyboardInterrupt). Returns the
+    handlers they replace."""
+    def stop(sig, _frame):
+        raise Stop("STOP: signal %d" % sig)
+    return {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGHUP)}
 
 
 if __name__ == "__main__":
