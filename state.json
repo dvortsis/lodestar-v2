@@ -11932,16 +11932,11 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-17T06:41:36Z",
+    "updated": "2026-12-17T06:42:37Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-sec-S1-25",
-        "role": "build",
-        "agent": "claude",
-        "doing": "merged; closing",
-        "since": "2026-12-14T10:10:21Z",
-        "session": "session_01MMjhnAzs4qAbhCZKM7FRx9"
+        "status": "idle"
       },
       {
         "slot": 2,
@@ -12102,7 +12097,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-12-17T06:38:31Z runner heartbeat: slots 1 S1-25 (#1523 CI), 2 S8-33-38 (#1527 review), 3 idle (S1-34 next), 4 G-rebuild-10M (testerbox run)",
+  "heartbeat": "2026-12-17T06:38:31Z runner heartbeat: slots 1 S1-25 (#1523 CI), 2 S8-33-38 (#1527 review), 3 idle (S1-46 next), 4 G-rebuild-10M (testerbox run)",
   "updated": "2026-12-11T01:29Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
