@@ -77,6 +77,32 @@ impl Stage {
     }
 }
 
+/// The highest torrent id, or 0.
+pub(crate) fn max_id(tx: &Connection) -> Result<i64> {
+    Ok(
+        tx.query_row("SELECT coalesce(max(id), 0) FROM torrents", [], |r| {
+            r.get(0)
+        })?,
+    )
+}
+
+/// Moves the mark over rows a commit just inserted, in that commit's
+/// transaction: those rows are checked as they're written. `before` is
+/// [`max_id`] read in the same transaction before the inserts. The mark
+/// moves only when the pass is done and nothing above the mark predates
+/// the commit; otherwise the next open checks what lies above it.
+pub(crate) fn advance(tx: &Connection, before: i64) -> Result<()> {
+    if let Stage::Done { mark } = Stage::read(tx)?
+        && mark >= before
+    {
+        let after = max_id(tx)?;
+        if after > mark {
+            Stage::Done { mark: after }.write(tx)?;
+        }
+    }
+    Ok(())
+}
+
 /// Runs the pass to the end.
 pub(crate) fn run(conn: &mut Connection, codec: &mut BlobCodec) -> Result<()> {
     while extra_batch(conn)? {}
@@ -84,10 +110,7 @@ pub(crate) fn run(conn: &mut Connection, codec: &mut BlobCodec) -> Result<()> {
         let tx = begin_write(conn)?;
         let next = match Stage::read(&tx)? {
             Stage::Done { mark } => {
-                let top: i64 =
-                    tx.query_row("SELECT coalesce(max(id), 0) FROM torrents", [], |r| {
-                        r.get(0)
-                    })?;
+                let top = max_id(&tx)?;
                 if top <= mark {
                     // A new store records its mark once; after that an
                     // open with nothing new writes nothing.

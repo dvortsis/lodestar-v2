@@ -206,11 +206,21 @@ proptest! {
         extra_dir in prop::option::of(ascii()),
         twin in any::<bool>(),
         added in prop::option::of(("[a-z]{1,8}", ascii())),
+        layout in 0u8..3,
     ) {
+        // 0: a v1 file list, with a file tree only when there's more to put
+        // in one; 1: a hybrid, the list's files in a tree too; 2: pure v2.
         let mut e = plain(&name, &files, twin);
-        if !tree_files.is_empty() || extra_dir.is_some() {
-            let mut all = files.clone();
-            all.extend(tree_files);
+        let mut all = files.clone();
+        all.extend(tree_files.iter().cloned());
+        let tree = match layout {
+            0 => (!tree_files.is_empty() || extra_dir.is_some()).then_some(all),
+            _ => Some(all),
+        };
+        if layout == 2 {
+            e.retain(|(k, _)| k != b"files" && k != b"pieces");
+        }
+        if let Some(all) = tree {
             e.push((b"file tree".to_vec(), tree_of(&all, extra_dir)));
             e.push((b"meta version".to_vec(), OwnedValue::Int(2)));
         }

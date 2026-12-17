@@ -20,7 +20,7 @@ mod info;
 mod text;
 mod torrent;
 
-pub use archive::{ArchiveForms, archive_forms, archive_safe};
+pub use archive::{ArchiveForms, archive_forms, archive_info, archive_safe};
 pub use display::{format_char, hidden_char};
 pub use error::{Error, Warning};
 pub use hash::{InfoHash, InfoHashV2, ParseHashError};

@@ -944,6 +944,7 @@ impl Store {
         } = self;
         let adult_mark = *adult_mark;
         let tx = begin_write(conn)?;
+        let max_before = crate::blob_check::max_id(&tx)?;
         let job = load(&tx, batch.job)?;
         if batch.seq <= job.seq {
             // The last batch again must resume where it left off: else the
@@ -1069,6 +1070,7 @@ impl Store {
         .execute(params![batch.job, i(batch.seq), batch.position, batch.at])?;
         fail_point(Step::Cursor)?;
         let counters = load(&tx, batch.job)?.counters;
+        crate::blob_check::advance(&tx, max_before)?;
         fail_point(Step::Commit)?;
         tx.commit()?;
         if !deleted.is_empty() {

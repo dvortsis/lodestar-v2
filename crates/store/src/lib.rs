@@ -60,7 +60,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use lodestar_metainfo::{
-    File, FileAttrs, Info, InfoHash, InfoHashV2, MetaVersion, Text, TextEncoding, archive_forms,
+    File, FileAttrs, Info, InfoHash, InfoHashV2, MetaVersion, Text, TextEncoding, archive_info,
     archive_safe, info_without_pieces,
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -530,8 +530,9 @@ impl Preparer {
         if shape.components > max_components || shape.path_bytes > max_path_bytes {
             return Err(Error::Corrupt(OVER_BUDGET));
         }
-        // A blob a local prepare couldn't have written.
-        if shape.link_depth > 0 {
+        // A blob a local prepare couldn't have written: one with link
+        // targets, or a tree tagged UTF-8 whose paths aren't.
+        if shape.link_depth > 0 || !utf8_tree_ok(&raw) {
             return Err(Error::Corrupt("file tree not as prepared"));
         }
         Ok((raw, shape))
@@ -976,6 +977,7 @@ impl Store {
             workers::check_attributed(pt, batch.prepared_by.get(i).copied().unwrap_or(0))?;
         }
         let tx = begin_write(conn)?;
+        let max_before = blob_check::max_id(&tx)?;
         // What the floor-marked lists hold now, for `is_held`: a list
         // version applied after this batch was judged keeps it out.
         floor::sync_lists(&tx)?;
@@ -1078,6 +1080,7 @@ impl Store {
             }
             _ => false,
         };
+        blob_check::advance(&tx, max_before)?;
         tx.commit()?;
         if !deleted.is_empty() {
             self.scrub_wal();
@@ -2350,8 +2353,8 @@ fn insert_new(
         &p.info_hash.0[..],
         p.info_hash_v2.as_ref().map(|h| &h.0[..]),
         p.name,
-        p.name_raw.as_ref().map(|(raw, _)| &raw[..]),
-        p.name_raw.as_ref().map(|(_, enc)| *enc),
+        stored_name_raw(p).map(|(raw, _)| raw),
+        stored_name_raw(p).map(|(_, enc)| enc),
         to_i64(p.size)?,
         to_i64(p.piece_len)?,
         to_i64(p.piece_count)?,
@@ -2422,6 +2425,11 @@ fn write_enrichment(conn: &Connection, id: i64, e: &Enriched) -> Result<()> {
 /// Replaces a `FILES_PARTIAL` torrent's file list and info-derived columns
 /// with those of a verified info dict. Does nothing to complete torrents.
 /// Returns whether it replaced them.
+///
+/// It rewrites an existing id, which inserts nothing above the open pass's
+/// mark ([`blob_check::advance`] has nothing to move). What it writes is
+/// checked here (`kept_raw`, `stored_files`), and reads apply the same
+/// check.
 fn upgrade_partial(
     conn: &Connection,
     codec: &BlobCodec,
@@ -2463,8 +2471,8 @@ fn upgrade_partial(
         t.metadata_at,
         p.info_hash_v2.as_ref().map(|h| &h.0[..]),
         p.name,
-        p.name_raw.as_ref().map(|(raw, _)| &raw[..]),
-        p.name_raw.as_ref().map(|(_, enc)| *enc),
+        stored_name_raw(p).map(|(raw, _)| raw),
+        stored_name_raw(p).map(|(_, enc)| enc),
     ])?;
     conn.prepare_cached(
         "INSERT INTO torrent_files (torrent_id, codec, dict_id, data) VALUES (?1, ?2, ?3, ?4)
@@ -2700,6 +2708,20 @@ fn derive_flags(info: &Info) -> i64 {
     f
 }
 
+/// False for a decoded file tree tagged UTF-8 with a path segment that
+/// isn't valid UTF-8; true for any other tree, or one that doesn't decode
+/// (the caller refuses that on its own).
+fn utf8_tree_ok(raw: &[u8]) -> bool {
+    match filetree::decode(raw) {
+        Ok(tree) if tree.encoding == TextEncoding::UTF8 => tree
+            .files
+            .iter()
+            .flat_map(|f| &f.path)
+            .all(|s| std::str::from_utf8(s).is_ok()),
+        _ => true,
+    }
+}
+
 /// The files as [`prepare`] stores them.
 fn stored_files(info: &Info) -> std::borrow::Cow<'_, [File]> {
     if info.files.iter().all(|f| f.symlink_target.is_none()) {
@@ -2710,6 +2732,16 @@ fn stored_files(info: &Info) -> std::borrow::Cow<'_, [File]> {
         f.symlink_target = None;
     }
     std::borrow::Cow::Owned(files)
+}
+
+/// The raw name bytes a commit stores, whoever prepared the row: only
+/// bytes that decode under their own encoding, with no replacement
+/// character, to exactly the row's name. Any others are left out and the
+/// name is kept.
+fn stored_name_raw(p: &Prepared) -> Option<(&[u8], u8)> {
+    let (raw, enc) = p.name_raw.as_ref()?;
+    let exact = TextEncoding::from_id(*enc)?.decode_exact(raw)?;
+    (exact == p.name).then_some((raw.as_slice(), *enc))
 }
 
 /// The archive copy a commit may write, whoever prepared it: one
@@ -2733,8 +2765,13 @@ fn kept_raw<'p>(codec: &BlobCodec, p: &'p Prepared) -> Option<&'p [u8]> {
 
 /// Whether `raw` may be archived beside a row named `name`, with its raw
 /// name bytes and their encoding id when it has them, and the given
-/// file-tree blob ([`kept_raw`]). Raw name bytes count only when they
-/// decode to `name` exactly.
+/// file-tree blob ([`kept_raw`]).
+///
+/// The copy must pass [`archive_safe`], and metainfo must derive from it
+/// ([`archive_info`]) exactly the row's name and the row's file paths, in
+/// order, decoded as the row decodes them. Raw name bytes must decode to
+/// `name` exactly, under an encoding other than UTF-8 (a UTF-8 name keeps
+/// no raw bytes).
 pub(crate) fn raw_fits_row(
     codec: &BlobCodec,
     raw: &[u8],
@@ -2744,17 +2781,31 @@ pub(crate) fn raw_fits_row(
     dict_id: Option<i64>,
     files: &[u8],
 ) -> bool {
-    let row_name = match name_raw {
-        None => name.as_bytes(),
-        Some((bytes, enc)) => match TextEncoding::from_id(enc) {
-            Some(e) if e.decode(bytes) == name => bytes,
-            _ => return false,
-        },
-    };
-    let Some(forms) = archive_forms(raw) else {
+    if let Some((bytes, enc)) = name_raw {
+        let exact = TextEncoding::from_id(enc)
+            .filter(|e| *e != TextEncoding::UTF8)
+            .and_then(|e| e.decode_exact(bytes));
+        if exact.as_deref() != Some(name) {
+            return false;
+        }
+    }
+    if !archive_safe(raw) {
+        return false;
+    }
+    let Some(info) = archive_info(raw) else {
         return false;
     };
-    if forms.name != row_name {
+    // The copy's text must read the same however it's decoded: no
+    // replacement character in its name or paths.
+    let exact = |enc: TextEncoding, s: &[u8]| enc.decode_exact(s).is_some();
+    if info.name.decode() != name
+        || !exact(info.name.encoding, &info.name.raw)
+        || !info
+            .files
+            .iter()
+            .flat_map(|f| &f.path)
+            .all(|s| exact(info.path_encoding, s))
+    {
         return false;
     }
     let Ok(data) = codec.decompress_capped(files_codec, dict_id, files, KEPT_RAW_TREE_CAP) else {
@@ -2763,12 +2814,15 @@ pub(crate) fn raw_fits_row(
     let Ok(tree) = filetree::decode(&data) else {
         return false;
     };
-    let stored: std::collections::HashSet<&[Vec<u8>]> =
-        tree.files.iter().map(|f| f.path.as_slice()).collect();
-    forms
-        .paths
-        .iter()
-        .all(|path| stored.contains(path.as_slice()))
+    let decoded = |enc: TextEncoding, path: &[Vec<u8>]| -> Vec<String> {
+        path.iter().map(|s| enc.decode(s).into_owned()).collect()
+    };
+    tree.files.len() == info.files.len()
+        && tree
+            .files
+            .iter()
+            .zip(&info.files)
+            .all(|(t, a)| decoded(tree.encoding, &t.path) == decoded(info.path_encoding, &a.path))
 }
 
 /// The largest file tree [`kept_raw`] decompresses to compare.

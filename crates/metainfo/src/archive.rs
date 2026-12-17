@@ -2,10 +2,10 @@
 
 use std::collections::HashSet;
 
-use lodestar_bencode::{self as bencode, Dict, List, Value};
+use lodestar_bencode::{self as bencode, Dict, Encoder, List, Value};
 
 use crate::hash::decode_hex;
-use crate::info::Limits;
+use crate::info::{Info, Limits};
 
 /// The name and file paths an archivable info dictionary holds, as raw
 /// bytes. A caller keeps the archive copy only when they're the ones its
@@ -22,6 +22,33 @@ pub struct ArchiveForms {
 /// archive copy and keeps the torrent.
 pub fn archive_safe(raw: &[u8]) -> bool {
     archive_forms(raw).is_some()
+}
+
+/// The [`Info`] metainfo parses from an archived dictionary (one with or
+/// without `pieces`), with the default options and no encoding hint, as a
+/// fetched dictionary is parsed. `None` when it doesn't parse. A missing
+/// `pieces` is read as empty: only the piece count depends on it.
+pub fn archive_info(raw: &[u8]) -> Option<Info> {
+    if raw.first() != Some(&b'd') {
+        return None;
+    }
+    let value = bencode::decode_with(raw, &Limits::DEFAULT.decode_options(raw.len())).ok()?;
+    let d = value.as_dict()?;
+    let v1 = d.contains_key(b"length") || d.contains_key(b"files");
+    if d.contains_key(b"pieces") || !v1 {
+        return Info::parse(raw).ok();
+    }
+    let empty = Value::Bytes(b"");
+    let mut entries: Vec<(&[u8], &Value<'_>)> = d.iter().collect();
+    entries.push((b"pieces", &empty));
+    entries.sort_unstable_by_key(|(k, _)| *k);
+    let mut out = Vec::with_capacity(raw.len() + 12);
+    Encoder::new(&mut out).dict(|e| {
+        for (k, v) in entries {
+            e.entry(k).value(v);
+        }
+    });
+    Info::parse(&out).ok()
 }
 
 /// [`archive_safe`], returning the dictionary's [`ArchiveForms`] when it

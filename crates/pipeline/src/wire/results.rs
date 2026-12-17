@@ -605,6 +605,17 @@ fn check_enrichment(e: &Enriched) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_raw_name_in_a_legacy_encoding_is_accepted() {
+        let gbk = TextEncoding::for_label(b"gbk").unwrap();
+        let mut t = bare(1).torrent;
+        let raw = vec![0xd6, 0xd0, 0xce, 0xc4];
+        assert_eq!(gbk.decode(&raw), "中文");
+        t.name = "中文".into();
+        t.name_raw = Some((raw, gbk.id()));
+        assert!(check_strings(&t).is_ok());
+    }
+
     fn bare(key: u8) -> ResultRecord {
         ResultRecord {
             key: InfoHash([key; 20]),

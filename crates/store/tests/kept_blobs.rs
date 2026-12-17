@@ -324,13 +324,13 @@ fn rows_written_after_a_pass_are_checked_at_the_next_open() {
     let path = dir.path().join("lodestar.db");
     let mut store = Store::open(&path, archiving()).unwrap();
     let first = insert(&mut store, &single("a", vec![]));
-    drop(store);
-    let mut store = Store::open(&path, archiving()).unwrap();
     assert_eq!(progress(&store), Some(format!("done:{first}")));
+    // Rows written outside this store's commits: the mark stays behind.
     let later = insert(&mut store, &single("b", vec![]));
     let linked_raw = linked("c");
     let link = insert(&mut store, &linked_raw);
     let link_info = Info::parse(&linked_raw).unwrap();
+    set_mark(&store, first);
     plant(&store, first, None, None);
     plant(
         &store,
@@ -339,16 +339,51 @@ fn rows_written_after_a_pass_are_checked_at_the_next_open() {
         None,
     );
     plant(&store, link, None, Some(&link_info.files));
+    // A commit with rows above the mark leaves it where it is.
+    let next = insert(&mut store, &single("d", vec![]));
+    assert_eq!(progress(&store), Some(format!("done:{first}")));
     drop(store);
 
     let mut store = Store::open(&path, archiving()).unwrap();
-    assert_eq!(progress(&store), Some(format!("done:{link}")));
+    assert_eq!(progress(&store), Some(format!("done:{next}")));
     for id in [first, later, link] {
         assert_eq!(store.extra(id).unwrap(), None);
     }
     assert_eq!(stored_raw(&store, later), None);
     assert_eq!(targets(&mut store, link), 0);
-    assert!(stored_raw(&store, first).is_some(), "checked before");
+    assert!(stored_raw(&store, first).is_some(), "below the mark");
+}
+
+/// Commits keep the mark at the highest id when nothing lies above it.
+#[test]
+fn commits_move_the_mark_over_their_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lodestar.db");
+    let mut store = Store::open(&path, archiving()).unwrap();
+    assert_eq!(progress(&store).as_deref(), Some("done:0"));
+    let a = insert(&mut store, &single("a", vec![]));
+    assert_eq!(progress(&store), Some(format!("done:{a}")));
+    let b = insert(&mut store, &linked("b"));
+    assert_eq!(progress(&store), Some(format!("done:{b}")));
+    let top: i64 = store
+        .connection()
+        .query_row("SELECT max(id) FROM torrents", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(top, b);
+    // An open in between changes nothing.
+    drop(store);
+    let store = Store::open(&path, archiving()).unwrap();
+    assert_eq!(progress(&store), Some(format!("done:{b}")));
+}
+
+fn set_mark(store: &Store, mark: i64) {
+    store
+        .connection()
+        .execute(
+            "UPDATE settings SET value = ?2 WHERE key = ?1",
+            lodestar_store::rusqlite::params![BLOB_CHECK_KEY, format!("done:{mark}")],
+        )
+        .unwrap();
 }
 
 #[test]
@@ -386,18 +421,30 @@ fn an_interrupted_pass_resumes() {
 
 #[test]
 fn unreadable_progress_refuses_to_open() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("lodestar.db");
-    let store = Store::open(&path, StoreConfig::default()).unwrap();
-    store
-        .connection()
-        .execute(
-            "UPDATE settings SET value = 'nonsense' WHERE key = ?1",
-            [BLOB_CHECK_KEY],
-        )
-        .unwrap();
-    drop(store);
-    assert!(Store::open(&path, StoreConfig::default()).is_err());
+    for value in [
+        "nonsense",
+        "done",
+        "raw:1:2",
+        "files:1",
+        "done:x",
+        "raw:1:2:3:4",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lodestar.db");
+        let store = Store::open(&path, StoreConfig::default()).unwrap();
+        store
+            .connection()
+            .execute(
+                "UPDATE settings SET value = ?2 WHERE key = ?1",
+                lodestar_store::rusqlite::params![BLOB_CHECK_KEY, value],
+            )
+            .unwrap();
+        drop(store);
+        assert!(
+            Store::open(&path, StoreConfig::default()).is_err(),
+            "{value}"
+        );
+    }
 }
 
 /// A copy a commit is handed must be the row's own.
@@ -516,18 +563,58 @@ fn a_restored_copy_is_checked_at_open() {
     assert_eq!(store.extra(id).unwrap(), None);
 }
 
+/// A row name, its raw name, and the archived dict's name.
+type NameCase = (String, Option<(Vec<u8>, u8)>, Vec<u8>);
+
 #[test]
 fn a_rows_raw_name_must_be_its_name() {
     let mut store = Store::open_in_memory(archiving()).unwrap();
-    let raw = single("a", vec![]);
+    let raw = linked_free("a", &["x.bin"]);
     let info = Info::parse(&raw).unwrap();
-    let mut p = Preparer::from_dict(None, 3, true)
+    let base = Preparer::from_dict(None, 3, true)
         .prepare(&info, Some(&raw))
         .unwrap();
-    p.name_raw = Some((b"other".to_vec(), 0));
-    p.raw = Some(info_without_pieces(&single("other", vec![])).unwrap());
-    let id = commit(&mut store, &p, 0).id();
-    assert_eq!(stored_raw(&store, id), None);
+    assert_eq!(base.name_raw, None);
+    let cp1251 = lodestar_metainfo::TextEncoding::for_label(b"windows-1251").unwrap();
+    let cp1252 = lodestar_metainfo::TextEncoding::for_label(b"windows-1252").unwrap();
+    let text = "Тестовый архив с русским названием";
+    let bytes = encoding_rs::WINDOWS_1251.encode(text).0.into_owned();
+    let lossy = String::from_utf8_lossy(&bytes).into_owned();
+    let mojibake = cp1252.decode(&bytes).into_owned();
+    // (row name, raw name, the archived dict's name), every path the same.
+    let cases: Vec<NameCase> = vec![
+        ("a".into(), Some((b"a".to_vec(), 0)), b"a".to_vec()),
+        ("a".into(), Some((b"a".to_vec(), 250)), b"a".to_vec()),
+        (lossy.clone(), Some((bytes.clone(), 0)), bytes.clone()),
+        (lossy, Some((bytes.clone(), cp1251.id())), bytes.clone()),
+        (mojibake, Some((bytes.clone(), cp1252.id())), bytes.clone()),
+    ];
+    for (n, (name, name_raw, archived)) in cases.into_iter().enumerate() {
+        let mut p = base.clone();
+        p.info_hash.0[0] ^= 1 + n as u8;
+        p.name = name;
+        p.name_raw = name_raw;
+        let mut dict = linked_free("a", &["x.bin"]);
+        if archived != b"a" {
+            dict = to_vec(&d(vec![
+                (
+                    "files",
+                    OwnedValue::List(vec![d(vec![
+                        ("length", i(5)),
+                        ("path", OwnedValue::List(vec![b("x.bin")])),
+                    ])]),
+                ),
+                ("name", b(&archived)),
+                ("piece length", i(16_384)),
+                ("pieces", b([0; 20])),
+            ]));
+        }
+        p.raw = Some(info_without_pieces(&dict).unwrap());
+        let id = commit(&mut store, &p, 0).id();
+        assert_eq!(stored_raw(&store, id), None, "case {n}");
+    }
+    let id = commit(&mut store, &base, 0).id();
+    assert_eq!(stored_raw(&store, id), base.raw, "the control is kept");
 
     // A legacy name whose raw bytes decode to the row's name is kept.
     let gbk = encoding_rs::GBK.encode("中文名称").0.into_owned();
@@ -600,4 +687,70 @@ fn reads_hold_to_the_commit_check() {
     let tree = store.files(link).unwrap().unwrap();
     assert_eq!(tree.files.len(), 2);
     assert!(tree.files.iter().all(|f| f.symlink_target.is_none()));
+}
+
+#[test]
+fn measure_refuses_a_utf8_tree_that_is_not() {
+    let preparer = Preparer::from_dict(None, 3, false);
+    let file = lodestar_metainfo::File {
+        path: vec![vec![b'a', 0xff, b'b']],
+        size: 5,
+        attrs: Default::default(),
+        symlink_target: None,
+        pieces_root: None,
+        hashes: Default::default(),
+    };
+    let blob = |enc| Compressed {
+        codec: Codec::Raw,
+        dict_id: None,
+        data: filetree::encode(std::slice::from_ref(&file), enc).unwrap(),
+    };
+    let big = 1 << 20;
+    let measure = |enc| preparer.measure_files(&blob(enc), big, big as u64, big as u64);
+    assert!(measure(lodestar_metainfo::TextEncoding::UTF8).is_err());
+    let gbk = lodestar_metainfo::TextEncoding::for_label(b"gbk").unwrap();
+    assert!(measure(gbk).is_ok());
+}
+
+#[test]
+fn a_raw_name_is_stored_only_as_an_exact_decoding() {
+    let mut store = Store::open_in_memory(archiving()).unwrap();
+    let cp1251 = lodestar_metainfo::TextEncoding::for_label(b"windows-1251").unwrap();
+    let gbk = lodestar_metainfo::TextEncoding::for_label(b"gbk").unwrap();
+    let bytes = encoding_rs::WINDOWS_1251
+        .encode("Тестовый архив")
+        .0
+        .into_owned();
+    let lossy = String::from_utf8_lossy(&bytes).into_owned();
+    let raw = linked_free("a", &["x.bin"]);
+    let info = Info::parse(&raw).unwrap();
+    let base = Preparer::from_dict(None, 3, true)
+        .prepare(&info, Some(&raw))
+        .unwrap();
+    // (row name, raw name, whether the raw name is stored)
+    let cases: Vec<(String, (Vec<u8>, u8), bool)> = vec![
+        (lossy.clone(), (bytes.clone(), 0), false),
+        (lossy, (bytes.clone(), cp1251.id()), false),
+        ("a\u{fffd}".into(), (vec![b'a', 0x81], gbk.id()), false),
+        (
+            cp1251.decode(&bytes).into_owned(),
+            (bytes.clone(), cp1251.id()),
+            true,
+        ),
+    ];
+    for (n, (name, name_raw, stored)) in cases.into_iter().enumerate() {
+        let mut p = base.clone();
+        p.info_hash.0[0] ^= 1 + n as u8;
+        p.name = name.clone();
+        p.name_raw = Some(name_raw.clone());
+        let id = commit(&mut store, &p, 0).id();
+        let row = store.torrent(id).unwrap().expect("the row stays");
+        assert_eq!(row.name, name, "case {n}");
+        assert_eq!(
+            row.name_raw.map(|t| t.raw),
+            stored.then_some(name_raw.0),
+            "case {n}"
+        );
+        assert_eq!(stored_raw(&store, id), None, "case {n}: no archive");
+    }
 }
