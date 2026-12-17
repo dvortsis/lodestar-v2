@@ -2399,7 +2399,7 @@ gates:
   name: Import scale (1M, 10M, 50M)
   plain: Lodestar holds big libraries within its speed and size budgets. The 50M step moves to 1.0.x (your D5, §2.85) unless the host has spare time in weeks 2 to 4.
   slice: G-import-50M
-  measure: '1M passed on testerbox (2026-12-16, #1509): 2,785/s end to end and 895.7 B per torrent all in, on SATA. 10M and 50M to come'
+  measure: '1M passed on testerbox (2026-12-16, #1509): 2,785/s end to end and 895.7 B per torrent all in, on SATA. 10M passed (2026-12-17, R3 and R3c): 3,129/s, 893.7 B, 413 MB idle, cold file search p95 40.6 ms at 4 clients. 50M to come'
   target: Import >= 2,000/s offline; about 2.3 KB per torrent all-in; cold file search p95 <= 150 ms at 10M
   where: build-plan 0.6
 - id: CMP-G
