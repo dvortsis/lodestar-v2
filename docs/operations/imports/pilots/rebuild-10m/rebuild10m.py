@@ -1,0 +1,1065 @@
+#!/usr/bin/env python3
+"""G-rebuild-10M driver: a v0.5.1 user's upgrade at 10M on real data. The
+released binary (search v5-t1, store migration 12) imports Bitmagnet input
+B and drains its index; main's binary then starts on a copy, migrates the
+store and rebuilds the search index blue/green while the old index serves.
+Prints one JSON object of aggregates on stdout; raw logs stay in WORK/logs
+and are never reported.
+
+It is a thin layer over the 10M driver (`../10m/pilot10m.py`, and through it
+`../1m/pilot.py` and `../smoke/smoke.py`), imported, not copied. Everything
+that keeps the run safe is theirs, unchanged: the preflight (root, the
+namespaces, the user check, the bench key's per-file check, the tmpfs over
+/run, the socket's read-only bind, WORK's layout), the setpriv runner, the
+drain, the RSS split, the scrub and the clean-up. `../10m/diag10m.py` gives
+the /proc CPU figures. See `../1m/pilot.py`'s docstring for who touches
+what.
+
+What this file adds (README "What the driver does"):
+- the reader's password rotated for the v0.5.1 import, and put back:
+  v0.5.1 takes the password only inside a URL on its command line, so the
+  standing password never goes there (`Reader`);
+- a recursive copy of a data folder, as the pilot user, links refused;
+- the rebuild's monitor (`/api/status`), a duty-cycled query load, a probe
+  that measures the swap's gaps, and disk sampling;
+- the two interrupted legs (SIGINT, then SIGKILL), with the catch-up import
+  while the rebuild is stopped;
+- a filter-rule change mid-rebuild, reverted after the swap;
+- the comparison with a fresh index of the same store.
+
+Run it as root inside new network and mount namespaces (README step 4):
+
+  unshare --net --mount --propagation private \\
+    python3 -I rebuild10m.py --old-bin OLD --new-bin NEW --work W --user lodestar-pilot \\
+      --until EPOCH --pg-socket SOCKDIR --pg-admin docker:bitmagnet-restore
+"""
+import argparse
+import base64
+import hashlib
+import hmac
+import json
+import os
+import pwd
+import random
+import re
+import secrets
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "10m"))
+import pilot10m  # noqa: E402  (it puts ../1m and ../smoke on the path)
+import diag10m  # noqa: E402
+import overlap  # noqa: E402
+import pilot  # noqa: E402
+import smoke  # noqa: E402
+from pilot import Stop, now  # noqa: E402
+
+# Seconds each step may take (README "Time limits"). --until caps them all
+# by what's left of the whole run's 10 h.
+LIMITS = {
+    "run": 9 * 3600 + 1800,
+    "cli": 2700,
+    "write_old": 4 * 3600,
+    "drain_old": 3 * 3600,
+    "backup": 1800,
+    "copy": 1800,
+    "migrate": 3600,  # launch to /healthz on the first start: the store migration
+    "healthz": 600,
+    "rebuild": 4 * 3600,  # first launch on the copy to the swap, both legs included
+    "stop": 600,
+    "catchup": 1800,
+    "drain": 3600,
+    "reindex": 3 * 3600,
+    "compare": 1800,
+    "pg": 120,
+}
+GIB = 1 << 30
+PREFLIGHT_FREE = 200 * GIB
+MIN_FREE = 100 * GIB
+FLOOR_STEPS = ("write", "drain", "backup", "checkpoint", "copy", "rebuild", "catchup", "fresh")
+IDLE_AT = (60, 180, 600)  # seconds after the swap; the last is "idle"
+NAMES_SEED = 20261217  # the 10M run's
+QUERY_SEED = 20261216
+COMPARE_SEED = 20261218
+COMPARE_QUERIES = 300
+CATCHUP = 100_000
+CATCHUP_SAMPLE = 50
+DUTY = (20, 20, 60)  # seconds at 1 client, at 4 clients, then quiet
+PROBE_EVERY = 0.25
+STATUS_EVERY = 0.25
+DISK_EVERY = 1.0
+DU_EVERY = 15.0
+OLD_VERSION = "v5-t1"
+ROLE = "bitmagnet_reader"
+
+
+def configure():
+    """Puts this run's limits and floor on the 1M and 10M modules, whose
+    functions read them at call time."""
+    pilot10m.LIMITS.clear()
+    pilot10m.LIMITS.update(LIMITS)
+    pilot10m.configure()
+    pilot10m.MIN_FREE = pilot.MIN_FREE = MIN_FREE
+    pilot10m.FLOOR_STEPS = FLOOR_STEPS
+
+
+def floor(work, step):
+    if step not in FLOOR_STEPS:
+        raise ValueError("not a floor step: %s" % step)
+    return pilot10m.check_free(work, step, MIN_FREE)
+
+
+# ------------------------------------------------- the reader's password
+
+def scram_verifier(password, salt=None, iterations=4096):
+    """PostgreSQL's SCRAM-SHA-256 verifier for `password` (RFC 7677), so the
+    server is sent a verifier and never the password."""
+    salt = salt or os.urandom(16)
+    salted = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, iterations)
+    client = hmac.new(salted, b"Client Key", "sha256").digest()
+    stored = hashlib.sha256(client).digest()
+    server = hmac.new(salted, b"Server Key", "sha256").digest()
+    b64 = lambda b: base64.b64encode(b).decode()  # noqa: E731
+    return "SCRAM-SHA-256$%d:%s$%s:%s" % (iterations, b64(salt), b64(stored), b64(server))
+
+
+def pg_url(password, socket_dir, db="bitmagnet", user=ROLE):
+    """v0.5.1's source URL: the socket's folder as a percent-encoded host,
+    which tokio-postgres reads as a Unix socket."""
+    q = lambda s: urllib.parse.quote(s, safe="")  # noqa: E731
+    return "postgresql://%s:%s@%s/%s" % (q(user), q(password), q(socket_dir), q(db))
+
+
+class Reader:
+    """The reader role's password, rotated for the v0.5.1 import and put
+    back after it (runner, step 0). Every statement goes to `psql` on
+    stdin, as PostgreSQL's admin, through `admin` (a command prefix); the
+    session first turns statement logging off. Only verifiers are sent:
+    the standing one, read before, and a new one for a random password the
+    driver keeps in memory. `restore()` is safe to call more than once."""
+
+    def __init__(self, admin, role=ROLE, run=subprocess.run):
+        self.admin, self.role, self.run = admin, role, run
+        self.standing = None
+        self.rotated = False
+        self.restored = None
+
+    def sql(self, text):
+        body = "SET log_statement = 'none';\nSET log_min_error_statement = panic;\n" + text
+        try:
+            r = self.run(self.admin, input=body, capture_output=True, text=True,
+                         timeout=LIMITS["pg"], start_new_session=True)
+        except subprocess.TimeoutExpired:
+            raise Stop("STOP: psql as the admin passed its %d s limit" % LIMITS["pg"])
+        if r.returncode != 0:
+            raise Stop("STOP: psql as the admin exited %d" % r.returncode)
+        return r.stdout.strip()
+
+    def verifier(self):
+        return self.sql("SELECT rolpassword FROM pg_authid WHERE rolname = '%s';\n" % self.role)
+
+    def rotate(self):
+        """Returns the new password. Stops unless the standing verifier is a
+        SCRAM one (nothing is changed then)."""
+        v = self.verifier()
+        if not v.startswith("SCRAM-SHA-256$"):
+            raise Stop("STOP: the reader's password isn't a SCRAM verifier; nothing changed")
+        self.standing = v
+        pilot.SECRETS.add(v)
+        pw = secrets.token_hex(24)
+        pilot.SECRETS.add(pw)
+        self.rotated = True  # from here on, restore() puts it back
+        self.sql("ALTER ROLE %s PASSWORD '%s';\n" % (self.role, scram_verifier(pw)))
+        return pw
+
+    def restore(self):
+        """Puts the standing verifier back and checks it's there. Returns
+        True when it is (or nothing was rotated)."""
+        if not self.rotated:
+            return True
+        if self.restored:
+            return True
+        try:
+            self.sql("ALTER ROLE %s PASSWORD '%s';\n" % (self.role, self.standing))
+            self.restored = self.verifier() == self.standing
+        except Stop:
+            self.restored = False
+        return self.restored
+
+
+def admin_command(spec, docker_sock=None):
+    """`docker:NAME`: psql in that container as `postgres` (peer auth on
+    its socket), through `docker_sock`. `local:DIR`: psql as the `postgres`
+    account on DIR's socket (the sandbox rehearsal's throwaway cluster)."""
+    kind, _, arg = spec.partition(":")
+    psql = ["psql", "-X", "-A", "-t", "-q", "-v", "ON_ERROR_STOP=1", "-d", "bitmagnet"]
+    if kind == "docker" and arg and docker_sock:
+        return ["docker", "-H", "unix://" + docker_sock, "exec", "-i", "-u", "postgres", arg] + psql
+    if kind == "local" and arg:
+        pw = pwd.getpwnam("postgres")
+        uid, gid = pw.pw_uid, pw.pw_gid
+        return pilot.setpriv(uid, gid) + psql + ["-h", arg, "-U", "postgres"]
+    raise ValueError("--pg-admin is docker:NAME or local:DIR")
+
+
+def hide_docker_socket(src):
+    """Binds the Docker socket into a new root-only folder, before the 1M
+    preflight hides /run, so the driver (root) can still reach the restore's
+    admin and the pilot user can't. Returns the bound path."""
+    d = tempfile.mkdtemp(prefix="rebuild10m-", dir="/root")
+    os.chmod(d, 0o700)
+    dst = os.path.join(d, "docker.sock")
+    open(dst, "w").close()
+    subprocess.run(["mount", "--bind", src, dst], check=True)
+    return dst
+
+
+# -------------------------------------------- reads, run as the pilot user
+
+def op_copytree(src, dst):
+    """A data folder copied into a new folder: folders and regular files
+    only; a link or anything else is a stop. Returns seconds and bytes."""
+    t, total = now(), 0
+    os.mkdir(dst, 0o700)
+    for root, dirs, files in os.walk(src):
+        rel = os.path.relpath(root, src)
+        out = dst if rel == "." else os.path.join(dst, rel)
+        for d in dirs:
+            p = os.path.join(root, d)
+            if os.path.islink(p):
+                raise SystemExit("a link in the data folder")
+            os.mkdir(os.path.join(out, d), 0o700)
+        for fn in files:
+            p = os.path.join(root, fn)
+            if os.path.islink(p) or not os.path.isfile(p):
+                raise SystemExit("not a regular file in the data folder")
+            fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+            with os.fdopen(fd, "rb") as i, open(os.path.join(out, fn), "xb") as o:
+                while True:
+                    b = i.read(1 << 20)
+                    if not b:
+                        break
+                    o.write(b)
+                    total += len(b)
+    return {"s": round(now() - t, 3), "bytes": total}
+
+
+def op_parts(data):
+    """A data folder's bytes by part: the SQLite file and its WAL, each
+    index folder by name (`v5-t1`, `v8-t2.building`, …), the snapshots and
+    the rest. Names of index folders are versions, not data."""
+    du = smoke.du
+    db = os.path.join(data, "lodestar.db")
+    size = lambda p: os.lstat(p).st_size if os.path.exists(p) else 0  # noqa: E731
+    out = {"db": size(db), "wal": size(db + "-wal"), "total": du(data), "index": {}}
+    idx = os.path.join(data, "index")
+    if os.path.isdir(idx):
+        for n in sorted(os.listdir(idx)):
+            p = os.path.join(idx, n)
+            if os.path.isdir(p) and not os.path.islink(p):
+                out["index"][n] = du(p)
+    out["index_total"] = du(idx) if os.path.isdir(idx) else 0
+    snaps = [os.path.join(data, n) for n in os.listdir(data) if "snapshot" in n.lower()]
+    out["snapshots"] = sum(du(p) if os.path.isdir(p) else size(p) for p in snaps)
+    return out
+
+
+def op_count(db):
+    c = pilot.ro(db)
+    n = c.execute("SELECT count(*) FROM torrents").fetchone()[0]
+    c.close()
+    return n
+
+
+OPS = dict(pilot10m.OPS, copytree=op_copytree, parts=op_parts, count=op_count)
+
+
+class Pilot(pilot10m.Pilot10):
+    """The 10M driver's Pilot, with `--as-user` reads run through this file
+    (so they reach the ops above) and a signal sent to the server's whole
+    session (supervisor and child), as Ctrl-C or a crash would."""
+
+    def as_user(self, op, *args, limit=None):
+        lim = pilot.capped(limit or pilot.LIMITS["cli"])
+        try:
+            r = subprocess.run(self.prefix + [sys.executable, "-I", os.path.abspath(__file__),
+                                              "--as-user", op, *map(str, args)],
+                               env=self.env, capture_output=True, text=True, timeout=lim,
+                               **pilot.QUIET)
+        except subprocess.TimeoutExpired:
+            raise Stop("STOP: the read %s passed its %d s limit" % (op, lim))
+        if r.returncode != 0:
+            with self.logfile("as-user-%s.log" % op) as f:
+                f.write(r.stderr)
+            raise Stop("STOP: the read %s failed (log %02d)" % (op, self.n))
+        return json.loads(r.stdout)
+
+    def start(self, limit=None):
+        """As pilot.Pilot.start, with this start's own /healthz limit (the
+        first start on the copy runs the store migration first)."""
+        if limit is None:
+            return super().start()
+        keep = pilot.LIMITS["healthz"]
+        pilot.LIMITS["healthz"] = limit
+        try:
+            return super().start()
+        finally:
+            pilot.LIMITS["healthz"] = keep
+
+    def signal_and_wait(self, sig, limit):
+        """Sends `sig` to the server's session and waits for the supervisor
+        to exit. Returns seconds to exit, or a stop past `limit`."""
+        t = now()
+        if os.getpgid(self.proc.pid) != self.proc.pid:
+            raise Stop("STOP: the server isn't its own session's leader")
+        child = pilot10m.child_of(self.proc.pid)
+        os.killpg(self.proc.pid, sig)
+        try:
+            self.proc.wait(timeout=pilot.capped(limit))
+        except subprocess.TimeoutExpired:
+            raise Stop("STOP: the server didn't exit within %d s of signal %d" % (limit, sig))
+        # The child can outlive a supervisor that was killed; wait for it
+        # to go too, so the next start doesn't race it.
+        while os.path.exists("/proc/%d" % child) and now() - t < limit:
+            time.sleep(0.05)
+        if os.path.exists("/proc/%d" % child):
+            raise Stop("STOP: the server's child outlived signal %d" % sig)
+        self.proc = None
+        return now() - t
+
+    def status(self):
+        return self.get("/api/status")
+
+
+def old_import(ls, url, limit):
+    """v0.5.1's `import-bitmagnet URL --limit N`, one leg. Returns its counts
+    from the summary line, and seconds."""
+    r, dt = ls.cli("import-bitmagnet", url, "--limit", str(limit),
+                   limit=pilot.LIMITS["write_old"])
+    return parse_old_summary(r.stdout + "\n" + r.stderr), dt
+
+
+SUMMARY = re.compile(r"Imported from bitmagnet: (\d+) read, (\d+) new, (\d+) already stored, "
+                     r"(\d+) skipped")
+
+
+def parse_old_summary(text):
+    m = SUMMARY.search(text)
+    if not m:
+        raise Stop("STOP: v0.5.1's import printed no summary")
+    return dict(zip(("read", "new", "already_stored", "skipped"), map(int, m.groups())))
+
+
+# ------------------------------------------------------ measuring threads
+
+class Every(threading.Thread):
+    """Calls `fn` every `every` seconds until stopped; an exception from it
+    is counted, not raised."""
+
+    def __init__(self, fn, every):
+        super().__init__(daemon=True)
+        self.fn, self.every, self.done, self.errors = fn, every, threading.Event(), 0
+
+    def run(self):
+        while not self.done.is_set():
+            try:
+                self.fn()
+            except Exception:
+                self.errors += 1
+            self.done.wait(self.every)
+
+    def stop(self):
+        self.done.set()
+        self.join()
+
+
+class Monitor:
+    """`/api/status`'s search.rebuild, polled while the server is up. Keeps
+    each phase's first and last time seen, the last progress, the groups
+    reported unavailable, and when the rebuild was last seen (the swap
+    ends when it's gone and the index answers at the new version)."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.last = None  # the last rebuild object seen
+        self.phases = {}  # phase -> [first, last] seen (monotonic)
+        self.unavailable = set()
+        self.gone_at = None  # first poll with no rebuild, after one was seen
+        self.seen = False
+        self.polls = self.banner = self.failed = self.poll_errors = 0
+        self.thread = None
+        self.ls = None
+
+    def poll(self):
+        try:
+            st = self.ls.status()
+        except Exception:
+            with self.lock:
+                self.poll_errors += 1
+            raise
+        rb = ((st.get("search") or {}).get("rebuild"))
+        t = now()
+        with self.lock:
+            self.polls += 1
+            if rb:
+                self.seen = True
+                self.banner += 1
+                self.last = dict(rb, at=t)
+                ph = self.phases.setdefault(rb["phase"], [t, t])
+                ph[1] = t
+                if rb["phase"] == "failed":
+                    self.failed += 1
+                self.unavailable.update(rb.get("unavailable") or [])
+            elif self.seen and self.gone_at is None:
+                self.gone_at = t
+
+    def start(self, ls):
+        self.ls = ls
+        self.thread = Every(self.poll, STATUS_EVERY)
+        self.thread.start()
+
+    def stop(self):
+        if self.thread:
+            self.thread.stop()
+            self.thread = None
+
+    def progress(self):
+        with self.lock:
+            return dict(self.last) if self.last else None
+
+
+class Load:
+    """The query load while the server is up: DUTY's cycle of 1 client, 4
+    clients and a quiet spell, over the 10M mix (the same seeds); and a
+    probe, one cheap query every PROBE_EVERY s, whose answers time the
+    swap. Every failure is counted, connection errors included (the 10M
+    load counted only HTTP errors). Latencies are kept per client count and
+    class; the server's CPU is taken per phase from /proc."""
+
+    def __init__(self, qs, probe_q, duty=DUTY):
+        self.qs, self.probe_q, self.duty = qs, probe_q, duty
+        self.lock = threading.Lock()
+        self.lat = {1: {}, 4: {}}
+        self.errors = {1: {}, 4: {}}
+        self.probe_ok, self.probe_fail = [], []
+        self.unavailable = set()
+        self.cpu = {1: [], 4: []}
+        self.it = iter(qs * 1000)
+        self.done = threading.Event()
+        self.threads = []
+        self.ls = None
+        self.cycles = 0
+
+    def _one(self, n):
+        with self.lock:
+            cls, q = next(self.it)
+        t = now()
+        try:
+            dt, body = self.ls.search(q)
+        except urllib.error.HTTPError as e:
+            self._err(n, "http_%d" % e.code)
+            return
+        except Exception as e:
+            self._err(n, type(e).__name__)
+            return
+        with self.lock:
+            self.lat[n].setdefault(cls, []).append((t, dt))
+            self.unavailable.update(body.get("unavailable") or [])
+
+    def _err(self, n, what):
+        with self.lock:
+            self.errors[n][what] = self.errors[n].get(what, 0) + 1
+
+    def _phase(self, n, secs):
+        end = now() + secs
+        try:
+            pid = pilot10m.child_of(self.ls.proc.pid)
+            a = diag10m.snapshot(pid)
+        except Exception:
+            pid = a = None
+
+        def worker():
+            while now() < end and not self.done.is_set():
+                self._one(n)
+
+        ts = [threading.Thread(target=worker, daemon=True) for _ in range(n)]
+        for x in ts:
+            x.start()
+        for x in ts:
+            x.join()
+        if a is not None:
+            try:
+                b = diag10m.snapshot(pid)
+                with self.lock:
+                    qn = sum(1 for v in self.lat[n].values() for (t, _) in v if t >= a["t"])
+                    self.cpu[n].append(diag10m.delta(a, b, qn, os.cpu_count()))
+            except Exception:
+                pass
+
+    def _cycle(self):
+        one, four, quiet = self.duty
+        while not self.done.is_set():
+            self._phase(1, one)
+            if self.done.is_set():
+                break
+            self._phase(4, four)
+            self.cycles += 1
+            self.done.wait(quiet)
+
+    def _probe(self):
+        while not self.done.is_set():
+            t = now()
+            try:
+                self.ls.search(self.probe_q, limit=1)
+                with self.lock:
+                    self.probe_ok.append(t)
+            except Exception:
+                with self.lock:
+                    self.probe_fail.append(t)
+            self.done.wait(PROBE_EVERY)
+
+    def start(self, ls, duty=True):
+        self.ls, self.done = ls, threading.Event()
+        targets = [self._probe] + ([self._cycle] if duty else [])
+        self.threads = [threading.Thread(target=f, daemon=True) for f in targets]
+        for x in self.threads:
+            x.start()
+
+    def stop(self):
+        self.done.set()
+        for x in self.threads:
+            x.join()
+        self.threads = []
+
+    def summary(self, between=None):
+        """p50 and p95 by class for each client count, all cycles together
+        (or only queries started inside `between`, a (from, to) pair)."""
+        out = {}
+        with self.lock:
+            for n in (1, 4):
+                rows, every = {}, []
+                for cls, v in self.lat[n].items():
+                    xs = [dt for t, dt in v if between is None or between[0] <= t < between[1]]
+                    if xs:
+                        rows[cls] = latency(xs)
+                        every += xs
+                rows["all"] = latency(every) if every else None
+                rows["errors"] = dict(self.errors[n])
+                out["clients_%d" % n] = rows
+        return out
+
+    def gaps(self, t0, t1):
+        """The probe across [t0, t1]: answers, failures, and the longest
+        time between two answers (from t0 or to t1 at the ends)."""
+        with self.lock:
+            ok = sorted(t for t in self.probe_ok if t0 <= t <= t1)
+            fail = sum(1 for t in self.probe_fail if t0 <= t <= t1)
+        edges = [t0] + ok + [t1]
+        longest = max(b - a for a, b in zip(edges, edges[1:])) if len(edges) > 1 else t1 - t0
+        return {"answers": len(ok), "failures": fail, "longest_gap_s": round(longest, 3)}
+
+
+def latency(xs):
+    return {"n": len(xs), "p50_ms": round(smoke.pct(xs, 50) * 1000, 1),
+            "p95_ms": round(smoke.pct(xs, 95) * 1000, 1)}
+
+
+class Disk:
+    """Free space on WORK's file system every DISK_EVERY s (root, statvfs:
+    nothing inside run/ is opened), and the working copy's parts every
+    DU_EVERY s, read as the pilot user. Keeps the lowest free figure and the
+    highest total of each part, and stops the run below the floor."""
+
+    def __init__(self, ls, work, data, floor_bytes=None):
+        self.ls, self.work, self.data = ls, work, data
+        self.floor = MIN_FREE if floor_bytes is None else floor_bytes
+        self.start_free = pilot.free_bytes(work)
+        self.min_free = self.start_free
+        self.high = {"total": 0, "index_total": 0, "db": 0, "wal": 0, "snapshots": 0}
+        self.high_index = {}
+        self.below = False
+        self.threads = []
+
+    def free(self):
+        f = pilot.free_bytes(self.work)
+        self.min_free = min(self.min_free, f)
+        if f < self.floor:
+            self.below = True
+
+    def parts(self):
+        p = self.ls.as_user("parts", self.data)
+        self.add(p)
+
+    def add(self, p):
+        for k in self.high:
+            self.high[k] = max(self.high[k], p.get(k, 0))
+        for k, v in p["index"].items():
+            self.high_index[k] = max(self.high_index.get(k, 0), v)
+
+    def start(self):
+        self.threads = [Every(self.free, DISK_EVERY), Every(self.parts, DU_EVERY)]
+        for x in self.threads:
+            x.start()
+
+    def stop(self):
+        for x in self.threads:
+            x.stop()
+        self.threads = []
+
+    def report(self):
+        return {"free_at_start": self.start_free, "min_free": self.min_free,
+                "growth_high_water": self.start_free - self.min_free,
+                "parts_high_water": dict(self.high), "index_high_water": dict(self.high_index),
+                "du_errors": sum(x.errors for x in self.threads)}
+
+
+# ---------------------------------------------------------------- helpers
+
+def wait_for(cond, limit, what, every=0.25):
+    """Polls `cond()` until true; a stop past `limit` seconds."""
+    lim = pilot.capped(limit)
+    t = now()
+    while not cond():
+        if now() - t > lim:
+            raise Stop("STOP: %s didn't happen within %d s" % (what, lim))
+        time.sleep(every)
+    return now() - t
+
+
+def swapped_high_water(log):
+    """The `disk_high_water_bytes` the rebuild logs at the swap
+    (`search.swapped`), from the server's log in root's folder; None when
+    absent. Only the number is read."""
+    try:
+        with open(log, errors="replace") as f:
+            for line in f:
+                if "search.swapped" in line or "swapped to the rebuilt index" in line:
+                    m = re.search(r"disk_high_water_bytes\D{0,4}(\d+)", line)
+                    if m:
+                        return int(m.group(1))
+    except OSError:
+        pass
+    return None
+
+
+def rules(ls):
+    return {r["query"]: r["id"] for r in ls.get("/api/v1/filters").get("rules", [])}
+
+
+def apply_change(ls, change, password=None):
+    body = {"change": change}
+    if password:
+        body["password"] = password
+    return json.load(ls.req("/api/v1/filters/apply", body))
+
+
+def compare(ls, qs):
+    """Each query's total (and whether it's approximate) and first page."""
+    out = []
+    for _, q in qs:
+        _, body = ls.search(q, limit=10)
+        out.append((body.get("total"), body.get("total_approx"),
+                    [h.get("info_hash") or h.get("hash") for h in body.get("hits", [])]))
+    return out
+
+
+def compare_summary(a, b):
+    same_total = sum(1 for x, y in zip(a, b) if x[0] == y[0])
+    approx = sum(1 for x, y in zip(a, b) if x[1] or y[1])
+    same_exact = sum(1 for x, y in zip(a, b) if x[0] == y[0] and not (x[1] or y[1]))
+    exact = sum(1 for x, y in zip(a, b) if not (x[1] or y[1]))
+    return {"queries": len(a), "same_total": same_total, "approx_either": approx,
+            "exact_both": exact, "same_total_exact_both": same_exact,
+            "same_first_page": sum(1 for x, y in zip(a, b) if x[2] == y[2]),
+            "with_hits": sum(1 for x in a if x[0])}
+
+
+# ---------------------------------------------------------------------- run
+
+def args(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--old-bin", required=True, help="v0.5.1's binary")
+    ap.add_argument("--new-bin", required=True, help="main's binary")
+    ap.add_argument("--work", required=True, help="a new folder: the driver makes it")
+    ap.add_argument("--user", required=True)
+    ap.add_argument("--until", type=int, required=True,
+                    help="the whole run's end, seconds since the epoch (README step 1)")
+    ap.add_argument("--pg-socket", required=True, help="the socket volume's folder")
+    ap.add_argument("--pg-admin", required=True, help="docker:CONTAINER, or local:DIR (rehearsal)")
+    ap.add_argument("--docker-socket", default="/var/run/docker.sock")
+    ap.add_argument("--limit", type=int, default=10_000_000)
+    ap.add_argument("--catchup", type=int, default=CATCHUP)
+    ap.add_argument("--sigint-at", type=float, default=0.35, help="share of the build done")
+    ap.add_argument("--sigkill-at", type=float, default=0.70, help="share of the build done")
+    ap.add_argument("--rule-at", type=float, default=0.10, help="share of the build done")
+    ap.add_argument("--duty", default=",".join(map(str, DUTY)),
+                    help="seconds at 1 client, at 4 clients, quiet")
+    ap.add_argument("--idle-at", default=",".join(map(str, IDLE_AT)))
+    ap.add_argument("--names-sample", type=int, default=pilot10m.NAMES_SAMPLE)
+    ap.add_argument("--preflight-free-gib", type=int, default=PREFLIGHT_FREE // GIB)
+    ap.add_argument("--min-free-gib", type=int, default=MIN_FREE // GIB)
+    a = ap.parse_args(argv)
+    if not 0 < a.rule_at < a.sigint_at < a.sigkill_at < 1:
+        ap.error("need 0 < --rule-at < --sigint-at < --sigkill-at < 1")
+    try:
+        a.duty = tuple(int(x) for x in a.duty.split(","))
+        a.idle_at = tuple(sorted(int(x) for x in a.idle_at.split(",")))
+    except ValueError:
+        ap.error("--duty and --idle-at take whole seconds, comma-separated")
+    if len(a.duty) != 3 or min(a.duty) < 1:
+        ap.error("--duty is three whole seconds, each at least 1")
+    if not a.idle_at or a.idle_at[0] < 1:
+        ap.error("--idle-at must start at 1 s or later")
+    if a.pg_admin.partition(":")[0] not in ("docker", "local"):
+        ap.error("--pg-admin is docker:NAME or local:DIR")
+    # What pilot.preflight reads: a Bitmagnet socket bound read-only, and
+    # no password copy (the standing password is never read here).
+    a.kind, a.source, a.pg_password_file = "bitmagnet", None, os.devnull
+    return a
+
+
+READER = [None]  # the rotation, once made: run() restores it on every path
+
+
+def main(argv=None):
+    global MIN_FREE
+    a = args(argv)
+    configure()
+    MIN_FREE = a.min_free_gib * GIB
+    pilot10m.MIN_FREE = pilot.MIN_FREE = MIN_FREE
+    pilot.DEADLINE[0] = pilot.deadline_from(a.until, time.time(), now(), pilot.DEADLINE[0])
+    pilot.check_deadline("preflight")
+    R = pilot.PARTIAL
+    R["kind"] = "rebuild"
+    if os.geteuid() == 0:  # the 1M preflight stops otherwise, with its own message
+        pilot10m.check_free(os.path.dirname(os.path.abspath(a.work)), "preflight",
+                            a.preflight_free_gib * GIB)
+    docker_sock = None
+    if a.pg_admin.startswith("docker:") and os.geteuid() == 0:
+        docker_sock = hide_docker_socket(a.docker_socket)
+    uid, gid, work, run, _ = pilot.preflight(a)
+    pilot.forget_password()  # the empty copy preflight made
+    env = {"PATH": "/usr/bin:/bin"}
+    if subprocess.run(pilot.setpriv(uid, gid) + [sys.executable, "-I", os.path.abspath(__file__),
+                                                 "--as-user", "ping"],
+                      capture_output=True, env=env, **pilot.QUIET).returncode:
+        raise Stop("STOP: the pilot user can't run the rebuild driver")
+    if docker_sock and subprocess.run(pilot.setpriv(uid, gid) + ["test", "-e", docker_sock],
+                                      env=env, **pilot.QUIET).returncode == 0:
+        raise Stop("STOP: the pilot user can see the bound Docker socket")
+    for b in (a.new_bin,):  # the old one is checked by preflight
+        if subprocess.run(pilot.setpriv(uid, gid) + [os.path.abspath(b), "--version"],
+                          capture_output=True, env=env, **pilot.QUIET).returncode:
+            raise Stop("STOP: the pilot user can't run the new binary")
+    admin = admin_command(a.pg_admin, docker_sock)
+    logs = os.path.join(work, "logs")
+    sock = os.path.join(run, "pgsock")
+    old = os.path.join(run, "v5")
+    ckpt = os.path.join(run, "checkpoint")
+    data = os.path.join(run, "data")
+    fresh = os.path.join(run, "fresh")
+    for d in ("old", "new", "fresh"):
+        os.mkdir(os.path.join(logs, d), 0o700)
+    lo = Pilot(a.old_bin, old, os.path.join(logs, "old"), uid, gid, run)
+    R |= {"machine": pilot.machine(), "limits_s": LIMITS,
+          "free_gib_at_start": round(pilot.free_bytes(work) / GIB),
+          "floors_gib": {"preflight": a.preflight_free_gib, "stop": a.min_free_gib},
+          "seeds": {"names": NAMES_SEED, "names_sample": a.names_sample, "queries": QUERY_SEED,
+                    "compare": COMPARE_SEED},
+          "triggers": {"rule_at": a.rule_at, "sigint_at": a.sigint_at,
+                       "sigkill_at": a.sigkill_at, "duty_s": a.duty}}
+
+    # ---- S4: the old binary, a fresh store, its import and its v5 index
+    t = lo.start()
+    lo.login()
+    R["old_init"] = {"start_s": round(t, 3), "rss": pilot10m.rss_split(lo)}
+    lo.stop()
+    pilot.check_deadline("write")
+    floor(work, "write")
+    READER[0] = reader = Reader(admin)
+    try:
+        pw = reader.rotate()
+        url = pg_url(pw, sock)
+        del pw
+        counts, dt = old_import(lo, url, a.limit)
+        del url
+    finally:
+        ok = reader.restore()
+        R["reader"] = {"rotated": reader.rotated, "restored": ok}
+    if not ok:
+        raise Stop("STOP: the reader's password wasn't put back")
+    R["old_import"] = dict(counts, write_s=round(dt, 3),
+                           per_s=round(counts["read"] / dt, 1) if dt else None)
+    pilot.check_deadline("drain")
+    floor(work, "drain")
+    st = lo.start()
+    lo.login()
+    sampler = pilot10m.SplitSampler(lo)
+    lim = pilot.LIMITS["drain_old"]
+    searchable, stats, _ = pilot.drain(lo, lim, sampler)
+    R["old_drain"] = {"server_start_s": round(st, 3), "searchable_s": round(searchable, 3),
+                      "stored": stats["stored_torrents"], "searchable": stats["searchable_torrents"],
+                      "rss": sampler.stop(),
+                      "end_to_end_per_s": round(counts["read"] / (dt + searchable), 1)}
+    lo.stop()
+    parts = lo.as_user("parts", old)
+    R["old_parts"] = parts
+    if list(parts["index"]) != [OLD_VERSION]:
+        raise Stop("STOP: the old store's index isn't %s alone" % OLD_VERSION)
+    pilot.check_deadline("backup")
+    floor(work, "backup")
+    b = os.path.join(run, "backup")
+    _, bdt = lo.cli("backup", "--to", b, limit=pilot.LIMITS["backup"])
+    R["old_backup"] = {"s": round(bdt, 3), "bytes": lo.as_user("du", b)}
+    floor(work, "checkpoint")
+    R["checkpoint"] = lo.as_user("copytree", old, ckpt, limit=pilot.LIMITS["copy"])
+
+    # the query mix, from the v5 store's names (the 10M seeds)
+    names = lo.as_user("names_sample", os.path.join(old, "lodestar.db"), a.names_sample,
+                       NAMES_SEED, limit=pilot.LIMITS["copy"])
+    R["seeds"]["names_read"] = len(names)
+    qs = smoke.queries(names, random.Random(QUERY_SEED))
+    rule_tok = smoke.rule_tokens(names)[0]
+    del names
+    pilot.SECRETS.update(pilot.secrets_of(qs))
+    pilot.SECRETS.add(rule_tok[0])
+    probe_q = next(q for c, q in qs if c == "field")
+    cmp_qs = random.Random(COMPARE_SEED).sample(qs, min(COMPARE_QUERIES, len(qs)))
+
+    # ---- S5: main's binary on a copy: migrate, rebuild, serve meanwhile
+    floor(work, "copy")
+    R["copy"] = lo.as_user("copytree", old, data, limit=pilot.LIMITS["copy"])
+    ln = Pilot(a.new_bin, data, os.path.join(logs, "new"), uid, gid, run)
+    pilot.check_deadline("rebuild")
+    floor(work, "rebuild")
+    rb_deadline = now() + pilot.capped(pilot.LIMITS["rebuild"])
+    left = lambda: max(1, rb_deadline - now())  # noqa: E731
+    disk = Disk(ln, work, data)
+    disk.parts()
+    disk.start()
+    mon, load = Monitor(), Load(qs, probe_q, a.duty)
+    legs, gaps = [], []
+    sampler = None
+
+    def up(limit=None):
+        nonlocal sampler
+        t = ln.start(limit=min(limit or pilot.LIMITS["healthz"], left()))
+        ln.login()
+        sampler = pilot10m.SplitSampler(ln)
+        mon.start(ln)
+        load.start(ln)
+        return t
+
+    def down(sig, limit):
+        load.stop()
+        mon.stop()
+        r = sampler.stop()
+        return ln.signal_and_wait(sig, min(limit, left())), r
+
+    def check_disk():
+        if disk.below:
+            raise Stop("STOP: free space under %d GiB during the rebuild" % (MIN_FREE // GIB))
+
+    t_launch = now()
+    migrate_s = up(pilot.LIMITS["migrate"])
+    R["migrate"] = {"launch_to_healthz_s": round(migrate_s, 3)}
+    wait_for(lambda: mon.progress() is not None or mon.polls > 4, min(60, left()),
+             "the first status")
+    p0 = mon.progress()
+    if p0 is None:
+        raise Stop("STOP: the new binary started no rebuild")
+    R["rebuild_start"] = {k: p0.get(k) for k in ("phase", "done", "total", "from", "to")}
+    R["rebuild_start"]["unavailable"] = sorted(p0.get("unavailable") or [])
+    total = p0["total"] or 1
+    leg_t0 = now()
+
+    def reach(share, what):
+        def ok():
+            check_disk()
+            p = mon.progress()
+            return (p and p["done"] >= share * total) or mon.gone_at is not None
+        wait_for(ok, left(), what)
+        return mon.gone_at is None
+
+    # the filter-rule change: a flag rule on a word in about 1 % of names
+    R["rule"] = {"names_with_token": rule_tok[1], "action": "flag"}
+    if reach(a.rule_at, "the rule's point"):
+        before = mon.progress()
+        apply_change(ln, {"op": "add_rule", "query": rule_tok[0], "action": "flag"})
+        R["rule"] |= {"added_at_done": before["done"], "replayed_before": before["replayed"]}
+    else:
+        R["rule"]["missed"] = True
+
+    # leg A: SIGINT, the catch-up import while stopped, restart
+    for leg, share, sig in (("sigint", a.sigint_at, signal.SIGINT),
+                            ("sigkill", a.sigkill_at, signal.SIGKILL)):
+        if not reach(share, "the %s point" % leg):
+            legs.append({"leg": leg, "missed": True})
+            continue
+        p = mon.progress()
+        rate = (p["done"] - (legs[-1]["done_at_restart"] if legs else p0["done"])) / \
+            max(0.001, now() - leg_t0)
+        t_stop = now()
+        exit_s, rss = down(sig, pilot.LIMITS["stop"])
+        L = {"leg": leg, "done_before": p["done"], "replayed_before": p["replayed"],
+             "rate_before_per_s": round(rate, 1), "exit_s": round(exit_s, 3), "rss": rss}
+        if leg == "sigint":
+            pilot.check_deadline("catchup")
+            floor(work, "catchup")
+            built = os.path.join(work, "tmp", "catchup.sqlite3")
+            old_mask = os.umask(0o077)
+            try:
+                overlap.write(built, [], a.catchup)
+            finally:
+                os.umask(old_mask)
+            os.lchown(built, uid, gid)
+            cfile = os.path.join(run, "catchup.sqlite3")
+            os.rename(built, cfile)
+            pilot.CLEANUP.append(cfile)
+            r, cdt = ln.cli("import", "start", "--source", "magnetico", "--path", cfile, "--json",
+                            limit=min(pilot.LIMITS["catchup"], left()))
+            out = json.loads(r.stdout)
+            R["catchup"] = {"write_s": round(cdt, 3), "job": out.get("job"),
+                            "counters": out.get("counters"), "ended": out.get("ended")}
+        t_up = now()
+        up(pilot.LIMITS["migrate"])
+        wait_for(lambda: mon.progress() is not None or mon.gone_at is not None or mon.polls > 4,
+                 min(60, left()), "the status after restart")
+        q = mon.progress()
+        L |= {"healthz_after_s": round(now() - t_up, 3),
+              "done_at_restart": q["done"] if q else None,
+              "phase_at_restart": q["phase"] if q else None,
+              "stopped_s": round(t_up - t_stop, 3)}
+        if q:
+            lost = max(0, p["done"] - q["done"])
+            L |= {"work_kept": q["done"], "work_lost": lost,
+                  "time_lost_s": round(lost / rate, 1) if rate > 0 else None}
+        legs.append(L)
+        gaps.append((t_stop, now()))
+        leg_t0 = now()
+
+    # the swap: the rebuild's status goes and the new version serves
+    wait_for(lambda: (check_disk() or True) and mon.gone_at is not None, left(), "the swap")
+    t_gone = mon.gone_at
+    last = mon.progress()
+    ph = {k: [round(v[0] - t_launch, 3), round(v[1] - t_launch, 3)] for k, v in mon.phases.items()}
+    sw = mon.phases.get("swapping") or mon.phases.get("finishing") or [t_gone, t_gone]
+    R["swap"] = {"phases_seen_s": ph, "last_progress": {k: last.get(k) for k in
+                 ("phase", "done", "total", "replayed", "errors")} if last else None,
+                 "swapping_to_gone_s": round(t_gone - sw[0], 3),
+                 "probe": load.gaps(sw[0] - 5, t_gone + 5)}
+    wait_for(lambda: now() > t_gone + 5, 30, "the probe's tail")
+    stopped = sum(b - a_ for a_, b in gaps)
+    built_s = (mon.phases.get("finishing") or mon.phases.get("swapping") or [t_gone])[0]
+    R["rebuild"] = {"wall_s": round(t_gone - t_launch, 3), "stopped_s": round(stopped, 3),
+                    "migrate_s": round(migrate_s, 3),
+                    "active_s": round(t_gone - t_launch - stopped - migrate_s, 3),
+                    "to_finishing_s": round(built_s - t_launch, 3), "total": total,
+                    "polls": mon.polls, "banner_polls": mon.banner, "failed_polls": mon.failed,
+                    "poll_errors": mon.poll_errors,
+                    "unavailable": sorted(mon.unavailable | load.unavailable)}
+    R["rebuild"]["per_s_active"] = round(total / R["rebuild"]["active_s"], 1) \
+        if R["rebuild"]["active_s"] > 0 else None
+    R["legs"] = legs
+    R["serving"] = load.summary((t_launch, t_gone))
+    R["serving"]["cpu"] = {"clients_%d" % n: load.cpu[n] for n in (1, 4)}
+    R["serving"]["cycles"] = load.cycles
+
+    # after the swap: the new index catches up, the rule is reverted
+    s = ln.get("/api/v1/stats")
+    R["after_swap"] = {"stored": s["stored_torrents"], "searchable": s["searchable_torrents"],
+                       "lag_s": s["index_lag_s"]}
+    load.stop()
+    t0 = now()
+    searchable, stats, _ = pilot.drain(ln, pilot.LIMITS["drain"], sampler)
+    R["catchup"] = dict(R.get("catchup", {}), searchable_after_swap_s=round(now() - t0, 3),
+                        stored=stats["stored_torrents"], searchable=stats["searchable_torrents"])
+    made = overlap.new_hashes(a.catchup)
+    sample = random.Random(COMPARE_SEED).sample(made, min(CATCHUP_SAMPLE, len(made)))
+    R["catchup"]["sample"] = len(sample)
+    R["catchup"]["sample_found_by_search"] = sum(
+        1 for h in sample if ln.search("hash:" + (h.hex() if isinstance(h, bytes) else h))[1]["hits"])
+    rid = rules(ln).get(rule_tok[0])
+    if rid is not None:
+        try:
+            apply_change(ln, {"op": "remove_rule", "id": rid}, smoke.PASSWORD)
+            R["rule"]["reverted"] = rule_tok[0] not in rules(ln)
+        except urllib.error.HTTPError as e:
+            R["rule"]["reverted"] = False
+            R["rule"]["revert_http"] = e.code
+    pilot.drain(ln, pilot.LIMITS["drain"], sampler)
+    mon.stop()
+    disk.stop()
+    disk.parts()
+    R["disk"] = disk.report()
+    R["index_after_swap"] = ln.as_user("parts", data)
+    R["disk_logged_high_water"] = swapped_high_water(ln.log)
+
+    # idle: nothing runs but the server, to 10 min after the swap
+    R["rss_rebuild"] = sampler.stop()
+    R["rss_idle_points"] = pilot10m.idle_points(ln, t_gone, a.idle_at)
+    R["rss_idle"] = R["rss_idle_points"]["%ds" % a.idle_at[-1]]
+    ln.stop()
+
+    # ---- S8: a fresh index of the same store, and the same queries on both
+    pilot.check_deadline("fresh")
+    floor(work, "fresh")
+    R["fresh_copy"] = ln.as_user("copytree", data, fresh, limit=pilot.LIMITS["copy"])
+    lf = Pilot(a.new_bin, fresh, os.path.join(logs, "fresh"), uid, gid, run)
+    t = now()
+    _, rdt = lf.cli("reindex", limit=pilot.LIMITS["reindex"])
+    lf.start()
+    lf.login()
+    fs = pilot10m.SplitSampler(lf)
+    searchable, fstats, _ = pilot.drain(lf, pilot.LIMITS["reindex"], fs)
+    R["fresh"] = {"reindex_cli_s": round(rdt, 3), "to_searchable_s": round(now() - t, 3),
+                  "stored": fstats["stored_torrents"], "searchable": fstats["searchable_torrents"],
+                  "rss": fs.stop()}
+    lim = pilot.capped(pilot.LIMITS["compare"])
+    t = now()
+    fresh_answers = compare(lf, cmp_qs)
+    lf.stop()
+    R["fresh"]["parts"] = lf.as_user("parts", fresh)
+    ln.start()
+    ln.login()
+    swapped_answers = compare(ln, cmp_qs)
+    ln.stop()
+    if now() - t > lim:
+        raise Stop("STOP: the comparison passed its %d s limit" % lim)
+    R["compare"] = compare_summary(swapped_answers, fresh_answers)
+    R["free_gib_at_end"] = round(pilot.free_bytes(work) / GIB)
+    R["run_s"] = round(now() - pilot.STARTED, 1)
+    return R
+
+
+def run(argv=None, out=None):
+    """The command: the report on success; on a stop, the partial report
+    with `stopped`, and the stop raised again. The reader's password is put
+    back and clean-up runs either way."""
+    try:
+        pilot.finish(main(argv), pilot.SECRETS, out)
+    except BaseException as e:
+        pilot.PARTIAL["stopped"] = str(e) if isinstance(e, SystemExit) else type(e).__name__
+        if READER[0] is not None:
+            pilot.PARTIAL["reader"] = {"rotated": READER[0].rotated,
+                                       "restored": READER[0].restore()}
+        pilot.finish(pilot.PARTIAL, pilot.SECRETS, out)
+        raise
+    finally:
+        if READER[0] is not None:
+            READER[0].restore()
+        pilot.cleanup()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 2 and sys.argv[1] == "--as-user":
+        print(json.dumps(OPS[sys.argv[2]](*sys.argv[3:])))
+    else:
+        run()
