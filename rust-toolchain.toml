@@ -1,8 +1,9 @@
 # One compiler for every build: CI, the release packages and the Docker image
 # (X-crfix-ci-tests, INFRA-08). packaging/docker/Dockerfile's image tag and
-# RUSTUP_TOOLCHAIN, and the `toolchain:` of every dtolnay/rust-toolchain
-# stable step in .github/workflows/, must name the same version; the `changes`
-# job in ci.yml fails when they differ. Bump them all in one PR.
+# the `toolchain:` of every dtolnay/rust-toolchain stable step in
+# .github/workflows/ must name the same version; the `changes` job in ci.yml
+# fails when they differ. The Dockerfile's RUSTUP_TOOLCHAIN line isn't
+# checked: bump it by hand. Bump them all in one PR.
 [toolchain]
 channel = "1.100.1"
 components = ["rustfmt", "clippy"]

@@ -72,10 +72,18 @@ fi
   echo "| Target | Result | Seconds | Corpus files |"
   echo "| --- | --- | --- | --- |"
 } >> "$GITHUB_STEP_SUMMARY"
+# The fuzz crate's [[bin]] names: the only targets cargo fuzz may run here.
+mapfile -t bins < <(awk '
+  /^\[\[bin\]\][[:space:]]*$/ { inbin = 1; next }
+  /^\[/ { inbin = 0 }
+  inbin && /^name[[:space:]]*=/ { gsub(/^name[[:space:]]*=[[:space:]]*"|"[[:space:]]*$/, ""); print }
+' fuzz/Cargo.toml)
 failed=()
 for t in "${targets[@]}"; do
-  # Target names are fuzz/fuzz_targets/*.rs file stems.
-  if ! [[ "$t" =~ ^[a-z0-9_]+$ ]]; then
+  # Target names are fuzz/fuzz_targets/*.rs file stems and the fuzz crate's
+  # [[bin]] names. Checked before cargo sees them (the unsafe-code policy
+  # allows the run line below on that condition).
+  if ! [[ "$t" =~ ^[a-z0-9_]+$ ]] || ! printf '%s\n' "${bins[@]}" | grep -qxF -- "$t"; then
     echo "::error::Unexpected fuzz target name."; exit 1
   fi
   start=$SECONDS
@@ -87,11 +95,27 @@ for t in "${targets[@]}"; do
     echo "::error::fuzz target $t has no valid row in fuzz/options.tsv"
   else
     read -r -a flags <<<"$opts"
+    # Exactly the four libFuzzer options, each a positive integer.
+    want=(max_len timeout malloc_limit_mb rss_limit_mb)
+    if [ "${#flags[@]}" -ne 4 ]; then
+      echo "::error::fuzz/options.tsv gave $t an unexpected option list."; exit 1
+    fi
+    for i in 0 1 2 3; do
+      if ! [[ "${flags[$i]}" =~ ^-${want[$i]}=[1-9][0-9]*$ ]]; then
+        echo "::error::fuzz/options.tsv gave $t an unexpected option."; exit 1
+      fi
+    done
     mkdir -p "fuzz/corpus/$t"
     corpus=("fuzz/corpus/$t")
     if test -d "fuzz/seeds/$t"; then
       corpus+=("fuzz/seeds/$t")
     fi
+    # Corpus folders are under fuzz/ (built from the checked name above).
+    for c in "${corpus[@]}"; do
+      if ! [[ "$c" =~ ^fuzz/(corpus|seeds)/[a-z0-9_]+$ ]]; then
+        echo "::error::Unexpected corpus folder."; exit 1
+      fi
+    done
     if cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "$t" "${corpus[@]}" -- "${flags[@]}" "-max_total_time=$seconds"; then
       result=passed
     else

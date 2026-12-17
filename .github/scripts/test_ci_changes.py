@@ -680,6 +680,10 @@ class FuzzJob(unittest.TestCase):
             for f in files:
                 (work / "fuzz/fuzz_targets" / f"{f}.rs").write_text("")
             (work / "fuzz/options.tsv").write_text(self.OPTIONS if options is None else options)
+            (work / "fuzz/Cargo.toml").write_text(
+                "[package]\nname = \"x\"\n\n" + "".join(
+                    f"[[bin]]\nname = \"{b}\"\npath = \"fuzz_targets/{b}.rs\"\n\n"
+                    for b in ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "omega"]))
             out, summary, runner_temp = tmp / "out", tmp / "summary", tmp / "runner-temp"
             runner_temp.mkdir()
             env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "TARGETS": json.dumps(targets), "SHARD": "3",
@@ -749,9 +753,18 @@ class FuzzJob(unittest.TestCase):
 
     def test_an_empty_or_odd_target_list_fails_the_step(self):
         self.assertNotEqual(self.shard([], failing=[])[0], 0)
-        code, calls, _, _, _, _ = self.shard(["--help"], failing=[])
-        self.assertNotEqual(code, 0)
-        self.assertEqual(calls, [])
+        # An odd name, or a name that isn't one of the fuzz crate's [[bin]]s.
+        for odd in [["--help"], ["alpha", "kappa"], ["package"], ["x"]]:
+            code, calls, _, _, _, _ = self.shard(odd, failing=[])
+            self.assertNotEqual(code, 0, odd)
+            self.assertEqual(calls, [] if odd[0] != "alpha" else calls[:1], odd)
+            self.assertFalse(any(c.split()[5] != "alpha" for c in calls), odd)
+
+    def test_an_options_row_with_an_extra_column_never_reaches_cargo(self):
+        # The awk already refuses non-numbers; anything else reaching cargo stops the run.
+        for row in ["alpha\t4096\t10\t512\t2560\textra\n"]:
+            code, calls, _, _, _, _ = self.shard(["alpha"], failing=[], options=row)
+            self.assertEqual(calls, [], row)
 
     def test_check_wants_exactly_one_valid_row_per_target(self):
         ok = self.shard([], failing=[], args=["--check"], files=["alpha", "beta", "gamma", "delta"])

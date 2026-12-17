@@ -82,8 +82,9 @@ jobs:
       - run: python3 .github/scripts/test_workflow_concurrency.py
       # One compiler for CI, the release packages and the image (INFRA-08):
       # rust-toolchain.toml names an exact version; the Dockerfile's build
-      # image tag and RUSTUP_TOOLCHAIN, and every stable toolchain step in the
-      # workflows, name the same one. Stdlib and instant.
+      # image tag and every stable toolchain step in the workflows name the
+      # same one. Stdlib and instant. (The Dockerfile's toolchain setting is
+      # held to a channel by the unsafe-code policy, and kept in step by hand.)
       - name: toolchain pin agrees
         shell: bash
         run: |
@@ -93,7 +94,6 @@ jobs:
           docker = open("packaging/docker/Dockerfile", encoding="utf-8").read()
           channel = re.findall(r'(?m)^channel\s*=\s*"([^"]*)"\s*$', toml)
           tags = re.findall(r"(?m)^FROM\s.*\brust:([^@\s]+)-bookworm@sha256:[0-9a-f]{64}\s", docker)
-          env = re.findall(r"(?m)RUSTUP_TOOLCHAIN=(\S+)", docker)
           bad = []
           if len(channel) != 1 or not re.fullmatch(r"\d+\.\d+\.\d+", channel[0]):
               bad.append(f"rust-toolchain.toml: channel must be one exact X.Y.Z version, found {channel}")
@@ -101,8 +101,6 @@ jobs:
               want = channel[0]
               if tags != [want]:
                   bad.append(f"Dockerfile: the rust build image must be rust:{want}-bookworm@sha256:<digest>, found {tags}")
-              if env != [want]:
-                  bad.append(f"Dockerfile: RUSTUP_TOOLCHAIN must be {want}, found {env}")
               # Each stable toolchain step installs the pinned version itself,
               # so no job installs stable and then the file's version too.
               for wf in sorted(glob.glob(".github/workflows/*.y*ml")):
@@ -116,7 +114,7 @@ jobs:
               print(f"::error::{b}")
           if bad:
               sys.exit(1)
-          print(f"rust-toolchain.toml, the Dockerfile's image and RUSTUP_TOOLCHAIN, and every stable toolchain step, name {channel[0]}")
+          print(f"rust-toolchain.toml, the Dockerfile's image and every stable toolchain step name {channel[0]}")
           EOF
       # main's history was rewritten on 2026-10-30 (docs/owner-decisions.md
       # §2.25). A head that still contains the old root or the old main tip
