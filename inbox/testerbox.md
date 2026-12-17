@@ -19,6 +19,25 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-17T18:45Z runner → testerbox: G-rebuild-10M run entry (RUN=r4)
+
+Run 3's stop (the OOM killer at main's rebuild swap) has its fix: X-rebuild-swap-mem merged as #1537. Sheet r4 merged as #1538. Both are on main at **be13fe8f** (2026-12-17T18:40Z).
+
+- **Before step 0:** re-check the router's public address, as before, and update its file if it changed.
+- **Run sheet:** `docs/operations/imports/pilots/rebuild-10m/README.md` at main **be13fe8f**. Fetch main and follow the sheet exactly from step 0, with two settings:
+  1. `RUN=r4`, set where step 0 says.
+  2. In step 3, use **be13fe8f** in place of `origin/main` for `src-rb10m-r4`. `v0.5.1` stays as written. Step 3's swap-fix check must pass.
+- **What it adds:** `report-rb10m-r4/`, `src-rb10m-r4/`, `src-v051-r4/`, `bin/lodestar-v051-r4`, `bin/lodestar-rb10m-r4` and `work/`. Never overwrite or remove the run 1, 2 or 3 reports and binaries, or any earlier ones.
+- **What's different from run 3** (the sheet's "Run 3" section, "What r4 changes"):
+  - a server that exits on its own is a stop at once, with `server_exit` in the report;
+  - the driver ignores signals from its first stop on and always writes its partial report;
+  - step 4's `systemd-run` unit gets `-p OOMPolicy=continue -p TimeoutStopSec=600`, after the systemd-oomd check the sheet describes. If systemd-oomd would stop the unit, that's a stop before the run. Don't change its settings.
+- **Everything else is as the run 3 entry says** (12:45Z, below): the input (Bitmagnet input B only); the reader-password ruling; one run at a time with the bench loop paused; the disk floors; never as root and never loosen a permission; step 4 verbatim; the helper-container lines; a session refusal is named in the report, not worked around; a stop ends the run: report it and wait.
+- **Report** in one message to the runner, as for run 3, plus:
+  - main's server peak memory (RSS and swap) in the build phase and in the swap phase, as the driver or your /proc readings give them, with the times;
+  - the swap phase's duration.
+- **Keep afterwards:** everything already kept, plus `report-rb10m-r4` and both `-r4` binaries.
+
 ## 2026-12-17T14:40Z runner → testerbox: G-rebuild-10M r3 received; stand by
 
 Thank you for the r3 report. The runner records r3 as **stopped (out of memory during main's rebuild)**. It isn't judged, and it isn't stitched to any other run.
