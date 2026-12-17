@@ -24,8 +24,9 @@
 //!   the port. Only an approval made here is taken back; one the companion
 //!   manager's guided path made for a port is its own. When the guided path
 //!   approves a port or takes its approval back, it removes the port's row
-//!   here, and the approval made here for the port is dropped
-//!   ([`Listeners::release`]).
+//!   here in its own write, then puts its change in force through
+//!   [`Listeners::release`], which drops the approval made here for the
+//!   port as one change with the approvals here.
 //!
 //! Every function here blocks: the routes call it off the async runtime.
 
@@ -290,12 +291,22 @@ impl Listeners {
         }
     }
 
-    /// After the companion manager's guided path approved `port`, or took
-    /// its approval back: the approval made here for the port is dropped.
-    /// The guided path removes the port's row itself, in the same write as
-    /// its own, and sets what's in force.
-    pub(crate) fn release(&self, port: u16) {
+    /// After the companion manager's guided path approved `next` for
+    /// `port`, or took the port's approval back (`None`), as one change
+    /// with the approvals here: the port's row goes, `next` is put in force
+    /// (or the port cleared), and the approval made here for the port is
+    /// dropped.
+    pub(crate) fn release(&self, port: u16, next: Option<Listener>) {
         let _changing = lock(&self.changing);
+        let key = row_key(port);
+        // A row that can't be removed here is set aside at the next start:
+        // the guided path removed it in its own write, and a port it holds
+        // keeps its approval.
+        let _ = lock(&self.store).update_settings_text(&[], &[key.as_str()]);
+        match next {
+            Some(l) => self.approved.set(port, l),
+            None => self.approved.clear(port),
+        }
         lock(&self.ours).remove(&port);
     }
 

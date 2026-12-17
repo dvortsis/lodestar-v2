@@ -333,20 +333,45 @@ pub async fn serve(
             return None;
         }
     };
-    let releasing = settings.clone();
-    let guided = Arc::new(
-        Guided::new(
-            service.clone(),
-            store,
-            rt,
-            http,
-            sink,
-            wired.added.clone(),
-            approved,
-        )
-        .releasing(Arc::new(move |port| releasing.release_listener(port))),
-    );
+    let guided = Arc::new(guided_for(
+        service.clone(),
+        store,
+        rt,
+        http,
+        sink,
+        wired.added.clone(),
+        approved,
+        settings,
+    ));
     Some((wired, guided))
+}
+
+/// The guided endpoints as serve builds them: each approval they put in
+/// force or take back for a port goes through the listeners approved for
+/// integrations' ports ([`crate::settings::Registry::release_listener`]),
+/// one change at a time with those.
+#[allow(clippy::too_many_arguments, reason = "serve's parts")]
+fn guided_for(
+    service: Arc<crate::companions::Service>,
+    store: Arc<Mutex<Store>>,
+    rt: Runtime,
+    http: Arc<dyn GuardedHttp>,
+    sink: Arc<dyn ConfigSink>,
+    added: channel::Sender<Vec<Added>>,
+    approved: Arc<Approved>,
+    settings: Arc<crate::settings::Registry>,
+) -> Guided {
+    let fallback = approved.clone();
+    Guided::new(service, store, rt, http, sink, added, approved).in_force(Arc::new(
+        move |port, next: Option<Listener>| {
+            if !settings.release_listener(port, next.clone()) {
+                match next {
+                    Some(l) => fallback.set(port, l),
+                    None => fallback.clear(port),
+                }
+            }
+        },
+    ))
 }
 
 #[allow(clippy::too_many_arguments, reason = "test seams")]
@@ -1236,13 +1261,18 @@ pub struct Guided {
     /// one that signs in, or by forget.
     failures: Mutex<u32>,
     /// The listener you approved on each loopback port, shared with the
-    /// companions' client (`lodestar_companions::loopback`).
+    /// companions' client (`lodestar_companions::loopback`); what tests
+    /// read. The guided path changes it through `in_force`.
+    #[cfg(test)]
     approved: Arc<Approved>,
-    /// Told each port the guided path approves or takes back, after the
-    /// port's integrations row is removed in the same write
-    /// ([`crate::settings::Registry::release_listener`]).
-    released: Arc<dyn Fn(u16) + Send + Sync>,
+    /// Puts in force the listener the guided path approves for a port, or
+    /// clears the port when it takes its approval back, after the port's
+    /// integrations row is removed in the same write as its own. Blocking.
+    in_force: InForce,
 }
+
+/// Puts `Some` listener in force for a port, or clears the port.
+pub type InForce = Arc<dyn Fn(u16, Option<Listener>) + Send + Sync>;
 
 impl std::fmt::Debug for Guided {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1275,15 +1305,27 @@ impl Guided {
             last_plan: Mutex::new(None),
             planned: Mutex::new(None),
             failures: Mutex::new(0),
-            approved,
-            released: Arc::new(|_| {}),
+            #[cfg(test)]
+            approved: approved.clone(),
+            in_force: Arc::new(move |port, next| match next {
+                Some(l) => approved.set(port, l),
+                None => approved.clear(port),
+            }),
         }
     }
 
-    /// The same, telling `released` each port it approves or takes back.
-    pub fn releasing(mut self, released: Arc<dyn Fn(u16) + Send + Sync>) -> Guided {
-        self.released = released;
+    /// The same, putting approvals in force through `in_force`.
+    pub fn in_force(mut self, in_force: InForce) -> Guided {
+        self.in_force = in_force;
         self
+    }
+
+    /// Puts `next` in force for `port`, or clears it, off the runtime.
+    async fn put(&self, port: u16, next: Option<Listener>) -> Result<(), CompanionsError> {
+        let put = self.in_force.clone();
+        tokio::task::spawn_blocking(move || put(port, next))
+            .await
+            .map_err(|_| CompanionsError::Internal("panicked"))
     }
 
     /// Checks who listens on `target`'s loopback port, with nothing yet
@@ -1346,8 +1388,7 @@ impl Guided {
                     .map_err(|_| ())
             })
             .await?;
-            self.approved.set(port, listener);
-            (self.released)(port);
+            self.put(port, Some(listener)).await?;
             return Ok(());
         }
         let name = match &listener {
@@ -1402,8 +1443,7 @@ impl Guided {
             })
             .await?;
         if let Some((port, _)) = old {
-            self.approved.clear(port);
-            (self.released)(port);
+            self.put(port, None).await?;
         }
         Ok(())
     }

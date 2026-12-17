@@ -313,16 +313,97 @@ fn at_start_the_guided_approval_for_a_port_is_kept() {
 fn a_port_the_guided_path_takes_has_no_approval_made_here() {
     let dir = tempfile::tempdir().unwrap();
     let (approved, db) = (Arc::new(Approved::new()), store(&dir));
-    let l = listeners(approved.clone(), db, held(account(1001)));
+    let l = listeners(approved.clone(), db.clone(), held(account(1001)));
     l.named("http://127.0.0.1:8080/").unwrap();
     l.approve(8080, &Listener::Account(Account::Uid(1001)).id())
         .unwrap();
     // The guided path approves the same listener for the port.
-    l.release(8080);
+    let same = Listener::Account(Account::Uid(1001));
+    l.release(8080, Some(same.clone()));
     assert!(l.list().is_empty());
+    assert!(rows(&db).is_empty());
     assert!(!l.remove(8080));
-    assert_eq!(
-        approved.get(8080),
-        Some(Listener::Account(Account::Uid(1001)))
-    );
+    assert_eq!(approved.get(8080), Some(same));
+}
+
+/// An approval here and the guided path's change for the same port, in
+/// either order the lock lets them run: what's in force is the guided
+/// path's, or one the listing shows, and a kept row is only ever the
+/// listed one's.
+#[test]
+fn an_approval_here_and_the_guided_path_take_turns_on_a_port() {
+    let guided = Listener::Account(Account::Uid(1002));
+    let ours = Listener::Account(Account::Uid(1001));
+    let shown = |l: &Listeners| l.list().into_iter().map(|c| c.id).collect::<Vec<_>>();
+    // The approval here lands between the guided path's write and its
+    // change in force; then the guided path approves, or takes back.
+    for next in [Some(guided.clone()), None] {
+        let dir = tempfile::tempdir().unwrap();
+        let (approved, db) = (Arc::new(Approved::new()), store(&dir));
+        let l = listeners(approved.clone(), db.clone(), held(account(1001)));
+        l.named("http://127.0.0.1:8080/").unwrap();
+        l.approve(8080, &ours.id()).unwrap();
+        l.release(8080, next.clone());
+        assert_eq!(approved.get(8080), next);
+        assert!(shown(&l).is_empty());
+        assert!(rows(&db).is_empty());
+        assert!(!l.remove(8080));
+        assert_eq!(approved.get(8080), next);
+    }
+    // The guided path first, then the approval here: it's listed and kept.
+    let dir = tempfile::tempdir().unwrap();
+    let (approved, db) = (Arc::new(Approved::new()), store(&dir));
+    let l = listeners(approved.clone(), db.clone(), held(account(1001)));
+    l.release(8080, Some(guided));
+    l.named("http://127.0.0.1:8080/").unwrap();
+    l.approve(8080, &ours.id()).unwrap();
+    assert_eq!(approved.get(8080), Some(ours.clone()));
+    assert_eq!(shown(&l), [ours.id()]);
+    assert_eq!(rows(&db).len(), 1);
+}
+
+/// The guided path's change made while an approval here is part way
+/// through (held at its read of the port) waits for it, then wins.
+#[test]
+fn the_guided_path_waits_for_an_approval_here_part_way_through() {
+    use std::sync::Barrier;
+    let dir = tempfile::tempdir().unwrap();
+    let (approved, db) = (Arc::new(Approved::new()), store(&dir));
+    let reading = Arc::new(Mutex::new(None::<Arc<(Barrier, Barrier)>>));
+    let park = reading.clone();
+    let l = Arc::new(Listeners::new(approved.clone(), db.clone()).reading(
+        move |_| {
+            if let Some(b) = park.lock().unwrap().take() {
+                b.0.wait();
+                b.1.wait();
+            }
+            Some(Listening {
+                own: Account::Uid(OWN),
+                holders: account(1001).into_iter().collect(),
+                console: Some(CONSOLE),
+            })
+        },
+        || Some(Vec::new()),
+        |_, _| Vec::new(),
+    ));
+    l.named("http://127.0.0.1:8080/").unwrap();
+    let gates = Arc::new((Barrier::new(2), Barrier::new(2)));
+    *reading.lock().unwrap() = Some(gates.clone());
+    let approving = {
+        let l = l.clone();
+        std::thread::spawn(move || l.approve(8080, &Listener::Account(Account::Uid(1001)).id()))
+    };
+    // The approval holds its lock and is reading the port.
+    gates.0.wait();
+    let guided = Listener::Account(Account::Uid(1002));
+    let releasing = {
+        let (l, g) = (l.clone(), guided.clone());
+        std::thread::spawn(move || l.release(8080, Some(g)))
+    };
+    gates.1.wait();
+    approving.join().unwrap().unwrap();
+    releasing.join().unwrap();
+    assert_eq!(approved.get(8080), Some(guided));
+    assert!(l.list().is_empty());
+    assert!(rows(&db).is_empty());
 }

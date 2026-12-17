@@ -1711,12 +1711,22 @@ impl Registry {
         });
     }
 
-    /// The companion manager's guided path approved `port`, or took its
-    /// approval back: the approval made for an integration there is
-    /// dropped ([`listeners::Listeners::release`]).
-    pub fn release_listener(&self, port: u16) {
-        if let Some(l) = self.listeners.get() {
-            l.release(port);
+    /// The companion manager's guided path approved `next` for `port`, or
+    /// took the port's approval back (`None`): it's put in force, and the
+    /// approval made for an integration there is dropped, as one change
+    /// ([`listeners::Listeners::release`]). `false`, with nothing done,
+    /// until the listeners are attached. Blocking.
+    pub fn release_listener(
+        &self,
+        port: u16,
+        next: Option<lodestar_companions::loopback::Listener>,
+    ) -> bool {
+        match self.listeners.get() {
+            Some(l) => {
+                l.release(port, next);
+                true
+            }
+            None => false,
         }
     }
 
