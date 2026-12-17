@@ -17,7 +17,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -453,7 +453,17 @@ pub struct PreviewJobs {
     jobs: Mutex<HashMap<u64, Arc<Job>>>,
     /// Assessments running now, of every kind: preview jobs, inline
     /// previews and apply ([`MAX_ASSESSMENTS`]).
-    assessing: Arc<AtomicUsize>,
+    assessing: AssessSlots,
+}
+
+/// The [`MAX_ASSESSMENTS`] slots.
+#[derive(Debug)]
+struct AssessSlots(Arc<tokio::sync::Semaphore>);
+
+impl Default for AssessSlots {
+    fn default() -> Self {
+        AssessSlots(Arc::new(tokio::sync::Semaphore::new(MAX_ASSESSMENTS)))
+    }
 }
 
 /// Previews running at once, at most.
@@ -462,15 +472,13 @@ const MAX_JOBS: usize = 4;
 /// replays the stored catches, so they're bounded together.
 pub const MAX_ASSESSMENTS: usize = 4;
 
+/// How long apply waits for one of the [`MAX_ASSESSMENTS`] slots
+/// before it answers `429 too_many_previews`. Previews don't wait.
+pub const APPLY_SLOT_WAIT: Duration = Duration::from_secs(10);
+
 /// One of the [`MAX_ASSESSMENTS`] slots, given back when dropped.
 #[derive(Debug)]
-pub struct AssessSlot(Arc<AtomicUsize>);
-
-impl Drop for AssessSlot {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
-    }
-}
+pub struct AssessSlot(#[allow(dead_code)] tokio::sync::OwnedSemaphorePermit);
 
 fn too_many_previews() -> ApiError {
     ApiError::new(
@@ -494,20 +502,19 @@ impl PreviewJobs {
     /// A slot for one assessment, or `429 too_many_previews` when all
     /// [`MAX_ASSESSMENTS`] are taken.
     pub fn assessing(&self) -> ApiResult<AssessSlot> {
-        let mut n = self.assessing.load(Ordering::Acquire);
-        loop {
-            if n >= MAX_ASSESSMENTS {
-                return Err(too_many_previews());
-            }
-            match self.assessing.compare_exchange_weak(
-                n,
-                n + 1,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => return Ok(AssessSlot(self.assessing.clone())),
-                Err(now) => n = now,
-            }
+        self.assessing
+            .0
+            .clone()
+            .try_acquire_owned()
+            .map(AssessSlot)
+            .map_err(|_| too_many_previews())
+    }
+
+    /// [`PreviewJobs::assessing`], waiting up to `wait` for a slot.
+    pub async fn assessing_within(&self, wait: Duration) -> ApiResult<AssessSlot> {
+        match tokio::time::timeout(wait, self.assessing.0.clone().acquire_owned()).await {
+            Ok(Ok(permit)) => Ok(AssessSlot(permit)),
+            _ => Err(too_many_previews()),
         }
     }
 
@@ -4326,6 +4333,9 @@ pub(crate) async fn apply(
 ) -> ApiResult<Json<ApplyResponse>> {
     same_origin_json(&headers)?;
     let f = filters(&s)?;
+    // An assessment slot, waited for (within a bound) before the password
+    // is read, so a busy server never counts a password attempt.
+    let assess = f.jobs.assessing_within(APPLY_SLOT_WAIT).await?;
     // A password slot, waited for here so no blocking thread waits.
     let slot = match body.password.as_deref() {
         Some(p) if !p.is_empty() => Some(
@@ -4338,7 +4348,7 @@ pub(crate) async fn apply(
     };
     let auth = s.auth.clone();
     let api = f.clone();
-    let out = tokio::task::spawn_blocking(move || apply_change(&f, &auth, slot, ip, body))
+    let out = tokio::task::spawn_blocking(move || apply_change(&f, &auth, slot, assess, ip, body))
         .await
         .map_err(internal)??;
     // The engine is reloaded: what stand-ins of rows that read again did
@@ -4351,6 +4361,7 @@ fn apply_change(
     f: &FiltersApi,
     auth: &auth::Auth,
     slot: Option<auth::HashSlot>,
+    assess: AssessSlot,
     ip: IpAddr,
     body: ChangeBody,
 ) -> ApiResult<Json<ApplyResponse>> {
@@ -4382,7 +4393,7 @@ fn apply_change(
         confirmed.map_err(|e| auth_error(e, "password"))?;
     }
     let assessment = {
-        let _slot = f.jobs.assessing()?;
+        let _slot = assess;
         // Without the password, the assessment rides beside the 428 as the
         // warning the client shows, alternatives included.
         f.assess_with(&body.change, now, &Progress::default(), password.is_none())?
@@ -6266,5 +6277,18 @@ mod tests {
         assert_eq!(err.code(), "too_many_previews");
         drop(held);
         assert!(jobs.assessing().is_ok(), "slots come back when dropped");
+    }
+
+    /// Apply's wait for a slot is bounded: past it, the answer is busy.
+    #[tokio::test(start_paused = true)]
+    async fn apply_slot_wait_is_bounded() {
+        let jobs = PreviewJobs::default();
+        let held: Vec<_> = (0..MAX_ASSESSMENTS)
+            .map(|_| jobs.assessing().unwrap())
+            .collect();
+        let err = jobs.assessing_within(APPLY_SLOT_WAIT).await.unwrap_err();
+        assert_eq!(err.code(), "too_many_previews");
+        drop(held);
+        assert!(jobs.assessing_within(APPLY_SLOT_WAIT).await.is_ok());
     }
 }

@@ -4,42 +4,58 @@
 //! A version is measured by what it holds:
 //! - **Content lists:** the hashes it drops and adds against the applied
 //!   version.
-//! - **IP lists:** the addresses it stops and starts covering, per family,
-//!   and its share of public IPv4 and of global IPv6.
+//! - **IP lists:** the globally reachable addresses it stops and starts
+//!   covering, per family (IPv4 without the special-purpose ranges, IPv6
+//!   within `2000::/3`), the applied ranges it no longer wholly covers, and
+//!   its share of public IPv4 and of global IPv6.
 //!
-//! A version waits when, against the applied version, it drops more than
-//! [`MAX_DROP`] of what that version blocks or grows more than
-//! [`MAX_GROWTH`]-fold. It also waits when it covers more than
-//! [`MAX_COVERAGE_RISE`] more of public IPv4 or global IPv6 than the
-//! baseline. The **baseline** is the version applied when the current
-//! window opened: the window is [`WINDOW`] long, and the next one opens
-//! where it ends (or at the next refresh after you accept a held
-//! version). What the applied versions of a window and the one just
-//! before it dropped adds up, and the list waits once that sum passes
-//! [`MAX_DROP`] of the baseline, so no [`WINDOW`]-long span drops more. A
-//! list that's part of the locked floor also waits when a version, or the
-//! versions of those two windows together, add more than
-//! [`MAX_FLOOR_GROWTH`] of what it held.
+//! Against the applied version, a version waits when it drops more than
+//! [`MAX_DROP`] of what that version blocks (or of its ranges) or grows
+//! more than [`MAX_GROWTH`]-fold.
 //!
-//! The window's state is kept with the subscription as an opaque blob
+//! **Over 30 days.** Each applied version leaves a sample of up to
+//! [`SAMPLE`] of its entries (for an IP list, addresses: half drawn by
+//! address, half by range, per family), chosen at random and kept for
+//! [`WINDOW`]; a version applied within [`KEEP_EVERY`] of the newest
+//! sample leaves none of its own. A version waits when it lacks more than [`MAX_DROP`]
+//! of any kept sample: of a version applied over the last [`WINDOW`], or
+//! of the one in force when that began.
+//!
+//! An IP list's version also waits when it covers more than
+//! [`MAX_COVERAGE_RISE`] more of public IPv4 or global IPv6 than the least
+//! of those kept versions did.
+//!
+//! **Windows** of [`WINDOW`] follow one another from the first version;
+//! one opens afresh at the next refresh after you accept a held version,
+//! or after a whole window without a refresh. A list that's part of the
+//! locked floor waits when a version, or the versions of a window and the
+//! one before it together, add more than [`MAX_FLOOR_GROWTH`] of what it
+//! held, and when it adds anything after an applied version that held
+//! nothing.
+//!
+//! The window is kept with the subscription as an opaque blob
 //! ([`State::encode`]); one that doesn't decode opens a new window at the
 //! applied version.
 
 use super::IpSet;
 
-/// The share of what the applied version (or the window's baseline)
-/// blocks that a version may stop blocking.
+/// The share of what the applied version, or a window's sample, holds
+/// that a version may stop blocking.
 pub const MAX_DROP: f64 = 0.5;
 /// How many times larger than the applied version a version may be.
 pub const MAX_GROWTH: f64 = 10.0;
 /// How far a version's share of public IPv4 or global IPv6 may rise above
-/// the baseline's, as a fraction of that space.
+/// the windows' opening versions', as a fraction of that space.
 pub const MAX_COVERAGE_RISE: f64 = 0.05;
 /// For a list that's part of the locked floor: the share of what it held
 /// that a version, or a window's versions together, may add.
 pub const MAX_FLOOR_GROWTH: f64 = 0.25;
 /// How long a window lasts, in seconds.
 pub const WINDOW: i64 = 30 * 86_400;
+/// Entries a window's sample keeps, at most. An IP list's are split four
+/// ways: per family, by address and by range.
+pub const SAMPLE: usize = 256;
+const SAMPLE_PART: usize = SAMPLE / 4;
 
 /// One version of a list, as the gate reads it.
 #[derive(Debug, Clone, Copy)]
@@ -49,9 +65,50 @@ pub enum Version<'a> {
     Ip(&'a IpSet),
 }
 
-/// How big a version is, per measure: entries for a content list; IPv4
-/// and IPv6 addresses for an IP list, with its shares of public IPv4 and
-/// global IPv6.
+/// A version prepared for judging: an IP list's public part.
+enum Prepared<'a> {
+    Content(&'a [[u8; 20]]),
+    Ip { all: &'a IpSet, public: IpSet },
+}
+
+impl<'a> Prepared<'a> {
+    fn of(v: Version<'a>) -> Prepared<'a> {
+        match v {
+            Version::Content(h) => Prepared::Content(h),
+            Version::Ip(s) => Prepared::Ip {
+                all: s,
+                public: s.public(),
+            },
+        }
+    }
+
+    /// It holds no entry at all (special-purpose ranges count here).
+    fn holds_nothing(&self) -> bool {
+        match self {
+            Prepared::Content(h) => h.is_empty(),
+            Prepared::Ip { all, .. } => all.is_empty(),
+        }
+    }
+
+    fn measure(&self) -> Measure {
+        match self {
+            Prepared::Content(h) => Measure {
+                a: h.len() as f64,
+                ..Measure::default()
+            },
+            Prepared::Ip { all, public } => Measure {
+                a: public.v4_addresses() as f64,
+                b: public.v6_addresses() as f64,
+                v4_share: all.v4_public_coverage(),
+                v6_share: all.v6_coverage(),
+            },
+        }
+    }
+}
+
+/// How big a version is, per measure: entries for a content list; public
+/// IPv4 and global IPv6 addresses for an IP list, with its shares of
+/// public IPv4 and global IPv6.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Measure {
     pub a: f64,
@@ -62,18 +119,7 @@ pub struct Measure {
 
 impl Measure {
     pub fn of(v: Version<'_>) -> Measure {
-        match v {
-            Version::Content(h) => Measure {
-                a: h.len() as f64,
-                ..Measure::default()
-            },
-            Version::Ip(s) => Measure {
-                a: s.v4_addresses() as f64,
-                b: s.v6_addresses() as f64,
-                v4_share: s.v4_public_coverage(),
-                v6_share: s.v6_coverage(),
-            },
-        }
+        Prepared::of(v).measure()
     }
 
     fn is_empty(&self) -> bool {
@@ -89,20 +135,20 @@ struct Diff {
     b: f64,
     add_a: f64,
     add_b: f64,
+    /// For IP lists: the old version's public ranges the new one doesn't
+    /// wholly cover, and how many it had.
+    ranges_gone: f64,
+    ranges: f64,
 }
 
-fn diff(old: Version<'_>, new: Version<'_>) -> Diff {
+fn diff(old: &Prepared<'_>, new: &Prepared<'_>) -> Diff {
     match (old, new) {
-        (Version::Content(o), Version::Content(n)) => {
-            let removed = super::missing_sorted(o, n) as f64;
-            let added = super::missing_sorted(n, o) as f64;
-            Diff {
-                a: removed,
-                add_a: added,
-                ..Diff::default()
-            }
-        }
-        (Version::Ip(o), Version::Ip(n)) => {
+        (Prepared::Content(o), Prepared::Content(n)) => Diff {
+            a: super::missing_sorted(o, n) as f64,
+            add_a: super::missing_sorted(n, o) as f64,
+            ..Diff::default()
+        },
+        (Prepared::Ip { public: o, .. }, Prepared::Ip { public: n, .. }) => {
             let (r4, r6) = o.outside(n);
             let (a4, a6) = n.outside(o);
             Diff {
@@ -110,11 +156,13 @@ fn diff(old: Version<'_>, new: Version<'_>) -> Diff {
                 b: r6 as f64,
                 add_a: a4 as f64,
                 add_b: a6 as f64,
+                ranges_gone: n.uncovered(o) as f64,
+                ranges: o.len() as f64,
             }
         }
         // A version of the other kind is all new.
         (_, n) => {
-            let m = Measure::of(n);
+            let m = n.measure();
             Diff {
                 add_a: m.a,
                 add_b: m.b,
@@ -141,39 +189,368 @@ fn shares(a: f64, b: f64, whole: &Measure) -> f64 {
 /// keeps every stored figure finite.
 const MAX_KEPT: f64 = 1e6;
 
+/// A window's sample of the entries a version held.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum Sample {
+    #[default]
+    None,
+    Content(Vec<[u8; 20]>),
+    /// Addresses drawn by address and by range, per family.
+    Ip {
+        v4: Vec<u32>,
+        v4_ranges: Vec<u32>,
+        v6: Vec<u128>,
+        v6_ranges: Vec<u128>,
+    },
+}
+
+/// A small generator for the sample, seeded from the system.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        // splitmix64
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, n: u128) -> u128 {
+        let r = (u128::from(self.next()) << 64) | u128::from(self.next());
+        if n == 0 { 0 } else { r % n }
+    }
+}
+
+/// A seed for the sample, from the system's randomness.
+pub fn fresh_seed() -> u64 {
+    getrandom::u64().unwrap_or_else(|_| {
+        use std::hash::{BuildHasher, Hasher};
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(0x5EED);
+        h.finish()
+    })
+}
+
+/// `want` more addresses from `ranges` (in order, disjoint), drawn by
+/// address (`by_range` false) or by range, each once and none of `have`.
+fn draw_points<T>(
+    ranges: &[(T, T)],
+    have: &[T],
+    want: usize,
+    by_range: bool,
+    rng: &mut Rng,
+) -> Vec<T>
+where
+    T: Copy + Ord + Into<u128> + TryFrom<u128>,
+{
+    let size = |&(a, b): &(T, T)| -> u128 {
+        let (a, b): (u128, u128) = (a.into(), b.into());
+        if a > b { 0 } else { (b - a).saturating_add(1) }
+    };
+    if ranges.is_empty() || want == 0 {
+        return Vec::new();
+    }
+    // A few more draws than wanted, as draws can repeat.
+    let tries = want.saturating_mul(4);
+    let mut picks: Vec<u128> = Vec::with_capacity(tries);
+    if by_range {
+        for _ in 0..tries {
+            let r = &ranges[rng.below(ranges.len() as u128) as usize];
+            let n = size(r);
+            if n > 0 {
+                picks.push(r.0.into() + rng.below(n));
+            }
+        }
+    } else {
+        let total: u128 = ranges.iter().fold(0u128, |n, r| n.saturating_add(size(r)));
+        if total == 0 {
+            return Vec::new();
+        }
+        // Offsets into the ranges laid end to end, walked once in order.
+        let mut at: Vec<u128> = (0..tries).map(|_| rng.below(total)).collect();
+        at.sort_unstable();
+        let (mut base, mut next) = (0u128, at.iter().peekable());
+        for r in ranges {
+            let n = size(r);
+            while let Some(&&o) = next.peek() {
+                if o >= base.saturating_add(n) {
+                    break;
+                }
+                picks.push(r.0.into() + (o - base));
+                next.next();
+            }
+            base = base.saturating_add(n);
+        }
+        // Back in a random order, so the first `want` aren't the lowest.
+        for i in (1..picks.len()).rev() {
+            let j = rng.below(i as u128 + 1) as usize;
+            picks.swap(i, j);
+        }
+    }
+    let mut out: Vec<T> = Vec::new();
+    for p in picks {
+        if out.len() >= want {
+            break;
+        }
+        if let Ok(p) = T::try_from(p)
+            && !have.contains(&p)
+            && !out.contains(&p)
+        {
+            out.push(p);
+        }
+    }
+    out
+}
+
+impl Sample {
+    /// A sample of up to [`SAMPLE`] of `v`'s entries, chosen at random
+    /// (all of them when it holds fewer).
+    fn draw(v: &Prepared<'_>, rng: &mut Rng) -> Sample {
+        match v {
+            Prepared::Content(h) => {
+                if h.len() <= SAMPLE {
+                    return Sample::Content(h.to_vec());
+                }
+                let mut out: Vec<[u8; 20]> = Vec::with_capacity(SAMPLE);
+                let mut tries = 0;
+                while out.len() < SAMPLE && tries < SAMPLE * 8 {
+                    tries += 1;
+                    let e = h[rng.below(h.len() as u128) as usize];
+                    if !out.contains(&e) {
+                        out.push(e);
+                    }
+                }
+                out.sort_unstable();
+                Sample::Content(out)
+            }
+            Prepared::Ip { public, .. } => Sample::Ip {
+                v4: draw_points(public.v4_list(), &[], SAMPLE_PART, false, rng),
+                v4_ranges: draw_points(public.v4_list(), &[], SAMPLE_PART, true, rng),
+                v6: draw_points(public.v6_list(), &[], SAMPLE_PART, false, rng),
+                v6_ranges: draw_points(public.v6_list(), &[], SAMPLE_PART, true, rng),
+            },
+        }
+    }
+
+    /// The largest share of one part of the sample that `v` lacks.
+    fn lacking(&self, v: &Prepared<'_>) -> f64 {
+        let part = |n: usize, gone: usize| share(gone as f64, n as f64);
+        match (self, v) {
+            (Sample::Content(s), Prepared::Content(h)) => part(
+                s.len(),
+                s.iter().filter(|e| h.binary_search(e).is_err()).count(),
+            ),
+            (
+                Sample::Ip {
+                    v4,
+                    v4_ranges,
+                    v6,
+                    v6_ranges,
+                },
+                Prepared::Ip { all, .. },
+            ) => {
+                let gone4 = |k: &[u32]| {
+                    part(
+                        k.len(),
+                        k.iter()
+                            .filter(|p| !all.contains(std::net::Ipv4Addr::from(**p).into()))
+                            .count(),
+                    )
+                };
+                let gone6 = |k: &[u128]| {
+                    part(
+                        k.len(),
+                        k.iter()
+                            .filter(|p| !all.contains(std::net::Ipv6Addr::from(**p).into()))
+                            .count(),
+                    )
+                };
+                gone4(v4)
+                    .max(gone4(v4_ranges))
+                    .max(gone6(v6))
+                    .max(gone6(v6_ranges))
+            }
+            _ => 0.0,
+        }
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        let len = |n: usize| (n.min(SAMPLE) as u16).to_le_bytes();
+        match self {
+            Sample::None => out.push(0),
+            Sample::Content(h) => {
+                out.push(1);
+                out.extend(len(h.len()));
+                for e in h.iter().take(SAMPLE) {
+                    out.extend(e);
+                }
+            }
+            Sample::Ip {
+                v4,
+                v4_ranges,
+                v6,
+                v6_ranges,
+            } => {
+                out.push(2);
+                for n in [v4.len(), v4_ranges.len(), v6.len(), v6_ranges.len()] {
+                    out.extend(len(n));
+                }
+                for p in v4.iter().chain(v4_ranges).take(2 * SAMPLE) {
+                    out.extend(p.to_le_bytes());
+                }
+                for p in v6.iter().chain(v6_ranges).take(2 * SAMPLE) {
+                    out.extend(p.to_le_bytes());
+                }
+            }
+        }
+    }
+
+    /// Reads a sample from the front of `data`; `None` when it isn't one.
+    fn decode(data: &mut &[u8]) -> Option<Sample> {
+        fn take<'a>(data: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+            if data.len() < n {
+                return None;
+            }
+            let (head, rest) = data.split_at(n);
+            *data = rest;
+            Some(head)
+        }
+        fn count(data: &mut &[u8]) -> Option<usize> {
+            let n = u16::from_le_bytes(take(data, 2)?.try_into().ok()?) as usize;
+            (n <= SAMPLE).then_some(n)
+        }
+        match take(data, 1)?[0] {
+            0 => Some(Sample::None),
+            1 => {
+                let n = count(data)?;
+                let raw = take(data, n * 20)?;
+                Some(Sample::Content(
+                    raw.chunks_exact(20)
+                        .map(|c| <[u8; 20]>::try_from(c).expect("20 bytes"))
+                        .collect(),
+                ))
+            }
+            2 => {
+                let (n4, n4r, n6, n6r) = (count(data)?, count(data)?, count(data)?, count(data)?);
+                let mut v4 = |n| -> Option<Vec<u32>> {
+                    Some(
+                        take(data, n * 4)?
+                            .chunks_exact(4)
+                            .map(|c| u32::from_le_bytes(c.try_into().expect("4 bytes")))
+                            .collect(),
+                    )
+                };
+                let (a, b) = (v4(n4)?, v4(n4r)?);
+                let mut v6 = |n| -> Option<Vec<u128>> {
+                    Some(
+                        take(data, n * 16)?
+                            .chunks_exact(16)
+                            .map(|c| u128::from_le_bytes(c.try_into().expect("16 bytes")))
+                            .collect(),
+                    )
+                };
+                let (c, d) = (v6(n6)?, v6(n6r)?);
+                Some(Sample::Ip {
+                    v4: a,
+                    v4_ranges: b,
+                    v6: c,
+                    v6_ranges: d,
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A sample of one applied version, kept for [`WINDOW`].
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Kept {
+    /// When the version applied (Unix seconds).
+    pub at: i64,
+    /// Its shares of public IPv4 and global IPv6.
+    pub v4_share: f64,
+    pub v6_share: f64,
+    pub sample: Sample,
+}
+
 /// The window kept with a subscription.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct State {
     /// When the window opened (Unix seconds).
     pub since: i64,
-    /// The baseline: the version applied when it opened.
+    /// The version applied when it opened.
     pub base: Measure,
-    /// What the window's applied versions dropped, as shares of the
-    /// baseline (the larger of the two families' for an IP list).
-    pub dropped: f64,
-    /// What they added, likewise.
+    /// What the window's applied versions added, as shares of the base
+    /// (the larger of the two families' for an IP list).
     pub added: f64,
-    /// What the window just before this one dropped and added, when this
-    /// one followed it directly: any [`WINDOW`]-long span lies within two
-    /// windows in a row, so the bounds count both.
-    pub carried_dropped: f64,
+    /// What the window before this one added, when this one followed it
+    /// directly.
     pub carried_added: f64,
+    /// Samples of the versions applied over the last [`WINDOW`], oldest
+    /// first, with the one in force when it began.
+    pub kept: Vec<Kept>,
 }
 
-const STATE_TAG: u8 = 2;
-const STATE_LEN: usize = 1 + 8 + 8 * 8;
+const STATE_TAG: u8 = 3;
+const FIXED_LEN: usize = 1 + 8 + 8 * 6 + 2;
+/// A version applied within this long of the newest kept sample shares
+/// it.
+pub const KEEP_EVERY: i64 = 12 * 3600;
+/// Samples kept at most.
+const MAX_KEPT_SAMPLES: usize = 64;
+
+fn finite(f: f64) -> f64 {
+    if f.is_finite() {
+        f.clamp(0.0, MAX_KEPT)
+    } else {
+        MAX_KEPT
+    }
+}
 
 impl State {
-    fn open(base: Measure, now: i64) -> State {
+    fn open(v: &Prepared<'_>, now: i64, rng: &mut Rng) -> State {
         State {
             since: now,
-            base,
+            base: v.measure(),
+            kept: vec![Kept::of(v, now, rng)],
             ..State::default()
         }
     }
 
+    /// Keeps a sample of `v`, applied at `now`, unless the newest is
+    /// within [`KEEP_EVERY`]; then drops what no longer covers the last
+    /// [`WINDOW`] (keeping the newest sample from before it).
+    fn keep(&mut self, v: &Prepared<'_>, now: i64, rng: &mut Rng) {
+        if self
+            .kept
+            .last()
+            .is_none_or(|k| now.saturating_sub(k.at) >= KEEP_EVERY)
+        {
+            self.kept.push(Kept::of(v, now, rng));
+        }
+        self.prune(now);
+    }
+
+    /// Drops the samples that no longer cover the last [`WINDOW`] at
+    /// `now`, keeping the newest from before it (the version in force
+    /// when it began).
+    fn prune(&mut self, now: i64) {
+        let start = now.saturating_sub(WINDOW);
+        let before = self.kept.iter().filter(|k| k.at <= start).count();
+        if before > 1 {
+            self.kept.drain(..before - 1);
+        }
+        if self.kept.len() > MAX_KEPT_SAMPLES {
+            let extra = self.kept.len() - MAX_KEPT_SAMPLES;
+            self.kept.drain(..extra);
+        }
+    }
+
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(STATE_LEN);
+        let kept = &self.kept[self.kept.len().saturating_sub(MAX_KEPT_SAMPLES)..];
+        let mut out = Vec::with_capacity(FIXED_LEN + kept.len() * (32 + SAMPLE * 20));
         out.push(STATE_TAG);
         out.extend(self.since.to_le_bytes());
         for f in [
@@ -181,35 +558,60 @@ impl State {
             self.base.b,
             self.base.v4_share,
             self.base.v6_share,
-            self.dropped,
             self.added,
-            self.carried_dropped,
             self.carried_added,
         ] {
-            let f = if f.is_finite() {
-                f.clamp(0.0, MAX_KEPT)
-            } else {
-                MAX_KEPT
-            };
-            out.extend(f.to_le_bytes());
+            out.extend(finite(f).to_le_bytes());
+        }
+        out.extend((kept.len() as u16).to_le_bytes());
+        for k in kept {
+            out.extend(k.at.to_le_bytes());
+            out.extend(finite(k.v4_share).to_le_bytes());
+            out.extend(finite(k.v6_share).to_le_bytes());
+            k.sample.encode(&mut out);
         }
         out
     }
 
     /// `None` for anything that isn't a whole state with finite,
-    /// non-negative figures.
+    /// non-negative figures and well-formed samples.
     pub fn decode(data: &[u8]) -> Option<State> {
-        if data.len() != STATE_LEN || data[0] != STATE_TAG {
+        if data.len() < FIXED_LEN || data[0] != STATE_TAG {
             return None;
         }
+        let num = |b: &[u8]| -> Option<f64> {
+            let v = f64::from_le_bytes(b.try_into().ok()?);
+            (v.is_finite() && v >= 0.0).then_some(v)
+        };
         let since = i64::from_le_bytes(data[1..9].try_into().ok()?);
-        let mut f = [0f64; 8];
+        let mut f = [0f64; 6];
         for (i, v) in f.iter_mut().enumerate() {
             let at = 9 + i * 8;
-            *v = f64::from_le_bytes(data[at..at + 8].try_into().ok()?);
-            if !v.is_finite() || *v < 0.0 {
+            *v = num(&data[at..at + 8])?;
+        }
+        let n = u16::from_le_bytes(data[FIXED_LEN - 2..FIXED_LEN].try_into().ok()?) as usize;
+        if n > MAX_KEPT_SAMPLES {
+            return None;
+        }
+        let mut rest = &data[FIXED_LEN..];
+        let mut kept = Vec::with_capacity(n);
+        for _ in 0..n {
+            if rest.len() < 24 {
                 return None;
             }
+            let at = i64::from_le_bytes(rest[..8].try_into().ok()?);
+            let (v4_share, v6_share) = (num(&rest[8..16])?, num(&rest[16..24])?);
+            rest = &rest[24..];
+            let sample = Sample::decode(&mut rest)?;
+            kept.push(Kept {
+                at,
+                v4_share,
+                v6_share,
+                sample,
+            });
+        }
+        if !rest.is_empty() {
+            return None;
         }
         Some(State {
             since,
@@ -219,11 +621,22 @@ impl State {
                 v4_share: f[2],
                 v6_share: f[3],
             },
-            dropped: f[4],
-            added: f[5],
-            carried_dropped: f[6],
-            carried_added: f[7],
+            added: f[4],
+            carried_added: f[5],
+            kept,
         })
+    }
+}
+
+impl Kept {
+    fn of(v: &Prepared<'_>, at: i64, rng: &mut Rng) -> Kept {
+        let m = v.measure();
+        Kept {
+            at,
+            v4_share: m.v4_share,
+            v6_share: m.v6_share,
+            sample: Sample::draw(v, rng),
+        }
     }
 }
 
@@ -238,9 +651,14 @@ pub enum Hold {
         n: u64,
         of: u64,
     },
-    /// An IP list's version stops covering this share of the addresses
-    /// the applied version covers (in either family).
+    /// An IP list's version stops covering this share of the public
+    /// addresses the applied version covers (in either family).
     Unblocks {
+        pct: u64,
+    },
+    /// An IP list's version no longer wholly covers this share of the
+    /// applied version's public ranges.
+    UnblocksRanges {
         pct: u64,
     },
     /// A content list grew this many times over.
@@ -253,7 +671,7 @@ pub enum Hold {
     Wider {
         k: u64,
     },
-    /// Public IPv4 share, from the baseline's to the version's (percent).
+    /// Public IPv4 share, from the windows' lower one to the version's.
     V4Coverage {
         from: f64,
         to: f64,
@@ -263,7 +681,7 @@ pub enum Hold {
         from: f64,
         to: f64,
     },
-    /// The window's versions together dropped this share of the baseline.
+    /// The version lacks this share of a window's sample.
     Drift {
         pct: u64,
     },
@@ -283,6 +701,9 @@ impl std::fmt::Display for Hold {
             }
             Hold::Unblocks { pct } => {
                 write!(f, "it stops blocking {pct}% of the addresses it blocked")
+            }
+            Hold::UnblocksRanges { pct } => {
+                write!(f, "it stops blocking {pct}% of the ranges it blocked")
             }
             Hold::Grew { k, from, to } => {
                 write!(f, "it grew {k}-fold ({from} to {to} entries)")
@@ -322,23 +743,39 @@ fn pct(share: f64) -> u64 {
     (share * 100.0).clamp(0.0, 1e12) as u64
 }
 
-/// The window in force at `now`: `state` while it's open, else a new one
-/// at the applied version, carrying what the last one dropped and added
-/// when it follows that one directly.
-fn window(state: Option<State>, applied: Measure, now: i64) -> State {
-    match state {
+/// The window in force at `now`: `state` while it's open; the next one,
+/// opened where it ended, at the applied version `applied`, when that
+/// follows directly; else a new one at `applied`. Samples carry over; a
+/// state without any gets one of `applied`, dated [`KEEP_EVERY`] before
+/// `now` as it was in force before it.
+fn window(state: Option<State>, applied: &Prepared<'_>, now: i64, rng: &mut Rng) -> State {
+    let mut s = match state {
         Some(s) if now >= s.since && now - s.since < WINDOW && !s.base.is_empty() => s,
         Some(s) if now >= s.since && now - s.since < 2 * WINDOW && !s.base.is_empty() => State {
-            // Opened where the last one ended, so windows stay in a row.
             since: s.since + WINDOW,
-            base: applied,
-            dropped: 0.0,
+            base: applied.measure(),
             added: 0.0,
-            carried_dropped: s.dropped,
             carried_added: s.added,
+            kept: s.kept,
         },
-        _ => State::open(applied, now),
+        Some(s) => State {
+            since: now,
+            base: applied.measure(),
+            kept: s.kept,
+            ..State::default()
+        },
+        None => State {
+            since: now,
+            base: applied.measure(),
+            ..State::default()
+        },
+    };
+    s.prune(now);
+    if s.kept.is_empty() {
+        s.kept
+            .push(Kept::of(applied, now.saturating_sub(KEEP_EVERY), rng));
     }
+    s
 }
 
 /// What the gate decided about `next`.
@@ -363,28 +800,67 @@ pub fn judge(
     floor: bool,
     now: i64,
 ) -> Verdict {
-    let new = Measure::of(next);
-    let old = applied.map(Measure::of).unwrap_or_default();
-    if old.is_empty() {
-        // The first version, or one after an empty one: it opens the
-        // window.
+    judge_seeded(applied, next, state, floor, now, fresh_seed())
+}
+
+/// [`judge`], drawing any sample from `seed`.
+pub fn judge_seeded(
+    applied: Option<Version<'_>>,
+    next: Version<'_>,
+    state: Option<State>,
+    floor: bool,
+    now: i64,
+    seed: u64,
+) -> Verdict {
+    let mut rng = Rng(seed);
+    let new_p = Prepared::of(next);
+    let new = new_p.measure();
+    let Some(applied) = applied else {
+        // The first version opens the window.
         return Verdict {
-            hold: new.is_empty().then_some(Hold::Empty),
-            state: State::open(new, now),
+            hold: new_p.holds_nothing().then_some(Hold::Empty),
+            state: State::open(&new_p, now, &mut rng),
             floor_growth: false,
         };
+    };
+    let old_p = Prepared::of(applied);
+    let old = old_p.measure();
+    if old_p.holds_nothing() {
+        // An applied version that held nothing (one you accepted): the
+        // next opens the window. A floor list that gains entries from
+        // nothing takes the password.
+        let floor_growth = floor && !new_p.holds_nothing();
+        let hold = if new_p.holds_nothing() {
+            Some(Hold::Empty)
+        } else if floor_growth {
+            Some(Hold::FloorGrowth {
+                n: (new.a + new.b) as u64,
+                of: 0,
+            })
+        } else {
+            None
+        };
+        return Verdict {
+            hold,
+            state: State::open(&new_p, now, &mut rng),
+            floor_growth,
+        };
     }
-    let applied = applied.expect("a non-empty applied version");
-    let d = diff(applied, next);
-    let win = window(state, old, now);
+    let d = diff(&old_p, &new_p);
+    let win = window(state, &old_p, now, &mut rng);
     let ip = matches!(next, Version::Ip(_));
     let dropped = shares(d.a, d.b, &old);
     let added = shares(d.add_a, d.add_b, &old);
-    let win_dropped = win.dropped + shares(d.a, d.b, &win.base);
+    let ranges_gone = share(d.ranges_gone, d.ranges);
     let win_added = win.added + shares(d.add_a, d.add_b, &win.base);
     // Two windows in a row bound any WINDOW-long span.
-    let span_dropped = win.carried_dropped + win_dropped;
     let span_added = win.carried_added + win_added;
+    // Against every version applied over the last WINDOW.
+    let lacking = win
+        .kept
+        .iter()
+        .map(|k| k.sample.lacking(&new_p))
+        .fold(0.0, f64::max);
     let floor_growth = floor && (added > MAX_FLOOR_GROWTH || span_added > MAX_FLOOR_GROWTH);
     let mut holds = Vec::new();
     if dropped > MAX_DROP {
@@ -396,6 +872,11 @@ pub fn judge(
                 n: d.a as u64,
                 of: old.a as u64,
             }
+        });
+    }
+    if ranges_gone > MAX_DROP {
+        holds.push(Hold::UnblocksRanges {
+            pct: pct(ranges_gone),
         });
     }
     let grew = shares(new.a, new.b, &old);
@@ -410,22 +891,23 @@ pub fn judge(
             }
         });
     }
-    if ip && new.v4_share > win.base.v4_share + MAX_COVERAGE_RISE {
+    let lowest = |f: fn(&Kept) -> f64| win.kept.iter().map(f).fold(f64::INFINITY, f64::min);
+    let v4_from = lowest(|k| k.v4_share).min(old.v4_share);
+    if ip && new.v4_share > v4_from + MAX_COVERAGE_RISE {
         holds.push(Hold::V4Coverage {
-            from: win.base.v4_share,
+            from: v4_from,
             to: new.v4_share,
         });
     }
-    if ip && new.v6_share > win.base.v6_share + MAX_COVERAGE_RISE {
+    let v6_from = lowest(|k| k.v6_share).min(old.v6_share);
+    if ip && new.v6_share > v6_from + MAX_COVERAGE_RISE {
         holds.push(Hold::V6Coverage {
-            from: win.base.v6_share,
+            from: v6_from,
             to: new.v6_share,
         });
     }
-    if span_dropped > MAX_DROP {
-        holds.push(Hold::Drift {
-            pct: pct(span_dropped),
-        });
+    if lacking > MAX_DROP {
+        holds.push(Hold::Drift { pct: pct(lacking) });
     }
     if floor_growth {
         let (n, of) = if added > MAX_FLOOR_GROWTH {
@@ -438,401 +920,17 @@ pub fn judge(
             of: of as u64,
         });
     }
+    let mut state = State {
+        added: win_added,
+        ..win
+    };
+    state.keep(&new_p, now, &mut rng);
     Verdict {
         hold: holds.into_iter().next(),
-        state: State {
-            dropped: win_dropped,
-            added: win_added,
-            ..win
-        },
+        state,
         floor_growth,
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::IpRange;
-    use super::*;
-    use proptest::prelude::*;
-
-    const DAY: i64 = 86_400;
-
-    fn hashes(range: std::ops::Range<u32>) -> Vec<[u8; 20]> {
-        range
-            .map(|i| {
-                let mut h = [0u8; 20];
-                h[..4].copy_from_slice(&i.to_be_bytes());
-                h
-            })
-            .collect()
-    }
-
-    fn content(v: &[[u8; 20]]) -> Version<'_> {
-        Version::Content(v)
-    }
-
-    #[test]
-    fn gate_measures_dropped_entries() {
-        let old = hashes(0..100);
-        // Sixty of a hundred dropped waits; half applies.
-        let v = judge(
-            Some(content(&old)),
-            content(&hashes(60..100)),
-            None,
-            false,
-            0,
-        );
-        assert_eq!(
-            v.hold.unwrap().to_string(),
-            "it drops 60% of its entries (60 of 100)"
-        );
-        assert_eq!(
-            judge(
-                Some(content(&old)),
-                content(&hashes(50..100)),
-                None,
-                false,
-                0
-            )
-            .hold,
-            None
-        );
-        // Growth past tenfold waits; tenfold applies.
-        let ten = hashes(0..1000);
-        assert_eq!(
-            judge(Some(content(&old)), content(&ten), None, false, 0).hold,
-            None
-        );
-        let more = hashes(0..1001);
-        assert_eq!(
-            judge(Some(content(&old)), content(&more), None, false, 0)
-                .hold
-                .unwrap()
-                .to_string(),
-            "it grew 10-fold (100 to 1001 entries)"
-        );
-        // An empty first version waits; any other first version applies.
-        assert_eq!(
-            judge(None, content(&[]), None, false, 0).hold,
-            Some(Hold::Empty)
-        );
-        assert_eq!(judge(None, content(&old), None, false, 0).hold, None);
-    }
-
-    fn v4(ranges: &[(u32, u32)]) -> IpSet {
-        IpSet::new(ranges.iter().map(|&(a, b)| IpRange::V4(a, b)))
-    }
-
-    /// 8.0.0.0 onwards: public space.
-    const P: u32 = 0x0800_0000;
-
-    #[test]
-    fn gate_measures_ip_addresses() {
-        let old = v4(&[(P, P + 255), (P + 1024, P + 1024 + 255)]);
-        let v = judge(
-            Some(Version::Ip(&old)),
-            Version::Ip(&v4(&[(P, P + 99)])),
-            None,
-            false,
-            0,
-        );
-        assert_eq!(
-            v.hold.unwrap().to_string(),
-            "it stops blocking 80% of the addresses it blocked"
-        );
-        let v = judge(
-            Some(Version::Ip(&old)),
-            Version::Ip(&v4(&[(P, P + 8191)])),
-            None,
-            false,
-            0,
-        );
-        assert_eq!(
-            v.hold.unwrap().to_string(),
-            "it blocks 16 times as many addresses"
-        );
-        // A small change applies.
-        let small = v4(&[(P, P + 255), (P + 1024, P + 1024 + 300)]);
-        assert_eq!(
-            judge(Some(Version::Ip(&old)), Version::Ip(&small), None, false, 0).hold,
-            None
-        );
-    }
-
-    /// Hashes drawn from a small space, in order and each once.
-    fn hash_set() -> impl Strategy<Value = Vec<[u8; 20]>> {
-        proptest::collection::btree_set(0u32..64, 1..48).prop_map(|s| {
-            s.into_iter()
-                .map(|i| hashes(i..i + 1)[0])
-                .collect::<Vec<_>>()
-        })
-    }
-
-    /// IPv4 ranges in a small public block.
-    fn range_set() -> impl Strategy<Value = Vec<(u32, u32)>> {
-        proptest::collection::vec((0u32..4096, 0u32..512), 1..6)
-            .prop_map(|v| v.into_iter().map(|(a, n)| (P + a, P + a + n)).collect())
-    }
-
-    fn addresses(ranges: &[(u32, u32)]) -> std::collections::BTreeSet<u32> {
-        ranges.iter().flat_map(|&(a, b)| a..=b).collect()
-    }
-
-    proptest! {
-        /// A content version waits exactly when it drops more than half
-        /// of the applied entries or grows past tenfold, by an oracle
-        /// that compares the sets.
-        #[test]
-        fn content_gate_follows_the_sets(old in hash_set(), new in hash_set()) {
-            let dropped = old.iter().filter(|h| !new.contains(h)).count();
-            let expect = dropped * 2 > old.len() || new.len() > old.len() * 10;
-            let v = judge(Some(content(&old)), content(&new), None, false, 0);
-            prop_assert_eq!(v.hold.is_some(), expect, "{:?}", v.hold);
-        }
-
-        /// An IP version waits exactly when it stops covering more than
-        /// half of the applied addresses or covers past tenfold as many,
-        /// by an oracle that counts addresses.
-        #[test]
-        fn ip_gate_follows_the_addresses(old in range_set(), new in range_set()) {
-            let (a, b) = (addresses(&old), addresses(&new));
-            let dropped = a.difference(&b).count();
-            let expect = dropped * 2 > a.len() || b.len() > a.len() * 10;
-            let v = judge(Some(Version::Ip(&v4(&old))), Version::Ip(&v4(&new)), None, false, 0);
-            prop_assert_eq!(v.hold.is_some(), expect, "{:?}", v.hold);
-        }
-    }
-
-    #[test]
-    fn gate_bounds_public_coverage() {
-        // A broad list: 32.0.0.0 to 63.255.255.255, no special-purpose
-        // range, about 14.5% of public IPv4.
-        let old = v4(&[(0x2000_0000, 0x3FFF_FFFF)]);
-        // Wider by under tenfold, but over five points of public IPv4.
-        let wider = v4(&[(0x2000_0000, 0x4FFF_FFFF)]);
-        let v = judge(Some(Version::Ip(&old)), Version::Ip(&wider), None, false, 0);
-        let Some(Hold::V4Coverage { from, to }) = v.hold else {
-            panic!("{v:?}");
-        };
-        assert!(to > from + MAX_COVERAGE_RISE);
-        let why = v.hold.unwrap().to_string();
-        assert!(
-            why.starts_with("it would block 21.") && why.contains("of public IPv4, up from 14."),
-            "{why}"
-        );
-        // Steps under five points each, within one window, add up against
-        // the baseline.
-        let step1 = v4(&[(0x2000_0000, 0x48FF_FFFF)]);
-        let a = judge(Some(Version::Ip(&old)), Version::Ip(&step1), None, false, 0);
-        assert_eq!(a.hold, None);
-        let step2 = v4(&[(0x2000_0000, 0x51FF_FFFF)]);
-        let b = judge(
-            Some(Version::Ip(&step1)),
-            Version::Ip(&step2),
-            Some(a.state),
-            false,
-            DAY,
-        );
-        assert!(matches!(b.hold, Some(Hold::V4Coverage { .. })), "{b:?}");
-        // IPv6: over five points of global unicast.
-        let v6 = |lo: u128, hi: u128| IpSet::new([IpRange::V6(lo, hi)]);
-        let g = 0x2000u128 << 112;
-        let old6 = v6(g, g + (1 << 100));
-        let wide6 = v6(g, g | (u128::MAX >> 6));
-        let v = judge(
-            Some(Version::Ip(&old6)),
-            Version::Ip(&wide6),
-            None,
-            false,
-            0,
-        );
-        assert!(
-            v.hold
-                .iter()
-                .any(|h| matches!(h, Hold::V6Coverage { .. } | Hold::Wider { .. })),
-            "{v:?}"
-        );
-    }
-
-    #[test]
-    fn gate_bounds_drift_since_baseline() {
-        // Each step drops 40%; the second passes half of the baseline.
-        let base = hashes(0..1000);
-        let one = hashes(400..1000);
-        let a = judge(Some(content(&base)), content(&one), None, false, 0);
-        assert_eq!(a.hold, None);
-        let two = hashes(640..1000);
-        let b = judge(
-            Some(content(&one)),
-            content(&two),
-            Some(a.state),
-            false,
-            DAY,
-        );
-        assert_eq!(b.hold, Some(Hold::Drift { pct: 64 }));
-        assert_eq!(
-            b.hold.unwrap().to_string(),
-            "updates in the last 30 days have dropped 64% of the list"
-        );
-        // The next window, right after: it opens at the applied version
-        // and counts what the last one dropped too.
-        let first = judge(Some(content(&base)), content(&one), None, false, 0);
-        let c = judge(
-            Some(content(&one)),
-            content(&two),
-            Some(first.state),
-            false,
-            WINDOW + 1,
-        );
-        assert_eq!(c.state.since, WINDOW);
-        assert_eq!(c.state.base.a, 600.0);
-        assert!(matches!(c.hold, Some(Hold::Drift { pct: 80 })), "{c:?}");
-        // Two windows on, nothing is carried.
-        let d = judge(
-            Some(content(&one)),
-            content(&two),
-            Some(first.state),
-            false,
-            2 * WINDOW + 1,
-        );
-        assert_eq!(d.hold, None);
-        assert_eq!(d.state.since, 2 * WINDOW + 1);
-        assert_eq!(d.state.carried_dropped, 0.0);
-    }
-
-    /// A family the baseline doesn't cover is judged by its share of the
-    /// address space, and every kept figure stays finite.
-    #[test]
-    fn gate_judges_a_new_family_by_coverage() {
-        let g = 0x2000u128 << 112;
-        let v4_only = v4(&[(P, P + 255)]);
-        let both = IpSet::new([IpRange::V4(P, P + 255), IpRange::V6(g, g + 255)]);
-        let v = judge(
-            Some(Version::Ip(&v4_only)),
-            Version::Ip(&both),
-            None,
-            false,
-            0,
-        );
-        assert_eq!(v.hold, None, "{v:?}");
-        assert!(v.state.added.is_finite() && v.state.dropped.is_finite());
-        let kept = State::decode(&v.state.encode()).expect("finite and whole");
-        assert_eq!(kept.base, v.state.base);
-        // Dropping that family again stops blocking all the applied
-        // version blocked in it: that waits, with finite figures kept.
-        let w = judge(
-            Some(Version::Ip(&both)),
-            Version::Ip(&v4_only),
-            Some(kept),
-            false,
-            DAY,
-        );
-        assert_eq!(w.hold, Some(Hold::Unblocks { pct: 100 }), "{w:?}");
-        assert!(w.state.dropped.is_finite() && w.state.dropped == 0.0);
-        // A wide range in the new family waits on its coverage.
-        let wide = IpSet::new([
-            IpRange::V4(P, P + 255),
-            IpRange::V6(g, g | (u128::MAX >> 5)),
-        ]);
-        let x = judge(
-            Some(Version::Ip(&v4_only)),
-            Version::Ip(&wide),
-            None,
-            false,
-            0,
-        );
-        assert!(matches!(x.hold, Some(Hold::V6Coverage { .. })), "{x:?}");
-    }
-
-    #[test]
-    fn floor_growth_is_bounded() {
-        let base = hashes(0..100);
-        // A quarter applies; more waits, and only on a floor list.
-        let quarter = hashes(0..125);
-        let v = judge(Some(content(&base)), content(&quarter), None, true, 0);
-        assert_eq!((v.hold.clone(), v.floor_growth), (None, false));
-        let more = hashes(0..126);
-        let v = judge(Some(content(&base)), content(&more), None, true, 0);
-        assert!(v.floor_growth);
-        assert_eq!(
-            v.hold.unwrap().to_string(),
-            "it adds 26 entries to the locked floor, more than a quarter of the 100 it had"
-        );
-        assert_eq!(
-            judge(Some(content(&base)), content(&more), None, false, 0).hold,
-            None
-        );
-        // Small steps add up within the window, and across the next one.
-        let s1 = hashes(0..115);
-        let a = judge(Some(content(&base)), content(&s1), None, true, 0);
-        assert_eq!(a.hold, None);
-        let s2 = hashes(0..130);
-        let b = judge(Some(content(&s1)), content(&s2), Some(a.state), true, DAY);
-        assert!(b.floor_growth);
-        assert!(matches!(b.hold, Some(Hold::FloorGrowth { n: 30, of: 100 })));
-        let c = judge(
-            Some(content(&s1)),
-            content(&hashes(0..130)),
-            Some(a.state),
-            true,
-            WINDOW + DAY,
-        );
-        assert!(c.floor_growth, "{c:?}");
-    }
-
-    #[test]
-    fn state_round_trips_and_rejects_damage() {
-        let s = State {
-            since: 42,
-            base: Measure {
-                a: 1.0,
-                b: 2.0,
-                v4_share: 0.25,
-                v6_share: 0.5,
-            },
-            dropped: 0.1,
-            added: 0.2,
-            carried_dropped: 0.3,
-            carried_added: 0.4,
-        };
-        assert_eq!(State::decode(&s.encode()), Some(s));
-        // Whatever is kept is finite.
-        let huge = State {
-            added: f64::INFINITY,
-            ..s
-        };
-        assert_eq!(State::decode(&huge.encode()).unwrap().added, MAX_KEPT);
-        assert_eq!(State::decode(&[]), None);
-        let mut bad = s.encode();
-        bad[0] = 9;
-        assert_eq!(State::decode(&bad), None);
-        let mut nan = s.encode();
-        nan[9..17].copy_from_slice(&f64::NAN.to_le_bytes());
-        assert_eq!(State::decode(&nan), None);
-        assert_eq!(State::decode(&s.encode()[..20]), None);
-    }
-
-    proptest! {
-        /// Whatever versions follow one another within a window, none
-        /// applies that leaves less than half of the baseline's entries
-        /// in place, counting from the baseline.
-        #[test]
-        fn window_keeps_half_of_baseline(
-            steps in proptest::collection::vec((0u32..400, 0u32..400), 1..12)
-        ) {
-            let base = hashes(0..400);
-            let mut applied = base.clone();
-            let mut state = None;
-            for (i, (lo, len)) in steps.into_iter().enumerate() {
-                let next = hashes(lo..(lo + len));
-                let v = judge(Some(content(&applied)), content(&next), state, false, i as i64 * DAY);
-                if v.hold.is_none() {
-                    let kept = next.iter().filter(|h| base.binary_search(h).is_ok()).count();
-                    prop_assert!(kept * 2 >= base.len(), "kept {kept} of {}", base.len());
-                    applied = next;
-                    state = Some(v.state);
-                }
-            }
-        }
-    }
-}
+mod tests;

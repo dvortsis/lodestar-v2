@@ -808,8 +808,8 @@ mod tests {
 
     #[tokio::test]
     async fn ip_lists_refresh_conditionally_and_hold_suspicious_versions() {
-        let v1 = b"# test\n10.0.0.0/8\n172.16.0.0/12\n192.168.0.0/16\n".to_vec();
-        let shrunk = b"192.168.0.0/16\n".to_vec();
+        let v1 = b"# test\n8.0.0.0/8\n172.32.0.0/12\n193.168.0.0/16\n".to_vec();
+        let shrunk = b"193.168.0.0/16\n".to_vec();
         let (url, server) = serve(vec![(200, v1), (304, Vec::new()), (200, shrunk)]);
         let (store, filter, ips, limits) = setup(vec![list(&url, ListKind::Ip, false)]);
         let agent = loopback();
@@ -817,7 +817,7 @@ mod tests {
             refresh_due(&store, &agent, &limits, &filter, &ips, 1_000).await,
             1
         );
-        assert!(ips.contains(ip("10.1.2.3")) && ips.contains(ip("192.168.4.5")));
+        assert!(ips.contains(ip("8.1.2.3")) && ips.contains(ip("193.168.4.5")));
         assert!(!ips.contains(ip("11.0.0.1")));
         // Not due again until the interval passes.
         assert_eq!(
@@ -841,7 +841,7 @@ mod tests {
                 .unwrap()
                 .contains("stops blocking 99% of the addresses")
         );
-        assert!(ips.contains(ip("10.1.2.3")));
+        assert!(ips.contains(ip("8.1.2.3")));
         let requests = server.join().unwrap();
         assert!(
             requests[1]

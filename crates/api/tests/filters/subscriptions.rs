@@ -974,24 +974,28 @@ async fn floor_growth_past_a_quarter_needs_the_password() {
 async fn apply_checks_password_first() {
     let f = fixture();
     let c = logged_in(&f).await;
+    // A change whose assessment refuses it: a wrong password answers 401
+    // all the same, so the password is read first.
+    let unknown = json!({ "op": "core_switch", "rule": "CS-99", "on": false });
+    let (status, body) = apply_from(&f, &c, 9, unknown.clone(), Some("wrong password")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    let (status, body) = apply_from(&f, &c, 9, unknown, None).await;
+    assert_eq!(code(&body), "unknown_rule", "{status} {body}");
+    // Every assessment slot taken: a preview answers busy at once.
     let change = json!({ "op": "core_switch", "rule": "CS-3a", "on": true });
-    // Every assessment slot taken: a wrong password answers 401, so it's
-    // checked first.
     let slots: Vec<_> = (0..lodestar_api::filters::MAX_ASSESSMENTS)
         .map(|_| f.api.jobs.assessing().unwrap())
         .collect();
-    let (status, body) = apply_from(&f, &c, 9, change.clone(), Some("wrong password")).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
-    // The right one gets as far as the bound.
-    let (status, body) = apply_from(&f, &c, 10, change.clone(), Some(PASSWORD)).await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
-    assert_eq!(code(&body), "too_many_previews", "{body}");
     let (status, body) = preview(&f, &c, change.clone()).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
-    let (status, body) = apply(&f, &c, change.clone(), None).await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(code(&body), "too_many_previews", "{body}");
+    // Apply waits for a slot: one comes free and it goes through.
+    let waiting = {
+        let (app, c, change) = (f.app.clone(), c.clone(), change.clone());
+        tokio::spawn(async move { send(&app, &c, 11, change, None).await })
+    };
     drop(slots);
-    let (status, body) = apply(&f, &c, change, None).await;
+    let (status, body) = waiting.await.unwrap();
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 
@@ -1010,15 +1014,14 @@ async fn held_floor_growth_takes_the_password_in_any_window() {
     let applied: Vec<[u8; 20]> = (0..650).map(entry).collect();
     let held: Vec<[u8; 20]> = (0..770).map(entry).collect();
     let id = add_list(&f, "https://lists.example/floor-window", false, true);
-    // A window opened 35 days ago at 1,000 entries; it has since dropped
-    // 45% and added 10%.
+    // A window opened 35 days ago at 1,000 entries; it has since added
+    // 10%.
     let state = State {
         since: lodestar_api_now() - WINDOW - 5 * 86_400,
         base: Measure {
             a: 1000.0,
             ..Measure::default()
         },
-        dropped: 0.45,
         added: 0.1,
         ..State::default()
     };
@@ -1054,4 +1057,22 @@ async fn held_floor_growth_takes_the_password_in_any_window() {
     assert_eq!(a["confirm"], true, "{a}");
     let (status, body) = apply(&f, &c, accept, None).await;
     assert_eq!(status, StatusCode::PRECONDITION_REQUIRED, "{body}");
+}
+
+/// A floor list whose applied version holds nothing: accepting a held
+/// version that adds anything takes the password.
+#[tokio::test]
+async fn floor_list_growth_from_nothing_needs_the_password() {
+    let f = fixture();
+    let c = logged_in(&f).await;
+    let h: Vec<[u8; 20]> = (0..3u8).map(|i| [0xc0 + i; 20]).collect();
+    let id = add_list(&f, "https://lists.example/floor-empty", false, true);
+    version(&f, id, &[], false);
+    version(&f, id, &h.concat(), true);
+    let accept = json!({ "op": "resolve_held", "id": id, "accept": true });
+    let (_, a) = preview(&f, &c, accept.clone()).await;
+    assert_eq!(a["confirm"], true, "{a}");
+    let (status, body) = apply(&f, &c, accept, None).await;
+    assert_eq!(status, StatusCode::PRECONDITION_REQUIRED, "{body}");
+    assert!(!blocked(&f, h[0]));
 }

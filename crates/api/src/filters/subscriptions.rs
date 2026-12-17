@@ -327,18 +327,17 @@ pub(super) fn held_effect(store: &Store, sub: &Subscription) -> ApiResult<Option
             gate::judge(
                 Some(gate::Version::Content(&old)),
                 gate::Version::Content(&new),
-                state,
+                state.clone(),
                 true,
                 at,
             )
             .floor_growth
         };
         let now = crate::unix_now();
+        let since = state.as_ref().map(|s| s.since);
         effect.floor_growth = sub.floor
             && (grows(now)
-                || state.is_some_and(|s| {
-                    grows(s.since) || grows(s.since.saturating_add(gate::WINDOW))
-                }));
+                || since.is_some_and(|t| grows(t) || grows(t.saturating_add(gate::WINDOW))));
         effect.dropped = missing(&old, &new);
         effect.unblocked = effect.dropped.len();
         effect.loosens = effect.unblocked > 0;

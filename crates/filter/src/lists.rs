@@ -458,11 +458,61 @@ impl IpSet {
     /// loopback, link-local, documentation, multicast, reserved). This is
     /// what a list costs the crawler, so the strictness assessment uses it.
     pub fn v4_public_coverage(&self) -> f64 {
-        let size = |&(a, b): &(u32, u32)| u64::from(b) - u64::from(a) + 1;
+        let size = |&(a, b): &(u32, u32)| u32::span_checked(a, b);
         let reserved: u64 = V4_SPECIAL.iter().map(size).sum();
         let covered: u64 = self.v4.iter().map(size).sum();
         let inside: u64 = V4_SPECIAL.iter().map(|r| overlap(&self.v4, *r)).sum();
-        (covered - inside) as f64 / ((1u64 << 32) - reserved) as f64
+        covered.saturating_sub(inside) as f64 / ((1u64 << 32) - reserved) as f64
+    }
+
+    /// The globally reachable part of this set: IPv4 without the
+    /// special-purpose ranges, IPv6 within global unicast (`2000::/3`).
+    /// Inverted ranges are dropped.
+    pub fn public(&self) -> IpSet {
+        let mut v4 = Vec::new();
+        for &(a, b) in self.v4.iter().filter(|(a, b)| a <= b) {
+            let mut lo = a;
+            let mut done = false;
+            for &(sa, sb) in V4_SPECIAL {
+                if sb < lo {
+                    continue;
+                }
+                if sa > b {
+                    break;
+                }
+                if sa > lo {
+                    v4.push((lo, sa - 1));
+                }
+                match sb.checked_add(1) {
+                    Some(n) if n <= b => lo = n,
+                    _ => {
+                        done = true;
+                        break;
+                    }
+                }
+            }
+            if !done {
+                v4.push((lo, b));
+            }
+        }
+        let (glo, ghi) = (0x2000u128 << 112, (0x2000u128 << 112) | (u128::MAX >> 3));
+        let v6 = self
+            .v6
+            .iter()
+            .filter(|(a, b)| a <= b && *b >= glo && *a <= ghi)
+            .map(|&(a, b)| (a.max(glo), b.min(ghi)))
+            .collect();
+        IpSet { v4, v6 }
+    }
+
+    /// The merged IPv4 ranges, in order.
+    pub fn v4_list(&self) -> &[(u32, u32)] {
+        &self.v4
+    }
+
+    /// The merged IPv6 ranges, in order.
+    pub fn v6_list(&self) -> &[(u128, u128)] {
+        &self.v6
     }
 
     /// The share of IPv6 global unicast (`2000::/3`) covered (0–1).
@@ -971,6 +1021,29 @@ mod tests {
         assert_eq!(p.entries, vec![IpRange::V4(0x0102_0304, 0x0102_03ff)]);
         assert_eq!(p.invalid, 0);
         assert_eq!(detect(text), Some(Format::Dat));
+    }
+
+    #[test]
+    fn public_part() {
+        let text = "0.0.0.0/7\n9.0.0.0/8\n10.0.0.0/8\n11.0.0.0/30\n127.0.0.1\n\
+                    224.0.0.0/3\nfe80::/10\n2001:db8::/32\n::1\n";
+        let set = IpSet::new(parse_ips(text, Format::Cidr).entries);
+        let p = set.public();
+        // 1.0.0.0/8, 9.0.0.0/8 and 11.0.0.0/30.
+        assert_eq!(
+            p.v4_list(),
+            &[
+                (0x0100_0000, 0x01FF_FFFF),
+                (0x0900_0000, 0x09FF_FFFF),
+                (0x0B00_0000, 0x0B00_0003)
+            ]
+        );
+        assert_eq!(p.v4_addresses(), (2 << 24) + 4);
+        // Global unicast only.
+        assert_eq!(p.v6_list().len(), 1);
+        assert_eq!(p.v6_addresses(), 1u128 << 96);
+        assert!(IpSet::new([IpRange::V4(10, 5)]).public().is_empty());
+        assert_eq!(set.v4_public_coverage(), p.v4_public_coverage());
     }
 
     #[test]
