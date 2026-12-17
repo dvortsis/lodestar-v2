@@ -1241,3 +1241,61 @@ fn a_disk_that_fills_during_a_run_blocks_the_job_between_batches() {
     with_free(plenty, || block_on(resume(&config, 1, &args, None, true))).unwrap();
     assert_eq!(job(&config, 1).counters.read, 1_200);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_bitmagnet_route_is_read_from_the_store_and_the_crawl_interface() {
+    use lodestar_integrations::net::{Route, SocksDns};
+    let dir = tempfile::tempdir().unwrap();
+    let config = data(dir.path());
+    let mut store = Store::open(config.db_path(), StoreConfig::default()).unwrap();
+    async fn routed(
+        config: &Config,
+        store: Option<&Store>,
+    ) -> Outcome<Option<lodestar_integrations::net::Route>> {
+        bitmagnet_route(config, store)
+            .await
+            .map(|d| d.route().cloned())
+    }
+    // Nothing saved, or no store yet: direct.
+    assert_eq!(
+        routed(&config, Some(&store)).await.ok(),
+        Some(Some(Route::Direct))
+    );
+    assert_eq!(routed(&config, None).await.ok(), Some(Some(Route::Direct)));
+    // The crawl interface saved in the app.
+    store
+        .set_settings_text(&[("settings.crawler.interface", "\"wg0\"")])
+        .unwrap();
+    assert_eq!(
+        routed(&config, Some(&store)).await.ok(),
+        Some(Some(Route::Interface("wg0".into())))
+    );
+    // The importer's own setting comes first.
+    store
+        .set_settings_text(&[("sources.egress.bitmagnet", "socks5 10.8.0.1 1080 auto")])
+        .unwrap();
+    match routed(&config, Some(&store)).await.ok() {
+        Some(Some(Route::Socks5(s))) => {
+            assert_eq!(s.proxy, "10.8.0.1:1080".parse().unwrap());
+            assert_eq!(s.dns, SocksDns::Proxy);
+        }
+        other => panic!("{other:?}"),
+    }
+    // A setting that doesn't read refuses.
+    store
+        .set_settings_text(&[("sources.egress.bitmagnet", "socks5 nope")])
+        .unwrap();
+    assert!(matches!(
+        routed(&config, Some(&store)).await,
+        Err(Failure::Refused(m)) if m == route::SETTING_UNREADABLE
+    ));
+    // An interface that doesn't read: every connection is refused.
+    let bad = if cfg!(windows) { " wg0" } else { "a/b" };
+    store
+        .set_settings_text(&[
+            ("sources.egress.bitmagnet", "direct"),
+            ("settings.crawler.interface", &format!("\"{bad}\"")),
+        ])
+        .unwrap();
+    assert_eq!(routed(&config, Some(&store)).await.ok(), Some(None));
+}

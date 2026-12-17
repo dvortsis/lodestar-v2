@@ -159,7 +159,10 @@ pub enum Command {
 /// --password-file or LODESTAR_IMPORT_PG_PASSWORD, never the command line.
 #[derive(Debug, Args, PartialEq, Eq)]
 pub struct ImportBitmagnetArgs {
-    /// PostgreSQL's host name or IP address, or its Unix socket folder
+    /// PostgreSQL's host name or IP address, or its Unix socket folder. A
+    /// host that isn't on this machine or your local network is reached
+    /// through the egress setting: the Bitmagnet source's network route,
+    /// or the crawl's network interface (dht.interface)
     #[arg(long, default_value = "localhost")]
     pub host: String,
     #[arg(long, default_value_t = 5432)]

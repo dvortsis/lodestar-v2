@@ -623,7 +623,7 @@ async fn tls_is_required_and_verified() {
     }
     // Plaintext off loopback is refused before connecting.
     let mut s = fx.settings();
-    s.host = "192.0.2.1".into();
+    s.host = "93.184.216.34".into();
     assert_eq!(Source::open(&s).await.unwrap_err(), Refusal::TlsRequired);
     fx.drop_db().await;
 }

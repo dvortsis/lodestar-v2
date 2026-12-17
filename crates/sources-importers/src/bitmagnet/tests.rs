@@ -9,10 +9,19 @@ use proptest::prelude::*;
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject;
 
-use super::conn::{Target, session_sql, target};
+use super::conn::{Target, session_sql, target_with};
 use super::*;
 
 const NOW: i64 = 1_700_000_000;
+
+/// [`conn::target`], resolving a local name with the system's resolver,
+/// blocking.
+fn target(s: &Settings) -> Result<Target, Refusal> {
+    use std::net::ToSocketAddrs;
+    target_with(s, |host, port| {
+        Ok((host, port).to_socket_addrs()?.map(|a| a.ip()).collect())
+    })
+}
 
 fn torrent(status: Status) -> RawTorrent {
     RawTorrent {
@@ -356,9 +365,9 @@ fn plaintext_is_refused_off_loopback_before_any_io() {
         target(&s)
     };
     for host in [
-        "192.0.2.1",
+        "93.184.216.34",
         "db.example.invalid",
-        "[2001:db8::1]",
+        "[2606:4700::1111]",
         "10.0.0.1",
     ] {
         assert_eq!(plain(host), Err(Refusal::TlsRequired), "{host}");
@@ -498,13 +507,22 @@ fn auth_refusal() -> Vec<u8> {
 
 /// [`fake_tls_server`], answering the startup message with `reply`.
 async fn fake_tls_server_with(reply: Vec<u8>) -> u16 {
+    fake_tls_server_as(
+        reply,
+        include_bytes!("testdata/server.pem"),
+        include_bytes!("testdata/server.key"),
+    )
+    .await
+}
+
+/// [`fake_tls_server_with`], presenting this certificate and key.
+async fn fake_tls_server_as(reply: Vec<u8>, cert: &[u8], key: &[u8]) -> u16 {
     use rustls::pki_types::PrivateKeyDer;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let chain: Vec<CertificateDer<'static>> =
-        CertificateDer::pem_slice_iter(include_bytes!("testdata/server.pem"))
-            .collect::<Result<_, _>>()
-            .unwrap();
-    let key = PrivateKeyDer::from_pem_slice(include_bytes!("testdata/server.key")).unwrap();
+    let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(cert)
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let key = PrivateKeyDer::from_pem_slice(key).unwrap();
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
@@ -1053,4 +1071,260 @@ fn a_new_meter_allows_the_check_budget() {
     let over = frames(&[1_000_000; 5]);
     assert!(over.len() as u64 > MAX_CHECK_BYTES);
     assert!(through_guard(over, vec![65_536], &meter).is_err());
+}
+
+/// A route that records where it was asked to go and connects to a
+/// loopback port in its place.
+struct Recorder {
+    port: u16,
+    asked: std::sync::Mutex<Vec<(String, u16)>>,
+}
+
+impl Dial for Recorder {
+    fn dial<'a>(&'a self, host: &'a str, port: u16) -> DialFuture<'a> {
+        self.asked.lock().unwrap().push((host.to_owned(), port));
+        Box::pin(async move {
+            let s = tokio::net::TcpStream::connect(("127.0.0.1", self.port))
+                .await
+                .map_err(|_| Refusal::Unavailable("connect_failed"))?;
+            Ok(Box::new(s) as Box<dyn Routed>)
+        })
+    }
+}
+
+fn tls_settings(host: &str, ca: &str) -> Settings {
+    let testdata = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bitmagnet/testdata");
+    let mut s = Settings::new(host, "bitmagnet", "reader");
+    s.port = 6543;
+    s.tls = Tls::Verify {
+        ca_file: Some(testdata.join(ca)),
+    };
+    s
+}
+
+/// A resolver for a local name, answering `ips`.
+fn answers(ips: &[&str]) -> impl FnOnce(&str, u16) -> std::io::Result<Vec<std::net::IpAddr>> {
+    let ips: Vec<std::net::IpAddr> = ips.iter().map(|i| i.parse().unwrap()).collect();
+    move |_, _| Ok(ips)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_host_needs_a_route() {
+    for host in ["db.example", "93.184.216.34", "[2606:4700::1111]"] {
+        let s = tls_settings(host, "route-ca.pem");
+        assert_eq!(target(&s), Ok(Target::Remote), "{host}");
+        assert_eq!(
+            conn::connect(&s).await.map(|_| ()),
+            Err(Refusal::RouteUnavailable("no_route")),
+            "{host}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_host_connects_through_the_route() {
+    let port = fake_tls_server_as(
+        auth_refusal(),
+        include_bytes!("testdata/route-server.pem"),
+        include_bytes!("testdata/route-server.key"),
+    )
+    .await;
+    let recorder = Arc::new(Recorder {
+        port,
+        asked: std::sync::Mutex::new(Vec::new()),
+    });
+    let connect = |host: &str, ca: &str| {
+        let mut s = tls_settings(host, ca);
+        s.route = Some(Route(recorder.clone()));
+        async move { conn::connect(&s).await.map(|_| ()) }
+    };
+    // The handshake runs over the route's stream, verified against the
+    // name as given: the server's own password refusal comes back.
+    assert_eq!(
+        connect("db.example", "route-ca.pem").await,
+        Err(Refusal::Unavailable("auth_failed"))
+    );
+    // A CA that didn't issue the certificate.
+    assert_eq!(
+        connect("db.example", "ca.pem").await,
+        Err(Refusal::Unavailable("tls_failed"))
+    );
+    // A name the certificate isn't for.
+    assert_eq!(
+        connect("93.184.216.34", "route-ca.pem").await,
+        Err(Refusal::Unavailable("tls_failed"))
+    );
+    assert_eq!(
+        *recorder.asked.lock().unwrap(),
+        [
+            ("db.example".to_owned(), 6543),
+            ("db.example".to_owned(), 6543),
+            ("93.184.216.34".to_owned(), 6543),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn loopback_and_socket_take_no_route() {
+    let port = fake_tls_server().await;
+    let recorder = Arc::new(Recorder {
+        port,
+        asked: std::sync::Mutex::new(Vec::new()),
+    });
+    let testdata = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bitmagnet/testdata");
+    let mut s = Settings::new("localhost", "bitmagnet", "reader");
+    s.port = port;
+    s.tls = Tls::Verify {
+        ca_file: Some(testdata.join("ca.pem")),
+    };
+    s.route = Some(Route(recorder.clone()));
+    assert_eq!(
+        conn::connect(&s).await.map(|_| ()),
+        Err(Refusal::Unavailable("auth_failed"))
+    );
+    let plain = fake_plain_server(auth_refusal()).await;
+    let mut s = Settings::new("127.0.0.1", "bitmagnet", "reader");
+    s.port = plain;
+    s.tls = Tls::PlaintextLoopback;
+    s.route = Some(Route(recorder.clone()));
+    assert_eq!(
+        conn::connect(&s).await.map(|_| ()),
+        Err(Refusal::Unavailable("auth_failed"))
+    );
+    let mut s = Settings::new("/var/run/postgresql", "bitmagnet", "reader");
+    s.tls = Tls::PlaintextLoopback;
+    assert!(matches!(target(&s), Ok(Target::Socket(_))));
+    assert!(recorder.asked.lock().unwrap().is_empty());
+}
+
+#[test]
+fn local_name_with_a_public_address_takes_the_route() {
+    for name in ["pg", "pg.local", "db.lan", "db.home.arpa", "db.internal"] {
+        let s = tls_settings(name, "route-ca.pem");
+        assert_eq!(
+            target_with(&s, answers(&["192.168.1.5", "93.184.216.34"])),
+            Ok(Target::Remote),
+            "{name}"
+        );
+        assert_eq!(
+            target_with(&s, answers(&["192.168.1.5", "fd00::5"])),
+            Ok(Target::Local(vec![
+                "192.168.1.5".parse().unwrap(),
+                "fd00::5".parse().unwrap()
+            ])),
+            "{name}"
+        );
+        assert_eq!(
+            target_with(&s, answers(&["127.0.0.1", "::1"])),
+            Ok(Target::Loopback("127.0.0.1".parse().unwrap())),
+            "{name}"
+        );
+    }
+    // Any other name is never looked up here.
+    let s = tls_settings("db.example", "route-ca.pem");
+    assert_eq!(
+        target_with(&s, |_, _| panic!("resolved a name the route resolves")),
+        Ok(Target::Remote)
+    );
+}
+
+#[test]
+fn metadata_address_is_refused() {
+    for host in [
+        "169.254.169.254",
+        "[fd00:ec2::254]",
+        "100.100.100.200",
+        "[::ffff:169.254.169.254]",
+        "metadata.google.internal",
+        "0.0.0.0",
+        "224.0.0.1",
+    ] {
+        let s = tls_settings(host, "route-ca.pem");
+        assert_eq!(target(&s), Err(Refusal::AddressRefused), "{host}");
+    }
+    for answer in [&["169.254.169.254"][..], &["10.0.0.5", "fd00:ec2::254"]] {
+        let s = tls_settings("pg.local", "route-ca.pem");
+        assert_eq!(
+            target_with(&s, answers(answer)),
+            Err(Refusal::AddressRefused),
+            "{answer:?}"
+        );
+    }
+}
+
+proptest! {
+    #[test]
+    fn local_hosts_classify_as_local(
+        ip in prop_oneof![
+            any::<u32>().prop_map(|n| std::net::Ipv4Addr::from((10 << 24) | (n & 0x00ff_ffff)).to_string()),
+            any::<u16>().prop_map(|n| format!("192.168.{}.{}", n >> 8, n & 0xff)),
+            (16u8..32, any::<u16>()).prop_map(|(b, n)| format!("172.{b}.{}.{}", n >> 8, n & 0xff)),
+            (64u8..128, any::<u16>()).prop_map(|(b, n)| format!("100.{b}.{}.{}", n >> 8, n & 0xff)),
+            (any::<u16>(), any::<u16>()).prop_map(|(a, b)| format!("[fd{:02x}:{a:x}::{b:x}]", a & 0xff)),
+            any::<u16>().prop_map(|n| format!("[fe80::{n:x}]")),
+            (1u8..255, 1u8..255).prop_filter("metadata", |(a, b)| (*a, *b) != (169, 254))
+                .prop_map(|(a, b)| format!("169.254.{a}.{b}")),
+        ],
+    ) {
+        let s = tls_settings(&ip, "route-ca.pem");
+        let want: std::net::IpAddr = ip.trim_matches(['[', ']']).parse().unwrap();
+        prop_assert_eq!(target(&s), Ok(Target::Local(vec![want])));
+    }
+
+    #[test]
+    fn embedding_addresses_are_never_local(
+        v4 in any::<u32>(),
+        prefix in prop_oneof![Just(0x2002u16), Just(0x64), Just(0)],
+    ) {
+        let [a, b, c, d] = v4.to_be_bytes();
+        let host = match prefix {
+            0x2002 => format!("[2002:{:x}:{:x}::1]", u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])),
+            0x64 => format!("[64:ff9b::{a}.{b}.{c}.{d}]"),
+            _ => format!("[::{a}.{b}.{c}.{d}]"),
+        };
+        let s = tls_settings(&host, "route-ca.pem");
+        let t = target(&s);
+        prop_assert!(
+            matches!(t, Ok(Target::Remote) | Err(Refusal::AddressRefused)) || (prefix == 0 && v4 <= 1),
+            "{host}: {t:?}"
+        );
+    }
+}
+
+#[test]
+fn addresses_that_embed_another_are_judged_as_connected() {
+    let ip = |t: &str| -> std::net::IpAddr { t.parse().unwrap() };
+    for host in [
+        "[2002:a00:1::1]",
+        "[64:ff9b::a00:1]",
+        "[64:ff9b:1::a00:1]",
+        "[::a00:1]",
+        "[fec0::1]",
+    ] {
+        let s = tls_settings(host, "route-ca.pem");
+        assert_eq!(target(&s), Ok(Target::Remote), "{host}");
+    }
+    let s = tls_settings("[::ffff:10.0.0.1]", "route-ca.pem");
+    assert_eq!(target(&s), Ok(Target::Local(vec![ip("10.0.0.1")])));
+    let s = tls_settings("[::ffff:127.0.0.1]", "route-ca.pem");
+    assert_eq!(target(&s), Ok(Target::Loopback(ip("127.0.0.1"))));
+    for host in ["[2002:a9fe:a9fe::1]", "[64:ff9b::a9fe:a9fe]"] {
+        let s = tls_settings(host, "route-ca.pem");
+        assert_eq!(target(&s), Err(Refusal::AddressRefused), "{host}");
+    }
+    let s = tls_settings("pg.local", "route-ca.pem");
+    assert_eq!(
+        target_with(&s, answers(&["10.0.0.5", "2002:a00:5::1"])),
+        Ok(Target::Remote)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_local_name_is_looked_up_without_blocking() {
+    let mut s = Settings::new("localhost", "bitmagnet", "reader");
+    s.tls = Tls::PlaintextLoopback;
+    assert!(matches!(conn::target(&s).await, Ok(Target::Loopback(ip)) if ip.is_loopback()));
+    // Any other name isn't looked up at all.
+    let s = tls_settings("db.example.invalid", "route-ca.pem");
+    assert_eq!(conn::target(&s).await, Ok(Target::Remote));
 }
