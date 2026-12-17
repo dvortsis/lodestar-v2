@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-17T14:41:00Z",
+  "updated_at": "2026-12-17T16:05:00Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,14 +11932,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-17T14:41:00Z",
+    "updated": "2026-12-17T16:05:00Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-sec-S6-10",
         "role": "slice",
         "agent": "session_01MMjhnATgLqW9uxGrZU4V5d",
-        "doing": "building",
+        "doing": "review fixes",
         "since": "2026-12-17T12:51Z"
       },
       {
@@ -11948,7 +11948,7 @@
         "slice": "X-crfix-ci-tests",
         "role": "slice",
         "agent": "session_01MMjhnCAVHMbFPXZ749tRLn",
-        "doing": "PR open, CI running",
+        "doing": "review fixes, CI running",
         "since": "2026-12-17T12:43Z"
       },
       {
@@ -11956,17 +11956,17 @@
         "slice": "X-sec-S3-20",
         "role": "slice",
         "agent": "session_01MMjhnAshiEUrV3zRumU34u",
-        "doing": "step 0",
+        "doing": "PR open, CI running",
         "since": "2026-12-17T14:02:00Z",
         "session": "session_01MMjhnAshiEUrV3zRumU34u"
       },
       {
         "slot": 4,
-        "slice": "G-rebuild-10M",
-        "role": "gate",
+        "slice": "X-rebuild-swap-mem",
+        "role": "slice",
         "agent": "session_01MMjhn96JC216mCCej89xUz",
-        "doing": "investigating r3 stop",
-        "since": "2026-12-17T11:52Z"
+        "doing": "step 0",
+        "since": "2026-12-17T16:05:00Z"
       }
     ]
   },
