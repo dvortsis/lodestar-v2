@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use lodestar_bencode::{OwnedValue, to_vec};
-use lodestar_metainfo::{Error, Info, MetaVersion};
+use lodestar_metainfo::{Error, Info, MetaVersion, ParseOptions, TextEncoding};
 use proptest::prelude::*;
 
 const PIECE: u64 = 16_384;
@@ -42,10 +42,30 @@ fn disagree() -> Error {
 struct Spec {
     path: Vec<String>,
     size: u64,
-    /// Written in v1 as a GBK `path` beside its `path.utf-8`.
-    gbk: bool,
+    /// How v1 writes the path.
+    text: Form,
     /// A padding file follows it in v1.
     pad: Option<u64>,
+}
+
+/// How a v1 path is written.
+#[derive(Clone, Copy, Debug)]
+enum Form {
+    Utf8,
+    /// A GBK `path` beside its `path.utf-8`.
+    GbkTwin,
+    /// A GBK `path` alone.
+    Gbk,
+}
+
+/// Parses with GBK as the hint for legacy text, as a `.torrent`'s
+/// `encoding` key gives it.
+fn parse_gbk(raw: &[u8]) -> Result<Info, Error> {
+    let opts = ParseOptions {
+        encoding_hint: Some(TextEncoding::from_encoding(encoding_rs::GBK)),
+        ..ParseOptions::default()
+    };
+    Info::parse_with(raw, &opts)
 }
 
 /// A v2 tree leaf; a file with data gets a `pieces root` derived from `n`.
@@ -81,19 +101,20 @@ fn tree_of(files: &[Spec]) -> OwnedValue {
 
 fn v1_entry(f: &Spec) -> OwnedValue {
     let utf8: Vec<Vec<u8>> = f.path.iter().map(|s| s.as_bytes().to_vec()).collect();
-    if f.gbk {
-        let gbk: Vec<Vec<u8>> = f
-            .path
+    let gbk = || -> Vec<Vec<u8>> {
+        f.path
             .iter()
             .map(|s| encoding_rs::GBK.encode(s).0.into_owned())
-            .collect();
-        d(vec![
+            .collect()
+    };
+    match f.text {
+        Form::Utf8 => d(vec![("length", i(f.size)), ("path", segs(&utf8))]),
+        Form::GbkTwin => d(vec![
             ("length", i(f.size)),
-            ("path", segs(&gbk)),
+            ("path", segs(&gbk())),
             ("path.utf-8", segs(&utf8)),
-        ])
-    } else {
-        d(vec![("length", i(f.size)), ("path", segs(&utf8))])
+        ]),
+        Form::Gbk => d(vec![("length", i(f.size)), ("path", segs(&gbk()))]),
     }
 }
 
@@ -154,24 +175,25 @@ fn specs() -> impl Strategy<Value = Vec<Spec>> {
     let file = (
         prop::collection::vec(segment, 1..4),
         prop_oneof![Just(0u64), 1u64..40_000],
-        any::<bool>(),
+        prop::sample::select(vec![Form::Utf8, Form::GbkTwin, Form::Gbk]),
         prop::option::of(1u64..PIECE),
     );
     prop::collection::vec(file, 1..7).prop_map(|raw| {
         let mut by_path: BTreeMap<Vec<String>, Spec> = BTreeMap::new();
-        for (path, size, gbk, pad) in raw {
+        for (path, size, text, pad) in raw {
             let path: Vec<String> = path.into_iter().map(str::to_owned).collect();
             let clash = by_path
                 .keys()
                 .any(|p| p.starts_with(&path) || path.starts_with(p));
             if !clash {
-                let gbk = gbk && path.iter().all(|s| !encoding_rs::GBK.encode(s).2);
+                let encodable = path.iter().all(|s| !encoding_rs::GBK.encode(s).2);
+                let text = if encodable { text } else { Form::Utf8 };
                 by_path.insert(
                     path.clone(),
                     Spec {
                         path,
                         size,
-                        gbk,
+                        text,
                         pad,
                     },
                 );
@@ -237,7 +259,7 @@ fn changed(files: &[Spec], change: Change, k: usize) -> Option<Vec<Spec>> {
         Change::Extra => out.push(Spec {
             path: vec!["zz-extra".into()],
             size: 1,
-            gbk: false,
+            text: Form::Utf8,
             pad: None,
         }),
         Change::Depth => out[k].path.insert(0, "d".into()),
@@ -252,7 +274,7 @@ proptest! {
     fn a_consistent_hybrid_is_accepted(files in specs()) {
         let (v1, covered) = v1_list(&files);
         let raw = hybrid("h", v1, tree_of(&files), covered);
-        let info = Info::parse(&raw).unwrap();
+        let info = parse_gbk(&raw).unwrap();
         prop_assert_eq!(info.version, MetaVersion::Hybrid);
         let kept: Vec<_> = info.files.iter().filter(|f| !f.is_padding()).collect();
         prop_assert_eq!(kept.len(), files.len());
@@ -275,7 +297,7 @@ proptest! {
         };
         let (v1, covered) = v1_list(&v1_files);
         let raw = hybrid("h", v1, tree_of(&files), covered);
-        prop_assert_eq!(Info::parse(&raw).map(|_| ()), Err(disagree()));
+        prop_assert_eq!(parse_gbk(&raw).map(|_| ()), Err(disagree()));
     }
 
     #[test]

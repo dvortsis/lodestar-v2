@@ -523,6 +523,7 @@ impl Info {
         if let Some(tree) = &tree {
             pair_hybrid(&mut drafts, &paths, tree, path_encoding)?;
         }
+        drop(tree);
 
         let files = drafts
             .into_iter()
