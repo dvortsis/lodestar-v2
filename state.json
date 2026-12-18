@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-18T12:38:38Z",
+  "updated_at": "2026-12-18T13:43:00Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,22 +11932,22 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-18T12:38:38Z",
+    "updated": "2026-12-18T13:43:00Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-store-blob-checks",
-        "role": "slice",
-        "agent": "session_01MMjhn9c9JPbDyvK4wzRBM2",
-        "doing": "PR #1553 fix round, CI running",
-        "since": "2026-12-18T10:49:09Z"
+        "slice": "X-crfix-store-import",
+        "role": "build",
+        "agent": "session_01MMjhnAxLGPpeW2eVBjhMTt",
+        "doing": "step 0: plan for IMP-01 and IMP-03",
+        "since": "2026-12-18T13:43:00Z"
       },
       {
         "slot": 2,
         "slice": "X-index-watermark-guard",
         "role": "slice",
         "agent": "session_01MMjhnB2oti3nR2zFhGFPfi",
-        "doing": "step 0",
+        "doing": "self-review; size grant given",
         "since": "2026-12-18T12:38:38Z"
       },
       {
@@ -11955,7 +11955,7 @@
         "slice": "X-sec-S4-07-10-12-13",
         "role": "slice",
         "agent": "session_01MMjhnBUfuG52MCircWHddr",
-        "doing": "building; self-review fixes",
+        "doing": "PR #1555 open; fresh review running",
         "since": "2026-12-18T11:23:01Z"
       },
       {
