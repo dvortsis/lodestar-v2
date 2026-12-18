@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-18T18:39Z",
+  "updated_at": "2026-12-18T20:07Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-18T18:39Z",
+    "updated": "2026-12-18T20:07Z",
     "items": [
       {
         "slot": 1,
@@ -11947,23 +11947,23 @@
         "slice": "X-reindex-dedupe",
         "role": "build",
         "agent": "session_01MMjhnB2oti3nR2zFhGFPfi",
-        "doing": "building",
+        "doing": "in review (#1562)",
         "since": "2026-12-18T17:08:03Z"
       },
       {
         "slot": 3,
-        "slice": "X-pack-switch-prompt",
+        "slice": "X-pack-switch-prompt-b",
         "role": "build",
         "agent": "session_01MMjhnBUfuG52MCircWHddr",
-        "doing": "in review (#1560)",
-        "since": "2026-12-18T15:44:27Z"
+        "doing": "step 0 measurement",
+        "since": "2026-12-18T20:07Z"
       },
       {
         "slot": 4,
         "slice": "X-importer-proxy-login",
         "role": "build",
         "agent": "session_01MMjhn96JC216mCCej89xUz",
-        "doing": "building",
+        "doing": "in review (#1561)",
         "since": "2026-12-18T18:07Z"
       }
     ]
