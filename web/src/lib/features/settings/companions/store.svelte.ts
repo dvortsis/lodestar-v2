@@ -8,6 +8,7 @@ import type {
 	Detected,
 	InstallOffer,
 	RemovalPlan,
+	SandboxLevel,
 	Template,
 	TemplateRequest
 } from './logic';
@@ -115,8 +116,21 @@ export class CompanionsStore {
 		return r;
 	}
 
-	async restart(id: string) {
-		await api.post('/companions/{id}/restart', { path: { id } });
+	/**
+	 * Restarts it. `accept`: for a row held at `sandbox_level_dropped`, the level the row showed,
+	 * which the server records before it restarts. A refusal for that reason reads the row again,
+	 * so it shows the level now, as the install dialog reads its offer again.
+	 */
+	async restart(id: string, accept?: SandboxLevel) {
+		try {
+			await api.post('/companions/{id}/restart', {
+				path: { id },
+				...(accept && { body: { accept_unsandboxed: true, level: accept } })
+			});
+		} catch (e) {
+			if (e instanceof ApiError && e.code === 'sandbox_level_dropped') await this.refresh(id);
+			throw e;
+		}
 		await this.refresh(id);
 		this.watch(id);
 	}

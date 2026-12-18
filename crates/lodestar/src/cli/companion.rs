@@ -7,9 +7,14 @@
 //!   only with `--sha256` naming exactly that hash. There's no `--yes`.
 //! - `remove <id>`: shows exactly what it deletes; deletes with `--yes`.
 //! - `compose <id>`: prints CMP-7's compose service.
+//! - `accept-sandbox <id>`: for a companion held because the sandbox here
+//!   is below the level its install was confirmed at, shows both levels;
+//!   with `--accept-unsandboxed`, records this computer's level so it
+//!   starts with the server (X-companion-sandbox-start).
 //!
 //! `install` and `remove` change the store's credential rows, so they run
-//! with the server stopped, like `vacuum`.
+//! with the server stopped, like `vacuum`; `accept-sandbox` takes the same
+//! companion lock, so it does too.
 
 use std::sync::{Arc, Mutex};
 
@@ -17,7 +22,9 @@ use clap::{Args, Subcommand};
 use lodestar_companions::catalogue::Sha256;
 use lodestar_companions::compose::{self, DataFolder, DataFolders, Paths, Route, ServiceInput};
 use lodestar_companions::inputs::{ContainerName, HostPath, NetworkName, Pgid, Puid};
-use lodestar_companions::manager::{InstallToken, Manager, ManagerError, Offer, Refusal};
+use lodestar_companions::manager::{
+    InstallToken, Manager, ManagerError, Offer, Refusal, SandboxStatus,
+};
 use lodestar_companions::supervise::limits::{Level, Sandboxed};
 use lodestar_companions::{Catalogue, CompanionId};
 use lodestar_store::Store;
@@ -65,6 +72,17 @@ pub enum CompanionCommand {
     },
     /// Print a compose service for running the companion in Docker
     Compose(ComposeArgs),
+    /// Accept a lower sandbox level for a companion that wasn't started
+    /// because of it (server stopped): without --accept-unsandboxed it
+    /// shows the level it was installed with and the level here
+    AcceptSandbox {
+        /// The companion's id, like qbittorrent
+        id: String,
+        /// Accept that it runs at this computer's lower sandbox level,
+        /// where it could reach more of Lodestar's data
+        #[arg(long)]
+        accept_unsandboxed: bool,
+    },
 }
 
 #[derive(Debug, Args, PartialEq, Eq)]
@@ -125,6 +143,10 @@ fn refused(e: ManagerError) -> Failure {
         }
         ManagerError::Refused(Refusal::Confirmation) => {
             "the SHA-256 doesn't match the pinned build; run `install` without --sha256 to see it"
+        }
+        ManagerError::Refused(Refusal::SandboxDropped) => {
+            "the sandbox on this computer is below the level you accept; run `accept-sandbox` \
+             without --accept-unsandboxed to see the level here now"
         }
         ManagerError::Refused(Refusal::Unsandboxed) => {
             "it would run without a sandbox, where it could read Lodestar's data; run `install` \
@@ -225,6 +247,10 @@ pub fn run(config: &Config, args: CompanionArgs) -> Outcome {
             accept_unsandboxed,
         ),
         CompanionCommand::Remove { id: i, yes } => remove(config, &id(&i)?, yes),
+        CompanionCommand::AcceptSandbox {
+            id: i,
+            accept_unsandboxed,
+        } => accept_sandbox(config, &id(&i)?, accept_unsandboxed),
         CompanionCommand::Compose(a) => {
             let running = (!cfg!(windows)).then_some(config.data_dir.as_path());
             let in_container = crate::companions::host().in_container;
@@ -371,6 +397,64 @@ fn sandbox_lines(s: Sandboxed) -> (String, &'static str) {
             " --accept-unsandboxed",
         ),
     }
+}
+
+/// `accept-sandbox`: shows the level the install was confirmed at and the
+/// level here; with `--accept-unsandboxed`, records the level shown.
+fn accept_sandbox(config: &Config, id: &CompanionId, accept_unsandboxed: bool) -> Outcome {
+    let (m, _rt, _store) = open(config, false)?;
+    let status = m
+        .sandbox_status(id)
+        .map_err(refused)?
+        .ok_or_else(|| refused(Refusal::NotInstalled.into()))?;
+    let now = m.sandbox();
+    println!("{}", sandbox_drop_text(id, status, now, accept_unsandboxed));
+    if !status.held || !accept_unsandboxed {
+        return Ok(());
+    }
+    // The level just printed is the one recorded; refused if this
+    // computer has gone lower since.
+    m.accept_sandbox(id, now.level).map_err(refused)?;
+    println!(
+        "Accepted. {id} starts with a sandbox level of {} the next time Lodestar starts.",
+        now.level.code()
+    );
+    Ok(())
+}
+
+/// What `accept-sandbox` shows before anything is written: the confirmed
+/// level and this computer's, the warning for the level here, and the
+/// command that accepts it.
+fn sandbox_drop_text(
+    id: &CompanionId,
+    status: SandboxStatus,
+    now: Sandboxed,
+    accepting: bool,
+) -> String {
+    let confirmed = status.confirmed.map_or("unreadable", |l| l.code());
+    if !status.held {
+        return format!(
+            "{id}: installed with sandbox level {}, and this computer gives {} ({}). It isn't \
+             held, so there's nothing to accept.",
+            status.confirmed.map_or("(not recorded yet)", |l| l.code()),
+            now.level.code(),
+            now.reason
+        );
+    }
+    let (lines, _) = sandbox_lines(now);
+    let next = if accepting {
+        String::new()
+    } else {
+        format!(
+            "\n\nIt isn't started until you accept this level. To accept it, run:\n  \
+             lodestar companion accept-sandbox {id} --accept-unsandboxed"
+        )
+    };
+    format!(
+        "{id} wasn't started: its sandbox level dropped (sandbox_level_dropped).\n  installed \
+         with: {confirmed}\n  this computer now: {}{lines}{next}",
+        now.level.code()
+    )
 }
 
 /// The sentence for a downloads folder the install refuses (CMP-02).
@@ -753,6 +837,62 @@ mod tests {
         assert!(none.contains("sandbox: off (no_safe_wrapper)"), "{none}");
         assert!(none.contains("could read Lodestar's data"), "{none}");
         assert_eq!(add, " --accept-unsandboxed");
+    }
+
+    /// X-companion-sandbox-start: `accept-sandbox` shows the level the
+    /// install was confirmed at and this computer's before anything is
+    /// written, and how to accept; one that isn't held has nothing to
+    /// accept.
+    #[test]
+    fn accept_sandbox_shows_both_levels_first() {
+        let id = CompanionId::parse("qbittorrent").unwrap();
+        let now = Sandboxed {
+            level: Level::None,
+            reason: "landlock_unavailable",
+        };
+        let held = SandboxStatus {
+            confirmed: Some(Level::Full),
+            held: true,
+        };
+        let shown = sandbox_drop_text(&id, held, now, false);
+        assert!(shown.contains("sandbox_level_dropped"), "{shown}");
+        assert!(shown.contains("installed with: full"), "{shown}");
+        assert!(shown.contains("this computer now: none"), "{shown}");
+        assert!(shown.contains("could read Lodestar's data"), "{shown}");
+        assert!(
+            shown.contains("lodestar companion accept-sandbox qbittorrent --accept-unsandboxed"),
+            "{shown}"
+        );
+        // Accepting, the levels are shown without the command.
+        let accepting = sandbox_drop_text(&id, held, now, true);
+        assert!(accepting.contains("installed with: full"), "{accepting}");
+        assert!(!accepting.contains("To accept it"), "{accepting}");
+        // A record that can't be read says so.
+        let unreadable = SandboxStatus {
+            confirmed: None,
+            held: true,
+        };
+        let shown = sandbox_drop_text(&id, unreadable, now, false);
+        assert!(shown.contains("installed with: unreadable"), "{shown}");
+        // Not held: nothing to accept.
+        let fine = SandboxStatus {
+            confirmed: Some(Level::Partial),
+            held: false,
+        };
+        let shown = sandbox_drop_text(
+            &id,
+            fine,
+            Sandboxed {
+                level: Level::Full,
+                reason: "landlock",
+            },
+            true,
+        );
+        assert!(shown.contains("nothing to accept"), "{shown}");
+        assert!(
+            shown.contains("installed with sandbox level partial"),
+            "{shown}"
+        );
     }
 
     /// The token carries `--accept-unsandboxed` exactly as given, and with

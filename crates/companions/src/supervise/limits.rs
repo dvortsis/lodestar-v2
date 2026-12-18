@@ -86,6 +86,27 @@ pub enum Level {
 }
 
 impl Level {
+    /// Whether this level holds at least as much as `other`: `full`, then
+    /// `partial`, then `none`.
+    pub fn covers(self, other: Level) -> bool {
+        self.rank() >= other.rank()
+    }
+
+    fn rank(self) -> u8 {
+        match self {
+            Level::Full => 2,
+            Level::Partial => 1,
+            Level::None => 0,
+        }
+    }
+
+    /// The level a [`Level::code`] names.
+    pub fn from_code(code: &str) -> Option<Level> {
+        [Level::Full, Level::Partial, Level::None]
+            .into_iter()
+            .find(|l| l.code() == code)
+    }
+
     pub fn code(&self) -> &'static str {
         match self {
             Level::Full => "full",
@@ -488,6 +509,28 @@ pub(crate) fn check(spec: &SpawnSpec, conf: &Confinement) -> Result<Folders, Lim
 mod tests {
     use super::*;
     use crate::inputs::CompanionId;
+
+    #[test]
+    fn levels_are_ordered_full_partial_none() {
+        use Level::*;
+        for (a, b, covers) in [
+            (Full, Full, true),
+            (Full, Partial, true),
+            (Full, None, true),
+            (Partial, Full, false),
+            (Partial, Partial, true),
+            (Partial, None, true),
+            (None, Full, false),
+            (None, Partial, false),
+            (None, None, true),
+        ] {
+            assert_eq!(a.covers(b), covers, "{a:?} {b:?}");
+        }
+        for l in [Full, Partial, None] {
+            assert_eq!(Level::from_code(l.code()), Some(l));
+        }
+        assert_eq!(Level::from_code("Full"), Option::None);
+    }
 
     #[test]
     fn the_host_reason_is_a_named_code() {

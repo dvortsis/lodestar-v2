@@ -415,6 +415,102 @@ describe('the sandbox (owner cq3)', () => {
 	});
 });
 
+describe('a companion held below its confirmed sandbox level (X-companion-sandbox-start)', () => {
+	const held = (o: Record<string, unknown> = {}) =>
+		row({
+			installed: '5.0.0',
+			health: 'unhealthy',
+			sandbox: PARTIAL,
+			sandbox_confirmed: 'full',
+			held: 'sandbox_level_dropped',
+			...o
+		});
+	const panel = () => screen.findByTestId('row-held', {}, { timeout: 10_000 });
+	const start = () => screen.getByRole('button', { name: 'Start at this level' });
+
+	it('shows both levels and the warning, and starts only once the box is ticked', async () => {
+		companions[0] = held();
+		await open();
+		const p = await panel();
+		expect(p.dataset.sandboxLevel).toBe('partial');
+		expect(document.body.textContent).toContain('Not started: its sandbox level dropped');
+		expect(screen.getByTestId('held-confirmed').textContent).toContain('On:');
+		expect(screen.getByTestId('held-now').textContent).toContain('Partly on');
+		expect(p.textContent).toContain('install it yourself under another account');
+		const box = screen.getByLabelText(
+			"I understand this program could read Lodestar's data"
+		) as HTMLInputElement;
+		expect(box.checked).toBe(false);
+		expect((start() as HTMLButtonElement).disabled).toBe(true);
+		await fireEvent.click(start());
+		expect(posts()).toEqual([]);
+		answers['POST /companions/qbittorrent/restart'] = () => reply(202, { id: 'qbittorrent' });
+		await fireEvent.click(box);
+		await fireEvent.click(start());
+		await until(() => expect(posts()).toHaveLength(1));
+		// The level the row showed, with the acknowledgement.
+		expect(bodies['POST /companions/qbittorrent/restart']).toEqual({
+			accept_unsandboxed: true,
+			level: 'partial'
+		});
+		await until(() => expect(document.body.textContent).toContain('Restarting'));
+	});
+	it('a refusal reads the row again, in plain words, and starts unticked', async () => {
+		companions[0] = held();
+		answers['POST /companions/qbittorrent/restart'] = () => {
+			// This computer went lower meanwhile.
+			companions[0] = held({ sandbox: NONE });
+			return fail(409, 'sandbox_level_dropped');
+		};
+		await open();
+		await panel();
+		await fireEvent.click(
+			screen.getByLabelText("I understand this program could read Lodestar's data")
+		);
+		await fireEvent.click(start());
+		await until(() => expect(screen.getByTestId('row-held').dataset.sandboxLevel).toBe('none'));
+		expect(screen.getByTestId('held-now').textContent).toContain('Off');
+		expect(document.body.textContent).toContain('could read Lodestar');
+		const box = screen.getByLabelText(
+			"I understand this program could read Lodestar's data"
+		) as HTMLInputElement;
+		expect(box.checked).toBe(false);
+		// The row is read again before the refusal's words show.
+		await until(() =>
+			expect(screen.getByRole('alert').textContent).toContain('lower than the level')
+		);
+		expect(screen.getByRole('alert').textContent).not.toContain('sandbox_level_dropped');
+		// Held, the row offers no plain Restart: only Start at this level.
+		expect(
+			within(screen.getByTestId('row-held').closest('li')!).queryByRole('button', {
+				name: 'Restart'
+			})
+		).toBeNull();
+	});
+	it('a record that cannot be read says so', async () => {
+		companions[0] = held({ sandbox: FULL, sandbox_confirmed: null });
+		await open();
+		await panel();
+		expect(screen.getByTestId('held-confirmed').textContent).toContain("can't be read");
+		// At full, nothing could read Lodestar's data: the box only confirms the level.
+		expect(screen.getByLabelText("I confirm this companion's sandbox level")).toBeTruthy();
+	});
+	it('a row that is not held shows no panel, and Restart sends no body', async () => {
+		companions[0] = row({
+			installed: '5.0.0',
+			health: 'healthy',
+			sandbox_confirmed: 'full',
+			held: null
+		});
+		answers['POST /companions/qbittorrent/restart'] = () => reply(202, { id: 'qbittorrent' });
+		await open();
+		expect(screen.queryByTestId('row-held')).toBeNull();
+		await fireEvent.click(screen.getAllByRole('button', { name: 'Restart' })[0]!);
+		await until(() => expect(posts()).toHaveLength(1));
+		expect(bodies['POST /companions/qbittorrent/restart']).toBeUndefined();
+	});
+});
+
 describe('credentials', () => {
 	const openCreds = async () => {
 		await open();

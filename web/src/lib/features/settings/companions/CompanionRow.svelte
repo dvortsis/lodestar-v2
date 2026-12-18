@@ -38,6 +38,8 @@
 	const health = $derived(isHealth(c.health) ? c.health : null);
 	const follows = $derived(interfaceWords(c.interface));
 	const installed = $derived(c.installed !== null);
+	/** Held stopped below its confirmed sandbox level (X-companion-sandbox-start). */
+	const held = $derived(installed && c.held === 'sandbox_level_dropped');
 	const pasteOffered = $derived(!installed && c.refusal === 'guided_only');
 	const hasCredentials = $derived(c.credentials.length > 0 || pasteOffered);
 	/** Clears `what` after the exit animation, unless a newer one has replaced it by then. */
@@ -204,6 +206,24 @@
 		</p>
 	{/if}
 
+	{#if held && c.sandbox}
+		<!-- Held below its confirmed sandbox level: loads only for such a row. -->
+		{#await import('./Held.svelte') then { default: Held }}
+			<Held
+				{store}
+				{c}
+				now={c.sandbox.level}
+				onstarted={() => {
+					error = '';
+					note = m.settings_companions_restarting();
+				}}
+			/>
+		{:catch}
+			<!-- Its panel didn't load: the row still says why it isn't running. -->
+			<Banner kind="warning">{m.settings_companions_held_title()}</Banner>
+		{/await}
+	{/if}
+
 	{#if socks}
 		<Banner
 			kind="warning"
@@ -225,10 +245,13 @@
 				{installed ? m.settings_companions_update() : m.settings_companions_setup()}
 			</Button>
 		{/if}
-		{#if installed}
+		{#if installed && !held}
+			<!-- Held below its sandbox level, the panel's Start at this level replaces Restart. -->
 			<Button dense loading={busy === 'restart'} onclick={restart}
 				>{m.settings_companions_restart()}</Button
 			>
+		{/if}
+		{#if installed}
 			<Button dense aria-expanded={panel === 'logs'} onclick={() => toggle('logs')}
 				>{m.settings_companions_logs()}</Button
 			>

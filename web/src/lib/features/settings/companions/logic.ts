@@ -7,6 +7,7 @@ import type { components } from '$lib/api/schema';
 export type Companion = components['schemas']['Companion'];
 export type InstallOffer = components['schemas']['InstallOffer'];
 export type RemovalPlan = components['schemas']['RemovalPlan'];
+export type SandboxLevel = NonNullable<Companion['sandbox']>['level'];
 export type Detected = components['schemas']['DetectedCompanion'];
 export type Template = components['schemas']['CompanionTemplate'];
 export type TemplateRequest = components['schemas']['TemplateRequest'];

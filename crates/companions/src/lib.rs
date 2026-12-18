@@ -58,6 +58,7 @@ pub mod log_events;
 pub mod loopback;
 pub mod manager;
 pub mod requires;
+pub mod sandbox_record;
 pub mod state;
 pub mod supervise;
 pub mod unraid;

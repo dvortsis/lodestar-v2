@@ -525,6 +525,8 @@
 	"settings_logging_ev_companions_removed_h": "A companion and its files were removed.",
 	"settings_logging_ev_companions_recovered_n": "Companion change recovered",
 	"settings_logging_ev_companions_recovered_h": "An interrupted change was finished or undone.",
+	"settings_logging_ev_companions_sandbox_dropped_n": "Companion sandbox level dropped",
+	"settings_logging_ev_companions_sandbox_dropped_h": "A companion wasn't started because the sandbox on this computer is below the level it was installed with. It starts once you accept the lower level.",
 	"settings_logging_ev_companions_stop_incomplete_n": "Companion stop incomplete",
 	"settings_logging_ev_companions_stop_incomplete_h": "Lodestar couldn't stop a companion cleanly. It won't start it again until it can.",
 	"settings_logging_ev_companions_credential_revealed_n": "Companion credential shown",

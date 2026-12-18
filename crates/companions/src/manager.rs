@@ -51,7 +51,10 @@ use crate::credentials::{self, CredentialKey, Field, SealedRow};
 use crate::fetch::{self, FetchError, Guarded, Verified};
 use crate::inputs::{CompanionId, Version};
 use crate::layout::{Install, LayoutError};
-use crate::log_events::{INSTALL_FAILED, INSTALLED, RECOVERED, REMOVED, ROLLED_BACK};
+use crate::log_events::{
+    INSTALL_FAILED, INSTALLED, RECOVERED, REMOVED, ROLLED_BACK, SANDBOX_DROPPED,
+};
+use crate::sandbox_record::{self, SandboxRecord};
 use crate::state::{self, Op, OpKind, Record, StateError, Step};
 use crate::supervise::bind::Bindings;
 use crate::supervise::egress::{self, Follows, Gated, Route};
@@ -136,6 +139,11 @@ pub enum Refusal {
     /// confirmation doesn't say you accept that the companion could read
     /// Lodestar's data ([`InstallToken::accept_unsandboxed`]).
     Unsandboxed,
+    /// The sandbox on this computer is below the level its install was
+    /// confirmed at, or that record can't be read: it isn't started until
+    /// you accept the lower level ([`Manager::accept_sandbox`];
+    /// X-companion-sandbox-start).
+    SandboxDropped,
 }
 
 impl Refusal {
@@ -155,6 +163,7 @@ impl Refusal {
             Refusal::Present => "credential_present",
             Refusal::FolderInUse => "folder_in_use",
             Refusal::Unsandboxed => "unsandboxed_unconfirmed",
+            Refusal::SandboxDropped => "sandbox_level_dropped",
         }
     }
 }
@@ -497,6 +506,29 @@ struct Inner {
     fault: Mutex<Option<Fault>>,
 }
 
+/// What a companion's sandbox record says against this computer's level.
+enum SandboxState {
+    /// No record yet (installed before X-companion-sandbox-start).
+    Unrecorded,
+    /// This computer's level covers the confirmed one.
+    Holds(SandboxRecord),
+    /// Below the confirmed level (`Some`), or a record that can't be
+    /// read (`None`).
+    Dropped(Option<SandboxRecord>),
+}
+
+/// A companion's sandbox against the level its install was confirmed at,
+/// for its row ([`Manager::sandbox_status`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SandboxStatus {
+    /// The confirmed level; `None` with no record yet, or one that can't
+    /// be read.
+    pub confirmed: Option<Level>,
+    /// It isn't started until you accept this computer's lower level
+    /// ([`Refusal::SandboxDropped`]).
+    pub held: bool,
+}
+
 /// Holds a companion's operation slot.
 struct Slot(Arc<Inner>, CompanionId);
 
@@ -603,7 +635,8 @@ impl Credentials for Stored<'_> {
 }
 
 /// Whether a folder holds nothing but what a crash before `begun` can
-/// leave: nothing at all, or the journal's own temporary file. An
+/// leave: nothing at all, or [`LEFTOVERS`] (the journal's temporary file,
+/// the sandbox record written just before `begun`). An
 /// unreadable folder doesn't qualify, so it's never deleted as ours.
 fn leftovers_only(dir: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -612,7 +645,8 @@ fn leftovers_only(dir: &Path) -> bool {
     let mut entries = entries;
     entries.all(|e| {
         e.is_ok_and(|e| {
-            e.file_name() == state::STATE_TMP && e.file_type().is_ok_and(|t| t.is_file())
+            LEFTOVERS.iter().any(|n| e.file_name() == *n)
+                && e.file_type().is_ok_and(|t| t.is_file())
         })
     })
 }
@@ -621,12 +655,23 @@ fn leftovers_only(dir: &Path) -> bool {
 /// the folder with `remove_dir`, which fails rather than delete anything
 /// written there since the check.
 fn remove_leftovers(dir: &Path) -> std::io::Result<()> {
-    match std::fs::remove_file(dir.join(state::STATE_TMP)) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-        _ => {}
+    for name in LEFTOVERS {
+        match std::fs::remove_file(dir.join(name)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
     }
     std::fs::remove_dir(dir)
 }
+
+/// What a first install can leave before `begun`: the journal's temporary
+/// file and the sandbox record, which is written just before it (or an
+/// older build's uninstall left behind).
+const LEFTOVERS: [&str; 3] = [
+    state::STATE_TMP,
+    sandbox_record::SANDBOX_FILE,
+    sandbox_record::SANDBOX_TMP,
+];
 
 /// A credential opened before an API call, so the adapter's synchronous
 /// `Credentials::get` doesn't touch the store on the async runtime.
@@ -901,7 +946,7 @@ impl Inner {
 
     /// Before anything changes: the checks an install makes under its
     /// slot, then the folder and the journal's `begun`.
-    fn begin(&self, entry: &Entry, pin: &Pin) -> Result<Record, ManagerError> {
+    fn begin(&self, entry: &Entry, pin: &Pin, accepted: bool) -> Result<Record, ManagerError> {
         let id = &entry.id;
         let existing = Install::existing(&self.p.data, id)?;
         let record = match &existing {
@@ -953,7 +998,61 @@ impl Inner {
                 step: Step::Begun,
             }),
         };
+        // The level this install or update was confirmed at, which every
+        // launch from now on is held to (X-companion-sandbox-start).
+        // Written before `begun`, so a failed write leaves no operation in
+        // the journal: nothing is wedged `busy`, and a first install's
+        // folder holds only leftovers ([`leftovers_only`]). The
+        // acknowledgement counts only where one was needed (`none`).
+        let level = self.sandbox().level;
+        let confirmed = SandboxRecord {
+            level,
+            accepted: accepted && level == Level::None,
+        };
+        sandbox_record::save(self.folder(id)?.root(), &confirmed)?;
         self.save(id, &rec, Step::Begun)
+    }
+
+    /// The sandbox record's state for `id`, without writing anything.
+    fn sandbox_state(&self, id: &CompanionId) -> Result<SandboxState, ManagerError> {
+        let now = self.sandbox().level;
+        let root = self.folder(id)?;
+        Ok(match sandbox_record::load(root.root()) {
+            Ok(None) => SandboxState::Unrecorded,
+            Ok(Some(r)) if now.covers(r.level) => SandboxState::Holds(r),
+            Ok(Some(r)) => SandboxState::Dropped(Some(r)),
+            // Unreadable, malformed, a link: held, never read as missing.
+            Err(_) => SandboxState::Dropped(None),
+        })
+    }
+
+    /// The check every launch makes before anything is started: the
+    /// level this computer gives covers the confirmed one. A companion
+    /// installed before the record existed gets today's level recorded
+    /// (nothing is stopped). Below it, or with a record that can't be
+    /// read, it's refused, logged, and nothing is spawned.
+    fn sandbox_gate(&self, id: &CompanionId) -> Result<(), ManagerError> {
+        let now = self.sandbox().level;
+        match self.sandbox_state(id)? {
+            SandboxState::Holds(_) => Ok(()),
+            SandboxState::Unrecorded => {
+                let first = SandboxRecord {
+                    level: now,
+                    accepted: false,
+                };
+                sandbox_record::save(self.folder(id)?.root(), &first)?;
+                Ok(())
+            }
+            SandboxState::Dropped(r) => {
+                lodestar_log::log_event!(
+                    SANDBOX_DROPPED,
+                    companion = self.label(id),
+                    confirmed = r.map_or("unreadable", |r| r.level.code()),
+                    now = now.code()
+                );
+                Err(Refusal::SandboxDropped.into())
+            }
+        }
     }
 
     /// Step 1's disk half: stages the verified download.
@@ -1143,7 +1242,15 @@ impl Inner {
                     .map_err(|_| failed("credentials")("store"))?;
                 // Only what Lodestar put there goes; the folder stays if
                 // anything else is in it.
-                install.remove_own(&["home", state::STATE_TMP], Some(state::STATE_FILE))?;
+                install.remove_own(
+                    &[
+                        "home",
+                        state::STATE_TMP,
+                        sandbox_record::SANDBOX_FILE,
+                        sandbox_record::SANDBOX_TMP,
+                    ],
+                    Some(state::STATE_FILE),
+                )?;
                 Ok(None)
             }
         }
@@ -1402,7 +1509,8 @@ impl Manager {
             .can_hand_over(id, fresh)
             .await
             .map_err(|e| failed("handover")(configure::code(&e)))?;
-        let mut rec = self.off(move |m| m.begin(entry, pin)).await?;
+        let accepted = token.accept_unsandboxed;
+        let mut rec = self.off(move |m| m.begin(entry, pin, accepted)).await?;
         let mut handed = false;
         match self
             .steps(entry, artifact, pin, &mut rec, &mut handed)
@@ -1598,6 +1706,8 @@ impl Manager {
             return Err(Refusal::NoProfile.into());
         };
         let prof = profile(id, &home, port.get()).ok_or(Refusal::NoProfile)?;
+        // Nothing is spawned below the confirmed sandbox level.
+        self.off(move |m| m.sandbox_gate(id)).await?;
         let (v, x) = (version.clone(), exe.clone());
         let (executable, install) = self.off(move |m| m.paths(id, &v, &x)).await?;
         m.p.run
@@ -1947,6 +2057,68 @@ impl Pending {
 }
 
 impl Manager {
+    /// Its sandbox against the confirmed level, for its row: `None` for a
+    /// companion Lodestar didn't install. Blocking (a small file read).
+    pub fn sandbox_status(&self, id: &CompanionId) -> Result<Option<SandboxStatus>, ManagerError> {
+        let m = &self.0;
+        let entry = m.entry(id)?;
+        if m.p.host.in_container || m.record(&entry.id)?.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(match m.sandbox_state(&entry.id)? {
+            SandboxState::Unrecorded => SandboxStatus {
+                confirmed: None,
+                held: false,
+            },
+            SandboxState::Holds(r) => SandboxStatus {
+                confirmed: Some(r.level),
+                held: false,
+            },
+            SandboxState::Dropped(r) => SandboxStatus {
+                confirmed: r.map(|r| r.level),
+                held: true,
+            },
+        }))
+    }
+
+    /// Accepts `shown`, the lower level you were shown, for a companion
+    /// held below its confirmed level (X-companion-sandbox-start): records
+    /// it as confirmed, with your acknowledgement, so its next launch
+    /// starts. Refused `sandbox_level_dropped` when this computer is now
+    /// below `shown` (the record never holds a level you didn't see), and
+    /// `busy` while another operation on it runs. Writes nothing, and
+    /// answers `false`, when it isn't held. Blocking.
+    pub fn accept_sandbox(&self, id: &CompanionId, shown: Level) -> Result<bool, ManagerError> {
+        let m = &self.0;
+        let entry = m.entry(id)?;
+        if m.p.host.in_container {
+            return Err(Refusal::NotInstalled.into());
+        }
+        let id = &entry.id;
+        let _slot = m.claim(id)?;
+        match m.record(id)? {
+            Some(Record { op: Some(_), .. }) => return Err(Refusal::Busy.into()),
+            Some(Record {
+                installed: Some(_), ..
+            }) => {}
+            _ => return Err(Refusal::NotInstalled.into()),
+        }
+        if !m.sandbox().level.covers(shown) {
+            return Err(Refusal::SandboxDropped.into());
+        }
+        match m.sandbox_state(id)? {
+            SandboxState::Unrecorded | SandboxState::Holds(_) => Ok(false),
+            SandboxState::Dropped(_) => {
+                let accepted = SandboxRecord {
+                    level: shown,
+                    accepted: true,
+                };
+                sandbox_record::save(m.folder(id)?.root(), &accepted)?;
+                Ok(true)
+            }
+        }
+    }
+
     /// Starts a companion Lodestar installed and configures it (serve,
     /// after recovery). Refused while another operation on it runs
     /// ([`Refusal::Busy`]), and for one it didn't install.
@@ -1986,6 +2158,17 @@ impl Manager {
             }) => v,
             _ => return Err(Refusal::NotInstalled.into()),
         };
+        // Refused before it begins, so a restart's answer says why
+        // (`sandbox_level_dropped`); the launch checks again.
+        if let Err(e) = self.off(move |m| m.sandbox_gate(id)).await {
+            // Not started: unhealthy, unless it still runs from earlier.
+            if matches!(e, ManagerError::Refused(Refusal::SandboxDropped))
+                && m.p.run.status(id).is_none()
+            {
+                m.publish(id, Some((Some(version), Health::Unhealthy)));
+            }
+            return Err(e);
+        }
         let me = Manager(self.0.clone());
         Ok(Pending(tokio::spawn(async move {
             let _slot = slot;

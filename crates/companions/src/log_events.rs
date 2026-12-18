@@ -90,6 +90,19 @@ lodestar_log::catalogue! {
         message: "An interrupted companion change was finished or undone",
         fields: { companion: Label, step: Label },
     }
+    /// A companion wasn't started because the sandbox on this computer is
+    /// now below the level its install was confirmed at
+    /// (X-companion-sandbox-start). `confirmed` is that level (`full`,
+    /// `partial`, `none`, or `unreadable` for a record that can't be
+    /// read); `now` is the level this computer gives. It stays stopped
+    /// until you accept the lower level.
+    SANDBOX_DROPPED {
+        id: "companions.sandbox_dropped",
+        component: Companions,
+        level: Warn,
+        message: "A companion wasn't started: its sandbox level dropped",
+        fields: { companion: Label, confirmed: Label, now: Label },
+    }
     /// A companion didn't stop cleanly within the supervisor's wait; it
     /// isn't started again until it has (X-sec-S6-17).
     STOP_INCOMPLETE {
