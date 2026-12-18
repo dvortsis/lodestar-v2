@@ -1628,14 +1628,13 @@ mod tests {
         assert!(load().is_err());
         assert_eq!(Config::load(Some(&config), |_| None).unwrap().log, "debug");
         std::fs::remove_file(&config).unwrap();
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            &config,
-            rustix::fs::FileType::Fifo,
-            rustix::fs::Mode::from_raw_mode(0o600),
-            0,
-        )
-        .unwrap();
+        // rustix has no mknodat/mkfifoat on macOS, and the workspace forbids
+        // unsafe, so the FIFO comes from mkfifo(1), which every Unix ships.
+        let made = std::process::Command::new("mkfifo")
+            .arg(&config)
+            .status()
+            .unwrap();
+        assert!(made.success(), "mkfifo failed: {made}");
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(load().is_err());
