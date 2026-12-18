@@ -7,9 +7,14 @@
 //! what it holds is the search crate's: the old index serving, the
 //! rebuild's writers and its follow, and the swap.
 //!
+//! Measure anonymous memory with the release build's allocator: the
+//! `mimalloc-override` feature (or a musl build). In a plain glibc build
+//! SQLite allocates from glibc's per-thread arenas, which over-report by
+//! hundreds of MB (`docs/decisions/2026-12-18-X-rebuild-scale-mem.md`).
+//!
 //! ```sh
 //! # anonymous memory with the allocator `serve` uses:
-//! cargo run --release -p lodestar-bench --example mem-rebuild -- DATA_DIR
+//! cargo run --release -p lodestar-bench --features mimalloc-override --example mem-rebuild -- DATA_DIR
 //! # dhat: the heap's peak and what held it (writes dhat-heap.json):
 //! cargo run --release -p lodestar-bench --features dhat-heap --example mem-rebuild -- DATA_DIR
 //! ```
