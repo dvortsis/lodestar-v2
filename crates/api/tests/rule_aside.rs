@@ -14,7 +14,9 @@ use lodestar_filter::Handle;
 use lodestar_metainfo::Info;
 use lodestar_pipeline::enrich::Backfill;
 use lodestar_search::SearchIndex;
-use lodestar_store::{ClassCorrection, NewTorrent, SourceId, Store, StoreConfig, flags};
+use lodestar_store::{
+    ClassCorrection, HotColumns, NewTorrent, SourceId, Store, StoreConfig, SwarmHot, flags,
+};
 
 const NOW: i64 = 1_800_000_000;
 
@@ -613,6 +615,136 @@ fn an_always_adult_source_is_read_for_indexed_torrents() {
     api.adult_sources = u64::MAX;
     add_rule(&api, "type:adult", "hide", None);
     assert!(!served(&api, ids[0]));
+}
+
+/// Indexes `api`'s store as it stands, with `hot` for swarm health.
+fn index(api: &mut FiltersApi, hot: Option<Arc<HotColumns>>) {
+    let mut index = SearchIndex::in_memory().unwrap();
+    if let Some(hot) = hot {
+        index = index.with_hot(hot);
+    }
+    {
+        let mut store = api.store.lock().unwrap();
+        let mut w = index.writer(15 << 20).unwrap();
+        w.catch_up(&mut store, 10_000).unwrap();
+        w.commit().unwrap();
+    }
+    api.index = Some(index.into());
+}
+
+/// Stores torrent `id`, named `name`, classified as detection does with
+/// `fix` (an Is adult or Not adult rule's), as the index reads it.
+fn set_class(api: &FiltersApi, id: i64, name: &str, fix: Option<bool>) {
+    let files = [lodestar_classify::FileInfo::new(vec![name.into()], 1 << 30)];
+    let e = lodestar_pipeline::enrich::enrich_with_rule(name, &files, fix);
+    api.store
+        .lock()
+        .unwrap()
+        .set_enrichments(&[(id, e)])
+        .unwrap();
+}
+
+/// Where an always-adult source makes a torrent adult, the filter reads
+/// its type as adult: a rule that excludes another type acts on an
+/// indexed torrent stored with that type.
+#[test]
+fn an_adult_reading_is_read_for_an_excluded_type() {
+    let name = "Lantern.Bay.2019.1080p.WEB-DL.mkv";
+    let (mut api, ids, _dir) = setup(&[name], false);
+    set_class(&api, ids[0], name, None);
+    index(&mut api, None);
+    api.adult_sources = u64::MAX;
+    add_rule(&api, "lantern -type:movie", "hide", None);
+    assert!(!served(&api, ids[0]));
+}
+
+/// A torrent you corrected Not adult is stored and indexed as corrected,
+/// while the filter reads it as detection classifies it: a rule on
+/// `type:adult` puts it aside.
+#[test]
+fn a_corrected_torrent_is_read_for_what_a_change_puts_aside() {
+    let name = "Brazzers.24.01.15.Some.Title.1080p.mp4";
+    let (mut api, ids, _dir) = setup(&[name], false);
+    set_class(&api, ids[0], name, Some(false));
+    let not_adult = ClassCorrection {
+        adult: Some(false),
+        not_junk: false,
+    };
+    api.store
+        .lock()
+        .unwrap()
+        .set_correction(ids[0], not_adult)
+        .unwrap();
+    index(&mut api, None);
+    assert!(served(&api, ids[0]));
+    add_rule(&api, "type:adult", "hide", None);
+    assert!(!served(&api, ids[0]));
+}
+
+/// A torrent whose re-index is pending is read from the store: the index
+/// holds the type it was stored with when indexed.
+#[test]
+fn a_pending_reindex_is_read_for_what_a_change_puts_aside() {
+    let name = "Lantern.Bay.2019.1080p.WEB-DL.mkv";
+    let (mut api, ids, _dir) = setup(&[name], false);
+    set_class(&api, ids[0], name, Some(true));
+    index(&mut api, None);
+    set_class(&api, ids[0], name, None);
+    api.store
+        .lock()
+        .unwrap()
+        .connection()
+        .execute("INSERT INTO reindex_log (torrent_id) VALUES (?1)", [ids[0]])
+        .unwrap();
+    assert!(served(&api, ids[0]));
+    add_rule(&api, "lantern -type:adult", "hide", None);
+    assert!(!served(&api, ids[0]));
+}
+
+/// A rule reads swarm health as never scraped: `-seeders:>100` excludes
+/// nothing, so a torrent with more seeders is put aside.
+#[test]
+fn swarm_health_reads_as_never_scraped() {
+    let (mut api, ids, _dir) = setup(&["Garden Tour 2022"], false);
+    let hot = Arc::new(HotColumns::new());
+    let swarm = SwarmHot {
+        seeders: 500,
+        leechers: 1,
+        trackers: 1,
+        dht: lodestar_store::NEVER,
+    };
+    hot.set_swarm(ids[0] as u64, swarm);
+    index(&mut api, Some(hot));
+    add_rule(&api, "garden -seeders:>100", "hide", None);
+    assert!(!served(&api, ids[0]));
+}
+
+/// Undo that brings back one of your rules whose query won't read holds
+/// every torrent back: the search finds nothing, and the re-judge of
+/// every stored torrent judges them.
+#[test]
+fn undo_with_a_rule_that_wont_read_searches_for_nothing() {
+    let (api, ids, _dir) = setup(&["Garden Tour 2022"], true);
+    add_rule(&api, "garden", "hide", None);
+    judge_waiting(&api);
+    let rule = api.store.lock().unwrap().rule_set().unwrap().rules[0].id;
+    apply(&api, Change::RemoveRule { id: rule });
+    judge_waiting(&api);
+    assert!(served(&api, ids[0]));
+    let mut store = api.store.lock().unwrap();
+    let data = store.previous().unwrap().unwrap();
+    let mut previous: serde_json::Value = serde_json::from_slice(&data).unwrap();
+    let rules = previous["rules"].as_array_mut().unwrap();
+    let mut unreadable = rules[0].clone();
+    unreadable["id"] = 99.into();
+    unreadable["query"] = "source:dht".into();
+    rules.push(unreadable);
+    store
+        .save_previous(&serde_json::to_vec(&previous).unwrap())
+        .unwrap();
+    drop(store);
+    apply(&api, Change::Undo);
+    assert!(served(&api, ids[0]));
 }
 
 /// A torrent of `files` files of 1 MiB under a folder named `name`.

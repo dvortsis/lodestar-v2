@@ -3395,12 +3395,21 @@ const PRE_SCAN_FILES: lodestar_store::FilesBound = lodestar_store::FilesBound {
 struct AsidePlan {
     /// The filter state it's worked out from.
     key: Vec<u8>,
-    /// Queries whose matches are put aside ([`FiltersApi::aside_for`]):
-    /// each what all its parts match.
-    queries: Vec<Vec<String>>,
+    /// Queries whose matches are put aside ([`FiltersApi::aside_for`]).
+    queries: Vec<PlanQuery>,
     /// Torrents under these hashes, or a hash paired with one of them, are
     /// put aside.
     hashes: Vec<[u8; 20]>,
+}
+
+/// One query of an [`AsidePlan`]: what all its `parts` match.
+#[derive(Debug, PartialEq, Eq)]
+struct PlanQuery {
+    parts: Vec<String>,
+    /// The first part is the query of one of your rules that hides or
+    /// holds back: one that won't read holds every torrent back
+    /// (`lodestar_filter::load`).
+    rule: bool,
 }
 
 impl AsidePlan {
@@ -3472,7 +3481,10 @@ fn allow_plan(id: i64, q: &str) -> AsidePlan {
     key_part(&mut key, q.as_bytes());
     AsidePlan {
         key,
-        queries: vec![vec![q.to_owned()]],
+        queries: vec![PlanQuery {
+            parts: vec![q.to_owned()],
+            rule: false,
+        }],
         hashes: Vec::new(),
     }
 }
@@ -3508,19 +3520,77 @@ fn exception_plan(
                 .collect(),
         ),
         KIND_QUERY => (
-            vec![vec![
-                rule.query.clone(),
-                String::from_utf8_lossy(&e.value).into_owned(),
-            ]],
+            vec![PlanQuery {
+                parts: vec![
+                    rule.query.clone(),
+                    String::from_utf8_lossy(&e.value).into_owned(),
+                ],
+                rule: true,
+            }],
             Vec::new(),
         ),
-        _ => (vec![vec![rule.query.clone()]], Vec::new()),
+        _ => (
+            vec![PlanQuery {
+                parts: vec![rule.query.clone()],
+                rule: true,
+            }],
+            Vec::new(),
+        ),
     };
     Some(AsidePlan {
         key,
         queries,
         hashes,
     })
+}
+
+/// `node` as the filter reads it for the search index: each clause the
+/// filter reads as never matching (swarm health, `seen:`, which a rule
+/// sees as never scraped) never matches, so the index answers as the
+/// filter does ([`never_scraped`]). Where `words` (a Neutralize entry is
+/// on), with what it excludes left out ([`without_exclusions`]); where
+/// `adult` (an Is adult rule is on, or a source is always adult), with
+/// each part that reads the type matching everything ([`adult_as_any`]).
+fn for_index(node: &Node, words: bool, adult: bool) -> Node {
+    let node = never_scraped(node);
+    let node = if words {
+        without_exclusions(&node)
+    } else {
+        node
+    };
+    if adult { adult_as_any(&node) } else { node }
+}
+
+/// `node` with each clause on swarm health or `seen:` matching nothing,
+/// as a filter rule reads them.
+fn never_scraped(node: &Node) -> Node {
+    use lodestar_search::query::{DateField, NumField};
+    let never = || Node::Not {
+        of: Box::new(Node::All),
+    };
+    match node {
+        Node::Range {
+            field: NumField::Seeders | NumField::Leechers | NumField::Trackers | NumField::Dht,
+            ..
+        } => never(),
+        Node::Date {
+            field: DateField::Seen,
+            ..
+        } => never(),
+        Node::And { of } => Node::And {
+            of: of.iter().map(never_scraped).collect(),
+        },
+        Node::Or { of } => Node::Or {
+            of: of.iter().map(never_scraped).collect(),
+        },
+        Node::Not { of } => Node::Not {
+            of: Box::new(never_scraped(of)),
+        },
+        Node::File { of } => Node::File {
+            of: Box::new(never_scraped(of)),
+        },
+        n => n.clone(),
+    }
 }
 
 /// `node` with each part it excludes left out: it matches wherever
@@ -3534,13 +3604,18 @@ fn without_exclusions(node: &Node) -> Node {
         Node::Or { of } => Node::Or {
             of: of.iter().map(without_exclusions).collect(),
         },
+        Node::File { of } => Node::File {
+            of: Box::new(without_exclusions(of)),
+        },
         n => n.clone(),
     }
 }
 
-/// `node` with each part it needs that reads a torrent as adult
-/// (`type:adult`, `adult:`) matching everything: it matches wherever
-/// `node` does, whatever type each torrent is stored with.
+/// `node` with each part that reads the type matching everything: a
+/// clause that needs an adult torrent (`type:adult`, `adult:`), and any
+/// excluded part that reads `type:` or `adult:`, since the filter reads
+/// an adult torrent's type as adult. It matches wherever `node` does,
+/// whatever type each torrent is stored with.
 fn adult_as_any(node: &Node) -> Node {
     use lodestar_search::query::TagKey;
     match node {
@@ -3551,6 +3626,9 @@ fn adult_as_any(node: &Node) -> Node {
             key: TagKey::Type,
             any,
         } if any.iter().any(|t| t == "adult") => Node::All,
+        Node::Not { of } if of.mentions_tag(TagKey::Type) || of.mentions_tag(TagKey::Adult) => {
+            Node::All
+        }
         Node::And { of } => Node::And {
             of: of.iter().map(adult_as_any).collect(),
         },
@@ -4122,7 +4200,10 @@ impl FiltersApi {
         let rule_plan = |r: &RuleRow| {
             puts_aside(r.action, r.enabled, r.shadow_until, now).then(|| AsidePlan {
                 key: rule_key(r),
-                queries: vec![vec![r.query.clone()]],
+                queries: vec![PlanQuery {
+                    parts: vec![r.query.clone()],
+                    rule: true,
+                }],
                 hashes: Vec::new(),
             })
         };
@@ -4212,22 +4293,31 @@ impl FiltersApi {
     /// the queries' torrents are judged by the re-judge of every stored
     /// torrent.
     fn run_plan(&self, plan: &AsidePlan, now: i64) -> Searched {
-        // A query that won't read matches nothing in the filter either:
-        // it's left out, and the rest are searched for.
-        let nodes: Vec<Node> = plan
-            .queries
-            .iter()
-            .filter_map(|parts| {
-                let mut of = parts
-                    .iter()
-                    .map(|q| lodestar_filter::load::rule_query(q))
-                    .collect::<Option<Vec<Node>>>()?;
-                Some(match of.len() {
+        // A query of yours that won't read holds every torrent back: the
+        // re-judge of every stored torrent judges them, and the search
+        // finds nothing. Any other query that won't read matches nothing
+        // in the filter: it's left out, and the rest are searched for.
+        let mut nodes: Vec<Node> = Vec::new();
+        let mut fails_closed = false;
+        for q in &plan.queries {
+            let read: Vec<Option<Node>> = q
+                .parts
+                .iter()
+                .map(|p| lodestar_filter::load::rule_query(p))
+                .collect();
+            if q.rule && read.first().is_some_and(Option::is_none) {
+                fails_closed = true;
+            }
+            if let Some(mut of) = read.into_iter().collect::<Option<Vec<Node>>>() {
+                nodes.push(match of.len() {
                     1 => of.pop().expect("one part"),
                     _ => Node::And { of },
-                })
-            })
-            .collect();
+                });
+            }
+        }
+        if fails_closed {
+            nodes.clear();
+        }
         let found = if nodes.is_empty() {
             None
         } else {
@@ -4252,18 +4342,17 @@ impl FiltersApi {
     /// match puts aside, and the id they're read up to:
     /// - those the search index finds for any of `nodes`;
     /// - those stored after the index's watermark (the lower of the two
-    ///   indexes'; with no index, every one), up to the highest id read
+    ///   indexes'; with no index, every one), those whose re-index is
+    ///   pending, and those you corrected, up to the highest id read
     ///   before them, that the filter matches with any of `nodes` when
     ///   each is read from the store ([`FiltersApi::pre_scan`]);
     /// - and, in the change's transaction, every one stored after that id.
     ///
-    /// Where a Neutralize entry is on, a query that excludes a word can
-    /// match where the word is there, so the index is searched with what
-    /// each query excludes left out ([`without_exclusions`]).
-    /// Where an Is adult rule is on or a source is always adult, the
-    /// filter reads a torrent as adult whatever type it's stored with, so
-    /// the index is searched with each part that needs an adult torrent
-    /// matching everything ([`adult_as_any`]).
+    /// The index is searched with each query as the filter reads it
+    /// ([`for_index`]): a Neutralize entry takes words away, an Is adult
+    /// rule or an always-adult source reads a torrent as adult whatever
+    /// type it's stored with, and a rule reads swarm health as never
+    /// scraped.
     ///
     /// The search runs, and the stored torrents are read, before the
     /// change takes the store lock. `None` when a node can't run in the
@@ -4275,21 +4364,18 @@ impl FiltersApi {
         let engine = self.engine.current();
         let mut ids: Vec<i64> = Vec::new();
         let mut watermark = 0;
+        let mut reindexed = None;
         if let Some(index) = self.index.as_ref().map(|h| h.index()) {
             // The lower of the two indexes' watermarks: a torrent whose
             // files the file index hasn't reached is read with those past
             // it.
             watermark = index.watermark().ok()?.min(index.files_watermark().ok()?);
+            reindexed = Some(index.reindex_watermark().ok()?);
             index.refresh().ok()?;
             let widen = engine.neutralizes();
             let adult = engine.reads_adult() || self.adult_sources != 0;
             for node in nodes {
-                let node = if widen {
-                    without_exclusions(node)
-                } else {
-                    node.clone()
-                };
-                let node = if adult { adult_as_any(&node) } else { node };
+                let node = for_index(node, widen, adult);
                 let compiled = index.query_cancelled(&node, now, 0, &self.shutdown).ok()?;
                 let (hits, truncated) = index.matching_ids(&compiled, cap).ok()?;
                 if truncated {
@@ -4315,12 +4401,31 @@ impl FiltersApi {
                 .saturating_sub(ids.len())
                 .saturating_add(found_past)
                 .saturating_add(1);
-            let past: Vec<i64> = store
+            let mut past: Vec<i64> = store
                 .ids_after(watermark, limit)
                 .ok()?
                 .into_iter()
-                .filter(|id| *id <= through && ids.binary_search(id).is_err())
+                .filter(|id| *id <= through)
                 .collect();
+            // At or under the watermark, the index reads a torrent as it
+            // was stored when indexed, and with your corrections: those
+            // whose re-index is pending, and those you corrected, are read
+            // too.
+            if let Some(seq) = reindexed {
+                let pending = store.reindex_after(seq, cap.saturating_add(1)).ok()?;
+                if pending.len() > cap {
+                    return None;
+                }
+                past.extend(pending.into_iter().map(|(_, id)| id));
+            }
+            let corrected = store.corrections(cap.saturating_add(1)).ok()?;
+            if corrected.len() > cap {
+                return None;
+            }
+            past.extend(corrected.into_iter().map(|(id, _)| id));
+            past.retain(|id| *id <= through && ids.binary_search(id).is_err());
+            past.sort_unstable();
+            past.dedup();
             (through, past)
         };
         if ids.len() + past.len() > cap {
