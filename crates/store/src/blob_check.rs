@@ -208,15 +208,17 @@ struct RawRow {
     name: Option<String>,
     name_raw: Option<(Vec<u8>, i64)>,
     legacy_enc: Option<i64>,
+    flags: i64,
     files: Option<(i64, Option<i64>, Vec<u8>)>,
 }
 
 /// Drops the archive copies among the next batch, ids above `after` up
 /// to `to`, that a commit wouldn't write beside their row
 /// ([`crate::raw_fits_row`]), and counts them. A row with no legacy
-/// encoding recorded first records the one metainfo reads in its copy,
-/// where the copy derives the row ([`crate::copy_legacy`]). Returns the
-/// last id read, `None` once there were none.
+/// encoding recorded, and not marked `REMOTE_UNVERIFIED`, is judged with
+/// the one metainfo reads in its copy, where the copy derives the row
+/// ([`crate::copy_legacy`]), and records it when the copy is kept.
+/// Returns the last id read, `None` once there were none.
 fn raw_batch(
     tx: &Connection,
     codec: &BlobCodec,
@@ -226,7 +228,7 @@ fn raw_batch(
     let rows: Vec<RawRow> = tx
         .prepare(
             "SELECT r.torrent_id, r.data, t.name, t.name_raw, t.name_enc,
-                    f.codec, f.dict_id, f.data, t.legacy_enc
+                    f.codec, f.dict_id, f.data, t.legacy_enc, t.flags
              FROM torrent_raw r
              LEFT JOIN torrents t ON t.id = r.torrent_id
              LEFT JOIN torrent_files f ON f.torrent_id = r.torrent_id
@@ -249,6 +251,7 @@ fn raw_batch(
                 name: r.get(2)?,
                 name_raw,
                 legacy_enc: r.get(8)?,
+                flags: r.get::<_, Option<i64>>(9)?.unwrap_or(0),
                 files,
             })
         })?
@@ -262,15 +265,16 @@ fn raw_batch(
         "UPDATE torrents SET legacy_enc = ?2 WHERE id = ?1 AND legacy_enc IS NULL",
     )?;
     for row in &rows {
-        let mut legacy_enc = row.legacy_enc;
-        if legacy_enc.is_none()
-            && let (Some(name), Some((c, dict_id, data))) = (&row.name, &row.files)
-            && let Some(c) = Codec::from_id(*c)
-            && let Some(l) = crate::copy_legacy(codec, &row.raw, name, c, *dict_id, data)
-        {
-            record.execute(params![row.id, l])?;
-            legacy_enc = Some(i64::from(l));
-        }
+        let read = match (row.legacy_enc, &row.name, &row.files) {
+            (None, Some(name), Some((c, dict_id, data)))
+                if row.flags & crate::flags::REMOTE_UNVERIFIED == 0 =>
+            {
+                Codec::from_id(*c)
+                    .and_then(|c| crate::copy_legacy(codec, &row.raw, name, c, *dict_id, data))
+            }
+            _ => None,
+        };
+        let legacy_enc = row.legacy_enc.or(read.map(i64::from));
         let fits = match (&row.name, &row.files) {
             (Some(name), Some((c, dict_id, data))) => {
                 let name_raw = match &row.name_raw {
@@ -293,6 +297,8 @@ fn raw_batch(
         if !fits {
             delete.execute([row.id])?;
             dropped += 1;
+        } else if let Some(l) = read {
+            record.execute(params![row.id, l])?;
         }
     }
     Ok((Some(last), dropped))

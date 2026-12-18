@@ -1574,18 +1574,17 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// Plan Q11: WK-G freezes protocol 1 (at minor 3, the version it has on
-/// `main` now). The version and the bytes of every variant of every
-/// message, and of every enum inside one, are pinned, with `Assign` and
-/// the have-filter header carrying real payloads (the `Results` and
-/// `Counters` payloads are pinned by `pipeline/tests/wire.rs`). A change
-/// shows here and must go out as a compatible minor bump (new variants
-/// last, old ones byte for byte as they are) or a new major. Regenerate
-/// the list only for such a bump, with the reason in that PR's decisions
-/// file.
+/// Plan Q11: WK-G freezes protocol 2 at minor 3 (results payload version
+/// 2). The version and the bytes of every variant of every message, and of
+/// every enum inside one, are pinned, with `Assign` and the have-filter
+/// header carrying real payloads (the `Results` and `Counters` payloads are
+/// pinned by `pipeline/tests/wire.rs`). A change shows here and must go out
+/// as a compatible minor bump (new variants last, old ones byte for byte as
+/// they are) or a new major. Regenerate the list only for such a bump, with
+/// the reason in that PR's decisions file.
 #[test]
-fn protocol_1_is_frozen() {
-    assert_eq!(proto::PROTOCOL_MAJOR, 1);
+fn protocol_2_is_frozen() {
+    assert_eq!(proto::PROTOCOL_MAJOR, 2);
     assert_eq!(proto::PROTOCOL_MINOR, 3);
     let (to_c, to_w) = every_message();
     // Every variant has a frame below.
@@ -1622,10 +1621,10 @@ fn protocol_1_is_frozen() {
     }
 }
 
-/// Protocol 1.3's frames, in `every_message`'s order: ToCoordinator, then
+/// Protocol 2.3's frames, in `every_message`'s order: ToCoordinator, then
 /// ToWorker.
 const FROZEN: [&str; 43] = [
-    "00000103030480020100c63364040102",
+    "00000203030480020100c63364040102",
     "00010980a0abfef9620108c8a1abfef962050102039003788020",
     "000201010707070707070707070707070707070707070707010280a0abfef9620100cb007109e135",
     "00030307070707070707070707070707070707070707070b0007070707070707070707070707070707070707070c010107070707070707070707070707070707070707070d0202",

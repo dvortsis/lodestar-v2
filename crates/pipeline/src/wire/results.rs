@@ -556,6 +556,17 @@ fn check_strings(t: &Prepared) -> Result<()> {
     {
         return Err(Error::Invalid("legacy encoding"));
     }
+    // `Preparer` records the legacy encoding of every record read from an
+    // info dict, and a name that isn't UTF-8 is read in it.
+    if t.info_size > 0 && t.legacy_enc.is_none() {
+        return Err(Error::Invalid("legacy encoding"));
+    }
+    if let Some((_, enc)) = &t.name_raw
+        && *enc != TextEncoding::UTF8.id()
+        && t.legacy_enc != Some(*enc)
+    {
+        return Err(Error::Invalid("legacy encoding"));
+    }
     cap(t.files.data.len(), MAX_BLOB, "file tree")?;
     // `Preparer` stores a blob that wouldn't shrink as is, with no
     // dictionary; a dictionary id belongs only to zstd.
@@ -627,6 +638,7 @@ mod tests {
         assert_eq!(gbk.decode(&raw), "中文");
         t.name = "中文".into();
         t.name_raw = Some((raw, gbk.id()));
+        t.legacy_enc = Some(gbk.id());
         assert!(check_strings(&t).is_ok());
     }
 

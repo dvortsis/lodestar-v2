@@ -293,6 +293,116 @@ fn a_copy_records_its_rows_legacy_encoding() {
     assert_eq!(stage, format!("done:{id}"));
 }
 
+/// Runs `sql` on row `id`, clears its legacy encoding and raw name, and
+/// sets the check's stage to `stage`, for the next open.
+fn set_up(path: &std::path::Path, id: i64, sql: &str, stage: &str) {
+    let store = Store::open(path, archiving()).unwrap();
+    let c = store.connection();
+    c.execute(
+        "UPDATE torrents SET legacy_enc = NULL, name_raw = NULL, name_enc = NULL
+         WHERE id = ?1",
+        [id],
+    )
+    .unwrap();
+    c.execute(sql, [id]).unwrap();
+    c.execute(
+        "UPDATE settings SET value = ?1 WHERE key = ?2",
+        [stage, BLOB_CHECK_KEY],
+    )
+    .unwrap();
+}
+
+fn stage(store: &Store) -> String {
+    store
+        .connection()
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [BLOB_CHECK_KEY],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+fn recorded(store: &Store, id: i64) -> Option<i64> {
+    store
+        .connection()
+        .query_row("SELECT legacy_enc FROM torrents WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .unwrap()
+}
+
+/// The check over every archive copy ends at the mark it was given, below
+/// the last row it read: the rows above the mark are then checked as new.
+#[test]
+fn a_recheck_ends_at_its_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, id, _) = archived_legacy(dir.path());
+    let mut store = Store::open(&path, archiving()).unwrap();
+    let raw = to_vec(&d(vec![
+        ("length", OwnedValue::Int(1)),
+        ("name", b("Second.mkv")),
+        ("piece length", OwnedValue::Int(16_384)),
+        ("pieces", b([0; 20])),
+    ]));
+    let second = insert(&mut store, &raw, &Info::parse(&raw).unwrap());
+    assert!(second > id);
+    drop(store);
+    // A raw name a commit wouldn't store, on both rows: the rows above the
+    // mark are checked again once the recheck is done, the rest are not.
+    set_up(
+        &path,
+        id,
+        "UPDATE torrents SET name_raw = x'01', name_enc = 0 WHERE id >= ?1",
+        &format!("recheck:{second}:0:{id}"),
+    );
+    let store = Store::open(&path, archiving()).unwrap();
+    assert_eq!(stage(&store), format!("done:{second}"));
+    let name_raw = |id: i64| -> Option<Vec<u8>> {
+        store
+            .connection()
+            .query_row("SELECT name_raw FROM torrents WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(name_raw(id), Some(vec![1]));
+    assert_eq!(name_raw(second), None);
+}
+
+/// A row marked `REMOTE_UNVERIFIED` records no legacy encoding from its
+/// copy.
+#[test]
+fn an_unverified_row_records_no_legacy_encoding_from_its_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, id, _) = archived_legacy(dir.path());
+    let sql = format!(
+        "UPDATE torrents SET flags = flags | {} WHERE id = ?1",
+        lodestar_store::flags::REMOTE_UNVERIFIED
+    );
+    set_up(&path, id, &sql, &format!("recheck:{id}:0:{id}"));
+    let store = Store::open(&path, archiving()).unwrap();
+    assert_eq!(stage(&store), format!("done:{id}"));
+    assert_eq!(recorded(&store, id), None);
+}
+
+/// A copy dropped by the check leaves its row's legacy encoding unrecorded.
+#[test]
+fn a_dropped_copy_records_no_legacy_encoding() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, id, _) = archived_legacy(dir.path());
+    set_up(
+        &path,
+        id,
+        "UPDATE torrents SET name_raw = x'01', name_enc = 0 WHERE id = ?1",
+        &format!("recheck:{id}:0:{id}"),
+    );
+    let store = Store::open(&path, archiving()).unwrap();
+    assert_eq!(store.archive_copies_dropped(), 1);
+    assert_eq!(copies(&store, id), 0);
+    assert_eq!(recorded(&store, id), None);
+}
+
 /// A copy whose row records a legacy encoding the copy's text doesn't read
 /// within is dropped when the store checks it, and counted.
 #[test]
