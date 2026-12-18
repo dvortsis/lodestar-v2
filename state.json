@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-18T06:39:58Z",
+  "updated_at": "2026-12-18T06:42:49Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-18T06:39:58Z",
+    "updated": "2026-12-18T06:42:49Z",
     "items": [
       {
         "slot": 1,
@@ -11952,11 +11952,11 @@
       },
       {
         "slot": 3,
-        "slice": "X-sec-cr-filter-ui",
+        "slice": "X-docs-magnetico-ro",
         "role": "slice",
-        "agent": "session_01MMjhnBBP5TSybdnhm42ogT",
-        "doing": "PR #1547: CI on round 2",
-        "since": "2026-12-18T04:45:47Z"
+        "agent": "session_01MMjhnB82g17RvP1hXPRN3x",
+        "doing": "step 0",
+        "since": "2026-12-18T06:42:49Z"
       },
       {
         "slot": 4,
