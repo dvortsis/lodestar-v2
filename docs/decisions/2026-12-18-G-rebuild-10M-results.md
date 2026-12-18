@@ -1,6 +1,6 @@
 # G-rebuild-10M decisions (results, #1541)
 
-The record of testerbox's r4 run (`docs/operations/imports/pilots/rebuild-10m/README.md`, "Results (r4, 2026-12-17)"; `results/r4-rebuild10m.json`, `results/r4-run.json`). The verdict and calls 2 to 4 are the runner's under `docs/owner-decisions.md` §2.26, each flagged to the owner under §2.19.
+The record of testerbox's r4 run (`docs/operations/imports/pilots/rebuild-10m/README.md`, "Results (r4, 2026-12-17)"; `results/r4-rebuild10m.json`, `results/r4-run.json`). The verdict and calls 1 to 3 below are the runner's, each flagged to the owner under `docs/owner-decisions.md` §2.19 (2 and 3 also under §2.26).
 
 ## Verdict
 - **G-rebuild-10M passes on correctness and resilience.**
@@ -14,7 +14,7 @@ The record of testerbox's r4 run (`docs/operations/imports/pilots/rebuild-10m/RE
 2. **Serving p95 during the rebuild is recorded as a miss.** Keyword at 4 clients was 181.6 ms (line 30), and the file clause at 1 and 4 clients 356.1 and 566.8 ms (line 150). Field was within its line. It's CPU-bound (busy 0.93 to 0.98, iowait at most 0.007), so it isn't "fail on SATA".
    - **For 1.0, the owner's lines (§1.6) are steady-state targets.** A rebuild, which shows its banner and is temporary, may exceed them.
    - **Follow-up `X-rebuild-cpu-share`** gives serving a guaranteed share of the CPU during a rebuild, and re-measures at the 50M gate.
-3. **The 1 GB idle line is read on anon plus shmem: 243 MB 10 minutes after the swap, a pass.** File-backed memory (3,027 MB) is reported beside it. It grew from 1.90 GB at 60 s to 3.03 GB at 600 s with nothing running but the server; `X-rebuild-cpu-share` looks at why.
+3. **The 1 GB idle line (`docs/owner-decisions.md` §1.6.3) is read on anon plus shmem: 243 MB 10 minutes after the swap, a pass.** File-backed memory (3,027 MB) is reported beside it. It grew from 1.90 GB at 60 s to 3.03 GB at 600 s with nothing running but the server; `X-rebuild-cpu-share` looks at why.
 
 ## Recorded, not called
 - **The old index v5-t1 was kept at the swap,** per design (architecture: deleted once no lease holds it, or within 61 minutes). Deletion after the swap wasn't measured: testerbox removed the run's work folder at clean-up. `X-rebuild-cpu-share` checks the old index is deleted on an idle server.

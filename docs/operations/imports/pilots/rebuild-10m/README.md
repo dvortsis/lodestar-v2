@@ -563,15 +563,16 @@ The second PR adds `results/*.json` and a results section here, against build-pl
 | Serving p95 during the rebuild, keyword | < 30 ms | 21.4 ms at 1 client; **181.6 ms at 4** | miss at 4 clients (runner) |
 | Serving p95 during the rebuild, field (browse) | < 50 ms | 10.9 / 35.3 ms | within |
 | Serving p95 during the rebuild, file | < 150 ms | **356.1 / 566.8 ms** | miss (runner) |
-| Errors, banner, `failed` | none; a banner throughout | 0 errors, 0 failed polls; the banner in 17,268 of 17,291 polls | pass |
+| Errors, banner, `failed` | none; a banner throughout | 0 errors, 0 failed polls; the banner in 17,268 of 17,291 polls (the other 23 had no rebuild object, such as those after the swap; `rebuild10m.py`) | pass |
 | The swap | reported; no failures | 50.2 s from finishing to gone; the probe's longest gap 0.339 s, 0 failures | pass |
 | Catch-up (100,000 records written while the rebuild was stopped) | all of them | 100,000 new; searchable 3.9 s after the swap; 50 of 50 found | pass |
 | A filter change during the rebuild | the same flagged totals as a fresh index | 117,715 flagged, swapped and fresh, with and without the word; reverted | pass |
-| Disk high-water | about 2× index disk | 13.35 GB growth (old 3.98 GB + building 9.34 GB at its peak); the copy's folder 20.65 GB at its peak | reported |
+| Disk high-water | about 2× index disk | 13.35 GB growth (old 3.98 GB + building 9.34 GB at its peak): 1.44× both finished indexes together, 2.5× the new one alone; the copy's folder 20.65 GB at its peak | reported |
 | RSS during the rebuild | reported | peak 7,762 MB total: 2,938 MB anon, 5,613 MB file-backed (driver); 7,248 MiB from `/proc` | no OOM (run 3: 14,412 MiB) |
 | RSS 10 min after the swap | < 1 GB steady state | 243 MB anon (+0 shmem); 3,027 MB file-backed beside it | pass on anon (runner) |
 | Interrupted resume | resumes, not restarts | SIGINT: 0 s lost (3,499,000 → 3,501,460); SIGKILL: 8.5 s lost (6,996,460 → 6,958,825) | pass |
 | The new index answers as a fresh one | the same totals | 242 of 242 queries exact on both sides; 58 approximate on one side | pass (runner) |
+| Relevance | regression only, NDCG@10 ≥ 0.9176 | not re-run: CI's required relevance check at the sheet's commit | not re-run |
 | Both unindexed blocks | reconciled | old 2,880, new 1,273, each all quarantined since the start | pass |
 
 **MB is 10⁶ bytes; MiB is 2²⁰.**
@@ -599,7 +600,7 @@ The second PR adds `results/*.json` and a results section here, against build-pl
 
 Supervisor plus child (`total_*`); the line's 243 MB is the child's anon.
 - **From `/proc` every 5 s (MiB):** the build phase peaked at 7,248 RSS with 748 swap. The swap phase (11 samples) peaked at 5,544 with 152 swap, and after the swap 5,152 with 150. Run 3 was killed at 14,412 MiB with 3,800 MiB of swap.
-- **File-backed memory grew after the swap with nothing running but the server,** from 1.90 GB at 60 s to 3.03 GB at 600 s, while anon fell from 503 to 245 MB. The follow-up slice looks at why.
+- **File-backed memory grew after the swap with nothing running but the server,** from 1.90 GB at 60 s to 3.03 GB at 600 s, while the child's anon fell from 500 to 243 MB. The follow-up slice looks at why.
 
 ### Disk
 
@@ -613,7 +614,7 @@ Supervisor plus child (`total_*`); the line's 243 MB is the child's anon.
 | The copy's folder at its peak (store, WAL, snapshots, indexes) | 20,653,590,581 |
 
 - **The old index was kept at the swap** (in `index_after_swap`), by design: it's deleted once no lease holds it, or within 61 minutes. Deletion after the swap wasn't measured, because the work folder was removed at clean-up.
-- **The building index peaked at 1.8× its finished size** (merges), so the high-water is the old index plus that.
+- **The building index peaked at 1.8× its finished size** (likely its merges), so the high-water is the old index plus that.
 
 ### Findings
 1. **`compare.same_total` was 242 of 300.** The other 58 are `approx_either`: one side's total was approximate, so it can't be compared exactly. `same_total_exact_both` is 242 of 242.
