@@ -24,7 +24,7 @@ Imported torrents whose metadata isn't verified now get their verified info dict
   - **Not the statement cache:** raising rusqlite's from 16 to 32 or 128 changed nothing.
   - **What helped:** the bulk-import page cache brought it to +0.5–2.5%. So it was cold pages: the check reads tables the touch path never touches (`import_quality`, `unverified_items`, `tombstones`, `quarantine`) inside the writer's transaction.
   - Over the runner's ~5% bar either way, so the check runs on the feeder's connection. The writer's added cost is one non-blocking send per touched id. The measuring example isn't kept (runner).
-- **In-memory stores** (tests only) can't be reopened, so they run no feeder.
+- **In-memory stores** (tests only) can't be reopened, so they run no feeder. The two refetch tests in `crates/pipeline/tests/pipeline.rs` (`partial_imports_are_refetched`, `refetches_stay_out_of_the_funnel`) moved to file-backed stores for that reason (runner).
 - **A feeder whose connection fails to open** leaves imports as they are until the next start. It isn't logged: a new log event needs a catalogue entry, and the writer's own connection opened a moment before.
 
 ## Local only (ruling C)
