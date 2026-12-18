@@ -492,7 +492,7 @@ pub(super) mod tests {
                     }
                     tcp.write_all(&[5, want]).await?;
                     if let Some((user, pass)) = login {
-                        let mut field = async |tcp: &mut tokio::net::TcpStream| {
+                        let field = async |tcp: &mut tokio::net::TcpStream| {
                             let n = tcp.read_u8().await?;
                             let mut v = vec![0u8; n as usize];
                             tcp.read_exact(&mut v).await?;
@@ -604,8 +604,10 @@ pub(super) mod tests {
         .await
         .err();
         assert!(matches!(refused, Some(Failure::Refused(m)) if m == LOGIN_UNUSABLE));
-        let seen = seen.lock().unwrap();
-        assert!(seen.offered.is_empty() && seen.connected.is_empty());
+        {
+            let seen = seen.lock().unwrap();
+            assert!(seen.offered.is_empty() && seen.connected.is_empty());
+        }
         // A direct route reads no login, so one that can't be used
         // doesn't matter there.
         assert!(

@@ -108,6 +108,12 @@ pub enum Action {
     },
     /// Stop a job for good; what it imported stays (server stopped)
     Cancel { job: i64 },
+    /// The Bitmagnet importer's network route and its proxy login: show,
+    /// set, clear (set and clear: server stopped)
+    Egress {
+        #[command(subcommand)]
+        action: egress::EgressAction,
+    },
     /// Take back the torrents a cancelled or finished job imported (server
     /// stopped); asks first unless --yes
     Remove {
@@ -284,6 +290,7 @@ pub fn run(config: &Config, args: ImportArgs) -> Outcome {
             s.cancel_import_job(j.id, j.revision, unix_now())
         }),
         Action::Remove { job, yes, json } => remove(config, job, yes, json),
+        Action::Egress { action } => egress::run(config, action),
     }
 }
 
@@ -1649,6 +1656,7 @@ fn remove_all(store: &mut Store, id: i64) -> Outcome<Removed> {
     Ok(total)
 }
 
+mod egress;
 mod progress;
 mod route;
 
