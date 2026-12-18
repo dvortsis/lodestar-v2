@@ -388,7 +388,16 @@ docker run --rm -it -e PUID=99 -e PGID=100 \
   import inspect --source magnetico --path /import/database.sqlite3
 ```
 - `/mnt/cache/appdata/lodestar` is your Lodestar **Data** path, and `/mnt/user/appdata/magnetico` the folder with magneticod's `database.sqlite3`. Change both to yours.
-- **Keep the database folder writable** (no `:ro`). SQLite needs to create two small files beside it (see Magnetico, below); a read-only folder is refused with `folder_not_writable`.
+- **Keep the database folder writable** (no `:ro`). This is the simple path. SQLite needs to create two small files beside it (see Magnetico, below); a read-only folder is refused with `folder_not_writable`.
+- **To mount the source `:ro` instead,** import a copy switched to a mode that needs no extra files. This changes only the copy, never magneticod's own database:
+  1. Stop magneticod.
+  2. Copy `database.sqlite3`, and its `database.sqlite3-wal` file if there is one, to a folder with free space.
+  3. On the copy, run:
+     ```bash
+     sqlite3 database.sqlite3 'PRAGMA journal_mode=DELETE;'
+     ```
+     **Result:** it prints `delete`, and no `-wal` or `-shm` file stays beside the copy. If the terminal says `sqlite3: command not found`, see [development import troubleshooting](#development-import-troubleshooting).
+  4. In the `docker run` line, mount that folder read-only: `-v /mnt/user/appdata/magnetico-copy:/import:ro`. Change the path to yours.
 - Everything after the image name is the `lodestar` command. Run each command below the same way, replacing `import inspect …`.
 - `--rm` removes the one-off container when it finishes. Your data stays in the data folder.
 
@@ -416,7 +425,7 @@ lodestar import resume 1 --source magnetico --path /import/database.sqlite3
 - Add `--json` to `inspect`, `start`, `resume`, `status` and `remove` for output a script can read.
 
 **Magnetico:**
-- **Two small files appear beside the database:** `database.sqlite3-wal` and `database.sqlite3-shm`. SQLite creates them whenever anything opens the database, even only to read it. They're harmless, and magneticod uses them too. **Leave them.** If magneticod stopped without shutting down cleanly, the `-wal` file holds torrents that aren't in the database file yet, and deleting it loses them.
+- **Two small files appear beside the database:** `database.sqlite3-wal` and `database.sqlite3-shm`. SQLite creates them whenever anything opens the database, even only to read it. They're harmless, and magneticod uses them too. **Leave them.** (A copy switched to `journal_mode=DELETE` needs neither; see the read-only option above.) If magneticod stopped without shutting down cleanly, the `-wal` file holds torrents that aren't in the database file yet, and deleting it loses them.
 - **A database on a network share is refused unless you allow that share:** `--allow-share \\nas\share`. Opening a share can send your Windows account's credentials to that server, so allow only a server you trust.
 - **On Windows, use the database's drive letter** (`D:\magnetico\database.sqlite3`), not a volume path (`\\?\Volume{…}`), which is refused.
 - **magneticod's oldest layouts (v0 and v1) are refused.** Run a current magneticod on the database once, which upgrades it, then import.
