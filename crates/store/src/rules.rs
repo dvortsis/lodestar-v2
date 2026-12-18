@@ -210,6 +210,22 @@ fn put_aside(tx: &rusqlite::Connection, aside: &Aside<'_>) -> Result<usize> {
     crate::list_pending::hide_ids(tx, &ids)
 }
 
+/// Puts aside, in `tx`, what `aside` names ([`put_aside`]) and every
+/// stored torrent under `hashes` or a hash paired with one of them.
+fn put_aside_all(
+    tx: &rusqlite::Connection,
+    aside: Option<(&[i64], i64)>,
+    hashes: &[[u8; 20]],
+) -> Result<()> {
+    if let Some((ids, after)) = aside {
+        put_aside(tx, &Aside { ids, after })?;
+    }
+    if !hashes.is_empty() {
+        crate::list_pending::hide_under(tx, hashes)?;
+    }
+    Ok(())
+}
+
 /// Writes one pack-rule override row as stored: text as text, bytes as a
 /// blob.
 fn put_pack_override(
@@ -692,10 +708,23 @@ impl Store {
     /// Removing it can make the core hold a stored torrent it let
     /// through: the core re-judge is put due in the same transaction.
     pub fn remove_exception(&mut self, id: i64) -> Result<bool> {
+        self.remove_exception_aside(id, None, &[])
+    }
+
+    /// [`Store::remove_exception`], putting stored torrents aside to be
+    /// judged at once, in the same transaction, when the exception is
+    /// there: `aside` and `hashes` as for [`Store::replace_rule_set_aside`].
+    pub fn remove_exception_aside(
+        &mut self,
+        id: i64,
+        aside: Option<(&[i64], i64)>,
+        hashes: &[[u8; 20]],
+    ) -> Result<bool> {
         let tx = crate::begin_write(&mut self.conn)?;
         let n = tx.execute("DELETE FROM filter_exceptions WHERE id = ?1", [id])?;
         if n > 0 {
             crate::filter::core_due_from_start(&tx)?;
+            put_aside_all(&tx, aside, hashes)?;
         }
         tx.commit()?;
         Ok(n > 0)
@@ -714,10 +743,18 @@ impl Store {
     /// Removing it can make the core hold a stored torrent it let
     /// through: the core re-judge is put due in the same transaction.
     pub fn remove_allow(&mut self, id: i64) -> Result<bool> {
+        self.remove_allow_aside(id, None)
+    }
+
+    /// [`Store::remove_allow`], putting stored torrents aside to be judged
+    /// at once, in the same transaction, when the entry is there: `aside`
+    /// as for [`Store::add_rule_aside`].
+    pub fn remove_allow_aside(&mut self, id: i64, aside: Option<(&[i64], i64)>) -> Result<bool> {
         let tx = crate::begin_write(&mut self.conn)?;
         let n = tx.execute("DELETE FROM filter_allow WHERE id = ?1", [id])?;
         if n > 0 {
             crate::filter::core_due_from_start(&tx)?;
+            put_aside_all(&tx, aside, &[])?;
         }
         tx.commit()?;
         Ok(n > 0)
@@ -748,6 +785,19 @@ impl Store {
     /// The core re-judge is put due in the same transaction: the set
     /// replaced (Undo) can make the core hold more.
     pub fn replace_rule_set(&mut self, set: &RuleSet) -> Result<()> {
+        self.replace_rule_set_aside(set, None, &[])
+    }
+
+    /// [`Store::replace_rule_set`], putting stored torrents aside to be
+    /// judged at once, in the same transaction: `aside` as for
+    /// [`Store::add_rule_aside`], and every one stored under `hashes` or a
+    /// hash paired with one of them.
+    pub fn replace_rule_set_aside(
+        &mut self,
+        set: &RuleSet,
+        aside: Option<(&[i64], i64)>,
+        hashes: &[[u8; 20]],
+    ) -> Result<()> {
         let tx = crate::begin_write(&mut self.conn)?;
         crate::filter::core_due_from_start(&tx)?;
         for table in [
@@ -818,6 +868,7 @@ impl Store {
                 params![id, q],
             )?;
         }
+        put_aside_all(&tx, aside, hashes)?;
         tx.commit()?;
         Ok(())
     }
@@ -1326,6 +1377,61 @@ mod tests {
         assert!(waits(&s, 1));
         assert!(!waits(&s, 2));
         assert!(waits(&s, 3));
+    }
+
+    /// Removing an exception or an allow entry, and replacing the rule
+    /// set, put aside what they name in their own transaction: ids, those
+    /// stored after the id they're read up to, and those under hashes. A
+    /// failed put-aside keeps neither change.
+    #[test]
+    fn other_filter_changes_put_their_torrents_aside() {
+        let mut s = store();
+        let ids: Vec<i64> = (1..=4).map(|n| stored(&s, n)).collect();
+        let allow = s.add_allow("word").unwrap();
+        let exception = s.add_exception("U-1", 0, &[1; 20]).unwrap();
+        // A failure keeps the entry and puts nothing aside.
+        crate::list_pending::FAIL_AFTER_HIDE.with(|f| f.set(true));
+        assert!(
+            s.remove_allow_aside(allow, Some((&[ids[0]], ids[3])))
+                .is_err()
+        );
+        crate::list_pending::FAIL_AFTER_HIDE.with(|f| f.set(false));
+        assert_eq!(s.rule_set().unwrap().allow.len(), 1);
+        assert!(!waits(&s, ids[0]));
+        assert!(
+            s.remove_allow_aside(allow, Some((&[ids[0]], ids[3])))
+                .unwrap()
+        );
+        assert!(waits(&s, ids[0]) && !waits(&s, ids[1]));
+        assert!(
+            s.remove_exception_aside(exception, None, &[[2; 20]])
+                .unwrap()
+        );
+        assert!(waits(&s, ids[1]), "under the exception's hash");
+        let set = s.rule_set().unwrap();
+        s.replace_rule_set_aside(&set, Some((&[], ids[2])), &[])
+            .unwrap();
+        assert!(waits(&s, ids[3]), "stored after the id read up to");
+        assert!(!waits(&s, ids[2]));
+
+        // A failure keeps neither change, for the other two as well.
+        let mut s = store();
+        let ids: Vec<i64> = (1..=2).map(|n| stored(&s, n)).collect();
+        let exception = s.add_exception("U-1", 0, &[1; 20]).unwrap();
+        let mut empty = s.rule_set().unwrap();
+        empty.exceptions.clear();
+        crate::list_pending::FAIL_AFTER_HIDE.with(|f| f.set(true));
+        assert!(
+            s.remove_exception_aside(exception, None, &[[1; 20]])
+                .is_err()
+        );
+        assert!(
+            s.replace_rule_set_aside(&empty, Some((&[ids[0]], ids[1])), &[])
+                .is_err()
+        );
+        crate::list_pending::FAIL_AFTER_HIDE.with(|f| f.set(false));
+        assert_eq!(s.rule_set().unwrap().exceptions.len(), 1);
+        assert!(!waits(&s, ids[0]) && !waits(&s, ids[1]));
     }
 
     /// A rule change and its put-aside are one transaction: when putting
