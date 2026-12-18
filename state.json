@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-18T07:14:41Z",
+  "updated_at": "2026-12-18T09:40:54Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 34,
-  "last_heartbeat": "2026-12-18T06:39:58Z",
+  "last_heartbeat": "2026-12-18T09:40:54Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11932,14 +11932,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-18T07:14:41Z",
+    "updated": "2026-12-18T09:40:54Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-sec-S1-46b",
+        "slice": "X-sec-S1-46b-2",
         "role": "slice",
         "agent": "session_01MMjhn92TWcciVYGY9rJrde",
-        "doing": "part two: local run",
+        "doing": "PR #1549: review round fixes",
         "since": "2026-12-17T20:14:16Z"
       },
       {
@@ -11947,7 +11947,7 @@
         "slice": "X-reindex-log-prune",
         "role": "slice",
         "agent": "session_01MMjhnB2oti3nR2zFhGFPfi",
-        "doing": "building locally; 50M restore running on testerbox",
+        "doing": "PR #1550 in review; 50M restore running on testerbox",
         "since": "2026-12-18T04:45:47Z"
       },
       {
@@ -11955,7 +11955,7 @@
         "slice": "X-companion-sandbox-start",
         "role": "slice",
         "agent": "session_01MMjhn8WZAzq7Vr3uUMrUS7",
-        "doing": "step 0",
+        "doing": "PR #1551 in review",
         "since": "2026-12-18T07:14:41Z"
       },
       {
@@ -11963,7 +11963,7 @@
         "slice": "X-rebuild-scale",
         "role": "slice",
         "agent": "session_01MMjhn96JC216mCCej89xUz",
-        "doing": "rebuild scaling measurements (step 0)",
+        "doing": "rebuild memory attribution (part A)",
         "since": "2026-12-18T00:36:36Z"
       }
     ]
@@ -12099,7 +12099,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-12-18T06:39:58Z",
+  "heartbeat": "2026-12-18T09:40:54Z",
   "updated": "2026-12-11T01:29Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
