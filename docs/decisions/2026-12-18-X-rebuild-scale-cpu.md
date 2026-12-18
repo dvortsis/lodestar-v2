@@ -15,12 +15,22 @@ Part B of X-rebuild-scale (runner brief `briefs/X-rebuild-scale.md`): a rebuild 
 
 ## The thread budget
 - **The brief:** rebuild indexing and merge threads capped at max(1, cores − 1), yielding to search.
-- **How it's met:** by the threads' structure rather than a permit pool (pending the runner's ruling). A rebuild runs:
+- **How it's met: structurally, with no permit pool (the runner's call).** A rebuild runs:
   - one feeder (`index-rebuild`), which yields to search;
   - per build writer, one tantivy indexing thread and one merge thread.
-- **Why not a permit pool:** tantivy's indexing, merge and docstore-compression threads run outside this crate's code, so a pool could only gate the feeder.
-- **Measured share** (1M with file lists, 4 cores; table below): the rebuild used 1.2–1.6 cores in all, under cores − 1 = 3.
-- **The case to watch is a 2-core host,** where a rebuild could want about 1.6 cores of 2. The yield still gives running searches the cores first.
+- **Why tantivy's own threads sit outside a permit pool:** tantivy spawns and schedules its indexing threads, merge pool and docstore compressors itself. This crate only hands it documents and commits, so a pool here could gate only the feeder.
+- **The measured share per part** (1M with file lists, CPU seconds over the rebuild, from `/proc/<pid>/task/*/stat`):
+
+| Run | Feeder | Indexing (2 writers) | Merges | Docstore compression | In all |
+|---|---|---|---|---|---|
+| 4 cores, 4 searches, yield 50 ms | 153 s | 157 s | 25 s | 20 s | 1.18 of 4 cores over 300 s |
+| 4 cores, no search | 180 s | 191 s | 27 s | 20 s | 2.03 of 4 cores over 206 s |
+| 2 cores, 2 searches, yield 50 ms | 158 s | 163 s | 26 s | 21 s | 0.96 of 2 cores over 383 s |
+
+- **The 2-core case (runner's check).** Pinned to two cores (`taskset -c 0,1`) with 2 search threads:
+  - **During the rebuild:** 2,611 docs/s; 466 searches/s; p50 2.8 ms, p95 13.1 ms.
+  - **The same searches after the swap, with no rebuild running:** 1,004 searches/s; p50 1.5 ms, p95 5.6 ms.
+  - **Against the runner's line:** p95 under a rebuild is 2.3× the no-rebuild p95, under 3×, so nothing more is added.
 
 ## Measurements
 - **Setup:**
@@ -39,6 +49,7 @@ Part B of X-rebuild-scale (runner brief `briefs/X-rebuild-scale.md`): a rebuild 
 
 - **What the rebuild CPU counts:** the CPU time of the feeder, tantivy's indexing threads, the merge threads and the docstore compressors, per second of rebuild (`/proc/<pid>/task/*/stat`).
 - **What the yield buys:** under constant search, the rebuild runs at 73 % of its rate without the yield. That is above the runner's floor of half. Search throughput rises 17 %, and p95 falls from 10.7 to 9.1 ms.
+- **The yield's cost is accepted** (the runner, 2026-12-18Z).
 - **Against r4:** r4 rebuilt at 2,277.8 docs/s at 10M on an i5-7400, so it isn't the same scale. The 50M rebuild on testerbox gives the like-for-like rate and the merge-bounded peaks.
 
 ## The old index after the swap (goal 3)
@@ -55,4 +66,5 @@ Part B of X-rebuild-scale (runner brief `briefs/X-rebuild-scale.md`): a rebuild 
 ## Calls for the runner (§2.19 flag)
 - **One merge thread per build writer.** It bounds the build's merging at about 0.72 GB, as well as freeing CPU.
 - **Each rebuild step waits up to 50 ms while a search runs.**
-- **The cores − 1 budget is met structurally,** as measured above, with no permit pool (pending the runner's ruling).
+- **The cores − 1 budget is met structurally,** with no permit pool (the runner's ruling). On 2 cores, search p95 is 2.3× its no-rebuild figure.
+- **The 50M figures come from testerbox.** The 50M rebuild there gives the rate and peaks at scale; these are 1M figures.
