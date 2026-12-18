@@ -29,7 +29,7 @@ Imported torrents whose metadata isn't verified now get their verified info dict
 
 ## Local only (ruling C)
 - **A remote worker's record can't upgrade a complete import (WK-9),** so a wanted key is fetched by the built-in worker only.
-- **The rule needs no new field:** `Lease::local_only()` reads the lease's own `strategy` (`LOCAL_ONLY_STRATEGY` = 200 = the pipeline's `strategy::REFETCH` = the pool's `WANTED`; a test pins all three together). Nothing about leases is stored.
+- **The rule needs no new field:** `Lease::local_only()` reads the lease's own `strategy` and `cohort`: strategy 200 (`LOCAL_ONLY_STRATEGY` = the pipeline's `strategy::REFETCH` = the pool's `WANTED`) in the refetch cohort (`LOCAL_ONLY_COHORT` = `REFETCH_COHORT` = the pool's `WANTED_COHORT`, `i64::MAX / 3600`, an hour no discovery has). Tests pin them together. Nothing about leases is stored.
 - **Three rules in `crates/cluster/src/leases.rs`:**
   - a remote claim on such a waiting key gets `Claimed::Held`, as a key held here does, so workers see nothing new;
   - `regrant_pending_except` never picks a remote target for it;
@@ -51,8 +51,9 @@ Imported torrents whose metadata isn't verified now get their verified info dict
     - the backlog drain serves the crawl's backlog before borrowing;
     - the borrow check sees crawl keys waiting in the backlog, its T1 or admission's queues.
     - The test `a_crawl_key_takes_a_free_slot_ahead_of_a_wanted_key_at_its_floor` fails only with both undone.
-- **`REFETCH` means wanted only.**
-  - The one other submitter on main was the start-time `partial_hashes(50_000)` top-up, which the feeder replaces: partial imports are in the predicate.
+- **A wanted key is strategy 200 in the refetch cohort, nothing less.**
+  - **Why the cohort too:** a plugin's strategy codes are its own, and a plugin may emit 200 from a real discovery hour. CI caught this: `a_saved_refetch_is_queued_afresh_from_the_store` restores a feed's strategy-200 key. Keyed on the strategy alone, that crawl key took the wanted keys' one lookup and was lost. The refetch cohort is an hour no discovery has, so only the feeder's keys are in it. A plugin's 200 is a crawl key in the pool and an ordinary lease (`a_plugins_own_strategy_200_is_a_crawl_key`, `a_remote_claim_never_makes_a_local_only_lease`).
+  - The one other submitter of the refetch strategy on main was the start-time `partial_hashes(50_000)` top-up, which the feeder replaces: partial imports are in the predicate.
   - A queue saved before this change drops its refetch keys at the next start (`saved_refetch`), as before.
   - Re-verification uses its own fetcher, and cache interest only moves a queued key forward.
 - **The feeder keeps at most twice the ceiling in flight** (128 at the default), so the pool never holds a backlog the store could keep.

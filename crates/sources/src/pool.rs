@@ -2231,6 +2231,13 @@ struct Entry {
 }
 
 impl Entry {
+    /// A wanted key ([`WANTED`] in the [`WANTED_COHORT`]): only the verify
+    /// feeder's. A plugin's own strategy codes are its own, so code 200
+    /// from any other cohort (a real discovery hour) is a crawl key.
+    fn is_wanted(&self) -> bool {
+        self.strategy == WANTED && self.cohort == WANTED_COHORT
+    }
+
     fn has_untried(&self) -> bool {
         self.tried < self.peers.len()
     }
@@ -2415,17 +2422,18 @@ fn send_class(e: &Entry) -> Class {
 /// discoveries (X-import-verify-refetch). With fewer than 8 lookup slots
 /// the floor of one is an eighth or more; at one slot, wanted keys take
 /// it whenever one waits (the runner's ruling: a low preset still makes
-/// progress).
+/// progress). A key is wanted only in [`WANTED_COHORT`]: a plugin's own
+/// strategy codes are its own, and its 200 is a crawl key.
 pub const WANTED: u8 = 200;
+
+/// The cohort of a wanted key: the pipeline's `REFETCH_COHORT`, an hour
+/// no discovery has (`i64::MAX / 3600`), so no plugin's find is in it.
+pub const WANTED_COHORT: i64 = i64::MAX / 3600;
 
 /// Lookups a key may use: one for a [`WANTED`] key, so a dead swarm frees
 /// its slot after one `lookup_wait`; `max_attempts` for any other.
 fn attempts_for(cfg: &PoolConfig, e: &Entry) -> u16 {
-    if e.strategy == WANTED {
-        1
-    } else {
-        cfg.max_attempts
-    }
+    if e.is_wanted() { 1 } else { cfg.max_attempts }
 }
 
 /// Lookup slots [`WANTED`] keys always get: an eighth, at least one, so a
@@ -3095,9 +3103,7 @@ impl Pool {
             // first makes the other stale.
             // Private keys never take permits, nor wanted ones (their
             // share is bounded apart, `wanted_may_look_up`).
-            State::LookupQueued
-                if self.admission.is_some() && !e.private && e.strategy != WANTED =>
-            {
+            State::LookupQueued if self.admission.is_some() && !e.private && !e.is_wanted() => {
                 let kind = if e.lookup_requested {
                     WaitKind::Retry
                 } else {
@@ -3152,7 +3158,7 @@ impl Pool {
             }
             return;
         }
-        let wanted = e.strategy == WANTED;
+        let wanted = e.is_wanted();
         if wanted && !self.wanted_may_look_up() {
             // Over its share: it waits apart, so a crawl key takes the
             // next free slot first.
@@ -3318,7 +3324,7 @@ impl Pool {
             },
         );
         self.lookups += 1;
-        if self.entries[&key].strategy == WANTED {
+        if self.entries[&key].is_wanted() {
             self.wanted_out.insert(key);
             self.stats
                 .wanted_lookups
@@ -3739,7 +3745,7 @@ impl Pool {
         }
         e.state = State::LookupQueued;
         self.waiting += 1;
-        if e.strategy == WANTED {
+        if e.is_wanted() {
             self.wanted_backlog.push_front(key);
         } else if e.interest {
             self.lookup_backlog.push_front(key);
@@ -4560,7 +4566,7 @@ impl Pool {
     fn lose(&mut self, key: InfoHash, loss: Loss) {
         let e = self.entries.remove(&key).expect("present");
         self.unvouch(&key, &e);
-        if e.strategy == WANTED {
+        if e.is_wanted() {
             self.stats.wanted_lost.fetch_add(1, Ordering::Relaxed);
         }
         if loss == Loss::Evicted {
@@ -5280,7 +5286,15 @@ mod pool_ask {
         for n in 9..=12 {
             p.discover(n, |_| {}).await;
         }
-        p.discover(100, |f| f.strategy = WANTED).await;
+        p.disc
+            .send(Discovery {
+                source: SourceId::new(SOURCE).unwrap(),
+                found: Found::key(InfoHash([100; 20]), WANTED),
+                at: WANTED_COHORT * 3600,
+                reply: false,
+            })
+            .await
+            .unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         while p.handle.stats().pending.load(Ordering::Relaxed) < 13 {
             assert!(Instant::now() < deadline, "the keys never arrived");

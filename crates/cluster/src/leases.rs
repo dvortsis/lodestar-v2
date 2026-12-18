@@ -53,14 +53,20 @@ pub struct Token(pub u64);
 /// can't upgrade a complete import (WK-9), so such a key is never granted
 /// to one: a remote claim gets [`Claimed::Held`], and a re-grant never
 /// picks a remote target (X-import-verify-refetch). Read from
-/// [`Lease::strategy`], so nothing more is stored.
+/// [`Lease::strategy`] and [`Lease::cohort`] ([`LOCAL_ONLY_COHORT`]), so
+/// nothing more is stored.
 pub const LOCAL_ONLY_STRATEGY: u8 = 200;
+
+/// The cohort a local-only lease carries with [`LOCAL_ONLY_STRATEGY`]: the
+/// pipeline's `REFETCH_COHORT`, an hour no discovery has. A plugin's own
+/// strategy 200 from a real discovery hour is an ordinary lease.
+pub const LOCAL_ONLY_COHORT: i64 = i64::MAX / 3600;
 
 impl Lease {
     /// Whether only the built-in worker may hold it
     /// ([`LOCAL_ONLY_STRATEGY`]).
     pub fn local_only(&self) -> bool {
-        self.strategy == LOCAL_ONLY_STRATEGY
+        self.strategy == LOCAL_ONLY_STRATEGY && self.cohort == LOCAL_ONLY_COHORT
     }
 }
 
@@ -1908,6 +1914,7 @@ mod tests {
     fn wanted(n: u8, source: u8) -> Claim {
         Claim {
             strategy: LOCAL_ONLY_STRATEGY,
+            at: LOCAL_ONLY_COHORT * 3600,
             ..claim(n, source)
         }
     }
@@ -1917,15 +1924,22 @@ mod tests {
     /// remote claim can't carry the local-only strategy).
     fn waiting_local_only() -> LeaseAuthority {
         let (a, _) = counted();
-        let restored = |strategy| RestoredLease {
-            cohort: 2,
+        let restored = |strategy, cohort| RestoredLease {
+            cohort,
             source: src(0),
             sources: 1,
             strategy,
             discovered_at: 7_200,
         };
-        a.restore(A, InfoHash([1; 20]), restored(LOCAL_ONLY_STRATEGY), 0);
-        a.restore(A, InfoHash([2; 20]), restored(1), 0);
+        a.restore(
+            A,
+            InfoHash([1; 20]),
+            restored(LOCAL_ONLY_STRATEGY, LOCAL_ONLY_COHORT),
+            0,
+        );
+        // A plugin's own strategy 200, from a real discovery hour: a crawl
+        // key like any other.
+        a.restore(A, InfoHash([2; 20]), restored(LOCAL_ONLY_STRATEGY, 2), 0);
         assert_eq!(a.evict(A), 2);
         assert_eq!(a.pending(), 2);
         a
@@ -1945,6 +1959,19 @@ mod tests {
             Claimed::Granted(_)
         ));
         assert!(a.get(&InfoHash([2; 20])).unwrap().local_only());
+        // Its own claim of a plugin's strategy 200 from a real hour isn't.
+        assert!(matches!(
+            a.claim(
+                WorkerId::LOCAL,
+                Claim {
+                    strategy: LOCAL_ONLY_STRATEGY,
+                    ..claim(3, 0)
+                },
+                0
+            ),
+            Claimed::Granted(_)
+        ));
+        assert!(!a.get(&InfoHash([3; 20])).unwrap().local_only());
     }
 
     #[test]

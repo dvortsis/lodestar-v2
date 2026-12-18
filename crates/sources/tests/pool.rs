@@ -12,8 +12,8 @@ use std::time::Duration;
 use lodestar_metainfo::InfoHash;
 use lodestar_peer_wire::{FailureKind, Fetched};
 use lodestar_sources::pool::{
-    MAX_VOUCHED_PER_IP, OVERSIZE_AGREE, Reservation, SHUTDOWN_DRAIN, WANTED, address_caps, spawn,
-    wait_caps, wanted_ceiling, wanted_floor,
+    MAX_VOUCHED_PER_IP, OVERSIZE_AGREE, Reservation, SHUTDOWN_DRAIN, WANTED, WANTED_COHORT,
+    address_caps, spawn, wait_caps, wanted_ceiling, wanted_floor,
 };
 use lodestar_sources::{
     BoxFuture, Discovery, FetchedKey, Fetcher, Found, Funnel, FunnelCounts, Loss, PeerIpCap,
@@ -3265,7 +3265,8 @@ fn wanted(n: u32) -> Discovery {
     Discovery {
         source: src(0),
         found: Found::key(key(n), WANTED),
-        at: T0,
+        // The verify feeder's: the refetch cohort's hour.
+        at: WANTED_COHORT * 3600,
         reply: false,
     }
 }
@@ -3314,6 +3315,25 @@ async fn a_wanted_key_gets_one_lookup_then_is_lost() {
     assert_eq!(h.handle.stats().wanted_lost.load(Ordering::Relaxed), 1);
     assert_eq!(h.handle.stats().wanted_lookups.load(Ordering::Relaxed), 0);
     assert!(h.stop().await.is_empty());
+}
+
+/// A plugin's own strategy codes are its own: its 200, from a real
+/// discovery hour, is a crawl key, with every attempt and no share.
+#[tokio::test(start_paused = true)]
+async fn a_plugins_own_strategy_200_is_a_crawl_key() {
+    let mut h = Harness::start(config(), &[], vec![]);
+    h.send(Discovery {
+        source: src(0),
+        found: Found::key(key(1_000), WANTED),
+        at: T0,
+        reply: false,
+    });
+    assert_eq!(h.lookups.recv().await, Some(key(1_000)));
+    assert_eq!(h.handle.stats().wanted_lookups.load(Ordering::Relaxed), 0);
+    // Looked up again after its back-off, as a crawl key is.
+    assert_eq!(h.lookups.recv().await, Some(key(1_000)));
+    assert_eq!(h.handle.stats().wanted_lost.load(Ordering::Relaxed), 0);
+    h.stop().await;
 }
 
 #[tokio::test(start_paused = true)]

@@ -519,6 +519,9 @@ mod tests {
     #[test]
     fn the_refetch_strategy_is_the_pools_wanted_and_a_local_only_lease() {
         assert_eq!(strategy::REFETCH, lodestar_sources::pool::WANTED);
+        // A key is wanted only in the refetch cohort: a plugin's own 200
+        // from a real hour isn't.
+        assert_eq!(crate::REFETCH_COHORT, lodestar_sources::pool::WANTED_COHORT);
         let lease = lodestar_cluster::Lease {
             holder: WorkerId::LOCAL,
             token: Token(1),
@@ -533,6 +536,13 @@ mod tests {
         assert!(
             !lodestar_cluster::Lease {
                 strategy: strategy::SAMPLE,
+                ..lease
+            }
+            .local_only()
+        );
+        assert!(
+            !lodestar_cluster::Lease {
+                cohort: T / 3600,
                 ..lease
             }
             .local_only()
