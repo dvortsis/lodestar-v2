@@ -156,6 +156,8 @@ pub(crate) fn search_cancellable(
     piece_docs: u32,
     cancel: &CancelToken,
 ) -> Result<(Vec<DocAddress>, usize)> {
+    // The rebuild yields to this pass while it runs (X-rebuild-scale-cpu).
+    let _running = crate::searching::SEARCHES.start();
     let piece_docs = piece_docs.max(1);
     let key = cache_key(query, order, searcher)?;
     let (offset, k) = (page.start, page.end);
