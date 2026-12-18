@@ -47,6 +47,29 @@ impl WorkerId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Token(pub u64);
 
+/// The strategy of a key only the built-in worker fetches: an import's
+/// verified dict the verify feeder wants (the pipeline's
+/// `strategy::REFETCH`, the pool's `WANTED`). A remote worker's record
+/// can't upgrade a complete import (WK-9), so such a key is never granted
+/// to one: a remote claim gets [`Claimed::Held`], and a re-grant never
+/// picks a remote target (X-import-verify-refetch). Read from
+/// [`Lease::strategy`] and [`Lease::cohort`] ([`LOCAL_ONLY_COHORT`]), so
+/// nothing more is stored.
+pub const LOCAL_ONLY_STRATEGY: u8 = 200;
+
+/// The cohort a local-only lease carries with [`LOCAL_ONLY_STRATEGY`]: the
+/// pipeline's `REFETCH_COHORT`, an hour no discovery has. A plugin's own
+/// strategy 200 from a real discovery hour is an ordinary lease.
+pub const LOCAL_ONLY_COHORT: i64 = i64::MAX / 3600;
+
+impl Lease {
+    /// Whether only the built-in worker may hold it
+    /// ([`LOCAL_ONLY_STRATEGY`]).
+    pub fn local_only(&self) -> bool {
+        self.strategy == LOCAL_ONLY_STRATEGY && self.cohort == LOCAL_ONLY_COHORT
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lease {
     pub holder: WorkerId,
@@ -818,6 +841,32 @@ impl AuthorityState {
     /// A claim by any worker but the key's finder clears
     /// [`Lease::finder`], held or waiting.
     fn claim(&mut self, worker: WorkerId, c: Claim, now: i64) -> (Claimed, Option<Lease>) {
+        // The local-only marker is the built-in worker's: a remote worker's
+        // claim never carries it onto a lease (its finds are the DHT's),
+        // so a remote lease is never local-only. Only a claim in the
+        // refetch cohort is rewritten: a plugin's own strategy 200 from a
+        // real hour is its own, and kept.
+        let c = if worker != WorkerId::LOCAL
+            && c.strategy == LOCAL_ONLY_STRATEGY
+            && c.at.div_euclid(3600) == LOCAL_ONLY_COHORT
+        {
+            Claim { strategy: 0, ..c }
+        } else {
+            c
+        };
+        // A waiting key only the built-in worker may fetch stays waiting:
+        // a remote claimer hears it's held, as for a key leased here.
+        if worker != WorkerId::LOCAL
+            && let Some(lease) = self.pending.get(&c.key).filter(|l| l.local_only())
+        {
+            return (
+                Claimed::Held {
+                    holder: lease.holder,
+                    token: lease.token,
+                },
+                None,
+            );
+        }
         if let Some(mut lease) = self.unpark(&c.key) {
             lease.sources |= 1u64 << c.source.get();
             if lease.finder != Some(worker) {
@@ -1505,7 +1554,8 @@ impl LeaseAuthority {
                 break;
             };
             // A place a key left behind costs nothing against the bound.
-            let Some(last) = s.pending.get(&key).map(|l| l.holder) else {
+            let Some((last, local_only)) = s.pending.get(&key).map(|l| (l.holder, l.local_only()))
+            else {
                 continue;
             };
             left -= 1;
@@ -1514,6 +1564,7 @@ impl LeaseAuthority {
                 .filter(|t| {
                     t.got.len() < per_target
                         && (t.room > 0 || (t.worker == last && !t.resting))
+                        && (!local_only || t.worker == WorkerId::LOCAL)
                         && !skip(t.worker, &key)
                 })
                 .min_by_key(|t| (t.held, t.worker))
@@ -1861,6 +1912,123 @@ mod tests {
 
     fn get(a: &std::sync::atomic::AtomicUsize) -> usize {
         a.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// A claim of key `n` from `source` with the local-only strategy
+    /// (X-import-verify-refetch: an import's verified dict).
+    fn wanted(n: u8, source: u8) -> Claim {
+        Claim {
+            strategy: LOCAL_ONLY_STRATEGY,
+            at: LOCAL_ONLY_COHORT * 3600,
+            ..claim(n, source)
+        }
+    }
+
+    /// A local-only key waiting for a re-grant, and a crawl key beside it:
+    /// both held by A, as a lease is before it waits (restored, since a
+    /// remote claim can't carry the local-only strategy).
+    fn waiting_local_only() -> LeaseAuthority {
+        let (a, _) = counted();
+        let restored = |strategy, cohort| RestoredLease {
+            cohort,
+            source: src(0),
+            sources: 1,
+            strategy,
+            discovered_at: 7_200,
+        };
+        a.restore(
+            A,
+            InfoHash([1; 20]),
+            restored(LOCAL_ONLY_STRATEGY, LOCAL_ONLY_COHORT),
+            0,
+        );
+        // A plugin's own strategy 200, from a real discovery hour: a crawl
+        // key like any other.
+        a.restore(A, InfoHash([2; 20]), restored(LOCAL_ONLY_STRATEGY, 2), 0);
+        assert_eq!(a.evict(A), 2);
+        assert_eq!(a.pending(), 2);
+        a
+    }
+
+    /// The review's I3: a remote worker's claim with the local-only
+    /// strategy is leased as an ordinary find, never as local-only.
+    #[test]
+    fn a_remote_claim_never_makes_a_local_only_lease() {
+        let (a, _) = counted();
+        assert!(matches!(a.claim(A, wanted(1, 0), 0), Claimed::Granted(_)));
+        let lease = a.get(&InfoHash([1; 20])).unwrap();
+        assert_eq!((lease.holder, lease.local_only()), (A, false));
+        // The built-in worker's own claim keeps it.
+        assert!(matches!(
+            a.claim(WorkerId::LOCAL, wanted(2, 0), 0),
+            Claimed::Granted(_)
+        ));
+        assert!(a.get(&InfoHash([2; 20])).unwrap().local_only());
+        // Its own claim of a plugin's strategy 200 from a real hour isn't.
+        assert!(matches!(
+            a.claim(
+                WorkerId::LOCAL,
+                Claim {
+                    strategy: LOCAL_ONLY_STRATEGY,
+                    ..claim(3, 0)
+                },
+                0
+            ),
+            Claimed::Granted(_)
+        ));
+        assert!(!a.get(&InfoHash([3; 20])).unwrap().local_only());
+        // A remote worker's claim of a plugin's strategy 200 keeps it.
+        assert!(matches!(
+            a.claim(
+                A,
+                Claim {
+                    strategy: LOCAL_ONLY_STRATEGY,
+                    ..claim(4, 0)
+                },
+                0
+            ),
+            Claimed::Granted(_)
+        ));
+        let lease = a.get(&InfoHash([4; 20])).unwrap();
+        assert_eq!((lease.holder, lease.strategy), (A, LOCAL_ONLY_STRATEGY));
+        assert!(!lease.local_only());
+    }
+
+    #[test]
+    fn a_remote_claim_never_takes_a_waiting_local_only_key() {
+        let a = waiting_local_only();
+        let key = InfoHash([1; 20]);
+        assert!(
+            matches!(a.claim(B, claim(1, 0), 1), Claimed::Held { .. }),
+            "held, as a key leased here is"
+        );
+        assert_eq!(a.pending(), 2, "still waiting");
+        // The crawl key beside it goes to its claimer as before.
+        assert!(matches!(a.claim(B, claim(2, 0), 1), Claimed::Granted(_)));
+        // The built-in worker takes it.
+        assert!(matches!(
+            a.claim(WorkerId::LOCAL, claim(1, 0), 1),
+            Claimed::Granted(_)
+        ));
+        assert_eq!(a.get(&key).unwrap().holder, WorkerId::LOCAL);
+        assert_eq!(a.pending(), 0);
+    }
+
+    #[test]
+    fn a_regrant_never_gives_a_local_only_key_to_a_remote_worker() {
+        let a = waiting_local_only();
+        let out = a.regrant_pending(&[B], 10, 1);
+        let got: Vec<InfoHash> = out
+            .iter()
+            .flat_map(|(_, k)| k.iter().map(|k| k.0))
+            .collect();
+        assert_eq!(got, [InfoHash([2; 20])], "only the crawl key");
+        assert_eq!(a.pending(), 1);
+        let out = a.regrant_pending(&[B, WorkerId::LOCAL], 10, 2);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].0, WorkerId::LOCAL);
+        assert_eq!(out[0].1[0].0, InfoHash([1; 20]));
+        assert_eq!(a.pending(), 0);
     }
 
     #[test]

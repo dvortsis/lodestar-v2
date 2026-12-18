@@ -45,6 +45,7 @@ pub mod spool;
 pub mod stages;
 pub mod torrent_cache;
 pub mod unverified;
+pub mod verify_feed;
 pub mod wire;
 mod worker;
 mod writer;
@@ -108,9 +109,6 @@ pub const STOPPED_UNEXPECTEDLY: &str = "stopped unexpectedly";
 /// A worker silent this long loses its leases (§19.3).
 const LEASE_TTL_SECS: i64 = 600;
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(5);
-/// Incomplete imports queued for re-fetching per start; the rest follow
-/// on later starts.
-const PARTIAL_REFETCH: usize = 50_000;
 
 /// The cohort a queued refetch carries instead of an hour. A refetch
 /// completes an import's record; it isn't a crawl discovery, so no funnel
@@ -157,6 +155,9 @@ pub struct PipelineConfig {
     pub backfill: Duration,
     pub flush_every: Duration,
     pub save_queue_every: Duration,
+    /// How often the verify feeder tops the pool up
+    /// ([`verify_feed::TICK`]; tests shorten it).
+    pub verify_tick: Duration,
     pub batch_max: usize,
     pub batch_wait: Duration,
     pub intake_capacity: usize,
@@ -249,6 +250,7 @@ impl Default for PipelineConfig {
             backfill: Duration::from_secs(30 * 86_400),
             flush_every: Duration::from_secs(5),
             save_queue_every: Duration::from_secs(300),
+            verify_tick: verify_feed::TICK,
             batch_max: 256,
             batch_wait: Duration::from_millis(250),
             intake_capacity: 16_384,
@@ -481,6 +483,8 @@ pub struct Monitor {
     reenrich: Arc<AtomicBool>,
     /// [`PipelineConfig::plugin_stop_timeout`].
     stop_timeout: Duration,
+    /// The verify feeder's counters (X-import-verify-refetch).
+    verify: Arc<verify_feed::VerifyStats>,
 }
 
 impl std::fmt::Debug for Monitor {
@@ -538,6 +542,12 @@ impl Monitor {
 
     pub fn writer_stats(&self) -> &WriterStats {
         &self.writer
+    }
+
+    /// The verify feeder's counters (X-import-verify-refetch): zero while
+    /// it doesn't run (no peer finder, or a store it can't reopen).
+    pub fn verify_stats(&self) -> &verify_feed::VerifyStats {
+        &self.verify
     }
 
     /// The crawler gate's counters (owner-decisions §2.25).
@@ -694,6 +704,8 @@ pub struct Pipeline {
     pool_task: JoinHandle<Vec<QueuedKey>>,
     prepare: JoinHandle<()>,
     heartbeat: JoinHandle<()>,
+    /// The verify feeder, while it runs; stopped with the heartbeat.
+    verify_feed: Option<JoinHandle<()>>,
     saver: JoinHandle<()>,
     finish: oneshot::Sender<Vec<QueuedKey>>,
     writer: JoinHandle<Stopped>,
@@ -747,10 +759,20 @@ impl Pipeline {
             })
             .collect();
         let backfill = config.backfill.as_secs() as i64;
-        let (store, registered, mut queue, (have, fill), backfill_until, store_filter) =
-            tokio::task::spawn_blocking(move || prepare(store, &manifests, backfill))
-                .await
-                .map_err(Error::Join)??;
+        let (
+            store,
+            registered,
+            mut queue,
+            (have, fill),
+            backfill_until,
+            store_filter,
+            refetch_finder,
+        ) = tokio::task::spawn_blocking(move || prepare(store, &manifests, backfill))
+            .await
+            .map_err(Error::Join)??;
+        // For the verify feeder's own connection, before the writer takes
+        // the store.
+        let verify_reopen = store.reopen_args();
         // Uploads (UP-0) are stored under a built-in source, as imports
         // register theirs.
         let (store, upload_source) = tokio::task::spawn_blocking(move || {
@@ -1230,6 +1252,44 @@ impl Pipeline {
             intake_shutdown,
         ));
 
+        // The verify feeder (X-import-verify-refetch), on its own
+        // connection, through the first enabled peer finder. A store that
+        // can't be reopened (in memory) runs none.
+        let verify_stats = Arc::new(verify_feed::VerifyStats::default());
+        let (sightings, verify_feed) = match (refetch_finder, verify_reopen) {
+            (Some(finder), Some((path, store_config))) => {
+                let opened = tokio::task::spawn_blocking(move || Store::open(path, store_config))
+                    .await
+                    .map_err(Error::Join)?;
+                match opened {
+                    Ok(feed_store) => {
+                        let (tx, rx) = verify_feed::sightings(verify_stats.clone());
+                        let task = tokio::spawn(verify_feed::run(verify_feed::Feed {
+                            store: feed_store,
+                            coordinator: coordinator.clone(),
+                            leases: leases.clone(),
+                            to_pool: pool_tx.clone(),
+                            finder,
+                            held: held.clone(),
+                            filter: config.filter.clone(),
+                            sightings: rx,
+                            stats: verify_stats.clone(),
+                            window: verify_feed::window(&config.pool),
+                            tick: config.verify_tick,
+                            rest_secs: verify_feed::REST_SECS,
+                            now: unix_now,
+                        }));
+                        (Some(tx), Some(task))
+                    }
+                    // The writer's own connection opened a moment ago; one
+                    // that fails here leaves the imports as they are, and the
+                    // next start tries again.
+                    Err(_) => (None, None),
+                }
+            }
+            _ => (None, None),
+        };
+
         // The built-in worker's heartbeat, and the authority's expiry tick
         // (the built-in worker's own leases never expire).
         let heartbeat = {
@@ -1343,6 +1403,7 @@ impl Pipeline {
         let authority = coordinator.authority().clone();
         let rollups_handle = rollups.clone();
         let writer = writer::Writer {
+            sightings: sightings.clone(),
             store: Some(store),
             adult,
             flood,
@@ -1429,6 +1490,7 @@ impl Pipeline {
                 companions: config.companions.clone(),
                 reenrich: config.reenrich.clone(),
                 stop_timeout: config.plugin_stop_timeout,
+                verify: verify_stats,
             },
             tasks,
             egress_tasks,
@@ -1440,6 +1502,7 @@ impl Pipeline {
             pool_task,
             prepare,
             heartbeat,
+            verify_feed,
             saver,
             finish: finish_tx,
             writer,
@@ -1585,6 +1648,11 @@ impl Pipeline {
         // then in the pool's queue or in the remote rows below, once.
         self.heartbeat.abort();
         let _ = (&mut self.heartbeat).await;
+        // The verify feeder too: it puts keys in the pool.
+        if let Some(feed) = self.verify_feed.as_mut() {
+            feed.abort();
+            let _ = feed.await;
+        }
         let stop_timeout = wait.min(self.monitor.stop_timeout);
         let deadline = shared.then(|| tokio::time::Instant::now() + stop_timeout);
         // The shared deadline, or each task's own from when it's waited
@@ -1787,6 +1855,7 @@ fn prepare(
         (Have, Fill),
         i64,
         StoreFilter,
+        Option<SourceId>,
     ),
     Error,
 > {
@@ -1831,7 +1900,8 @@ fn prepare(
     // rows were taken), and so can a crash between a commit and the next
     // save (WK-9b).
     queue.retain(|q| !matches!(store.find(&q.info_hash), Ok(Some(_))));
-    // Refetches are queued afresh from the store below, so a saved one
+    // Refetches are queued afresh from the store by the verify feeder,
+    // which saves its walk below the keys it has in flight, so a saved one
     // whose import was removed while the server was stopped isn't fetched
     // into a new, crawled-looking row (and one saved before they had their
     // own cohort doesn't land in the funnel). Matched by strategy code and
@@ -1854,32 +1924,17 @@ fn prepare(
     // build's writes didn't store) is put aside until today's filter
     // judges it, before the API serves anything.
     store.put_aside_unjudged()?;
-    // Imports with incomplete file lists get their info dicts fetched, if
-    // there's a peer finder to find them peers. Public ones only:
-    // `partial_hashes` never returns a key with a `flags::PRIVACY` bit
-    // (§18.7, BEP 27), so `private_source: false` below is true of every
-    // key it gives. A private partial import keeps its partial file list.
-    if let Some(finder) = manifests
+    // Imports whose metadata isn't verified (a partial file list among
+    // them) get their info dicts fetched by the verify feeder, if there's a
+    // peer finder to find them peers (X-import-verify-refetch). Public ones
+    // only: the store's wanted predicate never gives a key with a
+    // `flags::PRIVACY` bit (§18.7, BEP 27), so `private_source: false` is
+    // true of every key it queues.
+    let refetch_finder = manifests
         .iter()
         .zip(&ids)
         .find(|(m, id)| m.peer_finder && state(id) == SourceState::Enabled)
-        .map(|(_, id)| *id)
-    {
-        let queued: std::collections::HashSet<_> = queue.iter().map(|q| q.info_hash).collect();
-        for hash in store.partial_hashes(PARTIAL_REFETCH)? {
-            if !queued.contains(&hash) {
-                queue.push(QueuedKey {
-                    info_hash: hash,
-                    source: finder,
-                    cohort: REFETCH_COHORT,
-                    strategy: strategy::REFETCH,
-                    priority: 0,
-                    attempts: 0,
-                    private_source: false,
-                });
-            }
-        }
-    }
+        .map(|(_, id)| *id);
     // The have-filter is filled off the start (X-healthz-cold-start), and
     // the torrents are counted there too (X-healthz-count-async), both in
     // a read snapshot pinned here: after the held sweep, before the writer
@@ -1955,7 +2010,15 @@ fn prepare(
             control::saved_settings(&store, m.manifest.id, true)?.egress,
         ));
     }
-    Ok((store, sources, queue, have, first_run + backfill, filter))
+    Ok((
+        store,
+        sources,
+        queue,
+        have,
+        first_run + backfill,
+        filter,
+        refetch_finder,
+    ))
 }
 
 /// How the have-filter is filled and the torrents counted after
