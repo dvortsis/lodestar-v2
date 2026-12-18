@@ -117,6 +117,78 @@ pub(crate) fn clear(conn: &Connection, reader: &str) -> Result<()> {
     Ok(())
 }
 
+/// The highest `reindex_log` seq the prune may have taken: one below the
+/// oldest entry left, or the head when none is left (0 for a log that
+/// never had one). The prune only ever deletes a prefix of the log
+/// (`seq <= floor`), so every entry above this is still there.
+/// X-index-watermark-guard: an index whose committed watermark is below
+/// this has missed entries it can no longer replay.
+pub(crate) fn pruned_through(conn: &Connection) -> Result<i64> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT coalesce((SELECT min(seq) FROM reindex_log) - 1,
+                     (SELECT seq FROM sqlite_sequence WHERE name = 'reindex_log'),
+                     0)",
+        )?
+        .query_row([], |r| r.get(0))?)
+}
+
+/// The log's state and what holds its floor (X-index-watermark-guard's
+/// gauges). Each pin is the seq its holder keeps the floor at or below;
+/// `None` while it holds nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LogStatus {
+    /// The newest entry ever issued ([`crate::Store::reindex_head`]).
+    pub head: i64,
+    /// See [`pruned_through`]; `head - pruned_through` entries are left.
+    pub pruned_through: i64,
+    /// What the prune may take up to; `None` while `live` has no record.
+    pub floor: Option<i64>,
+    pub live: Option<i64>,
+    pub rebuild: Option<i64>,
+    /// One below the oldest entry the percolator's queue still names.
+    pub percolator: Option<i64>,
+}
+
+impl ReindexReaders {
+    /// The log's [`LogStatus`]: primary-key and `settings` lookups only,
+    /// no count, so it costs the same at any size.
+    pub fn status(&self) -> Result<LogStatus> {
+        let head = self.conn.query_row(
+            "SELECT max(coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'reindex_log'), 0),
+                        coalesce((SELECT max(seq) FROM reindex_log), 0))",
+            [],
+            |r| r.get(0),
+        )?;
+        let percolator: Option<i64> = self.conn.query_row(
+            "SELECT min(CAST(substr(key, ?2) AS INTEGER)) - 1 FROM settings
+                 WHERE substr(key, 1, ?3) = ?1",
+            params![
+                crate::saved::PROMOTED,
+                crate::saved::PROMOTED.len() as i64 + 1,
+                crate::saved::PROMOTED.len() as i64
+            ],
+            |r| r.get(0),
+        )?;
+        Ok(LogStatus {
+            head,
+            pruned_through: pruned_through(&self.conn)?,
+            floor: floor(&self.conn)?,
+            live: self.get(LIVE)?,
+            rebuild: self.get(REBUILD)?,
+            percolator,
+        })
+    }
+}
+
+impl crate::Store {
+    /// See [`pruned_through`]: the highest `reindex_log` seq that may be
+    /// gone. Read-only; two primary-key lookups.
+    pub fn reindex_pruned_through(&self) -> Result<i64> {
+        pruned_through(&self.conn)
+    }
+}
+
 /// The floor as one SQL expression, so a prune reads it in the same
 /// statement that deletes below it: no reader's record, and no
 /// percolator queue key, can change in between. `NULL` while the live
@@ -188,6 +260,61 @@ mod tests {
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap()
+    }
+
+    #[test]
+    fn pruned_through_is_one_below_the_oldest_entry_left_or_the_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("s.db"), StoreConfig::default()).unwrap();
+        assert_eq!(store.reindex_pruned_through().unwrap(), 0, "never logged");
+        let (dir, store) = store_with_log(5);
+        assert_eq!(store.reindex_pruned_through().unwrap(), 0, "nothing pruned");
+        let r = ReindexReaders::open(dir.path().join("s.db")).unwrap();
+        r.set(LIVE, 3).unwrap();
+        assert_eq!(r.prune(100).unwrap(), 3);
+        assert_eq!(store.reindex_pruned_through().unwrap(), 3);
+        r.set(LIVE, 5).unwrap();
+        assert_eq!(r.prune(100).unwrap(), 2);
+        assert_eq!(
+            store.reindex_pruned_through().unwrap(),
+            5,
+            "all gone: the head"
+        );
+    }
+
+    #[test]
+    fn the_status_names_what_holds_the_floor() {
+        let (dir, store) = store_with_log(6);
+        let r = ReindexReaders::open(dir.path().join("s.db")).unwrap();
+        let empty = r.status().unwrap();
+        assert_eq!(
+            empty,
+            LogStatus {
+                head: 6,
+                ..LogStatus::default()
+            }
+        );
+        r.set(LIVE, 5).unwrap();
+        r.set(REBUILD, 4).unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO settings (key, value) VALUES (?1, '1')",
+                [format!("{}{:020}", crate::saved::PROMOTED, 3)],
+            )
+            .unwrap();
+        assert_eq!(r.prune(100).unwrap(), 2);
+        assert_eq!(
+            r.status().unwrap(),
+            LogStatus {
+                head: 6,
+                pruned_through: 2,
+                floor: Some(2),
+                live: Some(5),
+                rebuild: Some(4),
+                percolator: Some(2),
+            }
+        );
     }
 
     #[test]

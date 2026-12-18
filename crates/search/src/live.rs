@@ -93,6 +93,10 @@ pub struct IndexStats {
     pub last_error: std::sync::Mutex<Option<String>>,
     /// Unix seconds of the last commit.
     pub last_commit: AtomicU64,
+    /// X-index-watermark-guard: `reindex_log` and what holds its floor, as
+    /// the live indexer last read them (after each prune batch); `None`
+    /// until it has.
+    pub reindex_log: std::sync::Mutex<Option<reindex_prune::LogStatus>>,
 }
 
 /// What a live indexer reports after each commit that made new torrents
@@ -426,6 +430,7 @@ fn follow(
                 idle(indexer, config);
                 if prune_due {
                     prune_due = prune(readers);
+                    publish(readers, st);
                 }
             }
             std::thread::sleep(config.poll);
@@ -476,6 +481,14 @@ fn prune(readers: Option<&ReindexReaders>) -> bool {
             );
             false
         }
+    }
+}
+
+/// Publishes the log's status for the gauges. A read that fails keeps
+/// the last one: the gauges are best effort.
+fn publish(readers: Option<&ReindexReaders>, st: &IndexStats) {
+    if let Some(status) = readers.and_then(|r| r.status().ok()) {
+        *st.reindex_log.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
     }
 }
 

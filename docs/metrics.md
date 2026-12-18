@@ -1115,3 +1115,14 @@ The start no longer counts the store. The fill thread counts it in a read snapsh
 |---|---|---|
 | `torrents` | gauge | Torrents stored: the count at start plus what the writer has stored since, as `stats.stored_torrents`. **Absent** until the start-up count lands (seconds after a start on a large store), never 0 or a partial count, so a dashboard shows a gap, not a drop. Absent for the rest of the run if the store couldn't be counted in the start's snapshot (`pipeline.have_fill_failed` with `stage` `count` says why; that count isn't tried again, while a failed `scan` is, and crawling waits for it). |
 | `have_capacity`, `have_bytes`, `have_entries` | gauge | While the start-up count runs they read the have-filter's one-word placeholder (capacity 1, 8 bytes, and the hashes the writer has inserted since the start). Once the filter is sized from the count, before the fill's scan, `have_capacity` and `have_bytes` jump to the real filter's; `have_entries` then climbs as the scan fills it. |
+
+## Reindex log (X-index-watermark-guard, 2026-12-18)
+
+`reindex_log` is pruned behind the indexes that read it ([X-reindex-log-prune](decisions/2026-12-18-X-reindex-log-prune.md)). These show its size and what holds its floor, so a floor that stops moving shows: `reindex_log_entries` climbs while `reindex_log_floor` stays flat, and `reindex_log_pin` names the holder. The live indexer reads them after each prune batch, with lookups whose cost doesn't grow with the log. All are **absent** with search off and until that first read. `docs/decisions/2026-12-18-X-index-watermark-guard.md`.
+
+| Series | Type | Meaning |
+|---|---|---|
+| `reindex_log_head` | gauge | The newest entry ever issued. It never goes back. |
+| `reindex_log_entries` | gauge | Entries not yet pruned: the head minus the highest seq pruned. |
+| `reindex_log_floor` | gauge | The highest seq the prune may take: the lowest pin. Absent while the live index has recorded nothing. |
+| `reindex_log_pin{by}` | gauge | The seq each holder keeps the floor at or below: `live` (the live index's committed watermark), `rebuild` (a blue/green build's) and `percolator` (one below the oldest entry its queue of kept promotions still names). A holder with nothing pinned has no series. |

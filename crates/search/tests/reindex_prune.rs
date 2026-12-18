@@ -124,6 +124,15 @@ fn the_live_index_prunes_what_it_applied_and_a_restart_loses_nothing() {
     until("the prune", || readers.entries().unwrap() == 0);
     let head = writer.reindex_head().unwrap();
     assert_eq!(readers.get(LIVE).unwrap(), Some(head));
+    // X-index-watermark-guard's gauges: published after the prune.
+    let stats = live.stats();
+    until("the published status", || {
+        stats
+            .reindex_log
+            .lock()
+            .unwrap()
+            .is_some_and(|s| s.pruned_through == head && s.floor == Some(head))
+    });
     live.stop().unwrap();
 
     // Logged while no indexer runs: kept, then applied after a restart.
@@ -409,4 +418,119 @@ fn a_build_refused_at_start_is_discarded_and_a_later_build_loses_nothing() {
     let got = count(&serving.index(), "source:nyaa");
     serving.shutdown().unwrap();
     assert_eq!(got, N);
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let target = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &target);
+        } else {
+            std::fs::copy(e.path(), &target).unwrap();
+        }
+    }
+}
+
+/// X-index-watermark-guard: an index folder restored from before the
+/// log was pruned past it is resynced at start, so every change it
+/// missed is searchable, and a restart doesn't find it behind again.
+#[test]
+fn an_index_restored_from_before_the_prune_catches_up() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("s.db");
+    let root = tmp.path().join("index");
+    let backup = tmp.path().join("backup");
+    let mut writer = store(&db);
+    let readers = ReindexReaders::open(&db).unwrap();
+    let config = || ServingConfig {
+        live: live_config(),
+        ..ServingConfig::default()
+    };
+    let serving = Serving::open_or_rebuild(&root, &db, config()).unwrap();
+    until("the index", || serving.index().num_docs() == N as u64);
+    serving.shutdown().unwrap();
+    copy_dir(&root, &backup);
+
+    // Changes applied and pruned after the copy.
+    let serving = Serving::open_or_rebuild(&root, &db, config()).unwrap();
+    touch(&mut writer, "nyaa", 0..N);
+    until("the replay", || count(&serving.index(), "source:nyaa") == N);
+    until("the prune", || readers.entries().unwrap() == 0);
+    serving.shutdown().unwrap();
+
+    // The copy restored without the store.
+    std::fs::remove_dir_all(&root).unwrap();
+    copy_dir(&backup, &root);
+    let through = writer.reindex_pruned_through().unwrap();
+    assert!(through > 0);
+    let serving = Serving::open_or_rebuild(&root, &db, config()).unwrap();
+    assert!(
+        serving.index().reindex_watermark().unwrap() >= through,
+        "resynced before it serves"
+    );
+    until("the missed changes", || {
+        count(&serving.index(), "source:nyaa") == N
+    });
+    assert_eq!(
+        serving.index().num_docs(),
+        N as u64,
+        "replaced, not duplicated"
+    );
+    serving.shutdown().unwrap();
+}
+
+/// X-index-watermark-guard: a build folder with no record (an older
+/// release's, or one whose discard failed) that the prune passed is
+/// discarded at start, and the build from the rows loses nothing.
+#[test]
+fn a_build_folder_the_prune_passed_is_discarded_and_built_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("s.db");
+    let root = tmp.path().join("index");
+    let mut writer = store(&db);
+    let readers = ReindexReaders::open(&db).unwrap();
+    let old = IndexVersion {
+        schema: 1,
+        tokenizer: 1,
+    };
+    let new = IndexVersion {
+        schema: 2,
+        tokenizer: 1,
+    };
+    {
+        let index = SearchIndex::open(&root.join(old.dir_name())).unwrap();
+        let mut w = index.writer(15 << 20).unwrap();
+        while w.catch_up(&mut writer, 1000).unwrap() > 0 {}
+        w.commit().unwrap();
+        w.finish().unwrap();
+    }
+    let building = root.join(format!("{}.building", new.dir_name()));
+    let hold = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let config = |hold: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>| ServingConfig {
+        live: live_config(),
+        rebuild_commit_docs: 5,
+        version: new,
+        hold_before_finish: hold,
+        ..ServingConfig::default()
+    };
+    // A build that indexed everything and stopped: its folder is kept.
+    let serving = Serving::open_or_rebuild(&root, &db, config(Some(hold.clone()))).unwrap();
+    until("the build", || {
+        serving.progress().is_some_and(|p| p.done == N as u64)
+    });
+    serving.shutdown().unwrap();
+    assert!(building.is_dir());
+    // Its record lost, then changes logged and pruned past it.
+    readers.clear(REBUILD).unwrap();
+    touch(&mut writer, "nyaa", 0..N);
+    readers.set(LIVE, writer.reindex_head().unwrap()).unwrap();
+    while readers.prune(1000).unwrap() > 0 {}
+
+    let serving = Serving::open_or_rebuild(&root, &db, config(None)).unwrap();
+    until("the swap", || !serving.rebuilding());
+    let got = count(&serving.index(), "source:nyaa");
+    serving.shutdown().unwrap();
+    assert_eq!(got, N, "built afresh from the rows");
 }

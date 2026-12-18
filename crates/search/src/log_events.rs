@@ -101,6 +101,18 @@ lodestar_log::catalogue! {
         message: "Search index was ahead of the database; repaired",
         fields: { index_id: Size, store_id: Size, index_seq: Size, store_seq: Size },
     }
+    /// X-index-watermark-guard: at start, an index's `reindex_log`
+    /// watermark was below what the log's prune may have taken, so it had
+    /// missed changes. `action`: `resync` (the served index re-reads every
+    /// torrent from the store, serving meanwhile) or `discard_build` (a
+    /// build's folder goes and the build starts afresh).
+    INDEX_BEHIND_LOG {
+        id: "search.index_behind_log",
+        component: Search,
+        level: Warn,
+        message: "Search index had missed changes; re-reading them from the database",
+        fields: { index_seq: Size, pruned_through: Size, action: Label },
+    }
     /// The rebuilt index was swapped in.
     SWAPPED {
         id: "search.swapped",

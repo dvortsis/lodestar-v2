@@ -3215,6 +3215,22 @@ impl Indexer {
         self.commit()
     }
 
+    /// X-index-watermark-guard: [`Indexer::resync`] for an index whose
+    /// `reindex_log` watermark is below `through`, the highest seq the
+    /// log's prune may have taken. The walk re-reads every torrent from
+    /// the store, which carries every change those entries named, so the
+    /// watermark rises to `through` in the same commit: the entries still
+    /// in the log replay on top, and a restart mid-walk resumes it rather
+    /// than finding the index behind again.
+    pub(crate) fn resync_through(&mut self, through: i64) -> Result<()> {
+        for side in [&mut self.torrents, &mut self.files] {
+            side.population.resync(side.last_id);
+            side.reindex_seq = side.reindex_seq.max(through);
+        }
+        self.pending = self.pending.max(1);
+        self.commit()
+    }
+
     /// Commits what's pending with the watermarks and makes it
     /// searchable. The file index commits first, so a `file:(…)` clause
     /// rarely names a torrent the torrent index doesn't have yet; if it
@@ -4400,6 +4416,29 @@ mod population_tests {
                 .encode()
                 .contains(crate::population::RESYNC)
         );
+    }
+
+    /// X-index-watermark-guard: the walk starts and the `reindex_log`
+    /// watermark rises to the pruned point in the same commit, on both
+    /// indexes, and never goes down.
+    #[test]
+    fn resync_through_starts_the_walk_and_raises_the_watermark_in_one_commit() {
+        let mut store = store(20);
+        let index = SearchIndex::in_memory().unwrap();
+        let mut w = index.writer(HEAP).unwrap();
+        while w.catch_up(&mut store, 100).unwrap() > 0 {}
+        w.commit().unwrap();
+        let start = index.reindex_watermark().unwrap();
+        w.resync_through(start + 7).unwrap();
+        assert_eq!(index.reindex_watermark().unwrap(), start + 7, "committed");
+        assert_eq!(w.torrents.population.pending(), Some((0, 20)));
+        assert_eq!(w.files.population.pending(), Some((0, 20)));
+        w.resync_through(start).unwrap();
+        assert_eq!(index.reindex_watermark().unwrap(), start + 7, "never lower");
+        while w.catch_up(&mut store, 100).unwrap() > 0 {}
+        w.commit().unwrap();
+        assert_eq!(w.torrents.population.pending(), None);
+        assert_eq!(index.num_docs(), 20);
     }
 
     /// The walk clears a document whose torrent has no `torrents` row at
