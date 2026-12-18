@@ -18,6 +18,10 @@
 //! from a second connection while the rebuild runs: what the server's
 //! enrichment does, which the build replays.
 //!
+//! `STOP_AT=N` stops the rebuild once N torrents are built and exits
+//! cleanly (dhat writes its profile then): dhat runs about a tenth as
+//! fast.
+//!
 //! `DATA_DIR` is a copy: the rebuild writes its new index there. It prints
 //! one CSV row a second: seconds, phase, done, total, replayed, the
 //! measure (`Anonymous` from smaps_rollup, or dhat's current bytes) and,
@@ -112,6 +116,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..ServingConfig::default()
         },
     )?;
+    let stop_at: u64 = std::env::var("STOP_AT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(u64::MAX);
     println!("t_s,phase,done,total,replayed,measure,peak");
     let mut most = 0u64;
     loop {
@@ -136,7 +144,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 peak
             ),
         }
-        if !serving.rebuilding() {
+        if !serving.rebuilding() || p.as_ref().is_some_and(|p| p.done >= stop_at) {
             break;
         }
         std::thread::sleep(Duration::from_secs(1));
