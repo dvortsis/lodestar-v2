@@ -441,8 +441,6 @@ fn state_round_trips_and_rejects_damage() {
     assert_eq!(State::decode(&huge.encode()).unwrap().added, MAX_KEPT);
 }
 
-/// Samples cover the last WINDOW and the version in force when it began;
-/// versions closer together than KEEP_EVERY leave one.
 /// Accepting a held version keeps the samples it holds enough of: a
 /// later version is judged against them.
 #[test]
@@ -458,7 +456,13 @@ fn accepted_version_keeps_the_samples() {
         DAY,
     );
     assert!(matches!(b.hold, Some(Hold::Grew { .. })), "{b:?}");
-    let kept = accepted_seeded(Some(a.state), content(&v1), 2 * DAY, SEED);
+    let kept = accepted_seeded(
+        Some(a.state),
+        Some(content(&v0)),
+        content(&v1),
+        2 * DAY,
+        SEED,
+    );
     assert_eq!(kept.since, 2 * DAY);
     assert_eq!(
         kept.kept.len(),
@@ -470,8 +474,92 @@ fn accepted_version_keeps_the_samples() {
     assert_eq!(c.hold, Some(Hold::Drift { pct: 100 }), "{c:?}");
     // A sample the accepted version lacks most of isn't kept.
     let v3 = hashes(5000..5100);
-    let fresh = accepted_seeded(Some(c.state), content(&v3), 4 * DAY, SEED);
+    let fresh = accepted_seeded(
+        Some(c.state),
+        Some(content(&v2)),
+        content(&v3),
+        4 * DAY,
+        SEED,
+    );
     assert_eq!(fresh.kept.len(), 1);
+}
+
+/// Accepting samples the version in force first, when it has none and
+/// one is due.
+#[test]
+fn accept_samples_the_version_in_force() {
+    const HOUR: i64 = 3600;
+    let v0 = hashes(0..200);
+    let a = judge(None, content(&v0), None, false, 0);
+    let v1: Vec<[u8; 20]> = [hashes(0..100), hashes(1000..1200)].concat();
+    let b = judge(Some(content(&v0)), content(&v1), Some(a.state), false, HOUR);
+    assert_eq!(b.hold, None, "{b:?}");
+    assert!(!b.state.applied_sampled);
+    // A version that only grows, held at ten days and accepted.
+    let v2: Vec<[u8; 20]> = [hashes(0..100), hashes(1000..1200), hashes(5000..9000)].concat();
+    let held = judge(
+        Some(content(&v1)),
+        content(&v2),
+        Some(b.state.clone()),
+        false,
+        10 * DAY,
+    );
+    assert!(matches!(held.hold, Some(Hold::Grew { .. })), "{held:?}");
+    let acc = accepted_seeded(
+        Some(b.state),
+        Some(content(&v1)),
+        content(&v2),
+        10 * DAY,
+        SEED,
+    );
+    let v3: Vec<[u8; 20]> = [hashes(0..100), hashes(5000..9000)].concat();
+    let c = judge(
+        Some(content(&v2)),
+        content(&v3),
+        Some(acc),
+        false,
+        10 * DAY + HOUR,
+    );
+    assert!(matches!(c.hold, Some(Hold::Drift { .. })), "{c:?}");
+}
+
+/// An accept samples the accepted version only when one is due, so a run
+/// of accepts keeps the oldest samples inside the window.
+#[test]
+fn accepts_keep_the_window_samples() {
+    let mut applied = hashes(0..20);
+    let mut state = judge(None, content(&applied), None, false, 0).state;
+    let mut now = 0;
+    for i in 0..60u32 {
+        now += KEEP_EVERY;
+        let next = hashes(0..21 + i);
+        let v = judge(
+            Some(content(&applied)),
+            content(&next),
+            Some(state),
+            false,
+            now,
+        );
+        assert_eq!(v.hold, None, "{v:?}");
+        state = v.state;
+        applied = next;
+    }
+    assert_eq!(state.kept.len(), 61);
+    let oldest = state.kept[0].at;
+    for i in 0..5u32 {
+        now += 60;
+        let next = hashes(0..100 + i);
+        state = accepted_seeded(
+            Some(state),
+            Some(content(&applied)),
+            content(&next),
+            now,
+            SEED,
+        );
+        applied = next;
+    }
+    assert_eq!(state.kept[0].at, oldest);
+    assert!(!state.applied_sampled);
 }
 
 /// A version applied soon after a sample gets one of its own once it has
@@ -517,7 +605,7 @@ fn a_long_lived_version_is_sampled() {
 }
 
 /// Times out of range read as a new window; a sample dated past the
-/// present counts as taken now.
+/// present counts as taken at the present.
 #[test]
 fn odd_times_are_bounded() {
     let v0 = hashes(0..100);
@@ -536,6 +624,8 @@ fn odd_times_are_bounded() {
     assert!(v.state.kept.iter().all(|k| k.at <= DAY));
 }
 
+/// Samples cover the last WINDOW and the version in force when it began;
+/// versions closer together than KEEP_EVERY leave one.
 #[test]
 fn samples_cover_the_window() {
     let mut state = judge(None, content(&hashes(0..10)), None, false, 0).state;
@@ -609,23 +699,25 @@ proptest! {
         }
     }
 
-    /// Whatever versions arrive, at whatever times, no version applies
-    /// that keeps less than half of a version in force for at least
-    /// KEEP_EVERY at any time over the 30 days that lead up to it. A
-    /// version of up to SAMPLE entries is sampled whole, so that holds
-    /// exactly; a larger one is sampled, so the bound asserted there is
-    /// three tenths.
+    /// Whatever versions arrive, at whatever times, and whichever held
+    /// ones you accept, no version a refresh applies keeps less than half
+    /// of a version in force for at least KEEP_EVERY at any time over the
+    /// 30 days that lead up to it, unless an accept since then kept less
+    /// than half of that version. A version of up to SAMPLE entries is
+    /// sampled whole, so that holds exactly; a larger one is sampled, so
+    /// the bounds there are three tenths, and six tenths for the accepts.
     #[test]
     fn window_keeps_half_of_baseline(
         steps in proptest::collection::vec(
             (
-                1i64..480,
-                prop_oneof![
-                    3 => proptest::collection::btree_set(0u32..200, 1..200),
-                    1 => proptest::collection::btree_set(0u32..2000, 300..900),
-                ],
+                prop_oneof![3 => 1i64..12, 2 => 12i64..480],
+                30u64..100,
+                0u32..120,
+                any::<bool>(),
+                any::<u64>(),
+                prop_oneof![4 => Just(0u32), 1 => 300u32..700],
             ),
-            1..40,
+            1..60,
         ),
         seed in any::<u64>(),
     ) {
@@ -633,31 +725,64 @@ proptest! {
         let first = hashes(0..40);
         let mut applied = first.clone();
         let mut state = Some(judge(None, content(&first), None, false, 0).state);
-        // Each applied version and when it applied.
-        let mut history: Vec<(i64, Vec<[u8; 20]>)> = vec![(0, first)];
+        let mut fresh = 1_000_000u32;
+        // Each applied version, when it applied, and whether an accept
+        // applied it.
+        let mut history: Vec<(i64, Vec<[u8; 20]>, bool)> = vec![(0, first, false)];
         let mut now = 0;
-        for (n, (hours, set)) in steps.into_iter().enumerate() {
+        for (n, (hours, keep_pct, add, accept, pick, big)) in steps.into_iter().enumerate() {
             now += hours * HOUR;
-            let next: Vec<[u8; 20]> = set.into_iter().map(|i| hashes(i..i + 1)[0]).collect();
+            let mut next: Vec<[u8; 20]> = applied
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| (pick.wrapping_mul(*i as u64 + 1).rotate_left(17) % 100) < keep_pct)
+                .map(|(_, h)| *h)
+                .collect();
+            let grow = add + big;
+            next.extend(hashes(fresh..fresh + grow));
+            fresh += grow;
+            next.sort_unstable();
+            if next.is_empty() {
+                continue;
+            }
             let seed = seed.wrapping_add(n as u64);
             let v = judge_seeded(Some(content(&applied)), content(&next), state.clone(), false, now, seed);
             if v.hold.is_none() {
-                applied = next;
                 state = Some(v.state);
-                history.push((now, applied.clone()));
+            } else if accept {
+                state = Some(accepted_seeded(state, Some(content(&applied)), content(&next), now, seed));
+            } else {
+                continue;
             }
+            history.push((now, next.clone(), v.hold.is_some()));
+            applied = next;
         }
-        for (j, (t, version)) in history.iter().enumerate() {
-            for (i, (from, earlier)) in history[..j].iter().enumerate() {
-                // In force until the next one applied.
+        let kept_of = |v: &[[u8; 20]], u: &[[u8; 20]]| u.iter().filter(|h| v.binary_search(h).is_ok()).count();
+        for (j, (t, version, by_accept)) in history.iter().enumerate() {
+            if *by_accept {
+                continue;
+            }
+            for (i, (from, earlier, _)) in history[..j].iter().enumerate() {
                 let until = history[i + 1].0;
-                if until - from >= KEEP_EVERY && until > t - WINDOW {
-                    let kept = earlier.iter().filter(|h| version.binary_search(h).is_ok()).count();
-                    if earlier.len() <= SAMPLE {
-                        prop_assert!(kept * 2 >= earlier.len(), "at {t}: kept {kept} of {}", earlier.len());
-                    } else {
-                        prop_assert!(kept * 10 >= earlier.len() * 3, "at {t}: kept {kept} of {}", earlier.len());
+                if until - from < KEEP_EVERY || until <= t - WINDOW {
+                    continue;
+                }
+                let small = earlier.len() <= SAMPLE;
+                // An accept since then that kept less than half of it.
+                let released = history[i + 1..j].iter().any(|(_, a, acc)| {
+                    *acc && {
+                        let k = kept_of(a, earlier);
+                        if small { k * 2 < earlier.len() } else { k * 10 < earlier.len() * 6 }
                     }
+                });
+                if released {
+                    continue;
+                }
+                let kept = kept_of(version, earlier);
+                if small {
+                    prop_assert!(kept * 2 >= earlier.len(), "at {t}: kept {kept} of {}", earlier.len());
+                } else {
+                    prop_assert!(kept * 10 >= earlier.len() * 3, "at {t}: kept {kept} of {}", earlier.len());
                 }
             }
         }

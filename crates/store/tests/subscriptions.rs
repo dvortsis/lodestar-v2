@@ -60,8 +60,8 @@ fn lifecycle() {
     assert_eq!((sub.status.as_str(), sub.entries), ("held", 10));
     assert_eq!(s.subscription_data(id, false).unwrap().unwrap(), b"v1");
     assert_eq!(s.subscription_data(id, true).unwrap().unwrap(), b"v2");
-    assert!(s.resolve_held(id, true, 300).unwrap());
-    assert!(!s.resolve_held(id, true, 300).unwrap());
+    assert!(s.resolve_held_gated(id, true, 300, None).unwrap());
+    assert!(!s.resolve_held_gated(id, true, 300, None).unwrap());
     let sub = s.subscription(id).unwrap().unwrap();
     assert_eq!((sub.status.as_str(), sub.entries), ("ok", 1));
     assert_eq!(s.subscription_data(id, false).unwrap().unwrap(), b"v2");
@@ -118,10 +118,10 @@ fn gate_window_is_kept_with_an_applied_version_and_cleared_on_accept() {
     );
     // Declining the held version keeps it; accepting one clears it.
     s.record_refresh(id, 300, &held).unwrap();
-    assert!(s.resolve_held(id, false, 310).unwrap());
+    assert!(s.resolve_held_gated(id, false, 310, None).unwrap());
     assert!(s.subscription(id).unwrap().unwrap().gate.is_some());
     s.record_refresh(id, 320, &held).unwrap();
-    assert!(s.resolve_held(id, true, 330).unwrap());
+    assert!(s.resolve_held_gated(id, true, 330, None).unwrap());
     assert_eq!(s.subscription(id).unwrap().unwrap().gate, None);
     // Or keeps the window it's given.
     s.record_refresh(id, 340, &held).unwrap();

@@ -684,16 +684,36 @@ pub fn sorted_hashes(data: &[u8]) -> std::borrow::Cow<'_, [[u8; 20]]> {
 }
 
 /// The gate window to keep with a list (`ip`: an IP list) whose stored
-/// window is `gate` once you accept its held version `held` (as stored) at
-/// `now` ([`gate::accepted`]).
-pub fn accepted_gate(ip: bool, gate: Option<&[u8]>, held: &[u8], now: i64) -> Vec<u8> {
+/// window is `gate` and applied version `applied` (as stored) once you
+/// accept its held version `held` at `now` ([`gate::accepted`]).
+pub fn accepted_gate(
+    ip: bool,
+    gate: Option<&[u8]>,
+    applied: Option<&[u8]>,
+    held: &[u8],
+    now: i64,
+) -> Vec<u8> {
     let state = gate.and_then(gate::State::decode);
     if ip {
+        let old = applied.and_then(IpSet::decode);
         let set = IpSet::decode(held).unwrap_or_default();
-        gate::accepted(state, gate::Version::Ip(&set), now).encode()
+        gate::accepted(
+            state,
+            old.as_ref().map(gate::Version::Ip),
+            gate::Version::Ip(&set),
+            now,
+        )
+        .encode()
     } else {
+        let old = applied.map(sorted_hashes);
         let hashes = sorted_hashes(held);
-        gate::accepted(state, gate::Version::Content(&hashes), now).encode()
+        gate::accepted(
+            state,
+            old.as_deref().map(gate::Version::Content),
+            gate::Version::Content(&hashes),
+            now,
+        )
+        .encode()
     }
 }
 

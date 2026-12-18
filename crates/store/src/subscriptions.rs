@@ -305,15 +305,15 @@ impl Store {
         Ok(kept)
     }
 
-    /// Applies (`accept`) or discards a held-back version. Returns whether
-    /// there was one. Accepting clears the list's gate window, so the next
-    /// refresh opens one at the accepted version.
+    /// [`Store::resolve_held_gated`] with no gate window (unit tests).
+    #[cfg(test)]
     pub fn resolve_held(&mut self, id: i64, accept: bool, now: i64) -> Result<bool> {
         self.resolve_held_gated(id, accept, now, None)
     }
 
-    /// [`Store::resolve_held`], keeping `gate` as the list's gate window
-    /// when a version is accepted (`None` clears it).
+    /// Applies (`accept`) or discards a held-back version. Returns whether
+    /// there was one. Accepting keeps `gate` as the list's gate window
+    /// (`None` clears it).
     pub fn resolve_held_gated(
         &mut self,
         id: i64,

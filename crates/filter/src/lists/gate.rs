@@ -7,8 +7,7 @@
 //! - **IP lists:** the globally reachable addresses it stops and starts
 //!   covering, per family (IPv4 without the special-purpose ranges, IPv6
 //!   within `2000::/3`), the applied ranges it leaves not wholly covered,
-//!   and
-//!   its share of public IPv4 and of global IPv6.
+//!   and its share of public IPv4 and of global IPv6.
 //!
 //! Against the applied version, a version waits when it drops more than
 //! [`MAX_DROP`] of what that version blocks (or of its ranges) or grows
@@ -17,18 +16,24 @@
 //! **Over 30 days.** Each applied version leaves a sample of up to
 //! [`SAMPLE`] of its entries (for an IP list, addresses: half drawn by
 //! address, half by range, per family), chosen at random and kept for
-//! [`WINDOW`]; a version applied within [`KEEP_EVERY`] of the newest
-//! sample leaves none of its own. A version waits when it lacks more than [`MAX_DROP`]
-//! of any kept sample: of a version applied over the last [`WINDOW`], or
-//! of the one in force when that began.
+//! [`WINDOW`]. A version applied within [`KEEP_EVERY`] of the newest
+//! sample leaves none when it applies; once it has been in force that
+//! long, the next refresh or accept samples it. A version waits when it
+//! lacks more than [`MAX_DROP`] of any kept sample: of a version applied
+//! over the last [`WINDOW`], or of the one in force when that began.
+//!
+//! **Accepting** a held version opens a new window at it, at the accept.
+//! It keeps each sample the accepted version lacks at most [`MAX_DROP`]
+//! of, after sampling the version in force when one is due, and samples
+//! the accepted version when one is due.
 //!
 //! An IP list's version also waits when it covers more than
 //! [`MAX_COVERAGE_RISE`] more of public IPv4 or global IPv6 than the least
 //! of those kept versions did.
 //!
 //! **Windows** of [`WINDOW`] follow one another from the first version;
-//! one opens afresh at the next refresh after you accept a held version,
-//! or after a whole window without a refresh. A list that's part of the
+//! one opens afresh when you accept a held version, or after a whole
+//! window without a refresh. A list that's part of the
 //! locked floor waits when a version, or the versions of a window and the
 //! one before it together, add more than [`MAX_FLOOR_GROWTH`] of what it
 //! held, and when it adds anything after an applied version that held
@@ -806,28 +811,52 @@ fn window(state: Option<State>, applied: &Prepared<'_>, now: i64, rng: &mut Rng)
     s
 }
 
-/// The window to keep once you accept `version` as the applied one at
-/// `now`: a new window at it, with the kept samples it lacks at most
-/// [`MAX_DROP`] of, and one of its own.
-pub fn accepted(state: Option<State>, version: Version<'_>, now: i64) -> State {
-    accepted_seeded(state, version, now, fresh_seed())
+/// The window to keep once you accept `version` in place of the applied
+/// version `applied` at `now`: a new window at it. The applied version is
+/// sampled first when it has no sample and one is due; then the kept
+/// samples `version` lacks more than [`MAX_DROP`] of go, and `version`
+/// is sampled when one is due (else once it has been in force
+/// [`KEEP_EVERY`]).
+pub fn accepted(
+    state: Option<State>,
+    applied: Option<Version<'_>>,
+    version: Version<'_>,
+    now: i64,
+) -> State {
+    accepted_seeded(state, applied, version, now, fresh_seed())
 }
 
-/// [`accepted`], drawing the sample from `seed`.
-pub fn accepted_seeded(state: Option<State>, version: Version<'_>, now: i64, seed: u64) -> State {
+/// [`accepted`], drawing any sample from `seed`.
+pub fn accepted_seeded(
+    state: Option<State>,
+    applied: Option<Version<'_>>,
+    version: Version<'_>,
+    now: i64,
+    seed: u64,
+) -> State {
     let mut rng = Rng(seed);
     let p = Prepared::of(version);
-    let mut out = State::open(&p, now, &mut rng);
-    if let Some(s) = state {
-        let mut kept: Vec<Kept> = s
+    let Some(mut s) = state else {
+        return State::open(&p, now, &mut rng);
+    };
+    s.prune(now);
+    if let Some(a) = applied
+        && !s.applied_sampled
+        && s.due(now)
+    {
+        s.kept.push(Kept::of(&Prepared::of(a), now, &mut rng));
+    }
+    let mut out = State {
+        since: now,
+        base: p.measure(),
+        kept: s
             .kept
             .into_iter()
             .filter(|k| k.sample.lacking(&p) <= MAX_DROP)
-            .collect();
-        kept.append(&mut out.kept);
-        out.kept = kept;
-        out.prune(now);
-    }
+            .collect(),
+        ..State::default()
+    };
+    out.keep(&p, now, &mut rng);
     out
 }
 

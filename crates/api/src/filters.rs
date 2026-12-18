@@ -2843,17 +2843,21 @@ impl FiltersApi {
                     Vec::new()
                 };
                 // An accepted version keeps the list's samples it holds
-                // enough of, with one of its own.
+                // enough of (the applied version's included).
                 let gate = match (
                     *accept,
                     store.subscription_data(*id, true).map_err(internal)?,
                 ) {
-                    (true, Some(data)) => Some(lodestar_filter::lists::accepted_gate(
-                        sub.kind == lodestar_filter::lists::KIND_IP,
-                        sub.gate.as_deref(),
-                        &data,
-                        now,
-                    )),
+                    (true, Some(data)) => {
+                        let applied = store.subscription_data(*id, false).map_err(internal)?;
+                        Some(lodestar_filter::lists::accepted_gate(
+                            sub.kind == lodestar_filter::lists::KIND_IP,
+                            sub.gate.as_deref(),
+                            applied.as_deref(),
+                            &data,
+                            now,
+                        ))
+                    }
                     _ => None,
                 };
                 if !store

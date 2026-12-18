@@ -12,11 +12,11 @@ Fix for S4-01, S4-02, S4-03 and S4-04 (important; lists, the child-safety floor,
   - an IP list by the globally reachable addresses it stops and starts covering, per family: IPv4 without the special-purpose ranges, IPv6 within `2000::/3`.
   - A version waits for a decision when it drops more than half of what the applied version blocks, or grows more than tenfold.
   - **Ranges (runner call (§2.26)):** an IP list's version also waits when it leaves more than half of the applied version's public ranges not wholly covered.
-  - **Over 30 days (runner call (§2.26)):** each applied version leaves a sample of up to 256 of its entries, chosen at random; for an IP list, addresses, a quarter per family drawn by address and a quarter by range. The samples are kept for 30 days, with the one in force when those 30 days began, stored with the subscription (`subscriptions.gate`, migration V22, opaque to the store). A version waits when it lacks more than half of any kept sample. A version applied within 12 hours of the newest sample leaves none of its own when it applies; once it has been in force 12 hours, the next refresh that judges a version samples it, dated then. At most 64 samples are kept (runner call (§2.26)). That's at most about 330 KB per content list.
-  - **Accepting a held version** opens a new window at it, and keeps each kept sample it lacks at most half of, with one of its own.
+  - **Over 30 days (runner call (§2.26)):** each applied version leaves a sample of up to 256 of its entries, chosen at random; for an IP list, addresses, a quarter per family drawn by address and a quarter by range. The samples are kept for 30 days, with the one in force when those 30 days began, stored with the subscription (`subscriptions.gate`, migration V22, opaque to the store). A version waits when it lacks more than half of any kept sample. A version applied within 12 hours of the newest sample leaves none of its own when it applies; once it has been in force 12 hours, the next refresh that judges a version, or the next accept, samples it, dated then. At most 64 samples are kept (runner call (§2.26)). That's at most about 330 KB per content list.
+  - **Accepting a held version** opens a new window at it, at the accept. When the version in force has no sample and one is due, it's sampled first. Each kept sample the accepted version lacks more than half of goes. The accepted version is sampled when one is due, and otherwise once it has been in force 12 hours.
   - A window that opened in the future, or one whose age doesn't fit in the clock's range, reads as a new window; a sample dated past the present counts as taken at the present.
   - **Coverage (runner call (§2.26)):** an IP list's version also waits when it covers more than 5 points more of public IPv4, or of global IPv6, than the least of the kept versions.
-  - **Windows:** 30-day windows follow one another from the first version; one opens afresh at the first refresh after you accept a held version, or after a whole window passes without a version applying. They bound a floor list's growth (below).
+  - **Windows:** 30-day windows follow one another from the first version; one opens afresh when you accept a held version, or after a whole window passes without a version applying. They bound a floor list's growth (below).
   - A family of addresses the applied version doesn't cover (IPv6 on an IPv4 list, say) is judged by its share of the address space alone. Every figure the state keeps is finite.
   - The reason shown with a held version names what was measured.
 - **The locked floor:**
@@ -67,6 +67,8 @@ Fix for S4-01, S4-02, S4-03 and S4-04 (important; lists, the child-safety floor,
   - `samples_keep_the_earlier_entries`
   - `samples_cover_the_window`
   - `accepted_version_keeps_the_samples`
+  - `accept_samples_the_version_in_force`
+  - `accepts_keep_the_window_samples`
   - `a_long_lived_version_is_sampled`
   - `odd_times_are_bounded`
   - `floor_growth_is_bounded`
@@ -74,9 +76,9 @@ Fix for S4-01, S4-02, S4-03 and S4-04 (important; lists, the child-safety floor,
   - `state_round_trips_and_rejects_damage`
   - `content_gate_follows_the_sets` (proptest, against an oracle that compares the sets)
   - `ip_gate_follows_the_addresses` (proptest, against an oracle that counts addresses)
-  - `window_keeps_half_of_baseline` (proptest: versions of up to 900 entries, an hour to 20 days apart; against an oracle, no applied version keeps less than half of a version that was in force for at least 12 hours at any time over the 30 days that lead up to it, or three tenths where that version held more than 256 entries)
+  - `window_keeps_half_of_baseline` (proptest: up to 60 versions, each keeping a random share of the applied one and adding entries, some over 256, an hour to 20 days apart, with held versions accepted at random; against an oracle, no version a refresh applies keeps less than half of a version that was in force for at least 12 hours at any time over the 30 days that lead up to it, unless an accept since then kept less than half of it, with bounds of three and six tenths where that version held more than 256 entries)
 - `crates/filter/src/lists.rs`: `public_part`
-- `crates/store/tests/subscriptions.rs`: `gate_window_is_kept_with_an_applied_version_and_cleared_on_accept` (with `resolve_held_gated`, which keeps the window it's given)
+- `crates/store/tests/subscriptions.rs`: `gate_window_is_kept_with_an_applied_version_and_cleared_on_accept` (with `resolve_held_gated`, the accept path, which keeps the window it's given)
 - `crates/lodestar/src/subscriptions.rs`:
   - `subscription_count_is_capped`
   - `floor_list_needs_https`
