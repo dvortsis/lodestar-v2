@@ -57,6 +57,23 @@ pub const MAX_STORED: usize = MAX_DECOMPRESSED + (MAX_DECOMPRESSED >> 7) + (64 <
 /// [`MAX_DECOMPRESSED`] bytes need.
 const MAX_WINDOW_LOG: u32 = usize::BITS - (MAX_DECOMPRESSED - 1).leading_zeros();
 
+/// The magic number that opens a zstd frame.
+const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
+
+/// Whether `data` is exactly one zstd frame, as this crate's encoders write
+/// it. Reads the frame and block headers only, so it allocates nothing.
+/// Every zstd read in the store checks this before it builds a decoder.
+pub(crate) fn is_single_zstd_frame(data: &[u8]) -> bool {
+    data.starts_with(&ZSTD_MAGIC)
+        && zstd::zstd_safe::find_frame_compressed_size(data) == Ok(data.len())
+}
+
+/// The error for a zstd blob that [`is_single_zstd_frame`] refuses: the
+/// one a corrupt blob gets.
+fn not_one_frame() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "blob isn't a single zstd frame")
+}
+
 /// Compression contexts plus every known dictionary. One per connection;
 /// contexts are reused across calls because building one (especially at
 /// high levels) costs more than compressing a small blob.
@@ -171,6 +188,7 @@ impl BlobCodec {
                 io::ErrorKind::InvalidData,
                 "blob over its cap",
             )),
+            Codec::Zstd if !is_single_zstd_frame(data) => Err(not_one_frame()),
             Codec::Zstd => {
                 if !self.decompressors.contains_key(&dict_id) {
                     let mut d = match dict_id {
@@ -213,6 +231,7 @@ impl BlobCodec {
         match codec {
             Codec::Raw if data.len() > max => Err(too_large()),
             Codec::Raw => Ok(data.to_vec()),
+            Codec::Zstd if !is_single_zstd_frame(data) => Err(not_one_frame()),
             Codec::Zstd => {
                 let dict: &[u8] = match dict_id {
                     Some(id) => self.dicts.get(&id).ok_or_else(|| {
@@ -223,7 +242,8 @@ impl BlobCodec {
                     })?,
                     None => &[],
                 };
-                let mut decoder = zstd::stream::read::Decoder::with_dictionary(data, dict)?;
+                let mut decoder =
+                    zstd::stream::read::Decoder::with_dictionary(data, dict)?.single_frame();
                 // The window a frame may ask for: what `max` bytes need, at
                 // least 1 MiB (a dictionary widens a small blob's window),
                 // never zstd's default 128 MiB.
@@ -244,6 +264,34 @@ impl BlobCodec {
 /// worthwhile; zstd fails outright on too little data.
 pub fn train(samples: &[Vec<u8>], max_size: usize) -> io::Result<Vec<u8>> {
     zstd::dict::from_samples(samples, max_size)
+}
+
+/// Inputs that [`is_single_zstd_frame`](super::is_single_zstd_frame)
+/// refuses, for the store's tests.
+#[cfg(test)]
+pub(crate) mod foreign_blobs {
+    /// Every input the check refuses, each built around `frame`, a frame
+    /// this store's encoder wrote, with a label.
+    pub(crate) fn refused(frame: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
+        let skippable = |inner: &[u8]| {
+            let mut v = vec![0x50, 0x2A, 0x4D, 0x18, 4, 0, 0, 0, 1, 2, 3, 4];
+            v.extend_from_slice(inner);
+            v
+        };
+        let mut changed = frame.to_vec();
+        changed[0] = 0x27;
+        vec![
+            ("changed magic", changed.clone()),
+            ("changed magic after a frame", [frame, &changed].concat()),
+            ("skippable frame first", skippable(frame)),
+            ("skippable frame alone", skippable(&[])),
+            ("two frames", [frame, frame].concat()),
+            ("trailing bytes", [frame, &[0][..]].concat()),
+            ("cut short", frame[..frame.len() - 1].to_vec()),
+            ("magic only", frame[..4].to_vec()),
+            ("empty", Vec::new()),
+        ]
+    }
 }
 
 #[cfg(test)]
@@ -431,5 +479,55 @@ mod tests {
                 .unwrap(),
             sample(1)
         );
+    }
+
+    #[test]
+    fn a_blob_the_store_did_not_write_is_refused() {
+        let mut c = BlobCodec::new(3);
+        let raw = sample(1).repeat(4);
+        let z = c.compress(&raw).unwrap();
+        assert_eq!(z.codec, Codec::Zstd);
+        assert!(is_single_zstd_frame(&z.data));
+        for (what, data) in foreign_blobs::refused(&z.data) {
+            assert!(!is_single_zstd_frame(&data), "{what}");
+            let err = c.decompress(Codec::Zstd, None, &data).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{what}");
+            let err = c
+                .decompress_capped(Codec::Zstd, None, &data, MAX_DECOMPRESSED)
+                .unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{what}");
+        }
+        // The frame itself still reads, at both sites.
+        assert_eq!(c.decompress(Codec::Zstd, None, &z.data).unwrap(), raw);
+        assert_eq!(
+            c.decompress_capped(Codec::Zstd, None, &z.data, raw.len())
+                .unwrap(),
+            raw
+        );
+    }
+
+    #[test]
+    fn a_blob_with_a_dictionary_still_reads() {
+        let samples: Vec<Vec<u8>> = (0..400).map(sample).collect();
+        let dict = train(&samples, 4096).unwrap();
+        let mut c = BlobCodec::new(3);
+        c.add_dict(1, dict);
+        c.set_active(Some(1));
+        let raw = sample(7);
+        let z = c.compress(&raw).unwrap();
+        assert_eq!(z.codec, Codec::Zstd);
+        assert!(is_single_zstd_frame(&z.data));
+        for (what, data) in foreign_blobs::refused(&z.data) {
+            assert!(
+                c.decompress(Codec::Zstd, z.dict_id, &data).is_err(),
+                "{what}"
+            );
+            assert!(
+                c.decompress_capped(Codec::Zstd, z.dict_id, &data, MAX_DECOMPRESSED)
+                    .is_err(),
+                "{what}"
+            );
+        }
+        assert_eq!(c.decompress(z.codec, z.dict_id, &z.data).unwrap(), raw);
     }
 }
