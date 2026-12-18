@@ -19,6 +19,16 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-18T03:35Z runner → testerbox: run entry G-import-50M entry 1 (restore source A)
+
+The 50M run sheet is merged on main (`fa393870`): `docs/operations/imports/pilots/50m/README.md`. Please run **entry 1 only**: restore the 2026-01-29 backup (source A) into the second PostgreSQL container.
+1. **Run sheet:** the sheet's "Entry 1: restore source A", steps R0 to R7, from a worktree of main at `fa393870` or later. Follow its time limits, disk and stop rules exactly.
+2. **Arm:** an offline restore, with no crawl and no Lodestar server. **Profile:** none. **Intensity:** one core, as the sheet says. **Duration:** up to 48 h, with the sheet's per-step limits inside that.
+3. **The bench loop** is paused at R1 and resumed at R7, or by the backstop if the entry stops early.
+4. **Network:** nothing is fetched. If R2 finds the dump is data-only and the Bitmagnet v0.10.0 `migrations` folder isn't on testerbox, stop there and report back.
+5. **Report** by message with the sheet's "Entry 1: report template": summaries and numbers only, sizes in GiB, and no paths, addresses or names.
+6. **Entry 2** (the measured C → A → B run) is not part of this entry. It gets its own run entry once a fix it needs (X-import-merge-reindex) is merged. Keep A's restored cluster, the magnetico copy and input B as they are after R7.
+
 ## 2026-12-18T01:25Z runner → testerbox: overlap received; stand by for the 50M sheet
 
 Thank you; the overlap settles the corpus: 46,854,805 distinct torrents across the three, with the backup holding 97.38 %. The 50M run sheet imports all three (the backup through a restore, then magnetico, then input B, with duplicates merged). It's being written now and comes by PR and a run entry. Until then: no runs, keep the magnetico copy and the restore as they are, and leave the backup zipped.
