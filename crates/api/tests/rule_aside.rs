@@ -7,7 +7,7 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-use lodestar_api::dto::filters::{Assessment, Change};
+use lodestar_api::dto::filters::{Assessment, Change, MatchInput};
 use lodestar_api::filters::FiltersApi;
 use lodestar_bencode::{OwnedValue, to_vec};
 use lodestar_filter::Handle;
@@ -220,4 +220,333 @@ fn a_rule_switched_off_or_into_shadow_puts_nothing_aside() {
         api.apply(&change, Assessment::default(), NOW).unwrap();
         assert!(served(&api, ids[0]), "{enabled:?} {shadow_days:?}");
     }
+}
+
+/// Stores a torrent named `name` after the index was built; its id.
+fn store_after(api: &FiltersApi, name: &str) -> i64 {
+    let raw = raw(name);
+    let info = Info::parse(&raw).unwrap();
+    api.store
+        .lock()
+        .unwrap()
+        .insert(&[NewTorrent {
+            info: &info,
+            raw_info: Some(&raw),
+            discovered_at: NOW - 100,
+            metadata_at: NOW - 100,
+            extra_flags: 0,
+            source: SourceId::new(0).unwrap(),
+        }])
+        .unwrap()[0]
+        .id()
+}
+
+/// Torrents stored after the index's watermark: the change reads each
+/// from the store and puts aside only those the rule matches.
+#[test]
+fn a_rule_change_puts_aside_what_it_matches_among_unindexed_torrents() {
+    let (api, ids, _dir) = setup(&["Lake Walk 2021"], true);
+    let garden = store_after(&api, "Garden Tour 2022");
+    let lake = store_after(&api, "Lake Swim 2023");
+    add_rule(&api, "garden", "hide", None);
+    assert!(!served(&api, garden), "the rule's own, past the watermark");
+    assert!(served(&api, lake), "past the watermark, not the rule's");
+    assert!(served(&api, ids[0]));
+    judge_waiting(&api);
+    assert!(served(&api, garden));
+}
+
+fn apply(api: &FiltersApi, change: Change) {
+    api.apply(&change, Assessment::default(), NOW).unwrap();
+}
+
+fn hidden(api: &FiltersApi, id: i64) -> bool {
+    let store = api.store.lock().unwrap();
+    store.torrent(id).unwrap().unwrap().flags & flags::HIDDEN != 0
+}
+
+fn hex(api: &FiltersApi, id: i64) -> String {
+    let store = api.store.lock().unwrap();
+    store
+        .torrent(id)
+        .unwrap()
+        .unwrap()
+        .info_hash
+        .0
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// A hide rule on `query`, judged: its torrents served with the mark.
+fn hide_rule(api: &FiltersApi, query: &str) -> i64 {
+    add_rule(api, query, "hide", None);
+    judge_waiting(api);
+    let store = api.store.lock().unwrap();
+    store.rule_set().unwrap().rules.last().unwrap().id
+}
+
+fn exception(api: &FiltersApi, rule: i64, what: MatchInput) -> i64 {
+    apply(
+        api,
+        Change::AddException {
+            rule: format!("U-{rule}"),
+            what,
+        },
+    );
+    judge_waiting(api);
+    let store = api.store.lock().unwrap();
+    store.rule_set().unwrap().exceptions.last().unwrap().id
+}
+
+/// Removing an exception to a rule that hides, by torrent or by query,
+/// puts aside what it exempted at the change, and only that.
+#[test]
+fn removing_an_exception_puts_aside_what_it_exempted() {
+    let (api, ids, _dir) = setup(
+        &["Garden Tour 2022", "Garden Party 2019", "Lake Walk 2021"],
+        true,
+    );
+    let rule = hide_rule(&api, "garden");
+    let by_hash = exception(
+        &api,
+        rule,
+        MatchInput {
+            hashes: Some(vec![hex(&api, ids[0])]),
+            ..MatchInput::default()
+        },
+    );
+    let by_query = exception(
+        &api,
+        rule,
+        MatchInput {
+            query: Some("party".into()),
+            ..MatchInput::default()
+        },
+    );
+    apply(&api, Change::RemoveException { id: by_hash });
+    assert!(!served(&api, ids[0]), "the exception's torrent");
+    assert!(served(&api, ids[1]) && served(&api, ids[2]));
+    apply(&api, Change::RemoveException { id: by_query });
+    assert!(!served(&api, ids[1]), "what the exception's query matches");
+    assert!(served(&api, ids[2]));
+    judge_waiting(&api);
+    assert!(served(&api, ids[0]) && hidden(&api, ids[0]));
+    assert!(served(&api, ids[1]) && hidden(&api, ids[1]));
+}
+
+/// Removing an *Always allow* entry puts aside what it matches at the
+/// change.
+#[test]
+fn removing_an_allow_entry_puts_aside_what_it_matches() {
+    let (api, ids, _dir) = setup(&["Garden Tour 2022", "Lake Walk 2021"], true);
+    apply(
+        &api,
+        Change::AddAllow {
+            query: "garden".into(),
+        },
+    );
+    let allow = api.store.lock().unwrap().rule_set().unwrap().allow[0].0;
+    apply(&api, Change::RemoveAllow { id: allow });
+    assert!(!served(&api, ids[0]));
+    assert!(served(&api, ids[1]));
+    judge_waiting(&api);
+    assert!(served(&api, ids[0]));
+}
+
+/// Undo puts aside what the set it goes back to acts on and the current
+/// one doesn't: a hide rule it brings back, and an exception it drops.
+#[test]
+fn undo_puts_aside_what_it_brings_back() {
+    let (api, ids, _dir) = setup(&["Garden Tour 2022", "Lake Walk 2021"], true);
+    let rule = hide_rule(&api, "garden");
+    apply(&api, Change::RemoveRule { id: rule });
+    judge_waiting(&api);
+    assert!(served(&api, ids[0]));
+    // Undo brings the rule back.
+    apply(&api, Change::Undo);
+    assert!(!served(&api, ids[0]), "the rule it brings back");
+    assert!(served(&api, ids[1]));
+    judge_waiting(&api);
+    assert!(served(&api, ids[0]));
+
+    // An exception added, then undone.
+    let rule = api.store.lock().unwrap().rule_set().unwrap().rules[0].id;
+    exception(
+        &api,
+        rule,
+        MatchInput {
+            hashes: Some(vec![hex(&api, ids[0])]),
+            ..MatchInput::default()
+        },
+    );
+    apply(&api, Change::Undo);
+    assert!(!served(&api, ids[0]), "the exception it drops");
+    assert!(served(&api, ids[1]));
+}
+
+/// Among torrents stored after the watermark, the pre-scan matches a rule
+/// by hash, and puts aside one whose file list won't read.
+#[test]
+fn the_pre_scan_matches_by_hash_and_puts_aside_what_wont_read() {
+    let (api, _, _dir) = setup(&["Lake Walk 2021"], true);
+    let by_hash = store_after(&api, "Harbour Tour 2022");
+    let unread = store_after(&api, "Hill Walk 2023");
+    let other = store_after(&api, "River Swim 2023");
+    api.store
+        .lock()
+        .unwrap()
+        .connection()
+        .execute("DELETE FROM torrent_files WHERE torrent_id = ?1", [unread])
+        .unwrap();
+    let rule = format!("hash:{}", hex(&api, by_hash));
+    add_rule(&api, &rule, "hide", None);
+    assert!(!served(&api, by_hash), "matched by hash");
+    assert!(!served(&api, unread), "won't read");
+    assert!(served(&api, other));
+}
+
+/// More than `MAX_ASIDE` torrents to put aside: none are, and the re-judge
+/// of every stored torrent judges them.
+#[test]
+fn a_change_past_the_bound_puts_nothing_aside() {
+    let (api, ids, _dir) = setup(&["Garden Tour 2022"], true);
+    api.store
+        .lock()
+        .unwrap()
+        .connection()
+        .execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+             INSERT INTO torrents (info_hash, name, size, piece_len, piece_count,
+                 file_count, info_size, flags, discovered_at, metadata_at, last_seen_at)
+             SELECT randomblob(20), 'x', 1, 1, 1, 1, 1, 0, 1, 1, 1 FROM n",
+            [lodestar_store::MAX_ASIDE as i64],
+        )
+        .unwrap();
+    add_rule(&api, "garden", "hide", None);
+    assert!(served(&api, ids[0]));
+}
+
+/// Removing an exception to a rule that's off puts nothing aside; once
+/// it's on, removing one puts aside what the exception covered.
+#[test]
+fn removing_an_exception_follows_its_rule_and_kind() {
+    let (api, ids, _dir) = setup(&["Garden Tour 2022", "Lake Walk 2021"], true);
+    let rule = hide_rule(&api, "garden");
+    let by_query = exception(
+        &api,
+        rule,
+        MatchInput {
+            query: Some("tour".into()),
+            ..MatchInput::default()
+        },
+    );
+    let by_hash = exception(
+        &api,
+        rule,
+        MatchInput {
+            hashes: Some(vec![hex(&api, ids[0])]),
+            ..MatchInput::default()
+        },
+    );
+    apply(
+        &api,
+        Change::UpdateRule {
+            id: rule,
+            query: None,
+            action: None,
+            enabled: Some(false),
+            unless: None,
+            shadow_days: None,
+        },
+    );
+    apply(&api, Change::RemoveException { id: by_hash });
+    assert!(served(&api, ids[0]), "the rule is off");
+    apply(
+        &api,
+        Change::UpdateRule {
+            id: rule,
+            query: None,
+            action: None,
+            enabled: Some(true),
+            unless: None,
+            shadow_days: None,
+        },
+    );
+    judge_waiting(&api);
+    assert!(served(&api, ids[0]));
+    apply(&api, Change::RemoveException { id: by_query });
+    assert!(!served(&api, ids[0]), "the rule is on");
+    assert!(served(&api, ids[1]));
+}
+
+/// Undo puts aside what an *Always allow* entry it drops matches, and the
+/// torrents of a rule it changes back into one that hides.
+#[test]
+fn undo_puts_aside_for_dropped_entries_and_changed_rules() {
+    let (api, ids, _dir) = setup(&["Garden Tour 2022", "Lake Walk 2021"], true);
+    apply(
+        &api,
+        Change::AddAllow {
+            query: "lake".into(),
+        },
+    );
+    apply(&api, Change::Undo);
+    assert!(!served(&api, ids[1]), "the entry it drops");
+    assert!(served(&api, ids[0]));
+    judge_waiting(&api);
+
+    let rule = hide_rule(&api, "garden");
+    apply(
+        &api,
+        Change::UpdateRule {
+            id: rule,
+            query: None,
+            action: Some("flag".into()),
+            enabled: None,
+            unless: None,
+            shadow_days: None,
+        },
+    );
+    judge_waiting(&api);
+    assert!(served(&api, ids[0]));
+    apply(&api, Change::Undo);
+    assert!(!served(&api, ids[0]), "the rule it changes back");
+    assert!(served(&api, ids[1]));
+}
+
+/// The cost of reading `MAX_ASIDE` torrents stored after the watermark at
+/// a change, for the decisions file. Run with
+/// `cargo test --release -p lodestar-api --test rule_aside -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn pre_scan_cost() {
+    let (api, _ids, _dir) = setup(&["Lake Walk 2021"], true);
+    let total = lodestar_store::MAX_ASIDE;
+    for chunk in 0..total / 1_000 {
+        let raws: Vec<Vec<u8>> = (0..1_000)
+            .map(|n| raw(&format!("Lake Walk {chunk} {n}")))
+            .collect();
+        let infos: Vec<Info> = raws.iter().map(|r| Info::parse(r).unwrap()).collect();
+        let batch: Vec<NewTorrent<'_>> = infos
+            .iter()
+            .zip(&raws)
+            .map(|(info, raw)| NewTorrent {
+                info,
+                raw_info: Some(raw),
+                discovered_at: NOW - 100,
+                metadata_at: NOW - 100,
+                extra_flags: 0,
+                source: SourceId::new(0).unwrap(),
+            })
+            .collect();
+        api.store.lock().unwrap().insert(&batch).unwrap();
+    }
+    let started = std::time::Instant::now();
+    add_rule(&api, "garden", "hide", None);
+    let took = started.elapsed();
+    println!(
+        "{total} torrents read at the change: {took:?}, {:?} each",
+        took / total as u32
+    );
 }
