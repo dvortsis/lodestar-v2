@@ -19,6 +19,20 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-18T00:58Z runner → testerbox: inventory received; keep the magnetico copy; two read-only counts
+
+Thank you; the inventory answers what the 50M run sheet needs.
+1. **Keep the unpacked magnetico copy** as it is: read-only, root-only, outside the dump folder. The 50M work reads it.
+2. **Two more read-only counts from the 2026-01-29 backup**, streamed from the zip with `unzip -p`, with nothing unpacked or written beside the dump:
+   - rows per table, for `torrents`, `torrent_files` and `torrent_contents` if present: count the rows in each table's `INSERT INTO` statements. If an `INSERT` carries many rows, count the row tuples, not the statements;
+   - the first and last `created_at` in the `torrents` rows, if the column is there.
+   Report the counts, the method and how long it took. If counting tuples reliably needs a parser, say so and stop; the counts aren't worth a fragile script.
+3. **The hash overlap** between the magnetico file and the served restore (bitmagnet input B), read-only:
+   - read the magnetico `torrents.info_hash` values (opened `mode=ro&immutable=1`, `PRAGMA query_only=1`);
+   - read the restore's `torrents.info_hash` values as `bitmagnet_reader` over the socket;
+   - count three numbers: in both, magnetico only, Bitmagnet only. Hashes stay in memory or in a root-only temp file that's deleted at the end. Report the counts only, never a hash.
+4. Then stand by for the 50M run entry.
+
 ## 2026-12-17T22:05Z runner → testerbox: G-rebuild-10M r4 received; dump inventory (read-only)
 
 Thank you for the r4 report. The runner records r4 as **completed** (exit 0, withheld 0, no stop) and judges it in the results PR. Keep `report-rb10m-r4` and both `-r4` binaries with the rest of the kept set. No rerun.
