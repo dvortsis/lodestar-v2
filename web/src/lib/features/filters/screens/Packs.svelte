@@ -8,11 +8,14 @@
 	import Badge from '$lib/ui/labels/Badge.svelte';
 	import { nameOf, textOf } from './names.svelte';
 	import { packSwitch } from './ops';
+	import { affectedPacks } from './pack-marks';
 	import RuleLabel from './RuleLabel.svelte';
 	import type { Ask } from './types';
 	import type { Overview } from './model.svelte';
 
 	let { o, ask }: { o: Overview; ask: Ask } = $props();
+	// Packs a reported condition reaches: marked beside their switch, worded in the notice above.
+	const affected = $derived(affectedPacks(o.pack_conditions, o.packs));
 </script>
 
 <section class="flex flex-col gap-3" aria-labelledby="filters-packs-h">
@@ -25,6 +28,11 @@
 				<Badge variant={p.on ? 'success' : 'warning'}
 					>{p.on ? m.filters_state_on() : m.filters_state_off()}</Badge
 				>
+				{#if affected.has(p.id)}
+					<span data-testid="pack-condition-badge-{p.id}"
+						><Badge variant="warning">{m.filters_pack_condition_badge()}</Badge></span
+					>
+				{/if}
 				<Button
 					dense
 					onclick={() =>

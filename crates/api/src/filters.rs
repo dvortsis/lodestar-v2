@@ -1775,18 +1775,14 @@ impl FiltersApi {
                 a.weakening = true;
                 // Confirmed abuse material leaves the floor.
                 a.loosens_child_safety = !hs.is_empty();
-                a.preview.tombstones = snap
-                    .tombstones
-                    .iter()
-                    .filter(|t| hs.contains(&t.hash))
-                    .count();
+                a.preview.tombstones = self.store().tombstones_among(&hs).map_err(internal)?;
             }
             Change::FalsePositive { hash } => {
                 let h = hex20(hash)?;
-                let q = snap
-                    .quarantine
-                    .iter()
-                    .find(|q| q.hash == h)
+                let q = self
+                    .store()
+                    .quarantine_row(&h)
+                    .map_err(internal)?
                     .ok_or_else(|| {
                         not_found("not_in_quarantine", "That torrent isn't in quarantine.")
                     })?;
@@ -1808,17 +1804,18 @@ impl FiltersApi {
             Change::Release { hash } => {
                 let h = hex20(hash)?;
                 a.weakening = true;
-                a.preview.quarantine = snap.quarantine.iter().filter(|q| q.hash == h).count();
-                a.preview.tombstones = snap.tombstones.iter().filter(|t| t.hash == h).count();
-                let rule = self.store().quarantine_rule(&h).map_err(internal)?;
-                let held_by = rule.as_deref().map(|r| r.split('+').next().unwrap_or(r));
-                let tombstoned_by = snap
-                    .tombstones
-                    .iter()
-                    .find(|t| t.hash == h)
-                    .map(|t| &t.rule);
-                a.loosens_child_safety = held_by.is_some_and(child_safety)
-                    || tombstoned_by.is_some_and(|r| child_safety(r));
+                let store = self.store();
+                let held = store.quarantine_row(&h).map_err(internal)?;
+                let tombstone = store.tombstone_row(&h).map_err(internal)?;
+                drop(store);
+                a.preview.quarantine = usize::from(held.is_some());
+                a.preview.tombstones = usize::from(tombstone.is_some());
+                let held_by = held
+                    .as_ref()
+                    .map(|q| q.rule.split('+').next().unwrap_or(&q.rule));
+                let tombstoned_by = tombstone.as_ref().map(|t| t.rule.as_str());
+                a.loosens_child_safety =
+                    held_by.is_some_and(child_safety) || tombstoned_by.is_some_and(child_safety);
                 if held_by == Some(CoreRule::Cs0a.id()) {
                     a.warning = Some(TOO_LARGE_RELEASE.to_owned());
                 }
@@ -1885,13 +1882,9 @@ impl FiltersApi {
                         .collect(),
                 );
                 if *remove {
-                    let set: HashSet<&[u8; 20]> = chosen.iter().collect();
                     a.weakening = true;
-                    a.preview.tombstones = snap
-                        .tombstones
-                        .iter()
-                        .filter(|t| set.contains(&t.hash))
-                        .count();
+                    a.preview.tombstones =
+                        self.store().tombstones_among(&chosen).map_err(internal)?;
                     a.preview.removed_from_floor = chosen.len();
                 }
                 a.settles = Some(chosen);
@@ -2684,10 +2677,8 @@ impl FiltersApi {
             Change::FalsePositive { hash } => {
                 let h = hex20(hash)?;
                 let q = store
-                    .quarantined(PREVIEW_ROWS)
+                    .quarantine_row(&h)
                     .map_err(internal)?
-                    .into_iter()
-                    .find(|q| q.hash == h)
                     .ok_or_else(gone)?;
                 let e = exception_entry(
                     &q.rule,
@@ -2733,12 +2724,7 @@ impl FiltersApi {
             }
             Change::Confirm { hash } => {
                 let h = hex20(hash)?;
-                let held = store
-                    .quarantined(PREVIEW_ROWS)
-                    .map_err(internal)?
-                    .into_iter()
-                    .any(|q| q.hash == h);
-                if !held {
+                if store.quarantine_row(&h).map_err(internal)?.is_none() {
                     return Err(gone());
                 }
                 // In the floor with the payload signature its hold kept
@@ -2760,10 +2746,8 @@ impl FiltersApi {
             Change::RevealName { hash } => {
                 let h = hex20(hash)?;
                 let q = store
-                    .quarantined(PREVIEW_ROWS)
+                    .quarantine_row(&h)
                     .map_err(internal)?
-                    .into_iter()
-                    .find(|q| q.hash == h)
                     .ok_or_else(gone)?;
                 let name = self
                     .sealer
@@ -3028,7 +3012,7 @@ impl FiltersApi {
         let set = store.rule_set().map_err(internal)?;
         let subs = store.subscriptions().map_err(internal)?;
         let pending = store.pending_floor().map_err(internal)?;
-        let quarantine = store.quarantined(PREVIEW_ROWS).map_err(internal)?.len();
+        let quarantine = store.quarantine_count().map_err(internal)?;
         let action_name = |code: u8| Action::from_code(code).map(|a| a.as_str().to_string());
         // As stored, as the next load reads them.
         let manifest = &engine.manifest;
@@ -6311,5 +6295,196 @@ mod tests {
         assert_eq!(err.code(), "too_many_previews");
         drop(held);
         assert!(jobs.assessing_within(APPLY_SLOT_WAIT).await.is_ok());
+    }
+
+    /// Rows seeded per table.
+    const MANY: usize = PREVIEW_ROWS + 1;
+
+    /// The 20-byte hash of seeded row `i`.
+    fn seeded_hash(i: usize) -> [u8; 20] {
+        format!("{i:020}").as_bytes().try_into().unwrap()
+    }
+
+    /// Fills `table` (`quarantine` or `tombstones`) with [`MANY`] rows
+    /// under `rule`, row `i` made at time `i`.
+    fn seed_holds(api: &FiltersApi, table: &str, rule: &str) {
+        let (cols, vals) = if table == "quarantine" {
+            (
+                "hash, rule, sealed, at, expires_at",
+                "?1, NULL, i, 1000000000",
+            )
+        } else {
+            ("hash, rule, at", "?1, i")
+        };
+        api.store()
+            .connection()
+            .execute(
+                &format!(
+                    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?2)
+                     INSERT INTO {table} ({cols})
+                     SELECT CAST(printf('%020d', i) AS BLOB), {vals} FROM n"
+                ),
+                lodestar_store::rusqlite::params![rule, MANY as i64],
+            )
+            .unwrap();
+    }
+
+    /// Every quarantine action finds its row by its hash.
+    #[test]
+    fn quarantine_actions_find_their_row_by_hash() {
+        let mut api = memory_api();
+        let sealer = Sealer::new(&[7; 32]);
+        seed_holds(&api, "quarantine", "MW-4");
+        let (first, next) = (seeded_hash(1), seeded_hash(2));
+        api.store()
+            .connection()
+            .execute(
+                "UPDATE quarantine SET sealed = ?1 WHERE hash = ?2",
+                lodestar_store::rusqlite::params![
+                    sealer.seal("a sealed name").unwrap(),
+                    &first[..]
+                ],
+            )
+            .unwrap();
+        api.sealer = Some(Arc::new(sealer));
+
+        let reveal = Change::RevealName { hash: hex(&first) };
+        let a = api.assess(&reveal, 1_000).unwrap();
+        let out = api.apply(&reveal, a, 1_000).unwrap();
+        assert_eq!(out.name.as_deref(), Some("a sealed name"));
+
+        let fp = Change::FalsePositive { hash: hex(&first) };
+        let a = api.assess(&fp, 1_000).unwrap();
+        assert_eq!(a.preview.quarantine, 1);
+        let out = api.apply(&fp, a, 1_000).unwrap();
+        assert!(out.exception.is_some());
+        assert_eq!(api.store().quarantine_row(&first).unwrap(), None);
+
+        let confirm = Change::Confirm { hash: hex(&next) };
+        let a = api.assess(&confirm, 1_000).unwrap();
+        api.apply(&confirm, a, 1_000).unwrap();
+        assert_eq!(api.store().quarantine_row(&next).unwrap(), None);
+        let in_floor: bool = api
+            .store()
+            .connection()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM cs_hashes WHERE hash = ?1)",
+                [&next[..]],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(in_floor, "in the floor");
+
+        // A hash that isn't quarantined is refused.
+        let absent = Change::FalsePositive {
+            hash: hex(&[0xee; 20]),
+        };
+        let err = api.assess(&absent, 1_000).unwrap_err();
+        assert_eq!(err.code(), "not_in_quarantine");
+        for change in [
+            Change::RevealName {
+                hash: hex(&[0xee; 20]),
+            },
+            Change::Confirm {
+                hash: hex(&[0xee; 20]),
+            },
+        ] {
+            let a = api.assess(&change, 1_000).unwrap();
+            let err = api.apply(&change, a, 1_000).unwrap_err();
+            assert_eq!(err.code(), "entry_not_found", "{change:?}");
+        }
+    }
+
+    /// Release's preview reads its own hash's rows: the counts and the
+    /// child-safety flag come from them.
+    #[test]
+    fn release_assessment_counts_its_hash_rows() {
+        let api = memory_api();
+        seed_holds(&api, "tombstones", "MW-4");
+        seed_holds(&api, "quarantine", "MW-4");
+        let first = seeded_hash(1);
+        api.store()
+            .connection()
+            .execute(
+                "UPDATE tombstones SET rule = 'CS-4a' WHERE hash = ?1",
+                [&first[..]],
+            )
+            .unwrap();
+        let a = api
+            .assess(&Change::Release { hash: hex(&first) }, 1_000)
+            .unwrap();
+        assert_eq!((a.preview.quarantine, a.preview.tombstones), (1, 1));
+        assert!(a.loosens_child_safety);
+
+        let last = seeded_hash(MANY);
+        let a = api
+            .assess(&Change::Release { hash: hex(&last) }, 1_000)
+            .unwrap();
+        assert_eq!((a.preview.quarantine, a.preview.tombstones), (1, 1));
+        assert!(!a.loosens_child_safety);
+
+        // An adult hold under the size rule: its rule read without the mark.
+        let held = seeded_hash(2);
+        api.store()
+            .connection()
+            .execute(
+                "UPDATE quarantine SET rule = 'CS-0a+adult' WHERE hash = ?1",
+                [&held[..]],
+            )
+            .unwrap();
+        let a = api
+            .assess(&Change::Release { hash: hex(&held) }, 1_000)
+            .unwrap();
+        assert_eq!(a.warning.as_deref(), Some(TOO_LARGE_RELEASE));
+        assert!(a.loosens_child_safety);
+    }
+
+    /// The floor previews count every tombstone among their hashes.
+    #[test]
+    fn floor_previews_count_every_tombstone() {
+        let api = memory_api();
+        seed_holds(&api, "tombstones", "CS-1a");
+        let (first, absent) = (seeded_hash(1), [0xee; 20]);
+        let a = api
+            .assess(
+                &Change::RemoveCs1 {
+                    hashes: vec![hex(&first), hex(&first), hex(&absent)],
+                },
+                1_000,
+            )
+            .unwrap();
+        assert_eq!(a.preview.tombstones, 1);
+
+        // A file-sourced floor entry dropped from its file.
+        let (kept, dropped) = ([0xa1u8; 20], seeded_hash(2));
+        {
+            let mut store = api.store();
+            store
+                .sync_floor_file("/config/blocked.txt", &[kept, dropped], 1)
+                .unwrap();
+            store
+                .sync_floor_file("/config/blocked.txt", &[kept], 2)
+                .unwrap();
+        }
+        let a = api
+            .assess(
+                &Change::ResolveFloorRemoval {
+                    source: "file:/config/blocked.txt".into(),
+                    hashes: None,
+                    remove: true,
+                },
+                1_000,
+            )
+            .unwrap();
+        assert_eq!(a.preview.removed_from_floor, 1);
+        assert_eq!(a.preview.tombstones, 1);
+    }
+
+    /// The overview counts every quarantined row.
+    #[test]
+    fn overview_counts_every_quarantined_row() {
+        let api = memory_api();
+        seed_holds(&api, "quarantine", "MW-4");
+        assert_eq!(api.overview().unwrap().quarantine, MANY);
     }
 }

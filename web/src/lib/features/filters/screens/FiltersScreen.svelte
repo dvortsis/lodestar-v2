@@ -91,6 +91,12 @@
 {#if model.overview && named}
 	{@const o = model.overview}
 	<div class="flex flex-col gap-8" data-testid="filters-screen">
+		{#if o.pack_conditions?.length || o.packs_seeded_over_rules != null}
+			<!-- Loaded only when the server reports a pack condition, so the first view's size holds. -->
+			{#await import('./PackConditions.svelte') then C}<C.default {o} />{:catch}<Banner kind="error"
+					>{m.filters_part_failed()}</Banner
+				>{/await}
+		{/if}
 		<Switches {o} {ask} />
 		<Rules {o} {ask} reload={model.load} />
 		<section class="flex flex-col gap-3" aria-labelledby="filters-undo-h">
