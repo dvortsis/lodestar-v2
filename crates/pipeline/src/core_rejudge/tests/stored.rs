@@ -39,7 +39,7 @@ fn rejudge_stored(
     ctx: &Backfill<'_>,
     mark: &dyn Fn(&Store, &[[u8; 20]]),
 ) -> Result<Option<CoreRejudged>, lodestar_store::Error> {
-    let judge = lodestar_filter::reclassify::rejudge_core;
+    let judge = lodestar_filter::reclassify::rejudge_core_views;
     rejudge_with(store, filter, limit, ctx, mark, &judge, UNREACHED)
 }
 

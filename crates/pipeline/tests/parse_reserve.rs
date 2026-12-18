@@ -37,8 +37,9 @@ impl Seeded {
 
 /// A v1 info dict written straight to bytes: `files` files of `segs` path
 /// segments of `seg` bytes (after a unique first one) and `pieces` bytes of
-/// piece hashes.
-fn dict(files: usize, segs: usize, seg: usize, pieces: usize) -> Vec<u8> {
+/// piece hashes. With `legacy`, the segments are GBK text, so the torrent
+/// has another reading to judge.
+fn dict(files: usize, segs: usize, seg: usize, pieces: usize, legacy: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(files * (24 + segs * (seg + 3)) + pieces + 64);
     out.extend_from_slice(b"d5:filesl");
     for i in 0..files {
@@ -46,8 +47,16 @@ fn dict(files: usize, segs: usize, seg: usize, pieces: usize) -> Vec<u8> {
         let id = i.to_string();
         out.extend_from_slice(format!("{}:{id}", id.len()).as_bytes());
         for _ in 0..segs {
-            out.extend_from_slice(format!("{seg}:").as_bytes());
-            out.extend(std::iter::repeat_n(b'a', seg));
+            if legacy {
+                let n = seg.div_ceil(2);
+                out.extend_from_slice(format!("{}:", 2 * n).as_bytes());
+                for _ in 0..n {
+                    out.extend_from_slice(&[0xb0, 0xa1]);
+                }
+            } else {
+                out.extend_from_slice(format!("{seg}:").as_bytes());
+                out.extend(std::iter::repeat_n(b'a', seg));
+            }
         }
         out.extend_from_slice(b"ee");
     }
@@ -117,6 +126,8 @@ fn finish(
     };
     // Every other shape takes an always-adult source's route.
     let mut trail = Trail::default();
+    let other =
+        lodestar_pipeline::readings::Other::of(&prepared.name, &files, prepared.legacy_encoding());
     let (verdict, _) = lodestar_pipeline::source_adult::judge_kept(
         engine,
         &item,
@@ -124,6 +135,7 @@ fn finish(
         adult,
         0,
         Some(&mut trail),
+        &other,
     );
     drop(hashes);
     (files, class, verdict, trail)
@@ -140,14 +152,14 @@ fn measure_one_shape() {
     };
     let v: Vec<usize> = shape.split(',').map(|n| n.parse().unwrap()).collect();
     let (files, segs, seg, pieces, archive) = (v[0], v[1], v[2], v[3], v[4] == 1);
-    let raw = dict(files, segs, seg, pieces);
+    let raw = dict(files, segs, seg, pieces, v[5] == 1);
     let parses = Parses::main(64 << 20);
     let mut preparer = Preparer::from_dict(None, 3, archive);
     let reserved = reserve(parses.limits(), raw.len());
     // The filter's own one-time setup isn't the torrent's: done first.
     let engine = lodestar_pipeline::default_filter().current();
     {
-        let small = dict(2, 1, 1, 20);
+        let small = dict(2, 1, 1, 20, false);
         let (info, _held) = parses.info(&small).expect("parses");
         let mut prepared = preparer.prepare(&info, Some(&small)).expect("prepares");
         drop(finish(&engine, &info, &mut prepared, archive));
@@ -185,7 +197,8 @@ fn a_parse_holds_at_most_its_reserve() {
         let seg = 1 + rng.next(12) as usize;
         let pieces = 20 * rng.next(50_000) as usize;
         let archive = i % 2;
-        let shape = format!("{files},{segs},{seg},{pieces},{archive}");
+        let legacy = (i / 2) % 2;
+        let shape = format!("{files},{segs},{seg},{pieces},{archive},{legacy}");
         let out = Command::new(&exe)
             .args([
                 "--exact",

@@ -560,6 +560,85 @@ fn rules_judge_names_and_candidates_as_at_ingest() {
     assert!(store.import_quality(stored(5).unwrap()).unwrap().is_some());
 }
 
+/// Each record is judged in each of its readings: with no info dict, a
+/// name that isn't ASCII is read in each candidate legacy encoding, and a
+/// rule that matches only such a reading drops it.
+#[test]
+fn rules_judge_every_reading() {
+    use lodestar_filter::Action;
+    let gbk = lodestar_metainfo::TextEncoding::for_label(b"gbk").unwrap();
+    let name = "Caf\u{e9}";
+    let read = gbk.decode(name.as_bytes()).into_owned();
+    let word = read.trim_start_matches("Caf").to_owned();
+    let dir = tempfile::tempdir().unwrap();
+    let path = fixture_in(
+        dir.path(),
+        "a.sqlite3",
+        Layout::Lax,
+        &[named(1, name), named(2, "Cafe")],
+    );
+    let (mut store, source) = mem();
+    store
+        .add_rule(&word, Action::Drop.code(), None, None)
+        .unwrap();
+    let mut engine = engine();
+    assert_eq!(
+        engine.load_rules(&store.rule_set().unwrap()),
+        Vec::<String>::new()
+    );
+    let stop = AtomicBool::new(false);
+    let mut a = adapter(&path);
+    let id = create(&mut store, &a);
+    let o = opts(source, &engine, &stop);
+    let r = block_on(run(&mut store, id, &mut a, &o)).unwrap();
+    let c = r.counters;
+    assert_eq!((c.read, c.new, c.filtered), (2, 1, 1), "{c:?}");
+    let stored = |seed| {
+        store
+            .find(&lodestar_metainfo::InfoHash(hash(seed)))
+            .unwrap()
+    };
+    assert!(stored(1).is_none() && stored(2).is_some());
+}
+
+/// A candidate's name held as bytes that aren't UTF-8 is judged as read in
+/// each candidate legacy encoding too: a rule that matches only such a
+/// reading drops it.
+#[test]
+fn candidates_judge_every_reading() {
+    use lodestar_filter::Action;
+    let dir = tempfile::tempdir().unwrap();
+    let mut legacy = named(1, "");
+    legacy.name = Value::Blob(b"Caf\xe9".to_vec());
+    legacy.total_size = Value::Integer(0);
+    let mut plain = named(2, "Caf");
+    plain.total_size = Value::Integer(0);
+    let path = fixture_in(dir.path(), "a.sqlite3", Layout::Lax, &[legacy, plain]);
+    let (mut store, source) = mem();
+    store
+        .add_rule("caf\u{e9}", Action::Drop.code(), None, None)
+        .unwrap();
+    let mut engine = engine();
+    assert_eq!(
+        engine.load_rules(&store.rule_set().unwrap()),
+        Vec::<String>::new()
+    );
+    let stop = AtomicBool::new(false);
+    let mut a = adapter(&path);
+    let id = create(&mut store, &a);
+    let o = opts(source, &engine, &stop);
+    let r = block_on(run(&mut store, id, &mut a, &o)).unwrap();
+    let c = r.counters;
+    assert_eq!((c.read, c.filtered, c.candidates), (2, 1, 1), "{c:?}");
+    let tombstoned: Vec<[u8; 20]> = store
+        .tombstones(10)
+        .unwrap()
+        .iter()
+        .map(|t| t.hash)
+        .collect();
+    assert_eq!(tombstoned, vec![hash(1)]);
+}
+
 /// X-import-rate-1m: the same source imported with one thread and with four
 /// leaves the same store. The 1,200 records include, across the batches:
 /// - your drop, quarantine and flag rules;

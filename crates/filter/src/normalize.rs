@@ -1591,7 +1591,7 @@ fn read_with<'p>(
     ends: &mut Vec<usize>,
     apart: &mut Vec<bool>,
 ) -> Metered {
-    tok.meter(crate::core::BUDGET);
+    tok.meter(crate::core::budget());
     let tok = Unmeter(tok);
     // Paths are read in turn, so the whole read is cut at the cap too.
     tok.0.text(name, out);

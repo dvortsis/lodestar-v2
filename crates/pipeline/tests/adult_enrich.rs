@@ -632,6 +632,76 @@ fn a_held_swarm_hash_is_never_looked_up() {
     }
 }
 
+/// The gate judges an item in each of its readings: a rule that matches
+/// only a reading of the kept name in its legacy encoding (GBK, from its
+/// path) filters it.
+#[test]
+fn the_gate_judges_every_reading() {
+    let gbk = lodestar_metainfo::TextEncoding::for_label(b"gbk").unwrap();
+    let name = "Caf\u{e9}";
+    let read = gbk.decode(name.as_bytes()).into_owned();
+    let word = read.trim_start_matches("Caf").to_owned();
+    let dict = |entries: Vec<(&str, OwnedValue)>| {
+        OwnedValue::Dict(
+            entries
+                .into_iter()
+                .map(|(k, v)| (k.as_bytes().to_vec(), v))
+                .collect(),
+        )
+    };
+    let file = dict(vec![
+        ("length", OwnedValue::Int(900 << 20)),
+        (
+            "path",
+            OwnedValue::List(vec![OwnedValue::Bytes(
+                gbk.encode_exact("第一集.mp4").unwrap(),
+            )]),
+        ),
+    ]);
+    let raw = to_vec(&dict(vec![
+        ("files", OwnedValue::List(vec![file])),
+        ("name", OwnedValue::Bytes(name.as_bytes().to_vec())),
+        ("piece length", OwnedValue::Int(1 << 20)),
+        ("pieces", OwnedValue::Bytes(vec![0; 20 * 900])),
+    ]));
+    assert_eq!(Info::parse(&raw).unwrap().legacy_encoding, gbk);
+    let (mut s, dht, enr) = store();
+    let (id, _) = put_raw(&mut s, name, &raw, dht, 0, true);
+    let filter = stand_in();
+    let flags = on();
+    let ctx = GateCtx {
+        manifest: &MANIFEST,
+        source: enr,
+        form: QueryForm::Name,
+        adult: AdultSources::default(),
+        switches: &*flags,
+    };
+    assert!(
+        adult_enrich::check(&mut s, &filter.current(), ctx, id, T)
+            .unwrap()
+            .is_ok()
+    );
+    filter.update_engine(|e| {
+        let rules = vec![lodestar_store::RuleRow {
+            id: 1,
+            query: word.clone(),
+            action: lodestar_filter::Action::Hide.code(),
+            enabled: true,
+            shadow_until: None,
+            unless_query: None,
+        }];
+        let notes = e.load_rules(&lodestar_store::RuleSet {
+            rules,
+            ..Default::default()
+        });
+        assert!(notes.is_empty(), "{notes:?}");
+    });
+    assert_eq!(
+        adult_enrich::check(&mut s, &filter.current(), ctx, id, T).unwrap(),
+        Err(Ineligible::Filtered)
+    );
+}
+
 /// The parsed form with no title to send: nothing is sent.
 #[test]
 fn no_title_means_no_query() {

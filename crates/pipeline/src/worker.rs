@@ -31,6 +31,7 @@ use tokio::time::{Instant, timeout_at};
 
 use crate::gate::{Excluded, GateStats};
 use crate::parse::{Parses, Refused};
+use crate::readings::Other;
 use crate::stages::{Charge, Closed, Inbox, Outbox, Reports};
 use crate::unix_now;
 use crate::writer::WriterStats;
@@ -744,8 +745,16 @@ fn prepare_one(
     // also makes the torrent meet the Adult-only core (§20.9). So does an
     // always-adult source, which no Not adult rule undoes.
     let mut trail = Trail::default();
-    let (verdict, fix) =
-        crate::source_adult::judge_kept(engine, &item, &facts, source_adult, now, Some(&mut trail));
+    let other = Other::of(&prepared.name, &files, prepared.legacy_encoding());
+    let (verdict, fix) = crate::source_adult::judge_kept(
+        engine,
+        &item,
+        &facts,
+        source_adult,
+        now,
+        Some(&mut trail),
+        &other,
+    );
     if fix.is_some() {
         prepared.enrichment = Some(crate::enrich::enrich_with_rule(&prepared.name, &files, fix));
     }
@@ -1490,6 +1499,83 @@ mod tests {
         assert_eq!(gate.excluded(Excluded::InvalidMetainfo), 1);
         assert_eq!(gate.excluded(Excluded::FailedVerification), 0);
         assert_eq!(gate.new_verified(Origin::Network), 0);
+    }
+
+    /// Prepare judges a fetched torrent's other view too: a rule that only
+    /// the view matches holds it.
+    #[test]
+    fn prepare_judges_every_reading() {
+        let gbk = lodestar_metainfo::TextEncoding::for_label(b"gbk").unwrap();
+        let seg = |t: &str| OwnedValue::List(vec![OwnedValue::Bytes(gbk.encode_exact(t).unwrap())]);
+        let file = |t: &str| {
+            OwnedValue::Dict(
+                [
+                    (b"length".to_vec(), OwnedValue::Int(1 << 20)),
+                    (b"path".to_vec(), seg(t)),
+                ]
+                .into_iter()
+                .collect(),
+            )
+        };
+        let kept = "Caf\u{e9}";
+        let raw = to_vec(&OwnedValue::Dict(
+            [
+                (
+                    b"files".to_vec(),
+                    OwnedValue::List(vec![
+                        file("第一集 高清中文字幕 电视剧合集"),
+                        file("第二集 高清中文字幕 电视剧合集"),
+                    ]),
+                ),
+                (b"name".to_vec(), OwnedValue::from(kept)),
+                (b"piece length".to_vec(), OwnedValue::Int(1 << 18)),
+                (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 160])),
+            ]
+            .into_iter()
+            .collect(),
+        ));
+        let legacy = lodestar_metainfo::Info::parse(&raw)
+            .unwrap()
+            .legacy_encoding;
+        assert_eq!(legacy, gbk);
+        // The kept name's own bytes, read in the legacy encoding.
+        let read = legacy.decode(kept.as_bytes()).into_owned();
+        let read = read.trim_start_matches("Caf");
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let filter = crate::default_filter();
+        let mut preparer = store.preparer();
+        let key = InfoHash(lodestar_peer_wire::testing::Seed::v1(raw.clone()).info_hash);
+        let source = SourceId::new(2).unwrap();
+        let fk = FetchedKey {
+            key,
+            fetched: Fetched {
+                info: raw,
+                v2: false,
+                encrypted: false,
+                pex: Vec::new(),
+                client: None,
+            },
+            source,
+            sources: 1 << source.get(),
+            cohort: 0,
+            strategy: 0,
+            discovered_at: 0,
+            private_source: false,
+        };
+        let parses = Parses::main(16 << 20);
+        let engine = filter.current();
+        let d = prepare_one(&mut preparer, &engine, &parses, &fk, false).unwrap();
+        assert_eq!(d.verdict.decision, None);
+        store
+            .add_rule(read, lodestar_filter::Action::Hide.code(), None, None)
+            .unwrap();
+        assert!(crate::load_filter(&filter, &crate::StoreFilter::read(&store).unwrap()).is_empty());
+        let engine = filter.current();
+        let d = prepare_one(&mut preparer, &engine, &parses, &fk, false).unwrap();
+        assert_eq!(
+            d.verdict.decision.map(|d| d.action),
+            Some(lodestar_filter::Action::Hide)
+        );
     }
 
     /// A fetch an always-adult source found is stored adult, as an Is

@@ -849,10 +849,15 @@ fn judge_torrent(
     // A hash on the floor's or a dropping list first, either way, as
     // `judge_with_rules` and the pipeline's claims judge do; then, for a
     // claimed record, both readings, so a Not adult rule never un-adults it.
-    let (verdict, fix) = match filter.engine.blocked_hash(item.hashes) {
-        None if adult => reclassify::judge_source_adult(filter.engine, &item, &facts, now),
-        _ => reclassify::judge_with_rules(filter.engine, &item, &class, &facts, now),
+    // Each of its other readings is judged the same way, and the heaviest
+    // verdict stands; what the rules change is the kept reading's.
+    let judge = |item: &Item<'_>| match filter.engine.blocked_hash(item.hashes) {
+        None if adult => reclassify::judge_source_adult(filter.engine, item, &facts, now),
+        _ => reclassify::judge_with_rules(filter.engine, item, &class, &facts, now),
     };
+    let (verdict, fix) = judge(&item);
+    let other = lodestar_filter::readings::Other::of(&p.name, &files, p.legacy_encoding());
+    let verdict = other.heaviest(filter.engine, &item, verdict, |alt| judge(alt).0);
     // Your classification rule, or the source, changes what's stored
     // (§20.9).
     if fix.is_some() {
@@ -876,18 +881,34 @@ fn judge_candidate(filter: &Filter<'_>, rec: &Rec, now: i64) -> Judged {
         return Judged::default();
     };
     let name = c.name.map(String::from_utf8_lossy).unwrap_or_default();
+    let base = reclassify::Candidate {
+        hash: c.hash.0,
+        hash_v2: c.hash_v2.map(|h| h.0),
+        name: "",
+        size: c.size,
+        source_at: c.source_at,
+    };
     let j = reclassify::judge_candidate(
         filter.engine,
         reclassify::Candidate {
-            hash: c.hash.0,
-            hash_v2: c.hash_v2.map(|h| h.0),
             name: &name,
-            size: c.size,
-            source_at: c.source_at,
+            ..base
         },
         now,
     );
-    judged(filter, j.hashes, &name, j.verdict, j.fix)
+    // Judged in each of its name's readings too; what the rules change is
+    // the kept reading's.
+    let raw = c.name.unwrap_or_default();
+    let verdict =
+        lodestar_filter::readings::heaviest_of_bytes(filter.engine, raw, &name, j.verdict, |n| {
+            reclassify::judge_candidate(
+                filter.engine,
+                reclassify::Candidate { name: n, ..base },
+                now,
+            )
+            .verdict
+        });
+    judged(filter, j.hashes, &name, verdict, j.fix)
 }
 
 /// The hits to record, as the writer records ingest's (one per decision,

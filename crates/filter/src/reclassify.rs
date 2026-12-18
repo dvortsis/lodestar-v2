@@ -12,6 +12,7 @@ use lodestar_store::{Enriched, Filtered, Held, Refiled, SHADOW, TorrentRow, flag
 use crate::core::{Action, Item};
 use crate::engine::{Decision, Engine, RuleRef, Verdict};
 use crate::matcher::Facts;
+use crate::readings::Other;
 use crate::seal::Sealer;
 
 /// The stored enrichment of a torrent with this name and file list, your
@@ -87,6 +88,23 @@ pub fn reclassify_row(
     engine: Option<&Engine>,
     now: i64,
 ) -> Reclassified {
+    reclassify_row_views(row, files, &Other::none(), own, was_adult, engine, now)
+}
+
+/// [`reclassify_row`], where judging it as adult also judges each of its
+/// other views (`other`) with the row's own classification, hashes and
+/// facts: the heaviest verdict stands. A torrent a classification rule
+/// reads as Is adult in one of its views is judged as adult too, its
+/// stored classification the row's own.
+pub fn reclassify_row_views(
+    row: &TorrentRow,
+    files: &[FileInfo],
+    other: &Other<'_>,
+    own: Correction,
+    was_adult: bool,
+    engine: Option<&Engine>,
+    now: i64,
+) -> Reclassified {
     let own = Correction {
         adult: own.adult.filter(|adult| !adult || engine.is_some()),
         ..own
@@ -127,8 +145,37 @@ pub fn reclassify_row(
                     && e.class_rules.any_adult()
                     && crate::matcher::Doc::new(&item, None).too_large()
             };
-            (class.content_type == ContentType::Adult || unread())
-                .then(|| e.judge(&item, Some(&facts), now))
+            // A classification rule that reads one of its views as Is
+            // adult.
+            let view_adult = || {
+                let mut any = false;
+                if own.adult.is_none() && e.class_rules.any_adult() {
+                    // Read under the view's budget; a view too large to
+                    // build or read is judged as adult, and held as too
+                    // large.
+                    let read = other.each_view(|name, files| {
+                        if !any {
+                            let view = Item {
+                                name,
+                                files,
+                                content_type: class.content_type,
+                                ..item
+                            };
+                            any = crate::with_budget_scale(crate::VIEW_BUDGET_SCALE, || {
+                                let doc = crate::Doc::new(&view, Some(&facts));
+                                doc.too_large() || e.class_rules.decide(&doc) == Some(true)
+                            });
+                        }
+                    });
+                    any |= read.is_err();
+                }
+                any
+            };
+            (class.content_type == ContentType::Adult || unread() || view_adult()).then(|| {
+                other.heaviest(e, &item, e.judge(&item, Some(&facts), now), |view| {
+                    e.judge(view, Some(&facts), now)
+                })
+            })
         }
         _ => None,
     };
@@ -160,6 +207,21 @@ pub fn rejudge_core(
     engine: &Engine,
     now: i64,
 ) -> Option<(Decision, bool)> {
+    rejudge_core_views(row, files, &Other::none(), stored, engine, now)
+}
+
+/// [`rejudge_core`], judging each of its other views (`other`) as well,
+/// with the row's own classification, hashes and facts: the heaviest
+/// decision stands, and whether it's an adult hold follows the row's
+/// classification.
+pub fn rejudge_core_views(
+    row: &TorrentRow,
+    files: &[FileInfo],
+    other: &Other<'_>,
+    stored: &Stored<'_>,
+    engine: &Engine,
+    now: i64,
+) -> Option<(Decision, bool)> {
     let not_junk = Correction {
         adult: None,
         not_junk: stored.not_junk,
@@ -180,6 +242,11 @@ pub fn rejudge_core(
     };
     let facts = facts(row, &class, now);
     let (v, _) = engine.judge_classified_with(&item, Some(&facts), now, also_adult, None);
+    let v = other.heaviest(engine, &item, v, |view| {
+        engine
+            .judge_classified_with(view, Some(&facts), now, also_adult, None)
+            .0
+    });
     let d = v.decision?;
     // Held only because it was read as adult, which detection didn't say.
     let relabelled = class.content_type != ContentType::Adult;
@@ -656,6 +723,59 @@ mod tests {
                 .collect(),
         );
         e
+    }
+
+    /// The core re-judge and the reclassification judge each view given
+    /// with the row: a rule only a view matches holds it, and the hold
+    /// follows the row's own classification.
+    #[test]
+    fn views_are_judged_with_the_row() {
+        let gbk = lodestar_metainfo::TextEncoding::for_label(b"gbk").unwrap();
+        // The kept name's own bytes, read in the legacy encoding: a word
+        // only the view holds.
+        let kept = "Caf\u{e9}";
+        let read = gbk.decode(kept.as_bytes()).into_owned();
+        let word = read.trim_start_matches("Caf").to_owned();
+        let rule = |q: &str| crate::UserRule {
+            id: 1,
+            query: lodestar_search::parse(q).unwrap(),
+            action: Action::Hide,
+            enabled: true,
+            shadow_until: None,
+            unless: None,
+        };
+        let mut e = engine_with(&[]);
+        e.rules = crate::RuleList::from(vec![rule(&word)]);
+        let row = row_named(kept);
+        let files = vec![FileInfo::new(vec!["kalo.mkv".into()], 1 << 30)];
+        let other = Other::of(kept, &files, Some(gbk));
+        let stored = Stored::default();
+        assert_eq!(rejudge_core(&row, &files, &stored, &e, 1000), None);
+        let (d, adult) = rejudge_core_views(&row, &files, &other, &stored, &e, 1000).unwrap();
+        assert_eq!(
+            (d.rule, d.action, adult),
+            (RuleRef::User(1), Action::Hide, false)
+        );
+        let is_adult = Correction {
+            adult: Some(true),
+            ..Correction::default()
+        };
+        let decision = |r: &Reclassified| r.as_adult.as_ref().and_then(|v| v.decision.clone());
+        let r = reclassify_row(&row, &files, is_adult, false, Some(&e), 1000);
+        assert_eq!(decision(&r), None);
+        let r = reclassify_row_views(&row, &files, &other, is_adult, false, Some(&e), 1000);
+        assert_eq!(decision(&r).map(|d| d.action), Some(Action::Hide));
+        // An Is adult classification rule that reads only the view: judged
+        // as adult, its stored classification the row's own.
+        let mut e = engine_with(&[(word.as_str(), true)]);
+        e.rules = crate::RuleList::from(vec![rule(&word)]);
+        let own = Correction::default();
+        let r = reclassify_row(&row, &files, own, false, Some(&e), 1000);
+        assert!(r.as_adult.is_none());
+        let r = reclassify_row_views(&row, &files, &other, own, false, Some(&e), 1000);
+        assert_eq!(decision(&r).map(|d| d.action), Some(Action::Hide));
+        assert_ne!(r.class.content_type, ContentType::Adult);
+        assert!(!r.relabelled);
     }
 
     /// A stored torrent too large to judge, reclassified where an Is adult

@@ -34,6 +34,7 @@ pub mod log_events;
 pub mod marginal;
 pub mod parse;
 mod presend;
+pub mod readings;
 pub mod remote;
 pub mod requires;
 pub mod reverify;
