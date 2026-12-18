@@ -525,6 +525,10 @@ pub struct ServingConfig {
     /// build follows it, so a test can grow the log between rounds.
     #[cfg(test)]
     pub(crate) follow_hook: Option<FollowHook>,
+    /// Tests only: called once the swap has taken its snapshot of the
+    /// store's head, before its catch-up (X-rebuild-scale).
+    #[cfg(test)]
+    pub(crate) after_snapshot: Option<FollowHook>,
     /// Tests only: set once the build waits at `hold_before_finish`.
     #[cfg(test)]
     pub(crate) finish_reached: Option<Arc<AtomicBool>>,
@@ -581,6 +585,8 @@ impl Default for ServingConfig {
             swap_seen: None,
             #[cfg(test)]
             follow_hook: None,
+            #[cfg(test)]
+            after_snapshot: None,
             #[cfg(test)]
             finish_reached: None,
         }
@@ -1424,6 +1430,10 @@ fn rebuild_and_swap(
         // The head now, with the old live indexer stopped: everything
         // readers could find in the old index is at or below it.
         let upto = (max_id(&store)?, store.reindex_head()?);
+        #[cfg(test)]
+        if let Some(after) = &config.after_snapshot {
+            (after.0)();
+        }
         let Some(_most) = swap_catch_up(
             &mut w,
             &mut store,
@@ -3068,6 +3078,59 @@ mod tests {
         assert!(grown.get() <= 5, "{} rounds", grown.get());
         w.commit().unwrap();
         assert_eq!(found(&index, "seen"), 150);
+    }
+
+    /// X-rebuild-scale: what's written after the swap's snapshot reaches
+    /// the new index through its live indexer, which starts from the
+    /// watermarks the swap committed: a delete and a filter's flag (both
+    /// logged in `reindex_log`, as the store does), a rename, and a new
+    /// torrent.
+    #[test]
+    fn writes_after_the_swaps_snapshot_reach_the_new_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("index");
+        let db = tmp.path().join("s.db");
+        let mut writer = Store::open(&db, StoreConfig::default()).unwrap();
+        for i in 0..20 {
+            add(&mut writer, &format!("Snapshot.Movie.{i}.mkv"));
+        }
+        let (_, new) = exact_old(&root, &mut writer);
+        let writer = Arc::new(Mutex::new(writer));
+        let after: FollowHook = {
+            let writer = writer.clone();
+            FollowHook(Arc::new(move || {
+                let mut w = lock(&writer);
+                w.connection()
+                    .execute_batch(&format!(
+                        "DELETE FROM torrents WHERE id = 7;
+                         UPDATE torrents SET flags = flags | {} WHERE id = 3;
+                         UPDATE torrents SET name = 'Renamed.After.Snapshot' WHERE id = 4;
+                         INSERT INTO reindex_log (torrent_id) VALUES (7), (3), (4);",
+                        lodestar_store::flags::LIST_PENDING
+                    ))
+                    .unwrap();
+                add(&mut w, "Arrived.After.Snapshot.mkv");
+            }))
+        };
+        let config = ServingConfig {
+            after_snapshot: Some(after),
+            ..quick(new)
+        };
+        let serving = Serving::open_or_rebuild(&root, &db, config).unwrap();
+        wait_for("the swap", || !serving.rebuilding());
+        // Each against the torrent's own name (torrent `n` is
+        // `Snapshot.Movie.{n - 1}`). The renamed one keeps its file's
+        // name, which searches match too, so only its new name is checked.
+        wait_for("the new live indexer applies all four", || {
+            let index = serving.index();
+            found(&index, "renamed after snapshot") == 1
+                && found(&index, "arrived after snapshot") == 1
+                && found(&index, "snapshot movie 6") == 0
+                && found(&index, "snapshot movie 2") == 0
+        });
+        let index = serving.index();
+        assert_eq!(found(&index, "snapshot movie 5"), 1, "the rest untouched");
+        serving.shutdown().unwrap();
     }
 
     /// X-rebuild-swap-mem: the swap's catch-up commits every
