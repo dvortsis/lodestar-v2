@@ -2396,7 +2396,7 @@
             }
           },
           "409": {
-            "description": "`not_installed`, `not_wired`, `busy`, `sandbox_level_dropped` (the sandbox here is below the level its install was confirmed at, or below the `level` you accepted).",
+            "description": "`not_installed`, `not_wired`, `busy`, `sandbox_level_dropped` (the sandbox here is below the level its install was confirmed at, or the `level` you accepted isn't the one it gives now).",
             "content": {
               "application/json": {
                 "schema": {
@@ -14582,7 +14582,7 @@
       },
       "CompanionRestartRequest": {
         "type": "object",
-        "description": "`POST /companions/{id}/restart`: the body may be left out. To start a\ncompanion held at `sandbox_level_dropped`, set `accept_unsandboxed`\nand name the level you were shown (the row's `sandbox.level`): it's\nrecorded as confirmed, then the companion restarts. Refused\n`409 sandbox_level_dropped` when this computer is now below `level`.",
+        "description": "`POST /companions/{id}/restart`: the body may be left out. To start a\ncompanion held at `sandbox_level_dropped`, set `accept_unsandboxed`\nand name the level you were shown (the row's `sandbox.level`): it's\nrecorded as confirmed, then the companion restarts. Refused\n`409 sandbox_level_dropped` unless `level` is the level this computer\ngives now.",
         "properties": {
           "accept_unsandboxed": {
             "type": "boolean",

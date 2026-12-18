@@ -4526,7 +4526,8 @@ export interface components {
          *     companion held at `sandbox_level_dropped`, set `accept_unsandboxed`
          *     and name the level you were shown (the row's `sandbox.level`): it's
          *     recorded as confirmed, then the companion restarts. Refused
-         *     `409 sandbox_level_dropped` when this computer is now below `level`.
+         *     `409 sandbox_level_dropped` unless `level` is the level this computer
+         *     gives now.
          */
         CompanionRestartRequest: {
             /**
@@ -14208,7 +14209,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `not_installed`, `not_wired`, `busy`, `sandbox_level_dropped` (the sandbox here is below the level its install was confirmed at, or below the `level` you accepted). */
+            /** @description `not_installed`, `not_wired`, `busy`, `sandbox_level_dropped` (the sandbox here is below the level its install was confirmed at, or the `level` you accepted isn't the one it gives now). */
             409: {
                 headers: {
                     [name: string]: unknown;

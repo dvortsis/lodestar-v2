@@ -533,7 +533,7 @@ pub(crate) async fn remove_companion(
         (status = 202, body = CompanionAccepted),
         (status = 403, description = "`cross_origin`.", body = ErrorEnvelope),
         (status = 404, description = "`unknown_companion`.", body = ErrorEnvelope),
-        (status = 409, description = "`not_installed`, `not_wired`, `busy`, `sandbox_level_dropped` (the sandbox here is below the level its install was confirmed at, or below the `level` you accepted).", body = ErrorEnvelope),
+        (status = 409, description = "`not_installed`, `not_wired`, `busy`, `sandbox_level_dropped` (the sandbox here is below the level its install was confirmed at, or the `level` you accepted isn't the one it gives now).", body = ErrorEnvelope),
         (status = 422, description = "`bad_body`: not a restart request, or `accept_unsandboxed` and `level` not given together.", body = ErrorEnvelope),
         (status = 415, description = "`unsupported_media_type`: not JSON.", body = ErrorEnvelope),
         (status = 503, description = "`companions_unavailable`: companions are off in this process.", body = ErrorEnvelope),

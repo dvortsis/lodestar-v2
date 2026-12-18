@@ -311,7 +311,8 @@ pub struct CompanionInstallRequest {
 /// companion held at `sandbox_level_dropped`, set `accept_unsandboxed`
 /// and name the level you were shown (the row's `sandbox.level`): it's
 /// recorded as confirmed, then the companion restarts. Refused
-/// `409 sandbox_level_dropped` when this computer is now below `level`.
+/// `409 sandbox_level_dropped` unless `level` is the level this computer
+/// gives now.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CompanionRestartRequest {

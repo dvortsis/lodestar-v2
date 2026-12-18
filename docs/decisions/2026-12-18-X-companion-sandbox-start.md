@@ -39,7 +39,7 @@ Follows X-sec-S6-16 (`docs/decisions/2026-12-16-X-sec-S6-16.md`), which shows th
   - The route's same-origin JSON check and admin session are unchanged.
 - **Manager (`Manager::accept_sandbox`):**
   - It claims the companion's slot, so another operation makes it `busy`.
-  - It is refused `sandbox_level_dropped` when this computer is now below the level named, so the record never holds a level you weren't shown.
+  - It is refused `sandbox_level_dropped` unless the level named is exactly the one this computer gives now (runner, review of #1551). The record never holds a level you weren't shown, nor one below this computer's, which a later drop to it would then start without asking.
   - It records the level shown, with `accepted: true`, only when the companion is held. Otherwise it writes nothing.
 - **Row:** two new fields, both additive.
   - `sandbox_confirmed`: the recorded level, null when there's no record or it can't be read.
@@ -76,10 +76,11 @@ Follows X-sec-S6-16 (`docs/decisions/2026-12-16-X-sec-S6-16.md`), which shows th
 - `crates/companions/src/supervise/limits.rs`, module `tests`: `levels_are_ordered_full_partial_none`.
 - `crates/companions/tests/manager.rs`:
   - `an_install_and_an_update_record_their_confirmed_level`
-  - `a_lower_level_holds_the_companion_until_it_is_accepted` (start, restart and regenerate refused, nothing started, the event logged, accepting above the level now refused, accepting the level shown starts it, a rise or the same level with another reason needs nothing)
+  - `a_lower_level_holds_the_companion_until_it_is_accepted` (start, restart and regenerate refused, nothing started, the event logged, accepting above or below the level now refused, accepting the level shown starts it, a rise or the same level with another reason needs nothing)
   - `a_companion_without_a_record_gets_one_at_its_first_launch`
   - `an_unreadable_record_holds_the_companion`
   - `accepting_a_level_needs_an_installed_companion`
+  - `an_installs_own_launch_is_held_to_the_record` (the launch's own gate: it fails with that gate removed)
   - `a_failed_record_write_leaves_nothing_in_progress`
   - `a_leftover_sandbox_record_never_blocks_an_install`
   - `accepting_a_level_waits_for_other_operations`

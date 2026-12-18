@@ -1706,7 +1706,9 @@ impl Manager {
             return Err(Refusal::NoProfile.into());
         };
         let prof = profile(id, &home, port.get()).ok_or(Refusal::NoProfile)?;
-        // Nothing is spawned below the confirmed sandbox level.
+        // The gate for every launch that doesn't come through `begin` (an
+        // install's or update's own start, a rollback's restart): nothing is
+        // spawned below the confirmed sandbox level.
         self.off(move |m| m.sandbox_gate(id)).await?;
         let (v, x) = (version.clone(), exe.clone());
         let (executable, install) = self.off(move |m| m.paths(id, &v, &x)).await?;
@@ -2084,8 +2086,9 @@ impl Manager {
     /// Accepts `shown`, the lower level you were shown, for a companion
     /// held below its confirmed level (X-companion-sandbox-start): records
     /// it as confirmed, with your acknowledgement, so its next launch
-    /// starts. Refused `sandbox_level_dropped` when this computer is now
-    /// below `shown` (the record never holds a level you didn't see), and
+    /// starts. Refused `sandbox_level_dropped` unless `shown` is the level
+    /// this computer gives now (the record never holds a level you didn't
+    /// see, nor one lower than this computer's), and
     /// `busy` while another operation on it runs. Writes nothing, and
     /// answers `false`, when it isn't held. Blocking.
     pub fn accept_sandbox(&self, id: &CompanionId, shown: Level) -> Result<bool, ManagerError> {
@@ -2103,7 +2106,10 @@ impl Manager {
             }) => {}
             _ => return Err(Refusal::NotInstalled.into()),
         }
-        if !m.sandbox().level.covers(shown) {
+        // Only the level this computer gives now: never one above it (it
+        // couldn't hold), nor one below it (a later drop to it would then
+        // start without asking).
+        if m.sandbox().level != shown {
             return Err(Refusal::SandboxDropped.into());
         }
         match m.sandbox_state(id)? {

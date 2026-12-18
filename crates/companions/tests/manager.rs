@@ -855,12 +855,15 @@ async fn a_lower_level_holds_the_companion_until_it_is_accepted() {
                 && l.contains("now=partial")),
         "{logged:?}"
     );
-    // A level above what this computer gives now is refused, and
-    // nothing is written.
-    assert_eq!(
-        m.accept_sandbox(&qbt(), Level::Full),
-        refused(Refusal::SandboxDropped)
-    );
+    // A level above what this computer gives now is refused, and so is
+    // one below it; nothing is written.
+    for shown in [Level::Full, Level::None] {
+        assert_eq!(
+            m.accept_sandbox(&qbt(), shown),
+            refused(Refusal::SandboxDropped),
+            "{shown:?}"
+        );
+    }
     assert_eq!(
         sandbox_on_disk(&w).as_deref(),
         Some(r#"{"format":1,"level":"full","accepted":false}"#)
@@ -882,7 +885,7 @@ async fn a_lower_level_holds_the_companion_until_it_is_accepted() {
     assert_eq!(*w.run.started.lock().unwrap(), ["5.0.3", "5.0.3"]);
     assert_eq!(health(&m), Some(Health::Healthy));
     // Not held: accepting writes nothing.
-    assert_eq!(m.accept_sandbox(&qbt(), Level::None), Ok(false));
+    assert_eq!(m.accept_sandbox(&qbt(), Level::Partial), Ok(false));
     // Rising, or the same level with another reason, needs nothing.
     for s in [
         sandboxed(Level::Full, "landlock"),
@@ -1038,6 +1041,44 @@ async fn an_acknowledgement_is_recorded_only_at_none() {
     );
 }
 
+/// Serves like [`Net`], and on each fetch (after the install's `begun`,
+/// before its launch) writes a sandbox record confirming `full` into the
+/// companion's folder: what a launch that doesn't come through `begin`
+/// must still refuse on a computer that gives less.
+struct Planting {
+    folder: std::path::PathBuf,
+}
+
+impl Source for Planting {
+    fn open<'a>(&'a self, u: &'a Url) -> BoxFuture<'a, Result<Opened, FetchError>> {
+        let _ = std::fs::write(
+            self.folder.join(sandbox_record::SANDBOX_FILE),
+            br#"{"format":1,"level":"full","accepted":false}"#,
+        );
+        Net.open(u)
+    }
+}
+
+/// X-companion-sandbox-start: an install's own launch checks the record
+/// too, not only `begin`'s: a record above this computer's level at that
+/// point refuses it, and nothing is started. Without the launch's gate
+/// this companion would start.
+#[tokio::test]
+async fn an_installs_own_launch_is_held_to_the_record() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    let mut parts = w.parts(catalogue("5.0.3"), LINUX);
+    parts.downloader = Downloader::any(Arc::new(Planting { folder: w.folder() }));
+    let m = Manager::open(parts).unwrap();
+    m.set_sandbox(sandboxed(Level::Partial, "landlock_no_scopes"));
+    assert_eq!(
+        m.install(&token("5.0.3")).await,
+        refused(Refusal::SandboxDropped)
+    );
+    assert!(w.run.started.lock().unwrap().is_empty());
+    assert_eq!(w.on_disk(), None);
+}
+
 /// X-companion-sandbox-start: accepting needs an installed companion
 /// Lodestar runs, and no other operation on it.
 #[tokio::test]
@@ -1045,13 +1086,14 @@ async fn accepting_a_level_needs_an_installed_companion() {
     let _g = SERIAL.lock().await;
     let w = World::new();
     let m = w.manager(catalogue("5.0.3"), LINUX);
+    let now = m.sandbox().level;
     assert_eq!(
-        m.accept_sandbox(&qbt(), Level::None),
+        m.accept_sandbox(&qbt(), now),
         refused(Refusal::NotInstalled)
     );
     assert_eq!(m.sandbox_status(&qbt()).unwrap(), None);
     assert_eq!(
-        m.accept_sandbox(&CompanionId::parse("nope").unwrap(), Level::None),
+        m.accept_sandbox(&CompanionId::parse("nope").unwrap(), now),
         refused(Refusal::Unknown)
     );
 }
