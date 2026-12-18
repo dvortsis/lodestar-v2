@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-18T11:23:01Z",
+  "updated_at": "2026-12-18T12:41:00Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,39 +11932,39 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-18T11:23:01Z",
+    "updated": "2026-12-18T12:41:00Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-store-blob-checks",
         "role": "slice",
         "agent": "session_01MMjhn9c9JPbDyvK4wzRBM2",
-        "doing": "starting",
+        "doing": "PR #1553 fix round, CI running",
         "since": "2026-12-18T10:49:09Z"
       },
       {
         "slot": 2,
-        "slice": "X-reindex-log-prune",
+        "slice": "X-index-watermark-guard",
         "role": "slice",
         "agent": "session_01MMjhnB2oti3nR2zFhGFPfi",
-        "doing": "PR #1550 review round fixes; 50M restore running on testerbox",
-        "since": "2026-12-18T04:45:47Z"
+        "doing": "step 0",
+        "since": "2026-12-18T12:41:00Z"
       },
       {
         "slot": 3,
         "slice": "X-sec-S4-07-10-12-13",
         "role": "slice",
         "agent": "session_01MMjhnBUfuG52MCircWHddr",
-        "doing": "starting",
+        "doing": "building; self-review fixes",
         "since": "2026-12-18T11:23:01Z"
       },
       {
         "slot": 4,
-        "slice": "X-rebuild-scale",
+        "slice": "X-rebuild-scale-cpu",
         "role": "slice",
         "agent": "session_01MMjhn96JC216mCCej89xUz",
-        "doing": "rebuild memory attribution done; part A PR",
-        "since": "2026-12-18T00:36:36Z"
+        "doing": "part B: rebuild thread caps",
+        "since": "2026-12-18T12:41:00Z"
       }
     ]
   },
