@@ -150,6 +150,12 @@ pub fn render(m: &Monitor, dht: Option<&StatsSnapshot>, fetch: &FetchStats) -> S
         get(&p.wanted_lookups),
     );
     o.one(
+        "fetch_wanted_lost_total",
+        "counter",
+        "Keys of imports that want verified metadata the pool gave up on.",
+        get(&p.wanted_lost),
+    );
+    o.one(
         "fetch_pending",
         "gauge",
         "Keys queued or being fetched.",
@@ -2493,8 +2499,8 @@ mod tests {
         assert!(bad.is_empty(), "prefixed series in tables: {bad:?}");
     }
 
-    /// The pool's held- and reserved-bytes families (X-fetch-pool-bytes,
-    /// X-fetch-meta-reserve) have their rows in docs/metrics.md.
+    /// The verify feeder's families (X-import-verify-refetch) have their
+    /// rows in docs/metrics.md.
     #[test]
     fn verify_feed_families_are_documented() {
         let doc = include_str!("../../../docs/metrics.md");
@@ -2506,6 +2512,7 @@ mod tests {
             "verify_feed_cursor",
             "verify_feed_max_id",
             "fetch_wanted_lookups",
+            "fetch_wanted_lost_total",
         ] {
             let row = format!("| `{family}`");
             assert!(
@@ -2515,6 +2522,8 @@ mod tests {
         }
     }
 
+    /// The pool's held- and reserved-bytes families (X-fetch-pool-bytes,
+    /// X-fetch-meta-reserve) have their rows in docs/metrics.md.
     #[test]
     fn held_bytes_families_are_documented() {
         let doc = include_str!("../../../docs/metrics.md");

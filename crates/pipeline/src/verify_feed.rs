@@ -152,8 +152,8 @@ enum Via {
 struct State {
     store: Store,
     walk: Walk,
-    /// Keys in flight: their row and lease.
-    flight: HashMap<InfoHash, (i64, Token)>,
+    /// Keys in flight: their row, lease and how they were found.
+    flight: HashMap<InfoHash, (i64, Token, Via)>,
     /// Sighted ids queued lately, oldest first, with when: at most
     /// [`SIGHTINGS`]. The walk keeps its own place and doesn't read this.
     recent: VecDeque<(i64, i64)>,
@@ -217,15 +217,17 @@ pub(crate) async fn run(feed: Feed) {
         let ended: Vec<(InfoHash, i64)> = st
             .flight
             .iter()
-            .filter(|(k, (_, t))| authority.current(k, *t).is_none())
-            .map(|(k, (id, _))| (*k, *id))
+            .filter(|(k, (_, t, _))| authority.current(k, *t).is_none())
+            .map(|(k, (id, _, _))| (*k, *id))
             .collect();
         for (k, _) in &ended {
             st.flight.remove(k);
         }
         let room = window.saturating_sub(st.flight.len());
+        // Only what there's room for: the rest wait in the queue, which
+        // drops and counts past [`SIGHTINGS`] (`queue_full`).
         let mut sighted = Vec::new();
-        while sighted.len() < SIGHTINGS {
+        while sighted.len() < room {
             match sightings.try_recv() {
                 Ok(id) => sighted.push(id),
                 Err(_) => break,
@@ -257,7 +259,10 @@ pub(crate) async fn run(feed: Feed) {
         stats.upgraded.fetch_add(upgraded, Ordering::Relaxed);
         stats.lost_no_metadata.fetch_add(lost, Ordering::Relaxed);
         stats.cursor.store(cursor.max(0) as u64, Ordering::Relaxed);
-        stats.max_id.store(max_id.max(0) as u64, Ordering::Relaxed);
+        // Only when the walk read: a tick that didn't keeps the last.
+        if let Some(max_id) = max_id {
+            stats.max_id.store(max_id.max(0) as u64, Ordering::Relaxed);
+        }
         let engine = filter.current();
         for (id, key, via) in keys {
             // Held or on the floor: never looked up (§20.5.2).
@@ -279,7 +284,7 @@ pub(crate) async fn run(feed: Feed) {
                 continue;
             };
             leases.insert(key, token);
-            st.flight.insert(key, (id, token));
+            st.flight.insert(key, (id, token, via));
             if via == Via::Sighting {
                 st.remember(id, at);
             }
@@ -313,7 +318,8 @@ struct Picked {
     upgraded: u64,
     lost: u64,
     cursor: i64,
-    max_id: i64,
+    /// The highest stored id, when the walk read this tick.
+    max_id: Option<i64>,
 }
 
 /// Reads, on the feeder's own connection: how each ended lease's row
@@ -332,16 +338,27 @@ fn pick(
         upgraded: 0,
         lost: 0,
         cursor: st.walk.cursor,
-        max_id: 0,
+        max_id: None,
     };
+    let rest_secs = rest_secs.max(1);
+    // Upgraded only when the row reads verified now; one deleted, held or
+    // made private since is neither upgraded nor lost.
     for (_, id) in ended {
         match st.store.is_wanted(*id) {
             Ok(Some(_)) => out.lost += 1,
-            Ok(None) => out.upgraded += 1,
+            Ok(None) => {
+                if st.store.import_quality(*id).is_ok_and(|q| {
+                    q.is_some_and(|q| {
+                        q.verification == lodestar_store::import::Verification::Verified
+                    })
+                }) {
+                    out.upgraded += 1;
+                }
+            }
             Err(_) => {}
         }
     }
-    let in_flight: HashSet<i64> = st.flight.values().map(|(id, _)| *id).collect();
+    let in_flight: HashSet<i64> = st.flight.values().map(|(id, _, _)| *id).collect();
     let mut taken: HashSet<i64> = HashSet::new();
     for &id in sighted {
         if out.keys.len() >= room {
@@ -360,7 +377,7 @@ fn pick(
             Ok(b) => b,
             Err(_) => break,
         };
-        out.max_id = batch.max_id;
+        out.max_id = Some(batch.max_id);
         if st.walk.cursor >= batch.max_id {
             // Read up to the highest id: rest, then start over.
             if st.walk.rest_until == 0 {
@@ -374,7 +391,6 @@ fn pick(
             } else {
                 break;
             }
-            let _ = st.store.set_verify_walk(st.walk);
             continue;
         }
         windows += 1;
@@ -395,8 +411,28 @@ fn pick(
             out.keys.push((id, key, Via::Sweep));
         }
         st.walk.cursor = next;
-        let _ = st.store.set_verify_walk(st.walk);
     }
+    // Saved below the walk's keys still in flight, this tick's included:
+    // a restart drops them from the saved queue, so it reads them again
+    // rather than leaving them to the next pass. A sighted key can be
+    // anywhere in the table, so it never moves the saved place back.
+    let flying = st
+        .flight
+        .values()
+        .filter(|(_, _, via)| *via == Via::Sweep)
+        .map(|(id, _, _)| *id)
+        .chain(
+            out.keys
+                .iter()
+                .filter(|(_, _, via)| *via == Via::Sweep)
+                .map(|(id, _, _)| *id),
+        )
+        .min();
+    let saved = Walk {
+        cursor: flying.map_or(st.walk.cursor, |id| st.walk.cursor.min(id - 1)),
+        ..st.walk
+    };
+    let _ = st.store.set_verify_walk(saved);
     out.cursor = st.walk.cursor;
     out
 }
@@ -539,7 +575,18 @@ mod tests {
         assert_eq!(st.walk.pass_started, T);
         let p = pick(&mut st, &[], &[], 3, T, REST_SECS);
         assert_eq!(ids(&p), [all[4], all[5]]);
-        // Saved: a restart carries on from here.
+        // Saved below this tick's keys, which are in flight now: a restart
+        // drops them from the saved queue, so it reads them again.
+        assert_eq!(
+            st.store.verify_walk().unwrap(),
+            Walk {
+                cursor: all[4] - 1,
+                ..st.walk
+            }
+        );
+        // Once they're done, the saved place is the walk's own.
+        let p = pick(&mut st, &[], &[], 3, T, REST_SECS);
+        assert!(p.keys.is_empty());
         assert_eq!(st.store.verify_walk().unwrap(), st.walk);
     }
 
@@ -612,7 +659,16 @@ mod tests {
         verify(&mut store, 0);
         let mut st = state(store);
         let k = InfoHash([0; 20]);
-        let p = pick(&mut st, &[(k, all[0]), (k, all[1])], &[], 0, T, REST_SECS);
+        // Verified, still wanted, and gone (deleted since): only the first
+        // is an upgrade, and a row that's gone is neither.
+        let p = pick(
+            &mut st,
+            &[(k, all[0]), (k, all[1]), (k, 9_999)],
+            &[],
+            0,
+            T,
+            REST_SECS,
+        );
         assert_eq!((p.upgraded, p.lost), (1, 1));
     }
 }

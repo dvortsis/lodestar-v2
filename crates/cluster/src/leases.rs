@@ -835,6 +835,14 @@ impl AuthorityState {
     /// A claim by any worker but the key's finder clears
     /// [`Lease::finder`], held or waiting.
     fn claim(&mut self, worker: WorkerId, c: Claim, now: i64) -> (Claimed, Option<Lease>) {
+        // The local-only strategy is the built-in worker's: a remote
+        // worker's claim never carries it onto a lease (its finds are the
+        // DHT's), so a remote lease is never local-only.
+        let c = if worker != WorkerId::LOCAL && c.strategy == LOCAL_ONLY_STRATEGY {
+            Claim { strategy: 0, ..c }
+        } else {
+            c
+        };
         // A waiting key only the built-in worker may fetch stays waiting:
         // a remote claimer hears it's held, as for a key leased here.
         if worker != WorkerId::LOCAL
@@ -1904,14 +1912,39 @@ mod tests {
         }
     }
 
-    /// A local-only key waiting for a re-grant, and a crawl key beside it.
+    /// A local-only key waiting for a re-grant, and a crawl key beside it:
+    /// both held by A, as a lease is before it waits (restored, since a
+    /// remote claim can't carry the local-only strategy).
     fn waiting_local_only() -> LeaseAuthority {
         let (a, _) = counted();
-        a.claim(A, wanted(1, 0), 0);
-        a.claim(A, claim(2, 0), 0);
+        let restored = |strategy| RestoredLease {
+            cohort: 2,
+            source: src(0),
+            sources: 1,
+            strategy,
+            discovered_at: 7_200,
+        };
+        a.restore(A, InfoHash([1; 20]), restored(LOCAL_ONLY_STRATEGY), 0);
+        a.restore(A, InfoHash([2; 20]), restored(1), 0);
         assert_eq!(a.evict(A), 2);
         assert_eq!(a.pending(), 2);
         a
+    }
+
+    /// The review's I3: a remote worker's claim with the local-only
+    /// strategy is leased as an ordinary find, never as local-only.
+    #[test]
+    fn a_remote_claim_never_makes_a_local_only_lease() {
+        let (a, _) = counted();
+        assert!(matches!(a.claim(A, wanted(1, 0), 0), Claimed::Granted(_)));
+        let lease = a.get(&InfoHash([1; 20])).unwrap();
+        assert_eq!((lease.holder, lease.local_only()), (A, false));
+        // The built-in worker's own claim keeps it.
+        assert!(matches!(
+            a.claim(WorkerId::LOCAL, wanted(2, 0), 0),
+            Claimed::Granted(_)
+        ));
+        assert!(a.get(&InfoHash([2; 20])).unwrap().local_only());
     }
 
     #[test]

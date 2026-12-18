@@ -2407,14 +2407,15 @@ fn send_class(e: &Entry) -> Class {
     }
 }
 
-/// A queued copy still stands for its entry: the entry waits for a
-/// lookup at the generation it was queued with.
 /// The strategy of a key whose stored metadata is wanted: an import the
 /// verify feeder queued for its verified info dict (the pipeline's
 /// `strategy::REFETCH`). Such a key gets one lookup ([`attempts_for`])
 /// and a bounded share of the lookup slots ([`wanted_floor`],
-/// [`wanted_ceiling`]), so a large import's backlog never starves new
-/// discoveries (X-import-verify-refetch).
+/// [`wanted_ceiling`]), so a large import's backlog can't starve new
+/// discoveries (X-import-verify-refetch). With fewer than 8 lookup slots
+/// the floor of one is an eighth or more; at one slot, wanted keys take
+/// it whenever one waits (the runner's ruling: a low preset still makes
+/// progress).
 pub const WANTED: u8 = 200;
 
 /// Lookups a key may use: one for a [`WANTED`] key, so a dead swarm frees
@@ -2439,6 +2440,8 @@ pub fn wanted_ceiling(cfg: &PoolConfig) -> usize {
     (cfg.max_lookups / 4).max(wanted_floor(cfg))
 }
 
+/// A queued copy still stands for its entry: the entry waits for a
+/// lookup at the generation it was queued with.
 fn is_waiting(entries: &HashMap<InfoHash, Entry>, w: &Waiter) -> bool {
     entries
         .get(&w.key)
@@ -3896,6 +3899,10 @@ impl Pool {
         if self.cfg.paused {
             return;
         }
+        // Wanted keys below their floor first: under coordinated admission
+        // the crawl's waiters would otherwise take every free slot before
+        // the backlog's drain reaches them.
+        self.serve_wanted_floor();
         if self.admission.is_some() {
             self.drain_admission();
         }
@@ -4048,6 +4055,20 @@ impl Pool {
             {
                 self.request_peers(key, WaitKind::Retry);
             }
+        }
+    }
+
+    /// Starts wanted keys' lookups while they're below their floor and a
+    /// slot is free ([`wanted_floor`]), ahead of every other queue.
+    fn serve_wanted_floor(&mut self) {
+        while !self.cfg.paused
+            && self.lookups < self.cfg.max_lookups
+            && self.wanted_out.len() < wanted_floor(&self.cfg)
+        {
+            let Some(key) = self.next_wanted() else {
+                break;
+            };
+            self.request_peers(key, WaitKind::Retry);
         }
     }
 
@@ -5225,6 +5246,51 @@ mod pool_ask {
         p.discover(6, |f| f.hint = true).await;
         let r = p.next().await;
         assert_eq!((r.key, r.ask), (InfoHash([6; 20]), ask(Arrival, Hinted)));
+        p.stop().await;
+    }
+
+    /// X-import-verify-refetch (the review's I2): under coordinated
+    /// admission a freed slot goes to a wanted key below its floor, ahead
+    /// of the crawl keys waiting for permits.
+    #[tokio::test(start_paused = true)]
+    async fn the_wanted_floor_holds_under_coordinated_admission() {
+        let mut p = pool(PoolConfig {
+            coordinated_admission: true,
+            finder_capacity: 64,
+            max_lookups: 8,
+            ..PoolConfig::default()
+        });
+        assert_eq!(
+            wanted_floor(&PoolConfig {
+                max_lookups: 8,
+                ..PoolConfig::default()
+            }),
+            1
+        );
+        // Every slot taken by a crawl lookup, held open.
+        let mut held = Vec::new();
+        for n in 1..=8 {
+            p.discover(n, |_| {}).await;
+            let r = p.next().await;
+            let (tx, rx) = oneshot::channel::<Vec<SocketAddr>>();
+            r.admit.send(Some(rx)).unwrap();
+            held.push(tx);
+        }
+        // Crawl keys wait for a slot, then a wanted key does.
+        for n in 9..=12 {
+            p.discover(n, |_| {}).await;
+        }
+        p.discover(100, |f| f.strategy = WANTED).await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while p.handle.stats().pending.load(Ordering::Relaxed) < 13 {
+            assert!(Instant::now() < deadline, "the keys never arrived");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // One slot frees: it's the wanted key's.
+        held.pop().unwrap().send(Vec::new()).unwrap();
+        let r = p.next().await;
+        assert_eq!(r.key, InfoHash([100; 20]));
+        drop(held);
         p.stop().await;
     }
 

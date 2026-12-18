@@ -1123,12 +1123,13 @@ Imports whose metadata isn't verified, and partial file lists, get their info di
 | Series | Type | Meaning |
 |---|---|---|
 | `verify_feed_queued_total{via}` | counter | Imports queued for their info dict: `sighting` (the crawler saw the hash again: a live swarm), `sweep` (the walk). |
-| `verify_feed_upgraded_total` | counter | Queued imports whose fetch ended with the row upgraded to verified metadata. |
-| `verify_feed_lost_total{reason}` | counter | `no_metadata`: queued imports whose fetch ended with the row still wanted (no peers in the one lookup, no dict, or a dict that wasn't the import's). `queue_full`: sightings dropped because 100,000 were already waiting to be checked. |
+| `verify_feed_upgraded_total` | counter | Queued imports whose fetch ended with the row reading verified. A row deleted, held or made private meanwhile counts as neither upgraded nor lost. |
+| `verify_feed_lost_total{reason}` | counter | `no_metadata`: queued imports whose fetch ended with the row still wanted (no peers in the one lookup, no dict, or a dict that wasn't the import's). `queue_full`: sightings dropped because 100,000 were already waiting to be checked. The feeder takes only as many sightings a tick as it has room to queue, so a busy feeder leaves the rest waiting, and a full wait drops them here. |
 | `verify_feed_in_flight` | gauge | Imports queued and not yet fetched or lost: at most twice the wanted keys' lookup ceiling. |
 | `verify_feed_cursor` | gauge | The last torrent id the walk has read this pass; 0 when a new pass starts. With `verify_feed_max_id`, the pass's progress. |
 | `verify_feed_max_id` | gauge | The highest torrent id when the walk last read. |
-| `fetch_wanted_lookups` | gauge | Peer lookups in flight for wanted keys: between the floor and the ceiling while any wait. |
+| `fetch_wanted_lookups` | gauge | Peer lookups in flight for wanted keys: never above the ceiling (a quarter of the lookup slots). While wanted keys wait, the floor (an eighth) is reached as slots free up; a crawl that held every slot first keeps it until those lookups end. |
+| `fetch_wanted_lost_total` | counter | Wanted keys the fetch pool gave up on: their one lookup found no peers, or none served the dict. `verify_feed_lost_total{reason="no_metadata"}` counts these from the store's side once each lease ends, along with any other fetch that ended without upgrading its row. |
 
 ## Reindex log (X-index-watermark-guard, 2026-12-18)
 

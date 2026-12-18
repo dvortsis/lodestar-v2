@@ -223,3 +223,100 @@ fn the_walk_survives_a_reopen() {
         }
     );
 }
+
+/// Stores a hybrid legacy import of `name` (v1 and v2 hashes), with
+/// `extra` flags; its id, primary hash and truncated v2 hash.
+fn put_hybrid(store: &mut Store, name: &str, v2: u8, extra: i64) -> (i64, InfoHash, [u8; 20]) {
+    let mut info = Info::parse(&raw(name)).unwrap();
+    info.info_size = 0;
+    info.v2 = Some(lodestar_metainfo::InfoHashV2([v2; 32]));
+    store
+        .insert(&[NewTorrent {
+            info: &info,
+            raw_info: None,
+            discovered_at: T,
+            metadata_at: T,
+            extra_flags: flags::IMPORTED | extra,
+            source: DHT,
+        }])
+        .unwrap();
+    let key = info.v1.unwrap();
+    (store.find(&key).unwrap().unwrap(), key, [v2; 20])
+}
+
+/// Both reads, the walk's and the point check, agree a row isn't wanted.
+fn excluded(store: &Store, id: i64) {
+    assert_eq!(store.is_wanted(id).unwrap(), None, "{id}: is_wanted");
+    assert!(!all_wanted(store).contains(&id), "{id}: the walk");
+}
+
+/// The review's case (B1): every exclusion of the live gate, under either
+/// of a hybrid's hashes, for both reads. A tombstone or quarantine row
+/// beside a stored row (before the next held sweep) keeps it out too.
+#[test]
+fn every_privacy_and_hold_exclusion_holds_for_both_reads() {
+    let mut store = mem();
+    // A private source's item under the truncated v2 hash only.
+    let feed = store.register_source("feed", "1", T).unwrap();
+    let claims = lodestar_store::claims::Claims {
+        name: Some("Claimed".into()),
+        size: Some(5),
+        files: vec![],
+        trackers: vec![],
+        ids: vec![],
+        description: None,
+        publisher: None,
+        provenance: lodestar_store::claims::Provenance {
+            external_ref: None,
+            published_at: None,
+            confidence: lodestar_store::claims::Confidence::Medium,
+        },
+        adult: None,
+        details: None,
+    };
+    store
+        .put_unverified(&[NewUnverified {
+            network: Network::Bt,
+            key: &[0x22; 20],
+            source: feed,
+            private_source: true,
+            claims: Some(&claims),
+            at: T,
+        }])
+        .unwrap();
+    let (by_v2_item, _, _) = put_hybrid(&mut store, "V2 Item", 0x22, 0);
+    let (remote, _, _) = put_hybrid(&mut store, "Remote", 0x33, 0);
+    store
+        .connection()
+        .execute(
+            "UPDATE torrents SET flags = flags | ?2 WHERE id = ?1",
+            lodestar_store::rusqlite::params![remote, flags::REMOTE_UNVERIFIED],
+        )
+        .unwrap();
+    let (tomb_v1, tk, _) = put_hybrid(&mut store, "Tomb V1", 0x44, 0);
+    let (tomb_v2, _, tv2) = put_hybrid(&mut store, "Tomb V2", 0x55, 0);
+    let (quar_v1, qk, _) = put_hybrid(&mut store, "Quar V1", 0x66, 0);
+    let (quar_v2, _, qv2) = put_hybrid(&mut store, "Quar V2", 0x77, 0);
+    let (kept, kk, _) = put_hybrid(&mut store, "Kept", 0x88, 0);
+    let c = store.connection();
+    for h in [&tk.0, &tv2] {
+        c.execute(
+            "INSERT INTO tombstones (hash, rule, at) VALUES (?1, 'CS-1a', ?2)",
+            lodestar_store::rusqlite::params![&h[..], T],
+        )
+        .unwrap();
+    }
+    for h in [&qk.0, &qv2] {
+        c.execute(
+            "INSERT INTO quarantine (hash, rule, at, expires_at) VALUES (?1, 'U-1', ?2, ?3)",
+            lodestar_store::rusqlite::params![&h[..], T, T + 86_400],
+        )
+        .unwrap();
+    }
+    for id in [by_v2_item, remote, tomb_v1, tomb_v2, quar_v1, quar_v2] {
+        excluded(&store, id);
+    }
+    // The hybrid with none of these is wanted by both.
+    assert_eq!(store.is_wanted(kept).unwrap(), Some(kk));
+    assert_eq!(all_wanted(&store), [kept]);
+}

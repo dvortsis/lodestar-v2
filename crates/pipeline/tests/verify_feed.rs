@@ -320,3 +320,32 @@ async fn a_verified_row_is_never_queued() {
     pipeline.shutdown().await.unwrap();
     assert!(asked.lock().unwrap().is_empty(), "nothing looked up");
 }
+
+/// A wanted import whose hash the filter's floor lists (here only in
+/// memory, so the start's held sweep leaves the row) is never queued, nor
+/// looked up: the feeder checks the floor and the held set before it
+/// leases a key (§20.5.2).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_on_the_floor_is_never_queued() {
+    let dir = tempfile::tempdir().unwrap();
+    let raw = info_dict("Floored");
+    let mut store = Store::open(dir.path().join("lodestar.db"), StoreConfig::default()).unwrap();
+    let (key, id) = import_whole(&mut store, &raw);
+    let config = config();
+    config
+        .filter
+        .update(|c| c.cs.add_hash(key.0, lodestar_filter::Origin::Confirmed));
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let pipeline = Pipeline::start(config, store, vec![finder(HashMap::new(), &asked)])
+        .await
+        .unwrap();
+    let m = pipeline.monitor();
+    until("the walk past it", || {
+        m.verify_stats().cursor.load(Ordering::Relaxed) == id as u64
+    })
+    .await;
+    assert_eq!(m.verify_stats().queued_sweep.load(Ordering::Relaxed), 0);
+    assert_eq!(m.verify_stats().in_flight.load(Ordering::Relaxed), 0);
+    pipeline.shutdown().await.unwrap();
+    assert!(asked.lock().unwrap().is_empty(), "never looked up");
+}

@@ -170,12 +170,22 @@ impl Store {
     }
 }
 
+/// What [`wanted_hash`] reads of a row.
+struct Row {
+    flags: i64,
+    info_size: i64,
+    primary: Vec<u8>,
+    /// The truncated v2 hash, for a v2 or hybrid torrent.
+    v2: Option<Vec<u8>>,
+    verification: Option<i64>,
+}
+
 /// [`Store::is_wanted`]. The row is read first: a row that isn't an
 /// import, has a privacy bit or reads verified costs that one read.
 fn wanted_hash(conn: &Connection, id: i64) -> Result<Option<InfoHash>> {
     // One read of the row: a row that isn't an import, has a privacy bit
     // or reads verified by IMP-1's rule costs only this.
-    let row: Option<(i64, i64, Vec<u8>, Option<Vec<u8>>, Option<i64>)> = conn
+    let row: Option<Row> = conn
         .prepare_cached(
             "SELECT t.flags, t.info_size, t.info_hash, substr(t.info_hash_v2, 1, 20),
                  q.verification
@@ -183,10 +193,23 @@ fn wanted_hash(conn: &Connection, id: i64) -> Result<Option<InfoHash>> {
              WHERE t.id = ?1",
         )?
         .query_row([id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            Ok(Row {
+                flags: r.get(0)?,
+                info_size: r.get(1)?,
+                primary: r.get(2)?,
+                v2: r.get(3)?,
+                verification: r.get(4)?,
+            })
         })
         .optional()?;
-    let Some((fl, info_size, primary, v2, verification)) = row else {
+    let Some(Row {
+        flags: fl,
+        info_size,
+        primary,
+        v2,
+        verification,
+    }) = row
+    else {
         return Ok(None);
     };
     let verified = match verification {

@@ -1059,7 +1059,6 @@ impl Store {
             prepared.push(inserted);
         }
         let mut touched = Vec::with_capacity(batch.touches.len());
-
         for t in batch.touches {
             let id = find_any(&tx, std::iter::once(t.hash))?;
             // Only stopped sources saw it: it's still stored, but they

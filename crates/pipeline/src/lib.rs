@@ -1900,7 +1900,8 @@ fn prepare(
     // rows were taken), and so can a crash between a commit and the next
     // save (WK-9b).
     queue.retain(|q| !matches!(store.find(&q.info_hash), Ok(Some(_))));
-    // Refetches are queued afresh from the store below, so a saved one
+    // Refetches are queued afresh from the store by the verify feeder,
+    // which saves its walk below the keys it has in flight, so a saved one
     // whose import was removed while the server was stopped isn't fetched
     // into a new, crawled-looking row (and one saved before they had their
     // own cohort doesn't land in the funnel). Matched by strategy code and

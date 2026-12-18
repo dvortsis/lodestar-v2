@@ -7,17 +7,17 @@ Imported torrents whose metadata isn't verified now get their verified info dict
   - A row is wanted when a verified dict would upgrade it, and its key may be looked up in public.
   - It must have a partial file list (`FILES_PARTIAL`, imported or a crawler backfill row), or be an import (`IMPORTED`) whose quality isn't verified by IMP-1's read rule (unknown, unverified or conflicting).
   - It must have no `flags::PRIVACY` bit, no private unverified item under either swarm hash, and no tombstone or quarantine row under either.
-  - These are `partial_hashes`' exclusions, so §18.7 holds as before.
+  - These are `partial_hashes`' exclusions, so §18.7 holds as before. Both forms of the gate, the walk's SQL and the point check, are tested for each exclusion under either of a hybrid's hashes (`every_privacy_and_hold_exclusion_holds_for_both_reads`), since `partial_hashes`' own tests no longer cover a live path. The feeder's floor and held-set check before leasing is tested end to end (`a_key_on_the_floor_is_never_queued`).
   - A verified upgrade takes a row out by itself, and nothing is held in memory. At 50M rows that's no wanted set, filter or index.
 - **A private source that reports an already-stored hash** puts its claim on the torrent (`torrent_claims`), not in an unverified item, so it doesn't keep the row out. That's the same rule as `partial_hashes` and the cache's check today, kept here; a change would be its own slice.
 - **The walk** (`Store::wanted_between`) reads ids in windows of 1,000, wanted or not, so a mostly verified store costs no more per read than a mostly wanted one.
-- **The walk's place is three keys in `settings`** (ruling A: new keys, not a format change): `verify_feed.cursor`, `verify_feed.pass_started` and `verify_feed.rest_until`. A restart carries on where it was.
+- **The walk's place is three keys in `settings`** (ruling A: new keys, not a format change): `verify_feed.cursor`, `verify_feed.pass_started` and `verify_feed.rest_until`. A restart carries on where it was. The place is saved below the walk's keys still in flight: a restart drops them from the saved queue (`saved_refetch`), so it reads them again, not a pass later. A sighted key can be anywhere in the table, so it never moves the saved place back.
 
 ## The have-filters don't change (ruling B)
 - **Wanted rows stay "stored"** in the coordinator's have-filter and the workers' filter. Their sizes, false-positive contract and rebuilds are untouched. A Bloom filter can't remove a key, so a wanted filter would need rebuilds, and about 60 MB more at 50M keys.
 - **Two ways in instead:**
   - **The walk** over every wanted row, so a dead swarm still gets one try a pass.
-  - **The crawler's sightings.** A sighting of a stored hash already reaches the writer as a touch, and `Written.touched` returns each row's id. The writer offers each id to the feeder with a `try_send` that never waits; with the queue full (100,000) the id is dropped and counted as `reason="queue_full"`. The feeder checks the id on its own connection and takes sighted rows first, since their swarms are evidently alive. A sighted row isn't queued again within a day.
+  - **The crawler's sightings.** A sighting of a stored hash already reaches the writer as a touch, and `Written.touched` returns each row's id. The writer offers each id to the feeder with a `try_send` that never waits; with the queue full (100,000) the id is dropped and counted as `reason="queue_full"`. The feeder takes only as many sightings a tick as it has room to queue, so the rest wait in the queue rather than being dropped uncounted. The feeder checks the id on its own connection and takes sighted rows first, since their swarms are evidently alive. A sighted row isn't queued again within a day.
 - **Why the check isn't in the writer: measured.** Release build, a 200k-row store where every row is an unverified legacy import (the worst case), batches of 2,000 touches, alternating sides, three runs each:
   - checking every touch inside `Store::write`: 2.4 µs a touch without, 15.1 µs with (+520%), after rewriting the check as point reads. The first version, with correlated subqueries, was +1,660%.
   - budgeted to the feeder's free room: +8–12% even at one check a batch. The cost was fixed per batch: +8.5% at a budget of 1, +10% at 4, +12% at 16, +25% at 64.
@@ -30,9 +30,10 @@ Imported torrents whose metadata isn't verified now get their verified info dict
 ## Local only (ruling C)
 - **A remote worker's record can't upgrade a complete import (WK-9),** so a wanted key is fetched by the built-in worker only.
 - **The rule needs no new field:** `Lease::local_only()` reads the lease's own `strategy` (`LOCAL_ONLY_STRATEGY` = 200 = the pipeline's `strategy::REFETCH` = the pool's `WANTED`; a test pins all three together). Nothing about leases is stored.
-- **Two refusals in `crates/cluster/src/leases.rs`:**
+- **Three rules in `crates/cluster/src/leases.rs`:**
   - a remote claim on such a waiting key gets `Claimed::Held`, as a key held here does, so workers see nothing new;
-  - `regrant_pending_except` never picks a remote target for it.
+  - `regrant_pending_except` never picks a remote target for it;
+  - a remote worker's claim never carries the local-only strategy onto a lease: it's leased as strategy 0, so a remote lease is never local-only.
   - Each has a test that fails with its check undone.
 - **Today a wanted key's `LOCAL` lease is never parked:** local leases don't expire, reconcile skips them, and the two local requeues only take keys that were already waiting or handed back.
   - If one ever were parked while the cluster serves, it would wait for the built-in worker's next take of parked keys, or for the next pass. That's bounded and harmless.
@@ -44,6 +45,8 @@ Imported torrents whose metadata isn't verified now get their verified info dict
   - **A floor:** an eighth of `max_lookups`, at least one slot (32 of 256 at the default intensity), even while the crawl is saturated.
   - **A ceiling:** a quarter of `max_lookups`, borrowed only while no crawl key waits. A crawl key takes a free slot first; no lookup is ever taken back, since each lasts at most `lookup_wait`. There's no setting.
   - **Its own queue:** wanted keys wait apart from the crawl's backlog and never take coordinated-admission permits; their share is bounded here instead.
+  - **The floor comes first in every dispatch round,** ahead of coordinated admission's grants, which would otherwise give every free slot to the crawl's waiters (`the_wanted_floor_holds_under_coordinated_admission`).
+  - **Below 8 lookup slots** the floor of one is more than an eighth; at one slot, wanted keys take it whenever one waits. That's the runner's "a low preset still makes progress"; production uses 256.
   - **Two layers keep the crawl first:**
     - the backlog drain serves the crawl's backlog before borrowing;
     - the borrow check sees crawl keys waiting in the backlog, its T1 or admission's queues.
@@ -82,6 +85,7 @@ Imported torrents whose metadata isn't verified now get their verified info dict
 - The privacy, hold and hidden checks come first, unchanged.
 
 ## Metrics (ruling E)
-- New series: `verify_feed_queued_total{via=sighting|sweep}`, `verify_feed_upgraded_total`, `verify_feed_lost_total{reason=no_metadata|queue_full}`, `verify_feed_in_flight`, `verify_feed_cursor`, `verify_feed_max_id` and `fetch_wanted_lookups`. They're in `docs/metrics.md`, "Verify feeder".
+- New series: `verify_feed_queued_total{via=sighting|sweep}`, `verify_feed_upgraded_total`, `verify_feed_lost_total{reason=no_metadata|queue_full}`, `verify_feed_in_flight`, `verify_feed_cursor`, `verify_feed_max_id`, `fetch_wanted_lookups` and `fetch_wanted_lost_total`.
+- An upgrade counts only when the row reads verified once its lease ends. A row deleted, held or made private meanwhile counts as neither upgraded nor lost. `verify_feed_max_id` keeps its last value on a tick that didn't walk. They're in `docs/metrics.md`, "Verify feeder".
 - Borrowed slots aren't counted apart, so there's no `borrowed` value.
 - Import `status` shows no unverified count. Keeping one exact would be a stored counter, a format change; computing one is a 50M-row scan. The walk's progress stands in for it (runner).
