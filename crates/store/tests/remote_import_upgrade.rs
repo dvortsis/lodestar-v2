@@ -208,3 +208,196 @@ fn the_upgraded_row_carries_the_new_verdicts_marks_only() {
     );
     assert_ne!(row.flags & flags::FLAGGED, 0, "the real dict's verdict");
 }
+
+// An upgrade requires the dict's hashes to include the row's own, and a
+// v2 hash the row carries is the dict's or isn't kept (the runner's
+// review of #1563).
+
+/// A hybrid dict (v1 and v2) named `name`, and its hashes: v1, truncated
+/// v2 and the full v2.
+fn hybrid(name: &str) -> (Vec<u8>, InfoHash, [u8; 20], [u8; 32]) {
+    let b = |s: &[u8]| OwnedValue::Bytes(s.to_vec());
+    let dict = |e: Vec<(&[u8], OwnedValue)>| {
+        OwnedValue::Dict(e.into_iter().map(|(k, v)| (k.to_vec(), v)).collect())
+    };
+    let leaf = dict(vec![
+        (b"length", OwnedValue::Int(100)),
+        (b"pieces root", b(&[5; 32])),
+    ]);
+    let tree = dict(vec![(name.as_bytes(), dict(vec![(b"", leaf)]))]);
+    let raw = to_vec(&dict(vec![
+        (b"file tree", tree),
+        (b"length", OwnedValue::Int(100)),
+        (b"meta version", OwnedValue::Int(2)),
+        (b"name", b(name.as_bytes())),
+        (b"piece length", OwnedValue::Int(16_384)),
+        (b"pieces", b(&[9; 20])),
+    ]));
+    let info = Info::parse(&raw).unwrap();
+    let v2 = info.v2.unwrap();
+    (raw, info.v1.unwrap(), v2.truncated().0, v2.0)
+}
+
+/// Commits `raw` as this node's own fetch, with no marks.
+fn local_dict(store: &mut Store, raw: &[u8]) {
+    let info = Info::parse(raw).unwrap();
+    let p = store.preparer().prepare(&info, Some(raw)).unwrap();
+    store
+        .write(&WriteBatch {
+            prepared: &[PreparedTorrent {
+                torrent: &p,
+                discovered_at: T + 10,
+                metadata_at: T + 10,
+                extra_flags: 0,
+                source: DHT,
+                verified: true,
+            }],
+            ..WriteBatch::default()
+        })
+        .unwrap();
+}
+
+fn v2_of(store: &Store, id: i64) -> Option<Vec<u8>> {
+    store
+        .connection()
+        .query_row(
+            "SELECT info_hash_v2 FROM torrents WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// The review's first case: a worker's record for import H1 carries the
+/// v2 of an unrelated hybrid D'. This node's own fetch of D' finds H1 by
+/// that v2; it isn't H1's dict, so H1 keeps what it had, loses the claim,
+/// and D' is stored as its own torrent.
+#[test]
+fn a_dict_reaching_a_row_by_a_claimed_v2_is_stored_as_its_own() {
+    let mut store = mem();
+    let (_, key) = real();
+    let id = partial_import(&mut store, key, 0);
+    let (d_raw, d_v1, d_trunc, d_v2) = hybrid("Other Torrent");
+    let mut worker = claimed("Worker.Name", key, false);
+    worker.v2 = Some(lodestar_metainfo::InfoHashV2(d_v2));
+    remote(&mut store, &worker, 0);
+    assert_eq!(v2_of(&store, id), Some(d_v2.to_vec()), "the worker's word");
+
+    local_dict(&mut store, &d_raw);
+    let row = store.torrent(id).unwrap().unwrap();
+    assert_eq!(row.name, "Worker.Name", "H1 isn't rewritten");
+    assert_ne!(row.flags & flags::REMOTE_UNVERIFIED, 0, "nor settled");
+    assert_eq!(v2_of(&store, id), None, "the claim D' disproves is gone");
+    let d = store.find(&d_v1).unwrap().expect("D' stored as its own");
+    assert_ne!(d, id);
+    assert_eq!(store.torrent(d).unwrap().unwrap().name, "Other Torrent");
+    assert_eq!(store.find(&InfoHash(d_trunc)).unwrap(), Some(d));
+}
+
+/// The review's second case: a v2 a worker wrote doesn't survive this
+/// node's upgrade of the row: the row takes the dict's own (none, for a
+/// v1 dict), so it never carries a swarm hash nothing here verified.
+#[test]
+fn a_workers_v2_gives_way_to_the_dict_verified_here() {
+    let mut store = mem();
+    let (raw, key) = real();
+    let id = partial_import(&mut store, key, 0);
+    let mut worker = claimed("Worker.Name", key, false);
+    worker.v2 = Some(lodestar_metainfo::InfoHashV2([0x7e; 32]));
+    remote(&mut store, &worker, 0);
+    assert!(v2_of(&store, id).is_some());
+
+    local_dict(&mut store, &raw);
+    let row = store.torrent(id).unwrap().unwrap();
+    assert_eq!(row.name, "Real.Name");
+    assert_eq!(row.flags & flags::REMOTE_UNVERIFIED, 0);
+    assert_eq!(v2_of(&store, id), None, "the dict's own: none");
+    assert_eq!(store.find(&InfoHash([0x7e; 20])).unwrap(), None);
+}
+
+/// The partial-file-list path: an import's own v2 claim that isn't the
+/// dict's keeps the row as it is; one that is, upgrades it and keeps it.
+#[test]
+fn a_partial_imports_v2_must_be_the_dicts_for_an_upgrade() {
+    // A v1 dict for a row whose import claimed a v2: not upgraded.
+    let mut store = mem();
+    let (raw, key) = real();
+    let mut info = claimed("Imported.Text", key, false);
+    info.files.clear();
+    info.info_size = 0;
+    info.v2 = Some(lodestar_metainfo::InfoHashV2([0x6d; 32]));
+    store
+        .insert(&[NewTorrent {
+            info: &info,
+            raw_info: None,
+            discovered_at: T,
+            metadata_at: T,
+            extra_flags: flags::IMPORTED | flags::FILES_PARTIAL,
+            source: DHT,
+        }])
+        .unwrap();
+    let id = store.find(&key).unwrap().unwrap();
+    local_dict(&mut store, &raw);
+    let row = store.torrent(id).unwrap().unwrap();
+    assert_eq!(row.name, "Imported.Text");
+    assert_ne!(row.flags & flags::FILES_PARTIAL, 0, "not upgraded");
+
+    // The hybrid whose v2 the import claimed rightly: upgraded, v2 kept.
+    let mut store = mem();
+    let (d_raw, d_v1, _, d_v2) = hybrid("Hybrid Import");
+    let mut info = claimed("Imported.Text", d_v1, false);
+    info.files.clear();
+    info.info_size = 0;
+    info.v2 = Some(lodestar_metainfo::InfoHashV2(d_v2));
+    store
+        .insert(&[NewTorrent {
+            info: &info,
+            raw_info: None,
+            discovered_at: T,
+            metadata_at: T,
+            extra_flags: flags::IMPORTED | flags::FILES_PARTIAL,
+            source: DHT,
+        }])
+        .unwrap();
+    let id = store.find(&d_v1).unwrap().unwrap();
+    local_dict(&mut store, &d_raw);
+    let row = store.torrent(id).unwrap().unwrap();
+    assert_eq!(row.name, "Hybrid Import");
+    assert_eq!(row.flags & flags::FILES_PARTIAL, 0);
+    assert_eq!(v2_of(&store, id), Some(d_v2.to_vec()));
+}
+
+#[test]
+fn a_dict_upgrades_only_the_row_under_its_own_hash() {
+    // A partial row that isn't an import (its v2 vouched for, so never
+    // cleared) shares the dict's v2 under another v1: not upgraded.
+    let mut store = mem();
+    let (d_raw, _, _, d_v2) = hybrid("Hybrid Dict");
+    let (_, other) = real();
+    let mut info = claimed("Partial.Text", other, false);
+    info.files.clear();
+    info.info_size = 0;
+    info.v2 = Some(lodestar_metainfo::InfoHashV2(d_v2));
+    store
+        .insert(&[NewTorrent {
+            info: &info,
+            raw_info: None,
+            discovered_at: T,
+            metadata_at: T,
+            extra_flags: flags::FILES_PARTIAL,
+            source: DHT,
+        }])
+        .unwrap();
+    let id = store.find(&other).unwrap().unwrap();
+    local_dict(&mut store, &d_raw);
+    let (name, row_flags): (String, i64) = store
+        .connection()
+        .query_row(
+            "SELECT name, flags FROM torrents WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(name, "Partial.Text");
+    assert_ne!(row_flags & flags::FILES_PARTIAL, 0, "not upgraded");
+}

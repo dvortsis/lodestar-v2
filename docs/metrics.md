@@ -1124,7 +1124,7 @@ Imports whose metadata isn't verified, and partial file lists, get their info di
 |---|---|---|
 | `verify_feed_queued_total{via}` | counter | Imports queued for their info dict: `sighting` (the crawler saw the hash again: a live swarm), `sweep` (the walk). |
 | `verify_feed_upgraded_total` | counter | Queued imports whose fetch ended with the row reading verified. A row deleted, held or made private meanwhile counts as neither upgraded nor lost. |
-| `verify_feed_lost_total{reason}` | counter | `no_metadata`: queued imports whose fetch ended with the row still wanted (no peers in the one lookup, no dict, or a dict that wasn't the import's). `queue_full`: sightings dropped because 100,000 were already waiting to be checked. The feeder takes only as many sightings a tick as it has room to queue, so a busy feeder leaves the rest waiting, and a full wait drops them here. |
+| `verify_feed_lost_total{reason}` | counter | `no_metadata`: queued imports whose fetch ended with the row still wanted (no peers in the one lookup, no dict, or a dict that wasn't the import's). `queue_full`: sightings dropped because 100,000 were already waiting to be checked. The feeder takes at most 10,000 sightings off the wait a tick and examines them only until it has room for no more, so a busy feeder leaves the rest waiting, and a full wait drops them here. |
 | `verify_feed_in_flight` | gauge | Imports queued and not yet fetched or lost: at most twice the wanted keys' lookup ceiling. |
 | `verify_feed_cursor` | gauge | The last torrent id the walk has read this pass; 0 when a new pass starts. With `verify_feed_max_id`, the pass's progress. |
 | `verify_feed_max_id` | gauge | The highest torrent id when the walk last read. |

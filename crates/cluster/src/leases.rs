@@ -841,10 +841,15 @@ impl AuthorityState {
     /// A claim by any worker but the key's finder clears
     /// [`Lease::finder`], held or waiting.
     fn claim(&mut self, worker: WorkerId, c: Claim, now: i64) -> (Claimed, Option<Lease>) {
-        // The local-only strategy is the built-in worker's: a remote
-        // worker's claim never carries it onto a lease (its finds are the
-        // DHT's), so a remote lease is never local-only.
-        let c = if worker != WorkerId::LOCAL && c.strategy == LOCAL_ONLY_STRATEGY {
+        // The local-only marker is the built-in worker's: a remote worker's
+        // claim never carries it onto a lease (its finds are the DHT's),
+        // so a remote lease is never local-only. Only a claim in the
+        // refetch cohort is rewritten: a plugin's own strategy 200 from a
+        // real hour is its own, and kept.
+        let c = if worker != WorkerId::LOCAL
+            && c.strategy == LOCAL_ONLY_STRATEGY
+            && c.at.div_euclid(3600) == LOCAL_ONLY_COHORT
+        {
             Claim { strategy: 0, ..c }
         } else {
             c
@@ -1972,6 +1977,21 @@ mod tests {
             Claimed::Granted(_)
         ));
         assert!(!a.get(&InfoHash([3; 20])).unwrap().local_only());
+        // A remote worker's claim of a plugin's strategy 200 keeps it.
+        assert!(matches!(
+            a.claim(
+                A,
+                Claim {
+                    strategy: LOCAL_ONLY_STRATEGY,
+                    ..claim(4, 0)
+                },
+                0
+            ),
+            Claimed::Granted(_)
+        ));
+        let lease = a.get(&InfoHash([4; 20])).unwrap();
+        assert_eq!((lease.holder, lease.strategy), (A, LOCAL_ONLY_STRATEGY));
+        assert!(!lease.local_only());
     }
 
     #[test]

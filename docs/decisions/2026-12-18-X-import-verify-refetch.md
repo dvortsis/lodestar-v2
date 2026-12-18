@@ -17,7 +17,7 @@ Imported torrents whose metadata isn't verified now get their verified info dict
 - **Wanted rows stay "stored"** in the coordinator's have-filter and the workers' filter. Their sizes, false-positive contract and rebuilds are untouched. A Bloom filter can't remove a key, so a wanted filter would need rebuilds, and about 60 MB more at 50M keys.
 - **Two ways in instead:**
   - **The walk** over every wanted row, so a dead swarm still gets one try a pass.
-  - **The crawler's sightings.** A sighting of a stored hash already reaches the writer as a touch, and `Written.touched` returns each row's id. The writer offers each id to the feeder with a `try_send` that never waits; with the queue full (100,000) the id is dropped and counted as `reason="queue_full"`. The feeder takes only as many sightings a tick as it has room to queue, so the rest wait in the queue rather than being dropped uncounted. The feeder checks the id on its own connection and takes sighted rows first, since their swarms are evidently alive. A sighted row isn't queued again within a day.
+  - **The crawler's sightings.** A sighting of a stored hash already reaches the writer as a touch, and `Written.touched` returns each row's id. The writer offers each id to the feeder with a `try_send` that never waits; with the queue full (100,000) the id is dropped and counted as `reason="queue_full"`. The feeder takes at most 10,000 sightings off the queue a tick (`SIGHTING_BUDGET`), and examines them only until it has found as many wanted rows as it has room to queue. What it hasn't examined waits for the next tick, ahead of the queue. So a queue of mostly unwanted sightings is worked through at a bounded rate, a wanted one behind them is reached within a bounded number of ticks (`a_wanted_sighting_behind_many_unwanted_ones_goes_within_bounded_ticks`), and only drops from a full queue are counted (runner's review). The feeder checks the id on its own connection and takes sighted rows first, since their swarms are evidently alive. A sighted row isn't queued again within a day.
 - **Why the check isn't in the writer: measured.** Release build, a 200k-row store where every row is an unverified legacy import (the worst case), batches of 2,000 touches, alternating sides, three runs each:
   - checking every touch inside `Store::write`: 2.4 µs a touch without, 15.1 µs with (+520%), after rewriting the check as point reads. The first version, with correlated subqueries, was +1,660%.
   - budgeted to the feeder's free room: +8–12% even at one check a batch. The cost was fixed per batch: +8.5% at a budget of 1, +10% at 4, +12% at 16, +25% at 64.
@@ -33,7 +33,7 @@ Imported torrents whose metadata isn't verified now get their verified info dict
 - **Three rules in `crates/cluster/src/leases.rs`:**
   - a remote claim on such a waiting key gets `Claimed::Held`, as a key held here does, so workers see nothing new;
   - `regrant_pending_except` never picks a remote target for it;
-  - a remote worker's claim never carries the local-only strategy onto a lease: it's leased as strategy 0, so a remote lease is never local-only.
+  - a remote worker's claim never carries the local-only marker onto a lease: a claim with strategy 200 in the refetch cohort is leased as strategy 0, so a remote lease is never local-only. A plugin's own strategy 200 from a real hour keeps it (runner's review).
   - Each has a test that fails with its check undone.
 - **Today a wanted key's `LOCAL` lease is never parked:** local leases don't expire, reconcile skips them, and the two local requeues only take keys that were already waiting or handed back.
   - If one ever were parked while the cluster serves, it would wait for the built-in worker's next take of parked keys, or for the next pass. That's bounded and harmless.
@@ -44,7 +44,8 @@ Imported torrents whose metadata isn't verified now get their verified info dict
   - **One lookup per key:** a wanted key is lost after one lookup, so a dead swarm frees its slot after `lookup_wait` (30 s).
   - **A floor:** an eighth of `max_lookups`, at least one slot (32 of 256 at the default intensity), even while the crawl is saturated.
   - **A ceiling:** a quarter of `max_lookups`, borrowed only while no crawl key waits. A crawl key takes a free slot first; no lookup is ever taken back, since each lasts at most `lookup_wait`. There's no setting.
-  - **Its own queue:** wanted keys wait apart from the crawl's backlog and never take coordinated-admission permits; their share is bounded here instead.
+  - **Its own queue:** wanted keys wait apart from the crawl's backlog and never queue in coordinated admission.
+  - **Permits as the crawl's (runner's review):** under coordinated admission a wanted lookup takes a permit from every finder, as a crawl lookup does, so the finders' own limits hold for both and a crawl request is never refused because wanted lookups filled a finder. The pool takes the permits directly. With none free, the key waits at the front of its own queue, and the pool's wakeup waits on a finder's next permit for it. Below its floor it doesn't wait behind the crawl's admission waiters; above it, it borrows only while none wait (`a_wanted_lookup_takes_a_finder_permit_and_waits_for_one`).
   - **The floor comes first in every dispatch round,** ahead of coordinated admission's grants, which would otherwise give every free slot to the crawl's waiters (`the_wanted_floor_holds_under_coordinated_admission`).
   - **Below 8 lookup slots** the floor of one is more than an eighth; at one slot, wanted keys take it whenever one waits. That's the runner's "a low preset still makes progress"; production uses 256.
   - **Two layers keep the crawl first:**
@@ -66,7 +67,8 @@ Imported torrents whose metadata isn't verified now get their verified info dict
 - **Queued like the start-time refetch was:**
   - a `LOCAL` lease restored with the refetch cohort, only if the key is free (`restore_if_free`: not leased, waiting or just committed);
   - so outside the crawl's funnel and gate, as B-refetch-funnel requires.
-  - A held or floor-listed key is never queued.
+  - A key held or on the floor under either of its hashes (its own, or a hybrid's truncated v2, as the torrent cache checks) is never queued. The store's reads return both.
+  - `verify_feed_cursor` is set after the tick's keys are leased, so a reader that sees the walk past a row sees its key leased too, or never queued.
 
 ## Remote partial upgrades (brief item 3, ruling D)
 - **Found:**
@@ -77,6 +79,10 @@ Imported torrents whose metadata isn't verified now get their verified info dict
   2. Only `REMOTE_UNVERIFIED` is dropped. Every other `PRIVACY` bit (`PRIVATE`, `PRIVATE_SOURCE`) and the sticky-private restriction stay. A public find's `make_public` before the upgrade still lifts `PRIVATE_SOURCE`, as it always has.
   3. The row takes the new verdict's marks only, as #1559's path does.
   4. **New (accepted by the runner, following WK-12):** the row's `torrent_worker` entry is deleted. Its info-derived columns are this node's now, so purging that worker no longer deletes a row this node verified.
+  5. **An upgrade requires the dict's hashes to include the row's own (runner's review).** A row reached only through a v2 hash it carries isn't this dict's.
+     - When nothing here vouched for that v2 (a remote worker's record, or an import not verified here), the dict proves the claim wrong: the row's v2 and hybrid mark are cleared and logged for reindexing, and the dict is stored as its own torrent.
+     - A stored v2 that differs from the dict's blocks the upgrade, except on a remote worker's row when no other row holds the dict's v2: this node's own dict replaces the worker's word. The upgrade then writes the dict's v2 rather than keeping the stored one.
+     - Tests: `a_dict_reaching_a_row_by_a_claimed_v2_is_stored_as_its_own`, `a_workers_v2_gives_way_to_the_dict_verified_here`, `a_partial_imports_v2_must_be_the_dicts_for_an_upgrade`, `a_dict_upgrades_only_the_row_under_its_own_hash`.
   - Tests: `crates/store/tests/remote_import_upgrade.rs`, and `a_local_fetch_verifies_a_remote_import_at_its_next_index_write` for `verified:yes` only after the upgrade.
 - **Not done:** putting these rows in the wanted set would send their keys to public lookups, loosening a §18.7 / WK-9 privacy gate. The runner records that as a separate question.
 

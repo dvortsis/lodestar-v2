@@ -69,11 +69,27 @@ pub struct Walk {
     pub rest_until: i64,
 }
 
+/// A wanted row's swarm hashes: its own key, and its truncated v2 hash
+/// when it has one that differs, so a caller checks the floor and holds
+/// under both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Wanted {
+    pub key: InfoHash,
+    pub v2: Option<[u8; 20]>,
+}
+
+impl Wanted {
+    /// The row's swarm hashes, its own first.
+    pub fn hashes(&self) -> impl Iterator<Item = [u8; 20]> + '_ {
+        std::iter::once(self.key.0).chain(self.v2)
+    }
+}
+
 /// One read of the walk ([`Store::wanted_between`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Batch {
-    /// The wanted rows found, by id, with their primary hash.
-    pub rows: Vec<(i64, InfoHash)>,
+    /// The wanted rows found, by id, with their swarm hashes.
+    pub rows: Vec<(i64, Wanted)>,
     /// Where the next read starts: the last id this one covered.
     pub next: i64,
     /// The highest stored id: the pass is done once `next` reaches it.
@@ -93,7 +109,7 @@ impl Store {
                 })?;
         let to = after.saturating_add(span.max(1)).min(max_id);
         let sql = format!(
-            "SELECT t.id, t.info_hash FROM torrents t \
+            "SELECT t.id, t.info_hash, substr(t.info_hash_v2, 1, 20) FROM torrents t \
              LEFT JOIN import_quality q ON q.torrent_id = t.id \
              WHERE t.id > ?6 AND t.id <= ?7 AND {WANTED} ORDER BY t.id"
         );
@@ -110,14 +126,17 @@ impl Store {
                     to,
                     flags::FILES_PARTIAL
                 ],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)),
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, Vec<u8>>(1)?,
+                        r.get::<_, Option<Vec<u8>>>(2)?,
+                    ))
+                },
             )?
             .map(|r| {
-                let (id, h) = r?;
-                let h: [u8; 20] = h
-                    .try_into()
-                    .map_err(|_| Error::Corrupt("info_hash length"))?;
-                Ok((id, InfoHash(h)))
+                let (id, h, v2) = r?;
+                Ok((id, wanted(h, v2)?))
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(Batch {
@@ -128,8 +147,8 @@ impl Store {
     }
 
     /// Whether stored torrent `id` is wanted (see the module docs), and
-    /// its primary hash when it is.
-    pub fn is_wanted(&self, id: i64) -> Result<Option<InfoHash>> {
+    /// its swarm hashes when it is.
+    pub fn is_wanted(&self, id: i64) -> Result<Option<Wanted>> {
         wanted_hash(&self.conn, id)
     }
 
@@ -170,6 +189,20 @@ impl Store {
     }
 }
 
+/// A row's stored hashes as a [`Wanted`]; a v2 the same as the key (a
+/// v2-only row) is left out.
+fn wanted(primary: Vec<u8>, v2: Option<Vec<u8>>) -> Result<Wanted> {
+    let len = |h: Vec<u8>| -> Result<[u8; 20]> {
+        h.try_into().map_err(|_| Error::Corrupt("info_hash length"))
+    };
+    let key = len(primary)?;
+    let v2 = v2.map(len).transpose()?.filter(|h| *h != key);
+    Ok(Wanted {
+        key: InfoHash(key),
+        v2,
+    })
+}
+
 /// What [`wanted_hash`] reads of a row.
 struct Row {
     flags: i64,
@@ -182,7 +215,7 @@ struct Row {
 
 /// [`Store::is_wanted`]. The row is read first: a row that isn't an
 /// import, has a privacy bit or reads verified costs that one read.
-fn wanted_hash(conn: &Connection, id: i64) -> Result<Option<InfoHash>> {
+fn wanted_hash(conn: &Connection, id: i64) -> Result<Option<Wanted>> {
     // One read of the row: a row that isn't an import, has a privacy bit
     // or reads verified by IMP-1's rule costs only this.
     let row: Option<Row> = conn
@@ -236,9 +269,5 @@ fn wanted_hash(conn: &Connection, id: i64) -> Result<Option<InfoHash>> {
             return Ok(None);
         }
     }
-    Ok(Some(InfoHash(
-        primary
-            .try_into()
-            .map_err(|_| Error::Corrupt("info_hash length"))?,
-    )))
+    wanted(primary, v2).map(Some)
 }

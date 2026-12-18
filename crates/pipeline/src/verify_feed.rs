@@ -39,7 +39,7 @@ use lodestar_filter::{Handle, HeldSet};
 use lodestar_metainfo::InfoHash;
 use lodestar_sources::pool::{PoolConfig, wanted_ceiling};
 use lodestar_sources::{Discovery, Found};
-use lodestar_store::wanted::Walk;
+use lodestar_store::wanted::{Walk, Wanted};
 use lodestar_store::{SourceId, Store};
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
@@ -52,6 +52,12 @@ use crate::worker::WorkerLeases;
 /// queued lately, remembered so a swarm the crawler keeps seeing isn't
 /// queued again within [`SIGHTING_RETRY_SECS`].
 pub const SIGHTINGS: usize = 100_000;
+
+/// Sighted ids the feeder takes off the queue in one tick, at most: what
+/// it hasn't examined yet waits for the next tick, ahead of the queue.
+/// Examining stops once there's no room left, so a tick reads at most
+/// this many rows for sightings, however many are mostly not wanted.
+pub const SIGHTING_BUDGET: usize = 10_000;
 
 /// How soon a sighted row may be queued again after it was: a day.
 pub const SIGHTING_RETRY_SECS: i64 = 86_400;
@@ -152,6 +158,9 @@ enum Via {
 struct State {
     store: Store,
     walk: Walk,
+    /// Sighted ids taken off the queue and not examined yet, oldest first:
+    /// at most [`SIGHTING_BUDGET`].
+    carry: VecDeque<i64>,
     /// Keys in flight: their row, lease and how they were found.
     flight: HashMap<InfoHash, (i64, Token, Via)>,
     /// Sighted ids queued lately, oldest first, with when: at most
@@ -161,6 +170,17 @@ struct State {
 }
 
 impl State {
+    /// Tops the carried sightings up from the queue, to
+    /// [`SIGHTING_BUDGET`] at most.
+    fn refill(&mut self, queue: &mut mpsc::Receiver<i64>) {
+        while self.carry.len() < SIGHTING_BUDGET {
+            match queue.try_recv() {
+                Ok(id) => self.carry.push_back(id),
+                Err(_) => break,
+            }
+        }
+    }
+
     /// Notes that sighted row `id` was queued at `at`.
     fn remember(&mut self, id: i64, at: i64) {
         self.recent_at.insert(id, at);
@@ -203,6 +223,7 @@ pub(crate) async fn run(feed: Feed) {
     let mut state = Some(State {
         store,
         walk,
+        carry: VecDeque::new(),
         flight: HashMap::new(),
         recent: VecDeque::new(),
         recent_at: HashMap::new(),
@@ -221,21 +242,15 @@ pub(crate) async fn run(feed: Feed) {
             st.flight.remove(k);
         }
         let room = window.saturating_sub(st.flight.len());
-        // Only what there's room for: the rest wait in the queue, which
-        // drops and counts past [`SIGHTINGS`] (`queue_full`).
-        let mut sighted = Vec::new();
-        while sighted.len() < room {
-            match sightings.try_recv() {
-                Ok(id) => sighted.push(id),
-                Err(_) => break,
-            }
-        }
+        // A bounded share of the queue: the rest wait there, and it drops
+        // and counts past [`SIGHTINGS`] (`queue_full`).
+        st.refill(&mut sightings);
         let checked_at = authority.commit_seq();
         let at = now();
         let taken = state.take().expect("held between ticks");
         let (st, picked) = match tokio::task::spawn_blocking(move || {
             let mut st = taken;
-            let picked = pick(&mut st, &ended, &sighted, room, at, rest_secs);
+            let picked = pick(&mut st, &ended, room, at, rest_secs);
             (st, picked)
         })
         .await
@@ -255,17 +270,15 @@ pub(crate) async fn run(feed: Feed) {
         } = picked;
         stats.upgraded.fetch_add(upgraded, Ordering::Relaxed);
         stats.lost_no_metadata.fetch_add(lost, Ordering::Relaxed);
-        stats.cursor.store(cursor.max(0) as u64, Ordering::Relaxed);
-        // Only when the walk read: a tick that didn't keeps the last.
-        if let Some(max_id) = max_id {
-            stats.max_id.store(max_id.max(0) as u64, Ordering::Relaxed);
-        }
         let engine = filter.current();
-        for (id, key, via) in keys {
-            // Held or on the floor: never looked up (§20.5.2).
-            if held.contains(&key.0) || engine.blocked_hash(&[key.0]).is_some() {
+        for (id, wanted, via) in keys {
+            // Held or on the floor under either of its hashes: never looked
+            // up (§20.5.2).
+            let hashes: Vec<[u8; 20]> = wanted.hashes().collect();
+            if hashes.iter().any(|h| held.contains(h)) || engine.blocked_hash(&hashes).is_some() {
                 continue;
             }
+            let key = wanted.key;
             let lease = RestoredLease {
                 cohort: crate::REFETCH_COHORT,
                 source: finder,
@@ -304,6 +317,13 @@ pub(crate) async fn run(feed: Feed) {
         stats
             .in_flight
             .store(st.flight.len() as u64, Ordering::Relaxed);
+        // After the tick's keys are leased, so a reader that sees the walk
+        // past a row sees that row's key leased too, or never queued.
+        stats.cursor.store(cursor.max(0) as u64, Ordering::Relaxed);
+        // Only when the walk read: a tick that didn't keeps the last.
+        if let Some(max_id) = max_id {
+            stats.max_id.store(max_id.max(0) as u64, Ordering::Relaxed);
+        }
         state = Some(st);
         tokio::time::sleep(tick).await;
     }
@@ -311,7 +331,7 @@ pub(crate) async fn run(feed: Feed) {
 
 /// One tick's store work.
 struct Picked {
-    keys: Vec<(i64, InfoHash, Via)>,
+    keys: Vec<(i64, Wanted, Via)>,
     upgraded: u64,
     lost: u64,
     cursor: i64,
@@ -320,12 +340,12 @@ struct Picked {
 }
 
 /// Reads, on the feeder's own connection: how each ended lease's row
-/// stands, then up to `room` wanted keys, sightings first, then the walk.
+/// stands, then up to `room` wanted keys, the carried sightings first
+/// (examined until there's no room left), then the walk.
 /// A store error ends the tick with what it has; the next tick tries again.
 fn pick(
     st: &mut State,
     ended: &[(InfoHash, i64)],
-    sighted: &[i64],
     room: usize,
     now: i64,
     rest_secs: i64,
@@ -357,15 +377,15 @@ fn pick(
     }
     let in_flight: HashSet<i64> = st.flight.values().map(|(id, _, _)| *id).collect();
     let mut taken: HashSet<i64> = HashSet::new();
-    for &id in sighted {
-        if out.keys.len() >= room {
+    while out.keys.len() < room {
+        let Some(id) = st.carry.pop_front() else {
             break;
-        }
+        };
         if in_flight.contains(&id) || st.queued_lately(id, now) || !taken.insert(id) {
             continue;
         }
-        if let Ok(Some(key)) = st.store.is_wanted(id) {
-            out.keys.push((id, key, Via::Sighting));
+        if let Ok(Some(w)) = st.store.is_wanted(id) {
+            out.keys.push((id, w, Via::Sighting));
         }
     }
     let mut windows = 0;
@@ -397,7 +417,7 @@ fn pick(
         // The walk goes on after the last row it takes: a window with
         // more wanted rows than there's room for is read again from there.
         let mut next = batch.next;
-        for (id, key) in batch.rows {
+        for (id, w) in batch.rows {
             if out.keys.len() >= room {
                 next = id - 1;
                 break;
@@ -405,7 +425,7 @@ fn pick(
             if in_flight.contains(&id) || !taken.insert(id) {
                 continue;
             }
-            out.keys.push((id, key, Via::Sweep));
+            out.keys.push((id, w, Via::Sweep));
         }
         st.walk.cursor = next;
     }
@@ -506,6 +526,7 @@ mod tests {
         State {
             store,
             walk,
+            carry: VecDeque::new(),
             flight: HashMap::new(),
             recent: VecDeque::new(),
             recent_at: HashMap::new(),
@@ -572,7 +593,7 @@ mod tests {
         let all = imports(&mut store, 0, 6);
         verify(&mut store, 1);
         let mut st = state(store);
-        let p = pick(&mut st, &[], &[], 3, T, REST_SECS);
+        let p = pick(&mut st, &[], 3, T, REST_SECS);
         assert_eq!(
             ids(&p),
             [all[0], all[2], all[3]],
@@ -580,7 +601,7 @@ mod tests {
         );
         assert_eq!(st.walk.cursor, all[3], "it stops after the last taken");
         assert_eq!(st.walk.pass_started, T);
-        let p = pick(&mut st, &[], &[], 3, T, REST_SECS);
+        let p = pick(&mut st, &[], 3, T, REST_SECS);
         assert_eq!(ids(&p), [all[4], all[5]]);
         // Saved below this tick's keys, which are in flight now: a restart
         // drops them from the saved queue, so it reads them again.
@@ -592,7 +613,7 @@ mod tests {
             }
         );
         // Once they're done, the saved place is the walk's own.
-        let p = pick(&mut st, &[], &[], 3, T, REST_SECS);
+        let p = pick(&mut st, &[], 3, T, REST_SECS);
         assert!(p.keys.is_empty());
         assert_eq!(st.store.verify_walk().unwrap(), st.walk);
     }
@@ -604,24 +625,16 @@ mod tests {
         let first = imports(&mut store, 0, 2);
         let mut st = state(store);
         // Read up to the highest id: it rests from then.
-        assert_eq!(ids(&pick(&mut st, &[], &[], 10, T, REST_SECS)), first);
+        assert_eq!(ids(&pick(&mut st, &[], 10, T, REST_SECS)), first);
         assert_eq!(st.walk.rest_until, T + REST_SECS);
-        assert!(
-            pick(&mut st, &[], &[], 10, T + 1, REST_SECS)
-                .keys
-                .is_empty()
-        );
+        assert!(pick(&mut st, &[], 10, T + 1, REST_SECS).keys.is_empty());
         // A row imported during the rest is read as it comes.
         let later = imports(&mut st.store, 10, 1);
-        assert_eq!(ids(&pick(&mut st, &[], &[], 10, T + 2, REST_SECS)), later);
-        assert!(
-            pick(&mut st, &[], &[], 10, T + 3, REST_SECS)
-                .keys
-                .is_empty()
-        );
+        assert_eq!(ids(&pick(&mut st, &[], 10, T + 2, REST_SECS)), later);
+        assert!(pick(&mut st, &[], 10, T + 3, REST_SECS).keys.is_empty());
         // Once the rest is over, every row still wanted gets another try.
         let after = T + REST_SECS;
-        let p = pick(&mut st, &[], &[], 10, after, REST_SECS);
+        let p = pick(&mut st, &[], 10, after, REST_SECS);
         assert_eq!(ids(&p), [first[0], first[1], later[0]]);
         // Read through again in the same call: resting from then.
         assert_eq!(
@@ -638,24 +651,69 @@ mod tests {
         verify(&mut store, 3);
         let mut st = state(store);
         // Sighted: the last two, one twice; the verified one isn't wanted.
-        let sighted = [all[2], all[3], all[2]];
-        let p = pick(&mut st, &[], &sighted, 2, T, REST_SECS);
+        st.carry.extend([all[2], all[3], all[2]]);
+        let p = pick(&mut st, &[], 2, T, REST_SECS);
         assert_eq!(
             p.keys.iter().map(|k| (k.0, k.2)).collect::<Vec<_>>(),
             [(all[2], Via::Sighting), (all[0], Via::Sweep)]
         );
         st.remember(all[2], T);
-        let p = pick(&mut st, &[], &[all[2]], 1, T + 60, REST_SECS);
+        st.carry.push_back(all[2]);
+        let p = pick(&mut st, &[], 1, T + 60, REST_SECS);
         assert_ne!(ids(&p), [all[2]], "queued a minute ago");
-        let p = pick(
-            &mut st,
-            &[],
-            &[all[2]],
-            1,
-            T + SIGHTING_RETRY_SECS,
-            REST_SECS,
-        );
+        st.carry.push_back(all[2]);
+        let p = pick(&mut st, &[], 1, T + SIGHTING_RETRY_SECS, REST_SECS);
         assert_eq!(ids(&p), [all[2]], "a day on, it may go again");
+    }
+
+    /// The runner's review: a queue of mostly unwanted sightings is worked
+    /// through a bounded share a tick, so a wanted one behind them is
+    /// queued within a bounded number of ticks; examining stops once
+    /// there's no room, and what's left waits for the next tick.
+    #[test]
+    fn a_wanted_sighting_behind_many_unwanted_ones_goes_within_bounded_ticks() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().join("t.db"), StoreConfig::default()).unwrap();
+        let wanted = imports(&mut store, 0, 1)[0];
+        let mut st = state(store);
+        // The walk is resting, so only the sightings can find it.
+        st.walk = Walk {
+            cursor: wanted,
+            pass_started: T,
+            rest_until: T + REST_SECS,
+        };
+        let stats = Arc::new(VerifyStats::default());
+        let (tx, mut rx) = sightings(stats.clone());
+        // Rows that aren't stored are as unwanted as verified ones.
+        let unwanted = 2 * SIGHTING_BUDGET + 1;
+        for n in 0..unwanted {
+            tx.offer(1_000_000 + n as i64);
+        }
+        tx.offer(wanted);
+        let mut ticks = 0;
+        let found = loop {
+            ticks += 1;
+            st.refill(&mut rx);
+            assert!(st.carry.len() <= SIGHTING_BUDGET);
+            let p = pick(&mut st, &[], 1, T, REST_SECS);
+            if !p.keys.is_empty() {
+                break ids(&p);
+            }
+            assert!(ticks < 10, "not queued");
+        };
+        assert_eq!(found, [wanted]);
+        assert_eq!(ticks, unwanted.div_ceil(SIGHTING_BUDGET));
+        assert_eq!(stats.lost_queue_full.load(Ordering::Relaxed), 0);
+        // With room for one, examining stops at the first wanted id: the
+        // ids behind it wait, unexamined, for the next tick.
+        tx.offer(wanted);
+        for n in 0..5 {
+            tx.offer(2_000_000 + n);
+        }
+        st.refill(&mut rx);
+        let p = pick(&mut st, &[], 1, T + SIGHTING_RETRY_SECS, REST_SECS);
+        assert_eq!(ids(&p), [wanted]);
+        assert_eq!(st.carry.len(), 5);
     }
 
     #[test]
@@ -671,7 +729,6 @@ mod tests {
         let p = pick(
             &mut st,
             &[(k, all[0]), (k, all[1]), (k, 9_999)],
-            &[],
             0,
             T,
             REST_SECS,

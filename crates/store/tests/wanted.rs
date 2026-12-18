@@ -160,7 +160,7 @@ fn only_imports_that_can_be_looked_up_and_are_unverified_are_wanted() {
     );
 
     assert_eq!(all_wanted(&store), [complete, partial, sized, backfill]);
-    assert_eq!(store.is_wanted(complete).unwrap(), Some(ck));
+    assert_eq!(store.is_wanted(complete).unwrap().map(|w| w.key), Some(ck));
     for id in [network, private, source, claimed, 9_999] {
         assert_eq!(store.is_wanted(id).unwrap(), None, "{id}");
     }
@@ -297,7 +297,7 @@ fn every_privacy_and_hold_exclusion_holds_for_both_reads() {
     let (tomb_v2, _, tv2) = put_hybrid(&mut store, "Tomb V2", 0x55, 0);
     let (quar_v1, qk, _) = put_hybrid(&mut store, "Quar V1", 0x66, 0);
     let (quar_v2, _, qv2) = put_hybrid(&mut store, "Quar V2", 0x77, 0);
-    let (kept, kk, _) = put_hybrid(&mut store, "Kept", 0x88, 0);
+    let (kept, kk, kv2) = put_hybrid(&mut store, "Kept", 0x88, 0);
     let c = store.connection();
     for h in [&tk.0, &tv2] {
         c.execute(
@@ -316,7 +316,13 @@ fn every_privacy_and_hold_exclusion_holds_for_both_reads() {
     for id in [by_v2_item, remote, tomb_v1, tomb_v2, quar_v1, quar_v2] {
         excluded(&store, id);
     }
-    // The hybrid with none of these is wanted by both.
-    assert_eq!(store.is_wanted(kept).unwrap(), Some(kk));
+    // The hybrid with none of these is wanted by both, which give its v2
+    // hash too, for the caller's floor and hold checks.
+    let w = lodestar_store::wanted::Wanted {
+        key: kk,
+        v2: Some(kv2),
+    };
+    assert_eq!(store.is_wanted(kept).unwrap(), Some(w));
     assert_eq!(all_wanted(&store), [kept]);
+    assert_eq!(store.wanted_between(0, 1_000).unwrap().rows, [(kept, w)]);
 }

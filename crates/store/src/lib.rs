@@ -2401,6 +2401,17 @@ fn commit_one(
     }
     let bit = t.source.bit();
     if let Some(id) = find_any(tx, p.swarm_hashes())? {
+        // Reached only through a v2 hash the row claims and nothing here
+        // has vouched for (a remote worker's word, or an import's): a dict
+        // verified here that doesn't hash to the row's own key is another
+        // torrent's, so the claim is dropped and the dict is committed as
+        // what it is.
+        if locally_verified(t)
+            && t.extra_flags & flags::FILES_PARTIAL == 0
+            && drop_v2_claim(tx, id, p)?
+        {
+            return commit_one(tx, codec, t);
+        }
         add_sources(tx, id, bit as u64)?;
         if t.extra_flags & flags::PRIVATE_SOURCE == 0 {
             make_public(tx, id)?;
@@ -2423,6 +2434,48 @@ fn commit_one(
         t.source,
     )?;
     Ok((Inserted::New(id), true))
+}
+
+/// The row's own hash and its stored v2 hash (all 32 bytes), and its flags.
+fn row_hashes(conn: &Connection, id: i64) -> Result<(Vec<u8>, Option<Vec<u8>>, i64)> {
+    Ok(conn
+        .prepare_cached("SELECT info_hash, info_hash_v2, flags FROM torrents WHERE id = ?1")?
+        .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?)
+}
+
+/// Whether row `id`'s v2 hash is its own word: a remote worker's record
+/// (`REMOTE_UNVERIFIED`) or an import whose metadata isn't verified here.
+/// A row this node fetched, or an import a dict verified here, hashed it.
+fn v2_unvouched(conn: &Connection, id: i64, row_flags: i64) -> Result<bool> {
+    if row_flags & flags::REMOTE_UNVERIFIED != 0 {
+        return Ok(true);
+    }
+    if row_flags & flags::IMPORTED == 0 {
+        return Ok(false);
+    }
+    Ok(import::quality(conn, id)?.is_none_or(|q| q.verification != import::Verification::Verified))
+}
+
+/// A dict verified here, `p`, found stored row `id` by a swarm hash that
+/// isn't the row's own key: the row's v2 hash. When nothing here vouched
+/// for that v2 ([`v2_unvouched`]), it was another torrent's, and `p` proves
+/// it: the claim is cleared (with the hybrid mark it came with), logged
+/// for reindexing, and `true` says to commit `p` again. Otherwise
+/// nothing changes and `false`.
+fn drop_v2_claim(conn: &Connection, id: i64, p: &Prepared) -> Result<bool> {
+    let (primary, v2, row_flags) = row_hashes(conn, id)?;
+    if p.swarm_hashes().any(|h| h.0[..] == primary[..]) || v2.is_none() {
+        return Ok(false);
+    }
+    if !v2_unvouched(conn, id, row_flags)? {
+        return Ok(false);
+    }
+    conn.prepare_cached(
+        "UPDATE torrents SET info_hash_v2 = NULL, flags = flags & ~?2 WHERE id = ?1",
+    )?
+    .execute(params![id, flags::HYBRID])?;
+    log_reindex(conn, id)?;
+    Ok(true)
 }
 
 /// Inserts a new torrent's rows (`torrents`, files, extra, raw and
@@ -2541,9 +2594,12 @@ fn upgrade_unverified(
     t: &PreparedTorrent<'_>,
 ) -> Result<bool> {
     let p = t.torrent;
-    let flags_now: i64 = conn
-        .prepare_cached("SELECT flags FROM torrents WHERE id = ?1")?
-        .query_row([id], |r| r.get(0))?;
+    let (primary, stored_v2, flags_now) = row_hashes(conn, id)?;
+    // An upgrade requires the dict's hashes to include the row's own: a
+    // row reached through another hash it carries isn't this dict's.
+    if !p.swarm_hashes().any(|h| h.0[..] == primary[..]) {
+        return Ok(false);
+    }
     // A remote worker's partial upgrade left the import with its word
     // (`REMOTE_UNVERIFIED`) and a quality that reads verified: a dict
     // verified here replaces that too (X-import-verify-refetch).
@@ -2561,6 +2617,23 @@ fn upgrade_unverified(
         return Ok(false);
     }
     let remote = remote && locally_verified(t);
+    // A stored v2 hash that isn't the dict's: a remote worker's word gives
+    // way to this node's own dict (unless another row holds the dict's v2);
+    // any other is kept, and the row isn't upgraded.
+    let dict_v2 = p.info_hash_v2.as_ref().map(|h| h.0.to_vec());
+    if stored_v2.is_some() && stored_v2 != dict_v2 {
+        let taken = match &p.info_hash_v2 {
+            Some(h) => conn
+                .prepare_cached(
+                    "SELECT 1 FROM torrents WHERE substr(info_hash_v2, 1, 20) = ?1 AND id != ?2",
+                )?
+                .exists(params![&h.truncated().0[..], id])?,
+            None => false,
+        };
+        if !remote || taken {
+            return Ok(false);
+        }
+    }
     // An import's private restriction is sticky (IMP-1): the fetched info
     // dict can't clear it. Over a remote row, so is every privacy bit but
     // `REMOTE_UNVERIFIED`, which this node's own dict settles.
@@ -2574,7 +2647,7 @@ fn upgrade_unverified(
     conn.prepare_cached(
         "UPDATE torrents SET size = ?2, piece_len = ?3, piece_count = ?4, file_count = ?5,
              info_size = ?6, flags = ?7, metadata_at = ?8,
-             info_hash_v2 = coalesce(info_hash_v2, ?9),
+             info_hash_v2 = ?9,
              name = ?10, name_raw = ?11, name_enc = ?12, legacy_enc = ?13
          WHERE id = ?1",
     )?

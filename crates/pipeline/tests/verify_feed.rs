@@ -324,17 +324,30 @@ async fn a_verified_row_is_never_queued() {
 /// A wanted import whose hash the filter's floor lists (here only in
 /// memory, so the start's held sweep leaves the row) is never queued, nor
 /// looked up: the feeder checks the floor and the held set before it
-/// leases a key (§20.5.2).
+/// leases a key (§20.5.2), under each of the row's hashes: a hybrid whose
+/// v2 hash alone is listed stays out too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_key_on_the_floor_is_never_queued() {
     let dir = tempfile::tempdir().unwrap();
     let raw = info_dict("Floored");
     let mut store = Store::open(dir.path().join("lodestar.db"), StoreConfig::default()).unwrap();
-    let (key, id) = import_whole(&mut store, &raw);
+    let (key, _) = import_whole(&mut store, &raw);
+    let (_, id) = import_whole(&mut store, &info_dict("Hybrid Floored"));
+    let v2 = [0x5a; 32];
+    store
+        .connection()
+        .execute(
+            "UPDATE torrents SET info_hash_v2 = ?2 WHERE id = ?1",
+            lodestar_store::rusqlite::params![id, &v2[..]],
+        )
+        .unwrap();
     let config = config();
-    config
-        .filter
-        .update(|c| c.cs.add_hash(key.0, lodestar_filter::Origin::Confirmed));
+    config.filter.update(|c| {
+        c.cs.add_hash(key.0, lodestar_filter::Origin::Confirmed);
+        let mut truncated = [0; 20];
+        truncated.copy_from_slice(&v2[..20]);
+        c.cs.add_hash(truncated, lodestar_filter::Origin::Confirmed);
+    });
     let asked = Arc::new(Mutex::new(Vec::new()));
     let pipeline = Pipeline::start(config, store, vec![finder(HashMap::new(), &asked)])
         .await
