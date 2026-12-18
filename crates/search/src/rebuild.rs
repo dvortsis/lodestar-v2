@@ -1733,7 +1733,10 @@ fn dir_bytes(dir: &Path) -> u64 {
 }
 
 /// The swap's last catch-up with the store, while no live indexer runs:
-/// it stops once no new torrent or `reindex_log` entry is left. A
+/// it stops once it has reached `upto`, the store's head as the swap
+/// found it once the old live indexer stopped, or earlier if a step finds
+/// nothing (ids can have gaps). The new live indexer takes the rest
+/// (X-rebuild-scale). A
 /// population walk the new index still has (a build resumed by one with
 /// other generations) advances at most one bounded batch per step here,
 /// the last step included, and its live indexer finishes it: it never
@@ -3130,6 +3133,51 @@ mod tests {
         });
         let index = serving.index();
         assert_eq!(found(&index, "snapshot movie 5"), 1, "the rest untouched");
+        serving.shutdown().unwrap();
+    }
+
+    /// X-rebuild-scale: the swap's snapshot comes after the old live
+    /// indexer stops. A torrent and a delete written in between are in
+    /// the index readers get at the switch: the new live indexer commits
+    /// only after an hour here, so only the swap's own catch-up can have
+    /// put them there. With the snapshot taken first, they'd be missing.
+    #[test]
+    fn writes_before_the_swaps_snapshot_are_in_the_index_at_the_switch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("index");
+        let db = tmp.path().join("s.db");
+        let mut writer = Store::open(&db, StoreConfig::default()).unwrap();
+        for i in 0..20 {
+            add(&mut writer, &format!("Order.Movie.{i}.mkv"));
+        }
+        let (_, new) = exact_old(&root, &mut writer);
+        let (reached, hold) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(true)),
+        );
+        let mut config = ServingConfig {
+            hold_at_swap: Some((reached.clone(), hold.clone())),
+            ..quick(new)
+        };
+        config.live.commit_every = Duration::from_secs(3600);
+        config.live.commit_docs = 1_000_000;
+        let serving = Serving::open_or_rebuild(&root, &db, config).unwrap();
+        // The old live indexer has stopped; the snapshot isn't taken yet.
+        wait_for("the swap's hold", || reached.load(Ordering::Relaxed));
+        writer
+            .connection()
+            .execute_batch(
+                "DELETE FROM torrents WHERE id = 7;
+                 INSERT INTO reindex_log (torrent_id) VALUES (7);",
+            )
+            .unwrap();
+        add(&mut writer, "Between.Stop.And.Snapshot.mkv");
+        hold.store(false, Ordering::Relaxed);
+        wait_for("the swap", || !serving.rebuilding());
+        let index = serving.index();
+        assert_eq!(found(&index, "between stop snapshot"), 1, "added");
+        assert_eq!(found(&index, "order movie 6"), 0, "deleted");
+        assert_eq!(found(&index, "order movie 5"), 1);
         serving.shutdown().unwrap();
     }
 
