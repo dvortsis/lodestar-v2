@@ -525,6 +525,10 @@ pub struct ServingConfig {
     /// build follows it, so a test can grow the log between rounds.
     #[cfg(test)]
     pub(crate) follow_hook: Option<FollowHook>,
+    /// Tests only: called once the swap has taken its snapshot of the
+    /// store's head, before its catch-up (X-rebuild-scale).
+    #[cfg(test)]
+    pub(crate) after_snapshot: Option<FollowHook>,
     /// Tests only: set once the build waits at `hold_before_finish`.
     #[cfg(test)]
     pub(crate) finish_reached: Option<Arc<AtomicBool>>,
@@ -581,6 +585,8 @@ impl Default for ServingConfig {
             swap_seen: None,
             #[cfg(test)]
             follow_hook: None,
+            #[cfg(test)]
+            after_snapshot: None,
             #[cfg(test)]
             finish_reached: None,
         }
@@ -1421,11 +1427,19 @@ fn rebuild_and_swap(
     let mut fresh = None;
     let started = (|| {
         let mut w = new.writer(config.live.heap_bytes)?;
+        // The head now, with the old live indexer stopped: everything
+        // readers could find in the old index is at or below it.
+        let upto = (max_id(&store)?, store.reindex_head()?);
+        #[cfg(test)]
+        if let Some(after) = &config.after_snapshot {
+            (after.0)();
+        }
         let Some(_most) = swap_catch_up(
             &mut w,
             &mut store,
             config.live.batch,
             config.rebuild_commit_docs,
+            upto,
             &|| shared.stopping(),
         )?
         else {
@@ -1719,7 +1733,10 @@ fn dir_bytes(dir: &Path) -> u64 {
 }
 
 /// The swap's last catch-up with the store, while no live indexer runs:
-/// it stops once no new torrent or `reindex_log` entry is left. A
+/// it stops once it has reached `upto`, the store's head as the swap
+/// found it once the old live indexer stopped, or earlier if a step finds
+/// nothing (ids can have gaps). The new live indexer takes the rest
+/// (X-rebuild-scale). A
 /// population walk the new index still has (a build resumed by one with
 /// other generations) advances at most one bounded batch per step here,
 /// the last step included, and its live indexer finishes it: it never
@@ -1742,10 +1759,18 @@ fn swap_catch_up(
     store: &mut Store,
     batch: usize,
     commit_docs: usize,
+    upto: (i64, i64),
     stopping: &dyn Fn() -> bool,
 ) -> Result<Option<usize>> {
     let mut most = 0;
     loop {
+        // Up to the head as the swap found it, not the head now: a store
+        // growing faster than the catch-up commits would hold the swap
+        // forever (a stall seen on Windows CI). What came after is the new
+        // live indexer's, as soon as readers move.
+        if w.reached(upto.0, upto.1) {
+            return Ok(Some(most));
+        }
         let c = w.catch_up_counted(store, batch)?;
         most = most.max(w.pending());
         if c.added + c.replayed + c.passed == 0 {
@@ -2275,7 +2300,7 @@ mod tests {
             add(&mut store, &format!("Fresh.{i}.mkv"));
         }
         let mut w = index.writer(HEAP).unwrap();
-        swap_catch_up(&mut w, &mut store, 10, 1_000, &|| false).unwrap();
+        swap_catch_up(&mut w, &mut store, 10, 1_000, FAR, &|| false).unwrap();
         w.commit().unwrap();
         assert_eq!(index.watermark().unwrap(), 205, "every new torrent");
         // A bounded part of the walk at most (a batch a step), not all
@@ -2987,7 +3012,7 @@ mod tests {
 
         let index = SearchIndex::open(&tmp.path().join("swap")).unwrap();
         let mut w = index.writer(HEAP).unwrap();
-        swap_catch_up(&mut w, &mut store, 50, 1_000, &|| false).unwrap();
+        swap_catch_up(&mut w, &mut store, 50, 1_000, FAR, &|| false).unwrap();
         assert_eq!(w.last_id(), 200);
         w.commit().unwrap();
         assert_eq!(found(&index, "run"), 100);
@@ -3009,6 +3034,151 @@ mod tests {
         tx.commit().unwrap();
     }
 
+    /// No bound on the swap's catch-up in these tests: the store holds
+    /// still while it runs.
+    const FAR: (i64, i64) = (i64::MAX, i64::MAX);
+
+    /// X-rebuild-scale: the swap's catch-up stops at the head as the swap
+    /// found it. A store that grows faster than the catch-up commits (one
+    /// writer adding 30 torrents for every 10 the catch-up commits) can't
+    /// hold the swap: before, it ran until the store stopped growing (the
+    /// stall on Windows CI, #1542).
+    #[test]
+    fn the_swaps_catch_up_stops_at_the_head_it_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("s.db");
+        let mut writer = Store::open(&db, StoreConfig::default()).unwrap();
+        for i in 0..100 {
+            add(&mut writer, &format!("Seen.{i}.mkv"));
+        }
+        let mut store = Store::open_reader(&db, StoreConfig::default()).unwrap();
+        let index = SearchIndex::open(&tmp.path().join("v")).unwrap();
+        let mut w = index.writer(HEAP).unwrap();
+        while w.catch_up(&mut store, 1000).unwrap() > 0 {}
+        w.commit().unwrap();
+        for i in 100..150 {
+            add(&mut writer, &format!("Seen.{i}.mkv"));
+        }
+        let upto = (max_id(&store).unwrap(), store.reindex_head().unwrap());
+        let (writer, grown) = (Mutex::new(writer), std::cell::Cell::new(0));
+        let grow = || {
+            // A bounded guard, so a broken bound fails rather than hangs.
+            if grown.get() >= 100 {
+                return true;
+            }
+            for k in 0..30 {
+                add(
+                    &mut lock(&writer),
+                    &format!("Later.{}.{k}.mkv", grown.get()),
+                );
+            }
+            grown.set(grown.get() + 1);
+            false
+        };
+        let done = swap_catch_up(&mut w, &mut store, 10, 10, upto, &grow).unwrap();
+        assert!(done.is_some(), "chased the head: {} rounds", grown.get());
+        assert!(w.reached(upto.0, upto.1));
+        assert!(grown.get() <= 5, "{} rounds", grown.get());
+        w.commit().unwrap();
+        assert_eq!(found(&index, "seen"), 150);
+    }
+
+    /// X-rebuild-scale: what's written after the swap's snapshot reaches
+    /// the new index through its live indexer, which starts from the
+    /// watermarks the swap committed: a delete and a filter's flag (both
+    /// logged in `reindex_log`, as the store does), a rename, and a new
+    /// torrent.
+    #[test]
+    fn writes_after_the_swaps_snapshot_reach_the_new_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("index");
+        let db = tmp.path().join("s.db");
+        let mut writer = Store::open(&db, StoreConfig::default()).unwrap();
+        for i in 0..20 {
+            add(&mut writer, &format!("Snapshot.Movie.{i}.mkv"));
+        }
+        let (_, new) = exact_old(&root, &mut writer);
+        let writer = Arc::new(Mutex::new(writer));
+        let after: FollowHook = {
+            let writer = writer.clone();
+            FollowHook(Arc::new(move || {
+                let mut w = lock(&writer);
+                // The blocklist's delete, which logs its own entry.
+                let hash = w.torrent(7).unwrap().unwrap().info_hash.0;
+                assert_eq!(w.delete_torrents(&[hash]).unwrap(), vec![7]);
+                w.connection()
+                    .execute_batch(&format!(
+                        "UPDATE torrents SET flags = flags | {} WHERE id = 3;
+                         UPDATE torrents SET name = 'Renamed.After.Snapshot' WHERE id = 4;
+                         INSERT INTO reindex_log (torrent_id) VALUES (3), (4);",
+                        lodestar_store::flags::LIST_PENDING
+                    ))
+                    .unwrap();
+                add(&mut w, "Arrived.After.Snapshot.mkv");
+            }))
+        };
+        let config = ServingConfig {
+            after_snapshot: Some(after),
+            ..quick(new)
+        };
+        let serving = Serving::open_or_rebuild(&root, &db, config).unwrap();
+        wait_for("the swap", || !serving.rebuilding());
+        // Each against the torrent's own name (torrent `n` is
+        // `Snapshot.Movie.{n - 1}`). The renamed one keeps its file's
+        // name, which searches match too, so only its new name is checked.
+        wait_for("the new live indexer applies all four", || {
+            let index = serving.index();
+            found(&index, "renamed after snapshot") == 1
+                && found(&index, "arrived after snapshot") == 1
+                && found(&index, "snapshot movie 6") == 0
+                && found(&index, "snapshot movie 2") == 0
+        });
+        let index = serving.index();
+        assert_eq!(found(&index, "snapshot movie 5"), 1, "the rest untouched");
+        serving.shutdown().unwrap();
+    }
+
+    /// X-rebuild-scale: the swap's snapshot comes after the old live
+    /// indexer stops. A torrent and a delete written in between are in
+    /// the index readers get at the switch: the new live indexer commits
+    /// only after an hour here, so only the swap's own catch-up can have
+    /// put them there. With the snapshot taken first, they'd be missing.
+    #[test]
+    fn writes_before_the_swaps_snapshot_are_in_the_index_at_the_switch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("index");
+        let db = tmp.path().join("s.db");
+        let mut writer = Store::open(&db, StoreConfig::default()).unwrap();
+        for i in 0..20 {
+            add(&mut writer, &format!("Order.Movie.{i}.mkv"));
+        }
+        let (_, new) = exact_old(&root, &mut writer);
+        let (reached, hold) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(true)),
+        );
+        let mut config = ServingConfig {
+            hold_at_swap: Some((reached.clone(), hold.clone())),
+            ..quick(new)
+        };
+        config.live.commit_every = Duration::from_secs(3600);
+        config.live.commit_docs = 1_000_000;
+        let serving = Serving::open_or_rebuild(&root, &db, config).unwrap();
+        // The old live indexer has stopped; the snapshot isn't taken yet.
+        wait_for("the swap's hold", || reached.load(Ordering::Relaxed));
+        // The blocklist's delete, which logs its own entry.
+        let hash = writer.torrent(7).unwrap().unwrap().info_hash.0;
+        assert_eq!(writer.delete_torrents(&[hash]).unwrap(), vec![7]);
+        add(&mut writer, "Between.Stop.And.Snapshot.mkv");
+        hold.store(false, Ordering::Relaxed);
+        wait_for("the swap", || !serving.rebuilding());
+        let index = serving.index();
+        assert_eq!(found(&index, "between stop snapshot"), 1, "added");
+        assert_eq!(found(&index, "order movie 6"), 0, "deleted");
+        assert_eq!(found(&index, "order movie 5"), 1);
+        serving.shutdown().unwrap();
+    }
+
     /// X-rebuild-swap-mem: the swap's catch-up commits every
     /// `commit_docs`, so the deletes tantivy keeps until a commit (two a
     /// replayed entry) stay bounded however long the backlog. The proxy
@@ -3027,7 +3197,7 @@ mod tests {
         w.commit().unwrap();
         log_entries(&store, 100, 1_000);
         let head = store.reindex_head().unwrap();
-        let most = swap_catch_up(&mut w, &mut store, 10, 50, &|| false)
+        let most = swap_catch_up(&mut w, &mut store, 10, 50, FAR, &|| false)
             .unwrap()
             .unwrap();
         // A call adds up to a batch of torrents and replays up to a batch
@@ -3059,7 +3229,7 @@ mod tests {
         // the catch-up returns.
         log_entries(&store, 100, 1_025);
         let head = store.reindex_head().unwrap();
-        swap_catch_up(&mut w, &mut store, 10, 50, &|| false).unwrap();
+        swap_catch_up(&mut w, &mut store, 10, 50, FAR, &|| false).unwrap();
         assert!(w.pending() > 0, "something to lose");
         // The crash: no final commit, the writer dropped.
         drop(w);
@@ -3096,7 +3266,7 @@ mod tests {
         log_entries(&store, 100, 1_000);
         let head = store.reindex_head().unwrap();
         assert_eq!(
-            swap_catch_up(&mut w, &mut store, 10, 50, &|| true).unwrap(),
+            swap_catch_up(&mut w, &mut store, 10, 50, FAR, &|| true).unwrap(),
             None
         );
         assert_eq!(w.pending(), 0, "it stopped right after a commit");
