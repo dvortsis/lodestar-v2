@@ -631,7 +631,7 @@ pub(super) mod tests {
         .await
         .unwrap();
         let shown = format!("{:?}", route_of(&r));
-        assert!(shown.contains("SocksAuth"), "{shown}");
+        assert!(shown.contains("auth: Some(\"…\")"), "{shown}");
         let (port, _) = login_socks(Some((USER, "the-right-one"))).await;
         let refused = signing_in(port, Some(auth(USER, PASS)))
             .dial("db.example", 5432)

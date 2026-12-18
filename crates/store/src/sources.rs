@@ -502,6 +502,66 @@ impl Store {
         Ok(())
     }
 
+    /// Saves the egress of `plugin`, an importer with no row in `sources`
+    /// (the Bitmagnet importer, which runs only from the CLI), with the
+    /// login for its proxy, in one transaction: `egress` sets (`Some`) or
+    /// removes (`None`) `sources.egress.<plugin>`, then each of
+    /// `secrets_set` is stored under `plugin`'s credential name and each of
+    /// `secrets_remove` deleted, as [`Store::update_source_secrets`] keeps
+    /// a source's. The caller has already checked the egress text decodes,
+    /// and the secrets are sealed bytes: nothing here reads or echoes them.
+    ///
+    /// Refused ([`Error::Invalid`]) for a plugin that has a row: a
+    /// registered source's settings and credentials go through its own
+    /// checks.
+    pub fn set_plugin_egress(
+        &mut self,
+        plugin: &str,
+        egress: Option<&str>,
+        secrets_set: &[(&str, &[u8])],
+        secrets_remove: &[&str],
+    ) -> Result<()> {
+        if plugin.is_empty() {
+            return Err(Error::Invalid("an importer's name can't be empty"));
+        }
+        let tx = crate::begin_write(&mut self.conn)?;
+        let registered: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sources WHERE plugin = ?1)",
+            [plugin],
+            |r| r.get(0),
+        )?;
+        if registered {
+            return Err(Error::Invalid(
+                "a registered source's egress and login are saved through its own settings",
+            ));
+        }
+        let key = SourceSetting::Egress.key(plugin);
+        match egress {
+            Some(v) => tx.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                params![key, v],
+            )?,
+            None => tx.execute("DELETE FROM settings WHERE key = ?1", [key])?,
+        };
+        let prefix = secret_prefix(plugin);
+        {
+            let mut upsert = tx.prepare_cached(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            )?;
+            for (name, sealed) in secrets_set {
+                upsert.execute(params![format!("{prefix}{name}"), sealed])?;
+            }
+            let mut delete = tx.prepare_cached("DELETE FROM settings WHERE key = ?1")?;
+            for name in secrets_remove {
+                delete.execute([format!("{prefix}{name}")])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn sources(&self) -> Result<Vec<SourceRow>> {
         let mut stmt = self
             .conn
@@ -729,5 +789,103 @@ mod tests {
             s.set_source_settings(unknown, &[(SourceSetting::Egress, Some("e"))]),
             Err(Error::NotFound(_))
         ));
+    }
+
+    /// An importer's egress and proxy login are saved together, by plugin
+    /// name, and read back as a source's are.
+    #[test]
+    fn an_importers_egress_and_login_are_saved_together() {
+        let mut s = Store::open_in_memory(StoreConfig::default()).unwrap();
+        s.set_plugin_egress(
+            "imp",
+            Some("socks5 10.0.0.1 1080 proxy"),
+            &[("u", b"sealed-u"), ("p", b"sealed-p")],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            s.source_setting("imp", SourceSetting::Egress)
+                .unwrap()
+                .as_deref(),
+            Some("socks5 10.0.0.1 1080 proxy")
+        );
+        assert_eq!(
+            s.source_secret("imp", "u").unwrap().as_deref(),
+            Some(&b"sealed-u"[..])
+        );
+        assert_eq!(s.source_secret_names("imp").unwrap(), ["p", "u"]);
+        // A new route keeps what it doesn't name; removals go.
+        s.set_plugin_egress("imp", Some("direct"), &[], &["u", "p"])
+            .unwrap();
+        assert_eq!(
+            s.source_setting("imp", SourceSetting::Egress)
+                .unwrap()
+                .as_deref(),
+            Some("direct")
+        );
+        assert!(s.source_secret_names("imp").unwrap().is_empty());
+        s.set_plugin_egress("imp", None, &[], &[]).unwrap();
+        assert_eq!(
+            s.source_setting("imp", SourceSetting::Egress).unwrap(),
+            None
+        );
+    }
+
+    /// A registered source's egress and login aren't written this way.
+    #[test]
+    fn a_registered_source_is_refused() {
+        let mut s = Store::open_in_memory(StoreConfig::default()).unwrap();
+        s.register_source_as("feed", "1", SourceState::Disabled, 0)
+            .unwrap();
+        assert!(matches!(
+            s.set_plugin_egress("feed", Some("direct"), &[("u", b"x")], &[]),
+            Err(Error::Invalid(_))
+        ));
+        assert_eq!(
+            s.source_setting("feed", SourceSetting::Egress).unwrap(),
+            None
+        );
+        assert!(s.source_secret_names("feed").unwrap().is_empty());
+        assert!(matches!(
+            s.set_plugin_egress("", Some("direct"), &[], &[]),
+            Err(Error::Invalid(_))
+        ));
+    }
+
+    /// A write that fails part-way leaves the route and login as they were.
+    #[test]
+    fn a_failed_save_changes_nothing() {
+        let mut s = Store::open_in_memory(StoreConfig::default()).unwrap();
+        s.set_plugin_egress("imp", Some("direct"), &[("u", b"old")], &[])
+            .unwrap();
+        // The route is written first; the login's write then fails.
+        s.connection()
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail BEFORE INSERT ON settings
+                 WHEN NEW.key LIKE 'sources.secret.%'
+                 BEGIN SELECT RAISE(ABORT, 'test'); END",
+            )
+            .unwrap();
+        assert!(
+            s.set_plugin_egress(
+                "imp",
+                Some("socks5 10.0.0.1 1080 proxy"),
+                &[("p", b"new")],
+                &[]
+            )
+            .is_err()
+        );
+        s.connection().execute_batch("DROP TRIGGER fail").unwrap();
+        assert_eq!(
+            s.source_setting("imp", SourceSetting::Egress)
+                .unwrap()
+                .as_deref(),
+            Some("direct")
+        );
+        assert_eq!(s.source_secret_names("imp").unwrap(), ["u"]);
+        assert_eq!(
+            s.source_secret("imp", "u").unwrap().as_deref(),
+            Some(&b"old"[..])
+        );
     }
 }
