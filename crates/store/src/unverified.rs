@@ -1441,7 +1441,8 @@ impl Store {
             if got != id {
                 return Err(Error::Corrupt("promotion took another id"));
             }
-            crate::add_sources(&tx, id, bits)?;
+            // Logged once, below, with the rest of the new row.
+            crate::or_sources(&tx, id, bits)?;
             if let Some(blob) = row_claims {
                 write_claims(&tx, id, item_source, blob, claims_private != 0, None)?;
             }

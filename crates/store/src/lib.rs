@@ -2516,12 +2516,27 @@ fn upgrade_partial(
     Ok(true)
 }
 
-/// Clears [`flags::PRIVATE_SOURCE`], writing only when it's set.
+/// Clears [`flags::PRIVATE_SOURCE`], writing only when it's set. The
+/// index carries the flag (`flag:private_source`) and reads a stored row
+/// again only through `reindex_log`, so a real flip is logged in the same
+/// transaction; one that changes nothing logs nothing
+/// (X-import-merge-reindex).
 fn make_public(conn: &Connection, id: i64) -> Result<()> {
-    conn.prepare_cached(
-        "UPDATE torrents SET flags = flags & ~?2 WHERE id = ?1 AND flags & ?2 != 0",
-    )?
-    .execute(params![id, flags::PRIVATE_SOURCE])?;
+    let changed = conn
+        .prepare_cached(
+            "UPDATE torrents SET flags = flags & ~?2 WHERE id = ?1 AND flags & ?2 != 0",
+        )?
+        .execute(params![id, flags::PRIVATE_SOURCE])?;
+    if changed > 0 {
+        log_reindex(conn, id)?;
+    }
+    Ok(())
+}
+
+/// Queues a stored row for the index to read again.
+fn log_reindex(conn: &Connection, id: i64) -> Result<()> {
+    conn.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?
+        .execute([id])?;
     Ok(())
 }
 
@@ -2545,13 +2560,28 @@ pub(crate) fn mark_adult_found(conn: &Connection, mark: AdultMark, id: i64) -> R
     Ok(())
 }
 
-/// Sets source bits, writing only when one is new.
+/// Sets source bits, writing only when one is new. The index's `source:`
+/// terms come from these bits, and a stored row is read again only through
+/// `reindex_log`, so a new bit is logged in the same transaction: an
+/// import's merge, the crawler's sighting or a fetch of a stored torrent
+/// would otherwise leave the index on the old sources. A call that adds
+/// nothing logs nothing (X-import-merge-reindex).
 fn add_sources(conn: &Connection, id: i64, bits: u64) -> Result<()> {
-    conn.prepare_cached(
-        "UPDATE torrents SET sources = sources | ?2 WHERE id = ?1 AND sources & ?2 != ?2",
-    )?
-    .execute(params![id, bits as i64])?;
+    if or_sources(conn, id, bits)? {
+        log_reindex(conn, id)?;
+    }
     Ok(())
+}
+
+/// [`add_sources`] without the log, for a row this transaction inserted
+/// and logs itself (a promotion). Says whether a bit was new.
+fn or_sources(conn: &Connection, id: i64, bits: u64) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "UPDATE torrents SET sources = sources | ?2 WHERE id = ?1 AND sources & ?2 != ?2",
+        )?
+        .execute(params![id, bits as i64])?
+        > 0)
 }
 
 /// The active file dictionary `id` is stored: `Corrupt` only when the read
