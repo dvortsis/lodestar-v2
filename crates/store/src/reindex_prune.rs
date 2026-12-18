@@ -33,6 +33,20 @@ pub const REBUILD: &str = "rebuild";
 /// How long a record or a prune waits for the store's writer.
 pub const BUSY: Duration = Duration::from_millis(100);
 
+/// Named parameters of [`FLOOR`], plus any `extra`.
+macro_rules! floor_params {
+    ($($extra:tt)*) => {
+        rusqlite::named_params! {
+            ":live": format!("{READER_PREFIX}{LIVE}"),
+            ":prefix": READER_PREFIX,
+            ":plen": READER_PREFIX.len() as i64,
+            ":promoted": crate::saved::PROMOTED,
+            ":qlen": crate::saved::PROMOTED.len() as i64,
+            $($extra)*
+        }
+    };
+}
+
 /// The readers' records and the prune, on a connection of their own.
 #[derive(Debug)]
 pub struct ReindexReaders {
@@ -103,6 +117,13 @@ impl ReindexReaders {
 }
 
 pub(crate) fn set(conn: &Connection, reader: &str, seq: i64) -> Result<()> {
+    // Every reader holds the floor ([`FLOOR`] takes the lowest of all
+    // `reindex_reader:*` keys), and the gauges show a pin for each one
+    // [`LogStatus`] names: a new reader needs its own pin there first.
+    debug_assert!(
+        reader == LIVE || reader == REBUILD,
+        "reindex reader {reader:?} has no LogStatus pin"
+    );
     conn.prepare_cached(
         "INSERT INTO settings (key, value) VALUES (?1, ?2)
          ON CONFLICT (key) DO UPDATE SET value = excluded.value",
@@ -115,6 +136,84 @@ pub(crate) fn clear(conn: &Connection, reader: &str) -> Result<()> {
     conn.prepare_cached("DELETE FROM settings WHERE key = ?1")?
         .execute([format!("{READER_PREFIX}{reader}")])?;
     Ok(())
+}
+
+/// The highest `reindex_log` seq the prune may have taken: one below the
+/// oldest entry left, or the head when none is left (0 for a log that
+/// never had one). The prune only ever deletes a prefix of the log
+/// (`seq <= floor`), so every entry above this is still there.
+/// X-index-watermark-guard: an index whose committed watermark is below
+/// this has missed entries it can no longer replay.
+pub(crate) fn pruned_through(conn: &Connection) -> Result<i64> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT coalesce((SELECT min(seq) FROM reindex_log) - 1,
+                     (SELECT seq FROM sqlite_sequence WHERE name = 'reindex_log'),
+                     0)",
+        )?
+        .query_row([], |r| r.get(0))?)
+}
+
+/// The log's state and what holds its floor (X-index-watermark-guard's
+/// gauges). Each pin is the seq its holder keeps the floor at or below;
+/// `None` while it holds nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LogStatus {
+    /// The newest entry ever issued ([`crate::Store::reindex_head`]).
+    pub head: i64,
+    /// See [`pruned_through`]; `head - pruned_through` entries are left.
+    pub pruned_through: i64,
+    /// What the prune may take up to; `None` while `live` has no record.
+    pub floor: Option<i64>,
+    pub live: Option<i64>,
+    pub rebuild: Option<i64>,
+    /// One below the oldest entry the percolator's queue still names.
+    pub percolator: Option<i64>,
+}
+
+impl ReindexReaders {
+    /// The log's [`LogStatus`], read in one statement so its parts agree:
+    /// primary-key lookups on the log and small scans of `settings` (a
+    /// few reader keys and the percolator's queue), no count of the log,
+    /// so it costs the same at any size.
+    pub fn status(&self) -> Result<LogStatus> {
+        Ok(self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT
+                     max(coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'reindex_log'), 0),
+                         coalesce((SELECT max(seq) FROM reindex_log), 0)),
+                     coalesce((SELECT min(seq) FROM reindex_log) - 1,
+                              (SELECT seq FROM sqlite_sequence WHERE name = 'reindex_log'),
+                              0),
+                     {FLOOR},
+                     (SELECT CAST(value AS INTEGER) FROM settings WHERE key = :live),
+                     (SELECT CAST(value AS INTEGER) FROM settings WHERE key = :rebuild),
+                     (SELECT min(CAST(substr(key, :qlen + 1) AS INTEGER)) - 1 FROM settings
+                          WHERE substr(key, 1, :qlen) = :promoted)"
+            ))?
+            .query_row(
+                floor_params!(":rebuild": format!("{READER_PREFIX}{REBUILD}")),
+                |r| {
+                    Ok(LogStatus {
+                        head: r.get(0)?,
+                        pruned_through: r.get(1)?,
+                        floor: r.get(2)?,
+                        live: r.get(3)?,
+                        rebuild: r.get(4)?,
+                        percolator: r.get(5)?,
+                    })
+                },
+            )?)
+    }
+}
+
+impl crate::Store {
+    /// See [`pruned_through`]: the highest `reindex_log` seq that may be
+    /// gone. Read-only; two primary-key lookups.
+    pub fn reindex_pruned_through(&self) -> Result<i64> {
+        pruned_through(&self.conn)
+    }
 }
 
 /// The floor as one SQL expression, so a prune reads it in the same
@@ -133,19 +232,6 @@ const FLOOR: &str = "(SELECT CASE WHEN EXISTS (SELECT 1 FROM settings WHERE key 
               WHERE substr(key, 1, :plen) = :prefix),
          (SELECT min(CAST(substr(key, :qlen + 1) AS INTEGER)) - 1 AS q FROM settings
               WHERE substr(key, 1, :qlen) = :promoted))";
-
-macro_rules! floor_params {
-    ($($extra:tt)*) => {
-        rusqlite::named_params! {
-            ":live": format!("{READER_PREFIX}{LIVE}"),
-            ":prefix": READER_PREFIX,
-            ":plen": READER_PREFIX.len() as i64,
-            ":promoted": crate::saved::PROMOTED,
-            ":qlen": crate::saved::PROMOTED.len() as i64,
-            $($extra)*
-        }
-    };
-}
 
 pub(crate) fn floor(conn: &Connection) -> Result<Option<i64>> {
     Ok(conn
@@ -188,6 +274,61 @@ mod tests {
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap()
+    }
+
+    #[test]
+    fn pruned_through_is_one_below_the_oldest_entry_left_or_the_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("s.db"), StoreConfig::default()).unwrap();
+        assert_eq!(store.reindex_pruned_through().unwrap(), 0, "never logged");
+        let (dir, store) = store_with_log(5);
+        assert_eq!(store.reindex_pruned_through().unwrap(), 0, "nothing pruned");
+        let r = ReindexReaders::open(dir.path().join("s.db")).unwrap();
+        r.set(LIVE, 3).unwrap();
+        assert_eq!(r.prune(100).unwrap(), 3);
+        assert_eq!(store.reindex_pruned_through().unwrap(), 3);
+        r.set(LIVE, 5).unwrap();
+        assert_eq!(r.prune(100).unwrap(), 2);
+        assert_eq!(
+            store.reindex_pruned_through().unwrap(),
+            5,
+            "all gone: the head"
+        );
+    }
+
+    #[test]
+    fn the_status_names_what_holds_the_floor() {
+        let (dir, store) = store_with_log(6);
+        let r = ReindexReaders::open(dir.path().join("s.db")).unwrap();
+        let empty = r.status().unwrap();
+        assert_eq!(
+            empty,
+            LogStatus {
+                head: 6,
+                ..LogStatus::default()
+            }
+        );
+        r.set(LIVE, 5).unwrap();
+        r.set(REBUILD, 4).unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO settings (key, value) VALUES (?1, '1')",
+                [format!("{}{:020}", crate::saved::PROMOTED, 3)],
+            )
+            .unwrap();
+        assert_eq!(r.prune(100).unwrap(), 2);
+        assert_eq!(
+            r.status().unwrap(),
+            LogStatus {
+                head: 6,
+                pruned_through: 2,
+                floor: Some(2),
+                live: Some(5),
+                rebuild: Some(4),
+                percolator: Some(2),
+            }
+        );
     }
 
     #[test]
