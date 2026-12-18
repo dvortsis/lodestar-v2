@@ -458,4 +458,193 @@ pub(super) mod tests {
         );
         assert!(seen.lock().unwrap().is_empty());
     }
+
+    /// What a login-checking SOCKS5 fake saw: the methods each greeting
+    /// offered, and the targets it connected.
+    #[derive(Default)]
+    struct Seen {
+        offered: Vec<Vec<u8>>,
+        connected: Vec<Vec<u8>>,
+    }
+
+    /// A SOCKS5 proxy that wants `login` (user name, password), or no
+    /// login at all when `None`. It answers only a method it accepts.
+    async fn login_socks(
+        login: Option<(&'static str, &'static str)>,
+    ) -> (u16, std::sync::Arc<std::sync::Mutex<Seen>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Seen::default()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut tcp, _)) = listener.accept().await {
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let mut head = [0u8; 2];
+                    tcp.read_exact(&mut head).await?;
+                    let mut methods = vec![0u8; head[1] as usize];
+                    tcp.read_exact(&mut methods).await?;
+                    log.lock().unwrap().offered.push(methods.clone());
+                    let want = if login.is_some() { 2 } else { 0 };
+                    if !methods.contains(&want) {
+                        return tcp.write_all(&[5, 0xff]).await;
+                    }
+                    tcp.write_all(&[5, want]).await?;
+                    if let Some((user, pass)) = login {
+                        let mut field = async |tcp: &mut tokio::net::TcpStream| {
+                            let n = tcp.read_u8().await?;
+                            let mut v = vec![0u8; n as usize];
+                            tcp.read_exact(&mut v).await?;
+                            std::io::Result::Ok(v)
+                        };
+                        let _version = tcp.read_u8().await?;
+                        let (u, p) = (field(&mut tcp).await?, field(&mut tcp).await?);
+                        if u != user.as_bytes() || p != pass.as_bytes() {
+                            return tcp.write_all(&[1, 1]).await;
+                        }
+                        tcp.write_all(&[1, 0]).await?;
+                    }
+                    let mut req = [0u8; 4];
+                    tcp.read_exact(&mut req).await?;
+                    let n = tcp.read_u8().await?;
+                    let mut name = vec![0u8; n as usize];
+                    tcp.read_exact(&mut name).await?;
+                    let _port = tcp.read_u16().await?;
+                    log.lock().unwrap().connected.push(name);
+                    tcp.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+                    let (mut r, mut w) = tcp.split();
+                    tokio::io::copy(&mut r, &mut w).await.map(drop)
+                });
+            }
+        });
+        (port, seen)
+    }
+
+    const USER: &str = "canary-proxy-user-7f3a";
+    const PASS: &str = "canary-proxy-pass-9b1c";
+
+    fn auth(user: &str, pass: &str) -> SocksAuth {
+        SocksAuth {
+            username: lodestar_integrations::secret::Secret::new(user),
+            password: lodestar_integrations::secret::Secret::new(pass),
+        }
+    }
+
+    fn signing_in(port: u16, login: Option<SocksAuth>) -> Dialer {
+        Dialer {
+            route: Some(Route::Socks5(Socks5Route {
+                proxy: SocketAddr::from(([127, 0, 0, 1], port)),
+                dns: net::SocksDns::Proxy,
+                auth: login,
+            })),
+            resolver: Box::new(Fixed(vec![])),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_saved_login_signs_in_and_only_the_login_method_is_offered() {
+        let (port, seen) = login_socks(Some((USER, PASS))).await;
+        let d = signing_in(port, Some(auth(USER, PASS)));
+        d.dial("db.example", 5432).await.unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.offered, [vec![2u8]], "user/password only");
+        assert_eq!(seen.connected, [b"db.example".to_vec()]);
+    }
+
+    #[tokio::test]
+    async fn with_no_login_only_no_login_is_offered() {
+        let (port, seen) = login_socks(None).await;
+        signing_in(port, None)
+            .dial("db.example", 5432)
+            .await
+            .unwrap();
+        assert_eq!(seen.lock().unwrap().offered, [vec![0u8]]);
+    }
+
+    #[tokio::test]
+    async fn a_proxy_that_rejects_the_login_is_refused_before_connecting() {
+        let (port, seen) = login_socks(Some((USER, "the-right-one"))).await;
+        let refused = signing_in(port, Some(auth(USER, PASS)))
+            .dial("db.example", 5432)
+            .await
+            .err();
+        assert_eq!(
+            refused,
+            Some(Refusal::RouteUnavailable("proxy_login_refused"))
+        );
+        assert!(seen.lock().unwrap().connected.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_proxy_without_logins_gets_no_downgrade_from_a_saved_one() {
+        let (port, seen) = login_socks(None).await;
+        let refused = signing_in(port, Some(auth(USER, PASS)))
+            .dial("db.example", 5432)
+            .await
+            .err();
+        assert_eq!(
+            refused,
+            Some(Refusal::RouteUnavailable("proxy_login_refused"))
+        );
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.offered, [vec![2u8]]);
+        assert!(seen.connected.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unusable_login_refuses_before_anything_is_sent() {
+        let (port, seen) = login_socks(Some((USER, PASS))).await;
+        let refused = importer_route(
+            proxy(&format!("socks5 127.0.0.1 {port} proxy")),
+            Err(CredentialError),
+            Ok::<_, ()>(None),
+            &Fixed(vec![]),
+        )
+        .await
+        .err();
+        assert!(matches!(refused, Some(Failure::Refused(m)) if m == LOGIN_UNUSABLE));
+        let seen = seen.lock().unwrap();
+        assert!(seen.offered.is_empty() && seen.connected.is_empty());
+        // A direct route reads no login, so one that can't be used
+        // doesn't matter there.
+        assert!(
+            importer_route(
+                Ok(EgressSetting::Direct),
+                Err(CredentialError),
+                Ok::<_, ()>(None),
+                &Fixed(vec![])
+            )
+            .await
+            .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_login_is_in_no_debug_or_refusal_text() {
+        let r = importer_route(
+            proxy("socks5 10.8.0.1 1080 proxy"),
+            Ok(Some(auth(USER, PASS))),
+            Ok::<_, ()>(None),
+            &Fixed(vec![]),
+        )
+        .await
+        .unwrap();
+        let shown = format!("{:?}", route_of(&r));
+        assert!(shown.contains("SocksAuth"), "{shown}");
+        let (port, _) = login_socks(Some((USER, "the-right-one"))).await;
+        let refused = signing_in(port, Some(auth(USER, PASS)))
+            .dial("db.example", 5432)
+            .await
+            .err()
+            .unwrap();
+        for text in [
+            shown,
+            format!("{refused:?}"),
+            refused.to_string(),
+            LOGIN_UNUSABLE.to_string(),
+        ] {
+            assert!(!text.contains(USER) && !text.contains(PASS), "{text}");
+        }
+    }
 }
