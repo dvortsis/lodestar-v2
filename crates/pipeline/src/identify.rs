@@ -332,8 +332,11 @@ pub fn check_with(
         store.held_among(&hashes)?.into_iter().any(|h| h) || engine.blocked_hash(&hashes).is_some();
     g.filtered = row.flags & (flags::HIDDEN | flags::UNSERVED) != 0;
     let own = own_correction(store, &row, ctx.adult, id)?;
+    // An always-adult source's find is adult whatever your correction says.
+    let source_adult = ctx.adult.any(row.sources);
     let stored_type = store.content_type(id)?;
-    g.adult = stored_type == Some(ContentType::Adult.code()) || own.adult == Some(true);
+    g.adult =
+        stored_type == Some(ContentType::Adult.code()) || own.adult == Some(true) || source_adult;
     g.pending = store
         .enrichment(id)?
         .is_none_or(|e| e.version != ENRICHMENT_VERSION);
@@ -342,7 +345,7 @@ pub fn check_with(
     if let Err(why) = eligible(&g) {
         return Ok(Err(why));
     }
-    let Some(now_read) = read_now(store, engine, &row, &hashes, own, id, now)? else {
+    let Some(now_read) = read_now(store, engine, &row, &hashes, own, source_adult, id, now)? else {
         return Ok(Err(Ineligible::NotStored));
     };
     g.filtered |= now_read.filtered;
@@ -386,7 +389,9 @@ fn own_correction(
     Ok(crate::source_adult::correction(own, row.sources, adult))
 }
 
-/// How a stored torrent reads now, from its files and the filter as it is.
+/// How a stored torrent reads at the check, from its files and the filter
+/// as it is, judged as adult too when an always-adult source found it
+/// (`source_adult`).
 struct ReadNow {
     content_type: ContentType,
     /// A rule would drop, quarantine or hide it now.
@@ -395,12 +400,14 @@ struct ReadNow {
     adult: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn read_now(
     store: &mut Store,
     engine: &Engine,
     row: &lodestar_store::TorrentRow,
     hashes: &[[u8; 20]],
     own: Correction,
+    source_adult: bool,
     id: i64,
     now: i64,
 ) -> Result<Option<ReadNow>, lodestar_store::Error> {
@@ -432,14 +439,14 @@ fn read_now(
     let legacy = store.legacy_encoding(id, tree.encoding)?;
     let other = Other::of(&row.name, &files, legacy);
     let (verdict, fix) =
-        crate::source_adult::judge_maybe(engine, &item, &facts, false, now, &other);
+        crate::source_adult::judge_maybe(engine, &item, &facts, source_adult, now, &other);
     Ok(Some(ReadNow {
         content_type: class.content_type,
         filtered: verdict
             .decision
             .as_ref()
             .is_some_and(|d| matches!(d.action, Action::Drop | Action::Quarantine | Action::Hide)),
-        adult: class.content_type == ContentType::Adult || fix == Some(true),
+        adult: class.content_type == ContentType::Adult || fix == Some(true) || source_adult,
     }))
 }
 
@@ -461,10 +468,14 @@ pub fn adult_now(
         return Ok(true);
     };
     let own = own_correction(store, &row, adult, id)?;
-    if store.content_type(id)? == Some(ContentType::Adult.code()) || own.adult == Some(true) {
+    // An always-adult source's find, whatever your correction says.
+    if store.content_type(id)? == Some(ContentType::Adult.code())
+        || own.adult == Some(true)
+        || adult.any(row.sources)
+    {
         return Ok(true);
     }
-    Ok(read_now(store, engine, &row, &hashes, own, id, now)?.is_none_or(|r| r.adult))
+    Ok(read_now(store, engine, &row, &hashes, own, false, id, now)?.is_none_or(|r| r.adult))
 }
 
 /// The runtime's limits.
@@ -1857,6 +1868,7 @@ mod tests {
                 &row,
                 &hashes,
                 Correction::default(),
+                false,
                 id,
                 0,
             )

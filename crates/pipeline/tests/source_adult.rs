@@ -462,3 +462,75 @@ fn an_always_adult_sources_claims_meet_the_adult_only_core() {
     assert!(store.unverified(UNet::Bt, &[1; 20]).unwrap().is_some());
     assert!(store.unverified(UNet::Bt, &[3; 20]).unwrap().is_none());
 }
+
+/// A torrent stored with source 0 among its finders, named `name`.
+fn insert_found(store: &mut Store, name: &str) -> (i64, [u8; 20]) {
+    let raw = info_dict(name);
+    let info = lodestar_metainfo::Info::parse(&raw).unwrap();
+    let id = store
+        .insert(&[lodestar_store::NewTorrent {
+            info: &info,
+            raw_info: Some(&raw),
+            discovered_at: 1_700_000_000,
+            metadata_at: 1_700_000_000,
+            extra_flags: 0,
+            source: lodestar_store::SourceId::new(0).unwrap(),
+        }])
+        .unwrap()[0]
+        .id();
+    (id, store.torrent(id).unwrap().unwrap().info_hash.0)
+}
+
+/// The rule holding `hash` in quarantine, and whether it's an adult hold.
+fn quarantine_rule(store: &Store, hash: [u8; 20]) -> Option<(String, bool)> {
+    store
+        .quarantined(10)
+        .unwrap()
+        .into_iter()
+        .find(|q| q.hash == hash)
+        .map(|q| (q.rule, q.adult_hold))
+}
+
+/// A Not adult correction on an always-adult source's find changes its
+/// classification only: the background pass, and the pass when the
+/// source finds it, judge it as adult, and the Adult-only core
+/// holds it as an adult hold.
+#[test]
+fn a_correction_keeps_an_always_adult_sources_find_judged_as_adult() {
+    let filter = stand_in_filter();
+    let not_adult = ClassCorrection {
+        adult: Some(false),
+        not_junk: false,
+    };
+    // Source 0 is always adult.
+    let mask = AdultSources(1);
+
+    // The background pass.
+    let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let (id, hash) = insert_found(&mut store, &format!("Plain {SPREAD}"));
+    assert!(store.set_correction(id, not_adult).unwrap());
+    reenrich(&mut store, &filter, mask);
+    assert!(store.torrent(id).unwrap().is_none());
+    assert_eq!(quarantine_rule(&store, hash), Some(("CS-5a".into(), true)));
+
+    // The source finding a stored torrent.
+    let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let (id, hash) = insert_found(&mut store, &format!("Plain {SPREAD}"));
+    assert!(store.set_correction(id, not_adult).unwrap());
+    let ctx = Backfill {
+        filter: Some(&filter),
+        adult: mask,
+        ..Backfill::default()
+    };
+    lodestar_pipeline::enrich::adult_by_source(&mut store, &[id], &ctx, &|_, _| {}).unwrap();
+    assert!(store.torrent(id).unwrap().is_none());
+    assert_eq!(quarantine_rule(&store, hash), Some(("CS-5a".into(), true)));
+
+    // Without the always-adult source, the correction is all there is.
+    let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let (id, hash) = insert_found(&mut store, &format!("Plain {SPREAD}"));
+    assert!(store.set_correction(id, not_adult).unwrap());
+    reenrich(&mut store, &filter, AdultSources::default());
+    assert!(store.torrent(id).unwrap().is_some());
+    assert_eq!(quarantine_rule(&store, hash), None);
+}

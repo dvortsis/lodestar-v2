@@ -291,7 +291,7 @@ pub(crate) fn rejudge_with(
         // judge again later, before the pass moves past it, so a restart
         // between the two only notes it again.
         let holds = b.read_holds();
-        let Some(applied) = apply_holds(store, generation, engine.lists_epoch, &holds, ctx, mark)?
+        let Some(applied) = apply_holds(store, generation, epochs(&engine), &holds, ctx, mark)?
         else {
             return Ok(Some(CoreRejudged {
                 rejected: true,
@@ -325,7 +325,7 @@ pub(crate) fn rejudge_with(
             ..CoreRejudged::default()
         }));
     }
-    let Some(applied) = apply(store, generation, engine.lists_epoch, &b, ctx, mark)? else {
+    let Some(applied) = apply(store, generation, epochs(&engine), &b, ctx, mark)? else {
         return Ok(Some(CoreRejudged {
             rejected: true,
             before,
@@ -433,8 +433,13 @@ pub(crate) fn judge_pending_with(
         }
         return Ok(None);
     }
-    // Lists the engine hasn't loaded would judge them by the lists they replace.
-    if engine.lists_epoch < store.lists_epoch()? {
+    // Judged only by an engine loaded at the store's lists epoch and core
+    // epoch: a change to the lists, your rules or the packs puts torrents
+    // aside, and the engine loaded with that change judges them.
+    let core_epoch = store
+        .setting_i64(lodestar_store::CORE_EPOCH_KEY)?
+        .unwrap_or(0);
+    if engine.lists_epoch < store.lists_epoch()? || engine.core_epoch < core_epoch {
         return Ok(Some(PendingJudged {
             engine_behind: true,
             ..PendingJudged::default()
@@ -443,7 +448,7 @@ pub(crate) fn judge_pending_with(
     let b = judge_ids(store, &ids, after, 0, &engine, ctx, judge, batch_time)?;
     if b.tripped() {
         let holds = b.read_holds();
-        let applied = apply_holds(store, generation, engine.lists_epoch, &holds, ctx, mark)?;
+        let applied = apply_holds(store, generation, epochs(&engine), &holds, ctx, mark)?;
         return Ok(Some(PendingJudged {
             judged: holds.judged,
             held: applied.map(|a| a.held).unwrap_or_default(),
@@ -452,7 +457,7 @@ pub(crate) fn judge_pending_with(
             ..PendingJudged::default()
         }));
     }
-    let Some(applied) = apply(store, generation, engine.lists_epoch, &b, ctx, mark)? else {
+    let Some(applied) = apply(store, generation, epochs(&engine), &b, ctx, mark)? else {
         return Ok(Some(PendingJudged {
             rejected: true,
             ..PendingJudged::default()
@@ -720,7 +725,7 @@ fn retry_stall(
         // Hold what today's core holds among the torrents that did read,
         // then send the range to the back of the list, whole.
         let holds = b.read_holds();
-        let Some(applied) = apply_holds(store, generation, engine.lists_epoch, &holds, ctx, mark)?
+        let Some(applied) = apply_holds(store, generation, epochs(&engine), &holds, ctx, mark)?
         else {
             return Ok(Some(CoreRejudged {
                 rejected: true,
@@ -740,7 +745,7 @@ fn retry_stall(
         }
         return Err(Error::Invalid(BREAKER));
     }
-    let Some(applied) = apply(store, generation, engine.lists_epoch, &b, ctx, mark)? else {
+    let Some(applied) = apply(store, generation, epochs(&engine), &b, ctx, mark)? else {
         return Ok(Some(CoreRejudged {
             rejected: true,
             before,
@@ -918,10 +923,16 @@ struct Applied {
 /// intake first. `None` when the rules changed under it, so nothing was
 /// written. `lists_epoch` is the judging engine's
 /// ([`Store::set_rejudged_at`]).
+/// The epochs an engine was loaded at: its lists' and its core's (your
+/// rules, the packs and the core switches).
+fn epochs(engine: &Engine) -> (i64, i64) {
+    (engine.lists_epoch, engine.core_epoch)
+}
+
 fn apply(
     store: &mut Store,
     generation: i64,
-    lists_epoch: i64,
+    (lists_epoch, core_epoch): (i64, i64),
     b: &Batch,
     ctx: &Backfill<'_>,
     mark: &dyn Fn(&Store, &[[u8; 20]]),
@@ -945,7 +956,7 @@ fn apply(
         mark(store, &held);
     }
     if store
-        .set_rejudged_at(generation, lists_epoch, &refiled, &b.read)?
+        .set_rejudged_by(generation, lists_epoch, core_epoch, &refiled, &b.read)?
         .is_none()
     {
         return Ok(None);
@@ -958,7 +969,7 @@ fn apply(
 fn apply_holds(
     store: &mut Store,
     generation: i64,
-    lists_epoch: i64,
+    epochs: (i64, i64),
     holds: &Batch,
     ctx: &Backfill<'_>,
     mark: &dyn Fn(&Store, &[[u8; 20]]),
@@ -969,7 +980,7 @@ fn apply_holds(
             held_back: 0,
         }));
     }
-    apply(store, generation, lists_epoch, holds, ctx, mark)
+    apply(store, generation, epochs, holds, ctx, mark)
 }
 
 /// The pass's totals with a written batch counted.
@@ -1032,8 +1043,10 @@ fn judge_row(
         .correction(id)?
         .map(crate::enrich::correction)
         .unwrap_or_default();
-    // Your Is adult correction, or an always-adult source: read as Adult
-    // too. A Not adult one changes nothing the core sees.
+    // Your Is adult correction, or an always-adult source whatever your
+    // correction says: read as Adult too. A Not adult correction changes
+    // nothing the core sees.
+    let source_adult = ctx.adult.any(row.sources);
     let own = crate::source_adult::correction(own, row.sources, ctx.adult);
     // The hashes paired with its own: what's held or listed under a
     // hybrid's other form holds it too.
@@ -1042,7 +1055,7 @@ fn judge_row(
         .collect();
     let partners = store.swarm_partners(&own_hashes)?;
     let stored = Stored {
-        also_adult: own.adult == Some(true),
+        also_adult: own.adult == Some(true) || source_adult,
         not_junk: own.not_junk,
         partners: &partners,
     };
