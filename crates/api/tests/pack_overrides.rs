@@ -346,7 +346,9 @@ async fn bad_input_is_refused_before_anything_is_stored() {
             "provenance_in_rule",
         ),
     ] {
-        let (status, body) = apply(&f, &c, &change, Some(PASSWORD)).await;
+        // Without the password: a password sent is checked, and counted,
+        // before the change is read.
+        let (status, body) = apply(&f, &c, &change, None).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{change}: {body}");
         assert_eq!(body["error"]["code"], json!(code), "{body}");
     }

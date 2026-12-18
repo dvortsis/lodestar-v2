@@ -832,3 +832,315 @@ fn no_sequence_loosens_filtering_without_the_password() {
         }
     });
 }
+
+/// A list that joins the locked floor is fetched over https only.
+#[tokio::test]
+async fn floor_list_url_needs_https() {
+    let f = fixture();
+    let c = logged_in(&f).await;
+    let change = json!({ "op": "subscribe", "url": "http://lists.example/cs", "kind": "content",
+        "floor": true });
+    for (status, body) in [
+        preview(&f, &c, change.clone()).await,
+        apply_from(&f, &c, 7, change.clone(), Some(PASSWORD)).await,
+    ] {
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(code(&body), "floor_needs_https", "{body}");
+        assert_eq!(body["error"]["field"], "url", "{body}");
+    }
+    assert!(
+        f.api
+            .store
+            .lock()
+            .unwrap()
+            .subscriptions()
+            .unwrap()
+            .is_empty()
+    );
+    // An http list that isn't part of the floor is accepted.
+    let plain = json!({ "op": "subscribe", "url": "http://lists.example/ips", "kind": "ip" });
+    assert_eq!(apply(&f, &c, plain, None).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn subscribe_count_capped() {
+    let f = fixture();
+    let c = logged_in(&f).await;
+    for i in 0..lodestar_filter::lists::MAX_SUBSCRIPTIONS {
+        add_list(&f, &format!("https://lists.example/{i}"), true, false);
+    }
+    let change =
+        json!({ "op": "subscribe", "url": "https://lists.example/one-more", "kind": "ip" });
+    for (status, body) in [
+        preview(&f, &c, change.clone()).await,
+        apply(&f, &c, change, None).await,
+    ] {
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(code(&body), "too_many_subscriptions", "{body}");
+    }
+    // A URL that's already stored adds none.
+    let again = json!({ "op": "subscribe", "url": "https://lists.example/3", "kind": "ip" });
+    assert_eq!(apply(&f, &c, again, None).await.0, StatusCode::OK);
+    assert_eq!(
+        f.api.store.lock().unwrap().subscriptions().unwrap().len(),
+        lodestar_filter::lists::MAX_SUBSCRIPTIONS
+    );
+}
+
+/// Accepting a held version or switching a list on again keeps the
+/// enabled lists of a kind within their total.
+#[tokio::test]
+async fn list_entries_total_is_capped() {
+    let f = fixture();
+    let c = logged_in(&f).await;
+    let full = add_list(&f, "https://lists.example/full", true, false);
+    {
+        let mut s = f.api.store.lock().unwrap();
+        s.record_refresh(
+            full,
+            1,
+            &lodestar_store::Refresh::Updated {
+                data: &ips(&[(1, 1)]),
+                entries: lodestar_filter::lists::MAX_TOTAL_ENTRIES as i64 - 1,
+                etag: None,
+                last_modified: None,
+            },
+        )
+        .unwrap();
+    }
+    let id = add_list(&f, "https://lists.example/more", true, false);
+    {
+        let mut s = f.api.store.lock().unwrap();
+        s.record_refresh(
+            id,
+            1,
+            &lodestar_store::Refresh::Held {
+                data: &ips(&[(10, 10), (20, 20)]),
+                entries: 2,
+                etag: None,
+                last_modified: None,
+                why: "gated",
+            },
+        )
+        .unwrap();
+    }
+    let accept = json!({ "op": "resolve_held", "id": id, "accept": true });
+    let (status, body) = apply(&f, &c, accept, None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(code(&body), "too_many_list_entries", "{body}");
+    // Pausing the full list makes room; switching it on again doesn't fit.
+    let pause = json!({ "op": "pause_subscription", "id": full, "enabled": false });
+    let (status, body) = apply_from(&f, &c, 8, pause, Some(PASSWORD)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let accept = json!({ "op": "resolve_held", "id": id, "accept": true });
+    let (status, body) = apply(&f, &c, accept, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let resume = json!({ "op": "pause_subscription", "id": full, "enabled": true });
+    let (status, body) = apply(&f, &c, resume, None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(code(&body), "too_many_list_entries", "{body}");
+}
+
+/// A held floor version that adds more than a quarter of what the list
+/// held takes the password to accept; one that adds less doesn't.
+#[tokio::test]
+async fn floor_growth_past_a_quarter_needs_the_password() {
+    let f = fixture();
+    let c = logged_in(&f).await;
+    let h: Vec<[u8; 20]> = (0..20u8).map(|i| [0x90 + i; 20]).collect();
+    let id = add_list(&f, "https://lists.example/floor-quarter", false, true);
+    version(&f, id, &h[..8].concat(), false);
+    let accept = json!({ "op": "resolve_held", "id": id, "accept": true });
+    // Two more of eight: a quarter, no password.
+    version(&f, id, &h[..10].concat(), true);
+    let (_, a) = preview(&f, &c, accept.clone()).await;
+    assert_eq!(a["confirm"], false, "{a}");
+    // Three more of eight: past a quarter, the password.
+    version(&f, id, &h[..11].concat(), true);
+    let (_, a) = preview(&f, &c, accept.clone()).await;
+    assert_eq!(a["confirm"], true, "{a}");
+    assert!(
+        a["warning"]
+            .as_str()
+            .unwrap()
+            .contains("adds more than a quarter"),
+        "{a}"
+    );
+}
+
+/// A password sent with a change is checked before anything is assessed,
+/// and assessments share one bound.
+#[tokio::test]
+async fn apply_checks_password_first() {
+    let f = fixture();
+    let c = logged_in(&f).await;
+    // A change whose assessment refuses it: a wrong password answers 401
+    // all the same, so the password is read first.
+    let unknown = json!({ "op": "core_switch", "rule": "CS-99", "on": false });
+    let (status, body) = apply_from(&f, &c, 9, unknown.clone(), Some("wrong password")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    let (status, body) = apply_from(&f, &c, 9, unknown, None).await;
+    assert_eq!(code(&body), "unknown_rule", "{status} {body}");
+    // Every assessment slot taken: a preview answers busy at once.
+    let change = json!({ "op": "core_switch", "rule": "CS-3a", "on": true });
+    let slots: Vec<_> = (0..lodestar_api::filters::MAX_ASSESSMENTS)
+        .map(|_| f.api.jobs.assessing().unwrap())
+        .collect();
+    let (status, body) = preview(&f, &c, change.clone()).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(code(&body), "too_many_previews", "{body}");
+    // Apply waits for a slot: one comes free and it goes through.
+    let waiting = {
+        let (app, c, change) = (f.app.clone(), c.clone(), change.clone());
+        tokio::spawn(async move { send(&app, &c, 11, change, None).await })
+    };
+    drop(slots);
+    let (status, body) = waiting.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// Whichever window a refresh read when it held a floor version for its
+/// growth, accepting the version takes the password.
+#[tokio::test]
+async fn held_floor_growth_takes_the_password_in_any_window() {
+    use lodestar_filter::lists::gate::{Measure, State, WINDOW};
+    let f = fixture();
+    let c = logged_in(&f).await;
+    let entry = |i: u32| {
+        let mut h = [0x11u8; 20];
+        h[..4].copy_from_slice(&i.to_be_bytes());
+        h
+    };
+    let applied: Vec<[u8; 20]> = (0..650).map(entry).collect();
+    let held: Vec<[u8; 20]> = (0..770).map(entry).collect();
+    let id = add_list(&f, "https://lists.example/floor-window", false, true);
+    // A window opened 35 days ago at 1,000 entries; it has since added
+    // 10%.
+    let state = State {
+        since: lodestar_api_now() - WINDOW - 5 * 86_400,
+        base: Measure {
+            a: 1000.0,
+            ..Measure::default()
+        },
+        added: 0.1,
+        ..State::default()
+    };
+    {
+        let mut s = f.api.store.lock().unwrap();
+        s.record_refresh_gated(
+            id,
+            1,
+            &lodestar_store::Refresh::Updated {
+                data: &applied.concat(),
+                entries: applied.len() as i64,
+                etag: None,
+                last_modified: None,
+            },
+            Some(&state.encode()),
+        )
+        .unwrap();
+        s.record_refresh(
+            id,
+            2,
+            &lodestar_store::Refresh::Held {
+                data: &held.concat(),
+                entries: held.len() as i64,
+                etag: None,
+                last_modified: None,
+                why: "gated",
+            },
+        )
+        .unwrap();
+    }
+    let accept = json!({ "op": "resolve_held", "id": id, "accept": true });
+    let (_, a) = preview(&f, &c, accept.clone()).await;
+    assert_eq!(a["confirm"], true, "{a}");
+    let (status, body) = apply(&f, &c, accept, None).await;
+    assert_eq!(status, StatusCode::PRECONDITION_REQUIRED, "{body}");
+}
+
+/// A floor list whose applied version holds nothing: accepting a held
+/// version that adds anything takes the password.
+#[tokio::test]
+async fn floor_list_growth_from_nothing_needs_the_password() {
+    let f = fixture();
+    let c = logged_in(&f).await;
+    let h: Vec<[u8; 20]> = (0..3u8).map(|i| [0xc0 + i; 20]).collect();
+    let id = add_list(&f, "https://lists.example/floor-empty", false, true);
+    version(&f, id, &[], false);
+    version(&f, id, &h.concat(), true);
+    let accept = json!({ "op": "resolve_held", "id": id, "accept": true });
+    let (_, a) = preview(&f, &c, accept.clone()).await;
+    assert_eq!(a["confirm"], true, "{a}");
+    let (status, body) = apply(&f, &c, accept, None).await;
+    assert_eq!(status, StatusCode::PRECONDITION_REQUIRED, "{body}");
+    assert!(!blocked(&f, h[0]));
+}
+
+/// Accepting a held version keeps the list's samples it holds enough of:
+/// the next refresh judges against them.
+#[tokio::test]
+async fn accepting_a_version_keeps_the_list_samples() {
+    use lodestar_filter::lists::gate::{self, Hold, Version};
+    let f = fixture();
+    let c = logged_in(&f).await;
+    let entry = |i: u32| {
+        let mut h = [0x22u8; 20];
+        h[..4].copy_from_slice(&i.to_be_bytes());
+        h
+    };
+    let v0: Vec<[u8; 20]> = (0..1000).map(entry).collect();
+    let v1: Vec<[u8; 20]> = (0..12_000).map(entry).collect();
+    let id = add_list(&f, "https://lists.example/accepted", false, false);
+    let now = lodestar_api_now();
+    let opened = gate::judge(None, Version::Content(&v0), None, false, now - 86_400);
+    {
+        let mut s = f.api.store.lock().unwrap();
+        s.record_refresh_gated(
+            id,
+            1,
+            &lodestar_store::Refresh::Updated {
+                data: &v0.concat(),
+                entries: v0.len() as i64,
+                etag: None,
+                last_modified: None,
+            },
+            Some(&opened.state.encode()),
+        )
+        .unwrap();
+        s.record_refresh(
+            id,
+            2,
+            &lodestar_store::Refresh::Held {
+                data: &v1.concat(),
+                entries: v1.len() as i64,
+                etag: None,
+                last_modified: None,
+                why: "gated",
+            },
+        )
+        .unwrap();
+    }
+    let accept = json!({ "op": "resolve_held", "id": id, "accept": true });
+    let (status, body) = apply(&f, &c, accept, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sub = f
+        .api
+        .store
+        .lock()
+        .unwrap()
+        .subscription(id)
+        .unwrap()
+        .unwrap();
+    let state = sub.gate.as_deref().and_then(gate::State::decode);
+    assert_eq!(state.as_ref().map(|s| s.kept.len()), Some(2), "{state:?}");
+    let v2: Vec<[u8; 20]> = (1000..12_000).map(entry).collect();
+    let v = gate::judge(
+        Some(Version::Content(&v1)),
+        Version::Content(&v2),
+        state,
+        false,
+        now + 3600,
+    );
+    assert_eq!(v.hold, Some(Hold::Drift { pct: 100 }), "{v:?}");
+}

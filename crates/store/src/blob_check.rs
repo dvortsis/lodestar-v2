@@ -43,7 +43,7 @@ enum Stage {
         after: i64,
     },
     /// The archive copies alone checked, ids `after + 1 ..= to`,
-    /// then back to `Done { mark }` (schema V22).
+    /// then back to `Done { mark }` (schema V23).
     Recheck {
         to: i64,
         after: i64,
