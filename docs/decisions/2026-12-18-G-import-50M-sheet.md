@@ -22,6 +22,9 @@ The run sheet for the 50M import gate (`docs/operations/imports/pilots/50m/READM
 ## Also recorded
 - **No Bitmagnet migrations are fetched.** If A's dump is data-only and testerbox has no v0.10.0 `migrations` folder, entry 1 stops at its dump check and testerbox reports back.
 - **No 12-digit numbers in reports.** The driver moves any number of 12 digits or more to a `<key>_gib` twin in GiB; only byte counts get that large here.
-- **The disk's low point is sampled every 5 s** through the run, besides the stop checks, which now also run after each drain and at the restore's peak.
+- **The disk's low point is sampled every 5 s** through the run, besides the stop checks, which now also run after each drain and at the restore's peak. A sample under 75 GiB also stops the run (runner's review): it signals the driver's and the pilot user's processes, and the report names the step.
+- **The image build is the only network use** besides `git fetch` (runner): it fetches its pinned base images and packages. Every `docker run` and `docker create` says `--pull never`.
+- **Entry 2 runs only after X-import-merge-reindex is merged,** from a binary built on a main that contains it; step 3 checks, and the driver records its commit.
+- **The `test_diag10m` failure seen once while writing the sheet** (`test_the_driver_stops_inside_the_runs_2_5_hours`) didn't recur in 350 runs, with and without CPU load, and no state leaks between those tests were found. It's reported, not changed.
 - **The binary is main at the sheet's commit.** It includes #1519, which R3c's binary lacked; the runner said the next measured run includes it.
 - **The rehearsal's limits:** it ran on synthetic sources in a cloud sandbox to check the procedure, not to measure it (README, "Rehearsal").

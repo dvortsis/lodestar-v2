@@ -99,6 +99,53 @@ class Configure(Saved):
         with self.assertRaises(pilot.Stop):
             pilot.check_deadline("write C")
 
+    def test_the_disk_watch_stops_the_run_under_the_floor(self):
+        pilot50m.FREE_SEEN[:] = [("drain A", 200 * GIB)]
+        frees = iter([100 * GIB, 70 * GIB, 60 * GIB])
+        trips = []
+        w = pilot50m.DiskWatch("/", every=0.01, free=lambda p: next(frees),
+                               on_trip=lambda: trips.append(1))
+        w.t.join(10)  # it ends after tripping
+        self.assertFalse(w.t.is_alive())
+        self.assertEqual(trips, [1], "tripped once")
+        self.assertEqual(w.tripped, "STOP: free space under 75 GiB during drain A")
+        self.assertEqual([round(f / GIB) for _, f in pilot50m.FREE_SEEN], [200, 100, 70])
+        saved = list(pilot50m.WATCH)
+        self.addCleanup(lambda: pilot50m.WATCH.__setitem__(slice(None), saved))
+        pilot50m.WATCH[:] = [w]
+        self.assertEqual(pilot50m.tripped(), w.tripped)
+
+    def test_a_tripped_watch_is_the_reported_stop(self):
+        import io
+        w = mock.Mock(tripped="STOP: free space under 75 GiB during write C")
+        saved, part = list(pilot50m.WATCH), dict(pilot.PARTIAL)
+        self.addCleanup(lambda: (pilot50m.WATCH.__setitem__(slice(None), saved),
+                                 pilot.PARTIAL.clear(), pilot.PARTIAL.update(part)))
+
+        def main(argv):
+            pilot50m.WATCH[:] = [w]
+            raise pilot.Stop("STOP: lodestar import exited -15 (label None; log 07)")
+        buf = io.StringIO()
+        with mock.patch.object(pilot50m, "main", main), \
+                mock.patch.object(pilot, "cleanup", lambda: None), \
+                self.assertRaises(pilot.Stop):
+            pilot50m.run([], buf)
+        self.assertEqual(json.loads(buf.getvalue())["stopped"], w.tripped)
+        w.stop.assert_called_once()
+
+    def test_terminate_signals_the_drivers_groups_and_the_pilot_user(self):
+        sent = []
+        p = mock.Mock(pid=4321)
+        with mock.patch.object(pilot, "RUNNING", [p]), \
+                mock.patch.object(pilot, "PILOT_UID", [999]), \
+                mock.patch.object(pilot, "user_pids", lambda uid: [77, 78]), \
+                mock.patch.object(pilot50m.os, "getpgid", lambda pid: pid), \
+                mock.patch.object(pilot50m.os, "killpg", lambda g, s: sent.append(("group", g, s))), \
+                mock.patch.object(pilot50m.os, "kill", lambda q, s: sent.append(("pid", q, s))):
+            pilot50m.terminate()
+        T = pilot50m.signal.SIGTERM
+        self.assertEqual(sent, [("group", 4321, T), ("pid", 77, T), ("pid", 78, T)])
+
     def test_the_floor_stops_names_its_size_and_records_what_it_saw(self):
         pilot50m.FREE_SEEN.clear()
         with mock.patch.object(pilot, "free_bytes", lambda p: 100 * GIB):
@@ -363,6 +410,18 @@ class Legs(Tmp):
         self.assertEqual(R["import"]["read"], 1800)
 
 
+class Commit(unittest.TestCase):
+    def test_the_driver_names_its_checkouts_commit(self):
+        ok = mock.Mock(returncode=0, stdout="a" * 40 + "\n")
+        self.assertEqual(pilot50m.own_commit(lambda *a, **k: ok), "a" * 40)
+        bad = mock.Mock(returncode=128, stdout="")
+        self.assertIsNone(pilot50m.own_commit(lambda *a, **k: bad))
+
+        def missing(*a, **k):
+            raise FileNotFoundError("git")
+        self.assertIsNone(pilot50m.own_commit(missing))
+
+
 class Merged(Tmp):
     def test_the_sample_is_the_second_jobs_merges_with_their_sources(self):
         db = os.path.join(self.d, "s.db")
@@ -387,19 +446,21 @@ class Merged(Tmp):
             def search(self, q):
                 if q == "hash:00":  # not shown: skipped
                     return 0, {"hits": []}
+                if q == "hash:0e":  # the first search itself fails
+                    raise ValueError("500")
                 if "source:bitmagnet" in q:  # the stale field
                     return 0, {"hits": []}
                 if "source:bad" in q:
                     raise ValueError("400")
                 return 0, {"hits": [1]}
-        sample = [["00", ["magnetico"]], ["01", ["bitmagnet", "magnetico"]],
+        sample = [["00", ["magnetico"]], ["0e", ["magnetico"]], ["01", ["bitmagnet", "magnetico"]],
                   ["02", ["bad", "magnetico"]], ["03", ["magnetico"]]]
         out = pilot50m.merged_source(S(), sample, want=2)
         self.assertEqual(out["shown"], 2)
         self.assertEqual(out["by_source"], {"bitmagnet": {"rows": 1, "found": 0},
                                             "magnetico": {"rows": 2, "found": 2},
                                             "bad": {"rows": 1, "found": 0}})
-        self.assertEqual(out["errors"], 1)
+        self.assertEqual(out["errors"], 2)
 
 
 class Preflight(Tmp):

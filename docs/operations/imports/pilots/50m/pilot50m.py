@@ -45,6 +45,7 @@ import argparse
 import json
 import os
 import random
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -127,12 +128,19 @@ class DiskWatch:
     a thread of root's (`statvfs` on the file system only), so the low point
     between the stop checks is seen too: inside a drain's index merges, or
     with the restore copy beside the backup. Each sample goes into
-    FREE_SEEN under the step last checked. It only records: the stops stay
-    at the checks."""
+    FREE_SEEN under the step last checked.
 
-    def __init__(self, path, every=5.0, free=None):
+    **It also enforces the floor inside long steps** (runner's review): a
+    sample under MIN_FREE (read at each sample) sets `tripped` to the stop
+    line and calls `on_trip`, which by default SIGTERMs every process group
+    the driver started and every process the pilot user runs. The step in
+    progress then fails, and `run()` reports `tripped` as the stop."""
+
+    def __init__(self, path, every=5.0, free=None, on_trip=None):
         self.path, self.every = path, every
         self.free = free or pilot.free_bytes
+        self.on_trip = on_trip or terminate
+        self.tripped = None
         self.done = threading.Event()
         self.t = threading.Thread(target=self.run, daemon=True)
         self.t.start()
@@ -143,12 +151,39 @@ class DiskWatch:
                 f = self.free(self.path)
             except OSError:
                 continue
-            step = FREE_SEEN[-1][0] if FREE_SEEN else "start"
-            FREE_SEEN.append(("during " + step.replace("during ", ""), f))
+            step = (FREE_SEEN[-1][0] if FREE_SEEN else "start").replace("during ", "")
+            FREE_SEEN.append(("during " + step, f))
+            if f < MIN_FREE and self.tripped is None:
+                self.tripped = "STOP: free space under %d GiB during %s" % (MIN_FREE // GIB, step)
+                self.on_trip()
+                return
 
     def stop(self):
         self.done.set()
         self.t.join()
+
+
+def terminate():
+    """SIGTERM to every process group the driver started (each its group's
+    leader) and to every process the pilot user runs: the step in progress
+    fails at once. The clean-up's SIGKILL follows as at any stop."""
+    for p in pilot.RUNNING:
+        try:
+            if os.getpgid(p.pid) == p.pid:
+                os.killpg(p.pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+    if pilot.PILOT_UID[0]:
+        for pid in pilot.user_pids(pilot.PILOT_UID[0]):
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
+
+def tripped():
+    """The disk watch's stop line, if it tripped."""
+    return next((w.tripped for w in WATCH if w.tripped), None)
 
 
 def free_low(seen=None):
@@ -458,7 +493,11 @@ def merged_source(ls, sample, want=None):
     for h, plugins in sample:
         if out["shown"] == want:
             break
-        if not ls.search("hash:" + h)[1]["hits"]:
+        try:
+            if not ls.search("hash:" + h)[1]["hits"]:
+                continue
+        except Exception:
+            out["errors"] += 1
             continue
         out["shown"] += 1
         for p in plugins:
@@ -648,6 +687,18 @@ def run_leg(ls, name, src, work, last, prev_stored):
     return leg, t_searchable
 
 
+def own_commit(run=subprocess.run):
+    """The commit of the checkout this driver runs from (step 3's worktree
+    of main), so the report names the code it measured; None if unknown."""
+    try:
+        r = run(["git", "-C", HERE, "rev-parse", "HEAD"], capture_output=True, text=True,
+                timeout=30, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    out = r.stdout.strip()
+    return out if r.returncode == 0 and len(out) == 40 else None
+
+
 def run_legs(ls, legs, srcs, work, R):
     """Every leg in order into R["legs"], each added to R["legs_done"] once
     it has drained, so a stop in a later leg leaves the finished ones in the
@@ -705,6 +756,7 @@ def main(argv=None):
             raise Stop("STOP: inspect refused source %s (label %s)" % (leg, i["label"]))
         i |= pilot.inspect_summary(json.loads(r.stdout))
 
+    R["commit"] = own_commit()
     R |= {"machine": pilot.machine(), "limits_s": LIMITS, "cold_start_empty_s": round(t_empty, 3),
           "rss_empty_idle": rss_empty, "free_gib_at_start": round(pilot.free_bytes(work) / GIB),
           "floors_gib": {"preflight": a.preflight_free_gib, "stop": a.min_free_gib},
@@ -880,9 +932,14 @@ def run(argv=None, out=None):
     with `stopped` and the legs done, and the stop raised again. Clean-up
     runs either way."""
     try:
-        pilot.finish(gib_bigs(main(argv)), pilot.SECRETS, out)
+        R = main(argv)
+        if tripped():  # a run that somehow finished past the floor
+            raise Stop(tripped())
+        pilot.finish(gib_bigs(R), pilot.SECRETS, out)
     except BaseException as e:
-        pilot.PARTIAL["stopped"] = str(e) if isinstance(e, SystemExit) else type(e).__name__
+        # The disk watch's stop is the cause; what failed after it is not.
+        pilot.PARTIAL["stopped"] = tripped() or (
+            str(e) if isinstance(e, SystemExit) else type(e).__name__)
         pilot.PARTIAL["free_low"] = free_low()
         pilot.finish(gib_bigs(pilot.PARTIAL), pilot.SECRETS, out)
         raise

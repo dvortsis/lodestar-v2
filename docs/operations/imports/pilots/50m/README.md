@@ -44,7 +44,7 @@ testerbox's standing limits, as at 10M (`../10m/README.md`, "Rules for this run"
 - **Reports: counts, times and sizes only.** Never a torrent name, info hash, file path, raw log, database or binary.
   - The driver puts only aggregates in its JSON and scrubs it, as at 10M. `withheld` counts what it replaced and should be 0.
   - **No host paths, addresses or server names, and no 12-digit numbers** in anything reported (runner, step 0). The driver moves any number of 12 digits or more (only byte counts get that large) to a `<key>_gib` twin in GiB, so a `_gib` key always holds GiB; the report template asks for GiB, and the results PR writes every size in GiB.
-- **No network.** No crawl, VPN or DHT. The driver and Lodestar run in a network namespace holding only `lo`. PostgreSQL is reached only through each restore's socket volume, bound read-only. The only network use is `git fetch` of this repository (R2, step 3) and entry 2's build. Nothing else is fetched: not Bitmagnet's migrations, not an image, not a package.
+- **No network.** No crawl, VPN or DHT. The driver and Lodestar run in a network namespace holding only `lo`. PostgreSQL is reached only through each restore's socket volume, bound read-only. The only network use is `git fetch` of this repository (R2, step 3) and entry 2's image build, which fetches its pinned base images and packages (runner). Nothing else is fetched: the data, Bitmagnet's migrations and every image a container runs from come from the machine, and each `docker run` and `docker create` says `--pull never`.
 - **Lodestar never runs as root** (r61). Every `lodestar` command, and every read of its files, runs as `lodestar-pilot` through `setpriv`, as at 10M. Root never opens, copies or measures anything under `work/run`.
 - **A failed preflight check is a stop.** No permission is loosened to get past one.
 - **The originals stay read-only.** The zip of A is only read; `bitmagnet-restore` (B) keeps running unchanged; C's copy gets one change, a read-only ACL for `lodestar-pilot` (entry 2, step 0), removed at clean-up.
@@ -133,7 +133,7 @@ Everything runs in a root shell (`sudo -i`) at testerbox's console.
 
    ```sh
    IMG=$(docker image inspect -f '{{index .RepoDigests 0}}' postgres:16-alpine) && echo "$IMG" | tee "$RA/image"   # postgres@sha256:…
-   docker run --rm --network none "$IMG" psql --version | tee "$RA/psql-version"      # psql (PostgreSQL) 16.10 or later
+   docker run --pull never --rm --network none "$IMG" psql --version | tee "$RA/psql-version"      # psql (PostgreSQL) 16.10 or later
    ```
 
    - **Stop if** the image has no digest, or psql is older than 16.10. Report it; the runner decides how a newer image gets there.
@@ -226,10 +226,10 @@ The runbook's step 4, with this container's own names. **`--network none` and an
 
 ```sh
 docker volume create bitmagnet-a-socket; docker volume create bitmagnet-a-secrets
-docker run --rm --network none -v bitmagnet-a-secrets:/secrets \
+docker run --pull never --rm --network none -v bitmagnet-a-secrets:/secrets \
   -v "$REPO/docs/operations/imports/bitmagnet-restore:/restore/sql:ro" "$IMG" sh /restore/sql/make-secrets.sh
 chown 70:70 "$WA/logs" "$WA/pgdata"
-docker run -d --name bitmagnet-restore-a --network none --shm-size 1g \
+docker run --pull never -d --name bitmagnet-restore-a --network none --shm-size 1g \
   -e POSTGRES_PASSWORD_FILE=/run/secrets/admin_pw \
   -e POSTGRES_INITDB_ARGS="--encoding=SQL_ASCII --locale=C --auth-local=peer --auth-host=reject" \
   -v "$WA/pgdata:/var/lib/postgresql/data" \
@@ -240,11 +240,16 @@ docker run -d --name bitmagnet-restore-a --network none --shm-size 1g \
   -v "$WA/logs:/restore/logs" \
   -v "$REPO/docs/operations/imports/bitmagnet-restore:/restore/sql:ro" \
   "$IMG" -c listen_addresses=
-until docker logs bitmagnet-restore-a 2>&1 | grep -q "database system is ready to accept connections"; do sleep 5; done
+t0=$(date +%s)
+until docker logs bitmagnet-restore-a 2>&1 | sed -n '/init process complete/,$p' | grep -q 'ready to accept connections'; do
+  [ $(( $(date +%s) - t0 )) -gt 1800 ] && { echo "STOP: not ready in 30 min"; break; }
+  sleep 5
+done                                                         # no output: ready (a STOP line ends the entry)
 docker exec -u postgres bitmagnet-restore-a psql -X -v ON_ERROR_STOP=1 -c "CREATE DATABASE bitmagnet ENCODING 'SQL_ASCII' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0"
 docker exec -u postgres bitmagnet-restore-a psql -X -v ON_ERROR_STOP=1 -f /restore/sql/restore-settings.sql
 ```
 
+- **The wait reads the log after `init process complete` only:** the image first starts a temporary server for its set-up, which also says `ready to accept connections`, then stops it.
 - `make-secrets.sh` prints `wrote /secrets/admin_pw` and `wrote /secrets/reader_pw`.
 - **`"${A_MIG:-$WA/dump}"`** mounts the dump's folder in the migrations' place when testerbox has no migrations folder, only so the command has a source; a data-only dump has already stopped at R2 in that case.
 
@@ -280,7 +285,7 @@ date -u +%FT%TZ > "$RA/restore-end"
 docker exec -u postgres bitmagnet-restore-a psql -X -v ON_ERROR_STOP=1 -f /restore/sql/normal-settings.sql
 docker exec -u postgres bitmagnet-restore-a psql -X -d bitmagnet -c "VACUUM (ANALYZE)"
 docker stop -t 120 bitmagnet-restore-a
-docker run --rm --network none -u postgres -v "$WA/pgdata:/var/lib/postgresql/data" "$IMG" initdb --sync-only -D /var/lib/postgresql/data   # syncing data to disk ... ok
+docker run --pull never --rm --network none -u postgres -v "$WA/pgdata:/var/lib/postgresql/data" "$IMG" initdb --sync-only -D /var/lib/postgresql/data   # syncing data to disk ... ok
 docker start bitmagnet-restore-a
 date -u +%FT%TZ > "$RA/settled"
 ```
@@ -308,8 +313,10 @@ docker exec -u postgres bitmagnet-restore-a psql -X -At -d bitmagnet -c 'SELECT 
 
 ## R7: the checker, the clean-up and the loop
 
+**In a new shell,** set `BASE`, `REPO`, `A_ZIP`, `RA` and `WA` again first (R0).
+
 ```sh
-docker run --rm --network none \
+docker run --pull never --rm --network none \
   -v bitmagnet-a-socket:/var/run/postgresql:ro -v bitmagnet-a-secrets:/run/secrets:ro \
   -v "$REPO/target/restore-check/release:/opt/check:ro" \
   debian:bookworm-slim /opt/check/bitmagnet_check \
@@ -319,7 +326,7 @@ docker run --rm --network none \
 echo "exit $?"                                                     # exit 0
 python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print("ok" if d["ok"] else "FAILED", {t["name"]: t["rows_exact"] for t in d["tables"]})' "$RA/check.json"   # ok {...}
 sha256sum "$A_ZIP" | cut -c1-64 | cmp -s - "$RA/zip.sha256" && echo "zip: same" || echo "zip: CHANGED"   # zip: same
-rm -f "$WA/dump/backup.sql"                                        # 97 GiB back; R3 can unpack it again
+rm -f "${WA:?}/dump/backup.sql"                                        # 97 GiB back; R3 can unpack it again
 df -BG --output=avail "$BASE" | tail -1                            # about 430G
 cd / && git -C "$REPO" worktree remove --force "$BASE/src-50m-restore"
 systemctl stop resta-stop.timer resta-watch.timer
@@ -358,6 +365,8 @@ Stops or findings:                     <none | what, in counts and times only>
 ---
 
 # Entry 2: the measured run
+
+**Entry 2 runs only after X-import-merge-reindex is merged** (runner), and its binary is built from a main that contains it (step 3 checks). Before that fix, an import's merge left the index's `source:` terms on the first leg's source for about 27.8M rows. The driver records the commit it ran from (`commit`).
 
 ## Time limits
 
@@ -403,7 +412,7 @@ Stops or findings:                     <none | what, in counts and times only>
 - **About 430 GiB is free after entry 1,** with C's copy (108 GB), A's cluster (about 185 GiB) and B's in place. Nothing is dropped.
 - **The low point:** from about 430 GiB after entry 1, about 127 GiB at the budgets' ceiling. **A run that starts at the 380 GiB floor would reach about 77 GiB,** just over the stop. If the floor trips, the driver stops cleanly at that check.
 - **The driver records the low point** (`free_low`): every check's figure, and a sample every 5 seconds through the run by a thread of root's (`statvfs` on the file system only), so the peaks inside a drain's merges or with the restore copy beside the backup are seen too. The fallback order (runner): the restore copy and backup go first, as the driver already does; then a re-run without leg B (the smallest gain).
-- **The 75 GiB stop** is checked before the backup, before each leg's write and drain and after its drain, before the second backup and the restore, at the restore's peak (the copy reindexed beside the backup, before both are deleted), and before the removal.
+- **The 75 GiB stop** is checked before the backup, before each leg's write and drain and after its drain, before the second backup and the restore, at the restore's peak (the copy reindexed beside the backup, before both are deleted), and before the removal. **Inside long steps the disk watch enforces it too** (runner's review): a 5-second sample under 75 GiB sends SIGTERM to every process the driver started and every process the pilot user runs, the step in progress fails, and the report's `stopped` is `STOP: free space under 75 GiB during <step>`.
 - PostgreSQL only reads, and C is read in place: no source copy is made.
 
 ## Stop rules
@@ -451,6 +460,9 @@ Everything below runs in a root shell (`sudo -i`) at testerbox's console.
    od -An -tu1 -j18 -N2 "$C_DB"                                     # 1 1
    ls "$C_DB-wal" "$C_DB-journal" 2>/dev/null | wc -l               # 0
    case "$C_DB" in /*) echo "absolute";; *) echo "STOP: C_DB must be an absolute path";; esac   # absolute
+   case "$C_DB" in *[!A-Za-z0-9._/-]*) echo "STOP: unusual path";; *) echo "plain path";; esac   # plain path
+   acl_snap() { d=""; for part in $(dirname "$C_DB" | tr '/' ' '); do d="$d/$part"; getfacl -p "$d"; done; getfacl -p "$C_DB"; }
+   install -m 600 /dev/null "$R/acl-before"; acl_snap > "$R/acl-before"
    install -m 600 /dev/null "$R/c-acl-dirs"
    d=""
    for part in $(dirname "$C_DB" | tr '/' ' '); do       # from the top down: a folder gets x only if the user can't traverse it
@@ -468,6 +480,8 @@ Everything below runs in a root shell (`sudo -i`) at testerbox's console.
    wc -l < "$R/c-acl-dirs"                                          # the folders given x (0 or more)
    ```
 
+   - **Run the lines only after `absolute` and `plain path`:** the loop splits the path on `/` alone, which is safe only for a path of letters, digits, `.`, `_`, `-` and `/`. A `STOP:` line there ends the step before anything is changed; report it.
+   - **`acl-before`** is every touched folder's and the copy's ACL before the change, for step 6 to compare. It holds host paths: keep it on testerbox (mode 600).
    - **Only folders the user couldn't traverse get an entry:** the loop walks from `/` down, so each folder is tested with every folder above it already passable. `c-acl-dirs` lists them (mode 600), so step 6 removes exactly those. Its contents are host paths: **keep it on testerbox,** and report only its line count.
    - **Any `STOP:` line, or anything else unexpected, is a stop:** remove the entries at once (step 6's ACL lines) and report.
    - **The driver checks again** before it starts (header, no `-wal` or `-journal`, read yes, write no, folder write no, folder list no).
@@ -499,7 +513,7 @@ systemctl list-timers p50m-stop.timer --no-pager           # one timer, left ≈
 ```sh
 for s in "a bitmagnet-a SQL_ASCII" "b bitmagnet UTF8"; do
   set -- $s
-  docker run --rm --network none \
+  docker run --pull never --rm --network none \
     -v "$2-socket:/var/run/postgresql:ro" -v "$2-secrets:/run/secrets:ro" \
     -v "$REPO/target/restore-check/release:/opt/check:ro" \
     debian:bookworm-slim /opt/check/bitmagnet_check \
@@ -529,11 +543,13 @@ stat -c '%s %Y' "$C_DB" > "$R/c.stat"
 git -C "$REPO" fetch origin main
 git -C "$REPO" worktree add --detach "$BASE/src50m" <the sheet's commit, from the runner's entry>
 SHA=$(git -C "$BASE/src50m" rev-parse HEAD); echo "$SHA" > "$R/sha"
+test -f "$BASE/src50m/docs/decisions/2026-12-18-X-import-merge-reindex.md" \
+  && echo "merge fix: in" || echo "STOP: main hasn't X-import-merge-reindex"   # merge fix: in
 TAG="lodestar-pilot:50m-$(echo "$SHA" | cut -c1-8)"
 date -u +%FT%TZ > "$R/build-start"
 docker build -f "$BASE/src50m/packaging/docker/Dockerfile" --build-arg REVISION="$SHA" -t "$TAG" "$BASE/src50m"
 date -u +%FT%TZ > "$R/build-end"
-docker create --name p50m-copy "$TAG" >/dev/null && docker cp p50m-copy:/lodestar "$BASE/bin/lodestar50m"
+docker create --pull never --name p50m-copy "$TAG" >/dev/null && docker cp p50m-copy:/lodestar "$BASE/bin/lodestar50m"
 docker rm p50m-copy
 chown root:root "$BASE/bin/lodestar50m" && chmod 0755 "$BASE/bin/lodestar50m"
 sha256sum "$BASE/bin/lodestar50m" | cut -c1-64 > "$R/binary-sha256"
@@ -546,7 +562,7 @@ cd ../1m && python3 -I -m unittest discover -s . 2>&1 | tail -3
 ```
 
 - **Expected:** the build done, a version, the index version recorded, and the three test runs ending `OK` (one test of the 50M set is skipped as root: it needs file modes root bypasses). CI doesn't run these tests, so this is where they run before the driver does.
-- **Stop if** the build fails or takes more than 60 minutes, or a test run fails.
+- **Stop if** `merge fix: in` isn't printed (end the step before building), the build fails or takes more than 60 minutes, or a test run fails.
 
 ## Step 4: the driver
 
@@ -612,6 +628,7 @@ Every field SB-6 tracks has a producer at this commit (`crates/search/src/popula
 - **Exit 0,** and an empty `run.err`.
 - **In `run.json`:**
   - no `stopped` key, `withheld` 0, and `legs_done` `["C", "A", "B"]`;
+  - `commit` equal to `$R/sha`;
   - `source_c.write_version` and `read_version` 1, and `source_c.access` read only;
   - each `inspect.<leg>.exit` 0;
   - each leg's `ended` `done`; `legs.C.counters.read` 29,015,903, `legs.A` 45,627,931 and `legs.B` 12,403,806, less any the adapters count as invalid;
@@ -666,11 +683,17 @@ pgrep -u lodestar-pilot && echo "STOP: lodestar-pilot still runs" || echo none  
 
 **`none` is required before anything else.** If a process survived `SIGKILL`, stop there and report it, and leave the flag and the backstop timer in place. After `none`:
 
+**In a new shell,** set `BASE`, `REPO`, `C_DB` and `R` again first (step 0), and define `acl_snap` again (step 0, item 3).
+
 ```sh
 setfacl -x u:lodestar-pilot "$C_DB"
 while read -r d; do setfacl -x u:lodestar-pilot "$d"; done < "$R/c-acl-dirs"
 getfacl -p "$C_DB" | grep -c lodestar-pilot                    # 0
 while read -r d; do getfacl -p "$d" | grep -c lodestar-pilot; done < "$R/c-acl-dirs"   # 0 for each folder
+install -m 600 /dev/null "$R/acl-after"; acl_snap > "$R/acl-after"
+if cmp -s "$R/acl-before" "$R/acl-after"; then echo "acl: same"
+elif cmp -s <(grep -v '^mask::' "$R/acl-before") <(grep -v '^mask::' "$R/acl-after"); then echo "acl: same but a mask line"
+else echo "acl: DIFFERENT"; fi                                # acl: same
 find /tmp /var/tmp /dev/shm -xdev -user lodestar-pilot -delete
 rm -rf "${BASE:?}/work"                                      # data, backups, restore, logs, snapshot
 rm -f "${R:?}/run.err"
@@ -680,6 +703,8 @@ systemctl stop p50m-stop.timer
 rm -f /etc/lodestar-bench/paused
 date -u +%FT%TZ > "$R/resumed"
 ```
+
+- **`acl: same but a mask line`** is fine: `setfacl -m` adds a `mask::` entry that `-x` can leave behind. The comparison keeps getfacl's `#effective:` notes, so a mask that changed anyone's effective permissions still shows as `DIFFERENT`. **`acl: DIFFERENT` is a finding:** report it, and how many lines differ (`diff "$R/acl-before" "$R/acl-after" | grep -c '^[<>]'`), never the lines.
 
 **Within 6 minutes,** check that the loop is back, as at 10M (`docker ps -q --filter ancestor=lodestar-bench-runner` prints one id).
 
@@ -697,7 +722,7 @@ Sheet commit / binary sha256:         <40 hex> / <64 hex>
 Search index:                         schema <n>, tokenizer <n>
 Machine:                              <nproc> cores, <CPU model>, <RAM GiB>; SATA SSD (436 MB/s write, 540 MB/s read); Ubuntu 26.04, Docker CE
 Checkers before / after:              A pass / pass, torrents <n>; B pass / pass, torrents <n>; samples same|CHANGED; C same|CHANGED
-C's access:                           ACL on the file + <n> folders; removed at clean-up: yes|no
+C's access:                           ACL on the file + <n> folders; after clean-up: acl same|same but a mask line|DIFFERENT (<n> lines)
 Driver tests (50M / 10M / 1M):        <n> OK / <n> OK / <n> OK
 Run:                                  exit <n>; withheld <n>; stopped: <none|the line>; legs done <C,A,B>
   leg C (magnetico): read / new / merged / write s / drain s / end to end per s:   <n> / <n> / <n> / <s> / <s> / <n>
@@ -777,6 +802,6 @@ The sandbox's numbers aren't reported: its disk and data aren't testerbox's.
 ## Files
 
 - **`pilot50m.py`:** the driver. It imports `../10m/pilot10m.py` (and through it `../1m/pilot.py` and `../smoke/smoke.py`) and `../10m/diag10m.py`, and reuses their safety and measuring parts unchanged. It sets the 50M limits, floors and RSS split on those modules, and adds its own preflight for three sources, the legs, the fields, the file-list mix, the removal by any other job, the deletion of the restore copy and the GiB rule for 12-digit numbers. Its `--as-user` reads run through this file.
-- **`test_pilot50m.py`:** its tests. They cover the limits, floors and their record; the split's shared memory and line, also through the 10M sampler; C's checks (rollback, WAL, `-wal`, `-journal`, a link, not SQLite) and the access rule; a leg with a fake server (order of calls, the password deleted, rates, the last leg left running, a leg not `done`, the time check first); the leg loop (a stop in a later leg keeps the finished legs, in the partial report too; the stored count carried from leg to leg); the three-source preflight (every bind and password copy before the handover, C's user check before its bind, mode 600 copies, a stop on C's check before any bind); the disk watch's samples between checks; the merged-rows sample and its search counts; the totals (stored and read a second), fields and percentiles; the GiB rule, through `run`; the file-list mix, the snapshot, candidates and the check after an exact removal and after collateral; the deletion not following links; `--as-user` reads through a real child; the arguments; and `main` stopping before anything when the time is past, when not root, and at the 380 GiB floor. Run them with `python3 -m unittest test_pilot50m`.
+- **`test_pilot50m.py`:** its tests. They cover the limits, floors and their record; the split's shared memory and line, also through the 10M sampler; C's checks (rollback, WAL, `-wal`, `-journal`, a link, not SQLite) and the access rule; a leg with a fake server (order of calls, the password deleted, rates, the last leg left running, a leg not `done`, the time check first); the leg loop (a stop in a later leg keeps the finished legs, in the partial report too; the stored count carried from leg to leg); the three-source preflight (every bind and password copy before the handover, C's user check before its bind, mode 600 copies, a stop on C's check before any bind); the disk watch's samples between checks, its stop under the floor (tripped once, with the step named) and that stop reported over whatever failed after it, and what it signals; the driver's commit; the merged-rows sample and its search counts; the totals (stored and read a second), fields and percentiles; the GiB rule, through `run`; the file-list mix, the snapshot, candidates and the check after an exact removal and after collateral; the deletion not following links; `--as-user` reads through a real child; the arguments; and `main` stopping before anything when the time is past, when not root, and at the 380 GiB floor. Run them with `python3 -m unittest test_pilot50m`.
 - **`dumpcheck.py`:** entry 1's check of A's dump straight from its zip, and its unpacking. **`test_dumpcheck.py`:** each verdict, the `actions` key, the early end of a data-only dump with no migrations, a compression it can't read (Deflate64), and the extract. Run with `python3 -m unittest test_dumpcheck`.
 - **`results/`:** the results PR adds the run's aggregates and record.
