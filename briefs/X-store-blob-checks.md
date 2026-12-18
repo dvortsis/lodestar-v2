@@ -1,6 +1,6 @@
 # X-store-blob-checks: Track Q S6-25 fix
 
-Runner brief, 2026-12-18. Opus, core (store, untrusted input). Slot 3.
+Runner brief, 2026-12-18. Opus, core (store, untrusted input). Slot 1.
 
 Track Q finding S6-25 (important). Surface: the store (M8-SEC-6). The runner sends the detail, the owned files and the plan by message only. Detail is held until a release with the fix is published (`docs/security/v1/README.md` §5).
 

@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-18T09:40:54Z",
+  "updated_at": "2026-12-18T10:49:09Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,22 +11932,22 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-18T09:40:54Z",
+    "updated": "2026-12-18T10:49:09Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-sec-S1-46b-2",
+        "slice": "X-store-blob-checks",
         "role": "slice",
-        "agent": "session_01MMjhn92TWcciVYGY9rJrde",
-        "doing": "PR #1549: review round fixes",
-        "since": "2026-12-17T20:14:16Z"
+        "agent": "session_01MMjhn9c9JPbDyvK4wzRBM2",
+        "doing": "starting",
+        "since": "2026-12-18T10:49:09Z"
       },
       {
         "slot": 2,
         "slice": "X-reindex-log-prune",
         "role": "slice",
         "agent": "session_01MMjhnB2oti3nR2zFhGFPfi",
-        "doing": "PR #1550 in review; 50M restore running on testerbox",
+        "doing": "PR #1550 review round fixes; 50M restore running on testerbox",
         "since": "2026-12-18T04:45:47Z"
       },
       {
@@ -11955,7 +11955,7 @@
         "slice": "X-companion-sandbox-start",
         "role": "slice",
         "agent": "session_01MMjhn8WZAzq7Vr3uUMrUS7",
-        "doing": "PR #1551 in review",
+        "doing": "PR #1551 fix round, CI running",
         "since": "2026-12-18T07:14:41Z"
       },
       {
@@ -11963,7 +11963,7 @@
         "slice": "X-rebuild-scale",
         "role": "slice",
         "agent": "session_01MMjhn96JC216mCCej89xUz",
-        "doing": "rebuild memory attribution (part A)",
+        "doing": "rebuild memory attribution done; part A PR",
         "since": "2026-12-18T00:36:36Z"
       }
     ]
