@@ -1076,3 +1076,71 @@ async fn floor_list_growth_from_nothing_needs_the_password() {
     assert_eq!(status, StatusCode::PRECONDITION_REQUIRED, "{body}");
     assert!(!blocked(&f, h[0]));
 }
+
+/// Accepting a held version keeps the list's samples it holds enough of:
+/// the next refresh judges against them.
+#[tokio::test]
+async fn accepting_a_version_keeps_the_list_samples() {
+    use lodestar_filter::lists::gate::{self, Hold, Version};
+    let f = fixture();
+    let c = logged_in(&f).await;
+    let entry = |i: u32| {
+        let mut h = [0x22u8; 20];
+        h[..4].copy_from_slice(&i.to_be_bytes());
+        h
+    };
+    let v0: Vec<[u8; 20]> = (0..1000).map(entry).collect();
+    let v1: Vec<[u8; 20]> = (0..12_000).map(entry).collect();
+    let id = add_list(&f, "https://lists.example/accepted", false, false);
+    let now = lodestar_api_now();
+    let opened = gate::judge(None, Version::Content(&v0), None, false, now - 86_400);
+    {
+        let mut s = f.api.store.lock().unwrap();
+        s.record_refresh_gated(
+            id,
+            1,
+            &lodestar_store::Refresh::Updated {
+                data: &v0.concat(),
+                entries: v0.len() as i64,
+                etag: None,
+                last_modified: None,
+            },
+            Some(&opened.state.encode()),
+        )
+        .unwrap();
+        s.record_refresh(
+            id,
+            2,
+            &lodestar_store::Refresh::Held {
+                data: &v1.concat(),
+                entries: v1.len() as i64,
+                etag: None,
+                last_modified: None,
+                why: "gated",
+            },
+        )
+        .unwrap();
+    }
+    let accept = json!({ "op": "resolve_held", "id": id, "accept": true });
+    let (status, body) = apply(&f, &c, accept, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sub = f
+        .api
+        .store
+        .lock()
+        .unwrap()
+        .subscription(id)
+        .unwrap()
+        .unwrap();
+    let state = sub.gate.as_deref().and_then(gate::State::decode);
+    assert_eq!(state.as_ref().map(|s| s.kept.len()), Some(2), "{state:?}");
+    let v2: Vec<[u8; 20]> = (1000..12_000).map(entry).collect();
+    let v = gate::judge(
+        Some(Version::Content(&v1)),
+        Version::Content(&v2),
+        state,
+        false,
+        now + 3600,
+    );
+    assert_eq!(v.hold, Some(Hold::Drift { pct: 100 }), "{v:?}");
+}

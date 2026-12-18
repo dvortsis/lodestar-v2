@@ -309,6 +309,18 @@ impl Store {
     /// there was one. Accepting clears the list's gate window, so the next
     /// refresh opens one at the accepted version.
     pub fn resolve_held(&mut self, id: i64, accept: bool, now: i64) -> Result<bool> {
+        self.resolve_held_gated(id, accept, now, None)
+    }
+
+    /// [`Store::resolve_held`], keeping `gate` as the list's gate window
+    /// when a version is accepted (`None` clears it).
+    pub fn resolve_held_gated(
+        &mut self,
+        id: i64,
+        accept: bool,
+        now: i64,
+        gate: Option<&[u8]>,
+    ) -> Result<bool> {
         let tx = crate::begin_write(&mut self.conn)?;
         let held: Option<i64> = tx
             .query_row(
@@ -343,8 +355,8 @@ impl Store {
             // An accepted version opens a new gate window at itself.
             tx.execute(
                 "UPDATE subscriptions SET entries = ?2, updated_at = ?3, status = 'ok',
-                     error = NULL, gate = NULL WHERE id = ?1",
-                params![id, entries, now],
+                     error = NULL, gate = ?4 WHERE id = ?1",
+                params![id, entries, now, gate],
             )?;
         } else {
             tx.execute(

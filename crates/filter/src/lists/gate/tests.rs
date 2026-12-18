@@ -443,6 +443,99 @@ fn state_round_trips_and_rejects_damage() {
 
 /// Samples cover the last WINDOW and the version in force when it began;
 /// versions closer together than KEEP_EVERY leave one.
+/// Accepting a held version keeps the samples it holds enough of: a
+/// later version is judged against them.
+#[test]
+fn accepted_version_keeps_the_samples() {
+    let v0 = hashes(0..1000);
+    let a = judge(None, content(&v0), None, false, 0);
+    let v1 = hashes(0..12_000);
+    let b = judge(
+        Some(content(&v0)),
+        content(&v1),
+        Some(a.state.clone()),
+        false,
+        DAY,
+    );
+    assert!(matches!(b.hold, Some(Hold::Grew { .. })), "{b:?}");
+    let kept = accepted_seeded(Some(a.state), content(&v1), 2 * DAY, SEED);
+    assert_eq!(kept.since, 2 * DAY);
+    assert_eq!(
+        kept.kept.len(),
+        2,
+        "the earlier sample and the accepted one's"
+    );
+    let v2 = hashes(1000..12_000);
+    let c = judge(Some(content(&v1)), content(&v2), Some(kept), false, 3 * DAY);
+    assert_eq!(c.hold, Some(Hold::Drift { pct: 100 }), "{c:?}");
+    // A sample the accepted version lacks most of isn't kept.
+    let v3 = hashes(5000..5100);
+    let fresh = accepted_seeded(Some(c.state), content(&v3), 4 * DAY, SEED);
+    assert_eq!(fresh.kept.len(), 1);
+}
+
+/// A version applied soon after a sample gets one of its own once it has
+/// been in force for KEEP_EVERY, and later versions are judged against it.
+#[test]
+fn a_long_lived_version_is_sampled() {
+    const HOUR: i64 = 3600;
+    let v0 = hashes(0..1000);
+    let a = judge(None, content(&v0), None, false, 0);
+    let v1: Vec<[u8; 20]> = [hashes(0..500), hashes(10_000..19_500)].concat();
+    let b = judge(Some(content(&v0)), content(&v1), Some(a.state), false, HOUR);
+    assert_eq!(b.hold, None, "{b:?}");
+    assert!(!b.state.applied_sampled);
+    let v2: Vec<[u8; 20]> = [
+        hashes(0..500),
+        hashes(10_000..19_500),
+        hashes(100_000..190_000),
+    ]
+    .concat();
+    let c = judge(
+        Some(content(&v1)),
+        content(&v2),
+        Some(b.state),
+        false,
+        5 * DAY,
+    );
+    assert_eq!(c.hold, None, "{c:?}");
+    assert_eq!(
+        c.state.kept.len(),
+        2,
+        "{:?}",
+        c.state.kept.iter().map(|k| k.at).collect::<Vec<_>>()
+    );
+    let v3: Vec<[u8; 20]> = [hashes(0..500), hashes(100_000..190_000)].concat();
+    let d = judge(
+        Some(content(&v2)),
+        content(&v3),
+        Some(c.state),
+        false,
+        5 * DAY + HOUR,
+    );
+    assert!(matches!(d.hold, Some(Hold::Drift { .. })), "{d:?}");
+}
+
+/// Times out of range read as a new window; a sample dated past the
+/// present counts as taken now.
+#[test]
+fn odd_times_are_bounded() {
+    let v0 = hashes(0..100);
+    let mut a = judge(None, content(&v0), None, false, 0).state;
+    a.since = i64::MIN;
+    a.kept[0].at = i64::MAX;
+    let v = judge(
+        Some(content(&v0)),
+        content(&hashes(0..90)),
+        Some(a),
+        false,
+        DAY,
+    );
+    assert_eq!(v.hold, None, "{v:?}");
+    assert_eq!(v.state.since, DAY);
+    assert!(v.state.kept.iter().all(|k| k.at <= DAY));
+}
+
 #[test]
 fn samples_cover_the_window() {
     let mut state = judge(None, content(&hashes(0..10)), None, false, 0).state;
@@ -487,6 +580,7 @@ fn addresses(ranges: &[(u32, u32)]) -> std::collections::BTreeSet<u32> {
 }
 
 proptest! {
+    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
     /// A content version waits exactly when it drops more than half of
     /// the applied entries or grows past tenfold, by an oracle that
     /// compares the sets.
@@ -516,25 +610,36 @@ proptest! {
     }
 
     /// Whatever versions arrive, at whatever times, no version applies
-    /// that keeps less than half of a version in force at any time over
-    /// the 30 days that lead up to it.
+    /// that keeps less than half of a version in force for at least
+    /// KEEP_EVERY at any time over the 30 days that lead up to it. A
+    /// version of up to SAMPLE entries is sampled whole, so that holds
+    /// exactly; a larger one is sampled, so the bound asserted there is
+    /// three tenths.
     #[test]
     fn window_keeps_half_of_baseline(
         steps in proptest::collection::vec(
-            (1i64..20, proptest::collection::btree_set(0u32..200, 1..200)),
-            1..16,
+            (
+                1i64..480,
+                prop_oneof![
+                    3 => proptest::collection::btree_set(0u32..200, 1..200),
+                    1 => proptest::collection::btree_set(0u32..2000, 300..900),
+                ],
+            ),
+            1..40,
         ),
         seed in any::<u64>(),
     ) {
+        const HOUR: i64 = 3600;
         let first = hashes(0..40);
         let mut applied = first.clone();
         let mut state = Some(judge(None, content(&first), None, false, 0).state);
         // Each applied version and when it applied.
         let mut history: Vec<(i64, Vec<[u8; 20]>)> = vec![(0, first)];
         let mut now = 0;
-        for (days, set) in steps {
-            now += days * DAY;
+        for (n, (hours, set)) in steps.into_iter().enumerate() {
+            now += hours * HOUR;
             let next: Vec<[u8; 20]> = set.into_iter().map(|i| hashes(i..i + 1)[0]).collect();
+            let seed = seed.wrapping_add(n as u64);
             let v = judge_seeded(Some(content(&applied)), content(&next), state.clone(), false, now, seed);
             if v.hold.is_none() {
                 applied = next;
@@ -543,12 +648,16 @@ proptest! {
             }
         }
         for (j, (t, version)) in history.iter().enumerate() {
-            for (i, (_, earlier)) in history[..j].iter().enumerate() {
+            for (i, (from, earlier)) in history[..j].iter().enumerate() {
                 // In force until the next one applied.
                 let until = history[i + 1].0;
-                if until > t - WINDOW {
+                if until - from >= KEEP_EVERY && until > t - WINDOW {
                     let kept = earlier.iter().filter(|h| version.binary_search(h).is_ok()).count();
-                    prop_assert!(kept * 2 >= earlier.len(), "at {t}: kept {kept} of {}", earlier.len());
+                    if earlier.len() <= SAMPLE {
+                        prop_assert!(kept * 2 >= earlier.len(), "at {t}: kept {kept} of {}", earlier.len());
+                    } else {
+                        prop_assert!(kept * 10 >= earlier.len() * 3, "at {t}: kept {kept} of {}", earlier.len());
+                    }
                 }
             }
         }

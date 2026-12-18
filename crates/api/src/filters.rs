@@ -2842,7 +2842,24 @@ impl FiltersApi {
                 } else {
                     Vec::new()
                 };
-                if !store.resolve_held(*id, *accept, now).map_err(internal)? {
+                // An accepted version keeps the list's samples it holds
+                // enough of, with one of its own.
+                let gate = match (
+                    *accept,
+                    store.subscription_data(*id, true).map_err(internal)?,
+                ) {
+                    (true, Some(data)) => Some(lodestar_filter::lists::accepted_gate(
+                        sub.kind == lodestar_filter::lists::KIND_IP,
+                        sub.gate.as_deref(),
+                        &data,
+                        now,
+                    )),
+                    _ => None,
+                };
+                if !store
+                    .resolve_held_gated(*id, *accept, now, gate.as_deref())
+                    .map_err(internal)?
+                {
                     return Err(nothing_held());
                 }
                 if loosens {

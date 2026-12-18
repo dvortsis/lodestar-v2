@@ -6,7 +6,8 @@
 //!   version.
 //! - **IP lists:** the globally reachable addresses it stops and starts
 //!   covering, per family (IPv4 without the special-purpose ranges, IPv6
-//!   within `2000::/3`), the applied ranges it no longer wholly covers, and
+//!   within `2000::/3`), the applied ranges it leaves not wholly covered,
+//!   and
 //!   its share of public IPv4 and of global IPv6.
 //!
 //! Against the applied version, a version waits when it drops more than
@@ -491,10 +492,12 @@ pub struct State {
     /// Samples of the versions applied over the last [`WINDOW`], oldest
     /// first, with the one in force when it began.
     pub kept: Vec<Kept>,
+    /// The applied version has a sample of its own in `kept`.
+    pub applied_sampled: bool,
 }
 
-const STATE_TAG: u8 = 3;
-const FIXED_LEN: usize = 1 + 8 + 8 * 6 + 2;
+const STATE_TAG: u8 = 4;
+const FIXED_LEN: usize = 1 + 8 + 8 * 6 + 1 + 2;
 /// A version applied within this long of the newest kept sample shares
 /// it.
 pub const KEEP_EVERY: i64 = 12 * 3600;
@@ -515,28 +518,37 @@ impl State {
             since: now,
             base: v.measure(),
             kept: vec![Kept::of(v, now, rng)],
+            applied_sampled: true,
             ..State::default()
         }
     }
 
-    /// Keeps a sample of `v`, applied at `now`, unless the newest is
-    /// within [`KEEP_EVERY`]; then drops what no longer covers the last
-    /// [`WINDOW`] (keeping the newest sample from before it).
-    fn keep(&mut self, v: &Prepared<'_>, now: i64, rng: &mut Rng) {
-        if self
-            .kept
+    /// Whether the newest sample is at least [`KEEP_EVERY`] older than
+    /// `now`, or there is none.
+    fn due(&self, now: i64) -> bool {
+        self.kept
             .last()
             .is_none_or(|k| now.saturating_sub(k.at) >= KEEP_EVERY)
-        {
+    }
+
+    /// Keeps a sample of `v`, applied at `now`, when one is due; then keeps
+    /// only what covers the last [`WINDOW`] (with the newest sample older
+    /// than that).
+    fn keep(&mut self, v: &Prepared<'_>, now: i64, rng: &mut Rng) {
+        self.applied_sampled = self.due(now);
+        if self.applied_sampled {
             self.kept.push(Kept::of(v, now, rng));
         }
         self.prune(now);
     }
 
-    /// Drops the samples that no longer cover the last [`WINDOW`] at
-    /// `now`, keeping the newest from before it (the version in force
-    /// when it began).
+    /// Keeps the samples that cover the last [`WINDOW`] at `now`, with the
+    /// newest older than that (the version in force when it began). A
+    /// sample dated past `now` counts as taken `now`.
     fn prune(&mut self, now: i64) {
+        for k in &mut self.kept {
+            k.at = k.at.min(now);
+        }
         let start = now.saturating_sub(WINDOW);
         let before = self.kept.iter().filter(|k| k.at <= start).count();
         if before > 1 {
@@ -563,6 +575,7 @@ impl State {
         ] {
             out.extend(finite(f).to_le_bytes());
         }
+        out.push(u8::from(self.applied_sampled));
         out.extend((kept.len() as u16).to_le_bytes());
         for k in kept {
             out.extend(k.at.to_le_bytes());
@@ -589,6 +602,11 @@ impl State {
             let at = 9 + i * 8;
             *v = num(&data[at..at + 8])?;
         }
+        let applied_sampled = match data[FIXED_LEN - 3] {
+            0 => false,
+            1 => true,
+            _ => return None,
+        };
         let n = u16::from_le_bytes(data[FIXED_LEN - 2..FIXED_LEN].try_into().ok()?) as usize;
         if n > MAX_KEPT_SAMPLES {
             return None;
@@ -624,6 +642,7 @@ impl State {
             added: f[4],
             carried_added: f[5],
             kept,
+            applied_sampled,
         })
     }
 }
@@ -656,7 +675,7 @@ pub enum Hold {
     Unblocks {
         pct: u64,
     },
-    /// An IP list's version no longer wholly covers this share of the
+    /// An IP list's version leaves this share of the
     /// applied version's public ranges.
     UnblocksRanges {
         pct: u64,
@@ -745,23 +764,27 @@ fn pct(share: f64) -> u64 {
 
 /// The window in force at `now`: `state` while it's open; the next one,
 /// opened where it ended, at the applied version `applied`, when that
-/// follows directly; else a new one at `applied`. Samples carry over; a
-/// state without any gets one of `applied`, dated [`KEEP_EVERY`] before
-/// `now` as it was in force before it.
+/// follows directly; else a new one at `applied`. Samples carry over. The
+/// applied version gets a sample of its own, dated `now`, when it has none
+/// and one is due; a state without any samples gets one of `applied`,
+/// dated [`KEEP_EVERY`] earlier than `now`.
 fn window(state: Option<State>, applied: &Prepared<'_>, now: i64, rng: &mut Rng) -> State {
+    let age = |s: &State| now.checked_sub(s.since).filter(|a| *a >= 0);
     let mut s = match state {
-        Some(s) if now >= s.since && now - s.since < WINDOW && !s.base.is_empty() => s,
-        Some(s) if now >= s.since && now - s.since < 2 * WINDOW && !s.base.is_empty() => State {
+        Some(s) if age(&s).is_some_and(|a| a < WINDOW) && !s.base.is_empty() => s,
+        Some(s) if age(&s).is_some_and(|a| a < 2 * WINDOW) && !s.base.is_empty() => State {
             since: s.since + WINDOW,
             base: applied.measure(),
             added: 0.0,
             carried_added: s.added,
             kept: s.kept,
+            applied_sampled: s.applied_sampled,
         },
         Some(s) => State {
             since: now,
             base: applied.measure(),
             kept: s.kept,
+            applied_sampled: s.applied_sampled,
             ..State::default()
         },
         None => State {
@@ -774,8 +797,38 @@ fn window(state: Option<State>, applied: &Prepared<'_>, now: i64, rng: &mut Rng)
     if s.kept.is_empty() {
         s.kept
             .push(Kept::of(applied, now.saturating_sub(KEEP_EVERY), rng));
+        s.applied_sampled = true;
+    } else if !s.applied_sampled && s.due(now) {
+        s.kept.push(Kept::of(applied, now, rng));
+        s.applied_sampled = true;
+        s.prune(now);
     }
     s
+}
+
+/// The window to keep once you accept `version` as the applied one at
+/// `now`: a new window at it, with the kept samples it lacks at most
+/// [`MAX_DROP`] of, and one of its own.
+pub fn accepted(state: Option<State>, version: Version<'_>, now: i64) -> State {
+    accepted_seeded(state, version, now, fresh_seed())
+}
+
+/// [`accepted`], drawing the sample from `seed`.
+pub fn accepted_seeded(state: Option<State>, version: Version<'_>, now: i64, seed: u64) -> State {
+    let mut rng = Rng(seed);
+    let p = Prepared::of(version);
+    let mut out = State::open(&p, now, &mut rng);
+    if let Some(s) = state {
+        let mut kept: Vec<Kept> = s
+            .kept
+            .into_iter()
+            .filter(|k| k.sample.lacking(&p) <= MAX_DROP)
+            .collect();
+        kept.append(&mut out.kept);
+        out.kept = kept;
+        out.prune(now);
+    }
+    out
 }
 
 /// What the gate decided about `next`.

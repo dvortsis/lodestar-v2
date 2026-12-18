@@ -123,4 +123,11 @@ fn gate_window_is_kept_with_an_applied_version_and_cleared_on_accept() {
     s.record_refresh(id, 320, &held).unwrap();
     assert!(s.resolve_held(id, true, 330).unwrap());
     assert_eq!(s.subscription(id).unwrap().unwrap().gate, None);
+    // Or keeps the window it's given.
+    s.record_refresh(id, 340, &held).unwrap();
+    assert!(s.resolve_held_gated(id, true, 350, Some(b"w5")).unwrap());
+    assert_eq!(
+        s.subscription(id).unwrap().unwrap().gate.as_deref(),
+        Some(&b"w5"[..])
+    );
 }

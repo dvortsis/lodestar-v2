@@ -12,7 +12,9 @@ Fix for S4-01, S4-02, S4-03 and S4-04 (important; lists, the child-safety floor,
   - an IP list by the globally reachable addresses it stops and starts covering, per family: IPv4 without the special-purpose ranges, IPv6 within `2000::/3`.
   - A version waits for a decision when it drops more than half of what the applied version blocks, or grows more than tenfold.
   - **Ranges (runner call (§2.26)):** an IP list's version also waits when it leaves more than half of the applied version's public ranges not wholly covered.
-  - **Over 30 days (runner call (§2.26)):** each applied version leaves a sample of up to 256 of its entries, chosen at random; for an IP list, addresses, a quarter per family drawn by address and a quarter by range. The samples are kept for 30 days, with the one in force when those 30 days began, stored with the subscription (`subscriptions.gate`, migration V22, opaque to the store). A version waits when it lacks more than half of any kept sample. A version applied within 12 hours of the newest sample leaves none of its own, and at most 64 samples are kept (runner call (§2.26)). That's at most about 330 KB per content list.
+  - **Over 30 days (runner call (§2.26)):** each applied version leaves a sample of up to 256 of its entries, chosen at random; for an IP list, addresses, a quarter per family drawn by address and a quarter by range. The samples are kept for 30 days, with the one in force when those 30 days began, stored with the subscription (`subscriptions.gate`, migration V22, opaque to the store). A version waits when it lacks more than half of any kept sample. A version applied within 12 hours of the newest sample leaves none of its own when it applies; once it has been in force 12 hours, the next refresh that judges a version samples it, dated then. At most 64 samples are kept (runner call (§2.26)). That's at most about 330 KB per content list.
+  - **Accepting a held version** opens a new window at it, and keeps each kept sample it lacks at most half of, with one of its own.
+  - A window that opened in the future, or one whose age doesn't fit in the clock's range, reads as a new window; a sample dated past the present counts as taken at the present.
   - **Coverage (runner call (§2.26)):** an IP list's version also waits when it covers more than 5 points more of public IPv4, or of global IPv6, than the least of the kept versions.
   - **Windows:** 30-day windows follow one another from the first version; one opens afresh at the first refresh after you accept a held version, or after a whole window passes without a version applying. They bound a floor list's growth (below).
   - A family of addresses the applied version doesn't cover (IPv6 on an IPv4 list, say) is judged by its share of the address space alone. Every figure the state keeps is finite.
@@ -64,14 +66,17 @@ Fix for S4-01, S4-02, S4-03 and S4-04 (important; lists, the child-safety floor,
   - `gate_bounds_ranges`
   - `samples_keep_the_earlier_entries`
   - `samples_cover_the_window`
+  - `accepted_version_keeps_the_samples`
+  - `a_long_lived_version_is_sampled`
+  - `odd_times_are_bounded`
   - `floor_growth_is_bounded`
   - `gate_judges_a_new_family_by_coverage`
   - `state_round_trips_and_rejects_damage`
   - `content_gate_follows_the_sets` (proptest, against an oracle that compares the sets)
   - `ip_gate_follows_the_addresses` (proptest, against an oracle that counts addresses)
-  - `window_keeps_half_of_baseline` (proptest: a publisher that grows a list and then drops entries, at any times; against an oracle, no applied version keeps less than half of a version in force at any time over the 30 days that lead up to it)
+  - `window_keeps_half_of_baseline` (proptest: versions of up to 900 entries, an hour to 20 days apart; against an oracle, no applied version keeps less than half of a version that was in force for at least 12 hours at any time over the 30 days that lead up to it, or three tenths where that version held more than 256 entries)
 - `crates/filter/src/lists.rs`: `public_part`
-- `crates/store/tests/subscriptions.rs`: `gate_window_is_kept_with_an_applied_version_and_cleared_on_accept`
+- `crates/store/tests/subscriptions.rs`: `gate_window_is_kept_with_an_applied_version_and_cleared_on_accept` (with `resolve_held_gated`, which keeps the window it's given)
 - `crates/lodestar/src/subscriptions.rs`:
   - `subscription_count_is_capped`
   - `floor_list_needs_https`
@@ -91,5 +96,6 @@ Fix for S4-01, S4-02, S4-03 and S4-04 (important; lists, the child-safety floor,
   - `apply_checks_password_first`
   - `held_floor_growth_takes_the_password_in_any_window`
   - `floor_list_growth_from_nothing_needs_the_password`
+  - `accepting_a_version_keeps_the_list_samples`
 
 Existing tests that send a password with a change the server refuses for its input (`crates/api/tests/filters.rs` `too_large_to_judge_is_locked`, `crates/api/tests/pack_overrides.rs`, its bad-input test) send those requests from addresses of their own, or without the password, since every password sent counts toward the per-address limit.
