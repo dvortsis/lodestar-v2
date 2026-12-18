@@ -910,6 +910,18 @@ impl Serving {
                                 Some((store, builder, snapshot, progress))
                             }
                             Err(e) => {
+                                // Its folder goes, as one refused for space
+                                // does: kept with no record, the live
+                                // indexer would prune entries it still has
+                                // to replay, and a later start would resume
+                                // from it and lose them.
+                                if let Err(io) = discard(&builder.abandon()) {
+                                    lodestar_log::log_event!(
+                                        crate::log_events::STOP_FAILED,
+                                        what = "remove_building",
+                                        error = lodestar_log::Error::io(&io)
+                                    );
+                                }
                                 refused = Some(progress(0, Some(e.to_string()))?);
                                 None
                             }
@@ -991,8 +1003,12 @@ impl Serving {
             }
             None => {
                 // No build runs: a record a build left (stopped for space,
-                // or given up) no longer holds back the prune.
-                if let Ok(r) = ReindexReaders::open(&store_path) {
+                // or given up) no longer holds back the prune. Kept while
+                // its folder is (one that couldn't be removed): the next
+                // start resumes from it.
+                if !building.exists()
+                    && let Ok(r) = ReindexReaders::open(&store_path)
+                {
                     let _ = r.clear(reindex_prune::REBUILD);
                 }
                 thread.spawn(move || clean(&sh, &root_buf, want))
@@ -1243,6 +1259,7 @@ fn rebuild_and_swap(
         e.is_some_and(space::is_disk_full) || config.free_space.of(&root).is_some_and(|f| f < floor)
     };
     let stop_for_space = |dir: PathBuf, builder: Option<Rebuild>| {
+        let path = dir.clone();
         let e = out_of_space(
             Short::WhileBuilding { floor },
             &root,
@@ -1253,8 +1270,11 @@ fn rebuild_and_swap(
             &config.free_space,
         );
         // Its folder is gone, so the next build starts afresh and needs
-        // no entry: its record no longer holds the prune back.
-        if let Ok(r) = ReindexReaders::open(store_path) {
+        // no entry: its record no longer holds the prune back. Kept while
+        // the folder is (one that couldn't be removed).
+        if !path.exists()
+            && let Ok(r) = ReindexReaders::open(store_path)
+        {
             let _ = r.clear(reindex_prune::REBUILD);
         }
         e

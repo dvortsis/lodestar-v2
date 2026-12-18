@@ -117,52 +117,49 @@ pub(crate) fn clear(conn: &Connection, reader: &str) -> Result<()> {
     Ok(())
 }
 
+/// The floor as one SQL expression, so a prune reads it in the same
+/// statement that deletes below it: no reader's record, and no
+/// percolator queue key, can change in between. `NULL` while the live
+/// index has recorded nothing.
+///
+/// The lowest reader's watermark, clamped below the percolator's queue
+/// of kept promotions: that queue names `reindex_log` entries by seq and
+/// reads their torrent from the log (`saved`, `promoted_due_after`) after
+/// the index has applied them, so every entry it still names stays.
+/// `substr` rather than LIKE: `_` in the prefixes is a LIKE wildcard.
+const FLOOR: &str = "(SELECT CASE WHEN EXISTS (SELECT 1 FROM settings WHERE key = :live)
+        THEN min(r, coalesce(q, r)) END
+    FROM (SELECT min(CAST(value AS INTEGER)) AS r FROM settings
+              WHERE substr(key, 1, :plen) = :prefix),
+         (SELECT min(CAST(substr(key, :qlen + 1) AS INTEGER)) - 1 AS q FROM settings
+              WHERE substr(key, 1, :qlen) = :promoted))";
+
+macro_rules! floor_params {
+    ($($extra:tt)*) => {
+        rusqlite::named_params! {
+            ":live": format!("{READER_PREFIX}{LIVE}"),
+            ":prefix": READER_PREFIX,
+            ":plen": READER_PREFIX.len() as i64,
+            ":promoted": crate::saved::PROMOTED,
+            ":qlen": crate::saved::PROMOTED.len() as i64,
+            $($extra)*
+        }
+    };
+}
+
 pub(crate) fn floor(conn: &Connection) -> Result<Option<i64>> {
-    let live: Option<i64> = conn
-        .query_row(
-            "SELECT value FROM settings WHERE key = ?1",
-            [format!("{READER_PREFIX}{LIVE}")],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if live.is_none() {
-        return Ok(None);
-    }
-    // `substr` rather than LIKE: `_` in the prefix is a LIKE wildcard.
-    let readers: Option<i64> = conn.query_row(
-        "SELECT min(CAST(value AS INTEGER)) FROM settings WHERE substr(key, 1, ?2) = ?1",
-        params![READER_PREFIX, READER_PREFIX.len() as i64],
-        |r| r.get(0),
-    )?;
-    // The percolator's queue of kept promotions names `reindex_log` entries
-    // by seq and reads their torrent from the log (`saved`,
-    // `promoted_due_after`), after the index has applied them: every entry
-    // it still names stays.
-    let queued: Option<i64> = conn.query_row(
-        "SELECT min(CAST(substr(key, ?2) AS INTEGER)) FROM settings WHERE substr(key, 1, ?3) = ?1",
-        params![
-            crate::saved::PROMOTED,
-            crate::saved::PROMOTED.len() as i64 + 1,
-            crate::saved::PROMOTED.len() as i64
-        ],
-        |r| r.get(0),
-    )?;
-    Ok(match (readers, queued) {
-        (Some(r), Some(q)) => Some(r.min(q - 1)),
-        (r, _) => r,
-    })
+    Ok(conn
+        .prepare_cached(&format!("SELECT {FLOOR}"))?
+        .query_row(floor_params!(), |r| r.get(0))?)
 }
 
 pub(crate) fn prune(conn: &Connection, limit: usize) -> Result<usize> {
-    let Some(floor) = floor(conn)? else {
-        return Ok(0);
-    };
     Ok(conn
-        .prepare_cached(
+        .prepare_cached(&format!(
             "DELETE FROM reindex_log WHERE seq IN
-                 (SELECT seq FROM reindex_log WHERE seq <= ?1 ORDER BY seq LIMIT ?2)",
-        )?
-        .execute(params![floor, limit as i64])?)
+                 (SELECT seq FROM reindex_log WHERE seq <= {FLOOR} ORDER BY seq LIMIT :limit)"
+        ))?
+        .execute(floor_params!(":limit": limit as i64))?)
 }
 
 #[cfg(test)]

@@ -178,24 +178,22 @@ fn a_build_holds_the_floor_and_the_swap_hands_it_to_the_new_index() {
         w.commit().unwrap();
         w.finish().unwrap();
     }
+    // The build waits before its first step, so it can't follow the
+    // touches below: only its record keeps what it still has to replay.
     let hold = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let config = |hold: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>| ServingConfig {
         live: live_config(),
         rebuild_commit_docs: 5,
         version: new,
-        hold_before_finish: hold,
+        hold_before_start: hold,
         ..ServingConfig::default()
     };
     let serving = Serving::open_or_rebuild(&root, &db, config(Some(hold.clone()))).unwrap();
     assert!(serving.rebuilding());
+    // Written before the start returns: a new build's, at zero.
+    assert_eq!(readers.get(REBUILD).unwrap(), Some(0));
     // Logged during the build: the old live index applies them and
-    // records its watermark, but nothing above the build's goes. (Whether
-    // the build has applied them by its hold depends on timing; the
-    // invariant holds either way. Entries are read before the build's
-    // record, which only rises.)
-    until("the build's record", || {
-        readers.get(REBUILD).unwrap().is_some()
-    });
+    // records its watermark, but none goes while the build holds the floor.
     touch(&mut writer, "nyaa", 0..N);
     let head = writer.reindex_head().unwrap();
     until("the old index's replay", || {
@@ -204,16 +202,9 @@ fn a_build_holds_the_floor_and_the_swap_hands_it_to_the_new_index() {
     until("the old index's record", || {
         readers.get(LIVE).unwrap() == Some(head)
     });
-    for _ in 0..20 {
-        let left = readers.entries().unwrap();
-        let build = readers.get(REBUILD).unwrap().unwrap();
-        assert!(
-            left >= head - build,
-            "{left} left, the build at {build} of {head}"
-        );
-        assert!(readers.floor().unwrap().unwrap() <= build);
-        std::thread::sleep(Duration::from_millis(10)); // the indexer's idle polls run meanwhile
-    }
+    assert_eq!(readers.floor().unwrap(), Some(0));
+    assert_eq!(readers.prune(1000).unwrap(), 0, "held by the build");
+    assert_eq!(readers.entries().unwrap(), N as i64);
 
     hold.store(false, std::sync::atomic::Ordering::Relaxed);
     until("the swap", || !serving.rebuilding());
@@ -343,4 +334,79 @@ fn a_start_with_no_build_clears_a_record_a_build_left() {
     until("the index", || count(&serving.index(), "source:nyaa") == N);
     until("the prune", || readers.entries().unwrap() == 0);
     serving.shutdown().unwrap();
+}
+
+/// A resumed build refused at its first record (the store's writer held
+/// past the wait) is discarded with it: kept with no record, the live
+/// index would prune what it still has to replay, and a later start would
+/// resume from it and lose those changes.
+#[test]
+fn a_build_refused_at_start_is_discarded_and_a_later_build_loses_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("s.db");
+    let root = tmp.path().join("index");
+    let mut writer = store(&db);
+    let readers = ReindexReaders::open(&db).unwrap();
+    let old = IndexVersion {
+        schema: 1,
+        tokenizer: 1,
+    };
+    let new = IndexVersion {
+        schema: 2,
+        tokenizer: 1,
+    };
+    {
+        let index = SearchIndex::open(&root.join(old.dir_name())).unwrap();
+        let mut w = index.writer(15 << 20).unwrap();
+        while w.catch_up(&mut writer, 1000).unwrap() > 0 {}
+        w.commit().unwrap();
+        w.finish().unwrap();
+    }
+    let building = root.join(format!("{}.building", new.dir_name()));
+    let hold = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let config = |hold: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>| ServingConfig {
+        live: live_config(),
+        rebuild_commit_docs: 5,
+        version: new,
+        hold_before_finish: hold,
+        ..ServingConfig::default()
+    };
+    // Start 1: the build indexes everything, then stops at its hold; what
+    // it did is committed and its folder kept.
+    let serving = Serving::open_or_rebuild(&root, &db, config(Some(hold.clone()))).unwrap();
+    until("the build", || {
+        serving.progress().is_some_and(|p| p.done == N as u64)
+    });
+    serving.shutdown().unwrap();
+    assert!(building.is_dir(), "the build's folder kept");
+    // As an older release would have left it: no record.
+    readers.clear(REBUILD).unwrap();
+
+    // Start 2: the resumed build can't write its first record; refused.
+    writer
+        .connection()
+        .execute_batch("BEGIN IMMEDIATE")
+        .unwrap();
+    let serving = Serving::open_or_rebuild(&root, &db, config(None)).unwrap();
+    until("the failed start", || {
+        serving
+            .progress()
+            .is_some_and(|p| p.phase == lodestar_search::RebuildPhase::Failed)
+    });
+    writer.connection().execute_batch("COMMIT").unwrap();
+    assert!(!building.exists(), "the refused build's folder goes");
+    assert_eq!(readers.get(REBUILD).unwrap(), None);
+    touch(&mut writer, "nyaa", 0..N);
+    until("the old index's replay", || {
+        count(&serving.index(), "source:nyaa") == N
+    });
+    until("the prune", || readers.entries().unwrap() == 0);
+    serving.shutdown().unwrap();
+
+    // Start 3: a build from the rows, which carry every change.
+    let serving = Serving::open_or_rebuild(&root, &db, config(None)).unwrap();
+    until("the swap", || !serving.rebuilding());
+    let got = count(&serving.index(), "source:nyaa");
+    serving.shutdown().unwrap();
+    assert_eq!(got, N);
 }
