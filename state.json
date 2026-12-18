@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-18T17:08:03Z",
+  "updated_at": "2026-12-18T17:58Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,15 +11932,15 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-18T17:08:03Z",
+    "updated": "2026-12-18T17:58Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-crfix-store-import",
+        "slice": "X-import-verify-refetch",
         "role": "build",
         "agent": "session_01MMjhnAxLGPpeW2eVBjhMTt",
-        "doing": "PR #1559 in CI",
-        "since": "2026-12-18T13:43:00Z"
+        "doing": "step 0",
+        "since": "2026-12-18T17:58Z"
       },
       {
         "slot": 2,
