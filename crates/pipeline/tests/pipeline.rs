@@ -427,6 +427,8 @@ async fn private_source_flag_reaches_the_store() {
 /// upgraded in place.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn partial_imports_are_refetched() {
+    // The verify feeder runs on its own connection: a file store.
+    let dir = tempfile::tempdir().unwrap();
     use lodestar_store::{NewTorrent, flags};
     let raw = info_dict("Imported.Pack");
     let seed = Seed::v1(raw.clone());
@@ -435,7 +437,7 @@ async fn partial_imports_are_refetched() {
     let real = lodestar_metainfo::Info::parse(&raw).unwrap();
     let mut partial = real.clone();
     partial.files.clear();
-    let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let mut store = Store::open(dir.path().join("lodestar.db"), StoreConfig::default()).unwrap();
     let bm = store.register_source("bitmagnet", "1", 0).unwrap();
     store
         .insert(&[NewTorrent {
@@ -484,6 +486,8 @@ async fn partial_imports_are_refetched() {
 /// network origin, and a crawl in the same hour keeps exact counts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refetches_stay_out_of_the_funnel() {
+    // The verify feeder runs on its own connection: a file store.
+    let dir = tempfile::tempdir().unwrap();
     use lodestar_store::NewTorrent;
     let (imported, crawled) = (info_dict("Imported.Pack"), info_dict("Crawled.Pack"));
     let seeds = vec![Seed::v1(imported.clone()), Seed::v1(crawled)];
@@ -494,7 +498,7 @@ async fn refetches_stay_out_of_the_funnel() {
     // A second incomplete import nobody serves: a lost refetch.
     let mut unserved = partial.clone();
     unserved.v1 = Some(InfoHash([0xdd; 20]));
-    let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let mut store = Store::open(dir.path().join("lodestar.db"), StoreConfig::default()).unwrap();
     let bm = store.register_source("bitmagnet", "1", 0).unwrap();
     for info in [&partial, &unserved] {
         store

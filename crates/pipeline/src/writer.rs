@@ -214,6 +214,9 @@ pub(crate) struct WriterIo {
 }
 
 pub(crate) struct Writer {
+    /// Offers each touched row to the verify feeder, never waiting
+    /// (X-import-verify-refetch); `None` while it doesn't run.
+    pub sightings: Option<crate::verify_feed::Sightings>,
     pub store: Option<Store>,
     /// The sources whose every find is adult ([`crate::source_adult`]).
     pub adult: AdultSources,
@@ -1755,6 +1758,9 @@ impl Writer {
                 continue;
             }
             if let Some(id) = id {
+                if let Some(s) = &self.sightings {
+                    s.offer(id);
+                }
                 if self.adult.has(d.source) {
                     adult_ids.push(id);
                 }
@@ -4130,6 +4136,7 @@ mod tests {
 
     fn writer(store: Store, coordinator: Arc<Coordinator>, gate: Arc<GateStats>) -> Writer {
         Writer {
+            sightings: None,
             store: Some(store),
             adult: AdultSources::default(),
             flood: Default::default(),

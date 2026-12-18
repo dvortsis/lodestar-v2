@@ -1,11 +1,12 @@
 //! Imported torrents whose metadata is still wanted (X-import-verify-refetch).
 //!
-//! A row is **wanted** when it's an import ([`flags::IMPORTED`]) whose
-//! metadata isn't verified, so a verified info dict would upgrade it
+//! A row is **wanted** when a verified info dict would upgrade it
 //! (`upgrade_unverified`, IMP-01), and its key may be looked up in public:
-//! - its quality isn't verified (unknown, unverified or conflicting, by
-//!   [`crate::import::quality`]'s read rule: a legacy import with a
-//!   positive `info_size` reads as verified);
+//! - its file list is partial ([`flags::FILES_PARTIAL`]: an import past
+//!   bitmagnet's file threshold, or a crawler backfill row), or it's an
+//!   import ([`flags::IMPORTED`]) whose quality isn't verified (unknown,
+//!   unverified or conflicting, by [`crate::import::quality`]'s read rule:
+//!   a legacy import with a positive `info_size` reads as verified);
 //! - no [`flags::PRIVACY`] bit is set: a BEP 27 private torrent, a private
 //!   source's find, or a remote row whose `PRIVATE` isn't verified, never
 //!   reaches the DHT (§18.7);
@@ -30,6 +31,8 @@ use crate::{Error, Result, Store, flags, unverified};
 const CURSOR_KEY: &str = "verify_feed.cursor";
 /// When the current pass began (Unix seconds), or 0 before the first.
 const PASS_KEY: &str = "verify_feed.pass_started";
+/// Until when the walk rests before starting over (Unix seconds), or 0.
+const REST_KEY: &str = "verify_feed.rest_until";
 
 const IMPORTED: i64 = flags::IMPORTED;
 const PRIVACY: i64 = flags::PRIVACY;
@@ -39,9 +42,11 @@ const ITEM_PRIVATE: i64 = unverified::PRIVATE;
 
 /// The predicate, over `torrents t` left-joined to `import_quality q`.
 /// Parameters: ?1 `IMPORTED`, ?2 `PRIVACY`, ?3 verified's code, ?4 the
-/// BitTorrent network, ?5 an unverified item's private bit.
-const WANTED: &str = "t.flags & ?1 != 0 AND t.flags & ?2 = 0 \
-     AND NOT (coalesce(q.verification = ?3, t.info_size > 0)) \
+/// BitTorrent network, ?5 an unverified item's private bit, ?8
+/// `FILES_PARTIAL`.
+const WANTED: &str = "t.flags & ?2 = 0 \
+     AND (t.flags & ?8 != 0 \
+         OR (t.flags & ?1 != 0 AND NOT (coalesce(q.verification = ?3, t.info_size > 0)))) \
      AND NOT EXISTS (SELECT 1 FROM unverified_items u \
          WHERE u.network = ?4 AND u.flags & ?5 != 0 \
          AND u.key IN (t.info_hash, substr(t.info_hash_v2, 1, 20))) \
@@ -57,6 +62,11 @@ pub struct Walk {
     pub cursor: i64,
     /// When this pass began (Unix seconds); 0 before the first.
     pub pass_started: i64,
+    /// Until when it rests before starting over from the first id (Unix
+    /// seconds), once a pass has read up to the highest id; 0 while it
+    /// reads. Rows stored after the pass ended are still read as they
+    /// come: the rest only holds back reading the earlier ones again.
+    pub rest_until: i64,
 }
 
 /// One read of the walk ([`Store::wanted_between`]).
@@ -97,7 +107,8 @@ impl Store {
                     BT,
                     ITEM_PRIVATE,
                     after,
-                    to
+                    to,
+                    flags::FILES_PARTIAL
                 ],
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)),
             )?
@@ -136,13 +147,18 @@ impl Store {
         Ok(Walk {
             cursor: get(CURSOR_KEY)?,
             pass_started: get(PASS_KEY)?,
+            rest_until: get(REST_KEY)?,
         })
     }
 
-    /// Saves the verify feeder's walk, both keys in one transaction.
+    /// Saves the verify feeder's walk, every key in one transaction.
     pub fn set_verify_walk(&mut self, walk: Walk) -> Result<()> {
         let tx = crate::begin_write(&mut self.conn)?;
-        for (key, value) in [(CURSOR_KEY, walk.cursor), (PASS_KEY, walk.pass_started)] {
+        for (key, value) in [
+            (CURSOR_KEY, walk.cursor),
+            (PASS_KEY, walk.pass_started),
+            (REST_KEY, walk.rest_until),
+        ] {
             tx.execute(
                 "INSERT INTO settings (key, value) VALUES (?1, ?2)
                  ON CONFLICT (key) DO UPDATE SET value = excluded.value",
@@ -177,7 +193,8 @@ fn wanted_hash(conn: &Connection, id: i64) -> Result<Option<InfoHash>> {
         Some(v) => v == Verification::Verified.code(),
         None => info_size > 0,
     };
-    if fl & IMPORTED == 0 || fl & PRIVACY != 0 || verified {
+    let partial = fl & flags::FILES_PARTIAL != 0;
+    if fl & PRIVACY != 0 || !(partial || (fl & IMPORTED != 0 && !verified)) {
         return Ok(None);
     }
     // Then each swarm hash by its own key: an item a private source

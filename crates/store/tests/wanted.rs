@@ -134,7 +134,32 @@ fn only_imports_that_can_be_looked_up_and_are_unverified_are_wanted() {
             .is_some()
     );
 
-    assert_eq!(all_wanted(&store), [complete, partial]);
+    // A partial file list wants a dict whatever its quality reads: one
+    // with a dict's size, and a crawler backfill row that isn't an import.
+    let (sized, _) = {
+        let bytes = raw("Sized");
+        let mut info = Info::parse(&bytes).unwrap();
+        info.files.clear();
+        store
+            .insert(&[NewTorrent {
+                info: &info,
+                raw_info: None,
+                discovered_at: T,
+                metadata_at: T,
+                extra_flags: flags::IMPORTED | flags::FILES_PARTIAL,
+                source: DHT,
+            }])
+            .unwrap();
+        let k = info.v1.unwrap();
+        (store.find(&k).unwrap().unwrap(), k)
+    };
+    let (backfill, _) = put(
+        &mut store,
+        "Backfill",
+        flags::FILES_PARTIAL | flags::BACKFILL,
+    );
+
+    assert_eq!(all_wanted(&store), [complete, partial, sized, backfill]);
     assert_eq!(store.is_wanted(complete).unwrap(), Some(ck));
     for id in [network, private, source, claimed, 9_999] {
         assert_eq!(store.is_wanted(id).unwrap(), None, "{id}");
@@ -142,7 +167,7 @@ fn only_imports_that_can_be_looked_up_and_are_unverified_are_wanted() {
     // A verified dict takes it out by itself.
     verify(&mut store, "Complete");
     assert_eq!(store.is_wanted(complete).unwrap(), None);
-    assert_eq!(all_wanted(&store), [partial]);
+    assert_eq!(all_wanted(&store), [partial, sized, backfill]);
 }
 
 #[test]
@@ -184,6 +209,7 @@ fn the_walk_survives_a_reopen() {
             .set_verify_walk(Walk {
                 cursor: 42,
                 pass_started: T,
+                rest_until: T + 9,
             })
             .unwrap();
     }
@@ -192,7 +218,8 @@ fn the_walk_survives_a_reopen() {
         store.verify_walk().unwrap(),
         Walk {
             cursor: 42,
-            pass_started: T
+            pass_started: T,
+            rest_until: T + 9,
         }
     );
 }
