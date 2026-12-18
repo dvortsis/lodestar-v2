@@ -23,8 +23,9 @@ use lodestar_companions::inputs::PortNumber;
 use lodestar_companions::layout::Install;
 use lodestar_companions::manager::{
     ApiConfigure, Downloader, Fault, Health, Host, InstallToken, Launch, Manager, ManagerError,
-    Parts, Refusal, RowError, Rows, Run,
+    Parts, Refusal, RowError, Rows, Run, SandboxStatus,
 };
+use lodestar_companions::sandbox_record;
 use lodestar_companions::state::{self, Step};
 use lodestar_companions::supervise::bind::Bindings;
 use lodestar_companions::supervise::limits::{Level, Sandboxed};
@@ -766,6 +767,335 @@ async fn a_sandboxed_install_needs_no_acknowledgement() {
         t.accept_unsandboxed = false;
         assert_eq!(m.install(&t).await.unwrap().as_str(), "5.0.3");
     }
+}
+
+/// The sandbox record beside the journal, as the manager wrote it.
+fn sandbox_on_disk(w: &World) -> Option<String> {
+    std::fs::read_to_string(w.folder().join(sandbox_record::SANDBOX_FILE)).ok()
+}
+
+/// X-companion-sandbox-start: an install and an update record the level
+/// they were confirmed at, and whether it was acknowledged.
+#[tokio::test]
+async fn an_install_and_an_update_record_their_confirmed_level() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    let m = w.manager(catalogue("5.0.3"), LINUX);
+    m.set_sandbox(sandboxed(Level::Partial, "landlock_no_scopes"));
+    let mut t = token("5.0.3");
+    t.accept_unsandboxed = false;
+    m.install(&t).await.unwrap();
+    assert_eq!(
+        sandbox_on_disk(&w).as_deref(),
+        Some(r#"{"format":1,"level":"partial","accepted":false}"#)
+    );
+    drop(m);
+    let m = w.manager(catalogue("5.0.4"), LINUX);
+    m.set_sandbox(sandboxed(Level::None, "landlock_unavailable"));
+    m.install(&token("5.0.4")).await.unwrap();
+    assert_eq!(w.on_disk(), Some(("5.0.4".into(), None)));
+    assert_eq!(
+        sandbox_on_disk(&w).as_deref(),
+        Some(r#"{"format":1,"level":"none","accepted":true}"#)
+    );
+    assert_eq!(
+        m.sandbox_status(&qbt()).unwrap(),
+        Some(SandboxStatus {
+            confirmed: Some(Level::None),
+            held: false
+        })
+    );
+    // Uninstalled, it goes with the folder.
+    m.remove(&qbt()).await.unwrap();
+    assert!(!w.folder().exists());
+}
+
+/// X-companion-sandbox-start: below the confirmed level a companion isn't
+/// started (serve's start, a restart, a regenerate), says why, and is
+/// logged; accepting the level you were shown records it and it starts. A
+/// level that rises or stays needs nothing.
+#[tokio::test]
+async fn a_lower_level_holds_the_companion_until_it_is_accepted() {
+    let _g = SERIAL.lock().await;
+    let lines = capture();
+    let w = World::new();
+    let m = w.manager(catalogue("5.0.3"), LINUX);
+    m.set_sandbox(sandboxed(Level::Full, "landlock"));
+    let mut t = token("5.0.3");
+    t.accept_unsandboxed = false;
+    m.install(&t).await.unwrap();
+    w.run.status.lock().unwrap().take();
+    m.set_sandbox(sandboxed(Level::Partial, "landlock_unix_sockets"));
+    let held = Some(SandboxStatus {
+        confirmed: Some(Level::Full),
+        held: true,
+    });
+    assert_eq!(m.sandbox_status(&qbt()).unwrap(), held);
+    assert_eq!(m.start(&qbt()).await, refused(Refusal::SandboxDropped));
+    assert_eq!(Refusal::SandboxDropped.code(), "sandbox_level_dropped");
+    assert_eq!(
+        m.restart(&qbt()).await.err(),
+        Some(ManagerError::Refused(Refusal::SandboxDropped))
+    );
+    assert_eq!(
+        m.regenerate(&qbt()).await.err(),
+        Some(ManagerError::Refused(Refusal::SandboxDropped))
+    );
+    // Nothing was started, stopped or configured again.
+    assert_eq!(*w.run.started.lock().unwrap(), ["5.0.3"]);
+    assert_eq!(w.api.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(health(&m), Some(Health::Unhealthy));
+    assert!(!m.busy(&qbt()));
+    let logged = lines.0.lock().unwrap().clone();
+    assert!(
+        logged
+            .iter()
+            .any(|l| l.starts_with("companions.sandbox_dropped")
+                && l.contains("confirmed=full")
+                && l.contains("now=partial")),
+        "{logged:?}"
+    );
+    // A level above what this computer gives now is refused, and so is
+    // one below it; nothing is written.
+    for shown in [Level::Full, Level::None] {
+        assert_eq!(
+            m.accept_sandbox(&qbt(), shown),
+            refused(Refusal::SandboxDropped),
+            "{shown:?}"
+        );
+    }
+    assert_eq!(
+        sandbox_on_disk(&w).as_deref(),
+        Some(r#"{"format":1,"level":"full","accepted":false}"#)
+    );
+    // The level shown is recorded, acknowledged, and it starts.
+    assert_eq!(m.accept_sandbox(&qbt(), Level::Partial), Ok(true));
+    assert_eq!(
+        sandbox_on_disk(&w).as_deref(),
+        Some(r#"{"format":1,"level":"partial","accepted":true}"#)
+    );
+    assert_eq!(
+        m.sandbox_status(&qbt()).unwrap(),
+        Some(SandboxStatus {
+            confirmed: Some(Level::Partial),
+            held: false
+        })
+    );
+    m.start(&qbt()).await.unwrap();
+    assert_eq!(*w.run.started.lock().unwrap(), ["5.0.3", "5.0.3"]);
+    assert_eq!(health(&m), Some(Health::Healthy));
+    // Not held: accepting writes nothing.
+    assert_eq!(m.accept_sandbox(&qbt(), Level::Partial), Ok(false));
+    // Rising, or the same level with another reason, needs nothing.
+    for s in [
+        sandboxed(Level::Full, "landlock"),
+        sandboxed(Level::Partial, "landlock_old_abi"),
+    ] {
+        m.set_sandbox(s);
+        m.restart(&qbt()).await.unwrap().finished().await.unwrap();
+    }
+    assert_eq!(w.run.started.lock().unwrap().len(), 4);
+    assert_eq!(
+        sandbox_on_disk(&w).as_deref(),
+        Some(r#"{"format":1,"level":"partial","accepted":true}"#)
+    );
+}
+
+/// X-companion-sandbox-start: a companion installed before the record
+/// existed gets this computer's level recorded at its first launch, and
+/// starts; it's held to that level from then on.
+#[tokio::test]
+async fn a_companion_without_a_record_gets_one_at_its_first_launch() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    let m = w.manager(catalogue("5.0.3"), LINUX);
+    m.install(&token("5.0.3")).await.unwrap();
+    std::fs::remove_file(w.folder().join(sandbox_record::SANDBOX_FILE)).unwrap();
+    assert_eq!(
+        m.sandbox_status(&qbt()).unwrap(),
+        Some(SandboxStatus {
+            confirmed: None,
+            held: false
+        })
+    );
+    w.run.status.lock().unwrap().take();
+    m.set_sandbox(sandboxed(Level::Partial, "landlock_no_scopes"));
+    m.start(&qbt()).await.unwrap();
+    assert_eq!(w.run.started.lock().unwrap().len(), 2);
+    assert_eq!(
+        sandbox_on_disk(&w).as_deref(),
+        Some(r#"{"format":1,"level":"partial","accepted":false}"#)
+    );
+    m.set_sandbox(sandboxed(Level::None, "landlock_unavailable"));
+    assert_eq!(
+        m.restart(&qbt()).await.err(),
+        Some(ManagerError::Refused(Refusal::SandboxDropped))
+    );
+}
+
+/// X-companion-sandbox-start: a record that can't be read holds the
+/// companion, as a lower level does: it's never taken for a missing one
+/// and overwritten. Accepting writes a fresh record.
+#[tokio::test]
+async fn an_unreadable_record_holds_the_companion() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    let m = w.manager(catalogue("5.0.3"), LINUX);
+    m.set_sandbox(sandboxed(Level::Full, "landlock"));
+    m.install(&token("5.0.3")).await.unwrap();
+    w.run.status.lock().unwrap().take();
+    let path = w.folder().join(sandbox_record::SANDBOX_FILE);
+    std::fs::write(&path, b"{\"format\":9}").unwrap();
+    assert_eq!(
+        m.sandbox_status(&qbt()).unwrap(),
+        Some(SandboxStatus {
+            confirmed: None,
+            held: true
+        })
+    );
+    assert_eq!(m.start(&qbt()).await, refused(Refusal::SandboxDropped));
+    assert_eq!(*w.run.started.lock().unwrap(), ["5.0.3"]);
+    assert_eq!(std::fs::read(&path).unwrap(), b"{\"format\":9}");
+    assert_eq!(m.accept_sandbox(&qbt(), Level::Full), Ok(true));
+    assert_eq!(
+        sandbox_on_disk(&w).as_deref(),
+        Some(r#"{"format":1,"level":"full","accepted":true}"#)
+    );
+    m.start(&qbt()).await.unwrap();
+    assert_eq!(w.run.started.lock().unwrap().len(), 2);
+}
+
+/// X-companion-sandbox-start: a sandbox record that can't be written
+/// fails the install before `begun`: nothing is left in progress, so the
+/// companion isn't wedged `busy`, and the update can be tried again.
+#[tokio::test]
+async fn a_failed_record_write_leaves_nothing_in_progress() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    let m = w.manager(catalogue("5.0.3"), LINUX);
+    m.install(&token("5.0.3")).await.unwrap();
+    drop(m);
+    let m = w.manager(catalogue("5.0.4"), LINUX);
+    // A folder where the record goes: the rename onto it fails.
+    let path = w.folder().join(sandbox_record::SANDBOX_FILE);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    std::fs::write(path.join("x"), b"x").unwrap();
+    assert!(m.install(&token("5.0.4")).await.is_err());
+    assert_eq!(w.on_disk(), Some(("5.0.3".into(), None)));
+    assert!(!m.busy(&qbt()));
+    assert_eq!(*w.run.started.lock().unwrap(), ["5.0.3"]);
+    std::fs::remove_dir_all(&path).unwrap();
+    m.install(&token("5.0.4")).await.unwrap();
+    assert_eq!(w.on_disk(), Some(("5.0.4".into(), None)));
+}
+
+/// X-companion-sandbox-start: a first install's folder holding only a
+/// sandbox record (an older build's uninstall leaves one) is a leftover,
+/// not someone else's folder.
+#[tokio::test]
+async fn a_leftover_sandbox_record_never_blocks_an_install() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    std::fs::create_dir_all(w.folder()).unwrap();
+    std::fs::write(
+        w.folder().join(sandbox_record::SANDBOX_FILE),
+        br#"{"format":1,"level":"full","accepted":false}"#,
+    )
+    .unwrap();
+    std::fs::write(w.folder().join(sandbox_record::SANDBOX_TMP), b"{").unwrap();
+    let m = w.manager(catalogue("5.0.3"), LINUX);
+    m.install(&token("5.0.3")).await.unwrap();
+    assert_eq!(w.on_disk(), Some(("5.0.3".into(), None)));
+}
+
+/// X-companion-sandbox-start: accepting while another operation holds the
+/// companion is refused `busy`, and writes nothing.
+#[tokio::test]
+async fn accepting_a_level_waits_for_other_operations() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    let m = w.manager(catalogue("5.0.3"), LINUX);
+    m.set_sandbox(sandboxed(Level::Full, "landlock"));
+    m.install(&token("5.0.3")).await.unwrap();
+    let before = sandbox_on_disk(&w);
+    let pending = m.restart(&qbt()).await.unwrap();
+    m.set_sandbox(sandboxed(Level::Partial, "landlock_no_scopes"));
+    let got = m.accept_sandbox(&qbt(), Level::Partial);
+    let _ = pending.finished().await;
+    assert_eq!(got, refused(Refusal::Busy));
+    assert_eq!(sandbox_on_disk(&w), before);
+}
+
+/// An install records an acknowledgement only where one was needed.
+#[tokio::test]
+async fn an_acknowledgement_is_recorded_only_at_none() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    let m = w.manager(catalogue("5.0.3"), LINUX);
+    m.set_sandbox(sandboxed(Level::Partial, "landlock_old_abi"));
+    m.install(&token("5.0.3")).await.unwrap();
+    assert_eq!(
+        sandbox_on_disk(&w).as_deref(),
+        Some(r#"{"format":1,"level":"partial","accepted":false}"#)
+    );
+}
+
+/// Serves like [`Net`], and on each fetch (after the install's `begun`,
+/// before its launch) writes a sandbox record confirming `full` into the
+/// companion's folder: what a launch that doesn't come through `begin`
+/// must still refuse on a computer that gives less.
+struct Planting {
+    folder: std::path::PathBuf,
+}
+
+impl Source for Planting {
+    fn open<'a>(&'a self, u: &'a Url) -> BoxFuture<'a, Result<Opened, FetchError>> {
+        let _ = std::fs::write(
+            self.folder.join(sandbox_record::SANDBOX_FILE),
+            br#"{"format":1,"level":"full","accepted":false}"#,
+        );
+        Net.open(u)
+    }
+}
+
+/// X-companion-sandbox-start: an install's own launch checks the record
+/// too, not only `begin`'s: a record above this computer's level at that
+/// point refuses it, and nothing is started. Without the launch's gate
+/// this companion would start.
+#[tokio::test]
+async fn an_installs_own_launch_is_held_to_the_record() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    let mut parts = w.parts(catalogue("5.0.3"), LINUX);
+    parts.downloader = Downloader::any(Arc::new(Planting { folder: w.folder() }));
+    let m = Manager::open(parts).unwrap();
+    m.set_sandbox(sandboxed(Level::Partial, "landlock_no_scopes"));
+    assert_eq!(
+        m.install(&token("5.0.3")).await,
+        refused(Refusal::SandboxDropped)
+    );
+    assert!(w.run.started.lock().unwrap().is_empty());
+    assert_eq!(w.on_disk(), None);
+}
+
+/// X-companion-sandbox-start: accepting needs an installed companion
+/// Lodestar runs, and no other operation on it.
+#[tokio::test]
+async fn accepting_a_level_needs_an_installed_companion() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    let m = w.manager(catalogue("5.0.3"), LINUX);
+    let now = m.sandbox().level;
+    assert_eq!(
+        m.accept_sandbox(&qbt(), now),
+        refused(Refusal::NotInstalled)
+    );
+    assert_eq!(m.sandbox_status(&qbt()).unwrap(), None);
+    assert_eq!(
+        m.accept_sandbox(&CompanionId::parse("nope").unwrap(), now),
+        refused(Refusal::Unknown)
+    );
 }
 
 const INSTALL_FAULTS: &[Fault] = &[

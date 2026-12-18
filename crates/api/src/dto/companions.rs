@@ -139,6 +139,19 @@ pub struct Companion {
     /// unless `runs` is `lodestar`.
     #[schema(required = true)]
     pub sandbox: Option<CompanionSandbox>,
+    /// The sandbox level its install was confirmed at, or the lower one
+    /// you last accepted (X-companion-sandbox-start). Null when Lodestar
+    /// didn't install it, before its first start records one, or when
+    /// that record can't be read.
+    #[schema(required = true, inline)]
+    pub sandbox_confirmed: Option<SandboxLevel>,
+    /// Why Lodestar holds it stopped, as a stable code; null when it
+    /// doesn't. `sandbox_level_dropped`: the sandbox on this computer is
+    /// below `sandbox_confirmed` (or that record can't be read), so it
+    /// isn't started until you accept `sandbox`'s level with
+    /// `POST /companions/{id}/restart`.
+    #[schema(required = true)]
+    pub held: Option<String>,
     /// The templates it offers.
     #[schema(inline)]
     pub templates: Vec<TemplateKind>,
@@ -235,7 +248,8 @@ pub struct CompanionEgressChanged {
     pub egress: CompanionEgress,
     pub id: String,
     /// Why it isn't restarting on the new route, as a stable code
-    /// (`not_wired`, `busy`, `restart_failed`, …); null when it is.
+    /// (`not_wired`, `busy`, `restart_failed`, `sandbox_level_dropped`, …); null
+    /// when it is.
     #[schema(required = true)]
     pub not_restarted: Option<String>,
     /// True once its restart on the new route has begun. That isn't yet
@@ -291,6 +305,26 @@ pub struct CompanionInstallRequest {
     pub accept_unsandboxed: bool,
     pub sha256: String,
     pub version: String,
+}
+
+/// `POST /companions/{id}/restart`: the body may be left out. To start a
+/// companion held at `sandbox_level_dropped`, set `accept_unsandboxed`
+/// and name the level you were shown (the row's `sandbox.level`): it's
+/// recorded as confirmed, then the companion restarts. Refused
+/// `409 sandbox_level_dropped` unless `level` is the level this computer
+/// gives now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CompanionRestartRequest {
+    /// You accept that it runs at `level`, below the level its install
+    /// was confirmed at. False when left out; true needs `level`.
+    #[serde(default)]
+    pub accept_unsandboxed: bool,
+    /// The level you were shown and accept. Only with
+    /// `accept_unsandboxed`.
+    #[serde(default)]
+    #[schema(inline)]
+    pub level: Option<SandboxLevel>,
 }
 
 /// What a removal deletes.

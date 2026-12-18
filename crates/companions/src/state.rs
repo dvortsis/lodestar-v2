@@ -263,7 +263,20 @@ pub fn save(dir: &Path, record: &Record) -> Result<(), StateError> {
         }),
     })
     .map_err(|_| StateError::Bad)?;
-    let tmp = dir.join(STATE_TMP);
+    write_atomic(dir, STATE_FILE, STATE_TMP, &bytes)
+}
+
+/// Writes `bytes` to `dir/file` atomically by way of `dir/tmp`: a new
+/// temporary file (0600 on Unix), fsync, rename, fsync of the folder. A
+/// leftover temporary file is removed first (a link as a link), so its
+/// target is never written. Shared with [`crate::sandbox_record`].
+pub(crate) fn write_atomic(
+    dir: &Path,
+    file: &str,
+    tmp: &str,
+    bytes: &[u8],
+) -> Result<(), StateError> {
+    let tmp = dir.join(tmp);
     match fs::remove_file(&tmp) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
         _ => {}
@@ -277,10 +290,10 @@ pub fn save(dir: &Path, record: &Record) -> Result<(), StateError> {
             o.mode(0o600);
         }
         let mut f = o.open(&tmp)?;
-        f.write_all(&bytes)?;
+        f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
-        fs::rename(&tmp, dir.join(STATE_FILE))
+        fs::rename(&tmp, dir.join(file))
     })();
     if let Err(e) = written {
         // Best effort: a failed write leaves no temporary file behind (a

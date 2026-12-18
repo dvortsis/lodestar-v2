@@ -560,7 +560,12 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Restarts it. `202`: the companion's row shows when it's back. */
+        /**
+         * Restarts it. `202`: the companion's row shows when it's back. The body
+         *     may be left out. A companion held at `sandbox_level_dropped` restarts
+         *     only with `accept_unsandboxed` and the `level` you were shown, which
+         *     is recorded as confirmed first.
+         */
         post: operations["restartCompanion"];
         delete?: never;
         options?: never;
@@ -4301,6 +4306,14 @@ export interface components {
             egress: null | components["schemas"]["CompanionEgress"];
             /** @description Null when Lodestar didn't install it. */
             health: null | ("unknown" | "healthy" | "unhealthy");
+            /**
+             * @description Why Lodestar holds it stopped, as a stable code; null when it
+             *     doesn't. `sandbox_level_dropped`: the sandbox on this computer is
+             *     below `sandbox_confirmed` (or that record can't be read), so it
+             *     isn't started until you accept `sandbox`'s level with
+             *     `POST /companions/{id}/restart`.
+             */
+            held: string | null;
             /** @description The catalogue id, e.g. `qbittorrent`. */
             id: string;
             /** @description The version Lodestar installed; null when it didn't. */
@@ -4326,6 +4339,13 @@ export interface components {
             /** @description Where it runs, or would run if it were installed here. */
             runs: "lodestar" | "own_container" | "yours" | "not_here";
             sandbox: null | components["schemas"]["CompanionSandbox"];
+            /**
+             * @description The sandbox level its install was confirmed at, or the lower one
+             *     you last accepted (X-companion-sandbox-start). Null when Lodestar
+             *     didn't install it, before its first start records one, or when
+             *     that record can't be read.
+             */
+            sandbox_confirmed: null | ("full" | "partial" | "none");
             /** @description The templates it offers. */
             templates: ("compose" | "unraid")[];
         };
@@ -4363,7 +4383,8 @@ export interface components {
             id: string;
             /**
              * @description Why it isn't restarting on the new route, as a stable code
-             *     (`not_wired`, `busy`, `restart_failed`, …); null when it is.
+             *     (`not_wired`, `busy`, `restart_failed`, `sandbox_level_dropped`, …); null
+             *     when it is.
              */
             not_restarted: string | null;
             /**
@@ -4499,6 +4520,26 @@ export interface components {
              *     while that same listener is the one there.
              */
             listener_id?: string;
+        };
+        /**
+         * @description `POST /companions/{id}/restart`: the body may be left out. To start a
+         *     companion held at `sandbox_level_dropped`, set `accept_unsandboxed`
+         *     and name the level you were shown (the row's `sandbox.level`): it's
+         *     recorded as confirmed, then the companion restarts. Refused
+         *     `409 sandbox_level_dropped` unless `level` is the level this computer
+         *     gives now.
+         */
+        CompanionRestartRequest: {
+            /**
+             * @description You accept that it runs at `level`, below the level its install
+             *     was confirmed at. False when left out; true needs `level`.
+             */
+            accept_unsandboxed?: boolean;
+            /**
+             * @description The level you were shown and accept. Only with
+             *     `accept_unsandboxed`.
+             */
+            level?: null | ("full" | "partial" | "none");
         };
         /**
          * @description The sandbox a companion runs in, or would run in, on this computer.
@@ -13295,7 +13336,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `not_installed`, `not_wired`, `busy`. */
+            /** @description `not_installed`, `not_wired`, `busy`, `sandbox_level_dropped` (held below the sandbox level its install was confirmed at: accept it through `POST /companions/{id}/restart` first). */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -14135,7 +14176,12 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        /** @description Optional. */
+        requestBody?: {
+            content: {
+                "application/json": null | components["schemas"]["CompanionRestartRequest"];
+            };
+        };
         responses: {
             202: {
                 headers: {
@@ -14163,7 +14209,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `not_installed`, `not_wired`, `busy`. */
+            /** @description `not_installed`, `not_wired`, `busy`, `sandbox_level_dropped` (the sandbox here is below the level its install was confirmed at, or the `level` you accepted isn't the one it gives now). */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -14174,6 +14220,15 @@ export interface operations {
             };
             /** @description `unsupported_media_type`: not JSON. */
             415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `bad_body`: not a restart request, or `accept_unsandboxed` and `level` not given together. */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

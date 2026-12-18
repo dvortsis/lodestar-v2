@@ -430,7 +430,7 @@ const settingsUpdatesModules = [/features\/settings\/updates\/(icon|about)\.ts$/
 const settingsCompanionsModules = [/features\/settings\/companions\/icon\.ts$/];
 // Companions' dialogs and panels load on the first press that needs them; gated on their own below.
 const settingsCompanionsParts = [
-	/features\/settings\/companions\/(InstallDialog|RemoveDialog|Credentials|Logs|Templates|Route)\.svelte$/
+	/features\/settings\/companions\/(InstallDialog|RemoveDialog|Credentials|Logs|Templates|Route|Held)\.svelte$/
 ];
 // The route editor (X-cmp-egress-ui) is one of those parts with its own entry (runner, §2.26): its
 // refusal and restart sentences would crowd the other parts' budget.
@@ -1730,7 +1730,8 @@ export default [
 	// (+1.77 kB): the install dialog's downloads folder (CMP-02), with the field and input it now
 	// imports, its help and seven refusal sentences in en and zh, and the remove dialog's kept folder.
 	// + the install sandbox notice (X-sec-S6-16): 31.75 → 33.23 KB, measured 32.98 kB.
-	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '33.23 KB'),
+	// + the held-row panel (X-companion-sandbox-start): 33.23 → 35.16 KB, measured 34.91 kB.
+	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '35.16 KB'),
 	entry('Settings companions route editor (on demand)', settingsCompanionsRouteLazy, '6 KB'),
 	entry('Settings companions icon and purpose (on demand)', settingsCompanionsModulesLazy, '1 KB'),
 	// WK-16: Workers' icon and purpose line, measured 687 B; limit = measured + ~8%.
@@ -1859,7 +1860,8 @@ export default [
 						? '30.4 KB'
 						: name === 'CompanionsScreen'
 							? // + the install sandbox notice (X-sec-S6-16): 33.6 → 34.22 KB, measured 33.97 kB.
-								'34.22 KB'
+								// + the held row (X-companion-sandbox-start): 34.22 → 34.46 KB, measured 34.27 kB.
+								'34.46 KB'
 							: name === 'SourcesScreen'
 								? // X-crfix-sources-b (runner §2.26): 34.39 → 35.9 KB, measured 35.55 kB: SRC-06's pacing and failure wording and WEBFEAT-03's intro, en and zh.
 									'35.9 KB'
@@ -1911,7 +1913,8 @@ export default [
 	// X-crfix-companions part 2 (runner §2.26): 27.5 → 29.25 KB, measured 29.06 kB (+1.65 kB): the
 	// same install dialog's downloads folder (CMP-02).
 	// + the install sandbox notice (X-sec-S6-16): 29.25 → 31.18 KB, measured 30.93 kB.
-	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '31.18 KB'),
+	// + the restart's sandbox acceptance (X-companion-sandbox-start): 31.18 → 31.48 KB, measured 31.23 kB.
+	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '31.48 KB'),
 	// S-filters-2c: the flows' one door, `flows-door.ts`: the root's preload list (~0.5 KB), fetched
 	// before the flows on the first change from Filters, a result's menu, the drawer or /t, as Save
 	// search's loader is. Measured 0.53 KB; limit = measured + 10%.

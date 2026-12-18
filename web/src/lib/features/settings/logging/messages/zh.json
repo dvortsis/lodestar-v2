@@ -525,6 +525,8 @@
 	"settings_logging_ev_companions_removed_h": "伴随程序及其文件已移除。",
 	"settings_logging_ev_companions_recovered_n": "伴随程序更改已恢复",
 	"settings_logging_ev_companions_recovered_h": "中断的更改已完成或撤销。",
+	"settings_logging_ev_companions_sandbox_dropped_n": "伴随程序沙箱级别下降",
+	"settings_logging_ev_companions_sandbox_dropped_h": "此计算机上的沙箱低于安装时的级别，因此未启动伴随程序。接受较低的级别后它才会启动。",
 	"settings_logging_ev_companions_stop_incomplete_n": "伴随程序未完全停止",
 	"settings_logging_ev_companions_stop_incomplete_h": "Lodestar 无法干净地停止伴随程序。在能够停止之前，不会再次启动它。",
 	"settings_logging_ev_companions_credential_revealed_n": "已显示伴随程序凭据",

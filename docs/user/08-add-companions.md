@@ -179,7 +179,7 @@ If you'd rather fill the form by hand, Lodestar also shows each field and its va
 > Your Unraid server already runs gluetun. In **Settings → Companions**, you choose **Through a gluetun container I already run**, enter `gluetun` and select **Unraid template**. You save `my-qbittorrent.xml` into `templates-user`, open the path Lodestar showed, check the form and apply it. The container starts with `--network=container:gluetun`.
 
 ## 8.5 Add a companion on Windows or Linux
-<!-- index: managed companion; supervised; lodestar companion install; lodestar companion remove; Install dialog; Job Objects; Landlock; downloads folder -->
+<!-- index: managed companion; supervised; lodestar companion install; lodestar companion remove; Install dialog; Job Objects; Landlock; downloads folder; sandbox; accept-sandbox -->
 
 When Lodestar runs directly on Windows or Linux, it can install a companion itself. It then starts and stops it as a **child process**: a program that Lodestar launches and watches. Lodestar also caps what it can use. That is a Job Object on Windows, and resource limits on Linux, with a Landlock sandbox where the kernel supports it. On Windows a companion can still read Lodestar's data folder.
 
@@ -200,7 +200,8 @@ Where Lodestar runs in a container, it can't install a companion itself. Use sec
 2. On the companion's row, select **Set up**, or **Update** if it's installed and a newer version is offered.
    **Result:** The dialog **Install qBittorrent?** shows **Program**, **Version**, **Licence**, **Download size**, **SHA-256 checksum** and **Where it runs**. Nothing is downloaded yet.
 3. For qBittorrent, type its **Downloads folder**: the full path of an existing folder outside Lodestar's data folder, such as `/srv/downloads`. Create the folder first. Lodestar must be able to write to it. On an update, leave it empty to keep the current one. If you change it on an update, move your files from the old folder first: qBittorrent can't write to the old folder after that.
-4. Read the details, then select **Install**.
+4. Read the **Sandbox** line (see [Check the sandbox](#check-the-sandbox) below). If it says **Off**, tick **I understand this program could read Lodestar's data**. **Install** stays unavailable until you do.
+5. Read the details, then select **Install**.
    **Result:** Lodestar downloads the file, checks it, installs it into its own folder, generates a random password, configures the companion and starts it. The row's status turns **Running**.
 
 > [!IMPORTANT]
@@ -216,12 +217,87 @@ lodestar companion install qbittorrent
 lodestar companion install qbittorrent --downloads /srv/downloads --sha256 <the SHA-256 it showed>
 lodestar companion remove qbittorrent
 lodestar companion remove qbittorrent --yes
+lodestar companion accept-sandbox qbittorrent
+lodestar companion accept-sandbox qbittorrent --accept-unsandboxed
 ```
 
 - Without `--sha256`, `install` only shows what it would install, with its SHA-256, size and licence. Run it again with `--sha256` and that exact value to confirm. There's no `--yes`: you type the hash.
 - qBittorrent's first install needs `--downloads` with its downloads folder, as in the app. An update keeps the saved one.
+- `install` shows the sandbox level too. Where the sandbox is off, add `--accept-unsandboxed` to confirm that you accept it, as the app's checkbox does.
+- `accept-sandbox` is for a companion that wasn't started because its sandbox level dropped. See [Check the sandbox](#check-the-sandbox).
 - Without `--yes`, `remove` only shows what it would delete. Run it again with `--yes` to delete it.
-- `list`, `install` and `remove` need Lodestar stopped. `compose` doesn't. See [`docs/operations.md`](../operations.md#10-the-command-line) for the command line.
+- `list`, `install`, `remove` and `accept-sandbox` need Lodestar stopped. `compose` doesn't. See [`docs/operations.md`](../operations.md#10-the-command-line) for the command line.
+
+### Check the sandbox
+
+A **sandbox** is a fence around a program: it limits which files the program can open. Lodestar starts each companion it installs inside one where the computer supports it. The fence matters because a companion runs under **Lodestar's own account**. Without the fence, a companion could read everything Lodestar can, including its saved passwords and keys.
+
+How strong the fence is depends on the computer, not on Lodestar's settings. The install dialog's **Sandbox** line shows it before you confirm:
+
+| What the dialog says | Where you see it | What it means for your data |
+|---|---|---|
+| **On: it can't reach Lodestar's data** | A recent Linux kernel with Landlock | Lodestar's data is out of the companion's reach. Nothing to do. |
+| **Partly on: its files are kept apart, but not everything is covered** | An older Linux kernel | The companion can't open Lodestar's files, but it might reach Lodestar's data another way. |
+| **Off: this computer can't sandbox it** | Windows, or Linux without Landlock | The companion could read Lodestar's data, including its saved passwords and keys. |
+
+On **Settings → Companions**, a companion's row also says **Sandbox:** with its level whenever the sandbox isn't fully on.
+
+> [!WARNING]
+> **Partly on** and **Off** come with a warning, because the companion shares Lodestar's account. With **Off**, the install waits until you tick **I understand this program could read Lodestar's data**. In the terminal, `install` refuses until you add `--accept-unsandboxed`.
+
+> [!TIP]
+> **Recommended:** if the sandbox isn't fully on, install the companion yourself under **another account**, then add it to Lodestar by its address (section 8.7). A program under another account can't read Lodestar's files at all, whatever the sandbox does. Use Lodestar's own install only when you accept the warning.
+
+#### When the sandbox level drops
+
+Lodestar remembers the level you confirmed at install, or at each update. Every time it starts the companion, it compares the computer's level with that one: at Lodestar's own start and at **Restart**. A running companion keeps the level it started with.
+
+The level can drop later. For example, the computer boots an older Linux kernel without Landlock, or you move Lodestar's data folder to another computer. A companion installed at **On** would then run with less protection than you agreed to. So Lodestar doesn't start it.
+
+```mermaid
+flowchart TD
+    S[Lodestar starts the companion] --> C{Is this computer's level at least the one you confirmed?}
+    C -->|Yes, the same or higher| R[It starts]
+    C -->|No, lower| H[It isn't started: the row says why]
+    H --> A[You tick the box and select Start at this level]
+    A --> R
+```
+
+*Figure 8.3: The check at every start.*
+
+In words: at each start Lodestar compares the two levels. The same level or a higher one starts as usual. A lower one stops it, until you accept the lower level.
+
+**What you see:** the row shows **Not responding** and a warning, **Not started: its sandbox level dropped**, with two lines:
+
+- **Installed with:** the level you confirmed;
+- **This computer now:** the level it would get today.
+
+The event log records **Companion sandbox level dropped** each time.
+
+**Before you accept,** check why the level dropped. If the computer booted the wrong kernel, start it with the usual one and restart Lodestar instead. The companion then starts at its old level, and you accept nothing.
+
+To accept the lower level:
+
+1. Open **Settings → Companions** and find the row with **Not started: its sandbox level dropped**.
+2. Read **This computer now** and the warning under it.
+3. Tick **I understand this program could read Lodestar's data**.
+4. Select **Start at this level**.
+   **Result:** Lodestar saves the level shown as the one you confirmed, and starts the companion. The row shows **Restarting. Its health shows here when it's back.**
+
+If the level dropped again while the page was open, Lodestar refuses. The row then shows the new level, and the box is unticked. Read it again, and accept it only if you're sure.
+
+In the terminal, with Lodestar stopped:
+
+1. Run `lodestar companion accept-sandbox qbittorrent`.
+   **Result:** It shows **installed with** and **this computer now**, with the warning, and changes nothing.
+2. Run `lodestar companion accept-sandbox qbittorrent --accept-unsandboxed`.
+   **Result:** It saves this computer's level, and the companion starts the next time Lodestar starts.
+
+**To undo an acceptance**, fix the computer first so it gives the higher level again. Then update the companion when an update is offered, or remove it and install it again: each install saves the level it confirms. A level that rises never needs your answer; it starts as usual.
+
+An update records the level its dialog shows, as an install does. So updating a held companion also accepts this computer's level: read the dialog's **Sandbox** line first.
+
+A companion installed before this check existed has no saved level. Its first start saves the level it gets, and nothing is stopped.
 
 ### What Lodestar keeps an eye on
 
@@ -408,6 +484,8 @@ A source that needs a companion that isn't there shows **Needs qBittorrent** wit
 | **This companion isn't available to install yet.** | This version of Lodestar has no checked download for it. Run it as its own container (section 8.3 or 8.4), or install it yourself and use section 8.7. |
 | **Lodestar is running in a container, so it can't install this program itself.** | Run the companion as its own container (section 8.3 or 8.4). |
 | **This program isn't available for this computer.** | There's no build for your system. Install it yourself and use section 8.7. |
+| **The sandbox on this computer is now lower than the level this companion was installed with, …** | Its sandbox level dropped. Find out why first, then accept the lower level only if you're sure. See [When the sandbox level drops](#when-the-sandbox-level-drops). |
+| **Confirm that you understand this program could read Lodestar's data, then try again.** | The sandbox is off on this computer. Tick the box in the install dialog, or add `--accept-unsandboxed` in the terminal. Better, install the companion yourself under another account (section 8.7). |
 | **Something else is changing this companion. Try again in a minute.** | An install or restart is running. Wait for it to finish. |
 | **The Prowlarr source uses your own Prowlarr.** | Keep using your own Prowlarr. Lodestar never replaces it with its own. |
 | **Enter a downloads folder.** | qBittorrent needs one the first time Lodestar installs it. Type the full path of an existing folder, such as `/srv/downloads`. |
@@ -436,6 +514,7 @@ A source that needs a companion that isn't there shows **Needs qBittorrent** wit
 > - On Docker and Unraid, Lodestar shows the file and you apply it. On Windows and Linux it installs, starts and watches the companion once you confirm.
 > - Lodestar looks only at the usual ports, container names and one address you type. You fill in VPN settings, folders and indexers.
 > - Passwords are random and shown only after you re-enter your Lodestar password.
+> - Lodestar shows each companion's sandbox level before you install it. If its level later drops, Lodestar doesn't start it until you accept the lower level.
 
 <!-- nav:start -->
 ---

@@ -35,6 +35,8 @@ const companion: Companion = {
 	refusal: null,
 	runs: 'lodestar',
 	sandbox: { level: 'full', reason: 'landlock' },
+	sandbox_confirmed: 'full',
+	held: null,
 	templates: []
 };
 

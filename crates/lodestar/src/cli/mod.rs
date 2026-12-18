@@ -1613,6 +1613,25 @@ mod tests {
                 }
             }))
         );
+        // X-companion-sandbox-start: accepting a lower sandbox level.
+        for (line, accept_unsandboxed) in [
+            ("companion accept-sandbox qbittorrent", false),
+            (
+                "companion accept-sandbox qbittorrent --accept-unsandboxed",
+                true,
+            ),
+        ] {
+            assert_eq!(
+                cmd(line).1,
+                Some(Command::Companion(CompanionArgs {
+                    command: CompanionCommand::AcceptSandbox {
+                        id: "qbittorrent".into(),
+                        accept_unsandboxed,
+                    }
+                })),
+                "{line}"
+            );
+        }
     }
 
     #[test]
