@@ -270,7 +270,7 @@ fn a_build_holds_the_floor_and_the_swap_hands_it_to_the_new_index() {
 
     // The folder wiped: the new index is built from the rows, not the
     // log, so the pruned entries were never needed.
-    std::fs::remove_dir_all(&root).unwrap();
+    remove_index_folder(&root);
     let serving = Serving::open_or_rebuild(&root, &db, config(None)).unwrap();
     until("the index built again", || {
         serving.index().num_docs() == N as u64
@@ -444,6 +444,28 @@ fn a_build_refused_at_start_is_discarded_and_a_later_build_loses_nothing() {
     assert_eq!(got, N);
 }
 
+/// Removes an index folder a `Serving` just shut down. `shutdown` stops
+/// the live indexer with `LiveIndexer::stop`, which doesn't wait for a
+/// merge under way (X-bench-scratch-race): the merge can still be writing
+/// in the folder, and on Windows the removal then fails (directory not
+/// empty) until it ends. So it's retried until it succeeds, for up to
+/// 30 s.
+fn remove_index_folder(root: &Path) {
+    let start = Instant::now();
+    loop {
+        match std::fs::remove_dir_all(root) {
+            Ok(()) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e) => assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "removing {}: {e}",
+                root.display()
+            ),
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for e in std::fs::read_dir(from).unwrap() {
@@ -491,7 +513,7 @@ fn an_index_restored_from_before_the_prune_catches_up() {
     serving.shutdown().unwrap();
 
     // The copy restored without the store.
-    std::fs::remove_dir_all(&root).unwrap();
+    remove_index_folder(&root);
     copy_dir(&backup, &root);
     let through = writer.reindex_pruned_through().unwrap();
     assert!(through > 0);

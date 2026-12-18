@@ -1405,20 +1405,38 @@ impl SearchIndex {
 
     /// The writer for both indexes. `heap_bytes` is split between them:
     /// a quarter goes to the file index, which has smaller documents.
+    /// Each index's writer runs up to [`MERGE_THREADS`] merges at once.
     pub fn writer(&self, heap_bytes: usize) -> Result<Indexer> {
+        self.writer_merging(heap_bytes, MERGE_THREADS)
+    }
+
+    /// [`SearchIndex::writer`] with each index's writer running at most
+    /// `merge_threads` merges at once (at least one). A merge holds memory
+    /// in proportion to the documents it merges, so this also bounds what
+    /// merging holds (X-rebuild-scale-cpu): the rebuild's writers run
+    /// [`BUILD_MERGE_THREADS`].
+    pub fn writer_merging(&self, heap_bytes: usize, merge_threads: usize) -> Result<Indexer> {
         if self.read_only {
             return Err(Error::ReadOnly);
         }
         // Tantivy wants at least 15 MB per writer.
         let file_heap = (heap_bytes / 4).max(15 << 20);
         let gens = &self.generations;
+        let merge_threads = merge_threads.max(1);
         let torrents = Side::new(
             &self.index,
             heap_bytes.saturating_sub(file_heap).max(15 << 20),
+            merge_threads,
             gens,
             population::Side::Torrents,
         )?;
-        let files = Side::new(&self.files.index, file_heap, gens, population::Side::Files)?;
+        let files = Side::new(
+            &self.files.index,
+            file_heap,
+            merge_threads,
+            gens,
+            population::Side::Files,
+        )?;
         // X-index-enospc-recover: before this writer's first commit. Its
         // errors are `Error::Unfinished`, which the live indexer retries
         // at startup.
@@ -1927,6 +1945,8 @@ impl SearchIndex {
         offset: usize,
         explain: bool,
     ) -> Result<Results> {
+        // The rebuild yields to this search while it runs (X-rebuild-scale-cpu).
+        let _running = crate::searching::SEARCHES.start();
         let searcher = self.reader.searcher();
         self.seal_regex(compiled, &searcher)?;
         let query = compiled.query.as_ref();
@@ -2036,6 +2056,8 @@ impl SearchIndex {
     /// classification rule's torrents, §20.9), not for display.
     /// `true` with them when more matched than `limit`.
     pub fn matching_ids(&self, compiled: &Compiled, limit: usize) -> Result<(Vec<u64>, bool)> {
+        // The rebuild yields to this search while it runs (X-rebuild-scale-cpu).
+        let _running = crate::searching::SEARCHES.start();
         let searcher = self.reader.searcher();
         self.seal_regex(compiled, &searcher)?;
         let left = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(limit));
@@ -2637,6 +2659,8 @@ fn read_population(index: &Index, files: &Index, gens: &Generations) -> Result<[
 /// One index's writer and how far it has followed the store.
 struct Side {
     writer: IndexWriter,
+    /// Merges its writer runs at once.
+    merge_threads: usize,
     last_id: i64,
     /// The last `reindex_log` entry applied.
     reindex_seq: i64,
@@ -2660,11 +2684,19 @@ impl Side {
     fn new(
         index: &Index,
         heap_bytes: usize,
+        merge_threads: usize,
         gens: &Generations,
         side: population::Side,
     ) -> Result<Side> {
         let p = payload_of(index)?;
-        let writer: IndexWriter = index.writer_with_num_threads(1, heap_bytes)?;
+        // One indexing thread, as `writer_with_num_threads(1, ..)` gives.
+        let writer: IndexWriter = index.writer_with_options(
+            tantivy::indexer::IndexWriterOptions::builder()
+                .num_worker_threads(1)
+                .memory_budget_per_thread(heap_bytes)
+                .num_merge_threads(merge_threads)
+                .build(),
+        )?;
         // Besides its size-tiered merges, the policy merges a segment's
         // size level once one of its segments is more than a tenth
         // deleted, for segments up to `POLICY_MAX_DOCS`.
@@ -2684,6 +2716,7 @@ impl Side {
         let seen = metas.iter().map(|m| m.id()).collect();
         Ok(Side {
             writer,
+            merge_threads,
             last_id: p.last_id,
             reindex_seq: p.reindex_seq,
             population: population_of(&p, gens, side),
@@ -2879,6 +2912,18 @@ pub const MERGE_DELETED_RATIO: f32 = 0.1;
 /// The largest segment the merge policy merges, by deletes or by size.
 pub const POLICY_MAX_DOCS: usize = 10_000_000;
 
+/// Merges each writer runs at once: tantivy's default, kept for the live
+/// writers.
+pub const MERGE_THREADS: usize = 4;
+
+/// Merges each of the rebuild's writers runs at once (X-rebuild-scale-cpu,
+/// the runner's call): the rebuild leaves cores to search, and one merge
+/// of at most [`POLICY_MAX_DOCS`] documents holds about 0.5 GB on the
+/// torrent index and 0.22 GB on the file index
+/// (`docs/decisions/2026-12-18-X-rebuild-scale-mem.md`), so this bounds
+/// the build's merging at about 0.72 GB.
+pub const BUILD_MERGE_THREADS: usize = 1;
+
 impl std::fmt::Debug for Indexer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Indexer")
@@ -2890,6 +2935,11 @@ impl std::fmt::Debug for Indexer {
 }
 
 impl Indexer {
+    /// Merges each of its writers runs at once: torrents, files.
+    pub fn merge_threads(&self) -> (usize, usize) {
+        (self.torrents.merge_threads, self.files.merge_threads)
+    }
+
     /// The highest id added to the torrent index (committed or not).
     pub fn last_id(&self) -> i64 {
         self.torrents.last_id
