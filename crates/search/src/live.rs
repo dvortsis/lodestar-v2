@@ -407,9 +407,12 @@ fn follow(
             || (indexer.pending() > 0 && since.elapsed() >= config.commit_every);
         if due {
             commit(indexer, &mut pending, config, st, hook)?;
+            titles.committed();
+            // After the titles hear of the commit: a record that waits on
+            // the store's writer mustn't open a window in which the commit
+            // is counted but its title build not yet asked for.
             record(readers, indexer);
             prune_due = true;
-            titles.committed();
             (*backoff, *reported) = (config.poll, indexer.last_id());
             since = Instant::now();
         }
