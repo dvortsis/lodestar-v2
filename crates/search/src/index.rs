@@ -2945,8 +2945,8 @@ pub struct Indexer {
     /// document, once, as a store read can (a busy database).
     #[cfg(test)]
     pub(crate) fail_doc: Option<i64>,
-    /// Tests only: called once a step's new rows are read, before its
-    /// log entries are.
+    /// Tests only: called once, right after a step loads its first new
+    /// row.
     #[cfg(test)]
     after_rows: Option<Box<dyn FnOnce() + Send>>,
     /// Tests only: replay every entry, as before X-reindex-dedupe.
@@ -3037,10 +3037,6 @@ impl Indexer {
         let head = store.reindex_head()?;
         let before = [self.torrents.last_id, self.files.last_id];
         let mut counted = self.catch_up_new(store, limit)?;
-        #[cfg(test)]
-        if let Some(f) = self.after_rows.take() {
-            f();
-        }
         for (side, lo) in [&mut self.torrents, &mut self.files]
             .into_iter()
             .zip(before)
@@ -3286,6 +3282,10 @@ impl Indexer {
         for id in ids {
             // Deleted between the reads: nothing to index.
             let t = load(store, id)?;
+            #[cfg(test)]
+            if let Some(f) = self.after_rows.take() {
+                f();
+            }
             // The class of a torrent counted here, from its document when
             // the torrent index takes it.
             let mut class = None;
@@ -4677,6 +4677,35 @@ mod population_tests {
         assert_eq!(hits(&index, "changed again"), 2);
     }
 
+    /// The stored documents of torrent `id`: its torrent document and its
+    /// file documents, as JSON, the files sorted.
+    fn stored(index: &SearchIndex, id: i64) -> (Vec<String>, Vec<String>) {
+        use tantivy::Document as _;
+        let docs = |searcher: Searcher, field: Field| {
+            let q = TermQuery::new(
+                Term::from_field_u64(field, id as u64),
+                IndexRecordOption::Basic,
+            );
+            let mut out: Vec<String> = searcher
+                .search(&q, &TopDocs::with_limit(1000).order_by_score())
+                .unwrap()
+                .into_iter()
+                .map(|(_, addr)| {
+                    searcher
+                        .doc::<TantivyDocument>(addr)
+                        .unwrap()
+                        .to_json(searcher.schema())
+                })
+                .collect();
+            out.sort();
+            out
+        };
+        (
+            docs(index.searcher(), index.fields.id),
+            docs(index.files.reader.searcher(), index.files.fields.torrent),
+        )
+    }
+
     /// X-reindex-dedupe: what [`Fresh`] covers, forgets and merges.
     #[test]
     fn fresh_spans_cover_their_ids_up_to_their_head() {
@@ -4744,10 +4773,10 @@ mod population_tests {
         assert!(w.torrents.fresh.covers(7, head) && w.files.fresh.covers(7, head));
     }
 
-    /// X-reindex-dedupe: a write that commits after the step read its new
-    /// rows has an entry above the head the step read first, so it's
-    /// applied, not covered. Reading the head after the rows would cover
-    /// it and leave the document as the row was. A write not committed
+    /// X-reindex-dedupe: a write that commits once the step has loaded a
+    /// new row has an entry above the head the step read first, so it's
+    /// applied, not covered. Reading the head anywhere after that row
+    /// would cover it and leave the document as the row was. A write not committed
     /// yet isn't covered either: its entry isn't visible to the head.
     #[test]
     fn a_write_after_the_steps_reads_is_applied() {
@@ -4772,12 +4801,14 @@ mod population_tests {
                 [],
             )
             .unwrap();
+        // Committed right after the step loads its first new row (id 11),
+        // so that row's document is from before the write.
         let late = Store::open(&db, lodestar_store::StoreConfig::default()).unwrap();
         w.after_rows = Some(Box::new(move || {
             late.connection()
                 .execute_batch(
-                    "UPDATE torrents SET name = 'Late.Rename.mkv' WHERE id = 15;
-                     INSERT INTO reindex_log (torrent_id) VALUES (15);",
+                    "UPDATE torrents SET name = 'Late.Rename.mkv' WHERE id = 11;
+                     INSERT INTO reindex_log (torrent_id) VALUES (11);",
                 )
                 .unwrap();
         }));
@@ -4910,6 +4941,17 @@ mod population_tests {
         }
         assert!(covered > 0, "the skips ran");
         assert_eq!(a.num_docs(), b.num_docs());
+        assert_eq!(a.num_files(), b.num_files());
+        // Each torrent's stored documents, field by field, in both indexes
+        // (flags, privacy, the `type:` tag and the rest).
+        let max = store.reindex_head().unwrap().max(40);
+        let mut seen = 0;
+        for id in 1..=max {
+            let doc = stored(&a, id);
+            seen += doc.0.len() as u64;
+            assert_eq!(doc, stored(&b, id), "torrent {id}");
+        }
+        assert_eq!(seen, a.num_docs(), "every document compared");
         let mut queries: Vec<String> = (0..30).map(|i| format!("walk {i}")).collect();
         queries.extend((0..12).map(|r| format!("round {r} rename")));
         queries.extend(["mkv", "source:nyaa", "source:dht"].map(String::from));
