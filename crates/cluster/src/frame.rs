@@ -128,7 +128,18 @@ fn strict<T: DeserializeOwned>(body: &[u8]) -> Result<T, FrameError> {
     }
 }
 
+/// The current zstd frame format's magic number, as it appears on the wire.
+const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
+
 fn decompress(body: &[u8]) -> Result<Vec<u8>, FrameError> {
+    // Only a current zstd frame. The library also decodes the legacy
+    // (v0.1-v0.7) formats and skippable frames; the legacy decoders size
+    // their buffers from the frame header and ignore `window_log_max`, so a
+    // 15-byte v0.6 frame made it allocate 8 MiB. This side never sends
+    // either.
+    if !body.starts_with(&ZSTD_MAGIC) {
+        return Err(FrameError::Decompress);
+    }
     let mut decoder = zstd::stream::read::Decoder::with_buffer(body)
         .map_err(|_| FrameError::Decompress)?
         .single_frame();
@@ -298,6 +309,28 @@ mod tests {
         let mut frame = vec![ZSTD];
         frame.extend_from_slice(&packed[..packed.len().min(MAX_FRAME - 1)]);
         assert_eq!(decode::<ToWorker>(&frame), Err(FrameError::Decompress));
+    }
+
+    /// The `cluster_frame` fuzz case: a legacy (v0.6) zstd frame whose
+    /// header made the legacy decoder allocate 8 MiB, past the caps. Seed
+    /// `fuzz/seeds/cluster_frame/legacy-zstd-v06.bin`.
+    #[test]
+    fn a_legacy_or_skippable_zstd_frame_is_refused_before_decoding() {
+        let legacy = [ZSTD, 38, 181, 47, 253, 91, 96, 4, 57, 1, 0, 0, 189, 31, 134];
+        assert_eq!(decode::<ToWorker>(&legacy), Err(FrameError::Decompress));
+        assert_eq!(
+            decode::<ToCoordinator>(&legacy),
+            Err(FrameError::Decompress)
+        );
+        assert_eq!(decode_join_reply(&legacy), Err(FrameError::Decompress));
+        // A skippable frame (magic 0x184D2A50..5F) with nothing after it.
+        let skippable = [ZSTD, 0x50, 0x2A, 0x4D, 0x18, 0, 0, 0, 0];
+        assert_eq!(decode::<ToWorker>(&skippable), Err(FrameError::Decompress));
+        // A truncated magic.
+        assert_eq!(
+            decode::<ToWorker>(&[ZSTD, 0x28, 0xB5]),
+            Err(FrameError::Decompress)
+        );
     }
 
     #[test]

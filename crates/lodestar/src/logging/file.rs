@@ -2413,15 +2413,14 @@ mod tests {
             ),
             (
                 "a FIFO",
+                // rustix has no mknodat/mkfifoat on macOS, and the workspace
+                // forbids unsafe, so the FIFO comes from mkfifo(1).
                 Box::new(|p| {
-                    rustix::fs::mknodat(
-                        rustix::fs::CWD,
-                        p,
-                        rustix::fs::FileType::Fifo,
-                        rustix::fs::Mode::from_raw_mode(0o600),
-                        0,
-                    )
-                    .unwrap()
+                    let made = std::process::Command::new("mkfifo")
+                        .arg(p)
+                        .status()
+                        .unwrap();
+                    assert!(made.success(), "mkfifo failed: {made}");
                 }),
             ),
         ];
