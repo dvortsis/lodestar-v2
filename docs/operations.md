@@ -440,6 +440,19 @@ lodestar import resume 1 --source magnetico --path /import/database.sqlite3
 - **A database that's still being written is refused.** The check watches the whole PostgreSQL server, so run `VACUUM ANALYZE` on a restored copy before importing, as the restore guide does, and don't import from a server other apps write to.
 - **In a one-off container, `--host localhost` is that container,** not your server. If Bitmagnet's PostgreSQL port is published on the same server, add `--network host` to `docker run` and use `--host 127.0.0.1 --allow-plaintext-loopback`. For a database on another machine, use its address; TLS is then required.
 - **Put the password file in a mounted folder,** for example `-v /mnt/user/appdata/lodestar-import:/secrets:ro` with `--password-file /secrets/pg-password`.
+- **A database that isn't on this machine or your local network goes through the importer's route:** a SOCKS5 proxy you save, or the crawl's network interface (`dht.interface`), or else directly. A database on your network is always reached directly. **(newer than v0.5.1)** To send the import through a SOCKS5 proxy that asks for a user name and password:
+  1. Put the user name on the first line of a file, and the password on the second, with a text editor. Make the file readable only by you: `chmod 600 proxy-login`. In a one-off container, put it in the mounted folder that holds the password file (`/secrets/proxy-login`).
+  2. With Lodestar stopped, save the route and the login:
+     ```bash
+     lodestar import egress set socks5 10.8.0.1 1080 proxy --login-file proxy-login
+     ```
+     Change `10.8.0.1 1080` to your proxy's address and port. `proxy` looks names up on the proxy, so the lookup stays inside it; `local` looks them up on this machine. To pipe the login from a password manager instead of a file, use `--login-file -`.
+     **Result:** It says it saved the route and its proxy login. The login is stored sealed with your install's key file (`secrets.key`, in the data folder), like the logins you save for sources in the app. It never goes on the command line, so other users can't see it there. Delete the file now: Lodestar doesn't need it again.
+  3. Check it: `lodestar import egress show`.
+     **Result:** It prints the route and `Proxy login saved: yes`, never the login itself.
+  - A login file that other users can read is refused (Linux, Unraid and Docker). On Windows the file's permissions aren't checked, so pipe the login in.
+  - Saving the route again without `--login-file` keeps the login; `--no-login` removes it. `lodestar import egress set direct` and `lodestar import egress clear` remove it too.
+  - If the proxy refuses the login, the import stops with `proxy_login_refused` and sends nothing to the database. If the saved login can't be read (half of it is missing, or the key file was lost or replaced), the import is refused before anything is sent: save the login again.
 - **`lodestar import-bitmagnet`** still works, as the old name for `lodestar import start --source bitmagnet`. Run again, it carries on with its unfinished job. If the old command left a cursor file, the new job carries on from it once.
   - **Torrents the old command imported before this version can't be taken back** with `lodestar import remove`, because it didn't record which import stored them. A backup from before that import is their only undo.
 
