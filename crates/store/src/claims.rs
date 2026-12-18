@@ -1000,6 +1000,9 @@ fn decode_body(codec: u8, body: &[u8]) -> Result<Claims, ClaimsError> {
             if body.len() > MAX_PLAIN {
                 return Err(ClaimsError::Limit("body"));
             }
+            if !crate::compress::is_single_zstd_frame(body) {
+                return Err(ClaimsError::Compression);
+            }
             // Reserve what the frame declares, never more than the cap: a
             // larger body fails the decompression instead.
             let declared = zstd::zstd_safe::get_frame_content_size(body)
@@ -2155,6 +2158,20 @@ mod tests {
             encode(&Claims::default(), 3).unwrap(),
             vec![1, 0, 0, 0, 0, 0, 0]
         );
+    }
+
+    #[test]
+    fn claims_the_store_did_not_write_are_refused() {
+        let plain = encode_plain(&sample()).unwrap();
+        let frame = zstd::bulk::compress(&plain, 3).unwrap();
+        let mut good = vec![VERSION, ZSTD];
+        good.extend_from_slice(&frame);
+        assert_eq!(decode(&good).unwrap(), sample());
+        for (what, body) in crate::compress::foreign_blobs::refused(&frame) {
+            let mut blob = vec![VERSION, ZSTD];
+            blob.extend_from_slice(&body);
+            assert_eq!(decode(&blob), Err(ClaimsError::Compression), "{what}");
+        }
     }
 
     #[test]
