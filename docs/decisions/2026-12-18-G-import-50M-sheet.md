@@ -1,0 +1,22 @@
+# G-import-50M decisions: the run sheet
+
+The run sheet for the 50M import gate (`docs/operations/imports/pilots/50m/README.md`). The runner made calls 1 to 6 at step 0 (2026-12-18), under `docs/owner-decisions.md` §2.19, and §2.26 for 4 and 5. Each is flagged to the owner, who can veto it.
+
+## Calls (runner, step 0)
+1. **The import order is C (magnetico), then A (the Bitmagnet backup), then B (the Bitmagnet data folder), and the full library (I6) uses the same order.**
+   - **Why:** a stored torrent that a later job meets again is merged. It gains the source bit and the job's membership only; its file list isn't replaced, and nothing upgrades a partial one until CR-3 (`crates/store/src/import.rs`, `commit_torrent` and `merge`).
+   - **The effect:** C's complete info-dict file lists, for all 29.0M of its torrents, are kept. With A first, the 27.8M torrents A and C share would keep A's lists instead.
+2. **C is read through a read-only ACL on testerbox's unpacked copy:** `x` for `lodestar-pilot` on the folders down to it, and `r` on the file. Nothing else is granted, and clean-up removes the entries. The original zip is untouched.
+   - **Preflight checks** that the copy isn't in WAL mode and has no `-wal` or `-journal` file, and that the pilot user can read it, but can't write it, write its folder or list its folder. Any failure is a stop.
+3. **Two runner entries, each pausing the bench loop only while it runs:**
+   - restoring A into a second PostgreSQL 16 container (`bitmagnet-restore-a`), limit 48 h;
+   - the measured run, as one entry with three legs, limit 40 h, with a stop point before each leg's write and drain that keeps the finished legs in the report.
+4. **Disk:** at least 380 GiB free at the measured run's start, and a stop below 75 GiB. When space runs short, the restore copy and its backup go first (the driver deletes them right after the restore is measured), then leg B.
+5. **The §1.6 lines are applied unchanged,** labelled "10M/NVMe lines, measured at ~46.9M on SATA". No 50M targets are invented. RSS is read as anon plus shmem against the 1 GB line, with file-backed beside it (as the G-rebuild-10M results ruled).
+6. **The rebuild at 50M is projected, not measured** (X-rebuild-scale), and the approval text says so. Serving during a rebuild stays with X-rebuild-cpu-share.
+
+## Also recorded
+- **No Bitmagnet migrations are fetched.** If A's dump is data-only and testerbox has no v0.10.0 `migrations` folder, entry 1 stops at its dump check and testerbox reports back.
+- **No 12-digit numbers in reports.** The driver writes any whole number of 12 digits or more as GiB; only byte counts get that large here.
+- **The binary is main at the sheet's commit.** It includes #1519, which R3c's binary lacked; the runner said the next measured run includes it.
+- **The rehearsal's limits:** it ran on synthetic sources in a cloud sandbox to check the procedure, not to measure it (README, "Rehearsal").
