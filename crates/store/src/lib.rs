@@ -53,6 +53,7 @@ mod swarm;
 pub mod unverified;
 mod user_data;
 mod user_items;
+pub mod wanted;
 pub mod workers;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -1058,6 +1059,7 @@ impl Store {
             prepared.push(inserted);
         }
         let mut touched = Vec::with_capacity(batch.touches.len());
+
         for t in batch.touches {
             let id = find_any(&tx, std::iter::once(t.hash))?;
             // Only stopped sources saw it: it's still stored, but they
@@ -2543,19 +2545,32 @@ fn upgrade_unverified(
     let flags_now: i64 = conn
         .prepare_cached("SELECT flags FROM torrents WHERE id = ?1")?
         .query_row([id], |r| r.get(0))?;
+    // A remote worker's partial upgrade left the import with its word
+    // (`REMOTE_UNVERIFIED`) and a quality that reads verified: a dict
+    // verified here replaces that too (X-import-verify-refetch).
+    let remote = flags_now & (flags::IMPORTED | flags::REMOTE_UNVERIFIED)
+        == flags::IMPORTED | flags::REMOTE_UNVERIFIED;
     let upgrade = flags_now & flags::FILES_PARTIAL != 0
         // A remote worker's record never rewrites a complete row (WK-9):
         // only a dict verified here upgrades a complete import.
         || (locally_verified(t)
             && flags_now & flags::IMPORTED != 0
-            && import::quality(conn, id)?
-                .is_some_and(|q| q.verification != import::Verification::Verified));
+            && (remote
+                || import::quality(conn, id)?
+                    .is_some_and(|q| q.verification != import::Verification::Verified)));
     if !upgrade {
         return Ok(false);
     }
+    let remote = remote && locally_verified(t);
     // An import's private restriction is sticky (IMP-1): the fetched info
-    // dict can't clear it.
-    let private = import::sticky_private(conn, id)?;
+    // dict can't clear it. Over a remote row, so is every privacy bit but
+    // `REMOTE_UNVERIFIED`, which this node's own dict settles.
+    let kept_privacy = if remote {
+        flags_now & flags::PRIVACY & !flags::REMOTE_UNVERIFIED
+    } else {
+        0
+    };
+    let private = import::sticky_private(conn, id)? || kept_privacy & flags::PRIVATE != 0;
     let keep = flags::IMPORTED | flags::BACKFILL;
     conn.prepare_cached(
         "UPDATE torrents SET size = ?2, piece_len = ?3, piece_count = ?4, file_count = ?5,
@@ -2577,6 +2592,7 @@ fn upgrade_unverified(
             | (t.extra_flags & !flags::PRIVATE_SOURCE)
             | (flags_now & keep)
             | (flags_now & t.extra_flags & flags::PRIVATE_SOURCE)
+            | kept_privacy
             | if private { flags::PRIVATE } else { 0 },
         t.metadata_at,
         p.info_hash_v2.as_ref().map(|h| &h.0[..]),
@@ -2615,6 +2631,13 @@ fn upgrade_unverified(
         .execute([id])?;
     }
     import::verified_upgrade(conn, id, private || p.flags & flags::PRIVATE != 0)?;
+    // The info-derived columns are this node's now, not the worker's
+    // whose record wrote them (WK-12's attribution follows the columns):
+    // purging that worker no longer reaches the row.
+    if remote {
+        conn.prepare_cached("DELETE FROM torrent_worker WHERE torrent_id = ?1")?
+            .execute([id])?;
+    }
     conn.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?
         .execute([id])?;
     Ok(true)
