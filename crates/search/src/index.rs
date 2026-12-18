@@ -4565,6 +4565,18 @@ mod population_tests {
         );
     }
 
+    /// Logs a `reindex_log` entry for each of `ids`, in order, as the
+    /// store's writes do (without reading `torrents` in SQL: the
+    /// serving-reads check counts every such read).
+    fn log_ids(store: &Store, ids: impl IntoIterator<Item = i64>) {
+        for id in ids {
+            store
+                .connection()
+                .execute("INSERT INTO reindex_log (torrent_id) VALUES (?1)", [id])
+                .unwrap();
+        }
+    }
+
     /// Search hits for `q`.
     fn hits(index: &SearchIndex, q: &str) -> usize {
         index
@@ -4588,13 +4600,7 @@ mod population_tests {
         for i in 10..20 {
             add_one(&mut store, i);
         }
-        store
-            .connection()
-            .execute(
-                "INSERT INTO reindex_log (torrent_id) SELECT id FROM torrents WHERE id > 10",
-                [],
-            )
-            .unwrap();
+        log_ids(&store, 11..=20);
         let c = w.catch_up_counted(&mut store, 100).unwrap();
         assert_eq!((c.added, c.replayed, c.covered), (10, 10, 10));
         w.commit().unwrap();
@@ -4641,11 +4647,11 @@ mod population_tests {
             add_one(&mut store, i);
         }
         // Logged before the index reaches them, then some changed again.
+        log_ids(&store, 6..=30);
         store
             .connection()
             .execute_batch(
-                "INSERT INTO reindex_log (torrent_id) SELECT id FROM torrents WHERE id > 5;
-                 UPDATE torrents SET name = 'Changed.Again.mkv' WHERE id IN (8, 25);
+                "UPDATE torrents SET name = 'Changed.Again.mkv' WHERE id IN (8, 25);
                  INSERT INTO reindex_log (torrent_id) VALUES (8), (25);",
             )
             .unwrap();
@@ -4750,13 +4756,9 @@ mod population_tests {
     fn each_side_covers_only_the_ids_it_added() {
         let mut store = store(10);
         // A backlog longer than one step, so the spans outlive it.
-        store
-            .connection()
-            .execute(
-                "INSERT INTO reindex_log (torrent_id) SELECT id FROM torrents, (SELECT 1 UNION SELECT 2 UNION SELECT 3)",
-                [],
-            )
-            .unwrap();
+        for _ in 0..3 {
+            log_ids(&store, 1..=10);
+        }
         let head = store.reindex_head().unwrap();
         let index = SearchIndex::in_memory().unwrap();
         let mut w = index.writer(HEAP).unwrap();
@@ -4794,13 +4796,7 @@ mod population_tests {
         for i in 10..20 {
             add_one(&mut writer, i);
         }
-        writer
-            .connection()
-            .execute(
-                "INSERT INTO reindex_log (torrent_id) SELECT id FROM torrents WHERE id > 10",
-                [],
-            )
-            .unwrap();
+        log_ids(&writer, 11..=20);
         // Committed right after the step loads its first new row (id 11),
         // so that row's document is from before the write.
         let late = Store::open(&db, lodestar_store::StoreConfig::default()).unwrap();
@@ -4889,13 +4885,16 @@ mod population_tests {
             add_one(&mut store, 5 + round * 2);
             add_one(&mut store, 6 + round * 2);
             let n = store.reindex_head().unwrap();
+            let stored = store.ids_after(0, 1000).unwrap();
+            log_ids(
+                &store,
+                stored.into_iter().filter(|id| id % 3 == (round % 3) as i64),
+            );
             store
                 .connection()
                 .execute_batch(&format!(
-                    "INSERT INTO reindex_log (torrent_id) SELECT id FROM torrents WHERE id % 3 = {m};
-                     UPDATE torrents SET name = 'Round.{round}.Rename.mkv' WHERE id = {r};
+                    "UPDATE torrents SET name = 'Round.{round}.Rename.mkv' WHERE id = {r};
                      INSERT INTO reindex_log (torrent_id) VALUES ({r});",
-                    m = round % 3,
                     r = 1 + (n as usize + round) % (6 + round * 2),
                 ))
                 .unwrap();
