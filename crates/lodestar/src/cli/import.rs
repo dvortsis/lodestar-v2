@@ -383,7 +383,15 @@ fn open_exclusive(config: &Config) -> Outcome<Store> {
     lodestar_search::repair_store_behind_index(index_root, &db, &search).map_err(|e| {
         Failure::Failed(format!("checking the search index against the store: {e}"))
     })?;
-    open()
+    let mut store = open()?;
+    // Held to itself now, so no other import is running: a job still
+    // marked as reading had its process die. It's recorded as interrupted
+    // before the verb acts, so `resume` revalidates it (IMP-1's restart
+    // rule).
+    store
+        .interrupt_import_jobs(unix_now())
+        .map_err(failed("marking interrupted import jobs"))?;
+    Ok(store)
 }
 
 /// Marks the hot-column snapshot stale before the store's torrents
@@ -1324,18 +1332,26 @@ fn status(config: &Config, id: Option<i64>, json: bool) -> Outcome {
             Err(e) => return held(e, "reading the import jobs"),
         },
     };
+    let shown = as_shown(jobs);
     if json {
-        let out: Vec<_> = jobs.iter().map(job_json).collect();
+        let out: Vec<_> = shown
+            .iter()
+            .map(|(j, u)| {
+                let mut v = job_json(j);
+                v["recorded"] = json!(!u);
+                v
+            })
+            .collect();
         println!(
             "{}",
             serde_json::to_string_pretty(&out).map_err(failed("encoding"))?
         );
         return Ok(());
     }
-    if jobs.is_empty() {
+    if shown.is_empty() {
         println!("No import jobs yet. Check a source with `lodestar import inspect`.");
     }
-    for j in &jobs {
+    for (j, unrecorded) in &shown {
         let c = &j.counters;
         println!(
             "Job {} ({}): {}. {} read: {} new, {} already stored, {} waiting for details, {} \
@@ -1351,6 +1367,14 @@ fn status(config: &Config, id: Option<i64>, json: bool) -> Outcome {
             format_count(c.quarantined),
             format_count(c.invalid)
         );
+        if *unrecorded {
+            println!(
+                "  Not yet recorded: the import stopped without saving its state. Lodestar's next \
+                 start, or the next import command, records it; `lodestar import resume {}` \
+                 checks the source again and carries on.",
+                j.id
+            );
+        }
         if j.phase == Phase::Indexing && j.control == Control::Running {
             println!(
                 "  Waiting for the search index: the job completes once the running server, with \
@@ -1359,6 +1383,25 @@ fn status(config: &Config, id: Option<i64>, json: bool) -> Outcome {
         }
     }
     Ok(())
+}
+
+/// The jobs as `status` shows them, each with whether it's shown as
+/// interrupted though the store doesn't say so yet. `status` read them
+/// without contention: no import holds the store (one holds it to itself
+/// for its whole run), and the server drives none, so a job still marked
+/// as reading has no process left. It's shown as interrupted, and nothing
+/// is written: the next start or writing verb records it (IMP-03).
+fn as_shown(jobs: Vec<ImportJob>) -> Vec<(ImportJob, bool)> {
+    jobs.into_iter()
+        .map(|mut j| {
+            let dead = j.control == Control::Running && j.phase.code() <= Phase::Committing.code();
+            if dead {
+                j.control = Control::Blocked;
+                j.reason = Some(Reason::Interrupted);
+            }
+            (j, dead)
+        })
+        .collect()
 }
 
 /// A reading verb's store error: another command's lock becomes
