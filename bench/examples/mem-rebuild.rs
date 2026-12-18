@@ -40,6 +40,10 @@
 //! memory and how much of it is dirty (from smaps): clean file pages are
 //! page cache the kernel can take back.
 //!
+//! `AFTER_S=N` keeps the searches running N seconds after the swap and
+//! reports their p50 and p95 there too: the same searches with no
+//! rebuild running.
+//!
 //! `DATA_DIR` is a copy: the rebuild writes its new index there. It prints
 //! one CSV row a second: seconds, phase, done, total, replayed, the
 //! measure (`Anonymous` from smaps_rollup, or dhat's current bytes) and,
@@ -179,16 +183,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let done = Arc::new(AtomicBool::new(false));
     let searches = Arc::new(AtomicU64::new(0));
     let took = Arc::new(std::sync::Mutex::new(Vec::<u32>::new()));
+    let after = Arc::new(std::sync::Mutex::new(Vec::<u32>::new()));
     let mut load = Vec::new();
     if clients > 0 {
         let qs = Arc::new(queries(&Store::open(&db, StoreConfig::default())?)?);
         for c in 0..clients {
-            let (serving, qs, done, searches, took) = (
+            let (serving, qs, done, searches, took, after) = (
                 serving.clone(),
                 qs.clone(),
                 done.clone(),
                 searches.clone(),
                 took.clone(),
+                after.clone(),
             );
             load.push(std::thread::spawn(move || {
                 let mut i = c * 7;
@@ -204,9 +210,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .index()
                         .search_with_fallback(node, now, Sort::Relevance, 50, 0);
                     let us = u32::try_from(t.elapsed().as_micros()).unwrap_or(u32::MAX);
-                    if serving.rebuilding() {
-                        took.lock().map(|mut v| v.push(us)).ok();
-                    }
+                    let into = if serving.rebuilding() { &took } else { &after };
+                    into.lock().map(|mut v| v.push(us)).ok();
                     searches.fetch_add(1, Ordering::Relaxed);
                 }
             }));
@@ -252,6 +257,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         t0.elapsed().as_secs_f64(),
         most / 1_000_000
     );
+    let after_s: u64 = std::env::var("AFTER_S")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    if clients > 0 && after_s > 0 {
+        // Only what runs from here on counts: the swap's own moments don't.
+        after.lock().map(|mut v| v.clear()).ok();
+        std::thread::sleep(Duration::from_secs(after_s));
+    }
     done.store(true, Ordering::Relaxed);
     let idle: u64 = std::env::var("IDLE_S")
         .ok()
@@ -273,13 +287,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for t in load {
         t.join().map_err(|_| "a search thread panicked")?;
     }
-    let mut took = std::mem::take(&mut *took.lock().map_err(|_| "a search thread panicked")?);
-    if !took.is_empty() {
-        took.sort_unstable();
-        let at = |q: f64| took[((took.len() - 1) as f64 * q) as usize] as f64 / 1000.0;
+    for (what, v, secs) in [
+        ("during the rebuild", &took, None),
+        ("after the swap", &after, Some(after_s)),
+    ] {
+        let mut v = std::mem::take(&mut *v.lock().map_err(|_| "a search thread panicked")?);
+        if v.is_empty() || secs == Some(0) {
+            continue;
+        }
+        v.sort_unstable();
+        let at = |q: f64| v[((v.len() - 1) as f64 * q) as usize] as f64 / 1000.0;
         eprintln!(
-            "searches during the rebuild: {}; p50 {:.1} ms, p95 {:.1} ms",
-            took.len(),
+            "searches {what}: {}; p50 {:.1} ms, p95 {:.1} ms",
+            v.len(),
             at(0.5),
             at(0.95)
         );
