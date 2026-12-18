@@ -31,6 +31,15 @@
 //! runs: G-rebuild-10M's mix (keyword, rare, common, field and file
 //! queries from the store's own names), on whichever index serves.
 //!
+//! `REBUILD_YIELD_MS=N` sets how long each rebuild step waits for running
+//! searches (`ServingConfig::rebuild_yield`; 0 never waits). With
+//! `SEARCH`, it reports the searches' p50 and p95 at the end.
+//!
+//! `IDLE_S=N` keeps serving N seconds after the swap, with nothing else
+//! running, and prints a row every 10 s with the file-backed resident
+//! memory and how much of it is dirty (from smaps): clean file pages are
+//! page cache the kernel can take back.
+//!
 //! `DATA_DIR` is a copy: the rebuild writes its new index there. It prints
 //! one CSV row a second: seconds, phase, done, total, replayed, the
 //! measure (`Anonymous` from smaps_rollup, or dhat's current bytes) and,
@@ -62,6 +71,35 @@ fn anon() -> u64 {
                 .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())
         })
         .map_or(0, |kb| kb * 1024)
+}
+
+/// File-backed resident memory and its dirty part, in bytes, from
+/// smaps (0 off Linux).
+fn file_backed() -> (u64, u64) {
+    let Ok(smaps) = std::fs::read_to_string("/proc/self/smaps") else {
+        return (0, 0);
+    };
+    let (mut file, mut rss, mut dirty) = (false, 0u64, 0u64);
+    let kb = |l: &str| {
+        l.split_whitespace()
+            .nth(1)
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0)
+            * 1024
+    };
+    for l in smaps.lines() {
+        let mut f = l.split_whitespace();
+        let first = f.next().unwrap_or("");
+        if first.contains('-') && !first.ends_with(':') {
+            // A mapping's header: the path, if any, is its sixth field.
+            file = f.nth(4).is_some_and(|p| p.starts_with('/'));
+        } else if file && first == "Rss:" {
+            rss += kb(l);
+        } else if file && (first == "Private_Dirty:" || first == "Shared_Dirty:") {
+            dirty += kb(l);
+        }
+    }
+    (rss, dirty)
 }
 
 #[cfg(feature = "dhat-heap")]
@@ -124,6 +162,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 heap_bytes: heap_mib << 20,
                 ..LiveConfig::default()
             },
+            rebuild_yield: std::env::var("REBUILD_YIELD_MS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .map_or(
+                    lodestar_search::searching::YIELD_AT_MOST,
+                    Duration::from_millis,
+                ),
             ..ServingConfig::default()
         },
     )?);
@@ -133,12 +178,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or(0);
     let done = Arc::new(AtomicBool::new(false));
     let searches = Arc::new(AtomicU64::new(0));
+    let took = Arc::new(std::sync::Mutex::new(Vec::<u32>::new()));
     let mut load = Vec::new();
     if clients > 0 {
         let qs = Arc::new(queries(&Store::open(&db, StoreConfig::default())?)?);
         for c in 0..clients {
-            let (serving, qs, done, searches) =
-                (serving.clone(), qs.clone(), done.clone(), searches.clone());
+            let (serving, qs, done, searches, took) = (
+                serving.clone(),
+                qs.clone(),
+                done.clone(),
+                searches.clone(),
+                took.clone(),
+            );
             load.push(std::thread::spawn(move || {
                 let mut i = c * 7;
                 while !done.load(Ordering::Relaxed) {
@@ -147,10 +198,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0, |d| d.as_secs() as i64);
+                    let t = Instant::now();
                     // A query the rebuilding index can't answer yet errs; that's fine.
                     let _ = serving
                         .index()
                         .search_with_fallback(node, now, Sort::Relevance, 50, 0);
+                    let us = u32::try_from(t.elapsed().as_micros()).unwrap_or(u32::MAX);
+                    if serving.rebuilding() {
+                        took.lock().map(|mut v| v.push(us)).ok();
+                    }
                     searches.fetch_add(1, Ordering::Relaxed);
                 }
             }));
@@ -197,8 +253,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         most / 1_000_000
     );
     done.store(true, Ordering::Relaxed);
+    let idle: u64 = std::env::var("IDLE_S")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    if idle > 0 {
+        println!("t_s,phase,anon,file_rss,file_dirty");
+        let from = Instant::now();
+        while from.elapsed() < Duration::from_secs(idle) {
+            std::thread::sleep(Duration::from_secs(10));
+            let (rss, dirty) = file_backed();
+            println!(
+                "{:.0},idle,{},{rss},{dirty}",
+                t0.elapsed().as_secs_f64(),
+                anon()
+            );
+        }
+    }
     for t in load {
         t.join().map_err(|_| "a search thread panicked")?;
+    }
+    let mut took = std::mem::take(&mut *took.lock().map_err(|_| "a search thread panicked")?);
+    if !took.is_empty() {
+        took.sort_unstable();
+        let at = |q: f64| took[((took.len() - 1) as f64 * q) as usize] as f64 / 1000.0;
+        eprintln!(
+            "searches during the rebuild: {}; p50 {:.1} ms, p95 {:.1} ms",
+            took.len(),
+            at(0.5),
+            at(0.95)
+        );
     }
     Arc::into_inner(serving)
         .ok_or("the search threads still hold the server")?
