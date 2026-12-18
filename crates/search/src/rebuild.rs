@@ -296,7 +296,7 @@ impl Rebuild {
     ) -> Result<Rebuild> {
         let dir = root.join(format!("{}{BUILDING}", version.dir_name()));
         let index = open(&dir)?;
-        let indexer = index.writer(heap_bytes)?;
+        let indexer = index.writer_merging(heap_bytes, crate::index::BUILD_MERGE_THREADS)?;
         Ok(Rebuild {
             index,
             indexer,
@@ -495,6 +495,13 @@ pub struct ServingConfig {
     /// A rebuild commits every this many torrents: fewer, larger commits
     /// than live indexing, since nobody waits to search them.
     pub rebuild_commit_docs: usize,
+    /// The longest each rebuild step waits for searches to finish, so the
+    /// rebuild leaves the cores to them (X-rebuild-scale-cpu):
+    /// [`crate::searching::YIELD_AT_MOST`]. Zero never waits.
+    pub rebuild_yield: Duration,
+    /// The searches it yields to: [`crate::searching::SEARCHES`], the
+    /// process's. Tests give their own.
+    pub searches: &'static crate::searching::Gauge,
     /// The version to serve: [`IndexVersion::CURRENT`]. Only tests set
     /// another, to rebuild without bumping the real constants.
     pub version: IndexVersion,
@@ -590,6 +597,8 @@ impl Default for ServingConfig {
             live: LiveConfig::default(),
             store: StoreConfig::default(),
             rebuild_commit_docs: 50_000,
+            rebuild_yield: crate::searching::YIELD_AT_MOST,
+            searches: &crate::searching::SEARCHES,
             version: IndexVersion::CURRENT,
             leases: LeaseConfig::default(),
             ranking: Ranking::default(),
@@ -1304,6 +1313,11 @@ fn rebuild_and_swap(
                 builder.commit()?;
                 return Ok(None);
             }
+            // Searches first: each step waits, up to `rebuild_yield`, while
+            // one runs (X-rebuild-scale-cpu).
+            if !config.rebuild_yield.is_zero() {
+                config.searches.yield_to_searches(config.rebuild_yield);
+            }
             let stepped = builder
                 .step(&mut store, config.live.batch)
                 .and_then(|step| {
@@ -1510,7 +1524,8 @@ fn rebuild_and_swap(
     // has committed (X-reindex-log-prune).
     let mut handed = None;
     let started = (|| {
-        let mut w = new.writer(config.live.heap_bytes)?;
+        let mut w =
+            new.writer_merging(config.live.heap_bytes, crate::index::BUILD_MERGE_THREADS)?;
         // The head now, with the old live indexer stopped: everything
         // readers could find in the old index is at or below it.
         let upto = (max_id(&store)?, store.reindex_head()?);
@@ -3608,5 +3623,116 @@ mod tests {
             2 + FOLLOW_PATIENCE as usize,
             "followed for too long, or not at all"
         );
+    }
+
+    /// X-rebuild-scale-cpu: the rebuild's writers, its own and the swap's
+    /// catch-up, merge one segment set at a time each; a live writer keeps
+    /// tantivy's four.
+    #[test]
+    fn the_rebuilds_writers_merge_one_at_a_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let live = SearchIndex::open(&tmp.path().join("live")).unwrap();
+        let w = live.writer(HEAP).unwrap();
+        assert_eq!(
+            w.merge_threads(),
+            (crate::MERGE_THREADS, crate::MERGE_THREADS)
+        );
+        drop(w);
+        // At least one, whatever it's asked for.
+        let w = live.writer_merging(HEAP, 0).unwrap();
+        assert_eq!(w.merge_threads(), (1, 1));
+        drop(w);
+        let build = Rebuild::open(&tmp.path().join("root"), IndexVersion::CURRENT, HEAP).unwrap();
+        assert_eq!(
+            build.indexer.merge_threads(),
+            (crate::BUILD_MERGE_THREADS, crate::BUILD_MERGE_THREADS)
+        );
+        assert_eq!(crate::BUILD_MERGE_THREADS, 1);
+    }
+
+    /// A test's own searches, apart from the process's (other tests search
+    /// in parallel).
+    fn own_searches() -> &'static crate::searching::Gauge {
+        Box::leak(Box::new(crate::searching::Gauge::new()))
+    }
+
+    /// X-rebuild-scale-cpu: while a search runs, each rebuild step first
+    /// waits `rebuild_yield` for it.
+    #[test]
+    fn the_rebuild_waits_for_a_running_search() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("index");
+        let db = tmp.path().join("s.db");
+        let mut writer = Store::open(&db, StoreConfig::default()).unwrap();
+        for i in 0..100 {
+            add(&mut writer, &format!("Show.{i}.1080p.mkv"));
+        }
+        let (_, new) = exact_old(&root, &mut writer);
+        let searches = own_searches();
+        let running = searches.start();
+        let yield_for = Duration::from_millis(40);
+        let mut config = quick(new);
+        // Ten steps of ten torrents.
+        config.live.batch = 10;
+        config.rebuild_yield = yield_for;
+        config.searches = searches;
+        let start = Instant::now();
+        let serving = Serving::open_or_rebuild(&root, &db, config).unwrap();
+        wait_for("the swap", || !serving.rebuilding());
+        let took = start.elapsed();
+        assert!(took >= yield_for * 10, "it didn't wait: {took:?}");
+        assert_eq!(found(&serving.index(), "show"), 100);
+        drop(running);
+        serving.shutdown().unwrap();
+    }
+
+    /// X-rebuild-scale-cpu: with no search running, no step waits, however
+    /// long `rebuild_yield` is.
+    #[test]
+    fn the_rebuild_never_waits_with_no_search_running() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("index");
+        let db = tmp.path().join("s.db");
+        let mut writer = Store::open(&db, StoreConfig::default()).unwrap();
+        for i in 0..100 {
+            add(&mut writer, &format!("Show.{i}.1080p.mkv"));
+        }
+        let (_, new) = exact_old(&root, &mut writer);
+        let mut config = quick(new);
+        config.live.batch = 10;
+        // Ten steps that each waited this long would take 100 minutes,
+        // past `wait_for`'s deadline.
+        config.rebuild_yield = Duration::from_secs(600);
+        config.searches = own_searches();
+        let serving = Serving::open_or_rebuild(&root, &db, config).unwrap();
+        wait_for("the swap", || !serving.rebuilding());
+        assert_eq!(found(&serving.index(), "show"), 100);
+        serving.shutdown().unwrap();
+    }
+
+    /// X-rebuild-scale-cpu (goal 3): with no lease and no query holding
+    /// it, the old index is deleted soon after the swap, not at the lease
+    /// limit (an hour) plus its slack.
+    #[test]
+    fn with_nothing_holding_it_the_old_index_goes_right_after_the_swap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("index");
+        let db = tmp.path().join("s.db");
+        let mut writer = Store::open(&db, StoreConfig::default()).unwrap();
+        for i in 0..50 {
+            add(&mut writer, &format!("Show.{i}.1080p.mkv"));
+        }
+        let (old, new) = exact_old(&root, &mut writer);
+        let config = quick(new);
+        assert!(config.leases.max_age >= Duration::from_secs(3600));
+        let serving = Serving::open_or_rebuild(&root, &db, config).unwrap();
+        let old_dir = root.join(old.dir_name());
+        assert!(old_dir.exists());
+        wait_for("the swap", || !serving.rebuilding());
+        // `wait_for`'s deadline (60 s) is far inside the lease limit.
+        wait_for("the old index to be deleted", || !old_dir.exists());
+        assert!(root.join(new.dir_name()).exists());
+        assert_eq!(found(&serving.index(), "show"), 50);
+        serving.shutdown().unwrap();
     }
 }
