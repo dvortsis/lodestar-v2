@@ -1,4 +1,4 @@
-# X-rebuild-scale decisions (the swap's catch-up)
+# X-rebuild-scale decisions (the swap's catch-up, #1544)
 
 The first PR of X-rebuild-scale, landed alone on the runner's call (2026-12-18). It amends `2026-12-17-X-rebuild-swap-mem.md`.
 
