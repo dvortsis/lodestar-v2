@@ -61,17 +61,21 @@ const MAX_WINDOW_LOG: u32 = usize::BITS - (MAX_DECOMPRESSED - 1).leading_zeros()
 const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 
 /// Whether `data` is exactly one zstd frame, as this crate's encoders write
-/// it. Reads the frame and block headers only, so it allocates nothing.
-/// Every zstd read in the store checks this before it builds a decoder.
+/// it. Reads the frame and block headers only. Every zstd read in the store
+/// checks this before it builds a decoder.
 pub(crate) fn is_single_zstd_frame(data: &[u8]) -> bool {
     data.starts_with(&ZSTD_MAGIC)
         && zstd::zstd_safe::find_frame_compressed_size(data) == Ok(data.len())
 }
 
+/// The text of the error for a zstd blob that [`is_single_zstd_frame`]
+/// refuses.
+pub(crate) const NOT_ONE_FRAME: &str = "blob isn't a single zstd frame";
+
 /// The error for a zstd blob that [`is_single_zstd_frame`] refuses: the
-/// one a corrupt blob gets.
+/// kind zstd's own error for a corrupt blob has.
 fn not_one_frame() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "blob isn't a single zstd frame")
+    io::Error::other(NOT_ONE_FRAME)
 }
 
 /// Compression contexts plus every known dictionary. One per connection;
@@ -285,6 +289,10 @@ pub(crate) mod foreign_blobs {
             ("changed magic after a frame", [frame, &changed].concat()),
             ("skippable frame first", skippable(frame)),
             ("skippable frame alone", skippable(&[])),
+            (
+                "skippable frame after a frame",
+                [frame, &skippable(&[])].concat(),
+            ),
             ("two frames", [frame, frame].concat()),
             ("trailing bytes", [frame, &[0][..]].concat()),
             ("cut short", frame[..frame.len() - 1].to_vec()),
@@ -491,11 +499,13 @@ mod tests {
         for (what, data) in foreign_blobs::refused(&z.data) {
             assert!(!is_single_zstd_frame(&data), "{what}");
             let err = c.decompress(Codec::Zstd, None, &data).unwrap_err();
-            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{what}");
+            assert_eq!(err.kind(), io::ErrorKind::Other, "{what}");
+            assert_eq!(err.to_string(), NOT_ONE_FRAME, "{what}");
             let err = c
                 .decompress_capped(Codec::Zstd, None, &data, MAX_DECOMPRESSED)
                 .unwrap_err();
-            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{what}");
+            assert_eq!(err.kind(), io::ErrorKind::Other, "{what}");
+            assert_eq!(err.to_string(), NOT_ONE_FRAME, "{what}");
         }
         // The frame itself still reads, at both sites.
         assert_eq!(c.decompress(Codec::Zstd, None, &z.data).unwrap(), raw);
