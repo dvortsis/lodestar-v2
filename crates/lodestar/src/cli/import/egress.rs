@@ -78,6 +78,19 @@ pub(super) const LOGIN_FILE_OPEN: &str = "the login file can be read by other us
      computer, so it wasn't used. Make it readable only by you (chmod 600 FILE), or pipe the \
      login in with --login-file -";
 
+/// What a login file that can't be opened says. It never names the
+/// file: the path may be a password typed in the wrong place.
+pub(super) const LOGIN_FILE_UNREADABLE: &str = "the login file can't be read";
+
+/// What a login file that isn't a file or a pipe says.
+pub(super) const LOGIN_FILE_KIND: &str =
+    "the login file must be a regular file or a pipe, readable only by you";
+
+/// What standard input that's a terminal says (Unix).
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(super) const LOGIN_STDIN_TERMINAL: &str = "standard input is a terminal, where the \
+     password would show as you type it: pipe the login in, or give a file readable only by you";
+
 /// What a login with a direct route says.
 const LOGIN_NEEDS_SOCKS: &str =
     "a proxy login goes with a SOCKS5 route: `set socks5 HOST PORT DNS --login-file …`";
@@ -101,9 +114,7 @@ pub fn run(config: &Config, action: EgressAction) -> Outcome {
         EgressAction::Show { json } => show(config, json),
         EgressAction::Set { route, login } => {
             let login = match &login.login_file {
-                Some(path) if path.as_os_str() == "-" => {
-                    Change::Save(read_login(std::io::stdin().lock())?)
-                }
+                Some(path) if path.as_os_str() == "-" => Change::Save(login_from_stdin()?),
                 Some(path) => Change::Save(login_from_file(path)?),
                 None if login.no_login => Change::Remove,
                 None => Change::Keep,
@@ -245,22 +256,61 @@ fn seal(store: Store, config: &Config, login: &Login) -> Outcome<(Store, [Vec<u8
 
 /// Reads a login file, refusing one that others can read.
 pub(super) fn login_from_file(path: &Path) -> Outcome<Login> {
-    open_to_others(path)?;
-    let file = std::fs::File::open(path).map_err(|_| {
-        Failure::Refused(format!("the login file {} can't be read", path.display()))
-    })?;
+    // Never the path in an error: it may be a password typed in the wrong
+    // place.
+    let file =
+        std::fs::File::open(path).map_err(|_| Failure::Refused(LOGIN_FILE_UNREADABLE.into()))?;
+    // Checked on the file opened, so the file read is the file checked.
+    let meta = file
+        .metadata()
+        .map_err(|_| Failure::Refused(LOGIN_FILE_UNREADABLE.into()))?;
+    if !(meta.is_file() || is_pipe(&meta)) {
+        return Err(Failure::Refused(LOGIN_FILE_KIND.into()));
+    }
+    open_to_others(&meta)?;
     read_login(file)
+}
+
+/// The login from standard input. On Unix it's read through
+/// `/dev/stdin`, a file of its own, so no buffer it passes through goes
+/// unzeroed; a terminal is refused, so nothing typed is echoed. Elsewhere
+/// it's read through `std::io::stdin`.
+fn login_from_stdin() -> Outcome<Login> {
+    #[cfg(unix)]
+    {
+        let file = std::fs::File::open("/dev/stdin")
+            .map_err(|_| Failure::Refused("the login can't be read from standard input".into()))?;
+        let meta = file
+            .metadata()
+            .map_err(|_| Failure::Refused("the login can't be read from standard input".into()))?;
+        if !(meta.is_file() || is_pipe(&meta)) {
+            return Err(Failure::Refused(LOGIN_STDIN_TERMINAL.into()));
+        }
+        read_login(file)
+    }
+    #[cfg(not(unix))]
+    {
+        read_login(std::io::stdin().lock())
+    }
+}
+
+#[cfg(unix)]
+fn is_pipe(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    meta.file_type().is_fifo()
+}
+
+#[cfg(not(unix))]
+fn is_pipe(_: &std::fs::Metadata) -> bool {
+    false
 }
 
 /// Refuses a login file that other users can read (Unix: any group or
 /// other permission bit). On Windows the file's permissions aren't
 /// checked; piping the login in (`--login-file -`) keeps it out of files.
 #[cfg(unix)]
-fn open_to_others(path: &Path) -> Outcome {
+fn open_to_others(meta: &std::fs::Metadata) -> Outcome {
     use std::os::unix::fs::PermissionsExt;
-    let meta = std::fs::metadata(path).map_err(|_| {
-        Failure::Refused(format!("the login file {} can't be read", path.display()))
-    })?;
     if meta.permissions().mode() & 0o077 != 0 {
         return Err(Failure::Refused(LOGIN_FILE_OPEN.into()));
     }
@@ -268,7 +318,7 @@ fn open_to_others(path: &Path) -> Outcome {
 }
 
 #[cfg(not(unix))]
-fn open_to_others(_: &Path) -> Outcome {
+fn open_to_others(_: &std::fs::Metadata) -> Outcome {
     Ok(())
 }
 
@@ -277,7 +327,9 @@ fn open_to_others(_: &Path) -> Outcome {
 /// nothing after the password but one line ending. The bytes read are
 /// zeroed when done, and no error quotes them.
 pub(super) fn read_login(source: impl Read) -> Outcome<Login> {
-    let mut bytes = Zeroizing::new(Vec::new());
+    // Room for the most read, so the buffer never moves and leaves an
+    // unzeroed copy behind.
+    let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_LOGIN_FILE as usize + 1));
     source
         .take(MAX_LOGIN_FILE + 1)
         .read_to_end(&mut bytes)

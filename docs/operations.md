@@ -446,7 +446,7 @@ lodestar import resume 1 --source magnetico --path /import/database.sqlite3
      ```bash
      lodestar import egress set socks5 10.8.0.1 1080 proxy --login-file proxy-login
      ```
-     Change `10.8.0.1 1080` to your proxy's address and port. `proxy` looks names up on the proxy, so the lookup stays inside it; `local` looks them up on this machine. To pipe the login from a password manager instead of a file, use `--login-file -`; in a one-off container, add `-i` to `docker run` so the pipe reaches it.
+     Change `10.8.0.1 1080` to your proxy's address and port. `proxy` looks names up on the proxy, so the lookup stays inside it; `local` looks them up on this machine. To pipe the login from a password manager instead of a file, use `--login-file -`; in a one-off container, add `-i` to `docker run` so the pipe reaches it. Typing it at the prompt isn't accepted, because the password would show as you type.
      **Result:** It says it saved the route and its proxy login. The login is stored sealed with your install's key file (`secrets.key`, in the data folder), like the logins you save for sources in the app. It never goes on the command line, so other users can't see it there. Delete the file now: Lodestar doesn't need it again.
   3. Check it: `lodestar import egress show`.
      **Result:** It prints the route and `Proxy login saved: yes`, never the login itself.

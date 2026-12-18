@@ -1588,18 +1588,22 @@ mod proxy_login {
             import_dial(&config).await,
             Err(Failure::Refused(route::LOGIN_UNUSABLE.into()))
         );
-        // A pair this install's key file can't open: the key file replaced.
+        // A pair whose key file is gone: refused, and no key file is
+        // written in its place (an import may run beside the server, as
+        // another user).
         egress::set(&config, &route, login(USER, PASS)).unwrap();
-        std::fs::remove_file(
-            config
-                .data_dir
-                .join(lodestar_integrations::secret::SecretStore::KEY_FILE),
-        )
-        .unwrap();
+        let key = config
+            .data_dir
+            .join(lodestar_integrations::secret::SecretStore::KEY_FILE);
+        std::fs::remove_file(&key).unwrap();
         assert_eq!(
             import_dial(&config).await,
             Err(Failure::Refused(route::LOGIN_UNUSABLE.into()))
         );
+        assert!(!key.exists(), "an import created the key file");
+        // One another key file can't open: refused too.
+        std::fs::write(&key, b"not this install's key").unwrap();
+        assert!(import_dial(&config).await.is_err());
         let seen = seen.lock().unwrap();
         assert!(seen.offered.is_empty() && seen.connected.is_empty());
     }
@@ -1649,6 +1653,23 @@ mod proxy_login {
         }
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
         egress::login_from_file(&file).unwrap();
+        // Not a file or a pipe (a folder, a device such as a terminal):
+        // refused as such. One that can't be opened isn't named: its path
+        // could be a password typed in the wrong place.
+        for odd in [dir.path(), Path::new("/dev/null")] {
+            assert_eq!(
+                egress::login_from_file(odd).err(),
+                Some(Failure::Refused(egress::LOGIN_FILE_KIND.into())),
+                "{}",
+                odd.display()
+            );
+        }
+        let typed = dir.path().join("qz-typed-password");
+        assert_eq!(
+            egress::login_from_file(&typed).err(),
+            Some(Failure::Refused(egress::LOGIN_FILE_UNREADABLE.into()))
+        );
+        assert!(!egress::LOGIN_FILE_UNREADABLE.contains("qz"));
     }
 
     #[test]

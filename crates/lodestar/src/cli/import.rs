@@ -418,9 +418,10 @@ struct Opened {
 }
 
 /// The login saved for the Bitmagnet importer's proxy, read through the
-/// sources' sealed-credential path ([`SourceCredentials::socks5_now`]):
+/// sources' sealed-credential path ([`SourceCredentials::socks5_existing`]):
 /// the store's sealed rows, opened with the key file in the data folder,
-/// as the server opens every source's. The verbs hold the store
+/// as the server opens every source's, but never creating that file: an
+/// import may run beside the server, as another user. The verbs hold the store
 /// exclusively, so no second connection can open beside it: it's lent to
 /// the credentials for the read and handed back. Only a Bitmagnet source
 /// reads one.
@@ -432,7 +433,7 @@ fn saved_login(store: Store, config: &Config, args: &SourceArgs) -> Outcome<(Sto
     // The credentials, and their share of the store, go at the end of the
     // statement.
     let login = SourceCredentials::new(shared.clone(), config.data_dir.clone())
-        .socks5_now(bitmagnet::ADAPTER);
+        .socks5_existing(bitmagnet::ADAPTER);
     let store = Arc::try_unwrap(shared)
         .map_err(|_| Failure::Failed("reading the importer's proxy login".into()))?
         .into_inner()

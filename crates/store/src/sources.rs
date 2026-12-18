@@ -526,6 +526,12 @@ impl Store {
         if plugin.is_empty() || plugin.contains('/') {
             return Err(Error::Invalid("source plugin id"));
         }
+        // A cheap shape check; the caller's decoder is the real one.
+        if egress.is_some_and(|e| e != "direct" && !e.starts_with("socks5 ")) {
+            return Err(Error::Invalid(
+                "an egress setting is `direct` or `socks5 …`",
+            ));
+        }
         let tx = crate::begin_write(&mut self.conn)?;
         let registered: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM sources WHERE plugin = ?1)",
@@ -848,6 +854,14 @@ mod tests {
             None
         );
         assert!(s.source_secret_names("feed").unwrap().is_empty());
+        assert!(matches!(
+            s.set_plugin_egress("imp", Some("anything"), &[], &[]),
+            Err(Error::Invalid(_))
+        ));
+        assert_eq!(
+            s.source_setting("imp", SourceSetting::Egress).unwrap(),
+            None
+        );
         for bad in ["", "feed/x"] {
             assert!(matches!(
                 s.set_plugin_egress(bad, Some("direct"), &[("u", b"x")], &[]),

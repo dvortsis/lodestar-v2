@@ -604,6 +604,34 @@ impl SourceCredentials {
     }
 }
 
+impl SourceCredentials {
+    /// [`SourceCredentials::socks5_now`] for a reader that must never
+    /// write: with no key file it creates none (`socks5_now` would, to
+    /// seal with later). No login saved is `Ok(None)`; a login saved but
+    /// no key file to open it is an error, as a key file that can't open
+    /// it is. For the Bitmagnet importer's reads, which may run beside the
+    /// server (X-importer-proxy-login). The server keeps `socks5_now`.
+    pub fn socks5_existing(&self, plugin: &str) -> Result<Option<SocksAuth>, CredentialError> {
+        if let Keys::Dir(dir, slot) = &self.inner.keys {
+            let opened = slot.lock().map_err(|_| CredentialError)?.is_some();
+            if !opened && !dir.join(SecretStore::KEY_FILE).is_file() {
+                let store = self.inner.store.lock().map_err(|_| CredentialError)?;
+                let saved = |name| {
+                    store
+                        .source_secret(plugin, name)
+                        .map(|v| v.is_some())
+                        .map_err(|_| CredentialError)
+                };
+                return match (saved(SOCKS5_USERNAME)?, saved(SOCKS5_PASSWORD)?) {
+                    (false, false) => Ok(None),
+                    _ => Err(CredentialError),
+                };
+            }
+        }
+        self.socks5_now(plugin)
+    }
+}
+
 impl EgressCredentials for SourceCredentials {
     fn socks5<'a>(
         &'a self,
@@ -1202,6 +1230,58 @@ mod tests {
         assert!(c.get("probe", "api_key").is_err());
         // Nothing prints it.
         assert!(!format!("{c:?} {auth:?}").contains("p@ss"));
+    }
+
+    /// The open-only read never writes a key file: with none, no login
+    /// is `Ok(None)` and a saved one is an error; with one, it reads as
+    /// `socks5_now` does.
+    #[test]
+    fn the_open_only_read_never_creates_a_key_file() {
+        // A folder of its own (this crate has no tempfile), removed at the
+        // end.
+        struct Dir(PathBuf);
+        impl Dir {
+            fn path(&self) -> &std::path::Path {
+                &self.0
+            }
+        }
+        impl Drop for Dir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Dir(std::env::temp_dir().join(format!(
+            "lodestar-consent-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        )));
+        std::fs::create_dir_all(dir.path()).unwrap();
+        let mut s = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let id = s
+            .register_source_as("probe", "1", SourceState::Disabled, 0)
+            .unwrap();
+        let store = Arc::new(Mutex::new(s));
+        let key = dir.path().join(SecretStore::KEY_FILE);
+        let c = SourceCredentials::new(store.clone(), dir.path().to_path_buf());
+        assert_eq!(c.socks5_existing("probe"), Ok(None));
+        assert!(!key.exists());
+        // A sealed pair, its key file then lost.
+        put(&c, &store, id, "probe", SOCKS5_USERNAME, "u");
+        put(&c, &store, id, "probe", SOCKS5_PASSWORD, "p");
+        std::fs::remove_file(&key).unwrap();
+        let fresh = SourceCredentials::new(store.clone(), dir.path().to_path_buf());
+        assert_eq!(fresh.socks5_existing("probe"), Err(CredentialError));
+        assert!(!key.exists(), "a read created the key file");
+        // With the key file in place, it opens.
+        let c = SourceCredentials::new(store.clone(), dir.path().to_path_buf());
+        put(&c, &store, id, "probe", SOCKS5_USERNAME, "u");
+        put(&c, &store, id, "probe", SOCKS5_PASSWORD, "p");
+        let fresh = SourceCredentials::new(store, dir.path().to_path_buf());
+        let auth = fresh.socks5_existing("probe").unwrap().unwrap();
+        assert_eq!(auth.username.expose(), "u");
     }
 
     #[test]
