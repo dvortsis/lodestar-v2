@@ -1370,8 +1370,9 @@ fn status(config: &Config, id: Option<i64>, json: bool) -> Outcome {
         if *unrecorded {
             println!(
                 "  Not yet recorded: the import stopped without saving its state. Lodestar's next \
-                 start, or the next import command, records it; `lodestar import resume {}` \
-                 checks the source again and carries on.",
+                 start, or the next `lodestar import start`, `resume`, `pause`, `cancel` or \
+                 `remove`, records it; `lodestar import resume {}` checks the source again and \
+                 carries on.",
                 j.id
             );
         }

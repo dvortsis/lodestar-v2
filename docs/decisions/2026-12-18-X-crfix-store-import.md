@@ -4,7 +4,7 @@ Fixes two code-review findings on imports, IMP-01 and IMP-03 (`docs/security/v1/
 
 ## IMP-01: verified metadata upgrades every unverified import
 - **The rule:**
-  - A verified info dict committed over a stored import now replaces the import's name, files, piece data, v2 hash and quality when the stored row is `FILES_PARTIAL`, as before, or when it's `IMPORTED` and its quality (`import::quality`) isn't `verified`: unknown, unverified or conflicting.
+  - A verified info dict committed over a stored import now replaces the import's name, files, piece data and quality, and fills a missing v2 hash (a stored one is kept), when the stored row is `FILES_PARTIAL`, as before, or when it's `IMPORTED` and its quality (`import::quality`) isn't `verified`: unknown, unverified or conflicting.
   - Before, `upgrade_partial` returned at once for any row without `FILES_PARTIAL`. So an import whose files add up to its size kept `unverified` for good, whatever verified dict arrived later.
   - The function is now `upgrade_unverified` (`crates/store/src/lib.rs`).
 - **Nothing else about the upgrade changes.** Both kinds of row go through the same code after the check:
