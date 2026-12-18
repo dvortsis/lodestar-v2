@@ -3,7 +3,7 @@
 This is the run sheet for the second part of build-plan §0.6's 10M stage (I4b, "The 10M stage has two parts"): **a real blue/green rebuild of a released-format index at 10M**, on the owner's own data.
 - Another session runs it at testerbox's console, step by step.
 - It reports back through the runner.
-- The results go into this README in a second PR.
+- The results go into this README in a second PR: r4's are under "Results (r4, 2026-12-17)".
 
 **What it measures is a v0.5.1 user's upgrade** (runner, step 0):
 - **The old binary is v0.5.1** (tag `v0.5.1`, `12cd25ca`), the last release before SB-6. It writes search index **v5-t1** and store migration **12**.
@@ -377,7 +377,7 @@ The defaults are `--limit 10000000`, `--catchup 100000`, `--rule-at 0.10`, `--si
   - `replayed` counts are reported, not checked. `replayed` restarts at 0 with each start, so `rule.replayed_rule_to_sigint` is the first session's count from the rule to the SIGINT, and `rule.replayed_at_swap_since_last_start` the last session's. Both include every entry replayed then, the catch-up's and the store's own among them;
   - `catchup.counters` showing 100,000 new; `catchup.sample_found_by_search` 50 of 50; `new_unindexed.reconciled` true (false is a finding to report, not a stop);
   - `rebuild.failed_polls` 0;
-  - `compare.same_total` equal to `compare.queries` (`same_first_page` and `same_first_page_set` are reported, not checked; a query either index stopped early is left out and counted in `stopped_either`);
+  - `compare.same_total_exact_both` equal to `compare.exact_both`: the queries whose totals are exact on both indexes (runner, after r4). A query with an approximate total on either side is counted in `approx_either` and can't be compared exactly; `same_total` counts all queries and is reported. `same_first_page` and `same_first_page_set` are reported, not checked; a query either index stopped early is left out and counted in `stopped_either`;
   - `index_other` 0 in every `parts` (a folder in `index/` that isn't a version is counted, never named);
   - `rss_idle.at_s` of at least 600.
 
@@ -538,6 +538,99 @@ The second PR adds `results/*.json` and a results section here, against build-pl
 
 **The pass or fail call is the runner's,** and any miss goes to the owner.
 
+## Results (r4, 2026-12-17)
+
+**Where:** testerbox, `RUN=r4`, as the sheet at main `be13fe8f` ran it (X-rebuild-swap-mem and sheet r4 in), with v0.5.1 built uncached from its tag (`12cd25ca`). Both builds took 1,018 s, and step 3 printed `swap fix: in`. Old: `lodestar 0.5.1`, index v5-t1, store 12. New: `lodestar 0.5.0`, index v8-t2, store 21.
+
+**How the run went:**
+- **It completed.** The driver ran from 18:57:49Z to 21:34:53Z (9,423.8 s) and exited 0, with no stop, `withheld` 0 and an empty `run.err`.
+- **Step 4 ran as the unit step 4 gives** (`rb10m-driver`, `OOMPolicy=continue`, `TimeoutStopUSec=10min`). systemd-oomd was inactive.
+- **The checker passed before and after,** with the same samples. The reader's password was rotated and restored; after step 6 the standing password logged in and the other was refused.
+- **Clean-up:** the bench loop was back at 21:45:56Z, the work folder (with its logs) and both worktrees removed. Free space went from 730 to 689 GiB during the run.
+
+**Files:**
+- `results/r4-rebuild10m.json`: the driver's `run.json`, verbatim in content as relayed. Two parts weren't relayed: `serving.cpu` (per-window detail, kept on testerbox and summarised below) and `rss_rebuild.sessions` (its three peaks are `legs[0].rss`, `legs[1].rss` and `rss_rebuild.peak`). The two free-space byte counts are in GiB (`free_at_start_gib`, `min_free_gib`), because the repository's records carry no 12-digit numbers.
+- `results/r4-run.json`: the identity, the step times, the checker, the server's memory from `/proc` and the operator's notes.
+
+### Against the lines
+
+| Measure | Line | r4 | Call |
+|---|---|---|---|
+| Rebuild, end to end | reported | 4,458.4 s wall (74 min), 4,387.9 s active, 42.6 s stopped; 2,277.8 torrents/s active | reported |
+| Hours at 50M (risk, not a line) | reported | about 6.1 h at the active rate | reported |
+| v0.5.1's drain to v5 | reported | 1,793.6 s; 5,588.5/s after start, 4,196.8/s end to end | reported |
+| Store migration on first start | reported | 27.9 s, launch to `/healthz` | reported |
+| Serving p95 during the rebuild, keyword | < 30 ms | 21.4 ms at 1 client; **181.6 ms at 4** | miss at 4 clients (runner) |
+| Serving p95 during the rebuild, field (browse) | < 50 ms | 10.9 / 35.3 ms | within |
+| Serving p95 during the rebuild, file | < 150 ms | **356.1 / 566.8 ms** | miss (runner) |
+| Errors, banner, `failed` | none; a banner throughout | 0 errors, 0 failed polls; the banner in 17,268 of 17,291 polls (the other 23 had no rebuild object, such as those after the swap; `rebuild10m.py`) | pass |
+| The swap | reported; no failures | 50.2 s from finishing to gone; the probe's longest gap 0.339 s, 0 failures | pass |
+| Catch-up (100,000 records written while the rebuild was stopped) | all of them | 100,000 new; searchable 3.9 s after the swap; 50 of 50 found | pass |
+| A filter change during the rebuild | the same flagged totals as a fresh index | 117,715 flagged, swapped and fresh, with and without the word; reverted | pass |
+| Disk high-water | about 2× index disk | 13.35 GB growth (old 3.98 GB + building 9.34 GB at its peak): 1.44× both finished indexes together, 2.5× the new one alone; the copy's folder 20.65 GB at its peak | reported |
+| RSS during the rebuild | reported | peak 7,762 MB total: 2,938 MB anon, 5,613 MB file-backed (driver); 7,248 MiB from `/proc` | no OOM (run 3: 14,412 MiB) |
+| RSS 10 min after the swap | < 1 GB steady state | 243 MB anon (+0 shmem); 3,027 MB file-backed beside it | pass on anon (runner) |
+| Interrupted resume | resumes, not restarts | SIGINT: 0 s lost (3,499,000 → 3,501,460); SIGKILL: 8.5 s lost (6,996,460 → 6,958,825) | pass |
+| The new index answers as a fresh one | the same totals | 242 of 242 queries exact on both sides; 58 approximate on one side | pass (runner) |
+| Relevance | regression only, NDCG@10 ≥ 0.9176 | not re-run: CI's required relevance check at the sheet's commit | not re-run |
+| Both unindexed blocks | reconciled | old 2,880, new 1,273, each all quarantined since the start | pass |
+
+**MB is 10⁶ bytes; MiB is 2²⁰.**
+
+### Serving during the rebuild
+
+| p95 (ms) | keyword | field | file | common | rare | all |
+|---|---|---|---|---|---|---|
+| 1 client | 21.4 | 10.9 | 356.1 | 21.0 | 18.1 | 173.5 |
+| 4 clients | 181.6 | 35.3 | 566.8 | 45.7 | 173.3 | 357.2 |
+
+- **It's CPU-bound, not disk-bound.** The 45 one-client windows average 93 % of the machine busy, iowait 0.7 %, with the server using 3.63 cores. The 44 four-client windows: 98 %, 0.1 % and 3.84 cores. The rebuild built alongside throughout.
+- **At 10M with no rebuild** (G-import-10M, R3c), keyword at 4 clients was 25.4 ms and the file clause 40.6 ms, cold, on this machine.
+- **Unavailable during the rebuild,** as the old index lacks them: 13 fields and facets (`rebuild.unavailable`).
+
+### Memory
+
+| Server RSS (MB) | Total | Anon | File-backed |
+|---|---|---|---|
+| Rebuild peak (driver's samples) | 7,762 | 2,938 | 5,613 |
+| 60 s after the swap | 2,409 | 503 | 1,906 |
+| 180 s after the swap | 2,396 | 490 | 1,907 |
+| 600 s after the swap | 3,275 | 245 | 3,030 |
+| The fresh index's peak | 1,750 | 612 | 1,243 |
+
+Supervisor plus child (`total_*`); the line's 243 MB is the child's anon.
+- **From `/proc` every 5 s (MiB):** the build phase peaked at 7,248 RSS with 748 swap. The swap phase (11 samples) peaked at 5,544 with 152 swap, and after the swap 5,152 with 150. Run 3 was killed at 14,412 MiB with 3,800 MiB of swap.
+- **File-backed memory grew after the swap with nothing running but the server,** from 1.90 GB at 60 s to 3.03 GB at 600 s, while the child's anon fell from 500 to 243 MB. The follow-up slice looks at why.
+
+### Disk
+
+| | Bytes |
+|---|---|
+| Old index v5-t1 | 3,984,561,344 |
+| New index v8-t2.building, at its peak | 9,339,090,257 |
+| New index v8-t2, after the swap | 5,288,498,651 |
+| All indexes at their peak | 13,329,242,699 |
+| Growth high-water (driver) / logged by the server | 13,351,628,800 / 13,271,389,932 |
+| The copy's folder at its peak (store, WAL, snapshots, indexes) | 20,653,590,581 |
+
+- **The old index was kept at the swap** (in `index_after_swap`), by design: it's deleted once no lease holds it, or within 61 minutes. Deletion after the swap wasn't measured, because the work folder was removed at clean-up.
+- **The building index peaked at 1.8× its finished size** (likely its merges), so the high-water is the old index plus that.
+
+### Findings
+1. **`compare.same_total` was 242 of 300.** The other 58 are `approx_either`: one side's total was approximate, so it can't be compared exactly. `same_total_exact_both` is 242 of 242.
+2. **Serving p95 misses its lines during the rebuild** for keyword at 4 clients and the file clause at 1 and 4. Field is within its line.
+3. **RSS 10 minutes after the swap is 3,270 MB in the child,** almost all file-backed: anon is 243 MB.
+4. **The old index was on disk at the swap** (above).
+5. **Everything else on the Expected list held.**
+
+### The runner's calls
+
+The runner's, under owner-decisions §2.26, flagged to the owner under §2.19 (`docs/decisions/2026-12-18-G-rebuild-10M-results.md`):
+- **G-rebuild-10M passes** on correctness and resilience.
+- **The comparison counts exact-both queries only.** The Expected line above now says so.
+- **The serving misses are recorded as misses.** For 1.0 the lines are steady-state targets that a rebuild (banner shown, temporary) may exceed. A follow-up slice, `X-rebuild-cpu-share`, gives serving a guaranteed share of the CPU during a rebuild and re-measures at the 50M gate.
+- **The 1 GB idle line is read on anon plus shmem** (243 MB, a pass), with file-backed memory reported beside it. `X-rebuild-cpu-share` also looks at the file-backed growth after the swap and checks that the old index is deleted on an idle server.
+
 ## Run 3 (2026-12-17, stopped)
 
 **Where:** testerbox, `RUN=r3`, as the sheet at main `dce3acb2` ran it, with v0.5.1 built uncached from its tag.
@@ -632,4 +725,4 @@ The sandbox's numbers aren't reported, because its disk, data and binaries aren'
 
 - **`rebuild10m.py`:** the driver. It imports `../10m/pilot10m.py` (and through it `../1m/pilot.py`, `../1m/overlap.py` and `../smoke/smoke.py`) and `../10m/diag10m.py`, and reuses their safety and measuring parts unchanged: the preflight, the setpriv runner and its reads, the drain, the RSS split and its sampler, the names sample, the query mix, the per-phase CPU figures, the scrub and the clean-up. It sets this run's limits and floors on those modules. It adds the reader's rotation, the tree copy, the status monitor, the duty-cycled load and probe, the disk sampling, the two interrupted legs with the catch-up, the rule change, and the comparison. Its `--as-user` reads run through this file.
 - **`test_rebuild10m.py`:** its tests (78): the SCRAM verifier's derivation, the source URL, the reader's rotation against a fake psql (only a verifier sent, no password on any command line, statement logging off, `reader-role.sql` re-run and both logins checked, a standing password that fails stopping with nothing changed, a failed restore reported and retried, and `run()` restoring on a stop, on SIGTERM and on SIGHUP, and still writing its report when a second SIGTERM arrives during the restore), a server that exits being a stop with its status, the rebuild's checks putting that stop before the disk floor and `failed`, any other stop while a server is dead still reporting its status, the partial report flushed, commands started after a stop still interruptible, the driver's own stops (the disk floor, a limit) ignoring the signals after them (the floor then step 6's `pkill -INT` reporting the floor), SIGINT doing the same, a sampler thread's stop leaving the handlers alone, a signal after the report adding no second one, the SIGKILL leg's server cleared before its child wait, the idle points stopping at a dead server, the status wait after a restart stopping at a dead server, a refused rule change recorded and the run going on, the RSS peak over sessions, the admin command, v0.5.1's summary line, the tree copy (links refused), the parts by index folder (other names counted, never named), the status monitor (phases, replay, unavailable groups, the swap, and a restart dropping the stopped server's progress), v0.5.1's stop message without the URL, the load's figures (windows, every failure counted, the duty cycle), the swap's gaps, the comparison (queries stopped early left out), the logged high-water, the disk sampler, its floor and its failed samples kept after a stop, the comparison's deadline, each drain's progress series (a rate per sample, a 10 s limit per request, a last sample on a stop, failed samples counted, and a SIGTERM during the last sample still stopping the run), the drain's end at the store's live count (run 2's plateau ending there, the live count read only with the lag 0 and at most every 30 s, a plateau short of it a stop, a live count still falling not one, a flickering lag ending at the limit, the last figures kept on a stop, the end at the matching stats read, an earlier live read once searchable moves, the limit), the live read on a WAL store beside an uncommitted write (committed counts, and no write through the read-only connection), the gap's reconciliation (a null stats count recorded, a gap that doesn't reconcile stopping the old side), the live counts read-only, the arguments and the limits. Run them from this folder with `python3 -I -m unittest discover -s .` (the 10M and 1M drivers' the same way from theirs). CI doesn't run them.
-- **`results/`:** added by the second PR.
+- **`results/`:** r4's record: `r4-rebuild10m.json` (the driver's report as relayed) and `r4-run.json` (the identity, step times, checker, the server's memory from `/proc` and the operator's notes). See "Results (r4, 2026-12-17)".
