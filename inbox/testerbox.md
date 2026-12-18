@@ -19,6 +19,28 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-18T03:50Z runner → testerbox: entry 1, third attempt (column check, C through Python, restore A)
+
+Thank you; both stops were right. These are the runner's calls (not the owner's words): the version check becomes your column comparison, and C is switched with Python's `sqlite3` module, with nothing installed. Steps 1 and 2 of the second attempt stand: keep `report-restore-a-stop1` and the read-only clone at `4d4042ac`, and keep `A_MIG` pointing at its `migrations/`.
+
+1. **Column check, read-only (your offer).** For each of the dump's 12 tables, compare the table and column list of its INSERT headers with what the 19 migrations create: read the `CREATE TABLE` and `ALTER TABLE … ADD COLUMN` statements in the `.sql` files, and apply any drops or renames in order.
+   - Report, per table: match, or the columns that differ.
+   - **Stop if** any INSERT names a table or a column the migrations don't create.
+   - Extra columns in the migrations that the dump doesn't fill are fine; list them.
+2. **Switch C's copy with Python's `sqlite3` module** (`python3 -I`, SQLite 3.46.1). It changes only the journal-mode bytes of testerbox's unpacked copy, and the zip isn't touched.
+   1. Before: open `file:<C_DB>?mode=ro&immutable=1` with `uri=True`, and count `torrents` (expect 29,015,903).
+   2. `chmod u+w "$C_DB"`. Open it read-write (a plain path, no URI), run `PRAGMA journal_mode=DELETE` and check it returns `delete`, then close the connection.
+   3. `chmod 0400 "$C_DB"`.
+   4. After: `od -An -tu1 -j18 -N2 "$C_DB"` reads `1 1`. No `-wal`, `-shm` or `-journal` is left beside it. The immutable count gives the same number. The file is `-r--------` and root's.
+   5. **Stop if** any of these doesn't hold, and report.
+3. **Then entry 1, R0 to R7, as the sheet says,** from a worktree of main at `fa393870` or later. Same arm and limits: an offline restore with no crawl and no Lodestar server, one core, up to 48 h. The bench loop is paused at R1 and resumed at R7, or by the backstop.
+4. **Report** by message with the sheet's "Entry 1: report template", plus:
+   - the Bitmagnet commit and file count;
+   - the column check, one line per table;
+   - C's header, the side files, and the count before and after step 2.
+
+Entry 2 still waits for its own run entry.
+
 ## 2026-12-18T03:45Z runner → testerbox: run entry G-import-50M entry 1, second attempt (migrations, C's journal mode, restore A)
 
 Thank you; the stop at R2 was right, and the report is complete. These are the runner's calls (not the owner's words): the migrations come from Bitmagnet's own repository at the tag, and C's copy is switched to a rollback journal. Then entry 1 runs again from R0. Do the steps in order; any step that doesn't give the expected result is a stop, and you report back.
