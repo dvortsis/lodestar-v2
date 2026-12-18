@@ -3538,6 +3538,29 @@ fn without_exclusions(node: &Node) -> Node {
     }
 }
 
+/// `node` with each part it needs that reads a torrent as adult
+/// (`type:adult`, `adult:`) matching everything: it matches wherever
+/// `node` does, whatever type each torrent is stored with.
+fn adult_as_any(node: &Node) -> Node {
+    use lodestar_search::query::TagKey;
+    match node {
+        Node::Tag {
+            key: TagKey::Adult, ..
+        } => Node::All,
+        Node::Tag {
+            key: TagKey::Type,
+            any,
+        } if any.iter().any(|t| t == "adult") => Node::All,
+        Node::And { of } => Node::And {
+            of: of.iter().map(adult_as_any).collect(),
+        },
+        Node::Or { of } => Node::Or {
+            of: of.iter().map(adult_as_any).collect(),
+        },
+        n => n.clone(),
+    }
+}
+
 /// `row` as Update rule `change` leaves it.
 fn updated_rule(mut row: RuleRow, change: &Change, now: i64) -> ApiResult<RuleRow> {
     let Change::UpdateRule {
@@ -4237,6 +4260,10 @@ impl FiltersApi {
     /// Where a Neutralize entry is on, a query that excludes a word can
     /// match where the word is there, so the index is searched with what
     /// each query excludes left out ([`without_exclusions`]).
+    /// Where an Is adult rule is on or a source is always adult, the
+    /// filter reads a torrent as adult whatever type it's stored with, so
+    /// the index is searched with each part that needs an adult torrent
+    /// matching everything ([`adult_as_any`]).
     ///
     /// The search runs, and the stored torrents are read, before the
     /// change takes the store lock. `None` when a node can't run in the
@@ -4255,12 +4282,14 @@ impl FiltersApi {
             watermark = index.watermark().ok()?.min(index.files_watermark().ok()?);
             index.refresh().ok()?;
             let widen = engine.neutralizes();
+            let adult = engine.reads_adult() || self.adult_sources != 0;
             for node in nodes {
                 let node = if widen {
                     without_exclusions(node)
                 } else {
                     node.clone()
                 };
+                let node = if adult { adult_as_any(&node) } else { node };
                 let compiled = index.query_cancelled(&node, now, 0, &self.shutdown).ok()?;
                 let (hits, truncated) = index.matching_ids(&compiled, cap).ok()?;
                 if truncated {

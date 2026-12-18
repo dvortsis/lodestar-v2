@@ -773,6 +773,12 @@ impl Engine {
             .any(|(o, _)| matches!(o.strength, Strength::Neutralize))
     }
 
+    /// Whether an Is adult classification rule is in the list: one makes
+    /// a torrent adult for your rules whatever type it's stored with.
+    pub fn reads_adult(&self) -> bool {
+        self.class_rules.any_adult()
+    }
+
     /// The decision for one torrent. `facts` (classification and the
     /// stored fields) let packs and your rules read more than the name
     /// and files; `now` resolves shadow periods, expiries and relative

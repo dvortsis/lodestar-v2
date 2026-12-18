@@ -2,7 +2,7 @@
 
 Part one of X-pack-switch-prompt: changes to your rules, exceptions, *Always allow* entries and Undo take effect on stored torrents at the change (§20.3). Calls were made by message with the runner and are flagged to the owner under §2.19.
 
-Owns: `crates/store/src/rules.rs`, the filter-change handlers in `crates/api/src/filters.rs`, `Engine::user_queries_match` and `Engine::neutralizes` in `crates/filter/src/engine.rs`, their tests, and this file.
+Owns: `crates/store/src/rules.rs`, the filter-change handlers in `crates/api/src/filters.rs`, `Engine::user_queries_match`, `Engine::neutralizes` and `Engine::reads_adult` in `crates/filter/src/engine.rs`, their tests, and this file.
 
 ## What a change puts aside
 - **A change works out what it acts on, searches for it, then takes the store lock and works it out again** (`FiltersApi::aside_plan`).
@@ -12,6 +12,7 @@ Owns: `crates/store/src/rules.rs`, the filter-change handlers in `crates/api/src
 - **The search covers the index and the torrents stored after its watermark** (`FiltersApi::aside_for`).
   - The index is searched for each query the change acts on, up to the lower of the index's two watermarks. With no index, every stored torrent is read, within the bound below.
   - Where a Neutralize entry is on, the index is searched with what each query excludes left out: a word the entry takes away counts as absent, so a query that excludes it matches where it's there.
+  - Where an Is adult classification rule is on, or a source is always adult, the index is searched with each part of a query that needs an adult torrent (`type:adult`, `adult:`) matching everything (`adult_as_any`): the filter reads a torrent as adult whatever type it's stored with.
   - Under a brief lock, the highest torrent id is read, then the ids stored after the watermark up to it: enough of them that one more than the bound allows is among them when there are more.
   - Each of those is read from the store and matched with the change's queries as the filter judges a stored torrent (`FiltersApi::pre_scan`, `Engine::user_queries_match`): its name, files, facts, info hashes and the hashes paired with them, and each other reading of its name and files (a legacy encoding).
     - It's classified with your Not junk correction, as the re-judge of every stored torrent classifies it.
@@ -41,6 +42,7 @@ Owns: `crates/store/src/rules.rs`, the filter-change handlers in `crates/api/src
   - `with_no_index_every_stored_torrent_is_read`;
   - `a_neutralized_word_counts_as_absent_for_what_a_change_puts_aside`: found by the index and read from the store;
   - `an_is_adult_correction_is_read_for_what_a_change_puts_aside`: for a rule and for removing an *Always allow* entry;
+  - `an_always_adult_source_is_read_for_indexed_torrents`;
   - `the_pre_scan_matches_by_hash_and_puts_aside_what_wont_read`;
   - `a_change_past_the_bound_puts_nothing_aside`;
   - `removing_an_exception_puts_aside_what_it_exempted`: by torrent, and by query, where both queries match;
@@ -52,4 +54,4 @@ Owns: `crates/store/src/rules.rs`, the filter-change handlers in `crates/api/src
 - `crates/filter/src/engine.rs` (`user_queries_match_reads_as_the_engine_judges`): an Is adult rule, `also_adult` and a Neutralize entry.
 - `crates/api/src/filters.rs` (`a_change_in_between_is_worked_out_again_under_the_lock`): a rule switched on between the search and the lock is acted on.
 - `crates/store/src/rules.rs` (`other_filter_changes_put_their_torrents_aside`): each store change puts aside what it names, in its own transaction, and a failed put-aside keeps neither change.
-- Each change was checked by undoing it: a named test fails without it. The API's `MAX_ASIDE` check is an early exit; the store applies the same bound in the transaction.
+- Each change was checked by undoing it: a named test fails without it. Two have no such test: the count of ids read past the watermark, which needs index hits past it, and leaving out a query that won't read, which the API refuses to save. The API's `MAX_ASIDE` check is an early exit; the store applies the same bound in the transaction.

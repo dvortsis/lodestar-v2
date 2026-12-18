@@ -601,6 +601,20 @@ fn an_is_adult_correction_is_read_for_what_a_change_puts_aside() {
     assert!(!served(&api, corrected));
 }
 
+/// A torrent an always-adult source found is read as adult whatever
+/// type it's stored with: a rule on `type:adult` puts the indexed one
+/// aside, and with no always-adult source, leaves it served.
+#[test]
+fn an_always_adult_source_is_read_for_indexed_torrents() {
+    let (api, ids, _dir) = setup(&["Garden Tour 2022"], true);
+    add_rule(&api, "type:adult", "hide", None);
+    assert!(served(&api, ids[0]));
+    let (mut api, ids, _dir) = setup(&["Garden Tour 2022"], true);
+    api.adult_sources = u64::MAX;
+    add_rule(&api, "type:adult", "hide", None);
+    assert!(!served(&api, ids[0]));
+}
+
 /// A torrent of `files` files of 1 MiB under a folder named `name`.
 fn raw_files(name: &str, files: usize) -> Vec<u8> {
     let b = |s: &str| OwnedValue::Bytes(s.as_bytes().to_vec());
