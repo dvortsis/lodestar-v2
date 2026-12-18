@@ -43,15 +43,15 @@
 //! The full list, with what's left for WK-8, is in
 //! `docs/decisions/2026-11-06-WK-6.md`.
 //!
-//! # Layout, version 1
+//! # Layout, version 2
 //! All integers are LEB128 varints in their shortest form; signed ones are
 //! zigzagged first. Byte strings are a varint length, then the bytes.
 //!
 //! ```text
-//! batch   = version:u8(=1) batch_id:uvar count:uvar record*count
+//! batch   = version:u8(=2) batch_id:uvar count:uvar record*count
 //! record  = flags:uvar info_hash:[20] [v2:[32]] token:uvar sources:uvar
 //!           metadata_at:ivar rule_version:uvar [action:u8]
-//!           name:bytes [name_raw:bytes encoding:u8]
+//!           name:bytes [name_raw:bytes encoding:u8] [legacy:u8]
 //!           size:uvar piece_len:uvar piece_count:uvar file_count:uvar
 //!           info_size:uvar torrent_flags:ivar
 //!           codec:u8 [dict_id:ivar] blob:bytes
@@ -69,7 +69,7 @@
 //!           key_id:uvar sealed:bytes
 //! ```
 //! Sealed records follow every record in clear. `sealed` holds a whole
-//! version-1 batch of that one record, sealed
+//! version-2 batch of that one record, sealed
 //! (`crate::wire::filter_snapshot`). [`ResultsBatch::decode`] leaves sealed
 //! records out; [`ResultsBatch::decode_with`] returns them.
 
@@ -86,7 +86,7 @@ use super::filter_snapshot::SealedRecord;
 use super::{Error, MAX_PAYLOAD, Reader, Result, Writer};
 
 /// The format version this build writes and the only one it reads.
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 
 /// Records in one batch, at most.
 pub const MAX_RECORDS: usize = 1024;
@@ -145,8 +145,10 @@ pub mod flag {
     pub const FIX_ADULT: u64 = 1 << 9;
     pub const PRIVATE_SOURCE: u64 = 1 << 10;
     pub const SOURCE_ADULT: u64 = 1 << 11;
+    /// The torrent's legacy encoding id (`Prepared::legacy_enc`).
+    pub const LEGACY: u64 = 1 << 13;
     /// Every bit a record in clear may set; any other refuses the record.
-    pub const ALL: u64 = (1 << 12) - 1;
+    pub const ALL: u64 = ((1 << 12) - 1) | LEGACY;
     /// A record from a remote worker, sealed (WK-8, [`SealedRecord`](super::super::filter_snapshot::SealedRecord)):
     /// its flags are exactly `SEALED`, and its layout is `info_hash:[20]
     /// token:uvar rule_version:uvar key_id:uvar sealed:bytes`. Nothing else
@@ -336,6 +338,7 @@ fn write_record(w: &mut Writer, r: &ResultRecord) -> Result<()> {
     set(flag::FIX_ADULT, r.fix == Some(true));
     set(flag::PRIVATE_SOURCE, r.private_source);
     set(flag::SOURCE_ADULT, r.source_adult);
+    set(flag::LEGACY, t.legacy_enc.is_some());
     w.uvar(flags);
     w.fixed(&t.info_hash.0);
     if let Some(v2) = t.info_hash_v2 {
@@ -352,6 +355,9 @@ fn write_record(w: &mut Writer, r: &ResultRecord) -> Result<()> {
     if let Some((raw, enc)) = &t.name_raw {
         w.bytes(raw);
         w.u8(*enc);
+    }
+    if let Some(legacy) = t.legacy_enc {
+        w.u8(legacy);
     }
     for v in [
         t.size,
@@ -414,6 +420,7 @@ fn read_record(r: &mut Reader<'_>, flags: u64) -> Result<ResultRecord> {
     } else {
         None
     };
+    let legacy_enc = has(flag::LEGACY).then(|| r.u8()).transpose()?;
     let [size, piece_len, piece_count, file_count, info_size] =
         [r.uvar()?, r.uvar()?, r.uvar()?, r.uvar()?, r.uvar()?];
     let torrent_flags = r.ivar()?;
@@ -442,6 +449,7 @@ fn read_record(r: &mut Reader<'_>, flags: u64) -> Result<ResultRecord> {
         info_hash_v2,
         name,
         name_raw,
+        legacy_enc,
         size,
         piece_len,
         piece_count,
@@ -542,6 +550,23 @@ fn check_strings(t: &Prepared) -> Result<()> {
             return Err(Error::Invalid("raw name"));
         }
     }
+    if let Some(legacy) = t.legacy_enc
+        && !TextEncoding::from_id(legacy)
+            .is_some_and(|e| !NOT_NAME_ENCODINGS.contains(&e.encoding().name()))
+    {
+        return Err(Error::Invalid("legacy encoding"));
+    }
+    // `Preparer` records the legacy encoding of every record read from an
+    // info dict, and a name that isn't UTF-8 is read in it.
+    if t.info_size > 0 && t.legacy_enc.is_none() {
+        return Err(Error::Invalid("legacy encoding"));
+    }
+    if let Some((_, enc)) = &t.name_raw
+        && *enc != TextEncoding::UTF8.id()
+        && t.legacy_enc != Some(*enc)
+    {
+        return Err(Error::Invalid("legacy encoding"));
+    }
     cap(t.files.data.len(), MAX_BLOB, "file tree")?;
     // `Preparer` stores a blob that wouldn't shrink as is, with no
     // dictionary; a dictionary id belongs only to zstd.
@@ -613,6 +638,7 @@ mod tests {
         assert_eq!(gbk.decode(&raw), "中文");
         t.name = "中文".into();
         t.name_raw = Some((raw, gbk.id()));
+        t.legacy_enc = Some(gbk.id());
         assert!(check_strings(&t).is_ok());
     }
 
@@ -625,6 +651,7 @@ mod tests {
                 info_hash_v2: None,
                 name: String::new(),
                 name_raw: None,
+                legacy_enc: None,
                 size: 0,
                 piece_len: 0,
                 piece_count: 0,

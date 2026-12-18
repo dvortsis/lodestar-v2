@@ -212,7 +212,7 @@ fn results_median_is_at_most_3_kb_on_the_golden_corpus() {
 }
 
 // ---------------------------------------------------------------------
-// Pinned version-1 bytes.
+// Pinned version-2 bytes.
 
 fn golden_results() -> ResultsBatch {
     let v2 = InfoHashV2([0x22; 32]);
@@ -224,6 +224,7 @@ fn golden_results() -> ResultsBatch {
             info_hash_v2: None,
             name: "Invented.Name.2024.1080p".into(),
             name_raw: None,
+            legacy_enc: Some(0),
             size: 1 << 31,
             piece_len: 1 << 21,
             piece_count: 1024,
@@ -256,6 +257,7 @@ fn golden_results() -> ResultsBatch {
             name: "Caf\u{e9}".into(),
             // Windows-1252, where 0xe9 is é.
             name_raw: Some((vec![b'C', b'a', b'f', 0xe9], WINDOWS_1252)),
+            legacy_enc: Some(WINDOWS_1252),
             size: 5,
             piece_len: 16_384,
             piece_count: 1,
@@ -332,9 +334,9 @@ fn check_golden(file: &str, bytes: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn results_version_1_bytes_are_pinned() {
+fn results_version_2_bytes_are_pinned() {
     let batch = golden_results();
-    let pinned = check_golden("results_v1.hex", &batch.encode().unwrap());
+    let pinned = check_golden("results_v2.hex", &batch.encode().unwrap());
     assert_eq!(pinned[0], VERSION);
     assert_eq!(ResultsBatch::decode(&pinned).unwrap(), batch);
 }
@@ -353,10 +355,12 @@ fn counters_version_1_bytes_are_pinned() {
 fn unknown_versions_are_refused() {
     let mut r = golden_results().encode().unwrap();
     let mut c = golden_counters().encode().unwrap();
-    for v in [0, 2, 0xff] {
+    for v in [0, 1, 3, 0xff] {
         r[0] = v;
-        c[0] = v;
         assert_eq!(ResultsBatch::decode(&r), Err(Error::Version(v)));
+    }
+    for v in [0, 2, 0xff] {
+        c[0] = v;
         assert_eq!(CountersBatch::decode(&c), Err(Error::Version(v)));
     }
 }
@@ -410,18 +414,23 @@ fn a_raw_dict_or_extra_holding_pieces_is_refused_both_ways() {
 fn unknown_flag_bits_and_bad_codes_are_refused() {
     let good = golden_results().encode().unwrap();
     // The first record's flags varint follows version (1), batch id (4
-    // bytes) and count (1).
+    // bytes) and count (1); it holds only the legacy encoding's bit.
     let at = 6;
-    assert_eq!(good[at], 0);
-    // Bit 13 and up are unknown in version 1 (bit 12 is WK-8's `SEALED`):
-    // a two-byte varint.
+    let legacy = flag::LEGACY;
+    let varint = |v: u64| {
+        let mut out = Vec::new();
+        uvar(&mut out, v);
+        out
+    };
+    assert_eq!(good[at..at + 2], varint(legacy)[..]);
+    // Bit 14 and up are unknown in version 2 (bit 12 is WK-8's `SEALED`,
+    // bit 13 the legacy encoding): a three-byte varint.
     let mut bad = good.clone();
-    bad.splice(at..=at, [0x80, 0x40]);
+    bad.splice(at..at + 2, varint(legacy | 1 << 14));
     assert_eq!(ResultsBatch::decode(&bad), Err(Error::Invalid("flags")));
     // FIX_ADULT without FIX.
     let mut bad = good.clone();
-    let f = flag::FIX_ADULT;
-    bad.splice(at..=at, [(f as u8) | 0x80, (f >> 7) as u8]);
+    bad.splice(at..at + 2, varint(legacy | flag::FIX_ADULT));
     assert_eq!(ResultsBatch::decode(&bad), Err(Error::Invalid("flags")));
 
     // An unknown action, codec and name encoding, each on its own.
@@ -454,6 +463,27 @@ fn unknown_flag_bits_and_bad_codes_are_refused() {
         b.records[1].torrent.name_raw = Some((vec![b'x'], id(name)));
         assert_eq!(b.encode(), Err(Error::Invalid("name encoding")), "{name}");
     }
+    // A legacy encoding metainfo never picks, or no encoding at all.
+    for legacy in [Some(id("UTF-16LE")), Some(250), None] {
+        let mut b = golden_results();
+        b.records[0].torrent.legacy_enc = legacy;
+        assert_eq!(b.encode(), Err(Error::Invalid("legacy encoding")));
+    }
+    // A name that isn't UTF-8 is read in the torrent's legacy encoding.
+    for legacy in [None, Some(0), Some(id("windows-1251"))] {
+        let mut b = golden_results();
+        b.records[1].torrent.legacy_enc = legacy;
+        assert_eq!(
+            b.encode(),
+            Err(Error::Invalid("legacy encoding")),
+            "{legacy:?}"
+        );
+    }
+    // A record with no info dict records none.
+    let mut b = golden_results();
+    b.records[0].torrent.info_size = 0;
+    b.records[0].torrent.legacy_enc = None;
+    assert!(b.encode().is_ok());
     let mut b = golden_results();
     b.records[0].torrent.files.dict_id = Some(1);
     assert_eq!(b.encode(), Err(Error::Invalid("dictionary")));
@@ -514,7 +544,9 @@ impl Raw {
         }
         uvar(out, self.name.len() as u64);
         out.extend_from_slice(&self.name);
-        for v in [self.size, 1, 1, 1, 1] {
+        // size, piece_len, piece_count, file_count, and an info_size of 0
+        // (no info dict, so no legacy encoding).
+        for v in [self.size, 1, 1, 1, 0] {
             uvar(out, v);
         }
         ivar(out, self.torrent_flags);
@@ -855,6 +887,7 @@ fn arb_record() -> impl Strategy<Value = ResultRecord> {
                         info_hash_v2: v2,
                         name: name.clone(),
                         name_raw: name_raw.clone(),
+                        legacy_enc: Some(name_raw.as_ref().map_or(0, |(_, e)| *e)),
                         size: sources & MAX_I64,
                         piece_len: token & MAX_I64,
                         piece_count: rule & MAX_I64,

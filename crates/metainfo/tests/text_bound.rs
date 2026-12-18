@@ -54,7 +54,8 @@ proptest! {
         );
         prop_assert!(refused);
         // At the limit, both forms are accepted.
-        let at = single(&vec![0xb5; max], Some(&vec![b'y'; max]));
+        // (A plain name of placeholders, which a twin may stand beside.)
+        let at = single(&vec![b'?'; max], Some(&vec![b'y'; max]));
         prop_assert!(Info::parse(&at).is_ok());
     }
 }

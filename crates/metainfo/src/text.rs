@@ -175,7 +175,7 @@ impl TextEncoding {
     /// Encodes `text` into this encoding only if that is lossless: every
     /// character is representable and decoding gives `text` back. Encodings
     /// `encoding_rs` can't write (UTF-16, replacement) never qualify.
-    pub(crate) fn encode_exact(self, text: &str) -> Option<Vec<u8>> {
+    pub fn encode_exact(self, text: &str) -> Option<Vec<u8>> {
         let encoding = self.encoding();
         let (raw, used, unmappable) = encoding.encode(text);
         (!unmappable && used == encoding && self.decode(&raw) == text).then(|| raw.into_owned())

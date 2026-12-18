@@ -256,6 +256,10 @@ pub struct Info {
     /// Files in torrent order (v1 order; sorted path order for pure v2).
     pub files: Vec<File>,
     pub path_encoding: TextEncoding,
+    /// The torrent's legacy encoding: the one its text that isn't UTF-8 is
+    /// read in, the plain `name` and `path` beside a `.utf-8` twin
+    /// included. UTF-8 where all of it is UTF-8.
+    pub legacy_encoding: TextEncoding,
     /// Unknown info keys as a canonical bencode dictionary.
     pub extra: Option<Vec<u8>>,
     /// Size of the raw info dictionary in bytes.
@@ -502,6 +506,33 @@ impl Info {
         }
         let hint = opts.encoding_hint.filter(TextEncoding::is_name_encoding);
         let detected = legacy_encoding(&unlabelled, &drafts, hint);
+        let legacy = match detected {
+            TextEncoding::UTF8 => twin_plain_encoding(name_raw, name_utf8, &drafts, hint),
+            e => e,
+        };
+        // A plain field beside a twin reads only as the twin's view holds.
+        if let Some(twin) = name_utf8
+            && plain_differs(legacy, &[name_raw], &[twin])
+        {
+            return Err(invalid("name.utf-8", "differs from the name"));
+        }
+        for d in &drafts {
+            if let Some(twin) = &d.path_utf8
+                && plain_differs(legacy, &d.path, twin)
+            {
+                return Err(invalid("path.utf-8", "differs from the path"));
+            }
+        }
+        // Text that isn't UTF-8 reads as UTF-8 as its text written back in
+        // the legacy encoding does (`crate::writes_back`).
+        let writes_back =
+            |s: &&[u8]| std::str::from_utf8(s).is_ok() || crate::writes_back(s, legacy);
+        if !writes_back(&name_raw) {
+            return Err(invalid("name", "reads otherwise when written back"));
+        }
+        if !drafts.iter().all(|d| d.path.iter().all(writes_back)) {
+            return Err(invalid("path", "reads otherwise when written back"));
+        }
         let name = match name_utf8 {
             Some(n) => Text {
                 raw: n.to_vec(),
@@ -551,6 +582,7 @@ impl Info {
             single_file,
             files,
             path_encoding,
+            legacy_encoding: legacy,
             extra,
             info_size: raw.len(),
             warnings: warnings.0,
@@ -570,6 +602,33 @@ impl Info {
     /// Every 20-byte hash this torrent's swarms are announced under.
     pub fn swarm_hashes(&self) -> impl Iterator<Item = InfoHash> + '_ {
         self.v1.into_iter().chain(self.v2.map(|h| h.truncated()))
+    }
+
+    /// The torrent's other readings ([`crate::other_readings`]), with at
+    /// most `max_bytes` of text.
+    pub fn other_readings(
+        &self,
+        max_bytes: usize,
+    ) -> Result<Option<crate::OtherReadings>, crate::ReadingsTooLarge> {
+        if self.legacy_encoding == TextEncoding::UTF8 {
+            return Ok(None);
+        }
+        let paths: Vec<Vec<String>> = self
+            .files
+            .iter()
+            .map(|f| {
+                f.path
+                    .iter()
+                    .map(|s| self.path_encoding.decode(s).into_owned())
+                    .collect()
+            })
+            .collect();
+        crate::other_readings(
+            &self.name.decode(),
+            paths.iter().map(|p| p.iter().map(String::as_str)),
+            self.legacy_encoding,
+            max_bytes,
+        )
     }
 
     /// The file's path decoded and joined with `/`.
@@ -641,6 +700,76 @@ fn legacy_encoding(
             |acc, c| if c.1 > acc.1 { c } else { acc },
         );
     if count > baseline { best } else { detected }
+}
+
+/// The legacy encoding of a torrent whose other text is all UTF-8: the
+/// one its plain `name` and `path` fields beside a `.utf-8` twin are in,
+/// where some aren't UTF-8. UTF-8 where all are.
+fn twin_plain_encoding(
+    name_raw: &[u8],
+    name_utf8: Option<&[u8]>,
+    drafts: &[Draft<'_>],
+    hint: Option<TextEncoding>,
+) -> TextEncoding {
+    let not_utf8 = |s: &&[u8]| std::str::from_utf8(s).is_err();
+    let mut plain: Vec<&[u8]> = Vec::new();
+    if name_utf8.is_some() && not_utf8(&name_raw) {
+        plain.push(name_raw);
+    }
+    for d in drafts.iter().filter(|d| d.path_utf8.is_some()) {
+        if plain.len() >= MAX_ENCODING_PAIRS {
+            break;
+        }
+        if d.path.iter().any(not_utf8) {
+            plain.extend(d.path.iter().copied());
+        }
+    }
+    if plain.is_empty() {
+        return TextEncoding::UTF8;
+    }
+    legacy_encoding(&plain, drafts, hint)
+}
+
+/// Whether a plain field beside its `.utf-8` twin reads, as UTF-8 or in
+/// `legacy`, otherwise than the twin's view holds ([`crate::reads_within`]).
+/// Each segment is accepted where it is the twin's bytes; where both its
+/// readings are in the twin's view; where both read as placeholders for
+/// the twin ([`placeholder_for`]); or where it equals the twin after NFC
+/// normalization: as UTF-8 text when `legacy` is UTF-8, and otherwise in
+/// `legacy`, with its UTF-8 reading holding only the twin's ASCII, in
+/// order, and U+FFFD. With a different number of segments, every segment
+/// must read only as `?` and U+FFFD.
+fn plain_differs(legacy: TextEncoding, plain: &[&[u8]], twin: &[&[u8]]) -> bool {
+    let marks = |s: &str| s.chars().all(|c| c == '?' || c == '\u{fffd}');
+    if plain.len() != twin.len() {
+        return !plain
+            .iter()
+            .all(|p| marks(&String::from_utf8_lossy(p)) && marks(&legacy.decode(p)));
+    }
+    plain.iter().zip(twin).any(|(p, t)| {
+        let Ok(t) = std::str::from_utf8(t) else {
+            return true;
+        };
+        if *p == t.as_bytes() || crate::reads_within(p, t, legacy) {
+            return false;
+        }
+        let as_utf8 = String::from_utf8_lossy(p);
+        let as_legacy = legacy.decode(p);
+        if placeholder_for(&as_utf8, t) && placeholder_for(&as_legacy, t) {
+            return false;
+        }
+        let nfc = if legacy == TextEncoding::UTF8 {
+            std::str::from_utf8(p).is_ok_and(|p| same_after_nfc(p, t))
+        } else {
+            same_after_nfc(&as_legacy, t)
+                && as_utf8.chars().all(|c| c.is_ascii() || c == '\u{fffd}')
+                && as_utf8
+                    .chars()
+                    .filter(char::is_ascii)
+                    .eq(t.chars().filter(char::is_ascii))
+        };
+        !nfc
+    })
 }
 
 type OwnedPath = Vec<Vec<u8>>;
@@ -1411,6 +1540,48 @@ mod tests {
         assert!(twin("\u{fb01}le", "file"));
         assert!(twin("file", "\u{fb01}le"));
         assert!(twin("Cafe.txt", "Caf\u{e9}.txt"));
+    }
+
+    #[test]
+    fn plain_field_cases() {
+        let gbk = TextEncoding::for_label(b"gbk").unwrap();
+        let w1258 = TextEncoding::for_label(b"windows-1258").unwrap();
+        let enc = |e: TextEncoding, s: &str| e.encode_exact(s).unwrap();
+        let differs = |e, p: &[&[u8]], t: &[&str]| {
+            let t: Vec<&[u8]> = t.iter().map(|s| s.as_bytes()).collect();
+            plain_differs(e, p, &t)
+        };
+        let a = enc(gbk, "第一集");
+        assert!(!differs(gbk, &[&a], &["第一集"]));
+        assert!(differs(gbk, &[&a], &["第二集"]));
+        assert!(!differs(
+            TextEncoding::UTF8,
+            &["第一集".as_bytes()],
+            &["第一集"]
+        ));
+        assert!(differs(TextEncoding::UTF8, &[b"other"], &["same"]));
+        // Placeholders, in both readings.
+        assert!(!differs(gbk, &[b"\xff\xff"], &["第一集"]));
+        assert!(!differs(gbk, &[b"\xff\xff.srt"], &["第一.srt"]));
+        assert!(!differs(gbk, &[b"?? ??.srt"], &["한국 자막.srt"]));
+        // Another number of segments: placeholders only.
+        assert!(!differs(gbk, &[b"\xff", b"?"], &["第一集"]));
+        assert!(differs(gbk, &[&a, b"x"], &["第一集"]));
+        // Canonically equivalent, in the legacy encoding: Windows-1258
+        // writes a tone mark apart (`ê` then a combining dot below).
+        let nfd: &[u8] = b"Vi\xea\xf2t";
+        assert_eq!(w1258.decode(nfd), "Vi\u{ea}\u{323}t");
+        assert!(!differs(w1258, &[nfd], &["Việt"]));
+        assert!(differs(w1258, &[nfd], &["Viet"]));
+        // Canonically equivalent UTF-8 text, where it reads otherwise in
+        // the legacy encoding.
+        let decomposed = "Vie\u{302}\u{323}t";
+        assert!(!differs(
+            TextEncoding::UTF8,
+            &[decomposed.as_bytes()],
+            &["Việt"]
+        ));
+        assert!(differs(gbk, &[decomposed.as_bytes()], &["Việt"]));
     }
 
     #[test]

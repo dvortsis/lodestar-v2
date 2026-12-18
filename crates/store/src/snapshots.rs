@@ -391,7 +391,7 @@ pub(crate) struct Plan {
 impl Plan {
     /// The newest schema version this table knows. A new migration must
     /// say here what its schema means for the purge.
-    pub(crate) const KNOWN_THROUGH: i64 = 22;
+    pub(crate) const KNOWN_THROUGH: i64 = 23;
 
     /// Per schema version (see the PR's table and `docs/decisions`):
     ///
@@ -504,6 +504,7 @@ impl Plan {
             // indexes: nothing more to purge.
             // V22 (X-sec-S4-lists-api) adds a subscription's gate window,
             // no hashes or names: nothing more to purge.
+            // V23 (X-sec-S1-46b) adds each torrent's legacy encoding id.
             15..=Self::KNOWN_THROUGH => Some(Plan {
                 torrents: true,
                 filter: true,

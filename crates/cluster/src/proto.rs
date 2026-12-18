@@ -39,7 +39,7 @@ use crate::JoinGrant;
 
 /// A worker refuses a coordinator, and the coordinator a worker, with
 /// another major version.
-pub const PROTOCOL_MAJOR: u16 = 1;
+pub const PROTOCOL_MAJOR: u16 = 2;
 /// Minor 1 (WK-11b): the coordinator takes [`ToCoordinator::Holding`].
 /// Minor 2 (X-worker-facts): it takes [`ToCoordinator::About`].
 /// Minor 3 (X-vpn-worker-status): it takes [`ToCoordinator::CrawlInterface`].

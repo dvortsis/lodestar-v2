@@ -33,6 +33,7 @@ pub(crate) const MIGRATIONS: &[(i64, &str)] = &[
     (20, V20),
     (21, V21),
     (22, V22),
+    (23, V23),
 ];
 
 /// X-sec-S4-lists-api (`docs/decisions/2026-12-17-X-sec-S4-lists-api.md`):
@@ -44,6 +45,29 @@ pub(crate) const MIGRATIONS: &[(i64, &str)] = &[
 /// opens each list's window again.
 const V22: &str = "
 ALTER TABLE subscriptions ADD COLUMN gate BLOB;
+";
+
+/// X-sec-S1-46b (`docs/decisions/2026-12-17-X-sec-S1-46b.md`): each
+/// torrent's legacy encoding, which its other readings are read in.
+/// Additive only.
+///
+/// - `torrents.legacy_enc` holds the legacy encoding's id, UTF-8
+///   included; NULL in every row this migration finds, whose legacy
+///   encoding is read from its raw name's or its file tree's where either
+///   gives one (`crate::legacy_of`).
+/// - The store's check of its side tables checks every archive copy by
+///   [`crate::raw_fits_row`] (`store.blob_check`, its `recheck` stage),
+///   then goes on from where it was; one part-way through a pass checks
+///   every torrent from the first.
+const V23: &str = "
+ALTER TABLE torrents ADD COLUMN legacy_enc INTEGER;
+UPDATE settings
+    SET value = 'recheck:' || (SELECT coalesce(max(id), 0) FROM torrents) || ':0:'
+        || substr(value, 6)
+    WHERE key = 'store.blob_check' AND value LIKE 'done:%';
+UPDATE settings SET value = 'done:0'
+    WHERE key = 'store.blob_check' AND value NOT LIKE 'done:%'
+      AND value NOT LIKE 'recheck:%';
 ";
 
 /// X-sec-cr-sources-r3 (`docs/decisions/2026-12-05-X-sec-cr-sources-r3.md`):
@@ -2055,12 +2079,12 @@ mod tests {
 
     /// Older builds opening this build's store refuse it as newer and
     /// change nothing: no migration, no snapshot, the file as it was. The
-    /// v0.5.1 code path (migrations through V12) and V13–V21 builds all
-    /// refuse a V22 store, and so do their read-only connections.
+    /// v0.5.1 code path (migrations through V12) and V13–V22 builds all
+    /// refuse a V23 store, and so do their read-only connections.
     #[test]
     fn older_builds_refuse_a_newer_store_untouched() {
         let latest = latest_schema_version();
-        assert_eq!(latest, 22);
+        assert_eq!(latest, 23);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("lodestar.db");
         drop(crate::Store::open(&path, crate::StoreConfig::default()).unwrap());
@@ -2074,7 +2098,7 @@ mod tests {
         };
         let (files, bytes) = (listing(), std::fs::read(&path).unwrap());
 
-        for older in [12, 13, 14, 15, 16, 17, 18, 19] {
+        for older in [12, 13, 14, 15, 16, 17, 18, 19, 20, 21] {
             let mut conn = Connection::open(&path).unwrap();
             configure(&conn, 0).unwrap();
             let err =
@@ -2210,6 +2234,67 @@ mod tests {
         assert!(dir.path().join("lodestar.pre-v16.1.db").exists());
         assert_eq!(counts(&conn), vec![(0, 2), (4, 3)]);
         assert_eq!(count_check(&conn), 0);
+    }
+
+    /// V23 on a V22 store with a torrent: the row is kept, with no legacy
+    /// encoding recorded, and the check of the side tables checks the
+    /// archive copies (its `recheck` stage), then goes on from its mark; one
+    /// part-way through a pass checks every torrent from the first. A
+    /// rollback is the pre-V23 snapshot, which a V22 build opens as it was.
+    #[test]
+    fn v23_checks_every_archive_copy_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lodestar.db");
+        let mut conn = Connection::open(&path).unwrap();
+        configure(&conn, 0).unwrap();
+        migrate_with(&mut conn, Some(&path), &MIGRATIONS[..22]).unwrap();
+        let setting = |conn: &Connection, key: &str| -> Option<String> {
+            conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()
+            .unwrap()
+        };
+        conn.execute_batch(
+            "INSERT INTO torrents (info_hash, name, size, piece_len, piece_count, file_count,
+                 info_size, flags, discovered_at, metadata_at, last_seen_at)
+             VALUES (zeroblob(20), 'one', 1, 16384, 1, 1, 1, 0, 0, 0, 0);
+             INSERT INTO settings (key, value) VALUES ('store.blob_check', 'done:9');",
+        )
+        .unwrap();
+        migrate_with(&mut conn, Some(&path), &MIGRATIONS[..23]).unwrap();
+        assert_eq!(version(&conn), 23);
+        assert!(
+            dir.path().join("lodestar.pre-v23.db").exists(),
+            "pre-V23 snapshot"
+        );
+        let legacy: Option<i64> = conn
+            .query_row("SELECT legacy_enc FROM torrents", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(legacy, None);
+        assert_eq!(
+            setting(&conn, "store.blob_check").as_deref(),
+            Some("recheck:1:0:9")
+        );
+        drop(conn);
+        // Part-way through a pass: every torrent from the first.
+        let mut mid = Connection::open_in_memory().unwrap();
+        configure(&mid, 0).unwrap();
+        migrate_with(&mut mid, None, &MIGRATIONS[..22]).unwrap();
+        mid.execute(
+            "INSERT INTO settings (key, value) VALUES ('store.blob_check', 'names:0:5:3')",
+            [],
+        )
+        .unwrap();
+        migrate_with(&mut mid, None, &MIGRATIONS[..23]).unwrap();
+        assert_eq!(setting(&mid, "store.blob_check").as_deref(), Some("done:0"));
+
+        // Down: the snapshot is a V22 store a V22 build opens as it was.
+        let mut old = Connection::open(dir.path().join("lodestar.pre-v23.db")).unwrap();
+        configure(&old, 0).unwrap();
+        migrate_with(&mut old, None, &MIGRATIONS[..22]).unwrap();
+        assert_eq!(version(&old), 22);
+        assert_eq!(setting(&old, "store.blob_check").as_deref(), Some("done:9"));
     }
 
     /// V21 on a V20 store with items from two sources on two networks,

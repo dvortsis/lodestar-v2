@@ -1962,7 +1962,7 @@ mod tests {
         };
         let clear = prepared(&j.filter().current(), "plain", 1 << 20).into_record();
         let mut w = Writer::default();
-        w.u8(1);
+        w.u8(super::super::results::VERSION);
         w.uvar(1);
         w.uvar(2);
         sealed.write(&mut w);
