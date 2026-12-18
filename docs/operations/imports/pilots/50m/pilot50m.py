@@ -511,6 +511,17 @@ def merged_source(ls, sample, want=None):
     return out
 
 
+def op_reindex_log(db):
+    """`reindex_log`'s pages and entries (X-reindex-log-prune): what the
+    prune left, on a line of its own in the bytes-per-torrent split."""
+    c = pilot.ro(db)
+    size = c.execute("SELECT coalesce(sum(pgsize), 0) FROM dbstat WHERE name = 'reindex_log'"
+                     ).fetchone()[0]
+    rows = c.execute("SELECT count(*) FROM reindex_log").fetchone()[0]
+    c.close()
+    return {"bytes": size, "entries": rows}
+
+
 def op_rmtree(path):
     """Deletes a folder the pilot user made (the restore copy, a backup),
     never following a link. Returns the bytes freed."""
@@ -531,7 +542,7 @@ def op_rmtree(path):
 
 
 OPS = dict(pilot10m.OPS, c_access=op_c_access, file_mix=op_file_mix, snapshot=op_snapshot,
-           merged_sample=op_merged_sample,
+           merged_sample=op_merged_sample, reindex_log=op_reindex_log,
            candidates=op_candidates, removal_check=op_removal_check, rmtree=op_rmtree)
 
 
@@ -802,6 +813,8 @@ def main(argv=None):
     store, sizes, counts = s["store"], s["data"], s["counts"]
     R["sizes"] = dict(sizes, store=store, counts=counts, top_objects=s["top_objects"])
     R["bytes_per_record"] = pilot10m.bytes_per_record(sizes, store, R["empty"], counts["torrents"])
+    R["reindex_log"] = rl = ls.as_user("reindex_log", db)
+    R["bytes_per_record"]["reindex_log"] = round(rl["bytes"] / counts["torrents"], 1)
     R["file_list_mix"] = ls.as_user("file_mix", db)
     R["file_list_mix"]["no_info"] = {leg: R["legs"][leg]["findings"].get("no_info", 0)
                                      for leg in R["legs"]}

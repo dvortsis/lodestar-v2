@@ -503,9 +503,17 @@ fn promotion_merges_into_a_torrent_stored_meanwhile() {
         .prepared[0]
         .id();
     assert_ne!(tid, id);
+    let logged = format!("SELECT count(*) FROM reindex_log WHERE torrent_id = {tid}");
+    let before = count(&store, &logged);
     assert_eq!(
         store.promote(id, &pt(&p, dht), CODES, T).unwrap(),
         Promoted::Merged(tid)
+    );
+    // X-import-merge-reindex: the merge adds nyaa's bit and clears
+    // PRIVATE_SOURCE, both indexed, so the row is logged for the index.
+    assert!(
+        count(&store, &logged) > before,
+        "a promotion merged onto a stored row is logged"
     );
     assert_eq!(store.torrent_claims(tid).unwrap().len(), 1);
     assert!(store.torrent(id).unwrap().is_none());

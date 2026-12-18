@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use lodestar_store::reindex_prune::{self, ReindexReaders};
 use lodestar_store::{Store, StoreConfig};
 use tantivy::directory::{Directory, DirectoryLock, Lock, MmapDirectory};
 
@@ -422,6 +423,32 @@ fn max_id(store: &Store) -> Result<i64> {
         }
     }
     Ok(hi)
+}
+
+/// The build's first record, which must be written before the live
+/// indexer starts or the build reads anything (runner, X-reindex-log-prune):
+/// waiting for the store's writer for up to [`FIRST_RECORD_WAIT`].
+fn note_first(store_path: &Path, builder: &Rebuild) -> Result<()> {
+    let r = ReindexReaders::open(store_path)?;
+    r.set_waiting(
+        reindex_prune::REBUILD,
+        builder.indexer.reindex_seq(),
+        FIRST_RECORD_WAIT,
+    )?;
+    Ok(())
+}
+
+/// How long a build's first record waits for the store's writer.
+const FIRST_RECORD_WAIT: Duration = Duration::from_secs(10);
+
+/// Records `builder`'s committed watermark as the build's reader
+/// (X-reindex-log-prune). Called only straight after a commit, or before
+/// the first step (a resumed build's committed one; 0 for a new build).
+/// A failed write only leaves an older, lower record behind.
+fn note_build(readers: Option<&ReindexReaders>, builder: &Rebuild) {
+    if let Some(r) = readers {
+        let _ = r.set(reindex_prune::REBUILD, builder.indexer.reindex_seq());
+    }
 }
 
 /// What every served index ranks and filters with beyond its own fields
@@ -868,12 +895,37 @@ impl Serving {
                     }
                     None => {
                         let builder = Rebuild::open_for(root, &config)?;
-                        // What the build covers at least; it follows the
-                        // store on from there while that pays, and the
-                        // swap adds the rest (`rebuild_and_swap`).
-                        let snapshot = (max_id(&store)?, store.reindex_head()?);
-                        let progress = progress(builder.indexed(), None)?;
-                        Some((store, builder, snapshot, progress))
+                        // X-reindex-log-prune: the build's record before the
+                        // live indexer starts, which could prune what a
+                        // resumed build still needs. Without it the build
+                        // doesn't start (runner).
+                        match note_first(store_path, &builder) {
+                            Ok(()) => {
+                                // What the build covers at least; it follows
+                                // the store on from there while that pays,
+                                // and the swap adds the rest
+                                // (`rebuild_and_swap`).
+                                let snapshot = (max_id(&store)?, store.reindex_head()?);
+                                let progress = progress(builder.indexed(), None)?;
+                                Some((store, builder, snapshot, progress))
+                            }
+                            Err(e) => {
+                                // Its folder goes, as one refused for space
+                                // does: kept with no record, the live
+                                // indexer would prune entries it still has
+                                // to replay, and a later start would resume
+                                // from it and lose them.
+                                if let Err(io) = discard(&builder.abandon()) {
+                                    lodestar_log::log_event!(
+                                        crate::log_events::STOP_FAILED,
+                                        what = "remove_building",
+                                        error = lodestar_log::Error::io(&io)
+                                    );
+                                }
+                                refused = Some(progress(0, Some(e.to_string()))?);
+                                None
+                            }
+                        }
                     }
                 }
             }
@@ -949,7 +1001,18 @@ impl Serving {
                     }
                 })
             }
-            None => thread.spawn(move || clean(&sh, &root_buf, want)),
+            None => {
+                // No build runs: a record a build left (stopped for space,
+                // or given up) no longer holds back the prune. Kept while
+                // its folder is (one that couldn't be removed): the next
+                // start resumes from it.
+                if !building.exists()
+                    && let Ok(r) = ReindexReaders::open(&store_path)
+                {
+                    let _ = r.clear(reindex_prune::REBUILD);
+                }
+                thread.spawn(move || clean(&sh, &root_buf, want))
+            }
         }
         .map_err(Error::Io)?;
         let sweeper = match spawn_sweeper(&shared, every) {
@@ -1196,7 +1259,8 @@ fn rebuild_and_swap(
         e.is_some_and(space::is_disk_full) || config.free_space.of(&root).is_some_and(|f| f < floor)
     };
     let stop_for_space = |dir: PathBuf, builder: Option<Rebuild>| {
-        out_of_space(
+        let path = dir.clone();
+        let e = out_of_space(
             Short::WhileBuilding { floor },
             &root,
             config.version,
@@ -1204,8 +1268,24 @@ fn rebuild_and_swap(
             builder,
             serving_bytes,
             &config.free_space,
-        )
+        );
+        // Its folder is gone, so the next build starts afresh and needs
+        // no entry: its record no longer holds the prune back. Kept while
+        // the folder is (one that couldn't be removed).
+        if !path.exists()
+            && let Ok(r) = ReindexReaders::open(store_path)
+        {
+            let _ = r.clear(reindex_prune::REBUILD);
+        }
+        e
     };
+    // X-reindex-log-prune: the build's committed `reindex_log` watermark
+    // holds the prune's floor while it runs (0 for a new build until its
+    // first commit), so no entry it still has to replay goes. Its first
+    // record was written before the live indexer started
+    // (`note_first`); later ones are best effort: a failed one leaves an
+    // older, lower value, which only holds the floor lower.
+    let readers = ReindexReaders::open(store_path).ok();
     let mut wait = config.live.poll;
     // X-rebuild-swap-mem: what the store takes while the build runs (new
     // torrents, and `reindex_log` entries such as an enrichment pass's,
@@ -1229,6 +1309,7 @@ fn rebuild_and_swap(
                 .and_then(|step| {
                     if !step.is_empty() && builder.pending() >= config.rebuild_commit_docs {
                         builder.commit()?;
+                        note_build(readers.as_ref(), &builder);
                         shared.note_disk(&root);
                     }
                     Ok(step)
@@ -1425,6 +1506,9 @@ fn rebuild_and_swap(
         while hold.load(Ordering::Relaxed) && shared.pause(Duration::from_millis(5)) {}
     }
     let mut fresh = None;
+    // The new index's committed `reindex_log` watermark, once its catch-up
+    // has committed (X-reindex-log-prune).
+    let mut handed = None;
     let started = (|| {
         let mut w = new.writer(config.live.heap_bytes)?;
         // The head now, with the old live indexer stopped: everything
@@ -1450,6 +1534,7 @@ fn rebuild_and_swap(
             *lock(seen) = Some((left_to_swap, _most));
         }
         w.commit()?;
+        handed = Some(w.reindex_seq());
         let last = w.last_id();
         w.finish()?;
         // A count that fails only leaves those torrents unannounced.
@@ -1473,11 +1558,30 @@ fn rebuild_and_swap(
         .map(Some)
     })();
     let live = match started {
-        Ok(Some(live)) => live,
+        Ok(Some(live)) => {
+            // The new index is the live one from here: its committed
+            // watermark is the live reader's, and the build's record goes,
+            // before the new live indexer's first commit records afresh.
+            // Best effort: if the first write fails, the build's record
+            // stays and holds the floor at or below this (the safe side).
+            if let (Some(r), Some(n)) = (&readers, handed)
+                && r.set(reindex_prune::LIVE, n).is_ok()
+            {
+                let _ = r.clear(reindex_prune::REBUILD);
+            }
+            live
+        }
         // Stopping mid-catch-up, after a commit: the new index is complete
         // on disk, so the next start serves it and follows the store.
         Ok(None) => return Ok(None),
         Err(e) => {
+            // The new index may be complete on disk, so the next start
+            // serves it from its committed watermark: the build's record
+            // holds the floor there, below what the restarted old indexer
+            // records, until that start (X-reindex-log-prune).
+            if let (Some(r), Some(n)) = (&readers, handed) {
+                let _ = r.set(reindex_prune::REBUILD, n);
+            }
             // The old index keeps serving, so it must keep following the
             // store. Its indexer was stopped above, and the store
             // connection went with the failed start: open another.
@@ -2424,7 +2528,8 @@ mod tests {
         fw.commit().unwrap();
     }
 
-    fn add(store: &mut Store, name: &str) {
+    /// Stores a torrent named `name`; returns its v1 hash.
+    fn add(store: &mut Store, name: &str) -> lodestar_metainfo::InfoHash {
         use lodestar_bencode::{OwnedValue, to_vec};
         let b = |s: &str| OwnedValue::Bytes(s.as_bytes().to_vec());
         let d = |e: Vec<(&str, OwnedValue)>| {
@@ -2451,6 +2556,7 @@ mod tests {
                 source: lodestar_store::SourceId::new(0).unwrap(),
             }])
             .unwrap();
+        info.v1.expect("a v1 torrent")
     }
 
     const NOW: i64 = 1_700_000_100;
@@ -2799,6 +2905,84 @@ mod tests {
         add(&mut writer, "Fresh.Thing.mkv");
         wait_for("the restarted indexer", || {
             found(&serving.index(), "fresh thing") == 1
+        });
+        serving.shutdown().unwrap();
+    }
+
+    /// X-reindex-log-prune: a swap that fails after the new index is
+    /// complete leaves the build's record at the new index's committed
+    /// watermark, so the restarted old indexer's prune keeps every entry
+    /// the next start's new index still has to replay.
+    #[test]
+    fn a_failed_swap_keeps_what_the_new_index_still_needs() {
+        use lodestar_store::reindex_prune::{LIVE, REBUILD, ReindexReaders};
+        use lodestar_store::{Touch, WriteBatch};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("index");
+        let db = tmp.path().join("s.db");
+        let mut writer = Store::open(&db, StoreConfig::default()).unwrap();
+        let hashes: Vec<_> = (0..40)
+            .map(|i| add(&mut writer, &format!("Old.Show.{i}.mkv")))
+            .collect();
+        let (_, new) = exact_old(&root, &mut writer);
+        let serving = Serving::open_or_rebuild(
+            &root,
+            &db,
+            ServingConfig {
+                fail_live_at_swap: true,
+                ..quick(new)
+            },
+        )
+        .unwrap();
+        wait_for("the swap to fail", || {
+            serving.progress().unwrap().phase == RebuildPhase::Failed
+        });
+        let readers = ReindexReaders::open(&db).unwrap();
+        let held = readers
+            .get(REBUILD)
+            .unwrap()
+            .expect("the build's record stays");
+        // Changes after the failed swap, to torrents the new index holds.
+        // `add` stores under source 0: that one first, so nyaa's bit is new.
+        writer.register_source("dht", "1", 1).unwrap();
+        let nyaa = writer.register_source("nyaa", "1", 1).unwrap();
+        let touches: Vec<Touch> = hashes[..5]
+            .iter()
+            .map(|h| Touch {
+                hash: *h,
+                sources: 1u64 << nyaa.get(),
+                at: 2,
+                public: false,
+            })
+            .collect();
+        writer
+            .write(&WriteBatch {
+                touches: &touches,
+                ..WriteBatch::default()
+            })
+            .unwrap();
+        let head = writer.reindex_head().unwrap();
+        assert!(head > held, "head {head}, held {held}");
+        // The old index applies them and records past the new index's.
+        wait_for("the old index's replay", || {
+            found(&serving.index(), "source:nyaa") == 5
+        });
+        wait_for("the old index's record", || {
+            readers.get(LIVE).unwrap() == Some(head)
+        });
+        assert!(
+            readers.entries().unwrap() >= head - held,
+            "nothing above the build's record went"
+        );
+        serving.shutdown().unwrap();
+        // The next start serves the new index, complete on disk, from its
+        // committed watermark: the changes reach it.
+        let serving = Serving::open_or_rebuild(&root, &db, quick(new)).unwrap();
+        wait_for("the new index's replay", || {
+            found(&serving.index(), "source:nyaa") == 5
+        });
+        wait_for("the build's record cleared", || {
+            readers.get(REBUILD).unwrap().is_none()
         });
         serving.shutdown().unwrap();
     }
