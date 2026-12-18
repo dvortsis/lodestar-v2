@@ -14,6 +14,10 @@
 //! cargo run --release -p lodestar-bench --features dhat-heap --example mem-rebuild -- DATA_DIR
 //! ```
 //!
+//! `REPLAY=N` logs a `reindex_log` entry for every torrent, N a second,
+//! from a second connection while the rebuild runs: what the server's
+//! enrichment does, which the build replays.
+//!
 //! `DATA_DIR` is a copy: the rebuild writes its new index there. It prints
 //! one CSV row a second: seconds, phase, done, total, replayed, the
 //! measure (`Anonymous` from smaps_rollup, or dhat's current bytes) and,
@@ -60,7 +64,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "dhat-heap")]
     let _profiler = dhat::Profiler::new_heap();
 
-    let dir = PathBuf::from(std::env::args().nth(1).ok_or("usage: mem-rebuild DATA_DIR")?);
+    let dir = PathBuf::from(
+        std::env::args()
+            .nth(1)
+            .ok_or("usage: mem-rebuild DATA_DIR")?,
+    );
     let db = dir.join("lodestar.db");
     let heap_mib: usize = std::env::var("HEAP_MIB")
         .ok()
@@ -68,7 +76,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or(256);
     // The store's migrations, as `serve` runs them first.
     drop(Store::open(&db, StoreConfig::default())?);
+    let replay: u64 = std::env::var("REPLAY")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     let t0 = Instant::now();
+    if replay > 0 {
+        let db = db.clone();
+        std::thread::spawn(move || {
+            let mut store = Store::open(&db, StoreConfig::default()).expect("a writer");
+            let mut after = 0i64;
+            loop {
+                let started = Instant::now();
+                let ids = store.ids_after(after, replay as usize).expect("ids");
+                let Some(&last) = ids.last() else { break };
+                let tx = store.connection().unchecked_transaction().expect("tx");
+                for id in &ids {
+                    tx.execute("INSERT INTO reindex_log (torrent_id) VALUES (?1)", [id])
+                        .expect("log");
+                }
+                tx.commit().expect("commit");
+                after = last;
+                std::thread::sleep(Duration::from_secs(1).saturating_sub(started.elapsed()));
+            }
+        });
+    }
     let serving = Serving::open_or_rebuild(
         &dir.join("index"),
         &db,
@@ -97,7 +129,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 now,
                 peak
             ),
-            None => println!("{:.0},serving,,,,{},{}", t0.elapsed().as_secs_f64(), now, peak),
+            None => println!(
+                "{:.0},serving,,,,{},{}",
+                t0.elapsed().as_secs_f64(),
+                now,
+                peak
+            ),
         }
         if !serving.rebuilding() {
             break;
