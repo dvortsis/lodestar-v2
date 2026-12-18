@@ -35,6 +35,7 @@ use lodestar_store::{Prepared, Preparer, SourceId, SourceState, Store};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::parse::{Parses, Refused};
+use crate::readings::Other;
 use crate::unverified::VERIFY_ROUND_SECS;
 
 /// What provenance records for metadata from a cache (Q8).
@@ -416,6 +417,10 @@ pub fn judge_sealed(
         content_type: class.content_type,
     };
     let (verdict, says) = engine.judge_classified(&item, Some(&facts), now);
+    let other = Other::of(&prepared.name, &files, prepared.legacy_encoding());
+    let verdict = other.heaviest(engine, &item, verdict, |alt| {
+        engine.judge_classified(alt, Some(&facts), now).0
+    });
     let fix = crate::enrich::rule_fix(says, &class);
     let held = verdict.decision.as_ref().map(|d| d.action);
     if matches!(held, Some(Action::Drop | Action::Quarantine)) {
@@ -677,6 +682,29 @@ mod tests {
             sealed: None,
             adult_hold: false,
         }
+    }
+
+    /// A cached file is judged in each of its readings: a rule that
+    /// matches only a reading of the kept name in its legacy encoding holds
+    /// it.
+    #[test]
+    fn a_cached_file_is_judged_in_every_reading() {
+        let (raw, info, word) = crate::readings::legacy_torrent();
+        let key = info.primary_hash();
+        let mut store =
+            lodestar_store::Store::open_in_memory(lodestar_store::StoreConfig::default()).unwrap();
+        let judged = |store: &lodestar_store::Store| {
+            let filter = crate::default_filter();
+            let rules = crate::StoreFilter::read(store).unwrap();
+            assert!(crate::load_filter(&filter, &rules).is_empty());
+            let mut preparer = store.preparer();
+            judge(&filter.current(), &mut preparer, key, &raw, 0)
+        };
+        assert!(matches!(judged(&store), Judged::Store(_)), "clean as kept");
+        store
+            .add_rule(&word, Action::Quarantine.code(), None, None)
+            .unwrap();
+        assert!(matches!(judged(&store), Judged::Held { .. }));
     }
 
     /// A held file judged again while the parse pool has no room stays

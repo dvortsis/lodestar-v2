@@ -581,6 +581,36 @@ const ADULT_WINDOW: u32 = 12;
 /// `tests/props.rs`).
 pub const BUDGET: u64 = 9_000_000;
 
+thread_local! {
+    /// How many times [`BUDGET`] a judgment on this thread reads under
+    /// ([`with_budget_scale`]).
+    static SCALE: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+}
+
+/// The budget a judgment on this thread reads under: [`BUDGET`], times
+/// the scale [`with_budget_scale`] sets around it.
+pub(crate) fn budget() -> u64 {
+    BUDGET.saturating_mul(SCALE.with(std::cell::Cell::get))
+}
+
+/// How many times [`BUDGET`] a torrent's other view (a name and files in
+/// place of its own, judged with it) is read under (runner call).
+pub const VIEW_BUDGET_SCALE: u64 = 3;
+
+/// Runs `f` with every judgment in it on this thread reading under
+/// `scale` times [`BUDGET`]; the budget goes back to [`BUDGET`] after,
+/// whether `f` returns or unwinds.
+pub fn with_budget_scale<T>(scale: u64, f: impl FnOnce() -> T) -> T {
+    struct Restore(u64);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SCALE.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(SCALE.with(|c| c.replace(scale.max(1))));
+    f()
+}
+
 /// The core's version: what a stored torrent was judged by. It goes up
 /// whenever a change to the core could judge a stored torrent differently,
 /// so the store re-judges every torrent judged by an older one (§20.5).
@@ -591,8 +621,10 @@ pub const BUDGET: u64 = 9_000_000;
 /// built-in exceptions as §20.5.4 states them ([`exception_words`]). 5
 /// reads a torrent the classifier would class as Adult but for counter
 /// words by the Adult rules ([`lodestar_classify::counters_lowered`]).
-/// 6: X-filter12-fix part 1. 7: X-filter12-fix part 2.
-pub const CORE_VERSION: i64 = 7;
+/// 6: X-filter12-fix part 1. 7: X-filter12-fix part 2. 8: X-sec-S1-46b,
+/// which judges each torrent's other readings as well (the pipeline's
+/// `readings`).
+pub const CORE_VERSION: i64 = 8;
 
 /// Version 1 of the core's limits (detail held, docs/security/v1 §5).
 const V1_TOKENS: usize = 128;
@@ -674,13 +706,14 @@ pub const MAX_FILES: usize = (BUDGET / normalize::FILE_UNITS) as usize;
 /// budget is held unread. Stops counting once past, so a torrent far
 /// past costs no more to check than one just past.
 pub(crate) fn past_budget_unread(item: &Item) -> bool {
-    if item.files.len() > MAX_FILES {
+    let budget = budget();
+    if item.files.len() as u64 > budget / normalize::FILE_UNITS {
         return true;
     }
     let mut least = item.name.len() as u64;
     for f in item.files {
         least += normalize::least_path_cost(&f.path);
-        if least > BUDGET {
+        if least > budget {
             return true;
         }
     }
@@ -1344,7 +1377,7 @@ impl Core {
                     .joined_work
                     .get()
                     .unwrap_or_else(|| read.saturating_add(pairing_work(&s.texts)));
-                if before.saturating_add(adult_lookup_work(item, &s)) > BUDGET {
+                if before.saturating_add(adult_lookup_work(item, &s)) > budget() {
                     return Some(vec![self.too_large_hit()]);
                 }
             }
@@ -1649,7 +1682,7 @@ impl Core {
             if ask {
                 s.work = s.work.saturating_add(adult_lookup_work(item, &s));
             }
-            if s.work > BUDGET {
+            if s.work > budget() {
                 return over(read.marks);
             }
             lookup.joined(&s);

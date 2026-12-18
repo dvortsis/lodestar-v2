@@ -75,6 +75,7 @@ use lodestar_store::{Enriched, SourceId, SourceState, Store, flags};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
+use crate::readings::Other;
 use crate::source_adult::AdultSources;
 
 /// The pipeline's strategy code for an identification, beside the DHT's,
@@ -428,7 +429,10 @@ fn read_now(
     };
     // As it would be judged now: a rule changed since it was stored can't
     // be outrun, and an Is adult rule makes it adult.
-    let (verdict, fix) = crate::source_adult::judge_maybe(engine, &item, &facts, false, now);
+    let legacy = store.legacy_encoding(id, tree.encoding)?;
+    let other = Other::of(&row.name, &files, legacy);
+    let (verdict, fix) =
+        crate::source_adult::judge_maybe(engine, &item, &facts, false, now, &other);
     Ok(Some(ReadNow {
         content_type: class.content_type,
         filtered: verdict
@@ -1819,6 +1823,52 @@ mod tests {
             let v = self.0.get(CURSOR_KEY).await.unwrap().unwrap();
             i64_at(&v, 0).unwrap()
         }
+    }
+
+    /// `read_now` counts each of a stored torrent's readings: a rule
+    /// that matches only a reading of the kept name in its legacy encoding
+    /// filters it.
+    #[test]
+    fn read_now_judges_every_reading() {
+        use lodestar_store::{NewTorrent, StoreConfig};
+        let (_, info, word) = crate::readings::legacy_torrent();
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let dht = store.register_source("dht", "1", 0).unwrap();
+        let id = store
+            .insert(&[NewTorrent {
+                info: &info,
+                raw_info: None,
+                discovered_at: 0,
+                metadata_at: 0,
+                extra_flags: 0,
+                source: dht,
+            }])
+            .unwrap()[0]
+            .id();
+        let row = store.torrent_any(id).unwrap().unwrap();
+        let hashes = store.torrent_swarm_hashes(id).unwrap().unwrap();
+        let filtered = |store: &mut Store| {
+            let filter = crate::default_filter();
+            let rules = crate::StoreFilter::read(store).unwrap();
+            assert!(crate::load_filter(&filter, &rules).is_empty());
+            read_now(
+                store,
+                &filter.current(),
+                &row,
+                &hashes,
+                Correction::default(),
+                id,
+                0,
+            )
+            .unwrap()
+            .unwrap()
+            .filtered
+        };
+        assert!(!filtered(&mut store));
+        store
+            .add_rule(&word, Action::Hide.code(), None, None)
+            .unwrap();
+        assert!(filtered(&mut store));
     }
 
     /// The cursor is saved after a lookup and at the end of a page, and

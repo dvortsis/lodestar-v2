@@ -32,6 +32,7 @@ use crate::coordinator::Coordinator;
 use crate::gate::{Excluded, GateStats, Origin};
 use crate::have::{Bloom, Have, capacity_for};
 use crate::health::HealthHandle;
+use crate::readings::Other;
 use crate::rollups::{Rollups, metric};
 use crate::source_adult::AdultSources;
 use crate::unix_now;
@@ -3125,8 +3126,17 @@ fn judge_again(engine: &Engine, sealer: Option<&Sealer>, committing: &mut [Commi
 pub(crate) fn rejudge(engine: &Engine, r: &mut Results, discovered_at: i64, now: i64) -> Verdict {
     // An always-adult source found it: adult whatever the rules say.
     let mut trail = lodestar_filter::Trail::default();
+    let other = Other::of(&r.torrent.name, &r.files, r.torrent.legacy_encoding());
     let (verdict, fix) = with_item(r, discovered_at, now, |item, facts| {
-        crate::source_adult::judge_kept(engine, item, facts, r.source_adult, now, Some(&mut trail))
+        crate::source_adult::judge_kept(
+            engine,
+            item,
+            facts,
+            r.source_adult,
+            now,
+            Some(&mut trail),
+            &other,
+        )
     });
     r.trail = trail;
     if fix != r.fix {
@@ -3406,8 +3416,12 @@ fn judge_at_commit(
     at: AtCommit,
     now: i64,
 ) -> Verdict {
+    let other = Other::of(&r.torrent.name, &r.files, r.torrent.legacy_encoding());
     with_item(r, discovered_at, now, |item, facts| {
-        engine.judge_at_commit_reusing(&r.trail, item, facts, now, at, r.source_adult)
+        let v = engine.judge_at_commit_reusing(&r.trail, item, facts, now, at, r.source_adult);
+        other.heaviest(engine, item, v, |alt| {
+            engine.judge_at_commit(alt, facts, now, at, r.source_adult)
+        })
     })
 }
 
@@ -3935,7 +3949,7 @@ mod tests {
     use lodestar_classify::{ContentType, Record, classify};
     use lodestar_cluster::Token;
     use lodestar_filter::{Core, CoreRule, CsList, Lists, RuleRef, Switches, TermSet};
-    use lodestar_metainfo::Info;
+    use lodestar_metainfo::{Info, TextEncoding};
     use lodestar_store::{Store, StoreConfig};
 
     use crate::gate::GateStats;
@@ -3955,6 +3969,50 @@ mod tests {
 
     fn results() -> Results {
         results_named(NAME)
+    }
+
+    /// A commit judged again (a remote worker's, or one under older
+    /// rules) judges its other views too: a rule that only a view matches
+    /// holds it, whether the commit records its legacy encoding or the
+    /// commit, as a worker's does, records none.
+    #[test]
+    fn the_commit_judges_every_reading() {
+        let gbk = TextEncoding::for_label(b"gbk").unwrap();
+        // The kept name's own bytes, read in GBK.
+        let kept = "Caf\u{e9}";
+        let read = gbk.decode(kept.as_bytes()).into_owned();
+        let read = read.trim_start_matches("Caf");
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        store
+            .add_rule(read, Action::Hide.code(), None, None)
+            .unwrap();
+        let filter = crate::default_filter();
+        assert!(crate::load_filter(&filter, &crate::StoreFilter::read(&store).unwrap()).is_empty());
+        let engine = filter.current();
+        assert_eq!(
+            rejudge(&engine, &mut results_named(kept), 0, 0).decision,
+            None
+        );
+        for legacy in [Some(gbk.id()), None] {
+            let mut r = results_named(kept);
+            r.torrent.legacy_enc = legacy;
+            let v = rejudge(&engine, &mut r, 0, 0);
+            assert_eq!(
+                v.decision.map(|d| d.action),
+                Some(Action::Hide),
+                "{legacy:?}"
+            );
+            let v = judge_at_commit(&engine, &r, 0, AtCommit::default(), 0);
+            assert_eq!(
+                v.decision.map(|d| d.action),
+                Some(Action::Hide),
+                "{legacy:?}"
+            );
+        }
+        // Recorded as UTF-8: one reading.
+        let mut r = results_named(kept);
+        r.torrent.legacy_enc = Some(TextEncoding::UTF8.id());
+        assert_eq!(rejudge(&engine, &mut r, 0, 0).decision, None);
     }
 
     fn info_named(name: &str) -> Vec<u8> {
@@ -8311,6 +8369,42 @@ mod tests {
             ));
         }
         let rejudge_ns = t.elapsed().as_nanos() as f64 / flooded.len() as f64;
+        // The same commit with text that isn't ASCII: with no other view
+        // (UTF-8 recorded), with GBK recorded (one view), and with none
+        // recorded (a view per candidate encoding).
+        let gbk = TextEncoding::for_label(b"gbk").unwrap();
+        let mut legacy_ns = Vec::new();
+        for legacy in [Some(TextEncoding::UTF8.id()), Some(gbk.id()), None] {
+            let texts: Vec<Results> = (0..flooded.len())
+                .map(|i| {
+                    let name = format!("Crawled Title {} 1080p Caf\u{e9} 第一集", i % 12);
+                    let mut r = results_named(&name);
+                    r.torrent.legacy_enc = legacy;
+                    r
+                })
+                .collect();
+            let t = Instant::now();
+            for r in &texts {
+                std::hint::black_box(judge_at_commit(
+                    &e,
+                    r,
+                    0,
+                    AtCommit {
+                        flood: Some(lodestar_filter::flood::Level::Flag),
+                        clone_of: None,
+                    },
+                    10_000,
+                ));
+            }
+            legacy_ns.push(t.elapsed().as_nanos() as f64 / texts.len() as f64);
+        }
+        println!(
+            "a flooded commit's second judgment with text that isn't ASCII: {:.2} µs with no \
+             other view, {:.2} µs with GBK recorded, {:.2} µs with none recorded",
+            legacy_ns[0] / 1000.0,
+            legacy_ns[1] / 1000.0,
+            legacy_ns[2] / 1000.0,
+        );
         let promoted = insert + promotion;
         println!(
             "per insert: {:.2} µs (a feed's promoted find: {:.2} µs); SP-3: DHT find {:.3} µs \

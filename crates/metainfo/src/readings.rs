@@ -12,8 +12,6 @@
 //! written back in it ([`legacy_bytes`]); the parse keeps only text whose
 //! bytes read as UTF-8 as that does ([`writes_back`]).
 
-use std::borrow::Cow;
-
 use crate::text::TextEncoding;
 
 /// A torrent's text with each field's other readings placed ahead of its
@@ -72,21 +70,30 @@ pub fn reads_within(raw: &[u8], text: &str, legacy: TextEncoding) -> bool {
 
 /// One field's other readings, placed ahead of `text` and separated by
 /// spaces: its UTF-8 bytes read in `legacy`, and its [`legacy_bytes`]
-/// read as UTF-8. `None` where every reading is `text`.
+/// read as UTF-8; and, for each of those and `text` that holds U+FFFD, the
+/// same text with every U+FFFD left out. `None` where every reading is
+/// `text`.
 pub fn other_reading(text: &str, legacy: TextEncoding) -> Option<String> {
     if legacy == TextEncoding::UTF8 || (text.is_ascii() && legacy.encoding().is_ascii_compatible())
     {
         return None;
     }
-    let mut alts: Vec<String> = Vec::new();
-    let mut add = |s: Cow<'_, str>| {
-        if s != text && !alts.iter().any(|a| *a == s) {
-            alts.push(s.into_owned());
-        }
-    };
-    add(legacy.decode(text.as_bytes()));
+    let mut found: Vec<String> = vec![legacy.decode(text.as_bytes()).into_owned()];
     if let Some(b) = legacy_bytes(text, legacy) {
-        add(String::from_utf8_lossy(&b));
+        found.push(String::from_utf8_lossy(&b).into_owned());
+    }
+    let joined: Vec<String> = found
+        .iter()
+        .map(String::as_str)
+        .chain([text])
+        .filter(|s| s.contains('\u{fffd}'))
+        .map(|s| s.replace('\u{fffd}', ""))
+        .collect();
+    let mut alts: Vec<String> = Vec::new();
+    for s in found.into_iter().chain(joined) {
+        if s != text && !alts.contains(&s) {
+            alts.push(s);
+        }
     }
     if alts.is_empty() {
         return None;
@@ -178,12 +185,26 @@ mod tests {
         let gbk = enc("gbk");
         let text = "中文";
         let gbk_bytes = gbk.encode_exact(text).unwrap();
-        let want = format!(
-            "{} {} {text}",
-            gbk.decode(text.as_bytes()),
-            String::from_utf8_lossy(&gbk_bytes)
-        );
-        assert_eq!(other_reading(text, gbk).unwrap(), want);
+        let read = gbk.decode(text.as_bytes()).into_owned();
+        let lossy = String::from_utf8_lossy(&gbk_bytes).into_owned();
+        let mut want = vec![read.clone(), lossy.clone()];
+        for r in [&read, &lossy] {
+            if r.contains('\u{fffd}') {
+                want.push(r.replace('\u{fffd}', ""));
+            }
+        }
+        want.push(text.to_owned());
+        assert_eq!(other_reading(text, gbk).unwrap(), want.join(" "));
+    }
+
+    /// A reading that holds U+FFFD is in the view with them left out too.
+    #[test]
+    fn a_reading_is_also_read_without_its_replacement_characters() {
+        let gbk = enc("gbk");
+        let text = "a\u{fffd}b\u{fffd}c 第";
+        let view = other_reading(text, gbk).unwrap();
+        assert!(view.contains("abc 第"), "{view}");
+        assert!(view.ends_with(text));
     }
 
     #[test]

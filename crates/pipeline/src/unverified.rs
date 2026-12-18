@@ -43,6 +43,7 @@ use lodestar_store::unverified::{
 };
 use lodestar_store::{Filtered, Held, Prepared, SearchableCodes, SourceId, Store, flags};
 
+use crate::readings::Other;
 use crate::source_adult::AdultSources;
 use crate::writer::Backoff;
 
@@ -786,7 +787,8 @@ fn judge_text(
                 },
                 None,
             ),
-            None => crate::source_adult::judge(engine, &item, &facts, now),
+            // A claim's text is kept as given: it has no other reading.
+            None => crate::source_adult::judge(engine, &item, &facts, now, &Other::none()),
         }
     } else {
         judge_with_rules(engine, &item, &class, &facts, now)

@@ -3563,9 +3563,13 @@ impl FiltersApi {
         let engine = self.engine.current();
         let now = crate::unix_now();
         // Becoming adult, it's judged as adult too, as at ingest (§20.9).
-        let r = lodestar_filter::reclassify::reclassify_row(
+        // Judged in each of its readings, as at ingest.
+        let legacy = store.legacy_encoding(id, tree.encoding).map_err(internal)?;
+        let other = lodestar_filter::readings::Other::of(&row.name, &files, legacy);
+        let r = lodestar_filter::reclassify::reclassify_row_views(
             &row,
             &files,
+            &other,
             fix,
             was_adult,
             Some(&engine),
@@ -5487,6 +5491,94 @@ mod tests {
             pending_requeues(&api.store()).unwrap(),
             texts(&["fails", "lexb"])
         );
+    }
+
+    /// `correct` judges the torrent in each of its readings: a rule that
+    /// matches only a reading of the kept name in its legacy encoding holds
+    /// it.
+    #[test]
+    fn correct_judges_every_reading() {
+        use lodestar_bencode::{OwnedValue, to_vec};
+        use lodestar_filter::TermSet;
+        let gbk = lodestar_metainfo::TextEncoding::for_label(b"gbk").unwrap();
+        let name = "Caf\u{e9}";
+        let read = gbk.decode(name.as_bytes()).into_owned();
+        let word = read.trim_start_matches("Caf").to_owned();
+        let dict = |entries: Vec<(&str, OwnedValue)>| {
+            OwnedValue::Dict(
+                entries
+                    .into_iter()
+                    .map(|(k, v)| (k.as_bytes().to_vec(), v))
+                    .collect(),
+            )
+        };
+        let file = dict(vec![
+            ("length", OwnedValue::Int(900 << 20)),
+            (
+                "path",
+                OwnedValue::List(vec![OwnedValue::Bytes(
+                    gbk.encode_exact("第一集.mp4").unwrap(),
+                )]),
+            ),
+        ]);
+        let raw = to_vec(&dict(vec![
+            ("files", OwnedValue::List(vec![file])),
+            ("name", OwnedValue::Bytes(name.as_bytes().to_vec())),
+            ("piece length", OwnedValue::Int(1 << 20)),
+            ("pieces", OwnedValue::Bytes(vec![0; 20])),
+        ]));
+        let info = lodestar_metainfo::Info::parse(&raw).unwrap();
+        assert_eq!(info.legacy_encoding, gbk);
+        assert_eq!(info.name.decode(), name);
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().join("t.db"), Default::default()).unwrap();
+        store
+            .insert(&[lodestar_store::NewTorrent {
+                info: &info,
+                raw_info: Some(&raw),
+                discovered_at: 1,
+                metadata_at: 1,
+                extra_flags: 0,
+                source: lodestar_store::SourceId::new(0).unwrap(),
+            }])
+            .unwrap();
+        let hash = info.primary_hash().0;
+        let mut engine = Engine::new(Core::new(
+            Lists {
+                sexual: TermSet::of(&["lexa"]),
+                child_roles: TermSet::of(&["rolea"]),
+                codes: TermSet::of(&["codex"]),
+            },
+            CsList::default(),
+            Switches::default(),
+        ));
+        engine.rules = lodestar_filter::RuleList::from(vec![lodestar_filter::UserRule {
+            id: 1,
+            query: lodestar_search::parse(&word).unwrap(),
+            action: lodestar_filter::Action::Quarantine,
+            enabled: true,
+            shadow_until: None,
+            unless: None,
+        }]);
+        let api = FiltersApi {
+            store: Arc::new(Mutex::new(store)),
+            engine: Arc::new(Handle::new(engine)),
+            held: Default::default(),
+            sealer: None,
+            ips: Default::default(),
+            index: None,
+            reenrich: Default::default(),
+            jobs: Default::default(),
+            quarantine_secs: 86_400,
+            shutdown: Default::default(),
+            adult_sources: 0,
+        };
+        let r = api.correct(&CorrectBody {
+            hash: hash.iter().map(|b| format!("{b:02x}")).collect(),
+            adult: Some(true),
+            not_junk: false,
+        });
+        assert_eq!(r.unwrap().held_by.as_deref(), Some("U-1"));
     }
 
     /// `correct` marks a new hold before its store write: at the mark the

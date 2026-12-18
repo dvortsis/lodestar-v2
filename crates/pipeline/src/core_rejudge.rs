@@ -26,11 +26,12 @@
 use std::time::{Duration, Instant};
 
 use lodestar_classify::{ContentType, FileInfo, file_infos};
-use lodestar_filter::reclassify::{Refiling, Stored, rejudge_core};
+use lodestar_filter::reclassify::{Refiling, Stored, rejudge_core_views};
 use lodestar_filter::{CORE_VERSION, Decision, Engine, Handle, Item, MAX_FILES, rejudge_first};
 use lodestar_store::{CorePass, Error, FilesBound, Store, TorrentRow};
 
 use crate::enrich::Backfill;
+use crate::readings::Other;
 
 /// How long one batch may hold the store: the writer's other work waits
 /// meanwhile. The batch stops after the torrent that passes it.
@@ -146,8 +147,10 @@ enum Row {
 }
 
 /// Today's core on one stored torrent, as ingest judges it.
-pub(crate) type Judge<'a> =
-    dyn Fn(&TorrentRow, &[FileInfo], &Stored<'_>, &Engine, i64) -> Option<(Decision, bool)> + 'a;
+/// Its views (a name and files each, [`Other`]) are judged with it, on its
+/// own classification.
+pub(crate) type Judge<'a> = dyn Fn(&TorrentRow, &[FileInfo], &Other<'_>, &Stored<'_>, &Engine, i64) -> Option<(Decision, bool)>
+    + 'a;
 
 /// Judges again, by today's core, the stored torrents after where the
 /// re-judge to [`CORE_VERSION`] stopped, in its phase: up to `limit`, or
@@ -168,7 +171,15 @@ pub fn rejudge_stored(
     ctx: &Backfill<'_>,
     mark: &dyn Fn(&Store, &[[u8; 20]]),
 ) -> Result<Option<CoreRejudged>, Error> {
-    rejudge_with(store, filter, limit, ctx, mark, &rejudge_core, BATCH_TIME)
+    rejudge_with(
+        store,
+        filter,
+        limit,
+        ctx,
+        mark,
+        &rejudge_core_views,
+        BATCH_TIME,
+    )
 }
 
 /// [`rejudge_stored`] with the judge and the batch's time given: what tests
@@ -389,7 +400,7 @@ pub fn judge_pending(
         limit,
         ctx,
         mark,
-        &rejudge_core,
+        &rejudge_core_views,
         BATCH_TIME,
     )
 }
@@ -990,15 +1001,20 @@ fn judge_row(
     let Some(row) = store.torrent_any(id)? else {
         return Ok(Row::Gone);
     };
-    let files = match store.files_bounded(id, &FILES_BOUND)? {
-        Some(tree) => file_infos(
-            &tree.files,
+    let (files, tree_encoding) = match store.files_bounded(id, &FILES_BOUND)? {
+        Some(tree) => (
+            file_infos(
+                &tree.files,
+                tree.encoding,
+                lodestar_store::hold_sig::layout(row.piece_len, row.flags),
+            ),
             tree.encoding,
-            lodestar_store::hold_sig::layout(row.piece_len, row.flags),
         ),
         // No file list: nothing to judge it by.
         None => return Err(Error::Corrupt("no file list")),
     };
+    let legacy = store.legacy_encoding(id, tree_encoding)?;
+    let other = Other::of(&row.name, &files, legacy);
     let item = Item {
         hashes: &[],
         name: &row.name,
@@ -1008,7 +1024,8 @@ fn judge_row(
     // The first phase judges what the earlier core may have judged
     // differently, the second every other torrent.
     // Phase 0 (torrents waiting to be judged) judges every one.
-    if phase != 0 && rejudge_first(&item) != (phase == 1) {
+    // A torrent with another reading is judged first.
+    if phase != 0 && (other.is_some() || rejudge_first(&item)) != (phase == 1) {
         return Ok(Row::Left);
     }
     let own = store
@@ -1029,7 +1046,8 @@ fn judge_row(
         not_junk: own.not_junk,
         partners: &partners,
     };
-    let refiling = judge(&row, &files, &stored, engine, now).map(|(d, adult_hold)| Refiling {
+    let judged = judge(&row, &files, &other, &stored, engine, now);
+    let refiling = judged.map(|(d, adult_hold)| Refiling {
         adult_hold,
         ..Refiling::new(&row, &d, ctx.sealer)
     });
@@ -1262,9 +1280,14 @@ mod tests {
             quarantine_secs: 86_400,
             adult: Default::default(),
         };
-        let judge = |row: &TorrentRow, files: &[FileInfo], stored: &Stored<'_>, e: &Engine, now| {
+        let judge = |row: &TorrentRow,
+                     files: &[FileInfo],
+                     other: &Other<'_>,
+                     stored: &Stored<'_>,
+                     e: &Engine,
+                     now| {
             assert!(!row.name.contains("panics"), "judging failed");
-            rejudge_core(row, files, stored, e, now)
+            rejudge_core_views(row, files, other, stored, e, now)
         };
         // A batch time it can't reach: the panic's backtrace (with
         // `RUST_BACKTRACE` set, slow in a debug build) mustn't end the batch
@@ -1282,6 +1305,111 @@ mod tests {
             store.quarantine_rule(&bad_hash).unwrap().as_deref(),
             Some("CS-0a")
         );
+    }
+
+    /// A stored torrent with another reading is judged in its other view
+    /// too, and in the first phase; the heaviest verdict holds it. One
+    /// with no other reading is judged once.
+    #[test]
+    fn the_rejudge_judges_every_reading() {
+        use lodestar_bencode::{OwnedValue, to_vec};
+        let gbk = lodestar_metainfo::TextEncoding::for_label(b"gbk").unwrap();
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let mut add_path = |seg: Vec<u8>| {
+            let file = OwnedValue::Dict(
+                [
+                    (b"length".to_vec(), OwnedValue::Int(1)),
+                    (
+                        b"path".to_vec(),
+                        OwnedValue::List(vec![OwnedValue::Bytes(seg)]),
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            );
+            let raw = to_vec(&OwnedValue::Dict(
+                [
+                    (b"files".to_vec(), OwnedValue::List(vec![file])),
+                    (b"name".to_vec(), OwnedValue::Bytes(b"Name".to_vec())),
+                    (b"piece length".to_vec(), OwnedValue::Int(1 << 20)),
+                    (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 20])),
+                ]
+                .into_iter()
+                .collect(),
+            ));
+            let opts = lodestar_metainfo::ParseOptions {
+                encoding_hint: Some(gbk),
+                ..Default::default()
+            };
+            let info = lodestar_metainfo::Info::parse_with(&raw, &opts).unwrap();
+            let inserted = store
+                .insert(&[lodestar_store::NewTorrent {
+                    info: &info,
+                    raw_info: Some(&raw),
+                    discovered_at: 1,
+                    metadata_at: 1,
+                    extra_flags: 0,
+                    source: lodestar_store::SourceId::new(0).unwrap(),
+                }])
+                .unwrap();
+            let id = inserted[0].id();
+            (id, info.primary_hash().0)
+        };
+        let (legacy, legacy_hash) = add_path(gbk.encode_exact("第一集").unwrap());
+        let (plain, _) = add_path(b"plain.mkv".to_vec());
+        let filter = Handle::new(Engine::new(Core::new(
+            Lists {
+                sexual: TermSet::of(&["lexa"]),
+                child_roles: TermSet::of(&["rolea"]),
+                codes: TermSet::of(&["codex"]),
+            },
+            CsList::default(),
+            Switches::default(),
+        )));
+        let ctx = Backfill {
+            filter: Some(&filter),
+            sealer: None,
+            quarantine_secs: 86_400,
+            adult: Default::default(),
+        };
+        // Holds only what it reads in a view: a path with the other
+        // readings ahead of the kept text.
+        let seen = std::sync::Mutex::new(Vec::new());
+        let judge = |row: &TorrentRow,
+                     files: &[FileInfo],
+                     other: &Other<'_>,
+                     _: &Stored<'_>,
+                     e: &Engine,
+                     _| {
+            let kept = files.iter().any(|f| f.path.iter().any(|s| s.contains(' ')));
+            let mut view = false;
+            let _ = other.each_view(|_, fs| {
+                view |= fs.iter().any(|f| f.path.iter().any(|s| s.contains(' ')));
+            });
+            seen.lock().unwrap().push((row.id, kept, view));
+            view.then(|| (e.unjudgeable(), false))
+        };
+        let b = rejudge_with(&mut store, &filter, 10, &ctx, &|_, _| {}, &judge, UNREACHED)
+            .unwrap()
+            .unwrap();
+        assert_eq!(b.before.phase, 1);
+        assert_eq!(b.held, vec![legacy_hash]);
+        assert!(store.torrent(legacy).unwrap().is_none());
+        assert_eq!(*seen.lock().unwrap(), [(legacy, false, true)]);
+        // The second phase judges the other, once.
+        seen.lock().unwrap().clear();
+        for _ in 0..4 {
+            let Some(b) =
+                rejudge_with(&mut store, &filter, 10, &ctx, &|_, _| {}, &judge, UNREACHED).unwrap()
+            else {
+                break;
+            };
+            if b.finished {
+                break;
+            }
+        }
+        assert_eq!(*seen.lock().unwrap(), [(plain, false, false)]);
+        assert!(store.torrent(plain).unwrap().is_some());
     }
 
     /// A batch time no test reaches.
@@ -1314,14 +1442,19 @@ mod tests {
         };
         // Takes the whole batch time on the first torrent: waits on the
         // condition the batch checks, not for a fixed time.
-        let slow = |row: &TorrentRow, files: &[FileInfo], stored: &Stored<'_>, e: &Engine, now| {
+        let slow = |row: &TorrentRow,
+                    files: &[FileInfo],
+                    other: &Other<'_>,
+                    stored: &Stored<'_>,
+                    e: &Engine,
+                    now| {
             if row.name.starts_with("first") {
                 let started = Instant::now();
                 while started.elapsed() < BATCH_TIME {
                     std::hint::spin_loop();
                 }
             }
-            rejudge_core(row, files, stored, e, now)
+            rejudge_core_views(row, files, other, stored, e, now)
         };
         let b = rejudge_with(&mut store, &filter, 10, &ctx, &|_, _| {}, &slow, BATCH_TIME)
             .unwrap()

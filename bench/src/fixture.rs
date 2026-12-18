@@ -1297,6 +1297,52 @@ fn hand_specs(clock: &Clock) -> Vec<Spec> {
         None,
     );
 
+    // Legacy-encoded names and file lists in other code pages.
+    let legacy: [(&str, &'static encoding_rs::Encoding, &str, [&str; 3]); 4] = [
+        (
+            "legacy-gbk",
+            encoding_rs::GBK,
+            "山间小屋 纪录片 全集",
+            [
+                "山间小屋 第01集.mkv",
+                "山间小屋 第02集.mkv",
+                "山间小屋 第03集.mkv",
+            ],
+        ),
+        (
+            "legacy-big5",
+            encoding_rs::BIG5,
+            "海港日記 紀錄片 全集",
+            [
+                "海港日記 第01集.mkv",
+                "海港日記 第02集.mkv",
+                "海港日記 第03集.mkv",
+            ],
+        ),
+        (
+            "legacy-shift-jis",
+            encoding_rs::SHIFT_JIS,
+            "森の音 作業用 アルバム",
+            ["01 朝の森.flac", "02 川のほとり.flac", "03 夜の森.flac"],
+        ),
+        (
+            "legacy-euc-kr",
+            encoding_rs::EUC_KR,
+            "바다 산책 사진집",
+            ["바다 산책 01.jpg", "바다 산책 02.jpg", "바다 산책 03.jpg"],
+        ),
+    ];
+    for (key, enc, name, files) in legacy {
+        push(
+            o,
+            clock,
+            key.into(),
+            legacy_multi(enc, name, &files, 300 << 20),
+            next_age(),
+            None,
+        );
+    }
+
     // A pack of more than 1,000 files.
     let files: Vec<(String, u64)> = (0..1_200u64)
         .map(|i| {
@@ -1677,7 +1723,18 @@ fn multi(name: &str, files: &[(String, u64)]) -> Vec<u8> {
 }
 
 fn gbk_multi(name: &str, files: &[&str], size: u64) -> Vec<u8> {
-    let gbk = |s: &str| OwnedValue::Bytes(encoding_rs::GBK.encode(s).0.into_owned());
+    legacy_multi(encoding_rs::GBK, name, files, size)
+}
+
+/// A multi-file info dict whose name and paths are written in `enc`,
+/// without UTF-8 keys.
+fn legacy_multi(
+    enc: &'static encoding_rs::Encoding,
+    name: &str,
+    files: &[&str],
+    size: u64,
+) -> Vec<u8> {
+    let gbk = |s: &str| OwnedValue::Bytes(enc.encode(s).0.into_owned());
     let total = size * files.len() as u64;
     let piece_len = piece_length(total);
     let list = files

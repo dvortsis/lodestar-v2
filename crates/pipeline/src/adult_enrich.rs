@@ -57,6 +57,7 @@ use lodestar_store::{SourceId, SourceState, Store, flags};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
+use crate::readings::Other;
 use crate::source_adult::AdultSources;
 
 /// The pipeline's own strategy code for an enrichment match, beside the
@@ -510,7 +511,9 @@ pub fn check_with(
     };
     // As it would be judged now, as adult too (it's adult, or it isn't
     // eligible): a rule changed since it was stored can't be outrun.
-    let (verdict, _) = crate::source_adult::judge(engine, &item, &facts, now);
+    let legacy = store.legacy_encoding(id, tree.encoding)?;
+    let other = Other::of(&row.name, &files, legacy);
+    let (verdict, _) = crate::source_adult::judge(engine, &item, &facts, now, &other);
     g.filtered |= verdict
         .decision
         .as_ref()

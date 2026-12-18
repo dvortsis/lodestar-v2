@@ -29,6 +29,7 @@ pub mod normalize;
 pub mod packs;
 mod payload;
 mod prefilter;
+pub mod readings;
 pub mod reclassify;
 mod rules;
 mod seal;
@@ -38,8 +39,8 @@ mod work;
 
 pub use crate::core::{
     Action, BUDGET, CORE_VERSION, Core, CoreRule, CsList, Evidence, Field, Fixture, Hit, Item,
-    Lists, Locked, MAX_FILES, Origin, Switches, read_cost, read_whole_by_v1, rejudge_first,
-    too_large,
+    Lists, Locked, MAX_FILES, Origin, Switches, VIEW_BUDGET_SCALE, read_cost, read_whole_by_v1,
+    rejudge_first, too_large, with_budget_scale,
 };
 pub use engine::{Decision, Engine, Handle, ListLayer, RuleRef, Trail, Verdict};
 pub use hash::{TermSet, TermSetError, term_hash};

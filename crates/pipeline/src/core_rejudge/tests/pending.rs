@@ -113,7 +113,7 @@ fn judge_from(
     let sealer = Sealer::new(&[7; 32]);
     let marked = RefCell::new(Vec::new());
     let mark = |_: &Store, hs: &[[u8; 20]]| marked.borrow_mut().extend_from_slice(hs);
-    let judge = lodestar_filter::reclassify::rejudge_core;
+    let judge = lodestar_filter::reclassify::rejudge_core_views;
     let r = judge_pending_with(
         store,
         filter,
@@ -263,7 +263,7 @@ fn rejudge(store: &mut Store, filter: &Handle) {
         e.load_rules(&rules);
     });
     let mark = |_: &Store, _: &[[u8; 20]]| {};
-    let judge = lodestar_filter::reclassify::rejudge_core;
+    let judge = lodestar_filter::reclassify::rejudge_core_views;
     let ctx = ctx(filter, &sealer);
     for _ in 0..100 {
         match rejudge_with(store, filter, 256, &ctx, &mark, &judge, UNREACHED).unwrap() {
