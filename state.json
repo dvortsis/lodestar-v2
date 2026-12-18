@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-18T15:38:34Z",
+  "updated_at": "2026-12-18T15:44:27Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,14 +11932,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-18T15:38:34Z",
+    "updated": "2026-12-18T15:44:27Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-crfix-store-import",
         "role": "build",
         "agent": "session_01MMjhnAxLGPpeW2eVBjhMTt",
-        "doing": "building; step-0 rulings given",
+        "doing": "PR #1559 open; fresh review running",
         "since": "2026-12-18T13:43:00Z"
       },
       {
@@ -11952,18 +11952,18 @@
       },
       {
         "slot": 3,
-        "slice": "X-sec-S4-07-10-12-13",
-        "role": "slice",
+        "slice": "X-pack-switch-prompt",
+        "role": "build",
         "agent": "session_01MMjhnBUfuG52MCircWHddr",
-        "doing": "PR #1555 in CI after review fixes",
-        "since": "2026-12-18T11:23:01Z"
+        "doing": "cleanup, then step 0",
+        "since": "2026-12-18T15:44:27Z"
       },
       {
         "slot": 4,
         "slice": "X-rebuild-scale-cpu",
         "role": "slice",
         "agent": "session_01MMjhn96JC216mCCej89xUz",
-        "doing": "PR #1558 open; fresh review running",
+        "doing": "PR #1558 review fix round",
         "since": "2026-12-18T12:38:38Z"
       }
     ]
