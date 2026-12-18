@@ -316,3 +316,31 @@ fn a_build_that_cant_record_its_watermark_doesnt_start() {
     });
     serving.shutdown().unwrap();
 }
+
+#[test]
+fn a_start_with_no_build_clears_a_record_a_build_left() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("s.db");
+    let root = tmp.path().join("index");
+    let mut writer = store(&db);
+    let readers = ReindexReaders::open(&db).unwrap();
+    // A build that stopped and was given up left its record at 0, which
+    // holds the floor there.
+    readers.set(REBUILD, 0).unwrap();
+    touch(&mut writer, "nyaa", 0..N);
+    let serving = Serving::open_or_rebuild(
+        &root,
+        &db,
+        ServingConfig {
+            live: live_config(),
+            ..ServingConfig::default()
+        },
+    )
+    .unwrap();
+    until("the record cleared", || {
+        readers.get(REBUILD).unwrap().is_none()
+    });
+    until("the index", || count(&serving.index(), "source:nyaa") == N);
+    until("the prune", || readers.entries().unwrap() == 0);
+    serving.shutdown().unwrap();
+}

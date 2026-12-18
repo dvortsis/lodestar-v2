@@ -621,6 +621,8 @@ Every field SB-6 tracks has a producer at this commit (`crates/search/src/popula
 - **The store-level check,** by join, for every row: `only` left in the store, `shared` missing from it, the job's membership rows left, every other job's membership count before and after, and the store's count against `stored_before − only`.
 - **The search-level check:** each sampled hash is searched again.
 
+- **The bytes per torrent count `reindex_log` on a line of its own** (`bytes_per_record.reindex_log`, with `reindex_log.entries`). The live indexer prunes it below its own watermark after the drains, in 10,000-entry batches at idle (X-reindex-log-prune), so after the 10-minute idle some of leg A's merge entries may still be there. Read the figure with that in mind: it shrinks with time, and it's reported, not held to a line.
+
 **Each leg reads its whole source** (`import start` without `--limit`), so a leg ends `done` and "indexed" means searchable equals stored with no lag. There's no planned SIGINT pause at 50M: resume was proven at 1M and 10M, and the runner's ruling keeps one job per leg.
 
 ### Expected

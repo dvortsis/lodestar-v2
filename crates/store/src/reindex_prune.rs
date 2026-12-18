@@ -17,6 +17,7 @@
 //! prune) and wait behind the store's writer like any other.
 
 use std::path::Path;
+use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -29,6 +30,9 @@ pub const LIVE: &str = "live";
 /// A blue/green build's reader name.
 pub const REBUILD: &str = "rebuild";
 
+/// How long a record or a prune waits for the store's writer.
+pub const BUSY: Duration = Duration::from_millis(100);
+
 /// The readers' records and the prune, on a connection of their own.
 #[derive(Debug)]
 pub struct ReindexReaders {
@@ -38,10 +42,22 @@ pub struct ReindexReaders {
 impl ReindexReaders {
     /// Opens the store at `path` read-write for this alone. The schema must
     /// already be this build's: nothing is migrated.
+    /// Its writes wait at most [`BUSY`] for the store's writer: skipping a
+    /// record or a prune is always safe, and the live index commits on, so
+    /// a long import transaction never holds searchability back.
     pub fn open(path: impl AsRef<Path>) -> Result<ReindexReaders> {
-        let conn = open::open_file(path.as_ref(), open::Access::ReadWrite, schema::BUSY_TIMEOUT)?;
+        let conn = open::open_file(path.as_ref(), open::Access::ReadWrite, BUSY)?;
         schema::check_current(&conn)?;
         Ok(ReindexReaders { conn })
+    }
+
+    /// [`ReindexReaders::set`], waiting up to `wait` for the store's
+    /// writer: for a record that must be written (a build's first).
+    pub fn set_waiting(&self, reader: &str, seq: i64, wait: Duration) -> Result<()> {
+        self.conn.busy_timeout(wait)?;
+        let r = set(&self.conn, reader, seq);
+        self.conn.busy_timeout(BUSY)?;
+        r
     }
 
     /// Records `seq` as `reader`'s committed watermark.
