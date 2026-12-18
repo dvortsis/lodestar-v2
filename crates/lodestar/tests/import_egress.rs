@@ -1,0 +1,280 @@
+//! `lodestar import egress` and the Bitmagnet importer's proxy login,
+//! through the real binary: the login goes in on standard input, an
+//! import signs in to a SOCKS5 proxy with it, and neither the user name
+//! nor the password shows in anything the binary prints or writes, at
+//! the most verbose log level (a canary, as `tests/log_canary.rs` checks
+//! the server).
+#![cfg(unix)]
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use lodestar_store::{Store, StoreConfig};
+
+mod ports;
+use ports::test_port;
+
+const USER: &str = "canary-importer-user-5d2e";
+const PASS: &str = "canary-importer-pass-8a4f";
+
+/// What the fake proxy saw: whether each client's login was right, and the
+/// names it was asked to connect to.
+#[derive(Default)]
+struct Seen {
+    logins: Vec<bool>,
+    connected: Vec<String>,
+}
+
+/// A SOCKS5 proxy that wants `pass` with [`USER`]. It accepts the CONNECT
+/// and then closes, so the import fails at the database's handshake,
+/// after the proxy has done its part.
+fn fake_proxy(pass: &'static str) -> (u16, Arc<Mutex<Seen>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for tcp in listener.incoming() {
+            let Ok(mut tcp) = tcp else { return };
+            let log = log.clone();
+            std::thread::spawn(move || {
+                let _ = serve(&mut tcp, pass, &log);
+            });
+        }
+    });
+    (port, seen)
+}
+
+fn serve(tcp: &mut TcpStream, pass: &str, log: &Mutex<Seen>) -> std::io::Result<()> {
+    tcp.set_read_timeout(Some(Duration::from_secs(30)))?;
+    let mut b = [0u8; 2];
+    tcp.read_exact(&mut b)?;
+    let mut methods = vec![0u8; b[1] as usize];
+    tcp.read_exact(&mut methods)?;
+    if !methods.contains(&2) {
+        return tcp.write_all(&[5, 0xff]);
+    }
+    tcp.write_all(&[5, 2])?;
+    // RFC 1929: a version byte, then the user name and the password.
+    let mut version = [0u8; 1];
+    tcp.read_exact(&mut version)?;
+    let mut field = || -> std::io::Result<Vec<u8>> {
+        let mut n = [0u8; 1];
+        tcp.read_exact(&mut n)?;
+        let mut v = vec![0u8; n[0] as usize];
+        tcp.read_exact(&mut v)?;
+        Ok(v)
+    };
+    let (u, p) = (field()?, field()?);
+    let ok = u == USER.as_bytes() && p == pass.as_bytes();
+    log.lock().unwrap().logins.push(ok);
+    if !ok {
+        return tcp.write_all(&[1, 1]);
+    }
+    tcp.write_all(&[1, 0])?;
+    let mut req = [0u8; 4];
+    tcp.read_exact(&mut req)?;
+    let mut n = [0u8; 1];
+    tcp.read_exact(&mut n)?;
+    let mut name = vec![0u8; n[0] as usize];
+    tcp.read_exact(&mut name)?;
+    let mut port = [0u8; 2];
+    tcp.read_exact(&mut port)?;
+    log.lock()
+        .unwrap()
+        .connected
+        .push(String::from_utf8_lossy(&name).into_owned());
+    tcp.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+}
+
+struct Data {
+    dir: tempfile::TempDir,
+    port: u16,
+}
+
+impl Data {
+    fn new() -> Data {
+        let dir = tempfile::tempdir().unwrap();
+        drop(Store::open(dir.path().join("lodestar.db"), StoreConfig::default()).unwrap());
+        Data {
+            dir,
+            port: test_port(),
+        }
+    }
+
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// Runs the binary on this data folder, at the most verbose log level,
+    /// with `stdin` as its standard input.
+    fn run(&self, args: &[&str], stdin: &str) -> Output {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_lodestar"))
+            .args(args)
+            .env("LODESTAR_DATA_DIR", self.path())
+            .env("LODESTAR_HTTP_BIND", format!("127.0.0.1:{}", self.port))
+            .env("LODESTAR_LOG", "trace")
+            .env("LODESTAR_IMPORT_PG_PASSWORD", "database-password")
+            .env("PUID", "0")
+            .env("PGID", "0")
+            .env("LODESTAR_ALLOW_ROOT", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    }
+}
+
+fn text(o: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+/// Every file under `dir`, except the store and the key file, whose
+/// sealed rows the store test checks.
+fn files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                todo.push(p);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+fn assert_no_secret(what: &str, bytes: &[u8]) {
+    for s in [USER, PASS] {
+        assert!(
+            !bytes.windows(s.len()).any(|w| w == s.as_bytes()),
+            "{what} holds a login value"
+        );
+    }
+}
+
+#[test]
+fn an_import_signs_in_with_the_saved_login_and_nothing_shows_it() {
+    let data = Data::new();
+    let (port, seen) = fake_proxy(PASS);
+    let route = ["socks5", "127.0.0.1", &port.to_string(), "proxy"].map(str::to_owned);
+    let mut set = vec!["import", "egress", "set"];
+    set.extend(route.iter().map(String::as_str));
+    set.extend(["--login-file", "-"]);
+    let mut outputs = Vec::new();
+
+    let o = data.run(&set, &format!("{USER}\n{PASS}\n"));
+    assert!(o.status.success(), "{}", text(&o));
+    outputs.push(o);
+    let o = data.run(&["import", "egress", "show"], "");
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("Proxy login saved: yes"), "{}", text(&o));
+    outputs.push(o);
+    let o = data.run(&["import", "egress", "show", "--json"], "");
+    assert!(text(&o).contains("\"login_saved\":\"yes\""), "{}", text(&o));
+    outputs.push(o);
+
+    // An import reaches the database through the proxy, signed in. The
+    // fake closes after the CONNECT, so the import itself fails there.
+    let inspect = [
+        "import",
+        "inspect",
+        "--source",
+        "bitmagnet",
+        "--host",
+        "db.example",
+        "--port",
+        "5432",
+        "--dbname",
+        "bitmagnet",
+        "--user",
+        "reader",
+    ];
+    let o = data.run(&inspect, "");
+    assert!(!o.status.success());
+    outputs.push(o);
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.logins, [true]);
+        assert_eq!(seen.connected, ["db.example"]);
+    }
+
+    // A proxy that wants another password refuses the saved one.
+    let (other, refused) = fake_proxy("another-password");
+    let mut set = vec!["import", "egress", "set", "socks5", "127.0.0.1"];
+    let other = other.to_string();
+    set.extend([other.as_str(), "proxy"]);
+    let o = data.run(&set, "");
+    assert!(o.status.success(), "{}", text(&o));
+    outputs.push(o);
+    let o = data.run(&inspect, "");
+    assert!(text(&o).contains("proxy_login_refused"), "{}", text(&o));
+    outputs.push(o);
+    assert_eq!(refused.lock().unwrap().logins, [false]);
+    assert!(refused.lock().unwrap().connected.is_empty());
+
+    for o in &outputs {
+        assert_no_secret("an output", &o.stdout);
+        assert_no_secret("an output", &o.stderr);
+    }
+    for f in files(data.path()) {
+        let name = f.file_name().unwrap().to_string_lossy();
+        if name.starts_with("lodestar.db") || name == "secrets.key" {
+            continue;
+        }
+        assert_no_secret(&f.display().to_string(), &std::fs::read(&f).unwrap());
+    }
+}
+
+#[test]
+fn a_login_file_others_can_read_is_refused_and_nothing_is_saved() {
+    use std::os::unix::fs::PermissionsExt;
+    let data = Data::new();
+    let file = data.path().join("proxy-login");
+    std::fs::write(&file, format!("{USER}\n{PASS}\n")).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let path = file.to_string_lossy().into_owned();
+    let o = data.run(
+        &[
+            "import",
+            "egress",
+            "set",
+            "socks5",
+            "10.0.0.1",
+            "1080",
+            "proxy",
+            "--login-file",
+            &path,
+        ],
+        "",
+    );
+    assert!(!o.status.success());
+    assert!(
+        text(&o).contains("can be read by other users"),
+        "{}",
+        text(&o)
+    );
+    assert_no_secret("an output", &o.stderr);
+    let o = data.run(&["import", "egress", "show"], "");
+    assert!(text(&o).contains("Route: not set"), "{}", text(&o));
+    assert!(text(&o).contains("Proxy login saved: no"), "{}", text(&o));
+}
