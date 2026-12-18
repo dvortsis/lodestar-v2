@@ -3331,10 +3331,6 @@ const MAX_CORRECTIONS: usize = 10_000;
 const CORRECTIONS_CHUNK: usize = 500;
 /// Stored torrents one classification rule change re-queues at most.
 const MAX_REQUEUE: usize = 1_000_000;
-/// Stored torrents a change to one of your rules puts aside to be judged
-/// at once, at most ([`FiltersApi::aside_of`]): past it, the re-judge of
-/// every stored torrent judges them (runner call).
-const MAX_ASIDE: usize = 100_000;
 /// What a change to one of your rules puts aside, searched for before the
 /// store lock ([`FiltersApi::search_aside`]).
 struct Searched {
@@ -3966,17 +3962,22 @@ impl FiltersApi {
     /// torrents the search index finds for its query (its `unless` aside,
     /// so never fewer than it acts on), and the index's watermark, read
     /// before the search, so the store puts aside what's stored since
-    /// too. `None` leaves the rule to the re-judge of every stored torrent.
+    /// too. With `None`, the rule's torrents are judged by the re-judge of
+    /// every stored torrent.
     fn aside_of(&self, row: &RuleRow, now: i64) -> Option<Searched> {
         if !puts_aside(row.action, row.enabled, row.shadow_until, now) {
             return None;
         }
         let index = self.index.as_ref()?.index();
         let node = lodestar_filter::load::rule_query(&row.query)?;
-        let watermark = index.watermark().ok()?;
+        // The lower of the two indexes' watermarks: a torrent whose files
+        // the file index hasn't reached is put aside with those past it.
+        let watermark = index.watermark().ok()?.min(index.files_watermark().ok()?);
         index.refresh().ok()?;
         let compiled = index.query_cancelled(&node, now, 0, &self.shutdown).ok()?;
-        let (ids, truncated) = index.matching_ids(&compiled, MAX_ASIDE).ok()?;
+        let (ids, truncated) = index
+            .matching_ids(&compiled, lodestar_store::MAX_ASIDE)
+            .ok()?;
         (!truncated).then(|| Searched {
             query: row.query.clone(),
             action: row.action,

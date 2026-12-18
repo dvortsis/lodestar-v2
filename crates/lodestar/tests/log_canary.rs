@@ -384,6 +384,18 @@ impl Server {
         )
     }
 
+    /// The torrent's detail once it's served, waiting up to 10 s for it
+    /// (standards §2); the last answer either way.
+    fn served(&self, h: &str) -> String {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut r = self.get(&format!("/api/v1/torrents/{h}")).unwrap();
+        while !r.starts_with("HTTP/1.0 200") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+            r = self.get(&format!("/api/v1/torrents/{h}")).unwrap();
+        }
+        r
+    }
+
     /// Searches, detail, filters (a rule, a subscription whose URL carries
     /// a passkey) and, with `secrets`, revealing a sealed name and a failed
     /// sign-in (both spend the per-address password bucket, burst 5).
@@ -392,7 +404,7 @@ impl Server {
         let r = self.get(&format!("/api/v1/search?q={q}")).unwrap();
         assert!(r.starts_with("HTTP/1.0 200"), "{r}");
         let h = hex(&self.hash);
-        let r = self.get(&format!("/api/v1/torrents/{h}")).unwrap();
+        let r = self.served(&h);
         assert!(r.starts_with("HTTP/1.0 200") && r.contains(NAME), "{r}");
         let r = self.get(&format!("/api/v1/torrents/{h}/files")).unwrap();
         assert!(r.starts_with("HTTP/1.0 200"), "{r}");
@@ -402,6 +414,10 @@ impl Server {
             "/api/v1/filters/apply",
             &format!(r#"{{"change":{{"op":"add_rule","query":"canaryterm{n}","action":"hide"}}}}"#),
         );
+        assert!(r.starts_with("HTTP/1.0 200"), "{r}");
+        // A rule change can take a torrent aside until the writer judges
+        // it: the next call finds it served.
+        let r = self.served(&h);
         assert!(r.starts_with("HTTP/1.0 200"), "{r}");
         let r = self.post(
             "/api/v1/filters/apply",

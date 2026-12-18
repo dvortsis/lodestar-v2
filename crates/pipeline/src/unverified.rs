@@ -12,10 +12,10 @@
 //!   (tombstone or quarantine, as §20 says for that rule), even when the
 //!   rule's own action is weaker: such a claim is never stored, promoted
 //!   or left only flagged. Any other hold (your drop or quarantine rule, a
-//!   pack, a list), and claims too large to judge (CS-0a), hold the hash
-//!   of a key with no verified metadata, but never a stored torrent:
-//!   claims are hints, and they never override verified metadata (§18.5).
-//!   That claim is dropped.
+//!   pack, a list) holds the hash of a key with no verified metadata, but
+//!   never a stored torrent: claims are hints, and they never override
+//!   verified metadata (§18.5). That claim is dropped. Claims too large to
+//!   judge (CS-0a) hold only the claims, on any key.
 //! - **Re-judging after storage** ([`Sweep`], [`refile_step`]): stored
 //!   unverified items and torrent claims are judged again at start and
 //!   whenever the filter engine's version changes, one bounded page per
@@ -422,9 +422,8 @@ impl std::fmt::Debug for Hold {
 
 impl Hold {
     /// Held as too large to judge (CS-0a). Judged from claims, it holds
-    /// the claims, or the key while nothing is stored under it; never a
-    /// stored torrent, which is judged on its own verified metadata
-    /// (§18.5).
+    /// only the claims, never the key: the key's verified metadata is
+    /// judged on its own (§18.5).
     pub fn too_large(&self) -> bool {
         self.core && self.rule == lodestar_filter::CoreRule::Cs0a.id()
     }
@@ -1079,11 +1078,10 @@ pub fn ingest(
             }
             continue;
         };
-        // Too large to judge, on a key a torrent is stored under: the
-        // claims go and the torrent is judged on its own verified
-        // metadata, as for a rule below.
-        let stored_too_large = h.too_large() && store.find(&d.found.key)?.is_some();
-        if !h.core || stored_too_large {
+        // Claims the core holds as CS-0a hold only the claims, on any key:
+        // they go as for a rule below, and the key's verified metadata is
+        // judged on its own.
+        if !h.core || h.too_large() {
             // Your rule, a pack or a list: this source's claims are
             // dropped and nothing is held (runner, #383). A torrent under
             // the hash is judged on its own verified metadata, whichever
@@ -1631,7 +1629,9 @@ fn judge_item(
     let Ok(key) = <[u8; 20]>::try_from(i.key.as_slice()) else {
         return Some((i.id, None));
     };
-    judge(engine, key, claims, ctx.sealer, adult, now).map(|h| (i.id, h.core.then_some(h)))
+    // Claims the core holds as CS-0a hold only the claims.
+    judge(engine, key, claims, ctx.sealer, adult, now)
+        .map(|h| (i.id, (h.core && !h.too_large()).then_some(h)))
 }
 
 /// [`judge`] against every swarm hash of a stored torrent.

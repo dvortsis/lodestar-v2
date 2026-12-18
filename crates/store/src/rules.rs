@@ -178,10 +178,9 @@ struct Aside<'a> {
     after: i64,
 }
 
-/// The most stored torrents one rule change puts aside: past it, the
-/// change puts none aside, and the re-judge of every stored torrent judges
-/// them (runner call).
-pub(crate) const MAX_ASIDE: usize = 100_000;
+/// The most stored torrents one rule change puts aside (runner call); a
+/// change with more is judged by the re-judge of every stored torrent.
+pub const MAX_ASIDE: usize = 100_000;
 
 /// Puts `aside`'s torrents aside, in `tx`: those of its ids stored in `tx`,
 /// and every one stored after its watermark, unless that's more than
@@ -1195,6 +1194,112 @@ mod tests {
             .unwrap();
         assert!(!waits(&s, id));
         assert!(s.torrent(id).unwrap().is_some());
+    }
+
+    /// A write, or a promotion, judged by an engine loaded before a rule
+    /// change committed puts what it stores aside, in its own transaction;
+    /// one judged at the store's core epoch, or naming none, doesn't.
+    #[test]
+    fn a_write_judged_before_a_rule_change_is_put_aside() {
+        use lodestar_bencode::{OwnedValue, to_vec};
+        let mut s = store();
+        let write = |s: &mut Store, name: &str, core_epoch: Option<i64>| {
+            let raw = to_vec(&OwnedValue::Dict(
+                [
+                    (b"length".to_vec(), OwnedValue::Int(1 << 20)),
+                    (
+                        b"name".to_vec(),
+                        OwnedValue::Bytes(name.as_bytes().to_vec()),
+                    ),
+                    (b"piece length".to_vec(), OwnedValue::Int(1 << 18)),
+                    (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 80])),
+                ]
+                .into_iter()
+                .collect(),
+            ));
+            let info = lodestar_metainfo::Info::parse(&raw).unwrap();
+            let p = s.preparer().prepare(&info, Some(&raw)).unwrap();
+            s.write(&crate::WriteBatch {
+                prepared: &[crate::PreparedTorrent {
+                    torrent: &p,
+                    discovered_at: 1,
+                    metadata_at: 1,
+                    extra_flags: 0,
+                    source: crate::SourceId::new(0).unwrap(),
+                    verified: true,
+                }],
+                core_epoch,
+                ..crate::WriteBatch::default()
+            })
+            .unwrap()
+            .prepared[0]
+                .id()
+        };
+        let before = s.setting_i64(crate::CORE_EPOCH_KEY).unwrap().unwrap_or(0);
+        s.add_rule("word", 4, None, None).unwrap();
+        let after = s.setting_i64(crate::CORE_EPOCH_KEY).unwrap().unwrap();
+        let older = write(&mut s, "older", Some(before));
+        let current = write(&mut s, "current", Some(after));
+        let unnamed = write(&mut s, "unnamed", None);
+        assert!(waits(&s, older));
+        assert!(s.torrent(older).unwrap().is_none());
+        assert!(!waits(&s, current) && !waits(&s, unnamed));
+
+        // A promotion of an unverified item under the torrent's hash.
+        let raw = to_vec(&OwnedValue::Dict(
+            [
+                (b"length".to_vec(), OwnedValue::Int(1 << 20)),
+                (b"name".to_vec(), OwnedValue::Bytes(b"promoted".to_vec())),
+                (b"piece length".to_vec(), OwnedValue::Int(1 << 18)),
+                (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 80])),
+            ]
+            .into_iter()
+            .collect(),
+        ));
+        let info = lodestar_metainfo::Info::parse(&raw).unwrap();
+        let key = info.primary_hash().0;
+        s.conn
+            .execute(
+                "INSERT OR IGNORE INTO sources (id, plugin, version, state, added_at)
+                 VALUES (0, 'dht', '1', 0, 0)",
+                [],
+            )
+            .unwrap();
+        let item: i64 = s
+            .conn
+            .query_row("SELECT next FROM id_seq", [], |r| r.get(0))
+            .unwrap();
+        s.conn
+            .execute("UPDATE id_seq SET next = next + 1", [])
+            .unwrap();
+        s.conn
+            .execute(
+                "INSERT INTO unverified_items (id, network, key, source_id, sources, flags,
+                     claims, first_at, last_at) VALUES (?1, 0, ?2, 0, 1, 0, NULL, 0, 0)",
+                params![item, &key[..]],
+            )
+            .unwrap();
+        let p = s.preparer().prepare(&info, Some(&raw)).unwrap();
+        let pt = crate::PreparedTorrent {
+            torrent: &p,
+            discovered_at: 1,
+            metadata_at: 1,
+            extra_flags: 0,
+            source: crate::SourceId::new(0).unwrap(),
+            verified: true,
+        };
+        let codes = crate::SearchableCodes {
+            stage: 5,
+            newly: 10,
+            delay: 11,
+        };
+        let got = s
+            .promote_from(item, &pt, codes, 1, 0, None, Some(before))
+            .unwrap();
+        let crate::unverified::Promoted::Kept(promoted) = got else {
+            panic!("{got:?}");
+        };
+        assert!(waits(&s, promoted));
     }
 
     /// A rule change puts aside at most [`MAX_ASIDE`] torrents, counting

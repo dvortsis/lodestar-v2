@@ -499,7 +499,7 @@ fn torrents_a_rule_change_put_aside_wait_for_the_engine_it_loads() {
     assert!(r.unwrap().engine_behind);
     assert!(marked.is_empty());
     assert_eq!(waiting(&store), 1);
-    assert!(store.torrent(a).unwrap().is_none(), "still waiting");
+    assert!(store.torrent(a).unwrap().is_none(), "waiting");
 
     // Reloaded with it: judged, and served again with the rule's mark.
     let epoch = store

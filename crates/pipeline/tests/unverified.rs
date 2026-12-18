@@ -783,9 +783,10 @@ fn wide(name: &str) -> Claims {
 }
 
 /// A stored torrent is judged on its own verified metadata, apart from its
-/// claims, at ingest and in the refile sweep. A key with nothing stored is
-/// held. A floor hash, and a pattern hit on any of the claims' texts,
-/// the name judged alone included, hold the stored torrent.
+/// claims, at ingest and in the refile sweep, and so is the verified
+/// torrent fetched later for a key with nothing stored. A floor hash, and
+/// a pattern hit on any of the claims' texts, the name judged alone
+/// included, hold the stored torrent.
 #[test]
 fn a_stored_torrent_is_judged_apart_from_its_claims() {
     let filter = stand_in();
@@ -812,15 +813,45 @@ fn a_stored_torrent_is_judged_apart_from_its_claims() {
     assert!(store.torrent(id).unwrap().is_some());
     assert!(!held(&store, hash));
     assert!(store.torrent_claims(id).unwrap().is_empty());
-    // A key nothing is stored under is held.
+    // A key nothing is stored under: the claims go and nothing is held,
+    // and the verified torrent fetched for it later is stored and served.
+    let later = Info::parse(&info_bytes("Lake Film"))
+        .unwrap()
+        .primary_hash()
+        .0;
     let (stats, _) = ingest(
         &mut store,
         &filter,
         None,
-        &[found(key(7), nyaa, claims.clone())],
+        &[found(later, nyaa, claims.clone())],
     );
-    assert_eq!(n(&stats.held), 1);
-    assert!(held(&store, key(7)));
+    assert_eq!(n(&stats.held), 0);
+    assert!(!held(&store, later));
+    assert!(store.unverified(Network::Bt, &later).unwrap().is_none());
+    let (fetched, at) = crawled(&mut store, "Lake Film", dht);
+    assert_eq!(at, later);
+    assert!(store.torrent(fetched).unwrap().is_some());
+
+    // An unverified item already stored with such claims: the sweep
+    // removes it and holds nothing.
+    let (mut store, _, nyaa) = mem();
+    let stored_item = store
+        .put_unverified(&[NewUnverified {
+            network: Network::Bt,
+            key: &key(8),
+            source: nyaa,
+            private_source: false,
+            claims: Some(&stored),
+            at: T,
+        }])
+        .unwrap();
+    assert!(matches!(
+        stored_item[0],
+        lodestar_store::unverified::Put::New(_)
+    ));
+    sweep(&mut store, &filter, None);
+    assert!(store.unverified(Network::Bt, &key(8)).unwrap().is_none());
+    assert!(!held(&store, key(8)));
 
     // In the refile sweep: the stored claims go, the torrent stays and
     // nothing is held.

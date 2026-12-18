@@ -2267,6 +2267,11 @@ fn carry_packs(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
         while let Some(r) = rows.next()? {
             let key: String = r.get(0)?;
             let markers = [crate::PACKS_DEFAULTS_KEY, crate::PACKS_FRESH_KEY];
+            // The store's own carried row, from a rollback it wasn't yet
+            // upgraded past, is written below from its switches.
+            if key == crate::rules::PACKS_CARRIED_KEY {
+                continue;
+            }
             if tables || !markers.contains(&key.as_str()) {
                 add.execute(params![key, r.get::<_, rusqlite::types::Value>(1)?])?;
             }
@@ -3854,6 +3859,33 @@ mod tests {
                 "v{version}"
             );
         }
+    }
+
+    /// A store that holds a carried row of its own rolls back to a copy
+    /// without pack tables: the copy's carried row is written from the
+    /// store's switches, once.
+    #[test]
+    fn purge_for_restore_writes_one_carried_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, _db) = live(dir.path());
+        store.set_pack_switch("malware", true).unwrap();
+        store
+            .update_settings_text(&[(crate::rules::PACKS_CARRIED_KEY, "lures=1")], &[])
+            .unwrap();
+        let copy = dir.path().join("carried-v6.tmp");
+        drop(fixture(&copy, 6));
+        let n = purge_for_restore(store.connection(), &copy, T).unwrap();
+        assert_eq!(n, Some(0));
+        assert_eq!(
+            rows(
+                &copy,
+                &format!(
+                    "SELECT value FROM settings WHERE key = '{}'",
+                    crate::rules::PACKS_CARRIED_KEY
+                )
+            ),
+            ["malware=1"]
+        );
     }
 
     /// A rollback's copy keeps the store's pack state: the store's

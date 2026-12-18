@@ -589,6 +589,9 @@ pub(crate) struct Ingest {
     counters: Vec<Counter>,
     class_gen: Option<i64>,
     lists_epoch: i64,
+    /// The core epoch of the engine that judged the batch, read with
+    /// `lists_epoch` ([`lodestar_store::WriteBatch::core_epoch`]).
+    core_epoch: i64,
     /// The filter's version the batch was judged under: a try under
     /// newer rules judges it again first ([`judge_again`]).
     judged_under: u64,
@@ -708,6 +711,10 @@ impl Writer {
         self.arm_adult_mark();
         let start = Instant::now() + self.cfg.flush_every;
         let mut flush = interval_at(start, self.cfg.flush_every);
+        // A reloaded engine (a change to your rules, the packs or the
+        // core) is noticed within this, not at the next flush.
+        let mut engine_look = interval_at(Instant::now() + ENGINE_LOOK, ENGINE_LOOK);
+        engine_look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // `errors` when the stop began: a batch the stop loses from then
         // on leaves it unclean.
         let mut at_stop: Option<u64> = None;
@@ -785,6 +792,7 @@ impl Writer {
                 () = std::future::ready(()), if self.core_rejudge.ready() => self.rejudge_core().await,
                 () = std::future::ready(()), if self.core_rejudge.yields() && self.sweep.ready() => self.refile_unverified().await,
                 () = std::future::ready(()), if self.hold_retry.ready() => self.retry_holds().await,
+                _ = engine_look.tick() => self.note_engine(),
                 _ = flush.tick() => {
                     if self.reenrich.swap(false, Ordering::AcqRel) {
                         self.backfill_after = 0;
@@ -1235,9 +1243,13 @@ impl Writer {
         // themselves: a batch judged under rules older than the store's
         // generation is marked for enriching again (§20.9).
         let class_gen = self.store.as_ref().and_then(|s| s.class_gen().ok());
-        // The lists epoch before the rules that judge the batch: what they
-        // judged is put aside when the store's lists moved past it.
-        let lists_epoch = self.filter.current().lists_epoch;
+        // The lists and core epochs before the rules that judge the batch:
+        // what they judged is put aside when the store's lists, or your
+        // rules and the packs, moved past them.
+        let (lists_epoch, core_epoch) = {
+            let e = self.filter.current();
+            (e.lists_epoch, e.core_epoch)
+        };
         // Read before judging: a change in between judges it again on
         // its first try, which costs nothing but a second look.
         let judged_under = self.filter.current().version;
@@ -1267,6 +1279,7 @@ impl Writer {
             counters,
             class_gen,
             lists_epoch,
+            core_epoch,
             judged_under,
             cache_claims: Vec::new(),
         })
@@ -1295,6 +1308,7 @@ impl Writer {
             counters,
             class_gen,
             lists_epoch,
+            core_epoch,
             judged_under,
             cache_claims,
         } = batch;
@@ -1378,6 +1392,7 @@ impl Writer {
             let promo = Promo {
                 engine: &engine,
                 lists_epoch,
+                core_epoch,
                 ctx: unverified::Ctx {
                     sealer: sealer.as_deref(),
                     quarantine_secs,
@@ -1458,6 +1473,7 @@ impl Writer {
                     counters,
                     class_gen,
                     lists_epoch,
+                    core_epoch,
                     judged_under,
                     cache_claims: Vec::new(),
                 },
@@ -2282,7 +2298,9 @@ impl Writer {
             // A change to the core may have put the pass due again: look.
             self.core_rejudge.version = Some(version);
             self.core_rejudge.done = false;
-            // A pass waiting for this engine goes on now.
+            // A pass waiting for this engine goes on at once, and so do
+            // the torrents waiting to be judged: their first batch isn't
+            // held for a flush tick or a retry.
             self.core_rejudge.backoff.succeeded();
             self.list_pending.done = false;
             self.list_pending.backoff = Backoff::default();
@@ -3434,6 +3452,9 @@ const REFILE_BATCH: usize = 512;
 /// stops at `core_rejudge::BATCH_TIME`, since one torrent can take up to
 /// the core's budget to judge.
 const CORE_REJUDGE_BATCH: usize = 256;
+/// How often the writer looks for a reloaded engine
+/// ([`Writer::note_engine`]): one read of its version.
+const ENGINE_LOOK: Duration = Duration::from_millis(250);
 /// Core re-judge batches failed in a row before it goes one at a time.
 const CORE_REJUDGE_SINGLE: u32 = 3;
 /// The wait after a sweep's first store error in a row, doubling after
@@ -3690,6 +3711,7 @@ fn transaction(
         hold_sigs: &hold_sigs,
         class_gen,
         lists_epoch: Some(promo.lists_epoch),
+        core_epoch: Some(promo.core_epoch),
         prepared_by: &rest
             .iter()
             .map(|&i| committing[i].results.worker.0)
@@ -3767,6 +3789,8 @@ struct Promo<'a> {
     engine: &'a Engine,
     /// The lists epoch of the engine that judged the batch.
     lists_epoch: i64,
+    /// Its core epoch.
+    core_epoch: i64,
     ctx: unverified::Ctx<'a>,
     stats: &'a UnverifiedStats,
     mark: &'a dyn Fn(&Store, &[[u8; 20]]),
@@ -3890,6 +3914,7 @@ fn promote(
             now,
             r.worker.0,
             Some(promo.lists_epoch),
+            Some(promo.core_epoch),
         )? {
             Promoted::Kept(id) => {
                 stats.promoted.fetch_add(1, Ordering::Relaxed);
@@ -5562,6 +5587,110 @@ mod tests {
             .unwrap();
     }
 
+    /// What a rule change puts aside is judged and served again once the
+    /// engine reloads with the change, without waiting for a flush tick.
+    #[tokio::test]
+    async fn torrents_a_rule_change_put_aside_are_judged_when_the_engine_reloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("t.db");
+        let mut store = Store::open(&db, StoreConfig::default()).unwrap();
+        let mut add = |name: &str| {
+            let raw = to_vec(&OwnedValue::Dict(
+                [
+                    (b"length".to_vec(), OwnedValue::Int(1 << 30)),
+                    (
+                        b"name".to_vec(),
+                        OwnedValue::Bytes(name.as_bytes().to_vec()),
+                    ),
+                    (b"piece length".to_vec(), OwnedValue::Int(1 << 16)),
+                    (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 20])),
+                ]
+                .into_iter()
+                .collect(),
+            ));
+            let info = Info::parse(&raw).unwrap();
+            store
+                .insert(&[lodestar_store::NewTorrent {
+                    info: &info,
+                    raw_info: Some(&raw),
+                    discovered_at: 1,
+                    metadata_at: 1,
+                    extra_flags: 0,
+                    source: lodestar_store::SourceId::new(0).unwrap(),
+                }])
+                .unwrap()[0]
+                .id()
+        };
+        let (a, b) = (add("Garden Walk 2020"), add("Lake Walk 2021"));
+        let funnel = Arc::new(FunnelCounts::default());
+        let coordinator = Arc::new(Coordinator::new(1, 600, funnel));
+        let mut w = writer(store, coordinator, Arc::new(GateStats::new(0)));
+        // No flush tick within the test.
+        w.cfg.flush_every = Duration::from_secs(3600);
+        let filter = w.filter.clone();
+        // A rule change from another connection, as the API makes it, and
+        // the engine reloaded with it.
+        let mut api = Store::open(&db, StoreConfig::default()).unwrap();
+        let change = |api: &mut Store, query: &str, id: i64| {
+            api.add_rule_aside(query, Action::Hide.code(), None, None, Some((&[id], id)))
+                .unwrap();
+            assert!(api.torrent(id).unwrap().is_none(), "put aside");
+            let epoch = api
+                .setting_i64(lodestar_store::CORE_EPOCH_KEY)
+                .unwrap()
+                .unwrap();
+            let rules = api.rule_set().unwrap();
+            let lists = api.lists_epoch().unwrap();
+            filter.update_engine(|e| {
+                e.core_epoch = epoch;
+                e.lists_epoch = lists;
+                assert!(e.load_rules(&rules).is_empty());
+            });
+        };
+        async fn served(api: &Store, id: i64) -> i64 {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while api.torrent(id).unwrap().is_none() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "not judged before the deadline"
+                );
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            api.torrent(id).unwrap().unwrap().flags
+        }
+        // The first, before the writer runs: its first sweep judges it, and
+        // then finds none waiting.
+        change(&mut api, "garden", a);
+        let (results_tx, results) = crate::stages::byte_queue(crate::stages::RESULTS_BYTES, 1);
+        let (touches_tx, touches) = mpsc::channel(1);
+        let (queues_tx, queues) = mpsc::channel(1);
+        let (swarm_tx, swarm) = mpsc::channel(1);
+        let (retry, _retry_rx) = mpsc::channel(1);
+        let (finish_tx, finish) = oneshot::channel();
+        let (claims_tx, claims) = mpsc::channel(1);
+        let run = tokio::spawn(w.run(WriterIo {
+            results,
+            touches,
+            queues,
+            retry,
+            finish,
+            swarm,
+            claims,
+            cache: mpsc::channel(1).1,
+            stop: lodestar_sources::Shutdown::new().1,
+        }));
+        assert_ne!(served(&api, a).await & lodestar_store::flags::HIDDEN, 0);
+        // The second, while it waits: the reloaded engine wakes it.
+        change(&mut api, "lake", b);
+        assert_ne!(served(&api, b).await & lodestar_store::flags::HIDDEN, 0);
+        drop((results_tx, touches_tx, queues_tx, swarm_tx, claims_tx));
+        finish_tx.send(Vec::new()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), run)
+            .await
+            .expect("prompt shutdown")
+            .unwrap();
+    }
+
     /// The writer's stop runs on to the end and records no stop event: the
     /// caller writes it last, and only when nothing failed. A queue save
     /// that fails is named, so the stop is left unclean
@@ -6169,6 +6298,43 @@ mod tests {
                 });
                 assert!(notes.is_empty(), "{notes:?}");
             });
+        }
+
+        /// A commit judged by an engine loaded before a rule change
+        /// committed stores the torrent aside, to be judged by today's
+        /// filter; one judged at the store's core epoch is served.
+        #[tokio::test]
+        async fn a_commit_judged_before_a_rule_change_is_put_aside() {
+            for current in [false, true] {
+                let funnel = Arc::new(FunnelCounts::default());
+                let coordinator = Arc::new(Coordinator::new(1, 600, funnel));
+                let r = results();
+                let key = r.key;
+                let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+                store.register_source("dht", "1", 0).unwrap();
+                store
+                    .add_rule("unrelatedword", Action::Hide.code(), None, None)
+                    .unwrap();
+                let epoch = store
+                    .setting_i64(lodestar_store::CORE_EPOCH_KEY)
+                    .unwrap()
+                    .unwrap();
+                let mut w = writer(store, coordinator.clone(), Arc::new(GateStats::new(0)));
+                w.filter
+                    .update_engine(|e| e.core_epoch = if current { epoch } else { epoch - 1 });
+                let (retry, _rx) = mpsc::channel(4);
+                w.commit(
+                    vec![leased(&coordinator, r)],
+                    vec![],
+                    vec![],
+                    vec![],
+                    &retry,
+                )
+                .await;
+                let store = w.store.as_ref().unwrap();
+                let id = store.find(&key).unwrap().expect("stored");
+                assert_eq!(store.torrent(id).unwrap().is_some(), current, "{current}");
+            }
         }
 
         /// Review B1: a claim holds a hash while its fetch is in flight.
@@ -7174,6 +7340,7 @@ mod tests {
         let promo = Promo {
             engine: &e,
             lists_epoch: 0,
+            core_epoch: 0,
             ctx: unverified::Ctx::default(),
             stats: &stats,
             mark: &|_: &Store, _: &[[u8; 20]]| {},
@@ -7257,6 +7424,7 @@ mod tests {
         let promo = Promo {
             engine: &e,
             lists_epoch: 0,
+            core_epoch: 0,
             ctx: unverified::Ctx::default(),
             stats: &stats,
             mark: &|_: &Store, _: &[[u8; 20]]| {},
@@ -7382,6 +7550,7 @@ mod tests {
         let promo = Promo {
             engine: &e,
             lists_epoch: 0,
+            core_epoch: 0,
             ctx: unverified::Ctx::default(),
             stats: &stats,
             mark: &|_: &Store, _: &[[u8; 20]]| {},

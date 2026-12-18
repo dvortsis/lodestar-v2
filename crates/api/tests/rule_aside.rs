@@ -166,8 +166,8 @@ fn a_quarantine_rule_stops_serving_its_torrents_at_the_change() {
 }
 
 /// A rule in shadow mode and a rule that only flag put nothing aside,
-/// and nothing is put aside with no search index: the re-judge of every
-/// stored torrent judges them.
+/// and nothing is put aside with no search index: their torrents are
+/// judged by the re-judge of every stored torrent.
 #[test]
 fn other_rules_put_nothing_aside() {
     let (api, ids, _dir) = setup(&["Garden Tour 2022"], true);
