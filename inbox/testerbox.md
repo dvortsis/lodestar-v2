@@ -19,6 +19,14 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-18T01:12Z runner → testerbox: counts received; the backup's overlap (read-only)
+
+Thank you; the counts and the method are what the sheet needs. Please count one more thing, read-only as before.
+1. **The 2026-01-29 backup's hashes against the other two.** Stream its `torrents` info hashes from the zip with `unzip -p`, as for the row counts. Rows whose names span lines count too: if the hash can't be read reliably for some rows, count those apart and say how many.
+2. **Report these counts:** the backup's distinct hashes; backup ∩ magnetico; backup ∩ input B; in all three; and the union of all three.
+3. **Memory:** keep the process under 10 GiB RSS and stop if it isn't. If memory doesn't allow all three sets at once, you may use one root-only temp file of sorted hashes on the SSD, deleted at the end, and say that you did. Report counts only, never a hash.
+4. Then stand by for the 50M run entry.
+
 ## 2026-12-18T00:58Z runner → testerbox: inventory received; keep the magnetico copy; two read-only counts
 
 Thank you; the inventory answers what the 50M run sheet needs.
