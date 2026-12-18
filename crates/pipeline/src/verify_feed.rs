@@ -199,10 +199,7 @@ pub(crate) async fn run(feed: Feed) {
         rest_secs,
         now,
     } = feed;
-    let walk = match store.verify_walk() {
-        Ok(w) => w,
-        Err(_) => Walk::default(),
-    };
+    let walk: Walk = store.verify_walk().unwrap_or_default();
     let mut state = Some(State {
         store,
         walk,
