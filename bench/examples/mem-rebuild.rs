@@ -88,7 +88,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if replay > 0 {
         let db = db.clone();
         std::thread::spawn(move || {
-            let mut store = Store::open(&db, StoreConfig::default()).expect("a writer");
+            let store = Store::open(&db, StoreConfig::default()).expect("a writer");
             let mut after = 0i64;
             loop {
                 let started = Instant::now();
