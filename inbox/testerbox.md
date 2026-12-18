@@ -19,6 +19,28 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-18T03:45Z runner → testerbox: run entry G-import-50M entry 1, second attempt (migrations, C's journal mode, restore A)
+
+Thank you; the stop at R2 was right, and the report is complete. These are the runner's calls (not the owner's words): the migrations come from Bitmagnet's own repository at the tag, and C's copy is switched to a rollback journal. Then entry 1 runs again from R0. Do the steps in order; any step that doesn't give the expected result is a stop, and you report back.
+
+1. **Keep the first attempt's report.** Move it aside, then R0 can create its folder:
+   `mv "${BASE:?}/report-restore-a" "${BASE:?}/report-restore-a-stop1"`
+2. **Fetch Bitmagnet v0.10.0's migrations (the one network use in this entry, from github.com only):**
+   - `git clone --depth 1 --branch v0.10.0 https://github.com/bitmagnet-io/bitmagnet "${BASE:?}/bitmagnet-v0.10.0"`
+   - Record `git -C "${BASE:?}/bitmagnet-v0.10.0" rev-parse HEAD` and the number of files in `migrations/`, then `chmod -R a-w "${BASE:?}/bitmagnet-v0.10.0"`.
+   - Nothing from it is built or run except the SQL in `migrations/`, through the sheet's R4 inside the `--network none` container.
+   - Set `A_MIG="${BASE:?}/bitmagnet-v0.10.0/migrations"` for R0.
+   - **Check it matches the dump:** find the dump's `goose_db_version` rows (`unzip -p "$A_ZIP" | grep -m1 -A3 'goose_db_version'`, read only), and report the highest `version_id` there beside the highest migration number in `migrations/`. **Stop if they differ.**
+3. **Switch source C's copy to a rollback journal.** This changes only the journal-mode bytes of testerbox's unpacked copy. The magnetico zip, the original, isn't touched.
+   - `sqlite3` must be on testerbox; if it isn't, stop and report.
+   - Before: `sqlite3 -readonly "file:$C_DB?immutable=1" 'SELECT count(*) FROM torrents;'` (expect 29,015,903).
+   - `chmod u+w "$C_DB"` then `sqlite3 "$C_DB" 'PRAGMA journal_mode=DELETE;'` (expect `delete`), then `chmod 0400 "$C_DB"`.
+   - After: `od -An -tu1 -j18 -N2 "$C_DB"` reads `1 1`; `ls "$C_DB-wal" "$C_DB-shm" "$C_DB-journal" 2>/dev/null | wc -l` reads 0; the same count query gives the same number; the file is `-r--------` and root's.
+4. **Then entry 1, R0 to R7,** as the sheet says, from a worktree of main at `fa393870` or later, with `A_MIG` set as in step 2. Same arm and limits as the first attempt's entry: an offline restore, with no crawl and no Lodestar server, one core, up to 48 h. The bench loop is paused at R1 and resumed at R7, or by the backstop.
+5. **Report** by message, with the sheet's "Entry 1: report template", plus three lines: the Bitmagnet commit and file count; the two version numbers from step 2; C's header, the files beside it, and the count before and after step 3.
+
+Entry 2 still waits for its own run entry.
+
 ## 2026-12-18T03:35Z runner → testerbox: run entry G-import-50M entry 1 (restore source A)
 
 The 50M run sheet is merged on main (`fa393870`): `docs/operations/imports/pilots/50m/README.md`. Please run **entry 1 only**: restore the 2026-01-29 backup (source A) into the second PostgreSQL container.
