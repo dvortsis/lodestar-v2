@@ -14,7 +14,7 @@ use lodestar_filter::Handle;
 use lodestar_metainfo::Info;
 use lodestar_pipeline::enrich::Backfill;
 use lodestar_search::SearchIndex;
-use lodestar_store::{NewTorrent, SourceId, Store, StoreConfig, flags};
+use lodestar_store::{ClassCorrection, NewTorrent, SourceId, Store, StoreConfig, flags};
 
 const NOW: i64 = 1_800_000_000;
 
@@ -165,18 +165,24 @@ fn a_quarantine_rule_stops_serving_its_torrents_at_the_change() {
     assert!(served(&api, ids[1]));
 }
 
-/// A rule in shadow mode and a rule that only flag put nothing aside,
-/// and nothing is put aside with no search index: their torrents are
-/// judged by the re-judge of every stored torrent.
+/// A rule in shadow mode and a rule that only flag put nothing aside:
+/// their torrents are judged by the re-judge of every stored torrent.
 #[test]
 fn other_rules_put_nothing_aside() {
     let (api, ids, _dir) = setup(&["Garden Tour 2022"], true);
     add_rule(&api, "garden", "hide", Some(7));
     add_rule(&api, "garden", "flag", None);
     assert!(served(&api, ids[0]));
-    let (api, ids, _dir) = setup(&["Garden Tour 2022"], false);
+}
+
+/// With no search index, every stored torrent is read and matched: the
+/// rule's own are put aside.
+#[test]
+fn with_no_index_every_stored_torrent_is_read() {
+    let (api, ids, _dir) = setup(&["Garden Tour 2022", "Lake Walk 2021"], false);
     add_rule(&api, "garden", "quarantine", None);
-    assert!(served(&api, ids[0]));
+    assert!(!served(&api, ids[0]));
+    assert!(served(&api, ids[1]));
 }
 
 /// Changing a rule to one that hides puts its torrents aside too.
@@ -300,11 +306,17 @@ fn exception(api: &FiltersApi, rule: i64, what: MatchInput) -> i64 {
 }
 
 /// Removing an exception to a rule that hides, by torrent or by query,
-/// puts aside what it exempted at the change, and only that.
+/// puts aside what it exempted at the change, and only that: by query,
+/// what both its query and the rule's match.
 #[test]
 fn removing_an_exception_puts_aside_what_it_exempted() {
     let (api, ids, _dir) = setup(
-        &["Garden Tour 2022", "Garden Party 2019", "Lake Walk 2021"],
+        &[
+            "Garden Tour 2022",
+            "Garden Party 2019",
+            "Lake Walk 2021",
+            "Lake Party 2020",
+        ],
         true,
     );
     let rule = hide_rule(&api, "garden");
@@ -330,6 +342,10 @@ fn removing_an_exception_puts_aside_what_it_exempted() {
     apply(&api, Change::RemoveException { id: by_query });
     assert!(!served(&api, ids[1]), "what the exception's query matches");
     assert!(served(&api, ids[2]));
+    assert!(
+        served(&api, ids[3]),
+        "the exception's query, not the rule's"
+    );
     judge_waiting(&api);
     assert!(served(&api, ids[0]) && hidden(&api, ids[0]));
     assert!(served(&api, ids[1]) && hidden(&api, ids[1]));
@@ -515,38 +531,148 @@ fn undo_puts_aside_for_dropped_entries_and_changed_rules() {
     assert!(served(&api, ids[1]));
 }
 
+/// With a Neutralize entry on a word, a rule that excludes the word acts
+/// on torrents that have it: the change puts those aside, found by the
+/// index or read from the store.
+#[test]
+fn a_neutralized_word_counts_as_absent_for_what_a_change_puts_aside() {
+    let (api, ids, _dir) = setup(&["Garden Sample 2022", "Lake Walk 2021"], true);
+    let later = store_after(&api, "Garden Sample 2023");
+    apply(
+        &api,
+        Change::AddOverride {
+            what: MatchInput {
+                keyword: Some("sample".into()),
+                ..MatchInput::default()
+            },
+            neutralize: true,
+            scope: None,
+            expires_days: None,
+            shadow_days: None,
+        },
+    );
+    judge_waiting(&api);
+    add_rule(&api, "garden -sample", "hide", None);
+    assert!(!served(&api, ids[0]), "found by the index");
+    assert!(!served(&api, later), "read from the store");
+    assert!(served(&api, ids[1]));
+    judge_waiting(&api);
+    assert!(hidden(&api, ids[0]) && hidden(&api, later));
+}
+
+/// A torrent your Is adult correction makes adult is read as Adult too
+/// for what a change puts aside, as the filter judges it.
+#[test]
+fn an_is_adult_correction_is_read_for_what_a_change_puts_aside() {
+    let (api, _ids, _dir) = setup(&["Lake Walk 2021"], true);
+    let corrected = store_after(&api, "Garden Tour 2022");
+    let plain = store_after(&api, "Garden Party 2019");
+    let adult = ClassCorrection {
+        adult: Some(true),
+        not_junk: false,
+    };
+    api.store
+        .lock()
+        .unwrap()
+        .set_correction(corrected, adult)
+        .unwrap();
+    add_rule(&api, "type:adult", "hide", None);
+    assert!(!served(&api, corrected));
+    assert!(served(&api, plain));
+    judge_waiting(&api);
+    assert!(hidden(&api, corrected));
+    // Removing an Always allow entry reads it the same way.
+    let (api, _ids, _dir) = setup(&["Lake Walk 2021"], true);
+    let corrected = store_after(&api, "Garden Tour 2022");
+    api.store
+        .lock()
+        .unwrap()
+        .set_correction(corrected, adult)
+        .unwrap();
+    apply(
+        &api,
+        Change::AddAllow {
+            query: "type:adult".into(),
+        },
+    );
+    judge_waiting(&api);
+    let allow = api.store.lock().unwrap().rule_set().unwrap().allow[0].0;
+    apply(&api, Change::RemoveAllow { id: allow });
+    assert!(!served(&api, corrected));
+}
+
+/// A torrent of `files` files of 1 MiB under a folder named `name`.
+fn raw_files(name: &str, files: usize) -> Vec<u8> {
+    let b = |s: &str| OwnedValue::Bytes(s.as_bytes().to_vec());
+    let list = (0..files)
+        .map(|n| {
+            OwnedValue::Dict(
+                [
+                    (b"length".to_vec(), OwnedValue::Int(1 << 20)),
+                    (
+                        b"path".to_vec(),
+                        OwnedValue::List(vec![b(&format!("{name} part {n}.mkv"))]),
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            )
+        })
+        .collect();
+    to_vec(&OwnedValue::Dict(
+        [
+            (b"files".to_vec(), OwnedValue::List(list)),
+            (b"name".to_vec(), b(name)),
+            (b"piece length".to_vec(), OwnedValue::Int(1 << 16)),
+            (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 20])),
+        ]
+        .into_iter()
+        .collect(),
+    ))
+}
+
 /// The cost of reading `MAX_ASIDE` torrents stored after the watermark at
-/// a change, for the decisions file. Run with
+/// a change, of one file and of 50 files each, for the decisions file.
+/// Run with
 /// `cargo test --release -p lodestar-api --test rule_aside -- --ignored --nocapture`.
 #[test]
 #[ignore = "a measurement, not a check"]
 fn pre_scan_cost() {
-    let (api, _ids, _dir) = setup(&["Lake Walk 2021"], true);
-    let total = lodestar_store::MAX_ASIDE;
-    for chunk in 0..total / 1_000 {
-        let raws: Vec<Vec<u8>> = (0..1_000)
-            .map(|n| raw(&format!("Lake Walk {chunk} {n}")))
-            .collect();
-        let infos: Vec<Info> = raws.iter().map(|r| Info::parse(r).unwrap()).collect();
-        let batch: Vec<NewTorrent<'_>> = infos
-            .iter()
-            .zip(&raws)
-            .map(|(info, raw)| NewTorrent {
-                info,
-                raw_info: Some(raw),
-                discovered_at: NOW - 100,
-                metadata_at: NOW - 100,
-                extra_flags: 0,
-                source: SourceId::new(0).unwrap(),
-            })
-            .collect();
-        api.store.lock().unwrap().insert(&batch).unwrap();
+    for files in [1, 50] {
+        let (api, _ids, _dir) = setup(&["Lake Walk 2021"], true);
+        let total = lodestar_store::MAX_ASIDE;
+        for chunk in 0..total / 1_000 {
+            let raws: Vec<Vec<u8>> = (0..1_000)
+                .map(|n| {
+                    let name = format!("Lake Walk {chunk} {n}");
+                    if files == 1 {
+                        raw(&name)
+                    } else {
+                        raw_files(&name, files)
+                    }
+                })
+                .collect();
+            let infos: Vec<Info> = raws.iter().map(|r| Info::parse(r).unwrap()).collect();
+            let batch: Vec<NewTorrent<'_>> = infos
+                .iter()
+                .zip(&raws)
+                .map(|(info, raw)| NewTorrent {
+                    info,
+                    raw_info: Some(raw),
+                    discovered_at: NOW - 100,
+                    metadata_at: NOW - 100,
+                    extra_flags: 0,
+                    source: SourceId::new(0).unwrap(),
+                })
+                .collect();
+            api.store.lock().unwrap().insert(&batch).unwrap();
+        }
+        let started = std::time::Instant::now();
+        add_rule(&api, "garden", "hide", None);
+        let took = started.elapsed();
+        println!(
+            "{total} torrents of {files} files read at the change: {took:?}, {:?} each",
+            took / total as u32
+        );
     }
-    let started = std::time::Instant::now();
-    add_rule(&api, "garden", "hide", None);
-    let took = started.elapsed();
-    println!(
-        "{total} torrents read at the change: {took:?}, {:?} each",
-        took / total as u32
-    );
 }

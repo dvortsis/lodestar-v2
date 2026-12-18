@@ -27,6 +27,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, RwLock};
 
 use lodestar_classify::ContentType;
+use lodestar_search::Node;
 
 use crate::core::{Action, Core, CoreRule, Evidence, Hit, Item};
 use crate::hash::{IdSet, TermSet};
@@ -703,6 +704,73 @@ impl Engine {
             *t = Trail::of(self, item, f, &clock, &doc, correction, found, adult);
         }
         (v, correction)
+    }
+
+    /// Whether any of `nodes`, read as your rules' queries are, matches
+    /// `item` in a reading [`Engine::judge_classified_with`] judges it in:
+    /// as found and, where an Is adult rule or `also_adult` makes it
+    /// adult, as Adult; in each reading of its text, with the words its
+    /// Neutralize entries take away and without them. True where the floor
+    /// decides it or it's too large to judge. `facts` carry the
+    /// classification with your Not junk correction, as the stored
+    /// re-judge classifies it ([`crate::reclassify::rejudge_core`]).
+    pub fn user_queries_match(
+        &self,
+        item: &Item,
+        facts: Option<&Facts>,
+        also_adult: bool,
+        nodes: &[Node],
+        now: i64,
+    ) -> bool {
+        let clock = Clock::new(now);
+        let matches = |item: &Item, facts: Option<&Facts>| {
+            if self.core.floor_hit(item).is_some() {
+                return true;
+            }
+            let doc = Doc::new(item, facts);
+            if doc.too_large() {
+                return true;
+            }
+            let mut words: Vec<Vec<String>> = vec![Vec::new()];
+            for reading in [Reading::Joined, Reading::Before] {
+                let released = self.released(item, &doc, &clock, reading);
+                let (_, w) = rules::neutral_sets(&released.neutral);
+                if !words.contains(&w) {
+                    words.push(w);
+                }
+            }
+            nodes
+                .iter()
+                .any(|n| words.iter().any(|w| doc.matches_within(n, w)))
+        };
+        if matches(item, facts) {
+            return true;
+        }
+        if item.content_type == ContentType::Adult {
+            return false;
+        }
+        let doc = Doc::new(item, facts);
+        if !(also_adult || self.class_rules.decide(&doc) == Some(true)) {
+            return false;
+        }
+        let adult_item = Item {
+            content_type: ContentType::Adult,
+            ..*item
+        };
+        let adult_class = facts.map(|f| f.class.as_adult());
+        let adult_facts = facts
+            .zip(adult_class.as_ref())
+            .map(|(f, class)| Facts { class, ..*f });
+        matches(&adult_item, adult_facts.as_ref())
+    }
+
+    /// Whether a Neutralize entry is in the list: one takes words away
+    /// from what your rules read, so a query that excludes a word can
+    /// match where the word is there.
+    pub fn neutralizes(&self) -> bool {
+        self.overrides
+            .prepared()
+            .any(|(o, _)| matches!(o.strength, Strength::Neutralize))
     }
 
     /// The decision for one torrent. `facts` (classification and the
@@ -2153,6 +2221,43 @@ mod tests {
                 e.overrides.retain(|o| o.id % 3 != 0);
             }
         }
+    }
+
+    /// The put-aside search reads a torrent as the engine judges it: as
+    /// Adult where an Is adult rule or `also_adult` makes it adult, and
+    /// with a Neutralize entry's word taken away.
+    #[test]
+    fn user_queries_match_reads_as_the_engine_judges() {
+        let files = vec![FileInfo::new(vec!["garden sample.mkv".into()], 1 << 20)];
+        let class = lodestar_classify::classify("garden sample", &files);
+        let facts = facts_for(&class, &files);
+        let it = Item {
+            hashes: &[],
+            name: "garden sample",
+            files: &files,
+            content_type: class.content_type,
+        };
+        let q = |s: &str| lodestar_search::parse(s).unwrap();
+        let adult = [q("type:adult")];
+        let e = engine();
+        assert!(!e.user_queries_match(&it, Some(&facts), false, &adult, 0));
+        assert!(e.user_queries_match(&it, Some(&facts), true, &adult, 0));
+        let e = stand_in_engine(&[("garden", true)]);
+        assert!(e.user_queries_match(&it, Some(&facts), false, &adult, 0));
+        let negated = [q("garden -sample")];
+        let mut e = engine();
+        assert!(!e.neutralizes());
+        assert!(!e.user_queries_match(&it, Some(&facts), false, &negated, 0));
+        e.overrides.extend([Override {
+            id: 1,
+            what: Match::Keyword("sample".into()),
+            strength: Strength::Neutralize,
+            scope: None,
+            expires_at: None,
+            shadow_until: None,
+        }]);
+        assert!(e.neutralizes());
+        assert!(e.user_queries_match(&it, Some(&facts), false, &negated, 0));
     }
 
     /// The engine's core with stand-in terms (`rolea` a child role,
