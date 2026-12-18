@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-17T21:41:25Z",
+    "updated": "2026-12-18T00:20:30Z",
     "items": [
       {
         "slot": 1,
@@ -11947,7 +11947,7 @@
         "slice": "X-crfix-main-red",
         "role": "slice",
         "agent": "session_01MMjhnC6KWUMboRKeWrhAJV",
-        "doing": "step 0",
+        "doing": "step 0 approved; checks and PR",
         "since": "2026-12-17T21:41:25Z"
       },
       {
@@ -11964,7 +11964,7 @@
         "slice": "X-delete-weight-lite",
         "role": "slice",
         "agent": "session_01MMjhn96JC216mCCej89xUz",
-        "doing": "step 0",
+        "doing": "PR #1540 in review; results PR for G-rebuild-10M next",
         "since": "2026-12-17T18:50:00Z"
       }
     ]
