@@ -182,8 +182,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or(0);
     let done = Arc::new(AtomicBool::new(false));
     let searches = Arc::new(AtomicU64::new(0));
-    let took = Arc::new(std::sync::Mutex::new(Vec::<u32>::new()));
-    let after = Arc::new(std::sync::Mutex::new(Vec::<u32>::new()));
+    let took = Arc::new(Latencies::new());
+    let after = Arc::new(Latencies::new());
     let mut load = Vec::new();
     if clients > 0 {
         let qs = Arc::new(queries(&Store::open(&db, StoreConfig::default())?)?);
@@ -209,9 +209,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let _ = serving
                         .index()
                         .search_with_fallback(node, now, Sort::Relevance, 50, 0);
-                    let us = u32::try_from(t.elapsed().as_micros()).unwrap_or(u32::MAX);
                     let into = if serving.rebuilding() { &took } else { &after };
-                    into.lock().map(|mut v| v.push(us)).ok();
+                    into.add(t.elapsed());
                     searches.fetch_add(1, Ordering::Relaxed);
                 }
             }));
@@ -263,7 +262,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or(0);
     if clients > 0 && after_s > 0 {
         // Only what runs from here on counts: the swap's own moments don't.
-        after.lock().map(|mut v| v.clear()).ok();
+        after.clear();
         std::thread::sleep(Duration::from_secs(after_s));
     }
     done.store(true, Ordering::Relaxed);
@@ -291,17 +290,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("during the rebuild", &took, None),
         ("after the swap", &after, Some(after_s)),
     ] {
-        let mut v = std::mem::take(&mut *v.lock().map_err(|_| "a search thread panicked")?);
-        if v.is_empty() || secs == Some(0) {
+        let n = v.count();
+        if n == 0 || secs == Some(0) {
             continue;
         }
-        v.sort_unstable();
-        let at = |q: f64| v[((v.len() - 1) as f64 * q) as usize] as f64 / 1000.0;
         eprintln!(
-            "searches {what}: {}; p50 {:.1} ms, p95 {:.1} ms",
-            v.len(),
-            at(0.5),
-            at(0.95)
+            "searches {what}: {n}; p50 {:.1} ms, p95 {:.1} ms",
+            v.quantile_ms(0.5),
+            v.quantile_ms(0.95)
         );
     }
     Arc::into_inner(serving)
@@ -375,4 +371,53 @@ fn pick<'a>(v: &[&'a str], i: usize) -> &'a str {
     v.get((i * 7919) % v.len().max(1))
         .copied()
         .unwrap_or("linux")
+}
+
+/// Search latencies in a fixed histogram: 10 µs buckets to 1 s, and one
+/// above. Its size never grows with the run, so it adds nothing to the
+/// anonymous memory the harness measures.
+struct Latencies {
+    buckets: Vec<AtomicU64>,
+}
+
+impl Latencies {
+    const STEP_US: u64 = 10;
+    const BUCKETS: usize = 100_001;
+
+    fn new() -> Latencies {
+        Latencies {
+            buckets: (0..Self::BUCKETS).map(|_| AtomicU64::new(0)).collect(),
+        }
+    }
+
+    fn add(&self, took: Duration) {
+        let us = u64::try_from(took.as_micros()).unwrap_or(u64::MAX);
+        let i = usize::try_from(us / Self::STEP_US)
+            .unwrap_or(usize::MAX)
+            .min(Self::BUCKETS - 1);
+        self.buckets[i].fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn clear(&self) {
+        for b in &self.buckets {
+            b.store(0, Ordering::Relaxed);
+        }
+    }
+
+    fn count(&self) -> u64 {
+        self.buckets.iter().map(|b| b.load(Ordering::Relaxed)).sum()
+    }
+
+    /// The upper edge of the bucket holding quantile `q`, in ms.
+    fn quantile_ms(&self, q: f64) -> f64 {
+        let want = (self.count() as f64 * q).ceil().max(1.0) as u64;
+        let mut seen = 0;
+        for (i, b) in self.buckets.iter().enumerate() {
+            seen += b.load(Ordering::Relaxed);
+            if seen >= want {
+                return ((i as u64 + 1) * Self::STEP_US) as f64 / 1000.0;
+            }
+        }
+        f64::INFINITY
+    }
 }

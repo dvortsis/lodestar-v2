@@ -2720,6 +2720,10 @@ mod tests {
             version,
             // The test volume's own free space never decides a test.
             free_space: FreeSpace::new(|_| None),
+            // Other tests' searches never slow a build: only the yield's
+            // own tests set one.
+            rebuild_yield: Duration::ZERO,
+            searches: own_searches(),
             ..ServingConfig::default()
         }
     }
@@ -3625,9 +3629,11 @@ mod tests {
         );
     }
 
-    /// X-rebuild-scale-cpu: the rebuild's writers, its own and the swap's
-    /// catch-up, merge one segment set at a time each; a live writer keeps
-    /// tantivy's four.
+    /// X-rebuild-scale-cpu: the merge threads each writer is set up with,
+    /// as it records them: `writer` gives tantivy's four, `writer_merging`
+    /// at least one, and a build's writer `BUILD_MERGE_THREADS` (the
+    /// swap's catch-up writer is set up by the same call). That tantivy
+    /// then runs that many is its own contract (`num_merge_threads`).
     #[test]
     fn the_rebuilds_writers_merge_one_at_a_time() {
         let tmp = tempfile::tempdir().unwrap();

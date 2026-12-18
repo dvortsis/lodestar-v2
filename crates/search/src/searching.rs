@@ -29,6 +29,9 @@ pub static SEARCHES: Gauge = Gauge::new();
 pub struct Gauge {
     running: AtomicUsize,
     idle: (Mutex<()>, Condvar),
+    /// Tests: waiters about to park, set under `idle.0`.
+    #[cfg(test)]
+    waiting: AtomicUsize,
 }
 
 /// Held while a search runs a segment pass.
@@ -41,6 +44,8 @@ impl Gauge {
         Gauge {
             running: AtomicUsize::new(0),
             idle: (Mutex::new(()), Condvar::new()),
+            #[cfg(test)]
+            waiting: AtomicUsize::new(0),
         }
     }
 
@@ -63,6 +68,8 @@ impl Gauge {
         }
         let start = Instant::now();
         let g = self.idle.0.lock().unwrap_or_else(PoisonError::into_inner);
+        #[cfg(test)]
+        self.waiting.fetch_add(1, Ordering::SeqCst);
         drop(
             self.idle
                 .1
@@ -118,6 +125,15 @@ mod tests {
         let (a, b) = (g.start(), g.start());
         std::thread::scope(|s| {
             let waiter = s.spawn(|| g.yield_to_searches(Duration::from_secs(60)));
+            // The waiter marks itself under the lock just before it parks,
+            // and parking releases the lock: once the mark is seen, taking
+            // the lock means it's parked.
+            let start = Instant::now();
+            while g.waiting.load(Ordering::SeqCst) == 0 {
+                assert!(start.elapsed() < Duration::from_secs(10), "it never waited");
+                std::thread::yield_now();
+            }
+            drop(g.idle.0.lock().unwrap());
             drop(a);
             drop(b);
             // Without the wake it waits the full 60 s.
