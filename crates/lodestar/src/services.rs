@@ -665,9 +665,12 @@ impl Services {
         });
         let (stop_subscriptions, subscriptions_stopped) = watch::channel(false);
         let subscriptions_stopped = crate::fixture::unless_offline(subscriptions_stopped);
+        // Lists are fetched the way updates are: through the crawl
+        // interface when one is set, never around it.
         let refresher = tokio::spawn(subscriptions::run(
             control.clone(),
             subscriptions::Limits::from_config(&config.subscriptions),
+            crate::update::route::UpdateRoute::from_config(config.dht.crawl_interface()),
             filter,
             ips,
             subscriptions_stopped,

@@ -7,16 +7,29 @@
 //! when you marked one as a vetted child-abuse list. IP lists are merged
 //! into one set that the DHT, the fetch pool and the scraper consult
 //! before talking to anyone.
+//!
+//! - **Route:** lists are fetched the way updates are
+//!   ([`UpdateRoute`]): through the crawl interface when one is set, and
+//!   not at all while it's down.
+//! - **Bounds:** at most [`MAX_SUBSCRIPTIONS`] lists, and at most
+//!   [`MAX_TOTAL_ENTRIES`] entries of each kind across the enabled lists.
+//!   Due lists refresh [`PARALLEL`] at a time, the longest unchecked first.
+//! - **Sanity gates:** [`lists::gate`] decides whether a new version
+//!   applies or waits for a decision.
+//! - **Floor lists** are fetched over https only.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use lodestar_filter::lists::gate::{self, Version};
 use lodestar_filter::lists::{self, Format, IpSet, SharedIps};
 use lodestar_filter::{Action, Handle};
-use lodestar_integrations::net::{GuardedClient, NetError, NetPolicy};
+use lodestar_integrations::net::NetError;
 use lodestar_log::{Count, Error, Url, log_event};
 use lodestar_store::{NewSubscription, Refresh, Store, Subscription};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
+
+use crate::update::route::{RouteSendError, UpdateRoute};
 
 use crate::config::{ListAction, ListKind, Subscriptions};
 use crate::logging::events;
@@ -25,12 +38,11 @@ use crate::logging::events;
 const CONTENT: u8 = 0;
 const IP: u8 = 1;
 
+pub use lodestar_filter::lists::{MAX_SUBSCRIPTIONS, MAX_TOTAL_ENTRIES};
 pub use lodestar_filter::strictness::{CATALOG, catalog};
 
-/// A new version that shrinks below this share of the last one is held.
-const MAX_SHRINK: f64 = 0.5;
-/// Or that grows more than this many times.
-const MAX_GROWTH: i64 = 10;
+/// Lists refreshed at once.
+pub const PARALLEL: usize = 2;
 /// How often due subscriptions are looked for.
 const TICK: Duration = Duration::from_secs(60);
 
@@ -38,14 +50,12 @@ const TICK: Duration = Duration::from_secs(60);
 pub struct Limits {
     pub max_download: usize,
     pub max_expanded: usize,
-    /// What a list URL, a redirect or a name's addresses may reach (the
-    /// §16 SSRF guard): public addresses only, since any signed-in session
-    /// can add a list. Tests allow loopback for their fake list server.
-    pub policy: NetPolicy,
     /// One whole fetch, redirects and body included: a slow or dripping
-    /// server can hold a refresh up only this long, and refreshes run one
-    /// list at a time.
+    /// server can hold one of the [`PARALLEL`] refreshes up only this long.
     pub fetch_timeout: Duration,
+    /// Tests' fake list server speaks plain http, floor lists included.
+    #[cfg(test)]
+    pub http_floor: bool,
 }
 
 impl Limits {
@@ -53,16 +63,53 @@ impl Limits {
         Limits {
             max_download: (c.max_download_mib.max(1) << 20) as usize,
             max_expanded: (c.max_expanded_mib.max(1) << 20) as usize,
-            policy: NetPolicy::notification(false),
             fetch_timeout: FETCH_TIMEOUT,
+            #[cfg(test)]
+            http_floor: false,
         }
     }
 }
 
+/// Whether `url` is https, as a floor list's must be.
+pub fn is_https(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|u| u.scheme() == "https")
+}
+
 /// Adds the configured lists to the store (existing ones are kept as they
-/// are; removing a list is a weakening change made through the API).
+/// are; removing a list is a weakening change made through the API). The
+/// lists stored and configured together are at most [`MAX_SUBSCRIPTIONS`].
 pub fn sync_config(store: &mut Store, c: &Subscriptions) -> Result<(), String> {
     let interval = |h: Option<u64>| (h.unwrap_or(c.refresh_hours).max(1) * 3600) as i64;
+    // Every entry is checked first, so a bad one stores nothing.
+    for l in &c.lists {
+        if l.floor && !is_https(&l.url) {
+            return Err("subscriptions: a list that joins the floor needs an https URL".into());
+        }
+    }
+    {
+        // Only lists the config adds count against the bound: a store that
+        // already holds more (from a restore, say) starts as it is.
+        let stored = store.subscriptions().map_err(|e| e.to_string())?;
+        let known: std::collections::HashSet<&str> =
+            stored.iter().map(|s| s.url.as_str()).collect();
+        let mut added = std::collections::HashSet::new();
+        for key in &c.catalog {
+            if let Some(e) = catalog(key)
+                && !known.contains(e.url)
+            {
+                added.insert(e.url);
+            }
+        }
+        added.extend(
+            c.lists
+                .iter()
+                .map(|l| l.url.as_str())
+                .filter(|u| !known.contains(u)),
+        );
+        if !added.is_empty() && stored.len() + added.len() > MAX_SUBSCRIPTIONS {
+            return Err(format!("subscriptions: at most {MAX_SUBSCRIPTIONS} lists"));
+        }
+    }
     for key in &c.catalog {
         let e = catalog(key).ok_or_else(|| format!("subscriptions: no catalog list {key:?}"))?;
         store
@@ -128,17 +175,12 @@ const MAX_REDIRECTS: usize = 5;
 /// A whole list download, at most.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// The HTTP client: the §16 SSRF guard (one checked resolution per
-/// connection, no system proxy, no automatic redirects), on the
-/// workspace's rustls with ring.
-fn client(limits: &Limits) -> Result<GuardedClient, NetError> {
-    GuardedClient::new(limits.policy, FETCH_TIMEOUT)
-}
-
-/// A parsed list, encoded for the store.
+/// A parsed list, encoded for the store, with the form the gate reads.
 struct Parsed {
     data: Vec<u8>,
     entries: i64,
+    /// For an IP list, the set `data` encodes.
+    ips: Option<IpSet>,
 }
 
 fn parse(sub: &Subscription, text: &str) -> Result<Parsed, String> {
@@ -159,36 +201,70 @@ fn parse(sub: &Subscription, text: &str) -> Result<Parsed, String> {
         Ok(Parsed {
             data: set.encode(),
             entries,
+            ips: Some(set),
         })
     } else {
+        // In order and each once, as the gate reads it.
         let p = lists::parse_hashes(text);
         let entries = p.entries.len() as i64;
         Ok(Parsed {
             data: p.entries.concat(),
             entries,
+            ips: None,
         })
     }
 }
 
-/// The sanity gates: a version that's empty, shrinks by half or grows
-/// tenfold waits for a decision instead of applying.
-fn gate(previous: i64, next: i64) -> Option<String> {
-    if previous == 0 {
-        return (next == 0).then(|| "the list is empty".to_owned());
-    }
-    if (next as f64) < previous as f64 * MAX_SHRINK {
-        let pct = 100 - next * 100 / previous;
-        return Some(format!(
-            "it shrank by {pct}% ({previous} to {next} entries)"
-        ));
-    }
-    if next > previous * MAX_GROWTH {
-        return Some(format!(
-            "it grew {}-fold ({previous} to {next} entries)",
-            next / previous
-        ));
-    }
-    None
+/// The gate's verdict on `parsed` against what `sub` has applied in
+/// `store`. A stored version or window that doesn't decode reads as
+/// none: the window then opens at what's applied.
+fn judge(
+    store: &Store,
+    sub: &Subscription,
+    parsed: &Parsed,
+    now: i64,
+) -> Result<gate::Verdict, String> {
+    let applied = store
+        .subscription_data(sub.id, false)
+        .map_err(|e| e.to_string())?;
+    let state = sub.gate.as_deref().and_then(gate::State::decode);
+    let verdict = match &parsed.ips {
+        Some(next) => {
+            let old = applied.as_deref().and_then(IpSet::decode);
+            gate::judge(
+                old.as_ref().map(Version::Ip),
+                Version::Ip(next),
+                state,
+                sub.floor,
+                now,
+            )
+        }
+        None => {
+            let old = applied.as_deref().map(lists::sorted_hashes);
+            let (next, _) = parsed.data.as_chunks::<20>();
+            gate::judge(
+                old.as_deref().map(Version::Content),
+                Version::Content(next),
+                state,
+                sub.floor,
+                now,
+            )
+        }
+    };
+    Ok(verdict)
+}
+
+/// Whether applying `entries` for `sub` keeps the enabled lists of its
+/// kind within [`MAX_TOTAL_ENTRIES`] together.
+fn within_total(store: &Store, sub: &Subscription, entries: i64) -> Result<bool, String> {
+    let others: i64 = store
+        .subscriptions()
+        .map_err(|e| e.to_string())?
+        .iter()
+        .filter(|s| s.id != sub.id && s.enabled && s.kind == sub.kind)
+        .map(|s| s.entries.max(0))
+        .sum();
+    Ok(others.saturating_add(entries.max(0)) <= MAX_TOTAL_ENTRIES as i64)
 }
 
 /// What a fetch brought back, before it's recorded.
@@ -197,6 +273,20 @@ enum Fetched {
         parsed: Parsed,
         etag: Option<String>,
         last_modified: Option<String>,
+    },
+    Unchanged,
+    Failed(String),
+}
+
+/// A fetch, judged under the store's lock. One per refresh, moved once,
+/// so the large variant isn't boxed.
+#[allow(clippy::large_enum_variant)]
+enum Judged {
+    New {
+        parsed: Parsed,
+        etag: Option<String>,
+        last_modified: Option<String>,
+        verdict: gate::Verdict,
     },
     Unchanged,
     Failed(String),
@@ -215,17 +305,24 @@ enum Download {
 /// Downloads one list with a conditional request, capped in size and in
 /// time: [`Limits::fetch_timeout`] covers every hop and the whole body.
 async fn download(
-    client: &GuardedClient,
+    route: &UpdateRoute,
     limits: &Limits,
     sub: &Subscription,
 ) -> Result<Download, String> {
-    tokio::time::timeout(limits.fetch_timeout, download_within(client, limits, sub))
+    #[cfg(test)]
+    let http_floor = limits.http_floor;
+    #[cfg(not(test))]
+    let http_floor = false;
+    if sub.floor && !http_floor && !is_https(&sub.url) {
+        return Err("a floor list is fetched over https only".into());
+    }
+    tokio::time::timeout(limits.fetch_timeout, download_within(route, limits, sub))
         .await
         .unwrap_or_else(|_| Err("download failed: it took longer than the time limit".into()))
 }
 
 async fn download_within(
-    client: &GuardedClient,
+    route: &UpdateRoute,
     limits: &Limits,
     sub: &Subscription,
 ) -> Result<Download, String> {
@@ -246,14 +343,20 @@ async fn download_within(
                 req.headers_mut().insert(name, v);
             }
         }
-        let resp = client.send(req).await.map_err(|e| match e {
-            // A hop's URL came from the server's Location header, so
-            // the guard's advice on credential fields doesn't apply.
-            NetError::InvalidUrl(_) if hops > 0 => {
-                "download failed: a redirect without a usable location".to_owned()
-            }
-            e => format!("download failed: {e}"),
-        })?;
+        let resp = route
+            .send_detailed(limits.fetch_timeout, req)
+            .await
+            .map_err(|e| match e {
+                RouteSendError::RouteDown => {
+                    "download failed: the network route is down".to_owned()
+                }
+                // A hop's URL came from the server's Location header, so
+                // the guard's advice on credential fields doesn't apply.
+                RouteSendError::Net(NetError::InvalidUrl(_)) if hops > 0 => {
+                    "download failed: a redirect without a usable location".to_owned()
+                }
+                RouteSendError::Net(e) => format!("download failed: {e}"),
+            })?;
         if !matches!(resp.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
             break resp;
         }
@@ -348,10 +451,54 @@ fn parse_download(sub: &Subscription, limits: &Limits, download: Download) -> Fe
 /// Records what a fetch brought back. Returns whether the applied
 /// version changed.
 fn record(store: &mut Store, sub: &Subscription, fetched: Fetched, now: i64) -> bool {
+    // Read again under the lock: the list may have changed since the
+    // refresh read it (its window, its floor mark, its applied version).
+    let sub = match store.subscription(sub.id) {
+        Ok(Some(s)) => s,
+        Ok(None) => return false,
+        Err(e) => {
+            log_event!(
+                events::FILTERS_SUBSCRIPTION_RECORD_FAILED,
+                list = Count(sub.id as u64),
+                error = Error::new(&e)
+            );
+            return false;
+        }
+    };
+    let sub = &sub;
+    // A new version is judged first: the gate, then, for one that would
+    // apply, the total.
+    let fetched = match fetched {
+        Fetched::New {
+            parsed,
+            etag,
+            last_modified,
+        } => match judge(store, sub, &parsed, now).and_then(|v| {
+            if v.hold.is_some() {
+                return Ok((v, true));
+            }
+            within_total(store, sub, parsed.entries).map(|ok| (v, ok))
+        }) {
+            Ok((verdict, true)) => Judged::New {
+                parsed,
+                etag,
+                last_modified,
+                verdict,
+            },
+            Ok((_, false)) => Judged::Failed(format!(
+                "kept the applied version: your lists together would hold more than \
+                 {MAX_TOTAL_ENTRIES} entries"
+            )),
+            Err(e) => Judged::Failed(e),
+        },
+        Fetched::Unchanged => Judged::Unchanged,
+        Fetched::Failed(why) => Judged::Failed(why),
+    };
     let held_why;
+    let mut gate_state = Vec::new();
     let (refresh, changed) = match &fetched {
-        Fetched::Unchanged => (Refresh::Unchanged, false),
-        Fetched::Failed(why) => {
+        Judged::Unchanged => (Refresh::Unchanged, false),
+        Judged::Failed(why) => {
             // `why` can quote the URL; the list's status in the app has it.
             log_event!(
                 events::FILTERS_SUBSCRIPTION_REFRESH_FAILED,
@@ -360,13 +507,15 @@ fn record(store: &mut Store, sub: &Subscription, fetched: Fetched, now: i64) -> 
             );
             (Refresh::Failed(why), false)
         }
-        Fetched::New {
+        Judged::New {
             parsed,
             etag,
             last_modified,
+            verdict,
         } => {
             let (etag, last_modified) = (etag.as_deref(), last_modified.as_deref());
-            held_why = gate(sub.entries, parsed.entries);
+            held_why = verdict.hold.as_ref().map(ToString::to_string);
+            gate_state = verdict.state.encode();
             match &held_why {
                 Some(why) => {
                     log_event!(
@@ -395,7 +544,8 @@ fn record(store: &mut Store, sub: &Subscription, fetched: Fetched, now: i64) -> 
             }
         }
     };
-    match store.record_refresh(sub.id, now, &refresh) {
+    let gate = matches!(refresh, Refresh::Updated { .. }).then_some(gate_state.as_slice());
+    match store.record_refresh_gated(sub.id, now, &refresh, gate) {
         Ok(0) => {}
         Ok(kept) => {
             // A floor-marked list only adds (§2.7).
@@ -424,11 +574,13 @@ fn lock(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {
 }
 
 /// Refreshes every due subscription, then re-applies if anything changed.
-/// Returns how many were refreshed. Downloads are async; parsing and the
-/// store run on the blocking pool.
+/// Returns how many were refreshed. [`PARALLEL`] lists refresh at once,
+/// the longest unchecked first, so one slow list holds up only its own
+/// slot. Downloads are async; parsing and the store run on the blocking
+/// pool.
 pub async fn refresh_due(
     store: &Arc<Mutex<Store>>,
-    client: &GuardedClient,
+    route: &UpdateRoute,
     limits: &Limits,
     filter: &Arc<Handle>,
     ips: &Arc<SharedIps>,
@@ -446,20 +598,36 @@ pub async fn refresh_due(
         }
         Err(_) => return 0,
     };
-    let due: Vec<Subscription> = subs.into_iter().filter(|s| due(s, now)).collect();
+    let mut due: Vec<Subscription> = subs.into_iter().filter(|s| due(s, now)).collect();
+    // Never checked first, then the longest unchecked.
+    due.sort_by_key(|s| (s.checked_at.is_some(), s.checked_at, s.id));
+    let count = due.len();
+    let slots = Arc::new(Semaphore::new(PARALLEL));
+    // Dropped with this future at shutdown, which aborts what's running.
+    let mut running = tokio::task::JoinSet::new();
+    for sub in due {
+        // Taken here, in order, so lists start longest unchecked first.
+        let Ok(slot) = slots.clone().acquire_owned().await else {
+            break;
+        };
+        let (st, route, limits) = (store.clone(), route.clone(), limits.clone());
+        running.spawn(async move {
+            let _slot = slot;
+            let download = download(&route, &limits, &sub).await;
+            tokio::task::spawn_blocking(move || {
+                let fetched = match download {
+                    Ok(d) => parse_download(&sub, &limits, d),
+                    Err(e) => Fetched::Failed(e),
+                };
+                record(&mut lock(&st), &sub, fetched, now)
+            })
+            .await
+            .unwrap_or(false)
+        });
+    }
     let mut changed = false;
-    for sub in &due {
-        let download = download(client, limits, sub).await;
-        let (st, sub, limits) = (store.clone(), sub.clone(), limits.clone());
-        let recorded = tokio::task::spawn_blocking(move || {
-            let fetched = match download {
-                Ok(d) => parse_download(&sub, &limits, d),
-                Err(e) => Fetched::Failed(e),
-            };
-            record(&mut lock(&st), &sub, fetched, now)
-        })
-        .await;
-        changed |= recorded.unwrap_or(false);
+    while let Some(done) = running.join_next().await {
+        changed |= done.unwrap_or(false);
     }
     // Loaded again after a change, and whenever the engine is behind the
     // store's lists (an earlier load failed, or a change elsewhere didn't
@@ -483,32 +651,22 @@ pub async fn refresh_due(
             error = Error::new(&e)
         );
     }
-    due.len()
+    count
 }
 
-/// Checks for due subscriptions every minute until shutdown.
+/// Checks for due subscriptions every minute until shutdown, fetching
+/// through `route`.
 pub async fn run(
     store: Arc<Mutex<Store>>,
     limits: Limits,
+    route: UpdateRoute,
     filter: Arc<Handle>,
     ips: Arc<SharedIps>,
     mut shutdown: watch::Receiver<bool>,
 ) {
-    // Without a client (no usable TLS roots, say) the lists can't be
-    // fetched: say so once and stop, rather than taking the task down.
-    let client = match client(&limits) {
-        Ok(client) => client,
-        Err(e) => {
-            log_event!(
-                events::FILTERS_SUBSCRIPTIONS_CLIENT_FAILED,
-                error = Error::new(&e)
-            );
-            return;
-        }
-    };
     loop {
         tokio::select! {
-            _ = refresh_due(&store, &client, &limits, &filter, &ips, crate::unix_now()) => {}
+            _ = refresh_due(&store, &route, &limits, &filter, &ips, crate::unix_now()) => {}
             _ = shutdown.changed() => return,
         }
         tokio::select! {
@@ -523,18 +681,19 @@ mod tests {
     use super::*;
     use crate::config::SubscribedList;
     use lodestar_filter::{CoreRule, Engine, Item, RuleRef};
+    use lodestar_integrations::net::{GuardedClient, NetPolicy};
     use lodestar_store::StoreConfig;
     use std::collections::HashSet;
     use std::net::IpAddr;
 
-    #[test]
-    fn gates() {
-        assert_eq!(gate(0, 5), None);
-        assert!(gate(0, 0).is_some());
-        assert_eq!(gate(100, 60), None);
-        assert!(gate(100, 40).unwrap().contains("shrank by 60%"));
-        assert!(gate(100, 1001).unwrap().contains("10-fold"));
-        assert_eq!(gate(100, 1000), None);
+    /// A route whose client reaches what `policy` allows (the fake list
+    /// server is on loopback).
+    fn route_with(policy: NetPolicy) -> UpdateRoute {
+        UpdateRoute::fixed(GuardedClient::new(policy, FETCH_TIMEOUT).unwrap())
+    }
+
+    fn loopback() -> UpdateRoute {
+        route_with(NetPolicy::download_client())
     }
 
     #[test]
@@ -598,14 +757,29 @@ mod tests {
         lists: Vec<SubscribedList>,
     ) -> (Arc<Mutex<Store>>, Arc<Handle>, Arc<SharedIps>, Limits) {
         let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        // The fake list server speaks http, which the config refuses for
+        // a floor list: those are added as the app adds them.
+        let (floor, lists): (Vec<_>, Vec<_>) = lists.into_iter().partition(|l| l.floor);
         let config = Subscriptions {
             lists,
             ..Subscriptions::default()
         };
         sync_config(&mut store, &config).unwrap();
+        for l in &floor {
+            store
+                .add_subscription(&NewSubscription {
+                    url: &l.url,
+                    name: &l.url,
+                    kind: CONTENT,
+                    format: None,
+                    action: Action::Drop.code(),
+                    floor: true,
+                    interval_secs: 86_400,
+                })
+                .unwrap();
+        }
         let limits = Limits {
-            // The fake list server is on loopback.
-            policy: NetPolicy::download_client(),
+            http_floor: true,
             ..Limits::from_config(&config)
         };
         (
@@ -634,16 +808,16 @@ mod tests {
 
     #[tokio::test]
     async fn ip_lists_refresh_conditionally_and_hold_suspicious_versions() {
-        let v1 = b"# test\n10.0.0.0/8\n172.16.0.0/12\n192.168.0.0/16\n".to_vec();
-        let shrunk = b"10.0.0.0/8\n".to_vec();
+        let v1 = b"# test\n8.0.0.0/8\n172.32.0.0/12\n193.168.0.0/16\n".to_vec();
+        let shrunk = b"193.168.0.0/16\n".to_vec();
         let (url, server) = serve(vec![(200, v1), (304, Vec::new()), (200, shrunk)]);
         let (store, filter, ips, limits) = setup(vec![list(&url, ListKind::Ip, false)]);
-        let agent = client(&limits).unwrap();
+        let agent = loopback();
         assert_eq!(
             refresh_due(&store, &agent, &limits, &filter, &ips, 1_000).await,
             1
         );
-        assert!(ips.contains(ip("10.1.2.3")) && ips.contains(ip("192.168.4.5")));
+        assert!(ips.contains(ip("8.1.2.3")) && ips.contains(ip("193.168.4.5")));
         assert!(!ips.contains(ip("11.0.0.1")));
         // Not due again until the interval passes.
         assert_eq!(
@@ -657,13 +831,17 @@ mod tests {
         );
         let sub = store.lock().unwrap().subscriptions().unwrap().remove(0);
         assert_eq!(sub.status, "unchanged");
-        // Two thirds of the list vanished: held, and the applied version
-        // stays.
+        // Almost every address the list blocked is gone: held, and the
+        // applied version stays.
         refresh_due(&store, &agent, &limits, &filter, &ips, later + 86_400).await;
         let sub = store.lock().unwrap().subscriptions().unwrap().remove(0);
         assert_eq!(sub.status, "held");
-        assert!(sub.error.unwrap().contains("shrank by 67%"));
-        assert!(ips.contains(ip("192.168.4.5")));
+        assert!(
+            sub.error
+                .unwrap()
+                .contains("stops blocking 99% of the addresses")
+        );
+        assert!(ips.contains(ip("8.1.2.3")));
         let requests = server.join().unwrap();
         assert!(
             requests[1]
@@ -686,7 +864,7 @@ mod tests {
             list(&url_a, ListKind::Content, false),
             list(&url_b, ListKind::Content, true),
         ]);
-        let agent = client(&limits).unwrap();
+        let agent = loopback();
         assert_eq!(
             refresh_due(&store, &agent, &limits, &filter, &ips, 5).await,
             2
@@ -731,7 +909,7 @@ mod tests {
         let (a, b, c) = ([0xa1; 20], [0xb2; 20], [0xc3; 20]);
         let (url, server) = serve(vec![(200, hashes(&[a, b, c])), (200, hashes(&[a, b]))]);
         let (store, filter, ips, limits) = setup(vec![list(&url, ListKind::Content, true)]);
-        let agent = client(&limits).unwrap();
+        let agent = loopback();
         refresh_due(&store, &agent, &limits, &filter, &ips, 5).await;
         let before = crate::floor::KEPT.load(std::sync::atomic::Ordering::Relaxed);
         refresh_due(&store, &agent, &limits, &filter, &ips, 5 + 86_400).await;
@@ -764,7 +942,7 @@ mod tests {
     async fn failures_are_recorded_not_applied() {
         let (url, server) = serve(vec![(404, Vec::new()), (200, b"\0\0binary".to_vec())]);
         let (store, filter, ips, limits) = setup(vec![list(&url, ListKind::Ip, false)]);
-        let agent = client(&limits).unwrap();
+        let agent = loopback();
         refresh_due(&store, &agent, &limits, &filter, &ips, 10).await;
         let sub = store.lock().unwrap().subscriptions().unwrap().remove(0);
         assert_eq!(sub.status, "error");
@@ -802,18 +980,18 @@ mod tests {
             ("http://192.168.1.1/list", "private-network"),
             ("http://169.254.169.254/latest/meta-data", "cloud metadata"),
         ] {
-            let (store, filter, ips, mut limits) = setup(vec![list(url, ListKind::Ip, false)]);
-            limits.policy = public;
-            let agent = client(&limits).unwrap();
+            let (store, filter, ips, limits) = setup(vec![list(url, ListKind::Ip, false)]);
+            let agent = route_with(public);
             refresh_due(&store, &agent, &limits, &filter, &ips, 10).await;
             assert!(error(&store).contains(class), "{url}");
         }
         // A name that resolves to a private address.
         let (store, filter, ips, limits) =
             setup(vec![list("http://lists.example/l", ListKind::Ip, false)]);
-        let agent =
+        let agent = UpdateRoute::fixed(
             GuardedClient::with_resolver(public, Duration::from_secs(10), Arc::new(Private))
-                .unwrap();
+                .unwrap(),
+        );
         refresh_due(&store, &agent, &limits, &filter, &ips, 10).await;
         assert!(error(&store).contains("private-network"));
         // A redirect to the metadata service, from a server the policy
@@ -821,7 +999,7 @@ mod tests {
         let meta = b"http://169.254.169.254/latest/meta-data".to_vec();
         let (url, server) = serve(vec![(302, meta)]);
         let (store, filter, ips, limits) = setup(vec![list(&url, ListKind::Ip, false)]);
-        let agent = client(&limits).unwrap();
+        let agent = loopback();
         refresh_due(&store, &agent, &limits, &filter, &ips, 10).await;
         server.join().unwrap();
         assert!(error(&store).contains("cloud metadata"));
@@ -864,7 +1042,7 @@ mod tests {
         });
         let (store, filter, ips, mut limits) = setup(vec![list(&url, ListKind::Ip, false)]);
         limits.fetch_timeout = Duration::from_secs(1);
-        let agent = client(&limits).unwrap();
+        let agent = loopback();
         refresh_due(&store, &agent, &limits, &filter, &ips, 10).await;
         drop(agent);
         // If the client gave up before connecting, the server is still in
@@ -929,5 +1107,249 @@ mod tests {
         };
         sync_config(&mut store, &catalog).unwrap();
         assert_eq!(store.subscriptions().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn subscription_count_is_capped() {
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let many = |n: usize| Subscriptions {
+            lists: (0..n)
+                .map(|i| list(&format!("https://lists.example/{i}"), ListKind::Ip, false))
+                .collect(),
+            ..Subscriptions::default()
+        };
+        let err = sync_config(&mut store, &many(MAX_SUBSCRIPTIONS + 1)).unwrap_err();
+        assert_eq!(
+            err,
+            format!("subscriptions: at most {MAX_SUBSCRIPTIONS} lists")
+        );
+        assert!(store.subscriptions().unwrap().is_empty());
+        sync_config(&mut store, &many(MAX_SUBSCRIPTIONS)).unwrap();
+        assert_eq!(store.subscriptions().unwrap().len(), MAX_SUBSCRIPTIONS);
+        // Stored lists count too, and listing a stored one again adds none.
+        sync_config(&mut store, &many(MAX_SUBSCRIPTIONS)).unwrap();
+        let one_more = Subscriptions {
+            lists: vec![list("https://other.example/l", ListKind::Ip, false)],
+            ..Subscriptions::default()
+        };
+        assert!(sync_config(&mut store, &one_more).is_err());
+        // A store that already holds more than the bound starts as it is.
+        store
+            .add_subscription(&NewSubscription {
+                url: "https://restored.example/l",
+                name: "Restored",
+                kind: IP,
+                format: None,
+                action: Action::Drop.code(),
+                floor: false,
+                interval_secs: 86_400,
+            })
+            .unwrap();
+        sync_config(&mut store, &Subscriptions::default()).unwrap();
+        sync_config(&mut store, &many(MAX_SUBSCRIPTIONS)).unwrap();
+        assert_eq!(store.subscriptions().unwrap().len(), MAX_SUBSCRIPTIONS + 1);
+    }
+
+    #[tokio::test]
+    async fn floor_list_needs_https() {
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let http = Subscriptions {
+            lists: vec![list("http://lists.example/csam", ListKind::Content, true)],
+            ..Subscriptions::default()
+        };
+        assert_eq!(
+            sync_config(&mut store, &http).unwrap_err(),
+            "subscriptions: a list that joins the floor needs an https URL"
+        );
+        let https = Subscriptions {
+            lists: vec![list("https://lists.example/csam", ListKind::Content, true)],
+            ..Subscriptions::default()
+        };
+        sync_config(&mut store, &https).unwrap();
+        // A floor list stored with an http URL isn't fetched: no request
+        // reaches its server.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/list", listener.local_addr().unwrap());
+        let (store, filter, ips, mut limits) = setup(vec![list(&url, ListKind::Content, true)]);
+        limits.http_floor = false;
+        refresh_due(&store, &loopback(), &limits, &filter, &ips, 10).await;
+        let sub = store.lock().unwrap().subscriptions().unwrap().remove(0);
+        assert_eq!(sub.status, "error");
+        assert_eq!(
+            sub.error.as_deref(),
+            Some("a floor list is fetched over https only")
+        );
+        assert!(listener.accept().is_err(), "nothing connected");
+    }
+
+    #[tokio::test]
+    async fn total_entries_cap_keeps_the_applied_version() {
+        let (url, server) = serve(vec![(200, b"10.0.0.0/8\n".to_vec())]);
+        let (store, filter, ips, limits) = setup(vec![list(&url, ListKind::Ip, false)]);
+        // Another enabled IP list already holds the whole allowance.
+        {
+            let mut s = store.lock().unwrap();
+            let other = s
+                .add_subscription(&NewSubscription {
+                    url: "https://full.example/l",
+                    name: "Full",
+                    kind: IP,
+                    format: Some("cidr"),
+                    action: Action::Drop.code(),
+                    floor: false,
+                    interval_secs: 86_400,
+                })
+                .unwrap();
+            s.record_refresh(
+                other,
+                1,
+                &Refresh::Updated {
+                    data: &IpSet::new([lists::IpRange::V4(1, 1)]).encode(),
+                    entries: MAX_TOTAL_ENTRIES as i64,
+                    etag: None,
+                    last_modified: None,
+                },
+            )
+            .unwrap();
+            // Checked recently, so only the new list is due.
+            s.record_refresh(other, 10, &Refresh::Unchanged).unwrap();
+        }
+        assert_eq!(
+            refresh_due(&store, &loopback(), &limits, &filter, &ips, 10).await,
+            1
+        );
+        server.join().unwrap();
+        let sub = store.lock().unwrap().subscriptions().unwrap().remove(0);
+        assert_eq!(sub.status, "error");
+        assert_eq!(
+            sub.error.as_deref(),
+            Some(
+                "kept the applied version: your lists together would hold more than 4000000 entries"
+            )
+        );
+        assert!(!ips.contains(ip("10.1.2.3")));
+    }
+
+    /// Lists refresh side by side: one whose server never answers holds
+    /// up only its own slot.
+    #[tokio::test]
+    async fn slow_list_does_not_delay_others() {
+        use std::io::Read;
+        let stall = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let slow = format!("http://{}/list", stall.local_addr().unwrap());
+        let staller = std::thread::spawn(move || {
+            // Reads the request and never answers, until the client hangs
+            // up or 60 s pass.
+            if let Ok((mut sock, _)) = stall.accept() {
+                let _ = sock.set_read_timeout(Some(Duration::from_secs(60)));
+                let mut buf = [0u8; 4096];
+                while sock.read(&mut buf).is_ok_and(|n| n > 0) {}
+            }
+        });
+        let (fast, server) = serve(vec![(200, b"10.0.0.0/8\n".to_vec())]);
+        // The slow list is older, so it starts first.
+        let (store, filter, ips, mut limits) = setup(vec![
+            list(&slow, ListKind::Ip, false),
+            list(&fast, ListKind::Ip, false),
+        ]);
+        limits.fetch_timeout = Duration::from_secs(300);
+        let task = {
+            let (store, filter, ips, limits) =
+                (store.clone(), filter.clone(), ips.clone(), limits.clone());
+            tokio::spawn(async move {
+                refresh_due(&store, &loopback(), &limits, &filter, &ips, 10).await
+            })
+        };
+        let status = |url: &str| {
+            store
+                .lock()
+                .unwrap()
+                .subscriptions()
+                .unwrap()
+                .into_iter()
+                .find(|s| s.url == url)
+                .unwrap()
+                .status
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        while status(&fast) != "ok" {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the fast list refreshed while the slow one waits; it's {}",
+                status(&fast)
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(status(&slow), "new");
+        task.abort();
+        let _ = task.await;
+        server.join().unwrap();
+        // The aborted fetch's connection closes, which ends the staller.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(70);
+        while !staller.is_finished() {
+            assert!(tokio::time::Instant::now() < deadline, "the staller ends");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Lists take the crawl route: with it down, nothing goes out and the
+    /// list records why.
+    #[tokio::test]
+    async fn list_fetch_refused_when_route_down() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/list", listener.local_addr().unwrap());
+        let (store, filter, ips, limits) = setup(vec![list(&url, ListKind::Ip, false)]);
+        let iface = lodestar_network_policy::iface::Interface::parse("wg0").unwrap();
+        let route =
+            UpdateRoute::interface(iface, |_| Err(lodestar_network_policy::iface::Down::Down));
+        refresh_due(&store, &route, &limits, &filter, &ips, 10).await;
+        let sub = store.lock().unwrap().subscriptions().unwrap().remove(0);
+        assert_eq!(sub.status, "error");
+        assert_eq!(
+            sub.error.as_deref(),
+            Some("download failed: the network route is down")
+        );
+        assert!(listener.accept().is_err(), "nothing connected");
+        assert!(ips.current().is_empty());
+    }
+
+    /// The gate's window is kept with an applied version, and a version
+    /// is judged by the entries it holds.
+    #[tokio::test]
+    async fn gate_window_is_kept_and_content_is_judged() {
+        let body = |hs: &[[u8; 20]]| -> Vec<u8> {
+            hs.iter()
+                .map(|h| h.iter().map(|b| format!("{b:02x}")).collect::<String>() + "\n")
+                .collect::<String>()
+                .into_bytes()
+        };
+        let (a, b, c, d) = ([0x11; 20], [0x22; 20], [0x33; 20], [0x44; 20]);
+        let (url, server) = serve(vec![(200, body(&[a, b, c, d])), (200, body(&[d]))]);
+        let (store, filter, ips, limits) = setup(vec![list(&url, ListKind::Content, false)]);
+        refresh_due(&store, &loopback(), &limits, &filter, &ips, 5).await;
+        let sub = store.lock().unwrap().subscriptions().unwrap().remove(0);
+        assert_eq!(sub.status, "ok");
+        assert!(sub.gate.as_deref().and_then(gate::State::decode).is_some());
+        refresh_due(&store, &loopback(), &limits, &filter, &ips, 5 + 86_400).await;
+        server.join().unwrap();
+        let sub = store.lock().unwrap().subscriptions().unwrap().remove(0);
+        assert_eq!(sub.status, "held");
+        assert_eq!(
+            sub.error.as_deref(),
+            Some("it drops 75% of its entries (3 of 4)")
+        );
+        let e = filter.current();
+        let item = Item {
+            hashes: &[[0x11; 20]],
+            name: "x",
+            files: &[],
+            content_type: lodestar_classify::ContentType::Other,
+        };
+        assert!(
+            e.judge(&item, None, 0).decision.is_some(),
+            "the applied version stays"
+        );
     }
 }

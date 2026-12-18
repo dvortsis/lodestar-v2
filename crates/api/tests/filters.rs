@@ -155,6 +155,27 @@ async fn apply(
     (status, body)
 }
 
+/// [`apply`] from an address of its own: password confirms are
+/// rate-limited per address (5, the login included).
+async fn apply_at(
+    f: &Fixture,
+    cookie: &str,
+    from: u8,
+    change: Value,
+    password: Option<&str>,
+) -> (StatusCode, Value) {
+    let mut req = post(
+        "/api/v1/filters/apply",
+        Some(cookie),
+        json!({ "change": change, "password": password }),
+    );
+    let addr = std::net::SocketAddr::from((std::net::Ipv4Addr::new(198, 51, 100, from), 1));
+    req.extensions_mut()
+        .insert(axum::extract::ConnectInfo(addr));
+    let (status, _, body) = call(&f.app, req).await;
+    (status, body)
+}
+
 async fn overview(f: &Fixture, cookie: &str) -> Value {
     let (status, _, body) = call(&f.app, get("/api/v1/filters", cookie)).await;
     assert_eq!(status, StatusCode::OK);
@@ -315,12 +336,15 @@ async fn the_floor_is_locked() {
 async fn too_large_to_judge_is_locked() {
     let f = fixture();
     let c = logged_in(&f).await;
+    // Refused with the password too (each from an address of its own, as
+    // every password sent is counted).
     let change = json!({ "op": "core_switch", "rule": "CS-0a", "on": false });
-    let (status, body) = apply(&f, &c, change, Some(PASSWORD)).await;
+    let (status, body) = apply_at(&f, &c, 1, change, Some(PASSWORD)).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    let (status, body) = apply(
+    let (status, body) = apply_at(
         &f,
         &c,
+        2,
         json!({ "op": "add_exception", "rule": "CS-0a", "hashes": ["aa".repeat(20)] }),
         Some(PASSWORD),
     )
@@ -430,7 +454,7 @@ async fn too_large_to_judge_is_locked() {
     assert!(held(two));
     // A false positive is an exception, which a locked rule doesn't take.
     let fp = json!({ "op": "false_positive", "hash": hex(&two) });
-    let (status, body) = apply(&f, &c, fp, Some(PASSWORD)).await;
+    let (status, body) = apply_at(&f, &c, 3, fp, Some(PASSWORD)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     let why = body["error"]["message"].as_str().unwrap_or_default();
     assert!(why.contains("locked"), "{body}");

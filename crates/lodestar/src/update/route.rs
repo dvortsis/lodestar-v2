@@ -143,8 +143,35 @@ impl UpdateRoute {
         timeout: Duration,
         req: reqwest::Request,
     ) -> Result<reqwest::Response, CheckError> {
-        self.client(timeout)?.send(req).await
+        self.send_detailed(timeout, req).await.map_err(|e| match e {
+            RouteSendError::RouteDown => CheckError::RouteDown,
+            RouteSendError::Net(e) => e.into(),
+        })
     }
+
+    /// [`Self::send`], keeping the guard's own error (which says what it
+    /// refused), for callers that show it: blocklist subscriptions.
+    pub async fn send_detailed(
+        &self,
+        timeout: Duration,
+        req: reqwest::Request,
+    ) -> Result<reqwest::Response, RouteSendError> {
+        let client = match self.client(timeout) {
+            Ok(c) => c,
+            Err(CheckError::RouteDown) => return Err(RouteSendError::RouteDown),
+            // The client couldn't be built.
+            Err(_) => return Err(RouteSendError::Net(NetError::Http)),
+        };
+        client.send_detailed(req).await
+    }
+}
+
+/// Why a request through the route didn't get an answer.
+#[derive(Debug)]
+pub enum RouteSendError {
+    /// The configured route can't be used now; nothing went out.
+    RouteDown,
+    Net(NetError),
 }
 
 /// The client for `route`, names resolved by `inner` (through [`OnLink`]
@@ -175,10 +202,22 @@ struct RouteClient {
 }
 
 impl RouteClient {
-    /// Sends `req`. A name the route's link can't reach in any of its
-    /// families is the route being down ([`CheckError::RouteDown`]), not a
-    /// lookup failure.
+    /// [`Self::send_detailed`], as update traffic reads it (tests).
+    #[cfg(test)]
     async fn send(&self, req: reqwest::Request) -> Result<reqwest::Response, CheckError> {
+        self.send_detailed(req).await.map_err(|e| match e {
+            RouteSendError::RouteDown => CheckError::RouteDown,
+            RouteSendError::Net(e) => e.into(),
+        })
+    }
+
+    /// Sends `req`. A name the route's link can't reach in any of its
+    /// families is the route being down ([`RouteSendError::RouteDown`]),
+    /// not a lookup failure.
+    async fn send_detailed(
+        &self,
+        req: reqwest::Request,
+    ) -> Result<reqwest::Response, RouteSendError> {
         self.client.send(req).await.map_err(|e| match e {
             NetError::Resolve
                 if self
@@ -186,9 +225,9 @@ impl RouteClient {
                     .as_ref()
                     .is_some_and(|f| f.load(Ordering::Relaxed)) =>
             {
-                CheckError::RouteDown
+                RouteSendError::RouteDown
             }
-            e => e.into(),
+            e => RouteSendError::Net(e),
         })
     }
 }

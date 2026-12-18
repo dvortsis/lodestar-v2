@@ -451,10 +451,42 @@ impl Job {
 pub struct PreviewJobs {
     next: AtomicU64,
     jobs: Mutex<HashMap<u64, Arc<Job>>>,
+    /// Assessments running now, of every kind: preview jobs, inline
+    /// previews and apply ([`MAX_ASSESSMENTS`]).
+    assessing: AssessSlots,
+}
+
+/// The [`MAX_ASSESSMENTS`] slots.
+#[derive(Debug)]
+struct AssessSlots(Arc<tokio::sync::Semaphore>);
+
+impl Default for AssessSlots {
+    fn default() -> Self {
+        AssessSlots(Arc::new(tokio::sync::Semaphore::new(MAX_ASSESSMENTS)))
+    }
 }
 
 /// Previews running at once, at most.
 const MAX_JOBS: usize = 4;
+/// Assessments running at once, at most, whatever started them: each
+/// replays the stored catches, so they're bounded together.
+pub const MAX_ASSESSMENTS: usize = 4;
+
+/// How long apply waits for one of the [`MAX_ASSESSMENTS`] slots
+/// before it answers `429 too_many_previews`. Previews don't wait.
+pub const APPLY_SLOT_WAIT: Duration = Duration::from_secs(10);
+
+/// One of the [`MAX_ASSESSMENTS`] slots, given back when dropped.
+#[derive(Debug)]
+pub struct AssessSlot(#[allow(dead_code)] tokio::sync::OwnedSemaphorePermit);
+
+fn too_many_previews() -> ApiError {
+    ApiError::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        "too_many_previews",
+        "Too many previews are running: wait for one to finish, or cancel it.",
+    )
+}
 /// Jobs kept at most, running ones included; the oldest finished go first.
 const MAX_RETAINED: usize = 64;
 /// How long a finished preview's result is kept.
@@ -467,15 +499,30 @@ impl PreviewJobs {
         jobs
     }
 
+    /// A slot for one assessment, or `429 too_many_previews` when all
+    /// [`MAX_ASSESSMENTS`] are taken.
+    pub fn assessing(&self) -> ApiResult<AssessSlot> {
+        self.assessing
+            .0
+            .clone()
+            .try_acquire_owned()
+            .map(AssessSlot)
+            .map_err(|_| too_many_previews())
+    }
+
+    /// [`PreviewJobs::assessing`], waiting up to `wait` for a slot.
+    pub async fn assessing_within(&self, wait: Duration) -> ApiResult<AssessSlot> {
+        match tokio::time::timeout(wait, self.assessing.0.clone().acquire_owned()).await {
+            Ok(Ok(permit)) => Ok(AssessSlot(permit)),
+            _ => Err(too_many_previews()),
+        }
+    }
+
     fn start(&self) -> ApiResult<(u64, Arc<Job>)> {
         let mut jobs = self.jobs();
         let running = jobs.values().filter(|j| j.finished_at().is_none()).count();
         if running >= MAX_JOBS {
-            return Err(ApiError::new(
-                StatusCode::TOO_MANY_REQUESTS,
-                "too_many_previews",
-                "Too many previews are running: wait for one to finish, or cancel it.",
-            ));
+            return Err(too_many_previews());
         }
         while jobs.len() >= MAX_RETAINED {
             let oldest = jobs
@@ -1499,6 +1546,20 @@ impl FiltersApi {
         now: i64,
         progress: &Progress,
     ) -> ApiResult<Assessment> {
+        self.assess_with(change, now, progress, true)
+    }
+
+    /// [`FiltersApi::assess_tracked`]. `alternatives`: also judge the
+    /// narrower alternative a warning can offer (a keyword override that
+    /// neutralizes one rule), which costs a second replay. Apply leaves it
+    /// out once the password is given, so each change is replayed once.
+    fn assess_with(
+        &self,
+        change: &Change,
+        now: i64,
+        progress: &Progress,
+        alternatives: bool,
+    ) -> ApiResult<Assessment> {
         progress.begin(READING, 0);
         let snap = Snapshot::read(&self.store(), now).map_err(internal)?;
         let engine = self.engine.current();
@@ -1657,7 +1718,7 @@ impl FiltersApi {
                 a.preview.caught_30d = bound.caught_30d;
                 a.preview.core_caught_30d = bound.core_caught_30d;
                 a.preview.per_day = bound.per_day;
-                if what.keyword.is_some() && !neutralize {
+                if alternatives && what.keyword.is_some() && !neutralize {
                     let single = Override {
                         id: u32::MAX,
                         strength: Strength::Neutralize,
@@ -1839,6 +1900,9 @@ impl FiltersApi {
                 // Validated here too, so the preview reports what apply
                 // would refuse.
                 let new = subscriptions::check_subscribe(change)?;
+                if let Some(n) = &new {
+                    subscriptions::check_count(&self.store(), &n.url)?;
+                }
                 a.confirm = new.is_some_and(|n| n.floor);
             }
             Change::Undo => {
@@ -2717,6 +2781,7 @@ impl FiltersApi {
             }
             Change::Subscribe { refresh_hours, .. } => {
                 let new = subscriptions::check_subscribe(change)?.ok_or_else(internal_none)?;
+                subscriptions::check_count(store, &new.url)?;
                 let id = store
                     .add_subscription(&lodestar_store::NewSubscription {
                         url: &new.url,
@@ -2737,6 +2802,12 @@ impl FiltersApi {
                 out.released = Some(self.release_list(store, *id)?);
             }
             Change::PauseSubscription { id, enabled } => {
+                if *enabled {
+                    let sub = subscriptions::subscription(store, *id)?;
+                    if !sub.enabled {
+                        subscriptions::check_total(store, &sub, sub.entries)?;
+                    }
+                }
                 if !store
                     .set_subscription_enabled(*id, *enabled)
                     .map_err(internal)?
@@ -2763,12 +2834,36 @@ impl FiltersApi {
                 {
                     return Err(changed_since_preview());
                 }
+                if *accept && sub.enabled {
+                    subscriptions::check_total(store, &sub, effect.entries)?;
+                }
                 let holds = if loosens {
                     subscriptions::dropped_holds(store, *id, &effect.dropped)?.2
                 } else {
                     Vec::new()
                 };
-                if !store.resolve_held(*id, *accept, now).map_err(internal)? {
+                // An accepted version keeps the list's samples it holds
+                // enough of (the applied version's included).
+                let gate = match (
+                    *accept,
+                    store.subscription_data(*id, true).map_err(internal)?,
+                ) {
+                    (true, Some(data)) => {
+                        let applied = store.subscription_data(*id, false).map_err(internal)?;
+                        Some(lodestar_filter::lists::accepted_gate(
+                            sub.kind == lodestar_filter::lists::KIND_IP,
+                            sub.gate.as_deref(),
+                            applied.as_deref(),
+                            &data,
+                            now,
+                        ))
+                    }
+                    _ => None,
+                };
+                if !store
+                    .resolve_held_gated(*id, *accept, now, gate.as_deref())
+                    .map_err(internal)?
+                {
                     return Err(nothing_held());
                 }
                 if loosens {
@@ -2866,11 +2961,8 @@ impl FiltersApi {
             crate::log_events::FILTERS_RULE_SET_UPDATED,
             version = version
         );
-        lodestar_log::log_event!(
-            crate::log_events::FILTERS_CHANGE_DETAIL,
-            change = lodestar_log::Detail(&crate::log_events::change_detail(change)),
-            version = version
-        );
+        // Built and written only while Filter change details is on.
+        crate::log_events::log_change(change, out.version, crate::unix_now());
         Ok(out)
     }
 
@@ -4169,9 +4261,11 @@ pub(crate) async fn start_preview(
 ) -> ApiResult<(StatusCode, Json<JobStarted>)> {
     same_origin_json(&headers)?;
     let f = filters(&s)?;
+    let slot = f.jobs.assessing()?;
     let (id, job) = f.jobs.start()?;
     let now = crate::unix_now();
     tokio::task::spawn_blocking(move || {
+        let _slot = slot;
         job.run(|progress| f.assess_tracked(&body.change, now, progress));
     });
     Ok((StatusCode::ACCEPTED, Json(JobStarted { job: id })))
@@ -4232,9 +4326,13 @@ pub(crate) async fn preview(
 ) -> ApiResult<Json<Assessment>> {
     same_origin_json(&headers)?;
     let f = filters(&s)?;
-    tokio::task::spawn_blocking(move || f.assess(&body.change, crate::unix_now()).map(Json))
-        .await
-        .map_err(internal)?
+    let slot = f.jobs.assessing()?;
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        f.assess(&body.change, crate::unix_now()).map(Json)
+    })
+    .await
+    .map_err(internal)?
 }
 
 /// Applies a change. A change that weakens filtering is refused with 428
@@ -4256,6 +4354,9 @@ pub(crate) async fn apply(
 ) -> ApiResult<Json<ApplyResponse>> {
     same_origin_json(&headers)?;
     let f = filters(&s)?;
+    // An assessment slot, waited for (within a bound) before the password
+    // is read, so a busy server never counts a password attempt.
+    let assess = f.jobs.assessing_within(APPLY_SLOT_WAIT).await?;
     // A password slot, waited for here so no blocking thread waits.
     let slot = match body.password.as_deref() {
         Some(p) if !p.is_empty() => Some(
@@ -4268,7 +4369,7 @@ pub(crate) async fn apply(
     };
     let auth = s.auth.clone();
     let api = f.clone();
-    let out = tokio::task::spawn_blocking(move || apply_change(&f, &auth, slot, ip, body))
+    let out = tokio::task::spawn_blocking(move || apply_change(&f, &auth, slot, assess, ip, body))
         .await
         .map_err(internal)??;
     // The engine is reloaded: what stand-ins of rows that read again did
@@ -4281,82 +4382,97 @@ fn apply_change(
     f: &FiltersApi,
     auth: &auth::Auth,
     slot: Option<auth::HashSlot>,
+    assess: AssessSlot,
     ip: IpAddr,
     body: ChangeBody,
 ) -> ApiResult<Json<ApplyResponse>> {
     let now = crate::unix_now();
-    let assessment = f.assess(&body.change, now)?;
-    // The slot is for the password check alone: freed before the change
-    // applies, or at once when there's nothing to confirm.
-    let mut slot = slot;
-    if !assessment.confirm {
-        slot = None;
+    // A password, when one is sent, is checked before anything is
+    // assessed: a wrong one is refused whatever the change.
+    let password = body.password.as_deref().filter(|p| !p.is_empty());
+    // Removing floor entries always takes the password, and the password
+    // confirms the entries the warning listed: without them it's refused
+    // before the password is read.
+    if password.is_some()
+        && let Change::ResolveFloorRemoval {
+            hashes: None,
+            remove: true,
+            ..
+        } = &body.change
+    {
+        return Err(bad(
+            "floor_removal_needs_hashes",
+            "Name the entries to remove: send back the floor_entries the warning listed as hashes.",
+        )
+        .field("hashes"));
     }
+    if let Some(p) = password {
+        let confirmed = match slot {
+            Some(slot) => auth.confirm_with(&slot, ip, p),
+            None => auth.confirm(ip, p),
+        };
+        confirmed.map_err(|e| auth_error(e, "password"))?;
+    }
+    let assessment = {
+        let _slot = assess;
+        // Without the password, the assessment rides beside the 428 as the
+        // warning the client shows, alternatives included.
+        f.assess_with(&body.change, now, &Progress::default(), password.is_none())?
+    };
     if assessment.confirm {
-        match body.password.as_deref() {
-            None | Some("") => {
-                // The assessment rides beside the error: the warning the
-                // client shows before asking for the password.
-                return Err(ApiError::new(
-                    StatusCode::PRECONDITION_REQUIRED,
-                    "confirm_required",
-                    "This change weakens filtering: read the warning and confirm with your password.",
-                )
-                .field("password")
-                .assessment(assessment));
-            }
-            Some(p) => {
-                // The password confirms the entries the warning listed, so
-                // a removal names them: what's pending can have grown since.
-                if let Change::ResolveFloorRemoval {
-                    hashes: None,
-                    remove: true,
-                    ..
-                } = &body.change
-                {
-                    return Err(bad(
-                        "floor_removal_needs_hashes",
-                        "Name the entries to remove: send back the floor_entries the warning listed as hashes.",
-                    )
-                    .field("hashes"));
-                }
-                // Likewise a held version: the one the warning described.
-                if let Change::ResolveHeld {
-                    accept: true,
-                    held: None,
-                    ..
-                } = &body.change
-                {
-                    return Err(bad(
-                        "held_needs_version",
-                        "Name the version to accept: send back the held_version the warning described as held.",
-                    )
-                    .field("held"));
-                }
-                // And an override's base: the version the warning was for.
-                if let Change::SetPackOverride { base: None, .. }
-                | Change::ConfirmPackOverride { base: None, .. } = &body.change
-                {
-                    return Err(bad(
-                        "pack_override_needs_base",
-                        "Name the version the override is for: send back the pack_base the warning was for as base.",
-                    )
-                    .field("base"));
-                }
-                // And an acceptance's versions: the ones the warning was for.
-                if let Change::AcceptPackVersions { versions: None, .. } = &body.change {
-                    return Err(bad(
-                        "pack_versions_needed",
-                        "Name the versions to accept: send back the pack_versions the warning was for as versions.",
-                    )
-                    .field("versions"));
-                }
-                let confirmed = match slot.take() {
-                    Some(slot) => auth.confirm_with(&slot, ip, p),
-                    None => auth.confirm(ip, p),
-                };
-                confirmed.map_err(|e| auth_error(e, "password"))?
-            }
+        if password.is_none() {
+            return Err(ApiError::new(
+                StatusCode::PRECONDITION_REQUIRED,
+                "confirm_required",
+                "This change weakens filtering: read the warning and confirm with your password.",
+            )
+            .field("password")
+            .assessment(assessment));
+        }
+        // The password confirms the entries the warning listed, so a
+        // removal names them: what's pending can have grown since.
+        if let Change::ResolveFloorRemoval {
+            hashes: None,
+            remove: true,
+            ..
+        } = &body.change
+        {
+            return Err(bad(
+                "floor_removal_needs_hashes",
+                "Name the entries to remove: send back the floor_entries the warning listed as hashes.",
+            )
+            .field("hashes"));
+        }
+        // Likewise a held version: the one the warning described.
+        if let Change::ResolveHeld {
+            accept: true,
+            held: None,
+            ..
+        } = &body.change
+        {
+            return Err(bad(
+                "held_needs_version",
+                "Name the version to accept: send back the held_version the warning described as held.",
+            )
+            .field("held"));
+        }
+        // And an override's base: the version the warning was for.
+        if let Change::SetPackOverride { base: None, .. }
+        | Change::ConfirmPackOverride { base: None, .. } = &body.change
+        {
+            return Err(bad(
+                "pack_override_needs_base",
+                "Name the version the override is for: send back the pack_base the warning was for as base.",
+            )
+            .field("base"));
+        }
+        // And an acceptance's versions: the ones the warning was for.
+        if let Change::AcceptPackVersions { versions: None, .. } = &body.change {
+            return Err(bad(
+                "pack_versions_needed",
+                "Name the versions to accept: send back the pack_versions the warning was for as versions.",
+            )
+            .field("versions"));
         }
     }
     f.apply(&body.change, assessment, now).map(Json)
@@ -6137,5 +6253,63 @@ mod tests {
         assert!(p.core.contains(&(CoreRule::Cs4a, true)));
         assert!(p.core.iter().all(|(r, _)| !r.locked()));
         assert!(Previous::parse(b"[").is_err());
+    }
+
+    /// Apply replays an override once: the narrower alternative a warning
+    /// offers is judged for previews (and the 428's warning), not once the
+    /// password is given.
+    #[test]
+    fn override_apply_assesses_once() {
+        let api = memory_api();
+        let change = Change::AddOverride {
+            what: MatchInput {
+                keyword: Some("lexb".into()),
+                ..MatchInput::default()
+            },
+            neutralize: false,
+            scope: None,
+            expires_days: None,
+            shadow_days: None,
+        };
+        let preview = api.assess(&change, 1_000).unwrap();
+        assert!(preview.neutralize.is_some(), "{preview:?}");
+        let once = api
+            .assess_with(&change, 1_000, &Progress::default(), false)
+            .unwrap();
+        assert!(once.neutralize.is_none(), "{once:?}");
+        assert_eq!(
+            (once.confirm, once.weakening, once.loosens_child_safety),
+            (
+                preview.confirm,
+                preview.weakening,
+                preview.loosens_child_safety
+            )
+        );
+    }
+
+    /// Assessments share one bound, whatever starts them.
+    #[test]
+    fn assessments_are_capped() {
+        let jobs = PreviewJobs::default();
+        let held: Vec<_> = (0..MAX_ASSESSMENTS)
+            .map(|_| jobs.assessing().unwrap())
+            .collect();
+        let err = jobs.assessing().unwrap_err();
+        assert_eq!(err.code(), "too_many_previews");
+        drop(held);
+        assert!(jobs.assessing().is_ok(), "slots come back when dropped");
+    }
+
+    /// Apply's wait for a slot is bounded: past it, the answer is busy.
+    #[tokio::test(start_paused = true)]
+    async fn apply_slot_wait_is_bounded() {
+        let jobs = PreviewJobs::default();
+        let held: Vec<_> = (0..MAX_ASSESSMENTS)
+            .map(|_| jobs.assessing().unwrap())
+            .collect();
+        let err = jobs.assessing_within(APPLY_SLOT_WAIT).await.unwrap_err();
+        assert_eq!(err.code(), "too_many_previews");
+        drop(held);
+        assert!(jobs.assessing_within(APPLY_SLOT_WAIT).await.is_ok());
     }
 }

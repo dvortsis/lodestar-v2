@@ -591,3 +591,25 @@ fn dropped_lines_are_noted_once_when_the_file_resumes() {
     let next = rt.write_file(line, Flags::default());
     assert!(!next.iter().any(|n| matches!(n, Note::LinesDropped(..))));
 }
+
+/// An opt-in's lines stop at its deadline, read when each line is
+/// written, whatever the applied state says.
+#[test]
+fn opt_in_lines_stop_at_the_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    // Applied an hour ago, with a deadline that passed a minute later.
+    let then = unix_now() - 3600;
+    let mut l = section(|l| l.change_details_until = then + 60);
+    l.file_folder = dir.path().join("logs").display().to_string();
+    let applied = Applied::compute(&l, then);
+    assert!(applied.file_mask.has(Kind::FilterChange), "on when applied");
+    let rt = Runtime::new(Box::new(Buf::default()), applied);
+    rt.set_folding(false);
+    rt.open_file();
+    record_all(&rt);
+    let f = file_text(dir.path());
+    assert!(!f.contains("secret term"), "{f}");
+    assert!(!f.contains("\"event\":\"test.detail\""), "{f}");
+    // Other lines go on.
+    assert_eq!(f.matches("\"event\":\"test.everything\"").count(), 1, "{f}");
+}

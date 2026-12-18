@@ -23,8 +23,15 @@ use lodestar_store::{FloorSource, Store};
 use crate::core::Action;
 use crate::engine::{Handle, ListLayer};
 
+pub mod gate;
+
 /// Entries kept per list.
 pub const MAX_ENTRIES: usize = 4_000_000;
+/// Lists you can subscribe to, at most.
+pub const MAX_SUBSCRIPTIONS: usize = 32;
+/// Entries the enabled lists of one kind (content hashes, or merged IP
+/// ranges) hold together, at most.
+pub const MAX_TOTAL_ENTRIES: usize = 4_000_000;
 /// Longer lines are skipped (counted as invalid).
 const MAX_LINE: usize = 1024;
 
@@ -331,7 +338,7 @@ where
         if a > r.1 {
             break;
         }
-        n = T::add(n, T::span(a.max(r.0), b.min(r.1)));
+        n = T::add(n, T::span_checked(a.max(r.0), b.min(r.1)));
     }
     n
 }
@@ -341,6 +348,8 @@ trait Widen: Sized {
     type Wide: Default + Copy;
     fn span(a: Self, b: Self) -> Self::Wide;
     fn add(x: Self::Wide, y: Self::Wide) -> Self::Wide;
+    /// [`Widen::span`], with an inverted range (`a > b`) empty.
+    fn span_checked(a: Self, b: Self) -> Self::Wide;
 }
 
 impl Widen for u32 {
@@ -351,6 +360,9 @@ impl Widen for u32 {
     fn add(x: u64, y: u64) -> u64 {
         x + y
     }
+    fn span_checked(a: u32, b: u32) -> u64 {
+        if a > b { 0 } else { Self::span(a, b) }
+    }
 }
 
 impl Widen for u128 {
@@ -360,6 +372,9 @@ impl Widen for u128 {
     }
     fn add(x: u128, y: u128) -> u128 {
         x.saturating_add(y)
+    }
+    fn span_checked(a: u128, b: u128) -> u128 {
+        if a > b { 0 } else { Self::span(a, b) }
     }
 }
 
@@ -443,11 +458,61 @@ impl IpSet {
     /// loopback, link-local, documentation, multicast, reserved). This is
     /// what a list costs the crawler, so the strictness assessment uses it.
     pub fn v4_public_coverage(&self) -> f64 {
-        let size = |&(a, b): &(u32, u32)| u64::from(b) - u64::from(a) + 1;
+        let size = |&(a, b): &(u32, u32)| u32::span_checked(a, b);
         let reserved: u64 = V4_SPECIAL.iter().map(size).sum();
         let covered: u64 = self.v4.iter().map(size).sum();
         let inside: u64 = V4_SPECIAL.iter().map(|r| overlap(&self.v4, *r)).sum();
-        (covered - inside) as f64 / ((1u64 << 32) - reserved) as f64
+        covered.saturating_sub(inside) as f64 / ((1u64 << 32) - reserved) as f64
+    }
+
+    /// The globally reachable part of this set: IPv4 without the
+    /// special-purpose ranges, IPv6 within global unicast (`2000::/3`).
+    /// Inverted ranges are dropped.
+    pub fn public(&self) -> IpSet {
+        let mut v4 = Vec::new();
+        for &(a, b) in self.v4.iter().filter(|(a, b)| a <= b) {
+            let mut lo = a;
+            let mut done = false;
+            for &(sa, sb) in V4_SPECIAL {
+                if sb < lo {
+                    continue;
+                }
+                if sa > b {
+                    break;
+                }
+                if sa > lo {
+                    v4.push((lo, sa - 1));
+                }
+                match sb.checked_add(1) {
+                    Some(n) if n <= b => lo = n,
+                    _ => {
+                        done = true;
+                        break;
+                    }
+                }
+            }
+            if !done {
+                v4.push((lo, b));
+            }
+        }
+        let (glo, ghi) = (0x2000u128 << 112, (0x2000u128 << 112) | (u128::MAX >> 3));
+        let v6 = self
+            .v6
+            .iter()
+            .filter(|(a, b)| a <= b && *b >= glo && *a <= ghi)
+            .map(|&(a, b)| (a.max(glo), b.min(ghi)))
+            .collect();
+        IpSet { v4, v6 }
+    }
+
+    /// The merged IPv4 ranges, in order.
+    pub fn v4_list(&self) -> &[(u32, u32)] {
+        &self.v4
+    }
+
+    /// The merged IPv6 ranges, in order.
+    pub fn v6_list(&self) -> &[(u128, u128)] {
+        &self.v6
     }
 
     /// The share of IPv6 global unicast (`2000::/3`) covered (0–1).
@@ -479,6 +544,34 @@ impl IpSet {
                 .count()
         }
         missing(&self.v4, &other.v4) + missing(&self.v6, &other.v6)
+    }
+
+    /// IPv4 addresses covered.
+    pub fn v4_addresses(&self) -> u64 {
+        self.v4.iter().map(|&(a, b)| u32::span_checked(a, b)).sum()
+    }
+
+    /// IPv6 addresses covered (saturating).
+    pub fn v6_addresses(&self) -> u128 {
+        self.v6.iter().fold(0u128, |n, &(a, b)| {
+            n.saturating_add(u128::span_checked(a, b))
+        })
+    }
+
+    /// The addresses this set covers that `other` doesn't, per family.
+    pub fn outside(&self, other: &IpSet) -> (u64, u128) {
+        let v4 = self
+            .v4
+            .iter()
+            .map(|&r| {
+                u32::span_checked(r.0, r.1) - overlap(&other.v4, r).min(u32::span_checked(r.0, r.1))
+            })
+            .sum();
+        let v6 = self.v6.iter().fold(0u128, |n, &r| {
+            let size = u128::span_checked(r.0, r.1);
+            n.saturating_add(size - overlap(&other.v6, r).min(size))
+        });
+        (v4, v6)
     }
 
     pub fn v4_ranges(&self) -> usize {
@@ -562,6 +655,67 @@ impl SharedIps {
 
 /// `subscriptions.kind` for IP lists (0 is content).
 pub const KIND_IP: u8 = 1;
+
+/// How many of `a`'s entries `b` doesn't hold; both in order, each once.
+pub fn missing_sorted(a: &[[u8; 20]], b: &[[u8; 20]]) -> usize {
+    let mut next = b.iter().peekable();
+    let mut n = 0;
+    for h in a {
+        while next.next_if(|x| *x < h).is_some() {}
+        if next.peek() != Some(&h) {
+            n += 1;
+        }
+    }
+    n
+}
+
+/// A content list's stored data as hashes in order, each once: as the
+/// store keeps a version, or sorted into a copy where it isn't.
+pub fn sorted_hashes(data: &[u8]) -> std::borrow::Cow<'_, [[u8; 20]]> {
+    let (hashes, _) = data.as_chunks::<20>();
+    if hashes.is_sorted_by(|a, b| a < b) {
+        std::borrow::Cow::Borrowed(hashes)
+    } else {
+        let mut v = hashes.to_vec();
+        v.sort_unstable();
+        v.dedup();
+        std::borrow::Cow::Owned(v)
+    }
+}
+
+/// The gate window to keep with a list (`ip`: an IP list) whose stored
+/// window is `gate` and applied version `applied` (as stored) once you
+/// accept its held version `held` at `now` ([`gate::accepted`]).
+pub fn accepted_gate(
+    ip: bool,
+    gate: Option<&[u8]>,
+    applied: Option<&[u8]>,
+    held: &[u8],
+    now: i64,
+) -> Vec<u8> {
+    let state = gate.and_then(gate::State::decode);
+    if ip {
+        let old = applied.and_then(IpSet::decode);
+        let set = IpSet::decode(held).unwrap_or_default();
+        gate::accepted(
+            state,
+            old.as_ref().map(gate::Version::Ip),
+            gate::Version::Ip(&set),
+            now,
+        )
+        .encode()
+    } else {
+        let old = applied.map(sorted_hashes);
+        let hashes = sorted_hashes(held);
+        gate::accepted(
+            state,
+            old.as_deref().map(gate::Version::Content),
+            gate::Version::Content(&hashes),
+            now,
+        )
+        .encode()
+    }
+}
 
 /// IP lists covering more than this share of IPv4 get a warning.
 const BROAD: f64 = 0.10;
@@ -901,6 +1055,29 @@ mod tests {
         assert_eq!(p.entries, vec![IpRange::V4(0x0102_0304, 0x0102_03ff)]);
         assert_eq!(p.invalid, 0);
         assert_eq!(detect(text), Some(Format::Dat));
+    }
+
+    #[test]
+    fn public_part() {
+        let text = "0.0.0.0/7\n9.0.0.0/8\n10.0.0.0/8\n11.0.0.0/30\n127.0.0.1\n\
+                    224.0.0.0/3\nfe80::/10\n2001:db8::/32\n::1\n";
+        let set = IpSet::new(parse_ips(text, Format::Cidr).entries);
+        let p = set.public();
+        // 1.0.0.0/8, 9.0.0.0/8 and 11.0.0.0/30.
+        assert_eq!(
+            p.v4_list(),
+            &[
+                (0x0100_0000, 0x01FF_FFFF),
+                (0x0900_0000, 0x09FF_FFFF),
+                (0x0B00_0000, 0x0B00_0003)
+            ]
+        );
+        assert_eq!(p.v4_addresses(), (2 << 24) + 4);
+        // Global unicast only.
+        assert_eq!(p.v6_list().len(), 1);
+        assert_eq!(p.v6_addresses(), 1u128 << 96);
+        assert!(IpSet::new([IpRange::V4(10, 5)]).public().is_empty());
+        assert_eq!(set.v4_public_coverage(), p.v4_public_coverage());
     }
 
     #[test]
