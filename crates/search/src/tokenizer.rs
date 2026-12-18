@@ -222,6 +222,19 @@ fn prefix(text: &str, bytes: usize) -> &str {
 /// composing run, is either normalized whole or not at all), and whether
 /// that's the whole text.
 fn normalize(text: &str, budget: &mut Budget) -> (Vec<NChar>, bool) {
+    if budget.is_spent() {
+        return (Vec::new(), text.is_empty());
+    }
+    // The path is the whole text's, whatever the budget: the composing
+    // path gives a char its run's bytes, the per-char one only its own, so
+    // a prefix that took another path than its text would give tokens
+    // with other offsets (X-search-tokenizer-prefix). These checks read
+    // past what the budget pays for, once: a text cut short leaves the
+    // budget spent, and a spent budget reads nothing.
+    let ascii = text.is_ascii();
+    let composed = ascii
+        || (is_nfc_quick(text.chars()) == IsNormalized::Yes
+            && !text.chars().any(is_half_width_kana));
     // Every char costs at least one unit and is at most four bytes, so
     // nothing past this prefix can be reached.
     let whole = text.len();
@@ -231,7 +244,7 @@ fn normalize(text: &str, budget: &mut Budget) -> (Vec<NChar>, bool) {
     // Composed text (nearly every name) skips the composing pass: ASCII at
     // once, the rest after a quick NFC check.
     let ascii_work = text.len().saturating_mul(units(1, 1, 1, false));
-    if text.is_ascii() && budget.left() >= ascii_work {
+    if ascii && budget.left() >= ascii_work {
         // Each ASCII char folds to itself: the same work as char by char.
         budget.take(ascii_work);
         for (from, ch) in text.char_indices() {
@@ -239,10 +252,7 @@ fn normalize(text: &str, budget: &mut Budget) -> (Vec<NChar>, bool) {
         }
         return (out, !cut);
     }
-    if text.is_ascii()
-        || (is_nfc_quick(text.chars()) == IsNormalized::Yes
-            && !text.chars().any(is_half_width_kana))
-    {
+    if composed {
         for (from, ch) in text.char_indices() {
             let before = out.len();
             let (decomposed, slow) = fold(ch, from, from + ch.len_utf8(), &mut out);
@@ -891,6 +901,13 @@ mod tests {
             "千と千尋の神隠し 한국어 Drama",
             "ｶﾞﾝﾀﾞﾑ e\u{301}te\u{301} Straße Ærø",
             "ﬁle №5 ① ㍻ Ⅻ ¼ x\u{301}\u{301}",
+            // X-search-tokenizer-prefix: a prefix that passes the NFC
+            // quick check (a mark that composes with nothing) of a text
+            // that doesn't (a decomposed é at the end) takes the text's
+            // composing path, so the mark's run keeps its bytes.
+            // Long enough that a budget paying for the first word cuts
+            // the text by bytes first.
+            "Ox\u{335} then a tail of plain words long enough to pass the cut e\u{301}",
         ] {
             let (whole, all) = spend(text, MAX_TEXT_WORK);
             assert!(whole < MAX_TEXT_WORK);
