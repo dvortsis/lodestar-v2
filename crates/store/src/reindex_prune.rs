@@ -33,6 +33,20 @@ pub const REBUILD: &str = "rebuild";
 /// How long a record or a prune waits for the store's writer.
 pub const BUSY: Duration = Duration::from_millis(100);
 
+/// Named parameters of [`FLOOR`], plus any `extra`.
+macro_rules! floor_params {
+    ($($extra:tt)*) => {
+        rusqlite::named_params! {
+            ":live": format!("{READER_PREFIX}{LIVE}"),
+            ":prefix": READER_PREFIX,
+            ":plen": READER_PREFIX.len() as i64,
+            ":promoted": crate::saved::PROMOTED,
+            ":qlen": crate::saved::PROMOTED.len() as i64,
+            $($extra)*
+        }
+    };
+}
+
 /// The readers' records and the prune, on a connection of their own.
 #[derive(Debug)]
 pub struct ReindexReaders {
@@ -103,6 +117,13 @@ impl ReindexReaders {
 }
 
 pub(crate) fn set(conn: &Connection, reader: &str, seq: i64) -> Result<()> {
+    // Every reader holds the floor ([`FLOOR`] takes the lowest of all
+    // `reindex_reader:*` keys), and the gauges show a pin for each one
+    // [`LogStatus`] names: a new reader needs its own pin there first.
+    debug_assert!(
+        reader == LIVE || reader == REBUILD,
+        "reindex reader {reader:?} has no LogStatus pin"
+    );
     conn.prepare_cached(
         "INSERT INTO settings (key, value) VALUES (?1, ?2)
          ON CONFLICT (key) DO UPDATE SET value = excluded.value",
@@ -151,33 +172,39 @@ pub struct LogStatus {
 }
 
 impl ReindexReaders {
-    /// The log's [`LogStatus`]: primary-key and `settings` lookups only,
-    /// no count, so it costs the same at any size.
+    /// The log's [`LogStatus`], read in one statement so its parts agree:
+    /// primary-key lookups on the log and small scans of `settings` (a
+    /// few reader keys and the percolator's queue), no count of the log,
+    /// so it costs the same at any size.
     pub fn status(&self) -> Result<LogStatus> {
-        let head = self.conn.query_row(
-            "SELECT max(coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'reindex_log'), 0),
-                        coalesce((SELECT max(seq) FROM reindex_log), 0))",
-            [],
-            |r| r.get(0),
-        )?;
-        let percolator: Option<i64> = self.conn.query_row(
-            "SELECT min(CAST(substr(key, ?2) AS INTEGER)) - 1 FROM settings
-                 WHERE substr(key, 1, ?3) = ?1",
-            params![
-                crate::saved::PROMOTED,
-                crate::saved::PROMOTED.len() as i64 + 1,
-                crate::saved::PROMOTED.len() as i64
-            ],
-            |r| r.get(0),
-        )?;
-        Ok(LogStatus {
-            head,
-            pruned_through: pruned_through(&self.conn)?,
-            floor: floor(&self.conn)?,
-            live: self.get(LIVE)?,
-            rebuild: self.get(REBUILD)?,
-            percolator,
-        })
+        Ok(self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT
+                     max(coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'reindex_log'), 0),
+                         coalesce((SELECT max(seq) FROM reindex_log), 0)),
+                     coalesce((SELECT min(seq) FROM reindex_log) - 1,
+                              (SELECT seq FROM sqlite_sequence WHERE name = 'reindex_log'),
+                              0),
+                     {FLOOR},
+                     (SELECT CAST(value AS INTEGER) FROM settings WHERE key = :live),
+                     (SELECT CAST(value AS INTEGER) FROM settings WHERE key = :rebuild),
+                     (SELECT min(CAST(substr(key, :qlen + 1) AS INTEGER)) - 1 FROM settings
+                          WHERE substr(key, 1, :qlen) = :promoted)"
+            ))?
+            .query_row(
+                floor_params!(":rebuild": format!("{READER_PREFIX}{REBUILD}")),
+                |r| {
+                    Ok(LogStatus {
+                        head: r.get(0)?,
+                        pruned_through: r.get(1)?,
+                        floor: r.get(2)?,
+                        live: r.get(3)?,
+                        rebuild: r.get(4)?,
+                        percolator: r.get(5)?,
+                    })
+                },
+            )?)
     }
 }
 
@@ -205,19 +232,6 @@ const FLOOR: &str = "(SELECT CASE WHEN EXISTS (SELECT 1 FROM settings WHERE key 
               WHERE substr(key, 1, :plen) = :prefix),
          (SELECT min(CAST(substr(key, :qlen + 1) AS INTEGER)) - 1 AS q FROM settings
               WHERE substr(key, 1, :qlen) = :promoted))";
-
-macro_rules! floor_params {
-    ($($extra:tt)*) => {
-        rusqlite::named_params! {
-            ":live": format!("{READER_PREFIX}{LIVE}"),
-            ":prefix": READER_PREFIX,
-            ":plen": READER_PREFIX.len() as i64,
-            ":promoted": crate::saved::PROMOTED,
-            ":qlen": crate::saved::PROMOTED.len() as i64,
-            $($extra)*
-        }
-    };
-}
 
 pub(crate) fn floor(conn: &Connection) -> Result<Option<i64>> {
     Ok(conn

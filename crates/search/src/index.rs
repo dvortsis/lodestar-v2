@@ -4430,11 +4430,19 @@ mod population_tests {
         let mut w = index.writer(HEAP).unwrap();
         while w.catch_up(&mut store, 100).unwrap() > 0 {}
         w.commit().unwrap();
-        // Deleted while the index wasn't following, their entries pruned.
+        // Deleted while the index wasn't following, and one held waiting
+        // for a list's judgment (served by nothing), their entries pruned.
         for id in [3, 15] {
             let hash = store.torrent(id).unwrap().unwrap().info_hash.0;
             store.delete_torrents(&[hash]).unwrap();
         }
+        store
+            .connection()
+            .execute(
+                "UPDATE torrents SET flags = flags | ?1 WHERE id = 10",
+                [lodestar_store::flags::LIST_PENDING],
+            )
+            .unwrap();
         store
             .connection()
             .execute("DELETE FROM reindex_log", [])
@@ -4459,7 +4467,7 @@ mod population_tests {
         while w.catch_up(&mut store, 3).unwrap() > 0 {}
         w.commit().unwrap();
         assert_eq!(w.torrents.population.pending(), None);
-        assert_eq!(index.num_docs(), 18, "15 went too");
+        assert_eq!(index.num_docs(), 17, "15 and the held 10 went too");
     }
 
     /// The walk clears a document whose torrent has no `torrents` row at

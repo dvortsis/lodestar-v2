@@ -9,12 +9,16 @@
 - **Where.** `open_or_rebuild`, straight after the STORE-03 repair, on the index it will serve and on any `.building` folder it would resume. That's before the live indexer starts (the only thing that prunes) and before a build writes its first record, under the index root's lock.
 - **What it does.** Each action is logged once at Warn as `search.index_behind_log`, with `index_seq`, `pruned_through` and `action`, and no names or paths.
   - **The served index, when writable: `resync`.** STORE-03's walk re-reads every torrent up to its highest id from the store, in the live indexer's bounded batches, committing as it goes and resuming after a restart. Search keeps serving the existing documents meanwhile.
+    - **Until the walk reaches a torrent,** totals, facets and other index-level counts can still include it, even if it was deleted, held or changed meanwhile. That's about 70 min at 10M idle, and longer under a busy crawl. Result pages re-check each hit against the store (the API's search, `search.rs`), so a deleted or held torrent isn't shown.
     - The store's rows carry every change the missing entries named, so the watermark rises to the pruned point in the same commit (`Indexer::resync_through`). The entries still in the log replay on top.
     - A restart mid-walk resumes the walk instead of finding the index behind again and restarting it.
   - **A build this start would resume: `discard_build`.** The folder goes, with the same retries as a build stopped for space, and the build starts afresh from the rows. Its record goes once the folder has.
     - This also catches the double fault left from X-reindex-log-prune's B1: a refused build whose folder couldn't be removed, with no record.
     - A folder that still can't be removed isn't resumed: that start reports the build failed (`RebuildPhase::Failed`), the old index keeps serving, the record stays, and the next start checks again.
   - **A read-only older index** doesn't follow the log, and the build replaces it, so it's left as it is.
+- **Overlap with STORE-03:**
+  - An index ahead of the store is STORE-03's to repair, and this check leaves it alone. Its watermark is above anything the prune took.
+  - After a STORE-03 raise of the log's head over an empty log, the pruned point is that raised head. A resumed build can then be flagged and rebuilt even though STORE-03's resync covered it. That's the safe side.
 - **A failure in the check stops the start,** as a failed STORE-03 repair does: a store that can't be read, or a resync commit refused (a full disk, say), fails `open_or_rebuild` instead of serving an index that's missing changes.
 - **Why resync rather than a blue/green rebuild** (runner). A rebuild needs room for a second index beside the first. The walk works in place, and search stays up throughout.
 - **Deletions are covered** (the runner's condition). For each span it covers, the walk deletes every document first, then re-adds only what the store still serves. So a torrent deleted while the index was behind is dropped, whatever deleted it: a blocklist, the floor, or a delete by hand. Its log entry is one of those the prune took.
@@ -26,10 +30,12 @@
 - **A discarded build** costs one normal build, which SEARCH-07's space checks bound.
 
 ## Gauges
-- `reindex_log_head`, `reindex_log_entries`, `reindex_log_floor` and `reindex_log_pin{by}` (`live`, `rebuild`, `percolator`), documented in `docs/metrics.md`.
+- `reindex_log_head`, `reindex_log_entries`, `reindex_log_oldest` (absent while the log is empty), `reindex_log_floor` and `reindex_log_pin{by}` (`live`, `rebuild`, `percolator`), documented in `docs/metrics.md`.
 - **Read by the live indexer after each prune batch** (`ReindexReaders::status`) into `IndexStats`, and rendered with the other search series.
   - Not the storage sampler, which is file-level by design: no query, no connection.
-  - No `count(*)`: the entry count is the head minus the highest pruned seq, so a read costs the same at 40M entries.
+  - No `count(*)`: the entry count is the head minus the highest pruned seq, so a read costs the same at 40M entries. It's one statement, so its parts agree.
+  - Read on idle polls, so they keep their last values while a resync or backfill keeps the indexer busy.
+  - Each reader that can hold the floor has a pin series. A debug assertion in `reindex_prune::set` stops a new `reindex_reader:*` name from holding it without one.
 - **A floor that stops moving shows** as `reindex_log_entries` climbing under a flat `reindex_log_floor`, with `reindex_log_pin` naming the holder.
 - **Refreshed after every prune attempt, and at least every minute while idle** (the runner's condition). The stuck case is a prune that deletes nothing, and that still refreshes them.
 

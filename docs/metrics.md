@@ -1118,11 +1118,12 @@ The start no longer counts the store. The fill thread counts it in a read snapsh
 
 ## Reindex log (X-index-watermark-guard, 2026-12-18)
 
-`reindex_log` is pruned behind the indexes that read it ([X-reindex-log-prune](decisions/2026-12-18-X-reindex-log-prune.md)). These show its size and what holds its floor, so a floor that stops moving shows: `reindex_log_entries` climbs while `reindex_log_floor` stays flat, and `reindex_log_pin` names the holder. The live indexer reads them after each prune batch, with lookups whose cost doesn't grow with the log. All are **absent** with search off and until that first read. `docs/decisions/2026-12-18-X-index-watermark-guard.md`.
+`reindex_log` is pruned behind the indexes that read it ([X-reindex-log-prune](decisions/2026-12-18-X-reindex-log-prune.md)). These show its size and what holds its floor, so a floor that stops moving shows: `reindex_log_entries` climbs while `reindex_log_floor` stays flat, and `reindex_log_pin` names the holder. The live indexer reads them after each prune batch, with lookups whose cost doesn't grow with the log. All are **absent** with search off and until that first read. They're read on the indexer's idle polls, so while a resync or a population backfill keeps it busy they keep their last values, or stay absent if there's none yet. `docs/decisions/2026-12-18-X-index-watermark-guard.md`.
 
 | Series | Type | Meaning |
 |---|---|---|
 | `reindex_log_head` | gauge | The newest entry ever issued. It never goes back. |
 | `reindex_log_entries` | gauge | Entries not yet pruned: the head minus the highest seq pruned. An upper bound: after the STORE-03 repair raised the head past entries that were never written, it counts them too until the prune passes them. |
+| `reindex_log_oldest` | gauge | The oldest entry left: one above the highest seq pruned. Absent while the log is empty. |
 | `reindex_log_floor` | gauge | The highest seq the prune may take: the lowest pin. Absent while the live index has recorded nothing. |
 | `reindex_log_pin{by}` | gauge | The seq each holder keeps the floor at or below: `live` (the live index's committed watermark), `rebuild` (a blue/green build's) and `percolator` (one below the oldest entry its queue of kept promotions still names). A holder with nothing pinned has no series. |

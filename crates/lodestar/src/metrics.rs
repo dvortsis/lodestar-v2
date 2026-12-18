@@ -1004,6 +1004,14 @@ pub fn render_search(
             "Reindex log entries not yet pruned.",
             seq(log.head - log.pruned_through),
         );
+        if log.head > log.pruned_through {
+            o.one(
+                "reindex_log_oldest",
+                "gauge",
+                "Oldest reindex log entry left.",
+                seq(log.pruned_through + 1),
+            );
+        }
         if let Some(floor) = log.floor {
             o.one(
                 "reindex_log_floor",
@@ -2189,6 +2197,7 @@ mod tests {
         for line in [
             "lodestar_reindex_log_head 90",
             "lodestar_reindex_log_entries 50",
+            "lodestar_reindex_log_oldest 41",
             "lodestar_reindex_log_floor 40",
             "# TYPE lodestar_reindex_log_pin gauge",
             "lodestar_reindex_log_pin{by=\"live\"} 85",
@@ -2197,10 +2206,27 @@ mod tests {
             assert!(out.lines().any(|l| l == line), "missing {line:?} in\n{out}");
         }
         assert!(!out.contains("percolator"), "{out}");
+        // An empty log has no oldest entry.
+        *stats.reindex_log.lock().unwrap() = Some(lodestar_store::reindex_prune::LogStatus {
+            head: 90,
+            pruned_through: 90,
+            floor: Some(90),
+            live: Some(90),
+            rebuild: None,
+            percolator: None,
+        });
+        let mut empty = String::new();
+        render_search(&mut empty, 0, &stats, None, [0, 0]);
+        assert!(
+            empty.contains("lodestar_reindex_log_entries 0\n"),
+            "{empty}"
+        );
+        assert!(!empty.contains("reindex_log_oldest"), "{empty}");
         let doc = include_str!("../../../docs/metrics.md");
         for family in [
             "reindex_log_head",
             "reindex_log_entries",
+            "reindex_log_oldest",
             "reindex_log_floor",
             "reindex_log_pin{by}",
         ] {
