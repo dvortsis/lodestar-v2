@@ -2459,7 +2459,7 @@ fn v2_unvouched(conn: &Connection, id: i64, row_flags: i64) -> Result<bool> {
 /// A dict verified here, `p`, found stored row `id` by a swarm hash that
 /// isn't the row's own key: the row's v2 hash. When nothing here vouched
 /// for that v2 ([`v2_unvouched`]), it was another torrent's, and `p` proves
-/// it: the claim is cleared (with the hybrid mark it came with), logged
+/// it: the claim is cleared (with the v2 marks it came with), logged
 /// for reindexing, and `true` says to commit `p` again. Otherwise
 /// nothing changes and `false`.
 fn drop_v2_claim(conn: &Connection, id: i64, p: &Prepared) -> Result<bool> {
@@ -2473,7 +2473,7 @@ fn drop_v2_claim(conn: &Connection, id: i64, p: &Prepared) -> Result<bool> {
     conn.prepare_cached(
         "UPDATE torrents SET info_hash_v2 = NULL, flags = flags & ~?2 WHERE id = ?1",
     )?
-    .execute(params![id, flags::HYBRID])?;
+    .execute(params![id, flags::V2 | flags::HYBRID])?;
     log_reindex(conn, id)?;
     Ok(true)
 }
@@ -2617,23 +2617,35 @@ fn upgrade_unverified(
         return Ok(false);
     }
     let remote = remote && locally_verified(t);
-    // A stored v2 hash that isn't the dict's: a remote worker's word gives
-    // way to this node's own dict (unless another row holds the dict's v2);
-    // any other is kept, and the row isn't upgraded.
+    // A stored v2 hash that isn't the dict's: the row's own word (a remote
+    // worker's, or an import's not verified here) gives way to a dict
+    // verified here, which disproves it; a v2 this node vouched for is
+    // kept, and the row isn't upgraded.
     let dict_v2 = p.info_hash_v2.as_ref().map(|h| h.0.to_vec());
-    if stored_v2.is_some() && stored_v2 != dict_v2 {
-        let taken = match &p.info_hash_v2 {
-            Some(h) => conn
-                .prepare_cached(
-                    "SELECT 1 FROM torrents WHERE substr(info_hash_v2, 1, 20) = ?1 AND id != ?2",
-                )?
-                .exists(params![&h.truncated().0[..], id])?,
-            None => false,
-        };
-        if !remote || taken {
-            return Ok(false);
-        }
+    if stored_v2.is_some()
+        && stored_v2 != dict_v2
+        && !(locally_verified(t) && v2_unvouched(conn, id, flags_now)?)
+    {
+        return Ok(false);
     }
+    // The dict's v2 hash is written unless another row holds it (the
+    // unique `torrents_v2` index): then the row keeps no v2 and loses the
+    // v2 marks, as its swarm hash is that row's. A pure v2 dict has no
+    // other hash to stand on, so its row isn't upgraded.
+    let v2_taken = match &p.info_hash_v2 {
+        Some(h) if stored_v2.as_deref() != Some(&h.0[..]) => conn
+            .prepare_cached(V2_TAKEN)?
+            .exists(params![&h.truncated().0[..], id])?,
+        _ => false,
+    };
+    if v2_taken && p.flags & flags::HYBRID == 0 {
+        return Ok(false);
+    }
+    let (new_v2, v2_marks) = if v2_taken {
+        (None, flags::V2 | flags::HYBRID)
+    } else {
+        (p.info_hash_v2.as_ref().map(|h| &h.0[..]), 0)
+    };
     // An import's private restriction is sticky (IMP-1): the fetched info
     // dict can't clear it. Over a remote row, so is every privacy bit but
     // `REMOTE_UNVERIFIED`, which this node's own dict settles.
@@ -2660,14 +2672,14 @@ fn upgrade_unverified(
         to_i64(p.info_size)?,
         // Private-source only if both the stored row and this commit are:
         // an upgrade never makes a public torrent private.
-        p.flags
+        (p.flags & !v2_marks)
             | (t.extra_flags & !flags::PRIVATE_SOURCE)
             | (flags_now & keep)
             | (flags_now & t.extra_flags & flags::PRIVATE_SOURCE)
             | kept_privacy
             | if private { flags::PRIVATE } else { 0 },
         t.metadata_at,
-        p.info_hash_v2.as_ref().map(|h| &h.0[..]),
+        new_v2,
         p.name,
         stored_name_raw(p).map(|(raw, _)| raw),
         stored_name_raw(p).map(|(_, enc)| enc),
@@ -2807,6 +2819,11 @@ const FIND_BY_HASH: &str = "SELECT id FROM torrents WHERE info_hash = ?1
      SELECT id FROM torrents
      WHERE info_hash_v2 IS NOT NULL AND substr(info_hash_v2, 1, 20) = ?1
      LIMIT 1";
+
+/// Whether another row than `?2` holds the truncated v2 hash `?1`, read
+/// through the partial `torrents_v2` index.
+const V2_TAKEN: &str = "SELECT 1 FROM torrents
+     WHERE info_hash_v2 IS NOT NULL AND substr(info_hash_v2, 1, 20) = ?1 AND id != ?2";
 
 /// Every stored torrent under a swarm hash, as either of its own: what a
 /// hold on it deletes.
@@ -3363,6 +3380,29 @@ mod tests {
             .prepare(&format!("EXPLAIN QUERY PLAN {FIND_BY_HASH}"))
             .unwrap()
             .query_map([&[0u8; 20][..]], |r| r.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            plan.iter().all(|step| !step.starts_with("SCAN")),
+            "{plan:?}"
+        );
+        assert!(
+            plan.iter().any(|step| step.contains("torrents_v2")),
+            "{plan:?}"
+        );
+    }
+
+    /// The upgrade's check that another row holds a dict's v2 hash reads
+    /// the partial `torrents_v2` index, not the whole table.
+    #[test]
+    fn the_v2_taken_check_uses_the_v2_index() {
+        let store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let plan: Vec<String> = store
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {V2_TAKEN}"))
+            .unwrap()
+            .query_map(params![&[0u8; 20][..], 1], |r| r.get(3))
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
