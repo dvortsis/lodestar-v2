@@ -92,8 +92,8 @@ pub use insights_days::{
 pub use list_pending::{LISTS_EPOCH_KEY, LISTS_THROUGH_KEY};
 pub use reporting::{QueryCount, QueryLogEntry, QueryLogging, Resolved};
 pub use rules::{
-    ClassCorrection, ExceptionRow, MARK_CHUNK, OverrideRow, PACKS_APPLIED_KEYS, PACKS_SEEDED_KEY,
-    PackSeed, PackVersionRows, RuleRow, RuleSet, StoredText,
+    ClassCorrection, ExceptionRow, MARK_CHUNK, MAX_ASIDE, OverrideRow, PACKS_APPLIED_KEYS,
+    PACKS_SEEDED_KEY, PackSeed, PackVersionRows, RuleRow, RuleSet, StoredText,
 };
 pub use rusqlite;
 pub use saved::{
@@ -703,6 +703,12 @@ pub struct WriteBatch<'a> {
     /// moved past it, what the batch stores is put aside until today's
     /// filter judges it ([`flags::LIST_PENDING`]).
     pub lists_epoch: Option<i64>,
+    /// The core epoch ([`CORE_EPOCH_KEY`]: a change to your rules, the
+    /// packs or the core switches moves it) of the engine that judged the
+    /// batch's torrents, read before it judged them. When the store's has
+    /// moved past it, what the batch stores is put aside until today's
+    /// filter judges it ([`flags::LIST_PENDING`]). `None` skips the check.
+    pub core_epoch: Option<i64>,
     /// The payload signature of torrents `filtered` quarantines, by any of
     /// their swarm hashes ([`hold_sig::of_files`]): the hold keeps it until
     /// its name is purged. Only the writer's own judgement of a file list
@@ -1087,6 +1093,9 @@ impl Store {
             .filter_map(|i| i.stored())
             .collect();
         list_pending::note_written(&tx, batch.lists_epoch.unwrap_or(0), &stored)?;
+        if let Some(judged) = batch.core_epoch {
+            note_core_written(&tx, judged, &stored)?;
+        }
         let swarm = batch
             .swarm
             .iter()
@@ -1267,6 +1276,21 @@ impl Store {
         refiled: &[Refiled<'_>],
         judged: &[i64],
     ) -> Result<Option<usize>> {
+        self.set_rejudged_by(generation, lists_epoch, i64::MAX, refiled, judged)
+    }
+
+    /// [`Store::set_rejudged_at`] by an engine loaded at core epoch
+    /// `core_epoch` ([`CORE_EPOCH_KEY`]: a change to your rules, the packs
+    /// or the core switches moves it): while that's behind the store's,
+    /// the torrents keep waiting to be judged, as for `lists_epoch`.
+    pub fn set_rejudged_by(
+        &mut self,
+        generation: i64,
+        lists_epoch: i64,
+        core_epoch: i64,
+        refiled: &[Refiled<'_>],
+        judged: &[i64],
+    ) -> Result<Option<usize>> {
         const MARKS: i64 = flags::HIDDEN | flags::DEMOTED | flags::FLAGGED;
         if refiled.iter().any(|r| r.flags & !MARKS != 0) {
             return Err(Error::Invalid(
@@ -1277,7 +1301,15 @@ impl Store {
         if rules::class_gen(&tx)? != generation {
             return Ok(None);
         }
-        let current = lists_epoch >= list_pending::epoch(&tx)?;
+        let core_now: i64 = tx
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                [CORE_EPOCH_KEY],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        let current = lists_epoch >= list_pending::epoch(&tx)? && core_epoch >= core_now;
         let mut filtered: Vec<Filtered<'_>> = Vec::with_capacity(refiled.len());
         let mut deleted = false;
         let mut marks: HashMap<i64, &Refiled<'_>> = HashMap::new();
@@ -3027,6 +3059,28 @@ fn get_u64(r: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<u64> {
     u64::try_from(v).map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(idx, rusqlite::types::Type::Integer, Box::new(e))
     })
+}
+
+/// Puts stored torrents `ids` aside, in `c`'s transaction, when the engine
+/// that judged them was loaded at core epoch `judged` and the store's
+/// [`CORE_EPOCH_KEY`] has moved past it: a change to your rules or the
+/// packs committed after they were judged. Returns how many it put aside.
+pub(crate) fn note_core_written(c: &Connection, judged: i64, ids: &[i64]) -> Result<usize> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let now: i64 = c
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [CORE_EPOCH_KEY],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    if judged >= now {
+        return Ok(0);
+    }
+    list_pending::hide_ids(c, ids)
 }
 
 #[cfg(test)]

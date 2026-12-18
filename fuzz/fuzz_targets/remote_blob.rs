@@ -7,8 +7,9 @@
 //! decode, and one that decodes has the file count and depth it measured.
 //!
 //! The first byte picks the codec (even: raw, odd: zstd); the next two give
-//! the cap in KiB. Run it with a small allocation limit to check the caps
-//! hold: `cargo +nightly fuzz run remote_blob -- -malloc_limit_mb=64`.
+//! the cap in KiB, at most [`MAX_CAP`]. Run it with a small allocation limit
+//! to check the caps hold:
+//! `cargo +nightly fuzz run remote_blob -- -malloc_limit_mb=64`.
 
 #![no_main]
 
@@ -22,6 +23,10 @@ use lodestar_store::{Codec, Compressed, Preparer};
 const COMPONENTS: u64 = 1 << 16;
 /// Bytes of paths the target lets a tree build.
 const PATH_BYTES: u64 = 4 << 20;
+/// The largest cap the target gives: the decoder's window is sized from the
+/// cap (8 MiB here), and the output grows to twice the cap at most, so a
+/// blob at this cap stays well inside the 64 MB allocation limit.
+const MAX_CAP: usize = 8 << 20;
 
 fuzz_target!(|data: &[u8]| {
     let [pick, hi, lo, body @ ..] = data else {
@@ -46,7 +51,7 @@ fuzz_target!(|data: &[u8]| {
         Ok(_) => {}
     }
     let codec = if pick % 2 == 0 { Codec::Raw } else { Codec::Zstd };
-    let max = (usize::from(*hi) << 8 | usize::from(*lo)) << 10;
+    let max = ((usize::from(*hi) << 8 | usize::from(*lo)) << 10).min(MAX_CAP);
     let blob = Compressed {
         codec,
         dict_id: None,

@@ -45,6 +45,10 @@ pub struct Reclassified {
     /// Your correction or a classification rule made it adult, not
     /// detection.
     pub relabelled: bool,
+    /// An always-adult source found it and it isn't classified Adult: it
+    /// was judged as adult all the same, so an Adult-only core hold is an
+    /// adult hold.
+    pub source_adult: bool,
 }
 
 impl Reclassified {
@@ -61,7 +65,7 @@ impl Reclassified {
             .decision
             .iter()
             .map(|d| Refiling {
-                adult_hold: self.relabelled && adult_hold(d),
+                adult_hold: (self.relabelled || self.source_adult) && adult_hold(d),
                 ..Refiling::new(row, d, sealer)
             })
             .collect();
@@ -88,7 +92,16 @@ pub fn reclassify_row(
     engine: Option<&Engine>,
     now: i64,
 ) -> Reclassified {
-    reclassify_row_views(row, files, &Other::none(), own, was_adult, engine, now)
+    reclassify_row_views(
+        row,
+        files,
+        &Other::none(),
+        own,
+        false,
+        was_adult,
+        engine,
+        now,
+    )
 }
 
 /// [`reclassify_row`], where judging it as adult also judges each of its
@@ -96,11 +109,17 @@ pub fn reclassify_row(
 /// facts: the heaviest verdict stands. A torrent a classification rule
 /// reads as Is adult in one of its views is judged as adult too, its
 /// stored classification the row's own.
+///
+/// `source_adult`: an always-adult source found it ([`from_source`]). It's
+/// then judged as adult whatever its classification, your Not adult
+/// correction included: a correction changes the classification only.
+#[allow(clippy::too_many_arguments)]
 pub fn reclassify_row_views(
     row: &TorrentRow,
     files: &[FileInfo],
     other: &Other<'_>,
     own: Correction,
+    source_adult: bool,
     was_adult: bool,
     engine: Option<&Engine>,
     now: i64,
@@ -171,7 +190,8 @@ pub fn reclassify_row_views(
                 }
                 any
             };
-            (class.content_type == ContentType::Adult || unread() || view_adult()).then(|| {
+            let adult = class.content_type == ContentType::Adult;
+            (adult || source_adult || unread() || view_adult()).then(|| {
                 other.heaviest(e, &item, e.judge(&item, Some(&facts), now), |view| {
                     e.judge(view, Some(&facts), now)
                 })
@@ -179,11 +199,13 @@ pub fn reclassify_row_views(
         }
         _ => None,
     };
+    let source_adult = source_adult && class.content_type != ContentType::Adult;
     Reclassified {
         enriched,
         class,
         as_adult,
         relabelled: fix == Some(true),
+        source_adult,
     }
 }
 
@@ -259,7 +281,7 @@ pub fn rejudge_core_views(
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Stored<'a> {
     /// Read as Adult too: your Is adult correction, or an always-adult
-    /// source.
+    /// source ([`from_source`]), whatever your correction says.
     pub also_adult: bool,
     /// Your Not junk correction: no junk score and no reasons.
     pub not_junk: bool,
@@ -289,6 +311,14 @@ pub fn source_adult(own: Correction, sources: u64, adult: u64) -> Correction {
         },
         _ => own,
     }
+}
+
+/// Whether one of a torrent's `sources` is in `adult`, the bitset of
+/// always-adult sources. Filtering reads such a torrent as adult whatever
+/// your correction says; only its classification follows the correction
+/// ([`source_adult`]).
+pub fn from_source(sources: u64, adult: u64) -> bool {
+    adult & sources != 0
 }
 
 /// What filtering makes of an item an always-adult source found, and the
@@ -763,7 +793,7 @@ mod tests {
         let decision = |r: &Reclassified| r.as_adult.as_ref().and_then(|v| v.decision.clone());
         let r = reclassify_row(&row, &files, is_adult, false, Some(&e), 1000);
         assert_eq!(decision(&r), None);
-        let r = reclassify_row_views(&row, &files, &other, is_adult, false, Some(&e), 1000);
+        let r = reclassify_row_views(&row, &files, &other, is_adult, false, false, Some(&e), 1000);
         assert_eq!(decision(&r).map(|d| d.action), Some(Action::Hide));
         // An Is adult classification rule that reads only the view: judged
         // as adult, its stored classification the row's own.
@@ -772,7 +802,7 @@ mod tests {
         let own = Correction::default();
         let r = reclassify_row(&row, &files, own, false, Some(&e), 1000);
         assert!(r.as_adult.is_none());
-        let r = reclassify_row_views(&row, &files, &other, own, false, Some(&e), 1000);
+        let r = reclassify_row_views(&row, &files, &other, own, false, false, Some(&e), 1000);
         assert_eq!(decision(&r).map(|d| d.action), Some(Action::Hide));
         assert_ne!(r.class.content_type, ContentType::Adult);
         assert!(!r.relabelled);

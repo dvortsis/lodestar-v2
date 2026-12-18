@@ -87,6 +87,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_search_store_behind_index_n,
 		m.settings_logging_ev_search_store_behind_index_h
 	],
+	'search.index_behind_log': [
+		m.settings_logging_ev_search_index_behind_log_n,
+		m.settings_logging_ev_search_index_behind_log_h
+	],
 	'search.swapped': [
 		m.settings_logging_ev_search_swapped_n,
 		m.settings_logging_ev_search_swapped_h

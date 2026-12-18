@@ -93,6 +93,10 @@ pub struct IndexStats {
     pub last_error: std::sync::Mutex<Option<String>>,
     /// Unix seconds of the last commit.
     pub last_commit: AtomicU64,
+    /// X-index-watermark-guard: `reindex_log` and what holds its floor, as
+    /// the live indexer last read them (after each prune batch); `None`
+    /// until it has.
+    pub reindex_log: std::sync::Mutex<Option<reindex_prune::LogStatus>>,
 }
 
 /// What a live indexer reports after each commit that made new torrents
@@ -389,6 +393,10 @@ fn follow(
     // A commit makes a prune due; it runs once caught up, a batch per
     // idle poll, until nothing at or below the floor is left.
     let mut prune_due = true;
+    // When the gauges last read the log: refreshed after every prune
+    // attempt, and at least every `STATUS_EVERY` while idle, so a floor
+    // that's stuck (a prune that deletes nothing) still shows.
+    let mut published: Option<Instant> = None;
     while !stop.load(Ordering::Relaxed) {
         let step = indexer.catch_up_counted(store, config.batch)?;
         titles.set_behind(backlog(&step, config.batch));
@@ -424,8 +432,12 @@ fn follow(
             if indexer.pending() == 0 {
                 *backoff = config.poll;
                 idle(indexer, config);
-                if prune_due {
-                    prune_due = prune(readers);
+                if prune_due || published.is_none_or(|t| t.elapsed() >= STATUS_EVERY) {
+                    if prune_due {
+                        prune_due = prune(readers);
+                    }
+                    publish(readers, st);
+                    published = Some(Instant::now());
                 }
             }
             std::thread::sleep(config.poll);
@@ -441,6 +453,10 @@ fn follow(
     }
     Ok(())
 }
+
+/// How often, at least, the idle indexer refreshes the reindex log's
+/// gauges (X-index-watermark-guard).
+const STATUS_EVERY: Duration = Duration::from_secs(60);
 
 /// `reindex_log` entries pruned per idle poll.
 pub(crate) const PRUNE_BATCH: usize = 10_000;
@@ -476,6 +492,14 @@ fn prune(readers: Option<&ReindexReaders>) -> bool {
             );
             false
         }
+    }
+}
+
+/// Publishes the log's status for the gauges. A read that fails keeps
+/// the last one: the gauges are best effort.
+fn publish(readers: Option<&ReindexReaders>, st: &IndexStats) {
+    if let Some(status) = readers.and_then(|r| r.status().ok()) {
+        *st.reindex_log.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
     }
 }
 

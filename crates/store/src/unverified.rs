@@ -1289,7 +1289,7 @@ impl Store {
         codes: SearchableCodes,
         at: i64,
     ) -> Result<Promoted> {
-        self.promote_from(id, t, codes, at, 0, None)
+        self.promote_from(id, t, codes, at, 0, None, None)
     }
 
     /// [`Store::promote`] of a record `worker` prepared (WK-12: the
@@ -1298,8 +1298,10 @@ impl Store {
     /// is recorded in `torrent_worker` in the promotion's transaction
     /// ([`crate::workers`]). A remote record (`REMOTE_UNVERIFIED`) with
     /// worker 0 is refused (`Error::Invalid`), with nothing written.
-    /// `lists_epoch` is the judging engine's, as
-    /// [`crate::WriteBatch::lists_epoch`].
+    /// `lists_epoch` and `core_epoch` are the judging engine's, as
+    /// [`crate::WriteBatch::lists_epoch`] and
+    /// [`crate::WriteBatch::core_epoch`].
+    #[allow(clippy::too_many_arguments)]
     pub fn promote_from(
         &mut self,
         id: i64,
@@ -1308,6 +1310,7 @@ impl Store {
         at: i64,
         worker: u32,
         lists_epoch: Option<i64>,
+        core_epoch: Option<i64>,
     ) -> Result<Promoted> {
         crate::workers::check_attributed(t, worker)?;
         let p = t.torrent;
@@ -1460,6 +1463,9 @@ impl Store {
             // Judged by an engine older than the store's lists: put aside
             // until today's filter judges it.
             crate::list_pending::note_written(&tx, lists_epoch.unwrap_or(0), &[t])?;
+            if let Some(judged) = core_epoch {
+                crate::note_core_written(&tx, judged, &[t])?;
+            }
         }
         // A promotion isn't a deletion: nothing is journalled.
         delete_item(&tx, id, false)?;

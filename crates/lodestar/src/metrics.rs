@@ -988,6 +988,57 @@ pub fn render_search(
         "Unix time of the last index commit.",
         get(&stats.last_commit),
     );
+    // X-index-watermark-guard: the reindex log and what holds its floor.
+    let log = *stats.reindex_log.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(log) = log {
+        let seq = |v: i64| v.max(0) as u64;
+        o.one(
+            "reindex_log_head",
+            "gauge",
+            "Newest reindex log entry issued.",
+            seq(log.head),
+        );
+        o.one(
+            "reindex_log_entries",
+            "gauge",
+            "Reindex log entries not yet pruned.",
+            seq(log.head - log.pruned_through),
+        );
+        if log.head > log.pruned_through {
+            o.one(
+                "reindex_log_oldest",
+                "gauge",
+                "Oldest reindex log entry left.",
+                seq(log.pruned_through + 1),
+            );
+        }
+        if let Some(floor) = log.floor {
+            o.one(
+                "reindex_log_floor",
+                "gauge",
+                "Highest reindex log seq the prune may take.",
+                seq(floor),
+            );
+        }
+        let pins = [
+            ("live", log.live),
+            ("rebuild", log.rebuild),
+            ("percolator", log.percolator),
+        ];
+        if pins.iter().any(|(_, v)| v.is_some()) {
+            let name = "reindex_log_pin";
+            o.family(
+                name,
+                "gauge",
+                "The reindex log seq each holder keeps the prune's floor at or below.",
+            );
+            for (by, v) in pins {
+                if let Some(v) = v {
+                    o.value(name, &format!("by=\"{by}\""), seq(v));
+                }
+            }
+        }
+    }
     if let Some([main, files]) = mmap {
         let name = "search_mmap_cache_entries";
         o.family(
@@ -2122,6 +2173,68 @@ mod tests {
         let mut ram = String::new();
         render_search(&mut ram, 0, &stats, None, [0, 0]);
         assert!(!ram.contains("mmap_cache"), "{ram}");
+    }
+
+    /// X-index-watermark-guard: the reindex log's gauges render from the
+    /// live indexer's last read, each pin only while it holds, and every
+    /// family has its row in docs/metrics.md.
+    #[test]
+    fn the_reindex_log_gauges_render_and_are_documented() {
+        let stats = lodestar_search::IndexStats::default();
+        let mut none = String::new();
+        render_search(&mut none, 0, &stats, None, [0, 0]);
+        assert!(!none.contains("reindex_log"), "{none}");
+        *stats.reindex_log.lock().unwrap() = Some(lodestar_store::reindex_prune::LogStatus {
+            head: 90,
+            pruned_through: 40,
+            floor: Some(40),
+            live: Some(85),
+            rebuild: Some(40),
+            percolator: None,
+        });
+        let mut out = String::new();
+        render_search(&mut out, 0, &stats, None, [0, 0]);
+        for line in [
+            "lodestar_reindex_log_head 90",
+            "lodestar_reindex_log_entries 50",
+            "lodestar_reindex_log_oldest 41",
+            "lodestar_reindex_log_floor 40",
+            "# TYPE lodestar_reindex_log_pin gauge",
+            "lodestar_reindex_log_pin{by=\"live\"} 85",
+            "lodestar_reindex_log_pin{by=\"rebuild\"} 40",
+        ] {
+            assert!(out.lines().any(|l| l == line), "missing {line:?} in\n{out}");
+        }
+        assert!(!out.contains("percolator"), "{out}");
+        // An empty log has no oldest entry.
+        *stats.reindex_log.lock().unwrap() = Some(lodestar_store::reindex_prune::LogStatus {
+            head: 90,
+            pruned_through: 90,
+            floor: Some(90),
+            live: Some(90),
+            rebuild: None,
+            percolator: None,
+        });
+        let mut empty = String::new();
+        render_search(&mut empty, 0, &stats, None, [0, 0]);
+        assert!(
+            empty.contains("lodestar_reindex_log_entries 0\n"),
+            "{empty}"
+        );
+        assert!(!empty.contains("reindex_log_oldest"), "{empty}");
+        let doc = include_str!("../../../docs/metrics.md");
+        for family in [
+            "reindex_log_head",
+            "reindex_log_entries",
+            "reindex_log_oldest",
+            "reindex_log_floor",
+            "reindex_log_pin{by}",
+        ] {
+            assert!(
+                doc.lines().any(|l| l.starts_with(&format!("| `{family}`"))),
+                "docs/metrics.md has no row for {family}"
+            );
+        }
     }
 
     #[test]

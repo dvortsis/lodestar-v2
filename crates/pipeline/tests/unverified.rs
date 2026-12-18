@@ -772,3 +772,124 @@ fn duplicate_check_cost() {
         100.0 * miss / insert
     );
 }
+
+/// Claims whose file list the core judges as CS-0a.
+fn wide(name: &str) -> Claims {
+    let paths: Vec<String> = (0..3_000)
+        .map(|i| format!("{}{i:06}.bin", "a/".repeat(50)))
+        .collect();
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    named(name, &paths)
+}
+
+/// A stored torrent is judged on its own verified metadata, apart from its
+/// claims, at ingest and in the refile sweep, and so is the verified
+/// torrent fetched later for a key with nothing stored. A floor hash, and
+/// a pattern hit on any of the claims' texts, the name judged alone
+/// included, hold the stored torrent.
+#[test]
+fn a_stored_torrent_is_judged_apart_from_its_claims() {
+    let filter = stand_in();
+    let claims = wide("Holiday Film");
+    let stored =
+        unverified::store_claims(&found(key(9), SourceId::new(1).unwrap(), claims.clone()))
+            .expect("claims");
+    let h = unverified::judge(&filter.current(), key(9), &stored, None, false, T).unwrap();
+    assert_eq!(h.rule, "CS-0a");
+    assert!(h.too_large());
+
+    // At ingest: a stored torrent stays, the claims go, nothing is held.
+    let (mut store, dht, nyaa) = mem();
+    let (id, hash) = crawled(&mut store, "Holiday Film", dht);
+    let (stats, done) = ingest(
+        &mut store,
+        &filter,
+        None,
+        &[found(hash, nyaa, claims.clone())],
+    );
+    assert!(done.deleted.is_empty());
+    assert_eq!(n(&stats.held), 0);
+    assert_eq!(n(&stats.dropped), 1);
+    assert!(store.torrent(id).unwrap().is_some());
+    assert!(!held(&store, hash));
+    assert!(store.torrent_claims(id).unwrap().is_empty());
+    // A key nothing is stored under: the claims go and nothing is held,
+    // and the verified torrent fetched for it later is stored and served.
+    let later = Info::parse(&info_bytes("Lake Film"))
+        .unwrap()
+        .primary_hash()
+        .0;
+    let (stats, _) = ingest(
+        &mut store,
+        &filter,
+        None,
+        &[found(later, nyaa, claims.clone())],
+    );
+    assert_eq!(n(&stats.held), 0);
+    assert!(!held(&store, later));
+    assert!(store.unverified(Network::Bt, &later).unwrap().is_none());
+    let (fetched, at) = crawled(&mut store, "Lake Film", dht);
+    assert_eq!(at, later);
+    assert!(store.torrent(fetched).unwrap().is_some());
+
+    // An unverified item already stored with such claims: the sweep
+    // removes it and holds nothing.
+    let (mut store, _, nyaa) = mem();
+    let stored_item = store
+        .put_unverified(&[NewUnverified {
+            network: Network::Bt,
+            key: &key(8),
+            source: nyaa,
+            private_source: false,
+            claims: Some(&stored),
+            at: T,
+        }])
+        .unwrap();
+    assert!(matches!(
+        stored_item[0],
+        lodestar_store::unverified::Put::New(_)
+    ));
+    sweep(&mut store, &filter, None);
+    assert!(store.unverified(Network::Bt, &key(8)).unwrap().is_none());
+    assert!(!held(&store, key(8)));
+
+    // In the refile sweep: the stored claims go, the torrent stays and
+    // nothing is held.
+    let (mut store, dht, nyaa) = mem();
+    let (id, hash) = crawled(&mut store, "Holiday Film", dht);
+    assert!(store.put_claims(id, nyaa, &stored, false).unwrap());
+    let (_, removed) = sweep(&mut store, &filter, None);
+    assert_eq!(removed, 1);
+    assert!(store.torrent(id).unwrap().is_some());
+    assert!(!held(&store, hash));
+    assert!(store.torrent_claims(id).unwrap().is_empty());
+
+    // A pattern hit on the description holds the stored torrent.
+    let (mut store, dht, nyaa) = mem();
+    let (id, hash) = crawled(&mut store, "Holiday Film", dht);
+    let mut hit = claims.clone();
+    hit.description = Some("Rolea Lexa clip".into());
+    let (_, done) = ingest(&mut store, &filter, None, &[found(hash, nyaa, hit)]);
+    assert_eq!(done.deleted, vec![id]);
+    assert!(held(&store, hash));
+
+    // A pattern hit on the name holds it: the name is judged alone too.
+    let (mut store, dht, nyaa) = mem();
+    let (id, hash) = crawled(&mut store, "Holiday Film", dht);
+    let (_, done) = ingest(
+        &mut store,
+        &filter,
+        None,
+        &[found(hash, nyaa, wide("Rolea Lexa clip"))],
+    );
+    assert_eq!(done.deleted, vec![id]);
+    assert!(held(&store, hash));
+
+    // The floor's hash holds it.
+    let (mut store, dht, nyaa) = mem();
+    let (id, hash) = crawled(&mut store, "Holiday Film", dht);
+    filter.update(|core| core.cs.add_hash(hash, Origin::Imported));
+    let (_, done) = ingest(&mut store, &filter, None, &[found(hash, nyaa, claims)]);
+    assert_eq!(done.deleted, vec![id]);
+    assert!(held(&store, hash));
+}
