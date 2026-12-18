@@ -1127,3 +1127,9 @@ The start no longer counts the store. The fill thread counts it in a read snapsh
 | `reindex_log_oldest` | gauge | The oldest entry left: one above the highest seq pruned. Absent while the log is empty. |
 | `reindex_log_floor` | gauge | The highest seq the prune may take: the lowest pin. Absent while the live index has recorded nothing. |
 | `reindex_log_pin{by}` | gauge | The seq each holder keeps the floor at or below: `live` (the live index's committed watermark), `rebuild` (a blue/green build's) and `percolator` (one below the oldest entry its queue of kept promotions still names). A holder with nothing pinned has no series. |
+
+The indexer's replay of the log ([X-reindex-dedupe](decisions/2026-12-18-X-reindex-dedupe.md)):
+
+| Series | Type | Meaning |
+|---|---|---|
+| `search_indexed_total` | counter | Documents the indexer wrote since start: torrents added, and torrents re-indexed from a reindex log entry or a population backfill, counted at commit. An entry whose document was already current isn't counted. That's an entry for a torrent the same catch-up step added from its row after the entry was logged, or one a later entry for the same torrent in that step supersedes. |

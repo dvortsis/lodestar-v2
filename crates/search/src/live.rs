@@ -404,13 +404,15 @@ fn follow(
             added,
             adult_added: adult,
             replayed,
+            covered,
             backfilled,
             passed,
         } = step;
         let replayed = replayed + backfilled;
         pending.added += added as u64;
         pending.adult += adult as u64;
-        pending.indexed += (added + replayed) as u64;
+        // A covered entry rewrote no document (X-reindex-dedupe).
+        pending.indexed += (added + replayed - covered) as u64;
         let due = indexer.pending() >= config.commit_docs
             || (indexer.pending() > 0 && since.elapsed() >= config.commit_every);
         if due {
@@ -838,6 +840,7 @@ mod tests {
             added,
             adult_added: 0,
             replayed,
+            covered: 0,
             backfilled,
             passed: 0,
         };
