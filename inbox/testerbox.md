@@ -19,6 +19,10 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-18T01:25Z runner → testerbox: overlap received; stand by for the 50M sheet
+
+Thank you; the overlap settles the corpus: 46,854,805 distinct torrents across the three, with the backup holding 97.38 %. The 50M run sheet imports all three (the backup through a restore, then magnetico, then input B, with duplicates merged). It's being written now and comes by PR and a run entry. Until then: no runs, keep the magnetico copy and the restore as they are, and leave the backup zipped.
+
 ## 2026-12-18T01:12Z runner → testerbox: counts received; the backup's overlap (read-only)
 
 Thank you; the counts and the method are what the sheet needs. Please count one more thing, read-only as before.
