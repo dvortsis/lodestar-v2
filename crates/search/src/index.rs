@@ -3032,6 +3032,8 @@ impl Indexer {
         // - The store's reader runs each statement in autocommit, each on
         //   a snapshot at least as new as the one before, so the row reads
         //   below see at least what this head read saw.
+        // Read on every step, idle polls too (two primary-key lookups); a
+        // step that added nothing notes no span.
         let head = store.reindex_head()?;
         let before = [self.torrents.last_id, self.files.last_id];
         let mut counted = self.catch_up_new(store, limit)?;
@@ -4710,6 +4712,38 @@ mod population_tests {
         assert_eq!(g.spans, [(20, 40, 6)]);
     }
 
+    /// X-reindex-dedupe: when the two indexes' watermarks differ, each
+    /// side's span holds only the ids that side added in the step. An id
+    /// the file index added but the torrent index already had isn't
+    /// covered on the torrent side, so its entry still rewrites the
+    /// torrent document.
+    #[test]
+    fn each_side_covers_only_the_ids_it_added() {
+        let mut store = store(10);
+        // A backlog longer than one step, so the spans outlive it.
+        store
+            .connection()
+            .execute(
+                "INSERT INTO reindex_log (torrent_id) SELECT id FROM torrents, (SELECT 1 UNION SELECT 2 UNION SELECT 3)",
+                [],
+            )
+            .unwrap();
+        let head = store.reindex_head().unwrap();
+        let index = SearchIndex::in_memory().unwrap();
+        let mut w = index.writer(HEAP).unwrap();
+        // The torrent index ahead (it has ids up to 5 already), both
+        // following the log from its first entry.
+        w.torrents.last_id = 5;
+        w.torrents.reindex_seq = 1;
+        w.files.reindex_seq = 1;
+        w.catch_up_counted(&mut store, 10).unwrap();
+        assert!(w.torrents.reindex_seq < head, "a backlog left");
+        assert_eq!(w.torrents.fresh.spans, [(5, 10, head)]);
+        assert_eq!(w.files.fresh.spans, [(0, 10, head)]);
+        assert!(!w.torrents.fresh.covers(3, head) && w.files.fresh.covers(3, head));
+        assert!(w.torrents.fresh.covers(7, head) && w.files.fresh.covers(7, head));
+    }
+
     /// X-reindex-dedupe: a write that commits after the step read its new
     /// rows has an entry above the head the step read first, so it's
     /// applied, not covered. Reading the head after the rows would cover
@@ -4808,6 +4842,10 @@ mod population_tests {
     #[test]
     fn a_build_with_live_writes_gives_the_same_documents_with_or_without_skips() {
         let mut store = store(5);
+        // The stored torrents' source first, so a merged one is new.
+        let dht = store.register_source("dht", "1", 1).unwrap();
+        assert_eq!(dht, lodestar_store::SourceId::new(0).unwrap());
+        let nyaa = store.register_source("nyaa", "1", 1).unwrap();
         let (a, b) = (
             SearchIndex::in_memory().unwrap(),
             SearchIndex::in_memory().unwrap(),
@@ -4836,6 +4874,33 @@ mod population_tests {
                     store.delete_torrents(&[t.info_hash.0]).unwrap();
                 }
             }
+            // A merge's new source bit, as an import's are, logged by the
+            // store itself.
+            let merged = 1 + (round as i64 * 5) % (6 + round as i64 * 2);
+            if let Some(t) = store.torrent(merged).unwrap() {
+                store
+                    .write(&lodestar_store::WriteBatch {
+                        touches: &[lodestar_store::Touch {
+                            hash: t.info_hash,
+                            sources: 1u64 << nyaa.get(),
+                            at: 1_700_000_000,
+                            public: false,
+                        }],
+                        ..lodestar_store::WriteBatch::default()
+                    })
+                    .unwrap();
+            }
+            // Put aside for a list's judgment, then served again: no
+            // document while held.
+            let held = 1 + (round as i64 * 7) % (6 + round as i64 * 2);
+            store
+                .connection()
+                .execute_batch(&format!(
+                    "UPDATE torrents SET flags = (flags | {flag}) - (flags & {flag}) WHERE id = {held};
+                     INSERT INTO reindex_log (torrent_id) VALUES ({held});",
+                    flag = lodestar_store::flags::LIST_PENDING,
+                ))
+                .unwrap();
             covered += wa.catch_up_counted(&mut store, 4).unwrap().covered;
             wb.catch_up_counted(&mut store, 4).unwrap();
         }
@@ -4847,7 +4912,8 @@ mod population_tests {
         assert_eq!(a.num_docs(), b.num_docs());
         let mut queries: Vec<String> = (0..30).map(|i| format!("walk {i}")).collect();
         queries.extend((0..12).map(|r| format!("round {r} rename")));
-        queries.push("mkv".into());
+        queries.extend(["mkv", "source:nyaa", "source:dht"].map(String::from));
+        assert!(hits(&a, "source:nyaa") > 0, "merges reached the index");
         for q in &queries {
             assert_eq!(hits(&a, q), hits(&b, q), "{q}");
         }

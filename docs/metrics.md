@@ -1132,4 +1132,4 @@ The indexer's replay of the log ([X-reindex-dedupe](decisions/2026-12-18-X-reind
 
 | Series | Type | Meaning |
 |---|---|---|
-| `search_indexed_total` | counter | Documents the indexer wrote since start: torrents added, and torrents re-indexed from a reindex log entry or a population backfill, counted at commit. An entry whose document was already current isn't counted. That's an entry for a torrent the same catch-up step added from its row after the entry was logged, or one a later entry for the same torrent in that step supersedes. |
+| `search_indexed_total` | counter | Torrents the indexer added, plus reindex log entries it replayed and torrents a population backfill re-read, counted at commit. Since X-reindex-dedupe it leaves out entries the indexer skipped: an entry for a torrent the same catch-up step added from its row after the entry was logged, or one a later entry for the same torrent in that step supersedes. A replayed entry can still write nothing: a torrent the index hasn't reached yet, or a deletion. |
