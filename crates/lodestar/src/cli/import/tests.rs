@@ -1510,13 +1510,26 @@ mod proxy_login {
         let both = vec![SOCKS5_PASSWORD.to_string(), SOCKS5_USERNAME.to_string()];
         egress::set(&config, &socks(1080), login(USER, PASS)).unwrap();
         assert_eq!(saved_names(&config), both);
-        // A SOCKS5 route saved again without a login keeps it.
-        egress::set(&config, &socks(1081), Change::Keep).unwrap();
-        assert_eq!(saved_route(&config), Some(socks(1081)));
+        // The same proxy saved again without a login keeps it, its lookup
+        // setting changed or not.
+        let local = "socks5 127.0.0.1 1080 local";
+        egress::set(&config, local, Change::Keep).unwrap();
+        assert_eq!(saved_route(&config).as_deref(), Some(local));
         assert_eq!(saved_names(&config), both);
-        // --no-login removes it.
+        // Another proxy doesn't get it: refused, and nothing changes.
+        for other in [socks(1081), "socks5 10.0.0.9 1080 proxy".to_string()] {
+            assert_eq!(
+                egress::set(&config, &other, Change::Keep),
+                Err(Failure::Refused(egress::LOGIN_FOR_ANOTHER_PROXY.into())),
+                "{other}"
+            );
+            assert_eq!(saved_route(&config).as_deref(), Some(local));
+            assert_eq!(saved_names(&config), both);
+        }
+        // --no-login removes it, and another proxy is then fine.
         egress::set(&config, &socks(1081), Change::Remove).unwrap();
         assert!(saved_names(&config).is_empty());
+        egress::set(&config, &socks(1082), Change::Keep).unwrap();
         // A direct route removes it, and takes none.
         egress::set(&config, &socks(1080), login(USER, PASS)).unwrap();
         egress::set(&config, "direct", Change::Keep).unwrap();
@@ -1526,18 +1539,18 @@ mod proxy_login {
             egress::set(&config, "direct", login(USER, PASS)),
             Err(Failure::Refused(_))
         ));
-        // Text the route's reader can't decode is never stored.
+        // Text the route's reader can't decode is never stored, and isn't
+        // quoted back: a word in the wrong place could be a password.
         for bad in [
             "socks5 nope",
             "socks5 10.0.0.1 0 proxy",
             "proxy 10.0.0.1 1080 auto",
             "",
+            "socks5 10.0.0.1 1080 proxy qz-secret-word",
         ] {
-            assert!(
-                matches!(
-                    egress::set(&config, bad, Change::Keep),
-                    Err(Failure::Refused(_))
-                ),
+            assert_eq!(
+                egress::set(&config, bad, Change::Keep),
+                Err(Failure::Refused(egress::NOT_A_ROUTE.into())),
                 "{bad:?}"
             );
             assert_eq!(saved_route(&config).as_deref(), Some("direct"));
@@ -1637,6 +1650,10 @@ mod proxy_login {
             };
             assert!(!m.contains("qz"), "{m}");
         }
+        // A byte-order mark (Notepad's UTF-8) isn't part of the user name.
+        let marked = egress::read_login(format!("\u{feff}{N}\n{W}\n").as_bytes()).unwrap();
+        let plain = egress::read_login(format!("{N}\n{W}\n").as_bytes()).unwrap();
+        assert_eq!(egress::login_parts(&marked), egress::login_parts(&plain));
         // Not text: refused, and the bytes aren't quoted.
         assert!(egress::read_login(&b"qz\xff\nqz\n"[..]).is_err());
         assert_eq!(
@@ -1650,14 +1667,22 @@ mod proxy_login {
 
     #[test]
     fn the_command_line_takes_no_login() {
-        assert!(matches!(
-            parse("import egress set socks5 10.0.0.1 1080 proxy --login-file -"),
-            Action::Egress { .. }
-        ));
-        assert!(matches!(
-            parse("import egress set direct"),
-            Action::Egress { .. }
-        ));
+        let set = |line: &str| match parse(line) {
+            Action::Egress {
+                action: egress::EgressAction::Set { route, login },
+            } => (route, login),
+            a => panic!("{a:?}"),
+        };
+        let (route, login) = set("import egress set socks5 10.0.0.1 1080 proxy --login-file -");
+        assert_eq!(route, ["socks5", "10.0.0.1", "1080", "proxy"]);
+        assert_eq!(login.login_file.as_deref(), Some(Path::new("-")));
+        assert!(!login.no_login);
+        let (route, login) = set("import egress set --no-login socks5 10.0.0.1 1080 local");
+        assert_eq!(route, ["socks5", "10.0.0.1", "1080", "local"]);
+        assert!(login.no_login && login.login_file.is_none());
+        let (route, login) = set("import egress set direct");
+        assert_eq!(route, ["direct"]);
+        assert!(!login.no_login && login.login_file.is_none());
         for flag in ["--login", "--user", "--username", "--password", "--pass"] {
             let line = format!("lodestar import egress set socks5 10.0.0.1 1080 proxy {flag} x");
             assert!(

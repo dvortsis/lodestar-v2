@@ -72,7 +72,8 @@ pub struct LoginArgs {
     pub no_login: bool,
 }
 
-/// What a login file that others can read says.
+/// What a login file that others can read says (only Unix checks).
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(super) const LOGIN_FILE_OPEN: &str = "the login file can be read by other users of this \
      computer, so it wasn't used. Make it readable only by you (chmod 600 FILE), or pipe the \
      login in with --login-file -";
@@ -80,6 +81,15 @@ pub(super) const LOGIN_FILE_OPEN: &str = "the login file can be read by other us
 /// What a login with a direct route says.
 const LOGIN_NEEDS_SOCKS: &str =
     "a proxy login goes with a SOCKS5 route: `set socks5 HOST PORT DNS --login-file …`";
+
+/// What a route the reader can't decode says. It doesn't quote the text.
+pub(super) const NOT_A_ROUTE: &str = "that isn't a route: give `direct`, or `socks5 HOST PORT \
+     DNS` with DNS one of auto, proxy, local";
+
+/// What a SOCKS5 route to another proxy, with a login saved for the one
+/// before, says.
+pub(super) const LOGIN_FOR_ANOTHER_PROXY: &str = "the saved proxy login is for another proxy, \
+     so it isn't kept for this one: give this proxy's login with --login-file, or --no-login";
 
 /// What a login file that isn't a user name and a password says. Never
 /// quotes what it read.
@@ -117,6 +127,15 @@ pub(super) struct Login {
     password: Secret,
 }
 
+/// Tests: the login's two values, to compare two reads.
+#[cfg(test)]
+pub(super) fn login_parts(l: &Login) -> (String, String) {
+    (
+        l.username.expose().to_owned(),
+        l.password.expose().to_owned(),
+    )
+}
+
 impl std::fmt::Debug for Login {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Login(…)")
@@ -127,12 +146,9 @@ impl std::fmt::Debug for Login {
 pub(super) fn set(config: &Config, text: &str, login: Change) -> Outcome {
     // The route's own reader decodes it: text it can't read is never
     // stored.
-    let setting = EgressSetting::decode(text).ok_or_else(|| {
-        Failure::Refused(format!(
-            "{text:?} isn't a route: give `direct`, or `socks5 HOST PORT DNS` with DNS one of \
-             auto, proxy, local"
-        ))
-    })?;
+    // Not quoted back: a word typed in the wrong place could be a password.
+    let setting =
+        EgressSetting::decode(text).ok_or_else(|| Failure::Refused(NOT_A_ROUTE.into()))?;
     let login = match (&setting, login) {
         (EgressSetting::Direct, Change::Save(_)) => {
             return Err(Failure::Refused(LOGIN_NEEDS_SOCKS.into()));
@@ -141,13 +157,42 @@ pub(super) fn set(config: &Config, text: &str, login: Change) -> Outcome {
         (EgressSetting::Direct, _) => Change::Remove,
         (EgressSetting::Socks5(_), login) => login,
     };
-    save(config, Some(&setting.encode()), login)
+    save(config, Some(&setting), login)
+}
+
+/// Whether a saved login may stay with `new`: only for the proxy it was
+/// saved for (the same host and port), so it's never sent to another one.
+fn keeps_login(store: &Store, new: &EgressSetting) -> Outcome<bool> {
+    let names = store
+        .source_secret_names(bitmagnet::ADAPTER)
+        .map_err(failed("reading the importer's proxy login"))?;
+    if names.is_empty() {
+        return Ok(true);
+    }
+    let old = store
+        .source_setting(bitmagnet::ADAPTER, SourceSetting::Egress)
+        .map_err(failed("reading the importer's route"))?
+        .as_deref()
+        .and_then(EgressSetting::decode);
+    Ok(match (old, new) {
+        (Some(EgressSetting::Socks5(a)), EgressSetting::Socks5(b)) => {
+            a.host == b.host && a.port == b.port
+        }
+        _ => false,
+    })
 }
 
 /// Writes the route (`None`: removed) and the login's change in one
 /// transaction.
-fn save(config: &Config, route: Option<&str>, login: Change) -> Outcome {
+fn save(config: &Config, route: Option<&EgressSetting>, login: Change) -> Outcome {
     let store = super::open_exclusive(config)?;
+    if let (Some(new), Change::Keep) = (route, &login)
+        && !keeps_login(&store, new)?
+    {
+        return Err(Failure::Refused(LOGIN_FOR_ANOTHER_PROXY.into()));
+    }
+    let text = route.map(EgressSetting::encode);
+    let route = text.as_deref();
     let names = [SOCKS5_USERNAME, SOCKS5_PASSWORD];
     let (mut store, sealed) = match &login {
         Change::Save(l) => {
@@ -242,6 +287,9 @@ pub(super) fn read_login(source: impl Read) -> Outcome<Login> {
     }
     let text =
         std::str::from_utf8(&bytes).map_err(|_| Failure::Refused(LOGIN_FILE_SHAPE.into()))?;
+    // Notepad starts a UTF-8 file with a byte-order mark; it isn't part of
+    // the user name.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l));
     let (Some(user), Some(pass)) = (lines.next(), lines.next()) else {
         return Err(Failure::Refused(LOGIN_FILE_SHAPE.into()));

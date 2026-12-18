@@ -218,12 +218,18 @@ fn an_import_signs_in_with_the_saved_login_and_nothing_shows_it() {
         assert_eq!(seen.connected, ["db.example"]);
     }
 
-    // A proxy that wants another password refuses the saved one.
+    // A login saved for one proxy isn't kept for another.
     let (other, refused) = fake_proxy("another-password");
-    let mut set = vec!["import", "egress", "set", "socks5", "127.0.0.1"];
     let other = other.to_string();
+    let mut set = vec!["import", "egress", "set", "socks5", "127.0.0.1"];
     set.extend([other.as_str(), "proxy"]);
     let o = data.run(&set, "");
+    assert!(!o.status.success());
+    assert!(text(&o).contains("is for another proxy"), "{}", text(&o));
+    outputs.push(o);
+    // A proxy that wants another password refuses the one given.
+    set.extend(["--login-file", "-"]);
+    let o = data.run(&set, &format!("{USER}\n{PASS}\n"));
     assert!(o.status.success(), "{}", text(&o));
     outputs.push(o);
     let o = data.run(&inspect, "");

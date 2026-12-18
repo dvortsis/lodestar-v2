@@ -521,8 +521,10 @@ impl Store {
         secrets_set: &[(&str, &[u8])],
         secrets_remove: &[&str],
     ) -> Result<()> {
-        if plugin.is_empty() {
-            return Err(Error::Invalid("an importer's name can't be empty"));
+        // `/` ends the plugin's part of a credential key: a name holding
+        // one could reach another plugin's credentials.
+        if plugin.is_empty() || plugin.contains('/') {
+            return Err(Error::Invalid("source plugin id"));
         }
         let tx = crate::begin_write(&mut self.conn)?;
         let registered: bool = tx.query_row(
@@ -846,10 +848,13 @@ mod tests {
             None
         );
         assert!(s.source_secret_names("feed").unwrap().is_empty());
-        assert!(matches!(
-            s.set_plugin_egress("", Some("direct"), &[], &[]),
-            Err(Error::Invalid(_))
-        ));
+        for bad in ["", "feed/x"] {
+            assert!(matches!(
+                s.set_plugin_egress(bad, Some("direct"), &[("u", b"x")], &[]),
+                Err(Error::Invalid(_))
+            ));
+        }
+        assert!(s.source_secret_names("feed").unwrap().is_empty());
     }
 
     /// A write that fails part-way leaves the route and login as they were.

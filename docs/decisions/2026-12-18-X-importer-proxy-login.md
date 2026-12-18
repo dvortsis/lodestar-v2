@@ -17,13 +17,17 @@ The Bitmagnet importer signs in to a SOCKS5 proxy with the login saved for it, a
   - `show` prints the route and `Proxy login saved: yes`, `no` or `incomplete`, never the values. It only reads, so it's safe while the server runs.
   - `set direct`, or `set socks5 HOST PORT auto|proxy|local`. The text is decoded with the reader the route uses (`EgressSetting::decode`) before anything is stored, and saved in its encoded form.
     - `--login-file PATH`, or `--login-file -` for standard input (the worker's `--token-file` convention), reads the user name and the password, one per line. Each is 1 to 255 bytes of UTF-8 (`consent::check_value`), at most 1 KiB is read, and nothing else is allowed. The values are sealed with `SourceCredentials::seal`.
-    - No flag takes either value, and a fifth route word is refused.
-    - A SOCKS5 route saved without a login keeps the saved one; `--no-login` removes it. A direct route removes it, and a direct route given a login is refused.
+    - No flag takes either value.
+    - Route text that won't decode is refused without being quoted back. A word typed in the wrong place, such as after a flag, could be a password.
+    - A leading UTF-8 byte-order mark (Notepad's) is dropped.
+    - A SOCKS5 route to the same proxy (host and port) saved without a login keeps the saved one; `--no-login` removes it.
+    - A route to another proxy without `--login-file` or `--no-login` is refused, so a login is never sent to a proxy it wasn't saved for (fresh review, 2026-12-18Z).
+    - A direct route removes the login, and a direct route given a login is refused.
   - `clear` removes the route and the login.
   - `set` and `clear` take the store exclusively, so they refuse while the server runs.
 - **A login file that others can read is refused** on Unix (any group or other permission bit). On Windows the file's permissions aren't checked: reading ACLs there takes PowerShell, which this verb doesn't run. The guide says to pipe the login in on Windows.
 - **The store write:** `Store::set_plugin_egress(plugin, egress, secrets_set, secrets_remove)` (runner, option a) writes `sources.egress.<plugin>` and the sealed rows, keyed by plugin name, in one transaction. The importer has no row in `sources`.
-  - A plugin that has a row is refused (`Error::Invalid`): a registered source's settings and credentials keep their own checks.
+  - A plugin that has a row is refused (`Error::Invalid`): a registered source's settings and credentials keep their own checks. So is an empty name or one holding `/`, which ends a plugin's part of a credential key, as `register_source` refuses.
   - It takes sealed bytes only.
 - **Secrecy:**
   - `SocksAuth` and the verb's `Login` print as `…` in `Debug`; the values are `Secret`s, zeroed on drop.
@@ -36,7 +40,8 @@ The Bitmagnet importer signs in to a SOCKS5 proxy with the login saved for it, a
 - A login file others can read: "the login file can be read by other users of this computer, so it wasn't used. Make it readable only by you (chmod 600 FILE), or pipe the login in with --login-file -".
 - A login that isn't two lines: "the login must be two lines, the proxy's user name and then its password, each 1 to 255 bytes of text, and nothing else".
 - A login with a direct route: "a proxy login goes with a SOCKS5 route: `set socks5 HOST PORT DNS --login-file …`".
-- An undecodable route: "<text> isn't a route: give `direct`, or `socks5 HOST PORT DNS` with DNS one of auto, proxy, local".
+- An undecodable route: "that isn't a route: give `direct`, or `socks5 HOST PORT DNS` with DNS one of auto, proxy, local".
+- A route to another proxy with a login saved: "the saved proxy login is for another proxy, so it isn't kept for this one: give this proxy's login with --login-file, or --no-login".
 - `show`: "Route: <route>", or "Route: not set (the crawl's network interface if one is set, otherwise direct)", then "Proxy login saved: yes|no|incomplete". An incomplete login adds what to do.
 
 ## Tests
