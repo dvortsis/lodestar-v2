@@ -214,6 +214,30 @@ fn a_build_holds_the_floor_and_the_swap_hands_it_to_the_new_index() {
     assert_eq!(readers.floor().unwrap(), Some(0));
     assert_eq!(readers.prune(1000).unwrap(), 0, "held by the build");
     assert_eq!(readers.entries().unwrap(), N as i64);
+    // X-index-watermark-guard's gauges: a prune that deletes nothing still
+    // refreshes them, so the stuck floor shows with its holder.
+    let stats = serving.stats();
+    let status = || *stats.reindex_log.lock().unwrap();
+    until("the gauges at the stuck floor", || {
+        status().is_some_and(|s| s.live == Some(head))
+    });
+    let first = status().unwrap();
+    assert_eq!(first.head - first.pruned_through, N as i64, "entries");
+    assert_eq!(first.floor, Some(0), "flat at the build's");
+    assert_eq!(first.rebuild, Some(0), "the build's pin shows");
+    touch(&mut writer, "anime", 0..N);
+    let head2 = writer.reindex_head().unwrap();
+    until("the gauges after more changes", || {
+        status().is_some_and(|s| s.live == Some(head2))
+    });
+    let second = status().unwrap();
+    assert_eq!(
+        second.head - second.pruned_through,
+        2 * N as i64,
+        "entries grow"
+    );
+    assert_eq!(second.floor, Some(0), "the floor stays");
+    assert_eq!(second.rebuild, Some(0));
 
     hold.store(false, std::sync::atomic::Ordering::Relaxed);
     until("the swap", || !serving.rebuilding());
@@ -453,10 +477,16 @@ fn an_index_restored_from_before_the_prune_catches_up() {
     serving.shutdown().unwrap();
     copy_dir(&root, &backup);
 
-    // Changes applied and pruned after the copy.
+    // Changes applied and pruned after the copy: new sources on every
+    // torrent, and one torrent deleted (as a blocklist or the floor does).
     let serving = Serving::open_or_rebuild(&root, &db, config()).unwrap();
     touch(&mut writer, "nyaa", 0..N);
     until("the replay", || count(&serving.index(), "source:nyaa") == N);
+    let gone = Info::parse(&raw(0)).unwrap().v1.unwrap();
+    writer.delete_torrents(&[gone.0]).unwrap();
+    until("the deletion", || {
+        serving.index().num_docs() == N as u64 - 1
+    });
     until("the prune", || readers.entries().unwrap() == 0);
     serving.shutdown().unwrap();
 
@@ -471,13 +501,15 @@ fn an_index_restored_from_before_the_prune_catches_up() {
         "resynced before it serves"
     );
     until("the missed changes", || {
-        count(&serving.index(), "source:nyaa") == N
+        count(&serving.index(), "source:nyaa") == N - 1
+            && serving.index().num_docs() == N as u64 - 1
     });
     assert_eq!(
-        serving.index().num_docs(),
-        N as u64,
-        "replaced, not duplicated"
+        count(&serving.index(), "item 0"),
+        0,
+        "the deleted torrent went"
     );
+    assert_eq!(count(&serving.index(), "item 1"), 1);
     serving.shutdown().unwrap();
 }
 

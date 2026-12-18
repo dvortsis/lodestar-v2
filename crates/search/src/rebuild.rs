@@ -1759,7 +1759,9 @@ fn discard_building(dir: &Path) -> bool {
             }
         }
     }
-    false
+    // Renamed to trash but not yet removed: gone from where a start
+    // would resume it.
+    !dir.exists()
 }
 
 /// X-index-watermark-guard, at start, before the live indexer (the only
@@ -3061,8 +3063,10 @@ mod tests {
         assert_eq!(through, 7);
         guard(&index, None, &missing);
         assert_eq!(index.reindex_watermark().unwrap(), through, "resynced");
-        guard(&index, None, &missing);
-        assert_eq!(index.reindex_watermark().unwrap(), through, "once");
+        assert!(
+            index.reindex_watermark().unwrap() >= writer.reindex_pruned_through().unwrap(),
+            "no longer behind: a later start leaves it, and its walk, alone"
+        );
 
         // A build folder the prune passed: discarded.
         let building = tmp.path().join("v-building");
@@ -3087,6 +3091,73 @@ mod tests {
         guard(&index, Some(build), &building);
         assert!(!building.exists(), "the build's folder goes");
         assert_eq!(readers.get(REBUILD).unwrap(), None, "and its record");
+    }
+
+    /// X-index-watermark-guard, through a whole start: a build folder the
+    /// log was pruned past that can't be removed isn't resumed. The start
+    /// reports the build failed, keeps the folder, and the old index
+    /// serves and follows the store. Once the folder can go, the next
+    /// start discards it and builds from the rows, losing nothing.
+    #[test]
+    fn a_behind_build_folder_that_cant_be_removed_is_never_resumed() {
+        use lodestar_store::reindex_prune::{LIVE, ReindexReaders};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("index");
+        let db = tmp.path().join("s.db");
+        let mut writer = Store::open(&db, StoreConfig::default()).unwrap();
+        for i in 0..10 {
+            add(&mut writer, &format!("Kept.Item.{i}.mkv"));
+        }
+        let (_, new) = exact_old(&root, &mut writer);
+        // A build folder with no record, caught up, then passed by the
+        // prune.
+        let building = root.join(format!("{}{BUILDING}", new.dir_name()));
+        {
+            let build = SearchIndex::open(&building).unwrap();
+            let mut w = build.writer(HEAP).unwrap();
+            while w.catch_up(&mut writer, 100).unwrap() > 0 {}
+            w.commit().unwrap();
+            w.finish().unwrap();
+        }
+        let gone = writer.torrent(4).unwrap().unwrap().info_hash.0;
+        writer.delete_torrents(&[gone]).unwrap();
+        let readers = ReindexReaders::open(&db).unwrap();
+        readers.set(LIVE, writer.reindex_head().unwrap()).unwrap();
+        while readers.prune(1000).unwrap() > 0 {}
+
+        let serving = Serving::open_or_rebuild(
+            &root,
+            &db,
+            ServingConfig {
+                keep_behind_build: true,
+                ..quick(new)
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            serving.progress().unwrap().phase,
+            RebuildPhase::Failed,
+            "not resumed"
+        );
+        assert!(building.is_dir(), "kept");
+        add(&mut writer, "Fresh.Thing.mkv");
+        wait_for("the old index following", || {
+            found(&serving.index(), "fresh thing") == 1
+        });
+        serving.shutdown().unwrap();
+        assert!(building.is_dir(), "still kept");
+
+        let serving = Serving::open_or_rebuild(&root, &db, quick(new)).unwrap();
+        wait_for("the build from the rows", || !serving.rebuilding());
+        let index = serving.index();
+        assert_eq!(
+            found(&index, "kept item"),
+            9,
+            "the deleted torrent stays gone"
+        );
+        assert_eq!(found(&index, "fresh thing"), 1);
+        drop(index);
+        serving.shutdown().unwrap();
     }
 
     /// X-reindex-log-prune: a swap that fails after the new index is

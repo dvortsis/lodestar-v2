@@ -110,7 +110,7 @@ lodestar_log::catalogue! {
         id: "search.index_behind_log",
         component: Search,
         level: Warn,
-        message: "Search index had missed changes; re-reading them from the database",
+        message: "Search index had missed changes; catching up from the database",
         fields: { index_seq: Size, pruned_through: Size, action: Label },
     }
     /// The rebuilt index was swapped in.

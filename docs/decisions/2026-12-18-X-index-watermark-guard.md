@@ -2,7 +2,7 @@
 
 `reindex_log` is pruned behind its readers (`2026-12-18-X-reindex-log-prune.md`). An index whose committed watermark is below the oldest entry left has missed changes it can no longer replay. This slice catches that at start and adds gauges for what holds the log's floor.
 
-## The check (runner's brief)
+## The check (runner's brief; step 0 approved, 2026-12-18)
 - **What "missed" means.** The prune only ever deletes a prefix of the log (`seq <= floor`), so every entry above the highest pruned seq is still there. That seq is one below the oldest entry left, or the head when none is left (`Store::reindex_pruned_through`).
   - An index has missed entries when its committed reindex watermark is below that seq and it has documents.
   - An empty index starts following the log at its head, so it never has.
@@ -15,7 +15,10 @@
     - This also catches the double fault left from X-reindex-log-prune's B1: a refused build whose folder couldn't be removed, with no record.
     - A folder that still can't be removed isn't resumed: that start reports the build failed (`RebuildPhase::Failed`), the old index keeps serving, the record stays, and the next start checks again.
   - **A read-only older index** doesn't follow the log, and the build replaces it, so it's left as it is.
-- **Why resync rather than a blue/green rebuild.** A rebuild needs room for a second index beside the first. The walk works in place, and search stays up throughout.
+- **A failure in the check stops the start,** as a failed STORE-03 repair does: a store that can't be read, or a resync commit refused (a full disk, say), fails `open_or_rebuild` instead of serving an index that's missing changes.
+- **Why resync rather than a blue/green rebuild** (runner). A rebuild needs room for a second index beside the first. The walk works in place, and search stays up throughout.
+- **Deletions are covered** (the runner's condition). For each span it covers, the walk deletes every document first, then re-adds only what the store still serves. So a torrent deleted while the index was behind is dropped, whatever deleted it: a blocklist, the floor, or a delete by hand. Its log entry is one of those the prune took.
+- **Raising the watermark before the walk ends is safe** (the runner's condition). The walk's cursor commits with its documents and resumes after a restart. Every id above the cursor is still re-read, including one whose entry the prune took.
 
 ## Cost
 - **The check:** two primary-key lookups (`min(seq)`, and `sqlite_sequence`). On a 10M-row log with 4M pruned they took 0.005 ms at p50 and 1.4 ms at worst, the cold first read included (a one-off Python `sqlite3` script). A 50M log adds one b-tree level at most. The index's watermark comes from its commit payload, which the STORE-03 check already reads.
@@ -28,20 +31,23 @@
   - Not the storage sampler, which is file-level by design: no query, no connection.
   - No `count(*)`: the entry count is the head minus the highest pruned seq, so a read costs the same at 40M entries.
 - **A floor that stops moving shows** as `reindex_log_entries` climbing under a flat `reindex_log_floor`, with `reindex_log_pin` naming the holder.
+- **Refreshed after every prune attempt, and at least every minute while idle** (the runner's condition). The stuck case is a prune that deletes nothing, and that still refreshes them.
 
-## Files outside the brief's list
+## Files outside the brief's list (runner's grants)
 - `crates/search/src/index.rs`: `Indexer::resync_through` and its unit test.
+- `web/.size-limit.mjs`: a §2.26 runner call. The search event-names chunk goes from 2,791 B to 2,956 B: measured at 2,924 B with the new event's name and help in en and zh, + 32 B, the same rule as X-crfix-search-index-b's grant.
 - The log-event catalogue's web side: `event-names/search.ts`, `messages/en.json` and `messages/zh.json`.
 
 ## Tests
 - **`crates/store/src/reindex_prune.rs`:**
   - `pruned_through`: 0 for a log that never had an entry, one below the oldest entry left, and the head once all are gone;
   - the status names each pin.
-- **`crates/search/src/index.rs`:** `resync_through` starts the walk on both indexes and raises the watermark in one commit, never lowering it.
-- **`crates/search/src/rebuild.rs`:** the check leaves an empty index and one the log still covers as they are. It resyncs one the prune passed, only once. It discards a build folder the prune passed and clears its record; when the folder can't be removed (a test hook), it reports that so the start doesn't resume it, and the record stays.
+- **`crates/search/src/index.rs`:** `resync_through` starts the walk on both indexes and raises the watermark in one commit, never lowering it. A restart mid-walk resumes from the cursor, and two torrents deleted while the index was behind both go: one before the restart, one after.
+- **`crates/search/src/rebuild.rs`:** the check leaves an empty index and one the log still covers as they are. It resyncs one the prune passed, only once. It discards a build folder the prune passed and clears its record; when the folder can't be removed (a test hook), it reports that so the start doesn't resume it, and the record stays. `a_behind_build_folder_that_cant_be_removed_is_never_resumed` drives that through whole starts: the first reports the build failed, keeps the folder and keeps following the store with the old index; the next one builds from the rows, and a torrent deleted while the folder was behind stays gone.
 - **`crates/search/tests/reindex_prune.rs`:**
-  - an index folder restored from before the prune catches up at start, with every missed change searchable and nothing duplicated;
+  - an index folder restored from before the prune catches up at start: every missed change is searchable, a torrent deleted meanwhile is gone, and nothing is duplicated;
   - a build folder with no record that the prune passed is discarded, and the build from the rows loses nothing;
-  - the live indexer publishes the status after its prune.
+  - the live indexer publishes the status after its prune;
+  - with the floor pinned by a held build, the gauges show `entries` growing, `floor` flat, and the build's pin.
   - Both of the first two fail with the check turned off.
 - **`crates/lodestar/src/metrics.rs`:** the gauges render, each pin only while it holds, and each family has its row in `docs/metrics.md`.

@@ -393,6 +393,10 @@ fn follow(
     // A commit makes a prune due; it runs once caught up, a batch per
     // idle poll, until nothing at or below the floor is left.
     let mut prune_due = true;
+    // When the gauges last read the log: refreshed after every prune
+    // attempt, and at least every `STATUS_EVERY` while idle, so a floor
+    // that's stuck (a prune that deletes nothing) still shows.
+    let mut published: Option<Instant> = None;
     while !stop.load(Ordering::Relaxed) {
         let step = indexer.catch_up_counted(store, config.batch)?;
         titles.set_behind(backlog(&step, config.batch));
@@ -428,9 +432,12 @@ fn follow(
             if indexer.pending() == 0 {
                 *backoff = config.poll;
                 idle(indexer, config);
-                if prune_due {
-                    prune_due = prune(readers);
+                if prune_due || published.is_none_or(|t| t.elapsed() >= STATUS_EVERY) {
+                    if prune_due {
+                        prune_due = prune(readers);
+                    }
                     publish(readers, st);
+                    published = Some(Instant::now());
                 }
             }
             std::thread::sleep(config.poll);
@@ -446,6 +453,10 @@ fn follow(
     }
     Ok(())
 }
+
+/// How often, at least, the idle indexer refreshes the reindex log's
+/// gauges (X-index-watermark-guard).
+const STATUS_EVERY: Duration = Duration::from_secs(60);
 
 /// `reindex_log` entries pruned per idle poll.
 pub(crate) const PRUNE_BATCH: usize = 10_000;

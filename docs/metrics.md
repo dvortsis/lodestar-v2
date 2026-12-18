@@ -1123,6 +1123,6 @@ The start no longer counts the store. The fill thread counts it in a read snapsh
 | Series | Type | Meaning |
 |---|---|---|
 | `reindex_log_head` | gauge | The newest entry ever issued. It never goes back. |
-| `reindex_log_entries` | gauge | Entries not yet pruned: the head minus the highest seq pruned. |
+| `reindex_log_entries` | gauge | Entries not yet pruned: the head minus the highest seq pruned. An upper bound: after the STORE-03 repair raised the head past entries that were never written, it counts them too until the prune passes them. |
 | `reindex_log_floor` | gauge | The highest seq the prune may take: the lowest pin. Absent while the live index has recorded nothing. |
 | `reindex_log_pin{by}` | gauge | The seq each holder keeps the floor at or below: `live` (the live index's committed watermark), `rebuild` (a blue/green build's) and `percolator` (one below the oldest entry its queue of kept promotions still names). A holder with nothing pinned has no series. |

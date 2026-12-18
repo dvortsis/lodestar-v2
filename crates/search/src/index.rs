@@ -4420,25 +4420,46 @@ mod population_tests {
 
     /// X-index-watermark-guard: the walk starts and the `reindex_log`
     /// watermark rises to the pruned point in the same commit, on both
-    /// indexes, and never goes down.
+    /// indexes, and never goes down. A restart mid-walk resumes it from
+    /// its cursor, so a torrent deleted while the index was behind (its
+    /// log entry pruned) goes whether the walk had reached it or not.
     #[test]
-    fn resync_through_starts_the_walk_and_raises_the_watermark_in_one_commit() {
+    fn resync_through_raises_the_watermark_and_a_restart_mid_walk_skips_nothing() {
         let mut store = store(20);
         let index = SearchIndex::in_memory().unwrap();
         let mut w = index.writer(HEAP).unwrap();
         while w.catch_up(&mut store, 100).unwrap() > 0 {}
         w.commit().unwrap();
-        let start = index.reindex_watermark().unwrap();
-        w.resync_through(start + 7).unwrap();
-        assert_eq!(index.reindex_watermark().unwrap(), start + 7, "committed");
+        // Deleted while the index wasn't following, their entries pruned.
+        for id in [3, 15] {
+            let hash = store.torrent(id).unwrap().unwrap().info_hash.0;
+            store.delete_torrents(&[hash]).unwrap();
+        }
+        store
+            .connection()
+            .execute("DELETE FROM reindex_log", [])
+            .unwrap();
+        let through = store.reindex_head().unwrap();
+        assert!(index.reindex_watermark().unwrap() < through);
+        w.resync_through(through).unwrap();
+        assert_eq!(index.reindex_watermark().unwrap(), through, "committed");
         assert_eq!(w.torrents.population.pending(), Some((0, 20)));
         assert_eq!(w.files.population.pending(), Some((0, 20)));
-        w.resync_through(start).unwrap();
-        assert_eq!(index.reindex_watermark().unwrap(), start + 7, "never lower");
-        while w.catch_up(&mut store, 100).unwrap() > 0 {}
+        w.resync_through(through - 1).unwrap();
+        assert_eq!(index.reindex_watermark().unwrap(), through, "never lower");
+        // Part of the walk, then a restart.
+        assert_eq!(w.catch_up_counted(&mut store, 5).unwrap().backfilled, 5);
+        w.commit().unwrap();
+        w.finish().unwrap();
+        assert_eq!(index.num_docs(), 19, "3 gone, 15 not reached");
+        let mut w = index.writer(HEAP).unwrap();
+        // The first five stored ids end at 6: 3 is gone.
+        assert_eq!(w.torrents.population.pending(), Some((6, 20)), "resumed");
+        assert_eq!(index.reindex_watermark().unwrap(), through);
+        while w.catch_up(&mut store, 3).unwrap() > 0 {}
         w.commit().unwrap();
         assert_eq!(w.torrents.population.pending(), None);
-        assert_eq!(index.num_docs(), 20);
+        assert_eq!(index.num_docs(), 18, "15 went too");
     }
 
     /// The walk clears a document whose torrent has no `torrents` row at
