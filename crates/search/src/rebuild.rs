@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use lodestar_store::reindex_prune::{self, ReindexReaders};
 use lodestar_store::{Store, StoreConfig};
 use tantivy::directory::{Directory, DirectoryLock, Lock, MmapDirectory};
 
@@ -422,6 +423,16 @@ fn max_id(store: &Store) -> Result<i64> {
         }
     }
     Ok(hi)
+}
+
+/// Records `builder`'s committed watermark as the build's reader
+/// (X-reindex-log-prune). Called only straight after a commit, or before
+/// the first step (a resumed build's committed one; 0 for a new build).
+/// A failed write only leaves an older, lower record behind.
+fn note_build(readers: Option<&ReindexReaders>, builder: &Rebuild) {
+    if let Some(r) = readers {
+        let _ = r.set(reindex_prune::REBUILD, builder.indexer.reindex_seq());
+    }
 }
 
 /// What every served index ranks and filters with beyond its own fields
@@ -949,7 +960,14 @@ impl Serving {
                     }
                 })
             }
-            None => thread.spawn(move || clean(&sh, &root_buf, want)),
+            None => {
+                // No build runs: a record a build left (stopped for space,
+                // or given up) no longer holds back the prune.
+                if let Ok(r) = ReindexReaders::open(&store_path) {
+                    let _ = r.clear(reindex_prune::REBUILD);
+                }
+                thread.spawn(move || clean(&sh, &root_buf, want))
+            }
         }
         .map_err(Error::Io)?;
         let sweeper = match spawn_sweeper(&shared, every) {
@@ -1206,6 +1224,16 @@ fn rebuild_and_swap(
             &config.free_space,
         )
     };
+    // X-reindex-log-prune: the build's committed `reindex_log` watermark
+    // holds the prune's floor while it runs (0 for a new build until its
+    // first commit), so no entry it still has to replay goes. This first
+    // record must be written before the build reads anything (runner): a
+    // build without one could lose entries to the live index's prune, so
+    // it doesn't start. Later records are best effort: a failed one leaves
+    // an older, lower value, which only holds the floor lower.
+    let readers = ReindexReaders::open(store_path)?;
+    readers.set(reindex_prune::REBUILD, builder.indexer.reindex_seq())?;
+    let readers = Some(readers);
     let mut wait = config.live.poll;
     // X-rebuild-swap-mem: what the store takes while the build runs (new
     // torrents, and `reindex_log` entries such as an enrichment pass's,
@@ -1229,6 +1257,7 @@ fn rebuild_and_swap(
                 .and_then(|step| {
                     if !step.is_empty() && builder.pending() >= config.rebuild_commit_docs {
                         builder.commit()?;
+                        note_build(readers.as_ref(), &builder);
                         shared.note_disk(&root);
                     }
                     Ok(step)
@@ -1450,6 +1479,16 @@ fn rebuild_and_swap(
             *lock(seen) = Some((left_to_swap, _most));
         }
         w.commit()?;
+        // The new index is the live one from here: its committed watermark
+        // is the live reader's, and the build's record goes, before the
+        // new live indexer's first commit records it afresh.
+        // Best effort: if the first write fails, the build's record stays
+        // and holds the floor at or below this (the safe direction).
+        if let Some(r) = &readers
+            && r.set(reindex_prune::LIVE, w.reindex_seq()).is_ok()
+        {
+            let _ = r.clear(reindex_prune::REBUILD);
+        }
         let last = w.last_id();
         w.finish()?;
         // A count that fails only leaves those torrents unannounced.

@@ -2900,6 +2900,14 @@ impl Indexer {
         self.pending
     }
 
+    /// The last `reindex_log` entry both indexes have applied: what this
+    /// writer records as its reader's watermark after a commit
+    /// (X-reindex-log-prune). Between commits it may run ahead of what's
+    /// on disk, so it's read only straight after [`Indexer::commit`].
+    pub fn reindex_seq(&self) -> i64 {
+        self.torrents.reindex_seq.min(self.files.reindex_seq)
+    }
+
     /// Indexes up to `limit` torrents stored after the watermarks, then
     /// re-indexes torrents changed since (upgraded partial imports, new
     /// enrichment) and those a population backfill still has to visit.

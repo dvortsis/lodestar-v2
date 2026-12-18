@@ -733,6 +733,7 @@ Run:                                  exit <n>; withheld <n>; stopped: <none|the
   stored after the legs:              <n>
   file-list mix:                      with a list <n>; partial <n> (<pct> %); files p50 / p95 <n> / <n>
   all in / torrent index / file index: <B>/torrent (≈ 2,300) / <B> (≤ 560) / <B> (≤ 800)
+  reindex log (X-reindex-log-prune):  <B>/torrent; <n> entries left
   data folder / backup / backup s:    <GiB> / <GiB> / <s>
   restore to searchable:              <s>
   cold start / first cold file search: <s> / <ms>

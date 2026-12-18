@@ -105,7 +105,9 @@ pub struct PromotedDue {
 /// The queue's `settings` keys: this prefix and the `reindex_log` seq in
 /// 20 digits, so key order is seq order. Values are text, as every
 /// setting a prefix read returns must be.
-const PROMOTED: &str = "percolator.promoted.";
+/// The prune keeps every entry this queue still names
+/// (`reindex_prune`, X-reindex-log-prune).
+pub(crate) const PROMOTED: &str = "percolator.promoted.";
 
 fn promoted_key(seq: i64) -> String {
     format!("{PROMOTED}{:020}", seq.max(0))

@@ -9,6 +9,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use lodestar_store::Store;
+use lodestar_store::reindex_prune::{self, ReindexReaders};
 
 use crate::index::{CatchUp, Result, SearchIndex};
 use crate::suggest::Titles;
@@ -242,6 +243,26 @@ impl LiveIndexer {
         if let Some(path) = store.connection().path().filter(|p| !p.is_empty()) {
             titles.follow(path.into());
         }
+        // X-reindex-log-prune: this index's committed `reindex_log`
+        // watermark, recorded after each commit, and the prune below every
+        // reader's, on a write connection of its own. Without one (an
+        // in-memory store, a file it can't write) nothing is recorded or
+        // pruned, and indexing carries on as before.
+        let readers = store
+            .connection()
+            .path()
+            .filter(|p| !p.is_empty())
+            .and_then(|p| match ReindexReaders::open(p) {
+                Ok(r) => Some(r),
+                Err(e) => {
+                    lodestar_log::log_event!(
+                        crate::log_events::INDEXER_RETRY,
+                        backoff_ms = 0u64,
+                        error = crate::log_events::error(&e.into())
+                    );
+                    None
+                }
+            });
         let stop = Arc::new(AtomicBool::new(false));
         let finish = Arc::new(AtomicBool::new(false));
         stats.watermark.store(watermark, Ordering::Relaxed);
@@ -278,6 +299,7 @@ impl LiveIndexer {
                             (&st, &hook, &titles),
                             &s,
                             (&mut backoff, &mut reported),
+                            readers.as_ref(),
                         )?;
                         // Dropped, the writer leaves a merge under way
                         // running, still writing in the index folder
@@ -360,9 +382,13 @@ fn follow(
     (st, hook, titles): (&IndexStats, &CommitHook, &Arc<Titles>),
     stop: &AtomicBool,
     (backoff, reported): (&mut Duration, &mut i64),
+    readers: Option<&ReindexReaders>,
 ) -> Result<()> {
     let mut since = Instant::now();
     let mut pending = Pending::default();
+    // A commit makes a prune due; it runs once caught up, a batch per
+    // idle poll, until nothing at or below the floor is left.
+    let mut prune_due = true;
     while !stop.load(Ordering::Relaxed) {
         let step = indexer.catch_up_counted(store, config.batch)?;
         titles.set_behind(backlog(&step, config.batch));
@@ -381,6 +407,8 @@ fn follow(
             || (indexer.pending() > 0 && since.elapsed() >= config.commit_every);
         if due {
             commit(indexer, &mut pending, config, st, hook)?;
+            record(readers, indexer);
+            prune_due = true;
             titles.committed();
             (*backoff, *reported) = (config.poll, indexer.last_id());
             since = Instant::now();
@@ -393,6 +421,9 @@ fn follow(
             if indexer.pending() == 0 {
                 *backoff = config.poll;
                 idle(indexer, config);
+                if prune_due {
+                    prune_due = prune(readers);
+                }
             }
             std::thread::sleep(config.poll);
         }
@@ -402,9 +433,47 @@ fn follow(
     titles.unfollow();
     if indexer.pending() > 0 {
         commit(indexer, &mut pending, config, st, hook)?;
+        record(readers, indexer);
         *reported = indexer.last_id();
     }
     Ok(())
+}
+
+/// `reindex_log` entries pruned per idle poll.
+pub(crate) const PRUNE_BATCH: usize = 10_000;
+
+/// Records the watermark just committed as the live reader's. A failure
+/// is only logged, as an indexer step that's tried again (the next commit
+/// records afresh; `backoff_ms` 0: indexing doesn't wait): the floor stays
+/// where it was, which is safe.
+fn record(readers: Option<&ReindexReaders>, indexer: &crate::Indexer) {
+    if let Some(r) = readers
+        && let Err(e) = r.set(reindex_prune::LIVE, indexer.reindex_seq())
+    {
+        lodestar_log::log_event!(
+            crate::log_events::INDEXER_RETRY,
+            backoff_ms = 0u64,
+            error = crate::log_events::error(&e.into())
+        );
+    }
+}
+
+/// One batch of the prune; whether another is due (a full batch went).
+/// A failure (the store's writer busy past the timeout, say) is logged
+/// and leaves the prune to the next commit.
+fn prune(readers: Option<&ReindexReaders>) -> bool {
+    let Some(r) = readers else { return false };
+    match r.prune(PRUNE_BATCH) {
+        Ok(n) => n == PRUNE_BATCH,
+        Err(e) => {
+            lodestar_log::log_event!(
+                crate::log_events::INDEXER_RETRY,
+                backoff_ms = 0u64,
+                error = crate::log_events::error(&e.into())
+            );
+            false
+        }
+    }
 }
 
 /// Whether a catch-up step says more is waiting (an import's drain): a

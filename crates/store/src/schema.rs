@@ -784,9 +784,11 @@ CREATE TABLE fetch_queue (
 ";
 
 /// M2: torrents changed after they were stored (a partial import upgraded
-/// by a fetched info dict), for the search indexer to re-index. The
-/// indexer follows `seq` with its own watermark; rows are few (one per
-/// upgrade), so they're kept.
+/// by a fetched info dict, a new source, enrichment), for the search
+/// indexer to re-index. The indexer follows `seq` with its own watermark.
+/// Entries at or below every reader's committed watermark are pruned
+/// (X-reindex-log-prune, `reindex_prune`); `seq` is `AUTOINCREMENT`, so it
+/// never goes back.
 const V3: &str = "
 CREATE TABLE reindex_log (
     seq        INTEGER PRIMARY KEY AUTOINCREMENT,

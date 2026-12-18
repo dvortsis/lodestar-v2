@@ -38,6 +38,7 @@ pub mod open;
 #[cfg(test)]
 mod pair_tests;
 mod pairs;
+pub mod reindex_prune;
 mod reporting;
 mod rules;
 mod saved;
@@ -1877,15 +1878,18 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The newest `reindex_log` entry, 0 when there are none. An index
-    /// built from scratch starts following the log here: everything it
-    /// indexes is read after the changes logged so far.
+    /// The newest `reindex_log` entry issued, 0 when there has been none.
+    /// An index built from scratch starts following the log here:
+    /// everything it indexes is read after the changes logged so far. It's
+    /// read from the table's `AUTOINCREMENT` counter too, so it never goes
+    /// back when old entries are pruned (X-reindex-log-prune).
     pub fn reindex_head(&self) -> Result<i64> {
-        Ok(self
-            .conn
-            .query_row("SELECT COALESCE(MAX(seq), 0) FROM reindex_log", [], |r| {
-                r.get(0)
-            })?)
+        Ok(self.conn.query_row(
+            "SELECT max(coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'reindex_log'), 0),
+                        coalesce((SELECT max(seq) FROM reindex_log), 0))",
+            [],
+            |r| r.get(0),
+        )?)
     }
 
     /// The highest torrent id and `reindex_log` seq this store has ever
