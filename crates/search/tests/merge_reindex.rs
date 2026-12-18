@@ -1,10 +1,11 @@
 //! X-import-merge-reindex: a stored torrent that gains a source, or loses
 //! `PRIVATE_SOURCE`, is logged for reindexing in the same transaction, so
-//! the index's `source:` terms and its `private_source` flag term follow the store. Before
-//! the fix an import's merge, the crawler's sighting and a fetch of a
-//! stored torrent changed the row and left the index on the old values
-//! (G-import-50M's rehearsal: `source:` missed every merged row). A change
-//! that changes nothing logs nothing.
+//! the index's `source:` terms and its `private_source` flag term follow
+//! the store. Before the fix an import's merge, the crawler's sighting, a
+//! fetch of a stored torrent and an unverified find of one changed the row
+//! and left the index on the old values (G-import-50M's rehearsal:
+//! `source:` missed every merged row). A change that changes nothing logs
+//! nothing.
 
 use std::path::Path;
 
@@ -16,6 +17,7 @@ use lodestar_store::import::{
     BatchCommitted, Completeness, Decision, ImportBatch, ImportRecord, ImportTorrent, NewImportJob,
     Phase, Privacy, RecordOutcome, Verification,
 };
+use lodestar_store::unverified::{Network, NewUnverified};
 use lodestar_store::{Prepared, PreparedTorrent, Store, StoreConfig, Touch, WriteBatch, flags};
 use tantivy::Term;
 use tantivy::collector::Count;
@@ -287,4 +289,38 @@ fn a_public_sighting_clears_private_source_in_the_index() {
         0,
         "gone after the drain"
     );
+}
+
+#[test]
+fn an_unverified_find_of_a_stored_torrent_reaches_the_index() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut store, index) = open(tmp.path());
+    let p = prepared(&store, "found-again");
+    fetch(&mut store, &p, "dht", 0);
+    catch_up(&index, &mut store);
+    let feed = store.register_source("feed", "1", T).unwrap();
+    let put = |store: &mut Store| {
+        store
+            .put_unverified(&[NewUnverified {
+                network: Network::Bt,
+                key: &p.info_hash.0,
+                source: feed,
+                private_source: false,
+                claims: None,
+                at: T + 40,
+            }])
+            .unwrap();
+    };
+    let before = logged(&store);
+    put(&mut store);
+    assert_eq!(
+        logged(&store),
+        before + 1,
+        "the stored row gains the feed's bit"
+    );
+    put(&mut store);
+    assert_eq!(logged(&store), before + 1, "a repeat find logs nothing");
+    catch_up(&index, &mut store);
+    assert_eq!(count(&index, "source:feed"), 1);
+    assert_eq!(index.num_docs(), 1);
 }
