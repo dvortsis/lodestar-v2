@@ -61,7 +61,21 @@ Part B of X-rebuild-scale (runner brief `briefs/X-rebuild-scale.md`): a rebuild 
   - **No change is needed.**
 
 ## File-backed growth while idle (goal 4)
-<!-- filled from the idle run -->
+**What reads the index after the swap is the new live writer's first purge pass: expected, and reclaimable page cache. Nothing changes.**
+- **The search crate alone** (`mem-rebuild` with `IDLE_S=600`, 1M with file lists): file-backed memory stays at 16 MB, none of it dirty, for the 600 s after the swap.
+- **The server** (`serve` on the same fixture; the child's smaps by mapped path, every 30 s after the swap):
+
+| Seconds after the swap | Index files | Store | Hot columns | Other files | Dirty (all files) |
+|---|---|---|---|---|---|
+| 0–270 | 1–2 MB | 1–2 MB | 0 | 36 MB | 1 MB |
+| 300 | 25 MB | 1 MB | 0 | 36 MB | 1 MB |
+| 330–600 | 372 MB | 1 MB | 0 | 36 MB | 1 MB |
+
+- **What reads it:** the step at 300 s is the live writer's first purge pass (`FIRST_PURGE_AFTER`, 300 s after the writer opens, which for the new live writer is the swap).
+  - **Why it reads the whole index:** a writer doesn't know across an open which segments hold removed torrents, so it queues every segment with deleted documents (`Side::new`). Its rewrites read them through the mmap, then the segment files are read again as the readers reload.
+  - **Why the pages are reclaimable:** they are clean, so the kernel takes them back under memory pressure without writing anything.
+- **For r4,** the same pass at 10M is the likely cause of file-backed memory growing from 1.90 GB at 60 s to 3.03 GB at 600 s (inferred from this 1M run, not measured there). That sits beside the anon line (243 MB), as the G-rebuild-10M results already read it (anon plus shmem against the 1 GB line).
+- **What could change it:** recording which segments hold removed torrents across a writer's open would make the first pass smaller. That is an on-disk change outside this slice; I'm noting it, not proposing it.
 
 ## Calls for the runner (§2.19 flag)
 - **One merge thread per build writer.** It bounds the build's merging at about 0.72 GB, as well as freeing CPU.
