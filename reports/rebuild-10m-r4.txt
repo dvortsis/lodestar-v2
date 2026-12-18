@@ -1,0 +1,101 @@
+# G-rebuild-10M RUN=r4: testerbox's report
+
+Relayed by the runner, 2026-12-18Z. Numbers only, as testerbox sent them, except `disk.free_at_start` and `disk.min_free`, shown in GiB (the repository's records carry no 12-digit numbers).
+
+testerbox → runner: G-rebuild-10M RUN=r4. The run COMPLETED: exit 0, withheld 0, no stop. Numbers only. Please reply with the next step.
+
+```text
+G-rebuild-10M report, testerbox
+Started / paused / resumed (UTC):     2026-12-17T18:39Z / 18:40:23Z / 21:45:56Z
+Run (UTC):                            18:57:49Z to 21:34:53Z (run_s 9,423.8)
+Sheet commit / old commit:            be13fe8fe07011b83aac3f8214bd95c331de2861 / 12cd25ca (v0.5.1 tag)
+Binaries sha256 (old / new):          6cfeb0992caae03f9c4106b4ddbdd4de1c5597a8a6000a058ec8725bb9613740 / 36f71b3d9400b4041962ce71749bcc3ec70a3ee819f83435986bc9a2e3b162c7 (recorded per run, not compared)
+--version (old / new):                lodestar 0.5.1 / lodestar 0.5.0
+Index and store (old / new):          v5-t1, store 12 / v8-t2, store 21
+Build time (both, uncached):          1,018 s (18:40:38Z to 18:57:36Z); "swap fix: in"
+Machine:                              4 cores, Intel i5-7400 @ 3.00GHz, 15.0 GiB; SATA SSD (436 MB/s write, 540 MB/s read); Ubuntu 26.04, Docker CE
+Checker before / after:               pass / pass; torrents 12,403,806 / 12,403,806; torrent_files 28,617,823 / 28,617,823; samples same
+Driver tests (rebuild / 10M / 1M):    78 OK / 68 OK / 31 OK
+Run:                                  exit 0; withheld 0; stopped: none; run.err empty (0 B)
+  reader password rotated / restored: yes / yes
+  old import read / new / write:      10,000,000 / 9,997,333 (skipped 2,667) / 589.183 s
+  old drain to v5 / rate after start / end to end: 1,793.601 s / 5,588.5/s / 4,196.8/s
+  old drain progress, last sample:    1,793.8 s: stored 9,997,333, searchable 9,994,453, lag 0
+  old unindexed / reconciled:          2,880 (deleted since start 2,880; quarantine +2,880, tombstones +0) / yes
+  new unindexed / reconciled:          1,273 (deleted since start 1,273; quarantine +1,273, tombstones +0) / yes
+  migrate (launch → /healthz):        27.938 s
+  rebuild wall / stopped / active:    4,458.379 s / 42.585 s / 4,387.856 s; 2,277.8 docs/s active
+  serving p95 1 / 4 clients, keyword: 21.4 ms / 181.6 ms (< 30 ms)
+  serving p95 1 / 4 clients, field:   10.9 ms / 35.3 ms (< 50 ms)
+  serving p95 1 / 4 clients, file:    356.1 ms / 566.8 ms (< 150 ms)
+  serving errors / failed polls:      0 / 0
+  unavailable during the rebuild:     file.category, file.pieces_root, file.size_bucket, file_bucket, file_ext_bucket, group_key, group_minhash, name_trigram, network, payload_sig, source, title_identity, verified
+  SIGINT: done before / at restart / time lost: 3,499,000 / 3,501,460 / 0.0 s
+  SIGKILL: done before / at restart / time lost: 6,996,460 / 6,958,825 / 8.5 s
+  rule: replayed rule → SIGINT / at swap since last start / reverted: 14,341 / 10,023,764 / yes
+  rule check, flagged swapped / fresh: 117,715 / 117,715; with the word 117,715 / 117,715
+  reader after step 6, standing / other refused: 1 / 1
+  swap: swapping → gone / probe longest gap / failures: 50.241 s / 0.339 s / 0
+  catch-up: new / write / searchable after swap / found: 100,000 / 20.984 s / 3.893 s / 50 of 50
+  disk: growth high-water / copy's high-water / logged: 13,351,628,800 / 20,653,590,581 / 13,271,389,932
+  old index after the swap:           kept (3,984,561,344)
+  RSS peak during the rebuild (total, anon, file): 7,762 MB, 2,938 MB, 5,613 MB
+  RSS idle 10 min after swap (child, anon, file): 3,270 MB, 243 MB, 3,027 MB (line 1 GB)
+  fresh index: reindex to searchable / same totals: 1,820.29 s / 242 of 300
+Stops or findings:                    see below
+```
+
+Main's server peak memory, from /proc (VmRSS and VmSwap every 5 s; 3,616 samples, 18:57:54Z to 21:34:48Z; MiB):
+- Build phase (19:39:14Z to 20:52:40Z): RSS peak 7,248 at 20:39:40Z; swap peak 748 at 20:47:07Z.
+- Swap phase (20:52:41Z to 20:53:36Z, 11 samples): RSS peak 5,544 at 20:53:30Z; swap peak 152 at 20:52:45Z.
+- After the swap, to the server's stop at 21:03:34Z: RSS peak 5,152 at 21:00:27Z; swap 150.
+- Old side and the fresh index: RSS peaks 1,755 and 1,689; swap 12 and 0.
+- The driver's own figures agree: child_hwm 7,757,246,464 B, the same as rss_idle's child_hwm.
+- Total machine RAM is 15,383 MiB. Run 3 was killed at 14,412 MiB RSS with 3,800 MiB swap.
+
+Swap phase duration:
+- finishing ran from 4,408.138 s to 4,457.876 s; swapping was seen at 4,458.128 s; the status was gone by 4,458.379 s (rebuild wall_s).
+- That's 50.2 s in all, matching swapping_to_gone_s 50.241. On the wall clock: about 20:52:41Z to 20:53:31Z. The server logged search.swapped at 20:53:31.139Z, with disk_high_water_bytes 13,271,389,932.
+- The rebuild's t=0 is session 01's start, 19:39:14Z.
+
+Findings against the sheet's Expected:
+1. compare.same_total is 242, not 300. The other 58 are approx_either (exact_both 242, same_total_exact_both 242, stopped_either 0). Every query whose totals were exact on both indexes matched. same_first_page is 141 and same_first_page_set 201; both are reported, not checked.
+2. Serving p95 during the rebuild is over its lines for keyword at 4 clients (181.6 vs 30) and file at 1 and 4 clients (356.1 and 566.8 vs 150). Field is within its line at both.
+   It's CPU-bound, not disk-bound, so not "fail on SATA". The 45 one-client windows average machine_busy_share 0.929, iowait 0.007, server_cores 3.63. The 44 four-client windows average 0.984, 0.001 and 3.84. The rebuild was building alongside throughout.
+3. RSS 10 min after the swap is a 3,270 MB child: 243 MB anon and 3,027 MB file-backed, against a 1 GB line. Anon is well under it; the total is over it, almost all file pages.
+4. The old index v5-t1 was kept after the swap, 3,984,561,344 B in index_after_swap.
+5. Everything else on the Expected list holds:
+   - reader is rotated and restored;
+   - old_import.read is 10,000,000;
+   - drain progress has 7, 8 and 2 samples, with 0 failed;
+   - old_parts.index is v5-t1 only; rebuild_start.index is v5-t1 plus v8-t2.building; index_after_swap is v8-t2 (plus the kept v5-t1);
+   - legs: 2, none missed; SIGINT is at 100.07 % and SIGKILL above 0;
+   - rule.check is equal and above 0, with reverted true;
+   - catchup is 100,000 new and 50 of 50, with new_unindexed reconciled;
+   - failed_polls 0; index_other 0 in every parts; rss_idle.at_s 600.
+
+Step times (UTC):
+- router check about 18:39Z; step 0 at 18:39Z;
+- step 1: clock 18:40:23Z, until 03:10:23Z, backstop 03:40:23Z;
+- step 2: checker exit 0;
+- step 3: 18:40:38Z to about 18:58Z, with builds to 18:57:36Z;
+- step 4: 18:57:49Z to 21:34:53Z;
+- step 5: 21:45:21Z to 21:45:36Z;
+- step 6: 21:45:40Z to 21:50Z.
+systemd-oomd was inactive, with ManagedOOMSwap and ManagedOOMMemoryPressure "auto" on both slices. The unit was rb10m-driver with OOMPolicy=continue and TimeoutStopUSec=10min. Both docker rm lines ran with no refusal.
+
+Clean-up check:
+- driver none; pilot user none;
+- temp files deleted; work removed (with its logs); the driver folder and run.err removed; both worktrees removed;
+- bitmagnet-restore is Up; reader-role.sql "ready"; standing 1, other refused 1;
+- backstop timer stopped (0 left); paused flag removed; loop: 1 runner and 1 "starting a runner";
+- kept fingerprints unchanged for all 9 earlier binaries and 7 earlier reports;
+- kept now: report-rb10m-r4 and both -r4 binaries; 731 GiB free.
+
+run.json is attached below, compact and checked: withheld 0; 0 40-hex strings, 0 addresses, 0 paths. serving.cpu (32,746 B of per-window detail) is left out here and summarised in finding 2; I can send it on request.
+
+Drain series and unindexed blocks:
+{"old_drain_progress":[{"lag_s":0,"searchable":85000,"stored":9997333,"t_s":5.2},{"lag_s":0,"per_s":5604.6,"searchable":1766953,"stored":9997333,"t_s":305.3},{"lag_s":1,"per_s":5540.0,"searchable":3428953,"stored":9997333,"t_s":605.3},{"lag_s":0,"per_s":5730.0,"searchable":5147953,"stored":9997333,"t_s":905.3},{"lag_s":0,"per_s":5660.0,"searchable":6845953,"stored":9997333,"t_s":1205.3},{"lag_s":0,"per_s":5470.0,"searchable":8486953,"stored":9997333,"t_s":1505.3},{"lag_s":0,"per_s":5225.3,"searchable":9994453,"stored":9997333,"t_s":1793.8}],"fresh_drain_progress":[{"lag_s":1,"searchable":10000,"stored":null,"t_s":3.4},{"lag_s":1,"per_s":5600.0,"searchable":1690000,"stored":10089769,"t_s":303.4},{"lag_s":1,"per_s":5666.7,"searchable":3390000,"stored":10089769,"t_s":603.4},{"lag_s":1,"per_s":5700.0,"searchable":5100000,"stored":10089769,"t_s":903.4},{"lag_s":1,"per_s":5533.3,"searchable":6760000,"stored":10089769,"t_s":1203.4},{"lag_s":0,"per_s":5483.3,"searchable":8405000,"stored":10089769,"t_s":1503.4},{"lag_s":0,"per_s":5450.0,"searchable":10040000,"stored":10089769,"t_s":1803.4},{"lag_s":0,"per_s":3274.3,"searchable":10089769,"stored":10089769,"t_s":1818.6}],"after_swap_drain_progress":[{"lag_s":0,"searchable":10089769,"stored":10091042,"t_s":2894.7},{"lag_s":0,"per_s":0.0,"searchable":10089769,"stored":10091042,"t_s":2898.6}],"old_unindexed":{"deleted_since_start":2880,"live_end":9994453,"live_start":9997333,"quarantine_added":2880,"quarantine_end":2880,"reconciled":true,"searchable":9994453,"stats_stored":9997333,"tombstones_added":0,"tombstones_end":0,"unindexed":2880},"new_unindexed":{"deleted_since_start":1273,"live_end":10089769,"live_start":10091042,"old_live_end":9994453,"quarantine_added":1273,"quarantine_end":7564,"reconciled":true,"searchable":10089769,"stats_stored":10091042,"tombstones_added":0,"tombstones_end":0,"unindexed":1273},"fresh_unindexed":{"live_end":10089769,"quarantine_end":7564,"searchable":10089769,"stats_stored":10089769,"tombstones_end":0,"unindexed":0}}
+
+The rest of run.json (rss_rebuild.sessions also omitted; its three peaks are in legs[0], legs[1] and rss_rebuild.peak):
+{"after_swap":{"lag_s":0,"searchable":10089769,"stored":10091042},"after_swap_drain_progress_errors":{"samples_failed":0},"catchup":{"counters":{"candidates":0,"files_dropped":0,"filtered":0,"invalid":0,"merged":0,"new":100000,"partial":0,"quarantined":0,"read":100000,"source_bytes":46915025},"ended":"done","job":1,"sample":50,"sample_found_by_search":50,"searchable":10089769,"searchable_after_swap_s":3.893,"stored":10091042,"write_s":20.984},"checkpoint":{"bytes":7617554489,"s":25.651},"compare":{"approx_either":58,"exact_both":242,"queries":300,"same_first_page":141,"same_first_page_set":201,"same_total":242,"same_total_exact_both":242,"stopped_either":0,"with_hits":289},"copy":{"bytes":7617554489,"s":28.131},"disk":{"free_at_start_gib":705.37,"growth_high_water":13351628800,"index_high_water":{"v5-t1":3984561344,"v8-t2":5288498651,"v8-t2.building":9339090257},"min_free_gib":692.94,"parts_high_water":{"db":3839901696,"index_total":13329242699,"snapshots":3475423232,"total":20653590581,"wal":273898776},"sample_errors":0},"disk_logged_high_water":13271389932,"floors_gib":{"preflight":200,"stop":100},"free_gib_at_end":689,"free_gib_at_start":730,"fresh":{"live":10089769,"parts":{"db":3840081920,"index":{"v8-t2":5473588737},"index_other":0,"index_total":5473588737,"snapshot_files":1,"snapshots":3475456000,"total":13031564787,"wal":49256},"reindex_cli_s":1.163,"rss":{"at_total_peak":{"child":1739382784,"child_anon":502820864,"child_file":1236561920,"child_hwm":1739382784,"child_shmem":0,"total":1750323200,"total_anon":507252736,"total_file":1243070464},"peak":{"child":1739382784,"child_anon":607981568,"child_file":1236561920,"child_hwm":1739776000,"child_shmem":0,"total":1750323200,"total_anon":612413440,"total_file":1243070464}},"searchable":10089769,"stored":10089769,"to_searchable_s":1820.29},"fresh_copy":{"bytes":12278037129,"s":43.352},"fresh_drain_progress_errors":{"samples_failed":0},"index_after_swap":{"db":3839901696,"index":{"v5-t1":3984561344,"v8-t2":5288498651},"index_other":0,"index_total":9273059995,"snapshot_files":1,"snapshots":3475423232,"total":16605481737,"wal":17047944},"kind":"rebuild","legs":[{"done_at_restart":3501460,"done_before":3499000,"exit_s":0.773,"healthz_after_s":2.041,"leg":"sigint","phase_at_restart":"building","rate_before_per_s":4920.7,"replayed_before":14365,"rss":{"at_total_peak":{"child":3194740736,"child_anon":534462464,"child_file":2660278272,"child_hwm":3196932096,"child_shmem":0,"total":3204677632,"total_anon":538890240,"total_file":2665787392},"peak":{"child":3194740736,"child_anon":572239872,"child_file":2698698752,"child_hwm":3202617344,"child_shmem":0,"total":3204677632,"total_anon":576667648,"total_file":2704207872}},"stopped_s":34.158,"time_lost_s":0.0,"work_kept":3501460,"work_lost":0},{"done_at_restart":6958825,"done_before":6996460,"exit_s":0.159,"healthz_after_s":6.055,"leg":"sigkill","phase_at_restart":"building","rate_before_per_s":4402.0,"replayed_before":71235,"rss":{"at_total_peak":{"child":4243353600,"child_anon":717131776,"child_file":3526221824,"child_hwm":4243353600,"child_shmem":0,"total":4254773248,"total_anon":721559552,"total_file":3533213696},"peak":{"child":4243353600,"child_anon":843157504,"child_file":3528323072,"child_hwm":4243353600,"child_shmem":0,"total":4254773248,"total_anon":847585280,"total_file":3535314944}},"stopped_s":0.332,"time_lost_s":8.5,"work_kept":6958825,"work_lost":37635}],"limits_s":{"backup":1800,"catchup":1800,"cli":2700,"compare":1800,"copy":1800,"drain":3600,"drain_old":7200,"healthz":600,"migrate":3600,"pg":120,"rebuild":14400,"reindex":10800,"run":30600,"stop":600,"write_old":14400},"machine":{"cpu":"Intel(R) Core(TM) i5-7400 CPU @ 3.00GHz","kernel":"7.0.0-48-generic","mem_bytes":16131194880,"nproc":4,"python":"3.14.4","sqlite":"3.46.1"},"migrate":{"launch_to_healthz_s":27.938},"old_backup":{"bytes":3475309701,"s":21.291},"old_drain":{"end_to_end_per_s":4196.8,"per_s":5588.5,"rss":{"at_total_peak":{"child":2104987648,"child_anon":2053218304,"child_file":51769344,"child_hwm":2185351168,"child_shmem":0,"total":2111016960,"total_anon":2053746688,"total_file":57270272},"peak":{"child":2104987648,"child_anon":2053218304,"child_file":791212032,"child_hwm":2185351168,"child_shmem":0,"total":2111016960,"total_anon":2053746688,"total_file":796712960}},"searchable":9994453,"searchable_s":1793.601,"server_start_s":5.193,"stored":9997333},"old_drain_progress_errors":{"samples_failed":0},"old_import":{"already_stored":0,"new":9997333,"per_s":16972.6,"read":10000000,"skipped":2667,"write_s":589.183},"old_init":{"rss":{"child":57831424,"child_anon":36814848,"child_file":21016576,"child_hwm":57831424,"child_shmem":0,"total":63885312,"total_anon":37347328,"total_file":26537984},"start_s":0.071},"old_parts":{"db":3632939008,"index":{"v5-t1":3984561344},"index_other":0,"index_total":3984561344,"snapshot_files":0,"snapshots":0,"total":7617554489,"wal":16440},"reader":{"restored":true,"rotated":true},"rebuild":{"active_s":4387.856,"banner_polls":17268,"failed_polls":0,"migrate_s":27.938,"per_s_active":2277.8,"poll_errors":0,"polls":17291,"stopped_s":42.585,"to_finishing_s":4408.138,"total":9994453,"unavailable":["file.category","file.pieces_root","file.size_bucket","file_bucket","file_ext_bucket","group_key","group_minhash","name_trigram","network","payload_sig","source","title_identity","verified"],"wall_s":4458.379},"rebuild_start":{"done":2000,"index":{"v5-t1":3984561344,"v8-t2.building":224622},"phase":"building","total":9994453,"unavailable":["file.category","file.pieces_root","file.size_bucket","file_bucket","file_ext_bucket","group_key","group_minhash","name_trigram","network","payload_sig","source","title_identity","verified"]},"rss_idle":{"at_s":600.0,"child":3270221824,"child_anon":242749440,"child_file":3027472384,"child_hwm":7756898304,"child_shmem":0,"total":3274530816,"total_anon":244895744,"total_file":3029635072},"rss_idle_points":{"180s":{"at_s":180.0,"child":2391846912,"child_anon":487477248,"child_file":1904369664,"child_hwm":7756898304,"child_shmem":0,"total":2396155904,"total_anon":489623552,"total_file":1906532352},"600s":{"at_s":600.0,"child":3270221824,"child_anon":242749440,"child_file":3027472384,"child_hwm":7756898304,"child_shmem":0,"total":3274530816,"total_anon":244895744,"total_file":3029635072},"60s":{"at_s":60.0,"child":2404679680,"child_anon":500436992,"child_file":1904242688,"child_hwm":7756898304,"child_shmem":0,"total":2408988672,"total_anon":502583296,"total_file":1906405376}},"rss_rebuild":{"at_total_peak":{"child":7757246464,"child_anon":2146877440,"child_file":5610369024,"child_hwm":7757246464,"child_shmem":0,"total":7761616896,"total_anon":2149085184,"total_file":5612531712},"peak":{"child":7757246464,"child_anon":2934018048,"child_file":5610418176,"child_hwm":7757246464,"child_shmem":0,"total":7761616896,"total_anon":2938441728,"total_file":5612580864}},"rule":{"action":"flag","added_at_done":1001000,"check":{"approx_any":false,"flagged_fresh":117715,"flagged_swapped":117715,"flagged_with_word_fresh":117715,"flagged_with_word_swapped":117715},"names_with_token":10022,"replayed_at_swap_since_last_start":10023764,"replayed_before":24,"replayed_rule_to_sigint":14341,"reverted":true},"run_s":9423.8,"seeds":{"compare":20261218,"names":20261217,"names_read":999717,"names_sample":1000000,"queries":20261216},"serving":{"clients_1":{"all":{"n":26332,"p50_ms":10.2,"p95_ms":173.5},"common":{"n":3755,"p50_ms":7.2,"p95_ms":21.0},"errors":{},"field":{"n":3767,"p50_ms":5.7,"p95_ms":10.9},"file":{"n":7485,"p50_ms":32.3,"p95_ms":356.1},"keyword":{"n":7565,"p50_ms":10.1,"p95_ms":21.4},"rare":{"n":3760,"p50_ms":8.0,"p95_ms":18.1}},"clients_4":{"all":{"n":41320,"p50_ms":34.3,"p95_ms":357.2},"common":{"n":5902,"p50_ms":18.7,"p95_ms":45.7},"errors":{},"field":{"n":5898,"p50_ms":15.6,"p95_ms":35.3},"file":{"n":11862,"p50_ms":129.6,"p95_ms":566.8},"keyword":{"n":11761,"p50_ms":37.6,"p95_ms":181.6},"rare":{"n":5897,"p50_ms":30.2,"p95_ms":173.3}},"cpu":"<omitted here: 32,746 bytes, kept on testerbox>","cycles":44},"swap":{"last_progress":{"done":10089769,"errors":0,"phase":"swapping","replayed":10023764,"total":10091042},"phases_seen_s":{"building":[28.042,4407.88],"finishing":[4408.138,4457.876],"swapping":[4458.128,4458.128]},"probe":{"answers":238,"failures":0,"gaps_over_1s":[],"longest_gap_s":0.339},"swapping_to_gone_s":50.241},"triggers":{"duty_s":[20,20,60],"rule_at":0.1,"sigint_at":0.35,"sigkill_at":0.7},"withheld":0}
