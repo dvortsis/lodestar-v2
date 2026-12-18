@@ -268,6 +268,28 @@ fn pack_switch(conn: &rusqlite::Connection, id: &str) -> Result<Option<bool>> {
         .optional()?)
 }
 
+/// The override list entries, in id order.
+fn overrides_of(c: &rusqlite::Connection) -> Result<Vec<OverrideRow>> {
+    let mut stmt = c.prepare(
+        "SELECT id, kind, value, strength, scope, created_at, expires_at, shadow_until, hits
+         FROM override_list ORDER BY id",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(OverrideRow {
+            id: r.get(0)?,
+            kind: r.get(1)?,
+            value: r.get(2)?,
+            strength: r.get(3)?,
+            scope: r.get(4)?,
+            created_at: r.get(5)?,
+            expires_at: r.get(6)?,
+            shadow_until: r.get(7)?,
+            hits: r.get(8)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 fn upsert_setting(conn: &rusqlite::Connection, key: &str, value: &str) -> Result<()> {
     conn.execute(
         "INSERT INTO settings (key, value) VALUES (?1, ?2)
@@ -301,25 +323,7 @@ impl Store {
         for r in stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
             set.pack_switches.push(r?);
         }
-        let mut stmt = c.prepare(
-            "SELECT id, kind, value, strength, scope, created_at, expires_at, shadow_until, hits
-             FROM override_list ORDER BY id",
-        )?;
-        for r in stmt.query_map([], |r| {
-            Ok(OverrideRow {
-                id: r.get(0)?,
-                kind: r.get(1)?,
-                value: r.get(2)?,
-                strength: r.get(3)?,
-                scope: r.get(4)?,
-                created_at: r.get(5)?,
-                expires_at: r.get(6)?,
-                shadow_until: r.get(7)?,
-                hits: r.get(8)?,
-            })
-        })? {
-            set.overrides.push(r?);
-        }
+        set.overrides = overrides_of(c)?;
         let mut stmt =
             c.prepare("SELECT id, rule, kind, value FROM filter_exceptions ORDER BY id")?;
         for r in stmt.query_map([], |r| {
@@ -686,7 +690,7 @@ impl Store {
         let tx = crate::begin_write(&mut self.conn)?;
         let n = tx.execute("DELETE FROM override_list WHERE id = ?1", [id])?;
         if n > 0 {
-            crate::filter::core_due_from_start(&tx)?;
+            crate::filter::gate_core(&tx)?;
         }
         tx.commit()?;
         Ok(n > 0)
@@ -800,6 +804,18 @@ impl Store {
     ) -> Result<()> {
         let tx = crate::begin_write(&mut self.conn)?;
         crate::filter::core_due_from_start(&tx)?;
+        // An override list entry it doesn't keep as it is makes the core
+        // hold more: the store serves only what the re-judge has judged.
+        let kept = |o: &OverrideRow| {
+            set.overrides.iter().any(|k| {
+                (k.id, k.kind, &k.value, k.strength, &k.scope)
+                    == (o.id, o.kind, &o.value, o.strength, &o.scope)
+                    && (k.expires_at, k.shadow_until) == (o.expires_at, o.shadow_until)
+            })
+        };
+        if !overrides_of(&tx)?.iter().all(kept) {
+            crate::filter::gate_core(&tx)?;
+        }
         for table in [
             "filter_rules",
             "pack_switches",
@@ -1377,6 +1393,114 @@ mod tests {
         assert!(waits(&s, 1));
         assert!(!waits(&s, 2));
         assert!(waits(&s, 3));
+    }
+
+    /// A change that makes the core hold more sets the core gate: a
+    /// core rule switched on, an override list entry taken out, and a
+    /// rule set that doesn't keep an entry as it is. Switching a rule off,
+    /// adding an entry and a set that keeps every one leave it unset, and
+    /// the re-judge finishing clears it.
+    #[test]
+    fn changes_that_make_the_core_hold_more_set_the_core_gate() {
+        // The core version the re-judge finishes at.
+        let version = 1;
+        let gated = |s: &Store| s.core_gate_progress().unwrap().is_some();
+        let mut s = store();
+        s.set_core_switch("CS-3a", false).unwrap();
+        s.add_override(1, b"held", 0, None, 1, None, None).unwrap();
+        assert!(!gated(&s));
+        let kept = s.rule_set().unwrap();
+        s.replace_rule_set(&kept).unwrap();
+        assert!(!gated(&s), "a set that keeps every entry");
+        s.set_core_switch("CS-3a", true).unwrap();
+        assert!(gated(&s), "a core rule switched on");
+        s.finish_core_rejudge(version).unwrap();
+        assert!(!gated(&s));
+        let mut dropped = kept.clone();
+        dropped.overrides.clear();
+        s.replace_rule_set(&dropped).unwrap();
+        assert!(gated(&s), "a set without an entry");
+        s.finish_core_rejudge(version).unwrap();
+        s.replace_rule_set(&kept).unwrap();
+        let mut shortened = s.rule_set().unwrap();
+        shortened.overrides[0].expires_at = Some(5);
+        s.replace_rule_set(&shortened).unwrap();
+        assert!(gated(&s), "an entry that expires sooner");
+        s.finish_core_rejudge(version).unwrap();
+        let id = s.rule_set().unwrap().overrides[0].id;
+        assert!(s.remove_override(id).unwrap());
+        assert!(gated(&s), "an entry taken out");
+    }
+
+    /// Under the core gate, the store serves what a second phase from the
+    /// first stored torrent has judged: another filter change that starts
+    /// the re-judge again keeps that, the phase that judges again only the
+    /// ranges the breaker stopped lifts the gate, and a gate with no pass
+    /// under way for this core starts one from the first stored torrent.
+    #[test]
+    fn the_core_gate_follows_the_second_phase() {
+        let version = 1;
+        let mut s = store();
+        let ids: Vec<i64> = (1..=3).map(|n| stored(&s, n)).collect();
+        let served = |s: &Store| {
+            ids.iter()
+                .filter(|id| {
+                    let row = s.torrent_any(**id).unwrap().unwrap();
+                    s.serves(&row).unwrap()
+                })
+                .count()
+        };
+        s.set_core_switch("CS-3a", false).unwrap();
+        s.set_core_switch("CS-3a", true).unwrap();
+        assert_eq!(served(&s), 0);
+        let reach = |s: &mut Store, phase: i64, after: i64| {
+            let pass = s.core_rejudge_due(version).unwrap().unwrap();
+            let next = crate::CorePass {
+                phase,
+                after,
+                ..pass
+            };
+            s.set_core_rejudge(version, &next).unwrap();
+        };
+        reach(&mut s, 1, ids[2]);
+        assert_eq!(served(&s), 0, "the first phase");
+        reach(&mut s, 2, ids[1]);
+        assert_eq!(served(&s), 2);
+        // An exception added starts the re-judge again; what's served stays.
+        s.add_exception("U-1", 0, &[9; 20]).unwrap();
+        assert_eq!(served(&s), 2);
+        reach(&mut s, 2, ids[0]);
+        assert_eq!(served(&s), 2, "never fewer");
+        reach(&mut s, 3, ids[2]);
+        assert_eq!(served(&s), 3, "the breaker's ranges alone left");
+        assert!(s.core_gate_progress().unwrap().is_none());
+        // A gate with no pass under way for this core: from the start.
+        s.set_core_switch("CS-3a", false).unwrap();
+        s.set_core_switch("CS-3a", true).unwrap();
+        s.conn
+            .execute(
+                "DELETE FROM settings WHERE key = ?1",
+                [crate::CORE_PASS_KEY],
+            )
+            .unwrap();
+        // As though every torrent stored were judged by this core.
+        s.conn
+            .execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                rusqlite::params![crate::CORE_SEEN_KEY, ids[2]],
+            )
+            .unwrap();
+        let pass = s.core_rejudge_due(version).unwrap().unwrap();
+        assert_eq!((pass.phase, pass.start, pass.after), (1, 0, 0));
+    }
+
+    /// The SQL the store serves with reads the gate's own keys.
+    #[test]
+    fn the_core_gate_sql_reads_the_gate_keys() {
+        for key in [crate::CORE_GATE_KEY, crate::CORE_GATE_AFTER_KEY] {
+            assert!(crate::CORE_GATE_SQL.contains(&format!("'{key}'")), "{key}");
+        }
     }
 
     /// Removing an exception or an allow entry, and replacing the rule

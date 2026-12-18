@@ -2396,7 +2396,10 @@ fn load(store: &mut Store, id: i64) -> Result<Option<Loaded>> {
     // A row this build can't read is passed by, never retried: the same
     // read fails the same way every time, and retrying it would stall
     // every torrent after it (SEARCH-03).
-    let row = match store.torrent(id) {
+    // Indexed whatever the core gate says: search serves each hit through
+    // `Store::serves`, so one the gate holds back is found once the core
+    // re-judge has judged it, with no re-index.
+    let row = match store.torrent_indexable(id) {
         Err(e) if e.is_row_fault() => {
             unreadable(id, "row");
             return Ok(None);

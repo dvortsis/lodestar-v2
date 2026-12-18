@@ -231,6 +231,7 @@ async fn run_facets(
     let limits = limits(&p.limits)?;
     let tz = tz_param(p.tz)?;
     let visibility = Visibility::of(viewer, p.hidden.unwrap_or(false), s.adult.shown());
+    let visibility = crate::search::core_gate(&s, visibility).await?;
     let names = plugin_names(&s).await;
     crate::search::key_query(&ast, visibility, &names)?;
     let base = base_query(&ast, visibility);

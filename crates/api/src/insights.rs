@@ -300,6 +300,7 @@ pub fn data_filesystem(fs: DataFilesystem, since: i64) -> InsightsException {
         },
         filesystem: Some(fs),
         ports: None,
+        core_gate: None,
         since,
         unit: None,
         value: None,
@@ -325,6 +326,7 @@ pub fn ephemeral_ports(p: PortPressure, since: i64) -> InsightsException {
         unit: Some("ports".into()),
         value: Some(f64::from(p.available)),
         ports: Some(p),
+        core_gate: None,
     }
 }
 
@@ -1492,6 +1494,7 @@ fn stalled(rows: &NowRows, now_h: i64) -> Option<InsightsException> {
         counts: None,
         filesystem: None,
         ports: None,
+        core_gate: None,
         severity: Severity::Warning,
         since: from * 3600,
         unit: Some("torrents".into()),
@@ -1544,6 +1547,7 @@ fn yield_below_baseline(rows: &[CohortCount], now_h: i64) -> Option<InsightsExce
         counts: None,
         filesystem: None,
         ports: None,
+        core_gate: None,
         severity: if recent_yield < base_yield * BASELINE_ERROR {
             Severity::Error
         } else {
@@ -1837,6 +1841,7 @@ fn apply_snapshot(r: &mut OverviewResponse, s: Snapshot) {
                 counts: None,
                 filesystem: None,
                 ports: None,
+                core_gate: None,
                 severity: if lag > INDEX_LAG_ERROR_S {
                     Severity::Error
                 } else {
@@ -1933,31 +1938,34 @@ pub(crate) async fn overview_response(
     type Read = (
         OverviewResponse,
         Option<crate::filters::Rejudged>,
+        Option<lodestar_store::CoreGate>,
         Vec<InsightsException>,
     );
-    let (mut response, rejudged, host) = tokio::task::spawn_blocking(move || -> ApiResult<Read> {
-        // Before the store's lock: a due re-check reads the mount table or
-        // runs `netsh`.
-        let host = source.host_exceptions(now);
-        let store = reader.lock().unwrap_or_else(PoisonError::into_inner);
-        let rejudged = crate::filters::stand_in_notice(&store, now);
-        // Before the snapshot begins, so sums read from it are never kept
-        // past a forget made meanwhile.
-        let generation = source.cache().generation();
-        // The grain is decided by `compacted_before_day` read in the same
-        // snapshot as the rows, so a compaction beside it can't make a
-        // day count twice or not at all.
-        let response = store
-            .read_snapshot(|store| {
-                Ok(overview_in_snapshot(
-                    store, &q, compare, now, adult, &*source, generation,
-                ))
-            })
-            .map_err(internal)??;
-        Ok((response, rejudged, host))
-    })
-    .await
-    .map_err(internal)??;
+    let (mut response, rejudged, gate, host) =
+        tokio::task::spawn_blocking(move || -> ApiResult<Read> {
+            // Before the store's lock: a due re-check reads the mount table or
+            // runs `netsh`.
+            let host = source.host_exceptions(now);
+            let store = reader.lock().unwrap_or_else(PoisonError::into_inner);
+            let rejudged = crate::filters::stand_in_notice(&store, now);
+            let gate = store.core_gate_progress().map_err(internal)?;
+            // Before the snapshot begins, so sums read from it are never kept
+            // past a forget made meanwhile.
+            let generation = source.cache().generation();
+            // The grain is decided by `compacted_before_day` read in the same
+            // snapshot as the rows, so a compaction beside it can't make a
+            // day count twice or not at all.
+            let response = store
+                .read_snapshot(|store| {
+                    Ok(overview_in_snapshot(
+                        store, &q, compare, now, adult, &*source, generation,
+                    ))
+                })
+                .map_err(internal)??;
+            Ok((response, rejudged, gate, host))
+        })
+        .await
+        .map_err(internal)??;
     apply_snapshot(&mut response, snap);
     let names = crate::torrents::plugin_names(s).await;
     name_sources(&mut response.segments.by_source, &names);
@@ -1973,6 +1981,9 @@ pub(crate) async fn overview_response(
     }
     if let Some(r) = rejudged {
         response.exceptions.push(stand_ins_rejudged(r));
+    }
+    if let Some(g) = gate {
+        response.exceptions.push(core_gate(g));
     }
     response.exceptions.extend(host);
     Ok(response)
@@ -2015,6 +2026,32 @@ impl SourceRow for crate::dto::insights::DiscoverSource {
     }
 }
 
+/// A change made the core hold more, and the store serves only the
+/// torrents the core re-judge has judged (`Store::serves`): where the
+/// re-judge stands, until it finishes.
+fn core_gate(g: lodestar_store::CoreGate) -> InsightsException {
+    InsightsException {
+        fix: Fix {
+            kind: "settings".into(),
+            target: "filters".into(),
+        },
+        kind: "filter_core_gate".into(),
+        rows: Vec::new(),
+        counts: None,
+        filesystem: None,
+        ports: None,
+        core_gate: Some(crate::dto::insights::CoreGateProgress {
+            phase: if g.phase >= 2 { 2 } else { 1 },
+            after: g.after,
+            max_id: g.max_id,
+        }),
+        severity: Severity::Warning,
+        since: g.since,
+        unit: None,
+        value: None,
+    }
+}
+
 /// Rows that had failed closed read again, and their stand-ins' holds
 /// were judged again (docs/decisions/2026-11-02-F-filter-standin-undo.md):
 /// a warning for a week, with how many were released (`value`) and the
@@ -2035,6 +2072,7 @@ fn stand_ins_rejudged(r: crate::filters::Rejudged) -> InsightsException {
         }),
         filesystem: None,
         ports: None,
+        core_gate: None,
         severity: Severity::Warning,
         since: r.at,
         unit: Some("torrents".into()),
@@ -2068,6 +2106,7 @@ fn unreadable_rows(rows: &[lodestar_filter::load::Unreadable]) -> Option<Insight
         counts: None,
         filesystem: None,
         ports: None,
+        core_gate: None,
         severity: if rows.iter().any(|u| u.fails_closed) {
             Severity::Error
         } else {

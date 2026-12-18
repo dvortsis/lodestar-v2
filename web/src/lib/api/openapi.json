@@ -15084,6 +15084,33 @@
           }
         }
       },
+      "CoreGateProgress": {
+        "type": "object",
+        "description": "Where the core re-judge stands in a `filter_core_gate` exception.",
+        "required": [
+          "phase",
+          "after",
+          "max_id"
+        ],
+        "properties": {
+          "after": {
+            "type": "integer",
+            "format": "int64",
+            "description": "In phase 2, the store serves the torrents up to this id."
+          },
+          "max_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The highest stored torrent id: phase 2 ends there."
+          },
+          "phase": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 while it judges the torrents it judges first, when the store\nserves none; 2 while it judges every torrent in id order.",
+            "minimum": 0
+          }
+        }
+      },
       "CoreRuleState": {
         "type": "object",
         "required": [
@@ -19226,6 +19253,17 @@
           "value"
         ],
         "properties": {
+          "core_gate": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CoreGateProgress",
+                "description": "`filter_core_gate` only: where the core re-judge stands."
+              }
+            ]
+          },
           "counts": {
             "oneOf": [
               {
@@ -19253,7 +19291,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "`index_lag` (the index more than 30 s behind), `cohort_stalled`\n(hashes in progress, the crawler running, and nothing stored for\n2 full hours), `yield_below_baseline`, or `filter_rows_unreadable`\n(stored filter rows that no longer read; filtering fails closed\nfor them until they're fixed in Filters & Safety), or\n`filter_stand_ins_rejudged` (for a week after such rows read\nagain: `value` torrents their stand-ins held were released, and\n`counts` has the rest), `data_filesystem` (the data folder is on\nUnraid's user share, another FUSE filesystem or a network share;\n`filesystem` says which), or `ephemeral_ports` (Windows has too\nfew ports left for outgoing connections; `value` ports are left\nand `ports` has the fix). The last two are checked at most hourly.\nA client shows a kind it doesn't know generically."
+            "description": "`index_lag` (the index more than 30 s behind), `cohort_stalled`\n(hashes in progress, the crawler running, and nothing stored for\n2 full hours), `yield_below_baseline`, or `filter_rows_unreadable`\n(stored filter rows that no longer read; filtering fails closed\nfor them until they're fixed in Filters & Safety), or\n`filter_stand_ins_rejudged` (for a week after such rows read\nagain: `value` torrents their stand-ins held were released, and\n`counts` has the rest), `data_filesystem` (the data folder is on\nUnraid's user share, another FUSE filesystem or a network share;\n`filesystem` says which), `ephemeral_ports` (Windows has too\nfew ports left for outgoing connections; `value` ports are left\nand `ports` has the fix), or `filter_core_gate` (a change made the\ncore hold more, and the store serves only the torrents the core\nre-judge has judged: `core_gate` says where the re-judge stands,\nand it has no `value`). `data_filesystem` and\n`ephemeral_ports` are checked at most hourly.\nA client shows a kind it doesn't know generically."
           },
           "ports": {
             "oneOf": [
@@ -19286,7 +19324,7 @@
               "string",
               "null"
             ],
-            "description": "`s`, `torrents`, `ratio`, `rows` or `ports`; null when the kind\nhas no number (`data_filesystem`)."
+            "description": "`s`, `torrents`, `ratio`, `rows` or `ports`; null when the kind\nhas no number (`data_filesystem`, `filter_core_gate`)."
           },
           "value": {
             "type": [

@@ -230,18 +230,28 @@ impl TitleSet {
         // In chunks by id, each its own read: one statement over the whole
         // table would hold a read transaction for the whole build, and
         // with it every WAL checkpoint.
+        //
+        // Not one the core gate holds back: no title of it. The ids it
+        // serves are bounded here too, so a chunk never reads past them.
+        let bound = store.core_gate_progress()?.map_or(i64::MAX, |g| g.after);
         let mut stmt = store
             .connection()
-            .prepare_cached(
+            .prepare_cached(&format!(
                 "SELECT p.torrent_id, t.flags, t.content_type, p.data
                  FROM torrent_parsed p JOIN torrents t ON t.id = p.torrent_id
-                 WHERE p.torrent_id > ?1 ORDER BY p.torrent_id LIMIT ?2",
-            )
+                 WHERE p.torrent_id > ?1 AND p.torrent_id <= ?3 AND {}
+                 ORDER BY p.torrent_id LIMIT ?2",
+                lodestar_store::CORE_GATE_SQL
+            ))
             .map_err(lodestar_store::Error::from)?;
         let mut after = 0i64;
         loop {
             let mut rows = stmt
-                .query(lodestar_store::rusqlite::params![after, READ_CHUNK as i64])
+                .query(lodestar_store::rusqlite::params![
+                    after,
+                    READ_CHUNK as i64,
+                    bound
+                ])
                 .map_err(lodestar_store::Error::from)?;
             let mut read = 0;
             while let Some(row) = rows.next().map_err(lodestar_store::Error::from)? {
@@ -1576,6 +1586,32 @@ mod tests {
         let alpha = set.lookup("alpha", PLAIN, 5);
         assert_eq!((alpha[0].display.as_str(), alpha[0].count), ("Alpha", 2));
         assert_eq!(set.lookup("foxtrot", PLAIN, 5).len(), 1);
+    }
+
+    /// While the core gate is set, a build reads the titles of the
+    /// torrents the core re-judge has judged, in id order, and every
+    /// title once it finishes.
+    #[test]
+    fn a_build_leaves_out_what_the_core_gate_holds_back() {
+        let mut store = store_of(&["Alpha.2001.1080p.mkv", "Bravo.2002.1080p.mkv"]);
+        store.set_core_switch("CS-3a", false).unwrap();
+        store.set_core_switch("CS-3a", true).unwrap();
+        assert_eq!(TitleSet::build(&store).unwrap().torrents(), 0);
+        // The core version the store records as judged, with no pass yet.
+        let version = 1;
+        let pass = store.core_rejudge_due(version).unwrap().unwrap();
+        let second = lodestar_store::CorePass {
+            phase: 2,
+            after: 1,
+            ..pass
+        };
+        store.set_core_rejudge(version, &second).unwrap();
+        let set = TitleSet::build(&store).unwrap();
+        assert_eq!(set.torrents(), 1);
+        assert_eq!(set.lookup("alpha", PLAIN, 5).len(), 1);
+        assert!(set.lookup("bravo", PLAIN, 5).is_empty());
+        store.finish_core_rejudge(version).unwrap();
+        assert_eq!(TitleSet::build(&store).unwrap().torrents(), 2);
     }
 
     #[test]

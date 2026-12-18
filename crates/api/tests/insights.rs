@@ -1208,6 +1208,37 @@ async fn stale_health_and_exceptions() {
     assert_eq!(v["stages"]["index"], Value::Null);
 }
 
+/// While the core gate is set, the overview says where the core
+/// re-judge stands (`filter_core_gate`), and once it finishes, nothing.
+#[tokio::test]
+async fn the_core_gate_is_an_exception_until_the_re_judge_finishes() {
+    let f = fixture();
+    let cookie = session(&f).await;
+    let gate = |v: &Value| {
+        v["exceptions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["kind"] == "filter_core_gate")
+            .cloned()
+    };
+    let v = json_get(&f, &cookie, "/api/v1/insights/overview?range=24h").await;
+    assert_eq!(gate(&v), None);
+    let mut s = f.store();
+    s.set_core_switch("CS-3a", false).unwrap();
+    s.set_core_switch("CS-3a", true).unwrap();
+    let v = json_get(&f, &cookie, "/api/v1/insights/overview?range=24h").await;
+    let e = gate(&v).expect("the gate's exception");
+    assert_eq!(e["core_gate"]["phase"], 1);
+    assert_eq!(e["core_gate"]["after"], 0);
+    assert_eq!(e["severity"], "warning");
+    assert_eq!(e["fix"], json!({ "kind": "settings", "target": "filters" }));
+    s.finish_core_rejudge(lodestar_filter::CORE_VERSION)
+        .unwrap();
+    let v = json_get(&f, &cookie, "/api/v1/insights/overview?range=24h").await;
+    assert_eq!(gate(&v), None);
+}
+
 #[tokio::test]
 async fn host_exceptions_serialise_as_documented() {
     let f = fixture();
