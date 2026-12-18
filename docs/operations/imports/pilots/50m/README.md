@@ -33,13 +33,17 @@ testerbox's read-only inventory, 2026-12-18. The owner allows all three for any 
 
 **Merging costs reads, not writes.** A merged record's file list is read and parsed from its source, then dropped; the store writes only the source bit and one membership row, and nothing is reindexed. Each leg's own figures (new, merged, rate) show that cost.
 
+**Merged rows' sources (a suspected product finding, measured here).** Because nothing is reindexed, the index's `source` field may keep only the first leg's source on a merged row: the indexer builds it from `torrents.sources` when it indexes the row (`crates/search/src/index.rs`, `torrent_doc`), and `merge` adds the bit without a `reindex_log` entry (`crates/store/src/import.rs`). If so, about 27.8M of A's rows would be found by `source:` for C's source only. The driver checks it (`merged_source`): for 50 rows leg A merged that a `hash:` search shows, a `hash:<h> source:<plugin>` search for each source the store gives the row; and, as a control, the same for 50 of leg A's own new rows (`control_new_rows`). **The sandbox rehearsal confirmed it on synthetic data:** 0 of 50 merged rows found by A's source (50 of 50 by C's), against 50 of 50 of the control. The results report it; a fix, if it's confirmed, is a product slice the runner schedules, and the approval qualifies `source` as populated but stale on merged rows until then.
+
+**Which rate is held against the 2,000/s line:** at 10M every record read was stored, so the two were the same. Here about 87.0M records are read for about 46.9M stored, and about 40.2M of the reads are merges the store barely writes. **The sheet holds stored (new) torrents a second against the line,** and reports records read a second beside it (`docs/decisions/2026-12-18-G-import-50M-sheet.md`, for the runner to confirm).
+
 ## Rules for this run
 
 testerbox's standing limits, as at 10M (`../10m/README.md`, "Rules for this run"). Every step of both entries keeps them.
 
 - **Reports: counts, times and sizes only.** Never a torrent name, info hash, file path, raw log, database or binary.
   - The driver puts only aggregates in its JSON and scrubs it, as at 10M. `withheld` counts what it replaced and should be 0.
-  - **No host paths, addresses or server names, and no 12-digit numbers** in anything reported (runner, step 0). The driver writes any number of 12 digits or more (only byte counts get that large) as a string in GiB, and the report template asks for GiB.
+  - **No host paths, addresses or server names, and no 12-digit numbers** in anything reported (runner, step 0). The driver moves any number of 12 digits or more (only byte counts get that large) to a `<key>_gib` twin in GiB, so a `_gib` key always holds GiB; the report template asks for GiB, and the results PR writes every size in GiB.
 - **No network.** No crawl, VPN or DHT. The driver and Lodestar run in a network namespace holding only `lo`. PostgreSQL is reached only through each restore's socket volume, bound read-only. The only network use is `git fetch` of this repository (R2, step 3) and entry 2's build. Nothing else is fetched: not Bitmagnet's migrations, not an image, not a package.
 - **Lodestar never runs as root** (r61). Every `lodestar` command, and every read of its files, runs as `lodestar-pilot` through `setpriv`, as at 10M. Root never opens, copies or measures anything under `work/run`.
 - **A failed preflight check is a stop.** No permission is loosened to get past one.
@@ -191,16 +195,19 @@ systemctl list-timers 'resta-*' --no-pager                  # two timers
 git -C "$REPO" fetch origin main
 git -C "$REPO" worktree add --detach "$BASE/src-50m-restore" <the sheet's commit, from the runner's entry>
 cd "$BASE/src-50m-restore/docs/operations/imports/pilots/50m"
-python3 -I -m unittest test_dumpcheck 2>&1 | tail -1        # OK
+python3 -I -m unittest discover -s . -p test_dumpcheck.py 2>&1 | tail -1   # OK
 date -u +%FT%TZ > "$RA/check-start"
 python3 -I dumpcheck.py check "$A_ZIP" "${A_MIG:-}" > "$RA/dump-check.json"; echo "exit $?"
 date -u +%FT%TZ > "$RA/check-end"
-python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["format"], d["client_encoding"], "data-only" if d["data_only"] else "with schema", "on-conflict" if d["on_conflict_do_nothing"] else "NO on-conflict"); print(d["inserts"]); print(d["commands"]); print("stops:", d["stops"])' "$RA/dump-check.json"
+python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["format"], d["client_encoding"], "data-only" if d["data_only"] else "with schema", "on-conflict" if d["on_conflict_do_nothing"] else "NO on-conflict", "ENDED EARLY" if d["ended_early"] else "full pass"); print(d["inserts"]); print(d["commands"]); print("stops:", d["stops"]); print("actions:", d["actions"])' "$RA/dump-check.json"
 ```
 
-- **Expected:** exit 0, `plain SQL SQL_ASCII`, the tables Bitmagnet fills (among them `torrents`, `torrent_files`, `torrent_contents` and `torrents_torrent_sources`), only `restrict` and `unrestrict` commands, and `stops: []`.
+- **Expected:** exit 0, `plain SQL SQL_ASCII … full pass`, the tables Bitmagnet fills (among them `torrents`, `torrent_files`, `torrent_contents` and `torrents_torrent_sources`), only `restrict` and `unrestrict` commands, `stops: []` and `actions: []`.
+- **A dump that's data-only with no migrations on testerbox ends the pass after its first 64 MiB** (`ENDED EARLY`), so that answer comes in seconds, not after an hour; nothing after it can change it.
 - **Data-only or with its schema** is the first thing to report (runner, step 0). **Data-only needs `A_MIG`:** without Bitmagnet v0.10.0's migrations on testerbox, `stops` names it, and the entry ends there with nothing fetched. testerbox reports back, and the runner decides.
 - **Any other entry in `stops` is a stop:** report the list.
+  - **A psql-command stop can be a false one:** a row whose text holds a line break followed by a backslash looks like a command to a line-by-line check, as it does to the runbook's `grep`. Report the counts; the runner decides whether to look closer.
+- **`actions`** lists what R4 does, not a stop: `delete_migration_rows` means the dump has no `ON CONFLICT DO NOTHING` but fills tables the migrations also fill.
 - The worktree is the sheet's commit, from the runner's entry. `git fetch` is entry 1's only network use; nothing about the dump or its migrations is fetched.
 
 ## R3: unpack it
@@ -244,7 +251,7 @@ docker exec -u postgres bitmagnet-restore-a psql -X -v ON_ERROR_STOP=1 -f /resto
 **Then the schema, by what R2 found:**
 - **Data-only:** `docker exec -u postgres bitmagnet-restore-a sh /restore/sql/apply-migrations.sh` (prints `schema created`).
 - **With its schema:** skip `apply-migrations.sh`.
-- **Only if** R2 found no `ON CONFLICT DO NOTHING` but rows for `torrent_sources` or `metadata_sources` (R2 then lists it as a stop to act on, not to end at): run the runbook's `DELETE FROM public.torrent_sources; DELETE FROM public.metadata_sources` here, as the runbook gives it.
+- **Only if** R2's `actions` holds `delete_migration_rows` (no `ON CONFLICT DO NOTHING`, but rows for `torrent_sources` or `metadata_sources`): run the runbook's `DELETE FROM public.torrent_sources; DELETE FROM public.metadata_sources` here, as the runbook gives it.
 
 **Start the restore:**
 
@@ -310,7 +317,7 @@ docker run --rm --network none \
     --password-file /run/secrets/reader_pw \
     --statement-timeout 7200 > "$RA/check.json"
 echo "exit $?"                                                     # exit 0
-python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps(d.get("row_counts"), sort_keys=True))' "$RA/check.json"
+python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print("ok" if d["ok"] else "FAILED", {t["name"]: t["rows_exact"] for t in d["tables"]})' "$RA/check.json"   # ok {...}
 sha256sum "$A_ZIP" | cut -c1-64 | cmp -s - "$RA/zip.sha256" && echo "zip: same" || echo "zip: CHANGED"   # zip: same
 rm -f "$WA/dump/backup.sql"                                        # 97 GiB back; R3 can unpack it again
 df -BG --output=avail "$BASE" | tail -1                            # about 430G
@@ -355,7 +362,7 @@ Stops or findings:                     <none | what, in counts and times only>
 ## Time limits
 
 **The whole run, from the end of step 1 (when the clock starts) to the end of step 6: 40 hours hard. Expect 15 to 30.**
-- **Why 40 h** (runner, step 0): the projection is wide because the slowest parts have never been measured at this size. C's 1.08 billion file rows, about 37 a torrent, are new: the 10M runs had 82 % with no file list. 40 h is about twice the high end of the table below, short enough that a run that goes wrong frees the bench loop within two days.
+- **Why 40 h** (runner, step 0): the projection is wide because the slowest parts have never been measured at this size. C's 1.08 billion file rows, about 37 a torrent, are new: the 10M runs had 82 % with no file list. 40 h is about 1.4 times the high end of the table below (28 h for the driver), and about twice its middle; short enough that a run that goes wrong frees the bench loop within two days.
 - **The legs have a stop point each:** before a leg's write and its drain, the driver checks the time left and the free-space floor. A stop there ends the run cleanly, and the JSON keeps every leg that finished (`legs_done`).
 - **Steps 1 to 3 and 5 are watched** by the operator against the table. **The driver's steps are enforced:** step 1 writes the end of the 40 h, less 30 minutes for steps 5 and 6, to `$R/until`, and the driver takes it as `--until`, which cuts every step's limit to what's left. On any limit the driver prints `STOP: …` in its JSON (`stopped`) and exits non-zero.
 
@@ -394,8 +401,9 @@ Stops or findings:                     <none | what, in counts and times only>
 | **Peak, rounded up** | **about 116 GiB** | **about 303 GiB** |
 
 - **About 430 GiB is free after entry 1,** with C's copy (108 GB), A's cluster (about 185 GiB) and B's in place. Nothing is dropped.
-- **At the budgets' ceiling the low point is about 77 GiB,** just over the stop. If the floor trips, the driver stops cleanly at the next check, and the report says where (`free_low`). The fallback order (runner): the restore copy and backup go first, as the driver already does; then a re-run without leg B (the smallest gain).
-- **The 75 GiB stop** is checked before the backup, each leg's write and drain, the second backup, the restore and the removal.
+- **The low point:** from about 430 GiB after entry 1, about 127 GiB at the budgets' ceiling. **A run that starts at the 380 GiB floor would reach about 77 GiB,** just over the stop. If the floor trips, the driver stops cleanly at that check.
+- **The driver records the low point** (`free_low`): every check's figure, and a sample every 5 seconds through the run by a thread of root's (`statvfs` on the file system only), so the peaks inside a drain's merges or with the restore copy beside the backup are seen too. The fallback order (runner): the restore copy and backup go first, as the driver already does; then a re-run without leg B (the smallest gain).
+- **The 75 GiB stop** is checked before the backup, before each leg's write and drain and after its drain, before the second backup and the restore, at the restore's peak (the copy reindexed beside the backup, before both are deleted), and before the removal.
 - PostgreSQL only reads, and C is read in place: no source copy is made.
 
 ## Stop rules
@@ -442,23 +450,25 @@ Everything below runs in a root shell (`sudo -i`) at testerbox's console.
    test -f "$C_DB" && test ! -L "$C_DB" && echo "a file"            # a file
    od -An -tu1 -j18 -N2 "$C_DB"                                     # 1 1
    ls "$C_DB-wal" "$C_DB-journal" 2>/dev/null | wc -l               # 0
-   d=$(dirname "$C_DB"); : > "$R/c-acl-dirs"
-   while [ "$d" != / ]; do
+   case "$C_DB" in /*) echo "absolute";; *) echo "STOP: C_DB must be an absolute path";; esac   # absolute
+   install -m 600 /dev/null "$R/c-acl-dirs"
+   d=""
+   for part in $(dirname "$C_DB" | tr '/' ' '); do       # from the top down: a folder gets x only if the user can't traverse it
+     d="$d/$part"
      setpriv --reuid=lodestar-pilot --regid=lodestar-pilot --clear-groups test -x "$d" \
        || { setfacl -m u:lodestar-pilot:x "$d" && echo "$d" >> "$R/c-acl-dirs"; }
-     d=$(dirname "$d")
    done
    setfacl -m u:lodestar-pilot:r "$C_DB"
    getfacl -p "$C_DB" | grep -c '^user:lodestar-pilot:r--$'         # 1
    P="setpriv --reuid=lodestar-pilot --regid=lodestar-pilot --clear-groups"
-   $P head -c 16 "$C_DB" | od -c | head -1                          # SQLite format 3
+   $P head -c 15 "$C_DB"; echo                                      # SQLite format 3
    $P test -w "$C_DB" && echo "STOP: writable" || echo "not writable"            # not writable
    $P test -w "$(dirname "$C_DB")" && echo "STOP: folder writable" || echo "folder not writable"   # folder not writable
    $P ls "$(dirname "$C_DB")" >/dev/null 2>&1 && echo "STOP: folder listable" || echo "folder not listable"   # folder not listable
    wc -l < "$R/c-acl-dirs"                                          # the folders given x (0 or more)
    ```
 
-   - **Only folders the user couldn't traverse get an entry,** and `c-acl-dirs` lists them, so step 6 removes exactly those. Its contents are host paths: **keep it on testerbox,** and report only its line count.
+   - **Only folders the user couldn't traverse get an entry:** the loop walks from `/` down, so each folder is tested with every folder above it already passable. `c-acl-dirs` lists them (mode 600), so step 6 removes exactly those. Its contents are host paths: **keep it on testerbox,** and report only its line count.
    - **Any `STOP:` line, or anything else unexpected, is a stop:** remove the entries at once (step 6's ACL lines) and report.
    - **The driver checks again** before it starts (header, no `-wal` or `-journal`, read yes, write no, folder write no, folder list no).
 
@@ -503,6 +513,12 @@ stat -c '%s %Y' "$C_DB" > "$R/c.stat"
 ```
 
 - **Expected:** exit 0 for both; A 45,627,931 `torrents` and 281,633,601 `torrent_files`; B 12,403,806 and 28,617,823.
+- **Each one's result and counts:**
+
+  ```sh
+  for s in a b; do python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print("ok" if d["ok"] else "FAILED", {t["name"]: t["rows_exact"] for t in d["tables"]})' "$R/check-$s-before.json"; done   # ok {...}, twice
+  ```
+
 - **Keep the JSON and `c.sha256` on testerbox.** Report only whether each passed, and its counts.
 
 ## Step 3: build the binary, and the tests
@@ -521,7 +537,7 @@ docker create --name p50m-copy "$TAG" >/dev/null && docker cp p50m-copy:/lodesta
 docker rm p50m-copy
 chown root:root "$BASE/bin/lodestar50m" && chmod 0755 "$BASE/bin/lodestar50m"
 sha256sum "$BASE/bin/lodestar50m" | cut -c1-64 > "$R/binary-sha256"
-"$BASE/bin/lodestar50m" --version
+setpriv --reuid=lodestar-pilot --regid=lodestar-pilot --clear-groups --no-new-privs "$BASE/bin/lodestar50m" --version   # never as root
 grep -E 'pub const (SCHEMA|TOKENIZER)_VERSION' "$BASE/src50m/crates/search/src/schema.rs" > "$R/index-version"
 cat "$R/index-version"
 cd "$BASE/src50m/docs/operations/imports/pilots/50m" && python3 -I -m unittest discover -s . 2>&1 | tail -3
@@ -534,7 +550,7 @@ cd ../1m && python3 -I -m unittest discover -s . 2>&1 | tail -3
 
 ## Step 4: the driver
 
-**One command; it prints only JSON on stdout.** Run it in the foreground, or as a `systemd-run` unit with no runtime limit, the sheet's command verbatim, as R3b and R3c did. Nothing may stop it on a timer of its own but step 1's backstop.
+**One command; it prints only JSON on stdout.** Run it in the foreground of a console that stays open (a `tmux` or `screen` session survives a closed one). Nothing may stop it on a timer of its own but step 1's backstop.
 
 ```sh
 cd "$BASE/src50m/docs/operations/imports/pilots/50m"
@@ -565,7 +581,7 @@ The defaults are `--legs C,A,B`, `--load-secs 20`, `--idle-at 60,180,600`, `--na
 | 3 | `import inspect`, each source | Exit 0 proves the user reaches all three before anything is written. A refusal is a stop, reported by its label. |
 | 4 | Backup | `lodestar backup` of the empty store. |
 | 5 | **The legs, C then A then B** | Each leg: the time and floor check; `import start <source> --json` with the server stopped, to the source's end (`ended: done`); the leg's password copy deleted at once; `import status`; then the server started offline and timed from launch to searchable = stored with index lag 0, the RSS split sampled to 40 s after. The server stops between legs and stays up after the last. Each leg's block (`legs.C`, `legs.A`, `legs.B`) has its job, counters (read, new, merged, quarantined, …), findings, write time and rate, drain time and the rate of the rows it added, end to end, and free space after. `import` adds them up. |
-| 6 | Idle | **Nothing else runs until 10 minutes after the last leg is searchable.** The RSS split at 1, 3 and 10 minutes; the 10-minute one is `rss_idle`, the steady state. Then `fields` (below), the have-filter, the review queue (counts) and 10 Insights rounds. It stops the server and measures every part's size, and the file-list mix. |
+| 6 | Idle | **Nothing else runs until 10 minutes after the last leg is searchable.** The RSS split at 1, 3 and 10 minutes; the 10-minute one is `rss_idle`, the steady state. Then `fields` (below), the merged-rows source check (above, "Merged rows' sources"), the have-filter, the review queue (counts) and 10 Insights rounds. It stops the server and measures every part's size, and the file-list mix. |
 | 7 | Cold start | As at 10M: drops the page cache, starts, times `/healthz` and a first file search, then the same search again. |
 | 8 | Query load | The 10M mix (a seeded sample of 1,000,000 stored names, seed 20261217; queries seed 20261216), then R3b's and R3c's phases (`diag10m.run_phases`): 1 client, 4, and 4 with Insights every second, **cold** (each on a restarted server after a page-cache drop), one full warm-up pass, the same three **warm**, then 4 clients with the client at nice 10. Each phase waits for a quiet server first and is sampled from `/proc` (server CPU, faults, storage reads, iowait, page cache) with the RSS split; `classify` gives each 10M line's row a verdict. |
 | 9 | Backup and restore | `lodestar backup`, then a restore into a new folder: copy as the user, `reindex`, start, drain, with the RSS split sampled. **Then the restore copy and that backup are deleted, as the user,** before the removal. |
@@ -604,6 +620,7 @@ Every field SB-6 tracks has a producer at this commit (`crates/search/src/popula
   - `legs.B.drain.stored` about 46.85M, less what the filters held back (R3 held back about 0.1 %);
   - `rss_idle.at_s` of at least 600;
   - `fields.unpopulated` and `fields.unavailable` empty;
+  - `merged_source.shown` 50 and `errors` 0, with `control_new_rows` found 50 of 50 for A's source; on merged rows, A's source `found` below its `rows` is the finding the rehearsal showed, reported as it is (C's source should be 50 of 50);
   - `seeds.names_read` of 1,000,000, or a little under it.
 - **The removal check** (`remove.check`):
   - `only_left_in_store` 0 and `only_sample_found_by_search` 0;
@@ -622,6 +639,7 @@ Step 2's checker loop again, writing `$R/check-a-after.json` and `$R/check-b-aft
 for s in a b; do
   python3 -I -c 'import json,sys; s=lambda p: json.dumps(json.load(open(p)).get("samples"), sort_keys=True); print(sys.argv[3], "same" if s(sys.argv[1]) == s(sys.argv[2]) else "CHANGED")' \
     "$R/check-$s-before.json" "$R/check-$s-after.json" "$s"
+  python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print("ok" if d["ok"] else "FAILED", {t["name"]: t["rows_exact"] for t in d["tables"]})' "$R/check-$s-after.json"
 done
 sha256sum "$C_DB" | cut -c1-64 | cmp -s - "$R/c.sha256" && echo "c: same" || echo "c: CHANGED"
 stat -c '%s %Y' "$C_DB" | cmp -s - "$R/c.stat" && echo "c stat: same" || echo "c stat: CHANGED"
@@ -652,6 +670,7 @@ pgrep -u lodestar-pilot && echo "STOP: lodestar-pilot still runs" || echo none  
 setfacl -x u:lodestar-pilot "$C_DB"
 while read -r d; do setfacl -x u:lodestar-pilot "$d"; done < "$R/c-acl-dirs"
 getfacl -p "$C_DB" | grep -c lodestar-pilot                    # 0
+while read -r d; do getfacl -p "$d" | grep -c lodestar-pilot; done < "$R/c-acl-dirs"   # 0 for each folder
 find /tmp /var/tmp /dev/shm -xdev -user lodestar-pilot -delete
 rm -rf "${BASE:?}/work"                                      # data, backups, restore, logs, snapshot
 rm -f "${R:?}/run.err"
@@ -684,7 +703,8 @@ Run:                                  exit <n>; withheld <n>; stopped: <none|the
   leg C (magnetico): read / new / merged / write s / drain s / end to end per s:   <n> / <n> / <n> / <s> / <s> / <n>
   leg A (Bitmagnet): read / new / merged / write s / drain s / end to end per s:   <n> / <n> / <n> / <s> / <s> / <n>
   leg B (Bitmagnet): read / new / merged / write s / drain s / end to end per s:   <n> / <n> / <n> / <s> / <s> / <n>
-  all legs, end to end:               <s>, <n>/s (line 2,000/s)
+  all legs, end to end:               <s>; stored <n>/s (line 2,000/s); read <n>/s
+  merged rows' sources found by search: <source> <found> of <rows>, …
   stored after the legs:              <n>
   file-list mix:                      with a list <n>; partial <n> (<pct> %); files p50 / p95 <n> / <n>
   all in / torrent index / file index: <B>/torrent (≈ 2,300) / <B> (≤ 560) / <B> (≤ 800)
@@ -711,7 +731,8 @@ The results PR adds `results/*.json` and a results section here. **The §1.6 lin
 
 | Measure | Line | Where in `run.json` |
 |---|---|---|
-| Write plus drain, end to end, each leg and all three | ≥ 2,000/s (IMP-4b) | `import.end_to_end_per_s`; `legs.*.end_to_end_per_s` |
+| Write plus drain, end to end, all three legs: **stored (new) torrents a second** | ≥ 2,000/s (IMP-4b) | `import.new_end_to_end_per_s`, with `import.end_to_end_per_s` (records read) beside it; each leg's `legs.*.new_end_to_end_per_s` and `.end_to_end_per_s` |
+| Merged rows' sources in the index | reported (a suspected product finding) | `merged_source` |
 | Each leg: new, merged, skipped (quarantined, filtered, invalid, candidates), rate | reported | `legs.*.counters`, `.write_per_s`, `.drain_per_s` |
 | Bytes per torrent, all in | ≈ 2,300 B (owner §1.6) | `bytes_per_record.all_in` |
 | SQLite file / torrent index / file index | ≤ 976 / 560 / 800 B (arch. §3, RX-1) | `bytes_per_record.sqlite_file`, `.torrent_index`, `.file_index` |
@@ -724,7 +745,7 @@ The results PR adds `results/*.json` and a results section here. **The §1.6 lin
 | Removal by job provenance | exact, no collateral | `remove.check` |
 | The populated fields | named for the approval | `fields` |
 | Have-filter, `filter_hits`, review queue | reported | `have_filter`, `sizes.counts`, `review_queue` |
-| Disk high-water | reported | `free_low`, `legs.*.free_gib_after` |
+| Disk low point (high-water) | reported | `free_low` (checks and the 5 s samples), `legs.*.free_gib_after` |
 | PostgreSQL restore space (A) | reported | entry 1's `pg-gib` |
 
 **Not measured here:** the rebuild at 50M (projected by X-rebuild-scale; G-rebuild-10M's figures are about 6.1 h at its active rate, and serving during a rebuild is X-rebuild-cpu-share's to re-measure), typeahead, facets, regex and new torrent → searchable (an offline import has no live ingest), Insights' ingest overhead, and online import (B-import-server-2). Relevance isn't re-run on this data: the results cite CI's relevance check at the sheet's commit.
@@ -740,12 +761,14 @@ Entry 2's driver and entry 1's dump check were run in a cloud sandbox on 2026-12
 - with `--idle-at 40,41,42 --names-sample 20000` and floors of 20 and 10 GiB; everything else at its defaults.
 
 **What it showed:**
-- **Exit 0, `withheld` 0, an empty `run.err`, `legs_done` C, A and B,** and no `lodestar-pilot` process left. The run took 6 min 21 s.
+- **Exit 0, `withheld` 0, an empty `run.err`, `legs_done` C, A and B,** and no `lodestar-pilot` process left. The run took 6 min 21 s. After the self-review's fixes it ran again, the same way, in 6 min 32 s, with the same results and the additions below.
 - **C's checks passed as root and as the user:** header `1 1`, read yes, write no, its folder's write and list no.
 - **The legs merged as designed:** C 30,000 new; A 25,000 new and 20,000 merged; B 1,000 new and 5,000 merged. Each leg ended `done`, and its drain counted only its own new rows. Both password copies were gone after their legs.
 - **`fields` came back empty** (`unpopulated` and `unavailable`), and the file-list mix read every torrent with a stored list, as the synthetic sources have.
 - **The removal of B's job was exact at both levels:** 1,000 deleted, none left, none of the 5,000 shared missing, the other jobs' memberships unchanged (30,000 and 45,000), 0 of 50 and 50 of 50 found by search, `not_shown_before` 35 and 24.
-- **The restore copy and its backup were deleted** after the restore (`restore.deleted_bytes`).
+- **The restore copy and its backup were deleted** after the restore (`restore.deleted_bytes`). The second run's low point of free space was recorded at the restore's peak, as expected.
+- **Merged rows' sources (second run):** `source:` for A's source found 0 of 50 merged rows and 50 of 50 of A's own new rows; C's source found 50 of 50 merged rows. That's the finding above, reported to the runner.
+- **Step 0's ACL loop, top down (second run),** gave `x` to the two root-only folders and nothing else; step 6's lines left no entry on the file or either folder; the binary's `--version` ran as the pilot user.
 - **Step 6's ACL lines** removed every entry the step 0 lines made (`getfacl` counted 0 on the file and both folders).
 - **The dump check** read a real `pg_dump` (PostgreSQL 16.15, data-only, `--inserts --rows-per-insert 1000 --on-conflict-do-nothing`, opening with `\restrict`) from a zip: plain SQL, `SQL_ASCII`, data-only, `ON CONFLICT DO NOTHING` found on a row line, `restrict` and `unrestrict` only, no stops; `extract` wrote the same bytes.
 
@@ -754,6 +777,6 @@ The sandbox's numbers aren't reported: its disk and data aren't testerbox's.
 ## Files
 
 - **`pilot50m.py`:** the driver. It imports `../10m/pilot10m.py` (and through it `../1m/pilot.py` and `../smoke/smoke.py`) and `../10m/diag10m.py`, and reuses their safety and measuring parts unchanged. It sets the 50M limits, floors and RSS split on those modules, and adds its own preflight for three sources, the legs, the fields, the file-list mix, the removal by any other job, the deletion of the restore copy and the GiB rule for 12-digit numbers. Its `--as-user` reads run through this file.
-- **`test_pilot50m.py`:** its tests. They cover the limits, floors and their record; the split's shared memory and line, also through the 10M sampler; C's checks (rollback, WAL, `-wal`, `-journal`, a link, not SQLite) and the access rule; a leg with a fake server (order of calls, the password deleted, rates, the last leg left running, a leg not `done`, the time check first); the totals, fields and percentiles; the GiB rule, through `run`; the file-list mix, the snapshot, candidates and the check after an exact removal and after collateral; the deletion not following links; `--as-user` reads through a real child; the arguments; and `main` stopping before anything when the time is past, when not root, and at the 380 GiB floor. Run them with `python3 -m unittest test_pilot50m`.
-- **`dumpcheck.py`:** entry 1's check of A's dump straight from its zip, and its unpacking. **`test_dumpcheck.py`:** each verdict and the extract. Run with `python3 -m unittest test_dumpcheck`.
+- **`test_pilot50m.py`:** its tests. They cover the limits, floors and their record; the split's shared memory and line, also through the 10M sampler; C's checks (rollback, WAL, `-wal`, `-journal`, a link, not SQLite) and the access rule; a leg with a fake server (order of calls, the password deleted, rates, the last leg left running, a leg not `done`, the time check first); the leg loop (a stop in a later leg keeps the finished legs, in the partial report too; the stored count carried from leg to leg); the three-source preflight (every bind and password copy before the handover, C's user check before its bind, mode 600 copies, a stop on C's check before any bind); the disk watch's samples between checks; the merged-rows sample and its search counts; the totals (stored and read a second), fields and percentiles; the GiB rule, through `run`; the file-list mix, the snapshot, candidates and the check after an exact removal and after collateral; the deletion not following links; `--as-user` reads through a real child; the arguments; and `main` stopping before anything when the time is past, when not root, and at the 380 GiB floor. Run them with `python3 -m unittest test_pilot50m`.
+- **`dumpcheck.py`:** entry 1's check of A's dump straight from its zip, and its unpacking. **`test_dumpcheck.py`:** each verdict, the `actions` key, the early end of a data-only dump with no migrations, a compression it can't read (Deflate64), and the extract. Run with `python3 -m unittest test_dumpcheck`.
 - **`results/`:** the results PR adds the run's aggregates and record.

@@ -52,11 +52,38 @@ class Dump(unittest.TestCase):
             (GOOD + b"INSERT INTO public.mystery (x) VALUES (1);\n", "outside Bitmagnet"),
             (GOOD + b"INSERT INTO other.t (x) VALUES (1);\n", "can't name"),
             (GOOD + b"\\! rm -rf x\n", "psql command"),
-            (GOOD.replace(b" ON CONFLICT DO NOTHING", b""), "ON CONFLICT"),
         ]
         for body, want in cases:
             stops = dumpcheck.check(self.zip(body), self.mig)["stops"]
             self.assertTrue(any(want in s for s in stops), (want, stops))
+
+    def test_no_on_conflict_is_an_action_not_a_stop(self):
+        out = dumpcheck.check(self.zip(GOOD.replace(b" ON CONFLICT DO NOTHING", b"")), self.mig)
+        self.assertEqual(out["stops"], [])
+        self.assertEqual(out["actions"], ["delete_migration_rows"])
+        self.assertEqual(dumpcheck.check(self.zip(GOOD), self.mig)["actions"], [])
+
+    def test_data_only_without_migrations_ends_after_the_head(self):
+        filler = b"INSERT INTO public.torrents (x) VALUES\n" + (b"\t('" + b"r" * 994 + b"'),\n") * 70_000
+        out = dumpcheck.check(self.zip(GOOD + filler + b"\\! later\n"), None)
+        self.assertTrue(out["ended_early"])
+        self.assertNotIn("other", out["commands"])  # the tail was never read
+        self.assertTrue(any("migrations" in s for s in out["stops"]))
+        full = dumpcheck.check(self.zip(GOOD + filler + b"\\! later\n"), self.mig)
+        self.assertFalse(full["ended_early"])
+        self.assertIn("other", full["commands"])
+
+    def test_a_compression_it_cant_read_is_a_clean_stop(self):
+        p = self.zip(GOOD)
+        with open(p, "r+b") as f:  # set the method (Deflate64 = 9) in both headers
+            data = bytearray(f.read())
+            for sig, off in ((b"PK\x03\x04", 8), (b"PK\x01\x02", 10)):
+                i = data.index(sig)
+                data[i + off:i + off + 2] = (9).to_bytes(2, "little")
+            f.seek(0)
+            f.write(data)
+        with self.assertRaisesRegex(SystemExit, "zip method 9"):
+            dumpcheck.check(p, self.mig)
 
     def test_data_only_without_the_migrations_is_a_stop(self):
         stops = dumpcheck.check(self.zip(GOOD), os.path.join(self.d, "none"))["stops"]

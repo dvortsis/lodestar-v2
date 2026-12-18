@@ -48,6 +48,7 @@ import random
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -78,9 +79,11 @@ MIN_FREE = 75 * GIB
 LEGS = ("C", "A", "B")  # runner, step 0: C's complete file lists are kept
 KINDS = {"C": "magnetico", "A": "bitmagnet", "B": "bitmagnet"}
 SAMPLE_ONLY, SAMPLE_SHARED = 50, 50  # the removal check's search samples
-SEEDS = {"only": 7, "shared": 8}
+SEEDS = {"only": 7, "shared": 8, "merged": 9}
+MERGED_CANDIDATES, MERGED_SAMPLE = 500, 50
 WAL_VERSION = 2  # SQLite header bytes 18 and 19: 1 rollback journal, 2 WAL
-FREE_SEEN = []  # (step, free bytes) at each floor check, for the low point
+FREE_SEEN = []  # (step, free bytes) at each floor check and watch sample
+WATCH = []  # the run's DiskWatch, stopped at the end
 
 
 # ------------------------------------------------------------- configure
@@ -119,12 +122,33 @@ def configure():
     pilot.DEADLINE[0] = pilot.STARTED + LIMITS["run"]
 
 
-def floor_steps(legs):
-    """The steps the in-run stop is checked before, in `main`'s order."""
-    out = ["backup0"]
-    for leg in legs:
-        out += ["write %s" % leg, "drain %s" % leg]
-    return tuple(out + ["backup1", "restore", "remove"])
+class DiskWatch:
+    """Free space under WORK every `every` seconds through the whole run, in
+    a thread of root's (`statvfs` on the file system only), so the low point
+    between the stop checks is seen too: inside a drain's index merges, or
+    with the restore copy beside the backup. Each sample goes into
+    FREE_SEEN under the step last checked. It only records: the stops stay
+    at the checks."""
+
+    def __init__(self, path, every=5.0, free=None):
+        self.path, self.every = path, every
+        self.free = free or pilot.free_bytes
+        self.done = threading.Event()
+        self.t = threading.Thread(target=self.run, daemon=True)
+        self.t.start()
+
+    def run(self):
+        while not self.done.wait(self.every):
+            try:
+                f = self.free(self.path)
+            except OSError:
+                continue
+            step = FREE_SEEN[-1][0] if FREE_SEEN else "start"
+            FREE_SEEN.append(("during " + step.replace("during ", ""), f))
+
+    def stop(self):
+        self.done.set()
+        self.t.join()
 
 
 def free_low(seen=None):
@@ -405,6 +429,49 @@ def op_removal_check(db, snap, job):
     return out
 
 
+def op_merged_sample(db, job, cap, seed, created=0):
+    """Up to `cap` torrents the second leg's job merged into (its membership
+    rows with `created` 0), in a seeded order, each with the plugin ids of
+    the sources the store gives it (`torrents.sources`, bit = `sources.id`).
+    With `created` 1, the job's own new rows instead: the control, whose
+    sources were all known when they were indexed."""
+    c = pilot.ro(db)
+    plugins = dict(c.execute("SELECT id, plugin FROM sources"))
+    mul = 2654435761 + 2 * int(seed)
+    rows = c.execute(
+        "SELECT t.info_hash, t.sources FROM import_membership m JOIN torrents t"
+        " ON t.id = m.torrent_id WHERE m.job = ? AND m.created = ?"
+        " ORDER BY (t.id * ?) % 4294967291 LIMIT ?",
+        (int(job), int(created), mul, int(cap))).fetchall()
+    c.close()
+    return [[bytes(h).hex(), sorted(p for i, p in plugins.items() if bits >> i & 1)]
+            for h, bits in rows]
+
+
+def merged_source(ls, sample, want=None):
+    """Whether search sees the source a merge added (README, "Merged rows'
+    sources"): for up to `want` merged rows a `hash:` search shows, a
+    `hash:<h> source:<plugin>` search for each source the store gives the
+    row. Counts only."""
+    want = MERGED_SAMPLE if want is None else want
+    out = {"candidates": len(sample), "shown": 0, "by_source": {}, "errors": 0}
+    for h, plugins in sample:
+        if out["shown"] == want:
+            break
+        if not ls.search("hash:" + h)[1]["hits"]:
+            continue
+        out["shown"] += 1
+        for p in plugins:
+            b = out["by_source"].setdefault(p, {"rows": 0, "found": 0})
+            b["rows"] += 1
+            try:
+                if ls.search("hash:%s source:%s" % (h, p))[1]["hits"]:
+                    b["found"] += 1
+            except Exception:
+                out["errors"] += 1
+    return out
+
+
 def op_rmtree(path):
     """Deletes a folder the pilot user made (the restore copy, a backup),
     never following a link. Returns the bytes freed."""
@@ -425,6 +492,7 @@ def op_rmtree(path):
 
 
 OPS = dict(pilot10m.OPS, c_access=op_c_access, file_mix=op_file_mix, snapshot=op_snapshot,
+           merged_sample=op_merged_sample,
            candidates=op_candidates, removal_check=op_removal_check, rmtree=op_rmtree)
 
 
@@ -476,6 +544,10 @@ def totals(legs):
     t["write_s"], t["drain_s"] = round(t["write_s"], 3), round(t["drain_s"], 3)
     t["end_to_end_s"] = round(t["write_s"] + t["drain_s"], 3)
     t["end_to_end_per_s"] = round(t["read"] / t["end_to_end_s"], 1) if t["end_to_end_s"] else None
+    # Merges are reads the store barely writes: stored (new) rows a second
+    # is the figure the sheet holds against the line (README, decisions).
+    t["new_end_to_end_per_s"] = round(t["new"] / t["end_to_end_s"], 1) \
+        if t["end_to_end_s"] else None
     return t
 
 
@@ -492,6 +564,7 @@ def leg_summary(out, status, write_s, drain):
     e2e = write_s + drain["searchable_s"]
     s["end_to_end_s"] = round(e2e, 3)
     s["end_to_end_per_s"] = round(c["read"] / e2e, 1) if e2e else None
+    s["new_end_to_end_per_s"] = round(c["new"] / e2e, 1) if e2e else None
     s["drain_per_s"] = round(drain["indexed"] / drain["searchable_s"], 1) \
         if drain["searchable_s"] else None
     return s
@@ -567,11 +640,28 @@ def run_leg(ls, name, src, work, last, prev_stored):
              "indexed": stats["stored_torrents"] - prev_stored, "rss": peak}
     time.sleep(max(0, pilot.POST_DRAIN_S - (now() - t_searchable)))
     drain["rss_to_40s_after"] = sampler.stop()
+    check_free(work, "after drain %s" % name)
     leg = leg_summary(out, status, write_s, drain)
     leg["source"] = KINDS[name]
     if not last:
         ls.stop()
     return leg, t_searchable
+
+
+def run_legs(ls, legs, srcs, work, R):
+    """Every leg in order into R["legs"], each added to R["legs_done"] once
+    it has drained, so a stop in a later leg leaves the finished ones in the
+    partial report. Returns when the last became searchable."""
+    R["legs"] = {}
+    t_searchable, stored = None, 0
+    for i, leg in enumerate(legs):
+        last = i == len(legs) - 1
+        R["legs"][leg], t_searchable = run_leg(ls, leg, srcs[leg], work, last, stored)
+        stored = R["legs"][leg]["drain"]["stored"]
+        R["legs"][leg]["free_gib_after"] = round(pilot.free_bytes(work) / GIB)
+        R["legs_done"].append(leg)
+    R["import"] = totals(R["legs"])
+    return t_searchable
 
 
 def main(argv=None):
@@ -590,6 +680,7 @@ def main(argv=None):
         check_free(os.path.dirname(os.path.abspath(a.work)), "preflight",
                    a.preflight_free_gib * GIB)
     uid, gid, work, run, srcs, c = preflight(a)
+    WATCH.append(DiskWatch(work))
     logs = os.path.join(work, "logs")
     data = os.path.join(run, "data")
     db = os.path.join(data, "lodestar.db")
@@ -631,20 +722,18 @@ def main(argv=None):
     R["backup_pre"] = {"s": round(dt, 3), "bytes": ls.as_user("du", b0)}
 
     # the legs, each a job of its own; a stop keeps the legs done
-    R["legs"] = {}
-    t_searchable, stored = None, 0
-    for i, leg in enumerate(a.legs):
-        last = i == len(a.legs) - 1
-        R["legs"][leg], t_searchable = run_leg(ls, leg, srcs[leg], work, last, stored)
-        stored = R["legs"][leg]["drain"]["stored"]
-        R["legs"][leg]["free_gib_after"] = round(pilot.free_bytes(work) / GIB)
-        R["legs_done"].append(leg)
-    R["import"] = totals(R["legs"])
+    t_searchable = run_legs(ls, a.legs, srcs, work, R)
 
     # idle: nothing runs but the server until the last point
     R["rss_idle_points"] = pilot10m.idle_points(ls, t_searchable, a.idle_at)
     R["rss_idle"] = R["rss_idle_points"]["%ds" % a.idle_at[-1]]
     R["fields"] = fields(ls.get("/api/v1/search/state"))
+    if len(a.legs) > 1:
+        job2 = R["legs"][a.legs[1]]["job"]
+        R["merged_source"] = merged_source(
+            ls, ls.as_user("merged_sample", db, job2, MERGED_CANDIDATES, SEEDS["merged"], 0))
+        R["merged_source"]["control_new_rows"] = merged_source(
+            ls, ls.as_user("merged_sample", db, job2, MERGED_CANDIDATES, SEEDS["merged"], 1))
     R["have_filter"] = ls.metrics("have_")
     R["review_queue"] = pilot.queue_summary(ls.get("/api/v1/filters/queue"))
     rounds = []
@@ -705,6 +794,7 @@ def main(argv=None):
     rl.login()
     rs = pilot10m.SplitSampler(rl)
     searchable, rstats, _ = pilot.drain(rl, left(), rs)
+    check_free(work, "restore peak")  # data, backup and restore copy all present
     R["restore"] = {"copy_s": round(copy_s, 3), "start_s": round(st, 3),
                     "total_to_searchable_s": round(now() - t, 3),
                     "searchable": rstats["searchable_torrents"], "stored": rstats["stored_torrents"],
@@ -762,16 +852,26 @@ def main(argv=None):
 BIG = 10 ** 11  # 12 digits and up: only byte counts get this large here
 
 
+def big(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) >= BIG
+
+
 def gib_bigs(obj):
     """The report's hygiene rule (runner, step 0): no 12-digit numbers. Any
-    whole number of 12 digits or more is a byte count (no count, time or
-    rate in this report reaches it), and becomes a string in GiB."""
+    number of 12 digits or more is a byte count (no count, time or rate in
+    this report reaches it). Under a key, it moves to `<key>_gib` as GiB to
+    two places, so a `_gib` key always holds GiB and a plain key bytes; in a
+    list, it becomes the same GiB number (no list here holds byte counts)."""
     if isinstance(obj, dict):
-        return {k: gib_bigs(v) for k, v in obj.items()}
+        out = {}
+        for k, v in obj.items():
+            if big(v) and isinstance(k, str):
+                out[k + "_gib"] = round(v / GIB, 2)
+            else:
+                out[k] = gib_bigs(v)
+        return out
     if isinstance(obj, (list, tuple)):
-        return [gib_bigs(v) for v in obj]
-    if isinstance(obj, int) and not isinstance(obj, bool) and abs(obj) >= BIG:
-        return "%.2f GiB" % (obj / GIB)
+        return [round(v / GIB, 2) if big(v) else gib_bigs(v) for v in obj]
     return obj
 
 
@@ -787,6 +887,8 @@ def run(argv=None, out=None):
         pilot.finish(gib_bigs(pilot.PARTIAL), pilot.SECRETS, out)
         raise
     finally:
+        for w in WATCH:
+            w.stop()
         pilot.cleanup()
 
 

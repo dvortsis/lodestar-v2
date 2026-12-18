@@ -15,7 +15,8 @@ with Python's own zip reader, so testerbox needs no `unzip` and no network:
 - whether its inserts say `ON CONFLICT DO NOTHING`;
 - the tables it inserts into, with a statement count each;
 - the psql commands (lines starting with a backslash), with a count each.
-It prints the verdicts the runbook asks for (`stops`) and never a row's
+It prints the verdicts the runbook asks for (`stops`, which end the entry,
+and `actions`, which R4 takes) and never a row's
 content: a table name is printed only if it's a plain lower-case
 identifier, and a table outside Bitmagnet 0.10.0's list is a stop to ask
 about, as the runbook says. MIGRATIONS is the folder that should hold
@@ -47,19 +48,33 @@ ALLOWED_COMMANDS = {"restrict", "unrestrict"}
 GIB = 1 << 30
 
 
+READABLE = {zipfile.ZIP_STORED: "stored", zipfile.ZIP_DEFLATED: "deflate",
+            zipfile.ZIP_BZIP2: "bzip2", zipfile.ZIP_LZMA: "lzma"}
+
+
 def member(z):
+    """The dump's entry, if Python's zip reader can read its compression.
+    Deflate64 (method 9, which Windows writes for large files) it can't:
+    that's a clear stop here rather than a traceback mid-pass."""
     names = z.namelist()
     if MEMBER not in names:
         raise SystemExit("STOP: the zip holds no %s" % MEMBER)
-    return z.getinfo(MEMBER)
+    info = z.getinfo(MEMBER)
+    if info.compress_type not in READABLE:
+        raise SystemExit("STOP: %s is compressed with zip method %d, which this check can't read"
+                         % (MEMBER, info.compress_type))
+    return info
 
 
-def scan(lines):
+def scan(lines, stop_data_only=False):
     """The checks over the dump's lines (bytes, each ending in a newline but
-    the last). Returns the report without the verdicts."""
+    the last). Returns the report without the verdicts. With
+    `stop_data_only`, a dump with no `CREATE TABLE` in its first 64 MiB ends
+    the pass there (`ended_early`): it's data-only, and the caller has no
+    migrations to give it a schema, so the rest can't change the answer."""
     out = {"format": None, "client_encoding": None, "create_table_in_head": 0,
            "on_conflict_do_nothing": False, "inserts": {}, "commands": {}, "lines": 0,
-           "unparsed_inserts": 0}
+           "unparsed_inserts": 0, "ended_early": False}
     seen = 0
     for line in lines:
         if out["format"] is None:
@@ -68,6 +83,9 @@ def scan(lines):
         if seen < HEAD and line.startswith(b"CREATE TABLE"):
             out["create_table_in_head"] += 1
         seen += len(line)
+        if stop_data_only and seen >= HEAD and out["create_table_in_head"] == 0:
+            out["ended_early"] = True
+            break
         if out["client_encoding"] is None:
             m = ENCODING.match(line)
             if m:
@@ -105,23 +123,31 @@ def verdicts(out, migrations_present):
         stops.append("a psql command other than \\restrict and \\unrestrict")
     if out["create_table_in_head"] == 0 and not migrations_present:
         stops.append("data-only, and Bitmagnet v0.10.0's migrations aren't on this machine")
-    if out["create_table_in_head"] == 0 and not out["on_conflict_do_nothing"] and \
-            {"torrent_sources", "metadata_sources"} & set(out["inserts"]):
-        stops.append("no ON CONFLICT DO NOTHING: run the runbook's DELETE before restore.sh")
     return stops
 
 
+def actions(out):
+    """Steps R4 takes, not stops: with no ON CONFLICT DO NOTHING but rows
+    for the tables the migrations also fill, the runbook's DELETE runs
+    between the schema and the restore."""
+    if not out["on_conflict_do_nothing"] and \
+            {"torrent_sources", "metadata_sources"} & set(out["inserts"]):
+        return ["delete_migration_rows"]
+    return []
+
+
 def check(path, migrations):
+    present = bool(migrations) and os.path.isfile(
+        os.path.join(migrations, "00019_queue_fix_duplicate_key.sql"))
     with zipfile.ZipFile(path) as z:
         info = member(z)
         with z.open(info) as f:
-            out = scan(f)
-    present = bool(migrations) and os.path.isfile(
-        os.path.join(migrations, "00019_queue_fix_duplicate_key.sql"))
+            out = scan(f, stop_data_only=not present)
     out["member_gib"] = round(info.file_size / GIB, 1)
     out["data_only"] = out["create_table_in_head"] == 0
     out["migrations_present"] = present
     out["stops"] = verdicts(out, present)
+    out["actions"] = [] if out["ended_early"] else actions(out)
     return out
 
 

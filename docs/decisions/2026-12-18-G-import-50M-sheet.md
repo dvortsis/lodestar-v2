@@ -15,8 +15,13 @@ The run sheet for the 50M import gate (`docs/operations/imports/pilots/50m/READM
 5. **The §1.6 lines are applied unchanged,** labelled "10M/NVMe lines, measured at ~46.9M on SATA". No 50M targets are invented. RSS is read as anon plus shmem against the 1 GB line, with file-backed beside it (as the G-rebuild-10M results ruled).
 6. **The rebuild at 50M is projected, not measured** (X-rebuild-scale), and the approval text says so. Serving during a rebuild stays with X-rebuild-cpu-share.
 
+## For the runner to confirm (proposed in the sheet after the self-review)
+- **The end-to-end rate held against the 2,000/s line is stored (new) torrents a second,** with records read a second beside it. At 10M the two were equal; here about 40.2M of the 87.0M records read are merges, which would inflate a read-based rate.
+- **Merged rows' `source` in the index may be stale:** `merge` sets the source bit without a `reindex_log` entry, and the indexer reads `torrents.sources` only when it indexes a row. The driver measures it (`merged_source`); if confirmed, it's a product finding for a slice of its own, and the approval names `source` as populated but stale on merged rows.
+
 ## Also recorded
 - **No Bitmagnet migrations are fetched.** If A's dump is data-only and testerbox has no v0.10.0 `migrations` folder, entry 1 stops at its dump check and testerbox reports back.
-- **No 12-digit numbers in reports.** The driver writes any whole number of 12 digits or more as GiB; only byte counts get that large here.
+- **No 12-digit numbers in reports.** The driver moves any number of 12 digits or more to a `<key>_gib` twin in GiB; only byte counts get that large here.
+- **The disk's low point is sampled every 5 s** through the run, besides the stop checks, which now also run after each drain and at the restore's peak.
 - **The binary is main at the sheet's commit.** It includes #1519, which R3c's binary lacked; the runner said the next measured run includes it.
 - **The rehearsal's limits:** it ran on synthetic sources in a cloud sandbox to check the procedure, not to measure it (README, "Rehearsal").

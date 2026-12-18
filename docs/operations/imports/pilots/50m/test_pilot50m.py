@@ -111,10 +111,24 @@ class Configure(Saved):
         self.assertEqual(pilot50m.free_low(), {"gib": 74, "step": "drain A"})
         self.assertIsNone(pilot50m.free_low([]))
 
-    def test_the_floor_steps_follow_the_legs(self):
-        self.assertEqual(pilot50m.floor_steps(("C", "A", "B")),
-                         ("backup0", "write C", "drain C", "write A", "drain A", "write B",
-                          "drain B", "backup1", "restore", "remove"))
+    def test_the_disk_watch_records_between_the_checks(self):
+        pilot50m.FREE_SEEN[:] = [("drain C", 200 * GIB)]
+        frees = iter([150 * GIB, 90 * GIB, 120 * GIB])
+        seen = []
+
+        def free(path):
+            try:
+                return next(frees)
+            except StopIteration:
+                seen.append(1)
+                raise OSError("done")
+        w = pilot50m.DiskWatch("/", every=0.01, free=free)
+        deadline = pilot.now() + 10
+        while not seen and pilot.now() < deadline:
+            pilot50m.time.sleep(0.01)
+        w.stop()
+        self.assertEqual(pilot50m.free_low(), {"gib": 90, "step": "during drain C"})
+        self.assertEqual({s for s, _ in pilot50m.FREE_SEEN}, {"drain C", "during drain C"})
 
 
 class Split(Saved):
@@ -248,10 +262,11 @@ class Fake:
 class Legs(Tmp):
     def setUp(self):
         super().setUp()
+        self.checks = []
         for target, value in (
                 ("drain", lambda ls, lim, s: (30.0, {"stored_torrents": 1300,
                                                      "searchable_torrents": 1300}, {"peak": {}})),
-                ("check_free", lambda path, step, minimum=None: 500 * GIB)):
+                ("check_free", lambda path, step, minimum=None: self.checks.append(step))):
             p = mock.patch.object(pilot50m if target == "check_free" else pilot, target, value)
             p.start()
             self.addCleanup(p.stop)
@@ -281,6 +296,8 @@ class Legs(Tmp):
         self.assertEqual(leg["write_per_s"], 10.0)
         self.assertEqual(leg["end_to_end_s"], 120.0)
         self.assertEqual(leg["end_to_end_per_s"], 7.5)
+        self.assertEqual(leg["new_end_to_end_per_s"], 2.5)
+        self.assertEqual(self.checks, ["write A", "drain A", "after drain A"])
 
     def test_the_last_leg_leaves_the_server_running(self):
         ls = Fake()
@@ -299,6 +316,167 @@ class Legs(Tmp):
         self.assertEqual(ls.calls, [])
 
 
+    def test_a_stop_in_a_later_leg_keeps_the_legs_done(self):
+        legs = iter([Fake(), Fake("blocked")])
+        calls = []
+        real = pilot50m.run_leg
+
+        def leg(ls, name, src, work, last, stored):
+            calls.append((name, last, stored))
+            return real(next(legs), name, src, work, last, stored)
+        R = {"legs_done": []}
+        with mock.patch.object(pilot50m, "run_leg", leg), \
+                mock.patch.object(pilot, "free_bytes", lambda p: 300 * GIB), \
+                self.assertRaisesRegex(pilot.Stop, "leg A ended 'blocked'"):
+            pilot50m.run_legs(None, ("C", "A", "B"), {"C": ["--path", "c"], "A": ["--path", "a"],
+                                                      "B": ["--path", "b"]}, self.d, R)
+        self.assertEqual(R["legs_done"], ["C"])
+        self.assertEqual(list(R["legs"]), ["C"])
+        self.assertEqual(R["legs"]["C"]["free_gib_after"], 300)
+        self.assertEqual(calls, [("C", False, 0), ("A", False, 1300)])  # C's stored carried on
+        self.assertNotIn("import", R)
+
+    def test_the_partial_report_carries_them(self):
+        import io
+        buf = io.StringIO()
+
+        def main(argv):
+            pilot.PARTIAL.update(legs_done=["C"], legs={"C": {"job": 1}})
+            raise pilot.Stop("STOP: leg A ended 'blocked' (label x)")
+        saved = dict(pilot.PARTIAL)
+        self.addCleanup(lambda: (pilot.PARTIAL.clear(), pilot.PARTIAL.update(saved)))
+        with mock.patch.object(pilot50m, "main", main), \
+                mock.patch.object(pilot, "cleanup", lambda: None), \
+                self.assertRaises(pilot.Stop):
+            pilot50m.run([], buf)
+        out = json.loads(buf.getvalue())
+        self.assertEqual(out["legs_done"], ["C"])
+        self.assertIn("leg A ended", out["stopped"])
+        self.assertIn("free_low", out)
+
+    def test_all_legs_add_up(self):
+        R = {"legs_done": []}
+        with mock.patch.object(pilot, "free_bytes", lambda p: 300 * GIB):
+            pilot50m.run_legs(Fake(), ("C", "A"), {"C": ["--path", "c"], "A": ["--path", "a"]},
+                              self.d, R)
+        self.assertEqual(R["legs_done"], ["C", "A"])
+        self.assertEqual(R["import"]["read"], 1800)
+
+
+class Merged(Tmp):
+    def test_the_sample_is_the_second_jobs_merges_with_their_sources(self):
+        db = os.path.join(self.d, "s.db")
+        store(db, range(1, 9), {1: range(1, 6), 2: range(4, 9)})
+        c = sqlite3.connect(db)
+        c.executescript("CREATE TABLE sources (id INTEGER PRIMARY KEY, plugin TEXT);"
+                        "INSERT INTO sources VALUES (0, 'dht'), (3, 'magnetico'), (4, 'bitmagnet');"
+                        "ALTER TABLE torrents ADD COLUMN sources INTEGER NOT NULL DEFAULT 8;"
+                        "UPDATE torrents SET sources = 24 WHERE id IN (4, 5);"
+                        "UPDATE import_membership SET created = 0 WHERE job = 2 AND torrent_id IN (4, 5);")
+        c.commit()
+        c.close()
+        out = pilot50m.op_merged_sample(db, 2, 10, 9)
+        self.assertEqual(sorted(out), sorted([[h(4).hex(), ["bitmagnet", "magnetico"]],
+                                              [h(5).hex(), ["bitmagnet", "magnetico"]]]))
+        self.assertEqual(len(pilot50m.op_merged_sample(db, 2, 1, 9)), 1)
+        control = pilot50m.op_merged_sample(db, 2, 10, 9, 1)  # job 2's own new rows
+        self.assertEqual(sorted(r[0] for r in control), sorted(h(i).hex() for i in (6, 7, 8)))
+
+    def test_the_search_check_counts_by_source(self):
+        class S:
+            def search(self, q):
+                if q == "hash:00":  # not shown: skipped
+                    return 0, {"hits": []}
+                if "source:bitmagnet" in q:  # the stale field
+                    return 0, {"hits": []}
+                if "source:bad" in q:
+                    raise ValueError("400")
+                return 0, {"hits": [1]}
+        sample = [["00", ["magnetico"]], ["01", ["bitmagnet", "magnetico"]],
+                  ["02", ["bad", "magnetico"]], ["03", ["magnetico"]]]
+        out = pilot50m.merged_source(S(), sample, want=2)
+        self.assertEqual(out["shown"], 2)
+        self.assertEqual(out["by_source"], {"bitmagnet": {"rows": 1, "found": 0},
+                                            "magnetico": {"rows": 2, "found": 2},
+                                            "bad": {"rows": 1, "found": 0}})
+        self.assertEqual(out["errors"], 1)
+
+
+class Preflight(Tmp):
+    def test_binds_and_password_copies_come_before_the_handover(self):
+        events = []
+        c = os.path.join(self.d, "c.sqlite3")
+        con = sqlite3.connect(c)
+        con.execute("CREATE TABLE t (x)")
+        con.commit()
+        con.close()
+        pws = {}
+        for leg in ("a", "b"):
+            pws[leg] = os.path.join(self.d, "%s_pw" % leg)
+            with open(pws[leg], "w") as f:
+                f.write("secret-" + leg)
+        a = pilot50m.args(["--bin", "/bin/true", "--work", os.path.join(self.d, "w"),
+                           "--user", "u", "--until", "1", "--c-source", c,
+                           "--a-socket", "/sa", "--a-password-file", pws["a"],
+                           "--b-socket", "/sb", "--b-password-file", pws["b"]])
+        ok = json.dumps({"read": True, "write": False, "dir_write": False, "dir_list": False})
+
+        def user_run(uid, gid, *cmd):
+            events.append(("user",) + tuple(os.path.basename(x) for x in cmd[-2:]))
+            fail = cmd[0] in ("head", "test")  # a bench file or a host socket: not reachable
+            return mock.Mock(returncode=1 if fail else 0, stdout=ok)
+
+        def bind(src, dst):
+            events.append(("bind", os.path.basename(dst)))
+            os.mkdir(dst)
+        saved = list(pilot.CLEANUP)
+        self.addCleanup(lambda: pilot.CLEANUP.__setitem__(slice(None), saved))
+        with mock.patch.object(pilot50m.os, "geteuid", lambda: 0), \
+                mock.patch.object(pilot, "isolated", lambda: None), \
+                mock.patch.object(pilot, "user_ids", lambda n: (4242, 4243)), \
+                mock.patch.object(pilot, "hide_run", lambda: None), \
+                mock.patch.object(pilot, "bench_files", lambda: ["/k"]), \
+                mock.patch.object(pilot, "bind_ro", bind), \
+                mock.patch.object(pilot50m, "user_run", user_run), \
+                mock.patch.object(pilot50m.os, "lchown",
+                                  lambda p, u, g: events.append(("chown", os.path.basename(p)))):
+            uid, gid, work, run, srcs, cc = pilot50m.preflight(a)
+        names = [e for e in events if e[0] in ("bind", "chown")]
+        self.assertEqual(names, [("bind", "src-c"), ("bind", "pgsock-a"), ("chown", "a_reader_pw"),
+                                 ("bind", "pgsock-b"), ("chown", "b_reader_pw"), ("chown", "run")])
+        c_check = events.index(("user", "c_access", "c.sqlite3"))
+        self.assertLess(c_check, events.index(("bind", "src-c")))  # checked before it's bound
+        for leg in ("a", "b"):
+            pw = os.path.join(run, "%s_reader_pw" % leg)
+            self.assertEqual(os.stat(pw).st_mode & 0o777, 0o600)
+            with open(pw) as f:
+                self.assertEqual(f.read(), "secret-" + leg)
+            self.assertIn(pw, pilot.CLEANUP)
+        self.assertEqual(srcs["C"][:2], ["--source", "magnetico"])
+        self.assertEqual(srcs["B"][srcs["B"].index("--host") + 1], os.path.join(run, "pgsock-b"))
+        self.assertEqual(cc["access"]["read"], True)
+
+    def test_c_failing_the_users_check_is_a_stop_before_any_bind(self):
+        c = os.path.join(self.d, "c.sqlite3")
+        sqlite3.connect(c).execute("CREATE TABLE t (x)").connection.commit()
+        a = pilot50m.args(["--bin", "/bin/true", "--work", os.path.join(self.d, "w"),
+                           "--user", "u", "--until", "1", "--legs", "C", "--c-source", c])
+        bad = json.dumps({"read": True, "write": True, "dir_write": False, "dir_list": False})
+        binds = []
+        with mock.patch.object(pilot50m.os, "geteuid", lambda: 0), \
+                mock.patch.object(pilot, "isolated", lambda: None), \
+                mock.patch.object(pilot, "user_ids", lambda n: (4242, 4243)), \
+                mock.patch.object(pilot, "hide_run", lambda: None), \
+                mock.patch.object(pilot, "bench_files", lambda: []), \
+                mock.patch.object(pilot, "bind_ro", lambda s, d: binds.append(d)), \
+                mock.patch.object(pilot50m, "user_run",
+                                  lambda u, g, *cmd: mock.Mock(returncode=1 if cmd[0] == "test" else 0,
+                                                               stdout=bad)), \
+                self.assertRaisesRegex(pilot.Stop, "can write source C$"):
+            pilot50m.preflight(a)
+        self.assertEqual(binds, [])
+
+
 class Summaries(unittest.TestCase):
     def leg(self, read, new, merged, write, drain):
         return {"counters": {"read": read, "new": new, "merged": merged}, "write_s": write,
@@ -309,6 +487,7 @@ class Summaries(unittest.TestCase):
         self.assertEqual((t["read"], t["new"], t["merged"]), (160, 120, 40))
         self.assertEqual((t["write_s"], t["drain_s"], t["end_to_end_s"]), (15, 25, 40))
         self.assertEqual(t["end_to_end_per_s"], 4.0)
+        self.assertEqual(t["new_end_to_end_per_s"], 3.0)
 
     def test_fields_keep_names_states_and_numbers_only(self):
         f = pilot50m.fields({"unpopulated": [{"field": "source", "state": "backfilling",
@@ -330,10 +509,14 @@ class Summaries(unittest.TestCase):
 
 class Hygiene(unittest.TestCase):
     def test_numbers_of_12_digits_become_gib(self):
-        out = pilot50m.gib_bigs({"a": 10 ** 11, "b": [99_999_999_999, True], "c": {"d": 3 * GIB * 100},
-                                 "e": 1.5e12})
-        self.assertEqual(out, {"a": "93.13 GiB", "b": [99_999_999_999, True],
-                               "c": {"d": "300.00 GiB"}, "e": 1.5e12})
+        out = pilot50m.gib_bigs({"a": 10 ** 11, "b": [99_999_999_999, True],
+                                 "c": {"d": 3 * GIB * 100, "n": 7}})
+        self.assertEqual(out, {"a_gib": 93.13, "b": [99_999_999_999, True],
+                               "c": {"d_gib": 300.0, "n": 7}})
+
+    def test_floats_and_list_items_too(self):
+        self.assertEqual(pilot50m.gib_bigs({"f": 2.0 * 10 ** 11, "l": [3 * 10 ** 11, 5]}),
+                         {"f_gib": 186.26, "l": [279.4, 5]})
 
     def test_the_report_passes_through_it(self):
         import io
@@ -341,7 +524,7 @@ class Hygiene(unittest.TestCase):
         with mock.patch.object(pilot50m, "main", lambda argv: {"total": 2 * 10 ** 11}), \
                 mock.patch.object(pilot, "cleanup", lambda: None):
             pilot50m.run([], buf)
-        self.assertIn('"total": "186.26 GiB"', buf.getvalue())
+        self.assertEqual(json.loads(buf.getvalue())["total_gib"], 186.26)
 
 
 class Reads(Tmp):
