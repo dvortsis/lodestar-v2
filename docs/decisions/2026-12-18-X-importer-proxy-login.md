@@ -14,7 +14,7 @@ The Bitmagnet importer signs in to a SOCKS5 proxy with the login saved for it, a
   - **A proxy that rejects the saved login, or won't take the login method:** `proxy_login_refused`. Nothing goes on to the database.
   - **Half a login, or one that won't open:** refused before anything is sent, with the fixed reason below.
 - **`lodestar import egress`** (runner, option 2: imports run only from the CLI, so their route is set there):
-  - `show` prints the route and `Proxy login saved: yes`, `no` or `incomplete`, never the values. It only reads, so it's safe while the server runs.
+  - `show` prints the route and `Proxy login saved: yes`, `no` or `incomplete`, never the values. It only reads: it works beside a running server, which shares the store, and beside a writing import verb, which holds the store to itself, it says so as `status` does (tested).
   - `set direct`, or `set socks5 HOST PORT auto|proxy|local`. The text is decoded with the reader the route uses (`EgressSetting::decode`) before anything is stored, and saved in its encoded form.
     - `--login-file PATH`, or `--login-file -` for standard input (the worker's `--token-file` convention), reads the user name and the password, one per line. Each is 1 to 255 bytes of UTF-8 (`consent::check_value`), at most 1 KiB is read, and nothing else is allowed. The values are sealed with `SourceCredentials::seal`.
     - No flag takes either value.
@@ -59,6 +59,7 @@ The Bitmagnet importer signs in to a SOCKS5 proxy with the login saved for it, a
   - `a_login_file_others_can_read_is_refused`
   - `the_login_is_two_lines_and_no_error_quotes_it`
   - `the_command_line_takes_no_login`
+  - `show_reads_beside_the_server_and_says_when_an_import_holds_the_store`
 - `crates/lodestar/tests/import_egress.rs`, the real binary at log level `trace`:
   - `an_import_signs_in_with_the_saved_login_and_nothing_shows_it`: no output, and no file in the data folder besides the store and the key file, holds either value.
   - `a_login_file_others_can_read_is_refused_and_nothing_is_saved`

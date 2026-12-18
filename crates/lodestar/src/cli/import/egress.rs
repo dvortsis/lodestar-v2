@@ -323,14 +323,25 @@ fn show(config: &Config, json: bool) -> Outcome {
 pub(super) fn shown(config: &Config, json: bool) -> Outcome<String> {
     let db = config.db_path();
     let (route, login) = if db.is_file() {
-        let store = Store::open_reader(&db, config.store_config())
-            .map_err(failed(format!("opening {}", db.display())))?;
+        // Beside a running server, which shares the store, it reads. Beside
+        // a writing import verb, which holds it to itself, it says so, as
+        // `status` and `inspect` do.
+        let verb = "import egress show";
+        let store = Store::open_reader(&db, config.store_config()).map_err(super::read_err(
+            &db,
+            verb,
+            "opening the store",
+        ))?;
         let route = store
             .source_setting(bitmagnet::ADAPTER, SourceSetting::Egress)
-            .map_err(failed("reading the importer's route"))?;
+            .map_err(super::read_err(&db, verb, "reading the importer's route"))?;
         let names = store
             .source_secret_names(bitmagnet::ADAPTER)
-            .map_err(failed("reading the importer's proxy login"))?;
+            .map_err(super::read_err(
+                &db,
+                verb,
+                "reading the importer's proxy login",
+            ))?;
         let has = |n: &str| names.iter().any(|x| x == n);
         let login = match (has(SOCKS5_USERNAME), has(SOCKS5_PASSWORD)) {
             (true, true) => "yes",

@@ -1604,6 +1604,34 @@ mod proxy_login {
         assert!(seen.offered.is_empty() && seen.connected.is_empty());
     }
 
+    /// `show` reads beside a running server, which shares the store; beside
+    /// a writing import verb, which holds it, it says so plainly. `set`
+    /// refuses beside the server.
+    #[test]
+    fn show_reads_beside_the_server_and_says_when_an_import_holds_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = data(dir.path());
+        egress::set(&config, &socks(1080), login(USER, PASS)).unwrap();
+        // The server's own connection, as `serve` opens it.
+        let server = Store::open(config.db_path(), config.store_config()).unwrap();
+        server.count().unwrap();
+        let text = egress::shown(&config, false).unwrap();
+        assert!(text.contains("Proxy login saved: yes"), "{text}");
+        assert!(matches!(
+            egress::set(&config, &socks(1080), Change::Keep),
+            Err(Failure::Refused(m)) if m.contains("stopped")
+        ));
+        drop(server);
+        // A writing verb's exclusive hold.
+        let held = open_exclusive(&config).unwrap();
+        match egress::shown(&config, false) {
+            Err(Failure::Refused(m)) => assert!(m.contains("import egress show"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        drop(held);
+        egress::shown(&config, false).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_login_file_others_can_read_is_refused() {
