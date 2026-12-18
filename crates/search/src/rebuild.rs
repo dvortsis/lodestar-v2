@@ -3103,12 +3103,14 @@ mod tests {
             let writer = writer.clone();
             FollowHook(Arc::new(move || {
                 let mut w = lock(&writer);
+                // The blocklist's delete, which logs its own entry.
+                let hash = w.torrent(7).unwrap().unwrap().info_hash.0;
+                assert_eq!(w.delete_torrents(&[hash]).unwrap(), vec![7]);
                 w.connection()
                     .execute_batch(&format!(
-                        "DELETE FROM torrents WHERE id = 7;
-                         UPDATE torrents SET flags = flags | {} WHERE id = 3;
+                        "UPDATE torrents SET flags = flags | {} WHERE id = 3;
                          UPDATE torrents SET name = 'Renamed.After.Snapshot' WHERE id = 4;
-                         INSERT INTO reindex_log (torrent_id) VALUES (7), (3), (4);",
+                         INSERT INTO reindex_log (torrent_id) VALUES (3), (4);",
                         lodestar_store::flags::LIST_PENDING
                     ))
                     .unwrap();
@@ -3164,13 +3166,9 @@ mod tests {
         let serving = Serving::open_or_rebuild(&root, &db, config).unwrap();
         // The old live indexer has stopped; the snapshot isn't taken yet.
         wait_for("the swap's hold", || reached.load(Ordering::Relaxed));
-        writer
-            .connection()
-            .execute_batch(
-                "DELETE FROM torrents WHERE id = 7;
-                 INSERT INTO reindex_log (torrent_id) VALUES (7);",
-            )
-            .unwrap();
+        // The blocklist's delete, which logs its own entry.
+        let hash = writer.torrent(7).unwrap().unwrap().info_hash.0;
+        assert_eq!(writer.delete_torrents(&[hash]).unwrap(), vec![7]);
         add(&mut writer, "Between.Stop.And.Snapshot.mkv");
         hold.store(false, Ordering::Relaxed);
         wait_for("the swap", || !serving.rebuilding());
