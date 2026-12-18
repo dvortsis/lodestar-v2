@@ -75,6 +75,7 @@ Terms the core terms depend on, and the truthful-state strings from §10.14.
 | `routing_nodes` | DHT nodes | Nodes in the DHT routing table now (a snapshot, not a running total): the first thing a start finds, before any samples. | DHT 节点 (TBD) |
 | `worker` | Worker | A machine that crawls for this server over the cluster port. "This server" is the built-in crawler (worker 0); others show as "Worker 3", or by name for an admin. | 工作节点 (TBD) |
 | `marginal_gain` | Marginal gain ≈ | Keys a worker found that no other worker claimed while they were in flight. Always shown as an estimate ("≈"); it mostly under-counts, and the latest hours fill in as leases end. | 边际增益 (TBD) |
+| `interim_mode` | Interim mode | How a pack rule runs when the version you accepted can't be read, isn't known or isn't in this build: of two versions, the stronger applies, and a version you haven't accepted holds torrents in quarantine rather than dropping them. Shown in the pack conditions notice. | 过渡模式 (TBD) |
 
 ## 3. File categories and groups
 

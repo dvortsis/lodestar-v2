@@ -634,7 +634,9 @@ const filtersLater = [
 	// The per-pack panels, versions and overrides, loaded from the switches (RP-6).
 	/features\/filters\/screens\/packs\/PacksScreen\.svelte$/,
 	// What accepting pack versions does, inside the change dialog (RP-6).
-	/features\/filters\/screens\/packs\/PackImpact\.svelte$/
+	/features\/filters\/screens\/packs\/PackImpact\.svelte$/,
+	// The pack conditions notice, loaded only when the server reports one.
+	/features\/filters\/screens\/PackConditions\.svelte$/
 ];
 const filtersBody = /features\/filters\/screens\/FiltersScreen\.svelte$/;
 // Sources' consent and purge dialogs (SRC-15b) load on first use. They share modules with the
@@ -1848,7 +1850,9 @@ export default [
 			`Settings ${name} (first view)`,
 			files,
 			name === 'FiltersScreen'
-				? '31.87 KB'
+				? // X-sec-cr-filter-ui (runner §2.26): 31.87 → 32.0 KB, measured 31.98 kB, for the pack
+					// conditions notice's on-demand load at the top of the screen, where a user lands.
+					'32.0 KB'
 				: name === 'JobsScreen'
 					? '28.5 KB'
 					: name === 'BlocklistsScreen'
@@ -1889,8 +1893,11 @@ export default [
 	// "Filters pack descriptions" (1.6 KB). The packs list (1,557 B) and the pack panels (7,907 B)
 	// lost their pack ids and descriptions to it, so their limits fall to the measured sizes.
 	entry('Filters rule names (on demand)', filtersRuleTextLazy, '4.02 KB'),
-	entry('Filters packs list (on demand)', filtersPacksLazy, '1.56 KB'),
-	entry('Filters pack panels (on demand)', filtersPackPanelsLazy, '7.92 KB'),
+	// X-sec-cr-filter-ui (runner §2.26): the packs list 1.56 → 1.92 KB (measured 1.91 kB) for the
+	// per-pack condition mark; the pack panels 7.92 → 8.27 KB (measured 8.26 kB) count the same,
+	// since they import the packs list's chunk.
+	entry('Filters packs list (on demand)', filtersPacksLazy, '1.92 KB'),
+	entry('Filters pack panels (on demand)', filtersPackPanelsLazy, '8.27 KB'),
 	entry('Filters pack impact (on demand)', filtersPackImpactLazy, '2.4 KB'),
 	// X-sources-restructure: 41.3 KB; this walk includes the screen's own chunk, so it grows with the
 	// first view above (the dialogs are unchanged). Limit = measured + ~1.2%.

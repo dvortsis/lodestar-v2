@@ -1717,6 +1717,77 @@ impl Store {
             .optional()?)
     }
 
+    /// `hash`'s quarantine row, by its key, if it's quarantined.
+    pub fn quarantine_row(&self, hash: &[u8; 20]) -> Result<Option<Quarantined>> {
+        let row = self
+            .conn
+            .prepare_cached("SELECT rule, sealed, at, expires_at FROM quarantine WHERE hash = ?1")?
+            .query_row([&hash[..]], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<Vec<u8>>>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })
+            .optional()?;
+        Ok(row.map(|(rule, sealed, at, expires_at)| {
+            let (rule, adult_hold) = split_rule(rule);
+            Quarantined {
+                hash: *hash,
+                rule,
+                sealed,
+                at,
+                expires_at,
+                adult_hold,
+            }
+        }))
+    }
+
+    /// `hash`'s tombstone, by its key, if it's tombstoned.
+    pub fn tombstone_row(&self, hash: &[u8; 20]) -> Result<Option<Tombstone>> {
+        let row = self
+            .conn
+            .prepare_cached("SELECT rule, at FROM tombstones WHERE hash = ?1")?
+            .query_row([&hash[..]], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })
+            .optional()?;
+        Ok(row.map(|(rule, at)| {
+            let (rule, adult_hold) = split_rule(rule);
+            Tombstone {
+                hash: *hash,
+                rule,
+                at,
+                adult_hold,
+            }
+        }))
+    }
+
+    /// How many of the distinct hashes in `hashes` are tombstoned, each
+    /// looked up by its key.
+    pub fn tombstones_among(&self, hashes: &[[u8; 20]]) -> Result<usize> {
+        let distinct: std::collections::BTreeSet<&[u8; 20]> = hashes.iter().collect();
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT EXISTS (SELECT 1 FROM tombstones WHERE hash = ?1)")?;
+        let mut n = 0;
+        for h in distinct {
+            if stmt.query_row([&h[..]], |r| r.get::<_, bool>(0))? {
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
+    /// Every row in quarantine, counted.
+    pub fn quarantine_count(&self) -> Result<usize> {
+        let n: i64 = self
+            .conn
+            .query_row("SELECT count(*) FROM quarantine", [], |r| r.get(0))?;
+        Ok(n as usize)
+    }
+
     /// Whether `hash` is held (quarantined or tombstoned) as an adult hold.
     pub fn adult_hold(&self, hash: &[u8; 20]) -> Result<bool> {
         Ok(self
@@ -3231,5 +3302,96 @@ mod tests {
         let freed = s.release_rows(&q).unwrap();
         assert_eq!(freed, vec![[3; 20]]);
         assert!(s.held_among(&[[2; 20]]).unwrap()[0]);
+    }
+
+    /// Holds three quarantine rows and three tombstones, row `i` made at
+    /// time `i` (`[i; 20]`); the second quarantine row is an adult hold.
+    fn three_holds() -> Store {
+        let mut s = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let f = |hash: &'static [[u8; 20]], held, at, adult_hold| Filtered {
+            hashes: hash,
+            rule: "MW-4",
+            action: 4,
+            held: Some(held),
+            sealed: Some(b"sealed"),
+            evidence: &[],
+            at,
+            expires_at: 100,
+            adult_hold,
+        };
+        let tx = s.conn.transaction().unwrap();
+        write(
+            &tx,
+            &[
+                f(&[[1; 20]], Held::Quarantine, 1, false),
+                f(&[[2; 20]], Held::Quarantine, 2, true),
+                f(&[[3; 20]], Held::Quarantine, 3, false),
+                f(&[[4; 20]], Held::Tombstone, 4, false),
+                f(&[[5; 20]], Held::Tombstone, 5, false),
+                f(&[[6; 20]], Held::Tombstone, 6, false),
+            ],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        s
+    }
+
+    /// Each row is found by its hash and reads as a page lists it.
+    #[test]
+    fn quarantine_row_finds_any_row_by_hash() {
+        let s = three_holds();
+        assert_eq!(s.quarantined(1).unwrap()[0].hash, [3; 20]);
+        let all = s.quarantined(10).unwrap();
+        for q in &all {
+            assert_eq!(s.quarantine_row(&q.hash).unwrap().as_ref(), Some(q));
+        }
+        let adult = s.quarantine_row(&[2; 20]).unwrap().unwrap();
+        assert_eq!((adult.rule.as_str(), adult.adult_hold), ("MW-4", true));
+        assert_eq!(s.quarantine_row(&[4; 20]).unwrap(), None, "a tombstone");
+        assert_eq!(s.quarantine_row(&[9; 20]).unwrap(), None);
+    }
+
+    #[test]
+    fn tombstone_row_finds_any_row_by_hash() {
+        let s = three_holds();
+        assert_eq!(s.tombstones(1).unwrap()[0].hash, [6; 20]);
+        for t in &s.tombstones(10).unwrap() {
+            assert_eq!(s.tombstone_row(&t.hash).unwrap().as_ref(), Some(t));
+        }
+        assert_eq!(s.tombstone_row(&[1; 20]).unwrap(), None, "quarantined");
+        assert_eq!(s.tombstone_row(&[9; 20]).unwrap(), None);
+    }
+
+    /// Each distinct tombstoned hash counts once; others count nothing.
+    #[test]
+    fn tombstones_among_counts_a_hash_set() {
+        let s = three_holds();
+        assert_eq!(s.tombstones_among(&[]).unwrap(), 0);
+        assert_eq!(
+            s.tombstones_among(&[[4; 20], [4; 20], [6; 20], [1; 20], [9; 20]])
+                .unwrap(),
+            2
+        );
+        let many: Vec<[u8; 20]> = (0..=255u8)
+            .flat_map(|a| [[a; 20], [a; 20]])
+            .chain((0..2_000u32).map(|i| {
+                let mut h = [0xf0; 20];
+                h[..4].copy_from_slice(&i.to_be_bytes());
+                h
+            }))
+            .collect();
+        assert_eq!(s.tombstones_among(&many).unwrap(), 3);
+    }
+
+    #[test]
+    fn quarantine_count_counts_every_row() {
+        let s = Store::open_in_memory(StoreConfig::default()).unwrap();
+        assert_eq!(s.quarantine_count().unwrap(), 0);
+        let s = three_holds();
+        assert_eq!(s.quarantine_count().unwrap(), 3);
+        assert_eq!(
+            s.quarantine_count().unwrap(),
+            s.quarantined(10).unwrap().len()
+        );
     }
 }
