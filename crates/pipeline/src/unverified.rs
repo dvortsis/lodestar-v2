@@ -787,7 +787,6 @@ fn judge_text(
                 },
                 None,
             ),
-            // A claim's text is kept as given: it has no other reading.
             None => crate::source_adult::judge(engine, &item, &facts, now, &Other::none()),
         }
     } else {

@@ -397,3 +397,79 @@ fn the_rejudge_classifies_with_a_not_junk_correction() {
         "kept as you said"
     );
 }
+
+/// The legacy-encoded torrent of `crate::readings::legacy_torrent`, its
+/// id and hash, and a filter whose only rule quarantines a word only a
+/// reading of its name holds.
+fn legacy_with_rule(store: &mut Store) -> (i64, [u8; 20], Handle) {
+    let (raw, info, word) = crate::readings::legacy_torrent();
+    let id = store
+        .insert(&[NewTorrent {
+            info: &info,
+            raw_info: Some(&raw),
+            discovered_at: 1_700_000_000,
+            metadata_at: 1_700_000_000,
+            extra_flags: 0,
+            source: SourceId::new(0).unwrap(),
+        }])
+        .unwrap()[0]
+        .id();
+    store
+        .add_rule(&word, Action::Quarantine.code(), None, None)
+        .unwrap();
+    let filter = crate::default_filter();
+    let rules = crate::StoreFilter::read(store).unwrap();
+    assert!(crate::load_filter(&filter, &rules).is_empty());
+    (id, info.primary_hash().0, filter)
+}
+
+/// The core re-judge (`rejudge_stored`) judges each of a stored
+/// torrent's readings: a rule that matches only a reading holds it.
+#[test]
+fn rejudge_stored_judges_every_reading() {
+    let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let (id, hash, filter) = legacy_with_rule(&mut store);
+    let sealer = Sealer::new(&[7; 32]);
+    let ctx = ctx(&filter, &sealer);
+    let mut held = Vec::new();
+    for _ in 0..8 {
+        let Some(b) =
+            crate::core_rejudge::rejudge_stored(&mut store, &filter, 16, &ctx, &|_, _| {}).unwrap()
+        else {
+            break;
+        };
+        held.extend(b.held);
+        if b.finished {
+            break;
+        }
+    }
+    assert_eq!(held, vec![hash]);
+    assert!(store.torrent(id).unwrap().is_none());
+}
+
+/// A stored torrent waiting to be judged (`judge_pending`) is judged in
+/// each of its readings: a rule that matches only a reading holds it.
+#[test]
+fn judge_pending_judges_every_reading() {
+    let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let (id, hash, filter) = legacy_with_rule(&mut store);
+    dropping_list(&mut store, &[hash]);
+    assert_eq!(waiting(&store), 1);
+    let epoch = store.lists_epoch().unwrap();
+    filter.update_engine(|e| e.lists_epoch = epoch);
+    let sealer = Sealer::new(&[7; 32]);
+    let r = crate::core_rejudge::judge_pending(
+        &mut store,
+        &filter,
+        0,
+        16,
+        &ctx(&filter, &sealer),
+        &|_, _| {},
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(r.judged, 1);
+    assert_eq!(waiting(&store), 0);
+    assert!(store.torrent_any(id).unwrap().is_none());
+    assert_eq!(store.quarantined(10).unwrap()[0].hash, hash);
+}

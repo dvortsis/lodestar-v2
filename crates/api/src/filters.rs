@@ -454,6 +454,9 @@ pub struct PreviewJobs {
     /// Assessments running now, of every kind: preview jobs, inline
     /// previews and apply ([`MAX_ASSESSMENTS`]).
     assessing: AssessSlots,
+    /// Whether a sweep of torrents with another reading is running
+    /// ([`FiltersApi::sweep_readings`]).
+    sweeping: AtomicBool,
 }
 
 /// The [`MAX_ASSESSMENTS`] slots.
@@ -3432,6 +3435,37 @@ fn drop_pending_requeue(store: &mut Store, query: &str) -> ApiResult<()> {
     Ok(())
 }
 
+/// The `settings` key holding the background sweep of torrents with
+/// another reading ([`FiltersApi::sweep_readings`]) not yet finished:
+/// `<run>:<after>`, the run it belongs to and the last id it reached.
+const READINGS_SWEEP: &str = "classify.readings_sweep";
+/// Stored torrent ids one step of the sweep covers, under one store lock.
+#[cfg(not(test))]
+const READINGS_CHUNK: i64 = 2_000;
+#[cfg(test)]
+const READINGS_CHUNK: i64 = 2;
+
+/// The pending sweep's run and the last id it reached, if one is pending.
+/// One that can't be read starts again from the first id.
+fn readings_sweep(store: &Store) -> ApiResult<Option<(u64, i64)>> {
+    let Some(text) = store.setting_text(READINGS_SWEEP).map_err(internal)? else {
+        return Ok(None);
+    };
+    let parsed = text
+        .split_once(':')
+        .and_then(|(run, after)| Some((run.parse().ok()?, after.parse().ok()?)));
+    Ok(Some(parsed.unwrap_or((0, 0))))
+}
+
+/// Records a sweep of every torrent with another reading, from the first
+/// id, as a new run: one already going starts again.
+fn push_readings_sweep(store: &mut Store) -> ApiResult<()> {
+    let run = readings_sweep(store)?.map_or(0, |(run, _)| run.wrapping_add(1));
+    store
+        .set_settings_text(&[(READINGS_SWEEP, &format!("{run}:0"))])
+        .map_err(internal)
+}
+
 /// A re-queue stopped by the server's shutdown.
 fn stopping() -> ApiError {
     ApiError::new(
@@ -3701,6 +3735,9 @@ impl FiltersApi {
                 ));
             }
             push_pending_requeue(&mut store, &text)?;
+            if body.adult {
+                push_readings_sweep(&mut store)?;
+            }
             let id = store.add_class_rule(&text, body.adult).map_err(internal)?;
             self.rules_changed(&mut store)?;
             id
@@ -3731,6 +3768,9 @@ impl FiltersApi {
             .map(|r| (r.1, r.2))
             .ok_or_else(missing)?;
         let added = push_pending_requeue(&mut store, &q)?;
+        if !adult {
+            push_readings_sweep(&mut store)?;
+        }
         let Some(q) = store.remove_class_rule(id).map_err(internal)? else {
             // Only its own entry: one already there is another change's.
             // If its push collapsed the list to a full re-mark, that stays:
@@ -3853,6 +3893,68 @@ impl FiltersApi {
         Ok((Some(n), truncated))
     }
 
+    /// Runs the pending sweep of torrents with another reading, if any:
+    /// marks each stored torrent that may have one for background
+    /// enrichment ([`lodestar_store::Store::mark_unenriched_readings`]),
+    /// [`READINGS_CHUNK`] ids per store lock, recording how far it got
+    /// after each step, and clears the key once past the last id. A new
+    /// run recorded meanwhile starts it again from the first id. One sweep
+    /// runs at a time; a call while one runs returns at once, and the one
+    /// running picks up what was recorded. Only the shutdown stops it, and
+    /// [`FiltersApi::resume_requeues`] goes on from where it stopped at the
+    /// next start. Returns how many torrents it marked.
+    pub fn sweep_readings(&self) -> ApiResult<usize> {
+        let mut n = 0;
+        loop {
+            if self.jobs.sweeping.swap(true, Ordering::AcqRel) {
+                return Ok(n);
+            }
+            let ran = self.sweep_readings_once(&mut n);
+            self.jobs.sweeping.store(false, Ordering::Release);
+            ran?;
+            // One recorded after this sweep's last look, while it held the
+            // slot, is run here.
+            if readings_sweep(&self.store())?.is_none() {
+                return Ok(n);
+            }
+        }
+    }
+
+    fn sweep_readings_once(&self, n: &mut usize) -> ApiResult<()> {
+        loop {
+            if self.shutdown.is_stopped() {
+                return Err(stopping());
+            }
+            let mut store = self.store();
+            let Some((run, after)) = readings_sweep(&store)? else {
+                return Ok(());
+            };
+            let last = store.max_id().map_err(internal)?;
+            if after >= last {
+                store
+                    .update_settings_text(&[], &[READINGS_SWEEP])
+                    .map_err(internal)?;
+                self.reenrich.store(true, Ordering::Release);
+                return Ok(());
+            }
+            let to = after.saturating_add(READINGS_CHUNK).min(last);
+            *n += store
+                .mark_unenriched_readings(after, to)
+                .map_err(internal)?;
+            // Under the same lock as the read: a run recorded since isn't
+            // written over.
+            store
+                .set_settings_text(&[(READINGS_SWEEP, &format!("{run}:{to}"))])
+                .map_err(internal)?;
+            drop(store);
+            self.reenrich.store(true, Ordering::Release);
+            #[cfg(test)]
+            if let Some(hook) = tests::SWEPT.with(std::cell::Cell::get) {
+                hook(self);
+            }
+        }
+    }
+
     /// The full re-mark ([`Pending::All`]): marks every stored torrent, and
     /// clears it on the same terms as [`FiltersApi::requeue`] clears a
     /// text: only once an index is there and the marking is all done, with
@@ -3927,6 +4029,9 @@ impl FiltersApi {
         let _ = self.undo_stand_ins(now, false);
         // Read under its own statement: the store guard mustn't live on
         // into the re-queue, which takes the lock itself.
+        // The sweep of torrents with another reading needs no index; its
+        // failure is logged where it happens and leaves it recorded.
+        let _ = self.sweep_readings();
         let pending = pending_requeues(&self.store())?;
         let pending = match pending {
             Pending::All => return Ok(self.requeue_all()?.map_or(0, |_| 1)),
@@ -4191,9 +4296,22 @@ pub(crate) async fn add_class_rule(
 ) -> ApiResult<Json<ClassRuleAdded>> {
     same_origin_json(&headers)?;
     let f = filters(&s)?;
-    tokio::task::spawn_blocking(move || f.add_class_rule(&body, crate::unix_now()).map(Json))
-        .await
-        .map_err(internal)?
+    let sweep = f.clone();
+    let added =
+        tokio::task::spawn_blocking(move || f.add_class_rule(&body, crate::unix_now()).map(Json))
+            .await
+            .map_err(internal)?;
+    spawn_sweep(sweep);
+    added
+}
+
+/// Runs the pending sweep of torrents with another reading in the
+/// background, after a classification-rule change. Its failure is logged
+/// where it happens, and the sweep stays recorded.
+fn spawn_sweep(f: Arc<FiltersApi>) {
+    tokio::task::spawn_blocking(move || {
+        let _ = f.sweep_readings();
+    });
 }
 
 /// Removes a classification rule; the torrents it matched are classified
@@ -4214,7 +4332,7 @@ pub(crate) async fn remove_class_rule(
     same_origin_json(&headers)?;
     let f = filters(&s)?;
     let api = f.clone();
-    let (removed, requeued_all) = tokio::task::spawn_blocking(move || {
+    let removed = tokio::task::spawn_blocking(move || {
         // An unreadable rule's removal re-queues every stored torrent.
         let unreadable = f
             .store()
@@ -4226,7 +4344,9 @@ pub(crate) async fn remove_class_rule(
             .map(|r| (r, unreadable))
     })
     .await
-    .map_err(internal)??;
+    .map_err(internal)?;
+    spawn_sweep(api.clone());
+    let (removed, requeued_all) = removed?;
     // The engine is reloaded: what stand-ins of rows that read again did
     // is judged again, after this request.
     api.undo_in_background(requeued_all);
@@ -4488,6 +4608,10 @@ mod tests {
         /// Runs in the full re-mark once its marks are in, before it clears.
         pub(super) static ALL_MARKED: std::cell::Cell<Option<fn(&FiltersApi)>> =
             const { std::cell::Cell::new(None) };
+        /// Runs in the sweep of torrents with another reading after each
+        /// step.
+        pub(super) static SWEPT: std::cell::Cell<Option<fn(&FiltersApi)>> =
+            const { std::cell::Cell::new(None) };
         /// A pending re-queue text that fails every time it's redone.
         pub(super) static FAIL_REQUEUE: std::cell::RefCell<Option<String>> =
             const { std::cell::RefCell::new(None) };
@@ -4530,8 +4654,12 @@ mod tests {
 
     /// An API on `store` with an empty in-memory search index.
     fn test_api(store: Store) -> FiltersApi {
+        test_api_on(Arc::new(Mutex::new(store)))
+    }
+
+    fn test_api_on(store: Arc<Mutex<Store>>) -> FiltersApi {
         FiltersApi {
-            store: Arc::new(Mutex::new(store)),
+            store,
             engine: Arc::new(Handle::new(Engine::new(Core::new(
                 Lists::shipped().unwrap(),
                 CsList::default(),
@@ -4547,6 +4675,129 @@ mod tests {
             shutdown: Default::default(),
             adult_sources: 0,
         }
+    }
+
+    /// `n` stored torrents, each with a path in GBK (another reading),
+    /// enriched.
+    fn with_readings(n: usize) -> Store {
+        use lodestar_bencode::{OwnedValue, to_vec};
+        let gbk = lodestar_metainfo::TextEncoding::for_label(b"gbk").unwrap();
+        let mut store = Store::open_in_memory(Default::default()).unwrap();
+        for i in 0..n {
+            let file = OwnedValue::Dict(
+                [
+                    (b"length".to_vec(), OwnedValue::Int(1 << 20)),
+                    (
+                        b"path".to_vec(),
+                        OwnedValue::List(vec![OwnedValue::Bytes(
+                            gbk.encode_exact(&format!("\u{7b2c}{i}.mp4")).unwrap(),
+                        )]),
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            );
+            let raw = to_vec(&OwnedValue::Dict(
+                [
+                    (b"files".to_vec(), OwnedValue::List(vec![file])),
+                    (
+                        b"name".to_vec(),
+                        OwnedValue::Bytes(format!("Set {i}").into()),
+                    ),
+                    (b"piece length".to_vec(), OwnedValue::Int(1 << 20)),
+                    (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 20])),
+                ]
+                .into_iter()
+                .collect(),
+            ));
+            let info = lodestar_metainfo::Info::parse(&raw).unwrap();
+            let id = store
+                .insert(&[lodestar_store::NewTorrent {
+                    info: &info,
+                    raw_info: None,
+                    discovered_at: 1,
+                    metadata_at: 1,
+                    extra_flags: 0,
+                    source: lodestar_store::SourceId::new(0).unwrap(),
+                }])
+                .unwrap()[0]
+                .id();
+            let tree = store.files(id).unwrap().unwrap();
+            let files = lodestar_classify::file_infos(
+                &tree.files,
+                tree.encoding,
+                lodestar_store::hold_sig::layout(1 << 20, 0),
+            );
+            let (e, _) = lodestar_filter::reclassify::enrich_corrected(
+                &format!("Set {i}"),
+                &files,
+                Default::default(),
+            );
+            store.set_enrichments(&[(id, e)]).unwrap();
+        }
+        store
+    }
+
+    fn unenriched(store: &Store) -> Vec<i64> {
+        store
+            .unenriched(0, lodestar_classify::ENRICHMENT_VERSION, 100)
+            .unwrap()
+    }
+
+    /// The sweep of torrents with another reading, stopped part-way by the
+    /// shutdown, stays recorded where it got to, and the next start's run
+    /// goes on from there and marks every one.
+    #[test]
+    fn a_stopped_readings_sweep_resumes_at_the_next_start() {
+        let store = Arc::new(Mutex::new(with_readings(5)));
+        assert!(unenriched(&store.lock().unwrap()).is_empty());
+        let api = test_api_on(store.clone());
+        push_readings_sweep(&mut api.store()).unwrap();
+        SWEPT.with(|h| h.set(Some(|api| api.shutdown.cancel())));
+        let stopped = api.sweep_readings();
+        SWEPT.with(|h| h.set(None));
+        assert!(stopped.is_err());
+        let s = store.lock().unwrap();
+        assert_eq!(readings_sweep(&s).unwrap(), Some((0, READINGS_CHUNK)));
+        assert_eq!(unenriched(&s).len(), READINGS_CHUNK as usize);
+        drop(s);
+        let next = test_api_on(store.clone());
+        next.resume_requeues(0).unwrap();
+        let s = store.lock().unwrap();
+        assert_eq!(readings_sweep(&s).unwrap(), None);
+        assert_eq!(unenriched(&s).len(), 5);
+    }
+
+    /// A rule change while the sweep runs starts it again from the first
+    /// id: what it marked ahead of the change is marked again.
+    #[test]
+    fn a_rule_change_mid_sweep_starts_it_again() {
+        static STEPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let api = test_api(with_readings(5));
+        push_readings_sweep(&mut api.store()).unwrap();
+        SWEPT.with(|h| {
+            h.set(Some(|api| {
+                if STEPS.fetch_add(1, Ordering::Relaxed) == 0 {
+                    // The first step's marks taken back, as if enriched
+                    // again, then a rule change.
+                    let mut store = api.store();
+                    store
+                        .connection()
+                        .execute(
+                            "UPDATE torrent_parsed SET parser_ver = ?1",
+                            [lodestar_classify::ENRICHMENT_VERSION],
+                        )
+                        .unwrap();
+                    push_readings_sweep(&mut store).unwrap();
+                }
+            }))
+        });
+        let marked = api.sweep_readings();
+        SWEPT.with(|h| h.set(None));
+        marked.unwrap();
+        let store = api.store();
+        assert_eq!(readings_sweep(&store).unwrap(), None);
+        assert_eq!(unenriched(&store).len(), 5, "from the first id again");
     }
 
     /// A stored torrent whose newest filter hit is `rule`'s `action`, its

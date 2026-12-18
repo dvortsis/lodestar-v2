@@ -151,7 +151,8 @@ pub fn reclassify_row_views(
                 let mut any = false;
                 if own.adult.is_none() && e.class_rules.any_adult() {
                     // Read under the view's budget; a view too large to
-                    // read is judged as adult, and held as too large.
+                    // build or read is judged as adult, and held as too
+                    // large.
                     let read = other.each_view(|name, files| {
                         if !any {
                             let view = Item {
@@ -161,8 +162,9 @@ pub fn reclassify_row_views(
                                 ..item
                             };
                             any = crate::with_budget_scale(crate::VIEW_BUDGET_SCALE, || {
-                                e.class_correction(&view, Some(&facts))
-                            }) == Some(true);
+                                let doc = crate::Doc::new(&view, Some(&facts));
+                                doc.too_large() || e.class_rules.decide(&doc) == Some(true)
+                            });
                         }
                     });
                     any |= read.is_err();

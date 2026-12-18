@@ -124,8 +124,8 @@ impl<'a> Other<'a> {
         };
         let text_cap = VIEW_MEMORY.saturating_sub(heap(self.files));
         let cap = text_cap.min(VIEW_BUDGET as usize);
-        // Views that come out the same are judged once: compared by a hash keyed
-        // afresh for each torrent, so no text can be chosen to match another.
+        // Views that come out the same are judged once: compared by a hash
+        // keyed afresh for each torrent.
         let keys = std::collections::hash_map::RandomState::new();
         let mut seen: Vec<u64> = Vec::new();
         for &l in encodings {

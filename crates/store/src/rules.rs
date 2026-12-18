@@ -890,6 +890,54 @@ impl Store {
         Ok(n)
     }
 
+    /// Marks, among stored torrents with ids above `after` up to `to`, those
+    /// that may have another reading, for background enrichment: a legacy
+    /// encoding recorded that isn't UTF-8; or none recorded and a name
+    /// that isn't plain ASCII or is kept as raw bytes; or none recorded and
+    /// a file tree in another encoding than UTF-8 or with a path segment
+    /// that isn't plain ASCII. A tree that can't be read is marked. The
+    /// caller walks the ids in chunks. Returns how many were marked.
+    pub fn mark_unenriched_readings(&mut self, after: i64, to: i64) -> Result<usize> {
+        let mut n = self.conn.execute(
+            "UPDATE torrent_parsed SET parser_ver = 0
+             WHERE torrent_id IN (
+                 SELECT id FROM torrents
+                 WHERE id > ?1 AND id <= ?2
+                   AND ((legacy_enc IS NOT NULL AND legacy_enc != 0)
+                        OR (legacy_enc IS NULL
+                            AND (name GLOB '*[^ -~]*' OR name_raw IS NOT NULL))))",
+            params![after, to],
+        )?;
+        let rest: Vec<i64> = self
+            .conn
+            .prepare_cached(
+                "SELECT id FROM torrents
+                 WHERE id > ?1 AND id <= ?2 AND legacy_enc IS NULL
+                   AND name_raw IS NULL AND name NOT GLOB '*[^ -~]*'",
+            )?
+            .query_map(params![after, to], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut marked = Vec::new();
+        for id in rest {
+            let other = match self.files(id) {
+                Ok(Some(tree)) => {
+                    tree.encoding != lodestar_metainfo::TextEncoding::UTF8
+                        || tree
+                            .files
+                            .iter()
+                            .flat_map(|f| f.path.iter())
+                            .any(|s| !s.is_ascii())
+                }
+                Ok(None) | Err(_) => true,
+            };
+            if other {
+                marked.push(id);
+            }
+        }
+        n += self.mark_unenriched(&marked)?;
+        Ok(n)
+    }
+
     /// The classification rules' generation (§20.9): bumped by every rule
     /// change, checked by every enrichment write.
     pub fn class_gen(&self) -> Result<i64> {
