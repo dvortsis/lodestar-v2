@@ -57,7 +57,10 @@ Part A of X-rebuild-scale (runner brief `briefs/X-rebuild-scale.md`): where the 
 - **r4's delete target:** at least 0.13 GB.
 - **Merges:** the remaining about 2.3 GB.
 - **Why merges are the plausible cause.** Several concurrent multi-million-document merges fit that remainder. The worst case is 4 × 0.5 GB on torrents plus 4 × 0.22 GB on files, about 2.9 GB.
-- **This is inferred, not measured at 10M.** The 50M rebuild on testerbox reports the per-phase peaks that test it.
+- **This is inferred, not measured at 10M.** The 50M rebuild on testerbox tests it with per-phase peaks:
+  - **If merges are the cause:** the build phase's anon peak tracks merges of segments with millions of documents, and it falls back between them. After Part B it stays under about 1.5 GB.
+  - **Base and search load:** about 0.5 GB together, flat across phases.
+  - **If anon instead grows steadily with torrents built,** at about 300 B per torrent, then something other than merges grows, and this attribution is wrong.
 
 ## 50M projection (anon, during the rebuild)
 **Merges cap per merge, not per corpus, so the total stops growing once merges reach `POLICY_MAX_DOCS`.**
