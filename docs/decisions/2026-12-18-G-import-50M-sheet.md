@@ -15,9 +15,9 @@ The run sheet for the 50M import gate (`docs/operations/imports/pilots/50m/READM
 5. **The §1.6 lines are applied unchanged,** labelled "10M/NVMe lines, measured at ~46.9M on SATA". No 50M targets are invented. RSS is read as anon plus shmem against the 1 GB line, with file-backed beside it (as the G-rebuild-10M results ruled).
 6. **The rebuild at 50M is projected, not measured** (X-rebuild-scale), and the approval text says so. Serving during a rebuild stays with X-rebuild-cpu-share.
 
-## For the runner to confirm (proposed in the sheet after the self-review)
-- **The end-to-end rate held against the 2,000/s line is stored (new) torrents a second,** with records read a second beside it. At 10M the two were equal; here about 40.2M of the 87.0M records read are merges, which would inflate a read-based rate.
-- **Merged rows' `source` in the index may be stale:** `merge` sets the source bit without a `reindex_log` entry, and the indexer reads `torrents.sources` only when it indexes a row. The driver measures it (`merged_source`); if confirmed, it's a product finding for a slice of its own, and the approval names `source` as populated but stale on merged rows.
+## Calls after the self-review (runner, 2026-12-18)
+7. **The end-to-end rate held against the 2,000/s line is stored (new) torrents a second,** write plus drain, with records read a second beside it. At 10M the two were equal; here about 40.2M of the 87.0M records read are merges, which would inflate a read-based rate.
+8. **Merged rows' `source` in the index was stale:** `merge` set the source bit without a `reindex_log` entry, and the indexer reads `torrents.sources` only when it indexes a row. The sandbox rehearsal showed it (0 of 50 merged rows found by the second source, 50 of 50 of the control). The runner had it fixed before entry 2, in its own slice (X-import-merge-reindex). The driver keeps `merged_source`, which shows the fix working on the real data.
 
 ## Also recorded
 - **No Bitmagnet migrations are fetched.** If A's dump is data-only and testerbox has no v0.10.0 `migrations` folder, entry 1 stops at its dump check and testerbox reports back.

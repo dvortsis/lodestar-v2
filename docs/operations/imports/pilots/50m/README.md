@@ -33,9 +33,9 @@ testerbox's read-only inventory, 2026-12-18. The owner allows all three for any 
 
 **Merging costs reads, not writes.** A merged record's file list is read and parsed from its source, then dropped; the store writes only the source bit and one membership row, and nothing is reindexed. Each leg's own figures (new, merged, rate) show that cost.
 
-**Merged rows' sources (a suspected product finding, measured here).** Because nothing is reindexed, the index's `source` field may keep only the first leg's source on a merged row: the indexer builds it from `torrents.sources` when it indexes the row (`crates/search/src/index.rs`, `torrent_doc`), and `merge` adds the bit without a `reindex_log` entry (`crates/store/src/import.rs`). If so, about 27.8M of A's rows would be found by `source:` for C's source only. The driver checks it (`merged_source`): for 50 rows leg A merged that a `hash:` search shows, a `hash:<h> source:<plugin>` search for each source the store gives the row; and, as a control, the same for 50 of leg A's own new rows (`control_new_rows`). **The sandbox rehearsal confirmed it on synthetic data:** 0 of 50 merged rows found by A's source (50 of 50 by C's), against 50 of 50 of the control. The results report it; a fix, if it's confirmed, is a product slice the runner schedules, and the approval qualifies `source` as populated but stale on merged rows until then.
+**Merged rows' sources (a product finding, fixed before entry 2).** Because nothing was reindexed, the index's `source` field kept only the first leg's source on a merged row: the indexer builds it from `torrents.sources` when it indexes the row (`crates/search/src/index.rs`, `torrent_doc`), and `merge` adds the bit without a `reindex_log` entry (`crates/store/src/import.rs`). Unfixed, about 27.8M of A's rows would have been found by `source:` for C's source only. The driver checks it (`merged_source`): for 50 rows leg A merged that a `hash:` search shows, a `hash:<h> source:<plugin>` search for each source the store gives the row; and, as a control, the same for 50 of leg A's own new rows (`control_new_rows`). **The sandbox rehearsal confirmed it on synthetic data:** 0 of 50 merged rows found by A's source (50 of 50 by C's), against 50 of 50 of the control. The runner had it fixed before entry 2 (X-import-merge-reindex); the check stays, to show the fix working on the real data.
 
-**Which rate is held against the 2,000/s line:** at 10M every record read was stored, so the two were the same. Here about 87.0M records are read for about 46.9M stored, and about 40.2M of the reads are merges the store barely writes. **The sheet holds stored (new) torrents a second against the line,** and reports records read a second beside it (`docs/decisions/2026-12-18-G-import-50M-sheet.md`, for the runner to confirm).
+**Which rate is held against the 2,000/s line:** at 10M every record read was stored, so the two were the same. Here about 87.0M records are read for about 46.9M stored, and about 40.2M of the reads are merges the store barely writes. **The sheet holds stored (new) torrents a second against the line,** and reports records read a second beside it (runner, `docs/decisions/2026-12-18-G-import-50M-sheet.md`).
 
 ## Rules for this run
 
@@ -620,7 +620,7 @@ Every field SB-6 tracks has a producer at this commit (`crates/search/src/popula
   - `legs.B.drain.stored` about 46.85M, less what the filters held back (R3 held back about 0.1 %);
   - `rss_idle.at_s` of at least 600;
   - `fields.unpopulated` and `fields.unavailable` empty;
-  - `merged_source.shown` 50 and `errors` 0, with `control_new_rows` found 50 of 50 for A's source; on merged rows, A's source `found` below its `rows` is the finding the rehearsal showed, reported as it is (C's source should be 50 of 50);
+  - `merged_source.shown` 50 and `errors` 0, with `control_new_rows` found 50 of 50 for A's source; on merged rows, both sources found 50 of 50 with X-import-merge-reindex's fix in the binary; anything less is a finding, reported as it is;
   - `seeds.names_read` of 1,000,000, or a little under it.
 - **The removal check** (`remove.check`):
   - `only_left_in_store` 0 and `only_sample_found_by_search` 0;
@@ -732,7 +732,7 @@ The results PR adds `results/*.json` and a results section here. **The §1.6 lin
 | Measure | Line | Where in `run.json` |
 |---|---|---|
 | Write plus drain, end to end, all three legs: **stored (new) torrents a second** | ≥ 2,000/s (IMP-4b) | `import.new_end_to_end_per_s`, with `import.end_to_end_per_s` (records read) beside it; each leg's `legs.*.new_end_to_end_per_s` and `.end_to_end_per_s` |
-| Merged rows' sources in the index | reported (a suspected product finding) | `merged_source` |
+| Merged rows' sources in the index | both sources found on merged rows (X-import-merge-reindex) | `merged_source` |
 | Each leg: new, merged, skipped (quarantined, filtered, invalid, candidates), rate | reported | `legs.*.counters`, `.write_per_s`, `.drain_per_s` |
 | Bytes per torrent, all in | ≈ 2,300 B (owner §1.6) | `bytes_per_record.all_in` |
 | SQLite file / torrent index / file index | ≤ 976 / 560 / 800 B (arch. §3, RX-1) | `bytes_per_record.sqlite_file`, `.torrent_index`, `.file_index` |
