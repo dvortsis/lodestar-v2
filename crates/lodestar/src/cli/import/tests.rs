@@ -1252,7 +1252,7 @@ async fn the_bitmagnet_route_is_read_from_the_store_and_the_crawl_interface() {
         config: &Config,
         store: Option<&Store>,
     ) -> Outcome<Option<lodestar_integrations::net::Route>> {
-        bitmagnet_route(config, store)
+        bitmagnet_route(config, store, Ok(None))
             .await
             .map(|d| d.route().cloned())
     }

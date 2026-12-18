@@ -18,12 +18,13 @@
 //! committed batch.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use clap::{Args, Subcommand, ValueEnum};
 use lodestar_filter::{Engine, Sealer};
 use lodestar_pipeline::StoreFilter;
+use lodestar_sources::consent::SourceCredentials;
 use lodestar_sources_importers::driver::{self, Adapter, Ended, Report};
 use lodestar_sources_importers::{bitmagnet, magnetico};
 use lodestar_store::Store;
@@ -310,8 +311,8 @@ pub fn legacy(config: &Config, args: super::ImportBitmagnetArgs) -> Outcome {
     block_on(async {
         // Run again, the old command carried on: so does its new form.
         let unfinished = {
-            let store = open_exclusive(config)?;
-            let opened = open_source(config, Some(&store), &source).await?;
+            let (store, login) = saved_login(open_exclusive(config)?, config, &source)?;
+            let opened = open_source(config, Some(&store), login, &source).await?;
             job_for(&store, &opened.adapter)?.map(|j| j.id)
         };
         match unfinished {
@@ -409,11 +410,39 @@ struct Opened {
     counted: bool,
 }
 
+/// The login saved for the Bitmagnet importer's proxy, read through the
+/// sources' sealed-credential path ([`SourceCredentials::socks5_now`]):
+/// the store's sealed rows, opened with the key file in the data folder,
+/// as the server opens every source's. The verbs hold the store
+/// exclusively, so no second connection can open beside it: it's lent to
+/// the credentials for the read and handed back. Only a Bitmagnet source
+/// reads one.
+fn saved_login(store: Store, config: &Config, args: &SourceArgs) -> Outcome<(Store, route::Login)> {
+    if args.source != SourceKind::Bitmagnet {
+        return Ok((store, Ok(None)));
+    }
+    let shared = Arc::new(Mutex::new(store));
+    // The credentials, and their share of the store, go at the end of the
+    // statement.
+    let login = SourceCredentials::new(shared.clone(), config.data_dir.clone())
+        .socks5_now(bitmagnet::ADAPTER);
+    let store = Arc::try_unwrap(shared)
+        .map_err(|_| Failure::Failed("reading the importer's proxy login".into()))?
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner);
+    Ok((store, login))
+}
+
 /// The egress route a Bitmagnet connection takes to a host off this
 /// machine and the local network ([`route`]): the importer's saved
-/// setting in `store`, then the crawl interface (`config.toml`'s, or the
-/// one saved in the app). With no store yet, nothing is saved.
-async fn bitmagnet_route(config: &Config, store: Option<&Store>) -> Outcome<route::Dialer> {
+/// setting in `store` with the login saved for its proxy, then the crawl
+/// interface (`config.toml`'s, or the one saved in the app). With no
+/// store yet, nothing is saved.
+async fn bitmagnet_route(
+    config: &Config,
+    store: Option<&Store>,
+    login: route::Login,
+) -> Outcome<route::Dialer> {
     let (saved, config) = match store {
         Some(s) => (
             lodestar_pipeline::control::saved_settings(s, bitmagnet::ADAPTER, false)
@@ -433,13 +462,21 @@ async fn bitmagnet_route(config: &Config, store: Option<&Store>) -> Outcome<rout
         .map(|i| i.map(|i| i.name().to_owned()));
     route::importer_route(
         saved,
+        login,
         interface,
         &lodestar_integrations::net::SystemResolver,
     )
     .await
 }
 
-async fn open_source(config: &Config, store: Option<&Store>, args: &SourceArgs) -> Outcome<Opened> {
+/// Opens the source `args` names. `login` is the one saved for the
+/// Bitmagnet importer's proxy ([`saved_login`]).
+async fn open_source(
+    config: &Config,
+    store: Option<&Store>,
+    login: route::Login,
+    args: &SourceArgs,
+) -> Outcome<Opened> {
     args.check()?;
     match args.source {
         SourceKind::Magnetico => {
@@ -457,7 +494,7 @@ async fn open_source(config: &Config, store: Option<&Store>, args: &SourceArgs) 
         }
         SourceKind::Bitmagnet => {
             let mut settings = args.bitmagnet_settings()?;
-            settings.route = Some(bitmagnet_route(config, store).await?.into_route());
+            settings.route = Some(bitmagnet_route(config, store, login).await?.into_route());
             let src = bitmagnet::Source::open(&settings).await.map_err(refused)?;
             let rows = src.estimate_rows().await.map_err(refused)?;
             Ok(Opened {
@@ -635,7 +672,14 @@ async fn inspect(config: &Config, args: &SourceArgs, json: bool) -> Outcome {
     } else {
         None
     };
-    let opened = open_source(config, store.as_ref().map(|(s, _)| s), args).await?;
+    let (store, login) = match store {
+        Some((s, stored)) => {
+            let (s, login) = saved_login(s, config, args)?;
+            (Some((s, stored)), login)
+        }
+        None => (None, Ok(None)),
+    };
+    let opened = open_source(config, store.as_ref().map(|(s, _)| s), login, args).await?;
     let space = store
         .as_ref()
         .map(|(_, stored)| space_with(config, *stored, opened.rows));
@@ -738,8 +782,8 @@ async fn start(
     json: bool,
     legacy_cursor: Option<&Path>,
 ) -> Outcome {
-    let mut store = open_exclusive(config)?;
-    let mut opened = open_source(config, Some(&store), args).await?;
+    let (mut store, login) = saved_login(open_exclusive(config)?, config, args)?;
+    let mut opened = open_source(config, Some(&store), login, args).await?;
     if let Some(j) = job_for(&store, &opened.adapter)? {
         return Err(Failure::Refused(format!(
             "job {} already imports this source ({}). Carry on with `lodestar import resume {}` \
@@ -885,9 +929,9 @@ async fn resume(
     limit: Option<u64>,
     json: bool,
 ) -> Outcome {
-    let mut store = open_exclusive(config)?;
+    let (mut store, login) = saved_login(open_exclusive(config)?, config, args)?;
     let job = load(&store, id)?;
-    let mut opened = open_source(config, Some(&store), args).await?;
+    let mut opened = open_source(config, Some(&store), login, args).await?;
     if job.adapter != opened.adapter.name() {
         return Err(Failure::Failed(format!(
             "job {id} imports from {}, not {}",

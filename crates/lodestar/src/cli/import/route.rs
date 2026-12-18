@@ -13,18 +13,24 @@
 //!   or on a platform that can't bind to it.
 //! - **Otherwise direct.**
 //!
-//! No route falls back to another, and a proxy that asks for a user name
-//! and password is refused: the importer has none to give it.
+//! No route falls back to another. A SOCKS5 proxy that asks for a user
+//! name and password gets the login saved for the importer (`lodestar
+//! import egress set … --login-file`), sealed with the install's key as
+//! every source's is: the client offers only that method when a login is
+//! saved, and only "no login" when none is, so a proxy can't downgrade
+//! one to the other. A saved login that can't be used (half of it
+//! missing, or the key file can't open it) refuses the import before
+//! anything is sent.
 
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use lodestar_integrations::net::{
-    self, NetError, NetPolicy, Resolve, Route, Socks5Route, SystemResolver, TcpRouteError,
-    socks::SocksError,
+    self, NetError, NetPolicy, Resolve, Route, Socks5Route, SocksAuth, SystemResolver,
+    TcpRouteError, socks::SocksError,
 };
 use lodestar_pipeline::control::{EgressSetting, SavedEgress, Unreadable};
-use lodestar_sources::egress::usable_proxy;
+use lodestar_sources::egress::{CredentialError, usable_proxy};
 use lodestar_sources_importers::bitmagnet::{self, Dial, DialFuture, Refusal, Routed};
 
 use super::{Failure, Outcome};
@@ -36,26 +42,43 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 pub(super) const SETTING_UNREADABLE: &str = "the importer's saved egress setting can't be read, \
      so nothing was sent [route_unavailable]";
 
-/// The importer's route, from its saved setting and the crawl interface
-/// (`Ok(None)`: none set). An unreadable setting or interface refuses.
+/// What a saved proxy login that can't be used says.
+pub(super) const LOGIN_UNUSABLE: &str = "the login saved for the Bitmagnet importer's proxy \
+     can't be used (half of it is missing, or this install's key file can't open it), so \
+     nothing was sent [route_unavailable]";
+
+/// The login saved for the importer's proxy: `Ok(None)` when none is,
+/// an error when half of one is or it won't open.
+pub(super) type Login = Result<Option<SocksAuth>, CredentialError>;
+
+/// The importer's route, from its saved setting, the login saved for its
+/// proxy and the crawl interface (`Ok(None)`: none set). An unreadable
+/// setting or interface refuses, and so does a SOCKS5 route whose saved
+/// login can't be used.
 pub(super) async fn importer_route<E>(
     saved: SavedEgress,
+    login: Login,
     crawl_interface: Result<Option<String>, E>,
     resolver: &dyn Resolve,
 ) -> Outcome<Dialer> {
     let setting = saved.map_err(|Unreadable| Failure::Refused(SETTING_UNREADABLE.into()))?;
     let route = match setting {
-        EgressSetting::Socks5(spec) => match proxy_addr(&spec.host, resolver).await {
-            Some(ip) => Some(Route::Socks5(Socks5Route {
-                proxy: SocketAddr::new(ip, spec.port),
-                // Not HTTP, so the user's choice always holds. Unset, the
-                // proxy resolves names, so a lookup stays on the route.
-                dns: spec.dns.unwrap_or(net::SocksDns::Proxy),
-                auth: None,
-            })),
-            // A proxy that can't be found: every connection is refused.
-            None => None,
-        },
+        EgressSetting::Socks5(spec) => {
+            // Before any lookup or connection: nothing is sent.
+            let auth = login.map_err(|CredentialError| Failure::Refused(LOGIN_UNUSABLE.into()))?;
+            match proxy_addr(&spec.host, resolver).await {
+                Some(ip) => Some(Route::Socks5(Socks5Route {
+                    proxy: SocketAddr::new(ip, spec.port),
+                    // Not HTTP, so the user's choice always holds. Unset,
+                    // the proxy resolves names, so a lookup stays on the
+                    // route.
+                    dns: spec.dns.unwrap_or(net::SocksDns::Proxy),
+                    auth,
+                })),
+                // A proxy that can't be found: every connection is refused.
+                None => None,
+            }
+        }
         EgressSetting::Direct => match crawl_interface {
             Ok(None) => Some(Route::Direct),
             Ok(Some(name)) => Some(Route::Interface(name)),
@@ -133,6 +156,11 @@ impl Dial for Dialer {
     }
 }
 
+/// Whether the route signs in to a proxy.
+fn logs_in(route: &Route) -> bool {
+    matches!(route, Route::Socks5(Socks5Route { auth: Some(_), .. }))
+}
+
 /// A routed connection's failure as a fixed refusal.
 fn refusal(route: &Route, e: &TcpRouteError) -> Refusal {
     match e {
@@ -144,6 +172,13 @@ fn refusal(route: &Route, e: &TcpRouteError) -> Refusal {
         TcpRouteError::Net(NetError::Timeout) => Refusal::RouteUnavailable("timed_out"),
         TcpRouteError::Net(_) => Refusal::RouteUnavailable("connect_failed"),
         TcpRouteError::Route(_) => Refusal::RouteUnavailable("route_unsupported"),
+        // A saved login was offered, alone: the proxy took neither it nor
+        // the method.
+        TcpRouteError::Socks(SocksError::NoAcceptableMethod | SocksError::AuthRejected)
+            if logs_in(route) =>
+        {
+            Refusal::RouteUnavailable("proxy_login_refused")
+        }
         TcpRouteError::Socks(SocksError::NoAcceptableMethod | SocksError::AuthRejected) => {
             Refusal::RouteUnavailable("proxy_needs_login")
         }
@@ -181,9 +216,14 @@ pub(super) mod tests {
     #[tokio::test]
     async fn importer_route_follows_saved_socks_egress() {
         let iface: Result<Option<String>, ()> = Ok(Some("wg0".into()));
-        let r = importer_route(proxy("socks5 10.8.0.1 1080 proxy"), iface, &Fixed(vec![]))
-            .await
-            .unwrap();
+        let r = importer_route(
+            proxy("socks5 10.8.0.1 1080 proxy"),
+            Ok(None),
+            iface,
+            &Fixed(vec![]),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             route_of(&r),
             Some(Route::Socks5(Socks5Route {
@@ -195,6 +235,7 @@ pub(super) mod tests {
         // A proxy named by host name is looked up once.
         let r = importer_route(
             proxy("socks5 vpn.example 1080 auto"),
+            Ok(None),
             Ok::<_, ()>(None),
             &Fixed(vec!["10.8.0.2".parse().unwrap()]),
         )
@@ -208,6 +249,7 @@ pub(super) mod tests {
         // A lookup on this machine only when the setting asks for one.
         let r = importer_route(
             proxy("socks5 10.8.0.1 1080 local"),
+            Ok(None),
             Ok::<_, ()>(None),
             &Fixed(vec![]),
         )
@@ -217,6 +259,7 @@ pub(super) mod tests {
         // One that doesn't resolve to a usable address: nothing goes out.
         let r = importer_route(
             proxy("socks5 vpn.example 1080 auto"),
+            Ok(None),
             Ok::<_, ()>(None),
             &Fixed(vec![]),
         )
@@ -236,18 +279,24 @@ pub(super) mod tests {
     async fn importer_route_follows_crawl_interface() {
         let r = importer_route(
             Ok(EgressSetting::Direct),
+            Ok(None),
             Ok::<_, ()>(Some("wg0".into())),
             &Fixed(vec![]),
         )
         .await
         .unwrap();
         assert_eq!(route_of(&r), Some(Route::Interface("wg0".into())));
-        let r = importer_route(Ok(EgressSetting::Direct), Ok::<_, ()>(None), &Fixed(vec![]))
-            .await
-            .unwrap();
+        let r = importer_route(
+            Ok(EgressSetting::Direct),
+            Ok(None),
+            Ok::<_, ()>(None),
+            &Fixed(vec![]),
+        )
+        .await
+        .unwrap();
         assert_eq!(route_of(&r), Some(Route::Direct));
         // An interface that can't be read: nothing goes out.
-        let r = importer_route(Ok(EgressSetting::Direct), Err(()), &Fixed(vec![]))
+        let r = importer_route(Ok(EgressSetting::Direct), Ok(None), Err(()), &Fixed(vec![]))
             .await
             .unwrap();
         assert_eq!(route_of(&r), None);
@@ -255,7 +304,7 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn unreadable_egress_refuses_with_nothing_sent() {
-        let r = importer_route(Err(Unreadable), Ok::<_, ()>(None), &Fixed(vec![])).await;
+        let r = importer_route(Err(Unreadable), Ok(None), Ok::<_, ()>(None), &Fixed(vec![])).await;
         assert!(
             matches!(&r, Err(Failure::Refused(m)) if m == SETTING_UNREADABLE),
             "{:?}",
