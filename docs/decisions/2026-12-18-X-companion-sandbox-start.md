@@ -59,7 +59,7 @@ Follows X-sec-S6-16 (`docs/decisions/2026-12-16-X-sec-S6-16.md`), which shows th
 |---|---|---|---|
 | Settings companions parts (on demand) | 33.23 KB | 35.16 KB | 34.91 kB |
 | Sources companion chip and setup (on demand) | 31.18 KB | 31.48 KB | 31.23 kB |
-| Settings CompanionsScreen (first view) | 34.22 KB | 34.46 KB | 34.21 kB |
+| Settings CompanionsScreen (first view) | 34.22 KB | 34.46 KB | 34.27 kB (34.21 kB at the ruling; the held row's fallback title added 60 B since) |
 
 ## Grants (runner)
 - `crates/api/tests/companions_guided.rs` and `crates/api/tests/companions_egress.rs`: compile fixes only. Their fakes' `Companion` literals gain the two new fields, and the egress fake's `restart` takes the new parameter.

@@ -1860,7 +1860,7 @@ export default [
 						? '30.4 KB'
 						: name === 'CompanionsScreen'
 							? // + the install sandbox notice (X-sec-S6-16): 33.6 → 34.22 KB, measured 33.97 kB.
-								// + the held row (X-companion-sandbox-start): 34.22 → 34.46 KB, measured 34.21 kB.
+								// + the held row (X-companion-sandbox-start): 34.22 → 34.46 KB, measured 34.27 kB.
 								'34.46 KB'
 							: name === 'SourcesScreen'
 								? // X-crfix-sources-b (runner §2.26): 34.39 → 35.9 KB, measured 35.55 kB: SRC-06's pacing and failure wording and WEBFEAT-03's intro, en and zh.
