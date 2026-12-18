@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc b7b8a369b2581743eac258b288a2bc7815389092220a87040f87ad2a608da276 # X-search-tokenizer-prefix: a budget cut whose prefix passed the NFC quick check while the whole text did not (cut = 12)
