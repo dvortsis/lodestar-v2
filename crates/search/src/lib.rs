@@ -9,6 +9,7 @@ pub mod collapse;
 mod compile;
 mod count;
 mod cursor;
+mod delete;
 mod disk;
 mod doc;
 mod explain;

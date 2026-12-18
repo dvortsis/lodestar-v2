@@ -3,7 +3,7 @@
 This is the run sheet for the second part of build-plan §0.6's 10M stage (I4b, "The 10M stage has two parts"): **a real blue/green rebuild of a released-format index at 10M**, on the owner's own data.
 - Another session runs it at testerbox's console, step by step.
 - It reports back through the runner.
-- The results go into this README in a second PR.
+- The results go into this README in a second PR: r4's are under "Results (r4, 2026-12-17)".
 
 **What it measures is a v0.5.1 user's upgrade** (runner, step 0):
 - **The old binary is v0.5.1** (tag `v0.5.1`, `12cd25ca`), the last release before SB-6. It writes search index **v5-t1** and store migration **12**.
@@ -115,6 +115,7 @@ Any of these ends the run:
 - a `stopped` key in the driver's JSON;
 - `reader.restored` false (the standing password doesn't log in, or the leg's isn't refused);
 - a step over its limit;
+- the server exiting on its own anywhere in the run (`STOP: the server exited`, or whatever stop it led to, with `server_exit` its status either way: 137 is the supervisor reporting its child killed by SIGKILL, as the kernel's OOM killer does, and -9 the supervisor itself killed);
 - free space under 200 GiB at preflight, or under 100 GiB at any later check;
 - the checker's counts or sample hashes changing between steps 2 and 5, or step 5's checker refused at login;
 - an unplanned gap.
@@ -133,7 +134,7 @@ Everything below runs in a root shell (`sudo -i`) at testerbox's console. Nothin
    ```sh
    BASE=<the 10M run's folder>
    REPO=<the repository clone>
-   RUN=<the run label in the runner's entry, e.g. r3>
+   RUN=<the run label in the runner's entry, e.g. r4>
    : "${RUN:?set RUN first}"                       # a failure here is a stop: set RUN (step 0) and start the block again
    R="${BASE:?}/report-rb10m-${RUN:?}"
    mkdir -m 0755 "$R"                                             # new: an existing folder is a stop
@@ -237,7 +238,7 @@ echo "exit $?"                                                     # exit 0
 
 ## Step 3: build both binaries
 
-**Two worktrees, two builds,** each through its own commit's Dockerfile, as at 10M's rebuild. The builds and `git fetch` are this stage's only network use. **Stop if** either build fails or the two together take more than 60 minutes.
+**Two worktrees, two builds,** each through its own commit's Dockerfile, as at 10M's rebuild. The builds and `git fetch` are this stage's only network use. **Stop if** either build fails, the two together take more than 60 minutes, or main hasn't X-rebuild-swap-mem (#1537, the fix for run 3's stop: `STOP: main hasn't the swap fix`).
 
 ```sh
 : "${RUN:?set RUN first}"                       # a failure here is a stop: set RUN (step 0) and start the block again
@@ -247,6 +248,8 @@ git -C "$REPO" worktree add --detach "$BASE/src-v051-$RUN" v0.5.1
 SHA=$(git -C "$BASE/src-rb10m-$RUN" rev-parse HEAD); echo "$SHA" > "$R/sha"
 OLD=$(git -C "$BASE/src-v051-$RUN" rev-parse HEAD); echo "$OLD" > "$R/old-sha"
 case "$OLD" in 12cd25ca*) echo "old: v0.5.1";; *) echo "old: DIFFERENT";; esac   # old: v0.5.1
+test -f "$BASE/src-rb10m-$RUN/docs/decisions/2026-12-17-X-rebuild-swap-mem.md" \
+  && echo "swap fix: in" || echo "STOP: main hasn't the swap fix"                  # swap fix: in
 date -u +%FT%TZ > "$R/build-start"
 for b in "v051 $BASE/src-v051-$RUN $OLD" "rb10m $BASE/src-rb10m-$RUN $SHA"; do
   set -- $b
@@ -271,7 +274,7 @@ cd ../10m && python3 -I -m unittest discover -s . 2>&1 | tail -3
 cd ../1m && python3 -I -m unittest discover -s . 2>&1 | tail -3
 ```
 
-- **Expected:** `old: v0.5.1`, both builds done, both hashes recorded, the versions printed, and the three test runs ending `OK`. CI doesn't run these tests, so this is where they run before the driver does.
+- **Expected:** `old: v0.5.1`, `swap fix: in`, both builds done, both hashes recorded, the versions printed, and the three test runs ending `OK`. CI doesn't run these tests, so this is where they run before the driver does.
 - **Main reads `lodestar 0.5.0`, lower than v0.5.1's `0.5.1`.** That's expected: each release branch sets its own version, and main's workspace still says 0.5.0 (build-plan's code facts). Nothing on this path treats it as a downgrade:
   - the supervisor compares its own version only with a self-installed update's records (`bin/active`, `bin/pending`, `bin/halted.json`), which an offline v0.5.1 never writes (`crates/lodestar/src/update/supervisor.rs`, `plan()` and `honour_halt()`);
   - the store and the index go by their own numbers (migration 12 → 21, `v5-t1` → `v8-t2`). The store does record the importing version, in `sources.version` (0.5.1, then 0.5.0 after the catch-up import), but nothing compares it with the running one.
@@ -286,6 +289,12 @@ cd ../1m && python3 -I -m unittest discover -s . 2>&1 | tail -3
 
 **One command; it prints only JSON on stdout.** Run it in the foreground, or as a `systemd-run` unit with no runtime limit, the sheet's command verbatim, as R3b and R3c did. Nothing may stop it on a timer of its own.
 
+**As a `systemd-run` unit, give it these two properties** (r4, after r3):
+- **`-p OOMPolicy=continue`**: when the kernel's OOM killer takes the server, systemd's default (`OOMPolicy=stop`) stops the whole unit, driver and all. With `continue`, the driver sees the server's exit itself and stops cleanly, with its partial report and the server's exit status (`server_exit`).
+- **`-p TimeoutStopSec=600`**: a stopped unit gives the driver time to put the reader's password back and write its report before systemd kills what's left.
+
+**In the foreground,** run this block as root:
+
 ```sh
 : "${RUN:?set RUN first}"                       # a failure here is a stop: set RUN (step 0) and start the block again
 cd "$BASE/src-rb10m-${RUN:?}/docs/operations/imports/pilots/rebuild-10m"
@@ -297,8 +306,35 @@ unshare --net --mount --propagation private \
     --work "$BASE/work" --user lodestar-pilot --until "$(cat "$R/until")" \
     --pg-socket "$SOCK" --pg-admin docker:bitmagnet-restore \
   > "$R/run.json" 2>> "$R/run.err"
-echo "exit $?"; date -u +%FT%TZ > "$R/run-end"
+rc=$?; echo "$rc" > "$R/run.exit"; echo "exit $rc"; date -u +%FT%TZ > "$R/run-end"
 ```
+
+**As a unit,** write the same block into a root-only bash script with the three values it needs (quoted by bash's `%q`, so any path works), check that systemd-oomd won't stop the unit on its own, then start it:
+
+```sh
+: "${RUN:?set RUN first}" "${BASE:?}" "${R:?}"
+install -m 700 /dev/null "$R/driver.sh"
+{ bash -c 'printf "BASE=%q\nRUN=%q\nR=%q\n" "$@"' _ "$BASE" "$RUN" "$R"; cat <<'EOF'
+cd "$BASE/src-rb10m-${RUN:?}/docs/operations/imports/pilots/rebuild-10m" || exit 2
+SOCK=$(docker volume inspect -f '{{.Mountpoint}}' bitmagnet-socket)
+date -u +%FT%TZ > "$R/run-start"
+install -m 600 /dev/null "$R/run.err"
+unshare --net --mount --propagation private \
+  python3 -I rebuild10m.py --old-bin "$BASE/bin/lodestar-v051-$RUN" --new-bin "$BASE/bin/lodestar-rb10m-$RUN" \
+    --work "$BASE/work" --user lodestar-pilot --until "$(cat "$R/until")" \
+    --pg-socket "$SOCK" --pg-admin docker:bitmagnet-restore \
+  > "$R/run.json" 2>> "$R/run.err"
+rc=$?; echo "$rc" > "$R/run.exit"; date -u +%FT%TZ > "$R/run-end"; exit "$rc"
+EOF
+} > "$R/driver.sh"
+systemctl is-active systemd-oomd 2>/dev/null; systemctl show -p ManagedOOMSwap -p ManagedOOMMemoryPressure -- -.slice system.slice
+systemctl reset-failed rb10m-driver 2>/dev/null || true
+systemd-run --unit=rb10m-driver -p OOMPolicy=continue -p TimeoutStopSec=600 /bin/bash "$R/driver.sh"
+systemctl show rb10m-driver -p OOMPolicy -p TimeoutStopUSec   # OOMPolicy=continue, TimeoutStopUSec=10min
+```
+
+- **systemd-oomd:** if it's `active` and either slice shows `kill`, it may stop the unit under memory pressure, which `OOMPolicy` doesn't cover. That's a stop before the run: report it, and don't change its settings.
+- **Wait for the unit** with `systemctl is-active rb10m-driver` (`inactive` or `failed` once it's done). If `run.err` is empty, read the unit's stderr with `journalctl -u rb10m-driver --no-pager`. The driver's exit code is in `$R/run.exit`; no file means the script itself was killed.
 
 The defaults are `--limit 10000000`, `--catchup 100000`, `--rule-at 0.10`, `--sigint-at 0.35`, `--sigkill-at 0.70`, `--duty 20,20,60`, `--idle-at 60,180,600` and `--names-sample 1000000`, with the floors at 200 and 100 GiB. Don't change them.
 
@@ -341,7 +377,7 @@ The defaults are `--limit 10000000`, `--catchup 100000`, `--rule-at 0.10`, `--si
   - `replayed` counts are reported, not checked. `replayed` restarts at 0 with each start, so `rule.replayed_rule_to_sigint` is the first session's count from the rule to the SIGINT, and `rule.replayed_at_swap_since_last_start` the last session's. Both include every entry replayed then, the catch-up's and the store's own among them;
   - `catchup.counters` showing 100,000 new; `catchup.sample_found_by_search` 50 of 50; `new_unindexed.reconciled` true (false is a finding to report, not a stop);
   - `rebuild.failed_polls` 0;
-  - `compare.same_total` equal to `compare.queries` (`same_first_page` and `same_first_page_set` are reported, not checked; a query either index stopped early is left out and counted in `stopped_either`);
+  - `compare.same_total_exact_both` equal to `compare.exact_both`: the queries whose totals are exact on both indexes (runner, after r4). A query with an approximate total on either side is counted in `approx_either` and can't be compared exactly; `same_total` counts all queries and is reported. `same_first_page` and `same_first_page_set` are reported, not checked; a query either index stopped early is left out and counted in `stopped_either`;
   - `index_other` 0 in every `parts` (a folder in `index/` that isn't a version is counted, never named);
   - `rss_idle.at_s` of at least 600.
 
@@ -374,7 +410,7 @@ cd /                                                  # out of the worktrees bef
 pgrep -f "rebuild10m[.]py" || echo none               # none
 ```
 
-**A pid means the driver still runs.** Stop it with `pkill -INT -f "rebuild10m[.]py"`, which makes it put the reader's password back, clean up and print its partial JSON; wait up to two minutes and check again; if it still runs, `pkill -KILL -f "rebuild10m[.]py"`. Don't go on until the check prints `none`. Then:
+**A pid means the driver still runs.** Stop it with `pkill -INT -f "rebuild10m[.]py"`, which makes it put the reader's password back, clean up and print its partial JSON. If it's already stopping, it ignores this and goes on with its clean-up. Wait up to two minutes and check again; if it still runs, `pkill -KILL -f "rebuild10m[.]py"`. Don't go on until the check prints `none`. Then:
 
 ```sh
 pkill -KILL -u lodestar-pilot || true                # the driver kills its own; this is the backstop
@@ -502,6 +538,115 @@ The second PR adds `results/*.json` and a results section here, against build-pl
 
 **The pass or fail call is the runner's,** and any miss goes to the owner.
 
+## Results (r4, 2026-12-17)
+
+**Where:** testerbox, `RUN=r4`, as the sheet at main `be13fe8f` ran it (X-rebuild-swap-mem and sheet r4 in), with v0.5.1 built uncached from its tag (`12cd25ca`). Both builds took 1,018 s, and step 3 printed `swap fix: in`. Old: `lodestar 0.5.1`, index v5-t1, store 12. New: `lodestar 0.5.0`, index v8-t2, store 21.
+
+**How the run went:**
+- **It completed.** The driver ran from 18:57:49Z to 21:34:53Z (9,423.8 s) and exited 0, with no stop, `withheld` 0 and an empty `run.err`.
+- **Step 4 ran as the unit step 4 gives** (`rb10m-driver`, `OOMPolicy=continue`, `TimeoutStopUSec=10min`). systemd-oomd was inactive.
+- **The checker passed before and after,** with the same samples. The reader's password was rotated and restored; after step 6 the standing password logged in and the other was refused.
+- **Clean-up:** the bench loop was back at 21:45:56Z, the work folder (with its logs) and both worktrees removed. Free space went from 730 to 689 GiB during the run.
+
+**Files:**
+- `results/r4-rebuild10m.json`: the driver's `run.json`, verbatim in content as relayed. Two parts weren't relayed: `serving.cpu` (per-window detail, kept on testerbox and summarised below) and `rss_rebuild.sessions` (its three peaks are `legs[0].rss`, `legs[1].rss` and `rss_rebuild.peak`). The two free-space byte counts are in GiB (`free_at_start_gib`, `min_free_gib`), because the repository's records carry no 12-digit numbers.
+- `results/r4-run.json`: the identity, the step times, the checker, the server's memory from `/proc` and the operator's notes.
+
+### Against the lines
+
+| Measure | Line | r4 | Call |
+|---|---|---|---|
+| Rebuild, end to end | reported | 4,458.4 s wall (74 min), 4,387.9 s active, 42.6 s stopped; 2,277.8 torrents/s active | reported |
+| Hours at 50M (risk, not a line) | reported | about 6.1 h at the active rate | reported |
+| v0.5.1's drain to v5 | reported | 1,793.6 s; 5,588.5/s after start, 4,196.8/s end to end | reported |
+| Store migration on first start | reported | 27.9 s, launch to `/healthz` | reported |
+| Serving p95 during the rebuild, keyword | < 30 ms | 21.4 ms at 1 client; **181.6 ms at 4** | miss at 4 clients (runner) |
+| Serving p95 during the rebuild, field (browse) | < 50 ms | 10.9 / 35.3 ms | within |
+| Serving p95 during the rebuild, file | < 150 ms | **356.1 / 566.8 ms** | miss (runner) |
+| Errors, banner, `failed` | none; a banner throughout | 0 errors, 0 failed polls; the banner in 17,268 of 17,291 polls (the other 23 had no rebuild object, such as those after the swap; `rebuild10m.py`) | pass |
+| The swap | reported; no failures | 50.2 s from finishing to gone; the probe's longest gap 0.339 s, 0 failures | pass |
+| Catch-up (100,000 records written while the rebuild was stopped) | all of them | 100,000 new; searchable 3.9 s after the swap; 50 of 50 found | pass |
+| A filter change during the rebuild | the same flagged totals as a fresh index | 117,715 flagged, swapped and fresh, with and without the word; reverted | pass |
+| Disk high-water | about 2× index disk | 13.35 GB growth (old 3.98 GB + building 9.34 GB at its peak): 1.44× both finished indexes together, 2.5× the new one alone; the copy's folder 20.65 GB at its peak | reported |
+| RSS during the rebuild | reported | peak 7,762 MB total: 2,938 MB anon, 5,613 MB file-backed (driver); 7,248 MiB from `/proc` | no OOM (run 3: 14,412 MiB) |
+| RSS 10 min after the swap | < 1 GB steady state | 243 MB anon (+0 shmem); 3,027 MB file-backed beside it | pass on anon (runner) |
+| Interrupted resume | resumes, not restarts | SIGINT: 0 s lost (3,499,000 → 3,501,460); SIGKILL: 8.5 s lost (6,996,460 → 6,958,825) | pass |
+| The new index answers as a fresh one | the same totals | 242 of 242 queries exact on both sides; 58 approximate on one side | pass (runner) |
+| Relevance | regression only, NDCG@10 ≥ 0.9176 | not re-run: CI's required relevance check at the sheet's commit | not re-run |
+| Both unindexed blocks | reconciled | old 2,880, new 1,273, each all quarantined since the start | pass |
+
+**MB is 10⁶ bytes; MiB is 2²⁰.**
+
+### Serving during the rebuild
+
+| p95 (ms) | keyword | field | file | common | rare | all |
+|---|---|---|---|---|---|---|
+| 1 client | 21.4 | 10.9 | 356.1 | 21.0 | 18.1 | 173.5 |
+| 4 clients | 181.6 | 35.3 | 566.8 | 45.7 | 173.3 | 357.2 |
+
+- **It's CPU-bound, not disk-bound.** The 45 one-client windows average 93 % of the machine busy, iowait 0.7 %, with the server using 3.63 cores. The 44 four-client windows: 98 %, 0.1 % and 3.84 cores. The rebuild built alongside throughout.
+- **At 10M with no rebuild** (G-import-10M, R3c), keyword at 4 clients was 25.4 ms and the file clause 40.6 ms, cold, on this machine.
+- **Unavailable during the rebuild,** as the old index lacks them: 13 fields and facets (`rebuild.unavailable`).
+
+### Memory
+
+| Server RSS (MB) | Total | Anon | File-backed |
+|---|---|---|---|
+| Rebuild peak (driver's samples) | 7,762 | 2,938 | 5,613 |
+| 60 s after the swap | 2,409 | 503 | 1,906 |
+| 180 s after the swap | 2,396 | 490 | 1,907 |
+| 600 s after the swap | 3,275 | 245 | 3,030 |
+| The fresh index's peak | 1,750 | 612 | 1,243 |
+
+Supervisor plus child (`total_*`); the line's 243 MB is the child's anon.
+- **From `/proc` every 5 s (MiB):** the build phase peaked at 7,248 RSS with 748 swap. The swap phase (11 samples) peaked at 5,544 with 152 swap, and after the swap 5,152 with 150. Run 3 was killed at 14,412 MiB with 3,800 MiB of swap.
+- **File-backed memory grew after the swap with nothing running but the server,** from 1.90 GB at 60 s to 3.03 GB at 600 s, while the child's anon fell from 500 to 243 MB. The follow-up slice looks at why.
+
+### Disk
+
+| | Bytes |
+|---|---|
+| Old index v5-t1 | 3,984,561,344 |
+| New index v8-t2.building, at its peak | 9,339,090,257 |
+| New index v8-t2, after the swap | 5,288,498,651 |
+| All indexes at their peak | 13,329,242,699 |
+| Growth high-water (driver) / logged by the server | 13,351,628,800 / 13,271,389,932 |
+| The copy's folder at its peak (store, WAL, snapshots, indexes) | 20,653,590,581 |
+
+- **The old index was kept at the swap** (in `index_after_swap`), by design: it's deleted once no lease holds it, or within 61 minutes. Deletion after the swap wasn't measured, because the work folder was removed at clean-up.
+- **The building index peaked at 1.8× its finished size** (likely its merges), so the high-water is the old index plus that.
+
+### Findings
+1. **`compare.same_total` was 242 of 300.** The other 58 are `approx_either`: one side's total was approximate, so it can't be compared exactly. `same_total_exact_both` is 242 of 242.
+2. **Serving p95 misses its lines during the rebuild** for keyword at 4 clients and the file clause at 1 and 4. Field is within its line.
+3. **RSS 10 minutes after the swap is 3,270 MB in the child,** almost all file-backed: anon is 243 MB.
+4. **The old index was on disk at the swap** (above).
+5. **Everything else on the Expected list held.**
+
+### The runner's calls
+
+The runner's, under owner-decisions §2.26, flagged to the owner under §2.19 (`docs/decisions/2026-12-18-G-rebuild-10M-results.md`):
+- **G-rebuild-10M passes** on correctness and resilience.
+- **The comparison counts exact-both queries only.** The Expected line above now says so.
+- **The serving misses are recorded as misses.** For 1.0 the lines are steady-state targets that a rebuild (banner shown, temporary) may exceed. A follow-up slice, `X-rebuild-cpu-share`, gives serving a guaranteed share of the CPU during a rebuild and re-measures at the 50M gate.
+- **The 1 GB idle line is read on anon plus shmem** (243 MB, a pass), with file-backed memory reported beside it. `X-rebuild-cpu-share` also looks at the file-backed growth after the swap and checks that the old index is deleted on an idle server.
+
+## Run 3 (2026-12-17, stopped)
+
+**Where:** testerbox, `RUN=r3`, as the sheet at main `dce3acb2` ran it, with v0.5.1 built uncached from its tag.
+
+**It stopped in S5, in the rebuild:** the kernel's OOM killer killed main's server about 1 h 41 min into the driver, about 2,036 s into the rebuild's fourth server session. The server's RSS was 14,412 MiB, almost all anonymous, with 3,800 MiB of swap in use and full; the machine has 15,383 MiB.
+- **Before it:** v0.5.1 imported 10,000,000 (9,997,333 new) in 520 s and drained cleanly in about 30 min; the backup counted 9,994,453 stored (r2's 2,880 again). Main's sessions migrated the store, started the rebuild, took the catch-up import (100,000 new), and resumed the rebuild after both signals. The re-judge finished: judged 10,303,324, held 4,684.
+- **The driver's stderr read `STOP: signal 15`, and `run.json` was empty.** testerbox ran the driver as a `systemd-run` unit. With systemd's default `OOMPolicy=stop`, the OOM kill stopped the unit and sent the driver SIGTERM. The driver's report was lost to the unit's stop: a second signal, or its stop timeout, cut its clean-up short.
+
+**What r3 found** (the runner's investigation, `docs/decisions/2026-12-17-X-rebuild-swap-mem.md`): the swap's catch-up replayed millions of `reindex_log` entries with one commit at the end, and tantivy kept every delete in memory until then: about 2.9 KB an entry, about 18 GB at 10M. X-rebuild-swap-mem bounds it.
+
+**What r4 changes in this sheet:**
+- **A server that exits on its own is a stop at once,** with its exit status (`server_exit`), rather than a wait to the rebuild's limit.
+- **From the first stop on, the driver ignores SIGTERM, SIGHUP and SIGINT,** puts the reader's password back, and writes its partial report.
+- **Step 4's unit gets `-p OOMPolicy=continue -p TimeoutStopSec=600`** (above).
+- **Session 03's missing stop line** in r3's log is the driver's own SIGKILL leg at 70 %, by design. The rebuild resumed at each start; `search.rebuild_started` is logged at every start, resumed or not.
+
 ## Run 2 (2026-12-17, stopped)
 
 **Where:** testerbox, `RUN=r2`, as the sheet at main `18c1c26e` ran it, with v0.5.1 built uncached from its tag (`12cd25ca`). Builds took 1,042 s. The checker passed before and after. Driver tests: 44, 68 and 31, OK.
@@ -562,6 +707,8 @@ The driver was run end to end in a cloud sandbox before the sheet went to tester
 
 **For r3** (the drain's end at the store's live count, the reconciliation, 9 h), a run exited 0 the same way in 164 s: `old_unindexed` and `new_unindexed` both reconciled with 0 deleted (the synthetic source has nothing a filter holds back, so this checks the procedure, not the 2,880), and 300 of 300 totals equal. The completion rule, the plateau stop and the reconciliation are covered by the tests with run 2's numbers.
 
+**For r4** (a dead server a stop, signals ignored from the first stop, with main at X-rebuild-swap-mem's head): a full run exited 0 the same way. A second run had its server's child killed with SIGKILL mid-rebuild, as the OOM killer would. The supervisor exited 137, and within seconds the driver stopped with `STOP: the server exited (status 137, …)`, wrote its partial report (`server_exit` 137, `withheld` 0), put the reader's password back, and left no pilot-user process.
+
 The sandbox's numbers aren't reported, because its disk, data and binaries aren't testerbox's.
 
 ### Finding: the old index after the swap
@@ -577,5 +724,5 @@ The sandbox's numbers aren't reported, because its disk, data and binaries aren'
 ## Files
 
 - **`rebuild10m.py`:** the driver. It imports `../10m/pilot10m.py` (and through it `../1m/pilot.py`, `../1m/overlap.py` and `../smoke/smoke.py`) and `../10m/diag10m.py`, and reuses their safety and measuring parts unchanged: the preflight, the setpriv runner and its reads, the drain, the RSS split and its sampler, the names sample, the query mix, the per-phase CPU figures, the scrub and the clean-up. It sets this run's limits and floors on those modules. It adds the reader's rotation, the tree copy, the status monitor, the duty-cycled load and probe, the disk sampling, the two interrupted legs with the catch-up, the rule change, and the comparison. Its `--as-user` reads run through this file.
-- **`test_rebuild10m.py`:** its tests (63): the SCRAM verifier's derivation, the source URL, the reader's rotation against a fake psql (only a verifier sent, no password on any command line, statement logging off, `reader-role.sql` re-run and both logins checked, a standing password that fails stopping with nothing changed, a failed restore reported and retried, and `run()` restoring on a stop, on SIGTERM and on SIGHUP), a refused rule change recorded and the run going on, the RSS peak over sessions, the admin command, v0.5.1's summary line, the tree copy (links refused), the parts by index folder (other names counted, never named), the status monitor (phases, replay, unavailable groups, the swap, and a restart dropping the stopped server's progress), v0.5.1's stop message without the URL, the load's figures (windows, every failure counted, the duty cycle), the swap's gaps, the comparison (queries stopped early left out), the logged high-water, the disk sampler, its floor and its failed samples kept after a stop, the comparison's deadline, each drain's progress series (a rate per sample, a 10 s limit per request, a last sample on a stop, failed samples counted, and a SIGTERM during the last sample still stopping the run), the drain's end at the store's live count (run 2's plateau ending there, the live count read only with the lag 0 and at most every 30 s, a plateau short of it a stop, a live count still falling not one, a flickering lag ending at the limit, the last figures kept on a stop, the end at the matching stats read, an earlier live read once searchable moves, the limit), the live read on a WAL store beside an uncommitted write (committed counts, and no write through the read-only connection), the gap's reconciliation (a null stats count recorded, a gap that doesn't reconcile stopping the old side), the live counts read-only, the arguments and the limits. Run them from this folder with `python3 -I -m unittest discover -s .` (the 10M and 1M drivers' the same way from theirs). CI doesn't run them.
-- **`results/`:** added by the second PR.
+- **`test_rebuild10m.py`:** its tests (78): the SCRAM verifier's derivation, the source URL, the reader's rotation against a fake psql (only a verifier sent, no password on any command line, statement logging off, `reader-role.sql` re-run and both logins checked, a standing password that fails stopping with nothing changed, a failed restore reported and retried, and `run()` restoring on a stop, on SIGTERM and on SIGHUP, and still writing its report when a second SIGTERM arrives during the restore), a server that exits being a stop with its status, the rebuild's checks putting that stop before the disk floor and `failed`, any other stop while a server is dead still reporting its status, the partial report flushed, commands started after a stop still interruptible, the driver's own stops (the disk floor, a limit) ignoring the signals after them (the floor then step 6's `pkill -INT` reporting the floor), SIGINT doing the same, a sampler thread's stop leaving the handlers alone, a signal after the report adding no second one, the SIGKILL leg's server cleared before its child wait, the idle points stopping at a dead server, the status wait after a restart stopping at a dead server, a refused rule change recorded and the run going on, the RSS peak over sessions, the admin command, v0.5.1's summary line, the tree copy (links refused), the parts by index folder (other names counted, never named), the status monitor (phases, replay, unavailable groups, the swap, and a restart dropping the stopped server's progress), v0.5.1's stop message without the URL, the load's figures (windows, every failure counted, the duty cycle), the swap's gaps, the comparison (queries stopped early left out), the logged high-water, the disk sampler, its floor and its failed samples kept after a stop, the comparison's deadline, each drain's progress series (a rate per sample, a 10 s limit per request, a last sample on a stop, failed samples counted, and a SIGTERM during the last sample still stopping the run), the drain's end at the store's live count (run 2's plateau ending there, the live count read only with the lag 0 and at most every 30 s, a plateau short of it a stop, a live count still falling not one, a flickering lag ending at the limit, the last figures kept on a stop, the end at the matching stats read, an earlier live read once searchable moves, the limit), the live read on a WAL store beside an uncommitted write (committed counts, and no write through the read-only connection), the gap's reconciliation (a null stats count recorded, a gap that doesn't reconcile stopping the old side), the live counts read-only, the arguments and the limits. Run them from this folder with `python3 -I -m unittest discover -s .` (the 10M and 1M drivers' the same way from theirs). CI doesn't run them.
+- **`results/`:** r4's record: `r4-rebuild10m.json` (the driver's report as relayed) and `r4-run.json` (the identity, step times, checker, the server's memory from `/proc` and the operator's notes). See "Results (r4, 2026-12-17)".

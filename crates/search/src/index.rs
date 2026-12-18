@@ -2971,7 +2971,7 @@ impl Indexer {
             if seq > torrents.reindex_seq {
                 torrents.reindex_seq = seq;
                 if torrents_due {
-                    torrents.writer.delete_term(term);
+                    crate::delete::delete_term(&torrents.writer, term);
                     if let Some(doc) = doc {
                         torrents
                             .writer
@@ -2983,7 +2983,7 @@ impl Indexer {
             if seq > files.reindex_seq {
                 files.reindex_seq = seq;
                 if files_due {
-                    files.writer.delete_term(file_term);
+                    crate::delete::delete_term(&files.writer, file_term);
                     if let Some(t) = &t {
                         for d in files::file_documents(id as u64, &t.tree, ff) {
                             files.writer.add_document(d)?;
@@ -3072,7 +3072,7 @@ impl Indexer {
             let t = load(store, id)?;
             if torrents {
                 let w = &mut self.torrents.writer;
-                w.delete_term(Term::from_field_u64(fields.id, id as u64));
+                crate::delete::delete_term(w, Term::from_field_u64(fields.id, id as u64));
                 if let Some(t) = &t {
                     let doc = torrent_doc(store, t, &mut self.sources)?;
                     w.add_document(doc.to_document_for(&fields, &self.index.generations))?;
@@ -3080,7 +3080,7 @@ impl Indexer {
             }
             if files {
                 let w = &mut self.files.writer;
-                w.delete_term(Term::from_field_u64(ff.torrent, id as u64));
+                crate::delete::delete_term(w, Term::from_field_u64(ff.torrent, id as u64));
                 if let Some(t) = &t {
                     for d in files::file_documents(id as u64, &t.tree, &ff) {
                         w.add_document(d)?;
@@ -3113,6 +3113,17 @@ impl Indexer {
         [&self.torrents, &self.files]
             .iter()
             .all(|s| s.last_id >= id && s.reindex_seq >= seq)
+    }
+
+    /// How far it is from torrent `id` and `reindex_log` entry `seq`: the
+    /// ids plus the entries still ahead of the index furthest behind. An
+    /// upper bound on what's left (ids can have gaps).
+    pub fn behind(&self, id: i64, seq: i64) -> u64 {
+        [&self.torrents, &self.files]
+            .iter()
+            .map(|s| (id - s.last_id).max(0) as u64 + (seq - s.reindex_seq).max(0) as u64)
+            .max()
+            .unwrap_or(0)
     }
 
     /// Adds the torrents after the watermarks and counts them.

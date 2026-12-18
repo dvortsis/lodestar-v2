@@ -1,0 +1,125 @@
+{
+ "binary_sha256_abbrev": {
+  "new": "36f71b3d…62c7",
+  "old": "6cfeb099…3740"
+ },
+ "build_s": 1018,
+ "checker": {
+  "after": "pass",
+  "before": "pass",
+  "samples": "same",
+  "torrent_files": 28617823,
+  "torrents": 12403806
+ },
+ "driver_tests": {
+  "10m": "68 OK",
+  "1m": "31 OK",
+  "rebuild_10m": "78 OK"
+ },
+ "free_space_note": "disk.free_at_start and disk.min_free are given in GiB (free_at_start_gib, min_free_gib): the repository's records carry no 12-digit numbers",
+ "index_and_store": {
+  "new": "v8-t2, store 21",
+  "old": "v5-t1, store 12"
+ },
+ "machine": {
+  "cores": 4,
+  "cpu": "Intel Core i5-7400",
+  "disk": "SATA SSD (436 MB/s write, 540 MB/s read)",
+  "docker": "Docker CE",
+  "kernel": "7.0.0-48",
+  "os": "Ubuntu 26.04",
+  "ram_gib": 15,
+  "sqlite": "3.46.1"
+ },
+ "old_commit": "12cd25ca (v0.5.1 tag)",
+ "omitted_from_the_relay": [
+  "serving.cpu (32,746 B of per-window detail, kept on testerbox; summarised in operator_notes)",
+  "rss_rebuild.sessions (its three peaks are legs[0].rss, legs[1].rss and rss_rebuild.peak)"
+ ],
+ "operator_notes": [
+  "Serving was CPU-bound during the rebuild: the 45 one-client windows average machine_busy_share 0.929, iowait 0.007, server_cores 3.63; the 44 four-client windows 0.984, 0.001 and 3.84, the rebuild building alongside throughout.",
+  "compare: the 58 queries not counted in same_total are approx_either; exact_both 242, same_total_exact_both 242, stopped_either 0.",
+  "Clean-up: driver and pilot user gone; work folder (with its logs), driver folder, run.err and both worktrees removed; reader-role.sql ready; backstop timer stopped; paused flag removed; loop back; kept fingerprints unchanged for 9 earlier binaries and 7 earlier reports; 731 GiB free."
+ ],
+ "reader_after_step_6": {
+  "other_refused": 1,
+  "standing_logins": 1
+ },
+ "run": {
+  "exit": 0,
+  "run_err_bytes": 0,
+  "stopped": null,
+  "systemd_oomd": "inactive (ManagedOOMSwap and ManagedOOMMemoryPressure auto on both slices)",
+  "unit": "rb10m-driver, OOMPolicy=continue, TimeoutStopUSec=10min",
+  "withheld": 0
+ },
+ "server_memory_from_proc_mib": {
+  "after_swap_to_stop": {
+   "rss_peak": 5152,
+   "rss_peak_at": "21:00:27Z",
+   "swap": 150,
+   "to": "21:03:34Z"
+  },
+  "build_phase": {
+   "from": "19:39:14Z",
+   "rss_peak": 7248,
+   "rss_peak_at": "20:39:40Z",
+   "swap_peak": 748,
+   "swap_peak_at": "20:47:07Z",
+   "to": "20:52:40Z"
+  },
+  "fresh_index_rss_peak": 1689,
+  "fresh_index_swap_peak": 0,
+  "note": "VmRSS and VmSwap every 5 s, 3,616 samples, 18:57:54Z to 21:34:48Z; machine RAM 15,383 MiB",
+  "old_side_rss_peak": 1755,
+  "old_side_swap_peak": 12,
+  "run_3_for_comparison": {
+   "rss_at_oom_kill": 14412,
+   "swap": 3800
+  },
+  "swap_phase": {
+   "from": "20:52:41Z",
+   "rss_peak": 5544,
+   "rss_peak_at": "20:53:30Z",
+   "samples": 11,
+   "swap_peak": 152,
+   "to": "20:53:36Z"
+  }
+ },
+ "sheet_commit": "be13fe8f",
+ "stage": "G-rebuild-10M RUN=r4: v0.5.1's 10M index (v5-t1, store 12) rebuilt blue/green by main (v8-t2, store 21) on a copy",
+ "steps_utc": {
+  "0_preflight": "2026-12-17T18:39Z",
+  "1_paused": "2026-12-17T18:40:23Z",
+  "3_build": [
+   "2026-12-17T18:40:38Z",
+   "2026-12-17T18:57:36Z"
+  ],
+  "4_driver": [
+   "2026-12-17T18:57:49Z",
+   "2026-12-17T21:34:53Z"
+  ],
+  "5_checker_after": [
+   "2026-12-17T21:45:21Z",
+   "2026-12-17T21:45:36Z"
+  ],
+  "6_cleanup": [
+   "2026-12-17T21:45:40Z",
+   "2026-12-17T21:50Z"
+  ],
+  "backstop": "2026-12-18T03:40:23Z",
+  "resumed": "2026-12-17T21:45:56Z",
+  "started": "2026-12-17T18:39Z",
+  "until": "2026-12-18T03:10:23Z"
+ },
+ "swap_fix_check": "swap fix: in",
+ "swap_wall_clock": {
+  "finishing_to_gone": "about 20:52:41Z to 20:53:31Z",
+  "rebuild_t0": "19:39:14Z",
+  "search_swapped_logged": "20:53:31.139Z"
+ },
+ "versions": {
+  "new": "lodestar 0.5.0",
+  "old": "lodestar 0.5.1"
+ }
+}

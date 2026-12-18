@@ -35,6 +35,10 @@ use crate::space::{self, FreeSpace};
 
 const BUILDING: &str = ".building";
 const TRASH: &str = ".trash";
+/// Rounds in a row that what's left of the store may fail to shrink
+/// before the build stops following it and leaves the rest to the swap
+/// (X-rebuild-swap-mem).
+const FOLLOW_PATIENCE: u32 = 3;
 /// Written into a `.building` directory after its final commit.
 const MARKER: &str = "COMPLETE";
 const LOCK_FILE: &str = ".lock";
@@ -181,8 +185,10 @@ pub struct RebuildProgress {
     /// Torrents in the new index so far (a resumed build starts with what
     /// it had).
     pub done: u64,
-    /// Torrents in the store when the build started: the ones it builds
-    /// before finishing. Later ones are added at the swap.
+    /// Torrents in the store when the build started, raised as it follows
+    /// the store past that (X-rebuild-swap-mem). What it doesn't follow,
+    /// the swap adds. Torrents only: the `reindex_log` entries it replays
+    /// aren't counted, so a long replay can sit at 100 %.
     pub total: u64,
     /// `reindex_log` entries replayed into the new index, apart from
     /// `done`, and torrents a population backfill re-indexed in it
@@ -319,6 +325,17 @@ impl Rebuild {
     /// Torrents added or replaced since the last commit.
     pub fn pending(&self) -> usize {
         self.indexer.pending()
+    }
+
+    /// The highest torrent id added (committed or not).
+    pub fn last_id(&self) -> i64 {
+        self.indexer.last_id()
+    }
+
+    /// What's left before it reaches torrent `id` and `reindex_log` entry
+    /// `seq`, at most ([`Indexer::behind`]).
+    pub fn behind(&self, id: i64, seq: i64) -> u64 {
+        self.indexer.behind(id, seq)
     }
 
     /// Commits with the watermarks: work up to here survives a crash.
@@ -499,6 +516,38 @@ pub struct ServingConfig {
     /// stored then reach readers only through the swap's own report.
     #[cfg(test)]
     pub(crate) hold_at_swap: Option<(Arc<AtomicBool>, Arc<AtomicBool>)>,
+    /// Tests only: what the build left the swap to catch up (ids plus
+    /// `reindex_log` entries, at most), and the most torrents the swap's
+    /// catch-up held uncommitted at once.
+    #[cfg(test)]
+    pub(crate) swap_seen: Option<SwapSeen>,
+    /// Tests only: called before each read of the store's head while the
+    /// build follows it, so a test can grow the log between rounds.
+    #[cfg(test)]
+    pub(crate) follow_hook: Option<FollowHook>,
+    /// Tests only: called once the swap has taken its snapshot of the
+    /// store's head, before its catch-up (X-rebuild-scale).
+    #[cfg(test)]
+    pub(crate) after_snapshot: Option<FollowHook>,
+    /// Tests only: set once the build waits at `hold_before_finish`.
+    #[cfg(test)]
+    pub(crate) finish_reached: Option<Arc<AtomicBool>>,
+}
+
+/// Tests only: [`ServingConfig::swap_seen`]'s slot.
+#[cfg(test)]
+pub(crate) type SwapSeen = Arc<Mutex<Option<(u64, usize)>>>;
+
+/// Tests only: [`ServingConfig::follow_hook`].
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct FollowHook(pub(crate) Arc<dyn Fn() + Send + Sync>);
+
+#[cfg(test)]
+impl std::fmt::Debug for FollowHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FollowHook")
+    }
 }
 
 impl ServingConfig {
@@ -532,6 +581,14 @@ impl Default for ServingConfig {
             hold_in_backoff: None,
             #[cfg(test)]
             hold_at_swap: None,
+            #[cfg(test)]
+            swap_seen: None,
+            #[cfg(test)]
+            follow_hook: None,
+            #[cfg(test)]
+            after_snapshot: None,
+            #[cfg(test)]
+            finish_reached: None,
         }
     }
 }
@@ -811,8 +868,9 @@ impl Serving {
                     }
                     None => {
                         let builder = Rebuild::open_for(root, &config)?;
-                        // What the build covers before it finishes; later
-                        // torrents and log entries are added at the swap.
+                        // What the build covers at least; it follows the
+                        // store on from there while that pays, and the
+                        // swap adds the rest (`rebuild_and_swap`).
                         let snapshot = (max_id(&store)?, store.reindex_head()?);
                         let progress = progress(builder.indexed(), None)?;
                         Some((store, builder, snapshot, progress))
@@ -1103,14 +1161,15 @@ fn newest_servable(
     Ok(None)
 }
 
-/// Builds to the snapshot, finishes, and swaps the new index in. On a
+/// Builds to the snapshot and on to the store's head while that pays
+/// (X-rebuild-swap-mem), finishes, and swaps the new index in. On a
 /// swap, it returns the retired index's [`SearchIndex::holders`]; `None`
 /// when stopped first, and what's committed is resumed next time.
 fn rebuild_and_swap(
     shared: &Shared,
     mut builder: Rebuild,
     mut store: Store,
-    (max_id, reindex_head): (i64, i64),
+    snapshot: (i64, i64),
     store_path: &Path,
     config: &ServingConfig,
 ) -> Result<Option<Weak<()>>> {
@@ -1148,93 +1207,173 @@ fn rebuild_and_swap(
         )
     };
     let mut wait = config.live.poll;
-    while !builder.reached(max_id, reindex_head) {
-        if shared.stopping() {
-            builder.commit()?;
-            return Ok(None);
-        }
-        let stepped = builder
-            .step(&mut store, config.live.batch)
-            .and_then(|step| {
-                if !step.is_empty() && builder.pending() >= config.rebuild_commit_docs {
-                    builder.commit()?;
-                    shared.note_disk(&root);
+    // X-rebuild-swap-mem: what the store takes while the build runs (new
+    // torrents, and `reindex_log` entries such as an enrichment pass's,
+    // one a torrent) is the swap's to catch up, with the live indexer
+    // paused. So the build follows the store past the snapshot it started
+    // from, to its current head, for as long as what's left is more than
+    // one commit's worth and still reaching new lows: a log growing faster
+    // than the build replays it is left to the swap, whose catch-up
+    // commits as it goes ([`swap_catch_up`]).
+    let (mut upto_id, mut upto_seq) = snapshot;
+    let mut left_min = u64::MAX;
+    let mut stalled = 0;
+    loop {
+        while !builder.reached(upto_id, upto_seq) {
+            if shared.stopping() {
+                builder.commit()?;
+                return Ok(None);
+            }
+            let stepped = builder
+                .step(&mut store, config.live.batch)
+                .and_then(|step| {
+                    if !step.is_empty() && builder.pending() >= config.rebuild_commit_docs {
+                        builder.commit()?;
+                        shared.note_disk(&root);
+                    }
+                    Ok(step)
+                });
+            // Tests: the step fails after its writes, as a writer error can.
+            #[cfg(test)]
+            let stepped = stepped.and_then(|step| {
+                let failing = config.fail_steps.as_ref().is_some_and(|n| {
+                    n.load(Ordering::SeqCst) > 0 && n.fetch_sub(1, Ordering::SeqCst) > 0
+                });
+                if failing {
+                    return Err(Error::Corrupt("test: the step failed after its writes"));
                 }
                 Ok(step)
             });
-        // Tests: the step fails after its writes, as a writer error can.
-        #[cfg(test)]
-        let stepped = stepped.and_then(|step| {
-            let failing = config.fail_steps.as_ref().is_some_and(|n| {
-                n.load(Ordering::SeqCst) > 0 && n.fetch_sub(1, Ordering::SeqCst) > 0
-            });
-            if failing {
-                return Err(Error::Corrupt("test: the step failed after its writes"));
-            }
-            Ok(step)
-        });
-        match stepped {
-            // Caught up: torrents at the end deleted since the snapshot.
-            Ok(step) if step.is_empty() => break,
-            Ok(step) => {
-                wait = config.live.poll;
-                shared.update(|p| {
-                    p.done += step.added as u64;
-                    p.replayed += (step.replayed + step.backfilled) as u64;
-                    // The last step can run past the snapshot.
-                    p.total = p.total.max(p.done);
-                });
-                if full(None) {
+            match stepped {
+                // Caught up: torrents at the end deleted since the snapshot.
+                Ok(step) if step.is_empty() => break,
+                Ok(step) => {
+                    wait = config.live.poll;
+                    shared.update(|p| {
+                        p.done += step.added as u64;
+                        p.replayed += (step.replayed + step.backfilled) as u64;
+                        // The last step can run past the snapshot.
+                        p.total = p.total.max(p.done);
+                    });
+                    if full(None) {
+                        return Err(stop_for_space(builder.dir.clone(), Some(builder)));
+                    }
+                }
+                Err(e) if full(Some(&e)) => {
                     return Err(stop_for_space(builder.dir.clone(), Some(builder)));
                 }
-            }
-            Err(e) if full(Some(&e)) => {
-                return Err(stop_for_space(builder.dir.clone(), Some(builder)));
-            }
-            Err(e) => {
-                // A busy database; anything else repeats and is logged
-                // each time.
-                shared.update(|p| p.errors += 1);
-                lodestar_log::log_event!(
-                    crate::log_events::REBUILD_RETRY,
-                    error = crate::log_events::error(&e)
-                );
-                // What the failed step did since the last commit is
-                // dropped with its writer, and the build resumes from that
-                // commit, as the live indexer does: nothing half-applied
-                // is skipped on the retry (SEARCH-06).
-                let dir = builder.abandon();
-                builder = loop {
-                    #[cfg(test)]
-                    if let Some((reached, hold)) = &config.hold_in_backoff {
-                        reached.store(true, Ordering::SeqCst);
-                        while hold.load(Ordering::SeqCst) && shared.pause(Duration::from_millis(5))
-                        {
+                Err(e) => {
+                    // A busy database; anything else repeats and is logged
+                    // each time.
+                    shared.update(|p| p.errors += 1);
+                    lodestar_log::log_event!(
+                        crate::log_events::REBUILD_RETRY,
+                        error = crate::log_events::error(&e)
+                    );
+                    // What the failed step did since the last commit is
+                    // dropped with its writer, and the build resumes from that
+                    // commit, as the live indexer does: nothing half-applied
+                    // is skipped on the retry (SEARCH-06).
+                    let dir = builder.abandon();
+                    builder = loop {
+                        #[cfg(test)]
+                        if let Some((reached, hold)) = &config.hold_in_backoff {
+                            reached.store(true, Ordering::SeqCst);
+                            while hold.load(Ordering::SeqCst)
+                                && shared.pause(Duration::from_millis(5))
+                            {
+                            }
                         }
-                    }
-                    if !shared.pause(wait) {
-                        // Stopping: what's committed is resumed next time.
-                        return Ok(None);
-                    }
-                    wait = (wait * 2).min(Duration::from_secs(30));
-                    match Rebuild::open_for(&root, config) {
-                        Ok(b) => break b,
-                        Err(e) if full(Some(&e)) => return Err(stop_for_space(dir, None)),
-                        Err(e) => {
-                            shared.update(|p| p.errors += 1);
-                            lodestar_log::log_event!(
-                                crate::log_events::REBUILD_RETRY,
-                                error = crate::log_events::error(&e)
-                            );
+                        if !shared.pause(wait) {
+                            // Stopping: what's committed is resumed next time.
+                            return Ok(None);
                         }
-                    }
-                };
-                let indexed = builder.indexed();
-                shared.update(|p| p.done = indexed);
+                        wait = (wait * 2).min(Duration::from_secs(30));
+                        match Rebuild::open_for(&root, config) {
+                            Ok(b) => break b,
+                            Err(e) if full(Some(&e)) => return Err(stop_for_space(dir, None)),
+                            Err(e) => {
+                                shared.update(|p| p.errors += 1);
+                                lodestar_log::log_event!(
+                                    crate::log_events::REBUILD_RETRY,
+                                    error = crate::log_events::error(&e)
+                                );
+                            }
+                        }
+                    };
+                    let indexed = builder.indexed();
+                    shared.update(|p| p.done = indexed);
+                }
             }
         }
+        #[cfg(test)]
+        if let Some(grow) = &config.follow_hook {
+            (grow.0)();
+        }
+        // The store's head now. A read that fails (a busy database) is
+        // counted and logged, and tried once more after a poll; a second
+        // failure leaves the rest to the swap, whose catch-up is bounded
+        // either way.
+        let head = || max_id(&store).and_then(|id| Ok((id, store.reindex_head()?)));
+        let failed = |e: &Error| {
+            shared.update(|p| p.errors += 1);
+            lodestar_log::log_event!(
+                crate::log_events::REBUILD_RETRY,
+                error = crate::log_events::error(e)
+            );
+        };
+        let now = match head() {
+            Ok(now) => now,
+            Err(e) => {
+                failed(&e);
+                if !shared.pause(config.live.poll) {
+                    break;
+                }
+                match head() {
+                    Ok(now) => now,
+                    Err(e) => {
+                        failed(&e);
+                        break;
+                    }
+                }
+            }
+        };
+        let left = builder.behind(now.0, now.1);
+        if left <= config.rebuild_commit_docs as u64 {
+            break;
+        }
+        // A burst (a bulk write to `reindex_log`) is followed: it ends, and
+        // what's left reaches a new low. Only a log that keeps the build
+        // from a new low round after round is left to the swap; measured
+        // against the lowest seen, not the round before, so an
+        // oscillating backlog (1000, 999, 1000, 999, ...) ends too.
+        if left < left_min {
+            left_min = left;
+            stalled = 0;
+        } else {
+            stalled += 1;
+            if stalled >= FOLLOW_PATIENCE {
+                break;
+            }
+        }
+        (upto_id, upto_seq) = now;
+        // The torrents it follows on to count in the progress's total.
+        let more = (now.0 - builder.last_id()).max(0) as u64;
+        shared.update(|p| p.total = p.total.max(p.done + more));
     }
+    #[cfg(test)]
+    let left_to_swap = if config.swap_seen.is_some() {
+        max_id(&store)
+            .and_then(|id| Ok(builder.behind(id, store.reindex_head()?)))
+            .unwrap_or(u64::MAX)
+    } else {
+        0
+    };
     if let Some(hold) = &config.hold_before_finish {
+        #[cfg(test)]
+        if let Some(reached) = &config.finish_reached {
+            reached.store(true, Ordering::SeqCst);
+        }
         while hold.load(Ordering::Relaxed) && shared.pause(Duration::from_millis(5)) {}
     }
     if shared.stopping() {
@@ -1288,7 +1427,28 @@ fn rebuild_and_swap(
     let mut fresh = None;
     let started = (|| {
         let mut w = new.writer(config.live.heap_bytes)?;
-        swap_catch_up(&mut w, &mut store, config.live.batch)?;
+        // The head now, with the old live indexer stopped: everything
+        // readers could find in the old index is at or below it.
+        let upto = (max_id(&store)?, store.reindex_head()?);
+        #[cfg(test)]
+        if let Some(after) = &config.after_snapshot {
+            (after.0)();
+        }
+        let Some(_most) = swap_catch_up(
+            &mut w,
+            &mut store,
+            config.live.batch,
+            config.rebuild_commit_docs,
+            upto,
+            &|| shared.stopping(),
+        )?
+        else {
+            return Ok(None);
+        };
+        #[cfg(test)]
+        if let Some(seen) = &config.swap_seen {
+            *lock(seen) = Some((left_to_swap, _most));
+        }
         w.commit()?;
         let last = w.last_id();
         w.finish()?;
@@ -1310,9 +1470,13 @@ fn rebuild_and_swap(
             shared.stats.clone(),
             shared.hook.clone(),
         )
+        .map(Some)
     })();
     let live = match started {
-        Ok(live) => live,
+        Ok(Some(live)) => live,
+        // Stopping mid-catch-up, after a commit: the new index is complete
+        // on disk, so the next start serves it and follows the store.
+        Ok(None) => return Ok(None),
         Err(e) => {
             // The old index keeps serving, so it must keep following the
             // store. Its indexer was stopped above, and the store
@@ -1569,16 +1733,54 @@ fn dir_bytes(dir: &Path) -> u64 {
 }
 
 /// The swap's last catch-up with the store, while no live indexer runs:
-/// it stops once no new torrent or `reindex_log` entry is left. A
+/// it stops once it has reached `upto`, the store's head as the swap
+/// found it once the old live indexer stopped, or earlier if a step finds
+/// nothing (ids can have gaps). The new live indexer takes the rest
+/// (X-rebuild-scale). A
 /// population walk the new index still has (a build resumed by one with
 /// other generations) advances at most one bounded batch per step here,
 /// the last step included, and its live indexer finishes it: it never
 /// holds up the swap.
-fn swap_catch_up(w: &mut Indexer, store: &mut Store, batch: usize) -> Result<()> {
+///
+/// It commits whenever `commit_docs` torrents were added or replaced since
+/// the last commit (X-rebuild-swap-mem). Until a commit, the writers keep
+/// every delete they were asked for in memory (tantivy's delete queue, a
+/// boxed term weight with a 1 KiB score cache each, two for a replayed
+/// entry), so a catch-up of millions of `reindex_log` entries committed
+/// once at the end held gigabytes. The commits are the new index's own:
+/// nothing reads it until the swap publishes it, after the caller's final
+/// commit, and a crash before then resumes from the last one. Returns the
+/// most torrents it held uncommitted at once, or `None` when `stopping`
+/// asked it to stop: it does so after a commit, so the work it did stays,
+/// and the next start serves the new index (complete on disk) and follows
+/// the store from there.
+fn swap_catch_up(
+    w: &mut Indexer,
+    store: &mut Store,
+    batch: usize,
+    commit_docs: usize,
+    upto: (i64, i64),
+    stopping: &dyn Fn() -> bool,
+) -> Result<Option<usize>> {
+    let mut most = 0;
     loop {
+        // Up to the head as the swap found it, not the head now: a store
+        // growing faster than the catch-up commits would hold the swap
+        // forever (a stall seen on Windows CI). What came after is the new
+        // live indexer's, as soon as readers move.
+        if w.reached(upto.0, upto.1) {
+            return Ok(Some(most));
+        }
         let c = w.catch_up_counted(store, batch)?;
+        most = most.max(w.pending());
         if c.added + c.replayed + c.passed == 0 {
-            return Ok(());
+            return Ok(Some(most));
+        }
+        if w.pending() >= commit_docs {
+            w.commit()?;
+            if stopping() {
+                return Ok(None);
+            }
         }
     }
 }
@@ -2098,7 +2300,7 @@ mod tests {
             add(&mut store, &format!("Fresh.{i}.mkv"));
         }
         let mut w = index.writer(HEAP).unwrap();
-        swap_catch_up(&mut w, &mut store, 10).unwrap();
+        swap_catch_up(&mut w, &mut store, 10, 1_000, FAR, &|| false).unwrap();
         w.commit().unwrap();
         assert_eq!(index.watermark().unwrap(), 205, "every new torrent");
         // A bounded part of the walk at most (a batch a step), not all
@@ -2810,9 +3012,417 @@ mod tests {
 
         let index = SearchIndex::open(&tmp.path().join("swap")).unwrap();
         let mut w = index.writer(HEAP).unwrap();
-        swap_catch_up(&mut w, &mut store, 50).unwrap();
+        swap_catch_up(&mut w, &mut store, 50, 1_000, FAR, &|| false).unwrap();
         assert_eq!(w.last_id(), 200);
         w.commit().unwrap();
         assert_eq!(found(&index, "run"), 100);
+    }
+
+    /// Logs `n` `reindex_log` entries, cycling over torrent ids 1..=`ids`:
+    /// as an enrichment pass does, one entry a torrent.
+    fn log_entries(store: &Store, ids: i64, n: i64) {
+        // One transaction: a commit per row is slow enough on Windows to
+        // run a test past its deadline.
+        let tx = store.connection().unchecked_transaction().unwrap();
+        for i in 0..n {
+            tx.execute(
+                "INSERT INTO reindex_log (torrent_id) VALUES (?1)",
+                [i % ids + 1],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+
+    /// No bound on the swap's catch-up in these tests: the store holds
+    /// still while it runs.
+    const FAR: (i64, i64) = (i64::MAX, i64::MAX);
+
+    /// X-rebuild-scale: the swap's catch-up stops at the head as the swap
+    /// found it. A store that grows faster than the catch-up commits (one
+    /// writer adding 30 torrents for every 10 the catch-up commits) can't
+    /// hold the swap: before, it ran until the store stopped growing (the
+    /// stall on Windows CI, #1542).
+    #[test]
+    fn the_swaps_catch_up_stops_at_the_head_it_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("s.db");
+        let mut writer = Store::open(&db, StoreConfig::default()).unwrap();
+        for i in 0..100 {
+            add(&mut writer, &format!("Seen.{i}.mkv"));
+        }
+        let mut store = Store::open_reader(&db, StoreConfig::default()).unwrap();
+        let index = SearchIndex::open(&tmp.path().join("v")).unwrap();
+        let mut w = index.writer(HEAP).unwrap();
+        while w.catch_up(&mut store, 1000).unwrap() > 0 {}
+        w.commit().unwrap();
+        for i in 100..150 {
+            add(&mut writer, &format!("Seen.{i}.mkv"));
+        }
+        let upto = (max_id(&store).unwrap(), store.reindex_head().unwrap());
+        let (writer, grown) = (Mutex::new(writer), std::cell::Cell::new(0));
+        let grow = || {
+            // A bounded guard, so a broken bound fails rather than hangs.
+            if grown.get() >= 100 {
+                return true;
+            }
+            for k in 0..30 {
+                add(
+                    &mut lock(&writer),
+                    &format!("Later.{}.{k}.mkv", grown.get()),
+                );
+            }
+            grown.set(grown.get() + 1);
+            false
+        };
+        let done = swap_catch_up(&mut w, &mut store, 10, 10, upto, &grow).unwrap();
+        assert!(done.is_some(), "chased the head: {} rounds", grown.get());
+        assert!(w.reached(upto.0, upto.1));
+        assert!(grown.get() <= 5, "{} rounds", grown.get());
+        w.commit().unwrap();
+        assert_eq!(found(&index, "seen"), 150);
+    }
+
+    /// X-rebuild-scale: what's written after the swap's snapshot reaches
+    /// the new index through its live indexer, which starts from the
+    /// watermarks the swap committed: a delete and a filter's flag (both
+    /// logged in `reindex_log`, as the store does), a rename, and a new
+    /// torrent.
+    #[test]
+    fn writes_after_the_swaps_snapshot_reach_the_new_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("index");
+        let db = tmp.path().join("s.db");
+        let mut writer = Store::open(&db, StoreConfig::default()).unwrap();
+        for i in 0..20 {
+            add(&mut writer, &format!("Snapshot.Movie.{i}.mkv"));
+        }
+        let (_, new) = exact_old(&root, &mut writer);
+        let writer = Arc::new(Mutex::new(writer));
+        let after: FollowHook = {
+            let writer = writer.clone();
+            FollowHook(Arc::new(move || {
+                let mut w = lock(&writer);
+                // The blocklist's delete, which logs its own entry.
+                let hash = w.torrent(7).unwrap().unwrap().info_hash.0;
+                assert_eq!(w.delete_torrents(&[hash]).unwrap(), vec![7]);
+                w.connection()
+                    .execute_batch(&format!(
+                        "UPDATE torrents SET flags = flags | {} WHERE id = 3;
+                         UPDATE torrents SET name = 'Renamed.After.Snapshot' WHERE id = 4;
+                         INSERT INTO reindex_log (torrent_id) VALUES (3), (4);",
+                        lodestar_store::flags::LIST_PENDING
+                    ))
+                    .unwrap();
+                add(&mut w, "Arrived.After.Snapshot.mkv");
+            }))
+        };
+        let config = ServingConfig {
+            after_snapshot: Some(after),
+            ..quick(new)
+        };
+        let serving = Serving::open_or_rebuild(&root, &db, config).unwrap();
+        wait_for("the swap", || !serving.rebuilding());
+        // Each against the torrent's own name (torrent `n` is
+        // `Snapshot.Movie.{n - 1}`). The renamed one keeps its file's
+        // name, which searches match too, so only its new name is checked.
+        wait_for("the new live indexer applies all four", || {
+            let index = serving.index();
+            found(&index, "renamed after snapshot") == 1
+                && found(&index, "arrived after snapshot") == 1
+                && found(&index, "snapshot movie 6") == 0
+                && found(&index, "snapshot movie 2") == 0
+        });
+        let index = serving.index();
+        assert_eq!(found(&index, "snapshot movie 5"), 1, "the rest untouched");
+        serving.shutdown().unwrap();
+    }
+
+    /// X-rebuild-scale: the swap's snapshot comes after the old live
+    /// indexer stops. A torrent and a delete written in between are in
+    /// the index readers get at the switch: the new live indexer commits
+    /// only after an hour here, so only the swap's own catch-up can have
+    /// put them there. With the snapshot taken first, they'd be missing.
+    #[test]
+    fn writes_before_the_swaps_snapshot_are_in_the_index_at_the_switch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("index");
+        let db = tmp.path().join("s.db");
+        let mut writer = Store::open(&db, StoreConfig::default()).unwrap();
+        for i in 0..20 {
+            add(&mut writer, &format!("Order.Movie.{i}.mkv"));
+        }
+        let (_, new) = exact_old(&root, &mut writer);
+        let (reached, hold) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(true)),
+        );
+        let mut config = ServingConfig {
+            hold_at_swap: Some((reached.clone(), hold.clone())),
+            ..quick(new)
+        };
+        config.live.commit_every = Duration::from_secs(3600);
+        config.live.commit_docs = 1_000_000;
+        let serving = Serving::open_or_rebuild(&root, &db, config).unwrap();
+        // The old live indexer has stopped; the snapshot isn't taken yet.
+        wait_for("the swap's hold", || reached.load(Ordering::Relaxed));
+        // The blocklist's delete, which logs its own entry.
+        let hash = writer.torrent(7).unwrap().unwrap().info_hash.0;
+        assert_eq!(writer.delete_torrents(&[hash]).unwrap(), vec![7]);
+        add(&mut writer, "Between.Stop.And.Snapshot.mkv");
+        hold.store(false, Ordering::Relaxed);
+        wait_for("the swap", || !serving.rebuilding());
+        let index = serving.index();
+        assert_eq!(found(&index, "between stop snapshot"), 1, "added");
+        assert_eq!(found(&index, "order movie 6"), 0, "deleted");
+        assert_eq!(found(&index, "order movie 5"), 1);
+        serving.shutdown().unwrap();
+    }
+
+    /// X-rebuild-swap-mem: the swap's catch-up commits every
+    /// `commit_docs`, so the deletes tantivy keeps until a commit (two a
+    /// replayed entry) stay bounded however long the backlog. The proxy
+    /// is the uncommitted count at its most, not memory or time.
+    #[test]
+    fn the_swaps_catch_up_commits_as_it_goes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("s.db");
+        let mut store = Store::open(&db, StoreConfig::default()).unwrap();
+        for i in 0..100 {
+            add(&mut store, &format!("Logged.{i}.mkv"));
+        }
+        let index = SearchIndex::open(&tmp.path().join("v")).unwrap();
+        let mut w = index.writer(HEAP).unwrap();
+        while w.catch_up(&mut store, 1000).unwrap() > 0 {}
+        w.commit().unwrap();
+        log_entries(&store, 100, 1_000);
+        let head = store.reindex_head().unwrap();
+        let most = swap_catch_up(&mut w, &mut store, 10, 50, FAR, &|| false)
+            .unwrap()
+            .unwrap();
+        // A call adds up to a batch of torrents and replays up to a batch
+        // of entries before the check: 50 + 2 × 10 at most, not 1,000.
+        assert!(most < 50 + 2 * 10, "{most}");
+        assert!(w.reached(100, head));
+        w.commit().unwrap();
+        assert_eq!(found(&index, "logged"), 100, "each replaced, none twice");
+    }
+
+    /// A crash in the middle of the swap's catch-up keeps what it
+    /// committed: the next writer resumes from there, not from the build,
+    /// and replays only the rest.
+    #[test]
+    fn a_crash_mid_catch_up_resumes_from_its_last_commit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("s.db");
+        let mut store = Store::open(&db, StoreConfig::default()).unwrap();
+        for i in 0..100 {
+            add(&mut store, &format!("Resumed.{i}.mkv"));
+        }
+        let dir = tmp.path().join("v");
+        let index = SearchIndex::open(&dir).unwrap();
+        let mut w = index.writer(HEAP).unwrap();
+        while w.catch_up(&mut store, 1000).unwrap() > 0 {}
+        w.commit().unwrap();
+        let before = index.high_water().unwrap().1;
+        // Not a multiple of the cadence: the last 25 are uncommitted when
+        // the catch-up returns.
+        log_entries(&store, 100, 1_025);
+        let head = store.reindex_head().unwrap();
+        swap_catch_up(&mut w, &mut store, 10, 50, FAR, &|| false).unwrap();
+        assert!(w.pending() > 0, "something to lose");
+        // The crash: no final commit, the writer dropped.
+        drop(w);
+        drop(index);
+        let index = SearchIndex::open(&dir).unwrap();
+        let (_, seq) = index.high_water().unwrap();
+        assert!(
+            seq > before && seq < head && seq >= head - 70,
+            "kept {before} -> {seq} of {head}"
+        );
+        let mut w = index.writer(HEAP).unwrap();
+        let c = w.catch_up_counted(&mut store, 1000).unwrap();
+        assert_eq!(c.replayed as i64, head - seq, "only what the crash lost");
+        assert!(w.reached(100, head));
+        w.commit().unwrap();
+        assert_eq!(found(&index, "resumed"), 100);
+    }
+
+    /// A stop asked for during the swap's catch-up ends it after a
+    /// commit, so a shutdown never waits for a long log to drain.
+    #[test]
+    fn a_stop_ends_the_swaps_catch_up_after_a_commit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("s.db");
+        let mut store = Store::open(&db, StoreConfig::default()).unwrap();
+        for i in 0..100 {
+            add(&mut store, &format!("Stopped.{i}.mkv"));
+        }
+        let dir = tmp.path().join("v");
+        let index = SearchIndex::open(&dir).unwrap();
+        let mut w = index.writer(HEAP).unwrap();
+        while w.catch_up(&mut store, 1000).unwrap() > 0 {}
+        w.commit().unwrap();
+        log_entries(&store, 100, 1_000);
+        let head = store.reindex_head().unwrap();
+        assert_eq!(
+            swap_catch_up(&mut w, &mut store, 10, 50, FAR, &|| true).unwrap(),
+            None
+        );
+        assert_eq!(w.pending(), 0, "it stopped right after a commit");
+        drop(w);
+        let (_, seq) = index.high_water().unwrap();
+        assert!(seq < head, "stopped early: {seq} of {head}");
+    }
+
+    /// X-rebuild-swap-mem: entries logged after the build's snapshot (an
+    /// enrichment pass logs one a torrent while the build runs) are
+    /// followed by the build, not left to the swap, so the swap starts at
+    /// most a commit's worth behind. The build here is a resumed one that
+    /// already has every torrent, so its snapshot is reached at once: what
+    /// the log takes after it is all that's left.
+    #[test]
+    fn the_build_follows_the_log_past_its_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("index");
+        let db = tmp.path().join("s.db");
+        let mut writer = Store::open(&db, StoreConfig::default()).unwrap();
+        for i in 0..300 {
+            add(&mut writer, &format!("Followed.{i}.mkv"));
+        }
+        let (_, new) = exact_old(&root, &mut writer);
+        {
+            let mut build = Rebuild::open(&root, new, HEAP).unwrap();
+            while !build.step(&mut writer, 1000).unwrap().is_empty() {}
+            build.commit().unwrap();
+        }
+        let hold = Arc::new(AtomicBool::new(true));
+        let seen = Arc::new(Mutex::new(None));
+        let config = ServingConfig {
+            hold_before_start: Some(hold.clone()),
+            swap_seen: Some(seen.clone()),
+            ..quick(new)
+        };
+        let serving = Serving::open_or_rebuild(&root, &db, config).unwrap();
+        // After the snapshot, before the first step: 600 entries, six
+        // times a commit's worth (`quick`: 100).
+        log_entries(&writer, 300, 600);
+        hold.store(false, Ordering::Relaxed);
+        wait_for("the swap", || !serving.rebuilding());
+        let (left, most) = lock(&seen).unwrap();
+        assert!(left <= 100, "the swap was left {left}");
+        assert!(most <= 100 + 2 * 50, "{most}");
+        assert_eq!(found(&serving.index(), "followed"), 300);
+        serving.shutdown().unwrap();
+    }
+
+    /// Entries logged once the build has stopped following are the swap's:
+    /// its catch-up, committing as it goes, takes them within the bound.
+    #[test]
+    fn a_log_growing_at_the_finish_is_left_to_the_bounded_swap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("index");
+        let db = tmp.path().join("s.db");
+        let mut writer = Store::open(&db, StoreConfig::default()).unwrap();
+        for i in 0..200 {
+            add(&mut writer, &format!("Chased.{i}.mkv"));
+        }
+        let (_, new) = exact_old(&root, &mut writer);
+        let finish = Arc::new(AtomicBool::new(true));
+        let reached = Arc::new(AtomicBool::new(false));
+        let seen = Arc::new(Mutex::new(None));
+        let config = ServingConfig {
+            hold_before_finish: Some(finish.clone()),
+            finish_reached: Some(reached.clone()),
+            swap_seen: Some(seen.clone()),
+            ..quick(new)
+        };
+        let serving = Serving::open_or_rebuild(&root, &db, config).unwrap();
+        // The build has stopped following and waits to finish: now the log
+        // grows by 2,000, all of it the swap's.
+        wait_for("the build to reach its finish", || {
+            reached.load(Ordering::SeqCst)
+        });
+        log_entries(&writer, 200, 2_000);
+        finish.store(false, Ordering::Relaxed);
+        wait_for("the swap", || !serving.rebuilding());
+        let (_, most) = lock(&seen).unwrap();
+        assert!(most <= 100 + 2 * 50, "the swap held {most} uncommitted");
+        assert_eq!(found(&serving.index(), "chased"), 200);
+        serving.shutdown().unwrap();
+    }
+
+    /// Builds 300 torrents' index, then has the follow loop see `grow(n)`
+    /// new log entries in its round n (none past round ten, so a broken
+    /// rule ends rather than hangs). Each round's growth stays above the
+    /// follow threshold (100) but small: every 100 replayed is a commit,
+    /// slow on Windows. Checks the swap took the rest, with
+    /// its catch-up bounded, and returns the rounds followed.
+    fn follow_rounds(grow: fn(i64) -> i64) -> usize {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("index");
+        let db = tmp.path().join("s.db");
+        let mut writer = Store::open(&db, StoreConfig::default()).unwrap();
+        for i in 0..300 {
+            add(&mut writer, &format!("Outgrown.{i}.mkv"));
+        }
+        let (_, new) = exact_old(&root, &mut writer);
+        {
+            let mut build = Rebuild::open(&root, new, HEAP).unwrap();
+            while !build.step(&mut writer, 1000).unwrap().is_empty() {}
+            build.commit().unwrap();
+        }
+        let writer = Arc::new(Mutex::new(writer));
+        let rounds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hook: FollowHook = {
+            let (writer, rounds) = (writer.clone(), rounds.clone());
+            FollowHook(Arc::new(move || {
+                let n = rounds.fetch_add(1, Ordering::SeqCst) as i64 + 1;
+                if n <= 10 {
+                    log_entries(&lock(&writer), 300, grow(n));
+                }
+            }))
+        };
+        let seen = Arc::new(Mutex::new(None));
+        let config = ServingConfig {
+            follow_hook: Some(hook),
+            swap_seen: Some(seen.clone()),
+            ..quick(new)
+        };
+        let serving = Serving::open_or_rebuild(&root, &db, config).unwrap();
+        wait_for("the swap", || !serving.rebuilding());
+        let (left, most) = lock(&seen).unwrap();
+        assert!(left > 100, "the swap took the rest: {left}");
+        assert!(most <= 100 + 2 * 50, "{most}");
+        assert_eq!(found(&serving.index(), "outgrown"), 300);
+        serving.shutdown().unwrap();
+        rounds.load(Ordering::SeqCst)
+    }
+
+    /// A log that outgrows the build round after round isn't chased
+    /// forever: after `FOLLOW_PATIENCE` rounds in a row without a new low
+    /// in what's left, the build stops following, and the bounded swap
+    /// takes the rest. Here each round logs more than the last.
+    #[test]
+    fn a_log_outgrowing_the_build_is_followed_only_so_long() {
+        // One round that set a low (the first), then FOLLOW_PATIENCE that
+        // didn't.
+        assert_eq!(
+            follow_rounds(|n| 150 * n),
+            1 + FOLLOW_PATIENCE as usize,
+            "followed for too long, or not at all"
+        );
+    }
+
+    #[test]
+    fn an_oscillating_log_is_followed_only_so_long() {
+        // 200, 199, 200, 199, ...: two new lows, then FOLLOW_PATIENCE
+        // rounds at or above the lowest. Measured against the round
+        // before, it would never end (only the test's ten-round cap would).
+        assert_eq!(
+            follow_rounds(|n| if n % 2 == 1 { 200 } else { 199 }),
+            2 + FOLLOW_PATIENCE as usize,
+            "followed for too long, or not at all"
+        );
     }
 }
