@@ -1,4 +1,4 @@
-# G-rebuild-10M decisions (results, r4)
+# G-rebuild-10M decisions (results, #1541)
 
 The record of testerbox's r4 run (`docs/operations/imports/pilots/rebuild-10m/README.md`, "Results (r4, 2026-12-17)"; `results/r4-rebuild10m.json`, `results/r4-run.json`). The verdict and calls 2 to 4 are the runner's under `docs/owner-decisions.md` §2.26, each flagged to the owner under §2.19.
 
