@@ -2288,9 +2288,12 @@ impl FiltersApi {
             exception_entry(rule, what)?;
             self.check_payload_exception(what)?;
         }
+        // Before the store lock too: what a rule change puts aside is
+        // searched for in the index ([`FiltersApi::search_aside`]).
+        let searched = self.search_aside(change, now)?;
         let mut guard = self.store();
         let store = &mut *guard;
-        let out = self.apply_locked(store, change, assessment, now);
+        let out = self.apply_locked(store, change, assessment, now, searched.as_ref());
         if out.is_err() {
             // A step that failed after an earlier one committed a core
             // change leaves the engine behind the store's core, and the
@@ -2316,6 +2319,7 @@ impl FiltersApi {
         change: &Change,
         assessment: Assessment,
         now: i64,
+        searched: Option<&Searched>,
     ) -> ApiResult<ApplyResponse> {
         // Pack versions are seeded before anything writes a switch or an
         // exception, so the seeding's SC-1 → SC-2 copy sees the set as it
@@ -2490,13 +2494,10 @@ impl FiltersApi {
                     .map(query)
                     .transpose()?
                     .map(|u| u.to_query());
+                let (code, shadow_until) = (action(act)?.code(), days(*shadow_days, now));
+                let aside = searched.and_then(|s| s.for_rule(&q, code, true, shadow_until, now));
                 let id = store
-                    .add_rule(
-                        &q,
-                        action(act)?.code(),
-                        days(*shadow_days, now),
-                        unless.as_deref(),
-                    )
+                    .add_rule_aside(&q, code, shadow_until, unless.as_deref(), aside)
                     .map_err(internal)?;
                 out.id = Some(id);
             }
@@ -2504,11 +2505,10 @@ impl FiltersApi {
                 id,
                 query: q,
                 action: act,
-                enabled,
                 unless,
-                shadow_days,
+                ..
             } => {
-                let mut row = store
+                let row = store
                     .rule_set()
                     .map_err(internal)?
                     .rules
@@ -2524,26 +2524,11 @@ impl FiltersApi {
                         .unless_query
                         .as_deref()
                         .is_some_and(|u| !stored_rule_reads(u));
-                if let Some(q) = q {
-                    row.query = query(q)?.to_query();
-                }
-                if let Some(a) = act {
-                    row.action = action(a)?.code();
-                }
-                if let Some(e) = enabled {
-                    row.enabled = *e;
-                }
-                if let Some(u) = unless {
-                    row.unless_query = if u.is_empty() {
-                        None
-                    } else {
-                        Some(query(u)?.to_query())
-                    };
-                }
-                if shadow_days.is_some() {
-                    row.shadow_until = days(*shadow_days, now);
-                }
-                store.update_rule(&row).map_err(internal)?;
+                let row = updated_rule(row, change, now)?;
+                let aside = searched.and_then(|s| {
+                    s.for_rule(&row.query, row.action, row.enabled, row.shadow_until, now)
+                });
+                store.update_rule_aside(&row, aside).map_err(internal)?;
                 // Only a change that can fix it, which `assess` already
                 // counts as weakening: an enable-only update needs no
                 // password, so it never releases.
@@ -3346,6 +3331,86 @@ const MAX_CORRECTIONS: usize = 10_000;
 const CORRECTIONS_CHUNK: usize = 500;
 /// Stored torrents one classification rule change re-queues at most.
 const MAX_REQUEUE: usize = 1_000_000;
+/// Stored torrents a change to one of your rules puts aside to be judged
+/// at once, at most ([`FiltersApi::aside_of`]): past it, the re-judge of
+/// every stored torrent judges them (runner call).
+const MAX_ASIDE: usize = 100_000;
+/// What a change to one of your rules puts aside, searched for before the
+/// store lock ([`FiltersApi::search_aside`]).
+struct Searched {
+    /// The rule's query and action as searched for.
+    query: String,
+    action: u8,
+    /// The stored torrents the search found.
+    ids: Vec<i64>,
+    /// The index's watermark, read before the search.
+    after: i64,
+}
+
+impl Searched {
+    /// The put-aside for a rule written as `query` and `action`, on or off
+    /// and in shadow mode until `shadow_until`: `None` when that isn't the
+    /// rule searched for (it changed meanwhile) or it puts nothing aside.
+    fn for_rule(
+        &self,
+        query: &str,
+        action: u8,
+        enabled: bool,
+        shadow_until: Option<i64>,
+        now: i64,
+    ) -> Option<(&[i64], i64)> {
+        (self.query == query
+            && self.action == action
+            && puts_aside(action, enabled, shadow_until, now))
+        .then_some((&self.ids[..], self.after))
+    }
+}
+
+/// Whether a change leaving your rule with `action`, on or off and in
+/// shadow mode until `shadow_until`, puts its torrents aside: it hides or
+/// holds back, is on, and isn't in shadow mode.
+fn puts_aside(action: u8, enabled: bool, shadow_until: Option<i64>, now: i64) -> bool {
+    matches!(
+        Action::from_code(action),
+        Some(Action::Hide | Action::Quarantine | Action::Drop)
+    ) && enabled
+        && !shadow_until.is_some_and(|t| t > now)
+}
+
+/// `row` as Update rule `change` leaves it.
+fn updated_rule(mut row: RuleRow, change: &Change, now: i64) -> ApiResult<RuleRow> {
+    let Change::UpdateRule {
+        query: q,
+        action: act,
+        enabled,
+        unless,
+        shadow_days,
+        ..
+    } = change
+    else {
+        return Ok(row);
+    };
+    if let Some(q) = q {
+        row.query = query(q)?.to_query();
+    }
+    if let Some(a) = act {
+        row.action = action(a)?.code();
+    }
+    if let Some(e) = enabled {
+        row.enabled = *e;
+    }
+    if let Some(u) = unless {
+        row.unless_query = if u.is_empty() {
+            None
+        } else {
+            Some(query(u)?.to_query())
+        };
+    }
+    if shadow_days.is_some() {
+        row.shadow_until = days(*shadow_days, now);
+    }
+    Ok(row)
+}
 /// The `settings` key holding the re-queues not yet finished: a JSON list
 /// of query texts, one per distinct query, written before the rule change
 /// and removed once its marks are in.
@@ -3600,11 +3665,16 @@ impl FiltersApi {
         // Judged in each of its readings, as at ingest.
         let legacy = store.legacy_encoding(id, tree.encoding).map_err(internal)?;
         let other = lodestar_filter::readings::Other::of(&row.name, &files, legacy);
+        // An always-adult source's find is judged as adult whatever your
+        // correction says: the correction changes the classification only.
+        let source_adult =
+            lodestar_filter::reclassify::from_source(row.sources, self.adult_sources);
         let r = lodestar_filter::reclassify::reclassify_row_views(
             &row,
             &files,
             &other,
             fix,
+            source_adult,
             was_adult,
             Some(&engine),
             now,
@@ -3850,6 +3920,69 @@ impl FiltersApi {
         // classified again.
         let node = lodestar_filter::load::rule_query(text).unwrap_or(Node::All);
         self.requeue(&node, text, now)
+    }
+
+    /// What a change to one of your rules puts aside to be judged at once
+    /// (§20.3), searched for before the store lock ([`Searched`]): `None`
+    /// for any other change, or one that puts nothing aside
+    /// ([`FiltersApi::aside_of`]). An update reads its rule under the lock
+    /// only long enough to see what it becomes; the change itself checks
+    /// that the rule it writes is the one searched for.
+    fn search_aside(&self, change: &Change, now: i64) -> ApiResult<Option<Searched>> {
+        let row = match change {
+            Change::AddRule {
+                query: q,
+                action: act,
+                shadow_days,
+                ..
+            } => RuleRow {
+                id: 0,
+                query: query(q)?.to_query(),
+                action: action(act)?.code(),
+                enabled: true,
+                shadow_until: days(*shadow_days, now),
+                unless_query: None,
+            },
+            Change::UpdateRule { id, .. } => {
+                let found = self
+                    .store()
+                    .rule_set()
+                    .map_err(internal)?
+                    .rules
+                    .into_iter()
+                    .find(|r| r.id == *id);
+                let Some(row) = found else {
+                    return Ok(None);
+                };
+                updated_rule(row, change, now)?
+            }
+            _ => return Ok(None),
+        };
+        Ok(self.aside_of(&row, now))
+    }
+
+    /// What a change leaving your rule as `row` puts aside, when the rule
+    /// hides or holds back, is on and isn't in shadow mode: the stored
+    /// torrents the search index finds for its query (its `unless` aside,
+    /// so never fewer than it acts on), and the index's watermark, read
+    /// before the search, so the store puts aside what's stored since
+    /// too. `None` leaves the rule to the re-judge of every stored torrent.
+    fn aside_of(&self, row: &RuleRow, now: i64) -> Option<Searched> {
+        if !puts_aside(row.action, row.enabled, row.shadow_until, now) {
+            return None;
+        }
+        let index = self.index.as_ref()?.index();
+        let node = lodestar_filter::load::rule_query(&row.query)?;
+        let watermark = index.watermark().ok()?;
+        index.refresh().ok()?;
+        let compiled = index.query_cancelled(&node, now, 0, &self.shutdown).ok()?;
+        let (ids, truncated) = index.matching_ids(&compiled, MAX_ASIDE).ok()?;
+        (!truncated).then(|| Searched {
+            query: row.query.clone(),
+            action: row.action,
+            ids: ids.into_iter().map(|id| id as i64).collect(),
+            after: watermark,
+        })
     }
 
     fn requeue_marks(&self, node: &Node, now: i64) -> ApiResult<(Option<usize>, bool)> {

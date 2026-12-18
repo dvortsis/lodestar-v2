@@ -177,7 +177,18 @@ fn enrich_ids(
                 &files,
                 store.legacy_encoding(id, tree.encoding)?,
             );
-            let r = reclassify_row_views(&row, &files, &other, own, was_adult, engine, now);
+            // Judged as adult whatever your correction says.
+            let source_adult = ctx.adult.any(row.sources);
+            let r = reclassify_row_views(
+                &row,
+                &files,
+                &other,
+                own,
+                source_adult,
+                was_adult,
+                engine,
+                now,
+            );
             refilings.extend(r.refilings(&row, ctx.sealer));
             // A stored enrichment match pins the adult kind (ENR-1): a
             // newer parser keeps it.
@@ -219,7 +230,8 @@ fn enrich_ids(
 /// Classifies again, at once, the stored torrents among `ids` that an
 /// always-adult source has just found and that aren't stored as adult
 /// yet (X-source-adult): Is adult unless your own correction says Not
-/// adult, judged as adult as at ingest, in one transaction. The rest are
+/// adult, and judged as adult as at ingest whatever it says, in one
+/// transaction. The rest are
 /// left alone. When the rules changed under it, nothing is written and
 /// the torrents are marked for the backfill instead, which applies the
 /// same correction (`rejected` is set: the caller starts that pass).
@@ -242,8 +254,9 @@ pub fn adult_by_source(
         let Some(row) = store.torrent_any(id)? else {
             continue;
         };
-        let own = store.correction(id)?.map(correction).unwrap_or_default();
-        if crate::source_adult::correction(own, row.sources, ctx.adult).adult == Some(true) {
+        // Your Not adult correction keeps its classification, but it's
+        // judged as adult all the same.
+        if ctx.adult.any(row.sources) {
             due.push(id);
         }
     }

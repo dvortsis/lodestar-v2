@@ -3825,12 +3825,15 @@ fn promote(
             }
             None => None,
         };
-        let non_core = matches!(&hold, Some(h) if !h.core);
+        // Claims the core holds as CS-0a hold only the claims: they go, as
+        // for any other rule's hold, and the verified torrent is judged on
+        // its own metadata.
+        let non_core = matches!(&hold, Some(h) if !h.core || h.too_large());
         let drop_claims = non_core || (hold.is_none() && item.unreadable);
         match hold {
             // The floor or the core: the hash is held, and nothing is
             // stored under it (the item goes, journalled).
-            Some(mut hold) if hold.core => {
+            Some(mut hold) if hold.core && !hold.too_large() => {
                 hold.hashes = hashes.clone();
                 (promo.mark)(store, &hold.hashes);
                 let f = hold.filtered(now, promo.ctx.quarantine_secs);
@@ -6258,6 +6261,63 @@ mod tests {
                     assert!(!store.held_among(&[key.0]).unwrap()[0]);
                 }
             }
+        }
+
+        /// Promotion judges the verified torrent on its own metadata,
+        /// apart from claims the core holds as CS-0a: the claims go, and
+        /// the torrent is stored with nothing held.
+        #[tokio::test]
+        async fn promotion_judges_a_torrent_apart_from_its_claims() {
+            let funnel = Arc::new(FunnelCounts::default());
+            let coordinator = Arc::new(Coordinator::new(1, 600, funnel));
+            let r = results();
+            let key = r.key;
+            let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+            store.register_source("dht", "1", 0).unwrap();
+            let feed = store.register_source("feed", "1", 0).unwrap();
+            let claims = Claims {
+                name: Some("Holiday clip".into()),
+                files: (0..3_000)
+                    .map(|i| lodestar_store::claims::ClaimedFile {
+                        path: format!("{}{i:06}.bin", "a/".repeat(50)),
+                        size: Some(1 << 20),
+                    })
+                    .collect(),
+                ..Claims::default()
+            };
+            let put = store
+                .put_unverified(&[NewUnverified {
+                    network: Network::Bt,
+                    key: &key.0,
+                    source: feed,
+                    private_source: false,
+                    claims: Some(&claims),
+                    at: 100,
+                }])
+                .unwrap();
+            let Put::New(_) = put[0] else { panic!() };
+            let mut w = writer(store, coordinator.clone(), Arc::new(GateStats::new(0)));
+            let held =
+                crate::unverified::judge(&w.filter.current(), key.0, &claims, None, false, 0)
+                    .expect("held");
+            assert!(held.too_large());
+            let (retry, _rx) = mpsc::channel(4);
+            w.commit(
+                vec![leased(&coordinator, r)],
+                vec![],
+                vec![],
+                vec![],
+                &retry,
+            )
+            .await;
+            let u = &w.stats.unverified;
+            let store = w.store.as_ref().unwrap();
+            assert_eq!(u.held.load(Ordering::Relaxed), 0);
+            assert_eq!(u.dropped.load(Ordering::Relaxed), 1);
+            let id = store.find(&key).unwrap().expect("stored");
+            assert!(store.torrent_claims(id).unwrap().is_empty());
+            assert!(!store.held_among(&[key.0]).unwrap()[0]);
+            assert!(!w.held.contains(&key.0));
         }
 
         /// The pre-commit marks (`2026-10-31-B-held-precommit.md`) on the

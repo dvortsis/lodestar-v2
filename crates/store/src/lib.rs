@@ -1267,6 +1267,21 @@ impl Store {
         refiled: &[Refiled<'_>],
         judged: &[i64],
     ) -> Result<Option<usize>> {
+        self.set_rejudged_by(generation, lists_epoch, i64::MAX, refiled, judged)
+    }
+
+    /// [`Store::set_rejudged_at`] by an engine loaded at core epoch
+    /// `core_epoch` ([`CORE_EPOCH_KEY`]: a change to your rules, the packs
+    /// or the core switches moves it): while that's behind the store's,
+    /// the torrents keep waiting to be judged, as for `lists_epoch`.
+    pub fn set_rejudged_by(
+        &mut self,
+        generation: i64,
+        lists_epoch: i64,
+        core_epoch: i64,
+        refiled: &[Refiled<'_>],
+        judged: &[i64],
+    ) -> Result<Option<usize>> {
         const MARKS: i64 = flags::HIDDEN | flags::DEMOTED | flags::FLAGGED;
         if refiled.iter().any(|r| r.flags & !MARKS != 0) {
             return Err(Error::Invalid(
@@ -1277,7 +1292,15 @@ impl Store {
         if rules::class_gen(&tx)? != generation {
             return Ok(None);
         }
-        let current = lists_epoch >= list_pending::epoch(&tx)?;
+        let core_now: i64 = tx
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                [CORE_EPOCH_KEY],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        let current = lists_epoch >= list_pending::epoch(&tx)? && core_epoch >= core_now;
         let mut filtered: Vec<Filtered<'_>> = Vec::with_capacity(refiled.len());
         let mut deleted = false;
         let mut marks: HashMap<i64, &Refiled<'_>> = HashMap::new();

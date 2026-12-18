@@ -473,3 +473,48 @@ fn judge_pending_judges_every_reading() {
     assert!(store.torrent_any(id).unwrap().is_none());
     assert_eq!(store.quarantined(10).unwrap()[0].hash, hash);
 }
+
+/// What a change to your rules put aside is judged only by an engine
+/// loaded with that change: one loaded at the older core epoch judges
+/// nothing, and the torrents stay unserved until the reloaded engine
+/// judges them.
+#[test]
+fn torrents_a_rule_change_put_aside_wait_for_the_engine_it_loads() {
+    let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let (a, _) = add(&mut store, "Garden Walk 2020");
+    let filter = handle();
+    filter.update_engine(|e| {
+        e.core_epoch = store
+            .setting_i64(lodestar_store::CORE_EPOCH_KEY)
+            .unwrap()
+            .unwrap_or(0)
+    });
+    let rule = store
+        .add_rule_aside("garden", Action::Hide.code(), None, None, Some((&[a], a)))
+        .unwrap();
+    assert!(store.torrent(a).unwrap().is_none());
+
+    // An engine loaded at the older core epoch.
+    let (r, marked) = judge(&mut store, &filter);
+    assert!(r.unwrap().engine_behind);
+    assert!(marked.is_empty());
+    assert_eq!(waiting(&store), 1);
+    assert!(store.torrent(a).unwrap().is_none(), "still waiting");
+
+    // Reloaded with it: judged, and served again with the rule's mark.
+    let epoch = store
+        .setting_i64(lodestar_store::CORE_EPOCH_KEY)
+        .unwrap()
+        .unwrap();
+    filter.update_engine(|e| {
+        e.core_epoch = epoch;
+        let notes = e.load_rules(&store.rule_set().unwrap());
+        assert!(notes.is_empty(), "{notes:?}");
+    });
+    assert!(store.rule_set().unwrap().rules.iter().any(|r| r.id == rule));
+    let (r, _) = judge(&mut store, &filter);
+    assert_eq!(r.unwrap().judged, 1);
+    assert_eq!(waiting(&store), 0);
+    assert_ne!(flags_of(&store, a) & flags::HIDDEN, 0);
+    assert!(store.torrent(a).unwrap().is_some());
+}

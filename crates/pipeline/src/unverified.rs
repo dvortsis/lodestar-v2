@@ -12,9 +12,10 @@
 //!   (tombstone or quarantine, as §20 says for that rule), even when the
 //!   rule's own action is weaker: such a claim is never stored, promoted
 //!   or left only flagged. Any other hold (your drop or quarantine rule, a
-//!   pack, a list) holds the hash of a key with no verified metadata, but
-//!   never a stored torrent: claims are hints, and they never override
-//!   verified metadata (§18.5). That claim is dropped instead.
+//!   pack, a list), and claims too large to judge (CS-0a), hold the hash
+//!   of a key with no verified metadata, but never a stored torrent:
+//!   claims are hints, and they never override verified metadata (§18.5).
+//!   That claim is dropped.
 //! - **Re-judging after storage** ([`Sweep`], [`refile_step`]): stored
 //!   unverified items and torrent claims are judged again at start and
 //!   whenever the filter engine's version changes, one bounded page per
@@ -420,6 +421,14 @@ impl std::fmt::Debug for Hold {
 }
 
 impl Hold {
+    /// Held as too large to judge (CS-0a). Judged from claims, it holds
+    /// the claims, or the key while nothing is stored under it; never a
+    /// stored torrent, which is judged on its own verified metadata
+    /// (§18.5).
+    pub fn too_large(&self) -> bool {
+        self.core && self.rule == lodestar_filter::CoreRule::Cs0a.id()
+    }
+
     /// The decision as ingest writes one: a filter hit and the hold.
     pub fn filtered(&self, now: i64, quarantine_secs: i64) -> Filtered<'_> {
         Filtered {
@@ -551,7 +560,14 @@ fn judge_texts(
     let size = c
         .size
         .unwrap_or_else(|| files.iter().map(|f| f.size).fold(0, u64::saturating_add));
+    // A floor or pattern hit on any text comes first, then a text too
+    // large to judge, then the first other hold: a hold too large to
+    // judge never stands for a hit another text has.
     let mut found: Option<Hold> = None;
+    let keep = |found: &mut Option<Hold>, h: Hold| match found {
+        Some(f) if !(h.core && !f.core) => {}
+        _ => *found = Some(h),
+    };
     let texts = [
         (c.name.as_deref().unwrap_or(""), true),
         (c.description.as_deref().unwrap_or(""), false),
@@ -566,10 +582,18 @@ fn judge_texts(
         let Some(h) = judge_text(engine, &hashes, text, files, size, sealer, adult, now) else {
             continue;
         };
-        if h.core {
+        if h.core && !h.too_large() {
             return Some(h);
         }
-        found.get_or_insert(h);
+        // Too large to judge with its files: the name is judged alone too,
+        // and a floor or pattern hit on it holds as on any text.
+        if h.too_large() && !files.is_empty() {
+            let alone = judge_text(engine, &hashes, text, &[], size, sealer, adult, now);
+            if let Some(a) = alone.filter(|a| a.core && !a.too_large()) {
+                return Some(a);
+            }
+        }
+        keep(&mut found, h);
     }
     // The details section's texts, as names, the same way (ENR-9b).
     for text in c
@@ -581,10 +605,10 @@ fn judge_texts(
         let Some(h) = judge_text(engine, &hashes, &text, &[], size, sealer, adult, now) else {
             continue;
         };
-        if h.core {
+        if h.core && !h.too_large() {
             return Some(h);
         }
-        found.get_or_insert(h);
+        keep(&mut found, h);
     }
     for text in c
         .adult
@@ -595,10 +619,10 @@ fn judge_texts(
         let Some(h) = judge_text(engine, &hashes, &text, &[], 0, sealer, true, now) else {
             continue;
         };
-        if h.core {
+        if h.core && !h.too_large() {
             return Some(h);
         }
-        found.get_or_insert(h);
+        keep(&mut found, h);
     }
     found
 }
@@ -1055,7 +1079,11 @@ pub fn ingest(
             }
             continue;
         };
-        if !h.core {
+        // Too large to judge, on a key a torrent is stored under: the
+        // claims go and the torrent is judged on its own verified
+        // metadata, as for a rule below.
+        let stored_too_large = h.too_large() && store.find(&d.found.key)?.is_some();
+        if !h.core || stored_too_large {
             // Your rule, a pack or a list: this source's claims are
             // dropped and nothing is held (runner, #383). A torrent under
             // the hash is judged on its own verified metadata, whichever
@@ -1385,9 +1413,10 @@ fn rearm(rederive: bool, reenrich: Option<&AtomicBool>) {
 ///   verified metadata). Claims that don't decode are removed: they can't
 ///   be judged, so they can't be kept.
 /// - **Claims on stored torrents:** a floor or core hold removes the
-///   claims, holds the hash and deletes the torrent; any other hold only
-///   removes the claims, since the torrent's verified metadata is judged
-///   on its own (claims never override it).
+///   claims, holds the hash and deletes the torrent; any other hold, or
+///   claims too large to judge ([`Hold::too_large`]), deletes only the
+///   claims, since the torrent's verified metadata is judged on its own
+///   (claims never override it).
 ///
 /// Memory is one page: at most [`REFILE_PAGE`] rows and SRC-1's
 /// `PAGE_BYTES` (8 MiB) of decoded claims plus one row.
@@ -1520,8 +1549,9 @@ pub fn refile_step(
                 );
                 if let Some(mut h) = found {
                     // Only the floor and the core hold a stored torrent on
-                    // a claim; any other rule only takes the claims away.
-                    let hold = h.core.then(|| {
+                    // a claim; any other rule, or claims too large to
+                    // judge, only takes the claims away.
+                    let hold = (h.core && !h.too_large()).then(|| {
                         h.hashes = hashes.clone();
                         h
                     });

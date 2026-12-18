@@ -631,9 +631,9 @@ proptest! {
                     filter.update(|core| core.cs.add_hash(key.0, lodestar_filter::Origin::Imported));
                 }
                 ids.push(id);
-                // Not adult undoes an always-adult source, never your Is
-                // adult classification of the torrent itself.
-                let adult = sp.adult || (sp.masked && !sp.not_adult);
+                // An always-adult source's find is adult whatever your
+                // correction says.
+                let adult = sp.adult || sp.masked;
                 let ok = !tripped && enabled && consented && !adult
                     && !sp.hidden && !sp.private && !sp.bep27 && !sp.partial
                     && !sp.floor && sp.rule.is_none();
@@ -761,6 +761,53 @@ fn each_refusal_has_its_reason() {
     assert_eq!(why(&mut s, &engine, plain), Some(Ineligible::NoConsent));
     flags.tripped.store(true, Ordering::SeqCst);
     assert_eq!(why(&mut s, &engine, plain), Some(Ineligible::KillSwitch));
+}
+
+/// An always-adult source's find is Adult at the gate, and to
+/// [`identify::adult_now`], whatever its correction says.
+#[test]
+fn an_always_adult_sources_find_is_adult_at_the_gate_under_any_correction() {
+    let (mut s, _dht, src) = store();
+    let sukebei = s.register_source("sukebei", "1", 0).unwrap();
+    let mask = AdultSources(1 << sukebei.get());
+    let filter = stand_in();
+    let engine = filter.current();
+    let flags = Flags::default();
+    let kinds = MediaKind::ALL;
+    let ctx = identify::GateCtx {
+        manifest: &MANIFEST,
+        source: src,
+        kinds: &kinds,
+        adult: mask,
+        switches: &flags,
+    };
+    let (found, _) = put(&mut s, &movie(0, "Plain"), sukebei, 0, false);
+    s.set_correction(
+        found,
+        ClassCorrection {
+            adult: Some(false),
+            not_junk: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        identify::check(&mut s, &engine, ctx, found, T)
+            .unwrap()
+            .err(),
+        Some(Ineligible::Adult)
+    );
+    assert!(identify::adult_now(&mut s, &engine, mask, found, T).unwrap());
+    // Without the source in the mask, the correction is all there is.
+    let plain = identify::GateCtx {
+        adult: AdultSources::default(),
+        ..ctx
+    };
+    assert_eq!(
+        identify::check(&mut s, &engine, plain, found, T)
+            .unwrap()
+            .err(),
+        None
+    );
 }
 
 /// Only the parsed title and year leave: never the hash (hex or raw), the
