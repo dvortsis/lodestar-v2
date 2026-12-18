@@ -462,14 +462,14 @@ pub(super) mod tests {
     /// What a login-checking SOCKS5 fake saw: the methods each greeting
     /// offered, and the targets it connected.
     #[derive(Default)]
-    struct Seen {
-        offered: Vec<Vec<u8>>,
-        connected: Vec<Vec<u8>>,
+    pub(in crate::cli::import) struct Seen {
+        pub(in crate::cli::import) offered: Vec<Vec<u8>>,
+        pub(in crate::cli::import) connected: Vec<Vec<u8>>,
     }
 
     /// A SOCKS5 proxy that wants `login` (user name, password), or no
     /// login at all when `None`. It answers only a method it accepts.
-    async fn login_socks(
+    pub(in crate::cli::import) async fn login_socks(
         login: Option<(&'static str, &'static str)>,
     ) -> (u16, std::sync::Arc<std::sync::Mutex<Seen>>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -521,8 +521,8 @@ pub(super) mod tests {
         (port, seen)
     }
 
-    const USER: &str = "canary-proxy-user-7f3a";
-    const PASS: &str = "canary-proxy-pass-9b1c";
+    pub(in crate::cli::import) const USER: &str = "canary-proxy-user-7f3a";
+    pub(in crate::cli::import) const PASS: &str = "canary-proxy-pass-9b1c";
 
     fn auth(user: &str, pass: &str) -> SocksAuth {
         SocksAuth {

@@ -199,7 +199,7 @@ fn seal(store: Store, config: &Config, login: &Login) -> Outcome<(Store, [Vec<u8
 }
 
 /// Reads a login file, refusing one that others can read.
-fn login_from_file(path: &Path) -> Outcome<Login> {
+pub(super) fn login_from_file(path: &Path) -> Outcome<Login> {
     open_to_others(path)?;
     let file = std::fs::File::open(path).map_err(|_| {
         Failure::Refused(format!("the login file {} can't be read", path.display()))

@@ -1409,3 +1409,268 @@ fn resume_of_a_killed_import_revalidates_it() {
     let j = job(&config, 1);
     assert_eq!((j.phase, j.counters.read), (Phase::Indexing, 1_200));
 }
+
+/// X-importer-proxy-login: `lodestar import egress` saves the importer's
+/// route and its proxy login; an import signs in with it.
+mod proxy_login {
+    use super::*;
+    use crate::cli::import::egress::{self, Change};
+    use crate::cli::import::route::tests::{PASS, USER, login_socks};
+    use lodestar_sources::consent::{SOCKS5_PASSWORD, SOCKS5_USERNAME};
+    use lodestar_sources_importers::bitmagnet::Dial;
+
+    fn login(user: &str, pass: &str) -> Change {
+        Change::Save(egress::read_login(format!("{user}\n{pass}\n").as_bytes()).unwrap())
+    }
+
+    fn socks(port: u16) -> String {
+        format!("socks5 127.0.0.1 {port} proxy")
+    }
+
+    /// An import's connection to `db.example`, through the saved route and
+    /// login, as the verbs open it.
+    async fn import_dial(config: &Config) -> Result<(), Failure> {
+        let store = open_exclusive(config)?;
+        let (store, login) = saved_login(store, config, &source(SourceKind::Bitmagnet))?;
+        let dialer = bitmagnet_route(config, Some(&store), login).await?;
+        dialer
+            .dial("db.example", 5432)
+            .await
+            .map(drop)
+            .map_err(|r| Failure::Refused(r.to_string()))
+    }
+
+    fn saved_names(config: &Config) -> Vec<String> {
+        Store::open_reader(config.db_path(), config.store_config())
+            .unwrap()
+            .source_secret_names(bitmagnet::ADAPTER)
+            .unwrap()
+    }
+
+    fn saved_route(config: &Config) -> Option<String> {
+        Store::open_reader(config.db_path(), config.store_config())
+            .unwrap()
+            .source_setting(bitmagnet::ADAPTER, lodestar_store::SourceSetting::Egress)
+            .unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_saved_login_round_trips_and_an_import_signs_in_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = data(dir.path());
+        let (port, seen) = login_socks(Some((USER, PASS))).await;
+        egress::set(&config, &socks(port), login(USER, PASS)).unwrap();
+
+        // `show` says a login is saved, and never what it is.
+        let text = egress::shown(&config, false).unwrap();
+        assert!(text.contains(&format!("Route: {}", socks(port))), "{text}");
+        assert!(text.contains("Proxy login saved: yes"), "{text}");
+        let json = egress::shown(&config, true).unwrap();
+        assert!(json.contains("\"login_saved\":\"yes\""), "{json}");
+        // The store holds it sealed: neither value appears in any row.
+        let conn = Connection::open(config.db_path()).unwrap();
+        let mut stmt = conn.prepare("SELECT key, value FROM settings").unwrap();
+        let rows: Vec<(String, Vec<u8>)> = stmt
+            .query_map([], |r| {
+                let v = match r.get_ref(1)? {
+                    lodestar_store::rusqlite::types::ValueRef::Text(t)
+                    | lodestar_store::rusqlite::types::ValueRef::Blob(t) => t.to_vec(),
+                    _ => Vec::new(),
+                };
+                Ok((r.get(0)?, v))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        drop(stmt);
+        drop(conn);
+        for (key, value) in &rows {
+            for secret in [USER, PASS] {
+                assert!(
+                    !value.windows(secret.len()).any(|w| w == secret.as_bytes()),
+                    "{key} holds it in plaintext"
+                );
+            }
+        }
+        for text in [&text, &json] {
+            assert!(!text.contains(USER) && !text.contains(PASS), "{text}");
+        }
+
+        // An import signs in with it, offering only the login method.
+        import_dial(&config).await.unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.offered, [vec![2u8]]);
+        assert_eq!(seen.connected, [b"db.example".to_vec()]);
+    }
+
+    #[test]
+    fn a_route_keeps_removes_or_replaces_the_login_as_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = data(dir.path());
+        let both = vec![SOCKS5_PASSWORD.to_string(), SOCKS5_USERNAME.to_string()];
+        egress::set(&config, &socks(1080), login(USER, PASS)).unwrap();
+        assert_eq!(saved_names(&config), both);
+        // A SOCKS5 route saved again without a login keeps it.
+        egress::set(&config, &socks(1081), Change::Keep).unwrap();
+        assert_eq!(saved_route(&config), Some(socks(1081)));
+        assert_eq!(saved_names(&config), both);
+        // --no-login removes it.
+        egress::set(&config, &socks(1081), Change::Remove).unwrap();
+        assert!(saved_names(&config).is_empty());
+        // A direct route removes it, and takes none.
+        egress::set(&config, &socks(1080), login(USER, PASS)).unwrap();
+        egress::set(&config, "direct", Change::Keep).unwrap();
+        assert_eq!(saved_route(&config).as_deref(), Some("direct"));
+        assert!(saved_names(&config).is_empty());
+        assert!(matches!(
+            egress::set(&config, "direct", login(USER, PASS)),
+            Err(Failure::Refused(_))
+        ));
+        // Text the route's reader can't decode is never stored.
+        for bad in [
+            "socks5 nope",
+            "socks5 10.0.0.1 0 proxy",
+            "proxy 10.0.0.1 1080 auto",
+            "",
+        ] {
+            assert!(
+                matches!(
+                    egress::set(&config, bad, Change::Keep),
+                    Err(Failure::Refused(_))
+                ),
+                "{bad:?}"
+            );
+            assert_eq!(saved_route(&config).as_deref(), Some("direct"));
+        }
+        // `clear` removes both.
+        egress::set(&config, &socks(1080), login(USER, PASS)).unwrap();
+        egress::run(&config, egress::EgressAction::Clear).unwrap();
+        assert_eq!(saved_route(&config), None);
+        assert!(saved_names(&config).is_empty());
+        assert!(
+            egress::shown(&config, false)
+                .unwrap()
+                .contains("Proxy login saved: no")
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn half_a_login_or_one_that_wont_open_refuses_with_nothing_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = data(dir.path());
+        let (port, seen) = login_socks(Some((USER, PASS))).await;
+        let route = socks(port);
+        // Half a pair: the password removed.
+        egress::set(&config, &route, login(USER, PASS)).unwrap();
+        Store::open(config.db_path(), config.store_config())
+            .unwrap()
+            .set_plugin_egress(bitmagnet::ADAPTER, Some(&route), &[], &[SOCKS5_PASSWORD])
+            .unwrap();
+        assert!(
+            egress::shown(&config, false)
+                .unwrap()
+                .contains("Proxy login saved: incomplete")
+        );
+        assert_eq!(
+            import_dial(&config).await,
+            Err(Failure::Refused(route::LOGIN_UNUSABLE.into()))
+        );
+        // A pair this install's key file can't open: the key file replaced.
+        egress::set(&config, &route, login(USER, PASS)).unwrap();
+        std::fs::remove_file(
+            config
+                .data_dir
+                .join(lodestar_integrations::secret::SecretStore::KEY_FILE),
+        )
+        .unwrap();
+        assert_eq!(
+            import_dial(&config).await,
+            Err(Failure::Refused(route::LOGIN_UNUSABLE.into()))
+        );
+        let seen = seen.lock().unwrap();
+        assert!(seen.offered.is_empty() && seen.connected.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_login_file_others_can_read_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("login");
+        std::fs::write(&file, format!("{USER}\n{PASS}\n")).unwrap();
+        for mode in [0o644, 0o640, 0o604] {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(
+                egress::login_from_file(&file).err(),
+                Some(Failure::Refused(egress::LOGIN_FILE_OPEN.into())),
+                "{mode:o}"
+            );
+        }
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        egress::login_from_file(&file).unwrap();
+    }
+
+    #[test]
+    fn the_login_is_two_lines_and_no_error_quotes_it() {
+        // Distinctive values, so a message that quoted them would show.
+        const N: &str = "qz-name-41";
+        const W: &str = "qz-word-73";
+        let ok = |t: &str| egress::read_login(t.as_bytes()).is_ok();
+        assert!(ok(&format!("{N}\n{W}\n")));
+        assert!(ok(&format!("{N}\n{W}")));
+        assert!(ok(&format!("{N}\r\n{W}\r\n")));
+        let long = "qz".repeat(128);
+        for bad in [
+            String::new(),
+            N.to_string(),
+            format!("{N}\n"),
+            format!("\n{W}\n"),
+            format!("{N}\n\n"),
+            format!("{N}\n{W}\nqz-more\n"),
+            format!("{N}\n{W}\n\n"),
+            format!("{long}\n{W}\n"),
+            format!("{N}\n{long}\n"),
+        ] {
+            let e = egress::read_login(bad.as_bytes()).err();
+            let Some(Failure::Refused(m)) = &e else {
+                panic!("{bad:?}: {e:?}")
+            };
+            assert!(!m.contains("qz"), "{m}");
+        }
+        // Not text: refused, and the bytes aren't quoted.
+        assert!(egress::read_login(&b"qz\xff\nqz\n"[..]).is_err());
+        assert_eq!(
+            format!(
+                "{:?}",
+                egress::read_login(format!("{USER}\n{PASS}").as_bytes()).unwrap()
+            ),
+            "Login(…)"
+        );
+    }
+
+    #[test]
+    fn the_command_line_takes_no_login() {
+        assert!(matches!(
+            parse("import egress set socks5 10.0.0.1 1080 proxy --login-file -"),
+            Action::Egress { .. }
+        ));
+        assert!(matches!(
+            parse("import egress set direct"),
+            Action::Egress { .. }
+        ));
+        for flag in ["--login", "--user", "--username", "--password", "--pass"] {
+            let line = format!("lodestar import egress set socks5 10.0.0.1 1080 proxy {flag} x");
+            assert!(
+                Cli::try_parse_from(line.split_whitespace()).is_err(),
+                "{flag} parsed"
+            );
+        }
+        // A fifth route word is no hiding place for one either.
+        assert!(
+            Cli::try_parse_from(
+                "lodestar import egress set socks5 10.0.0.1 1080 proxy secret".split_whitespace()
+            )
+            .is_err()
+        );
+    }
+}
