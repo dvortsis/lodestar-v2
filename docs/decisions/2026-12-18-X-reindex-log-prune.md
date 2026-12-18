@@ -1,4 +1,4 @@
-# X-reindex-log-prune decisions
+# X-reindex-log-prune decisions (#1550)
 
 `reindex_log` is pruned at or below every reader's committed watermark. This updates X-import-merge-reindex's "nothing prunes it" known cost (`2026-12-18-X-import-merge-reindex.md`). Before this, nothing deleted from it, and X-import-merge-reindex made it grow by a row per new source bit or public flip on a stored torrent: about 40M rows would have sat inside the 50M gate's bytes per torrent.
 
@@ -31,7 +31,7 @@
 - **A record is written only straight after its index committed,** so the floor never passes an entry an index still has to apply.
 - **A restart resumes from the committed watermarks,** and those are at or above the floor.
 - **A wiped index folder builds again from the rows, not the log.** The population walk reads each torrent as it is now, so pruned entries were never needed.
-- **An old index kept after a swap is read-only:** it never reads the log again. One exception goes to the runner: an update rolled back without a snapshot could serve an older index folder again, from a watermark the log was already pruned past, and its documents would go stale. A start-up guard (resync when the index's watermark is below the oldest entry left) would cover it. It isn't in this slice.
+- **An old index kept after a swap is read-only:** it never reads the log again. One exception: an update rolled back without a snapshot could serve an older index folder again, from a watermark the log was already pruned past. The follow-up slice **X-index-watermark-guard** (runner, queued) covers it: at start, it resyncs an index whose watermark is below the oldest log entry left. It also adds a gauge for a floor the percolator's queue pins.
 - **The watch folder** (`lodestar/src/watch.rs`) only asks whether the log moved, from its own in-memory position, so pruning can't hurt it.
 
 ## Tests
