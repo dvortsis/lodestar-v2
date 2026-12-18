@@ -221,12 +221,17 @@ impl Services {
         let control = {
             let (db, store_config) = (db.clone(), store_config.clone());
             tokio::task::spawn_blocking(move || {
-                let store = Store::open(&db, store_config)?;
+                let mut store = Store::open(&db, store_config)?;
                 // With the store held open here, no offline command or
                 // migration is writing a copy of it. A copy that can't be
                 // removed is tried again at the next start (`lodestar
                 // rollback` refuses until it's gone).
                 let _ = crate::cli::util::remove_stale_copies(&db);
+                // Nor is an import running: one holds the store to itself
+                // for its whole run, and the server drives none. A job
+                // still marked as reading had its process die, so it
+                // resumes only through revalidation (IMP-1's restart rule).
+                store.interrupt_import_jobs(crate::unix_now())?;
                 Ok::<_, BoxError>(store)
             })
             .await??
@@ -2708,5 +2713,55 @@ mod start_failure_tests {
         assert!(e.to_string().starts_with("loading auth: "), "{e}");
         assert_eq!(next_start_finds(&config), (None, true));
         assert!(!marked_listening(), "a failure after the bind is at start");
+    }
+
+    /// IMP-03: an import job whose process died, left reading, is recorded
+    /// as interrupted when the server opens the store, so `resume` has to
+    /// revalidate it. A paused job stays paused. The store is opened, and
+    /// the jobs marked, before the HTTP bind, so a start that fails there
+    /// has done it too.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_start_records_an_import_that_died_as_interrupted() {
+        use lodestar_store::import::{Control, NewImportJob, Phase, Reason};
+        let dir = tempfile::tempdir().unwrap();
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut config = config(&dir.path().join("data"));
+        config.http.bind = taken.local_addr().unwrap();
+        std::fs::create_dir_all(&config.data_dir).unwrap();
+        let (killed, paused) = {
+            let mut store = Store::open(config.db_path(), config.store_config()).unwrap();
+            let mut job = |dataset: &[u8], to: &[Phase]| {
+                let mut j = store
+                    .create_import_job(&NewImportJob {
+                        adapter: "magnetico",
+                        adapter_ver: 1,
+                        dataset,
+                        schema_sig: b"sig",
+                        options: b"",
+                        credential: None,
+                        at: 1,
+                    })
+                    .unwrap();
+                for &p in to {
+                    j = store.set_import_phase(j.id, j.revision, p, 1).unwrap();
+                }
+                j
+            };
+            let killed = job(b"ds-1", &[Phase::Ready, Phase::Reading]);
+            let paused = job(b"ds-2", &[Phase::Ready, Phase::Reading]);
+            store
+                .pause_import_job(paused.id, paused.revision, 1)
+                .unwrap();
+            (killed.id, paused.id)
+        };
+        assert!(Services::start(&config).await.is_err(), "the port is taken");
+        let store = Store::open(config.db_path(), config.store_config()).unwrap();
+        let j = store.import_job(killed).unwrap().unwrap();
+        assert_eq!(
+            (j.control, j.reason, j.phase),
+            (Control::Blocked, Some(Reason::Interrupted), Phase::Reading)
+        );
+        let p = store.import_job(paused).unwrap().unwrap();
+        assert_eq!((p.control, p.reason), (Control::Paused, None));
     }
 }

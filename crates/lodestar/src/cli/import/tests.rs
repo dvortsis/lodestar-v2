@@ -1299,3 +1299,113 @@ async fn the_bitmagnet_route_is_read_from_the_store_and_the_crawl_interface() {
         .unwrap();
     assert_eq!(routed(&config, Some(&store)).await.ok(), Some(None));
 }
+
+/// An import killed part-way, as [`AFTER_BATCH`] stops one: its job is
+/// left running in `reading`, with no process. Returns the source.
+fn killed_after_first_batch(dir: &Path, config: &Config) -> SourceArgs {
+    let src = dir.join("database.sqlite3");
+    magnetico_db(&src, 1_200);
+    super::AFTER_BATCH.with(|h| {
+        *h.borrow_mut() = Some(Box::new(|c: &ImportCounters| {
+            panic!("simulated crash after {} records", c.read)
+        }))
+    });
+    let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        block_on(start(config, &magnetico(&src), None, true, None))
+    }));
+    super::AFTER_BATCH.with(|h| *h.borrow_mut() = None);
+    assert!(died.is_err(), "the run was stopped part-way");
+    let j = job(config, 1);
+    assert_eq!(
+        (j.control, j.phase, j.counters.read),
+        (Control::Running, Phase::Reading, 500)
+    );
+    magnetico(&src)
+}
+
+/// IMP-03: `status` shows a killed import as interrupted before anything
+/// records it, and writes nothing; the next writing verb records it.
+#[test]
+fn status_shows_a_killed_import_as_interrupted_and_the_next_verb_records_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = data(&dir.path().join("data"));
+    killed_after_first_batch(dir.path(), &config);
+
+    // Read without contention: shown interrupted, not yet recorded.
+    status(&config, None, false).unwrap();
+    status(&config, Some(1), true).unwrap();
+    let stored = job(&config, 1);
+    assert_eq!(stored.control, Control::Running, "status writes nothing");
+    let shown = as_shown(vec![stored.clone()]);
+    assert_eq!(
+        (shown[0].0.control, shown[0].0.reason, shown[0].1),
+        (Control::Blocked, Some(Reason::Interrupted), true)
+    );
+    assert_eq!(shown[0].0.phase, Phase::Reading);
+    // What the store already says is shown as it is.
+    let mut paused = stored.clone();
+    paused.control = Control::Paused;
+    let mut indexing = stored;
+    indexing.phase = Phase::Indexing;
+    for j in [paused, indexing] {
+        assert_eq!(as_shown(vec![j.clone()]), [(j, false)]);
+    }
+
+    // Held by another process (an import's exclusive lock): `status`
+    // can't read the jobs, so it shows nothing of them, and still writes
+    // nothing.
+    let held = Connection::open(config.db_path()).unwrap();
+    held.pragma_update(None, "locking_mode", "EXCLUSIVE")
+        .unwrap();
+    held.execute_batch("BEGIN IMMEDIATE; COMMIT;").unwrap();
+    assert!(matches!(
+        status(&config, Some(1), true),
+        Err(Failure::Refused(_))
+    ));
+    drop(held);
+    assert_eq!(job(&config, 1).control, Control::Running);
+
+    // Any writing verb takes the store through `open_exclusive`, which
+    // records it before the verb acts.
+    drop(open_exclusive(&config).unwrap());
+    let j = job(&config, 1);
+    assert_eq!(
+        (j.control, j.reason, j.phase),
+        (Control::Blocked, Some(Reason::Interrupted), Phase::Reading)
+    );
+    assert_eq!(as_shown(vec![j.clone()]), [(j, false)], "recorded now");
+}
+
+/// IMP-03: `resume` of a killed import revalidates it: the rest of the
+/// source (700 torrents) doesn't fit, though the next batch would, so
+/// it's refused and blocked as `no_space` with nothing more read. Before,
+/// a job left running skipped `resume_import_job`'s check for the whole
+/// rest and read on while each batch fitted.
+#[test]
+fn resume_of_a_killed_import_revalidates_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = data(&dir.path().join("data"));
+    let args = killed_after_first_batch(dir.path(), &config);
+    // Room for the next batch, not for the 700 torrents left.
+    let (batch, rest) = {
+        let store = Store::open(config.db_path(), config.store_config()).unwrap();
+        let rest = space(&config, &store, Some(700)).needed.unwrap();
+        (batch_floor(&config, &store, Some(700)), rest)
+    };
+    assert!(batch < rest);
+    let r = with_free(batch, || block_on(resume(&config, 1, &args, None, true)));
+    assert!(
+        matches!(&r, Err(Failure::Failed(m)) if m.contains("can't carry on") && m.contains("free space")),
+        "{r:?}"
+    );
+    let j = job(&config, 1);
+    assert_eq!(
+        (j.control, j.reason, j.counters.read),
+        (Control::Blocked, Some(Reason::NoSpace), 500)
+    );
+    // With room, it carries on from its cursor and finishes.
+    let plenty = 10_000 * DEFAULT_RECORD_BYTES + lodestar_store::BULK_WAL_BYTES;
+    with_free(plenty, || block_on(resume(&config, 1, &args, None, true))).unwrap();
+    let j = job(&config, 1);
+    assert_eq!((j.phase, j.counters.read), (Phase::Indexing, 1_200));
+}

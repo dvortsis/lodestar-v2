@@ -1392,10 +1392,10 @@ impl Store {
             if public {
                 crate::make_public(&tx, existing)?;
             }
-            // As `commit_one`: an import's partial file list gets the
-            // fetched one.
+            // As `commit_one`: an import's partial file list, or its
+            // unverified metadata, gets the fetched one.
             if t.extra_flags & flags::FILES_PARTIAL == 0
-                && crate::upgrade_partial(&tx, &self.codec, existing, t)?
+                && crate::upgrade_unverified(&tx, &self.codec, existing, t)?
             {
                 crate::workers::record(&tx, Some(existing), worker)?;
             }

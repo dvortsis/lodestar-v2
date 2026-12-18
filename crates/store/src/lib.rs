@@ -2387,7 +2387,7 @@ fn commit_live(
 
 /// Inserts one prepared torrent, or adds its source to the stored one.
 /// Also says whether the row's info-derived columns are now `t`'s: a new
-/// row, or a partial import it upgraded (WK-12's provenance follows them).
+/// row, or an import it upgraded (WK-12's provenance follows them).
 fn commit_one(
     tx: &Connection,
     codec: &BlobCodec,
@@ -2404,11 +2404,12 @@ fn commit_one(
         if t.extra_flags & flags::PRIVATE_SOURCE == 0 {
             make_public(tx, id)?;
         }
-        // An import with an incomplete file list gets the real one when
-        // the info dict is fetched.
+        // An import gets the real metadata when a verified info dict
+        // arrives: a partial one its file list, a complete but unverified
+        // one its verified name, files and quality (IMP-01).
         let upgraded = t.extra_flags & flags::FILES_PARTIAL == 0
             && t.verified
-            && upgrade_partial(tx, codec, id, t)?;
+            && upgrade_unverified(tx, codec, id, t)?;
         return Ok((Inserted::Existing(id), upgraded));
     }
     let id = insert_new(
@@ -2517,15 +2518,22 @@ fn write_enrichment(conn: &Connection, id: i64, e: &Enriched) -> Result<()> {
     Ok(())
 }
 
-/// Replaces a `FILES_PARTIAL` torrent's file list and info-derived columns
-/// with those of a verified info dict. Does nothing to complete torrents.
-/// Returns whether it replaced them.
+/// Replaces an import's file list and info-derived columns with those of a
+/// verified info dict: a `FILES_PARTIAL` row's, or, for a dict verified
+/// here (not a remote worker's: WK-9), an `IMPORTED` row's whose quality
+/// isn't verified (unknown, unverified or conflicting: IMP-01). Does
+/// nothing to a row already verified. Returns whether it
+/// replaced them.
+///
+/// Only an imported row costs a second read (its quality): a network
+/// row is verified by [`import::quality`]'s rule, so the crawler's
+/// commit of a stored row reads only its flags, as before.
 ///
 /// It rewrites an existing id, which inserts nothing above the open pass's
 /// mark ([`blob_check::advance`] has nothing to move). What it writes is
 /// checked here (`kept_raw`, `stored_files`), and reads apply the same
 /// check.
-fn upgrade_partial(
+fn upgrade_unverified(
     conn: &Connection,
     codec: &BlobCodec,
     id: i64,
@@ -2535,7 +2543,14 @@ fn upgrade_partial(
     let flags_now: i64 = conn
         .prepare_cached("SELECT flags FROM torrents WHERE id = ?1")?
         .query_row([id], |r| r.get(0))?;
-    if flags_now & flags::FILES_PARTIAL == 0 {
+    let upgrade = flags_now & flags::FILES_PARTIAL != 0
+        // A remote worker's record never rewrites a complete row (WK-9):
+        // only a dict verified here upgrades a complete import.
+        || (locally_verified(t)
+            && flags_now & flags::IMPORTED != 0
+            && import::quality(conn, id)?
+                .is_some_and(|q| q.verification != import::Verification::Verified));
+    if !upgrade {
         return Ok(false);
     }
     // An import's private restriction is sticky (IMP-1): the fetched info
