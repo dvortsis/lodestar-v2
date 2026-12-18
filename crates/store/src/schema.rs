@@ -43,13 +43,19 @@ pub(crate) const MIGRATIONS: &[(i64, &str)] = &[
 ///   included; NULL in every row this migration finds, whose legacy
 ///   encoding is read from its raw name's or its file tree's where either
 ///   gives one (`crate::legacy_of`).
-/// - The store's check of its side tables starts again from the first
-///   torrent (`store.blob_check`), so every archive copy is checked by
-///   [`crate::raw_fits_row`].
+/// - The store's check of its side tables checks every archive copy by
+///   [`crate::raw_fits_row`] (`store.blob_check`, its `recheck` stage),
+///   then goes on from where it was; one part-way through a pass checks
+///   every torrent from the first.
 const V22: &str = "
 ALTER TABLE torrents ADD COLUMN legacy_enc INTEGER;
-INSERT INTO settings (key, value) VALUES ('store.blob_check', 'done:0')
-    ON CONFLICT (key) DO UPDATE SET value = excluded.value;
+UPDATE settings
+    SET value = 'recheck:' || (SELECT coalesce(max(id), 0) FROM torrents) || ':0:'
+        || substr(value, 6)
+    WHERE key = 'store.blob_check' AND value LIKE 'done:%';
+UPDATE settings SET value = 'done:0'
+    WHERE key = 'store.blob_check' AND value NOT LIKE 'done:%'
+      AND value NOT LIKE 'recheck:%';
 ";
 
 /// X-sec-cr-sources-r3 (`docs/decisions/2026-12-05-X-sec-cr-sources-r3.md`):
@@ -2219,9 +2225,10 @@ mod tests {
     }
 
     /// V22 on a V21 store with a torrent: the row is kept, with no legacy
-    /// encoding recorded, and the check of the side tables starts again
-    /// from the first torrent. A rollback is the pre-V22 snapshot, which a
-    /// V21 build opens as it was.
+    /// encoding recorded, and the check of the side tables checks the
+    /// archive copies (its `recheck` stage), then goes on from its mark; one
+    /// part-way through a pass checks every torrent from the first. A
+    /// rollback is the pre-V22 snapshot, which a V21 build opens as it was.
     #[test]
     fn v22_checks_every_archive_copy_again() {
         let dir = tempfile::tempdir().unwrap();
@@ -2255,9 +2262,20 @@ mod tests {
         assert_eq!(legacy, None);
         assert_eq!(
             setting(&conn, "store.blob_check").as_deref(),
-            Some("done:0")
+            Some("recheck:1:0:9")
         );
         drop(conn);
+        // Part-way through a pass: every torrent from the first.
+        let mut mid = Connection::open_in_memory().unwrap();
+        configure(&mid, 0).unwrap();
+        migrate_with(&mut mid, None, &MIGRATIONS[..21]).unwrap();
+        mid.execute(
+            "INSERT INTO settings (key, value) VALUES ('store.blob_check', 'names:0:5:3')",
+            [],
+        )
+        .unwrap();
+        migrate_with(&mut mid, None, &MIGRATIONS[..22]).unwrap();
+        assert_eq!(setting(&mid, "store.blob_check").as_deref(), Some("done:0"));
 
         // Down: the snapshot is a V21 store a V21 build opens as it was.
         let mut old = Connection::open(dir.path().join("lodestar.pre-v22.db")).unwrap();

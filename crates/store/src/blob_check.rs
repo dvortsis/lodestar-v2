@@ -42,6 +42,13 @@ enum Stage {
         to: i64,
         after: i64,
     },
+    /// The archive copies alone checked, ids `after + 1 ..= to`,
+    /// then back to `Done { mark }` (schema V22).
+    Recheck {
+        to: i64,
+        after: i64,
+        mark: i64,
+    },
 }
 
 impl Stage {
@@ -64,6 +71,7 @@ impl Stage {
             (Some("raw"), Some(&[from, to, after])) => Some(Stage::Raw { from, to, after }),
             (Some("names"), Some(&[from, to, after])) => Some(Stage::Names { from, to, after }),
             (Some("files"), Some(&[to, after])) => Some(Stage::Files { to, after }),
+            (Some("recheck"), Some(&[to, after, mark])) => Some(Stage::Recheck { to, after, mark }),
             _ => None,
         }
         .ok_or(Error::Corrupt("unreadable blob check progress"))
@@ -75,6 +83,7 @@ impl Stage {
             Stage::Raw { from, to, after } => format!("raw:{from}:{to}:{after}"),
             Stage::Names { from, to, after } => format!("names:{from}:{to}:{after}"),
             Stage::Files { to, after } => format!("files:{to}:{after}"),
+            Stage::Recheck { to, after, mark } => format!("recheck:{to}:{after}:{mark}"),
         };
         conn.execute(
             "INSERT INTO settings (key, value) VALUES (?1, ?2)
@@ -144,9 +153,32 @@ pub(crate) fn run(conn: &mut Connection, codec: &mut BlobCodec) -> Result<u64> {
                 }
             }
             Stage::Raw { from, to, after } => {
-                let (next, n) = raw_batch(&tx, codec, from, to, after)?;
+                let (last, n) = raw_batch(&tx, codec, after, to)?;
                 dropped += n;
-                next
+                match last {
+                    Some(last) => Stage::Raw {
+                        from,
+                        to,
+                        after: last,
+                    },
+                    None => Stage::Names {
+                        from,
+                        to,
+                        after: from,
+                    },
+                }
+            }
+            Stage::Recheck { to, after, mark } => {
+                let (last, n) = raw_batch(&tx, codec, after, to)?;
+                dropped += n;
+                match last {
+                    Some(last) => Stage::Recheck {
+                        to,
+                        after: last,
+                        mark,
+                    },
+                    None => Stage::Done { mark },
+                }
             }
             Stage::Names { from, to, after } => names_batch(&tx, from, to, after)?,
             Stage::Files { to, after } => files_batch(&tx, codec, to, after)?,
@@ -179,15 +211,18 @@ struct RawRow {
     files: Option<(i64, Option<i64>, Vec<u8>)>,
 }
 
-/// Drops the archive copies among the next batch that a commit wouldn't
-/// write beside their row ([`crate::raw_fits_row`]), and counts them.
+/// Drops the archive copies among the next batch, ids above `after` up
+/// to `to`, that a commit wouldn't write beside their row
+/// ([`crate::raw_fits_row`]), and counts them. A row with no legacy
+/// encoding recorded first records the one metainfo reads in its copy,
+/// where the copy derives the row ([`crate::copy_legacy`]). Returns the
+/// last id read, `None` once there were none.
 fn raw_batch(
     tx: &Connection,
     codec: &BlobCodec,
-    from: i64,
-    to: i64,
     after: i64,
-) -> Result<(Stage, u64)> {
+    to: i64,
+) -> Result<(Option<i64>, u64)> {
     let rows: Vec<RawRow> = tx
         .prepare(
             "SELECT r.torrent_id, r.data, t.name, t.name_raw, t.name_enc,
@@ -219,16 +254,23 @@ fn raw_batch(
         })?
         .collect::<rusqlite::Result<_>>()?;
     let Some(last) = rows.last().map(|r| r.id) else {
-        let next = Stage::Names {
-            from,
-            to,
-            after: from,
-        };
-        return Ok((next, 0));
+        return Ok((None, 0));
     };
     let mut dropped = 0;
     let mut delete = tx.prepare_cached("DELETE FROM torrent_raw WHERE torrent_id = ?1")?;
+    let mut record = tx.prepare_cached(
+        "UPDATE torrents SET legacy_enc = ?2 WHERE id = ?1 AND legacy_enc IS NULL",
+    )?;
     for row in &rows {
+        let mut legacy_enc = row.legacy_enc;
+        if legacy_enc.is_none()
+            && let (Some(name), Some((c, dict_id, data))) = (&row.name, &row.files)
+            && let Some(c) = Codec::from_id(*c)
+            && let Some(l) = crate::copy_legacy(codec, &row.raw, name, c, *dict_id, data)
+        {
+            record.execute(params![row.id, l])?;
+            legacy_enc = Some(i64::from(l));
+        }
         let fits = match (&row.name, &row.files) {
             (Some(name), Some((c, dict_id, data))) => {
                 let name_raw = match &row.name_raw {
@@ -241,14 +283,7 @@ fn raw_batch(
                 };
                 match (name_raw, Codec::from_id(*c)) {
                     (Some(name_raw), Some(c)) => crate::raw_fits_row(
-                        codec,
-                        &row.raw,
-                        name,
-                        name_raw,
-                        row.legacy_enc,
-                        c,
-                        *dict_id,
-                        data,
+                        codec, &row.raw, name, name_raw, legacy_enc, c, *dict_id, data,
                     ),
                     _ => false,
                 }
@@ -260,12 +295,7 @@ fn raw_batch(
             dropped += 1;
         }
     }
-    let next = Stage::Raw {
-        from,
-        to,
-        after: last,
-    };
-    Ok((next, dropped))
+    Ok((Some(last), dropped))
 }
 
 /// Clears the raw names among the next batch that a commit wouldn't store

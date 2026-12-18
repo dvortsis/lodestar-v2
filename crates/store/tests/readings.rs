@@ -187,16 +187,14 @@ proptest! {
     }
 }
 
-/// A copy whose row keeps no legacy encoding, while the copy's text is in
-/// one, is dropped when the store's check runs again, and counted.
-#[test]
-fn a_copy_the_row_cant_read_is_dropped_and_counted() {
+/// A store holding one archived torrent whose tree is kept as UTF-8 text
+/// with a legacy encoding beside it; its path, the torrent's id and its
+/// legacy encoding.
+fn archived_legacy(dir: &std::path::Path) -> (std::path::PathBuf, i64, TextEncoding) {
     let gbk = enc("gbk");
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("lodestar.db");
+    let path = dir.join("lodestar.db");
     let seg = |t: &str| gbk.encode_exact(t).unwrap();
-    // A legacy path beside a UTF-8 one the legacy encoding can't write:
-    // the tree is kept as UTF-8 text, with a legacy encoding beside it.
+    // A legacy path beside a UTF-8 one the legacy encoding can't write.
     let files = vec![
         d(vec![
             ("length", OwnedValue::Int(1)),
@@ -220,40 +218,91 @@ fn a_copy_the_row_cant_read_is_dropped_and_counted() {
     let info = Info::parse(&raw).unwrap();
     assert_eq!(info.path_encoding, TextEncoding::UTF8);
     assert_ne!(info.legacy_encoding, TextEncoding::UTF8);
-    let config = StoreConfig {
+    let mut store = Store::open(&path, archiving()).unwrap();
+    let id = insert(&mut store, &raw, &info);
+    assert!(
+        store.raw_info(id).unwrap().is_some(),
+        "kept, its encoding known"
+    );
+    (path, id, info.legacy_encoding)
+}
+
+fn archiving() -> StoreConfig {
+    StoreConfig {
         archive_raw: true,
         ..StoreConfig::default()
-    };
-    let id = {
-        let mut store = Store::open(&path, config.clone()).unwrap();
-        let id = insert(&mut store, &raw, &info);
-        assert!(
-            store.raw_info(id).unwrap().is_some(),
-            "kept, its encoding known"
-        );
-        // As a row stored without the column, its raw name cleared: no
-        // legacy encoding to read.
-        store
-            .connection()
-            .execute_batch(&format!(
-                "UPDATE torrents SET legacy_enc = NULL, name_raw = NULL, name_enc = NULL;
-                 UPDATE settings SET value = 'done:0' WHERE key = '{BLOB_CHECK_KEY}';"
-            ))
-            .unwrap();
-        assert_eq!(store.raw_info(id).unwrap(), None, "read as UTF-8 alone");
-        id
-    };
-    let store = Store::open(&path, config).unwrap();
-    assert_eq!(store.archive_copies_dropped(), 1);
-    let left: i64 = store
+    }
+}
+
+/// Sets the row's recorded legacy encoding and raw name, and has the next
+/// open check every archive copy.
+fn recheck(path: &std::path::Path, id: i64, legacy_enc: Option<i64>) {
+    let store = Store::open(path, archiving()).unwrap();
+    store
+        .connection()
+        .execute(
+            "UPDATE torrents SET legacy_enc = ?2, name_raw = NULL, name_enc = NULL
+             WHERE id = ?1",
+            lodestar_store::rusqlite::params![id, legacy_enc],
+        )
+        .unwrap();
+    store
+        .connection()
+        .execute(
+            "UPDATE settings SET value = ?1 WHERE key = ?2",
+            [format!("recheck:{id}:0:{id}"), BLOB_CHECK_KEY.to_owned()],
+        )
+        .unwrap();
+}
+
+fn copies(store: &Store, id: i64) -> i64 {
+    store
         .connection()
         .query_row(
             "SELECT count(*) FROM torrent_raw WHERE torrent_id = ?1",
             [id],
             |r| r.get(0),
         )
+        .unwrap()
+}
+
+/// A row with no legacy encoding recorded records the one metainfo reads
+/// in its archive copy when the store checks the copy, and keeps it; the
+/// check then goes back to where it was.
+#[test]
+fn a_copy_records_its_rows_legacy_encoding() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, id, legacy) = archived_legacy(dir.path());
+    recheck(&path, id, None);
+    let mut store = Store::open(&path, archiving()).unwrap();
+    assert_eq!(store.archive_copies_dropped(), 0);
+    assert_eq!(copies(&store, id), 1);
+    let tree = store.files(id).unwrap().unwrap();
+    assert_eq!(
+        store.legacy_encoding(id, tree.encoding).unwrap(),
+        Some(legacy)
+    );
+    let stage: String = store
+        .connection()
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [BLOB_CHECK_KEY],
+            |r| r.get(0),
+        )
         .unwrap();
-    assert_eq!(left, 0);
+    assert_eq!(stage, format!("done:{id}"));
+}
+
+/// A copy whose row records a legacy encoding the copy's text doesn't read
+/// within is dropped when the store checks it, and counted.
+#[test]
+fn a_copy_the_row_cant_read_is_dropped_and_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, id, _) = archived_legacy(dir.path());
+    recheck(&path, id, Some(i64::from(TextEncoding::UTF8.id())));
+    let store = Store::open(&path, archiving()).unwrap();
+    assert_eq!(store.archive_copies_dropped(), 1);
+    assert_eq!(copies(&store, id), 0);
 }
 
 /// Every row a commit writes records its legacy encoding, UTF-8 included;
@@ -289,4 +338,49 @@ fn the_legacy_encoding_is_recorded_for_every_row() {
     assert_eq!(store.legacy_encoding(id, tree.encoding).unwrap(), None);
     let gbk = enc("gbk");
     assert_eq!(store.legacy_encoding(id, gbk).unwrap(), Some(gbk));
+}
+
+/// A torrent prepared from no info dict (an import's row, `info_size` 0)
+/// records no legacy encoding.
+#[test]
+fn a_row_with_no_info_dict_records_no_legacy_encoding() {
+    let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let raw = info_dict(
+        enc("gbk"),
+        &("第一集 高清中文字幕".to_owned(), true),
+        &[(vec![("Sample.mkv".to_owned(), false)], false)],
+    )
+    .unwrap();
+    let mut info = Info::parse(&raw).unwrap();
+    assert!(
+        store
+            .preparer()
+            .prepare(&info, None)
+            .unwrap()
+            .legacy_enc
+            .is_some()
+    );
+    info.info_size = 0;
+    assert_eq!(
+        store.preparer().prepare(&info, None).unwrap().legacy_enc,
+        None
+    );
+    let id = store
+        .insert(&[NewTorrent {
+            info: &info,
+            raw_info: None,
+            discovered_at: 1_700_000_000,
+            metadata_at: 1_700_000_005,
+            extra_flags: 0,
+            source: DHT,
+        }])
+        .unwrap()[0]
+        .id();
+    let recorded: Option<i64> = store
+        .connection()
+        .query_row("SELECT legacy_enc FROM torrents WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(recorded, None);
 }

@@ -402,7 +402,8 @@ pub struct Prepared {
     /// UTF-8.
     pub name_raw: Option<(Vec<u8>, u8)>,
     /// The torrent's legacy encoding id ([`Info::legacy_encoding`]), UTF-8
-    /// included; `None` where the preparer doesn't give one.
+    /// included, where it was read from the info dict; `None` otherwise
+    /// (an import with no dict).
     pub legacy_enc: Option<u8>,
     pub size: u64,
     pub piece_len: u64,
@@ -435,8 +436,10 @@ pub struct Enriched {
 
 impl Prepared {
     /// The torrent's legacy encoding: [`Prepared::legacy_enc`] where it
-    /// holds one, else its raw name's ([`legacy_of`], with no file tree to
-    /// read). `None` where neither gives one.
+    /// holds one, else its raw name's ([`legacy_of`]). `None` where neither
+    /// gives one. Its file tree is compressed here, so its encoding isn't
+    /// read: [`Store::legacy_encoding`] reads it for a stored row, and a
+    /// commit records the legacy encoding a prepared row carries.
     pub fn legacy_encoding(&self) -> Option<TextEncoding> {
         legacy_of(
             self.legacy_enc.map(i64::from),
@@ -2231,7 +2234,9 @@ fn prepare(
         info_hash: info.primary_hash(),
         info_hash_v2: info.v2,
         name_raw: (!plain_name).then(|| (info.name.raw.clone(), info.name.encoding.id())),
-        legacy_enc: Some(info.legacy_encoding.id()),
+        // Known only from an info dict read here: an import's rows (no
+        // dict, `info_size` 0) record none.
+        legacy_enc: (info.info_size > 0).then(|| info.legacy_encoding.id()),
         name: name.into_owned(),
         size: info.total_size,
         piece_len: info.piece_length,
@@ -2894,40 +2899,9 @@ pub(crate) fn raw_fits_row(
     {
         return false;
     }
-    if !archive_safe(raw) {
-        return false;
-    }
-    let Some(info) = archive_info(raw) else {
+    let Some((_, tree)) = copy_derives(codec, raw, name, files_codec, dict_id, files) else {
         return false;
     };
-    // The copy's name and each path segment must pass [`reads_alike`].
-    if info.name.decode() != name
-        || !reads_alike(info.name.encoding, &info.name.raw)
-        || !info
-            .files
-            .iter()
-            .flat_map(|f| &f.path)
-            .all(|s| reads_alike(info.path_encoding, s))
-    {
-        return false;
-    }
-    let Ok(data) = codec.decompress_capped(files_codec, dict_id, files, KEPT_RAW_TREE_CAP) else {
-        return false;
-    };
-    let Ok(tree) = filetree::decode(&data) else {
-        return false;
-    };
-    let decoded = |enc: TextEncoding, path: &[Vec<u8>]| -> Vec<String> {
-        path.iter().map(|s| enc.decode(s).into_owned()).collect()
-    };
-    let same_paths =
-        tree.files.len() == info.files.len()
-            && tree.files.iter().zip(&info.files).all(|(t, a)| {
-                decoded(tree.encoding, &t.path) == decoded(info.path_encoding, &a.path)
-            });
-    if !same_paths {
-        return false;
-    }
     // The copy's own bytes: each reads only as the row's readings hold.
     let Some(forms) = archive_forms(raw) else {
         return false;
@@ -2947,6 +2921,63 @@ pub(crate) fn raw_fits_row(
                     .zip(&t.path)
                     .all(|(r, s)| reads_within(r, &tree.encoding.decode(s), legacy))
         })
+}
+
+/// The legacy encoding id metainfo reads in archive copy `raw`, where the
+/// copy derives the row named `name` with the given file-tree blob
+/// ([`copy_derives`]).
+pub(crate) fn copy_legacy(
+    codec: &BlobCodec,
+    raw: &[u8],
+    name: &str,
+    files_codec: Codec,
+    dict_id: Option<i64>,
+    files: &[u8],
+) -> Option<u8> {
+    copy_derives(codec, raw, name, files_codec, dict_id, files)
+        .map(|(info, _)| info.legacy_encoding.id())
+}
+
+/// The info metainfo derives from archive copy `raw` and the row's file
+/// tree, where the copy passes [`archive_safe`] and metainfo derives from
+/// it ([`archive_info`]) exactly the row's name and the row's file paths,
+/// in order, decoded as the row decodes them, with the copy's name and
+/// each path segment passing [`reads_alike`].
+fn copy_derives(
+    codec: &BlobCodec,
+    raw: &[u8],
+    name: &str,
+    files_codec: Codec,
+    dict_id: Option<i64>,
+    files: &[u8],
+) -> Option<(Info, filetree::FileTree)> {
+    if !archive_safe(raw) {
+        return None;
+    }
+    let info = archive_info(raw)?;
+    if info.name.decode() != name
+        || !reads_alike(info.name.encoding, &info.name.raw)
+        || !info
+            .files
+            .iter()
+            .flat_map(|f| &f.path)
+            .all(|s| reads_alike(info.path_encoding, s))
+    {
+        return None;
+    }
+    let data = codec
+        .decompress_capped(files_codec, dict_id, files, KEPT_RAW_TREE_CAP)
+        .ok()?;
+    let tree = filetree::decode(&data).ok()?;
+    let decoded = |enc: TextEncoding, path: &[Vec<u8>]| -> Vec<String> {
+        path.iter().map(|s| enc.decode(s).into_owned()).collect()
+    };
+    let same_paths =
+        tree.files.len() == info.files.len()
+            && tree.files.iter().zip(&info.files).all(|(t, a)| {
+                decoded(tree.encoding, &t.path) == decoded(info.path_encoding, &a.path)
+            });
+    same_paths.then_some((info, tree))
 }
 
 /// The largest file tree [`kept_raw`] decompresses to compare.

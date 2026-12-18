@@ -26,8 +26,8 @@ pub struct OtherReadings {
     pub paths: Vec<Vec<String>>,
 }
 
-/// [`other_readings`] went past its byte cap: the view is larger than the
-/// caller can judge.
+/// [`other_readings`] went past its byte cap: the view is larger than its
+/// cap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadingsTooLarge;
 

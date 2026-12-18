@@ -164,6 +164,8 @@ pub struct Facts {
     flags: i64,
     name: String,
     name_raw: Option<(Vec<u8>, u8)>,
+    /// The legacy encoding id the text is read in (`Prepared::legacy_enc`).
+    legacy_enc: Option<u8>,
     size: u64,
     file_count: u64,
     piece_len: u64,
@@ -180,6 +182,7 @@ impl Facts {
             flags: p.flags & !flags::REMOTE_UNVERIFIED,
             name: p.name.clone(),
             name_raw: p.name_raw.clone(),
+            legacy_enc: p.legacy_enc,
             size: p.size,
             file_count: p.file_count,
             piece_len: p.piece_len,
@@ -195,7 +198,10 @@ impl Facts {
     pub fn mismatch(&self, own: &Facts) -> Option<Mismatch> {
         if (self.flags ^ own.flags) & flags::PRIVATE != 0 {
             Some(Mismatch::Private)
-        } else if self.name != own.name || self.name_raw != own.name_raw {
+        } else if self.name != own.name
+            || self.name_raw != own.name_raw
+            || self.legacy_enc != own.legacy_enc
+        {
             Some(Mismatch::Name)
         } else if (self.size, self.file_count) != (own.size, own.file_count) {
             Some(Mismatch::Size)
@@ -998,6 +1004,29 @@ mod tests {
         assert_eq!(next_wake(&pending, &busy, CHECKS, settle), None);
         let all: HashSet<WorkerId> = (0..=CHECKS as u32).map(WorkerId).collect();
         assert_eq!(next_wake(&pending, &all, 0, settle), None);
+    }
+
+    /// A worker's record whose legacy encoding differs from the
+    /// coordinator's own reading of the dict is a name mismatch.
+    #[test]
+    fn a_different_legacy_encoding_is_a_name_mismatch() {
+        let store = Store::open_in_memory(lodestar_store::StoreConfig::default()).unwrap();
+        let info = lodestar_metainfo::Info::parse(&dict(1, 1, 1, 4, 20)).unwrap();
+        let own = store.preparer().prepare(&info, None).unwrap();
+        let sampler = Sampler::new([7; 16], 1);
+        let mine = Facts::of(&own, &[], &sampler);
+        assert_eq!(mine.mismatch(&mine), None);
+        for legacy in [
+            None,
+            lodestar_metainfo::TextEncoding::for_label(b"gbk").map(|e| e.id()),
+        ] {
+            let theirs = Prepared {
+                legacy_enc: legacy,
+                ..own.clone()
+            };
+            let theirs = Facts::of(&theirs, &[], &sampler);
+            assert_eq!(theirs.mismatch(&mine), Some(Mismatch::Name), "{legacy:?}");
+        }
     }
 
     /// A refetched dict the coordinator can't read within its own limits
