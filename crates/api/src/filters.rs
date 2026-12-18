@@ -6298,7 +6298,7 @@ mod tests {
     }
 
     /// Rows seeded per table.
-    const MANY: usize = PREVIEW_ROWS + 1;
+    const MANY: usize = 100_001;
 
     /// The 20-byte hash of seeded row `i`.
     fn seeded_hash(i: usize) -> [u8; 20] {

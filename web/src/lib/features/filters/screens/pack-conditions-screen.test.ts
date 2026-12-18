@@ -81,6 +81,12 @@ describe('pack conditions', () => {
 		expect(screen.queryByTestId('pack-conditions-interim')).toBeNull();
 	});
 
+	it('explains interim mode when the two version copies differ', async () => {
+		setup({ pack_conditions: ['packs.differ'] });
+		expect(await screen.findByTestId('pack-condition-differ')).toBeTruthy();
+		expect(screen.getByTestId('pack-conditions-interim')).toBeTruthy();
+	});
+
 	it('shows the seeding report alone', async () => {
 		setup({ packs_seeded_over_rules: 0 });
 		expect(await screen.findByTestId('pack-condition-seeded')).toBeTruthy();

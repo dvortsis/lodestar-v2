@@ -13,7 +13,7 @@ Fix for APIFEAT-02 and WEBFEAT-02 (important, content safety). Surfaces: the fil
 - **Filters & Safety shows the server's pack conditions.** When `GET /filters` reports any `pack_conditions` or a `packs_seeded_over_rules` time, one warning sits at the top of the screen (runner):
   - it words each condition from its code, names the rule a condition names with its plain name and code, and shows the date of the seeding report through `src/lib/format`;
   - a code the screen doesn't know is shown as it came, in mono, under a generic line;
-  - when a condition puts a rule in its interim mode, a line says what interim mode means.
+  - when a condition puts a rule in its interim mode, or the two copies of the version record differ, a line says what interim mode means.
 - **Each pack a condition reaches is marked** "Not as accepted" beside its On/Off state: the pack of a rule a condition names, the spam pack for a spam signature row, and every pack when the version record is lost or its two copies differ. One notice per screen, no repeat in the Packs section (runner).
 - **The notice loads only when there's a condition to show**, as its own part; the packs list loads only which packs a condition reaches (`pack-marks.ts`).
 - **The notice's part that fails to load shows an error** in its place.

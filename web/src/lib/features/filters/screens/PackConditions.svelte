@@ -16,7 +16,7 @@
 
 	const lines = $derived(conditionLines(o.pack_conditions, o.packs_seeded_over_rules));
 	const interim = $derived(
-		lines.some((l) => l.kind === 'lost' || l.kind === 'skipped' || l.kind === 'unknown')
+		lines.some((l) => ['lost', 'differ', 'skipped', 'unknown'].includes(l.kind))
 	);
 	const ruleName = (id: string) => (named(id) ? `${nameOf(id)} (${id})` : id);
 
