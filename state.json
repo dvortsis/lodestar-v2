@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-18T03:38:39Z",
+  "updated_at": "2026-12-18T04:45:47Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-18T03:38:39Z",
+    "updated": "2026-12-18T04:45:47Z",
     "items": [
       {
         "slot": 1,
@@ -11947,17 +11947,16 @@
         "slice": "G-import-50M",
         "role": "slice",
         "agent": "session_01MMjhnB2oti3nR2zFhGFPfi",
-        "doing": "50M import: restore entry with testerbox; X-import-merge-reindex fix in progress",
+        "doing": "50M import: restore running on testerbox; PR #1546 in review",
         "since": "2026-12-18T02:03:46Z"
       },
       {
         "slot": 3,
-        "slice": "X-sec-S4-lists-api",
+        "slice": "X-sec-cr-filter-ui",
         "role": "slice",
-        "agent": "session_01MMjhnAQjjM2GQVa8nS4D5a",
-        "doing": "PR #1539: review round fixes",
-        "since": "2026-12-17T20:14:16Z",
-        "session": "session_01MMjhnAQjjM2GQVa8nS4D5a"
+        "agent": "session_01MMjhnBBP5TSybdnhm42ogT",
+        "doing": "step 0",
+        "since": "2026-12-18T04:45:47Z"
       },
       {
         "slot": 4,
