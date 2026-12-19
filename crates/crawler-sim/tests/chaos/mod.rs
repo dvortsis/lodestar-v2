@@ -154,6 +154,8 @@ pub struct Report {
     pub fetches: usize,
     /// Finding F1's allowance ([`check::Fetches`]): reported, not failed.
     pub f1_ended_lease: usize,
+    /// Retries after a loss ([`check::Fetches::retry_after_loss`]).
+    pub retry_after_loss: usize,
     pub stale_sent: u64,
     pub replays: u64,
     pub elapsed: Duration,
@@ -205,7 +207,7 @@ fn torrent(prep: &Store, seed: u64, i: usize) -> (Vec<u8>, Prepared) {
 }
 
 impl Harness {
-    pub async fn start(plan: Plan) -> Harness {
+    pub async fn start(plan: Plan) -> Result<Harness, String> {
         let dir = Folder::new(plan.seed);
         // Base time starts at the wall clock and only moves forward: the
         // pipeline's own heartbeat task expires remote leases by the wall
@@ -243,6 +245,7 @@ impl Harness {
             clock: dyn_clock.clone(),
             generation: AtomicU32::new(0),
             authority: Mutex::new(None),
+            unleased: Mutex::new(Vec::new()),
         });
         let coord = Coord::start(&dir.0, dyn_clock.clone(), TTL_SECS, swarm.clone()).await;
         let n_workers = plan.shape.workers;
@@ -255,9 +258,19 @@ impl Harness {
                 .expect("a join token");
             let token = lodestar_cluster::JoinToken::parse(&token.expose()).expect("its text");
             let relay = Relay::start(coord.addr).await;
-            workers.push(Worker::join(i, token, relay, dyn_clock.clone()).await);
+            match Worker::join(i, token, relay, dyn_clock.clone()).await {
+                Ok(w) => workers.push(w),
+                Err(e) => {
+                    drop(workers);
+                    coord.stop().await;
+                    return Err(format!(
+                        "chaos seed {:#x} failed to start: {e}\n\n{plan}",
+                        plan.seed
+                    ));
+                }
+            }
         }
-        Harness {
+        Ok(Harness {
             plan,
             dir,
             clock,
@@ -275,7 +288,7 @@ impl Harness {
             stale_sent: 0,
             replays: 0,
             trace: Vec::new(),
-        }
+        })
     }
 
     fn coord(&self) -> &Coord {
@@ -317,7 +330,7 @@ impl Harness {
         }
         if !worker.connected() || !worker.heartbeat().await {
             worker.forget_session();
-            worker.connect().await;
+            worker.connect().await?;
             if !worker.heartbeat().await {
                 return Err(format!("worker {w} can't reach the coordinator"));
             }
@@ -383,7 +396,7 @@ impl Harness {
                 let w = &mut self.workers[worker];
                 w.dead = false;
                 w.forget_session();
-                w.connect().await;
+                w.connect().await?;
             }
             Step::Partition { worker, cut } => self.workers[worker].relay.cut(cut),
             Step::Heal { worker } => {
@@ -464,6 +477,16 @@ impl Harness {
                      yet the coordinator still has it current"
                 ));
             }
+            // No fault of the harness's ended it, so the coordinator must
+            // still have it: one it ended under a connected worker is a
+            // coordinator bug, not F1 (the runner's review, I2).
+            if !f1 && !current {
+                return Err(format!(
+                    "worker {w} holds lease {token:#x} of key {:02x}{:02x}.., which the \
+                     coordinator ended with no injected fault to end it",
+                    key[0], key[1]
+                ));
+            }
             let Some(&k) = self.by_hash.get(&key) else {
                 return Err(format!("worker {w} was granted a key nobody found"));
             };
@@ -474,6 +497,7 @@ impl Harness {
                 generation: self.generation,
                 at_ms: now,
                 f1,
+                lost: self.keys[k].fate == Fate::Lost,
             });
             match self.keys[k].fate {
                 Fate::Fetches => fetched.push((key, token, self.keys[k].torrent.clone())),
@@ -612,6 +636,15 @@ impl Harness {
         }
         let server = self.coord().server.clone();
         let stats = self.coord().remote().stats.clone();
+        // Nothing else of this worker's in flight, so the deltas below are
+        // this step's alone (no other worker sends during a step).
+        let state = self.workers[w].state.clone();
+        wait_until("the worker's earlier reports to go out", DEADLINE, || {
+            let n = state.lock().map(|s| s.reporting).unwrap_or(0);
+            (n == 0, n)
+        })
+        .await?;
+        self.workers[w].heartbeat().await;
         let stale_reports = server.snapshot().stale_reports;
         let stale_records = stats.stale.load(Ordering::Acquire);
         let worker = &self.workers[w];
@@ -630,17 +663,22 @@ impl Harness {
         }
         self.stale_sent += n_reports + n_records;
         let seen = server.snapshot().stale_reports - stale_reports;
-        if seen < n_reports {
+        if seen != n_reports {
             return Err(format!(
                 "fencing: {n_reports} stale reports sent, {seen} counted stale"
             ));
         }
-        wait_until("the stale records to be counted stale", DEADLINE, || {
+        let counted = wait_until("the stale records to be counted stale", DEADLINE, || {
             let n = stats.stale.load(Ordering::Acquire) - stale_records;
             (n >= n_records, n)
         })
         .await
         .map_err(|e| format!("fencing: {e}"))?;
+        if counted != n_records {
+            return Err(format!(
+                "fencing: {n_records} stale records sent, {counted} counted stale"
+            ));
+        }
         Ok(())
     }
 
@@ -763,7 +801,7 @@ impl Harness {
             if self.workers[w].dead {
                 self.workers[w].dead = false;
                 self.workers[w].forget_session();
-                self.workers[w].connect().await;
+                self.workers[w].connect().await?;
             }
             self.ensure_connected(w).await?;
         }
@@ -890,6 +928,10 @@ impl Harness {
                 fetches.violations.join("\n  ")
             ));
         }
+        let unleased = lock(&self.swarm.unleased).clone();
+        if !unleased.is_empty() {
+            return Err(format!("exactly-once: {}", unleased.join("\n  ")));
+        }
         for line in &fetches.f1_ended_lease {
             println!("F1_ENDED_LEASE {line}");
         }
@@ -904,6 +946,7 @@ impl Harness {
             granted,
             fetches: lock(&self.log).len(),
             f1_ended_lease: fetches.f1_ended_lease.len(),
+            retry_after_loss: fetches.retry_after_loss.len(),
             stale_sent: self.stale_sent,
             replays: self.replays,
             elapsed: started.elapsed(),
@@ -978,5 +1021,5 @@ impl Harness {
 pub async fn run(seed: u64, shape: plan::Shape) -> Result<Report, String> {
     let plan = Plan::new(seed, shape);
     println!("{plan}");
-    Harness::start(plan).await.run().await
+    Harness::start(plan).await?.run().await
 }

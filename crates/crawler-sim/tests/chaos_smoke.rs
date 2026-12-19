@@ -38,7 +38,10 @@ async fn smoke_seeds_reconcile_and_stay_exactly_once() {
         replays += report.replays;
         // F1 (the runner's rulings): reported per seed, never folded into
         // the strict check, and keyed to the faults the harness injected.
-        println!("seed {seed:#x}: F1_ENDED_LEASE {}", report.f1_ended_lease);
+        println!(
+            "seed {seed:#x}: F1_ENDED_LEASE {} RETRY_AFTER_LOSS {}",
+            report.f1_ended_lease, report.retry_after_loss
+        );
         f1 += report.f1_ended_lease;
         println!("seed {seed:#x}: {report:?}");
     }

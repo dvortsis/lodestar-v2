@@ -40,6 +40,10 @@ use super::relay::Relay;
 /// A connect, join or request that takes longer has failed.
 const WITHIN: Duration = Duration::from_secs(15);
 
+/// How long the runtime keeps listing an accepted result's lease
+/// (`lodestar_pipeline::worker::FINISHED_GRACE`, crate-private there).
+const FINISHED_GRACE_MS: i64 = 180_000;
+
 /// Every claim's source (any id the coordinator has no plugin for).
 pub const SOURCE: u8 = 5;
 
@@ -69,6 +73,12 @@ pub struct State {
     pub accepted: BTreeSet<u64>,
     /// The leases those batches carried.
     pub accepted_leases: Vec<([u8; 20], u64)>,
+    /// Each accepted lease with the base time of its acceptance: listed on
+    /// a reconnect for [`FINISHED_GRACE`], as the runtime keeps its out
+    /// entries.
+    pub finished: Vec<([u8; 20], u64, i64)>,
+    /// Accepted batches whose `Fetched` reports aren't on the wire yet.
+    pub reporting: u32,
     /// Batches it refused for now (backpressure).
     pub refused: u64,
     /// The session ended (closed by either side).
@@ -108,12 +118,17 @@ impl Live {
 }
 
 /// Owns the session until it ends.
-async fn own(mut session: WorkerSession, state: Arc<Mutex<State>>, mut asks: mpsc::Receiver<Ask>) {
+async fn own(
+    mut session: WorkerSession,
+    state: Arc<Mutex<State>>,
+    clock: Arc<dyn Clock>,
+    mut asks: mpsc::Receiver<Ask>,
+) {
     let handle = session.handle();
     loop {
         tokio::select! {
             event = session.next_event() => match event {
-                Some(e) => on_event(&state, &handle, e).await,
+                Some(e) => on_event(&state, &handle, clock.now_ms(), e).await,
                 None => break,
             },
             Some(ask) = asks.recv() => match ask {
@@ -151,11 +166,12 @@ impl Worker {
         token: JoinToken,
         relay: Relay,
         clock: Arc<dyn Clock>,
-    ) -> Worker {
-        let joining = Joining::new(token).expect("a joining key");
+    ) -> Result<Worker, String> {
+        let joining =
+            Joining::new(token).map_err(|e| format!("worker {index}'s joining key: {e}"))?;
         let creds = join(&relay.addr.to_string(), joining, clock.clone(), WITHIN)
             .await
-            .expect("the join");
+            .map_err(|e| format!("worker {index}'s join: {e:?}"))?;
         let mut w = Worker {
             index,
             id: creds.worker(),
@@ -167,8 +183,8 @@ impl Worker {
             dead: false,
         };
         w.state().next_batch = 1;
-        w.connect().await;
-        w
+        w.connect().await?;
+        Ok(w)
     }
 
     pub fn state(&self) -> MutexGuard<'_, State> {
@@ -181,7 +197,7 @@ impl Worker {
 
     /// A new session: says `Hello`, lists what the outbox answers for,
     /// then sends the outbox again.
-    pub async fn connect(&mut self) {
+    pub async fn connect(&mut self) -> Result<(), String> {
         let link = connect(
             &self.relay.addr.to_string(),
             &self.creds,
@@ -189,7 +205,7 @@ impl Worker {
             WITHIN,
         )
         .await
-        .expect("a connection to the coordinator");
+        .map_err(|e| format!("worker {}'s connection: {e:?}", self.index))?;
         let config = WorkerConfig {
             auto_heartbeat: false,
             ..WorkerConfig::default()
@@ -201,7 +217,7 @@ impl Worker {
             config,
         )
         .await
-        .expect("the session's welcome");
+        .map_err(|e| format!("worker {}'s welcome: {e:?}", self.index))?;
         let handle = session.handle();
         let listed: Vec<HeldLease> = {
             let mut s = self.state();
@@ -210,15 +226,20 @@ impl Worker {
             for p in s.outbox.values_mut() {
                 p.sent = false;
             }
-            // Every lease it still answers for, as the worker runtime lists
-            // them: held and not yet fetched (kept across a reconnect, gone
-            // after a kill), results waiting for an answer, and losses not
-            // yet sent.
+            // What the worker runtime lists (`WorkerLeases::tokens`): keys
+            // held and not yet fetched (kept across a reconnect, gone after
+            // a kill), results waiting for an answer, and accepted ones for
+            // the grace. Not a lease with a loss waiting to be sent: the
+            // runtime takes it from its leases before reporting, so the
+            // coordinator returns it and the late report arrives stale.
+            let now = self.clock.now_ms();
+            s.finished
+                .retain(|&(_, _, at)| now - at < FINISHED_GRACE_MS);
             s.held
                 .iter()
                 .map(|(&k, &t)| (k, t))
                 .chain(s.outbox.values().flat_map(|p| p.leases.iter().copied()))
-                .chain(s.reports.iter().map(|r| (r.key, r.token)))
+                .chain(s.finished.iter().map(|&(k, t, _)| (k, t)))
                 .map(|(key, token)| HeldLease { key, token })
                 .collect::<Vec<_>>()
         };
@@ -230,7 +251,7 @@ impl Worker {
             }
         }
         let (asks, rx) = mpsc::channel(4);
-        let events = tokio::spawn(own(session, self.state.clone(), rx));
+        let events = tokio::spawn(own(session, self.state.clone(), self.clock.clone(), rx));
         let live = Live {
             handle,
             asks,
@@ -239,6 +260,7 @@ impl Worker {
         live.ask(|tx| Ask::Holding(listed, tx)).await;
         self.live = Some(live);
         self.flush().await;
+        Ok(())
     }
 
     /// Sends what the outbox holds: reports, then batches not on the wire.
@@ -425,7 +447,8 @@ impl Worker {
 
     /// Whether every batch on the wire has had its answer.
     pub fn answered(&self) -> bool {
-        self.state().outbox.values().all(|p| !p.sent)
+        let s = self.state();
+        s.outbox.values().all(|p| !p.sent) && s.reporting == 0
     }
 
     /// Batches refused for now go out again.
@@ -445,6 +468,9 @@ impl Worker {
         self.relay.heal();
         let mut s = self.state();
         s.held.clear();
+        s.reporting = 0;
+        // The runtime's out entries are memory too.
+        s.finished.clear();
         s.ended = true;
         for p in s.outbox.values_mut() {
             p.sent = false;
@@ -468,7 +494,7 @@ impl Drop for Worker {
 }
 
 /// What the session's event task does with each event.
-async fn on_event(state: &Mutex<State>, handle: &SessionHandle, event: WorkerEvent) {
+async fn on_event(state: &Mutex<State>, handle: &SessionHandle, now_ms: i64, event: WorkerEvent) {
     match event {
         WorkerEvent::Regranted(items) => {
             let mut s = lock(state);
@@ -493,6 +519,9 @@ async fn on_event(state: &Mutex<State>, handle: &SessionHandle, event: WorkerEve
                 match s.outbox.remove(&batch) {
                     Some(p) => {
                         s.accepted_leases.extend(p.leases.iter().copied());
+                        s.finished
+                            .extend(p.leases.iter().map(|&(k, t)| (k, t, now_ms)));
+                        s.reporting += 1;
                         p.leases
                     }
                     None => return,
@@ -509,6 +538,7 @@ async fn on_event(state: &Mutex<State>, handle: &SessionHandle, event: WorkerEve
                 .collect();
             let _ = handle.report(fetched).await;
             let _ = handle.committed(leases).await;
+            lock(state).reporting -= 1;
         }
         WorkerEvent::Ended(_) => lock(state).ended = true,
         // Hints need peers to dial and nothing here dials; snapshots,

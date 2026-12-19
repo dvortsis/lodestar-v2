@@ -77,6 +77,9 @@ pub struct Swarm {
     pub clock: Arc<dyn Clock>,
     pub generation: AtomicU32,
     pub authority: Mutex<Option<Arc<LeaseAuthority>>>,
+    /// Fetches the built-in worker made without holding the key's lease:
+    /// each fails the seed.
+    pub unleased: Mutex<Vec<String>>,
 }
 
 impl Fetcher for Swarm {
@@ -85,10 +88,16 @@ impl Fetcher for Swarm {
         _peer: SocketAddr,
         key: InfoHash,
     ) -> BoxFuture<'static, Result<Fetched, FailureKind>> {
-        let token = lock(&self.authority)
-            .as_ref()
-            .and_then(|a| a.get(&key))
-            .map_or(0, |l| l.token.0);
+        let lease = lock(&self.authority).as_ref().and_then(|a| a.get(&key));
+        let token = match lease {
+            Some(l) if l.holder == WorkerId::LOCAL => l.token.0,
+            other => {
+                lock(&self.unleased).push(format!(
+                    "the built-in worker fetched {key:?} holding no lease of it (lease {other:?})"
+                ));
+                other.map_or(0, |l| l.token.0)
+            }
+        };
         lock(&self.log).push(FetchRecord {
             key,
             node: COORDINATOR,
@@ -96,6 +105,7 @@ impl Fetcher for Swarm {
             generation: self.generation.load(Ordering::Acquire),
             at_ms: self.clock.now_ms(),
             f1: false,
+            lost: !self.torrents.get(&key).is_some_and(Option::is_some),
         });
         let info = self.torrents.get(&key).cloned().flatten();
         Box::pin(async move {
