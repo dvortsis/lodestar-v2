@@ -4374,11 +4374,13 @@ impl FiltersApi {
         pin.key = self.store().pin_aside().ok();
         // The lower of the two indexes' watermarks, as `aside_for` reads.
         let after = index.watermark().ok()?.min(index.files_watermark().ok()?);
+        // Read before the refresh, as `aside_for` reads it: what it names
+        // is searchable once the handle is refreshed (`reindex_watermark`).
+        let reindexed = index.reindex_watermark().ok()?;
         index.refresh().ok()?;
         if index.resyncing() {
             return None;
         }
-        let reindexed = index.reindex_watermark().ok()?;
         let mut ids: Vec<i64> = Vec::new();
         for &sig in &sigs {
             let node = Node::Sig {

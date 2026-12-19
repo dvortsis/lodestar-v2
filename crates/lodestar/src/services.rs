@@ -232,9 +232,6 @@ impl Services {
                 // still marked as reading had its process die, so it
                 // resumes only through revalidation (IMP-1's restart rule).
                 store.interrupt_import_jobs(crate::unix_now())?;
-                // Every hold a filter change took on the log goes, before
-                // the API serves.
-                store.clear_aside_pins()?;
                 Ok::<_, BoxError>(store)
             })
             .await??
@@ -246,6 +243,13 @@ impl Services {
         // nothing is crawled and nothing needs saving. A pending address
         // change is armed (`arm`, below) only once the start has run.
         let (listener, listening) = system::address::listen(address, config).await?;
+        // Every hold a filter change took on the log goes, before the API
+        // serves: once this copy holds the address, so a second copy that
+        // can't bind never touches the running one's.
+        control
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear_aside_pins()?;
         // The scrape scheduler opens its own connection (below).
         let (db2, store_config2, hot_dir2) = (db.clone(), store_config.clone(), hot_dir.clone());
         let block_control = control.clone();

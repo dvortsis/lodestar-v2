@@ -24,7 +24,7 @@ Owns:
 
 ## The log the change reads
 - **The `reindex_log` the transaction reads is held until it commits.** Before it reads its index, the change records, in one statement, the highest entry the prune may have taken so far, under a key of its own (`reindex_reader:aside:<n>`, `Store::pin_aside`). The prune's floor is the lowest `reindex_reader:*` record, so every entry the index applies after that stays.
-- **The record goes with the change:** its transaction deletes it; a change that doesn't reach the store lets it go on its way out, a panic included (a guard dropped after the store lock); and the start clears any left before the API serves (`Store::clear_aside_pins`).
+- **The record goes with the change:** its transaction deletes it; a change that doesn't reach the store lets it go on its way out, a panic included (a guard dropped after the store lock); and the start clears any left once it holds its address, before the API serves (`Store::clear_aside_pins`), so a second copy that can't bind never touches the running one's.
 - **A log gone past what the search read sets the core gate:** when an entry after it may be gone, a torrent changed since the search can't be found. Without the record (one that couldn't be written), this is what holds.
 - **The holder shows:** `reindex_log_pin{by="aside"}`, the lowest such record (`docs/metrics.md`).
 
