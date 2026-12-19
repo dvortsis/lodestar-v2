@@ -173,6 +173,12 @@ pub mod repair {
     pub const MISSING_FILES: i64 = 1 << 2;
     pub const INCONSISTENT_FILES: i64 = 1 << 3;
     pub const ALL: i64 = MISSING_NAME | MISSING_SIZE | MISSING_FILES | INCONSISTENT_FILES;
+    /// Not a repair, and never in [`ALL`]: a row a source purge left
+    /// behind, its info unknown and no job holding it. A fetch verified
+    /// here makes it a plain row ([`crate::Store::write`]'s upgrade clears
+    /// it with `flags::IMPORTED`); any other quality write drops it, as
+    /// writes keep only [`ALL`]. Readers that predate it never act on it.
+    pub const LEFT_BEHIND: i64 = 1 << 16;
 }
 
 /// A torrent's three independent states plus privacy.

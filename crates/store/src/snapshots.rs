@@ -1695,6 +1695,23 @@ fn purge_one(
                  ON CONFLICT (key) DO UPDATE SET value = excluded.value",
                 params![crate::LISTS_GEN_KEY, next],
             )?;
+            // A library scan's generation moves past both stores' too, so
+            // no scan from either goes on in the copy.
+            let scan_gen = |c: &Connection| -> rusqlite::Result<i64> {
+                Ok(c.query_row(
+                    "SELECT value FROM settings WHERE key = ?1 AND typeof(value) = 'integer'",
+                    [crate::PACK_SCAN_GEN_KEY],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(0))
+            };
+            let next = scan_gen(&tx)?.max(scan_gen(live)?).saturating_add(1);
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                params![crate::PACK_SCAN_GEN_KEY, next],
+            )?;
             // The other dropping lists the copy takes weren't the ones its
             // torrents were judged by: what's stored under them is put
             // aside until today's filter judges it (in an older copy, whose
@@ -3303,6 +3320,34 @@ mod tests {
         assert_eq!(get(crate::CORE_AFTER_KEY), ["0"]);
         assert_eq!(rows(&copy, "SELECT sig FROM cs_sigs"), ["77"]);
         assert_eq!(get(crate::LISTS_GEN_KEY), ["5"]);
+    }
+
+    /// A rollback moves a library scan's generation past both stores', and
+    /// leaves no scan under way and nothing covered: a scanner of either
+    /// store records nothing in the copy.
+    #[test]
+    fn a_rollback_moves_the_scan_generation_past_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, _db) = live(dir.path());
+        for _ in 0..4 {
+            store.start_pack_scan(1, "t").unwrap();
+            let generation = store.pack_scan().unwrap().unwrap().generation;
+            store.stop_pack_scan(generation).unwrap();
+        }
+        let live_gen = store.pack_scan_generation_for_tests();
+        assert_eq!(live_gen, 4);
+        let copy = dir.path().join("scan.tmp");
+        drop(fixture(&copy, Plan::KNOWN_THROUGH));
+        purge_for_restore(store.connection(), &copy, T + 2 * DAY).unwrap();
+        let get = |key: &str| {
+            rows(
+                &copy,
+                &format!("SELECT value FROM settings WHERE key = '{key}'"),
+            )
+        };
+        assert_eq!(get(crate::PACK_SCAN_GEN_KEY), ["5"]);
+        assert_eq!(get(crate::PACK_SCAN_RULES_KEY), Vec::<String>::new());
+        assert_eq!(get(crate::PACK_SCAN_COVERED_KEY), Vec::<String>::new());
     }
 
     /// A rollback whose copy takes core switches, override list entries or

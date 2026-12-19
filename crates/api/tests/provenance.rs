@@ -45,7 +45,15 @@ fn fresh_ip() -> SocketAddr {
 /// The pipeline, as far as provenance asks: its plugins' names and
 /// consent classes.
 #[derive(Debug)]
-struct FakeOps;
+/// Nyaa's listed state and `purge_pending`; the others are enabled.
+#[derive(Clone, Copy)]
+struct FakeOps {
+    nyaa: (&'static str, bool),
+}
+
+const OPS: FakeOps = FakeOps {
+    nyaa: ("enabled", false),
+};
 
 fn source(id: u8, plugin: &str, name: &str, consent: &str) -> Source {
     serde_json::from_value(json!({
@@ -123,10 +131,18 @@ impl OpsApi for FakeOps {
     }
 
     fn sources(&self) -> BoxFuture<'_, Result<Vec<Source>, OpsError>> {
-        Box::pin(async {
+        let (state, pending) = self.nyaa;
+        Box::pin(async move {
             Ok(vec![
                 source(0, "dht", "Mainline DHT", "none"),
-                source(1, "nyaa", "Nyaa", "external"),
+                {
+                    let mut nyaa = source(1, "nyaa", "Nyaa", "external");
+                    let mut v = serde_json::to_value(&nyaa).unwrap();
+                    v["state"] = json!(state);
+                    v["purge_pending"] = json!(pending);
+                    nyaa = serde_json::from_value(v).unwrap();
+                    nyaa
+                },
                 source(2, "prowlarr", "Prowlarr", "account"),
             ])
         })
@@ -231,6 +247,11 @@ fn fixture() -> Fixture {
 /// and (with `remote`) one a remote worker brought in (WK-9): an info
 /// dict, but `REMOTE_UNVERIFIED`, since the coordinator never hashed it.
 fn fixture_with(import: bool, remote: bool) -> Fixture {
+    fixture_on(import, remote, OPS)
+}
+
+/// [`fixture_with`] over `ops`.
+fn fixture_on(import: bool, remote: bool, ops: FakeOps) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("t.db");
     let mut store = Store::open(&db, StoreConfig::default()).unwrap();
@@ -350,6 +371,28 @@ fn fixture_with(import: bool, remote: bool) -> Fixture {
     let mut w = index.writer(15 << 20).unwrap();
     w.catch_up(&mut store, 10).unwrap();
     w.commit().unwrap();
+    // Nyaa listed as purged: purged here too, after the index wrote what
+    // it found, and the index caught up again.
+    if ops.nyaa.0 == "purged" {
+        store
+            .set_source_state(nyaa, lodestar_store::SourceState::Disabled)
+            .unwrap();
+        store.begin_source_purge(nyaa, 1_700_000_500).unwrap();
+        let mut at = Some(lodestar_store::unverified::PurgeCursor::START);
+        while let Some(c) = at {
+            at = store.purge_source(nyaa, c, 2).unwrap().next;
+        }
+        store.finish_source_purge(nyaa, 1_700_000_600).unwrap();
+        w.catch_up(&mut store, 10).unwrap();
+        w.commit().unwrap();
+    }
+    // Nyaa listed with its purge pending: begun in the store too.
+    if ops.nyaa.1 {
+        store
+            .set_source_state(nyaa, lodestar_store::SourceState::Disabled)
+            .unwrap();
+        store.begin_source_purge(nyaa, 1_700_000_500).unwrap();
+    }
     drop(store);
 
     let auth = Arc::new(Auth::load(&dir.path().join("auth.json"), false).unwrap());
@@ -365,7 +408,7 @@ fn fixture_with(import: bool, remote: bool) -> Fixture {
             hot: None,
             events: None,
             settings: None,
-            ops: Some(Arc::new(FakeOps)),
+            ops: Some(Arc::new(ops)),
             user_data: Some(Arc::new(Mutex::new(
                 Store::open(&db, StoreConfig::default()).unwrap(),
             ))),
@@ -736,6 +779,127 @@ async fn a_key_searches_public_sources_only() {
         .await;
         assert_eq!(r.status, StatusCode::OK, "{route}: {}", r.text);
     }
+}
+
+/// A source that's purged, or being purged, is no source a key names:
+/// `source:` gets the refusal any non-public source gets, and its facet
+/// lists it nowhere. Once purged, nothing in the index is under it.
+#[tokio::test]
+async fn a_purged_source_is_no_key_scope() {
+    for (state, pending) in [("purged", false), ("disabled", true)] {
+        let f = fixture_on(
+            false,
+            false,
+            FakeOps {
+                nyaa: (state, pending),
+            },
+        );
+        let c = signed_in(&f).await;
+        let key = make_key(&f, &c, "api_key").await;
+        let as_key = |uri: String| {
+            req(
+                Method::GET,
+                &uri,
+                &[(header::HeaderName::from_static("x-api-key"), key.as_str())],
+                None,
+            )
+        };
+        let refusal = send(&f, as_key("/api/v1/search?q=source:prowlarr".into())).await;
+        for route in ["search", "facets"] {
+            let r = send(&f, as_key(format!("/api/v1/{route}?q=source:nyaa"))).await;
+            assert_eq!(
+                r.status,
+                StatusCode::BAD_REQUEST,
+                "{state} {route}: {}",
+                r.text
+            );
+            if route == "search" {
+                assert_eq!(r.text, refusal.text, "{state}");
+            }
+            let r = send(&f, as_key(format!("/api/v1/{route}?q=source:dht"))).await;
+            assert_eq!(r.status, StatusCode::OK, "{state} {route}: {}", r.text);
+        }
+        let r = send(&f, as_key("/api/v1/facets".into())).await;
+        let values = r.json()["facets"]["source"]["values"].clone();
+        assert!(
+            values
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| v["value"] != "nyaa"),
+            "{state}: {values}"
+        );
+        if state == "purged" {
+            let s = get_as(&f, "/api/v1/search?q=source:nyaa", &c).await;
+            assert_eq!(s["total"], 0, "{s}");
+            let s = get_as(&f, "/api/v1/search?q=source:dht", &c).await;
+            assert_eq!(s["total"], 1, "{s}");
+        }
+    }
+}
+
+/// A purge begun while the app runs takes the source out of a key's
+/// scope from the next request, whatever the pipeline listed before.
+#[tokio::test]
+async fn a_source_being_purged_is_no_key_scope() {
+    let f = fixture();
+    let c = signed_in(&f).await;
+    let key = make_key(&f, &c, "api_key").await;
+    let as_key = |uri: &str| {
+        req(
+            Method::GET,
+            uri,
+            &[(header::HeaderName::from_static("x-api-key"), key.as_str())],
+            None,
+        )
+    };
+    let r = send(&f, as_key("/api/v1/search?q=source:nyaa")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    {
+        let mut store = Store::open(f._dir.path().join("t.db"), StoreConfig::default()).unwrap();
+        let nyaa = store
+            .sources()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.plugin == "nyaa")
+            .unwrap()
+            .id;
+        store
+            .set_source_state(nyaa, lodestar_store::SourceState::Disabled)
+            .unwrap();
+        store.begin_source_purge(nyaa, 1_700_000_500).unwrap();
+    }
+    let refused = |r: &Reply| {
+        r.status == StatusCode::BAD_REQUEST && r.json()["error"]["code"] == "key_source"
+    };
+    for route in ["search", "facets"] {
+        let r = send(&f, as_key(&format!("/api/v1/{route}?q=source:nyaa"))).await;
+        assert!(refused(&r), "{route}: {}", r.text);
+    }
+    // Purged, by the store alone: the listing says enabled.
+    {
+        let mut store = Store::open(f._dir.path().join("t.db"), StoreConfig::default()).unwrap();
+        let nyaa = store
+            .sources()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.plugin == "nyaa")
+            .unwrap()
+            .id;
+        store.finish_source_purge(nyaa, 1_700_000_600).unwrap();
+        assert_eq!(
+            store
+                .sources()
+                .unwrap()
+                .into_iter()
+                .find(|s| s.id == nyaa)
+                .unwrap()
+                .state,
+            lodestar_store::SourceState::Purged
+        );
+    }
+    let r = send(&f, as_key("/api/v1/search?q=source:nyaa")).await;
+    assert!(refused(&r), "{}", r.text);
 }
 
 /// An import (never hashed here, `verified:imported`) is in a key's view,

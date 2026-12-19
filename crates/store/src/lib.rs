@@ -2688,7 +2688,39 @@ fn upgrade_unverified(
         0
     };
     let private = import::sticky_private(conn, id)? || kept_privacy & flags::PRIVATE != 0;
-    let keep = flags::IMPORTED | flags::BACKFILL;
+    // An import's mark stays, except on a row a source purge left behind
+    // (`import::repair::LEFT_BEHIND`): a dict verified here makes that a
+    // plain network row, and Insights' imported total takes it off, as a
+    // delete does. A remote worker's record leaves the row marked.
+    let marked = conn
+        .prepare_cached("SELECT 1 FROM import_quality WHERE torrent_id = ?1 AND repair & ?2 != 0")?
+        .exists(params![id, import::repair::LEFT_BEHIND])?;
+    let held = !(marked && locally_verified(t));
+    let keep = if held {
+        flags::IMPORTED | flags::BACKFILL
+    } else {
+        flags::BACKFILL
+    };
+    if !held && flags_now & flags::IMPORTED != 0 {
+        conn.prepare_cached(
+            "UPDATE insights_state SET value = value - 1 WHERE key = 'imported'
+             AND ?1 <= (SELECT coalesce(max(last_id), 0) FROM index_watermark_hour)",
+        )?
+        .execute([id])?;
+        // And it's newly stored at this fetch, under its first source, as
+        // a repair counts a network row.
+        let first: Option<u8> = conn
+            .prepare_cached("SELECT first_source FROM torrents WHERE id = ?1")?
+            .query_row([id], |r| r.get(0))?;
+        if let Some(first) = first {
+            unverified::count_stored(
+                conn,
+                t.metadata_at.div_euclid(3600),
+                insights_days::state(conn)?.compacted_before_day,
+                first,
+            )?;
+        }
+    }
     conn.prepare_cached(
         "UPDATE torrents SET size = ?2, piece_len = ?3, piece_count = ?4, file_count = ?5,
              info_size = ?6, flags = ?7, metadata_at = ?8,
@@ -2748,6 +2780,12 @@ fn upgrade_unverified(
         .execute([id])?;
     }
     import::verified_upgrade(conn, id, private || p.flags & flags::PRIVATE != 0)?;
+    if marked && held {
+        conn.prepare_cached(
+            "UPDATE import_quality SET repair = repair | ?2 WHERE torrent_id = ?1",
+        )?
+        .execute(params![id, import::repair::LEFT_BEHIND])?;
+    }
     // The info-derived columns are this node's now, not the worker's
     // whose record wrote them (WK-12's attribution follows the columns):
     // purging that worker no longer reaches the row.

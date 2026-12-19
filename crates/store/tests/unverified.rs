@@ -1083,6 +1083,16 @@ fn purge_all(store: &mut Store, source: SourceId, limit: usize) -> (PurgeStep, u
         total.torrents_kept += s.torrents_kept;
         total.state_deleted += s.state_deleted;
         total.queue_deleted += s.queue_deleted;
+        total.candidates_deleted += s.candidates_deleted;
+        total.candidates_stripped += s.candidates_stripped;
+        total.memberships_deleted += s.memberships_deleted;
+        total.imports_cleared += s.imports_cleared;
+        total.back_to_fetch += s.back_to_fetch;
+        total.stored_moved += s.stored_moved;
+        total.stored_added += s.stored_added;
+        total.rollups_deleted += s.rollups_deleted;
+        total.firsts_moved += s.firsts_moved;
+        total.cohorts_deleted += s.cohorts_deleted;
         total.rederive |= s.rederive;
         match s.next {
             Some(c) => cursor = c,
@@ -1202,6 +1212,16 @@ fn purge_removes_only_what_the_source_alone_found() {
             torrents_kept: total.torrents_kept as u64,
             state_deleted: total.state_deleted as u64,
             queue_deleted: total.queue_deleted as u64,
+            candidates_deleted: total.candidates_deleted as u64,
+            candidates_stripped: total.candidates_stripped as u64,
+            memberships_deleted: total.memberships_deleted as u64,
+            imports_cleared: total.imports_cleared as u64,
+            back_to_fetch: total.back_to_fetch as u64,
+            stored_moved: total.stored_moved as u64,
+            stored_added: total.stored_added as u64,
+            rollups_deleted: total.rollups_deleted as u64,
+            firsts_moved: total.firsts_moved as u64,
+            cohorts_deleted: total.cohorts_deleted as u64,
         }
     );
     assert_eq!(total.queue_deleted, 1);

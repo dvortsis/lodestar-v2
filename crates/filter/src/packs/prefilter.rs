@@ -276,5 +276,66 @@ impl<'a> Prefilter<'a> {
     }
 }
 
+/// Whether any of `rules` may match a stored torrent named `name` with
+/// `files` and other readings `other`, as `engine` applies its versions:
+/// the exact check a library scan runs where [`Prefilter::may_match`]
+/// lets a rule through.
+///
+/// It classifies the torrent as the re-judge of every stored torrent does
+/// (with your Not junk correction, `not_junk`), and reads each rule's
+/// applied versions on the torrent as it is, on each of its other
+/// readings, and on its Adult reading. It reads no Neutralize entries and
+/// no exceptions, which only take matches away, so it says `true` wherever
+/// the judgment's rule matches. A torrent too large to read again in
+/// another reading counts as a match.
+pub fn scan_matches(
+    engine: &crate::Engine,
+    name: &str,
+    files: &[FileInfo],
+    other: &Other<'_>,
+    not_junk: bool,
+    rules: &[PackRule],
+) -> bool {
+    let fix = lodestar_classify::Correction {
+        adult: None,
+        not_junk,
+    };
+    let (_, class) = crate::reclassify::enrich_corrected(name, files, fix);
+    let adult = class.as_adult();
+    let matches = |name: &str, files: &[FileInfo]| {
+        [&class, &adult].into_iter().any(|class| {
+            let facts = crate::matcher::Facts {
+                class,
+                size: 0,
+                piece_len: 0,
+                flags: 0,
+                discovered_at: 0,
+                now: 0,
+            };
+            let item = crate::core::Item {
+                hashes: &[],
+                name,
+                files,
+                content_type: class.content_type,
+            };
+            let ctx = super::Ctx::new(&item, &facts, &[]);
+            rules.iter().any(|r| {
+                engine
+                    .pack_versions
+                    .applied_action(&engine.manifest, *r, &ctx)
+                    .is_some()
+            })
+        })
+    };
+    if matches(name, files) {
+        return true;
+    }
+    let mut hit = false;
+    let read = other.each_view(|name, files| {
+        hit = hit || matches(name, files);
+    });
+    hit || read.is_err()
+}
+
 #[cfg(test)]
 mod tests;
