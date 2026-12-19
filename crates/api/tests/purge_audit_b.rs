@@ -126,7 +126,7 @@ fn hold_wal(f: &Fixture) {
         .unwrap();
 }
 
-/// Where a scan first finds a name: still in the WAL, or in the database
+/// Where a scan first finds a name: in the WAL, or in the database
 /// file after a checkpoint moved it there.
 #[derive(Debug, Clone, Copy)]
 enum Placed {
