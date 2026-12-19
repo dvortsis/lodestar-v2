@@ -33,6 +33,9 @@ pub const MAX_PAYLOAD: usize = 64 << 10;
 
 /// The `settings` key of the last alert id the dispatcher handled.
 const ALERTS_THROUGH: &str = "notify.alerts_through";
+/// The prefix of the `settings` keys of the last version notified, one
+/// per update kind (`notify.update.available`, …).
+const UPDATE_LAST: &str = "notify.update.";
 
 /// Where a delivery stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,20 +178,14 @@ impl Store {
              ORDER BY created_at, key, channel LIMIT ?1",
         )?;
         let limit = limit.min(i64::MAX as usize) as i64;
-        let rows = stmt.query_map(params![limit, unbegun, channel.map(i64::from)], |r| {
-            Ok(PendingDelivery {
-                key: r.get(0)?,
-                channel: u8::try_from(r.get::<_, i64>(1)?).unwrap_or(u8::MAX),
-                attempts: u32::try_from(r.get::<_, i64>(2)?).unwrap_or(u32::MAX),
-                created_at: r.get(3)?,
-                payload: r.get(4)?,
-            })
-        })?;
+        let rows = stmt.query_map(params![limit, unbegun, channel.map(i64::from)], pending_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Deletes rows created before `before`, then the oldest beyond the
-    /// newest `max_rows`. Returns how many went.
+    /// Deletes rows created before `before`, then the oldest finished
+    /// rows beyond the newest `max_rows` finished ones. A `Pending` row is
+    /// never taken by the count: it hasn't been sent yet. Returns how many
+    /// went.
     pub fn notify_prune(&mut self, before: i64, max_rows: u64) -> Result<usize> {
         let tx = crate::begin_write(&mut self.conn)?;
         let mut deleted = tx.execute(
@@ -196,13 +193,76 @@ impl Store {
             [before],
         )?;
         deleted += tx.execute(
-            "DELETE FROM notify_deliveries WHERE (key, channel) IN (
-                 SELECT key, channel FROM notify_deliveries
+            "DELETE FROM notify_deliveries WHERE state != 0 AND (key, channel) IN (
+                 SELECT key, channel FROM notify_deliveries WHERE state != 0
                  ORDER BY created_at DESC, key DESC, channel DESC LIMIT -1 OFFSET ?1)",
             [max_rows.min(i64::MAX as u64) as i64],
         )?;
         tx.commit()?;
         Ok(deleted)
+    }
+
+    /// At a start: gives up the `Pending` rows whose send began twice or
+    /// that were created before `stale_before` (marked `Failed`), and
+    /// returns how many, with up to `limit` of the rest whose send began
+    /// once: those a stop or crash cut off, to send once more. Rows past
+    /// `limit` wait for a later start.
+    pub fn notify_recover(
+        &mut self,
+        stale_before: i64,
+        limit: usize,
+        now: i64,
+    ) -> Result<(usize, Vec<PendingDelivery>)> {
+        let tx = crate::begin_write(&mut self.conn)?;
+        let stale = tx.execute(
+            "UPDATE notify_deliveries SET state = 2, done_at = ?2
+             WHERE state = 0 AND (attempts >= 2 OR created_at < ?1)",
+            params![stale_before, now],
+        )?;
+        let resend = {
+            let mut stmt = tx.prepare_cached(
+                "SELECT key, channel, attempts, created_at, payload FROM notify_deliveries
+                 WHERE state = 0 AND attempts = 1
+                 ORDER BY created_at, key, channel LIMIT ?1",
+            )?;
+            let rows = stmt.query_map([limit.min(i64::MAX as usize) as i64], pending_row)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        tx.commit()?;
+        Ok((stale, resend))
+    }
+
+    /// Claims an update event's deliveries, unless the last one claimed
+    /// for `kind` named the same `version`: a `settings` key per kind
+    /// remembers it, so a pruned row can't let "X is available" go out
+    /// twice. Returns whether it claimed.
+    pub fn notify_claim_update(
+        &mut self,
+        kind: &str,
+        version: &str,
+        claims: &[(String, u8, Vec<u8>)],
+        now: i64,
+    ) -> Result<bool> {
+        let key = format!("{UPDATE_LAST}{kind}");
+        let tx = crate::begin_write(&mut self.conn)?;
+        let last: Option<String> = tx
+            .query_row("SELECT value FROM settings WHERE key = ?1", [&key], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if last.as_deref() == Some(version) {
+            return Ok(false);
+        }
+        for (k, channel, payload) in claims {
+            claim(&tx, k, *channel, payload, now)?;
+        }
+        tx.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            params![key, version],
+        )?;
+        tx.commit()?;
+        Ok(true)
     }
 
     /// The last alert id the dispatcher handled; `None` before its first
@@ -278,6 +338,16 @@ impl Store {
         tx.commit()?;
         Ok(true)
     }
+}
+
+fn pending_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PendingDelivery> {
+    Ok(PendingDelivery {
+        key: r.get(0)?,
+        channel: u8::try_from(r.get::<_, i64>(1)?).unwrap_or(u8::MAX),
+        attempts: u32::try_from(r.get::<_, i64>(2)?).unwrap_or(u32::MAX),
+        created_at: r.get(3)?,
+        payload: r.get(4)?,
+    })
 }
 
 fn claim(
@@ -358,11 +428,100 @@ mod tests {
         assert_eq!(s.notify_pending(10).unwrap()[0].attempts, 2);
     }
 
+    /// The count prune never takes a row not yet sent.
+    #[test]
+    fn the_count_prune_spares_pending_rows() {
+        let (_d, mut s) = store();
+        for i in 0..6 {
+            s.notify_claim(&format!("k{i}"), 1, b"", 100 + i).unwrap();
+        }
+        for i in 2..6 {
+            s.notify_mark(&format!("k{i}"), 1, DeliveryState::Sent, 200)
+                .unwrap();
+        }
+        assert_eq!(s.notify_prune(0, 1).unwrap(), 3, "the 3 oldest sent");
+        let left: Vec<String> = (0..6)
+            .filter(|i| s.notify_state(&format!("k{i}"), 1).unwrap().is_some())
+            .map(|i| format!("k{i}"))
+            .collect();
+        assert_eq!(left, ["k0", "k1", "k5"]);
+    }
+
+    #[test]
+    fn recovery_gives_up_stale_rows_and_returns_those_begun_once() {
+        let (_d, mut s) = store();
+        for (key, created, begun) in [
+            ("old", 10, 1),
+            ("twice", 100, 2),
+            ("once", 100, 1),
+            ("fresh", 100, 0),
+        ] {
+            s.notify_claim(key, 1, b"", created).unwrap();
+            for _ in 0..begun {
+                s.notify_begin(key, 1).unwrap();
+            }
+        }
+        let (stale, resend) = s.notify_recover(50, 10, 200).unwrap();
+        assert_eq!(stale, 2, "too old, and begun twice");
+        assert_eq!(
+            resend.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(),
+            ["once"]
+        );
+        assert_eq!(
+            s.notify_state("old", 1).unwrap(),
+            Some(DeliveryState::Failed)
+        );
+        assert_eq!(
+            s.notify_state("fresh", 1).unwrap(),
+            Some(DeliveryState::Pending)
+        );
+        assert!(
+            s.notify_recover(50, 0, 200).unwrap().1.is_empty(),
+            "bounded"
+        );
+    }
+
+    /// An update is claimed once per version and kind, even after its rows
+    /// are pruned.
+    #[test]
+    fn an_update_version_is_claimed_once_even_after_a_prune() {
+        let (_d, mut s) = store();
+        let claims = |v: &str| vec![(format!("update:available:{v}"), 2, b"{}".to_vec())];
+        assert!(
+            s.notify_claim_update("available", "2.0.0", &claims("2.0.0"), 100)
+                .unwrap()
+        );
+        s.notify_mark("update:available:2.0.0", 2, DeliveryState::Sent, 101)
+            .unwrap();
+        s.notify_prune(i64::MAX, 0).unwrap();
+        assert_eq!(
+            s.notify_state("update:available:2.0.0", 2).unwrap(),
+            None,
+            "pruned"
+        );
+        assert!(
+            !s.notify_claim_update("available", "2.0.0", &claims("2.0.0"), 200)
+                .unwrap()
+        );
+        assert!(s.notify_pending(10).unwrap().is_empty());
+        assert!(
+            s.notify_claim_update("installed", "2.0.0", &[], 200)
+                .unwrap(),
+            "per kind"
+        );
+        assert!(
+            s.notify_claim_update("available", "2.0.1", &claims("2.0.1"), 200)
+                .unwrap()
+        );
+    }
+
     #[test]
     fn the_prune_keeps_the_newest_within_the_retention() {
         let (_d, mut s) = store();
         for i in 0..10 {
             s.notify_claim(&format!("k{i}"), 1, b"", 100 + i).unwrap();
+            s.notify_mark(&format!("k{i}"), 1, DeliveryState::Sent, 200)
+                .unwrap();
         }
         assert_eq!(s.notify_prune(103, 100).unwrap(), 3, "older than 103");
         assert_eq!(s.notify_prune(0, 4).unwrap(), 3, "beyond the newest 4");

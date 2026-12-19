@@ -394,7 +394,9 @@ fn feed_xml(store: &Store, id: i64, adult: bool, origin: &str) -> ApiResult<Opti
 /// entirely ([`shown_row`] on top of the store's served check). Each
 /// item carries `private_source` from every privacy bit (§18.7), so the
 /// senders keep it on this computer and send only the count
-/// (`Notification::shareable_items`).
+/// (`Notification::shareable_items`). `shown_row` doesn't apply search's
+/// default `verified` filter: the percolator matched these alerts under
+/// it already.
 pub fn notification_items(
     store: &Store,
     torrent_ids: &[i64],

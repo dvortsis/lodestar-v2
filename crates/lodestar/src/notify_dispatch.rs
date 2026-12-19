@@ -54,6 +54,12 @@ use crate::settings::updates::Updates;
 
 /// The update events kept waiting at most; more are counted and dropped.
 pub const INBOX: usize = 64;
+/// Alert batches claimed per wake at most, so the stop is looked at between
+/// them.
+const CLAIM_BATCHES: usize = 8;
+/// Deliveries cut off by a stop or crash sent once more per start at most;
+/// any more wait for a later start.
+const RESEND_MAX: usize = 1024;
 
 /// How the dispatcher runs.
 #[derive(Debug, Clone)]
@@ -173,12 +179,17 @@ impl UpdateNote {
     }
 
     fn key(&self) -> String {
-        let what = match self.what {
+        format!("update:{}:{}", self.what.as_str(), self.version)
+    }
+}
+
+impl UpdateWhat {
+    fn as_str(self) -> &'static str {
+        match self {
             UpdateWhat::Available => "available",
             UpdateWhat::Installed => "installed",
             UpdateWhat::Failed => "failed",
-        };
-        format!("update:{what}:{}", self.version)
+        }
     }
 }
 
@@ -305,29 +316,53 @@ impl Dispatcher {
             if *stopped.borrow() {
                 return;
             }
-            let resend = me.recover().await;
-            // Update events on their own task: a slow send never leaves the
-            // inbox full, and the inbox closing never stops alerts.
-            let notes = tokio::spawn(me.clone().take_notes(rx, wake.clone(), stopped.clone()));
-            if me.clone().send_rows(resend, &stopped).await {
-                me.run(&wake, &stopped).await;
+            let mut resend: BTreeMap<u8, Vec<PendingDelivery>> = BTreeMap::new();
+            for p in me.recover().await {
+                resend.entry(p.channel).or_default().push(p);
             }
+            // A worker per channel, each with its own wake: a channel that
+            // hangs holds up only its own messages, never the claims or
+            // another channel's sends.
+            let mut workers = tokio::task::JoinSet::new();
+            let mut wakes = Vec::new();
+            for channel in CHANNELS {
+                let channel = code(channel);
+                let own = Arc::new(Notify::new());
+                wakes.push(own.clone());
+                let rows = resend.remove(&channel).unwrap_or_default();
+                workers.spawn(me.clone().work(channel, rows, own, stopped.clone()));
+            }
+            // Update events on their own task too: a slow send never leaves
+            // the inbox full, and the inbox closing never stops alerts.
+            let notes = tokio::spawn(me.clone().take_notes(rx, wake.clone(), stopped.clone()));
+            me.run(&wake, &wakes, &stopped).await;
             let _ = notes.await;
+            while workers.join_next().await.is_some() {}
         });
         (wiring, task)
     }
 
-    async fn run(self: &Arc<Self>, wake: &Notify, stopped: &watch::Receiver<bool>) {
+    /// Claims new alerts and prunes, and wakes every channel's worker after
+    /// each claim. Never sends, so a send never holds it up.
+    async fn run(&self, wake: &Notify, workers: &[Arc<Notify>], stopped: &watch::Receiver<bool>) {
         let mut stop = stopped.clone();
         let mut next_prune = tokio::time::Instant::now();
         loop {
+            if *stop.borrow() {
+                return;
+            }
             if tokio::time::Instant::now() >= next_prune {
                 next_prune = tokio::time::Instant::now() + self.config.prune_every;
                 self.prune().await;
             }
-            self.claim_alerts().await;
-            if !self.clone().send_pending(stopped).await {
-                return;
+            let more = self.claim_alerts().await;
+            for w in workers {
+                w.notify_one();
+            }
+            if more {
+                // A backlog: the next batches after a look at the stop.
+                tokio::task::yield_now().await;
+                continue;
             }
             tokio::select! {
                 biased;
@@ -339,8 +374,38 @@ impl Dispatcher {
         }
     }
 
-    /// Claims each update event that comes in, then wakes the sender. Ends
-    /// at a stop, or when the inbox closes (alerts go on).
+    /// One channel's worker: sends the rows the start's recovery gave it,
+    /// then whatever is claimed for its channel, each time it's woken or
+    /// the poll comes round. Ends at a stop (a send under way gets the
+    /// stop deadline).
+    async fn work(
+        self: Arc<Self>,
+        channel: u8,
+        resend: Vec<PendingDelivery>,
+        wake: Arc<Notify>,
+        mut stopped: watch::Receiver<bool>,
+    ) {
+        for p in resend {
+            if !self.send_one(p, &stopped).await {
+                return;
+            }
+        }
+        loop {
+            if !self.send_channel(channel, &stopped).await {
+                return;
+            }
+            tokio::select! {
+                biased;
+                _ = stopped.wait_for(|s| *s) => return,
+                () = wake.notified() => {}
+                () = tokio::time::sleep(self.config.poll) => {}
+            }
+        }
+    }
+
+    /// Claims each update event that comes in, then wakes the claimer (which
+    /// wakes the workers). Ends at a stop, or when the inbox closes (alerts
+    /// go on).
     async fn take_notes(
         self: Arc<Self>,
         mut rx: mpsc::Receiver<UpdateNote>,
@@ -373,35 +438,23 @@ impl Dispatcher {
     }
 
     /// At start: deliveries a stop or crash left pending after their send
-    /// began. One begun once is returned, to send once more; one begun
-    /// twice, or too old, is given up. A running dispatcher sends only
-    /// deliveries never begun ([`Store::notify_unbegun`]), so a send whose
-    /// record couldn't be written waits for the next start, never repeats.
+    /// began ([`Store::notify_recover`]). One begun once is returned, to
+    /// send once more; one begun twice, or too old, is given up. A running
+    /// dispatcher sends only deliveries never begun
+    /// ([`Store::notify_unbegun`]), so a send whose record couldn't be
+    /// written waits for the next start, never repeats.
     async fn recover(&self) -> Vec<PendingDelivery> {
         let stale_before = crate::unix_now() - self.config.stale_after_secs;
-        let stats = self.stats.clone();
-        self.blocking(move |store| {
-            let Ok(pending) = store.notify_pending(usize::MAX >> 1) else {
-                return Vec::new();
-            };
-            let mut resend = Vec::new();
-            for p in pending {
-                if p.attempts >= 2 || p.created_at < stale_before {
-                    let _ = store.notify_mark(
-                        &p.key,
-                        p.channel,
-                        DeliveryState::Failed,
-                        crate::unix_now(),
-                    );
-                    stats.stale.fetch_add(1, Ordering::Relaxed);
-                } else if p.attempts == 1 {
-                    resend.push(p);
-                }
-            }
-            resend
-        })
-        .await
-        .unwrap_or_default()
+        let Some(Ok((stale, resend))) = self
+            .blocking(move |store| {
+                store.notify_recover(stale_before, RESEND_MAX, crate::unix_now())
+            })
+            .await
+        else {
+            return Vec::new();
+        };
+        self.stats.stale.fetch_add(stale as u64, Ordering::Relaxed);
+        resend
     }
 
     async fn prune(&self) {
@@ -414,8 +467,10 @@ impl Dispatcher {
 
     /// Claims a delivery per routed channel for each saved search's new
     /// alerts and moves the cursor past them, a batch per transaction
-    /// ([`Store::notify_claim_alerts`]).
-    async fn claim_alerts(&self) {
+    /// ([`Store::notify_claim_alerts`]), [`CLAIM_BATCHES`] batches at most
+    /// per call so a stop is never kept waiting on a backlog. True when
+    /// there may be more.
+    async fn claim_alerts(&self) -> bool {
         let route = routed(&self.notifications.borrow().route_alerts);
         let batch = self.config.batch;
         self.blocking(move |store| {
@@ -442,9 +497,18 @@ impl Dispatcher {
                 }
                 out
             };
-            while let Ok(true) = store.notify_claim_alerts(batch, crate::unix_now(), claims) {}
+            for _ in 0..CLAIM_BATCHES {
+                if !matches!(
+                    store.notify_claim_alerts(batch, crate::unix_now(), claims),
+                    Ok(true)
+                ) {
+                    return false;
+                }
+            }
+            true
         })
-        .await;
+        .await
+        .unwrap_or(false)
     }
 
     async fn claim_update(&self, note: UpdateNote) {
@@ -453,34 +517,22 @@ impl Dispatcher {
         }
         let route = routed(&self.notifications.borrow().route_updates);
         let key = note.key();
+        let (kind, version) = (note.what.as_str(), note.version.clone());
         let Ok(bytes) = serde_json::to_vec(&Payload::Update(note)) else {
             return;
         };
+        let claims: Vec<(String, u8, Vec<u8>)> = route
+            .iter()
+            .map(|&c| (key.clone(), code(c), bytes.clone()))
+            .collect();
         self.blocking(move |store| {
-            let now = crate::unix_now();
-            for &channel in &route {
-                let _ = store.notify_claim(&key, code(channel), &bytes, now);
-            }
+            let _ = store.notify_claim_update(kind, &version, &claims, crate::unix_now());
         })
         .await;
     }
 
-    /// Sends every delivery never begun, each channel on its own so a slow
-    /// one doesn't hold up the rest. False when a stop cut a send short.
-    async fn send_pending(self: Arc<Self>, stopped: &watch::Receiver<bool>) -> bool {
-        let mut set = tokio::task::JoinSet::new();
-        for channel in CHANNELS {
-            let me = self.clone();
-            let stopped = stopped.clone();
-            set.spawn(async move { me.send_channel(code(channel), &stopped).await });
-        }
-        let mut finished = true;
-        while let Some(done) = set.join_next().await {
-            finished &= done.unwrap_or(false);
-        }
-        finished
-    }
-
+    /// Sends every delivery of `channel` never begun. False when a stop
+    /// cut a send short.
     async fn send_channel(&self, channel: u8, stopped: &watch::Receiver<bool>) -> bool {
         // Each row once per pass: one whose record couldn't be written
         // (a busy store) waits for the next pass instead of going round.
@@ -508,37 +560,6 @@ impl Dispatcher {
                 }
             }
         }
-    }
-
-    /// Sends the deliveries [`Dispatcher::recover`] returned, each channel
-    /// on its own. False when a stop cut a send short.
-    async fn send_rows(
-        self: Arc<Self>,
-        rows: Vec<PendingDelivery>,
-        stopped: &watch::Receiver<bool>,
-    ) -> bool {
-        let mut by_channel: BTreeMap<u8, Vec<PendingDelivery>> = BTreeMap::new();
-        for p in rows {
-            by_channel.entry(p.channel).or_default().push(p);
-        }
-        let mut set = tokio::task::JoinSet::new();
-        for (_, rows) in by_channel {
-            let me = self.clone();
-            let stopped = stopped.clone();
-            set.spawn(async move {
-                for p in rows {
-                    if !me.send_one(p, &stopped).await {
-                        return false;
-                    }
-                }
-                true
-            });
-        }
-        let mut finished = true;
-        while let Some(done) = set.join_next().await {
-            finished &= done.unwrap_or(false);
-        }
-        finished
     }
 
     /// Builds and sends one delivery and records how it ended. False when
@@ -1099,6 +1120,23 @@ mod tests {
                 == Some(DeliveryState::Sent)
         })
         .await;
+        until("ntfy's send under way", || {
+            sent.lock()
+                .unwrap()
+                .iter()
+                .any(|(c, _)| *c == Channel::Ntfy)
+        })
+        .await;
+        // An alert that comes after the stall began still reaches email.
+        alert(&store, s.search, s.torrents[1]);
+        r.wiring.wake.notify_one();
+        until("the later alert by email", || {
+            store
+                .notify_state(&format!("alert:{}:2", s.search), code(Channel::Email))
+                .unwrap()
+                == Some(DeliveryState::Sent)
+        })
+        .await;
         stop(r).await;
         assert_eq!(
             store
@@ -1107,6 +1145,90 @@ mod tests {
             Some(DeliveryState::Pending),
             "cut off by the stop, sent at the next start"
         );
+    }
+
+    /// Results the store doesn't serve yet because B1's core gate holds
+    /// them (a core change being judged again) are left out, and aren't
+    /// sent later: an alert with only those is marked empty.
+    #[tokio::test]
+    async fn a_core_gated_result_is_left_out() {
+        let s = setup();
+        let mut store = store_of(&s);
+        claim_alert(&mut store, "alert:gated:1", s.search, s.torrents[0], 0);
+        store
+            .connection()
+            .execute_batch(
+                "INSERT INTO settings (key, value) VALUES ('filter.core.gate', 1);
+                 INSERT INTO settings (key, value) VALUES ('filter.core.gate.after', 0);",
+            )
+            .unwrap();
+        store.set_notify_alerts_through(i64::MAX).unwrap();
+        let sent = Sent::default();
+        let r = start(
+            &s,
+            routes(&[Channel::Ntfy], &[]),
+            Updates::default(),
+            senders(&ALL, Answer::Ok, &sent),
+            quick(),
+        );
+        until("marked empty", || {
+            store
+                .notify_state("alert:gated:1", code(Channel::Ntfy))
+                .unwrap()
+                == Some(DeliveryState::Empty)
+        })
+        .await;
+        let stats = r.stats.clone();
+        stop(r).await;
+        assert!(sent.lock().unwrap().is_empty());
+        assert_eq!(stats.empty.load(Ordering::Relaxed), 1);
+    }
+
+    /// An Adult result is left out while Adult is hidden (the default);
+    /// the rest of the alert is sent.
+    #[tokio::test]
+    async fn an_adult_result_is_left_out_while_adult_is_hidden() {
+        let s = setup();
+        let mut store = store_of(&s);
+        store
+            .set_enrichments(&[(
+                s.torrents[0],
+                lodestar_store::Enriched {
+                    version: lodestar_classify::ENRICHMENT_VERSION,
+                    content_type: lodestar_classify::ContentType::Adult.code(),
+                    junk_score: 0,
+                    comp: Vec::new(),
+                    data: Vec::new(),
+                },
+            )])
+            .unwrap();
+        let payload = serde_json::to_vec(&Payload::Alert {
+            saved_search_id: s.search,
+            torrent_ids: vec![s.torrents[0], s.torrents[1]],
+        })
+        .unwrap();
+        store
+            .notify_claim(
+                "alert:adult:1",
+                code(Channel::Ntfy),
+                &payload,
+                crate::unix_now(),
+            )
+            .unwrap();
+        store.set_notify_alerts_through(i64::MAX).unwrap();
+        let sent = Sent::default();
+        let r = start(
+            &s,
+            routes(&[Channel::Ntfy], &[]),
+            Updates::default(),
+            senders(&ALL, Answer::Ok, &sent),
+            quick(),
+        );
+        until("sent", || !sent.lock().unwrap().is_empty()).await;
+        stop(r).await;
+        let got = sent.lock().unwrap();
+        let names: Vec<&str> = got[0].1.items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["Show.Two"], "Adult is hidden by default");
     }
 
     /// The update tee going away (another stop clearing it) ends only the
