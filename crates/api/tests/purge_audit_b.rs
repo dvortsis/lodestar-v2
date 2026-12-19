@@ -61,8 +61,13 @@ fn now() -> i64 {
 }
 
 /// How often `marker` occurs in `path`: 0 for a file that isn't there.
+/// Any other read error fails the test, so it never counts as absence.
 fn occurrences(path: &Path, marker: &str) -> usize {
-    let bytes = std::fs::read(path).unwrap_or_default();
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => panic!("reading a store file: {e}"),
+    };
     let m = marker.as_bytes();
     bytes.windows(m.len()).filter(|w| *w == m).count()
 }
@@ -99,7 +104,7 @@ fn snapshot(f: &Fixture) -> PathBuf {
     ))
 }
 
-/// Takes the snapshot of the store as it is now.
+/// Takes a snapshot of the store's current state.
 fn take_snapshot(f: &Fixture) -> PathBuf {
     let path = snapshot(f);
     f.store
@@ -119,6 +124,35 @@ fn hold_wal(f: &Fixture) {
         .connection()
         .pragma_update(None, "wal_autocheckpoint", 0)
         .unwrap();
+}
+
+/// Where a scan first finds a name: still in the WAL, or in the database
+/// file after a checkpoint moved it there.
+#[derive(Debug, Clone, Copy)]
+enum Placed {
+    Wal,
+    Database,
+}
+
+/// Puts the store's pages where `placed` says, and shows `marker` is in
+/// that file before the purge.
+fn place(f: &Fixture, marker: &str, placed: Placed) {
+    if let Placed::Database = placed {
+        f.store
+            .lock()
+            .unwrap()
+            .connection()
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .unwrap();
+    }
+    let [(_, database), (_, wal)] = scan(&db(f), marker);
+    match placed {
+        Placed::Wal => assert!(wal > 0, "in the WAL before: database {database}, wal {wal}"),
+        Placed::Database => assert!(
+            database > 0,
+            "in the database file before: database {database}, wal {wal}"
+        ),
+    }
 }
 
 /// Ids and hashes of the two workers' torrents.
@@ -409,6 +443,12 @@ async fn purge_worker(f: &Fixture, c: &Callers, id: u32) -> Value {
 
 #[tokio::test]
 async fn a_worker_purge_leaves_nothing_of_its_own_on_any_surface() {
+    for placed in [Placed::Wal, Placed::Database] {
+        worker_purge(placed).await;
+    }
+}
+
+async fn worker_purge(placed: Placed) {
     let f = worker_fixture();
     hold_wal(&f);
     let w = add_workers(&f);
@@ -421,7 +461,7 @@ async fn a_worker_purge_leaves_nothing_of_its_own_on_any_surface() {
     let seen = served(&before, marks::PURGED_WORKER);
     assert_eq!(seen.len(), 6, "{seen:?}");
     assert!(seen.iter().all(|s| s.starts_with("session")), "{seen:?}");
-    assert!(total(scan(&db(&f), marks::PURGED_WORKER)) > 0);
+    place(&f, marks::PURGED_WORKER, placed);
     assert_eq!(worker_rows(&f, PURGED_WORKER), 4);
 
     let session = [(header::COOKIE, c.cookie.as_str())];
@@ -464,7 +504,7 @@ async fn a_worker_purge_leaves_nothing_of_its_own_on_any_surface() {
     }
     // Nor is its name left in the database file or its WAL.
     let left = scan(&db(&f), marks::PURGED_WORKER);
-    assert_eq!(total(left), 0, "{left:?}");
+    assert_eq!(total(left), 0, "{placed:?}: {left:?}");
 
     // The other worker's, and every local torrent, stay.
     assert_eq!(worker_rows(&f, OTHER_WORKER), 4);
@@ -474,7 +514,12 @@ async fn a_worker_purge_leaves_nothing_of_its_own_on_any_surface() {
     );
     let kept = f.surfaces(&c, marks::OTHER_WORKER, &[&w.other.hash]).await;
     assert_eq!(served(&kept, marks::OTHER_WORKER).len(), 6);
-    for m in [mark::DHT_ONLY, mark::FEED_ONLY, mark::IMPORT_ONLY] {
+    for m in [
+        mark::DHT_ONLY,
+        mark::FEED_ONLY,
+        mark::SHARED,
+        mark::IMPORT_ONLY,
+    ] {
         let a = f.surfaces(&c, m, &[]).await;
         assert_eq!(served(&a, m).len(), SURFACES - 4, "{m}");
     }
@@ -482,14 +527,15 @@ async fn a_worker_purge_leaves_nothing_of_its_own_on_any_surface() {
 
 #[tokio::test]
 async fn a_source_purge_leaves_no_name_in_the_database_file() {
-    let f = fixture();
-    hold_wal(&f);
-    let c = f.callers().await;
-    let before = scan(&db(&f), mark::FEED_ONLY);
-    assert!(total(before) > 0, "{before:?}");
-    f.purge(&c, FEED).await;
-    let after = scan(&db(&f), mark::FEED_ONLY);
-    assert_eq!(total(after), 0, "{after:?}");
+    for placed in [Placed::Wal, Placed::Database] {
+        let f = fixture();
+        hold_wal(&f);
+        let c = f.callers().await;
+        place(&f, mark::FEED_ONLY, placed);
+        f.purge(&c, FEED).await;
+        let after = scan(&db(&f), mark::FEED_ONLY);
+        assert_eq!(total(after), 0, "{placed:?}: {after:?}");
+    }
 }
 
 /// The snapshot a migration takes before a source purge, after the
@@ -529,9 +575,11 @@ async fn a_snapshot_loses_what_a_source_purge_deleted() {
         )
         .unwrap();
     assert_eq!(rows, 0);
-    // What other sources found stays in it.
     for m in [mark::DHT_ONLY, mark::SHARED, mark::IMPORT_ONLY] {
-        assert!(occurrences(&snap, m) > 0, "{m}");
+        assert!(
+            occurrences(&snap, m) > 0,
+            "the snapshot is intact after the pass"
+        );
     }
 }
 
@@ -597,7 +645,7 @@ async fn a_sealed_name_goes_when_its_quarantine_ends() {
     assert!(occurrences(&snap, marks::SEALED) > 0);
 
     let mut s = f.store.lock().unwrap();
-    // A second short of its end, it's still held, name and all.
+    // A second short of its end, it's held, name and all.
     s.purge_filter(ends - 1, i64::MIN).unwrap();
     assert!(s.quarantine_row(&hash).unwrap().is_some());
     assert!(total(scan(&db(&f), marks::SEALED)) > 0);
@@ -611,6 +659,8 @@ async fn a_sealed_name_goes_when_its_quarantine_ends() {
     // The snapshot purge's pass does the same to the snapshot.
     let r = s.purge_snapshots(ends, i64::MIN);
     assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert!(snap.exists(), "purged, not deleted");
+    assert_eq!(r.purged, std::slice::from_ref(&snap));
     assert_eq!(occurrences(&snap, marks::SEALED), 0);
     assert!(!side(&snap, "-wal").exists());
 }
@@ -619,7 +669,7 @@ async fn a_sealed_name_goes_when_its_quarantine_ends() {
 /// decisions §2.17): the writer, the user-data connection and the
 /// routes' reader.
 #[test]
-fn every_store_connection_zeroes_deleted_rows() {
+fn every_store_connection_kind_has_secure_delete_on() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("lodestar.db");
     let writer = Store::open(&db, StoreConfig::default()).unwrap();

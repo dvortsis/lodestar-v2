@@ -116,6 +116,7 @@ Severities use the scale in `docs/security/v1/README.md` §3.
 - **The real worker purge job.** `POST /workers/{id}/purge` runs through the router. The `WorkersApi` fake calls the store's own purge by worker (one torrent a step) and its rollup purge. The binary's refusal, revoke and settle wait around those calls are tested in `crates/lodestar/src/cluster/ops.rs` (`a_purge_revokes_and_its_refusal_outlives_a_restart`, `a_dropped_purge_request_still_revokes_the_worker`).
 - **Byte scans** read the store's own files (the database, its WAL, the snapshot) and count a marker's occurrences. Only counts and file kinds are reported.
   - The WAL is kept from checkpointing on its own (`wal_autocheckpoint = 0` on the store's connection) before the purge runs.
+  - The source and worker scans each run twice: once with the name still in the WAL, and once after `PRAGMA wal_checkpoint(TRUNCATE)` has moved it into the database file. Each run first shows the name in that file, then shows it in neither file after the purge.
   - Each scan first shows its marker present, so absence afterwards is the purge's doing.
 - **Time is the store's parameter.** Expiry is driven by the `now` each purge takes (a quarantine's own expiry, and 90 days for snapshots), and a snapshot's age by its file's modification time (`File::set_modified`). No test sleeps for it.
 - **Each test can fail.**
@@ -125,12 +126,12 @@ Severities use the scale in `docs/security/v1/README.md` §3.
 ### Rows
 | Area | What's checked | Test | Result |
 |---|---|---|---|
-| Worker purge | the purged worker's torrent goes from every session surface (a remote find is never a key's) and from the store, with its alerts, collection entry, mark, `torrent_worker` row and Insights rows; its name leaves the database file and WAL; the other worker's torrent and rows, and every local torrent, stay | `a_worker_purge_leaves_nothing_of_its_own_on_any_surface` | pass |
+| Worker purge | the purged worker's torrent goes from every session surface (a remote find is never a key's) and from the store, with its alerts, collection entry, mark, `torrent_worker` row and Insights rows; its name leaves the database file and WAL; the other worker's torrent and rows, and the DHT, feed, shared and import torrents, stay | `a_worker_purge_leaves_nothing_of_its_own_on_any_surface` | pass |
 | Source purge, byte scan | a torrent's name leaves the database file and WAL after its source's purge | `a_source_purge_leaves_no_name_in_the_database_file` | pass |
-| Snapshot purge | a snapshot taken before a source purge loses the torrents the purge deleted, checked by marker and by row; what other sources found stays | `a_snapshot_loses_what_a_source_purge_deleted` | pass |
+| Snapshot purge | a snapshot taken before a source purge loses the torrents the purge deleted, checked by marker and by row | `a_snapshot_loses_what_a_source_purge_deleted` | pass |
 | Snapshot expiry | a snapshot is kept a minute short of 90 days and deleted a minute past (§2.21) | `a_snapshot_is_deleted_once_past_ninety_days` | pass |
 | Quarantine expiry | a sealed name is kept a second short of its expiry and goes at it from the database file, its WAL and a snapshot taken while it was held; the hash stays refused as a tombstone | `a_sealed_name_goes_when_its_quarantine_ends` | pass |
-| `secure_delete` | on for the writer, the user-data connection, the routes' reader and an in-memory store (§2.17); the store's own check of every connection's settings is `is_hardened` (`crates/store/src/open.rs`) | `every_store_connection_zeroes_deleted_rows` | pass |
+| `secure_delete` | on for the writer, the user-data connection, the routes' reader and an in-memory store (§2.17); the store's own check of every connection's settings is `is_hardened` (`crates/store/src/open.rs`) | `every_store_connection_kind_has_secure_delete_on` | pass |
 
 ### Rows existing tests prove
 | Property | Test |
@@ -141,7 +142,7 @@ Severities use the scale in `docs/security/v1/README.md` §3.
 | The worker purge is a job behind the password, cancellable between steps, one at a time; one that can't begin leaves no job | `a_purge_takes_the_password_then_runs_as_a_job`, `a_purge_can_be_cancelled_between_steps_and_runs_one_at_a_time`, `a_purge_that_cannot_begin_leaves_no_job`, `a_purge_request_dropped_while_it_begins_leaves_no_job` (`crates/api/tests/workers_quarantine.rs`) |
 | The snapshot pass applies the live purge: deleted torrents, released and expired holds, user data; expiry goes by the window, and a snapshot whose time can't be read is deleted | `a_snapshot_loses_what_the_live_store_purged`, `the_quarantine_purge_matches_the_live_one`, `deleted_and_revoked_user_data_follows_the_live_store`, `expiry_deletes_only_snapshots_past_the_window`, `a_snapshot_with_an_unreadable_time_is_deleted` (`crates/store/src/snapshots.rs`) |
 | The deletion journal survives expiry, release, restart and a failed snapshot, and matches the snapshots a deletion affects | `deletion_evidence_survives_expiry_release_restart_and_failed_snapshot`, `a_deletion_matches_only_snapshots_taken_up_to_a_day_after_it` (same file) |
-| A rollback's restore copy is purged before it's restored, and brings back no purged credentials or consent; copies a rollback keeps are purged and expire | `purge_for_restore_applies_the_journal_to_a_copy`, `a_rollback_across_a_purge_brings_back_no_credentials_or_consent`, `copies_kept_by_a_rollback_are_purged_and_expire` (same file) |
+| A rollback's restore copy has the deletion journal applied; copies a rollback keeps are purged and expire | `purge_for_restore_applies_the_journal_to_a_copy`, `a_rollback_across_a_purge_brings_back_no_credentials_or_consent`, `copies_kept_by_a_rollback_are_purged_and_expire` (same file) |
 | A migration keeps only the newest snapshots | `a_migration_keeps_only_the_newest_snapshots` (`crates/store/src/schema.rs`) |
 | Deleted holds leave no trace on disk; an expired quarantine under a tombstone isn't released; kept and floor holds survive the purge | `deleted_holds_leave_no_trace_on_disk`, `an_expired_quarantine_under_a_tombstone_is_not_released`, `kept_holds_survive_the_purge`, `the_purge_keeps_the_floors_tombstone` (`crates/store/src/filter.rs`) |
 | A WAL scrub that another connection kept busy is finished by the next purge on any connection; ingest waits it out | `a_purge_on_any_connection_finishes_a_busy_scrub`, `ingest_waits_out_a_busy_scrub_on_another_connection` (same file) |
