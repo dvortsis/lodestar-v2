@@ -1093,6 +1093,11 @@ impl Services {
         // them, and they stay pending.
         let requeues = api.filters.clone();
         let requeue_stop = requeues.as_ref().map(|f| f.shutdown.clone());
+        // Filter changes that come with time take the paths a change in
+        // Settings takes: a tick at start and every minute.
+        if let Some(f) = api.filters.clone() {
+            tokio::spawn(crate::filter_clock::run(f));
+        }
         if let Some(f) = requeues {
             // A failure is logged where it happens; it stays pending.
             tokio::task::spawn_blocking(move || {

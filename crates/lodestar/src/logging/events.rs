@@ -501,6 +501,16 @@ lodestar_log::catalogue! {
         message: "Applying the blocklist subscriptions failed",
         fields: { error: Error },
     }
+    /// The filter changes that come with time (an override reaching its
+    /// end, a rule leaving shadow mode) couldn't be applied this tick;
+    /// the next tick applies them.
+    FILTERS_CLOCK_FAILED {
+        id: "filters.clock_failed",
+        component: Filters,
+        level: Warn,
+        message: "Applying the filter changes that come with time failed",
+        fields: { error: Error },
+    }
     /// A saved search's query can't be read by this build; it's skipped
     /// until it's saved again (once per search per run of Lodestar).
     ALERTS_SEARCH_UNREADABLE {

@@ -63,8 +63,10 @@ pub use crate::dto::filters::{
 use crate::error::{ApiError, ApiResult, internal};
 use crate::extract::{ClientIp, Json as JsonBody, Path, Query, same_origin_json};
 
+mod clock;
 mod packs;
 mod standin;
+pub use clock::ClockTick;
 pub use standin::{Rejudged, stand_in_notice};
 
 /// This module's half of `/openapi.json`.
@@ -3533,6 +3535,20 @@ fn puts_aside(action: u8, enabled: bool, shadow_until: Option<i64>, now: i64) ->
         && !shadow_until.is_some_and(|t| t > now)
 }
 
+/// What your rule `r` puts aside at `now`, when it hides or holds back,
+/// is on and isn't in shadow mode ([`puts_aside`]): what its query
+/// matches.
+fn rule_plan(r: &RuleRow, now: i64) -> Option<AsidePlan> {
+    puts_aside(r.action, r.enabled, r.shadow_until, now).then(|| AsidePlan {
+        key: rule_key(r),
+        queries: vec![PlanQuery {
+            parts: vec![r.query.clone()],
+            rule: true,
+        }],
+        hashes: Vec::new(),
+    })
+}
+
 /// What removing *Always allow* entry `id`, with query `q`, puts aside:
 /// what its query matches.
 fn allow_plan(id: i64, q: &str) -> AsidePlan {
@@ -4257,16 +4273,7 @@ impl FiltersApi {
     ///   *Always allow*: each rule it brings back, or changes into one, as
     ///   above, and each exception and entry it drops, as above.
     fn aside_plan(&self, store: &Store, change: &Change, now: i64) -> ApiResult<Option<AsidePlan>> {
-        let rule_plan = |r: &RuleRow| {
-            puts_aside(r.action, r.enabled, r.shadow_until, now).then(|| AsidePlan {
-                key: rule_key(r),
-                queries: vec![PlanQuery {
-                    parts: vec![r.query.clone()],
-                    rule: true,
-                }],
-                hashes: Vec::new(),
-            })
-        };
+        let rule_plan = |r: &RuleRow| rule_plan(r, now);
         Ok(match change {
             Change::AddRule {
                 query: q,

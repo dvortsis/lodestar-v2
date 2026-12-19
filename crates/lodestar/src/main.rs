@@ -9,6 +9,7 @@ mod companion_wiring;
 mod companions;
 mod config;
 mod data_dir;
+mod filter_clock;
 mod filter_load;
 mod fixture;
 mod floor;
