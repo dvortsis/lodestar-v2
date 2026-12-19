@@ -31,6 +31,9 @@
 //!   deletion records its hash and time in `snapshot_deletions`,
 //!   independently of temporary fetch holds). A snapshot of a schema this
 //!   build doesn't know is left alone, with a warning.
+//! - **applies source, network tier and worker purges** recorded since the
+//!   snapshot was taken, in chunks within their own time budget
+//!   ([`purges`]);
 //! - **drops identify claims past their source's retention** (V15+), by
 //!   the rules of the live retention sweep or stricter ([`claims`]), so a
 //!   lookup service's claim never outlives its terms inside a snapshot.
@@ -62,6 +65,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::{InfoHash, Store};
 
 pub mod claims;
+mod purges;
+
+pub(crate) use purges::{PURGED_NETWORK_KEY, PURGED_WORKER_KEY, record_purge};
 
 /// Snapshots are kept this many days after they were taken.
 pub const RETAIN_DAYS: i64 = 90;
@@ -643,6 +649,8 @@ struct Live {
     /// Purged sources (SRC-14b): the plugin and when its purge ended
     /// (`sources.purged.<plugin>`). Few, so every pass reads them all.
     purged_sources: Vec<(String, i64)>,
+    /// Purged network tiers and remote workers' Insights rows ([`purges`]).
+    records: purges::Records,
     /// Identify sources' recorded terms and the retention clock.
     terms: claims::LiveTerms,
 }
@@ -717,6 +725,7 @@ impl Live {
             HashMap::new()
         };
         let purged_sources = purged_sources(conn)?;
+        let records = purges::Records::read(conn)?;
         let terms = claims::LiveTerms::read(conn)?;
         Ok(Live {
             deleted,
@@ -727,6 +736,7 @@ impl Live {
             user_ids,
             revoked,
             purged_sources,
+            records,
             terms,
         })
     }
@@ -956,13 +966,16 @@ impl Store {
             }
         };
         // One time budget for the claims deletes across the pass, drawn down
-        // only by them; and a different snapshot first each hour, so a
+        // only by them (the other purges have their own, below); and a different snapshot first each hour, so a
         // backlog in one can't starve the rest.
         let budget = std::cell::Cell::new(claims::PASS_BUDGET);
         let limit = claims::Limit {
             rows: claims::MAX_PER_PASS,
             budget: &budget,
         };
+        // The source, tier and worker purges have a budget of their own,
+        // so they never take the claims' time.
+        let purge_budget = std::cell::Cell::new(purges::PASS_BUDGET);
         let first = first_index(now, keep.len());
         keep.rotate_left(first);
         for snap in keep {
@@ -982,6 +995,7 @@ impl Store {
                 Some(Hourly {
                     limit,
                     failed: &restore_failed,
+                    purges: &purge_budget,
                 }),
             );
             note_restore(&snap.path, &restore_failed, &mut report);
@@ -1065,6 +1079,14 @@ impl Store {
                     report.sources += n.sources;
                     if n.claims_left {
                         report.warnings.push(claims_left(&snap.path));
+                    }
+                    if n.purges_left {
+                        report.warnings.push(format!(
+                            "the snapshot {} holds records of a purge this pass's time ran out \
+                             on ({} s); the next pass goes on",
+                            snap.path.display(),
+                            purges::PASS_BUDGET.as_secs()
+                        ));
                     }
                     report.purged.push(snap.path.clone());
                 }
@@ -1278,6 +1300,9 @@ struct Counts {
     /// The pass's limits (its time budget, or the row cap) stopped the
     /// claims purge with some still due.
     claims_left: bool,
+    /// The pass's time budget stopped a source, tier or worker purge with
+    /// some still due ([`purges`]).
+    purges_left: bool,
 }
 
 /// Deletes a snapshot and any side file SQLite left beside it: whether
@@ -1333,6 +1358,9 @@ type RestoreFailed = std::cell::Cell<Option<std::io::ErrorKind>>;
 struct Hourly<'a> {
     limit: claims::Limit<'a>,
     failed: &'a RestoreFailed,
+    /// The source, tier and worker purges' own time budget for the pass
+    /// ([`purges::PASS_BUDGET`]), apart from the claims'.
+    purges: &'a std::cell::Cell<Duration>,
 }
 
 impl Drop for KeepTime<'_> {
@@ -1614,7 +1642,13 @@ fn purge_one(
     };
     let claims_due = due.iter().any(claims::Due::any);
     let raise = carry.is_some() && due.iter().any(claims::Due::mark_behind);
-    if ids.is_empty()
+    // Source, tier and worker purges it has no done marker for ([`purges`]):
+    // a rollback's copy, whose time isn't known, every one.
+    let purges_due = purges::due(&conn, &live.purged_sources, &live.records, snap.taken_at)?;
+    let carry_records = carry.is_some() && !live.records.workers.is_empty();
+    if purges_due.is_empty()
+        && !carry_records
+        && ids.is_empty()
         && !claims_due
         && !raise
         && sources.is_empty()
@@ -1816,6 +1850,10 @@ fn purge_one(
         if raise {
             claims::raise_marks(&tx, &due)?;
         }
+        // A rollback's copy's next worker id goes past every purged worker's.
+        if carry.is_some() {
+            purges::carry(&tx, &live.records)?;
+        }
         tx.commit()?;
         Ok(Counts {
             sources: sources.len(),
@@ -1827,6 +1865,7 @@ fn purge_one(
             unverified: unverified_gone,
             claims: 0,
             claims_left: false,
+            purges_left: false,
         })
     })();
     // Chunked, after the rest: each chunk commits on its own, and a pass
@@ -1842,6 +1881,27 @@ fn purge_one(
         }
         n
     });
+    // Then the source, tier and worker purges, in chunks within what's
+    // left of their budget for the pass: one cut short goes on next pass.
+    let mut purge_failed = None;
+    let result = result.map(|mut n| {
+        if failed.is_none() && !purges_due.is_empty() {
+            let budget = hourly.map(|h| h.purges);
+            let start = Instant::now();
+            let stop = purges::Stop {
+                chunks: None,
+                deadline: budget.map(|b| start + b.get()),
+            };
+            match purges::apply(&mut conn, &purges_due, purges::CHUNK, stop) {
+                Ok(left) => n.purges_left = left,
+                Err(e) => purge_failed = Some(e),
+            }
+            if let Some(b) = budget {
+                b.set(b.get().saturating_sub(start.elapsed()));
+            }
+        }
+        n
+    });
     if wal {
         // Copies the new pages into the file and empties the WAL, then
         // goes back to a single file, as `VACUUM INTO` wrote it.
@@ -1851,6 +1911,9 @@ fn purge_one(
     // `conn` closes before `_time` puts the time back: declared after it.
     drop(conn);
     let n = result?;
+    if let Some(e) = purge_failed {
+        return Err(e);
+    }
     Ok(match failed {
         Some(e) if claims::persistent_sqlite(&e) => Outcome::ClaimsUnchecked(e.to_string()),
         Some(e) => return Err(e.into()),

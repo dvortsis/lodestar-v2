@@ -685,41 +685,7 @@ impl Store {
         f: impl FnOnce(&ImportJob) -> Result<Option<Change>>,
     ) -> Result<ImportJob> {
         let tx = begin_write(&mut self.conn)?;
-        let job = load(&tx, id)?;
-        if job.revision != revision {
-            return Err(Error::Invalid("the import job changed since it was read"));
-        }
-        if job.is_finished() {
-            return Err(Error::Invalid("the import job has finished"));
-        }
-        let Some(c) = f(&job)? else {
-            return Ok(job);
-        };
-        let finished = matches!(c.control, Control::Cancelled | Control::Failed)
-            || matches!(c.phase, Phase::Complete | Phase::CompleteWithIssues);
-        tx.execute(
-            "UPDATE import_jobs SET phase = ?2, control = ?3, reason = ?4,
-                 revision = revision + 1, updated_at = ?5,
-                 finished_at = CASE WHEN ?6 THEN ?5 ELSE finished_at END
-             WHERE id = ?1",
-            params![
-                id,
-                c.phase.code(),
-                c.control.code(),
-                c.reason.map(Reason::code),
-                at,
-                finished
-            ],
-        )?;
-        let changed = load(&tx, id)?;
-        for kind in change_events(&job, &changed) {
-            let mut detail = format!("job={id} source={}", changed.adapter);
-            if kind == event::FINISHED {
-                let c = &changed.counters;
-                detail.push_str(&format!(" new={} merged={}", c.new, c.merged));
-            }
-            crate::insights::write(&tx, &[], &[], &[crate::Event { at, kind, detail }])?;
-        }
+        let changed = change_in(&tx, id, revision, at, f)?;
         tx.commit()?;
         Ok(changed)
     }
@@ -828,6 +794,13 @@ impl Store {
         check: &Revalidation<'_>,
         at: i64,
     ) -> Result<ImportJob> {
+        // A job of a source that's purged, or being purged, writes nothing
+        // under it again: it's refused here and cancelled by its next batch.
+        if let Some(job) = self.import_job(id)?
+            && source_leaving(&self.conn, &job.adapter)?
+        {
+            return Err(Error::Invalid("the import job's source is purged"));
+        }
         self.change_job(id, revision, at, |job| {
             if !matches!(job.control, Control::Paused | Control::Blocked) {
                 return Err(Error::Invalid("the import job isn't paused or blocked"));
@@ -977,6 +950,21 @@ impl Store {
             .optional()?;
         if plugin.as_deref() != Some(job.adapter.as_str()) {
             return Err(Error::Invalid("the batch's source isn't the job's adapter"));
+        }
+        // A batch of a source that's purged, or being purged, writes
+        // nothing: its job is cancelled in this transaction (a purge, once
+        // begun, only ends in the source purged), and the importer stops
+        // as for any job that isn't running.
+        if crate::sources::purging_or_purged(&tx, batch.source)? {
+            change_in(&tx, job.id, job.revision, batch.at, |_| {
+                Ok(Some(Change {
+                    phase: job.phase,
+                    control: Control::Cancelled,
+                    reason: None,
+                }))
+            })?;
+            tx.commit()?;
+            return Err(Error::ImportNotRunning);
         }
         let mut c = ImportCounters {
             read: batch.records.len() as u64,
@@ -1535,6 +1523,66 @@ pub(crate) fn quality(conn: &Connection, id: i64) -> Result<Option<Quality>> {
             })
         })
         .optional()?)
+}
+
+/// [`Store`]'s job change, in `tx`: `f` says what `id` (read at
+/// `revision`) becomes, if anything.
+fn change_in(
+    tx: &Transaction<'_>,
+    id: i64,
+    revision: i64,
+    at: i64,
+    f: impl FnOnce(&ImportJob) -> Result<Option<Change>>,
+) -> Result<ImportJob> {
+    let job = load(tx, id)?;
+    if job.revision != revision {
+        return Err(Error::Invalid("the import job changed since it was read"));
+    }
+    if job.is_finished() {
+        return Err(Error::Invalid("the import job has finished"));
+    }
+    let Some(c) = f(&job)? else {
+        return Ok(job);
+    };
+    let finished = matches!(c.control, Control::Cancelled | Control::Failed)
+        || matches!(c.phase, Phase::Complete | Phase::CompleteWithIssues);
+    tx.execute(
+        "UPDATE import_jobs SET phase = ?2, control = ?3, reason = ?4,
+             revision = revision + 1, updated_at = ?5,
+             finished_at = CASE WHEN ?6 THEN ?5 ELSE finished_at END
+         WHERE id = ?1",
+        params![
+            id,
+            c.phase.code(),
+            c.control.code(),
+            c.reason.map(Reason::code),
+            at,
+            finished
+        ],
+    )?;
+    let changed = load(tx, id)?;
+    for kind in change_events(&job, &changed) {
+        let mut detail = format!("job={id} source={}", changed.adapter);
+        if kind == event::FINISHED {
+            let c = &changed.counters;
+            detail.push_str(&format!(" new={} merged={}", c.new, c.merged));
+        }
+        crate::insights::write(tx, &[], &[], &[crate::Event { at, kind, detail }])?;
+    }
+    Ok(changed)
+}
+
+/// Whether the source whose plugin is `adapter` is purged, or being
+/// purged ([`crate::sources::purging_or_purged`]).
+fn source_leaving(conn: &Connection, adapter: &str) -> Result<bool> {
+    let id: Option<i64> = conn
+        .prepare_cached("SELECT id FROM sources WHERE plugin = ?1")?
+        .query_row([adapter], |r| r.get(0))
+        .optional()?;
+    match id {
+        Some(id) => crate::sources::purging_or_purged(conn, crate::SourceId::from_sql(id)?),
+        None => Ok(false),
+    }
 }
 
 /// Writes a torrent's quality row, replacing any. `source_at` and

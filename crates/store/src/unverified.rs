@@ -473,7 +473,7 @@ const HARVESTED_METRIC: u32 = 1;
 const REDISCOVERED_METRIC: u32 = 2;
 const DROPPED_METRIC: u32 = 3;
 const STORED_METRIC: u32 = 4;
-const BY_SOURCE: [u32; 4] = [
+pub(crate) const BY_SOURCE: [u32; 4] = [
     HARVESTED_METRIC,
     REDISCOVERED_METRIC,
     DROPPED_METRIC,
@@ -2322,6 +2322,12 @@ impl Store {
             // Not journalled: the snapshot journal holds swarm hashes only.
             delete_item(&tx, id, false)?;
         }
+        // The tier's purge is recorded, so the snapshot purge drops the
+        // tier's items from every snapshot taken before it.
+        crate::snapshots::record_purge(
+            &tx,
+            &format!("{}{}", crate::snapshots::PURGED_NETWORK_KEY, network as i64),
+        )?;
         tx.commit()?;
         if !ids.is_empty() {
             self.scrub_wal();
