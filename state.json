@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-19T21:08:45Z",
+  "updated_at": "2026-12-19T21:38:38Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 34,
-  "last_heartbeat": "2026-12-19T18:38:36Z",
+  "last_heartbeat": "2026-12-19T21:38:38Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11932,14 +11932,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-19T21:08:45Z",
+    "updated": "2026-12-19T21:38:38Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-pack-scan-followups",
         "role": "build",
         "agent": "claude",
-        "doing": "Step 0 for pack-scan follow-ups",
+        "doing": "PR #1585 polish under check",
         "since": "2026-12-19T19:37:40Z"
       },
       {
@@ -11955,7 +11955,7 @@
         "slice": "X-core-gate-stalled-severity",
         "role": "build",
         "agent": "claude",
-        "doing": "Building the stuck re-judge severity",
+        "doing": "PR #1588 polish under check",
         "since": "2026-12-19T21:08:45Z"
       },
       {
@@ -11963,7 +11963,7 @@
         "slice": "X-cluster-reconcile-keys-b",
         "role": "build",
         "agent": "claude",
-        "doing": "Step 0 for the expiry half",
+        "doing": "Building the expiry half",
         "since": "2026-12-19T20:16:29Z"
       },
       {
@@ -11971,7 +11971,7 @@
         "slice": "X-filter-clock-aside",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0: plan",
+        "doing": "PR #1584 review fixes",
         "since": "2026-12-19T19:09:30Z"
       },
       {
@@ -11979,7 +11979,7 @@
         "slice": "X-pair-keys",
         "role": "build",
         "agent": "claude",
-        "doing": "Bringing main in and renumbering its migration",
+        "doing": "PR #1587 under review",
         "since": "2026-12-19T20:16:29Z"
       }
     ]
@@ -12115,7 +12115,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-12-19T18:38:36Z runner heartbeat: 6 slots busy; merged #1579 and #1578 since the last beat",
+  "heartbeat": "2026-12-19T21:38:38Z",
   "updated": "2026-12-11T01:29Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
