@@ -271,15 +271,24 @@ async fn exactly_once_through_a_kill_a_partition_and_a_coordinator_restart() {
     let ab: Vec<InfoHash> = a.iter().chain(&b).copied().collect();
     h.wait_stored_sighting(&ab, DEADLINE).await;
 
-    // The cut-off worker finishes and its link heals: its results come in
-    // under tokens the re-grants replaced, and are ignored.
+    // The cut-off worker's link heals: its reconcile names both leases
+    // ended (`Ended`, minor 4, X-cluster-reconcile-keys-b) and it drops
+    // them, so its fetches then finish with nothing sent under the tokens
+    // the re-grants replaced.
     let before = stale(&h);
-    h.swarm.release(1);
     h.heal(1);
-    h.wait("worker 1's results ignored", DEADLINE, || {
-        stale(&h) >= before + 2
+    let counts = h.counts(1).expect("worker 1 runs");
+    h.wait("worker 1's ended leases dropped", DEADLINE, || {
+        counts.leases_ended.load(Ordering::Relaxed) >= 2
     })
     .await;
+    let leases = h.leases(1).expect("worker 1 runs");
+    h.swarm.release(1);
+    h.wait("worker 1's fetches finished", DEADLINE, || {
+        leases.ended_len() == 0
+    })
+    .await;
+    assert_eq!(stale(&h), before, "nothing sent under an ended lease");
     h.wait_reconciled(|f| f.stored == 4 && f.in_flight == 0)
         .await;
 

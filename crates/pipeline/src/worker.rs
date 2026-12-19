@@ -260,6 +260,12 @@ impl WorkerLeases {
         }
     }
 
+    /// Keys an `Ended` dropped whose fetch hasn't ended here yet (for
+    /// tests and stats).
+    pub fn ended_len(&self) -> usize {
+        self.lock().ended.len()
+    }
+
     /// Whether `key` is held under any token.
     pub fn holds(&self, key: &InfoHash) -> bool {
         self.lock().held.contains_key(key)

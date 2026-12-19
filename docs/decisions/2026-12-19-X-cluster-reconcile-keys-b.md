@@ -64,9 +64,10 @@ The expiry half of finding F1 from M8-CHAOS-1 (#1571). Part a (#1577) fixed the 
 - **`lodestar/tests/cluster_gate/gate.rs`:** the protocol freeze test takes minor 4.
   - `Ended` is appended last.
   - Only the minor byte in `Hello` and `Welcome` changed (03 → 04); every other frame is byte for byte as before.
-- **The chaos smoke set (7 seeds with 0x8):** 30 runs in a row, all passed with the strict check. The smoke set draws no cut-off past the TTL with a reconnect, so `LEASES_ENDED` is 0 there, and the late-commit case came up twice.
+- **The chaos smoke set (7 seeds with 0x8):** 30 runs in a row, then 20 more after the fresh review's fixes, all passed with the strict check. The smoke set draws no cut-off past the TTL with a reconnect, so `LEASES_ENDED` is 0 there, and the late-commit case came up twice.
   - Before the late-commit fix, seed 0x8 failed 2 of 20 runs.
-- **Long seeds 0x0..0x100 (256 seeds; part a ran none):** all passed with the strict check, after the 0x58 fix above. `Ended` dropped 844 leases across them (up to 29 in one seed), and 22 retries after a loss were counted. No seed showed F1.
+- **Long seeds 0x0..0x100 (256 seeds; part a ran none):** all passed with the strict check, after the 0x58 fix above. `Ended` dropped 844 leases across them (up to 29 in one seed), and 22 retries after a loss were counted. Run again after the fresh review's fixes: all 256 passed, with 836 leases ended and 20 retries. No seed showed F1.
+- **The binary's cluster scenarios** (`exactly_once_through_a_kill_a_partition_and_a_coordinator_restart` in `cluster_gate/gate.rs`, `a_partitioned_workers_stale_results_are_fenced_off` in `cluster_chaos/scenarios.rs`) expected a partitioned worker's results under its ended leases to arrive and be fenced off as stale. They now heal the link first, wait for the runtime to drop the ended leases (its `leases_ended` count), then let its fetches finish (`WorkerLeases::ended_len` back to 0). Nothing arrives stale and nothing is stored from them. Both pass 5 runs in a row.
 
 ## Known limits
 - **A fetch under way at the reconnect finishes,** and its result is dropped: the only window left (the runner's ruling).
@@ -79,5 +80,6 @@ Approved at step 0 (`cluster/src/{proto.rs,server.rs,client.rs}`, `pipeline/src/
 - `lodestar/tests/cluster_gate/gate.rs`, the protocol freeze test's compatible minor bump;
 - `lodestar/src/cluster/testing.rs`, one match arm naming the new event;
 - `cluster/src/leases.rs`, the property test;
-- `crawler-sim/tests/chaos_smoke.rs`, seed 0x8 and the report lines.
+- `crawler-sim/tests/chaos_smoke.rs`, seed 0x8 and the report lines;
+- the binary's two cluster scenarios above (`cluster_gate/gate.rs`, `cluster_chaos/scenarios.rs`), whose assertions described F1's behaviour.
 - **Worker session:** `lodestar/src/worker/session.rs` needs no change. It passes every event to the runtime.
