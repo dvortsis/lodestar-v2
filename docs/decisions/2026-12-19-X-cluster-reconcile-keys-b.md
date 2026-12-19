@@ -68,6 +68,7 @@ The expiry half of finding F1 from M8-CHAOS-1 (#1571). Part a (#1577) fixed the 
   - Before the late-commit fix, seed 0x8 failed 2 of 20 runs.
 - **Long seeds 0x0..0x100 (256 seeds; part a ran none):** all passed with the strict check, after the 0x58 fix above. `Ended` dropped 844 leases across them (up to 29 in one seed), and 22 retries after a loss were counted. Run again after the fresh review's fixes: all 256 passed, with 836 leases ended and 20 retries. No seed showed F1.
 - **The binary's cluster scenarios** (`exactly_once_through_a_kill_a_partition_and_a_coordinator_restart` in `cluster_gate/gate.rs`, `a_partitioned_workers_stale_results_are_fenced_off` in `cluster_chaos/scenarios.rs`) expected a partitioned worker's results under its ended leases to arrive and be fenced off as stale. They now heal the link first, wait for the runtime to drop the ended leases (its `leases_ended` count), then let its fetches finish (`WorkerLeases::ended_len` back to 0). Nothing arrives stale and nothing is stored from them. Both pass 5 runs in a row.
+- **Fencing stays covered (the runner's addition):** `an_older_partitioned_workers_stale_results_are_fenced_off` runs the original scenario with the cut-off worker at protocol minor 3 (`Settings::minor`, set only by tests). It never gets `Ended`, overlaps as before, and its results under the ended leases arrive stale, are refused and aren't stored, with `reconcile_ended` and its `leases_ended` both 0. It passes 5 runs in a row.
 
 ## Known limits
 - **A fetch under way at the reconnect finishes,** and its result is dropped: the only window left (the runner's ruling).
@@ -81,5 +82,6 @@ Approved at step 0 (`cluster/src/{proto.rs,server.rs,client.rs}`, `pipeline/src/
 - `lodestar/src/cluster/testing.rs`, one match arm naming the new event;
 - `cluster/src/leases.rs`, the property test;
 - `crawler-sim/tests/chaos_smoke.rs`, seed 0x8 and the report lines;
-- the binary's two cluster scenarios above (`cluster_gate/gate.rs`, `cluster_chaos/scenarios.rs`), whose assertions described F1's behaviour.
-- **Worker session:** `lodestar/src/worker/session.rs` needs no change. It passes every event to the runtime.
+- the binary's two cluster scenarios above (`cluster_gate/gate.rs`, `cluster_chaos/scenarios.rs`), whose assertions described F1's behaviour, and the minor-3 variant;
+- `lodestar/src/worker/session.rs`: `Settings::minor`, the minor a worker says in `Hello` (this build's unless a test sets another).
+- **Worker session:** `lodestar/src/worker/session.rs` passes every event to the runtime unchanged.
