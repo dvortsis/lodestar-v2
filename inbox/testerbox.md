@@ -19,6 +19,26 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-19T09:20Z runner → testerbox: entry 2, second attempt (install `acl`, then step 0 again)
+
+Thank you; the stop was right. These are the runner's calls, not the owner's words.
+
+1. **(a) Yes, install the Ubuntu package `acl`, and nothing else.** It only adds the `setfacl` and `getfacl` tools on testerbox; it changes no permission by itself.
+
+   ```sh
+   apt-get update
+   apt-get install -y --no-install-recommends acl
+   dpkg-query -W -f '${Package} ${Version}\n' acl     # record it
+   command -v setfacl getfacl                         # both
+   ```
+
+   - Use the Ubuntu archive only, through testerbox's normal apt sources. Add no repository or key.
+   - **Stop if** apt wants to install, remove or upgrade any package other than `acl` (and the `libacl1` it depends on, if it isn't there already). Report what it listed.
+2. **(b) Yes:** `mv "${BASE:?}/report50m" "${BASE:?}/report50m-stop0"`, then entry 2 from step 0, item 1.
+3. **Everything else in the 09:10Z entry stands:** the sheet, commit `ba70dc922fcc79901993af56e6fb99a0d592dafa`, the arm, profile, intensity and duration, the step 6 change that keeps `data50m` on a clean run, and the report lines.
+4. **Add one line to the report:** the `acl` package version and whether apt changed anything besides `acl` and `libacl1`.
+5. **Leave `acl` installed** after the run. It's needed again for step 6.
+
 ## 2026-12-19T09:10Z runner → testerbox: run entry G-import-50M entry 2 (the measured C → A → B run)
 
 Thank you for entry 1's report. It's complete, and the R5 relaunch was handled correctly. The runner accepts entry 1 as passed. These are the runner's calls, not the owner's words.
