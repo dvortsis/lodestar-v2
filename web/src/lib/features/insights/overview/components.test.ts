@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/svelte';
+import { cleanup, render, screen } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -374,6 +374,61 @@ describe('Exceptions', () => {
 		expect(row.textContent).toContain('12 released, 3 still held');
 		expect(row.textContent).toContain('4 adult holds');
 		expect(row.textContent).toContain('1 dropped, 2 hidden');
+	});
+
+	const coreGate = (core_gate: Record<string, number>, severity: 'warning' | 'error' = 'warning') =>
+		render(Exceptions, {
+			exceptions: [
+				{
+					kind: 'filter_core_gate',
+					severity,
+					since: 1,
+					unit: null,
+					value: null,
+					core_gate: { phase: 1, after: 0, max_id: 400, ...core_gate },
+					fix: { kind: 'settings', target: 'filters' }
+				}
+			]
+		});
+
+	it('says the core re-judge checks the likeliest torrents first in phase 1', () => {
+		coreGate({ phase: 1 });
+		const row = screen.getByTestId('insights-exception-filter_core_gate');
+		expect(row.dataset.severity).toBe('warning');
+		expect(row.textContent).toContain('the likeliest first');
+		expect(row.textContent).toContain('show only the torrents already checked');
+		expect(row.textContent).not.toContain('%');
+		expect(screen.queryByTestId('insights-exception-filter_core_gate-stuck')).toBeNull();
+		expect(screen.getByTestId('insights-exception-filter_core_gate-fix').getAttribute('href')).toBe(
+			'/settings/filters'
+		);
+	});
+
+	it("shows phase 2's share as sent, and a dash when it's absent", () => {
+		coreGate({ phase: 2, after: 117, progress: 0.29 });
+		expect(text('insights-exception-filter_core_gate')).toContain(
+			'checking every stored torrent again after a rules change: 29% done'
+		);
+		cleanup();
+		coreGate({ phase: 2, after: 399, progress: 0.99 });
+		expect(text('insights-exception-filter_core_gate')).toContain(': 99% done');
+		cleanup();
+		coreGate({ phase: 2 });
+		expect(text('insights-exception-filter_core_gate')).toContain(': — done');
+	});
+
+	it('says how long the re-judge has been stuck and how many tries failed', () => {
+		coreGate({ phase: 2, progress: 0.5, stalled_since: 100, failed_attempts: 1234 }, 'error');
+		const row = screen.getByTestId('insights-exception-filter_core_gate');
+		expect(row.dataset.severity).toBe('error');
+		expect(row.textContent).toContain('Error:');
+		expect(text('insights-exception-filter_core_gate-stuck')).toContain(
+			'Stuck after 1,234 tries in a row. First failed try:'
+		);
+		expect(row.querySelector('[data-testid$="-stuck"] time')?.getAttribute('datetime')).toBe(
+			new Date(100_000).toISOString()
+		);
+		expect(row.textContent).toContain('Copy diagnostics (Settings → About)');
 	});
 
 	it('says so when nothing needs attention', () => {

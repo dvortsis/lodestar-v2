@@ -2344,7 +2344,10 @@ export default [
 		// X-vpn-weak-host-check (runner §2.26, 2026-12-12T10:05Z): 49.68 KB → 49,920 B, measured 49,858 B
 		// (+181 B): the VPN-down reasons for Windows' weak-host send or forwarding and for an unreadable
 		// host model (en and zh) in `vpn.ts`; rounded up to 64 B.
-		'49920 B'
+		// X-core-gate-progress-ui (runner §2.26, 2026-12-19): 49,920 B → 50,432 B, measured 50,412 B
+		// (+554 B): the core re-judge's two sentences, its stuck and report lines (en and zh) and
+		// their branch in `Exceptions.svelte`; rounded up to 64 B.
+		'50432 B'
 	),
 	entry(
 		'Insights stage charts (uPlot, on demand)',

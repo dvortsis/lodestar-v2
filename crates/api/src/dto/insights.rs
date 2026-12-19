@@ -469,7 +469,7 @@ pub enum Severity {
 }
 
 /// Where the core re-judge stands in a `filter_core_gate` exception.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct CoreGateProgress {
     /// 1 while it judges the torrents it judges first; 2 while it judges
     /// every torrent in id order. The store serves the torrents up to
@@ -480,6 +480,11 @@ pub struct CoreGateProgress {
     pub after: i64,
     /// The highest stored torrent id: phase 2 ends there.
     pub max_id: i64,
+    /// Phase 2 only: the share of it done, `after / max_id` rounded down
+    /// to whole percent, 0 to 0.99 (it reads 99% until phase 2 ends).
+    /// Absent in phase 1, and while no torrent is stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<f64>,
     /// Once the re-judge has failed to put aside the stored torrents
     /// that wouldn't read in one of its batches three times in a row:
     /// when the first of those failures was (Unix seconds). It tries the
