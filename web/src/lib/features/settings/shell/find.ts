@@ -10,7 +10,7 @@ import { loadMessages, fieldHelp, fieldLabel, settingText } from '../form/messag
 import { getSection } from '../form/requests';
 import { fieldAnchor, loadSettingsIndex } from '../form/schema';
 import type { FieldKey, FieldSpec, SettingSource } from '../form/types';
-import { aboutOf, groups, INERT, screens, type Screen } from './screens';
+import { aboutOf, groups, INERT, isHidden, screens, type Screen } from './screens';
 
 export interface FindEntry {
 	/** The screen's id, which is `/settings/<screen>`. */
@@ -146,12 +146,13 @@ export function clearFindIndex(): void {
 	built = undefined;
 }
 
-/** The entries that match, label matches first, otherwise in registry order; at most `limit`. */
+/** The entries that match, label matches first, otherwise in registry order; at most `limit`. A screen
+ * that can't act in this run (screens.ts `isHidden`) and its fields are left out. */
 export function search(entries: readonly FindEntry[], query: string, limit = 30): FindEntry[] {
 	if (!query.trim()) return [];
 	return entries
 		.map((e, i) => ({ e, i }))
-		.filter(({ e }) => matches(query, e.hay))
+		.filter(({ e }) => !isHidden(e.screen) && matches(query, e.hay))
 		.sort((a, b) => rank(query, a.e) - rank(query, b.e) || a.i - b.i)
 		.slice(0, limit)
 		.map(({ e }) => e);

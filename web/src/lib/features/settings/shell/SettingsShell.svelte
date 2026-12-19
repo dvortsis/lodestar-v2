@@ -13,6 +13,8 @@
 	let query = $state('');
 	let input = $state<HTMLInputElement>();
 	let icons = $state.raw<Record<string, Component>>();
+	// Screens that can't act in this run (screens.ts `isHidden`), once find-keys has read `/system`.
+	let hidden = $state.raw<readonly string[]>([]);
 	// Settings search (find.ts, FindPanel.svelte) loads the first time the box is focused, and with
 	// it the `/` key; until then, and if it fails to load, the screen list stays as it is.
 	let Panel =
@@ -27,6 +29,9 @@
 		void (lazy = import('./find-keys')).then((mod) => {
 			if (!live) return;
 			icons = mod.NAV_ICONS;
+			void mod.checkAvailable().then((ids) => {
+				if (live) hidden = ids;
+			});
 			off = mod.registerFindKey(() => input);
 		});
 		return () => {
@@ -46,7 +51,7 @@
 	{#if !finding}
 		<nav class="flex flex-col gap-6" aria-label={m.settings_shell_navigation()}>
 			{#each groups as group (group.id)}
-				{@const members = screens.filter((screen) => screen.group === group.id)}
+				{@const members = screens.filter((s) => s.group === group.id && !hidden.includes(s.id))}
 				{#if members.length}
 					<div class="flex flex-col gap-2">
 						<h2 class="text-small text-muted-text">{group.label()}</h2>
