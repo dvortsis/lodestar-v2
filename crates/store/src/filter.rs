@@ -1045,6 +1045,14 @@ fn link_sigs(
     Ok((sigs, added))
 }
 
+/// The `reindex_reader:*` record [`Store::pin_aside`] writes.
+const ASIDE_PIN: &str = "reindex_reader:aside";
+
+fn unpin_aside(c: &Connection) -> rusqlite::Result<()> {
+    c.execute("DELETE FROM settings WHERE key = ?1", [ASIDE_PIN])?;
+    Ok(())
+}
+
 /// New CS-8a keys `added` take effect on what's stored, in `tx`: the
 /// torrents `aside` found are put aside to be judged at once, with the
 /// core re-judge put due for any the search can't find. When `aside`
@@ -1056,6 +1064,9 @@ fn keys_added(tx: &Transaction<'_>, added: &[u64], aside: Option<&SigAside>) -> 
     }
     let searched = aside.filter(|a| added.iter().all(|s| a.sigs.contains(s)));
     let put = match searched {
+        // An entry the search should read in the change's transaction is
+        // gone: a torrent changed since the search can't be found.
+        Some(a) if crate::rules::log_gone_past(tx, a.reindexed)? => None,
         Some(a) => {
             // Read here, in the change's transaction: a row changed since
             // the search is among them.
@@ -1202,6 +1213,7 @@ impl Store {
         add_cs(&tx, one, origin, at)?;
         let (sigs, added) = link_sigs(&tx, &linked, at)?;
         keys_added(&tx, &added, aside)?;
+        unpin_aside(&tx)?;
         let tomb = crate::pairs::rows_of(
             &tx,
             "tombstones",
@@ -1247,6 +1259,7 @@ impl Store {
         add_cs(&tx, hashes, origin, at)?;
         let (sigs, added) = link_sigs(&tx, &linked, at)?;
         keys_added(&tx, &added, aside)?;
+        unpin_aside(&tx)?;
         let deleted = crate::delete_stored_under(&tx, hashes)?;
         tx.commit()?;
         if !deleted.is_empty() {
@@ -1301,6 +1314,28 @@ impl Store {
         }
         tx.commit()?;
         Ok((n, removed))
+    }
+
+    /// Holds the `reindex_log` entries after `seq` against the prune until
+    /// the change a [`SigAside`] is searched for commits, or
+    /// [`Store::unpin_aside`]: its transaction reads them. The prune's
+    /// floor is the lowest `reindex_reader:*` record. Two changes at once
+    /// keep the lower; a change whose record went with another's is gated
+    /// by the backstop if the log moves past it.
+    pub fn pin_aside(&mut self, seq: i64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = min(CAST(value AS INTEGER), excluded.value)",
+            params![ASIDE_PIN, seq],
+        )?;
+        Ok(())
+    }
+
+    /// Lets the prune past [`Store::pin_aside`]'s record: after a change
+    /// that didn't reach the store, and at start.
+    pub fn unpin_aside(&mut self) -> Result<()> {
+        unpin_aside(&self.conn)?;
+        Ok(())
     }
 
     /// The CS-8a keys reporting or confirming `hashes` would add: the

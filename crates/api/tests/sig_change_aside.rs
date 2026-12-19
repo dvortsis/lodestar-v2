@@ -378,3 +378,72 @@ fn an_index_filling_its_signatures_gates_the_core() {
     assert!(gated(&api));
     assert!(!served(&api, ids[1]));
 }
+
+/// An index catching up with the store (a walk that reads every stored
+/// torrent again) may not match a row yet: the change gates the core.
+#[test]
+fn an_index_catching_up_with_the_store_gates_the_core() {
+    let (api, ids, _dir) = setup(
+        &[
+            ("Original Upload", &SPECIFIC),
+            ("Renamed Repost", &SPECIFIC),
+        ],
+        true,
+    );
+    let index = api.index.as_ref().unwrap().index();
+    index.start_resync_for_test(ids[1]);
+    assert!(index.resyncing());
+    report(&api, ids[0]);
+    assert!(gated(&api));
+    assert!(!served(&api, ids[1]));
+}
+
+/// The pin that holds the log for the change goes with it.
+#[test]
+fn the_change_lets_the_log_go() {
+    let (api, ids, _dir) = setup(
+        &[
+            ("Original Upload", &SPECIFIC),
+            ("Renamed Repost", &SPECIFIC),
+        ],
+        true,
+    );
+    report(&api, ids[0]);
+    assert!(!gated(&api));
+    let pinned = api
+        .store
+        .lock()
+        .unwrap()
+        .setting_i64("reindex_reader:aside")
+        .unwrap();
+    assert_eq!(pinned, None);
+}
+
+/// A change to your rules searches the same index: while it catches up
+/// with the store, the rule's torrents are left to the core re-judge,
+/// which reads each from the store.
+#[test]
+fn a_rule_change_reads_no_index_catching_up_with_the_store() {
+    let rule = |api: &FiltersApi| {
+        apply(
+            api,
+            Change::AddRule {
+                query: "renamed".into(),
+                action: "hide".into(),
+                unless: None,
+                shadow_days: None,
+            },
+        );
+    };
+    let (api, ids, _dir) = setup(&[("Renamed Repost", &OTHER)], true);
+    rule(&api);
+    assert!(!served(&api, ids[0]), "put aside from the index");
+    let (api, ids, _dir) = setup(&[("Renamed Repost", &OTHER)], true);
+    api.index
+        .as_ref()
+        .unwrap()
+        .index()
+        .start_resync_for_test(ids[0]);
+    rule(&api);
+    assert!(served(&api, ids[0]), "left to the re-judge");
+}

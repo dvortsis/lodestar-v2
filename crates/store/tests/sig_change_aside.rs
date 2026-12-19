@@ -6,9 +6,10 @@
 use lodestar_bencode::{OwnedValue, to_vec};
 use lodestar_metainfo::Info;
 use lodestar_store::hold_sig::specific_sig;
+use lodestar_store::reindex_prune::ReindexReaders;
 use lodestar_store::{
-    CORE_GATE_KEY, Filtered, Held, MAX_ASIDE, NewTorrent, SigAside, SourceId, Store, StoreConfig,
-    WriteBatch, flags,
+    CORE_GATE_KEY, Filtered, Held, MAX_ASIDE, NewTorrent, PreparedTorrent, SigAside, SourceId,
+    Store, StoreConfig, WriteBatch, flags,
 };
 
 const DHT: SourceId = SourceId::new(0).unwrap();
@@ -170,7 +171,7 @@ fn a_signature_the_search_did_not_cover_gates_the_core() {
     s.report_cs_hashes_aside(&[original], 0, T, Some(&found))
         .unwrap();
     assert!(gated(&s));
-    assert!(!aside(&s, repost), "the gate holds it back instead");
+    assert!(!aside(&s, repost), "the gate holds it back");
 }
 
 #[test]
@@ -285,4 +286,130 @@ fn a_row_changed_since_the_search_is_put_aside_too() {
         .unwrap();
     assert!(aside(&s, unrelated));
     assert!(!gated(&s));
+}
+
+/// Logs a re-index of `id` and lets the prune take the log, as it does
+/// once every index has applied it.
+fn logged_and_pruned(s: &Store, id: i64) {
+    let c = s.connection();
+    c.execute("INSERT INTO reindex_log (torrent_id) VALUES (?1)", [id])
+        .unwrap();
+    c.execute("DELETE FROM reindex_log", []).unwrap();
+}
+
+#[test]
+fn an_entry_pruned_before_the_change_gates_the_core() {
+    let mut s = mem();
+    let (original, repost, unrelated) = library(&mut s);
+    let found = SigAside {
+        sigs: vec![sig_of(&SPECIFIC).unwrap()],
+        ids: vec![repost],
+        after: unrelated,
+        reindexed: s.reindex_head().unwrap(),
+    };
+    logged_and_pruned(&s, unrelated);
+    s.report_cs_hashes_aside(&[original], 0, T, Some(&found))
+        .unwrap();
+    assert!(gated(&s));
+}
+
+#[test]
+fn an_entry_pruned_before_a_rule_change_gates_the_core() {
+    let mut s = mem();
+    let (_, repost, unrelated) = library(&mut s);
+    let reindexed = s.reindex_head().unwrap();
+    logged_and_pruned(&s, unrelated);
+    s.add_rule_aside(
+        "unrelated",
+        4,
+        None,
+        None,
+        Some((&[repost], unrelated, reindexed)),
+    )
+    .unwrap();
+    assert!(gated(&s));
+    // With the log there, the search's own torrents are put aside.
+    let mut s = mem();
+    let (_, repost, unrelated) = library(&mut s);
+    let reindexed = s.reindex_head().unwrap();
+    s.add_rule_aside(
+        "renamed",
+        4,
+        None,
+        None,
+        Some((&[repost], unrelated, reindexed)),
+    )
+    .unwrap();
+    assert!(!gated(&s));
+    assert!(aside(&s, repost));
+}
+
+#[test]
+fn the_aside_pin_holds_the_log_against_the_prune() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.db");
+    let mut s = Store::open(&path, StoreConfig::default()).unwrap();
+    let (_, repost, unrelated) = library(&mut s);
+    let searched = s.reindex_head().unwrap();
+    for id in [repost, unrelated] {
+        s.connection()
+            .execute("INSERT INTO reindex_log (torrent_id) VALUES (?1)", [id])
+            .unwrap();
+    }
+    let head = s.reindex_head().unwrap();
+    s.pin_aside(searched).unwrap();
+    // Every index has applied the whole log.
+    let readers = ReindexReaders::open(&path).unwrap();
+    readers.set("live", head).unwrap();
+    readers.prune(10_000).unwrap();
+    let left: Vec<i64> = s
+        .reindex_after(searched, 100)
+        .unwrap()
+        .into_iter()
+        .map(|(_, id)| id)
+        .collect();
+    assert_eq!(left, [repost, unrelated], "kept for the change");
+    // The change lets it go in its own transaction; the prune takes it.
+    s.report_cs_hashes_aside(&[[0x77; 20]], 0, T, None).unwrap();
+    assert_eq!(s.setting_i64("reindex_reader:aside").unwrap(), None);
+    readers.prune(10_000).unwrap();
+    assert!(s.reindex_after(searched, 100).unwrap().is_empty());
+}
+
+/// A torrent the writer judged with the engine from before the change, and
+/// writes after it: put aside at its write.
+#[test]
+fn a_write_judged_before_the_change_is_put_aside() {
+    let mut s = mem();
+    let (original, repost, unrelated) = library(&mut s);
+    let judged_at = s.filter_state().unwrap().core_epoch;
+    let found = SigAside {
+        sigs: vec![sig_of(&SPECIFIC).unwrap()],
+        ids: vec![repost],
+        after: unrelated,
+        reindexed: s.reindex_head().unwrap(),
+    };
+    s.report_cs_hashes_aside(&[original], 0, T, Some(&found))
+        .unwrap();
+    let raw = info_dict("Late Repost", &SPECIFIC);
+    let info = Info::parse(&raw).unwrap();
+    let p = s.preparer().prepare(&info, Some(&raw)).unwrap();
+    s.write(&WriteBatch {
+        prepared: &[PreparedTorrent {
+            torrent: &p,
+            discovered_at: T,
+            metadata_at: T,
+            extra_flags: 0,
+            source: DHT,
+            verified: true,
+        }],
+        core_epoch: Some(judged_at),
+        ..WriteBatch::default()
+    })
+    .unwrap();
+    let late = s
+        .find(&info.swarm_hashes().next().unwrap())
+        .unwrap()
+        .unwrap();
+    assert!(aside(&s, late));
 }

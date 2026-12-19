@@ -490,7 +490,13 @@ fn torrents_a_rule_change_put_aside_wait_for_the_engine_it_loads() {
             .unwrap_or(0)
     });
     let rule = store
-        .add_rule_aside("garden", Action::Hide.code(), None, None, Some((&[a], a)))
+        .add_rule_aside(
+            "garden",
+            Action::Hide.code(),
+            None,
+            None,
+            Some((&[a], a, i64::MAX)),
+        )
         .unwrap();
     assert!(store.torrent(a).unwrap().is_none());
 

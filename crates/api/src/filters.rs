@@ -2009,6 +2009,8 @@ impl FiltersApi {
     /// and the conditions recorded.
     fn start_packs(&self, now: i64) -> ApiResult<()> {
         let mut store = self.store();
+        // No change is under way at start.
+        let _ = store.unpin_aside();
         if self.seed_packs(&mut store, now)? {
             self.reload(&store)?;
         }
@@ -2334,6 +2336,7 @@ impl FiltersApi {
                 searched = locked.map(|p| Searched {
                     ids: Vec::new(),
                     after: None,
+                    reindexed: i64::MAX,
                     hashes: p.hashes,
                 });
                 break;
@@ -2352,6 +2355,11 @@ impl FiltersApi {
             searched.as_ref(),
             sig_aside.as_ref(),
         );
+        // The change's transaction lets the log go; one that didn't reach
+        // it lets it go here.
+        if matches!(change, Change::ReportAbuse { .. } | Change::Confirm { .. }) {
+            let _ = store.unpin_aside();
+        }
         if out.is_err() {
             // A step that failed after an earlier one committed a core
             // change leaves the engine behind the store's core, and the
@@ -3452,15 +3460,20 @@ struct Searched {
     /// aside every one stored after it. `None` when only `hashes` are put
     /// aside.
     after: Option<i64>,
+    /// The last `reindex_log` entry the search read; `i64::MAX` when it
+    /// needed none.
+    reindexed: i64,
     /// Torrents under these hashes, or a hash paired with one of them, are
     /// put aside too.
     hashes: Vec<[u8; 20]>,
 }
 
 impl Searched {
-    /// The ids and the id they're read up to, as the store takes them.
-    fn aside(&self) -> Option<(&[i64], i64)> {
-        self.after.map(|after| (&self.ids[..], after))
+    /// The ids, the id they're read up to and the `reindex_log` entry
+    /// the search read up to, as the store takes them.
+    fn aside(&self) -> Option<(&[i64], i64, i64)> {
+        self.after
+            .map(|after| (&self.ids[..], after, self.reindexed))
     }
 }
 
@@ -4328,7 +4341,9 @@ impl FiltersApi {
         let index = self.index.as_ref()?.index();
         // A field some documents lack yet (a backfill, or an older index
         // serving) can't say which torrents have a signature.
-        if index.availability("payload_sig") != lodestar_search::Availability::Ready {
+        if index.availability("payload_sig") != lodestar_search::Availability::Ready
+            || index.resyncing()
+        {
             return None;
         }
         // One change searches at a time, as `run_plan`'s do.
@@ -4340,6 +4355,9 @@ impl FiltersApi {
         // The lower of the two indexes' watermarks, as `aside_for` reads.
         let after = index.watermark().ok()?.min(index.files_watermark().ok()?);
         let reindexed = index.reindex_watermark().ok()?;
+        // The log after it stays until the change commits: its
+        // transaction reads it.
+        self.store().pin_aside(reindexed).ok()?;
         index.refresh().ok()?;
         let mut ids: Vec<i64> = Vec::new();
         for &sig in &sigs {
@@ -4410,10 +4428,14 @@ impl FiltersApi {
                 .unwrap_or_else(|e| e.into_inner());
             self.aside_for(&nodes, now)
         };
-        let (ids, after) = found.map_or((Vec::new(), None), |(ids, after)| (ids, Some(after)));
+        let (ids, after, reindexed) = found
+            .map_or((Vec::new(), None, i64::MAX), |(ids, after, r)| {
+                (ids, Some(after), r)
+            });
         Searched {
             ids,
             after,
+            reindexed,
             hashes: plan.hashes.clone(),
         }
     }
@@ -4439,13 +4461,17 @@ impl FiltersApi {
     /// index, the store fails, or more than [`lodestar_store::MAX_ASIDE`]
     /// would be put aside, all of `nodes` together: the re-judge of every
     /// stored torrent judges them.
-    fn aside_for(&self, nodes: &[Node], now: i64) -> Option<(Vec<i64>, i64)> {
+    fn aside_for(&self, nodes: &[Node], now: i64) -> Option<(Vec<i64>, i64, i64)> {
         let cap = lodestar_store::MAX_ASIDE;
         let engine = self.engine.current();
         let mut ids: Vec<i64> = Vec::new();
         let mut watermark = 0;
         let mut reindexed = None;
         if let Some(index) = self.index.as_ref().map(|h| h.index()) {
+            // An index catching up with the store may not match a row.
+            if index.resyncing() {
+                return None;
+            }
             // The lower of the two indexes' watermarks: a torrent whose
             // files the file index hasn't reached is read with those past
             // it.
@@ -4512,7 +4538,9 @@ impl FiltersApi {
             return None;
         }
         ids.extend(self.pre_scan(&engine, nodes, &past, now)?);
-        Some((ids, through))
+        // With no index, every torrent was read: no entry of the log is
+        // needed.
+        Some((ids, through, reindexed.unwrap_or(i64::MAX)))
     }
 
     /// Those of stored torrents `ids` that the filter matches with any of
@@ -5551,6 +5579,110 @@ mod tests {
             shutdown: Default::default(),
             adult_sources: 0,
         }
+    }
+
+    /// A report that adds a payload signature, with the `reindex_log`
+    /// pruned as far as every index has applied it while the change waits
+    /// for the store lock: the pin the search sets keeps the entries its
+    /// transaction reads, so the change puts its matches aside with no
+    /// gate.
+    #[test]
+    fn the_log_a_signature_change_reads_is_kept_until_it_commits() {
+        use lodestar_bencode::{OwnedValue, to_vec};
+        let multi = |name: &str| {
+            let file = |n: u8, len: i64| {
+                OwnedValue::Dict(
+                    [
+                        (b"length".to_vec(), OwnedValue::Int(len)),
+                        (
+                            b"path".to_vec(),
+                            OwnedValue::List(vec![OwnedValue::Bytes(vec![b'a' + n])]),
+                        ),
+                    ]
+                    .into_iter()
+                    .collect(),
+                )
+            };
+            to_vec(&OwnedValue::Dict(
+                [
+                    (
+                        b"files".to_vec(),
+                        OwnedValue::List(vec![file(0, 70_001), file(1, 90_003)]),
+                    ),
+                    (
+                        b"name".to_vec(),
+                        OwnedValue::Bytes(name.as_bytes().to_vec()),
+                    ),
+                    (b"piece length".to_vec(), OwnedValue::Int(16_384)),
+                    (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 20 * 10])),
+                ]
+                .into_iter()
+                .collect(),
+            ))
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().join("t.db"), Default::default()).unwrap();
+        let ids: Vec<i64> = ["Original Upload", "Renamed Repost", "Unrelated"]
+            .iter()
+            .map(|n| {
+                let raw = multi(n);
+                let info = lodestar_metainfo::Info::parse(&raw).unwrap();
+                store
+                    .insert(&[lodestar_store::NewTorrent {
+                        info: &info,
+                        raw_info: Some(&raw),
+                        discovered_at: 1,
+                        metadata_at: 1,
+                        extra_flags: 0,
+                        source: lodestar_store::SourceId::new(0).unwrap(),
+                    }])
+                    .unwrap()[0]
+                    .id()
+            })
+            .collect();
+        let index = lodestar_search::SearchIndex::in_memory().unwrap();
+        let mut w = index.writer(15 << 20).unwrap();
+        w.catch_up(&mut store, 100).unwrap();
+        w.commit().unwrap();
+        let hash = store.torrent(ids[0]).unwrap().unwrap().info_hash.0;
+        let api = FiltersApi {
+            index: Some(index.into()),
+            ..test_api(store)
+        };
+        PLANNED.with(|h| {
+            h.set(Some(|api| {
+                let store = api.store();
+                let c = store.connection();
+                // A torrent changed since the search, and every index has
+                // applied the log: the prune takes what no reader holds.
+                c.execute("INSERT INTO reindex_log (torrent_id) VALUES (3)", [])
+                    .unwrap();
+                c.execute(
+                    "INSERT INTO settings (key, value) VALUES ('reindex_reader:live', 1000000)
+                     ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                    [],
+                )
+                .unwrap();
+                c.execute(
+                    "DELETE FROM reindex_log WHERE seq <= (SELECT min(CAST(value AS INTEGER))
+                         FROM settings WHERE substr(key, 1, 15) = 'reindex_reader:')",
+                    [],
+                )
+                .unwrap();
+            }))
+        });
+        let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+        api.apply(
+            &Change::ReportAbuse { hashes: vec![hex] },
+            Assessment::default(),
+            1_000,
+        )
+        .unwrap();
+        PLANNED.with(|h| h.set(None));
+        let store = api.store();
+        assert!(store.core_gate_progress().unwrap().is_none(), "not gated");
+        assert!(store.torrent(ids[1]).unwrap().is_none(), "the match");
+        assert!(store.torrent(ids[2]).unwrap().is_none(), "changed since");
     }
 
     /// `n` stored torrents, each with a path in GBK (another reading),

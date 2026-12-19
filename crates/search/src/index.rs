@@ -1156,6 +1156,34 @@ impl SearchIndex {
             .unwrap_or(Availability::Ready)
     }
 
+    /// Whether the index is catching up with the store: a walk that reads
+    /// every stored torrent again ([`crate::population::RESYNC`]) is under
+    /// way in either index, so a document may not match its row yet,
+    /// whatever [`SearchIndex::availability`] says of a field.
+    pub fn resyncing(&self) -> bool {
+        self.population
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .states
+            .iter()
+            .any(|s| {
+                s.get(crate::population::RESYNC)
+                    .is_some_and(|r| r.walk.is_some())
+            })
+    }
+
+    /// Marks the torrent index as catching up with the store up to
+    /// `last_id`, as a walk of [`SearchIndex::resyncing`] does: for tests
+    /// of what reads it.
+    #[doc(hidden)]
+    pub fn start_resync_for_test(&self, last_id: i64) {
+        self.population
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .states[0]
+            .resync(last_id);
+    }
+
     /// Every field that isn't [`Availability::Ready`]: the missing ones
     /// ([`SearchIndex::missing_fields`]) first, then the tracked ones
     /// without a producer or being backfilled, so a query or the status
