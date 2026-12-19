@@ -475,6 +475,15 @@ pub enum Node {
         from: u16,
         to: u16,
     },
+    /// Torrents with an id of at most `max`: what the store serves while
+    /// its core gate is set (`lodestar_store::CORE_GATE_KEY`). Only the
+    /// search the server builds holds it: never parsed, never saved (it
+    /// neither serializes nor deserializes), and rendered as text the
+    /// parser refuses.
+    #[serde(skip)]
+    IdAtMost {
+        max: u64,
+    },
     /// `/…/` or `name:/…/` (§8): names the pattern matches anywhere, as
     /// [`crate::regex`] parses it (case-insensitive unless `(?-i)`). The
     /// pattern is checked when parsed and again when compiled, since a
@@ -2281,6 +2290,11 @@ impl Node {
             Node::Network { any } => {
                 let any: Vec<&str> = any.iter().map(|n| n.as_str()).collect();
                 let _ = write!(out, "network:{}", any.join(","));
+            }
+            // Brackets that don't match, which the parser refuses: never
+            // read back.
+            Node::IdAtMost { max } => {
+                let _ = write!(out, ")id<={max}(");
             }
             Node::File { of } => match **of {
                 // A single word keeps the `file:word` form: in brackets,

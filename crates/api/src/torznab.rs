@@ -290,6 +290,11 @@ async fn run(
         hidden: false,
         adult,
         public: true,
+        id_at_most: None,
+    };
+    let visibility = match search::core_gate(&s, visibility).await {
+        Ok(v) => v,
+        Err(e) => return failed(e.into_response().status()),
     };
     let shown = search::base_query(&ast, visibility).query();
     let (reader, hot) = (s.reader.clone(), s.hot.clone());

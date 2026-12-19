@@ -73,11 +73,12 @@ pub use collections::{Collection, CollectionItem};
 pub use compress::{BlobCodec, Codec, Compressed};
 pub use filetree::{CodecError, FileTree};
 pub use filter::{
-    CORE_AFTER_KEY, CORE_EPOCH_KEY, CORE_FOUND_KEY, CORE_HELD_KEY, CORE_JUDGED_KEY, CORE_PASS_KEY,
-    CORE_PHASE_KEY, CORE_SEEN_KEY, CORE_START_KEY, CORE_UNREADABLE_KEY, CorePass, FLOOR_RULES,
-    FilesBound, FilterHit, FilterState, Filtered, Floored, Held, HoldRow, KEPT_RULES,
-    LATEST_HITS_CHUNK, Quarantined, Refiled, SHADOW, Tombstone, WORKER_FLOOR_PREFIX, is_floor_hold,
-    is_kept_hold,
+    CORE_AFTER_KEY, CORE_EPOCH_KEY, CORE_FOUND_KEY, CORE_GATE_AFTER_KEY, CORE_GATE_FAILED_KEY,
+    CORE_GATE_FAILED_SINCE_KEY, CORE_GATE_KEY, CORE_GATE_SQL, CORE_GATE_STALL_AFTER, CORE_HELD_KEY,
+    CORE_JUDGED_KEY, CORE_PASS_KEY, CORE_PHASE_KEY, CORE_SEEN_KEY, CORE_START_KEY,
+    CORE_UNREADABLE_KEY, CoreGate, CorePass, FLOOR_RULES, FilesBound, FilterHit, FilterState,
+    Filtered, Floored, Held, HoldRow, KEPT_RULES, LATEST_HITS_CHUNK, Quarantined, Refiled, SHADOW,
+    Tombstone, WORKER_FLOOR_PREFIX, is_floor_hold, is_kept_hold,
 };
 pub use floor::{FloorSource, LISTS_GEN_KEY, PendingFloor, Settled};
 pub use history::{History, trend};
@@ -1417,16 +1418,39 @@ impl Store {
     /// The pipeline's own work (judging, enrichment, privacy and adult
     /// checks) reads [`Store::torrent_any`].
     pub fn torrent(&self, id: i64) -> Result<Option<TorrentRow>> {
-        Ok(self.torrent_any(id)?.filter(Store::serves))
+        let Some(row) = self.torrent_any(id)? else {
+            return Ok(None);
+        };
+        Ok(self.serves(&row)?.then_some(row))
     }
 
     /// Whether a stored torrent may be served (search, its page, export,
     /// Torznab, feeds, alerts, sending to a client, the index): not while
-    /// it waits to be judged by today's filter ([`flags::LIST_PENDING`]).
-    /// SQL that reads `torrents` itself to serve rows uses
-    /// [`flags::UNSERVED`].
-    pub fn serves(row: &TorrentRow) -> bool {
-        row.flags & flags::UNSERVED == 0
+    /// it waits to be judged by today's filter ([`flags::LIST_PENDING`]),
+    /// and, while a change that makes the core hold more is judged
+    /// ([`CORE_GATE_KEY`]), once the core re-judge has judged it. SQL that
+    /// reads `torrents` itself to serve rows uses [`flags::UNSERVED`] and
+    /// [`CORE_GATE_SQL`].
+    pub fn serves(&self, row: &TorrentRow) -> Result<bool> {
+        if row.flags & flags::UNSERVED != 0 {
+            return Ok(false);
+        }
+        Ok(self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT {CORE_GATE_SQL} FROM (SELECT ?1 AS id) AS t"
+            ))?
+            .query_row([row.id], |r| r.get(0))?)
+    }
+
+    /// Stored torrent `id` for the search index: as [`Store::torrent`],
+    /// but whatever [`CORE_GATE_KEY`] says. The index keeps every torrent
+    /// the store may serve once the core re-judge has judged it, and
+    /// search serves its results through [`Store::serves`].
+    pub fn torrent_indexable(&self, id: i64) -> Result<Option<TorrentRow>> {
+        Ok(self
+            .torrent_any(id)?
+            .filter(|r| r.flags & flags::UNSERVED == 0))
     }
 
     /// Stored torrent `id`, whether or not it's served.

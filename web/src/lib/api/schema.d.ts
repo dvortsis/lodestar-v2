@@ -4761,6 +4761,40 @@ export interface components {
             /** Format: double */
             stored: number | null;
         };
+        /** @description Where the core re-judge stands in a `filter_core_gate` exception. */
+        CoreGateProgress: {
+            /**
+             * Format: int64
+             * @description The store serves the torrents up to this id.
+             */
+            after: number;
+            /**
+             * Format: int64
+             * @description With `stalled_since`: how many times in a row it has failed.
+             */
+            failed_attempts?: number | null;
+            /**
+             * Format: int64
+             * @description The highest stored torrent id: phase 2 ends there.
+             */
+            max_id: number;
+            /**
+             * Format: int32
+             * @description 1 while it judges the torrents it judges first; 2 while it judges
+             *     every torrent in id order. The store serves the torrents up to
+             *     `after` in either: a change made while the gate is set starts
+             *     phase 1 again and keeps what's served.
+             */
+            phase: number;
+            /**
+             * Format: int64
+             * @description Once the re-judge has failed to put aside the stored torrents
+             *     that wouldn't read in one of its batches three times in a row:
+             *     when the first of those failures was (Unix seconds). It tries the
+             *     batch again, and the store serves no more until it succeeds.
+             */
+            stalled_since?: number | null;
+        };
         CoreRuleState: {
             action: string;
             /** @description Locked: can't be switched off, and takes no exception. */
@@ -6853,6 +6887,7 @@ export interface components {
         };
         /** @description An exception (§10.9.2 level 5): text + icon + a fix action. */
         InsightsException: {
+            core_gate?: null | components["schemas"]["CoreGateProgress"];
             counts?: null | components["schemas"]["StandInCounts"];
             filesystem?: null | components["schemas"]["DataFilesystem"];
             fix: components["schemas"]["Fix"];
@@ -6866,9 +6901,13 @@ export interface components {
              *     again: `value` torrents their stand-ins held were released, and
              *     `counts` has the rest), `data_filesystem` (the data folder is on
              *     Unraid's user share, another FUSE filesystem or a network share;
-             *     `filesystem` says which), or `ephemeral_ports` (Windows has too
+             *     `filesystem` says which), `ephemeral_ports` (Windows has too
              *     few ports left for outgoing connections; `value` ports are left
-             *     and `ports` has the fix). The last two are checked at most hourly.
+             *     and `ports` has the fix), or `filter_core_gate` (a change made the
+             *     core hold more, and the store serves only the torrents the core
+             *     re-judge has judged: `core_gate` says where the re-judge stands,
+             *     and it has no `value`). `data_filesystem` and
+             *     `ephemeral_ports` are checked at most hourly.
              *     A client shows a kind it doesn't know generically.
              */
             kind: string;
@@ -6886,7 +6925,7 @@ export interface components {
             since: number;
             /**
              * @description `s`, `torrents`, `ratio`, `rows` or `ports`; null when the kind
-             *     has no number (`data_filesystem`).
+             *     has no number (`data_filesystem`, `filter_core_gate`).
              */
             unit: string | null;
             /** Format: double */
