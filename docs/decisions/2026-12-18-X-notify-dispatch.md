@@ -5,7 +5,7 @@ Notifications are now delivered. Before this, Settings → Notifications stored 
 ## What is sent
 - **Alerts and update news go to ntfy, Discord and email.** A dispatcher task (`crates/lodestar/src/notify_dispatch.rs`) sends them on `route_alerts` and `route_updates`.
   - **Alerts:** the `alerts` table is the source; the percolator (B9) already writes it. The dispatcher keeps a cursor, `notify.alerts_through`. Only saved searches with Alert on and not paused send, checked when the alerts are claimed and again when the message is built. Each search sends one message per wake, listing its new results. A batch's claims and the cursor move in one transaction.
-  - **Update news:** the update engine's events go through a bounded tee. Update Advanced's **Notify me** switches choose which: new version found, installed, failed or rolled back.
+  - **Update news:** update events go through a bounded tee (`notify_dispatch::offer_update`), on Unix from the update engine and on Windows from its update notifier. Update Advanced's **Notify me** switches choose which: new version found, installed, failed or rolled back.
 - **Webhooks aren't routed yet** (runner, 2026-12-18). An unsigned webhook would let anyone who can reach the receiver forge alerts. Signing, and a secret to sign with, come in part 2. Until then the webhook channel only takes **Send test**, and Settings says webhooks don't receive alerts or updates yet.
 - **Health keeps "(not active yet)".** Part 2 sends transitions of `writer_stalled` and `index_lag`. Disk and backup keep their labels after that.
 - **Each saved search's own `channels` bits are ignored** (runner, 2026-12-18). Routing is global, through `route_alerts`. No screen offers a per-search channel choice, and none may until those bits are wired.
@@ -50,6 +50,6 @@ Notifications are now delivered. Before this, Settings → Notifications stored 
 
 ## Files outside the brief (runner grants, 2026-12-18)
 - `crates/lodestar/src/notify_dispatch.rs` (new) and its `mod` line. The wiring and the bounded stop are in `services.rs`, which the brief owns.
-- `crates/lodestar/src/percolator.rs` (the wake), `crates/lodestar/src/update/engine.rs` (the tee) and `crates/store/src/snapshots.rs` (`KNOWN_THROUGH` and the V24 note).
+- `crates/lodestar/src/percolator.rs` (the wake), `crates/lodestar/src/update/engine.rs` and `crates/lodestar/src/update/windows/check.rs` (one call each, the tee) and `crates/store/src/snapshots.rs` (`KNOWN_THROUGH` and the V24 note).
 - `crates/lodestar/src/metrics.rs` and `crates/store/tests/swarm.rs` (the v4-downgrade drop).
 - `web/src/lib/features/alerts/notifications-link.ts` and its unit test; in `web/e2e/alerts.routes.test.ts`, the one assertion on the link; and the `Alert route` entry in `web/.size-limit.mjs`.

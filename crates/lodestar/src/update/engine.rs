@@ -407,19 +407,6 @@ struct Found {
     store_fits: bool,
 }
 
-/// X-notify-dispatch: where the engine's events also go, besides the
-/// hub: the notification dispatcher's inbox, set when it starts and
-/// cleared when it stops. The tee must not block (the dispatcher's
-/// `try_send`).
-type Tee = Arc<dyn Fn(&UpdatesEvent) + Send + Sync>;
-static NOTIFY_TEE: Mutex<Option<Tee>> = Mutex::new(None);
-
-/// Sets (or, with `None`, clears) where the update engine's events go
-/// besides the hub (X-notify-dispatch).
-pub fn set_notify_tee(tee: Option<Tee>) {
-    *NOTIFY_TEE.lock().unwrap_or_else(|e| e.into_inner()) = tee;
-}
-
 impl Engine {
     pub fn new(
         ctx: Context,
@@ -430,10 +417,8 @@ impl Engine {
     ) -> Engine {
         let (tz, name, _) = super::window::local_zone();
         let publish: Publish = Arc::new(move |e| {
-            let tee = NOTIFY_TEE.lock().unwrap_or_else(|p| p.into_inner()).clone();
-            if let Some(tee) = tee {
-                tee(&e);
-            }
+            // X-notify-dispatch: never blocks (a `try_send`).
+            crate::notify_dispatch::offer_update(&e);
             hub.publish(&Event::Updates(e));
         });
         Engine::with(

@@ -728,12 +728,28 @@ pub fn published() -> Option<Arc<DispatchStats>> {
         .clone()
 }
 
-/// Wires the update engine's events into `inbox` (and clears that when
-/// `inbox` is `None`).
+/// The running dispatcher's inbox for update events; `None` while none
+/// runs.
+static UPDATE_INBOX: Mutex<Option<Inbox>> = Mutex::new(None);
+
+/// Wires update events into `inbox` (and clears that when `inbox` is
+/// `None`).
 pub fn tee_updates(inbox: Option<Inbox>) {
-    crate::update::engine::set_notify_tee(
-        inbox.map(|inbox| Arc::new(move |e: &UpdatesEvent| inbox.offer(e)) as _),
-    );
+    *UPDATE_INBOX.lock().unwrap_or_else(PoisonError::into_inner) = inbox;
+}
+
+/// Hands an update event to the dispatcher, if one runs. Each publisher of
+/// update events calls it before the hub: the Unix engine
+/// (`update::engine`) and Windows' notifier (`update::windows::check`).
+/// Never blocks: a full inbox counts the event and drops it.
+pub fn offer_update(e: &UpdatesEvent) {
+    let inbox = UPDATE_INBOX
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    if let Some(inbox) = inbox {
+        inbox.offer(e);
+    }
 }
 
 #[cfg(test)]
@@ -1574,6 +1590,53 @@ mod tests {
                 .unwrap(),
             Some(DeliveryState::Pending),
             "left for the next start"
+        );
+    }
+
+    /// What every update publisher calls (the Unix engine and Windows'
+    /// notifier) reaches the running dispatcher, and nothing once it's
+    /// cleared at a stop.
+    #[tokio::test]
+    async fn an_offered_update_reaches_the_dispatcher() {
+        let s = setup();
+        let mut store = store_of(&s);
+        store.set_notify_alerts_through(i64::MAX).unwrap();
+        let sent = Sent::default();
+        let r = start(
+            &s,
+            routes(&[], &[Channel::Ntfy]),
+            Updates {
+                notify_before: true,
+                ..Updates::default()
+            },
+            senders(&ALL, Answer::Ok, &sent),
+            quick(),
+        );
+        let event = |v: &str| UpdatesEvent {
+            state: UpdatesState::Available,
+            version: Some(v.into()),
+            bytes_done: None,
+            bytes_total: None,
+            error: None,
+        };
+        tee_updates(Some(r.wiring.inbox.clone()));
+        offer_update(&event("3.0.0"));
+        tee_updates(None);
+        offer_update(&event("3.0.1"));
+        until("the offered one", || {
+            store
+                .notify_state("update:available:3.0.0", code(Channel::Ntfy))
+                .unwrap()
+                == Some(DeliveryState::Sent)
+        })
+        .await;
+        stop(r).await;
+        assert_eq!(sent.lock().unwrap().len(), 1, "none after the clear");
+        assert_eq!(
+            store
+                .notify_state("update:available:3.0.1", code(Channel::Ntfy))
+                .unwrap(),
+            None
         );
     }
 
