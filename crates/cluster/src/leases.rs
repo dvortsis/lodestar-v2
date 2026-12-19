@@ -137,18 +137,25 @@ pub struct LeaseTable {
     /// not the whole table (X-worker-839-followups). A worker with none has
     /// no entry.
     by_worker: HashMap<WorkerId, HashSet<InfoHash>>,
-    /// Per key still in flight, the leases that ended without an outcome
-    /// while marked fetched: their holder's batch was accepted while the
-    /// token was current, so its commit may still come (X-cluster-funnel-
-    /// commit). At most [`ACCEPTED_HOPS`] each, the newest kept. Gone once
-    /// the key reaches a terminal state, or is granted afresh.
-    accepted: HashMap<InfoHash, Vec<(WorkerId, Token)>>,
+    /// Per key, the leases that ended without an outcome while marked
+    /// fetched: their holder's batch was accepted while the token was
+    /// current, so its commit may still come (X-cluster-funnel-commit). At
+    /// most [`ACCEPTED_HOPS`] each, the newest kept, and at most
+    /// [`ACCEPTED_KEYS`] keys. Gone once the key reaches a terminal state
+    /// (but a re-grant's store check finding it stored, which that commit
+    /// counts), or is granted afresh.
+    accepted: HashMap<InfoHash, Vec<Lease>>,
 }
 
 /// The leases [`LeaseTable`] remembers per key as ended with accepted
 /// results: a key expired and re-granted more often than this has its
 /// oldest forgotten (its commit then counts as late, as before).
 pub const ACCEPTED_HOPS: usize = 4;
+
+/// Keys [`LeaseTable`] remembers leases of at most: past it, a lease that
+/// ends with accepted results isn't remembered, and its commit counts as
+/// late, as before.
+pub const ACCEPTED_KEYS: usize = 65_536;
 
 /// [`LeaseTable`]'s delivery mark for a lease the coordinator holds on a
 /// worker's behalf for a result already in hand (a late result, plan Q7):
@@ -202,12 +209,14 @@ impl LeaseTable {
         let mut out = Vec::with_capacity(keys.len());
         for k in keys {
             if let Some(l) = self.take(&k) {
-                if self.fetched.contains_key(&l.token) {
+                if self.fetched.contains_key(&l.token)
+                    && (self.accepted.len() < ACCEPTED_KEYS || self.accepted.contains_key(&k))
+                {
                     let ended = self.accepted.entry(k).or_default();
                     if ended.len() >= ACCEPTED_HOPS {
                         ended.remove(0);
                     }
-                    ended.push((l.holder, l.token));
+                    ended.push(l);
                 }
                 self.ended(l.token);
                 out.push((k, l));
@@ -216,14 +225,14 @@ impl LeaseTable {
         out
     }
 
-    /// Whether `key`'s lease under `token` (held by `worker`, when given)
-    /// ended with accepted results while the key is in flight.
-    fn ended_accepted(&self, key: &InfoHash, token: Token, worker: Option<WorkerId>) -> bool {
-        self.accepted.get(key).is_some_and(|ended| {
-            ended
-                .iter()
-                .any(|&(w, t)| t == token && worker.is_none_or(|worker| w == worker))
-        })
+    /// `key`'s lease that `worker` held under `token`, if it ended with
+    /// accepted results.
+    fn ended_accepted(&self, key: &InfoHash, token: Token, worker: WorkerId) -> Option<Lease> {
+        self.accepted
+            .get(key)?
+            .iter()
+            .find(|l| l.token == token && l.holder == worker)
+            .copied()
     }
 
     /// The key reached a terminal state, or was granted afresh: no lease
@@ -875,17 +884,12 @@ impl AuthorityState {
     /// fetched it. Any other stale token settles nothing (§19.8): a lease
     /// that ended silent, with no accepted results, a token never issued,
     /// or one held by another worker.
-    fn settle(&mut self, key: &InfoHash, token: Token, worker: Option<WorkerId>) -> Option<Lease> {
-        if !self.table.ended_accepted(key, token, worker) {
-            return None;
-        }
-        let holder = self
-            .table
-            .accepted
-            .get(key)
-            .and_then(|ended| ended.iter().find(|&&(_, t)| t == token))
-            .map(|&(w, _)| w)?;
-        let lease = match self.unpark(key) {
+    fn settle(&mut self, key: &InfoHash, token: Token, worker: WorkerId) -> Option<Lease> {
+        let ended = self.table.ended_accepted(key, token, worker)?;
+        // Whatever stands for it now: waiting for a re-grant, or
+        // re-granted. Nothing, once a re-grant's store check found the row
+        // stored (an entry outlives only that): the commit counts it.
+        let standing = match self.unpark(key) {
             Some(lease) => Some(lease),
             None => {
                 let current = self.table.get(key).map(|l| l.token);
@@ -893,13 +897,11 @@ impl AuthorityState {
             }
         };
         self.table.forget_accepted(key);
-        // Nothing stands for it: it ended some other way meanwhile.
-        let lease = lease?;
         self.remember_commit(*key);
         Some(Lease {
-            holder,
+            holder: worker,
             token,
-            ..lease
+            ..standing.unwrap_or(ended)
         })
     }
 
@@ -1271,14 +1273,13 @@ impl LeaseAuthority {
     /// the holder too.
     pub fn release(&self, key: &InfoHash, token: Token) -> Option<Lease> {
         let mut s = self.lock();
-        let lease = match s.table.release(key, token) {
-            Some(lease) => {
-                s.table.forget_accepted(key);
-                s.remember_commit(*key);
-                Some(lease)
-            }
-            None => s.settle(key, token, None),
-        };
+        // The built-in worker's leases are never marked fetched, so a
+        // stale token here settles nothing ([`AuthorityState::settle`]).
+        let lease = s.table.release(key, token);
+        if lease.is_some() {
+            s.table.forget_accepted(key);
+            s.remember_commit(*key);
+        }
         self.gauge(&s);
         lease
     }
@@ -1299,7 +1300,7 @@ impl LeaseAuthority {
             }
             lease
         } else {
-            s.settle(key, token, Some(worker))
+            s.settle(key, token, worker)
         };
         self.gauge(&s);
         lease
@@ -1397,7 +1398,10 @@ impl LeaseAuthority {
             return None;
         }
         let lease = s.table.release(key, token);
-        if lease.is_some() {
+        // A loss is terminal. With none, the key was found stored (a
+        // re-grant's store check): an accepted batch's commit may be what
+        // stored it, and still counts it ([`AuthorityState::settle`]).
+        if lease.is_some() && loss.is_some() {
             s.table.forget_accepted(key);
         }
         if lease.is_some() && loss == Some(LOSS_BLOCKED) {
@@ -3181,7 +3185,7 @@ mod tests {
         let (key, t) = expired_accepted(&a);
         assert!(a.commit(A, &key, Token(t.0 + 99)).is_none(), "a guess");
         assert!(a.commit(B, &key, t).is_none(), "another worker");
-        assert!(a.release(&key, Token(t.0 + 99)).is_none());
+        assert!(a.release(&key, t).is_none(), "by token alone");
         assert!(a.commit(A, &InfoHash([2; 20]), t).is_none(), "another key");
         assert_eq!((a.len(), a.pending()), (0, 1), "still waiting");
     }
@@ -3213,21 +3217,38 @@ mod tests {
         };
         assert_eq!(a.expire(700), 1);
         assert!(a.commit(A, &key, t).is_none());
-        assert!(a.release(&key, t).is_none());
         assert_eq!((a.len(), a.pending(), get(&ev.outstanding)), (0, 1, 1));
     }
 
-    /// (f) The built-in worker's commit path (by token alone) settles an
-    /// accepted batch the same way, and only its own.
+    /// (f) The built-in worker's commit path (by token alone) settles
+    /// nothing: its leases are never marked fetched, so a stale token there
+    /// is another worker's, and fencing holds (§19.8). The fetching
+    /// worker's own commit still settles.
     #[test]
-    fn the_built_in_workers_commit_settles_by_token() {
+    fn the_built_in_workers_commit_path_settles_nothing() {
         let (a, _) = counted();
         let (key, t) = expired_accepted(&a);
-        assert!(a.release(&key, Token(t.0 + 1)).is_none());
-        let lease = a.release(&key, t).expect("settled");
-        assert_eq!(lease.holder, A);
         assert!(a.release(&key, t).is_none());
-        assert_eq!((a.len(), a.pending()), (0, 0));
+        assert_eq!((a.len(), a.pending()), (0, 1));
+        assert!(a.commit(A, &key, t).is_some());
+    }
+
+    /// The re-grant's store check finds the row stored before the commit
+    /// that stored it ends its lease (the check runs beside the writer):
+    /// the re-grant ends, and the accepted batch's commit still counts the
+    /// key, once.
+    #[test]
+    fn a_re_grant_found_stored_before_the_commit_is_still_counted() {
+        let (a, ev) = counted();
+        let (key, t) = expired_accepted(&a);
+        a.heartbeat(B, 611);
+        let t2 = a.regrant_pending(&[B], 10, 612)[0].1[0].1;
+        assert!(a.report(B, &key, t2, None).is_some(), "found stored");
+        assert_eq!((a.len(), a.pending(), get(&ev.outstanding)), (0, 0, 0));
+        let lease = a.commit(A, &key, t).expect("counted");
+        assert_eq!((lease.holder, lease.cohort), (A, 2));
+        assert!(a.commit(A, &key, t).is_none(), "once");
+        assert_eq!((get(&ev.harvested), get(&ev.lost)), (1, 0));
     }
 
     /// The leases remembered per key are capped (the newest kept), and a
@@ -3248,11 +3269,11 @@ mod tests {
             tok = t.regrant(A, key, lease, hop);
         }
         assert!(
-            !t.ended_accepted(&key, tokens[0], Some(A)),
+            !t.ended_accepted(&key, tokens[0], A).is_some(),
             "the oldest went"
         );
-        assert!(t.ended_accepted(&key, tokens[ACCEPTED_HOPS], Some(A)));
-        assert!(!t.ended_accepted(&key, tokens[ACCEPTED_HOPS], Some(B)));
+        assert!(t.ended_accepted(&key, tokens[ACCEPTED_HOPS], A).is_some());
+        assert!(!t.ended_accepted(&key, tokens[ACCEPTED_HOPS], B).is_some());
         // Ended silent: nothing added.
         let before = t.accepted[&key].clone();
         let (_, _) = t.end_all(vec![key]).pop().unwrap();

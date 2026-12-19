@@ -4429,8 +4429,7 @@ mod tests {
     /// accepted, its lease then expired a TTL after the mark (the
     /// fetched-lease rule) before the writer committed it, is counted
     /// Stored once when it commits: the key leaves flight, and the funnel
-    /// balances (harvested = stored + lost + in flight). A second delivery
-    /// counts nothing more.
+    /// balances (harvested = stored + lost + in flight).
     #[tokio::test]
     async fn a_commit_after_its_fetched_lease_expired_counts_stored_once() {
         use lodestar_cluster::FetchedReport;
@@ -4477,7 +4476,9 @@ mod tests {
         );
         assert!(!authority.in_flight(&key), "out of flight");
         assert_eq!(w.stats.stored.load(Ordering::Relaxed), 1);
-        // The same result again: stored already, counted once.
+        // The same result again: the writer's fencing drops it (its lease
+        // is gone), so nothing more is counted. That a settle happens once
+        // is the lease units' to show.
         let again = Results { token, ..results() };
         w.commit(vec![again], vec![], vec![], vec![], &retry).await;
         assert_eq!(stage(&w, Stage::Stored), 1);

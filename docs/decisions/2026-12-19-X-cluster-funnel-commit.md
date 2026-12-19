@@ -9,13 +9,13 @@ A row the writer commits is counted as Stored exactly once, even when its lease 
 
 ## What the code does
 - **The authority remembers accepted leases.** While a key is still in flight, `LeaseTable` remembers each lease of it that ended without an outcome while carrying the fetched mark (`accepted`, filled in `end_all`, the path an expiry and an eviction take).
-  - **Who:** the holder and token of each such lease.
-  - **How many:** at most four per key (`ACCEPTED_HOPS`), the newest kept.
-  - **Forgotten:** when the key reaches a terminal state (a commit, a loss, a report, or a drop from the waiting queue), and when the key is granted afresh as a new harvest.
-- **A commit under such a lease's token settles the key** (`AuthorityState::settle`, from `release` and `commit`).
+  - **What:** each such lease as it ended (holder, token, cohort, source).
+  - **How many:** at most four per key (`ACCEPTED_HOPS`), the newest kept, and at most 65,536 keys (`ACCEPTED_KEYS`); past that, a lease isn't remembered and its commit counts as late, as before.
+  - **Forgotten:** when the key reaches a terminal state (a commit, a loss, or a drop from the waiting queue), and when the key is granted afresh as a new harvest. A re-grant's store check finding the row stored (`report` with no loss) ends the re-grant but keeps the memory: the accepted batch's commit is what stored it, and counts it (fresh review: the check runs beside the writer, so it can land between the store commit and the lease release).
+- **A remote worker's commit under such a lease's token settles the key** (`AuthorityState::settle`, from `commit`). The built-in worker's commit path (`release`, by token alone) settles nothing: the built-in worker's leases are never marked fetched, so a stale token there could only be another worker's (fresh review).
   - **What ends:** whatever stands for the key now, once. That's the key waiting for a re-grant (taken out of the queue) or its re-grant's lease (ended; that holder's later commit or loss is stale, as any stale report is).
   - **What comes back:** the lease, for the funnel. It's credited to the worker that fetched it and carries its token, cohort and source. The key is remembered as committed, as any commit is.
-  - **Nothing left:** if nothing stands for the key any more (it ended some other way meanwhile), nothing is counted, and the memory goes.
+  - **Nothing left:** if nothing stands for the key any more, a re-grant's store check found it stored (the only way the memory outlives the key's flight), and the commit counts it with the remembered lease.
 - **Fencing stays as §19.8 writes it (runner's narrowing).** An entry goes into `accepted` only for a lease that ended while carrying the fetched mark: intake had accepted its holder's results while its token was current. So the commit settles a batch intake accepted under a then-current token; a stale token is never what makes a result count.
   - **Nothing is recorded for:** a lease that ended silent, with no accepted results. Its holder's late results stay on the late path, as before.
   - **A stale commit settles nothing when** the token was never issued for the key, the token is another worker's, or the commit is for another key.
@@ -29,13 +29,16 @@ A row the writer commits is counted as Stored exactly once, even when its lease 
   - (c) Two hops (A, then B, whose batch was accepted too, then C): A's commit settles it, and B's is stale afterwards.
   - (d) Fencing: a guessed token, another worker's, or another key's settles nothing.
   - (e) The key was lost after the expiry: the commit counts nothing.
-  - (f) The built-in worker's commit, by token alone, settles the same way.
+  - (f) The built-in worker's commit path, by token alone, settles nothing; the fetching worker's own commit still does.
+  - A re-grant's store check finds the row stored before the commit ends its lease: the commit still counts the key, once.
+  - `crates/pipeline/tests/lease_authority.rs` (a late commit under an expired token, through the built-in worker's path, is refused) passes unchanged.
   - A silent lease that expired settles nothing (the narrowing).
   - The memory is capped and forgotten on a fresh harvest.
   - The fetched-lease test's old assertion (the expired lease's commit is stale) now reads: it commits once, then it's stale.
-  - **Mutation checks:** with settling off, (a), (b), (c), (f) and the fetched-lease test fail. Recording leases that ended silent fails the silent-lease test, the cap test and an older fetched-lease test.
+  - **Mutation checks:** with settling off, (a), (b), (c) and the fetched-lease test fail. Recording leases that ended silent fails the silent-lease test, the cap test and an older fetched-lease test. Forgetting on a stored report fails the store-check test.
 - **In `crates/pipeline/src/writer.rs`:** `a_commit_after_its_fetched_lease_expired_counts_stored_once`. The expiry lands between the store commit and the lease release. The funnel balances (harvested 1, stored 1, out of flight), and a second delivery counts nothing more. With settling off it fails.
 - **The chaos harness:** smoke seed 0x8 runs without the "accepted results to commit" wait once #1571 merges, in a follow-up commit (runner's ordering).
 
 ## Known limits
+- **A stored row can still be counted as lost.** A key's accepted batch may commit after the key left flight with a loss: dropped from the waiting queue past its holder's allowance or the queue's cap, refused by the built-in worker's floor (`Blocked`), or found held by a re-grant's store check. The funnel balances (the key is counted once, as lost), but the row it counts as lost is stored.
 - **More than four expiries:** a key expired and re-granted more than four times forgets its oldest accepted lease. That lease's commit then counts as late, as before this change.
