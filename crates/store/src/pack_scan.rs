@@ -33,6 +33,14 @@ pub const PACK_SCAN_DUE_KEY: &str = "filter.pack_scan.due";
 /// The last scan's generation: it goes up with each scan started or
 /// widened, and is kept once the scan ends.
 pub const PACK_SCAN_GEN_KEY: &str = "filter.pack_scan.gen";
+/// The highest generation the store has handed out, raised with every
+/// write of [`PACK_SCAN_GEN_KEY`]: a fresh generation goes past it, so a
+/// generation that doesn't read as an integer is never handed out again.
+pub const PACK_SCAN_GEN_HIGH_KEY: &str = "filter.pack_scan.gen_high";
+
+/// The generation a scan whose own doesn't read as an integer reports:
+/// no scan holds it, and progress and finish never match it.
+pub const UNREADABLE_GENERATION: i64 = i64::MIN;
 
 /// A scan under way: its rules, as the caller's bit set. Absent when none.
 pub const PACK_SCAN_RULES_KEY: &str = "filter.pack_scan.rules";
@@ -134,7 +142,8 @@ pub(crate) fn uncover(c: &Connection) -> rusqlite::Result<()> {
 }
 
 /// The scan under way. A scan whose generation, top or progress doesn't
-/// read starts again from the first torrent, up to the highest id stored.
+/// read starts again from the first torrent, up to the highest id stored;
+/// one whose generation doesn't read reports [`UNREADABLE_GENERATION`].
 fn read(c: &Connection) -> Result<Option<PackScan>> {
     let Some(rules) = get_i64(c, PACK_SCAN_RULES_KEY)? else {
         return Ok(None);
@@ -147,12 +156,79 @@ fn read(c: &Connection) -> Result<Option<PackScan>> {
         _ => (highest_id(c)?, 0),
     };
     Ok(Some(PackScan {
-        generation: generation.unwrap_or(0),
+        generation: generation.unwrap_or(UNREADABLE_GENERATION),
         rules: rules as u64,
         top,
         through,
         target: get_text(c, PACK_SCAN_TARGET_KEY)?.unwrap_or_default(),
     }))
+}
+
+/// A generation past every one the store has handed out:
+/// - one past the higher of [`PACK_SCAN_GEN_HIGH_KEY`] and
+///   [`PACK_SCAN_GEN_KEY`], where either reads (the generation only goes
+///   up, so it's the highest where no high is recorded);
+/// - 1 where neither is set: no scan has started;
+/// - otherwise (neither an integer, and one at least set: a store from
+///   before the high whose generation doesn't read, or both unreadable),
+///   one past this second times 2^31, saturated: past every generation
+///   counted up from 1, and past every earlier fallback while the clock has
+///   moved on since and fewer than 2^31 scans have started after it.
+fn fresh_generation(c: &Connection) -> Result<i64> {
+    let high = get(c, PACK_SCAN_GEN_HIGH_KEY)?;
+    let generation = get(c, PACK_SCAN_GEN_KEY)?;
+    let int = |v: &Option<rusqlite::types::Value>| match v {
+        Some(rusqlite::types::Value::Integer(n)) => Some(*n),
+        _ => None,
+    };
+    let base = match (int(&high), int(&generation)) {
+        (Some(h), g) => h.max(g.unwrap_or(h)),
+        (None, Some(g)) => g,
+        (None, None) if high.is_none() && generation.is_none() => 0,
+        (None, None) => {
+            let now: i64 = c.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
+            now.saturating_mul(1 << 31)
+        }
+    };
+    Ok(base.saturating_add(1))
+}
+
+/// Records `generation` as the scan's, and raises the highest handed out
+/// to it.
+fn put_generation(c: &Connection, generation: i64) -> Result<()> {
+    put(c, PACK_SCAN_GEN_KEY, &generation)?;
+    c.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT (key) DO UPDATE SET value = CASE
+             WHEN typeof(value) = 'integer' THEN max(value, excluded.value)
+             ELSE excluded.value END",
+        params![PACK_SCAN_GEN_HIGH_KEY, generation],
+    )?;
+    Ok(())
+}
+
+/// Writes `scan` as the scan under way.
+fn put_scan(c: &Connection, scan: &PackScan) -> Result<()> {
+    put_generation(c, scan.generation)?;
+    put(c, PACK_SCAN_RULES_KEY, &(scan.rules as i64))?;
+    put(c, PACK_SCAN_TOP_KEY, &scan.top)?;
+    put(c, PACK_SCAN_THROUGH_KEY, &scan.through)?;
+    put(c, PACK_SCAN_TARGET_KEY, &scan.target)
+}
+
+/// The scan under way, in `c`'s transaction. One whose generation doesn't
+/// read starts again under a fresh generation ([`fresh_generation`]),
+/// from the first torrent: no walker holds it, so none records progress
+/// in it or ends it.
+fn read_repaired(c: &Connection) -> Result<Option<PackScan>> {
+    let Some(mut scan) = read(c)? else {
+        return Ok(None);
+    };
+    if scan.generation == UNREADABLE_GENERATION {
+        scan.generation = fresh_generation(c)?;
+        put_scan(c, &scan)?;
+    }
+    Ok(Some(scan))
 }
 
 fn highest_id(c: &Connection) -> Result<i64> {
@@ -254,16 +330,22 @@ impl Store {
     ///   and `rules` together, up to the highest id stored: what it read
     ///   was read for another state.
     ///
-    /// Each start from the first torrent goes up a generation.
+    /// Each start from the first torrent takes a fresh generation, past
+    /// every one handed out; so does a scan whose generation doesn't read,
+    /// which starts again.
     pub fn start_pack_scan(&mut self, rules: u64, target: &str) -> Result<PackScan> {
         let tx = crate::begin_write(&mut self.conn)?;
         let under_way = read(&tx)?;
         let scan = match under_way {
-            Some(s) if s.rules & rules == rules && s.target == target => s,
+            Some(s)
+                if s.generation != UNREADABLE_GENERATION
+                    && s.rules & rules == rules
+                    && s.target == target =>
+            {
+                s
+            }
             s => {
-                let generation = get_i64(&tx, PACK_SCAN_GEN_KEY)?
-                    .unwrap_or(0)
-                    .saturating_add(1);
+                let generation = fresh_generation(&tx)?;
                 let top = highest_id(&tx)?;
                 PackScan {
                     generation,
@@ -274,11 +356,7 @@ impl Store {
                 }
             }
         };
-        put(&tx, PACK_SCAN_GEN_KEY, &scan.generation)?;
-        put(&tx, PACK_SCAN_RULES_KEY, &(scan.rules as i64))?;
-        put(&tx, PACK_SCAN_TOP_KEY, &scan.top)?;
-        put(&tx, PACK_SCAN_THROUGH_KEY, &scan.through)?;
-        put(&tx, PACK_SCAN_TARGET_KEY, &scan.target)?;
+        put_scan(&tx, &scan)?;
         tx.commit()?;
         Ok(scan)
     }
@@ -288,7 +366,8 @@ impl Store {
     /// `generation` has read every torrent up to `through`. A generation
     /// that isn't the one under way records nothing of its progress; what
     /// it found is put aside all the same. Returns whether it was the one
-    /// under way.
+    /// under way. A scan whose generation doesn't read starts again here
+    /// under a fresh one, as in [`Store::finish_pack_scan`].
     pub fn pack_scan_progress(
         &mut self,
         generation: i64,
@@ -298,7 +377,7 @@ impl Store {
     ) -> Result<bool> {
         let tx = crate::begin_write(&mut self.conn)?;
         put_aside(&tx, ids, ranges)?;
-        let current = read(&tx)?.filter(|s| s.generation == generation);
+        let current = read_repaired(&tx)?.filter(|s| s.generation == generation);
         if let Some(s) = &current
             && through > s.through
         {
@@ -310,10 +389,12 @@ impl Store {
 
     /// Ends the scan of `generation` once it has read every torrent up to
     /// its top: its target becomes what the library is covered under.
-    /// Returns whether it ended it.
+    /// Returns whether it ended it. A scan whose generation doesn't read
+    /// isn't ended: it starts again from the first torrent under a fresh
+    /// generation, which the caller finds by looking again.
     pub fn finish_pack_scan(&mut self, generation: i64) -> Result<bool> {
         let tx = crate::begin_write(&mut self.conn)?;
-        let done = read(&tx)?.filter(|s| s.generation == generation && s.read_all());
+        let done = read_repaired(&tx)?.filter(|s| s.generation == generation && s.read_all());
         if let Some(s) = &done {
             put(&tx, PACK_SCAN_COVERED_KEY, &s.target)?;
             clear(&tx)?;
@@ -437,6 +518,135 @@ mod tests {
         assert_eq!(s.pack_scan_covered().unwrap().as_deref(), Some("target"));
         // The next scan is a new generation.
         assert_eq!(s.start_pack_scan(1, "t").unwrap().generation, 2);
+    }
+
+    /// Values of each other type a generation can hold.
+    const UNREADABLE: [&str; 3] = ["'7'", "7.5", "x'07'"];
+
+    fn set_generation(s: &Store, key: &str, value: &str) {
+        s.conn
+            .execute(
+                &format!(
+                    "INSERT INTO settings (key, value) VALUES (?1, {value})
+                     ON CONFLICT (key) DO UPDATE SET value = excluded.value"
+                ),
+                [key],
+            )
+            .unwrap();
+    }
+
+    /// A scan of generations 1 to 3 under way, read through its second
+    /// torrent with the first put aside, then its generation unreadable.
+    fn unreadable_mid_scan(value: &str) -> (Store, [i64; 3]) {
+        let mut s = store();
+        let ids = [stored(&s, 1), stored(&s, 2), stored(&s, 3)];
+        for _ in 0..3 {
+            s.start_pack_scan(1, &format!("t{}", s.pack_scan_generation_for_tests()))
+                .unwrap();
+        }
+        assert!(s.pack_scan_progress(3, &[ids[0]], &[], ids[1]).unwrap());
+        set_generation(&s, PACK_SCAN_GEN_KEY, value);
+        (s, ids)
+    }
+
+    #[test]
+    fn an_unreadable_generation_is_matched_by_no_walker() {
+        for value in UNREADABLE {
+            let (mut s, ids) = unreadable_mid_scan(value);
+            let reported = s.pack_scan().unwrap().unwrap();
+            assert_eq!(reported.generation, UNREADABLE_GENERATION, "{value}");
+            // Every generation a walker could hold, and the report value.
+            for old in [0, 1, 2, 3, UNREADABLE_GENERATION] {
+                let (mut s, _) = unreadable_mid_scan(value);
+                assert!(!s.pack_scan_progress(old, &[ids[2]], &[], ids[2]).unwrap());
+                assert!(aside(&s, ids[2]), "{value} {old}: its finds put aside");
+                let scan = s.pack_scan().unwrap().unwrap();
+                assert!(scan.generation > 3, "{value} {old}: {}", scan.generation);
+                assert_eq!((scan.rules, scan.top, scan.through), (1, ids[2], 0));
+                let (mut s, _) = unreadable_mid_scan(value);
+                assert!(!s.finish_pack_scan(old).unwrap(), "{value} {old}");
+                assert_eq!(s.pack_scan_covered().unwrap(), None);
+            }
+            // The scan starts again from the first torrent and ends under
+            // its fresh generation.
+            assert!(!s.finish_pack_scan(3).unwrap());
+            let fresh = s.pack_scan().unwrap().unwrap();
+            assert_eq!((fresh.generation, fresh.through), (4, 0), "{value}");
+            assert!(s.pack_scan_progress(4, &[], &[], ids[2]).unwrap());
+            assert!(s.finish_pack_scan(4).unwrap());
+            assert_eq!(s.pack_scan_covered().unwrap().as_deref(), Some("t2"));
+        }
+    }
+
+    #[test]
+    fn a_start_restarts_a_scan_whose_generation_is_unreadable() {
+        for value in UNREADABLE {
+            let (mut s, ids) = unreadable_mid_scan(value);
+            // The same rules and state: it would go on, but it can't.
+            let scan = s.start_pack_scan(1, "t2").unwrap();
+            assert_eq!((scan.generation, scan.through, scan.top), (4, 0, ids[2]));
+            assert!(!s.pack_scan_progress(3, &[], &[], ids[2]).unwrap());
+            assert_eq!(s.pack_scan().unwrap(), Some(scan));
+        }
+    }
+
+    #[test]
+    fn a_generation_goes_past_the_highest_handed_out() {
+        let (mut s, _) = unreadable_mid_scan("'x'");
+        // Ended and gone: a later start still goes past the high.
+        s.conn
+            .execute("DELETE FROM settings WHERE key = ?1", [PACK_SCAN_GEN_KEY])
+            .unwrap();
+        assert_eq!(s.start_pack_scan(2, "u").unwrap().generation, 4);
+        assert_eq!(get_i64(&s.conn, PACK_SCAN_GEN_HIGH_KEY).unwrap(), Some(4));
+        // A store from before the high: its generation counts on.
+        let mut old = store();
+        set_generation(&old, PACK_SCAN_GEN_KEY, "9");
+        assert_eq!(old.start_pack_scan(1, "t").unwrap().generation, 10);
+        assert_eq!(
+            get_i64(&old.conn, PACK_SCAN_GEN_HIGH_KEY).unwrap(),
+            Some(10)
+        );
+        // An older build that counted on without raising the high, and a
+        // generation lowered under it: past the higher of the two.
+        for (generation, high, next) in [("12", "10", 13), ("2", "10", 11)] {
+            let mut s = store();
+            set_generation(&s, PACK_SCAN_GEN_KEY, generation);
+            set_generation(&s, PACK_SCAN_GEN_HIGH_KEY, high);
+            assert_eq!(s.start_pack_scan(1, "t").unwrap().generation, next);
+        }
+    }
+
+    #[test]
+    fn with_neither_readable_a_generation_goes_past_every_counted_one() {
+        // The high unreadable too, or absent: a store from before it.
+        let cases = UNREADABLE.iter().map(|v| Some(*v)).chain([None]);
+        for (high, value) in cases.zip(UNREADABLE.iter().cycle()) {
+            let (mut s, _) = unreadable_mid_scan(value);
+            match high {
+                Some(h) => set_generation(&s, PACK_SCAN_GEN_HIGH_KEY, h),
+                None => {
+                    s.conn
+                        .execute(
+                            "DELETE FROM settings WHERE key = ?1",
+                            [PACK_SCAN_GEN_HIGH_KEY],
+                        )
+                        .unwrap();
+                }
+            }
+            let now: i64 = s
+                .conn
+                .query_row("SELECT unixepoch()", [], |r| r.get(0))
+                .unwrap();
+            let fresh = s.start_pack_scan(1, "t2").unwrap().generation;
+            assert!(fresh > now * (1 << 31), "{high:?} {value}: {fresh}");
+            assert_eq!(
+                get_i64(&s.conn, PACK_SCAN_GEN_HIGH_KEY).unwrap(),
+                Some(fresh)
+            );
+            // Counted on from there.
+            assert_eq!(s.start_pack_scan(2, "t2").unwrap().generation, fresh + 1);
+        }
     }
 
     #[test]
