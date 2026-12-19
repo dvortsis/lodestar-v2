@@ -1,0 +1,731 @@
+//! X-rejudge-parallel: the core re-judge's first two phases read and judge
+//! on reader threads, off the writer. Every write stays on the writer, in
+//! id order, exactly as the serial pass makes it.
+//!
+//! **Chunks.** A worker claims the next contiguous run of ids after the
+//! last one claimed ([`CHUNK`] of them), on its own read-only connection.
+//! It judges every row of it inside one read transaction, which first
+//! reads the rules' generation and the `reindex_log` head: the chunk's
+//! snapshot. The transaction ends before the result goes back.
+//!
+//! **In order.** The writer takes only the chunk that starts where the
+//! pass stands (`after`), and commits it in batches of the serial pass's
+//! size, so the breaker trips exactly as it does there. The pass's place
+//! (and B1's gate mark with it) only ever moves over committed ids. A
+//! chunk judged early waits; one late or lost holds the pass where it is.
+//! Workers claim at most `2·N` chunks past the one the writer is on.
+//!
+//! **Changed since read.** A row written after its chunk's snapshot is
+//! logged in `reindex_log` past the chunk's head: the writer judges it
+//! again itself before the batch commits. So the log isn't pruned under
+//! a chunk still to commit, the oldest such head is recorded as a reindex
+//! reader ([`READER_KEY`]); if entries past a head are gone all the same,
+//! the writer judges the rest of that chunk itself. A change to the rules
+//! moves their generation, and the batch is rejected as the serial one is.
+//!
+//! **Falling back.** Anything off the plan (a chunk that failed, an engine
+//! reloaded, the pass somewhere the pool didn't expect, the end of a
+//! phase) is the serial pass's to judge: the pool starts again from where
+//! the pass stands. Readers that keep failing turn the pool off.
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use lodestar_classify::FileInfo;
+use lodestar_filter::reclassify::Stored;
+use lodestar_filter::{Decision, Engine, Handle, Sealer};
+use lodestar_store::{Error, Store, StoreConfig, TorrentRow};
+
+use super::{Judge, Row, judge_one};
+use crate::enrich::Backfill;
+use crate::readings::Other;
+use crate::source_adult::AdultSources;
+
+/// Ids a worker claims at a time: eight of the writer's batches, so the
+/// writer's batches start where the serial pass's would. A chunk of
+/// 50-file torrents takes about 140 ms to read and as long again to
+/// judge; its read transaction is open that long.
+pub const CHUNK: usize = 2048;
+
+/// Reader threads at most. One fewer than the machine's cores, so the
+/// writer keeps one; at least one.
+pub const MAX_READERS: usize = 4;
+
+/// The `reindex_log` reader record the pool keeps
+/// (`lodestar_store::reindex_prune`): the oldest head of a chunk not yet
+/// committed, so the log isn't pruned past what the writer must still
+/// look at.
+pub const READER_KEY: &str = "reindex_reader:core_rejudge";
+
+/// Chunks failed in a row before the pool turns itself off for this run.
+const ERRORS_OFF: u32 = 3;
+
+/// How long the writer waits for the chunk it needs before it gives the
+/// rest of its work a turn.
+pub const WAIT: Duration = Duration::from_millis(50);
+
+/// Today's core on one stored torrent, shared with the readers.
+pub type SharedJudge = Arc<
+    dyn Fn(
+            &TorrentRow,
+            &[FileInfo],
+            &Other<'_>,
+            &Stored<'_>,
+            &Engine,
+            i64,
+        ) -> Option<(Decision, bool)>
+        + Send
+        + Sync,
+>;
+
+/// Where a chunk's ids come from: up to `limit` ids after `after`,
+/// ascending. The core re-judge's are every stored torrent's.
+pub type IdSource = Arc<dyn Fn(&Store, i64, usize) -> Result<Vec<i64>, Error> + Send + Sync>;
+
+/// Run by a reader before each chunk: the binary waits there while a
+/// search runs (`lodestar_search::searching`), which the pipeline can't
+/// see itself.
+#[derive(Clone)]
+pub struct YieldHook(Arc<dyn Fn() + Send + Sync>);
+
+impl YieldHook {
+    pub fn new(f: impl Fn() + Send + Sync + 'static) -> YieldHook {
+        YieldHook(Arc::new(f))
+    }
+}
+
+impl std::fmt::Debug for YieldHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("YieldHook")
+    }
+}
+
+/// What the readers need: the store's file, and what the writer judges
+/// with.
+#[derive(Clone)]
+pub struct Setup {
+    pub path: PathBuf,
+    pub config: StoreConfig,
+    pub filter: Arc<Handle>,
+    pub sealer: Option<Arc<Sealer>>,
+    pub quarantine_secs: i64,
+    pub adult: AdultSources,
+    pub judge: SharedJudge,
+    pub ids: IdSource,
+    pub yield_hook: Option<YieldHook>,
+    pub readers: usize,
+    pub chunk: usize,
+}
+
+impl std::fmt::Debug for Setup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Setup")
+            .field("readers", &self.readers)
+            .field("chunk", &self.chunk)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Setup {
+    /// The core re-judge's readers on the store at `path`: today's core,
+    /// every stored id, one reader per spare core up to [`MAX_READERS`].
+    pub fn core(path: PathBuf, config: StoreConfig, filter: Arc<Handle>) -> Setup {
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        Setup {
+            path,
+            config,
+            filter,
+            sealer: None,
+            quarantine_secs: 0,
+            adult: AdultSources::default(),
+            judge: Arc::new(lodestar_filter::reclassify::rejudge_core_views),
+            ids: Arc::new(|s: &Store, after, limit| s.ids_after(after, limit)),
+            yield_hook: None,
+            readers: cores.saturating_sub(1).clamp(1, MAX_READERS),
+            chunk: CHUNK,
+        }
+    }
+}
+
+/// The pass a chunk was judged for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Key {
+    pub start: i64,
+    pub epoch: i64,
+    pub phase: i64,
+}
+
+/// One chunk's judgments, and how far the writer has committed them.
+struct Chunk {
+    from: i64,
+    to: i64,
+    generation: i64,
+    engine: Arc<Engine>,
+    rows: Vec<(i64, Row)>,
+    /// Rows the writer has taken.
+    pos: usize,
+    /// The `reindex_log` entries looked at so far, and the ids among them
+    /// in this chunk: judged again on the writer.
+    checked: i64,
+    changed: HashSet<i64>,
+    /// Entries past the head may be gone: the writer judges every row left.
+    all_changed: bool,
+}
+
+impl Chunk {
+    /// Where the writer's next batch from it starts.
+    fn next_from(&self) -> i64 {
+        match self.pos {
+            0 => self.from,
+            n => self.rows[n - 1].0,
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    key: Option<Key>,
+    /// Bumped by every restart: a result from an older round is dropped.
+    round: u64,
+    /// The last id claimed.
+    cursor: i64,
+    /// Where the writer is expected next: the pool restarts from where it
+    /// really is otherwise.
+    expect: i64,
+    /// Chunks claimed and not yet committed, by first id, with their heads.
+    open: BTreeMap<i64, i64>,
+    /// Chunks judged, by first id.
+    ready: BTreeMap<i64, Result<Chunk, Error>>,
+    /// Listing found nothing after this id.
+    end: Option<i64>,
+    /// A claim failed: none until the restart.
+    blocked: bool,
+    alive: usize,
+    errors: u32,
+    off: bool,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    changed: Condvar,
+    stop: AtomicBool,
+    round: AtomicU64,
+    #[cfg(test)]
+    claims: AtomicU64,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// What the writer takes from the pool for its next batch.
+pub(crate) enum Next {
+    /// Up to a batch of rows from `after`, judged under `generation` by
+    /// `engine`.
+    Rows {
+        rows: Vec<(i64, Row)>,
+        generation: i64,
+        engine: Arc<Engine>,
+    },
+    /// The chunk isn't judged yet: the writer does other work meanwhile.
+    Wait,
+    /// The serial pass judges this batch.
+    Serial,
+}
+
+/// The pool of reader threads. Owned by the writer; stopped with
+/// [`Prefetch::stop`], which also drops its reader record.
+pub struct Prefetch {
+    shared: Arc<Shared>,
+    threads: Vec<JoinHandle<()>>,
+    current: Option<Chunk>,
+    /// The reader record as last written.
+    recorded: Option<i64>,
+    readers: usize,
+    /// Rows handed over as a reader judged them.
+    #[cfg(test)]
+    handed: u64,
+}
+
+impl std::fmt::Debug for Prefetch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Prefetch")
+            .field("readers", &self.readers)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Prefetch {
+    /// Starts `setup.readers` reader threads, idle until the writer asks
+    /// for a pass.
+    pub fn start(setup: Setup) -> Prefetch {
+        let readers = setup.readers.max(1);
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State {
+                alive: readers,
+                ..State::default()
+            }),
+            changed: Condvar::new(),
+            stop: AtomicBool::new(false),
+            round: AtomicU64::new(0),
+            #[cfg(test)]
+            claims: AtomicU64::new(0),
+        });
+        let threads = (0..readers)
+            .filter_map(|i| {
+                let (shared, setup) = (shared.clone(), setup.clone());
+                std::thread::Builder::new()
+                    .name(format!("core-rejudge-{i}"))
+                    .spawn(move || work(&shared, &setup))
+                    .ok()
+            })
+            .collect::<Vec<_>>();
+        {
+            let mut st = shared.lock();
+            st.alive = threads.len();
+        }
+        Prefetch {
+            shared,
+            threads,
+            current: None,
+            recorded: None,
+            readers,
+            #[cfg(test)]
+            handed: 0,
+        }
+    }
+
+    /// The pool gave up for this run: readers that wouldn't open, or
+    /// chunks that kept failing.
+    pub fn is_off(&self) -> bool {
+        let st = self.shared.lock();
+        st.off || st.alive == 0
+    }
+
+    /// Stops the readers, waits for them, and drops the reader record.
+    pub fn stop(mut self, store: &mut Store) -> Result<(), Error> {
+        self.halt();
+        clear_record(store)
+    }
+
+    fn halt(&mut self) {
+        self.shared.stop.store(true, Ordering::Release);
+        self.shared.changed.notify_all();
+        for t in self.threads.drain(..) {
+            let _ = t.join();
+        }
+    }
+
+    /// The writer's next batch for pass `key` from `after`: at most
+    /// `limit` rows, every row changed since its chunk was read judged
+    /// again here on `store`. `engine` is the one the writer judges with.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the batch's inputs, as rejudge_with's"
+    )]
+    pub(crate) fn next(
+        &mut self,
+        store: &mut Store,
+        key: Key,
+        after: i64,
+        engine: &Arc<Engine>,
+        limit: usize,
+        ctx: &Backfill<'_>,
+        judge: &Judge<'_>,
+        wait: Duration,
+    ) -> Result<Next, Error> {
+        if self.is_off() {
+            return Ok(Next::Serial);
+        }
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|c| c.next_from() != after)
+        {
+            // A batch from it was rejected, or the serial pass judged
+            // here: what's left of it may be out of date.
+            self.current = None;
+            self.restart(store, key, after)?;
+        }
+        if self.current.is_none() {
+            let resync = {
+                let st = self.shared.lock();
+                st.key != Some(key) || st.expect != after
+            };
+            if resync {
+                self.restart(store, key, after)?;
+            }
+            match self.take(after, wait) {
+                Taken::Chunk(c) if Arc::ptr_eq(&c.engine, engine) => {
+                    self.current = Some(*c);
+                }
+                Taken::Chunk(_) => {
+                    // Judged by an engine since reloaded.
+                    self.restart(store, key, after)?;
+                    return Ok(Next::Serial);
+                }
+                Taken::Failed => {
+                    self.restart(store, key, after)?;
+                    return Ok(Next::Serial);
+                }
+                Taken::Wait => return Ok(Next::Wait),
+                Taken::Serial => return Ok(Next::Serial),
+            }
+        }
+        let c = self.current.as_mut().expect("a chunk");
+        look_for_changes(store, c)?;
+        let now = crate::unix_now();
+        let end = (c.pos + limit.max(1)).min(c.rows.len());
+        let mut rows = Vec::with_capacity(end - c.pos);
+        for i in c.pos..end {
+            let id = c.rows[i].0;
+            let row = if c.all_changed || c.changed.contains(&id) {
+                match judge_one(store, id, key.phase, engine, ctx, now, judge) {
+                    Ok(row) => row,
+                    Err(e) => {
+                        // Rows taken already are gone from it: the pool
+                        // starts again from where the pass stands.
+                        self.current = None;
+                        self.shared.lock().expect = i64::MIN;
+                        return Err(e);
+                    }
+                }
+            } else {
+                #[cfg(test)]
+                {
+                    self.handed += 1;
+                }
+                std::mem::replace(&mut c.rows[i].1, Row::Gone)
+            };
+            rows.push((id, row));
+        }
+        c.pos = end;
+        let (generation, engine) = (c.generation, c.engine.clone());
+        if c.pos == c.rows.len() {
+            let (from, to) = (c.from, c.to);
+            self.current = None;
+            let floor = {
+                let mut st = self.shared.lock();
+                st.open.remove(&from);
+                st.expect = to;
+                self.shared.changed.notify_all();
+                // The oldest head still to commit, or the log's head when
+                // none is: read under the lock, so a later claim reads a
+                // head at least that.
+                match st.open.values().copied().min() {
+                    Some(h) => h,
+                    None => store.reindex_head()?,
+                }
+            };
+            if self.recorded.is_none_or(|r| floor > r) {
+                store.set_setting_i64(READER_KEY, floor)?;
+                self.recorded = Some(floor);
+            }
+        }
+        Ok(Next::Rows {
+            rows,
+            generation,
+            engine,
+        })
+    }
+
+    /// Starts the pool again for `key` from `after`: the reader record goes
+    /// to the log's head first, so no head a reader reads after this is
+    /// pruned under it.
+    fn restart(&mut self, store: &mut Store, key: Key, after: i64) -> Result<(), Error> {
+        self.current = None;
+        let head = store.reindex_head()?;
+        if self.recorded != Some(head) {
+            store.set_setting_i64(READER_KEY, head)?;
+            self.recorded = Some(head);
+        }
+        let mut st = self.shared.lock();
+        st.key = Some(key);
+        st.round += 1;
+        self.shared.round.store(st.round, Ordering::Release);
+        st.cursor = after;
+        st.expect = after;
+        st.open.clear();
+        st.ready.clear();
+        st.end = None;
+        st.blocked = false;
+        self.shared.changed.notify_all();
+        Ok(())
+    }
+
+    /// The chunk from `after`, waiting up to `wait` for it.
+    fn take(&mut self, after: i64, wait: Duration) -> Taken {
+        let deadline = Instant::now() + wait;
+        let mut st = self.shared.lock();
+        loop {
+            match st.ready.remove(&after) {
+                Some(Ok(c)) => {
+                    st.errors = 0;
+                    return Taken::Chunk(Box::new(c));
+                }
+                Some(Err(_)) => {
+                    st.errors += 1;
+                    if st.errors >= ERRORS_OFF {
+                        st.off = true;
+                    }
+                    return Taken::Failed;
+                }
+                None => {}
+            }
+            if st.end == Some(after) || st.alive == 0 || st.off {
+                return Taken::Serial;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Taken::Wait;
+            }
+            st = self
+                .shared
+                .changed
+                .wait_timeout(st, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn claims(&self) -> u64 {
+        self.shared.claims.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn judged_ahead(&self) -> usize {
+        self.shared.lock().ready.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn handed(&self) -> u64 {
+        self.handed
+    }
+}
+
+impl Drop for Prefetch {
+    fn drop(&mut self) {
+        self.halt();
+    }
+}
+
+enum Taken {
+    Chunk(Box<Chunk>),
+    Failed,
+    Wait,
+    Serial,
+}
+
+/// Drops the pool's reader record: once its pass is done, and at a start
+/// that finds none due, so a crash never leaves the log's floor held.
+pub fn clear_record(store: &mut Store) -> Result<(), Error> {
+    if store.setting_i64(READER_KEY)?.is_some() {
+        store.update_settings_text(&[], &[READER_KEY])?;
+    }
+    Ok(())
+}
+
+/// Adds the rows of `c` logged since it was last looked at. When entries
+/// past what it has looked at may be gone (pruned), every row left is
+/// judged again.
+fn look_for_changes(store: &Store, c: &mut Chunk) -> Result<(), Error> {
+    if c.all_changed {
+        return Ok(());
+    }
+    const PAGE: usize = 4096;
+    let start = c.checked;
+    loop {
+        let page = store.reindex_after(c.checked, PAGE)?;
+        for &(seq, id) in &page {
+            c.checked = seq;
+            if id > c.from && id <= c.to {
+                c.changed.insert(id);
+            }
+        }
+        if page.len() < PAGE {
+            break;
+        }
+    }
+    // Read after the entries: a prune between the two shows here.
+    if store.reindex_pruned_through()? > start {
+        c.all_changed = true;
+    }
+    Ok(())
+}
+
+/// Ends the reader's thread with it counted out.
+struct Alive<'a>(&'a Shared);
+
+impl Drop for Alive<'_> {
+    fn drop(&mut self) {
+        let mut st = self.0.lock();
+        st.alive = st.alive.saturating_sub(1);
+        self.0.changed.notify_all();
+    }
+}
+
+/// A claimed chunk, before it's judged.
+struct Claim {
+    round: u64,
+    phase: i64,
+    from: i64,
+    to: i64,
+    generation: i64,
+    head: i64,
+    ids: Vec<i64>,
+}
+
+/// One reader: claims chunks in order and judges them until stopped.
+fn work(shared: &Shared, setup: &Setup) {
+    let _alive = Alive(shared);
+    let Ok(mut store) = Store::open_reader(&setup.path, setup.config.clone()) else {
+        return;
+    };
+    let window = 2 * setup.readers.max(1);
+    loop {
+        if let Some(hook) = &setup.yield_hook {
+            (hook.0)();
+        }
+        let Some(claim) = claim(shared, &store, setup, window) else {
+            return;
+        };
+        let engine = setup.filter.current();
+        let judged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            judge_chunk(shared, &mut store, setup, &claim, &engine)
+        }));
+        // The snapshot ends before the result goes back.
+        end_read(&store);
+        let result = match judged {
+            Ok(Ok(Some(rows))) => Ok(Chunk {
+                from: claim.from,
+                to: claim.to,
+                generation: claim.generation,
+                engine,
+                rows,
+                pos: 0,
+                checked: claim.head,
+                changed: HashSet::new(),
+                all_changed: false,
+            }),
+            // Abandoned: stopped, or restarted.
+            Ok(Ok(None)) => continue,
+            Ok(Err(e)) => Err(e),
+            Err(_) => Err(Error::Invalid("a core re-judge reader failed")),
+        };
+        let mut st = shared.lock();
+        if st.round == claim.round {
+            st.ready.insert(claim.from, result);
+            shared.changed.notify_all();
+        }
+    }
+}
+
+/// Waits for room in the window, then claims the next chunk: its read
+/// transaction begins here, under the lock, so chunks are claimed in id
+/// order and each head is recorded before the writer can raise the
+/// reader record past it. `None` once stopped.
+fn claim(shared: &Shared, store: &Store, setup: &Setup, window: usize) -> Option<Claim> {
+    let mut st = shared.lock();
+    loop {
+        if shared.stop.load(Ordering::Acquire) {
+            return None;
+        }
+        if st.key.is_none() || st.end.is_some() || st.blocked || st.off || st.open.len() >= window {
+            st = shared.changed.wait(st).unwrap_or_else(|e| e.into_inner());
+            continue;
+        }
+        let key = st.key.expect("a pass");
+        let from = st.cursor;
+        let read = begin_read(store).and_then(|()| {
+            let generation = store.class_gen()?;
+            let head = store.reindex_head()?;
+            let ids = (setup.ids)(store, from, setup.chunk.max(1))?;
+            Ok((generation, head, ids))
+        });
+        match read {
+            Ok((generation, head, ids)) if !ids.is_empty() => {
+                let to = *ids.last().expect("not empty");
+                st.cursor = to;
+                st.open.insert(from, head);
+                #[cfg(test)]
+                shared.claims.fetch_add(1, Ordering::AcqRel);
+                return Some(Claim {
+                    round: st.round,
+                    phase: key.phase,
+                    from,
+                    to,
+                    generation,
+                    head,
+                    ids,
+                });
+            }
+            // Nothing after it: the end of the phase, the serial pass's.
+            Ok(_) => st.end = Some(from),
+            // The writer judges from here itself; no claim until restarted.
+            Err(e) => {
+                st.ready.insert(from, Err(e));
+                st.blocked = true;
+            }
+        }
+        end_read(store);
+        shared.changed.notify_all();
+    }
+}
+
+/// Judges a claimed chunk, every row as the serial pass judges it.
+/// `None` when the pool stopped or restarted meanwhile.
+fn judge_chunk(
+    shared: &Shared,
+    store: &mut Store,
+    setup: &Setup,
+    claim: &Claim,
+    engine: &Engine,
+) -> Result<Option<Vec<(i64, Row)>>, Error> {
+    let ctx = Backfill {
+        filter: Some(&setup.filter),
+        sealer: setup.sealer.as_deref(),
+        quarantine_secs: setup.quarantine_secs,
+        adult: setup.adult,
+    };
+    let now = crate::unix_now();
+    let judge = |row: &TorrentRow,
+                 files: &[FileInfo],
+                 other: &Other<'_>,
+                 stored: &Stored<'_>,
+                 e: &Engine,
+                 now: i64| (setup.judge)(row, files, other, stored, e, now);
+    let mut rows = Vec::with_capacity(claim.ids.len());
+    for &id in &claim.ids {
+        if shared.stop.load(Ordering::Acquire)
+            || shared.round.load(Ordering::Acquire) != claim.round
+        {
+            return Ok(None);
+        }
+        rows.push((
+            id,
+            judge_one(store, id, claim.phase, engine, &ctx, now, &judge)?,
+        ));
+    }
+    Ok(Some(rows))
+}
+
+fn begin_read(store: &Store) -> Result<(), Error> {
+    store.connection().execute_batch("BEGIN")?;
+    Ok(())
+}
+
+fn end_read(store: &Store) {
+    if !store.connection().is_autocommit() {
+        let _ = store.connection().execute_batch("COMMIT");
+        if !store.connection().is_autocommit() {
+            let _ = store.connection().execute_batch("ROLLBACK");
+        }
+    }
+}

@@ -33,6 +33,11 @@ use lodestar_store::{CorePass, Error, FilesBound, Store, TorrentRow};
 use crate::enrich::Backfill;
 use crate::readings::Other;
 
+mod parallel;
+pub use parallel::{
+    CHUNK, IdSource, MAX_READERS, Prefetch, READER_KEY, Setup, SharedJudge, YieldHook, clear_record,
+};
+
 /// How long one batch may hold the store: the writer's other work waits
 /// meanwhile. The batch stops after the torrent that passes it.
 pub const BATCH_TIME: Duration = Duration::from_millis(250);
@@ -136,7 +141,7 @@ fn row_level(e: &Error) -> bool {
 }
 
 /// How one stored torrent's judgment turned out.
-enum Row {
+pub(crate) enum Row {
     /// No longer stored.
     Gone,
     /// Judged in the other phase.
@@ -182,6 +187,31 @@ pub fn rejudge_stored(
     )
 }
 
+/// [`rejudge_stored`] with the first two phases read and judged by `pool`'s
+/// readers (X-rejudge-parallel, [`Prefetch`]): every write is still made
+/// here, in id order, as the serial pass makes it, a batch of `limit` at a
+/// time. A batch whose chunk isn't judged yet writes nothing and comes back
+/// with the pass where it was; one the pool can't give is judged here.
+pub fn rejudge_pooled(
+    store: &mut Store,
+    filter: &Handle,
+    limit: usize,
+    ctx: &Backfill<'_>,
+    mark: &dyn Fn(&Store, &[[u8; 20]]),
+    pool: &mut Prefetch,
+) -> Result<Option<CoreRejudged>, Error> {
+    rejudge_in(
+        store,
+        filter,
+        limit,
+        ctx,
+        mark,
+        &rejudge_core_views,
+        BATCH_TIME,
+        Some((pool, parallel::WAIT)),
+    )
+}
+
 /// [`rejudge_stored`] with the judge and the batch's time given: what tests
 /// vary. `batch_time` is [`BATCH_TIME`] outside them.
 pub(crate) fn rejudge_with(
@@ -192,6 +222,25 @@ pub(crate) fn rejudge_with(
     mark: &dyn Fn(&Store, &[[u8; 20]]),
     judge: &Judge<'_>,
     batch_time: Duration,
+) -> Result<Option<CoreRejudged>, Error> {
+    rejudge_in(store, filter, limit, ctx, mark, judge, batch_time, None)
+}
+
+/// [`rejudge_with`], with the pool (and how long a batch waits for its
+/// chunk) when the readers judge.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the batch's inputs, as rejudge_with's"
+)]
+pub(crate) fn rejudge_in(
+    store: &mut Store,
+    filter: &Handle,
+    limit: usize,
+    ctx: &Backfill<'_>,
+    mark: &dyn Fn(&Store, &[[u8; 20]]),
+    judge: &Judge<'_>,
+    batch_time: Duration,
+    pool: Option<(&mut Prefetch, Duration)>,
 ) -> Result<Option<CoreRejudged>, Error> {
     let Some(mut before) = store.core_rejudge_due(CORE_VERSION)? else {
         return Ok(None);
@@ -221,7 +270,7 @@ pub(crate) fn rejudge_with(
             ..CoreRejudged::default()
         }));
     }
-    let mut stalls = load_stalls(store, before.start)?;
+    let stalls = load_stalls(store, before.start)?;
     if before.phase >= RETRY_PHASE {
         return retry_stall(
             store, filter, limit, ctx, mark, judge, batch_time, before, stalls,
@@ -230,6 +279,36 @@ pub(crate) fn rejudge_with(
     // The generation first, then the rules, as the backfill reads them.
     let generation = store.class_gen()?;
     let engine = filter.current();
+    if let Some((pool, wait)) = pool {
+        let key = parallel::Key {
+            start: before.start,
+            epoch: before.epoch,
+            phase: before.phase,
+        };
+        match pool.next(store, key, before.after, &engine, limit, ctx, judge, wait)? {
+            parallel::Next::Rows {
+                rows,
+                generation,
+                engine,
+            } => {
+                let mut b = Batch::from(before.after);
+                for (id, row) in rows {
+                    b.push(id, row);
+                }
+                return commit(store, before, generation, &engine, b, stalls, ctx, mark);
+            }
+            // Nothing written: the pass stands where it was.
+            parallel::Next::Wait => {
+                return Ok(Some(CoreRejudged {
+                    before,
+                    after: before,
+                    stalled: totals(&stalls),
+                    ..CoreRejudged::default()
+                }));
+            }
+            parallel::Next::Serial => {}
+        }
+    }
     let ids = store.ids_after(before.after, limit.max(1))?;
     if ids.is_empty() {
         let next = if before.phase >= 2 {
@@ -285,13 +364,32 @@ pub(crate) fn rejudge_with(
         judge,
         batch_time,
     )?;
+    commit(store, before, generation, &engine, b, stalls, ctx, mark)
+}
+
+/// Writes one batch of the first two phases and moves the pass past it:
+/// the serial pass's batch and a batch from the pool's readers alike.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the batch's inputs, as rejudge_with's"
+)]
+fn commit(
+    store: &mut Store,
+    before: CorePass,
+    generation: i64,
+    engine: &Engine,
+    b: Batch,
+    mut stalls: Vec<Stall>,
+    ctx: &Backfill<'_>,
+    mark: &dyn Fn(&Store, &[[u8; 20]]),
+) -> Result<Option<CoreRejudged>, Error> {
     if b.tripped() {
         // Most of the batch wouldn't read: hold only what today's core
         // holds among the torrents that did read, and note the range to
         // judge again later, before the pass moves past it, so a restart
         // between the two only notes it again.
         let holds = b.read_holds();
-        let Some(applied) = apply_holds(store, generation, epochs(&engine), &holds, ctx, mark)?
+        let Some(applied) = apply_holds(store, generation, epochs(engine), &holds, ctx, mark)?
         else {
             return Ok(Some(CoreRejudged {
                 rejected: true,
@@ -328,7 +426,7 @@ pub(crate) fn rejudge_with(
             ..CoreRejudged::default()
         }));
     }
-    let Some(applied) = apply(store, generation, epochs(&engine), &b, ctx, mark)? else {
+    let Some(applied) = apply(store, generation, epochs(engine), &b, ctx, mark)? else {
         return Ok(Some(CoreRejudged {
             rejected: true,
             before,
@@ -805,6 +903,40 @@ struct Batch {
 }
 
 impl Batch {
+    /// An empty batch after id `from`.
+    fn from(from: i64) -> Batch {
+        Batch {
+            refilings: Vec::new(),
+            read: Vec::new(),
+            unread: Vec::new(),
+            judged: 0,
+            left: 0,
+            unjudged: 0,
+            last: from,
+            rows: 0,
+        }
+    }
+
+    /// Counts one torrent's judgment in.
+    fn push(&mut self, id: i64, row: Row) {
+        self.last = id;
+        self.rows += 1;
+        match row {
+            Row::Gone => {}
+            Row::Left => self.left += 1,
+            Row::Judged(refiling, unread) => {
+                self.judged += 1;
+                self.unjudged += usize::from(unread);
+                if unread {
+                    self.unread.push(id);
+                } else {
+                    self.read.push(id);
+                }
+                self.refilings.extend(refiling);
+            }
+        }
+    }
+
     /// Most of the batch wouldn't read: the store failing, not its
     /// torrents.
     fn tripped(&self) -> bool {
@@ -852,66 +984,53 @@ fn judge_ids(
     judge: &Judge<'_>,
     batch_time: Duration,
 ) -> Result<Batch, Error> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
+    let now = crate::unix_now();
     let started = Instant::now();
-    let mut b = Batch {
-        refilings: Vec::new(),
-        read: Vec::new(),
-        unread: Vec::new(),
-        judged: 0,
-        left: 0,
-        unjudged: 0,
-        last: from,
-        rows: 0,
-    };
+    let mut b = Batch::from(from);
     for &id in ids {
         if b.rows > 0 && started.elapsed() >= batch_time {
             break;
         }
-        // The whole of one torrent's judgment, so a panic anywhere in it
-        // holds that torrent and the batch goes on.
-        let row = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            judge_row(store, id, phase, engine, ctx, now, judge)
-        }));
-        let row = match row {
-            Ok(Ok(row)) => row,
-            Ok(Err(e)) if !row_level(&e) => return Err(e),
-            // Its rows won't read, or judging it panicked: held under
-            // CS-0a by the hashes as stored, and deleted. A row whose
-            // hashes won't read either is deleted with no hold, counted
-            // as held (it's no longer shown).
-            Ok(Err(_)) | Err(_) => {
-                let hashes = match store.raw_hashes(id) {
-                    Ok(h) => h,
-                    Err(e) if row_level(&e) => Vec::new(),
-                    Err(e) => return Err(e),
-                };
-                Row::Judged(
-                    Some(Refiling::unread(id, hashes, &engine.unjudgeable())),
-                    true,
-                )
-            }
-        };
-        b.last = id;
-        b.rows += 1;
-        match row {
-            Row::Gone => {}
-            Row::Left => b.left += 1,
-            Row::Judged(refiling, unread) => {
-                b.judged += 1;
-                b.unjudged += usize::from(unread);
-                if unread {
-                    b.unread.push(id);
-                } else {
-                    b.read.push(id);
-                }
-                b.refilings.extend(refiling);
-            }
-        }
+        let row = judge_one(store, id, phase, engine, ctx, now, judge)?;
+        b.push(id, row);
     }
     Ok(b)
+}
+
+/// One torrent judged, as [`judge_row`] judges it, the whole of it under
+/// `catch_unwind`: a panic anywhere in it holds that torrent and the batch
+/// goes on. Only an error that isn't the torrent's own fails it.
+pub(crate) fn judge_one(
+    store: &mut Store,
+    id: i64,
+    phase: i64,
+    engine: &Engine,
+    ctx: &Backfill<'_>,
+    now: i64,
+    judge: &Judge<'_>,
+) -> Result<Row, Error> {
+    let row = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        judge_row(store, id, phase, engine, ctx, now, judge)
+    }));
+    match row {
+        Ok(Ok(row)) => Ok(row),
+        Ok(Err(e)) if !row_level(&e) => Err(e),
+        // Its rows won't read, or judging it panicked: held under CS-0a
+        // by the hashes as stored, and deleted. A row whose hashes won't
+        // read either is deleted with no hold, counted as held (it's no
+        // longer shown).
+        Ok(Err(_)) | Err(_) => {
+            let hashes = match store.raw_hashes(id) {
+                Ok(h) => h,
+                Err(e) if row_level(&e) => Vec::new(),
+                Err(e) => return Err(e),
+            };
+            Ok(Row::Judged(
+                Some(Refiling::unread(id, hashes, &engine.unjudgeable())),
+                true,
+            ))
+        }
+    }
 }
 
 /// What a batch's write held.
@@ -1076,6 +1195,7 @@ mod tests {
     use lodestar_filter::{Core, CsList, Lists, Sealer, Switches, TermSet};
     use lodestar_store::StoreConfig;
 
+    mod parallel;
     /// The re-judge over a store, batch by batch (formerly the integration
     /// test `tests/core_rejudge.rs`).
     mod pending;

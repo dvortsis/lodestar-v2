@@ -52,6 +52,9 @@ pub(crate) struct WriterConfig {
     pub quarantine_secs: i64,
     /// Filter hits are kept this long (§20.11).
     pub hits_secs: i64,
+    /// Run by the core re-judge's readers before each chunk
+    /// ([`PipelineConfig::rejudge_yield`](crate::PipelineConfig::rejudge_yield)).
+    pub rejudge_yield: Option<crate::core_rejudge::YieldHook>,
 }
 
 /// Expired quarantine and old filter hits are purged this often.
@@ -431,6 +434,12 @@ pub(crate) struct CoreSweep {
     /// pass due in the store ([`lodestar_store::CORE_EPOCH_KEY`]), and the
     /// engine moves with it, so a new version has it look again.
     pub version: Option<u64>,
+    /// Its readers (X-rejudge-parallel): started for the first two
+    /// phases, stopped once they're over, at a stop, and while it goes one
+    /// torrent at a time.
+    pub prefetch: Option<crate::core_rejudge::Prefetch>,
+    /// The readers gave up on this run: the serial pass judges on.
+    pub prefetch_off: bool,
 }
 
 impl CoreSweep {
@@ -874,8 +883,14 @@ impl Writer {
         if !self.note_judged().await {
             failed.push(stop_save::JUDGED);
         }
-        let store = self.store.take().expect("store");
+        let mut store = self.store.take().expect("store");
+        let pool = self.core_rejudge.prefetch.take();
         let (store, checkpointed) = tokio::task::spawn_blocking(move || {
+            // The re-judge's readers end first; their record goes with
+            // them, and a start puts it back from where the pass stands.
+            if let Some(pool) = pool {
+                let _ = pool.stop(&mut store);
+            }
             let checkpointed = store.checkpoint();
             if let Err(e) = &checkpointed {
                 lodestar_log::log_event!(
@@ -2734,7 +2749,7 @@ impl Writer {
     }
 
     async fn rejudge_core(&mut self) {
-        let store = self.store.take().expect("store");
+        let mut store = self.store.take().expect("store");
         let filter = self.filter.clone();
         let sealer = self.sealer.clone();
         let quarantine_secs = self.cfg.quarantine_secs;
@@ -2747,8 +2762,27 @@ impl Writer {
         } else {
             CORE_REJUDGE_BATCH
         };
-        let (store, result) = tokio::task::spawn_blocking(move || {
-            let mut store = store;
+        // The readers judge the first two phases ahead of the writer; not
+        // while it goes one at a time, nor in memory. They start once a
+        // batch has shown a pass under way, not at every start.
+        let mut pool = self.core_rejudge.prefetch.take();
+        let pooled = limit > 1 && !self.core_rejudge.prefetch_off;
+        if pooled
+            && pool.is_none()
+            && self.core_rejudge.started
+            && let Some((path, config)) = store.reopen_args()
+        {
+            pool = Some(crate::core_rejudge::Prefetch::start(
+                crate::core_rejudge::Setup {
+                    sealer: sealer.clone(),
+                    quarantine_secs,
+                    adult,
+                    yield_hook: self.cfg.rejudge_yield.clone(),
+                    ..crate::core_rejudge::Setup::core(path, config, filter.clone())
+                },
+            ));
+        }
+        let (store, pool, off, result) = tokio::task::spawn_blocking(move || {
             let ctx = crate::enrich::Backfill {
                 filter: Some(&filter),
                 sealer: sealer.as_deref(),
@@ -2759,14 +2793,45 @@ impl Writer {
             let mark = |_st: &Store, hs: &[[u8; 20]]| {
                 *pending.borrow_mut() = Some(held.pend(hs));
             };
-            let result =
-                crate::core_rejudge::rejudge_stored(&mut store, &filter, limit, &ctx, &mark);
+            let result = match pool.as_mut() {
+                Some(p) if pooled => {
+                    crate::core_rejudge::rejudge_pooled(&mut store, &filter, limit, &ctx, &mark, p)
+                }
+                _ => crate::core_rejudge::rejudge_stored(&mut store, &filter, limit, &ctx, &mark),
+            };
             // Committed, rejected or failed: the store says which hold.
             hold_committed(&store, pending.into_inner(), false);
-            (store, result)
+            // The readers go on only while the first two phases do.
+            let off = pool.as_ref().is_some_and(|p| p.is_off());
+            let goes_on = pooled
+                && !off
+                && matches!(&result, Ok(Some(b)) if !b.finished
+                    && !b.engine_behind
+                    && b.after.phase < crate::core_rejudge::RETRY_PHASE);
+            let pool = match pool {
+                Some(p) if !goes_on => {
+                    let _ = p.stop(&mut store);
+                    None
+                }
+                p => p,
+            };
+            // No pass left: a reader record a crash left behind goes too.
+            if matches!(
+                &result,
+                Ok(None)
+                    | Ok(Some(crate::core_rejudge::CoreRejudged {
+                        finished: true,
+                        ..
+                    }))
+            ) {
+                let _ = crate::core_rejudge::clear_record(&mut store);
+            }
+            (store, pool, off, result)
         })
         .await
         .expect("core rejudge task");
+        self.core_rejudge.prefetch = pool;
+        self.core_rejudge.prefetch_off |= off;
         self.store = Some(store);
         let stalled = match &result {
             Ok(Some(b)) if b.engine_behind => None,
@@ -4153,6 +4218,7 @@ mod tests {
                 backfill_until: 0,
                 quarantine_secs: 86_400,
                 hits_secs: 86_400,
+                rejudge_yield: None,
             },
             have: Arc::new(Have::new(1024)),
             funnel: Arc::default(),
@@ -4777,6 +4843,79 @@ mod tests {
         assert_eq!(
             store.setting_i64(lodestar_store::CORE_JUDGED_KEY).unwrap(),
             Some(lodestar_filter::CORE_VERSION)
+        );
+    }
+
+    /// X-rejudge-parallel: on a store on disk the writer runs the pass with
+    /// its readers, which yield as the binary asks before each chunk, and
+    /// stops them, their reader record dropped, once the pass is done.
+    #[tokio::test]
+    async fn the_writer_rejudges_with_its_readers_and_stops_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().join("t.db"), StoreConfig::default()).unwrap();
+        let mut held = Vec::new();
+        for i in 0..300 {
+            let name = if i % 3 == 0 {
+                "rolea lexa"
+            } else {
+                "plain film"
+            };
+            let raw = to_vec(&OwnedValue::Dict(
+                [
+                    (b"length".to_vec(), OwnedValue::Int(900 << 20)),
+                    (
+                        b"name".to_vec(),
+                        OwnedValue::Bytes(
+                            format!("{}{name} {i}.mp4", "word ".repeat(600)).into_bytes(),
+                        ),
+                    ),
+                    (b"piece length".to_vec(), OwnedValue::Int(1 << 20)),
+                    (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 20])),
+                ]
+                .into_iter()
+                .collect(),
+            ));
+            let info = Info::parse(&raw).unwrap();
+            store
+                .insert(&[lodestar_store::NewTorrent {
+                    info: &info,
+                    raw_info: Some(&raw),
+                    discovered_at: 1,
+                    metadata_at: 1,
+                    extra_flags: 0,
+                    source: SourceId::new(0).unwrap(),
+                }])
+                .unwrap();
+            if i % 3 == 0 {
+                held.push(info.primary_hash().0);
+            }
+        }
+        let funnel = Arc::new(FunnelCounts::default());
+        let coordinator = Arc::new(Coordinator::new(1, 600, funnel));
+        let mut w = writer(store, coordinator, Arc::new(GateStats::new(0)));
+        let yields = Arc::new(AtomicU64::new(0));
+        let counted = yields.clone();
+        w.cfg.rejudge_yield = Some(crate::core_rejudge::YieldHook::new(move || {
+            counted.fetch_add(1, Ordering::Relaxed);
+        }));
+        w.core_rejudge.done = false;
+        let started = std::time::Instant::now();
+        while w.core_rejudge.ready() {
+            w.rejudge_core().await;
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "the re-judge ends"
+            );
+        }
+        assert!(w.core_rejudge.done && !w.core_rejudge.prefetch_off);
+        assert!(w.core_rejudge.prefetch.is_none(), "stopped");
+        assert!(yields.load(Ordering::Relaxed) > 0, "the readers ran");
+        assert!(held.iter().all(|h| w.held.contains(h)));
+        let store = w.store.as_ref().unwrap();
+        assert_eq!(store.count().unwrap(), 200);
+        assert_eq!(
+            store.setting_i64(crate::core_rejudge::READER_KEY).unwrap(),
+            None
         );
     }
 

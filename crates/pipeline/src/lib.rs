@@ -206,6 +206,10 @@ pub struct PipelineConfig {
     /// stop before it's aborted ([`PLUGIN_STOP_TIMEOUT`]); at the
     /// pipeline's stop and a purge alike. Shorter in tests.
     pub plugin_stop_timeout: Duration,
+    /// Run by each of the core re-judge's readers before it reads a chunk
+    /// (X-rejudge-parallel): the binary has them wait while a search runs.
+    /// `None`: they never wait.
+    pub rejudge_yield: Option<core_rejudge::YieldHook>,
     /// Tests only: run on the have-filter's fill thread after its scan and
     /// before it's marked filled, so a test can hold the fill
     /// (X-healthz-cold-start).
@@ -265,6 +269,7 @@ impl Default for PipelineConfig {
             vpn: None,
             companions: None,
             plugin_stop_timeout: PLUGIN_STOP_TIMEOUT,
+            rejudge_yield: None,
             fill_gate: None,
             count_gate: None,
         }
@@ -1420,6 +1425,7 @@ impl Pipeline {
                 backfill_until,
                 quarantine_secs: config.quarantine.as_secs() as i64,
                 hits_secs: config.filter_hits.as_secs() as i64,
+                rejudge_yield: config.rejudge_yield.clone(),
             },
             have: have.clone(),
             funnel,
