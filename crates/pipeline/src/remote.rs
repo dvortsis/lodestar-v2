@@ -82,7 +82,7 @@ use lodestar_cluster::{
 use lodestar_filter::{Handle, HeldSet, Trail, Verdict};
 use lodestar_metainfo::{InfoHash, Limits};
 use lodestar_sources::{Discovery, Found, Loss};
-use lodestar_store::{Preparer, QueuedKey, SourceId, flags};
+use lodestar_store::{Preparer, QueueHolder, QueuedKey, SourceId, flags};
 use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 
@@ -744,13 +744,14 @@ impl RemoteIntake {
 
     /// Remote and waiting leases as fetch-queue rows (§19.3: outstanding
     /// leases are saved with the coordinator's fetch queue). After a
-    /// restart the built-in worker holds them, and a late result for one
-    /// finds its record (plan Q7).
+    /// restart a held lease goes back to its holder under its own token
+    /// (X-cluster-reconcile-keys), and the built-in worker holds the rest;
+    /// a late result for one finds its record (plan Q7).
     pub fn queue_rows(&self) -> Vec<QueuedKey> {
         self.authority
             .outstanding_remote()
             .into_iter()
-            .map(|(key, l)| QueuedKey {
+            .map(|(key, l, held)| QueuedKey {
                 info_hash: key,
                 source: l.source,
                 cohort: l.cohort,
@@ -758,6 +759,10 @@ impl RemoteIntake {
                 priority: 0,
                 attempts: 0,
                 private_source: self.private(l.sources | (1u64 << l.source.get())),
+                held: held.map(|(worker, token)| QueueHolder {
+                    worker: worker.0,
+                    token: token.0,
+                }),
             })
             .collect()
     }
@@ -917,12 +922,11 @@ impl RemoteIntake {
         // is refused alone and counted, never logged. Either ends its
         // lease once, as any refused record does, if the sender holds it.
         let tally = Tally::default();
+        // A token the sender doesn't hold ends nothing (`report` checks).
         let refuse = |key: &InfoHash, token: Token, count: &AtomicU64| {
             bump(count);
-            if epoch_of(token) == self.epoch {
-                self.authority
-                    .report(worker, key, token, Some(Loss::Invalid as u8));
-            }
+            self.authority
+                .report(worker, key, token, Some(Loss::Invalid as u8));
         };
         for rec in &clear.records {
             tally.judged(Err(Refusal::Blob));
@@ -952,7 +956,11 @@ impl RemoteIntake {
         let refused = parts.standing.refuses_late(worker);
         for rec in records {
             let fetched_at = corrected(rec.metadata_at, offset);
-            let late = epoch_of(rec.token) < self.epoch;
+            // A lease restored across the restart keeps its earlier epoch's
+            // token (X-cluster-reconcile-keys): one the sender holds now
+            // isn't late.
+            let late = epoch_of(rec.token) < self.epoch
+                && self.authority.held(worker, &rec.key, rec.token).is_none();
             if refused {
                 bump(&self.stats.late_refused);
                 // One of this run still under its lease goes back to wait
@@ -1733,6 +1741,12 @@ impl InboundSink for RemoteSink {
     /// Held, or blocked by the filter: the built-in worker's own refusals.
     fn refuses_local(&self, key: &InfoHash) -> bool {
         self.intake.refuses_local(key)
+    }
+
+    /// Quarantined or purged (WK-13): it keeps no lease restored for it
+    /// across a restart (X-cluster-reconcile-keys).
+    fn refuses_worker(&self, worker: WorkerId) -> bool {
+        self.parts.standing.refuses_late(worker)
     }
 
     /// Hints for keys the built-in worker holds: into its pool as a reply,

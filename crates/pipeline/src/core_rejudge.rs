@@ -38,6 +38,7 @@ pub use parallel::{
     CHUNK, IdSource, LOST, MAX_READERS, Prefetch, READ_SLICE, READER_KEY, Setup, SharedJudge,
     YieldHook, clear_record,
 };
+pub(crate) use parallel::{READ_ROWS, begin_read, end_read};
 
 /// How long one batch may hold the store: the writer's other work waits
 /// meanwhile. The batch stops after the torrent that passes it.
@@ -1151,11 +1152,11 @@ fn judge_row(
 
 /// What a judgment of one stored torrent reads from the store.
 pub(crate) struct Read {
-    row: TorrentRow,
-    files: Vec<FileInfo>,
-    legacy: Option<lodestar_metainfo::TextEncoding>,
+    pub(crate) row: TorrentRow,
+    pub(crate) files: Vec<FileInfo>,
+    pub(crate) legacy: Option<lodestar_metainfo::TextEncoding>,
     also_adult: bool,
-    not_junk: bool,
+    pub(crate) not_junk: bool,
     partners: Vec<[u8; 20]>,
 }
 

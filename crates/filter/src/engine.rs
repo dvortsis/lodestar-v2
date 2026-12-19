@@ -609,9 +609,12 @@ impl Engine {
     /// it, all else equal. A library scan (§20.6) compares it with the text
     /// the library was last scanned or judged under.
     ///
-    /// It leaves out what decides a rule's matches through other changes,
-    /// each of which puts the re-judge of every stored torrent due:
-    /// Neutralize entries, exceptions, and the classifier's version.
+    /// It leaves out what decides a rule's matches through other changes:
+    /// Neutralize entries and exceptions, each of which puts the re-judge
+    /// of every stored torrent due, and the classifier's version, which
+    /// doesn't by itself: whether the core's version moves with it, so the
+    /// library is judged again, is decided at each classifier change
+    /// (`a_classifier_change_is_decided_for_the_core`).
     pub fn pack_fingerprint(&self, rule: PackRule) -> String {
         let st = self.pack_versions.state(rule);
         let effect = match self.pack_overrides.get(rule).map(|o| &o.effect) {
@@ -1985,6 +1988,22 @@ mod tests {
             codes: TermSet::default(),
         };
         Engine::new(Core::new(lists, CsList::default(), Switches::default()))
+    }
+
+    /// A new classifier version changes what pack rules read, and nothing
+    /// re-judges the library for it unless the core's version moves too.
+    #[test]
+    fn a_classifier_change_is_decided_for_the_core() {
+        assert_eq!(
+            lodestar_classify::CLASSIFY_VERSION,
+            5,
+            "a classifier change: decide whether CORE_VERSION moves so the core re-judges the library"
+        );
+        assert_eq!(
+            crate::CORE_VERSION,
+            8,
+            "the core version the classifier check above was decided with"
+        );
     }
 
     #[test]

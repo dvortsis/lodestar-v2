@@ -35,7 +35,22 @@ pub(crate) const MIGRATIONS: &[(i64, &str)] = &[
     (22, V22),
     (23, V23),
     (24, V24),
+    (25, V25),
 ];
+
+/// X-cluster-reconcile-keys (`docs/decisions/2026-12-19-X-cluster-reconcile-keys.md`):
+/// a saved key a remote worker held keeps its holder and lease token, so
+/// a restarted coordinator gives the lease back to that worker under the
+/// same token instead of fetching the key itself. Both or neither are set.
+/// The token is a fencing number (`epoch << 32 | seq`, stored as its
+/// 64-bit pattern), not a credential. Additive only: an older build
+/// refuses the newer store, and a rollback to a copy from before V25 only
+/// hands those keys to the built-in worker, as before.
+const V25: &str = "
+ALTER TABLE fetch_queue ADD COLUMN holder INTEGER
+    CHECK (holder IS NULL OR holder BETWEEN 1 AND 4294967295);
+ALTER TABLE fetch_queue ADD COLUMN token INTEGER;
+";
 
 /// X-notify-dispatch (`docs/decisions/2026-12-18-X-notify-dispatch.md`):
 /// one row per notification event and channel, claimed before its first
@@ -2110,12 +2125,12 @@ mod tests {
 
     /// Older builds opening this build's store refuse it as newer and
     /// change nothing: no migration, no snapshot, the file as it was. The
-    /// v0.5.1 code path (migrations through V12) and V13–V23 builds all
-    /// refuse a V24 store, and so do their read-only connections.
+    /// v0.5.1 code path (migrations through V12) and V13–V24 builds all
+    /// refuse a V25 store, and so do their read-only connections.
     #[test]
     fn older_builds_refuse_a_newer_store_untouched() {
         let latest = latest_schema_version();
-        assert_eq!(latest, 24);
+        assert_eq!(latest, 25);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("lodestar.db");
         drop(crate::Store::open(&path, crate::StoreConfig::default()).unwrap());
@@ -2326,6 +2341,38 @@ mod tests {
         migrate_with(&mut old, None, &MIGRATIONS[..22]).unwrap();
         assert_eq!(version(&old), 22);
         assert_eq!(setting(&old, "store.blob_check").as_deref(), Some("done:9"));
+    }
+
+    /// V25 on a V24 store: a saved fetch-queue row keeps its fields and
+    /// has no holder; a holder must be a remote worker's id.
+    #[test]
+    fn v25_adds_a_holder_to_saved_keys() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn, 0).unwrap();
+        migrate_with(&mut conn, None, &MIGRATIONS[..24]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO fetch_queue
+                 (info_hash, source, cohort, strategy, priority, attempts, flags)
+             VALUES (zeroblob(20), 1, 470000, 2, 0, 0, 0);",
+        )
+        .unwrap();
+        migrate_with(&mut conn, None, &MIGRATIONS[..25]).unwrap();
+        assert_eq!(version(&conn), 25);
+        let held: (Option<i64>, Option<i64>, i64) = conn
+            .query_row("SELECT holder, token, cohort FROM fetch_queue", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(held, (None, None, 470_000));
+        for bad in ["0", "4294967296", "-1"] {
+            assert!(
+                conn.execute(&format!("UPDATE fetch_queue SET holder = {bad}"), [])
+                    .is_err(),
+                "{bad}"
+            );
+        }
+        conn.execute("UPDATE fetch_queue SET holder = 7", [])
+            .unwrap();
     }
 
     /// V21 on a V20 store with items from two sources on two networks,

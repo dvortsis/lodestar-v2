@@ -1208,12 +1208,20 @@ async fn run_search(
         }
         // Only the hits served: nothing the page left out is explained.
         let explain = explained.map(|e| explanation(&e, &hits));
+        // A search total is the index's, corrected by the rows this page
+        // had to leave out: an estimate when more matches lie past it. A
+        // stopped pattern says so itself (`stopped`, never with
+        // `total_approx`).
+        let (stopped, stopped_after_secs) = stop_fields(&lease);
+        let dropped = page.hits.len() - hits.len();
+        let more = next_cursor.is_some() || (served as usize + page.hits.len()) < total.value;
+        let total_value = total.value.saturating_sub(dropped);
+        let total_approx = total.approx || (dropped > 0 && more && !stopped);
         let incomplete_fields =
             incomplete_fields(&ast, |f| lease.index().availability_in(f, &lease));
         if !incomplete_fields.is_empty() {
             notices.push(SearchNotice::FieldsIncomplete);
         }
-        let (stopped, stopped_after_secs) = stop_fields(&lease);
         Ok(axum::Json(SearchResponse {
             // Into the bar and the URL, which read it as typed (§10.12).
             canonical: ast.to_query_typed(),
@@ -1227,8 +1235,8 @@ async fn run_search(
             recovery,
             stemmed: lease.stemmed(),
             took_ms: started.elapsed().as_secs_f64() * 1000.0,
-            total: total.value,
-            total_approx: total.approx,
+            total: total_value,
+            total_approx,
             stopped,
             stopped_after_secs,
             collapsed,

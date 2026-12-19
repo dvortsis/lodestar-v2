@@ -633,6 +633,7 @@ async fn a_saved_refetch_is_queued_afresh_from_the_store() {
         priority: 0,
         attempts: 0,
         private_source: false,
+        held: None,
     };
     store
         .save_fetch_queue(&[
@@ -1533,6 +1534,7 @@ async fn a_restored_queue_past_the_cap_ends_the_leases_it_drops() {
             priority: 0,
             attempts: 0,
             private_source: false,
+            held: None,
         })
         .collect();
     store.save_fetch_queue(&queued).unwrap();

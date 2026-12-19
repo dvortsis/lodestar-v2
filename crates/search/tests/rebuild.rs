@@ -648,10 +648,11 @@ fn v5_schema(current: &tantivy::schema::Schema, drop: &[&str]) -> tantivy::schem
 fn build_v5(dir: &Path, store: &mut Store) {
     let schema = lodestar_search::schema::build().0;
     let file_schema = lodestar_search::files::schema().0;
-    // v5 has neither v6's fields nor v7's.
+    // v5 has none of v6's, v7's or v9's fields.
     let newer: Vec<&str> = lodestar_search::schema::V6_FIELDS
         .iter()
         .chain(&lodestar_search::schema::V7_FIELDS)
+        .chain(&lodestar_search::schema::V9_FIELDS)
         .copied()
         .collect();
     let v5 = v5_schema(&schema, &newer);
@@ -660,13 +661,16 @@ fn build_v5(dir: &Path, store: &mut Store) {
 }
 
 /// The schema a v7 build wrote: this one with `group_key` indexed and
-/// fast, as v6 declared it (GS-2b made it a column only in v8). v6
-/// declared it `INDEXED | FAST` and nothing else (not stored, no other
-/// options), which is the entry built here.
+/// fast, as v6 declared it (GS-2b made it a column only in v8), and
+/// without v9's fields. v6 declared it `INDEXED | FAST` and nothing else
+/// (not stored, no other options), which is the entry built here.
 fn v7_schema(current: &tantivy::schema::Schema) -> tantivy::schema::Schema {
     use tantivy::schema::{FAST, FieldEntry, INDEXED};
     let mut b = tantivy::schema::Schema::builder();
     for (_, entry) in current.fields() {
+        if lodestar_search::schema::V9_FIELDS.contains(&entry.name()) {
+            continue;
+        }
         if entry.name() == "group_key" {
             b.add_field(FieldEntry::new_u64(
                 "group_key".into(),
@@ -765,7 +769,7 @@ fn a_v5_index_serves_while_current_is_built_resumed_and_swapped_in() {
     use lodestar_search::{
         Availability,
         files::V6_FIELDS as FILE_V6,
-        schema::{V6_FIELDS, V7_FIELDS},
+        schema::{V6_FIELDS, V7_FIELDS, V9_FIELDS},
     };
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("index");
@@ -776,7 +780,7 @@ fn a_v5_index_serves_while_current_is_built_resumed_and_swapped_in() {
         schema: 5,
         tokenizer: 1,
     };
-    assert_eq!(IndexVersion::CURRENT.schema, 8);
+    assert_eq!(IndexVersion::CURRENT.schema, 9);
     build_v5(&root.join(v5.dir_name()), &mut writer);
     let v5_bytes = dir_bytes(&root);
 
@@ -802,6 +806,7 @@ fn a_v5_index_serves_while_current_is_built_resumed_and_swapped_in() {
     let mut want: Vec<String> = V6_FIELDS
         .iter()
         .chain(&V7_FIELDS)
+        .chain(&V9_FIELDS)
         .map(|f| (*f).to_owned())
         .collect();
     want.extend(FILE_V6.iter().map(|f| format!("file.{f}")));
@@ -844,8 +849,8 @@ fn a_v5_index_serves_while_current_is_built_resumed_and_swapped_in() {
     assert_eq!(total(&index, "common movie"), n);
     assert_eq!(total(&index, "file:(ext:mkv size:>1MB)"), n);
     assert_eq!(total(&index, "file:(size:>1MB)"), n);
-    // The rebuild filled v7's bucket terms.
-    for f in V7_FIELDS {
+    // The rebuild filled v7's bucket terms and v9's field.
+    for f in V7_FIELDS.iter().chain(&V9_FIELDS) {
         assert_eq!(index.availability(f), Availability::Ready, "{f}");
     }
     // SB-6's own rebuild filled what the store has; fields whose
@@ -972,7 +977,7 @@ fn a_v7_index_rebuilds_to_v8_and_group_key_reads_ready() {
         schema: 7,
         tokenizer: 1,
     };
-    assert_eq!(IndexVersion::CURRENT.schema, 8);
+    assert_eq!(IndexVersion::CURRENT.schema, 9);
     let schema = lodestar_search::schema::build().0;
     let file_schema = lodestar_search::files::schema().0;
     build_old(
@@ -1000,10 +1005,16 @@ fn a_v7_index_rebuilds_to_v8_and_group_key_reads_ready() {
         serving.index().availability("group_key"),
         Availability::NoProducer
     );
+    // Nor has it v9's field: a `sig:` on it says so.
+    assert_eq!(
+        serving.index().availability("payload_sig_flags"),
+        Availability::Missing
+    );
     hold.store(false, Ordering::Relaxed);
     finished(&serving);
     let index = serving.index();
     assert_eq!(index.availability("group_key"), Availability::Ready);
+    assert_eq!(index.availability("payload_sig_flags"), Availability::Ready);
     assert_eq!(total(&index, "common movie"), n);
     drop(index);
     let current = root.join(IndexVersion::CURRENT.dir_name());

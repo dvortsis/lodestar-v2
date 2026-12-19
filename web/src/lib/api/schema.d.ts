@@ -4808,6 +4808,13 @@ export interface components {
              */
             phase: number;
             /**
+             * Format: double
+             * @description Phase 2 only: the share of it done, `after / max_id` rounded down
+             *     to whole percent, 0 to 0.99 (it reads 99% until phase 2 ends).
+             *     Absent in phase 1, and while no torrent is stored.
+             */
+            progress?: number | null;
+            /**
              * Format: int64
              * @description Once the re-judge has failed to put aside the stored torrents
              *     that wouldn't read in one of its batches three times in a row:
@@ -9754,7 +9761,9 @@ export interface components {
             total: number;
             /**
              * @description `total` is an estimate (above 100,000 matches; shown with "≈");
-             *     ask with `exact` for the exact count.
+             *     ask with `exact` for the exact count. `total` is corrected by the
+             *     rows this page left out; with more matches past the page, it's an
+             *     estimate.
              */
             total_approx: boolean;
         };

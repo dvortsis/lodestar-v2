@@ -99,6 +99,12 @@ pub struct TorrentDoc {
     /// ([`lodestar_classify::payload::payload_sig`], the one CS-8a reads),
     /// for `sig:`; `None` with no content files. Generation 1 (GS-0).
     pub payload_sig: Option<u64>,
+    /// The payload signature the padding flags alone give
+    /// ([`lodestar_classify::payload::payload_sig_by_flags`]: every file
+    /// the torrent flags as padding left out, whether or not it counts as
+    /// padding), which CS-8a also reads; `None` where it's the same as
+    /// `payload_sig` or there's no such file. Schema v9.
+    pub payload_sig_flags: Option<u64>,
     /// The MinHash band terms of the major file sizes
     /// ([`lodestar_classify::group::band_terms`]), for "similar
     /// payloads"; empty below the major-file threshold and for a partial
@@ -402,6 +408,14 @@ impl TorrentDoc {
             &tree.files,
             lodestar_store::hold_sig::layout(row.piece_len, row.flags),
         );
+        // What the flags alone leave as content: CS-8a's second reading.
+        let by_flags: Vec<u64> = tree
+            .files
+            .iter()
+            .zip(&padding)
+            .filter(|(f, p)| !**p && !f.is_padding())
+            .map(|(f, _)| f.size)
+            .collect();
         let content = tree.files.iter().zip(padding).filter(|(_, p)| !p);
         for (f, _) in content {
             largest = largest.max(f.size);
@@ -448,6 +462,7 @@ impl TorrentDoc {
         } else {
             Vec::new()
         };
+        let payload_sig = lodestar_classify::payload::payload_sig_of_sizes(sizes);
         TorrentDoc {
             id: row.id as u64,
             hashes,
@@ -465,7 +480,9 @@ impl TorrentDoc {
             provenance: DocProvenance::stored_torrent(row),
             file_buckets,
             file_ext_buckets,
-            payload_sig: lodestar_classify::payload::payload_sig_of_sizes(sizes),
+            payload_sig_flags: lodestar_classify::payload::payload_sig_of_sizes(by_flags)
+                .filter(|s| Some(*s) != payload_sig),
+            payload_sig,
             group_minhash,
         }
     }
@@ -580,6 +597,9 @@ impl TorrentDoc {
         }
         if let Some(sig) = self.payload_sig {
             d.add_u64(f.payload_sig, sig);
+        }
+        if let Some(sig) = self.payload_sig_flags {
+            d.add_u64(f.payload_sig_flags, sig);
         }
         for band in &self.group_minhash {
             d.add_u64(f.group_minhash, *band);

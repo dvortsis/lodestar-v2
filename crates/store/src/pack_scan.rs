@@ -22,7 +22,7 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::{CORE_PASS_KEY, Result, Store};
+use crate::{CORE_EPOCH_KEY, CORE_PASS_KEY, Result, Store};
 
 /// Each pack rule's state the library was last scanned or judged under.
 pub const PACK_SCAN_COVERED_KEY: &str = "filter.pack_scan.covered";
@@ -61,7 +61,7 @@ impl PackScan {
     }
 }
 
-fn get_i64(c: &Connection, key: &str) -> Result<Option<i64>> {
+fn get(c: &Connection, key: &str) -> Result<Option<rusqlite::types::Value>> {
     Ok(
         c.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
             r.get(0)
@@ -70,13 +70,20 @@ fn get_i64(c: &Connection, key: &str) -> Result<Option<i64>> {
     )
 }
 
+/// An integer setting; one of another type reads as missing.
+fn get_i64(c: &Connection, key: &str) -> Result<Option<i64>> {
+    Ok(match get(c, key)? {
+        Some(rusqlite::types::Value::Integer(v)) => Some(v),
+        _ => None,
+    })
+}
+
+/// A text setting; one of another type reads as missing.
 fn get_text(c: &Connection, key: &str) -> Result<Option<String>> {
-    Ok(
-        c.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
-            r.get(0)
-        })
-        .optional()?,
-    )
+    Ok(match get(c, key)? {
+        Some(rusqlite::types::Value::Text(v)) => Some(v),
+        _ => None,
+    })
 }
 
 fn put(c: &Connection, key: &str, value: &dyn rusqlite::ToSql) -> Result<()> {
@@ -97,9 +104,23 @@ fn add_one(c: &Connection, key: &str) -> Result<()> {
     Ok(())
 }
 
-/// In `c`'s transaction, a change that makes the packs hold more: counted.
+/// In `c`'s transaction, a change that makes the packs hold more, and
+/// nothing less: counted, and [`CORE_EPOCH_KEY`] moved. With nothing
+/// covered, the re-judge of every stored torrent is put due too; otherwise
+/// a library scan finds what the change holds. A write judged by an
+/// engine loaded ahead of the change is put aside until today's filter
+/// judges it (`WriteBatch::core_epoch`), and an engine loaded ahead of it
+/// is never recorded as covering the library
+/// ([`Store::seed_pack_scan_covered`]).
 pub(crate) fn note_strengthened(c: &Connection) -> Result<()> {
-    add_one(c, PACK_SCAN_DUE_KEY)
+    add_one(c, PACK_SCAN_DUE_KEY)?;
+    add_one(c, CORE_EPOCH_KEY)?;
+    // With nothing covered, no scan can tell what the change holds: every
+    // stored torrent is judged again.
+    if get_text(c, PACK_SCAN_COVERED_KEY)?.is_none() {
+        crate::filter::core_due_from_start(c)?;
+    }
+    Ok(())
 }
 
 /// In `c`'s transaction, with the re-judge of every stored torrent put
@@ -181,23 +202,42 @@ impl Store {
         get_text(&self.conn, PACK_SCAN_COVERED_KEY)
     }
 
+    #[cfg(test)]
+    pub(crate) fn pack_scan_generation_for_tests(&self) -> i64 {
+        get_i64(&self.conn, PACK_SCAN_GEN_KEY).unwrap().unwrap_or(0)
+    }
+
     /// The count of changes that made the packs hold more.
     pub fn pack_scan_due(&self) -> Result<i64> {
         Ok(get_i64(&self.conn, PACK_SCAN_DUE_KEY)?.unwrap_or(0))
     }
 
-    /// Records `covered` as the state the library was judged under, where
-    /// none is recorded, no scan is under way and no re-judge of every
-    /// stored torrent is due. Returns whether it recorded it.
+    /// Records `covered`, the state of the engine loaded at core epoch
+    /// `epoch` ([`CORE_EPOCH_KEY`], read before its rule set), as the state
+    /// the library was judged under. It does so only where all of these
+    /// hold, and returns whether it did:
+    /// - nothing is recorded as covered;
+    /// - no scan is under way;
+    /// - no re-judge of every stored torrent is recorded
+    ///   ([`CORE_PASS_KEY`] holds no value of any type);
+    /// - the store's core epoch is `epoch` (an integer, or none for 0): no
+    ///   change recorded through [`note_strengthened`], or that puts the
+    ///   re-judge due, came after the engine's load.
     ///
-    /// The caller runs it once it has put due any re-judge its build needs
-    /// (a core whose version moved), so a library judged by another core
-    /// isn't recorded as covered.
-    pub fn seed_pack_scan_covered(&mut self, covered: &str) -> Result<bool> {
+    /// The caller passes the core epoch the engine it records was loaded
+    /// at; after a re-judge, the one the pass began with. A core whose
+    /// version moves records its re-judge at its first batch, so the caller
+    /// seeds only once it has put due any re-judge its build needs.
+    pub fn seed_pack_scan_covered(&mut self, covered: &str, epoch: i64) -> Result<bool> {
         let tx = crate::begin_write(&mut self.conn)?;
         let seeded = get_text(&tx, PACK_SCAN_COVERED_KEY)?.is_none()
             && read(&tx)?.is_none()
-            && get_i64(&tx, CORE_PASS_KEY)?.is_none();
+            && get(&tx, CORE_PASS_KEY)?.is_none()
+            && match get(&tx, CORE_EPOCH_KEY)? {
+                None => epoch == 0,
+                Some(rusqlite::types::Value::Integer(e)) => e == epoch,
+                Some(_) => false,
+            };
         if seeded {
             put(&tx, PACK_SCAN_COVERED_KEY, &covered)?;
         }
@@ -221,7 +261,9 @@ impl Store {
         let scan = match under_way {
             Some(s) if s.rules & rules == rules && s.target == target => s,
             s => {
-                let generation = get_i64(&tx, PACK_SCAN_GEN_KEY)?.unwrap_or(0) + 1;
+                let generation = get_i64(&tx, PACK_SCAN_GEN_KEY)?
+                    .unwrap_or(0)
+                    .saturating_add(1);
                 let top = highest_id(&tx)?;
                 PackScan {
                     generation,
@@ -280,18 +322,18 @@ impl Store {
         Ok(done.is_some())
     }
 
-    /// Ends the scan of `generation` where it can't go on, and puts the
-    /// re-judge of every stored torrent due in the same transaction: that
-    /// judges what the scan would have put aside, and nothing is covered
-    /// until it completes. Returns whether it ended it.
+    /// Ends a scan that can't go on: puts the re-judge of every stored
+    /// torrent due, whatever the scan's state reads as, which ends any
+    /// scan under way and leaves nothing covered until the re-judge
+    /// completes. That judges what the scan would have put aside. Returns
+    /// whether the scan under way was `generation`'s.
     pub fn stop_pack_scan(&mut self, generation: i64) -> Result<bool> {
         let tx = crate::begin_write(&mut self.conn)?;
-        let stopped = read(&tx)?.filter(|s| s.generation == generation);
-        if stopped.is_some() {
-            crate::filter::core_due_from_start(&tx)?;
-        }
+        let current = get_i64(&tx, PACK_SCAN_RULES_KEY)?.is_some()
+            && get_i64(&tx, PACK_SCAN_GEN_KEY)? == Some(generation);
+        crate::filter::core_due_from_start(&tx)?;
         tx.commit()?;
-        Ok(stopped.is_some())
+        Ok(current)
     }
 }
 
@@ -403,20 +445,98 @@ mod tests {
         stored(&s, 1);
         s.start_pack_scan(1, "target").unwrap();
         assert_eq!(get_i64(&s.conn, CORE_PASS_KEY).unwrap(), None);
-        assert!(!s.stop_pack_scan(2).unwrap());
-        assert_eq!(get_i64(&s.conn, CORE_PASS_KEY).unwrap(), None);
         assert!(s.stop_pack_scan(1).unwrap());
         assert!(get_i64(&s.conn, CORE_PASS_KEY).unwrap().is_some());
         assert_eq!(s.pack_scan().unwrap(), None);
         assert_eq!(s.pack_scan_covered().unwrap(), None);
+        // Another generation's stop puts it due all the same.
+        s.conn
+            .execute("DELETE FROM settings WHERE key = ?1", [CORE_PASS_KEY])
+            .unwrap();
+        assert!(!s.stop_pack_scan(7).unwrap());
+        assert!(get_i64(&s.conn, CORE_PASS_KEY).unwrap().is_some());
+    }
+
+    /// The re-judge completing: what it recorded goes.
+    fn complete(s: &Store) {
+        s.conn
+            .execute("DELETE FROM settings WHERE key = ?1", [CORE_PASS_KEY])
+            .unwrap();
+    }
+
+    /// The core epoch an engine loaded at this point records.
+    fn loaded(s: &Store) -> i64 {
+        get_i64(&s.conn, CORE_EPOCH_KEY).unwrap().unwrap_or(0)
     }
 
     /// Covered, with nothing due: as a completed re-judge leaves it.
     fn covered(s: &mut Store, state: &str) {
+        complete(s);
         s.conn
-            .execute("DELETE FROM settings WHERE key = ?1", [CORE_PASS_KEY])
+            .execute(
+                "DELETE FROM settings WHERE key = ?1",
+                [PACK_SCAN_COVERED_KEY],
+            )
             .unwrap();
-        assert!(s.seed_pack_scan_covered(state).unwrap());
+        let epoch = loaded(s);
+        assert!(s.seed_pack_scan_covered(state, epoch).unwrap());
+    }
+
+    #[test]
+    fn a_state_no_one_judged_is_never_covered() {
+        // (a) Covered under E1; a pack switched on; the engine loaded after
+        // it isn't recorded as covered from the epoch read ahead of it.
+        // What's covered stays E1 until a scan covers E2.
+        let mut s = store();
+        covered(&mut s, "E1");
+        let loaded_e1 = loaded(&s);
+        s.set_pack_switch("malware", true).unwrap();
+        complete(&s);
+        assert!(!s.seed_pack_scan_covered("E2", loaded_e1).unwrap());
+        assert_eq!(s.pack_scan_covered().unwrap().as_deref(), Some("E1"));
+        // Taken away by a change that puts the re-judge due, it's
+        // recorded from the engine loaded after the last change only.
+        s.set_pack_switch("malware", false).unwrap();
+        complete(&s);
+        assert!(!s.seed_pack_scan_covered("E2", loaded_e1).unwrap());
+        let loaded_e3 = loaded(&s);
+        assert!(s.seed_pack_scan_covered("E3", loaded_e3).unwrap());
+        // (b) Nothing covered; a pack switched on while a re-judge is under
+        // way past its matches: the re-judge's engine isn't recorded.
+        let mut s = store();
+        s.set_pack_switch("lures", true).unwrap();
+        let pass_began = loaded(&s);
+        s.set_pack_switch("malware", true).unwrap();
+        complete(&s);
+        assert!(!s.seed_pack_scan_covered("pass", pass_began).unwrap());
+        assert_eq!(s.pack_scan_covered().unwrap(), None);
+    }
+
+    #[test]
+    fn a_value_of_the_wrong_type_reads_as_missing() {
+        let mut s = store();
+        let a = stored(&s, 1);
+        s.start_pack_scan(1, "t").unwrap();
+        s.pack_scan_progress(1, &[], &[], a).unwrap();
+        for key in [PACK_SCAN_GEN_KEY, PACK_SCAN_TOP_KEY, PACK_SCAN_THROUGH_KEY] {
+            s.conn
+                .execute("UPDATE settings SET value = 'x' WHERE key = ?1", [key])
+                .unwrap();
+            let scan = s.pack_scan().unwrap().unwrap();
+            assert_eq!((scan.top, scan.through), (a, 0), "{key}");
+            s.pack_scan_progress(scan.generation, &[], &[], 0).unwrap();
+            s.finish_pack_scan(scan.generation).unwrap();
+            s.start_pack_scan(1, "t").unwrap();
+        }
+        s.conn
+            .execute(
+                "UPDATE settings SET value = X'00' WHERE key = ?1",
+                [PACK_SCAN_TARGET_KEY],
+            )
+            .unwrap();
+        assert!(s.pack_scan().unwrap().is_some());
+        assert!(s.stop_pack_scan(0).is_ok());
+        assert!(get_i64(&s.conn, CORE_PASS_KEY).unwrap().is_some());
     }
 
     #[test]
@@ -540,28 +660,179 @@ mod tests {
         }
     }
 
+    /// A change that makes the packs hold more moves the core epoch: a
+    /// write judged by an engine loaded ahead of it is put aside, and no
+    /// such engine is recorded as covering the library.
+    #[test]
+    fn a_change_that_makes_the_packs_hold_more_moves_the_core_epoch() {
+        let mut s = store();
+        let a = stored(&s, 1);
+        covered(&mut s, "c");
+        let before = loaded(&s);
+        note_strengthened(&s.conn).unwrap();
+        assert_eq!(loaded(&s), before + 1);
+        assert_eq!(s.pack_scan_due().unwrap(), 1);
+        assert_eq!(crate::note_core_written(&s.conn, before, &[a]).unwrap(), 1);
+        assert!(aside(&s, a));
+        assert!(!s.seed_pack_scan_covered("ahead", before).unwrap());
+        // It puts no re-judge of every stored torrent due by itself.
+        assert_eq!(get_i64(&s.conn, CORE_PASS_KEY).unwrap(), None);
+        // An engine loaded ahead of it keeps what it put aside waiting; one
+        // loaded after it (`FilterState::core_epoch`) serves it.
+        let generation = s.class_gen().unwrap();
+        let lists = s.lists_epoch().unwrap();
+        s.set_rejudged_by(generation, lists, before, &[], &[a])
+            .unwrap()
+            .unwrap();
+        assert!(aside(&s, a));
+        let reloaded = s.filter_state().unwrap().core_epoch;
+        assert_eq!(reloaded, before + 1);
+        s.set_rejudged_by(generation, lists, reloaded, &[], &[a])
+            .unwrap()
+            .unwrap();
+        assert!(!aside(&s, a));
+    }
+
+    /// With something covered, a change that makes the packs hold more
+    /// and nothing less puts no re-judge due: a library scan finds what it
+    /// holds. With nothing covered, and for any other change, every stored
+    /// torrent is judged again.
+    #[test]
+    fn only_a_strengthening_change_over_a_covered_library_skips_the_re_judge() {
+        let mut s = store();
+        let due = |s: &Store| get(&s.conn, CORE_PASS_KEY).unwrap().is_some();
+        s.set_pack_switch("malware", true).unwrap();
+        assert!(due(&s), "nothing covered");
+        type Change = fn(&mut Store);
+        let strengthening: [(&str, Change); 3] = [
+            ("a pack on", |s| s.set_pack_switch("lures", true).unwrap()),
+            ("a rule on", |s| s.set_pack_switch("MW-1", true).unwrap()),
+            ("an override", |s| {
+                s.set_pack_override_strengthening("MW-2", Some("1\n2\ndrop"))
+                    .unwrap()
+            }),
+        ];
+        s.set_pack_switch("MW-1", false).unwrap();
+        for (what, change) in strengthening {
+            covered(&mut s, what);
+            change(&mut s);
+            assert!(!due(&s), "{what}");
+            assert_eq!(s.pack_scan_covered().unwrap().as_deref(), Some(what));
+        }
+        s.write_pack_versions([Some("a"), Some("a")], None).unwrap();
+        let other: [(&str, Change); 5] = [
+            ("a pack off", |s| s.set_pack_switch("lures", false).unwrap()),
+            ("an override that weakens", |s| {
+                s.set_pack_override("MW-2", Some("1\n2\nflag")).unwrap()
+            }),
+            ("versions alone", |s| {
+                s.write_pack_versions([Some("b"), Some("b")], None).unwrap()
+            }),
+            ("a pack on with its versions", |s| {
+                s.write_pack_versions([Some("c"), Some("c")], Some(("scams", true)))
+                    .unwrap()
+            }),
+            ("defaults", |s| {
+                s.conn
+                    .execute(
+                        "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, '1')",
+                        [crate::PACKS_FRESH_KEY],
+                    )
+                    .unwrap();
+                assert!(s.apply_pack_defaults(true, &["spam"], None).unwrap());
+            }),
+        ];
+        for (what, change) in other {
+            covered(&mut s, what);
+            change(&mut s);
+            assert!(due(&s), "{what}");
+            assert_eq!(s.pack_scan_covered().unwrap(), None, "{what}");
+        }
+        // A pack switched on with its versions as they were.
+        covered(&mut s, "as they were");
+        s.write_pack_versions([Some("c"), Some("c")], Some(("lures", true)))
+            .unwrap();
+        assert!(!due(&s));
+    }
+
+    /// A write judged by an engine loaded ahead of a pack switched on over
+    /// a covered library, and committed after it, is put aside.
+    #[test]
+    fn a_write_judged_ahead_of_a_pack_switched_on_is_put_aside() {
+        let mut s = store();
+        let a = stored(&s, 1);
+        covered(&mut s, "c");
+        let judged_at = s.filter_state().unwrap().core_epoch;
+        s.set_pack_switch("malware", true).unwrap();
+        assert!(get(&s.conn, CORE_PASS_KEY).unwrap().is_none());
+        assert_eq!(
+            crate::note_core_written(&s.conn, judged_at, &[a]).unwrap(),
+            1
+        );
+        assert!(aside(&s, a));
+    }
+
+    /// Seeding the pack versions takes away what's covered and puts every
+    /// stored torrent's re-judge due.
+    #[test]
+    fn seeding_the_pack_versions_puts_the_re_judge_due() {
+        let mut s = store();
+        covered(&mut s, "c");
+        assert!(
+            s.seed_pack_versions("MW-1@1", "SC-1", "SC-2", "rules")
+                .unwrap()
+                .is_some()
+        );
+        assert!(get(&s.conn, CORE_PASS_KEY).unwrap().is_some());
+        assert_eq!(s.pack_scan_covered().unwrap(), None);
+    }
+
+    /// The core's own keys keep the seed closed whatever their type: a
+    /// re-judge recorded as text, or a core epoch that isn't an integer.
+    #[test]
+    fn the_core_keys_keep_the_seed_closed() {
+        let mut s = store();
+        for (key, value) in [(CORE_PASS_KEY, "x"), (CORE_EPOCH_KEY, "x")] {
+            complete(&s);
+            s.conn
+                .execute(
+                    "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                     ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                    [key, value],
+                )
+                .unwrap();
+            assert!(!s.seed_pack_scan_covered("seed", 0).unwrap(), "{key}");
+            s.conn
+                .execute("DELETE FROM settings WHERE key = ?1", [key])
+                .unwrap();
+        }
+        // A fresh store: no epoch reads as 0.
+        assert!(s.seed_pack_scan_covered("seed", 0).unwrap());
+    }
+
     #[test]
     fn covered_is_seeded_only_with_nothing_due() {
         let mut s = store();
         s.start_pack_scan(1, "t").unwrap();
+        let epoch = loaded(&s);
         assert!(
-            !s.seed_pack_scan_covered("seed").unwrap(),
+            !s.seed_pack_scan_covered("seed", epoch).unwrap(),
             "a scan under way"
         );
         s.stop_pack_scan(1).unwrap();
-        s.conn
-            .execute(
-                "DELETE FROM settings WHERE key = ?1",
-                [PACK_SCAN_COVERED_KEY],
-            )
-            .unwrap();
-        assert!(!s.seed_pack_scan_covered("seed").unwrap(), "a re-judge due");
-        s.conn
-            .execute("DELETE FROM settings WHERE key = ?1", [CORE_PASS_KEY])
-            .unwrap();
-        assert!(s.seed_pack_scan_covered("seed").unwrap());
+        let epoch = loaded(&s);
         assert!(
-            !s.seed_pack_scan_covered("again").unwrap(),
+            !s.seed_pack_scan_covered("seed", epoch).unwrap(),
+            "a re-judge due"
+        );
+        complete(&s);
+        assert!(
+            !s.seed_pack_scan_covered("seed", epoch - 1).unwrap(),
+            "loaded ahead of a change"
+        );
+        assert!(s.seed_pack_scan_covered("seed", epoch).unwrap());
+        assert!(
+            !s.seed_pack_scan_covered("again", epoch).unwrap(),
             "already recorded"
         );
         assert_eq!(s.pack_scan_covered().unwrap().as_deref(), Some("seed"));

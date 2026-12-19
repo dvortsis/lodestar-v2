@@ -775,6 +775,8 @@ const WRITES: &[(&str, &str, Reaches)] = &[
         Reaches::Otherwise("moves the rules' generation: the batch is rejected"),
     ),
     ("store/snapshots.rs", "purge_one", COPY),
+    ("store/snapshots/purges.rs", "release", COPY),
+    ("store/snapshots/purges.rs", "torrents", COPY),
     ("store/unverified.rs", "hold_claims", Reaches::Logs),
     (
         "store/unverified.rs",

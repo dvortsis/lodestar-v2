@@ -4702,6 +4702,7 @@ impl Pool {
                     e.attempts
                 },
                 private_source: e.private,
+                held: None,
             })
             .collect();
         out.sort_by_key(queue_order);
@@ -4790,6 +4791,7 @@ fn queued(k: &FetchedKey, interest: bool) -> QueuedKey {
         priority: u8::from(interest),
         attempts: 0,
         private_source: k.private_source,
+        held: None,
     }
 }
 

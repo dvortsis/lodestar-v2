@@ -75,6 +75,9 @@ impl InboundSink for Acks {
         *n = (*n).max(ack.seq + 1);
     }
     fn reverified(&self, _worker: WorkerId, _reply: ReverifyReply) {}
+    fn refuses_worker(&self, _worker: WorkerId) -> bool {
+        false
+    }
 }
 
 impl Acks {

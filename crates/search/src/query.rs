@@ -1981,9 +1981,15 @@ impl Node {
                         out.push("source");
                     }
                 }
-                Node::Sig { .. } => {
+                Node::Sig { sig } => {
                     if !out.contains(&"payload_sig") {
                         out.push("payload_sig");
+                    }
+                    // A signature (not `sig:<info hash>`, which reads the
+                    // reference's `payload_sig` only) matches either
+                    // variant.
+                    if sig.len() == SIG_DIGITS && !out.contains(&"payload_sig_flags") {
+                        out.push("payload_sig_flags");
                     }
                 }
                 Node::And { of } | Node::Or { of } => of.iter().for_each(|n| walk(n, out)),
@@ -3112,7 +3118,12 @@ mod tests {
         assert_eq!(fields("x (y | -source:a) source:b"), ["source"]);
         assert_eq!(
             fields("-sig:0123456789abcdef source:a sig:00000000000000ff"),
-            ["payload_sig", "source"]
+            ["payload_sig", "payload_sig_flags", "source"]
+        );
+        // `sig:<info hash>` reads the reference's `payload_sig` only.
+        assert_eq!(
+            fields("sig:38a68a3bbc7cdb158e44c404c52c7d1ea6aa2cff"),
+            ["payload_sig"]
         );
     }
 

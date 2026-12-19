@@ -368,6 +368,7 @@ fn resolve_fields(f: &Fields, r: &Resolver<'_>) -> Fields {
         source: m(f.source),
         network: m(f.network),
         payload_sig: m(f.payload_sig),
+        payload_sig_flags: m(f.payload_sig_flags),
         group_key: m(f.group_key),
         group_minhash: m(f.group_minhash),
         name_trigram: m(f.name_trigram),
@@ -1557,6 +1558,41 @@ impl SearchIndex {
         ]));
         compiled.key.push_str(&format!("@identity{key}"));
         Ok(Some(compiled))
+    }
+
+    /// `node`, compiled, and narrowed to the torrents whose
+    /// `payload_sig` is `sig`: unlike `sig:`, it leaves out a torrent
+    /// that holds `sig` only as its flags' variant (`payload_sig_flags`).
+    /// For a caller that ranks a capped window of candidates and confirms
+    /// each by its stored files, so those can't take a place in it. The
+    /// term adds nothing to the score. Matches nothing on an index
+    /// without the field.
+    pub fn query_payload_sig(
+        &self,
+        node: &Node,
+        sig: u64,
+        now: i64,
+        cancel: &crate::CancelToken,
+    ) -> Result<Compiled> {
+        let term: Box<dyn Query> = if self.fields.payload_sig == compile::ABSENT {
+            Box::new(tantivy::query::EmptyQuery)
+        } else {
+            Box::new(tantivy::query::ConstScoreQuery::new(
+                Box::new(TermQuery::new(
+                    Term::from_field_u64(self.fields.payload_sig, sig),
+                    IndexRecordOption::Basic,
+                )),
+                0.0,
+            ))
+        };
+        let mut compiled = self.compile_cancelled(node, now, 0, false, cancel)?;
+        let query = std::mem::replace(&mut compiled.query, Box::new(tantivy::query::EmptyQuery));
+        compiled.query = Box::new(BooleanQuery::new(vec![
+            (Occur::Must, query),
+            (Occur::Must, term),
+        ]));
+        compiled.key.push_str(&format!("@payload{sig:016x}"));
+        Ok(compiled)
     }
 
     /// The same query with the stem tier: each stemmable word also

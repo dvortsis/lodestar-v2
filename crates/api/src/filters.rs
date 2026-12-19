@@ -1415,10 +1415,16 @@ impl FiltersApi {
             return Ok(None);
         };
         let index = search.index();
-        let node = Node::Sig {
-            sig: lodestar_search::query::sig_hex(sig),
-        };
-        let compiled = index.query(&node, crate::unix_now());
+        // `payload_sig` alone: a torrent that holds `sig` only as its
+        // flags' variant would take a candidate's place and never confirm.
+        let compiled = index
+            .query_payload_sig(
+                &Node::All,
+                sig,
+                crate::unix_now(),
+                &lodestar_search::CancelToken::new(),
+            )
+            .map_err(internal)?;
         let hits = index
             .search_page(
                 &compiled,
@@ -4365,7 +4371,9 @@ impl FiltersApi {
         let index = self.index.as_ref()?.index();
         // A field some documents lack yet (a backfill, or an older index
         // serving) can't say which torrents have a signature.
-        if index.availability("payload_sig") != lodestar_search::Availability::Ready
+        if ["payload_sig", "payload_sig_flags"]
+            .iter()
+            .any(|f| index.availability(f) != lodestar_search::Availability::Ready)
             || index.resyncing()
         {
             return None;

@@ -86,6 +86,18 @@ pub struct QueuedKey {
     /// Found only through a private source: never sent to public peer
     /// finding (§18.7, BEP 27).
     pub private_source: bool,
+    /// The remote worker that held the key's lease when it was saved, and
+    /// its token (X-cluster-reconcile-keys); `None` for the built-in
+    /// worker's keys and keys waiting for a re-grant.
+    pub held: Option<QueueHolder>,
+}
+
+/// A saved key's remote holder and lease token: a fencing number, not a
+/// credential.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueueHolder {
+    pub worker: u32,
+    pub token: u64,
 }
 
 const QUEUE_PRIVATE: i64 = 1;
@@ -163,7 +175,7 @@ impl SourceSetting {
 /// plugin's manifest id; the value is when it started (Unix seconds). The
 /// source stays disabled until [`Store::finish_source_purge`] removes it,
 /// and a purge run again goes over everything from the start.
-const PURGING_KEY: &str = "sources.purging.";
+pub(crate) const PURGING_KEY: &str = "sources.purging.";
 /// When a source was last purged (Unix seconds): this, then the plugin's
 /// manifest id. The snapshot purge drops the source's records (consent,
 /// credentials, settings) from every snapshot taken before it, so a
@@ -609,8 +621,9 @@ impl Store {
         {
             let mut stmt = tx.prepare(
                 "INSERT INTO fetch_queue
-                     (info_hash, source, cohort, strategy, priority, attempts, flags)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                     (info_hash, source, cohort, strategy, priority, attempts, flags,
+                      holder, token)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT (info_hash) DO NOTHING",
             )?;
             for k in keys.iter().filter(|k| stopped & k.source.bit() as u64 == 0) {
@@ -622,7 +635,10 @@ impl Store {
                     k.strategy,
                     k.priority,
                     k.attempts,
-                    flags
+                    flags,
+                    k.held.map(|h| h.worker),
+                    // The token's 64-bit pattern: SQLite integers are signed.
+                    k.held.map(|h| h.token as i64)
                 ])?;
             }
         }
@@ -632,7 +648,8 @@ impl Store {
 
     pub fn load_fetch_queue(&self) -> Result<Vec<QueuedKey>> {
         let mut stmt = self.conn.prepare(
-            "SELECT info_hash, source, cohort, strategy, priority, attempts, flags
+            "SELECT info_hash, source, cohort, strategy, priority, attempts, flags,
+                    holder, token
              FROM fetch_queue ORDER BY priority DESC, cohort",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -644,10 +661,12 @@ impl Store {
                 r.get::<_, u8>(4)?,
                 r.get::<_, u16>(5)?,
                 r.get::<_, i64>(6)?,
+                r.get::<_, Option<u32>>(7)?,
+                r.get::<_, Option<i64>>(8)?,
             ))
         })?;
         rows.map(|row| {
-            let (hash, source, cohort, strategy, priority, attempts, flags) = row?;
+            let (hash, source, cohort, strategy, priority, attempts, flags, holder, token) = row?;
             Ok(QueuedKey {
                 info_hash: InfoHash(
                     hash.try_into()
@@ -659,6 +678,12 @@ impl Store {
                 priority,
                 attempts,
                 private_source: flags & QUEUE_PRIVATE != 0,
+                // Only both: a row with one alone goes to the built-in
+                // worker, as a row saved before V25 does.
+                held: holder.zip(token).map(|(worker, token)| QueueHolder {
+                    worker,
+                    token: token as u64,
+                }),
             })
         })
         .collect()
@@ -744,6 +769,37 @@ mod tests {
         );
         s.set_plugin_state(b, "more", Some(b"y")).unwrap();
         assert!(s.plugin_state(b, "more").unwrap().is_some());
+    }
+
+    /// A saved row with only one of holder and token (written by hand, or
+    /// half-damaged) loads with no holder: the built-in worker takes the
+    /// key, as before V25.
+    #[test]
+    fn a_holder_without_its_token_loads_as_none() {
+        let mut s = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let held = Some(QueueHolder {
+            worker: 3,
+            token: 9,
+        });
+        let key = QueuedKey {
+            info_hash: InfoHash([1; 20]),
+            source: SourceId(0),
+            cohort: 470_000,
+            strategy: 2,
+            priority: 0,
+            attempts: 0,
+            private_source: false,
+            held,
+        };
+        s.save_fetch_queue(&[key]).unwrap();
+        assert_eq!(s.load_fetch_queue().unwrap()[0].held, held);
+        for half in ["holder", "token"] {
+            s.save_fetch_queue(&[key]).unwrap();
+            s.connection()
+                .execute(&format!("UPDATE fetch_queue SET {half} = NULL"), [])
+                .unwrap();
+            assert_eq!(s.load_fetch_queue().unwrap()[0].held, None, "{half}");
+        }
     }
 
     #[test]

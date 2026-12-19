@@ -356,6 +356,7 @@ enum Stage {
     Unverified,
     Claims,
     Torrents,
+    Imports,
     State,
 }
 
@@ -377,6 +378,26 @@ pub struct PurgeStep {
     pub unverified_kept: usize,
     /// Claims of stored torrents deleted.
     pub claims_deleted: usize,
+    /// Waiting candidates of its import jobs deleted.
+    pub candidates_deleted: usize,
+    /// Its import jobs' private candidates kept by hash and privacy, their
+    /// name and size cleared.
+    pub candidates_stripped: usize,
+    /// Its import jobs' memberships of stored torrents deleted.
+    pub memberships_deleted: usize,
+    /// Kept torrents no other job holds whose info was verified: their
+    /// import marks cleared.
+    pub imports_cleared: usize,
+    /// Kept torrents no other job holds whose info its import alone
+    /// vouched for: imports whose info is unknown, fetched again, with the
+    /// import's text and what was derived from it gone.
+    pub back_to_fetch: usize,
+    /// Kept torrents' newly-stored counts moved to their new first source.
+    pub stored_moved: usize,
+    /// Newly-stored counts of torrents that lost the imported mark.
+    pub stored_added: usize,
+    /// Its rollup rows by source deleted (hourly and daily).
+    pub rollups_deleted: usize,
     /// Torrents only this source found, deleted: the search index drops
     /// them through `reindex_log`, as [`Store::delete_torrents`] does.
     pub torrents_deleted: Vec<i64>,
@@ -386,6 +407,10 @@ pub struct PurgeStep {
     pub state_deleted: usize,
     /// Persisted fetch-queue keys of this source dropped.
     pub queue_deleted: usize,
+    /// Kept torrents whose first source it was, given a remaining one.
+    pub firsts_moved: usize,
+    /// Its funnel rows (`cohort_hour`, `cohort_day`) deleted.
+    pub cohorts_deleted: usize,
     /// Kept torrents were marked to be derived again: the backfill should
     /// start another pass.
     pub rederive: bool,
@@ -401,10 +426,20 @@ pub struct PurgePreview {
     pub unverified_deleted: u64,
     pub unverified_kept: u64,
     pub claims_deleted: u64,
+    pub candidates_deleted: u64,
+    pub candidates_stripped: u64,
+    pub memberships_deleted: u64,
+    pub imports_cleared: u64,
+    pub back_to_fetch: u64,
+    pub stored_moved: u64,
+    pub stored_added: u64,
+    pub rollups_deleted: u64,
     pub torrents_deleted: u64,
     pub torrents_kept: u64,
     pub state_deleted: u64,
     pub queue_deleted: u64,
+    pub firsts_moved: u64,
+    pub cohorts_deleted: u64,
 }
 
 /// One step of [`Store::purge_network`]. Start with `after` 0, then pass
@@ -430,6 +465,147 @@ enum Fate {
     Keep,
 }
 
+/// `rollup_hour.metric` codes whose dim is a source, as the pipeline
+/// persists them (`lodestar_pipeline::metric`, append only): keys
+/// harvested, rediscovered and dropped, and torrents newly stored (dim =
+/// first source, at the hour of `metadata_at`).
+const HARVESTED_METRIC: u32 = 1;
+const REDISCOVERED_METRIC: u32 = 2;
+const DROPPED_METRIC: u32 = 3;
+const STORED_METRIC: u32 = 4;
+pub(crate) const BY_SOURCE: [u32; 4] = [
+    HARVESTED_METRIC,
+    REDISCOVERED_METRIC,
+    DROPPED_METRIC,
+    STORED_METRIC,
+];
+/// A source's rows of metric `?1`, by `?2` its id.
+const ROLLUPS_OF: [&str; 2] = [
+    "rollup_hour WHERE metric = ?1 AND dim = ?2",
+    "rollup_day WHERE metric = ?1 AND dim = ?2",
+];
+
+/// Moves one newly-stored count at `hour` from first source `from` to
+/// `to`: in its hourly row, or its day's row once the hour is compacted.
+/// Nothing when neither holds one (a torrent stored before Insights
+/// counted). Returns how many it moved.
+fn move_stored(tx: &Transaction<'_>, hour: i64, from: u8, to: u32) -> Result<usize> {
+    for (table, col, at) in [
+        ("rollup_hour", "hour", hour),
+        ("rollup_day", "day", hour.div_euclid(24)),
+    ] {
+        let taken = tx
+            .prepare_cached(&format!(
+                "UPDATE {table} SET value = value - 1
+                 WHERE {col} = ?1 AND metric = ?2 AND dim = ?3 AND key = 0 AND value > 0"
+            ))?
+            .execute(params![at, STORED_METRIC, from])?;
+        if taken == 0 {
+            continue;
+        }
+        tx.prepare_cached(&format!(
+            "DELETE FROM {table} WHERE {col} = ?1 AND metric = ?2 AND dim = ?3 AND key = 0
+             AND value = 0"
+        ))?
+        .execute(params![at, STORED_METRIC, from])?;
+        tx.prepare_cached(&format!(
+            "INSERT INTO {table} ({col}, metric, dim, key, value) VALUES (?1, ?2, ?3, 0, 1)
+             ON CONFLICT DO UPDATE SET value = value + 1"
+        ))?
+        .execute(params![at, STORED_METRIC, to])?;
+        return Ok(1);
+    }
+    Ok(0)
+}
+
+/// Counts one torrent newly stored at `hour` under first source `first`:
+/// in the hour's row, or its day's once the hour is compacted.
+pub(crate) fn count_stored(
+    tx: &Connection,
+    hour: i64,
+    compacted_before_day: i64,
+    first: u8,
+) -> Result<()> {
+    let (table, col, at) = if hour.div_euclid(24) < compacted_before_day {
+        ("rollup_day", "day", hour.div_euclid(24))
+    } else {
+        ("rollup_hour", "hour", hour)
+    };
+    tx.prepare_cached(&format!(
+        "INSERT INTO {table} ({col}, metric, dim, key, value) VALUES (?1, ?2, ?3, 0, 1)
+         ON CONFLICT DO UPDATE SET value = value + 1"
+    ))?
+    .execute(params![at, STORED_METRIC, first])?;
+    Ok(())
+}
+
+/// What the purge's [`move_stored`] calls and its State stage do to the
+/// rollups by source: (newly-stored counts moved, rows deleted), played
+/// out hour by hour over `by_hour`, the kept non-imports it was first to
+/// find.
+fn previewed_stored(
+    conn: &Connection,
+    source: SourceId,
+    by_hour: std::collections::HashMap<i64, i64>,
+) -> Result<(u64, u64)> {
+    use std::collections::HashMap;
+    let rows = |table: &str, col: &str| -> Result<HashMap<i64, i64>> {
+        Ok(conn
+            .prepare(&format!(
+                "SELECT {col}, value FROM {table} WHERE metric = ?1 AND dim = ?2 AND key = 0"
+            ))?
+            .query_map(params![STORED_METRIC, source.get()], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    };
+    let (mut hourly, mut daily) = (rows("rollup_hour", "hour")?, rows("rollup_day", "day")?);
+    let (mut moved, mut emptied) = (0, 0);
+    for (hour, n) in by_hour {
+        let mut take = |values: &mut HashMap<i64, i64>, at: i64, want: i64| -> i64 {
+            let Some(v) = values.get_mut(&at).filter(|v| **v > 0) else {
+                return 0;
+            };
+            let got = want.min(*v);
+            *v -= got;
+            if *v == 0 {
+                emptied += 1;
+            }
+            got
+        };
+        let from_hour = take(&mut hourly, hour, n);
+        let from_day = take(&mut daily, hour.div_euclid(24), n - from_hour);
+        moved += from_hour + from_day;
+    }
+    let mut total = 0;
+    for table in ROLLUPS_OF {
+        for metric in BY_SOURCE {
+            total += conn.query_row(
+                &format!("SELECT count(*) FROM {table}"),
+                params![metric, source.get()],
+                |r| r.get::<_, i64>(0),
+            )?;
+        }
+    }
+    Ok((moved as u64, (total - emptied) as u64))
+}
+
+/// The lowest source in `sources`, if any.
+fn remaining(sources: i64) -> Option<u32> {
+    (sources != 0).then(|| sources.trailing_zeros())
+}
+
+/// A row's name while its info is unknown: its hash in lowercase hex.
+fn hex_name(hash: &[u8]) -> String {
+    hash.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The funnel tables a source's rows are deleted from, by `?1` its id.
+const COHORTS_OF: [&str; 2] = [
+    "cohort_hour WHERE source = ?1",
+    "cohort_day WHERE source = ?1",
+];
+
 fn fate(sources: i64, bit: i64) -> Fate {
     if sources & bit == 0 {
         Fate::Untouched
@@ -449,7 +625,27 @@ macro_rules! unverified_page {
 }
 macro_rules! torrents_page {
     () => {
-        "SELECT id, sources FROM torrents WHERE id > ?1 ORDER BY id LIMIT ?2"
+        "SELECT id, sources, first_source FROM torrents WHERE id > ?1 ORDER BY id LIMIT ?2"
+    };
+}
+/// Source `?1`'s import jobs: those of an import source with its plugin as
+/// the adapter.
+macro_rules! jobs_of {
+    () => {
+        "(SELECT j.id FROM import_jobs j JOIN import_sources s ON s.id = j.source
+          WHERE s.adapter = (SELECT plugin FROM sources WHERE id = ?1))"
+    };
+}
+/// Source `?1`'s import jobs' waiting candidates, as `c`.
+macro_rules! candidates_of {
+    () => {
+        concat!("import_candidates c WHERE c.job IN ", jobs_of!())
+    };
+}
+/// Source `?1`'s import jobs' memberships, as `m`.
+macro_rules! memberships_of {
+    () => {
+        concat!("import_membership m WHERE m.job IN ", jobs_of!())
     };
 }
 macro_rules! claims_of {
@@ -1603,11 +1799,149 @@ impl Store {
                 scanned = lost.len();
                 step.claims_deleted = scanned;
             }
+            Stage::Imports => {
+                // What its import jobs left: candidates waiting, and each
+                // stored torrent's membership. A private candidate keeps
+                // its hash and privacy, without the job's text: a later
+                // import of that hash is private by it, whichever job
+                // wrote the claim (candidates fold into the oldest row).
+                // A kept torrent no other job holds loses the import's
+                // marks (its quality row and the imported flag), logged,
+                // since its index entry reads them. One whose info the
+                // import alone vouched for stays an import whose info is
+                // unknown: its hash and privacy, without the import's
+                // text or what was derived from it, so it's fetched again
+                // (`wanted.rs`). It runs after the Torrents stage: a
+                // torrent with no other source is gone, and the rollups'
+                // move there saw the imported flag.
+                let private = crate::import::Privacy::Private.code();
+                step.candidates_deleted = tx
+                    .prepare_cached(concat!(
+                        "DELETE FROM import_candidates WHERE id IN (SELECT c.id FROM ",
+                        candidates_of!(),
+                        " AND c.privacy != ?3 LIMIT ?2)"
+                    ))?
+                    .execute(params![source.get(), limit as i64, private])?;
+                let room = limit.saturating_sub(step.candidates_deleted);
+                step.candidates_stripped = tx
+                    .prepare_cached(concat!(
+                        "UPDATE import_candidates SET name = NULL, size = NULL
+                         WHERE id IN (SELECT c.id FROM ",
+                        candidates_of!(),
+                        " AND c.privacy = ?3 AND (c.name IS NOT NULL OR c.size IS NOT NULL)
+                          LIMIT ?2)"
+                    ))?
+                    .execute(params![source.get(), room as i64, private])?;
+                let room = room.saturating_sub(step.candidates_stripped);
+                let members: Vec<(i64, i64)> = tx
+                    .prepare_cached(concat!(
+                        "SELECT m.torrent_id, m.job FROM ",
+                        memberships_of!(),
+                        " ORDER BY m.job, m.torrent_id LIMIT ?2"
+                    ))?
+                    .query_map(params![source.get(), room as i64], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })?
+                    .collect::<rusqlite::Result<_>>()?;
+                let mut forget = tx.prepare_cached(
+                    "DELETE FROM import_membership WHERE torrent_id = ?1 AND job = ?2",
+                )?;
+                let mut held_elsewhere =
+                    tx.prepare_cached("SELECT 1 FROM import_membership WHERE torrent_id = ?1")?;
+                let mut quality =
+                    tx.prepare_cached("DELETE FROM import_quality WHERE torrent_id = ?1")?;
+                let mut unmark = tx.prepare_cached(
+                    "UPDATE torrents SET flags = flags & ~?2 WHERE id = ?1 AND flags & ?2 != 0",
+                )?;
+                let mut log =
+                    tx.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?;
+                let mut row = tx.prepare_cached(
+                    "SELECT info_hash, flags, first_source, metadata_at FROM torrents WHERE id = ?1",
+                )?;
+                // Insights' imported total counts it while it's marked, and
+                // a repair's stored recount counts it once it isn't: both
+                // follow the mark here, as an import's commit and delete do.
+                let mut uncount = tx.prepare_cached(
+                    "UPDATE insights_state SET value = value - 1 WHERE key = 'imported'
+                     AND ?1 <= (SELECT coalesce(max(last_id), 0) FROM index_watermark_hour)",
+                )?;
+                let compacted = crate::insights_days::state(&tx)?.compacted_before_day;
+                // Unknown info: its hash for a name, a partial file list
+                // (none), and nothing derived from the import's text.
+                let mut unknown = tx.prepare_cached(
+                    "UPDATE torrents SET name = ?2, name_raw = NULL, name_enc = NULL,
+                         legacy_enc = NULL, flags = flags | ?3, file_count = 0, content_type = NULL,
+                         junk_score = NULL, group_key = NULL, comp = NULL
+                     WHERE id = ?1",
+                )?;
+                let mut unverified = tx.prepare_cached(
+                    "INSERT INTO import_quality (torrent_id, completeness, verification, privacy,
+                         repair, source_at, imported_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL)
+                     ON CONFLICT (torrent_id) DO UPDATE SET completeness = ?2,
+                         verification = ?3, privacy = ?4, repair = ?5, source_at = NULL",
+                )?;
+                let derived = [
+                    "DELETE FROM torrent_raw WHERE torrent_id = ?1",
+                    "DELETE FROM torrent_files WHERE torrent_id = ?1",
+                    "DELETE FROM torrent_parsed WHERE torrent_id = ?1",
+                    "DELETE FROM torrent_extra WHERE torrent_id = ?1",
+                ];
+                let mut reclassify = false;
+                for &(id, job) in &members {
+                    step.memberships_deleted += forget.execute(params![id, job])?;
+                    if held_elsewhere.exists([id])? {
+                        continue;
+                    }
+                    let (hash, fl, first_source, at): (Vec<u8>, i64, Option<u8>, i64) =
+                        row.query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+                    if fl & flags::IMPORTED == 0 {
+                        continue;
+                    }
+                    let Some(q) = crate::import::quality(&tx, id)? else {
+                        continue;
+                    };
+                    if q.verification != crate::import::Verification::Verified {
+                        unknown.execute(params![id, hex_name(&hash), flags::FILES_PARTIAL])?;
+                        unverified.execute(params![
+                            id,
+                            crate::import::Completeness::Partial.code(),
+                            crate::import::Verification::Unknown.code(),
+                            q.privacy.code(),
+                            crate::import::repair::MISSING_FILES
+                                | crate::import::repair::LEFT_BEHIND
+                        ])?;
+                        for sql in derived {
+                            tx.prepare_cached(sql)?.execute([id])?;
+                        }
+                        log.execute([id])?;
+                        reclassify = true;
+                        step.back_to_fetch += 1;
+                        continue;
+                    }
+                    quality.execute([id])?;
+                    unmark.execute(params![id, flags::IMPORTED])?;
+                    log.execute([id])?;
+                    uncount.execute([id])?;
+                    step.imports_cleared += 1;
+                    if let Some(first) = first_source {
+                        count_stored(&tx, at.div_euclid(3600), compacted, first)?;
+                        step.stored_added += 1;
+                    }
+                }
+                // Its derived record is gone: the classifier's generation
+                // moves, as a purge that reshapes a record moves it.
+                if reclassify {
+                    crate::rules::bump_class_gen(&tx)?;
+                    step.rederive = true;
+                }
+                scanned = step.candidates_deleted + step.candidates_stripped + members.len();
+            }
             Stage::Torrents => {
-                let rows: Vec<(i64, i64)> = tx
+                let rows: Vec<(i64, i64, Option<u8>)> = tx
                     .prepare_cached(torrents_page!())?
                     .query_map(params![from.after, limit as i64], |r| {
-                        Ok((r.get(0)?, r.get(1)?))
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
                     })?
                     .collect::<rusqlite::Result<_>>()?;
                 // Cached: the delete carries Insights' trigger (V11), so
@@ -1617,6 +1951,17 @@ impl Store {
                     tx.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?;
                 let mut clear =
                     tx.prepare_cached("UPDATE torrents SET sources = sources & ~?2 WHERE id = ?1")?;
+                // A torrent this source was first to find names a remaining
+                // source as its first: the lowest one, since no source's own
+                // time is stored; none when it has no other.
+                let mut first = tx.prepare_cached(
+                    "UPDATE torrents SET first_source = ?3 WHERE id = ?1 AND first_source = ?2",
+                )?;
+                // What its newly-stored count reads: a non-import is
+                // counted at its `metadata_at` hour under its first source.
+                let mut counted = tx.prepare_cached(
+                    "SELECT metadata_at FROM torrents WHERE id = ?1 AND flags & ?2 = 0",
+                )?;
                 // An always-adult source made every torrent it found Adult
                 // (X-source-adult, [`Store::set_adult_mark`]). One it found
                 // that others keep, with no always-adult finder left, is
@@ -1637,10 +1982,30 @@ impl Store {
                 // old sources would otherwise store it Adult, and one not
                 // enriched yet has nothing to mark.
                 let mut moved = false;
-                for (id, sources) in rows {
+                // Its first source and newly-stored count follow `to`.
+                let mut rename = |id: i64, to: Option<u32>, step: &mut PurgeStep| -> Result<()> {
+                    if first.execute(params![id, source.get(), to])? == 0 {
+                        return Ok(());
+                    }
+                    step.firsts_moved += 1;
+                    let at: Option<i64> = counted
+                        .query_row(params![id, flags::IMPORTED], |r| r.get(0))
+                        .optional()?;
+                    if let (Some(at), Some(to)) = (at, to) {
+                        step.stored_moved +=
+                            move_stored(&tx, at.div_euclid(3600), source.get(), to)?;
+                    }
+                    Ok(())
+                };
+                for (id, sources, first_source) in rows {
                     scanned += 1;
                     last = id;
                     match fate(sources, bit) {
+                        // One that names it without its bit.
+                        Fate::Untouched if first_source == Some(source.get()) => {
+                            rename(id, remaining(sources & !bit), &mut step)?;
+                            log.execute([id])?;
+                        }
                         Fate::Untouched => {}
                         Fate::Delete => {
                             delete.execute([id])?;
@@ -1648,8 +2013,12 @@ impl Store {
                             step.torrents_deleted.push(id);
                         }
                         Fate::Keep => {
+                            // Its index entry names its sources: logged, so
+                            // the next pass writes it without this one.
                             clear.execute(params![id, bit])?;
+                            log.execute([id])?;
                             step.torrents_kept += 1;
+                            rename(id, remaining(sources & !bit), &mut step)?;
                             if rederive && (sources & !bit) as u64 & adult.sources == 0 {
                                 mark.execute(params![id, adult.content_type])?;
                                 moved = true;
@@ -1672,6 +2041,23 @@ impl Store {
                 step.queue_deleted = tx
                     .prepare_cached(concat!("DELETE FROM ", queue_of!()))?
                     .execute([source.get()])?;
+                // Its funnel, each (cohort, source) group whole, so every
+                // other source's cohorts keep their counts.
+                for table in COHORTS_OF {
+                    step.cohorts_deleted += tx
+                        .prepare_cached(&format!("DELETE FROM {table}"))?
+                        .execute([source.get()])?;
+                }
+                // Its rollups by source: what it harvested, rediscovered
+                // and dropped, and the newly-stored counts the Torrents
+                // stage didn't move (torrents gone with it).
+                for table in ROLLUPS_OF {
+                    for metric in BY_SOURCE {
+                        step.rollups_deleted += tx
+                            .prepare_cached(&format!("DELETE FROM {table}"))?
+                            .execute(params![metric, source.get()])?;
+                    }
+                }
             }
         }
         step.next = if from.stage == Stage::State {
@@ -1680,6 +2066,7 @@ impl Store {
             let stage = match from.stage {
                 Stage::Unverified => Stage::Claims,
                 Stage::Claims => Stage::Torrents,
+                Stage::Torrents => Stage::Imports,
                 _ => Stage::State,
             };
             Some(PurgeCursor { stage, after: 0 })
@@ -1690,7 +2077,14 @@ impl Store {
             })
         };
         tx.commit()?;
-        if step.unverified_deleted + step.unverified_kept + step.claims_deleted > 0
+        if step.unverified_deleted
+            + step.unverified_kept
+            + step.claims_deleted
+            + step.candidates_deleted
+            + step.candidates_stripped
+            + step.memberships_deleted
+            + step.back_to_fetch
+            > 0
             || !step.torrents_deleted.is_empty()
         {
             self.scrub_wal();
@@ -1747,21 +2141,36 @@ impl Store {
             }
         }
         drop(unverified);
-        let mut torrents = conn.prepare_cached(torrents_page!())?;
+        // The torrent pages, with what a kept one's first source and
+        // newly-stored count read: kept torrents this source found first,
+        // and the non-imports among them by `metadata_at` hour.
+        let mut torrents = conn.prepare_cached(
+            "SELECT id, sources, first_source, flags, metadata_at FROM torrents
+             WHERE id > ?1 ORDER BY id LIMIT ?2",
+        )?;
+        let mut by_hour: std::collections::HashMap<i64, i64> = Default::default();
         let mut after = 0;
         loop {
-            let rows: Vec<(i64, i64)> = torrents
-                .query_map(params![after, page], |r| Ok((r.get(0)?, r.get(1)?)))?
+            let rows: Vec<(i64, i64, Option<u8>, i64, i64)> = torrents
+                .query_map(params![after, page], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })?
                 .collect::<rusqlite::Result<_>>()?;
-            for &(_, sources) in &rows {
+            for &(_, sources, first, fl, at) in &rows {
                 tally(
                     sources,
                     &mut preview.torrents_deleted,
                     &mut preview.torrents_kept,
                 );
+                if fate(sources, bit) != Fate::Delete && first == Some(source.get()) {
+                    preview.firsts_moved += 1;
+                    if fl & flags::IMPORTED == 0 && remaining(sources & !bit).is_some() {
+                        *by_hour.entry(at.div_euclid(3600)).or_default() += 1;
+                    }
+                }
             }
             match rows.last() {
-                Some(&(id, _)) if rows.len() as i64 == page => after = id,
+                Some(&(id, ..)) if rows.len() as i64 == page => after = id,
                 _ => break,
             }
         }
@@ -1770,8 +2179,115 @@ impl Store {
             Ok(conn.query_row(sql, [source.get()], |r| r.get::<_, i64>(0))? as u64)
         };
         preview.claims_deleted = count(concat!("SELECT count(*) FROM ", claims_of!()))?;
+        // Its jobs' candidates and memberships, in short pages as above.
+        let private = crate::import::Privacy::Private.code();
+        let mut candidates = conn.prepare_cached(concat!(
+            "SELECT c.id, c.privacy, c.name IS NOT NULL OR c.size IS NOT NULL FROM ",
+            candidates_of!(),
+            " AND c.id > ?2 ORDER BY c.id LIMIT ?3"
+        ))?;
+        let mut after = 0;
+        loop {
+            let rows: Vec<(i64, i64, bool)> = candidates
+                .query_map(params![source.get(), after, page], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            for &(_, privacy, text) in &rows {
+                if privacy != private {
+                    preview.candidates_deleted += 1;
+                } else if text {
+                    preview.candidates_stripped += 1;
+                }
+            }
+            match rows.last() {
+                Some(&(id, ..)) if rows.len() as i64 == page => after = id,
+                _ => break,
+            }
+        }
+        drop(candidates);
+        let mut memberships = conn.prepare_cached(concat!(
+            "SELECT m.job, m.torrent_id FROM ",
+            memberships_of!(),
+            " AND (m.job, m.torrent_id) > (?2, ?3) ORDER BY m.job, m.torrent_id LIMIT ?4"
+        ))?;
+        // Each torrent once: at its membership in the lowest of its jobs.
+        let mut first_of = conn.prepare_cached(concat!(
+            "SELECT NOT EXISTS (SELECT 1 FROM import_membership o
+                                WHERE o.torrent_id = ?2 AND o.job < ?3 AND o.job IN ",
+            jobs_of!(),
+            ")"
+        ))?;
+        let mut held_elsewhere = conn.prepare_cached(concat!(
+            "SELECT 1 FROM import_membership o WHERE o.torrent_id = ?2 AND o.job NOT IN ",
+            jobs_of!()
+        ))?;
+        let mut torrent = conn.prepare_cached(
+            "SELECT t.sources, t.flags, t.first_source,
+                 coalesce(q.verification = ?2, t.info_size > 0)
+             FROM torrents t LEFT JOIN import_quality q ON q.torrent_id = t.id
+             WHERE t.id = ?1",
+        )?;
+        let verified = crate::import::Verification::Verified.code();
+        let (mut job, mut after) = (0i64, 0i64);
+        loop {
+            let rows: Vec<(i64, i64)> = memberships
+                .query_map(params![source.get(), job, after, page], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            for &(j, id) in &rows {
+                let Some((sources, fl, first, vouched)) = torrent
+                    .query_row(params![id, verified], |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, Option<u8>>(2)?,
+                            r.get::<_, bool>(3)?,
+                        ))
+                    })
+                    .optional()?
+                else {
+                    continue;
+                };
+                // The Torrents stage's deletes take their own memberships
+                // with them.
+                if fate(sources, bit) == Fate::Delete {
+                    continue;
+                }
+                preview.memberships_deleted += 1;
+                if !first_of.query_row(params![source.get(), id, j], |r| r.get::<_, bool>(0))?
+                    || held_elsewhere.exists(params![source.get(), id])?
+                    || fl & flags::IMPORTED == 0
+                {
+                    continue;
+                }
+                if !vouched {
+                    preview.back_to_fetch += 1;
+                    continue;
+                }
+                preview.imports_cleared += 1;
+                // Its first source as the Torrents stage leaves it.
+                let first = if first == Some(source.get()) {
+                    remaining(sources & !bit)
+                } else {
+                    first.map(u32::from)
+                };
+                if first.is_some() {
+                    preview.stored_added += 1;
+                }
+            }
+            match rows.last() {
+                Some(&(j, id)) if rows.len() as i64 == page => (job, after) = (j, id),
+                _ => break,
+            }
+        }
         preview.state_deleted = count(concat!("SELECT count(*) FROM ", state_of!()))?;
         preview.queue_deleted = count(concat!("SELECT count(*) FROM ", queue_of!()))?;
+        (preview.stored_moved, preview.rollups_deleted) = previewed_stored(conn, source, by_hour)?;
+        for table in COHORTS_OF {
+            preview.cohorts_deleted += count(&format!("SELECT count(*) FROM {table}"))?;
+        }
         Ok(preview)
     }
 
@@ -1806,6 +2322,12 @@ impl Store {
             // Not journalled: the snapshot journal holds swarm hashes only.
             delete_item(&tx, id, false)?;
         }
+        // The tier's purge is recorded, so the snapshot purge drops the
+        // tier's items from every snapshot taken before it.
+        crate::snapshots::record_purge(
+            &tx,
+            &format!("{}{}", crate::snapshots::PURGED_NETWORK_KEY, network as i64),
+        )?;
         tx.commit()?;
         if !ids.is_empty() {
             self.scrub_wal();

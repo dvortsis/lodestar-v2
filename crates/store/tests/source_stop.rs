@@ -183,6 +183,7 @@ fn a_stopped_sources_queued_keys_arent_saved() {
         priority: 0,
         attempts: 0,
         private_source: false,
+        held: None,
     };
     store.set_source_state(nyaa, SourceState::Disabled).unwrap();
     store

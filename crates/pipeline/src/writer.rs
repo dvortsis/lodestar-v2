@@ -264,6 +264,9 @@ pub(crate) struct Writer {
     /// Judging the stored torrents waiting for today's filter
     /// ([`crate::core_rejudge::judge_pending`]).
     pub list_pending: PendingSweep,
+    /// The library scan a change that makes the packs hold more runs
+    /// ([`crate::change_scan`]).
+    pub change_scan: crate::change_scan::ChangeScan,
     /// Holds a commit decided but couldn't write: written again until they
     /// are, never dropped.
     pub hold_retry: HoldRetry,
@@ -288,6 +291,10 @@ pub(crate) struct Writer {
     /// check, so tests can land a release or a rule change exactly there.
     #[cfg(test)]
     pub(crate) between: Option<fn(&mut Store, &HeldSet, &Handle)>,
+    /// Runs after a batch's store commit, before its leases end, so tests
+    /// can land a lease expiry exactly there (X-cluster-funnel-commit).
+    #[cfg(test)]
+    pub(crate) before_leases: Option<Box<dyn Fn() + Send>>,
     /// Runs right after a batch marks its hashes pending, before its store
     /// commit, in every arm (`2026-10-31-B-held-precommit.md`).
     #[cfg(test)]
@@ -733,6 +740,7 @@ impl Writer {
         // `errors` when the stop began: a batch the stop loses from then
         // on leaves it unclean.
         let mut at_stop: Option<u64> = None;
+        let scan_wake = self.change_scan.waker();
         loop {
             // Unbiased, so a steady stream of fetches can't starve the
             // rediscoveries or the flush. While a failed batch waits to be
@@ -805,6 +813,7 @@ impl Writer {
                 () = std::future::ready(()), if self.core_rejudge.yields() && self.candidates.ready() => self.refile_candidates().await,
                 () = std::future::ready(()), if self.list_pending.ready() => self.judge_pending().await,
                 () = std::future::ready(()), if self.core_rejudge.ready() => self.rejudge_core().await,
+                () = scan_wake.notified() => self.scan_turn().await,
                 () = std::future::ready(()), if self.core_rejudge.yields() && self.sweep.ready() => self.refile_unverified().await,
                 () = std::future::ready(()), if self.hold_retry.ready() => self.retry_holds().await,
                 _ = engine_look.tick() => self.note_engine(),
@@ -832,6 +841,7 @@ impl Writer {
                     }
 
                     self.note_judged().await;
+                    self.scan_turn().await;
                     if unix_now() - self.last_purge >= PURGE_EVERY {
                         self.purge().await;
                     }
@@ -839,6 +849,9 @@ impl Writer {
                 }
             }
         }
+        // The scan's readers stop; a restart reads on from what's written.
+        let mut scan = std::mem::take(&mut self.change_scan);
+        let _ = tokio::task::spawn_blocking(move || scan.stop()).await;
         // A batch from here on (or from the stop's signal) that fails to
         // commit bumps `errors`: the stop's commits then didn't all land.
         let errors = at_stop.unwrap_or_else(|| self.stats.errors.load(Ordering::Relaxed));
@@ -1596,6 +1609,10 @@ impl Writer {
         self.stats
             .last_commit
             .store(unix_now() as u64, Ordering::Relaxed);
+        #[cfg(test)]
+        if let Some(f) = &self.before_leases {
+            f();
+        }
         // The have-filter learns the keys before their leases end, so a
         // rediscovery in between is held, never claimed and fetched again.
         for (_, _, _, hashes) in &outcome.stored {
@@ -2328,6 +2345,10 @@ impl Writer {
             self.core_rejudge.backoff.succeeded();
             self.list_pending.done = false;
             self.list_pending.backoff = Backoff::default();
+            self.change_scan.engine_changed();
+            // A pass may be due: the scan's readers claim nothing until
+            // the core re-judge says.
+            self.change_scan.permit.set_core(true);
         }
         if self.candidates.version != Some(version) {
             self.candidates = CandidateSweep {
@@ -2751,7 +2772,62 @@ impl Writer {
         }
     }
 
+    /// The library scan's turn ([`crate::change_scan::ChangeScan::turn`]):
+    /// looks at the packs after a reload, writes what its readers found,
+    /// and ends or stops it. The core re-judge goes first: while it has a
+    /// pass due, the readers claim nothing.
+    async fn scan_turn(&mut self) {
+        let mut store = self.store.take().expect("store");
+        let mut scan = std::mem::take(&mut self.change_scan);
+        let engine = self.filter.current();
+        let core_due = !self.core_rejudge.done;
+        let setup = store
+            .reopen_args()
+            .map(|(path, config)| crate::change_scan::Setup {
+                sealer: self.sealer.clone(),
+                quarantine_secs: self.cfg.quarantine_secs,
+                adult: self.adult,
+                ..crate::change_scan::Setup::new(path, config, self.filter.clone())
+            });
+        let (store, scan, result) = tokio::task::spawn_blocking(move || {
+            let result = scan.turn(&mut store, &engine, core_due, setup.as_ref());
+            (store, scan, result)
+        })
+        .await
+        .expect("change scan task");
+        self.store = Some(store);
+        self.change_scan = scan;
+        match result {
+            Ok(turn) => {
+                // What it put aside waits to be judged: look at once.
+                self.list_pending.done = false;
+                if turn.stopped {
+                    // The re-judge of every stored torrent is due instead,
+                    // and logs as it runs.
+                    self.core_rejudge.done = false;
+                    self.core_rejudge.backoff.succeeded();
+                }
+            }
+            Err(e) => {
+                // Kept, and written at the next turn; past a few in a row
+                // the scan stops and the re-judge stands for it.
+                self.stats.errors.fetch_add(1, Ordering::Relaxed);
+                self.stats.write_failures.failed(unix_now());
+                lodestar_log::log_event!(
+                    crate::log_events::STORE_WRITE_FAILED,
+                    error = crate::log_events::store_error(&e)
+                );
+            }
+        }
+    }
+
     async fn rejudge_core(&mut self) {
+        self.rejudge_core_batch().await;
+        // The library scan's readers claim chunks only while no pass is due.
+        self.change_scan.permit.set_core(!self.core_rejudge.done);
+    }
+
+    async fn rejudge_core_batch(&mut self) {
         let mut store = self.store.take().expect("store");
         let filter = self.filter.clone();
         let sealer = self.sealer.clone();
@@ -4268,6 +4344,7 @@ mod tests {
                 ..Default::default()
             },
             list_pending: Default::default(),
+            change_scan: crate::change_scan::ChangeScan::new(),
             hold_retry: Default::default(),
             retained: None,
             ingest_backoff: Default::default(),
@@ -4278,6 +4355,7 @@ mod tests {
             },
             verify: Default::default(),
             between: None,
+            before_leases: None,
             marked: None,
             crash_before_adult: false,
             fail_writes: None,
@@ -4414,6 +4492,65 @@ mod tests {
         assert_eq!(count(&gate), (1, 1, 1, 1));
         assert_eq!(w.stats.errors.load(Ordering::Relaxed), 1);
         assert_eq!(w.stats.stored.load(Ordering::Relaxed), 1);
+    }
+
+    /// X-cluster-funnel-commit: a remote worker's result whose batch was
+    /// accepted, its lease then expired a TTL after the mark (the
+    /// fetched-lease rule) before the writer committed it, is counted
+    /// Stored once when it commits: the key leaves flight, and the funnel
+    /// balances (harvested = stored + lost + in flight).
+    #[tokio::test]
+    async fn a_commit_after_its_fetched_lease_expired_counts_stored_once() {
+        use lodestar_cluster::FetchedReport;
+        let funnel = Arc::new(FunnelCounts::default());
+        let coordinator = Arc::new(Coordinator::new(1, 600, funnel.clone()));
+        let store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let mut w = writer(store, coordinator.clone(), Arc::new(GateStats::new(0)));
+        w.funnel = funnel.clone();
+        let (retry, _retry_rx) = mpsc::channel(4);
+        let r = leased(&coordinator, results());
+        let (key, token, worker) = (r.key, r.token, r.worker);
+        assert_ne!(worker, WorkerId::LOCAL);
+        let authority = coordinator.authority();
+        assert!(matches!(
+            authority.fetched(worker, &key, token, 10),
+            FetchedReport::Marked(_)
+        ));
+        // The expiry lands after the store commit, before the lease ends:
+        // the writer took the result under a current lease.
+        let expiring = authority.clone();
+        w.before_leases = Some(Box::new(move || {
+            expiring.heartbeat(worker, 611);
+            assert_eq!(expiring.expire(611), 1);
+            assert!(expiring.in_flight(&key), "waiting for a re-grant");
+        }));
+        w.commit(vec![r], vec![], vec![], vec![], &retry).await;
+        w.before_leases = None;
+        // The commit writes the funnel's counts with it: read them there.
+        let stage = |w: &Writer, stage: Stage| -> i64 {
+            w.store
+                .as_ref()
+                .unwrap()
+                .cohorts(i64::MIN, i64::MAX)
+                .unwrap()
+                .iter()
+                .filter(|c| c.stage == stage as u8)
+                .map(|c| c.count)
+                .sum::<i64>()
+                + funnel.total(stage, None)
+        };
+        assert_eq!(
+            (stage(&w, Stage::Harvested), stage(&w, Stage::Stored)),
+            (1, 1)
+        );
+        assert!(!authority.in_flight(&key), "out of flight");
+        assert_eq!(w.stats.stored.load(Ordering::Relaxed), 1);
+        // The same result again: the writer's fencing drops it (its lease
+        // is gone), so nothing more is counted. That a settle happens once
+        // is the lease units' to show.
+        let again = Results { token, ..results() };
+        w.commit(vec![again], vec![], vec![], vec![], &retry).await;
+        assert_eq!(stage(&w, Stage::Stored), 1);
     }
 
     /// A failed commit starts a run of write failures, which `/healthz`
@@ -4815,6 +4952,119 @@ mod tests {
         e.load_class_rules(&[]);
         assert_eq!(rejudge(&e, &mut r, 0, 1000).decision, None);
         assert_eq!((r.fix, stored_type(&r)), (None, detected));
+    }
+
+    /// A pack switched on over a covered library: the writer's scan finds
+    /// what it holds and today's filter judges it, with no re-judge of
+    /// every stored torrent.
+    #[tokio::test]
+    async fn the_writer_scans_for_a_pack_switched_on() {
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        store.register_source("dht", "1", 1).unwrap();
+        store.set_pack_switch("malware", false).unwrap();
+        let add = |store: &mut Store, name: &str, files: &[(&str, i64)], salt: u8| {
+            let files = files
+                .iter()
+                .map(|(p, n)| {
+                    OwnedValue::Dict(
+                        [
+                            (b"length".to_vec(), OwnedValue::Int(*n)),
+                            (
+                                b"path".to_vec(),
+                                OwnedValue::List(vec![OwnedValue::from(*p)]),
+                            ),
+                        ]
+                        .into_iter()
+                        .collect(),
+                    )
+                })
+                .collect();
+            let raw = to_vec(&OwnedValue::Dict(
+                [
+                    (b"files".to_vec(), OwnedValue::List(files)),
+                    (b"name".to_vec(), OwnedValue::from(name)),
+                    (b"piece length".to_vec(), OwnedValue::Int(1 << 20)),
+                    (b"pieces".to_vec(), OwnedValue::Bytes(vec![salt; 20])),
+                ]
+                .into_iter()
+                .collect(),
+            ));
+            let info = Info::parse(&raw).unwrap();
+            store
+                .insert(&[lodestar_store::NewTorrent {
+                    info: &info,
+                    raw_info: Some(&raw),
+                    discovered_at: 1,
+                    metadata_at: 1,
+                    extra_flags: 0,
+                    source: SourceId::new(0).unwrap(),
+                }])
+                .unwrap()[0]
+                .id()
+        };
+        let held = add(&mut store, "Album", &[("a.mp3", 9 << 20), ("x.scr", 1)], 1);
+        let kept = add(&mut store, "Walk 2021 1080p", &[("walk.mkv", 900 << 20)], 2);
+        let funnel = Arc::new(FunnelCounts::default());
+        let coordinator = Arc::new(Coordinator::new(1, 600, funnel));
+        let mut w = writer(store, coordinator, Arc::new(GateStats::new(0)));
+        let reload = |w: &mut Writer| {
+            let from = crate::StoreFilter::read(w.store.as_ref().unwrap()).unwrap();
+            crate::load_filter(&w.filter, &from);
+            w.note_engine();
+        };
+        // Judged and covered under the pack switched off.
+        reload(&mut w);
+        w.core_rejudge.done = false;
+        for _ in 0..10 {
+            if !w.core_rejudge.ready() {
+                break;
+            }
+            w.rejudge_core().await;
+        }
+        assert!(w.core_rejudge.done);
+        w.scan_turn().await;
+        assert!(
+            w.store
+                .as_ref()
+                .unwrap()
+                .pack_scan_covered()
+                .unwrap()
+                .is_some()
+        );
+        // Switched on: no re-judge, a scan.
+        w.store
+            .as_mut()
+            .unwrap()
+            .set_pack_switch("malware", true)
+            .unwrap();
+        reload(&mut w);
+        w.core_rejudge.done = w
+            .store
+            .as_mut()
+            .unwrap()
+            .core_rejudge_due(lodestar_filter::CORE_VERSION)
+            .unwrap()
+            .is_none();
+        assert!(w.core_rejudge.done, "no re-judge of every stored torrent");
+        for _ in 0..10 {
+            w.scan_turn().await;
+            if !w.change_scan.scanning() && w.store.as_ref().unwrap().pack_scan().unwrap().is_none()
+            {
+                break;
+            }
+        }
+        let store = w.store.as_ref().unwrap();
+        assert!(store.torrent(held).unwrap().is_none(), "put aside");
+        assert!(store.torrent(kept).unwrap().is_some());
+        // Judged by today's filter.
+        while w.list_pending.ready() {
+            w.judge_pending().await;
+        }
+        let store = w.store.as_ref().unwrap();
+        let row = store.torrent_any(held).unwrap().unwrap();
+        assert_ne!(row.flags & flags::HIDDEN, 0);
+        assert_eq!(row.flags & flags::LIST_PENDING, 0);
+        assert!(store.torrent(kept).unwrap().is_some());
     }
 
     /// The writer runs the core re-judge to its end: a stored torrent
@@ -6006,6 +6256,7 @@ mod tests {
                 priority: 0,
                 attempts: 0,
                 private_source: false,
+                held: None,
             }]
         };
         let stop_events = |s: &Store| {
