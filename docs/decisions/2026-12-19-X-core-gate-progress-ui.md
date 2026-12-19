@@ -13,7 +13,7 @@ Owns, by the runner's grants:
 ## What the exception says
 - **Phase 1:** "Filtering is checking stored torrents again after a rules change, the likeliest first. Until it's done, search and browse show only the torrents already checked. No action needed."
 - **Phase 2:** the same, checking every stored torrent, with "{percent} done" from `core_gate.progress` through `formatPercent` with no decimals, and "—" when `progress` is absent.
-- **Stuck** (`stalled_since` set): "Stuck after {count} tries in a row. First failed try:", then the time of the first failed try, and "If this doesn't clear, use Copy diagnostics (Settings → About) and report the problem." The severity shown is the one the API sends.
+- **Stuck** (`stalled_since` set; runner, 2026-12-19): "Stuck after {count} tries in a row. First failed try:", then the time of the first failed try, and "If this doesn't clear, use Copy diagnostics (Settings → About) and report the problem." The severity shown is the one the API sends.
 - **Diagnostics** (runner, 2026-12-19): the pointer names Copy diagnostics in Settings → About, in the words the help screen uses for a problem report.
 - **No "Learn more" link** (runner, 2026-12-19): no help page covers the re-judge.
 - **The fix link** is the one the API sends: Open settings, to Filters & Safety.

@@ -2332,6 +2332,11 @@ mod tests {
             "29.25% rounds down"
         );
         assert_eq!(
+            core_gate_share(2, 119, 400),
+            Some(0.29),
+            "29.75% rounds down"
+        );
+        assert_eq!(
             core_gate_share(2, 399, 400),
             Some(0.99),
             "99.75% rounds down"
