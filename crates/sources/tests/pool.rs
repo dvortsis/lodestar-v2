@@ -2118,6 +2118,7 @@ async fn a_pool_can_start_paused() {
         priority: 0,
         attempts: 0,
         private_source: false,
+        held: None,
     }];
     let mut h = Harness::start(
         PoolConfig {

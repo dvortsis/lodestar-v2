@@ -14,7 +14,7 @@ use lodestar_cluster::proto::*;
 use lodestar_cluster::*;
 use lodestar_integrations::SecretStore;
 use lodestar_metainfo::InfoHash;
-use lodestar_store::{Store, StoreConfig};
+use lodestar_store::{SourceId, Store, StoreConfig};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 #[cfg(target_os = "linux")]
 use tokio::net::TcpSocket;
@@ -1786,6 +1786,72 @@ async fn revoking_a_disconnected_worker_returns_its_leases() {
         let s = c.server.snapshot();
         assert_eq!((s.leases, s.pending, s.regrants), (2, 0, 2));
         assert_eq!(b.leases(), 2);
+    })
+    .await;
+}
+
+/// A sink that refuses one worker's results (quarantined, or being
+/// purged).
+struct Refusing(WorkerId);
+
+impl InboundSink for Refusing {
+    fn refuses_worker(&self, worker: WorkerId) -> bool {
+        worker == self.0
+    }
+}
+
+/// X-cluster-reconcile-keys: a coordinator restarted with leases restored
+/// to their holders keeps each only with a worker whose certificate stands
+/// and whose results it takes. A revoked worker's, an unknown worker's and
+/// a quarantined or purged worker's wait for a re-grant instead: a restart
+/// never undoes a revocation, a quarantine or a purge.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_keeps_restored_leases_only_with_workers_that_stand() {
+    guard(async {
+        let c = coordinator(config()).await;
+        let nas = c.join("nas").await;
+        let pi = c.join("pi").await;
+        let quarantined = c.join("q").await;
+        c.server.revoke(pi.worker()).await.unwrap();
+        // The next run, on the same store.
+        let (coordinator, store, secrets) = c.other_process();
+        let epoch = u32::try_from(c.clock.now_secs()).unwrap();
+        let authority = Arc::new(LeaseAuthority::new(epoch, 600, Arc::new(NoEvents)));
+        let lease = RestoredLease {
+            cohort: 2,
+            source: SourceId::new(0).unwrap(),
+            sources: 1,
+            strategy: 1,
+            discovered_at: 7_200,
+        };
+        let now = c.clock.now_secs();
+        let holders = [
+            nas.worker(),
+            pi.worker(),
+            quarantined.worker(),
+            WorkerId(77),
+        ];
+        for (n, &w) in (1u8..).zip(&holders) {
+            let token = Token((u64::from(epoch - 1) << 32) | u64::from(n));
+            assert!(authority.restore_held(w, InfoHash(key(n)), token, lease, now));
+        }
+        let hooks = ServerHooks {
+            authority: authority.clone(),
+            stored: None,
+            sink: Some(Arc::new(Refusing(quarantined.worker()))),
+            admission: None,
+        };
+        let pki = Pki {
+            coordinator,
+            store,
+            secrets,
+        };
+        let _server = ClusterServer::with_hooks(pki, c.clock(), config(), hooks).unwrap();
+        assert_eq!(authority.held_by(nas.worker()), 1, "it stands");
+        for w in &holders[1..] {
+            assert_eq!(authority.held_by(*w), 0, "{w:?}");
+        }
+        assert_eq!(authority.pending(), 3);
     })
     .await;
 }

@@ -550,6 +550,7 @@ fn fixture() -> Fixture {
             priority: 0,
             attempts: 0,
             private_source: i == ACCOUNT,
+            held: None,
         })
         .collect();
     s.save_fetch_queue(&queued).unwrap();
@@ -1332,6 +1333,7 @@ async fn a_purged_source_writes_nothing_more() {
             priority: 0,
             attempts: 0,
             private_source: false,
+            held: None,
         }])
         .unwrap();
     let conn = store.connection();

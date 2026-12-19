@@ -1496,6 +1496,14 @@ impl InboundSink for Sink {
         self.remote.as_ref().is_some_and(|r| r.refuses_local(key))
     }
 
+    /// Quarantined or purged: it keeps no lease restored across a restart
+    /// (X-cluster-reconcile-keys).
+    fn refuses_worker(&self, worker: WorkerId) -> bool {
+        self.remote
+            .as_ref()
+            .is_some_and(|r| r.refuses_worker(worker))
+    }
+
     fn snapshot_ack(&self, worker: WorkerId, ack: SnapshotAck) {
         if ack.kind == SnapshotKind::HaveFilter {
             if let Some(server) = self.server.get().and_then(Weak::upgrade) {

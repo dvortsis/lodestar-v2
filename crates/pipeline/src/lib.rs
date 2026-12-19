@@ -883,7 +883,42 @@ impl Pipeline {
             held.contains(&key.0) || engine.blocked_hash(&[key.0]).is_some()
         };
         let mut refused = std::collections::HashSet::new();
-        for q in &queue {
+        // A key a remote worker held goes back to it under its own token
+        // (X-cluster-reconcile-keys): its reconcile finds the lease held,
+        // and the built-in worker doesn't fetch the key too. Before any
+        // other restore, so no token of this run can match one restored.
+        // The cluster server vets each holder once it's built
+        // (`LeaseAuthority::vet_restored`); one that never comes back
+        // expires a lease TTL from now.
+        let mut held_back = std::collections::HashSet::new();
+        for q in queue
+            .iter()
+            .filter(|q| config.remote_workers && !refuses(&q.info_hash))
+        {
+            let Some(h) = q.held else { continue };
+            let restored = RestoredLease {
+                cohort: q.cohort,
+                source: q.source,
+                sources: 1u64 << q.source.get(),
+                strategy: q.strategy,
+                discovered_at: if in_funnel(q.cohort) {
+                    q.cohort * 3600
+                } else {
+                    started_at.div_euclid(3600) * 3600
+                },
+            };
+            if coordinator.authority().restore_held(
+                WorkerId(h.worker),
+                q.info_hash,
+                lodestar_cluster::Token(h.token),
+                restored,
+                started_at,
+            ) {
+                prior.push((q.info_hash, restored));
+                held_back.insert(q.info_hash);
+            }
+        }
+        for q in queue.iter().filter(|q| !held_back.contains(&q.info_hash)) {
             // A refetch has no discovery hour: it was found at this start.
             let discovered_at = if in_funnel(q.cohort) {
                 q.cohort * 3600
@@ -908,7 +943,7 @@ impl Pipeline {
             }
             leases.insert(q.info_hash, token);
         }
-        queue.retain(|q| !refused.contains(&q.info_hash));
+        queue.retain(|q| !refused.contains(&q.info_hash) && !held_back.contains(&q.info_hash));
         let preparer = store.preparer();
         // One parse pool for every untrusted dict this node parses.
         let parses = parse::Parses::main(config.fetch.max_metadata);
@@ -1217,7 +1252,9 @@ impl Pipeline {
                 filter: config.filter.clone(),
             }),
             rollups: rollups.clone(),
-            epoch: started_at as u32,
+            // Above every token restored to its holder (X-cluster-reconcile-
+            // keys), so any earlier run's token is late unless held.
+            epoch: coordinator.authority().epoch(),
             prior: remote::Prior::new(prior, started_at),
             private_sources: remote::private_sources(
                 sources
@@ -2924,6 +2961,7 @@ mod tests {
             priority: 0,
             attempts: 0,
             private_source: false,
+            held: None,
         };
         // This build's refetch, whoever's peers it took.
         assert!(saved_refetch(

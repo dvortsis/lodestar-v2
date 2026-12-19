@@ -6074,6 +6074,7 @@ mod tests {
                 priority: 0,
                 attempts: 0,
                 private_source: false,
+                held: None,
             }]
         };
         let stop_events = |s: &Store| {

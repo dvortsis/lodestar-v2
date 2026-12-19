@@ -272,6 +272,12 @@ pub trait InboundSink: Send + Sync + 'static {
     fn refuses_local(&self, _key: &InfoHash) -> bool {
         false
     }
+    /// Everything `worker` sends is refused (quarantined, or being purged):
+    /// a lease restored for it across a restart goes back for a re-grant
+    /// ([`LeaseAuthority::vet_restored`]). Only reads; mustn't block.
+    fn refuses_worker(&self, _worker: WorkerId) -> bool {
+        false
+    }
 }
 
 /// What [`InboundSink::handed_back`] did with a key.
@@ -1026,6 +1032,14 @@ impl ClusterServer {
             .coordinator
             .tls()
             .with_time_provider(Arc::new(ClockTime(clock.clone())))?;
+        // Leases restored to their holders across a restart
+        // (X-cluster-reconcile-keys) stay only with a worker whose
+        // certificate stands and whose results are taken, up to its cap: a
+        // restart never undoes a revocation, a quarantine or a purge.
+        let sink = hooks.sink.clone();
+        hooks.authority.vet_restored(&|w| {
+            tls.worker_stands(w) && sink.as_ref().is_none_or(|s| !s.refuses_worker(w))
+        });
         let now = clock.now_secs();
         Ok(Arc::new(ClusterServer {
             fleet: Mutex::new(Fleet {

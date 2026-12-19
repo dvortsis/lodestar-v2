@@ -330,10 +330,9 @@ async fn a_partitioned_workers_stale_results_are_fenced_off() {
 /// The coordinator restarts on the same store: every worker reconnects to
 /// the new epoch through the same address and keeps working, and the
 /// funnel reconciles across the restart. Keys in flight at the restart
-/// are restored from the coordinator's own record as its built-in
-/// worker's leases, so the worker's earlier-epoch results for them are
-/// dropped as stale (plan Q7: the key is held), and the coordinator
-/// fetches them itself once a sighting brings it peers.
+/// are restored to the worker that held them, under the same tokens
+/// (X-cluster-reconcile-keys): its earlier-epoch results for them commit
+/// as current, and the coordinator never fetches them too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn workers_reconnect_after_a_coordinator_restart() {
     let mut h = Harness::start(Options::workers(3)).await;
@@ -365,23 +364,23 @@ async fn workers_reconnect_after_a_coordinator_restart() {
     }
     h.wait_stored(&after).await;
 
-    // The held fetches finish: stale under the restored leases.
+    // The held fetches finish under the restored leases: current, so
+    // stored, and only by their holder.
     let stats = h.remote_stats();
     h.swarm.release(1);
-    wait_until("the earlier epoch's results dropped", DEADLINE, || {
-        let n = stats.stale.load(Ordering::Relaxed);
-        (n >= 2, (n, stats.late.load(Ordering::Relaxed)))
-    })
-    .await;
-    assert_eq!(h.stored(&in_flight), 0);
-
-    h.wait_stored_sighting(&in_flight, DEADLINE).await;
+    h.wait_stored(&in_flight).await;
+    assert_eq!(
+        (
+            stats.stale.load(Ordering::Relaxed),
+            stats.late.load(Ordering::Relaxed)
+        ),
+        (0, 0)
+    );
     assert!(
-        in_flight.iter().all(|k| h
-            .swarm
+        !h.swarm
             .log()
             .iter()
-            .any(|r| r.key == *k && r.node == COORDINATOR && r.generation == 1)),
+            .any(|r| in_flight.contains(&r.key) && r.node == COORDINATOR),
         "{:?}",
         h.swarm.log()
     );

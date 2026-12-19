@@ -1022,6 +1022,7 @@ mod tests {
             priority: 0,
             attempts: 0,
             private_source: false,
+            held: None,
         };
         // Saved by a build before refetches had their own cohort.
         let old_refetch = key(400_000, strategy::REFETCH);
