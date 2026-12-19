@@ -641,9 +641,8 @@ async fn stored_rows_decide_for_a_key_when_the_index_lags() {
     }
 }
 
-/// A page's total is corrected by the rows it left out: what the stale
-/// index finds but the stored rows don't serve is taken off, exactly when
-/// the page holds every match, and as an estimate when more lie past it.
+/// A page's total is the index's, less the rows the page left out: exact
+/// when the page holds every match, an estimate when more lie past it.
 #[tokio::test]
 async fn a_page_corrects_its_total_by_what_it_left_out() {
     let f = fixture(&withheld_library(), true);

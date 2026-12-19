@@ -590,6 +590,11 @@ fn previewed_stored(
     Ok((moved as u64, (total - emptied) as u64))
 }
 
+/// The lowest source in `sources`, if any.
+fn remaining(sources: i64) -> Option<u32> {
+    (sources != 0).then(|| sources.trailing_zeros())
+}
+
 /// A row's name while its info is unknown: its hash in lowercase hex.
 fn hex_name(hash: &[u8]) -> String {
     hash.iter().map(|b| format!("{b:02x}")).collect()
@@ -620,7 +625,7 @@ macro_rules! unverified_page {
 }
 macro_rules! torrents_page {
     () => {
-        "SELECT id, sources FROM torrents WHERE id > ?1 ORDER BY id LIMIT ?2"
+        "SELECT id, sources, first_source FROM torrents WHERE id > ?1 ORDER BY id LIMIT ?2"
     };
 }
 /// Source `?1`'s import jobs: those of an import source with its plugin as
@@ -1933,10 +1938,10 @@ impl Store {
                 scanned = step.candidates_deleted + step.candidates_stripped + members.len();
             }
             Stage::Torrents => {
-                let rows: Vec<(i64, i64)> = tx
+                let rows: Vec<(i64, i64, Option<u8>)> = tx
                     .prepare_cached(torrents_page!())?
                     .query_map(params![from.after, limit as i64], |r| {
-                        Ok((r.get(0)?, r.get(1)?))
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
                     })?
                     .collect::<rusqlite::Result<_>>()?;
                 // Cached: the delete carries Insights' trigger (V11), so
@@ -1946,9 +1951,9 @@ impl Store {
                     tx.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?;
                 let mut clear =
                     tx.prepare_cached("UPDATE torrents SET sources = sources & ~?2 WHERE id = ?1")?;
-                // A kept torrent this source was first to find names a
-                // remaining source as its first: the lowest one, since no
-                // source's own time is stored.
+                // A torrent this source was first to find names a remaining
+                // source as its first: the lowest one, since no source's own
+                // time is stored; none when it has no other.
                 let mut first = tx.prepare_cached(
                     "UPDATE torrents SET first_source = ?3 WHERE id = ?1 AND first_source = ?2",
                 )?;
@@ -1977,10 +1982,30 @@ impl Store {
                 // old sources would otherwise store it Adult, and one not
                 // enriched yet has nothing to mark.
                 let mut moved = false;
-                for (id, sources) in rows {
+                // Its first source and newly-stored count follow `to`.
+                let mut rename = |id: i64, to: Option<u32>, step: &mut PurgeStep| -> Result<()> {
+                    if first.execute(params![id, source.get(), to])? == 0 {
+                        return Ok(());
+                    }
+                    step.firsts_moved += 1;
+                    let at: Option<i64> = counted
+                        .query_row(params![id, flags::IMPORTED], |r| r.get(0))
+                        .optional()?;
+                    if let (Some(at), Some(to)) = (at, to) {
+                        step.stored_moved +=
+                            move_stored(&tx, at.div_euclid(3600), source.get(), to)?;
+                    }
+                    Ok(())
+                };
+                for (id, sources, first_source) in rows {
                     scanned += 1;
                     last = id;
                     match fate(sources, bit) {
+                        // One that names it without its bit.
+                        Fate::Untouched if first_source == Some(source.get()) => {
+                            rename(id, remaining(sources & !bit), &mut step)?;
+                            log.execute([id])?;
+                        }
                         Fate::Untouched => {}
                         Fate::Delete => {
                             delete.execute([id])?;
@@ -1993,17 +2018,7 @@ impl Store {
                             clear.execute(params![id, bit])?;
                             log.execute([id])?;
                             step.torrents_kept += 1;
-                            let rest = (sources & !bit).trailing_zeros();
-                            if first.execute(params![id, source.get(), rest])? > 0 {
-                                step.firsts_moved += 1;
-                                let at: Option<i64> = counted
-                                    .query_row(params![id, flags::IMPORTED], |r| r.get(0))
-                                    .optional()?;
-                                if let Some(at) = at {
-                                    step.stored_moved +=
-                                        move_stored(&tx, at.div_euclid(3600), source.get(), rest)?;
-                                }
-                            }
+                            rename(id, remaining(sources & !bit), &mut step)?;
                             if rederive && (sources & !bit) as u64 & adult.sources == 0 {
                                 mark.execute(params![id, adult.content_type])?;
                                 moved = true;
@@ -2147,9 +2162,9 @@ impl Store {
                     &mut preview.torrents_deleted,
                     &mut preview.torrents_kept,
                 );
-                if fate(sources, bit) == Fate::Keep && first == Some(source.get()) {
+                if fate(sources, bit) != Fate::Delete && first == Some(source.get()) {
                     preview.firsts_moved += 1;
-                    if fl & flags::IMPORTED == 0 {
+                    if fl & flags::IMPORTED == 0 && remaining(sources & !bit).is_some() {
                         *by_hour.entry(at.div_euclid(3600)).or_default() += 1;
                     }
                 }
@@ -2164,71 +2179,109 @@ impl Store {
             Ok(conn.query_row(sql, [source.get()], |r| r.get::<_, i64>(0))? as u64)
         };
         preview.claims_deleted = count(concat!("SELECT count(*) FROM ", claims_of!()))?;
+        // Its jobs' candidates and memberships, in short pages as above.
         let private = crate::import::Privacy::Private.code();
-        preview.candidates_deleted = conn.query_row(
-            concat!(
-                "SELECT count(*) FROM ",
-                candidates_of!(),
-                " AND c.privacy != ?2"
-            ),
-            params![source.get(), private],
-            |r| r.get::<_, i64>(0),
-        )? as u64;
-        preview.candidates_stripped = conn.query_row(
-            concat!(
-                "SELECT count(*) FROM ",
-                candidates_of!(),
-                " AND c.privacy = ?2 AND (c.name IS NOT NULL OR c.size IS NOT NULL)"
-            ),
-            params![source.get(), private],
-            |r| r.get::<_, i64>(0),
-        )? as u64;
-        // The Torrents stage's deletes take their own memberships with them.
-        preview.memberships_deleted = conn.query_row(
-            concat!(
-                "SELECT count(*) FROM ",
-                memberships_of!(),
-                " AND EXISTS (SELECT 1 FROM torrents t WHERE t.id = m.torrent_id
-                              AND (t.sources & ?2 = 0 OR t.sources & ~?2 != 0))"
-            ),
-            params![source.get(), bit],
-            |r| r.get::<_, i64>(0),
-        )? as u64;
-        // A kept torrent only its jobs hold, marked imported: by whether
-        // its quality reads verified (`import::quality`), and whether it
-        // names a first source.
-        let marked = |unvouched: bool, first: bool| -> Result<u64> {
-            Ok(conn.query_row(
-                concat!(
-                    "SELECT count(DISTINCT m.torrent_id) FROM ",
-                    memberships_of!(),
-                    " AND NOT EXISTS (SELECT 1 FROM import_membership o
-                                     WHERE o.torrent_id = m.torrent_id
-                                       AND o.job NOT IN ",
-                    jobs_of!(),
-                    ")
-                      AND EXISTS (SELECT 1 FROM torrents t
-                                  LEFT JOIN import_quality q ON q.torrent_id = t.id
-                                  WHERE t.id = m.torrent_id
-                                    AND t.flags & ?2 != 0
-                                    AND (t.sources & ?3 = 0 OR t.sources & ~?3 != 0)
-                                    AND coalesce(q.verification = ?5, t.info_size > 0) != ?4
-                                    AND (?6 = 0 OR t.first_source IS NOT NULL))"
-                ),
-                params![
-                    source.get(),
-                    flags::IMPORTED,
-                    bit,
-                    unvouched,
-                    crate::import::Verification::Verified.code(),
-                    first
-                ],
-                |r| r.get::<_, i64>(0),
-            )? as u64)
-        };
-        preview.imports_cleared = marked(false, false)?;
-        preview.back_to_fetch = marked(true, false)?;
-        preview.stored_added = marked(false, true)?;
+        let mut candidates = conn.prepare_cached(concat!(
+            "SELECT c.id, c.privacy, c.name IS NOT NULL OR c.size IS NOT NULL FROM ",
+            candidates_of!(),
+            " AND c.id > ?2 ORDER BY c.id LIMIT ?3"
+        ))?;
+        let mut after = 0;
+        loop {
+            let rows: Vec<(i64, i64, bool)> = candidates
+                .query_map(params![source.get(), after, page], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            for &(_, privacy, text) in &rows {
+                if privacy != private {
+                    preview.candidates_deleted += 1;
+                } else if text {
+                    preview.candidates_stripped += 1;
+                }
+            }
+            match rows.last() {
+                Some(&(id, ..)) if rows.len() as i64 == page => after = id,
+                _ => break,
+            }
+        }
+        drop(candidates);
+        let mut memberships = conn.prepare_cached(concat!(
+            "SELECT m.job, m.torrent_id FROM ",
+            memberships_of!(),
+            " AND (m.job, m.torrent_id) > (?2, ?3) ORDER BY m.job, m.torrent_id LIMIT ?4"
+        ))?;
+        // Each torrent once: at its membership in the lowest of its jobs.
+        let mut first_of = conn.prepare_cached(concat!(
+            "SELECT NOT EXISTS (SELECT 1 FROM import_membership o
+                                WHERE o.torrent_id = ?2 AND o.job < ?3 AND o.job IN ",
+            jobs_of!(),
+            ")"
+        ))?;
+        let mut held_elsewhere = conn.prepare_cached(concat!(
+            "SELECT 1 FROM import_membership o WHERE o.torrent_id = ?2 AND o.job NOT IN ",
+            jobs_of!()
+        ))?;
+        let mut torrent = conn.prepare_cached(
+            "SELECT t.sources, t.flags, t.first_source,
+                 coalesce(q.verification = ?2, t.info_size > 0)
+             FROM torrents t LEFT JOIN import_quality q ON q.torrent_id = t.id
+             WHERE t.id = ?1",
+        )?;
+        let verified = crate::import::Verification::Verified.code();
+        let (mut job, mut after) = (0i64, 0i64);
+        loop {
+            let rows: Vec<(i64, i64)> = memberships
+                .query_map(params![source.get(), job, after, page], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            for &(j, id) in &rows {
+                let Some((sources, fl, first, vouched)) = torrent
+                    .query_row(params![id, verified], |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, Option<u8>>(2)?,
+                            r.get::<_, bool>(3)?,
+                        ))
+                    })
+                    .optional()?
+                else {
+                    continue;
+                };
+                // The Torrents stage's deletes take their own memberships
+                // with them.
+                if fate(sources, bit) == Fate::Delete {
+                    continue;
+                }
+                preview.memberships_deleted += 1;
+                if !first_of.query_row(params![source.get(), id, j], |r| r.get::<_, bool>(0))?
+                    || held_elsewhere.exists(params![source.get(), id])?
+                    || fl & flags::IMPORTED == 0
+                {
+                    continue;
+                }
+                if !vouched {
+                    preview.back_to_fetch += 1;
+                    continue;
+                }
+                preview.imports_cleared += 1;
+                // Its first source as the Torrents stage leaves it.
+                let first = if first == Some(source.get()) {
+                    remaining(sources & !bit)
+                } else {
+                    first.map(u32::from)
+                };
+                if first.is_some() {
+                    preview.stored_added += 1;
+                }
+            }
+            match rows.last() {
+                Some(&(j, id)) if rows.len() as i64 == page => (job, after) = (j, id),
+                _ => break,
+            }
+        }
         preview.state_deleted = count(concat!("SELECT count(*) FROM ", state_of!()))?;
         preview.queue_deleted = count(concat!("SELECT count(*) FROM ", queue_of!()))?;
         (preview.stored_moved, preview.rollups_deleted) = previewed_stored(conn, source, by_hour)?;

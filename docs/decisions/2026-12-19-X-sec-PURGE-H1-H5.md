@@ -15,9 +15,9 @@ Owns:
 - **A source that's purged, or being purged, is no source a key names:** `source:` from a key gets the refusal any non-public source gets (`key_source`), and a key's source facet doesn't list it.
 
 ## Attribution and Insights
-- **A kept torrent the purged source was first to find names a remaining source:** the one with the lowest id, since no source's own time is stored. `discovered_at` stays.
+- **A torrent the purged source was first to find names a remaining source:** the one with the lowest id, since no source's own time is stored, or none when it has no other. `discovered_at` stays.
 - **Its funnel goes whole:** every `cohort_hour` and `cohort_day` row of the source, and its `rollup_hour` and `rollup_day` rows of the metrics counted by source (harvested, rediscovered, dropped and newly stored). A (cohort, source) group goes as one, so every other source's cohorts keep their counts.
-- **A kept torrent's newly-stored count follows its first source,** at its `metadata_at` hour, or that hour's day once compacted.
+- **Its newly-stored count follows its first source,** at its `metadata_at` hour, or that hour's day once compacted.
 - **The store mirrors those metric codes** (1 to 4), as `lodestar_api::insights::codes` does: the pipeline persists them, append only (`lodestar_pipeline::metric`).
 
 ## Import records

@@ -377,12 +377,21 @@ fn fixture_on(import: bool, remote: bool, ops: FakeOps) -> Fixture {
         store
             .set_source_state(nyaa, lodestar_store::SourceState::Disabled)
             .unwrap();
+        store.begin_source_purge(nyaa, 1_700_000_500).unwrap();
         let mut at = Some(lodestar_store::unverified::PurgeCursor::START);
         while let Some(c) = at {
             at = store.purge_source(nyaa, c, 2).unwrap().next;
         }
+        store.finish_source_purge(nyaa, 1_700_000_600).unwrap();
         w.catch_up(&mut store, 10).unwrap();
         w.commit().unwrap();
+    }
+    // Nyaa listed with its purge pending: begun in the store too.
+    if ops.nyaa.1 {
+        store
+            .set_source_state(nyaa, lodestar_store::SourceState::Disabled)
+            .unwrap();
+        store.begin_source_purge(nyaa, 1_700_000_500).unwrap();
     }
     drop(store);
 
@@ -867,7 +876,7 @@ async fn a_source_being_purged_is_no_key_scope() {
         let r = send(&f, as_key(&format!("/api/v1/{route}?q=source:nyaa"))).await;
         assert!(refused(&r), "{route}: {}", r.text);
     }
-    // Purged, by the store alone: the listing still says enabled.
+    // Purged, by the store alone: the listing says enabled.
     {
         let mut store = Store::open(f._dir.path().join("t.db"), StoreConfig::default()).unwrap();
         let nyaa = store

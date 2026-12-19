@@ -129,7 +129,7 @@ fn as_preview(t: &PurgeStep) -> PurgePreview {
 fn import_job(store: &Store, id: i64, adapter: &str) -> i64 {
     exec(
         store,
-        "INSERT INTO import_sources (id, adapter, dataset, schema_sig) VALUES (?1, ?2, x'01', x'01')",
+        "INSERT INTO import_sources (id, adapter, dataset, schema_sig) VALUES (?1, ?2, zeroblob(?1), x'01')",
         params![id, adapter],
     );
     exec(
@@ -168,15 +168,17 @@ fn imported_as(store: &Store, id: i64, job: i64, verification: i64, privacy: i64
             params![id, flags::PRIVATE],
         );
     }
+    // Counted once, when it's first marked.
     exec(
         store,
-        "UPDATE torrents SET flags = flags | ?2 WHERE id = ?1",
+        "UPDATE insights_state SET value = value + 1 WHERE key = 'imported'
+         AND (SELECT flags & ?2 FROM torrents WHERE id = ?1) = 0",
         params![id, flags::IMPORTED],
     );
     exec(
         store,
-        "UPDATE insights_state SET value = value + 1 WHERE key = 'imported'",
-        [],
+        "UPDATE torrents SET flags = flags | ?2 WHERE id = ?1",
+        params![id, flags::IMPORTED],
     );
 }
 
@@ -233,6 +235,8 @@ fn scene_in(mut store: Store) -> Scene {
     let vouched = stored("vouched", dht, Some(nyaa));
     let both = stored("both", prowlarr, Some(nyaa));
     let private = stored("private", nyaa, Some(dht));
+    let twice = stored("twice", dht, Some(nyaa));
+    let unnamed = stored("unnamed", dht, Some(nyaa));
     let nyaa_job = import_job(&store, 1, "nyaa");
     let prowlarr_job = import_job(&store, 2, "prowlarr");
     imported(&store, unvouched, nyaa_job, 1);
@@ -241,6 +245,16 @@ fn scene_in(mut store: Store) -> Scene {
     imported(&store, both, prowlarr_job, 1);
     imported(&store, alone, nyaa_job, 1);
     imported_as(&store, private, nyaa_job, 1, 2);
+    // Held by two of Nyaa's jobs; and one with no first source.
+    let second_job = import_job(&store, 3, "nyaa");
+    imported(&store, twice, nyaa_job, 2);
+    imported(&store, twice, second_job, 2);
+    imported(&store, unnamed, nyaa_job, 2);
+    exec(
+        &store,
+        "UPDATE torrents SET first_source = NULL WHERE id = ?1",
+        [unnamed],
+    );
     // What enrichment derived from the import's text.
     exec(
         &store,
@@ -448,7 +462,15 @@ fn a_purge_leaves_the_source_nowhere() {
         ),
         0
     );
-    // What Prowlarr's import holds keeps its marks.
+    // What Prowlarr's import holds keeps its marks, name and file list.
+    assert_eq!(row(both).0, "both");
+    assert_eq!(
+        count(
+            &store,
+            &format!("SELECT count(*) FROM torrent_files WHERE torrent_id = {both}")
+        ),
+        1
+    );
     assert_ne!(row(both).1 & flags::IMPORTED, 0);
     assert_eq!(
         count(
@@ -535,7 +557,8 @@ fn a_purge_leaves_the_source_nowhere() {
         ),
         1
     );
-    // And a repair finds nothing to raise in the counts the purge kept.
+    // A repair finds nothing to raise in the newly-stored counts or the
+    // imported total.
     let r = store.repair_rollups(OPTS).unwrap();
     assert_eq!((r.hours_stored, r.imported), (0, None), "{r:?}");
 }
@@ -816,4 +839,47 @@ fn a_private_candidates_name_leaves_the_database_file() {
         );
     }
     drop(store);
+}
+
+#[test]
+fn a_first_source_moves_to_one_that_remains() {
+    let Scene {
+        mut store,
+        dht,
+        nyaa,
+        ..
+    } = scene();
+    let p = prepared(&store, "named elsewhere");
+    let id = store_torrent(&mut store, &p, dht);
+    exec(
+        &store,
+        "UPDATE torrents SET first_source = ?2 WHERE id = ?1",
+        params![id, nyaa.get()],
+    );
+    // Its counts as a repair counts them, under the purged source.
+    store.repair_rollups(OPTS).unwrap();
+    let preview = store.purge_preview(nyaa).unwrap();
+    let total = purge_all(&mut store, nyaa, 2);
+    assert_eq!(preview, as_preview(&total));
+    let first: Option<u8> = store
+        .connection()
+        .query_row(
+            "SELECT first_source FROM torrents WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(first, Some(dht.get()));
+    let r = store.repair_rollups(OPTS).unwrap();
+    assert_eq!(r.hours_stored, 0, "{r:?}");
+    assert_eq!(
+        count(
+            &store,
+            &format!(
+                "SELECT count(*) FROM rollup_hour WHERE metric = {STORED} AND dim = {}",
+                nyaa.get()
+            )
+        ),
+        0
+    );
 }

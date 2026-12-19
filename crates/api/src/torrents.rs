@@ -298,12 +298,7 @@ async fn names_for(ops: Arc<dyn OpsApi>) -> Arc<PluginNames> {
 /// clients, your indexers, the releases your Sonarr or Radarr grabbed),
 /// even on a torrent that's also stored publicly.
 fn plugin_name(src: crate::ops::Source) -> (String, PluginName) {
-    // A source being purged, or purged, is no source a public viewer
-    // names: what it found is leaving the records.
-    let public = src.consent != ConsentClass::Account
-        && !src.finds_private
-        && src.state != crate::dto::ops::SourceState::Purged
-        && !src.purge_pending;
+    let public = src.consent != ConsentClass::Account && !src.finds_private;
     (
         src.plugin,
         PluginName {
