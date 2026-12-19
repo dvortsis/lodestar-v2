@@ -9733,7 +9733,9 @@ export interface components {
             total: number;
             /**
              * @description `total` is an estimate (above 100,000 matches; shown with "≈");
-             *     ask with `exact` for the exact count.
+             *     ask with `exact` for the exact count. `total` is corrected by the
+             *     rows this page left out; with more matches past the page, it's an
+             *     estimate.
              */
             total_approx: boolean;
         };

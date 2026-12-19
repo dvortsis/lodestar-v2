@@ -106,7 +106,8 @@ pub(crate) struct PluginName {
     /// Its consent class isn't `account` (§18.7: Prowlarr, Jackett,
     /// private-tracker announces and your own clients are), and its
     /// manifest doesn't say its finds are private (Sonarr and Radarr
-    /// webhooks). Its results may be public.
+    /// webhooks), and it isn't purged or being purged. Its results may be
+    /// public.
     pub public: bool,
     /// The hosts its manifest contacts, as `protocol://host`: the only
     /// places an adult-enrichment link of its may point.
@@ -220,10 +221,54 @@ static PLUGIN_NAMES: Mutex<NamesCache> = Mutex::new(Vec::new());
 /// served or it couldn't list them (then every source shows by id and
 /// counts as private, so a public caller sees none).
 pub(crate) async fn plugin_names(s: &ApiState) -> Arc<PluginNames> {
-    match s.ops.clone() {
+    let names = match s.ops.clone() {
         Some(ops) => names_for(ops).await,
-        None => Arc::default(),
+        None => return Arc::default(),
+    };
+    // The listing is kept for the pipeline's life; a source's state is
+    // read from the store each time, so one purged, or being purged,
+    // since is no public source from that request on.
+    let reader = s.reader.clone();
+    let leaving = tokio::task::spawn_blocking(move || {
+        let store = reader.lock().unwrap_or_else(|e| e.into_inner());
+        leaving_sources(&store)
+    })
+    .await;
+    match leaving {
+        Ok(Ok(leaving)) => without_public(names, &leaving),
+        // Unreadable: no source is public, as with no listing.
+        _ => Arc::default(),
     }
+}
+
+/// The plugins of the sources that are purged, or being purged.
+fn leaving_sources(store: &Store) -> lodestar_store::Result<Vec<String>> {
+    let mut leaving = Vec::new();
+    for row in store.sources()? {
+        if row.state == lodestar_store::SourceState::Purged
+            || store.source_purge_started(&row.plugin)?.is_some()
+        {
+            leaving.push(row.plugin);
+        }
+    }
+    Ok(leaving)
+}
+
+/// `names` with each of `leaving` not public.
+fn without_public(names: Arc<PluginNames>, leaving: &[String]) -> Arc<PluginNames> {
+    if !leaving
+        .iter()
+        .any(|p| names.get(p).is_some_and(|n| n.public))
+    {
+        return names;
+    }
+    let mut names = (*names).clone();
+    for p in leaving {
+        if let Some(n) = names.get_mut(p) {
+            n.public = false;
+        }
+    }
+    Arc::new(names)
 }
 
 /// [`plugin_names`] for the pipeline `ops`, from its slot.
@@ -253,7 +298,12 @@ async fn names_for(ops: Arc<dyn OpsApi>) -> Arc<PluginNames> {
 /// clients, your indexers, the releases your Sonarr or Radarr grabbed),
 /// even on a torrent that's also stored publicly.
 fn plugin_name(src: crate::ops::Source) -> (String, PluginName) {
-    let public = src.consent != ConsentClass::Account && !src.finds_private;
+    // A source being purged, or purged, is no source a public viewer
+    // names: what it found is leaving the records.
+    let public = src.consent != ConsentClass::Account
+        && !src.finds_private
+        && src.state != crate::dto::ops::SourceState::Purged
+        && !src.purge_pending;
     (
         src.plugin,
         PluginName {

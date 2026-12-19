@@ -24537,7 +24537,7 @@
           },
           "total_approx": {
             "type": "boolean",
-            "description": "`total` is an estimate (above 100,000 matches; shown with \"≈\");\nask with `exact` for the exact count."
+            "description": "`total` is an estimate (above 100,000 matches; shown with \"≈\");\nask with `exact` for the exact count. `total` is corrected by the\nrows this page left out; with more matches past the page, it's an\nestimate."
           }
         }
       },
