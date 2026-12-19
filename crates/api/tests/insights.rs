@@ -1255,22 +1255,46 @@ async fn the_core_gate_is_an_exception_until_the_re_judge_finishes() {
         assert_eq!(e["core_gate"]["max_id"], 400);
         assert_eq!(e["core_gate"]["progress"], share, "after {after}");
     }
+    let set_failed = |failed: i64| {
+        for (key, value) in [
+            (lodestar_store::CORE_GATE_FAILED_KEY, failed),
+            (lodestar_store::CORE_GATE_FAILED_SINCE_KEY, NOW - 60),
+        ] {
+            s.connection()
+                .execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+                    lodestar_store::rusqlite::params![key, value],
+                )
+                .unwrap();
+        }
+    };
+    // Two failures in a row: under the stall threshold, a warning.
+    set_failed(lodestar_store::CORE_GATE_STALL_AFTER - 1);
+    let v = json_get(&f, &cookie, "/api/v1/insights/overview?range=24h").await;
+    let e = gate(&v).expect("the gate's exception");
+    assert_eq!(e["core_gate"].get("stalled_since"), None);
+    assert_eq!(e["severity"], "warning", "under the threshold");
     // Putting aside what wouldn't read failed three times in a row.
-    for (key, value) in [
-        (lodestar_store::CORE_GATE_FAILED_KEY, 3),
-        (lodestar_store::CORE_GATE_FAILED_SINCE_KEY, NOW - 60),
-    ] {
-        s.connection()
-            .execute(
-                "INSERT INTO settings (key, value) VALUES (?1, ?2)",
-                lodestar_store::rusqlite::params![key, value],
-            )
-            .unwrap();
-    }
+    set_failed(lodestar_store::CORE_GATE_STALL_AFTER);
     let v = json_get(&f, &cookie, "/api/v1/insights/overview?range=24h").await;
     let e = gate(&v).expect("the gate's exception");
     assert_eq!(e["core_gate"]["stalled_since"], NOW - 60);
     assert_eq!(e["core_gate"]["failed_attempts"], 3);
+    assert_eq!(e["severity"], "error", "a stuck re-judge is an error");
+    // The batch goes through: the failure keys are cleared, and it's a warning again.
+    s.connection()
+        .execute(
+            "DELETE FROM settings WHERE key IN (?1, ?2)",
+            lodestar_store::rusqlite::params![
+                lodestar_store::CORE_GATE_FAILED_KEY,
+                lodestar_store::CORE_GATE_FAILED_SINCE_KEY
+            ],
+        )
+        .unwrap();
+    let v = json_get(&f, &cookie, "/api/v1/insights/overview?range=24h").await;
+    let e = gate(&v).expect("the gate's exception");
+    assert_eq!(e["core_gate"].get("stalled_since"), None);
+    assert_eq!(e["severity"], "warning", "moving again");
     s.finish_core_rejudge(lodestar_filter::CORE_VERSION)
         .unwrap();
     let v = json_get(&f, &cookie, "/api/v1/insights/overview?range=24h").await;

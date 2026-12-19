@@ -2055,7 +2055,8 @@ impl SourceRow for crate::dto::insights::DiscoverSource {
 
 /// A change made the core hold more, and the store serves only the
 /// torrents the core re-judge has judged (`Store::serves`): where the
-/// re-judge stands, until it finishes.
+/// re-judge stands, until it finishes. A warning while it moves, an error
+/// once it's stuck.
 fn core_gate(g: lodestar_store::CoreGate) -> InsightsException {
     InsightsException {
         fix: Fix {
@@ -2075,7 +2076,13 @@ fn core_gate(g: lodestar_store::CoreGate) -> InsightsException {
             stalled_since: g.stalled.map(|(at, _)| at),
             failed_attempts: g.stalled.map(|(_, n)| u64::try_from(n).unwrap_or(0)),
         }),
-        severity: Severity::Warning,
+        // Stuck, the gate keeps most of the library out of search and
+        // browse until someone acts: an error. Moving, a warning.
+        severity: if g.stalled.is_some() {
+            Severity::Error
+        } else {
+            Severity::Warning
+        },
         since: g.since,
         unit: None,
         value: None,
