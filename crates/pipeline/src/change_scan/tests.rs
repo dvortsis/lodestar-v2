@@ -127,11 +127,49 @@ fn waiting(store: &Store, id: i64) -> bool {
         .is_some_and(|r| r.flags & flags::LIST_PENDING != 0)
 }
 
-/// Each torrent's verdict: gone (held), or its filter marks.
-fn verdicts(store: &Store, ids: &[i64]) -> Vec<Option<i64>> {
+/// A torrent's verdict: its filter marks while stored; once held, the
+/// hold's kind and rule, and how long a quarantine lasts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Verdict {
+    Stored(i64),
+    Tombstone(String),
+    Quarantine(String, i64),
+    Gone,
+}
+
+fn verdicts(store: &Store, ids: &[(i64, [u8; 20])]) -> Vec<Verdict> {
+    use lodestar_store::rusqlite::OptionalExtension;
     const MARKS: i64 = flags::HIDDEN | flags::DEMOTED | flags::FLAGGED | flags::LIST_PENDING;
+    let c = store.connection();
     ids.iter()
-        .map(|id| store.torrent_any(*id).unwrap().map(|r| r.flags & MARKS))
+        .map(|(id, hash)| {
+            if let Some(r) = store.torrent_any(*id).unwrap() {
+                return Verdict::Stored(r.flags & MARKS);
+            }
+            let tomb: Option<String> = c
+                .query_row(
+                    "SELECT rule FROM tombstones WHERE hash = ?1",
+                    [&hash[..]],
+                    |r| r.get(0),
+                )
+                .optional()
+                .unwrap();
+            if let Some(rule) = tomb {
+                return Verdict::Tombstone(rule);
+            }
+            let held: Option<(String, i64)> = c
+                .query_row(
+                    "SELECT rule, expires_at - at FROM quarantine WHERE hash = ?1",
+                    [&hash[..]],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .unwrap();
+            match held {
+                Some((rule, lasts)) => Verdict::Quarantine(rule, lasts),
+                None => Verdict::Gone,
+            }
+        })
         .collect()
 }
 
@@ -149,47 +187,167 @@ fn judged_and_covered(store: &mut Store) {
     );
 }
 
+// The pack prefilter's generator (`lodestar_filter::packs::prefilter`'s
+// tests): the words, separators, extensions and sizes the rules and the
+// classifier read, the files the rarer rules need, and names read from a
+// folder.
 const WORDS: &[&str] = &[
+    "Lake",
+    "Walk",
     "Film",
+    "Album",
+    "Editor",
     "2021",
+    "1999",
     "1080p",
     "720p",
+    "2160p",
+    "480p",
+    "x264",
+    "HEVC",
     "WEB-DL",
     "BluRay",
-    "x264",
+    "HDTV",
+    "DVDRip",
     "-GRP",
-    "Crack",
-    "keygen",
-    "Spotify",
-    "Premium",
-    "Free",
-    "Robux",
-    "Generator",
-    "HDCAM",
-    "TS",
-    "www.site.com",
-    "[site.org]",
-    "password",
-    "Setup",
-    "codec",
-    "Album",
-    "FLAC",
     "S01E02",
-    "Editor",
+    "S01E03",
     "v2.1",
     "x64",
-    "trailer",
-    "sample",
-    "survey",
+    "FLAC",
+    "320kbps",
+    "Artist",
+    "codec",
+    "player",
+    "Setup",
+    "INSTALL",
+    "installer",
     "unlock",
+    "survey",
+    "human",
+    "verification",
+    "verify",
+    "password",
+    "click here",
+    "how to open",
+    "how to",
+    "download",
+    "from",
+    "visit",
+    "www",
+    "spotify",
+    "netflix",
+    "robux",
+    "vbucks",
+    "paypal",
+    "generator",
+    "hack",
+    "free",
+    "premium",
+    "unlocked",
+    "activator",
+    "Crack",
+    "cracked",
+    "keygen",
+    "keymaker",
+    "pre activated",
+    "trainer",
+    "mod",
+    "offline",
+    "sample",
+    "trailer",
+    "CAM",
+    "HDCAM",
+    "TS",
+    "HD TS",
+    "TC",
+    "SCR",
+    "DVDSCR",
+    "telesync",
+    "[site.com]",
+    "(tracker.org)",
+    "www.site.com",
 ];
+
+const SEPS: &[&str] = &[".", " ", "_", "-", " - ", "[", "]"];
 
 const EXTS: &[&str] = &[
-    "mkv", "mp4", "exe", "scr", "url", "rar", "txt", "nfo", "mp3", "jpg", "iso", "pdf", "mp4.exe",
-    "bat", "sfv", "r00",
+    "mkv",
+    "mp4",
+    "ts",
+    "avi",
+    "vob",
+    "ifo",
+    "mp3",
+    "flac",
+    "rar",
+    "r00",
+    "001",
+    "part1.rar",
+    "zip",
+    "7z",
+    "exe",
+    "scr",
+    "pif",
+    "bat",
+    "lnk",
+    "url",
+    "txt",
+    "nfo",
+    "sfv",
+    "html",
+    "pdf",
+    "iso",
+    "jpg",
+    "srt",
+    "msi",
+    "com",
+    "js",
+    "apk",
+    "mp4.exe",
+    "mp3 .scr",
+    "pdf.exe",
+    "cmd",
+    "vbs",
+    "hta",
+    "ps1",
+    "jar",
 ];
 
-const SIZES: &[u64] = &[0, 10, 64 * 1024 - 1, (40 << 20) - 1, 700 << 20];
+const SIZES: &[u64] = &[
+    0,
+    10,
+    64 * 1024 - 1,
+    64 * 1024,
+    (40 << 20) - 1,
+    40 << 20,
+    700 << 20,
+    4 << 30,
+];
+
+const DIRS: &[&str] = &["BDMV", "VIDEO_TS", "Sample", "Subs", "Film 2021"];
+
+/// Files the rarer rules need.
+const RARE: &[&[(&str, u64)]] = &[
+    &[("Film.rar", 700 << 20), ("Password.txt", 64 * 1024 - 1)],
+    &[("Pack.rar", 4 << 30), ("How to open.txt", 10)],
+    &[("Pack.zip", 1 << 30), ("Unlock password.txt", 10)],
+    &[("Film.mkv", 700 << 20), ("Codec Player Setup.exe", 10)],
+    &[("Film.mkv", (40 << 20) - 1), ("Install.exe", 10)],
+    &[("setup.exe", 50 << 20)],
+    &[("Film.2021.1080p.BluRay.x264-GRP.mkv", 4 << 30)],
+];
+
+/// Names that make the rarer rules match.
+const NAMES: &[&str] = &[
+    "Film.2021.1080p.BluRay.x264-GRP",
+    "Film.2021.HDCAM.x264",
+    "Example Editor v2.1 x64 Crack",
+    "Spotify Premium Free",
+    "Robux Generator",
+    "Film 2021 1080p",
+    "www.site.com - Film",
+];
 
 #[derive(Debug, Clone)]
 struct Torrent {
@@ -198,36 +356,90 @@ struct Torrent {
 }
 
 fn text(max: usize) -> impl Strategy<Value = String> {
-    prop::collection::vec(prop::sample::select(WORDS), 1..max).prop_map(|w| w.join("."))
+    prop::collection::vec(
+        (prop::sample::select(WORDS), prop::sample::select(SEPS)),
+        1..max,
+    )
+    .prop_map(|parts| parts.into_iter().map(|(w, s)| format!("{w}{s}")).collect())
+}
+
+fn file() -> impl Strategy<Value = (String, u64)> {
+    (
+        prop::option::weighted(0.2, prop::sample::select(DIRS)),
+        text(4),
+        prop::sample::select(EXTS),
+        prop::sample::select(SIZES),
+    )
+        .prop_map(|(dir, stem, ext, size)| {
+            let stem = stem.replace('/', " ");
+            let name = format!("{stem}.{ext}");
+            (dir.map_or(name.clone(), |d| format!("{d}/{name}")), size)
+        })
 }
 
 fn torrent() -> impl Strategy<Value = Torrent> {
     (
-        text(6),
-        prop::collection::vec(
-            (
-                text(3),
-                prop::sample::select(EXTS),
-                prop::sample::select(SIZES),
-            ),
-            1..4,
-        ),
+        prop_oneof![
+            3 => text(10),
+            1 => prop::sample::select(NAMES).prop_map(str::to_owned),
+        ],
+        prop::bool::weighted(0.05),
+        prop::collection::vec(file(), 1..5),
+        prop::option::weighted(0.3, prop::sample::select(RARE)),
     )
-        .prop_map(|(name, files)| Torrent {
-            name,
-            files: files
-                .into_iter()
-                .map(|(stem, ext, size)| (format!("{stem}.{ext}"), size))
-                .collect(),
+        .prop_map(|(name, stuffed, mut files, rare)| {
+            files.extend(
+                rare.into_iter()
+                    .flatten()
+                    .map(|(p, s)| ((*p).to_owned(), *s)),
+            );
+            Torrent {
+                // A name over 300 characters, its words repeated (SP-2).
+                name: if stuffed {
+                    name.repeat(300 / name.len().max(1) + 2)
+                } else {
+                    name
+                },
+                files,
+            }
         })
 }
 
 /// A change that makes the packs hold more, and nothing less.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 enum Change {
+    /// A pack switched on.
     Pack(&'static str),
-    /// An override at drop on a rule of a pack that's on.
-    Drop(&'static str),
+    /// A pack switched on with its versions as they were.
+    Versions(&'static str),
+    /// A rule of a pack that's on, switched on again.
+    Rule(PackRule),
+    /// An override at drop, against the version applied.
+    Drop(PackRule),
+    /// An override at drop against another version: at least drop.
+    AtLeast(PackRule),
+}
+
+impl Change {
+    /// The rules the change makes hold more.
+    fn rules(self) -> Vec<PackRule> {
+        let of = |p: &str| -> Vec<PackRule> {
+            PackRule::ALL
+                .into_iter()
+                .filter(|r| r.pack().as_str() == p && scannable(*r))
+                .collect()
+        };
+        match self {
+            Change::Pack(p) | Change::Versions(p) => of(p),
+            Change::Rule(r) | Change::Drop(r) | Change::AtLeast(r) => vec![r],
+        }
+    }
+}
+
+/// The rules a scan can match: all but SP-3 and SP-4, which match only at
+/// commit.
+fn scannable(r: PackRule) -> bool {
+    !matches!(r, PackRule::Sp3 | PackRule::Sp4)
 }
 
 const PACKS: &[&str] = &[
@@ -238,60 +450,101 @@ const PACKS: &[&str] = &[
     "scams",
     "unauthorised-copy",
 ];
-const DROPS: &[&str] = &["MW-2", "LU-3", "SP-1", "SC-1", "UC-1", "FK-5"];
+
+fn scannable_rules() -> Vec<PackRule> {
+    PackRule::ALL
+        .into_iter()
+        .filter(|r| scannable(*r))
+        .collect()
+}
 
 fn change() -> impl Strategy<Value = Change> {
+    let rule = || prop::sample::select(scannable_rules());
     prop_oneof![
         prop::sample::select(PACKS).prop_map(Change::Pack),
-        prop::sample::select(DROPS).prop_map(Change::Drop),
+        prop::sample::select(PACKS).prop_map(Change::Versions),
+        rule().prop_map(Change::Rule),
+        rule().prop_map(Change::Drop),
+        rule().prop_map(Change::AtLeast),
     ]
 }
 
-/// The store before the change: `on` packs switched on, the corpus
-/// stored and judged.
-fn library(corpus: &[Torrent], on: &[&str]) -> (Store, Vec<i64>) {
+/// Every rule at the version this build ships, as the applied rows.
+fn applied() -> String {
+    lodestar_filter::packs::upgrade::current_record(
+        &lodestar_filter::packs::manifest::Manifest::builtin(),
+    )
+    .encode()
+}
+
+fn version(rule: PackRule) -> u32 {
+    lodestar_filter::packs::manifest::Manifest::builtin()
+        .entry(rule)
+        .current()
+        .version
+}
+
+/// The store before `change`: `on` packs switched on, as the change needs
+/// them, the corpus stored. Returns each torrent's id and hash.
+fn library(corpus: &[Torrent], on: &[&str], change: Change) -> (Store, Vec<(i64, [u8; 20])>) {
     let mut s = memory();
+    let rows = applied();
+    s.write_pack_versions([Some(&rows), Some(&rows)], None)
+        .unwrap();
     for p in PACKS {
         s.set_pack_switch(p, on.contains(p)).unwrap();
+    }
+    match change {
+        Change::Pack(p) | Change::Versions(p) => s.set_pack_switch(p, false).unwrap(),
+        Change::Rule(r) => {
+            s.set_pack_switch(r.pack().as_str(), true).unwrap();
+            s.set_pack_switch(r.id(), false).unwrap();
+        }
+        Change::Drop(r) | Change::AtLeast(r) => {
+            s.set_pack_switch(r.pack().as_str(), true).unwrap();
+        }
     }
     let ids = corpus
         .iter()
         .enumerate()
-        .map(|(i, t)| add(&mut s, &t.name, &t.files, i as u32))
+        .map(|(i, t)| {
+            let id = add(&mut s, &t.name, &t.files, i as u32);
+            (id, s.torrent_any(id).unwrap().unwrap().info_hash.0)
+        })
         .collect();
     (s, ids)
 }
 
-fn apply(store: &mut Store, change: &Change) {
+fn apply(store: &mut Store, change: Change) {
     match change {
         Change::Pack(p) => store.set_pack_switch(p, true).unwrap(),
-        Change::Drop(rule) => {
-            let base = Manifest::current_version(rule);
+        Change::Versions(p) => {
+            let rows = applied();
             store
-                .set_pack_override_strengthening(rule, Some(&format!("1\n{base}\ndrop")))
+                .write_pack_versions([Some(&rows), Some(&rows)], Some((p, true)))
                 .unwrap()
         }
-    }
-}
-
-struct Manifest;
-
-impl Manifest {
-    fn current_version(rule: &str) -> u32 {
-        let r = PackRule::from_id(rule).unwrap();
-        lodestar_filter::packs::manifest::Manifest::builtin()
-            .entry(r)
-            .current()
-            .version
+        Change::Rule(r) => store.set_pack_switch(r.id(), true).unwrap(),
+        Change::Drop(r) => store
+            .set_pack_override_strengthening(r.id(), Some(&format!("1\n{}\ndrop", version(r))))
+            .unwrap(),
+        Change::AtLeast(r) => store
+            .set_pack_override_strengthening(r.id(), Some(&format!("1\n{}\ndrop", version(r) + 7)))
+            .unwrap(),
     }
 }
 
 /// The equivalence for one corpus and change: the scan and the judgment
 /// of what it put aside leave every torrent as the re-judge of every
-/// stored torrent does. Returns how many torrents the scan put aside.
-fn equivalent(corpus: &[Torrent], on: &[&str], change: &Change) -> Result<usize, String> {
+/// stored torrent does. Returns how many torrents each of the change's
+/// rules matches.
+fn equivalent(
+    corpus: &[Torrent],
+    on: &[&str],
+    change: Change,
+) -> Result<Vec<(PackRule, usize)>, String> {
     // By the re-judge of every stored torrent: nothing covered.
-    let (mut full, ids) = library(corpus, on);
+    let (mut full, ids) = library(corpus, on, change);
     let f = loaded(&full);
     rejudge_all(&mut full, &f);
     apply(&mut full, change);
@@ -301,7 +554,7 @@ fn equivalent(corpus: &[Torrent], on: &[&str], change: &Change) -> Result<usize,
     let f = loaded(&full);
     rejudge_all(&mut full, &f);
     // By the scan: covered, so the change puts no re-judge due.
-    let (mut scanned, same) = library(corpus, on);
+    let (mut scanned, same) = library(corpus, on, change);
     assert_eq!(ids, same);
     judged_and_covered(&mut scanned);
     apply(&mut scanned, change);
@@ -316,7 +569,6 @@ fn equivalent(corpus: &[Torrent], on: &[&str], change: &Change) -> Result<usize,
     }
     look(&mut scanned, &engine, false).unwrap();
     scan_to_end(&mut scanned, &engine, &ctx(&filter)).unwrap();
-    let aside = scanned.list_pending_count().unwrap() as usize;
     judge_waiting(&mut scanned, &filter);
     let (a, b) = (verdicts(&full, &ids), verdicts(&scanned, &ids));
     for (i, (x, y)) in a.iter().zip(&b).enumerate() {
@@ -327,13 +579,38 @@ fn equivalent(corpus: &[Torrent], on: &[&str], change: &Change) -> Result<usize,
             ));
         }
     }
-    Ok(aside)
+    // How many torrents each rule of the change matches: the reach.
+    let reach = change
+        .rules()
+        .into_iter()
+        .map(|r| {
+            let n = corpus
+                .iter()
+                .filter(|t| {
+                    let files: Vec<lodestar_classify::FileInfo> = t
+                        .files
+                        .iter()
+                        .map(|(p, s)| {
+                            lodestar_classify::FileInfo::new(
+                                p.split('/').map(str::to_owned).collect(),
+                                *s,
+                            )
+                        })
+                        .collect();
+                    let other = Other::of(&t.name, &files, None);
+                    scan_matches(&engine, &t.name, &files, &other, false, &[r])
+                })
+                .count();
+            (r, n)
+        })
+        .collect();
+    Ok(reach)
 }
 
 fn library_strategy() -> impl Strategy<Value = (Vec<Torrent>, Vec<&'static str>, Change)> {
     (
         prop::collection::vec(torrent(), 200),
-        prop::sample::subsequence(PACKS, 0..3),
+        prop::sample::subsequence(PACKS, 0..4),
         change(),
     )
 }
@@ -353,9 +630,48 @@ proptest! {
     /// exactly as the re-judge of every stored torrent leaves it.
     #[test]
     fn the_scan_judges_as_the_re_judge((corpus, on, change) in library_strategy()) {
-        if let Err(e) = equivalent(&corpus, &on, &change) {
+        if let Err(e) = equivalent(&corpus, &on, change) {
             prop_assert!(false, "{:?}: {}", change, e);
         }
+    }
+}
+
+/// The reach test's cases, from a fixed seed, one change per rule a scan
+/// can match in turn.
+const REACH_CASES: usize = 63;
+
+/// Each rule a scan can match matches at least this many torrents over
+/// the reach test's cases.
+const MIN_REACH: usize = 3;
+
+/// The generated libraries reach every rule a scan can match, so the
+/// equivalence above tests each one.
+#[test]
+fn the_generator_reaches_every_rule() {
+    let mut runner = TestRunner::deterministic();
+    let corpora = (
+        prop::collection::vec(torrent(), 200),
+        prop::sample::subsequence(PACKS, 0..4),
+    );
+    let rules = scannable_rules();
+    let mut reach: Map<PackRule, usize> = Map::new();
+    for i in 0..REACH_CASES {
+        let (corpus, on) = corpora.new_tree(&mut runner).unwrap().current();
+        let r = rules[i % rules.len()];
+        let change = match i / rules.len() % 3 {
+            0 => Change::Rule(r),
+            1 => Change::Drop(r),
+            _ => Change::AtLeast(r),
+        };
+        for (rule, n) in
+            equivalent(&corpus, &on, change).unwrap_or_else(|e| panic!("{change:?}: {e}"))
+        {
+            *reach.entry(rule).or_default() += n;
+        }
+    }
+    for r in rules {
+        let n = reach.get(&r).copied().unwrap_or(0);
+        assert!(n >= MIN_REACH, "{} matched {n} torrents", r.id());
     }
 }
 
@@ -368,8 +684,41 @@ fn the_scan_judges_as_the_re_judge_at_length() {
     let strategy = library_strategy();
     for _ in 0..equivalence_cases() {
         let (corpus, on, change) = strategy.new_tree(&mut runner).unwrap().current();
-        equivalent(&corpus, &on, &change).unwrap_or_else(|e| panic!("{change:?}: {e}"));
+        equivalent(&corpus, &on, change).unwrap_or_else(|e| panic!("{change:?}: {e}"));
     }
+}
+
+/// Every rule's part of the scan is needed: with one rule left out of the
+/// check, the equivalence fails for a change of that rule. Prints each
+/// rule's result: `cargo test -p lodestar-pipeline --lib change_scan
+/// -- --ignored --nocapture every_rule_is_needed`. The change is the rule
+/// switched on again, which holds what it matches whatever its action.
+#[test]
+#[ignore = "long: a mutation run per rule"]
+fn every_rule_is_needed() {
+    let corpora = (
+        prop::collection::vec(torrent(), 200),
+        prop::sample::subsequence(PACKS, 0..4),
+    );
+    let mut missed = Vec::new();
+    for r in scannable_rules() {
+        let mut runner = TestRunner::deterministic();
+        test_hooks::SKIP_RULE.with(|s| s.set(Some(r)));
+        let caught = (0..32).find(|_| {
+            let (corpus, on) = corpora.new_tree(&mut runner).unwrap().current();
+            equivalent(&corpus, &on, Change::Rule(r)).is_err()
+        });
+        test_hooks::SKIP_RULE.with(|s| s.set(None));
+        println!(
+            "{}: {}",
+            r.id(),
+            caught.map_or("not caught".into(), |n| format!("caught at case {}", n + 1))
+        );
+        if caught.is_none() {
+            missed.push(r.id());
+        }
+    }
+    assert!(missed.is_empty(), "not caught: {missed:?}");
 }
 
 /// The torrents of the end-to-end tests: one of each kind a malware rule
@@ -524,7 +873,7 @@ fn a_reader_that_fails_puts_its_chunks_aside_and_the_re_judge_stands_for_the_sca
     let filter = loaded(&store);
     let setup = Setup {
         readers: 1,
-        fail_chunks: true,
+        fail_chunk: Some(Arc::new(|| true)),
         ..setup(&dir, &filter)
     };
     let mut scan = ChangeScan::new();
@@ -624,7 +973,7 @@ fn a_scan_goes_on_after_a_stop_and_starts_again_for_a_change_made_while_down() {
     again.stop();
     // A change while down: the next start finds the state differs from the
     // scan's and starts again from the first torrent.
-    let base = Manifest::current_version("MW-1");
+    let base = version(PackRule::Mw1);
     store
         .set_pack_override_strengthening("MW-1", Some(&format!("1\n{base}\ndrop")))
         .unwrap();
@@ -793,4 +1142,107 @@ fn progress_never_passes_a_chunk_not_back() {
     scan.turn(&mut store, &filter.current(), false, None)
         .unwrap();
     assert_eq!(store.pack_scan().unwrap().unwrap().through, 48);
+}
+
+/// Fails the first `n` times it's asked after `after` times it isn't.
+fn fails(after: usize, n: usize) -> TestHook {
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    Arc::new(move || {
+        let i = asked.fetch_add(1, Ordering::AcqRel);
+        i >= after && i < after.saturating_add(n)
+    })
+}
+
+/// A listing that fails between claims claims nothing: the scan lists
+/// again and every match is put aside; listings that keep failing stop it.
+#[test]
+fn a_listing_that_fails_claims_nothing() {
+    for (n, finishes) in [(1, true), (usize::MAX / 2, false)] {
+        let (dir, mut store) = on_disk();
+        store.set_pack_switch("malware", false).unwrap();
+        let (held, _) = malware_library(&mut store);
+        judged_and_covered(&mut store);
+        store.set_pack_switch("malware", true).unwrap();
+        let filter = loaded(&store);
+        let setup = Setup {
+            readers: 1,
+            fail_listing: Some(fails(1, n)),
+            ..setup(&dir, &filter)
+        };
+        let mut scan = ChangeScan::new();
+        let turn = run(&mut scan, &mut store, &filter, &setup);
+        scan.stop();
+        if finishes {
+            assert!(turn.finished);
+            assert!(held.iter().all(|id| waiting(&store, *id)));
+        } else {
+            assert!(turn.stopped);
+            assert!(
+                store
+                    .core_rejudge_due(lodestar_filter::CORE_VERSION)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+    }
+}
+
+/// A chunk that fails to read between claims is put aside whole, and the
+/// scan goes on to its end.
+#[test]
+fn a_chunk_that_fails_once_is_put_aside_and_the_scan_goes_on() {
+    let (dir, mut store) = on_disk();
+    store.set_pack_switch("malware", false).unwrap();
+    let (held, plain) = malware_library(&mut store);
+    judged_and_covered(&mut store);
+    store.set_pack_switch("malware", true).unwrap();
+    let filter = loaded(&store);
+    let setup = Setup {
+        readers: 1,
+        fail_chunk: Some(fails(1, 1)),
+        ..setup(&dir, &filter)
+    };
+    let mut scan = ChangeScan::new();
+    let turn = run(&mut scan, &mut store, &filter, &setup);
+    scan.stop();
+    assert!(turn.finished);
+    assert!(held.iter().all(|id| waiting(&store, *id)));
+    // The second chunk, put aside whole; the rest only where it matches.
+    let mut all: Vec<i64> = held.iter().chain(&plain).copied().collect();
+    all.sort_unstable();
+    assert!(all[16..32].iter().all(|id| waiting(&store, *id)));
+    assert!(
+        plain
+            .iter()
+            .filter(|id| !all[16..32].contains(id))
+            .all(|id| !waiting(&store, *id))
+    );
+}
+
+/// A look that fails is looked at again at the next turn.
+#[test]
+fn a_look_that_fails_is_tried_again() {
+    let mut store = memory();
+    store.set_pack_switch("malware", false).unwrap();
+    let (held, _) = malware_library(&mut store);
+    judged_and_covered(&mut store);
+    store.set_pack_switch("malware", true).unwrap();
+    let filter = loaded(&store);
+    let mut scan = ChangeScan::new();
+    scan.fail_look = 1;
+    assert!(
+        scan.turn(&mut store, &filter.current(), false, None)
+            .is_err()
+    );
+    assert_eq!(store.pack_scan().unwrap(), None);
+    let covered = Some(target(&filter.current()));
+    for _ in 0..100 {
+        scan.turn(&mut store, &filter.current(), false, None)
+            .unwrap();
+        if store.pack_scan_covered().unwrap() == covered {
+            break;
+        }
+    }
+    assert_eq!(store.pack_scan_covered().unwrap(), covered);
+    assert!(held.iter().all(|id| waiting(&store, *id)));
 }

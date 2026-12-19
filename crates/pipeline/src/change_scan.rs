@@ -209,6 +209,11 @@ fn may_match(r: &crate::core_rejudge::Read, engine: &Engine, rules: &[PackRule])
         .copied()
         .filter(|r| gate.may_match(*r))
         .collect();
+    #[cfg(test)]
+    let through: Vec<PackRule> = through
+        .into_iter()
+        .filter(|r| test_hooks::SKIP_RULE.with(|s| s.get()) != Some(*r))
+        .collect();
     !through.is_empty() && scan_matches(engine, &r.row.name, &r.files, &other, r.not_junk, &through)
 }
 
@@ -298,10 +303,17 @@ pub struct Setup {
     /// Readers don't open their connection.
     #[cfg(test)]
     pub(crate) no_open: bool,
-    /// Every chunk a reader reads fails.
+    /// Asked before each chunk is read: `true` fails it.
     #[cfg(test)]
-    pub(crate) fail_chunks: bool,
+    pub(crate) fail_chunk: Option<TestHook>,
+    /// Asked before each claim lists its ids: `true` fails the listing.
+    #[cfg(test)]
+    pub(crate) fail_listing: Option<TestHook>,
 }
+
+/// A test's say in whether a step fails.
+#[cfg(test)]
+pub(crate) type TestHook = Arc<dyn Fn() -> bool + Send + Sync>;
 
 impl std::fmt::Debug for Setup {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -330,7 +342,9 @@ impl Setup {
             #[cfg(test)]
             no_open: false,
             #[cfg(test)]
-            fail_chunks: false,
+            fail_chunk: None,
+            #[cfg(test)]
+            fail_listing: None,
         }
     }
 }
@@ -366,6 +380,8 @@ struct State {
 
 struct Shared {
     state: Mutex<State>,
+    /// One reader lists its claim's ids at a time, outside `state`'s lock.
+    claiming: Mutex<()>,
     changed: Condvar,
     stop: AtomicBool,
     permit: Arc<HeavyPermit>,
@@ -395,6 +411,7 @@ impl Readers {
                 ..State::default()
             }),
             changed: Condvar::new(),
+            claiming: Mutex::new(()),
             stop: AtomicBool::new(false),
             permit,
             wake,
@@ -480,11 +497,27 @@ fn work(shared: &Shared, setup: &Setup) {
         if !shared.permit.wait_free(&shared.stop) {
             return;
         }
-        let Some((job, from, ids)) = claim(shared, &store, setup) else {
-            if shared.stop.load(Ordering::Acquire) {
-                return;
+        let (job, from, ids) = match claim(shared, &store, setup) {
+            Claimed::Chunk(job, from, ids) => (job, from, ids),
+            Claimed::ListingFailed(job) => {
+                // Nothing read and nothing claimed: counted as a failure,
+                // and listed again.
+                shared.lock().posted.push(Posted {
+                    generation: job.generation,
+                    from: job.cursor,
+                    to: job.cursor,
+                    hits: Vec::new(),
+                    failed: true,
+                });
+                shared.wake.notify_one();
+                continue;
             }
-            continue;
+            Claimed::Nothing => {
+                if shared.stop.load(Ordering::Acquire) {
+                    return;
+                }
+                continue;
+            }
         };
         let to = ids.last().copied().unwrap_or(job.top).min(job.top);
         let abandoned = || {
@@ -498,7 +531,7 @@ fn work(shared: &Shared, setup: &Setup) {
         let engine = setup.filter.current();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             #[cfg(test)]
-            if setup.fail_chunks {
+            if setup.fail_chunk.as_ref().is_some_and(|f| f()) {
                 return Err(Error::Invalid("a reader that fails"));
             }
             scan_ids(&mut store, &ids, &engine, &job.rules, &ctx, &abandoned)
@@ -526,34 +559,54 @@ fn work(shared: &Shared, setup: &Setup) {
     }
 }
 
+/// What a reader's claim came to.
+enum Claimed {
+    /// Ids in `(from, last]`, `last` at most the scan's top.
+    Chunk(Job, i64, Vec<i64>),
+    /// Listing the ids failed: nothing is claimed.
+    ListingFailed(Job),
+    /// Stopped, the core started a pass, or the scan changed meanwhile.
+    Nothing,
+}
+
 /// Waits for a scan with ids left to claim, then claims the next run of
-/// ids after its cursor, up to its top. `None` once stopped, or when the
-/// core starts a pass meanwhile (the caller waits for it).
-fn claim(shared: &Shared, store: &Store, setup: &Setup) -> Option<(Job, i64, Vec<i64>)> {
-    let mut st = shared.lock();
-    loop {
-        if shared.stop.load(Ordering::Acquire) || shared.permit.core_running() {
-            return None;
-        }
-        let open = st.job.as_ref().filter(|j| j.cursor < j.top).cloned();
-        let Some(job) = open else {
+/// ids after its cursor, up to its top. One reader lists at a time,
+/// outside the state's lock; the cursor moves only over ids listed.
+fn claim(shared: &Shared, store: &Store, setup: &Setup) -> Claimed {
+    let _one = shared.claiming.lock().unwrap_or_else(|e| e.into_inner());
+    let job = {
+        let mut st = shared.lock();
+        loop {
+            if shared.stop.load(Ordering::Acquire) || shared.permit.core_running() {
+                return Claimed::Nothing;
+            }
+            if let Some(job) = st.job.as_ref().filter(|j| j.cursor < j.top).cloned() {
+                break job;
+            }
             st = shared
                 .changed
                 .wait_timeout(st, WAKE)
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
-            continue;
-        };
-        let ids: Vec<i64> = match store.ids_after(job.cursor, setup.chunk.max(1)) {
-            Ok(ids) => ids.into_iter().filter(|id| *id <= job.top).collect(),
-            Err(_) => Vec::new(),
-        };
-        let from = job.cursor;
-        let to = ids.last().copied().unwrap_or(job.top);
-        if let Some(j) = st.job.as_mut() {
-            j.cursor = to;
         }
-        return Some((job, from, ids));
+    };
+    #[cfg(test)]
+    if setup.fail_listing.as_ref().is_some_and(|f| f()) {
+        return Claimed::ListingFailed(job);
+    }
+    let ids: Vec<i64> = match store.ids_after(job.cursor, setup.chunk.max(1)) {
+        Ok(ids) => ids.into_iter().filter(|id| *id <= job.top).collect(),
+        Err(_) => return Claimed::ListingFailed(job),
+    };
+    let from = job.cursor;
+    let to = ids.last().copied().unwrap_or(job.top);
+    let mut st = shared.lock();
+    match st.job.as_mut() {
+        Some(j) if j.generation == job.generation && j.cursor == from => {
+            j.cursor = to;
+            Claimed::Chunk(job, from, ids)
+        }
+        _ => Claimed::Nothing,
     }
 }
 
@@ -576,6 +629,9 @@ pub struct ChangeScan {
     write_failures: u32,
     /// With no readers, chunks are read on the writer's store.
     inline: bool,
+    /// Looks that fail before one is read.
+    #[cfg(test)]
+    pub(crate) fail_look: u32,
 }
 
 impl std::fmt::Debug for ChangeScan {
@@ -628,8 +684,15 @@ impl ChangeScan {
         self.permit.set_core(core_due);
         let mut turn = Turn::default();
         if self.look_due && !core_due {
-            self.look_due = false;
+            #[cfg(test)]
+            if self.fail_look > 0 {
+                self.fail_look -= 1;
+                return Err(Error::Invalid("a look that fails"));
+            }
+            // Looked at only once it's read: a failure looks again at the
+            // next turn.
             let scan = look(store, engine, core_due)?;
+            self.look_due = false;
             self.follow(scan, setup);
         }
         let Some(scan) = self.scan.clone() else {
@@ -717,11 +780,19 @@ impl ChangeScan {
         if from >= scan.top {
             return Ok(Vec::new());
         }
-        let ids: Vec<i64> = store
-            .ids_after(from, CHUNK)?
-            .into_iter()
-            .filter(|id| *id <= scan.top)
-            .collect();
+        let ids: Vec<i64> = match store.ids_after(from, CHUNK) {
+            Ok(ids) => ids.into_iter().filter(|id| *id <= scan.top).collect(),
+            // Counted as a failure, as a reader's listing is.
+            Err(_) => {
+                return Ok(vec![Posted {
+                    generation: scan.generation,
+                    from,
+                    to: from,
+                    hits: Vec::new(),
+                    failed: true,
+                }]);
+            }
+        };
         let to = ids.last().copied().unwrap_or(scan.top);
         let ctx = Backfill {
             filter: None,
@@ -751,9 +822,12 @@ impl ChangeScan {
             }
             if p.failed {
                 self.failures += 1;
-                if p.from < p.to {
-                    self.failed.push((p.from + 1, p.to));
+                // A listing that failed read nothing: no range to put
+                // aside, and none read.
+                if p.from == p.to {
+                    continue;
                 }
+                self.failed.push((p.from + 1, p.to));
             } else {
                 self.failures = 0;
             }
@@ -826,6 +900,8 @@ pub(crate) mod test_hooks {
     thread_local! {
         /// Panics in the check of this torrent, on the thread that sets it.
         pub static PANIC_ON: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+        /// Leaves this rule out of the check, on the thread that sets it.
+        pub static SKIP_RULE: std::cell::Cell<Option<lodestar_filter::PackRule>> = const { std::cell::Cell::new(None) };
     }
 }
 
