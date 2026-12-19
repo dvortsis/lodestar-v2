@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-19T19:36:07Z",
+  "updated_at": "2026-12-19T19:37:40Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,15 +11932,15 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-19T19:36:07Z",
+    "updated": "2026-12-19T19:37:40Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-docs-magnetico-ro",
+        "slice": "X-pack-scan-followups",
         "role": "build",
         "agent": "claude",
-        "doing": "Step 0 check for the read-only import option",
-        "since": "2026-12-19T19:36:07Z"
+        "doing": "Step 0 for pack-scan follow-ups",
+        "since": "2026-12-19T19:37:40Z"
       },
       {
         "slot": 2,
