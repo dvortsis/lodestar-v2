@@ -370,6 +370,16 @@ mod siblings {
     /// These torrents, stored and indexed in this order, in pieces of
     /// `piece_len` bytes.
     fn fixture_of(torrents: Vec<(String, Vec<(i64, bool)>)>, piece_len: i64) -> Fixture {
+        fixture_hiding(torrents, piece_len, |_| false)
+    }
+
+    /// [`fixture_of`], with the torrents `hidden` names stored hidden by
+    /// a filter rule.
+    fn fixture_hiding(
+        torrents: Vec<(String, Vec<(i64, bool)>)>,
+        piece_len: i64,
+        hidden: impl Fn(&str) -> bool,
+    ) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("t.db");
         let mut store = Store::open(&db, StoreConfig::default()).unwrap();
@@ -382,12 +392,17 @@ mod siblings {
         let batch: Vec<NewTorrent<'_>> = infos
             .iter()
             .zip(&raws)
-            .map(|(info, raw)| NewTorrent {
+            .zip(&torrents)
+            .map(|((info, raw), (name, _))| NewTorrent {
                 info,
                 raw_info: Some(raw),
                 discovered_at: super::NOW - 100,
                 metadata_at: super::NOW - 100,
-                extra_flags: 0,
+                extra_flags: if hidden(name) {
+                    lodestar_store::flags::HIDDEN
+                } else {
+                    0
+                },
                 source: SourceId::new(0).unwrap(),
             })
             .collect();
@@ -546,6 +561,37 @@ mod siblings {
         assert!(
             clones.iter().all(|n| n.starts_with("Season.Clone.")),
             "{clones:?}"
+        );
+    }
+
+    /// The identical-clones group searches only what's shown: more
+    /// hidden copies than the 200 places it reads, stored before and
+    /// after the shown clone (so whichever way equal ranks fall), don't
+    /// push it out.
+    #[tokio::test]
+    async fn withheld_clones_take_no_place_among_identical_clones() {
+        let hidden =
+            |from: usize| (from..from + 200).map(|n| (format!("Season.Hidden.{n}"), season(&[])));
+        let list: Vec<(String, Vec<(i64, bool)>)> = hidden(0)
+            .chain([
+                ("Season.Ref".to_owned(), season(&[])),
+                ("Season.Clone".to_owned(), season(&[])),
+            ])
+            .chain(hidden(200))
+            .collect();
+        let f = fixture_hiding(list, 256 << 20, |name| name.starts_with("Season.Hidden."));
+        let c = session(&f).await;
+        let req = Request::get(format!("/api/v1/torrents/{}/siblings", f.hashes[200]))
+            .header(header::COOKIE, &c)
+            .body(Body::empty())
+            .unwrap();
+        let (status, body, _) = send(&f, req).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            names(&body["identical_payload"]),
+            ["Season.Clone"],
+            "{}",
+            body["identical_payload"]
         );
     }
 }

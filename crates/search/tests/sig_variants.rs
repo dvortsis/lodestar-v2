@@ -333,3 +333,55 @@ fn indexing_cost_of_the_flags_variant() {
         );
     }
 }
+
+/// The names a compiled query finds, in rank order.
+fn ranked(index: &SearchIndex, compiled: &lodestar_search::Compiled) -> Vec<&'static str> {
+    index
+        .search(compiled, 100)
+        .unwrap()
+        .hits
+        .iter()
+        .map(|h| NAMES[h.id as usize - 1])
+        .collect()
+}
+
+/// `sig:` ranks torrents that hold the signature as their own above one
+/// that holds it only as its flags' variant, however rare either is.
+#[test]
+fn a_signature_ranks_its_own_holders_first() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut store, _) = store(tmp.path());
+    let index = index(tmp.path(), &mut store);
+    let plain = payload_sig_of_sizes(vec![1000, 2000, 3000]).unwrap();
+    let hits = ranked(
+        &index,
+        &index.query(&parse(&format!("sig:{}", sig_hex(plain))).unwrap(), NOW),
+    );
+    assert_eq!(hits.len(), 3, "{hits:?}");
+    assert_eq!(hits[2], "Flagged.Item", "{hits:?}");
+}
+
+/// The lookup by `payload_sig` alone finds exactly the torrents that hold
+/// the signature as their own, narrowed further by its node.
+#[test]
+fn query_payload_sig_narrows_to_its_own_signature() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut store, _) = store(tmp.path());
+    let index = index(tmp.path(), &mut store);
+    let plain = payload_sig_of_sizes(vec![1000, 2000, 3000]).unwrap();
+    let cancel = lodestar_search::CancelToken::new();
+    let by_sig = |node: &lodestar_search::Node| {
+        let mut hits = ranked(
+            &index,
+            &index.query_payload_sig(node, plain, NOW, &cancel).unwrap(),
+        );
+        hits.sort();
+        hits
+    };
+    // Not `Flagged` (the flags' variant only), nor `Longer` (unrelated).
+    assert_eq!(
+        by_sig(&lodestar_search::Node::All),
+        ["Padded.Item", "Plain.Item"]
+    );
+    assert_eq!(by_sig(&parse("plain").unwrap()), ["Plain.Item"]);
+}

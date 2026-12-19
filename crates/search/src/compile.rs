@@ -1442,26 +1442,37 @@ fn compile_in(node: &Node, f: &Cx<'_>, now: i64, scope: &[ScopeItem]) -> Option<
 /// (`payload_sig_flags`, v9), as CS-8a matches either. A field the index
 /// lacks adds nothing. While a backfill fills them, only the documents
 /// done so far: the search reports it partial
-/// ([`Node::population_fields`]).
+/// ([`Node::population_fields`]). Each term scores a constant,
+/// [`SIG_OWN_SCORE`] above [`SIG_FLAGS_SCORE`], so torrents that hold
+/// `sig` as their own rank above those that hold it only as their flags'
+/// variant, however rare either is.
 fn sig_term(field: Field, flags_field: Field, sig: u64) -> Q {
-    let terms: Vec<(Occur, Q)> = [field, flags_field]
+    let mut terms: Vec<(Occur, Q)> = [(field, SIG_OWN_SCORE), (flags_field, SIG_FLAGS_SCORE)]
         .into_iter()
-        .filter(|f| *f != ABSENT)
-        .map(|f| {
-            let q: Q = Box::new(TermQuery::new(
-                Term::from_field_u64(f, sig),
-                IndexRecordOption::Basic,
+        .filter(|(f, _)| *f != ABSENT)
+        .map(|(f, score)| {
+            let q: Q = Box::new(ConstScoreQuery::new(
+                Box::new(TermQuery::new(
+                    Term::from_field_u64(f, sig),
+                    IndexRecordOption::Basic,
+                )),
+                score,
             ));
             (Occur::Should, q)
         })
         .collect();
-    let mut terms = terms;
     match terms.len() {
         0 => Box::new(EmptyQuery),
         1 => terms.pop().expect("one term").1,
         _ => Box::new(BooleanQuery::new(terms)),
     }
 }
+
+/// What a `sig:` match by a torrent's own `payload_sig` scores.
+const SIG_OWN_SCORE: f32 = 1.0;
+/// What a `sig:` match by only the flags' variant scores: below
+/// [`SIG_OWN_SCORE`].
+const SIG_FLAGS_SCORE: f32 = 0.5;
 
 /// `sig:<info hash>`, "same payload as this torrent": the torrent with
 /// that hash, and every torrent whose `payload_sig` is its. The signature
