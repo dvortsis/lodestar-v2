@@ -235,7 +235,9 @@ impl Store {
     /// Claims an update event's deliveries, unless the last one claimed
     /// for `kind` named the same `version`: a `settings` key per kind
     /// remembers it, so a pruned row can't let "X is available" go out
-    /// twice. Returns whether it claimed.
+    /// twice. With no `claims` (no channel routed) nothing is recorded, so
+    /// a channel routed later still hears of the version. Returns whether
+    /// it claimed.
     pub fn notify_claim_update(
         &mut self,
         kind: &str,
@@ -243,6 +245,9 @@ impl Store {
         claims: &[(String, u8, Vec<u8>)],
         now: i64,
     ) -> Result<bool> {
+        if claims.is_empty() {
+            return Ok(false);
+        }
         let key = format!("{UPDATE_LAST}{kind}");
         let tx = crate::begin_write(&mut self.conn)?;
         let last: Option<String> = tx
@@ -505,9 +510,15 @@ mod tests {
         );
         assert!(s.notify_pending(10).unwrap().is_empty());
         assert!(
-            s.notify_claim_update("installed", "2.0.0", &[], 200)
+            !s.notify_claim_update("installed", "2.0.0", &[], 200)
                 .unwrap(),
-            "per kind"
+            "nothing routed: nothing recorded"
+        );
+        let installed = vec![("update:installed:2.0.0".to_owned(), 2, b"{}".to_vec())];
+        assert!(
+            s.notify_claim_update("installed", "2.0.0", &installed, 200)
+                .unwrap(),
+            "per kind, and a route added later still hears of it"
         );
         assert!(
             s.notify_claim_update("available", "2.0.1", &claims("2.0.1"), 200)

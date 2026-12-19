@@ -60,6 +60,9 @@ const CLAIM_BATCHES: usize = 8;
 /// Deliveries cut off by a stop or crash sent once more per start at most;
 /// any more wait for a later start.
 const RESEND_MAX: usize = 1024;
+/// Passes in a row a delivery's build may fail (the store unreadable for
+/// it) before it's given up.
+const BUILD_TRIES: u32 = 3;
 
 /// How the dispatcher runs.
 #[derive(Debug, Clone)]
@@ -105,10 +108,10 @@ pub struct DispatchStats {
     /// Update events dropped because the inbox was full.
     pub dropped: AtomicU64,
     /// Deliveries with nothing left to send when built (every item had
-    /// stopped being shown).
+    /// stopped being shown), or whose channel left the route.
     pub empty: AtomicU64,
-    /// Deliveries left pending too long, or after a send already sent
-    /// again once, given up at a start.
+    /// Deliveries given up: left pending too long or sent again once
+    /// already (at a start), or unreadable BUILD_TRIES times in a row.
     pub stale: AtomicU64,
     /// Deliveries whose channel was no longer set up when sent.
     pub unset: AtomicU64,
@@ -268,6 +271,9 @@ pub struct Dispatcher {
     pub metrics: Arc<IntegrationMetrics>,
     pub stats: Arc<DispatchStats>,
     config: DispatchConfig,
+    /// Builds that failed in a row, by delivery: one that keeps failing is
+    /// given up rather than tried on every pass.
+    build_errors: Mutex<std::collections::HashMap<(String, u8), u32>>,
 }
 
 /// The dispatcher's handles: its wake for the percolator and its inbox
@@ -297,6 +303,7 @@ impl Dispatcher {
             metrics: Arc::new(IntegrationMetrics::default()),
             stats: Arc::new(DispatchStats::default()),
             config,
+            build_errors: Mutex::default(),
         }
     }
 
@@ -564,6 +571,46 @@ impl Dispatcher {
 
     /// Builds and sends one delivery and records how it ended. False when
     /// a stop cut it short (it stays pending).
+    /// Whether `p`'s channel is on its route now (alerts or updates).
+    fn still_routed(&self, p: &PendingDelivery) -> bool {
+        let Ok(payload) = serde_json::from_slice::<Payload>(&p.payload) else {
+            // Built empty further on.
+            return true;
+        };
+        let settings = self.notifications.borrow();
+        let route = match payload {
+            Payload::Alert { .. } => &settings.route_alerts,
+            Payload::Update(_) => &settings.route_updates,
+        };
+        routed(route).into_iter().any(|c| code(c) == p.channel)
+    }
+
+    /// Counts a failed build of `(key, channel)`; true once it has failed
+    /// [`BUILD_TRIES`] times in a row, to give it up.
+    fn build_failed(&self, key: &str, channel: u8) -> bool {
+        let mut errors = self
+            .build_errors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let n = errors.entry((key.to_owned(), channel)).or_default();
+        *n += 1;
+        if *n >= BUILD_TRIES {
+            errors.remove(&(key.to_owned(), channel));
+            return true;
+        }
+        false
+    }
+
+    fn build_ok(&self, key: &str, channel: u8) {
+        let mut errors = self
+            .build_errors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !errors.is_empty() {
+            errors.remove(&(key.to_owned(), channel));
+        }
+    }
+
     async fn send_one(&self, p: PendingDelivery, stopped: &watch::Receiver<bool>) -> bool {
         let (key, channel) = (p.key.clone(), p.channel);
         let mark = |state: DeliveryState| {
@@ -572,10 +619,21 @@ impl Dispatcher {
                 let _ = store.notify_mark(&key, channel, state, crate::unix_now());
             })
         };
+        // A stop starts no new send: this row waits for the next start.
+        if *stopped.borrow() {
+            return false;
+        }
         // Sent once already and sent again once since: never a third time.
         if p.attempts >= 2 {
             self.stats.stale.fetch_add(1, Ordering::Relaxed);
             mark(DeliveryState::Failed).await;
+            return true;
+        }
+        // Routed when claimed, but its channel may have been taken off the
+        // route since: then it isn't sent.
+        if !self.still_routed(&p) {
+            self.stats.empty.fetch_add(1, Ordering::Relaxed);
+            mark(DeliveryState::Empty).await;
             return true;
         }
         let Some(sender) =
@@ -593,9 +651,21 @@ impl Dispatcher {
                 mark(DeliveryState::Empty).await;
                 return true;
             }
-            // The store couldn't be read: it stays pending for a later pass.
-            Some(Err(_)) | None => return true,
+            // The store couldn't be read: it stays pending for a later
+            // pass, and is given up after BUILD_TRIES such passes in a row.
+            Some(Err(_)) | None => {
+                if self.build_failed(&key, channel) {
+                    self.stats.stale.fetch_add(1, Ordering::Relaxed);
+                    mark(DeliveryState::Failed).await;
+                }
+                return true;
+            }
         };
+        self.build_ok(&key, channel);
+        // A stop while it was built starts no send.
+        if *stopped.borrow() {
+            return false;
+        }
         // Counted as begun before it starts: a crash from here on sends it
         // once more at most.
         let begun = {
@@ -804,6 +874,8 @@ mod tests {
         channel: Channel,
         answer: Answer,
         sent: Sent,
+        /// Each attempt waits for a permit, when set.
+        gate: Option<Arc<tokio::sync::Semaphore>>,
     }
 
     impl Notifier for Fake {
@@ -814,6 +886,9 @@ mod tests {
         fn attempt<'a>(&'a self, n: &'a Notification) -> BoxFuture<'a, Result<(), AttemptError>> {
             Box::pin(async move {
                 self.sent.lock().unwrap().push((self.channel, n.clone()));
+                if let Some(gate) = &self.gate {
+                    let _ = gate.acquire().await;
+                }
                 match self.answer {
                     Answer::Ok => Ok(()),
                     Answer::Fail => {
@@ -832,6 +907,7 @@ mod tests {
         /// Channels that never answer, whatever `answer` says.
         stalled: Vec<Channel>,
         sent: Sent,
+        gate: Option<Arc<tokio::sync::Semaphore>>,
     }
 
     impl Senders for FakeSenders {
@@ -846,6 +922,7 @@ mod tests {
                     channel,
                     answer,
                     sent: self.sent.clone(),
+                    gate: self.gate.clone(),
                 }) as Box<dyn Notifier>
             })
         }
@@ -1039,7 +1116,174 @@ mod tests {
             answer,
             stalled: Vec::new(),
             sent: sent.clone(),
+            gate: None,
         }
+    }
+
+    /// A stop starts no new send: the one under way may finish within the
+    /// deadline, and the rows after it wait for the next start.
+    #[tokio::test]
+    async fn a_stop_starts_no_new_send() {
+        let s = setup();
+        let mut store = store_of(&s);
+        for (i, &t) in s.torrents.iter().enumerate() {
+            claim_alert(&mut store, &format!("alert:queued:{i}"), s.search, t, 0);
+        }
+        store.set_notify_alerts_through(i64::MAX).unwrap();
+        let sent = Sent::default();
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let mut fake = senders(&ALL, Answer::Ok, &sent);
+        fake.gate = Some(gate.clone());
+        let r = start(
+            &s,
+            routes(&[Channel::Ntfy], &[]),
+            Updates::default(),
+            fake,
+            DispatchConfig {
+                stop_deadline: Duration::from_secs(5),
+                ..quick()
+            },
+        );
+        until("the first send under way", || {
+            sent.lock().unwrap().len() == 1
+        })
+        .await;
+        r.stop.send(true).unwrap();
+        gate.add_permits(100);
+        tokio::time::timeout(Duration::from_secs(10), r.task)
+            .await
+            .expect("stopped in time")
+            .unwrap();
+        assert_eq!(
+            sent.lock().unwrap().len(),
+            1,
+            "no send began after the stop"
+        );
+        let states: Vec<_> = (0..3)
+            .map(|i| {
+                store
+                    .notify_state(&format!("alert:queued:{i}"), code(Channel::Ntfy))
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(
+            states
+                .iter()
+                .filter(|s| **s == Some(DeliveryState::Pending))
+                .count(),
+            2,
+            "the rest wait: {states:?}"
+        );
+        assert_eq!(
+            store.notify_unbegun(None, 10).unwrap().len(),
+            2,
+            "and were never begun"
+        );
+    }
+
+    /// A delivery whose build keeps failing (the store can't read it) is
+    /// given up after a few passes, not tried for ever at its channel's
+    /// head.
+    #[tokio::test]
+    async fn a_delivery_that_never_builds_is_given_up() {
+        let s = setup();
+        let mut store = store_of(&s);
+        store.set_notify_alerts_through(i64::MAX).unwrap();
+        let sent = Sent::default();
+        let r = start(
+            &s,
+            routes(&[Channel::Ntfy], &[]),
+            Updates::default(),
+            senders(&ALL, Answer::Ok, &sent),
+            quick(),
+        );
+        // Opened already: the saved search can't be read from here on.
+        store
+            .connection()
+            .execute(
+                "ALTER TABLE saved_searches RENAME TO saved_searches_gone",
+                [],
+            )
+            .unwrap();
+        claim_alert(&mut store, "alert:broken:1", s.search, s.torrents[0], 0);
+        r.wiring.wake.notify_one();
+        until("given up", || {
+            store
+                .notify_state("alert:broken:1", code(Channel::Ntfy))
+                .unwrap()
+                == Some(DeliveryState::Failed)
+        })
+        .await;
+        let stats = r.stats.clone();
+        stop(r).await;
+        assert!(sent.lock().unwrap().is_empty());
+        assert_eq!(stats.stale.load(Ordering::Relaxed), 1);
+    }
+
+    /// A channel taken off the route after a claim isn't sent the claimed
+    /// delivery.
+    #[tokio::test]
+    async fn a_channel_taken_off_the_route_isnt_sent() {
+        let s = setup();
+        let mut store = store_of(&s);
+        claim_alert(&mut store, "alert:unrouted:1", s.search, s.torrents[0], 0);
+        store.set_notify_alerts_through(i64::MAX).unwrap();
+        let sent = Sent::default();
+        let r = start(
+            &s,
+            routes(&[Channel::Email], &[Channel::Ntfy]),
+            Updates::default(),
+            senders(&ALL, Answer::Ok, &sent),
+            quick(),
+        );
+        until("marked empty", || {
+            store
+                .notify_state("alert:unrouted:1", code(Channel::Ntfy))
+                .unwrap()
+                == Some(DeliveryState::Empty)
+        })
+        .await;
+        stop(r).await;
+        assert!(sent.lock().unwrap().is_empty());
+    }
+
+    /// A backlog is claimed CLAIM_BATCHES batches per call, so a stop is
+    /// looked at between them.
+    #[tokio::test]
+    async fn a_backlog_is_claimed_a_few_batches_at_a_time() {
+        let s = setup();
+        let mut store = store_of(&s);
+        let searches: Vec<i64> = (0..3)
+            .map(|i| save(&mut store, &format!("More {i}")))
+            .chain([s.search])
+            .collect();
+        let mut ids = Vec::new();
+        for &search in &searches {
+            for &t in &s.torrents {
+                alert(&store, search, t);
+                ids.push(store.connection().last_insert_rowid());
+            }
+        }
+        assert!(ids.len() > CLAIM_BATCHES);
+        let d = Dispatcher::new(
+            store_of(&s),
+            watch::channel(routes(&[Channel::Ntfy], &[])).1,
+            watch::channel(Updates::default()).1,
+            AdultVisibility::default(),
+            Arc::new(senders(&ALL, Answer::Ok, &Sent::default())),
+            DispatchConfig {
+                batch: 1,
+                ..quick()
+            },
+        );
+        assert!(d.claim_alerts().await, "more to come");
+        assert_eq!(
+            store.notify_alerts_through().unwrap(),
+            Some(ids[CLAIM_BATCHES - 1]),
+            "{CLAIM_BATCHES} batches of 1"
+        );
+        while d.claim_alerts().await {}
+        assert_eq!(store.notify_alerts_through().unwrap(), ids.last().copied());
     }
 
     fn claim_alert(store: &mut Store, key: &str, search: i64, torrent: i64, begun: u32) {
@@ -1699,9 +1943,16 @@ mod tests {
         }
         assert!(started.elapsed() < Duration::from_secs(1), "nothing waited");
         let stats = r.stats.clone();
+        let deadline = quick().stop_deadline;
         let started = Instant::now();
         stop(r).await;
-        assert!(started.elapsed() < Duration::from_secs(10));
+        // The send under way gets its deadline, and no more (with a margin
+        // for a slow runner).
+        let took = started.elapsed();
+        assert!(
+            took >= deadline && took < deadline + Duration::from_secs(3),
+            "{took:?}"
+        );
         assert!(
             stats.dropped.load(Ordering::Relaxed) > 0,
             "the full inbox dropped"

@@ -807,13 +807,13 @@ fn render_notify(o: &mut Out, n: &crate::notify_dispatch::DispatchStats) {
     o.one(
         "notify_empty_total",
         "counter",
-        "Notifications not sent because none of their results is shown any more.",
+        "Notifications not sent: none of their results is shown any more, or their channel left the route.",
         get(&n.empty),
     );
     o.one(
         "notify_stale_total",
         "counter",
-        "Notifications given up: sent once more after a stop already, or left pending too long.",
+        "Notifications given up: sent once more already, left pending too long, or unreadable 3 times.",
         get(&n.stale),
     );
     o.one(

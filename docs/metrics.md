@@ -1159,6 +1159,6 @@ Alerts and update news sent to ntfy, Discord and email ([the decision](decisions
 | `notify_failed_total{channel}` | counter | Notifications a channel didn't accept after their retries (4 attempts). They aren't tried again later. |
 | `notify_retries_total` | counter | Send attempts beyond each notification's first, delivered or not. |
 | `notify_dropped_total` | counter | Update events dropped because the dispatcher's inbox (64) was full. The update itself goes on. |
-| `notify_empty_total` | counter | Notifications not sent because, when built, none of their results was shown any more (removed, hidden, or not yet served). |
-| `notify_stale_total` | counter | Notifications given up: their send had begun twice already, or they were left pending more than a day. |
+| `notify_empty_total` | counter | Notifications not sent because none of their results was shown any more when built (removed, hidden, or not yet served), or their channel was taken off the route after they were claimed. |
+| `notify_stale_total` | counter | Notifications given up: their send had begun twice already, they were left pending more than a day, or the store couldn't build them 3 times in a row. |
 | `notify_unset_total` | counter | Notifications given up because their channel was no longer set up when sent. |
