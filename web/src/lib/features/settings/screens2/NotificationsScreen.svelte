@@ -18,7 +18,7 @@
 		<GroupedForm
 			id="notifications"
 			{fields}
-			widgets={['route_alerts', 'route_updates', 'route_health']}
+			widgets={['route_alerts', 'route_updates', 'route_health', 'webhook_secret']}
 		>
 			{#snippet after(group, form)}
 				{#if TESTED.includes(group)}

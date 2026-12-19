@@ -81,11 +81,15 @@ function shapeDefault(spec: FieldSpec): BuiltinWidget {
 /** The control for a field: a registered `x-widget` wins, then the schema's shape. */
 export function widgetFor(spec: FieldSpec): WidgetChoice {
 	const mono = spec.format !== undefined && MONO_FORMATS.has(spec.format);
-	if (spec.writeOnly) return { builtin: 'secret', mono: false };
 	const w = spec.widget;
+	const registered = w === undefined ? undefined : registry.get(w);
+	// A secret takes the secret control, whatever widget it names; except one only the server
+	// makes (read-only too: the webhook's signing secret), which has its own control, since
+	// nothing is ever typed into it.
+	if (spec.writeOnly && !(spec.readOnly && w !== undefined && registered))
+		return { builtin: 'secret', mono: false };
+	if (w !== undefined && registered) return { name: w, component: registered };
 	if (w !== undefined) {
-		const component = registry.get(w);
-		if (component) return { name: w, component };
 		const hint = HINTS[w];
 		if (hint === 'radio' && spec.kind === 'enum') return { builtin: 'radio', mono };
 		if (

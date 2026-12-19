@@ -49,6 +49,8 @@ export const MESSAGES: Record<string, () => string> = {
 		m.settings_notifications_webhook_allow_private_help,
 	settings_notifications_webhook_allow_private_label:
 		m.settings_notifications_webhook_allow_private_label,
+	settings_notifications_webhook_secret_help: m.settings_notifications_webhook_secret_help,
+	settings_notifications_webhook_secret_label: m.settings_notifications_webhook_secret_label,
 	settings_notifications_webhook_url_help: m.settings_notifications_webhook_url_help,
 	settings_notifications_webhook_url_label: m.settings_notifications_webhook_url_label
 };

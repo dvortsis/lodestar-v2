@@ -871,6 +871,7 @@ mod tests {
                 "notifications.discord_url",
                 "notifications.email_password",
                 "notifications.webhook_url",
+                "notifications.webhook_secret",
             ]
         );
         assert_eq!(

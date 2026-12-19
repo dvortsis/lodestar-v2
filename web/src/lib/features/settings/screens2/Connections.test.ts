@@ -33,6 +33,12 @@ const SPECS: FieldSpec[] = [
 	spec('notifications.ntfy_priority', { kind: 'integer', group: 'ntfy', order: 2, advanced: true }),
 	spec('notifications.discord_url', { group: 'discord', order: 4, writeOnly: true }),
 	spec('notifications.webhook_url', { group: 'webhook', order: 13, writeOnly: true }),
+	spec('notifications.webhook_secret', {
+		group: 'webhook',
+		order: 14,
+		writeOnly: true,
+		readOnly: true
+	}),
 	spec('notifications.email_host', { group: 'email', order: 5 }),
 	spec('notifications.email_from', { group: 'email', order: 10 }),
 	spec('notifications.email_to', { kind: 'string-list', group: 'email', order: 11 }),
@@ -80,6 +86,7 @@ beforeEach(() => {
 			ntfy_priority: sv(0),
 			discord_url: sv(null),
 			webhook_url: sv(null),
+			webhook_secret: sv(null),
 			email_host: sv(''),
 			email_from: sv(''),
 			email_to: sv([]),
@@ -725,18 +732,82 @@ describe('Notifications', () => {
 		expect(patched()[0]).toMatchObject({ notifications: { route_alerts: ['discord'] } });
 	});
 
-	it('says which routes send now, and that health and webhooks wait', async () => {
+	it('routes health, and a webhook only once it has a signing secret', async () => {
 		await open('notifications');
-		// Alerts and update news are delivered (X-notify-dispatch); health routing and webhooks
-		// wait for X-notify-dispatch-b and keep saying so. Send test still sends to any channel.
-		expect(await screen.findByRole('group', { name: 'Alerts go to' })).toBeTruthy();
-		expect(
-			await screen.findByRole('group', { name: 'Health goes to (not active yet)' })
-		).toBeTruthy();
-		expect(
-			screen.getAllByText(/Webhooks and health messages aren.t active yet/).length
-		).toBeGreaterThan(0);
+		// Alerts, update news and health are delivered; a webhook only once it signs
+		// (X-notify-dispatch-b). Send test still sends to any channel.
+		expect(await screen.findByRole('group', { name: 'Health goes to' })).toBeTruthy();
+		const alerts = within(await screen.findByRole('group', { name: 'Alerts go to' }));
+		expect(alerts.getByRole('checkbox', { name: 'Webhook' })).toHaveProperty('disabled', true);
+		expect(alerts.getByRole('checkbox', { name: 'Discord' })).toHaveProperty('disabled', false);
+		expect(screen.getAllByText(/need a signing secret first/).length).toBeGreaterThan(0);
+		expect(screen.queryByText(/not active yet/)).toBeNull();
+		// No address saved yet: no secret to make for it.
+		expect(screen.getByRole('button', { name: 'Generate secret' })).toHaveProperty(
+			'disabled',
+			true
+		);
+		expect(screen.getByText(/Save the webhook.s address first/)).toBeTruthy();
 		expect(screen.getByRole('button', { name: 'Send test to Webhook' })).toBeTruthy();
+	});
+
+	it('shows a new signing secret once, and asks before replacing it', async () => {
+		// The address is saved: the secret belongs to it.
+		server = fakeServer([
+			values('notifications', 1, {
+				ntfy_url: sv(null),
+				ntfy_priority: sv(0),
+				discord_url: sv(null),
+				webhook_url: sv(null, 'db'),
+				webhook_secret: sv(null),
+				email_host: sv(''),
+				email_from: sv(''),
+				email_to: sv([]),
+				route_alerts: sv([]),
+				route_health: sv([])
+			})
+		]);
+		vi.stubGlobal('fetch', server.fetch);
+		const secret = `lsw_${'ab'.repeat(32)}`;
+		server.next('POST /settings/notifications/webhook-secret', {
+			status: 200,
+			body: { secret }
+		});
+		await open('notifications');
+		await fireEvent.click(await screen.findByRole('button', { name: 'Generate secret' }));
+		const shown = await screen.findByLabelText('New signing secret', {}, { timeout: 10_000 });
+		expect((shown as HTMLInputElement).value).toBe(secret);
+		expect(posted('/settings/notifications/webhook-secret')).toEqual([{ replace: false }]);
+		expect(screen.getByText(/won.t be shown again/)).toBeTruthy();
+		// Now set: Regenerate asks first, and Cancel sends nothing.
+		await fireEvent.click(screen.getByRole('button', { name: 'Regenerate' }));
+		expect(screen.getByText(/stop verifying at once/)).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+		expect(posted('/settings/notifications/webhook-secret')).toHaveLength(1);
+		// Confirmed, it replaces.
+		server.next('POST /settings/notifications/webhook-secret', {
+			status: 200,
+			body: { secret: `lsw_${'cd'.repeat(32)}` }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: 'Regenerate' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Replace secret' }));
+		await until(() =>
+			expect(posted('/settings/notifications/webhook-secret')).toEqual([
+				{ replace: false },
+				{ replace: true }
+			])
+		);
+		// A new address would clear it: said before the save.
+		expect(screen.queryByTestId('webhook-secret-clears')).toBeNull();
+		const webhook = within(await screen.findByRole('region', { name: 'Webhook' }));
+		await fireEvent.click(await webhook.findByRole('button', { name: 'Replace' }));
+		await type(
+			await webhook.findByLabelText('New value for Webhook address'),
+			'https://hooks.example/new'
+		);
+		expect(await screen.findByTestId('webhook-secret-clears')).toBeTruthy();
+		// Nor is one made for an address that isn't saved yet.
+		expect(screen.getByRole('button', { name: 'Regenerate' })).toHaveProperty('disabled', true);
 	});
 });
 

@@ -47,6 +47,9 @@ pub enum NotificationKind {
     /// An update is available, was installed, or failed (§12.2, the
     /// Updates screen's "Notify me").
     Update,
+    /// The crawler's writer stalled or the search index fell behind, or it
+    /// recovered (§10.9.2, X-notify-dispatch-b).
+    Health,
 }
 
 impl NotificationKind {
@@ -56,6 +59,7 @@ impl NotificationKind {
             NotificationKind::Digest => "digest",
             NotificationKind::Test => "test",
             NotificationKind::Update => "update",
+            NotificationKind::Health => "health",
         }
     }
 }

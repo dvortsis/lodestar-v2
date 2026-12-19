@@ -340,11 +340,22 @@ async fn webhook(
     let url = or_saved(d.url, saved, "webhook_url")
         .await
         .ok_or(missing("enter the webhook URL"))?;
+    // Signed with the saved secret only for the saved address: a signed
+    // request sent elsewhere could be replayed to the real receiver.
+    let endpoint = Value::String(url.expose().to_string());
+    let secret = saved
+        .secret(
+            "notifications",
+            "webhook_secret".into(),
+            vec![("webhook_url", endpoint)],
+        )
+        .await;
     let http = net.notify_http(d.allow_private)?;
     Ok(Box::new(webhook::Webhook::with_client(
         &webhook::WebhookConfig {
             url,
             allow_private: d.allow_private,
+            secret,
         },
         http,
     )?))

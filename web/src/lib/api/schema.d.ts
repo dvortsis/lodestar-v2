@@ -2101,6 +2101,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/settings/notifications/webhook-secret": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Makes the webhook's signing secret, or a new one in place of the old
+         *     with `replace` (X-notify-dispatch-b). The answer carries it this once,
+         *     never cached; Settings shows only that it's set from then on.
+         */
+        post: operations["generateWebhookSecret"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/settings/preview": {
         parameters: {
             query?: never;
@@ -12213,6 +12234,28 @@ export interface components {
             /** @description The event named a torrent, which went to the pipeline. */
             found: boolean;
         };
+        /**
+         * @description The webhook's new signing secret. Shown this once; afterwards Settings
+         *     shows only that it's set. Its `Debug` never prints it.
+         * @example {
+         *       "secret": "lsw_0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
+         *     }
+         */
+        WebhookSecret: {
+            /** @description `lsw_` and 64 hex digits: the key for `X-Lodestar-Signature`. */
+            secret: string;
+        };
+        /**
+         * @description `POST /settings/notifications/webhook-secret`: makes the webhook's
+         *     signing secret (X-notify-dispatch-b).
+         */
+        WebhookSecretRequest: {
+            /**
+             * @description Must be true to replace a secret already set: requests signed with
+             *     the old one stop verifying at once.
+             */
+            replace?: boolean;
+        };
         /** @description `POST /webhooks/{integration}/token`: the new token, this once. */
         WebhookToken: {
             integration: components["schemas"]["Integration"];
@@ -17677,6 +17720,58 @@ export interface operations {
             };
             /** @description `settings_unavailable`. */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    generateWebhookSecret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebhookSecretRequest"];
+            };
+        };
+        responses: {
+            /** @description The new secret, shown once. `Cache-Control: no-store`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookSecret"];
+                };
+            };
+            /** @description `cross_origin`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `secret_set`: a secret is set and `replace` isn't true; `webhook_url_unset`: no webhook address is saved yet. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `unsupported_media_type`: not `application/json`. */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };

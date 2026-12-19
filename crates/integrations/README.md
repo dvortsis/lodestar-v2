@@ -65,6 +65,60 @@ Usenet clients (SABnzbd, NZBGet; §18.6) implement `clients::usenet::UsenetClien
 4. Don't retry inside the channel. `notify::deliver(&channel, &n, &RetryPolicy::default())` owns retries, backoff with jitter and the `DeliveryOutcome`. The caller records that outcome with `IntegrationMetrics::record_delivery`.
 5. Use `Notification::id()` as the idempotency key if the service has one; it stays the same on every retry.
 
+## Webhook signatures (receivers)
+
+A webhook with a signing secret (Settings → Notifications → Webhook → Generate secret) signs every request. Notifications are sent to a webhook only once it has a secret.
+
+- **Headers:**
+  - `X-Lodestar-Timestamp`: when the request was signed, in Unix seconds.
+  - `X-Lodestar-Signature`: `v1=` and the lowercase hex HMAC-SHA256 of `<timestamp>.<raw body>`. The key is the secret's text as UTF-8, `lsw_` prefix included.
+  - `X-Lodestar-Delivery`: the notification's id. It's the same on every retry and re-send.
+- **What a receiver checks, in order:**
+  1. The timestamp is within **300 seconds** of its own clock, either way. Refuse it otherwise.
+  2. The signature matches, compared in constant time. Compute it over the body exactly as received, before any JSON parsing.
+  3. It hasn't already seen this notification inside the window. Use the body's `id`, which the signature covers, not the `X-Lodestar-Delivery` header, which it doesn't. Refuse a request whose header differs from the body's `id`. A repeat is a retry or a replay: answer 2xx and drop it.
+- **Retries:** each attempt is signed again with its own timestamp, so a retry is never stale.
+- **Redirects:** a redirect to another origin drops the `X-Lodestar-*` headers, so the receiver there refuses the request. Point the webhook at the final address.
+- **Rotation:** Regenerate replaces the secret at once. Requests signed with the old one stop verifying, so update the receiver right away.
+
+Python:
+
+```python
+import hashlib, hmac, json, time
+
+seen = {}  # id -> when it was first seen; drop entries older than the window
+
+def accept(secret: str, headers, body: bytes, window: int = 300) -> bool:
+    ts = headers["X-Lodestar-Timestamp"]
+    if not ts.isdigit() or abs(time.time() - int(ts)) > window:
+        return False
+    expected = b"v1=" + hmac.new(secret.encode(), ts.encode() + b"." + body,
+                                 hashlib.sha256).hexdigest().encode()
+    if not hmac.compare_digest(expected, headers["X-Lodestar-Signature"].encode()):
+        return False
+    note_id = json.loads(body)["id"]          # signed, unlike the header
+    if headers.get("X-Lodestar-Delivery") != note_id:
+        return False
+    if note_id in seen:
+        return False                          # a retry or a replay: answer 2xx, drop it
+    seen[note_id] = time.time()
+    return True
+```
+
+Shell, to check one saved request (`body.json` holds the raw body):
+
+```sh
+ts=1766102400   # the X-Lodestar-Timestamp header
+printf '%s.' "$ts" | cat - body.json \
+  | openssl dgst -sha256 -hmac "$LODESTAR_WEBHOOK_SECRET" -hex \
+  | sed 's/^.*= /v1=/'
+# Compare the output with X-Lodestar-Signature.
+```
+
+`-hmac` puts the secret on the command line, where other users of the machine can see it in the process list. Run it only on a machine you trust.
+
+`notify::webhook::verify` is the reference check, with tests.
+
 ## Fixtures
 
 **Layout:** `tests/fixtures/<name>/<exchange>.json`. Each file is one exchange recorded from the real client or service:

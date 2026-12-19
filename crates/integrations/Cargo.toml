@@ -11,6 +11,10 @@ repository.workspace = true
 [dependencies]
 chacha20poly1305 = "0.10.1"
 getrandom = "0.3.4"
+# Webhook signatures (X-notify-dispatch-b): HMAC-SHA256, as the API
+# and lodestar crates already use them.
+hmac = "0.13.0"
+sha2 = "0.11"
 # The peer check's connector layer (`net::peer`): both ends of each new
 # connection, read from hyper-util's connection info, through tower's
 # layer and service traits, as reqwest's `connector_layer` takes them.

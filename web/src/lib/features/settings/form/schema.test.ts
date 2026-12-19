@@ -312,6 +312,11 @@ describe('the widget registry', () => {
 	it('never lets a registered widget show a secret', () => {
 		const off = registerWidget('theme', Theme);
 		expect(name(widgetFor(spec({ widget: 'theme', writeOnly: true })))).toBe('secret');
+		// Only a secret the server makes (read-only too) takes its own control.
+		expect(name(widgetFor(spec({ widget: 'theme', writeOnly: true, readOnly: true })))).toBe(
+			'theme'
+		);
+		expect(name(widgetFor(spec({ writeOnly: true, readOnly: true })))).toBe('secret');
 		off();
 	});
 
