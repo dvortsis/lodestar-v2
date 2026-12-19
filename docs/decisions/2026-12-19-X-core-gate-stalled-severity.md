@@ -1,4 +1,4 @@
-# X-core-gate-stalled-severity decisions
+# X-core-gate-stalled-severity decisions (#1588)
 
 Insights' `filter_core_gate` exception is an error once the core re-judge is stuck, and a warning while it moves. Calls were made by message with the runner and are flagged to the owner under §2.19.
 
@@ -10,6 +10,7 @@ Owns, by the runner's grants:
 
 ## The severity
 - **Stuck (`stalled_since` set): an error.** While the gate holds, search and browse show only the torrents already checked. A re-judge stuck on one batch keeps most of the library out until someone acts (runner's brief, from the #1583 review).
+- **For the stuck case, this overrides "a warning" for `filter_core_gate`** in `docs/decisions/2026-12-18-X-pack-switch-prompt-b.md` (its Insights bullet).
 - **Moving: a warning,** since it clears by itself when the re-judge finishes.
 - **The choice follows the other exceptions' pattern:** a severity picked from the exception's own state, as `data_filesystem` does for a network filesystem.
 
