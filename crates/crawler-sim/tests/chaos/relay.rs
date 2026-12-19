@@ -39,7 +39,9 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl Relay {
     pub async fn start(target: SocketAddr) -> Relay {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a relay port");
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a relay port");
         let addr = listener.local_addr().expect("its address");
         let target = Arc::new(Mutex::new(target));
         let (gate, _) = watch::channel(Gate::default());
@@ -120,10 +122,8 @@ async fn pump(
 ) {
     let mut buf = vec![0u8; 16 * 1024];
     loop {
-        let n = match from.read(&mut buf).await {
-            Ok(n) => n,
-            Err(_) => 0,
-        };
+        // An error ends the stream like an orderly close.
+        let n: usize = from.read(&mut buf).await.unwrap_or_default();
         // Held: wait for the gate, whatever was read (or the end).
         while held(&gate.borrow_and_update()) {
             if gate.changed().await.is_err() {

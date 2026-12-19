@@ -70,16 +70,30 @@ fn every_plan_finds_every_key_once_and_the_smoke_set_draws_every_fault() {
             delayed |= matches!(s, Step::Work { delay: true, .. });
         }
         found.sort_unstable();
-        assert_eq!(found, (0..Shape::SMOKE.keys).collect::<Vec<_>>(), "seed {seed:#x}");
+        assert_eq!(
+            found,
+            (0..Shape::SMOKE.keys).collect::<Vec<_>>(),
+            "seed {seed:#x}"
+        );
     }
     let every = [
-        Step::Find { worker: 0, keys: vec![], also: None },
-        Step::Work { worker: 0, delay: false },
+        Step::Find {
+            worker: 0,
+            keys: vec![],
+            also: None,
+        },
+        Step::Work {
+            worker: 0,
+            delay: false,
+        },
         Step::Replay { worker: 0 },
         Step::Stale { worker: 0 },
         Step::Kill { worker: 0 },
         Step::Restart { worker: 0 },
-        Step::Partition { worker: 0, cut: chaos::plan::Cut::Both },
+        Step::Partition {
+            worker: 0,
+            cut: chaos::plan::Cut::Both,
+        },
         Step::Heal { worker: 0 },
         Step::Sever { worker: 0 },
         Step::RestartCoordinator,
@@ -106,7 +120,9 @@ fn long_seeds() -> std::ops::Range<u64> {
     };
     match std::env::var("LODESTAR_CHAOS_SEEDS") {
         Ok(v) => {
-            let (a, b) = v.split_once("..").expect("LODESTAR_CHAOS_SEEDS is <first>..<end>");
+            let (a, b) = v
+                .split_once("..")
+                .expect("LODESTAR_CHAOS_SEEDS is <first>..<end>");
             parse(a)..parse(b)
         }
         Err(_) => 0..0,

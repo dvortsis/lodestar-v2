@@ -4,8 +4,10 @@
 //! lease_authority.rs` and `remote_intake.rs` wire them; `serve`'s own
 //! wiring lives in the binary and is WK-20's harness.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,6 +24,8 @@ use lodestar_pipeline::{Pipeline, PipelineConfig};
 use lodestar_sources::{BoxFuture, Fetcher, PoolConfig};
 use lodestar_store::{Store, StoreConfig};
 use tokio::net::TcpListener;
+
+use super::check::{COORDINATOR, FetchRecord};
 
 /// The secret store's key, the same across restarts so the cluster CA
 /// reloads and the workers' credentials stay valid.
@@ -56,25 +60,60 @@ impl Clocks for NoOffset {
 struct Reader(Mutex<Store>);
 impl StoredKeys for Reader {
     fn stored(&self, keys: &[InfoHash]) -> Vec<bool> {
-        let r = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let r = lock(&self.0);
         keys.iter()
             .map(|k| r.find(k).ok().flatten().is_some())
             .collect()
     }
 }
 
-/// The built-in worker's fetcher. Keys it gets (leases restored at a
-/// restart) come with no peers and no node runs a DHT, so it is never
-/// asked; if it were, the fetch fails.
-struct NoPeers;
-impl Fetcher for NoPeers {
+/// The swarm the coordinator's built-in worker fetches from: the keys it
+/// gets (leases restored at a restart) come with no peers, and it dials
+/// the ones the workers' sightings relay to it. Each fetch is logged.
+pub struct Swarm {
+    /// Each key's info dict, or `None` for a key whose fetch fails.
+    pub torrents: HashMap<InfoHash, Option<Vec<u8>>>,
+    pub log: Arc<Mutex<Vec<FetchRecord>>>,
+    pub clock: Arc<dyn Clock>,
+    pub generation: AtomicU32,
+    pub authority: Mutex<Option<Arc<LeaseAuthority>>>,
+}
+
+impl Fetcher for Swarm {
     fn fetch(
         &self,
         _peer: SocketAddr,
-        _key: InfoHash,
+        key: InfoHash,
     ) -> BoxFuture<'static, Result<Fetched, FailureKind>> {
-        Box::pin(async { Err(FailureKind::Unreachable) })
+        let token = lock(&self.authority)
+            .as_ref()
+            .and_then(|a| a.get(&key))
+            .map_or(0, |l| l.token.0);
+        lock(&self.log).push(FetchRecord {
+            key,
+            node: COORDINATOR,
+            token,
+            generation: self.generation.load(Ordering::Acquire),
+            at_ms: self.clock.now_ms(),
+        });
+        let info = self.torrents.get(&key).cloned().flatten();
+        Box::pin(async move {
+            match info {
+                Some(info) => Ok(Fetched {
+                    info,
+                    v2: false,
+                    encrypted: false,
+                    pex: Vec::new(),
+                    client: None,
+                }),
+                None => Err(FailureKind::Unreachable),
+            }
+        })
     }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 pub fn reader(db: &Path) -> Store {
@@ -84,8 +123,8 @@ pub fn reader(db: &Path) -> Store {
 fn config() -> PipelineConfig {
     PipelineConfig {
         remote_workers: true,
-        // Keys the built-in worker gets have no peers: lost at once, not
-        // after the default 30 s lookup wait.
+        // The built-in worker's keys get peers only from relayed hints:
+        // with no lookup to wait for, a key with none fails fast.
         pool: PoolConfig {
             lookup_wait: Duration::from_millis(100),
             retry_backoff: Duration::from_millis(10),
@@ -110,13 +149,19 @@ pub struct Coord {
 }
 
 impl Coord {
-    pub async fn start(dir: &Path, clock: Arc<dyn Clock>, ttl_secs: i64) -> Coord {
+    pub async fn start(
+        dir: &Path,
+        clock: Arc<dyn Clock>,
+        ttl_secs: i64,
+        swarm: Arc<Swarm>,
+    ) -> Coord {
         let db = dir.join("lodestar.db");
         let store = Store::open(&db, StoreConfig::default()).expect("the store");
-        let pipeline = Pipeline::start_with(config(), store, vec![], Arc::new(NoPeers))
+        let pipeline = Pipeline::start_with(config(), store, vec![], swarm.clone())
             .await
             .expect("the pipeline");
         let monitor = pipeline.monitor();
+        *lock(&swarm.authority) = Some(monitor.lease_authority().clone());
         let keys = Arc::new(WireKeys::default());
         keys.set(vec![wire_key()]);
         let sink = monitor.remote().sink(SinkParts {
@@ -161,12 +206,12 @@ impl Coord {
         }
     }
 
-    pub fn authority(&self) -> &Arc<LeaseAuthority> {
-        self.pipeline.monitor().lease_authority()
+    pub fn authority(&self) -> Arc<LeaseAuthority> {
+        self.pipeline.monitor().lease_authority().clone()
     }
 
-    pub fn remote(&self) -> &Arc<RemoteIntake> {
-        self.pipeline.monitor().remote()
+    pub fn remote(&self) -> Arc<RemoteIntake> {
+        self.pipeline.monitor().remote().clone()
     }
 
     /// Clean: the server stops its sessions and listener, the pipeline
@@ -174,6 +219,11 @@ impl Coord {
     pub async fn stop(self) {
         self.server.shutdown();
         let _ = self.serving.await;
-        drop(self.pipeline.shutdown().await.expect("a clean pipeline stop"));
+        drop(
+            self.pipeline
+                .shutdown()
+                .await
+                .expect("a clean pipeline stop"),
+        );
     }
 }

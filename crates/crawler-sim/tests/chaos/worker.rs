@@ -8,7 +8,8 @@
 //! its batch counter and its outbox (the results not yet accepted and the
 //! outcome reports not yet sent: the spool's job). Leases it held but
 //! hadn't fetched are memory and go with the process. On every new
-//! session it lists the leases its outbox still answers for
+//! session it lists the leases its outbox still answers for (results and
+//! losses not yet acknowledged)
 //! ([`SessionHandle::holding`], WK-11b), so the coordinator gives the rest
 //! back for re-grant at once.
 
@@ -30,6 +31,7 @@ use lodestar_pipeline::wire::ResultsBatch;
 use lodestar_pipeline::wire::filter_snapshot::SealedRecord;
 use lodestar_sources::Loss;
 use lodestar_store::Prepared;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use super::coord::wire_key;
@@ -65,6 +67,8 @@ pub struct State {
     pub last: Option<(Payload, Vec<OutcomeItem>)>,
     /// Batches the coordinator accepted.
     pub accepted: BTreeSet<u64>,
+    /// The keys those batches carried.
+    pub accepted_keys: Vec<[u8; 20]>,
     /// Batches it refused for now (backpressure).
     pub refused: u64,
     /// The session ended (closed by either side).
@@ -76,10 +80,52 @@ fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// One live session: its handle and the task reading its events.
+/// What only the session itself can do (its handle can't): asked of the
+/// task that owns it.
+enum Ask {
+    Heartbeat(oneshot::Sender<bool>),
+    Holding(Vec<HeldLease>, oneshot::Sender<()>),
+}
+
+/// One live session: its handle, and the task that owns it, reads its
+/// events and answers [`Ask`]s.
 struct Live {
     handle: SessionHandle,
+    asks: mpsc::Sender<Ask>,
     events: JoinHandle<()>,
+}
+
+impl Live {
+    async fn ask<T>(&self, make: impl FnOnce(oneshot::Sender<T>) -> Ask) -> Option<T> {
+        let (tx, rx) = oneshot::channel();
+        self.asks.send(make(tx)).await.ok()?;
+        rx.await.ok()
+    }
+}
+
+/// Owns the session until it ends.
+async fn own(mut session: WorkerSession, state: Arc<Mutex<State>>, mut asks: mpsc::Receiver<Ask>) {
+    let handle = session.handle();
+    loop {
+        tokio::select! {
+            event = session.next_event() => match event {
+                Some(e) => on_event(&state, &handle, e).await,
+                None => break,
+            },
+            Some(ask) = asks.recv() => match ask {
+                Ask::Heartbeat(tx) => {
+                    let _ = tx.send(session.heartbeat().await.is_ok());
+                }
+                Ask::Holding(leases, tx) => {
+                    // The answer is only counted: a refusal leaves the
+                    // leases with the coordinator, to expire.
+                    let _ = session.holding(leases).await;
+                    let _ = tx.send(());
+                }
+            },
+        }
+    }
+    lock(&state).ended = true;
 }
 
 pub struct Worker {
@@ -96,7 +142,12 @@ pub struct Worker {
 
 impl Worker {
     /// Joins through `relay` with a fresh join token, then connects.
-    pub async fn join(index: usize, token: JoinToken, relay: Relay, clock: Arc<dyn Clock>) -> Worker {
+    pub async fn join(
+        index: usize,
+        token: JoinToken,
+        relay: Relay,
+        clock: Arc<dyn Clock>,
+    ) -> Worker {
         let joining = Joining::new(token).expect("a joining key");
         let creds = join(&relay.addr.to_string(), joining, clock.clone(), WITHIN)
             .await
@@ -139,7 +190,7 @@ impl Worker {
             auto_heartbeat: false,
             ..WorkerConfig::default()
         };
-        let mut session = WorkerSession::start(
+        let session = WorkerSession::start(
             link,
             Hello::new(self.id.0, Capabilities::default()),
             self.clock.clone(),
@@ -157,27 +208,24 @@ impl Worker {
             for p in s.outbox.values_mut() {
                 p.sent = false;
             }
+            // Fetched and not yet reported: results waiting for an answer
+            // and losses not yet sent.
             s.outbox
                 .values()
-                .flat_map(|p| p.leases.iter())
-                .map(|&(key, token)| HeldLease { key, token })
+                .flat_map(|p| p.leases.iter().copied())
+                .chain(s.reports.iter().map(|r| (r.key, r.token)))
+                .map(|(key, token)| HeldLease { key, token })
                 .collect()
         };
-        let state = self.state.clone();
-        let h = handle.clone();
-        let events = tokio::spawn(async move {
-            while let Some(event) = session.next_event().await {
-                on_event(&state, &h, event).await;
-            }
-            lock(&state).ended = true;
-        });
-        self.live = Some(Live {
-            handle: handle.clone(),
+        let (asks, rx) = mpsc::channel(4);
+        let events = tokio::spawn(own(session, self.state.clone(), rx));
+        let live = Live {
+            handle,
+            asks,
             events,
-        });
-        // The answer is only counted: a refusal leaves the leases with the
-        // coordinator, to expire.
-        let _ = handle.holding(listed).await;
+        };
+        live.ask(|tx| Ask::Holding(listed, tx)).await;
+        self.live = Some(live);
         self.flush().await;
     }
 
@@ -215,14 +263,14 @@ impl Worker {
     /// once it returns. `false` if the session is gone.
     pub async fn heartbeat(&self) -> bool {
         match &self.live {
-            Some(live) => live.handle.heartbeat().await.is_ok(),
+            Some(live) => live.ask(Ask::Heartbeat).await.unwrap_or(false),
             None => false,
         }
     }
 
     /// Claims `keys` (found now, with no peers). Returns how many were
     /// granted; each granted one is held.
-    pub async fn find(&self, keys: &[InfoHash]) -> Vec<GrantItem> {
+    pub async fn find(&self, keys: &[InfoHash], hints: &[std::net::SocketAddr]) -> Vec<GrantItem> {
         let Some(live) = &self.live else {
             return Vec::new();
         };
@@ -234,7 +282,7 @@ impl Worker {
                 source: SOURCE,
                 strategy: 0,
                 discovered_ms: now,
-                hints: Vec::new(),
+                hints: hints.to_vec(),
             })
             .collect();
         let grants = live.handle.claim(items).await.expect("the claim's answer");
@@ -271,38 +319,42 @@ impl Worker {
                 },
             })
             .collect();
-        let mut s = self.state();
-        let mut last_payload = None;
-        if !fetched.is_empty() {
-            let batch = s.next_batch;
-            s.next_batch += 1;
+        let payload = (!fetched.is_empty()).then(|| {
+            let batch = {
+                let mut s = self.state();
+                s.next_batch += 1;
+                s.next_batch - 1
+            };
             let leases = fetched.iter().map(|(k, t, _)| (*k, *t)).collect();
             let records: Vec<ResultRecord> = fetched
                 .into_iter()
                 .map(|(key, token, torrent)| self.record(key, token, torrent))
                 .collect();
-            let payload = self.seal(batch, &records);
-            last_payload = Some(payload.clone());
-            s.outbox.insert(
-                batch,
-                Pending {
-                    payload,
-                    leases,
-                    sent: false,
+            (self.seal(batch, &records), leases)
+        });
+        {
+            let mut s = self.state();
+            s.reports.extend(reports.iter().cloned());
+            // A replay sends this batch (or none) and these reports again.
+            let last = payload.as_ref().map_or_else(
+                || Payload {
+                    batch: 0,
+                    bytes: Vec::new(),
                 },
+                |(p, _)| p.clone(),
             );
+            if let Some((payload, leases)) = payload {
+                s.outbox.insert(
+                    payload.batch,
+                    Pending {
+                        payload,
+                        leases,
+                        sent: false,
+                    },
+                );
+            }
+            s.last = Some((last, reports));
         }
-        s.reports.extend(reports.iter().cloned());
-        if let Some(p) = last_payload {
-            s.last = Some((p, reports));
-        } else if !reports.is_empty() {
-            let p = s.last.take().map(|(p, _)| p).unwrap_or(Payload {
-                batch: 0,
-                bytes: Vec::new(),
-            });
-            s.last = Some((p, reports));
-        }
-        drop(s);
         if !delay {
             self.flush().await;
         }
@@ -419,7 +471,10 @@ async fn on_event(state: &Mutex<State>, handle: &SessionHandle, event: WorkerEve
                 }
                 s.accepted.insert(batch);
                 match s.outbox.remove(&batch) {
-                    Some(p) => p.leases,
+                    Some(p) => {
+                        s.accepted_keys.extend(p.leases.iter().map(|&(k, _)| k));
+                        p.leases
+                    }
                     None => return,
                 }
             };

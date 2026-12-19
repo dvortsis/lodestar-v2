@@ -57,13 +57,14 @@ pub mod worker;
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use lodestar_cluster::proto::{GrantItem, Outcome, OutcomeItem};
-use lodestar_cluster::{Clock, ManualClock, SystemClock, Token};
+use lodestar_cluster::{Clock, ManualClock, SystemClock, Token, WorkerId};
 use lodestar_metainfo::{Info, InfoHash};
 use lodestar_pipeline::wire::ResultRecord;
 use lodestar_sources::Loss;
@@ -88,7 +89,10 @@ pub async fn wait_until<T: std::fmt::Debug>(
     within: Duration,
     mut what: impl FnMut() -> (bool, T),
 ) -> Result<T, String> {
-    assert!(within >= Duration::from_secs(10), "{name}: deadline under 10 s");
+    assert!(
+        within >= Duration::from_secs(10),
+        "{name}: deadline under 10 s"
+    );
     let start = Instant::now();
     loop {
         let (ok, seen) = what();
@@ -100,6 +104,10 @@ pub async fn wait_until<T: std::fmt::Debug>(
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// A folder removed on drop (no `tempfile` dependency).
@@ -123,11 +131,19 @@ impl Drop for Folder {
     }
 }
 
-/// One key: its info hash, prepared torrent and fate.
+/// One key: its info hash, info dict, prepared torrent and fate.
 struct Key {
     hash: InfoHash,
+    raw: Vec<u8>,
     torrent: Prepared,
     fate: Fate,
+}
+
+/// The peer a sighting names: a public address (the coordinator relays
+/// none from private or documentation ranges), dialled only through the
+/// [`coord::Swarm`].
+fn peer() -> SocketAddr {
+    SocketAddr::from(([203, 0, 114, 1], 6881))
 }
 
 /// What a passing run saw, for the smoke tests' own checks.
@@ -151,7 +167,11 @@ pub struct Harness {
     by_hash: HashMap<[u8; 20], usize>,
     /// Who was granted each key on its first claim.
     first: HashMap<usize, usize>,
-    log: Vec<FetchRecord>,
+    /// Grants to the drain's sightings: keys whose lease ended between
+    /// the look and the claim, harvested again.
+    refound: i64,
+    swarm: Arc<coord::Swarm>,
+    log: Arc<Mutex<Vec<FetchRecord>>>,
     generation: u32,
     /// The token epoch of grants since the last coordinator start.
     epoch: Option<u64>,
@@ -161,7 +181,7 @@ pub struct Harness {
 }
 
 /// A torrent named after the seed and key, so every key is distinct.
-fn torrent(prep: &Store, seed: u64, i: usize) -> Prepared {
+fn torrent(prep: &Store, seed: u64, i: usize) -> (Vec<u8>, Prepared) {
     let name = format!("Chaos Seed {seed:016x} Key {i:03}.mkv");
     let raw = format!(
         "d6:lengthi{}e4:name{}:{name}12:piece lengthi1048576e6:pieces20:{}e",
@@ -171,9 +191,11 @@ fn torrent(prep: &Store, seed: u64, i: usize) -> Prepared {
     )
     .into_bytes();
     let info = Info::parse(&raw).expect("an info dict");
-    prep.preparer()
+    let p = prep
+        .preparer()
         .prepare(&info, Some(&raw))
-        .expect("a prepared torrent")
+        .expect("a prepared torrent");
+    (raw, p)
 }
 
 impl Harness {
@@ -189,18 +211,34 @@ impl Harness {
             .iter()
             .enumerate()
             .map(|(i, &fate)| {
-                let torrent = torrent(&prep, plan.seed, i);
+                let (raw, torrent) = torrent(&prep, plan.seed, i);
                 Key {
                     hash: torrent.info_hash,
+                    raw,
                     torrent,
                     fate,
                 }
             })
             .collect();
         drop(prep);
-        let by_hash = keys.iter().enumerate().map(|(i, k)| (k.hash.0, i)).collect();
+        let by_hash = keys
+            .iter()
+            .enumerate()
+            .map(|(i, k)| (k.hash.0, i))
+            .collect();
         let dyn_clock: Arc<dyn Clock> = clock.clone();
-        let coord = Coord::start(&dir.0, dyn_clock.clone(), TTL_SECS).await;
+        let log: Arc<Mutex<Vec<FetchRecord>>> = Arc::default();
+        let swarm = Arc::new(coord::Swarm {
+            torrents: keys
+                .iter()
+                .map(|k| (k.hash, (k.fate == Fate::Fetches).then(|| k.raw.clone())))
+                .collect(),
+            log: log.clone(),
+            clock: dyn_clock.clone(),
+            generation: AtomicU32::new(0),
+            authority: Mutex::new(None),
+        });
+        let coord = Coord::start(&dir.0, dyn_clock.clone(), TTL_SECS, swarm.clone()).await;
         let mut workers = Vec::new();
         for i in 0..plan.shape.workers {
             let token = coord
@@ -221,7 +259,9 @@ impl Harness {
             keys,
             by_hash,
             first: HashMap::new(),
-            log: Vec::new(),
+            refound: 0,
+            swarm,
+            log,
             generation: 0,
             epoch: None,
             stale_sent: 0,
@@ -240,14 +280,15 @@ impl Harness {
 
     pub fn funnel(&self) -> Funnel {
         let c = self.coord();
-        Funnel::read(&c.db, c.authority())
+        Funnel::read(&c.db, &c.authority())
     }
 
     async fn wait_reconciled(&self, also: impl Fn(&Funnel) -> bool) -> Result<Funnel, String> {
         let c = self.coord();
         let db: &Path = &c.db;
+        let authority = c.authority();
         wait_until("the funnel to reconcile", DEADLINE, || {
-            let f = Funnel::read(db, c.authority());
+            let f = Funnel::read(db, &authority);
             (f.reconciles() && also(&f), f)
         })
         .await
@@ -282,13 +323,20 @@ impl Harness {
         let steps = self.plan.steps.clone();
         for (i, step) in steps.iter().enumerate() {
             self.trace.push(format!("{i}: {step:?}"));
-            self.step(step).await.map_err(|e| self.failure(&format!("step {i} {step:?}: {e}")))?;
+            self.step(step)
+                .await
+                .map_err(|e| self.failure(&format!("step {i} {step:?}: {e}")))?;
             self.wait_reconciled(|_| true)
                 .await
                 .map_err(|e| self.failure(&format!("after step {i} {step:?}: {e}")))?;
         }
-        self.drain().await.map_err(|e| self.failure(&format!("drain: {e}")))?;
-        let report = self.end_checks(started).await.map_err(|e| self.failure(&e))?;
+        self.drain()
+            .await
+            .map_err(|e| self.failure(&format!("drain: {e}")))?;
+        let report = self
+            .end_checks(started)
+            .await
+            .map_err(|e| self.failure(&e))?;
         self.shutdown().await;
         Ok(report)
     }
@@ -342,7 +390,10 @@ impl Harness {
                 self.ensure_connected(worker).await?;
             }
             Step::RestartCoordinator => self.restart_coordinator().await?,
-            Step::Expire => self.advance(Duration::from_secs(TTL_SECS as u64 + 1)).await?,
+            Step::Expire => {
+                self.advance(Duration::from_secs(TTL_SECS as u64 + 1))
+                    .await?
+            }
             Step::Tick => {
                 let beat = self.coord().server.heartbeat_interval();
                 self.advance(beat).await?;
@@ -353,9 +404,13 @@ impl Harness {
 
     async fn find(&mut self, w: usize, keys: &[usize]) -> Result<(), String> {
         let hashes: Vec<InfoHash> = keys.iter().map(|&k| self.keys[k].hash).collect();
-        let grants = self.workers[w].find(&hashes).await;
+        let grants = self.workers[w].find(&hashes, &[]).await;
         if grants.len() != keys.len() {
-            return Err(format!("worker {w}: {} answers to {} claims", grants.len(), keys.len()));
+            return Err(format!(
+                "worker {w}: {} answers to {} claims",
+                grants.len(),
+                keys.len()
+            ));
         }
         for g in grants {
             if let GrantItem::Granted { key, token, .. } = g {
@@ -383,7 +438,7 @@ impl Harness {
             let Some(&k) = self.by_hash.get(&key) else {
                 return Err(format!("worker {w} was granted a key nobody found"));
             };
-            self.log.push(FetchRecord {
+            lock(&self.log).push(FetchRecord {
                 key: InfoHash(key),
                 node: w,
                 token,
@@ -460,7 +515,10 @@ impl Harness {
         let mut reports = Vec::new();
         let mut records = Vec::new();
         for (i, &(key, token)) in history.iter().enumerate() {
-            if history[i + 1..].iter().any(|&(k, t)| k == key && t != token) {
+            if history[i + 1..]
+                .iter()
+                .any(|&(k, t)| k == key && t != token)
+            {
                 reports.push(OutcomeItem {
                     key,
                     token,
@@ -472,7 +530,12 @@ impl Harness {
         }
         // Guessed tokens in this coordinator's epoch: never issued.
         if let Some(epoch) = self.epoch {
-            for &(key, token) in history.iter().rev().filter(|(_, t)| t >> 32 == epoch).take(3) {
+            for &(key, token) in history
+                .iter()
+                .rev()
+                .filter(|(_, t)| t >> 32 == epoch)
+                .take(3)
+            {
                 let guess = token ^ (1 << 31);
                 reports.push(OutcomeItem {
                     key,
@@ -482,7 +545,10 @@ impl Harness {
                     },
                 });
                 let k = self.by_hash[&key];
-                if self.keys[k].fate == Fate::Fetches {
+                // One record a key: a batch refuses a repeat whole.
+                if self.keys[k].fate == Fate::Fetches
+                    && !records.iter().any(|r: &ResultRecord| r.key.0 == key)
+                {
                     records.push(ResultRecord {
                         key: InfoHash(key),
                         token: Token(guess),
@@ -569,7 +635,10 @@ impl Harness {
         self.generation += 1;
         self.epoch = None;
         let dyn_clock: Arc<dyn Clock> = self.clock.clone();
-        let coord = Coord::start(&self.dir.0, dyn_clock, TTL_SECS).await;
+        self.swarm
+            .generation
+            .store(self.generation, Ordering::Release);
+        let coord = Coord::start(&self.dir.0, dyn_clock, TTL_SECS, self.swarm.clone()).await;
         for w in &self.workers {
             w.relay.retarget(coord.addr);
         }
@@ -602,21 +671,108 @@ impl Harness {
             self.ensure_connected(w).await?;
         }
         for _ in 0..8 {
+            self.sight_local().await?;
             for w in 0..self.workers.len() {
                 self.ensure_connected(w).await?;
                 self.work(w, false).await?;
             }
-            if self.wait_reconciled(|f| f.in_flight == 0).await.is_ok() {
+            // Everything left in flight is now a result the coordinator
+            // took and its writer is committing, or something only an
+            // expiry moves (a lease waiting for a re-grant, a fetched mark
+            // whose commit never came). Wait only for the first kind.
+            if self.settling() {
+                self.wait_reconciled(|f| f.in_flight == 0).await?;
                 return Ok(());
             }
-            self.advance(Duration::from_secs(TTL_SECS as u64 + 1)).await?;
+            self.advance(Duration::from_secs(TTL_SECS as u64 + 1))
+                .await?;
         }
         Err("still in flight after 8 rounds of work and expiry".into())
     }
 
+    /// Whether every key in flight is one whose results a worker's
+    /// accepted batch carried (its commit is on the way).
+    fn settling(&self) -> bool {
+        let authority = self.coord().authority();
+        if authority.pending() > 0 {
+            return false;
+        }
+        let accepted: std::collections::HashSet<[u8; 20]> = self
+            .workers
+            .iter()
+            .flat_map(|w| w.state().accepted_keys.clone())
+            .collect();
+        self.keys.iter().all(|k| match authority.get(&k.hash) {
+            None => true,
+            Some(l) => l.holder != WorkerId::LOCAL && accepted.contains(&k.hash.0),
+        })
+    }
+
+    /// Keys the coordinator's built-in worker holds (leases restored at a
+    /// restart) have no peers: a worker sights each, and its claim's hint
+    /// goes to the built-in worker, which fetches.
+    async fn sight_local(&mut self) -> Result<(), String> {
+        let authority = self.coord().authority();
+        let local: Vec<InfoHash> = self
+            .keys
+            .iter()
+            .map(|k| k.hash)
+            .filter(|h| {
+                authority
+                    .get(h)
+                    .is_some_and(|l| l.holder == WorkerId::LOCAL)
+            })
+            .collect();
+        // A key whose fetch always fails has no peer to hint: the built-in
+        // worker, with no DHT to look it up, would wait for one forever.
+        // Its lease ends as the pool's give-up would end it.
+        let (doomed, local): (Vec<InfoHash>, Vec<InfoHash>) = local
+            .into_iter()
+            .partition(|h| self.keys[self.by_hash[&h.0]].fate == Fate::Lost);
+        for h in doomed {
+            if let Some(l) = authority.get(&h).filter(|l| l.holder == WorkerId::LOCAL) {
+                authority.lost(&h, l.token, Loss::Unreachable as u8);
+            }
+        }
+        // A hint reaches the pool only once the key is in it, which a
+        // restored lease may not be yet: sight again (pacing only) until
+        // the built-in worker has finished with every key.
+        let w = self.reachable()[0];
+        let start = Instant::now();
+        loop {
+            let left: Vec<InfoHash> = local
+                .iter()
+                .copied()
+                .filter(|h| {
+                    authority
+                        .get(h)
+                        .is_some_and(|l| l.holder == WorkerId::LOCAL)
+                })
+                .collect();
+            if left.is_empty() {
+                return Ok(());
+            }
+            if start.elapsed() > DEADLINE {
+                return Err(format!(
+                    "the built-in worker still holds {} sighted keys",
+                    left.len()
+                ));
+            }
+            let grants = self.workers[w].find(&left, &[peer()]).await;
+            for g in grants {
+                if let GrantItem::Granted { key, token, .. } = g {
+                    // Lost between the look and the claim: found again.
+                    self.refound += 1;
+                    self.workers[w].state().held.insert(key, token);
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
     async fn end_checks(&self, started: Instant) -> Result<Report, String> {
         let f = self.wait_reconciled(|f| f.in_flight == 0).await?;
-        let granted = self.first.len() as i64;
+        let granted = self.first.len() as i64 + self.refound;
         if f.harvested != granted {
             return Err(format!(
                 "exactly-once: harvested {} for {granted} keys granted on their first claim",
@@ -624,9 +780,12 @@ impl Harness {
             ));
         }
         let ttl_ms = TTL_SECS * 1000;
-        let bad = violations(&self.log, ttl_ms);
+        let bad = violations(&lock(&self.log), ttl_ms);
         if !bad.is_empty() {
-            return Err(format!("exactly-once: fetched twice:\n  {}", bad.join("\n  ")));
+            return Err(format!(
+                "exactly-once: fetched twice:\n  {}",
+                bad.join("\n  ")
+            ));
         }
         let store = coord::reader(&self.db());
         for (i, k) in self.keys.iter().enumerate() {
@@ -637,7 +796,7 @@ impl Harness {
         Ok(Report {
             funnel: f,
             granted,
-            fetches: self.log.len(),
+            fetches: lock(&self.log).len(),
             stale_sent: self.stale_sent,
             replays: self.replays,
             elapsed: started.elapsed(),
@@ -646,9 +805,12 @@ impl Harness {
 
     /// The failure text: what went wrong, the plan, and what the run saw.
     fn failure(&self, what: &str) -> String {
-        let mut s = format!("chaos seed {:#x} failed: {what}\n\n{}\n", self.plan.seed, self.plan);
+        let mut s = format!(
+            "chaos seed {:#x} failed: {what}\n\n{}\n",
+            self.plan.seed, self.plan
+        );
         if let Some(c) = &self.coord {
-            let _ = writeln!(s, "funnel: {:?}", Funnel::read(&c.db, c.authority()));
+            let _ = writeln!(s, "funnel: {:?}", Funnel::read(&c.db, &c.authority()));
             let _ = writeln!(s, "server: {:?}", c.server.snapshot());
             let r = &c.remote().stats;
             let _ = writeln!(
@@ -659,6 +821,20 @@ impl Harness {
                 r.stale.load(Ordering::Relaxed),
                 r.late.load(Ordering::Relaxed),
             );
+        }
+        if let Some(c) = &self.coord {
+            let authority = c.authority();
+            let log = lock(&self.log);
+            for (i, k) in self.keys.iter().enumerate() {
+                if let Some(l) = authority.get(&k.hash) {
+                    let fetches: Vec<_> = log.iter().filter(|r| r.key == k.hash).collect();
+                    let _ = writeln!(
+                        s,
+                        "in flight: key {i} ({:?}) holder {:?} token {:#x}; fetches {fetches:?}",
+                        k.fate, l.holder, l.token.0
+                    );
+                }
+            }
         }
         for w in &self.workers {
             let st = w.state();

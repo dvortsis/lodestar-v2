@@ -187,7 +187,8 @@ impl Plan {
                     let keys: Vec<usize> = (0..n)
                         .map(|_| unfound.remove(rng.below(unfound.len())))
                         .collect();
-                    let others: Vec<usize> = live.iter().copied().filter(|&o| o != worker).collect();
+                    let others: Vec<usize> =
+                        live.iter().copied().filter(|&o| o != worker).collect();
                     let also = (!others.is_empty() && rng.chance(35))
                         .then(|| (others[rng.below(others.len())], keys[rng.below(keys.len())]));
                     Step::Find { worker, keys, also }

@@ -46,11 +46,7 @@ impl Funnel {
             *n += c.count;
         }
         f.late = store
-            .rollup(
-                lodestar_pipeline::metric::LATE_RESULTS,
-                i64::MIN,
-                i64::MAX,
-            )
+            .rollup(lodestar_pipeline::metric::LATE_RESULTS, i64::MIN, i64::MAX)
             .expect("the late-results rollup")
             .iter()
             .map(|c| c.value)
@@ -125,12 +121,18 @@ mod tests {
     fn a_second_fetch_needs_an_expiry_or_a_restart_between() {
         let ttl = 600_000;
         // Within the TTL, another node: a violation.
-        assert_eq!(violations(&[at(0, 1, 0, 0), at(1, 2, 0, ttl)], ttl).len(), 1);
+        assert_eq!(
+            violations(&[at(0, 1, 0, 0), at(1, 2, 0, ttl)], ttl).len(),
+            1
+        );
         // Past it, or after a restart: allowed.
         assert!(violations(&[at(0, 1, 0, 0), at(1, 2, 0, ttl + 1)], ttl).is_empty());
         assert!(violations(&[at(0, 1, 0, 0), at(1, 2, 1, 5)], ttl).is_empty());
         // One lease fetched twice: a violation at any gap.
-        assert_eq!(violations(&[at(0, 1, 0, 0), at(1, 1, 1, 10 * ttl)], ttl).len(), 1);
+        assert_eq!(
+            violations(&[at(0, 1, 0, 0), at(1, 1, 1, 10 * ttl)], ttl).len(),
+            1
+        );
         // The same node again under a new lease: allowed.
         assert!(violations(&[at(0, 1, 0, 0), at(0, 2, 0, 5)], ttl).is_empty());
     }
