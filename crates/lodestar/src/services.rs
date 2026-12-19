@@ -909,7 +909,11 @@ impl Services {
                 Arc::new(crate::notify_dispatch::FromSettings),
                 crate::notify_dispatch::DispatchConfig::default(),
             )
-            .with_health(Arc::new(crate::notify_dispatch::ApiHealth(api.clone())));
+            .with_health(Arc::new(crate::notify_dispatch::ApiHealth(api.clone())))
+            .with_digest(
+                Arc::new(crate::notify_dispatch::ApiDigest(api.clone())),
+                settings.subscribe(),
+            );
             let offline = crate::fixture::active();
             if !offline {
                 crate::notify_dispatch::publish(Some(dispatcher.stats.clone()));

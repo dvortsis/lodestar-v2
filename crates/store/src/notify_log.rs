@@ -184,7 +184,10 @@ impl Store {
 
     /// Deletes rows created before `before`, then the oldest finished
     /// rows beyond the newest `max_rows` finished ones. A `Pending` row is
-    /// never taken by the count: it hasn't been sent yet. Returns how many
+    /// never taken by the count: it hasn't been sent yet. Nor is a
+    /// digest's (`digest:…`): its key keeps a period from going out twice
+    /// across restarts for the week it can come due again, however many
+    /// alerts are sent meanwhile; there are a few a month. Returns how many
     /// went.
     pub fn notify_prune(&mut self, before: i64, max_rows: u64) -> Result<usize> {
         let tx = crate::begin_write(&mut self.conn)?;
@@ -194,7 +197,8 @@ impl Store {
         )?;
         deleted += tx.execute(
             "DELETE FROM notify_deliveries WHERE state != 0 AND (key, channel) IN (
-                 SELECT key, channel FROM notify_deliveries WHERE state != 0
+                 SELECT key, channel FROM notify_deliveries
+                 WHERE state != 0 AND key NOT LIKE 'digest:%'
                  ORDER BY created_at DESC, key DESC, channel DESC LIMIT -1 OFFSET ?1)",
             [max_rows.min(i64::MAX as u64) as i64],
         )?;
@@ -450,6 +454,25 @@ mod tests {
             .map(|i| format!("k{i}"))
             .collect();
         assert_eq!(left, ["k0", "k1", "k5"]);
+    }
+
+    #[test]
+    fn the_count_prune_spares_digests_and_the_age_prune_doesnt() {
+        let (_d, mut s) = store();
+        s.notify_claim("digest:weekly:100", 1, b"", 100).unwrap();
+        s.notify_mark("digest:weekly:100", 1, DeliveryState::Sent, 101)
+            .unwrap();
+        for i in 0..3 {
+            s.notify_claim(&format!("alert:{i}"), 1, b"", 200 + i)
+                .unwrap();
+            s.notify_mark(&format!("alert:{i}"), 1, DeliveryState::Sent, 300)
+                .unwrap();
+        }
+        assert_eq!(s.notify_prune(0, 1).unwrap(), 2, "the 2 oldest alerts");
+        assert!(s.notify_state("digest:weekly:100", 1).unwrap().is_some());
+        assert!(s.notify_state("alert:2", 1).unwrap().is_some());
+        assert_eq!(s.notify_prune(150, 1).unwrap(), 1, "the digest, by age");
+        assert_eq!(s.notify_state("digest:weekly:100", 1).unwrap(), None);
     }
 
     #[test]

@@ -64,6 +64,7 @@ Usenet clients (SABnzbd, NZBGet; §18.6) implement `clients::usenet::UsenetClien
    - Network errors convert with `?`: `AttemptError: From<NetError>` already decides what's retryable.
 4. Don't retry inside the channel. `notify::deliver(&channel, &n, &RetryPolicy::default())` owns retries, backoff with jitter and the `DeliveryOutcome`. The caller records that outcome with `IntegrationMetrics::record_delivery`.
 5. Use `Notification::id()` as the idempotency key if the service has one; it stays the same on every retry.
+6. Send `body` as the text. `Notification::html` is a whole HTML document that only email sends, in place of the HTML part it builds from `body`. The digest sets it (§10.9.7). Email ignores one over its HTML part's cap. A new channel that renders HTML may use it, the same way.
 
 ## Webhook signatures (receivers)
 

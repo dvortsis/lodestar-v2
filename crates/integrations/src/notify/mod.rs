@@ -87,6 +87,10 @@ pub struct Notification {
     /// A link back into Lodestar (the alert's results, or Insights).
     pub link: Option<String>,
     pub items: Vec<NotificationItem>,
+    /// A whole HTML document for email's HTML part, in place of the one
+    /// built from `body` (the digest's, §10.9.7). The other channels send
+    /// `body`. Email ignores one over its HTML part's cap.
+    pub html: Option<String>,
     /// Unix seconds.
     pub created_at: u64,
 }
@@ -109,6 +113,7 @@ impl Notification {
             body: body.into(),
             link: None,
             items: Vec::new(),
+            html: None,
             created_at: now.as_secs(),
         }
     }
