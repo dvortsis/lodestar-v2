@@ -9,7 +9,6 @@
 //! [`Handles`], and stops in [`Handles::shutdown`].
 
 use std::future::Future;
-use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -133,6 +132,9 @@ impl Services {
             source,
         })?;
         crate::data_dir::secure(&config.data_dir);
+        // Every store this run opens holds its pair records under the
+        // folder's key, before any of them opens (X-pair-keys).
+        config.install_pair_key()?;
         // `/system`'s start time, whichever entry point runs this (B2c).
         system::Restart::global().started();
         // A pending HTTP-address change, before the registry loads (B2c).
@@ -180,7 +182,7 @@ impl Services {
             pipeline_config.fetch.guard = Some(guard.clone());
             pipeline_config.vpn = Some(guard.clone());
         }
-        let key = seal_key(&config.data_dir.join("seal.key"))?;
+        let key = crate::config::seal_key(&config.data_dir.join("seal.key"))?;
         pipeline_config.sealer = Some(Arc::new(Sealer::new(&key)));
         // The core re-judge's readers wait while a search runs.
         pipeline_config.rejudge_yield =
@@ -1736,23 +1738,6 @@ impl lodestar_api::webhooks::WebhookSink for ArrSink {
 /// The key that seals quarantined names (§20.3), created on first use.
 /// It lives beside the database, not in it, so a copy of the database
 /// alone doesn't reveal names; on Unix only the owner can read it.
-fn seal_key(path: &Path) -> Result<[u8; 32], BoxError> {
-    if let Some(key) = crate::filter_load::read_seal_key(path)? {
-        return Ok(key);
-    }
-    let key = Sealer::generate_key()?;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options
-        .open(path)
-        .map_err(|e| format!("creating {}: {e}", path.display()))?;
-    file.write_all(&key)?;
-    file.sync_all()?;
-    Ok(key)
-}
-
 /// The API's interest hints go to the scrape scheduler; its searches to
 /// the Serve rollups (§10.9.5).
 #[derive(Debug)]
@@ -2749,6 +2734,16 @@ mod start_failure_tests {
         let text = e.to_string();
         assert!(text.starts_with(&format!("binding {addr}: ")), "{text}");
         assert_eq!(next_start_finds(&config), (None, true));
+        // The start installed the folder's pair key before any store
+        // opened (X-pair-keys): another key for the folder is refused.
+        assert!(
+            lodestar_store::pair_key::install(
+                &config.data_dir,
+                lodestar_store::pair_key::PairKey::development()
+            )
+            .is_err(),
+            "serve's start installs the data folder's pair key"
+        );
     }
 
     /// The cluster port is taken with workers allowed: `Cluster::start`

@@ -33,12 +33,22 @@ pub struct Report {
     pub files: Vec<(String, u64)>,
     pub schema: i64,
     pub torrents: Option<u64>,
+    /// The store holds hybrid-torrent pair records and the data folder has
+    /// no `seal.key`: the copy can't be written to as it is.
+    pub pairs_without_key: bool,
 }
 
 /// Backs up into a new folder `lodestar-backup-<UTC time>` under `to`
 /// (default: `<data>/backups`).
 pub fn run(config: &Config, config_file: Option<&Path>, to: Option<&Path>) -> Outcome {
     let report = backup(config, config_file, to, unix_now())?;
+    if report.pairs_without_key {
+        eprintln!(
+            "warning: the store holds hybrid-torrent pair records but the data folder has no \
+             seal.key, so this backup can't be written to once restored. Restore the original \
+             seal.key, or run `lodestar reset-pair-records` after the restore."
+        );
+    }
     println!("Backup written to {}", report.dir.display());
     for (name, bytes) in &report.files {
         println!("  {name:<14} {}", format_bytes(*bytes));
@@ -113,6 +123,20 @@ pub fn backup(
     })?;
     let schema = schema_version(&check).map_err(failed("reading the copy's schema"))?;
     let torrents = torrent_count(&check).map_err(failed("counting the copy's torrents"))?;
+    let pairs_without_key = !data.join("seal.key").is_file()
+        && check
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_schema
+                                WHERE type = 'table' AND name = 'swarm_pair_keys')",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(failed("reading the copy's schema"))?
+        && check
+            .query_row("SELECT EXISTS (SELECT 1 FROM swarm_pair_keys)", [], |r| {
+                r.get::<_, bool>(0)
+            })
+            .map_err(failed("reading the copy's pair records"))?;
     drop(check);
     files.push((db_name.to_string(), super::util::file_len(&copy)));
 
@@ -138,6 +162,7 @@ pub fn backup(
         files,
         schema,
         torrents,
+        pairs_without_key,
     })
 }
 
@@ -456,6 +481,32 @@ mod unix_tests {
         for (name, _) in &r.files {
             assert_eq!(mode(&r.dir.join(name)), 0o600, "{name}");
         }
+    }
+
+    /// Pair records with no seal.key to read them: the backup says so.
+    #[test]
+    fn a_backup_of_pair_records_without_the_key_warns() {
+        let data = tempfile::tempdir().unwrap();
+        let config = config(data.path());
+        let store =
+            lodestar_store::Store::open(config.db_path(), lodestar_store::StoreConfig::default())
+                .unwrap();
+        store
+            .connection()
+            .execute(
+                "INSERT INTO swarm_pair_keys (k, sealed)
+                 VALUES (pair_k(?1), pair_open(?1, ?2)), (pair_k(?2), pair_open(?2, ?1))",
+                [&[1u8; 20][..], &[2u8; 20][..]],
+            )
+            .unwrap();
+        drop(store);
+        let to = tempfile::tempdir().unwrap();
+        let r = backup(&config, None, Some(to.path()), 1_800_000_000).unwrap();
+        assert!(r.pairs_without_key);
+        assert!(!data.path().join("seal.key").exists(), "never made");
+        std::fs::write(data.path().join("seal.key"), [7u8; 32]).unwrap();
+        let r = backup(&config, None, Some(to.path()), 1_800_000_001).unwrap();
+        assert!(!r.pairs_without_key);
     }
 
     #[test]

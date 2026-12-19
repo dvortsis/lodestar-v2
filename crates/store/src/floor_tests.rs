@@ -1296,12 +1296,7 @@ fn held_any_covers_every_hold_kind() {
             "quarantine" => hold_row(&s, "quarantine", held),
             _ => {
                 hold_row(&s, "tombstones", h(9));
-                s.conn
-                    .execute(
-                        "INSERT INTO swarm_pairs (v1, v2) VALUES (?1, ?2)",
-                        params![&h(9)[..], &held[..]],
-                    )
-                    .unwrap();
+                crate::pairs::record(&s.conn, &[h(9), held]).unwrap();
             }
         }
         // A list that isn't floor-marked holds nothing here.

@@ -336,7 +336,8 @@ fn a_waiting_torrent_is_judged_under_its_partners_too() {
     store
         .connection()
         .execute(
-            "INSERT INTO swarm_pairs (v1, v2) VALUES (?1, ?2)",
+            "INSERT INTO swarm_pair_keys (k, sealed)
+             VALUES (pair_k(?1), pair_open(?1, ?2)), (pair_k(?2), pair_open(?2, ?1))",
             [&ha[..], &partner[..]],
         )
         .unwrap();

@@ -15,7 +15,12 @@ lodestar-metainfo.workspace = true
 # for the updater too (X-aud-snapshot-space), at the version and features
 # the lock already has through tantivy, lodestar and search.
 fs4 = { version = "=0.13.1", default-features = false, features = ["sync"] }
-rusqlite = { version = "0.41.1", features = ["bundled"] }
+# `functions`: the pair records' keyed lookup in SQL (`pair_key.rs`,
+# X-pair-keys), which the hold tables' triggers call.
+rusqlite = { version = "0.41.1", features = ["bundled", "functions"] }
+# The pair records' keyed lookup and seal (`pair_key.rs`), at the version
+# the lock already has for the webhooks' signatures.
+hmac = "0.13.0"
 sha2 = "0.11.0"
 zstd = "0.14.3"
 

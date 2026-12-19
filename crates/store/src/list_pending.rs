@@ -234,29 +234,37 @@ pub(crate) fn hide_under_lists(
     let drops = |a: u8| a != QUARANTINE;
     let mut found: std::collections::BTreeMap<i64, (i64, u8)> = std::collections::BTreeMap::new();
     // What's under a listed hash's partner is under the list too.
-    let copy_pairs = has("swarm_pairs")?;
-    let pairs_in = if copy_pairs {
-        Some(c)
-    } else {
-        live.query_row(
-            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table'
-                 AND name = 'swarm_pairs')",
-            [],
-            |r| r.get::<_, bool>(0),
-        )?
-        .then_some(live)
+    // The pairs' query on a connection: keyed from V26, `swarm_pairs`
+    // from V19 to V25, none below V19.
+    let pairs_sql = |conn: &Connection| -> rusqlite::Result<Option<&'static str>> {
+        let has = |name: &str| -> rusqlite::Result<bool> {
+            conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
+                [name],
+                |r| r.get(0),
+            )
+        };
+        Ok(if has("swarm_pair_keys")? {
+            Some("SELECT pair_open(?1, sealed) FROM swarm_pair_keys WHERE k = pair_k(?1)")
+        } else if has("swarm_pairs")? {
+            Some(
+                "SELECT v2 FROM swarm_pairs WHERE v1 = ?1
+                 UNION SELECT v1 FROM swarm_pairs WHERE v2 = ?1",
+            )
+        } else {
+            None
+        })
+    };
+    let copy_sql = pairs_sql(c)?;
+    let copy_pairs = copy_sql.is_some();
+    let pairs_in = match copy_sql {
+        Some(sql) => Some((c, sql)),
+        None => pairs_sql(live)?.map(|sql| (live, sql)),
     };
     // The rows reached under a listed hash itself, or through the copy's
     // own pairs: only these may be put aside.
     let mut direct: std::collections::HashSet<i64> = std::collections::HashSet::new();
-    let mut partners = pairs_in
-        .map(|p| {
-            p.prepare(
-                "SELECT v2 FROM swarm_pairs WHERE v1 = ?1
-                 UNION SELECT v1 FROM swarm_pairs WHERE v2 = ?1",
-            )
-        })
-        .transpose()?;
+    let mut partners = pairs_in.map(|(p, sql)| p.prepare(sql)).transpose()?;
     for (list, action, data) in &lists {
         for h in data.chunks_exact(20) {
             let mut probe = vec![(h.to_vec(), true)];
