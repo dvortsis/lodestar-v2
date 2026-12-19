@@ -38,6 +38,11 @@ fn d(entries: Vec<(&str, OwnedValue)>) -> OwnedValue {
 /// A multi-file info dict with files of these sizes, each flagged as
 /// padding or not.
 fn raw(name: &str, files: &[(i64, bool)]) -> Vec<u8> {
+    raw_in_pieces(name, files, 16_384)
+}
+
+/// [`raw`] with pieces of `piece_len` bytes.
+fn raw_in_pieces(name: &str, files: &[(i64, bool)], piece_len: i64) -> Vec<u8> {
     let list = files
         .iter()
         .enumerate()
@@ -56,11 +61,11 @@ fn raw(name: &str, files: &[(i64, bool)]) -> Vec<u8> {
         })
         .collect();
     let total: i64 = files.iter().map(|(len, _)| len).sum();
-    let pieces = (total + 16_383) / 16_384;
+    let pieces = (total + piece_len - 1) / piece_len;
     to_vec(&d(vec![
         ("files", OwnedValue::List(list)),
         ("name", OwnedValue::Bytes(name.as_bytes().to_vec())),
-        ("piece length", OwnedValue::Int(16_384)),
+        ("piece length", OwnedValue::Int(piece_len)),
         ("pieces", OwnedValue::Bytes(vec![0; pieces as usize * 20])),
     ]))
 }
@@ -79,21 +84,29 @@ fn flagged() -> Vec<(i64, bool)> {
 
 /// The three torrents: the original upload, one whose flags' variant is
 /// its signature, and an unrelated upload.
-fn torrents() -> [(&'static str, Vec<(i64, bool)>); 3] {
-    [
-        ("Original Upload", plain(&SPECIFIC)),
-        ("Variant Match", flagged()),
-        ("Unrelated Upload", plain(&OTHER)),
+fn torrents() -> Vec<(String, Vec<(i64, bool)>)> {
+    vec![
+        ("Original Upload".into(), plain(&SPECIFIC)),
+        ("Variant Match".into(), flagged()),
+        ("Unrelated Upload".into(), plain(&OTHER)),
     ]
 }
 
 /// A store of [`torrents`], indexed by `index` (with its generations),
 /// and the API over it; the stored ids in order.
 fn setup(index: Option<SearchIndex>) -> (FiltersApi, Vec<i64>, tempfile::TempDir) {
+    setup_of(index, torrents())
+}
+
+/// [`setup`] with these torrents, stored and indexed in this order.
+fn setup_of(
+    index: Option<SearchIndex>,
+    torrents: Vec<(String, Vec<(i64, bool)>)>,
+) -> (FiltersApi, Vec<i64>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path().join("t.db"), StoreConfig::default()).unwrap();
     store.register_source("dht", "1", 1).unwrap();
-    let ids: Vec<i64> = torrents()
+    let ids: Vec<i64> = torrents
         .iter()
         .map(|(name, files)| {
             let raw = raw(name, files);
@@ -113,7 +126,7 @@ fn setup(index: Option<SearchIndex>) -> (FiltersApi, Vec<i64>, tempfile::TempDir
         .collect();
     let index = index.map(|index| {
         let mut w = index.writer(15 << 20).unwrap();
-        w.catch_up(&mut store, 10_000).unwrap();
+        while w.catch_up(&mut store, 10_000).unwrap() > 0 {}
         w.commit().unwrap();
         index.into()
     });
@@ -257,6 +270,47 @@ fn an_index_without_the_flags_variant_gates_the_core() {
     assert!(!served(&api, ids[1]));
 }
 
+/// A payload exception is checked against stored torrents found by their
+/// own signature: the 16 torrents the check reads aren't all ones that
+/// hold it only as their flags' variant. There are 16 of those, rare
+/// beside the 200 that hold it (so a ranking by how rare each variant is
+/// would put them all first), stored before and after those (so the
+/// check finds one whichever way equal ranks fall).
+#[test]
+fn a_payload_exception_finds_its_torrent_past_flags_variants() {
+    let variants =
+        |from: usize| (from..from + 8).map(|n| (format!("Variant Match {n}"), flagged()));
+    let list: Vec<(String, Vec<(i64, bool)>)> = variants(0)
+        .chain((0..200).map(|n| (format!("Original Upload {n}"), plain(&SPECIFIC))))
+        .chain(variants(8))
+        .collect();
+    let (api, _ids, _dir) = setup_of(Some(SearchIndex::in_memory().unwrap()), list);
+    let change = Change::AddRule {
+        query: "unrelated".into(),
+        action: "hide".into(),
+        unless: None,
+        shadow_days: None,
+    };
+    api.apply(&change, Assessment::default(), NOW).unwrap();
+    let rule = api.store.lock().unwrap().rule_set().unwrap().rules[0].id;
+    let info = Info::parse(&raw("x", &plain(&SPECIFIC))).unwrap();
+    let files = lodestar_classify::file_infos(
+        &info.files,
+        info.path_encoding,
+        lodestar_classify::payload::Layout::of(&info),
+    );
+    let sig = lodestar_classify::payload::payload_sig(&files).unwrap();
+    let change = Change::AddException {
+        rule: format!("U-{rule}"),
+        what: lodestar_api::dto::filters::MatchInput {
+            payload: Some(lodestar_search::query::sig_hex(sig)),
+            ..Default::default()
+        },
+    };
+    api.apply(&change, Assessment::default(), NOW)
+        .expect("the stored torrent shows the payload is specific");
+}
+
 // ---- the siblings panel ----------------------------------------------------
 
 mod siblings {
@@ -274,7 +328,7 @@ mod siblings {
     use serde_json::{Value, json};
     use tower::ServiceExt;
 
-    use super::raw;
+    use super::{raw, raw_in_pieces};
 
     const PASSWORD: &str = "correct horse battery";
     const GIB: i64 = 1 << 30;
@@ -294,11 +348,11 @@ mod siblings {
     /// The season; a torrent that also lists a file flagged as padding
     /// that isn't honoured as padding (so its flags' variant is the
     /// season's signature); and an identical clone.
-    fn torrents() -> [(&'static str, Vec<(i64, bool)>); 3] {
-        [
-            ("Season.Ref", season(&[])),
-            ("Season.Variant", season(&[(super::ODD, true)])),
-            ("Season.Clone", season(&[])),
+    fn torrents() -> Vec<(String, Vec<(i64, bool)>)> {
+        vec![
+            ("Season.Ref".into(), season(&[])),
+            ("Season.Variant".into(), season(&[(super::ODD, true)])),
+            ("Season.Clone".into(), season(&[])),
         ]
     }
 
@@ -310,11 +364,20 @@ mod siblings {
     }
 
     fn fixture() -> Fixture {
+        fixture_of(torrents(), 16_384)
+    }
+
+    /// These torrents, stored and indexed in this order, in pieces of
+    /// `piece_len` bytes.
+    fn fixture_of(torrents: Vec<(String, Vec<(i64, bool)>)>, piece_len: i64) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("t.db");
         let mut store = Store::open(&db, StoreConfig::default()).unwrap();
         store.register_source("dht", "1", 1).unwrap();
-        let raws: Vec<Vec<u8>> = torrents().iter().map(|(n, f)| raw(n, f)).collect();
+        let raws: Vec<Vec<u8>> = torrents
+            .iter()
+            .map(|(n, f)| raw_in_pieces(n, f, piece_len))
+            .collect();
         let infos: Vec<Info> = raws.iter().map(|r| Info::parse(r).unwrap()).collect();
         let batch: Vec<NewTorrent<'_>> = infos
             .iter()
@@ -449,6 +512,40 @@ mod siblings {
         assert_eq!(
             names(&body),
             ["Season.Clone", "Season.Ref", "Season.Variant"]
+        );
+    }
+
+    /// The 200 candidates the panel reads aren't all torrents that hold
+    /// the season's signature only as their flags' variant. There are
+    /// 200 of those, rare beside the 400 copies of the season (so a
+    /// ranking by how rare each variant is would put them all first),
+    /// stored before and after the copies (so the panel finds clones
+    /// whichever way equal ranks fall).
+    #[tokio::test]
+    async fn flags_variants_take_no_place_among_identical_clones() {
+        let variants = |from: usize| {
+            (from..from + 100)
+                .map(|n| (format!("Season.Variant.{n}"), season(&[(super::ODD, true)])))
+        };
+        let list: Vec<(String, Vec<(i64, bool)>)> = variants(0)
+            .chain([("Season.Ref".to_owned(), season(&[]))])
+            .chain((0..399).map(|n| (format!("Season.Clone.{n}"), season(&[]))))
+            .chain(variants(100))
+            .collect();
+        // Large pieces keep the 600 info dicts small.
+        let f = fixture_of(list, 256 << 20);
+        let c = session(&f).await;
+        let req = Request::get(format!("/api/v1/torrents/{}/siblings", f.hashes[100]))
+            .header(header::COOKIE, &c)
+            .body(Body::empty())
+            .unwrap();
+        let (status, body, _) = send(&f, req).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let clones = names(&body["identical_payload"]);
+        assert!(!clones.is_empty(), "{}", body["identical_payload"]);
+        assert!(
+            clones.iter().all(|n| n.starts_with("Season.Clone.")),
+            "{clones:?}"
         );
     }
 }

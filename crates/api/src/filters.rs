@@ -1415,10 +1415,16 @@ impl FiltersApi {
             return Ok(None);
         };
         let index = search.index();
-        let node = Node::Sig {
-            sig: lodestar_search::query::sig_hex(sig),
-        };
-        let compiled = index.query(&node, crate::unix_now());
+        // `payload_sig` alone: a torrent that holds `sig` only as its
+        // flags' variant would take a candidate's place and never confirm.
+        let compiled = index
+            .query_payload_sig(
+                &Node::All,
+                sig,
+                crate::unix_now(),
+                &lodestar_search::CancelToken::new(),
+            )
+            .map_err(internal)?;
         let hits = index
             .search_page(
                 &compiled,

@@ -425,7 +425,8 @@ fn content_sizes(tree: &FileTree, layout: Layout) -> Vec<u64> {
 }
 
 /// Identical-payload clones (§6 "Grouping/dedup"): torrents whose
-/// `payload_sig` is this one's, found as `sig:` finds them, each then
+/// `payload_sig` is this one's (not a flags' variant, which `sig:` also
+/// finds: those would take places in the window), each then
 /// confirmed by its stored file sizes, so a signature collision never
 /// shows. `own` is this torrent's row, and `sig` and `sizes` are its
 /// payload signature, which is specific, and [`content_sizes`].
@@ -450,14 +451,8 @@ fn identical_payload(
         ));
     }
     let partial = !availability.complete();
-    let node = shown(
-        &Node::Sig {
-            sig: lodestar_search::query::sig_hex(sig),
-        },
-        adult,
-    );
     let compiled = index
-        .query_cancelled(&node, unix_now(), 0, cancel)
+        .query_payload_sig(&shown(&Node::All, adult), sig, unix_now(), cancel)
         .map_err(search::search_error)?;
     cancel.check().map_err(search::search_error)?;
     let results = index

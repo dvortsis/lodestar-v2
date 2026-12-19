@@ -1560,6 +1560,41 @@ impl SearchIndex {
         Ok(Some(compiled))
     }
 
+    /// `node`, compiled, and narrowed to the torrents whose
+    /// `payload_sig` is `sig`: unlike `sig:`, it leaves out a torrent
+    /// that holds `sig` only as its flags' variant (`payload_sig_flags`).
+    /// For a caller that ranks a capped window of candidates and confirms
+    /// each by its stored files, so those can't take a place in it. The
+    /// term adds nothing to the score. Matches nothing on an index
+    /// without the field.
+    pub fn query_payload_sig(
+        &self,
+        node: &Node,
+        sig: u64,
+        now: i64,
+        cancel: &crate::CancelToken,
+    ) -> Result<Compiled> {
+        let term: Box<dyn Query> = if self.fields.payload_sig == compile::ABSENT {
+            Box::new(tantivy::query::EmptyQuery)
+        } else {
+            Box::new(tantivy::query::ConstScoreQuery::new(
+                Box::new(TermQuery::new(
+                    Term::from_field_u64(self.fields.payload_sig, sig),
+                    IndexRecordOption::Basic,
+                )),
+                0.0,
+            ))
+        };
+        let mut compiled = self.compile_cancelled(node, now, 0, false, cancel)?;
+        let query = std::mem::replace(&mut compiled.query, Box::new(tantivy::query::EmptyQuery));
+        compiled.query = Box::new(BooleanQuery::new(vec![
+            (Occur::Must, query),
+            (Occur::Must, term),
+        ]));
+        compiled.key.push_str(&format!("@payload{sig:016x}"));
+        Ok(compiled)
+    }
+
     /// The same query with the stem tier: each stemmable word also
     /// matches by its light stem in the title (§8). `None` when no word
     /// has a stem alternative, so it would match the same torrents.

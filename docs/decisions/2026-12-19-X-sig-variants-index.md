@@ -11,7 +11,7 @@ The search index holds each payload signature variant: `payload_sig` (`lodestar_
 - **What reads only `payload_sig`, unchanged:**
   - `sig:<info hash>`: a torrent's own signature, and the torrents that hold it as theirs;
   - the similar-payloads group's exclusion of identical clones.
-- **What reads through `sig:` and confirms on stored files:** the identical-clones group (`compare.rs`) and the filter's payload check (`filters.rs`, `payload_specific`). Their candidates now include torrents that hold the signature as their flags' variant. Each candidate is still confirmed on its own files, so neither answer changes; the candidates only share the same window.
+- **What reads only `payload_sig`:** the identical-clones group (`compare.rs`) and the filter's payload check (`filters.rs`, `payload_specific`). Each ranks a capped window of candidates (200 and 16) and confirms each on its stored files, so they search by `payload_sig` alone (`SearchIndex::query_payload_sig`), as `sig:<info hash>` does: a torrent that holds the signature only as its flags' variant would never confirm and would only take a place in the window.
   - A torrent that holds a signature only as its flags' variant is never listed as identical; it's listed as similar where its major files are.
 - **Population:** `payload_sig_flags` is a tracked field, generation 1. `sig:<16 hex>` names both fields in `Node::population_fields`, so a search reports itself partial while either is filling. `sig:<info hash>` names `payload_sig` only.
 
@@ -46,7 +46,9 @@ The search index holds each payload signature variant: `payload_sig` (`lodestar_
 - `crates/api/tests/sig_variants.rs`:
   - `a_signature_change_puts_aside_a_match_by_either_variant`: a report puts aside, at the change, a stored torrent whose flags' variant is the reported signature, and it's held once judged;
   - `an_index_without_the_flags_variant_gates_the_core`;
-  - `siblings::identical_clones_are_confirmed_by_their_own_files`: through the router, the identical-clones group, the similar-payloads group and `sig:`.
+  - `a_payload_exception_finds_its_torrent_past_flags_variants`: 16 torrents that hold the signature only as their flags' variant, rare beside 200 that hold it, don't fill the payload check's window;
+  - `siblings::identical_clones_are_confirmed_by_their_own_files`: through the router, the identical-clones group, the similar-payloads group and `sig:`;
+  - `siblings::flags_variants_take_no_place_among_identical_clones`: the same with the identical-clones group's window (200 beside 400 copies).
 - Updated for v9:
   - `crates/search/src/schema.rs` (the field's options);
   - `population.rs` (the tracked fields);
@@ -56,4 +58,5 @@ The search index holds each payload signature variant: `payload_sig` (`lodestar_
 - **Each rule was undone once to show its test fails:**
   - `sig:` reading `payload_sig` only fails `a_signature_finds_a_torrent_by_either_variant` and the put-aside test;
   - writing the variant even where it's the same fails `the_flags_variant_is_written_only_where_it_differs`;
-  - the put-aside checking `payload_sig` alone fails `an_index_without_the_flags_variant_gates_the_core`.
+  - the put-aside checking `payload_sig` alone fails `an_index_without_the_flags_variant_gates_the_core`;
+  - the two window readers searching through `sig:` fail both window tests (a rarer term ranks first, so the variants fill the window).
