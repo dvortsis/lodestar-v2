@@ -2071,6 +2071,7 @@ fn core_gate(g: lodestar_store::CoreGate) -> InsightsException {
             phase: if g.phase >= 2 { 2 } else { 1 },
             after: g.after,
             max_id: g.max_id,
+            progress: core_gate_share(g.phase, g.after, g.max_id),
             stalled_since: g.stalled.map(|(at, _)| at),
             failed_attempts: g.stalled.map(|(_, n)| u64::try_from(n).unwrap_or(0)),
         }),
@@ -2079,6 +2080,17 @@ fn core_gate(g: lodestar_store::CoreGate) -> InsightsException {
         unit: None,
         value: None,
     }
+}
+
+/// Phase 2's share done: `after / max_id` rounded down to whole
+/// percent and held at 0 to 0.99, so it never reads 100% before the gate
+/// clears. `None` in phase 1 and while no torrent is stored.
+fn core_gate_share(phase: i64, after: i64, max_id: i64) -> Option<f64> {
+    if phase < 2 || max_id <= 0 {
+        return None;
+    }
+    let percent = (after.max(0) as f64 * 100.0 / max_id as f64).floor();
+    Some((percent / 100.0).clamp(0.0, 0.99))
 }
 
 /// Rows that had failed closed read again, and their stand-ins' holds
@@ -2307,6 +2319,36 @@ mod tests {
         funnel_events_since_hour: 0,
         imported: 0,
     };
+
+    #[test]
+    fn the_core_gate_share_rounds_down_and_never_reads_done() {
+        assert_eq!(core_gate_share(1, 50, 100), None, "phase 1");
+        assert_eq!(core_gate_share(2, 50, 0), None, "nothing stored");
+        assert_eq!(core_gate_share(2, 0, 400), Some(0.0));
+        assert_eq!(core_gate_share(2, -5, 400), Some(0.0));
+        assert_eq!(
+            core_gate_share(2, 117, 400),
+            Some(0.29),
+            "29.25% rounds down"
+        );
+        assert_eq!(
+            core_gate_share(2, 119, 400),
+            Some(0.29),
+            "29.75% rounds down"
+        );
+        assert_eq!(
+            core_gate_share(2, 399, 400),
+            Some(0.99),
+            "99.75% rounds down"
+        );
+        assert_eq!(core_gate_share(2, 400, 400), Some(0.99), "held under done");
+        assert_eq!(core_gate_share(2, 900, 400), Some(0.99), "past the top");
+        assert_eq!(
+            core_gate_share(3, 200, 400),
+            Some(0.5),
+            "a later phase reads as 2"
+        );
+    }
 
     fn q(range: &str) -> OverviewQuery {
         OverviewQuery {

@@ -4,7 +4,7 @@
 	import IconError from '~icons/ph/x-circle-bold';
 	import IconWarning from '~icons/ph/warning-bold';
 	import IconOk from '~icons/ph/check-circle-bold';
-	import { formatCount, formatSpan } from '$lib/format';
+	import { formatCount, formatPercent, formatSpan } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import RelativeTime from '$lib/ui/labels/RelativeTime.svelte';
@@ -55,6 +55,12 @@
 				dropped: formatCount(e.counts?.dropped ?? null, locale),
 				hidden: formatCount(e.counts?.hidden ?? null, locale)
 			});
+		if (e.kind === 'filter_core_gate')
+			return e.core_gate?.phase === 2
+				? m.insights_overview_exc_filter_core_gate_2({
+						percent: formatPercent(e.core_gate.progress ?? null, locale, 0)
+					})
+				: m.insights_overview_exc_filter_core_gate_1();
 		if (e.kind === 'data_filesystem') {
 			const k = e.filesystem?.kind;
 			if (k === 'unraid_user_share') return m.insights_overview_exc_fs_unraid_user_share();
@@ -123,6 +129,15 @@
 							<p class="ins-muted" data-testid="insights-exception-{e.kind}-fs-type">
 								{m.insights_overview_exc_fs_type({ type: e.filesystem.fs_type })}
 							</p>
+						{/if}
+						{#if e.core_gate?.stalled_since != null}
+							<p class="ins-muted" data-testid="insights-exception-{e.kind}-stuck">
+								{m.insights_overview_exc_core_gate_stuck({
+									count: formatCount(e.core_gate.failed_attempts ?? null, locale)
+								})}
+								<RelativeTime seconds={e.core_gate.stalled_since} />
+							</p>
+							<p class="ins-muted">{m.insights_overview_exc_core_gate_report()}</p>
 						{/if}
 						<p class="ins-muted">
 							{m.insights_overview_exc_since()}

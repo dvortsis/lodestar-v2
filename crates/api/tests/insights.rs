@@ -1234,6 +1234,27 @@ async fn the_core_gate_is_an_exception_until_the_re_judge_finishes() {
     assert_eq!(e["severity"], "warning");
     assert_eq!(e["fix"], json!({ "kind": "settings", "target": "filters" }));
     assert_eq!(e["core_gate"].get("stalled_since"), None);
+    assert_eq!(e["core_gate"].get("progress"), None, "phase 1 has no share");
+    // Phase 2, over a store whose highest id is 400.
+    torrent(s.connection(), 400, NOW, 1, None, 0);
+    for (after, share) in [(117, json!(0.29)), (400, json!(0.99)), (900, json!(0.99))] {
+        for (key, value) in [
+            (lodestar_store::CORE_PHASE_KEY, 2),
+            (lodestar_store::CORE_GATE_AFTER_KEY, after),
+        ] {
+            s.connection()
+                .execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+                    lodestar_store::rusqlite::params![key, value],
+                )
+                .unwrap();
+        }
+        let v = json_get(&f, &cookie, "/api/v1/insights/overview?range=24h").await;
+        let e = gate(&v).expect("the gate's exception");
+        assert_eq!(e["core_gate"]["phase"], 2);
+        assert_eq!(e["core_gate"]["max_id"], 400);
+        assert_eq!(e["core_gate"]["progress"], share, "after {after}");
+    }
     // Putting aside what wouldn't read failed three times in a row.
     for (key, value) in [
         (lodestar_store::CORE_GATE_FAILED_KEY, 3),

@@ -15187,6 +15187,14 @@
             "description": "1 while it judges the torrents it judges first; 2 while it judges\nevery torrent in id order. The store serves the torrents up to\n`after` in either: a change made while the gate is set starts\nphase 1 again and keeps what's served.",
             "minimum": 0
           },
+          "progress": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Phase 2 only: the share of it done, `after / max_id` rounded down\nto whole percent, 0 to 0.99 (it reads 99% until phase 2 ends).\nAbsent in phase 1, and while no torrent is stored."
+          },
           "stalled_since": {
             "type": [
               "integer",
