@@ -11971,7 +11971,7 @@
         "slice": "M8-PURGE",
         "role": "build",
         "agent": "claude",
-        "doing": "launching",
+        "doing": "step 0",
         "since": "2026-12-19T06:07Z"
       },
       {
@@ -11979,7 +11979,7 @@
         "slice": "M8-CHAOS-1",
         "role": "build",
         "agent": "claude",
-        "doing": "launching",
+        "doing": "step 0",
         "since": "2026-12-19T06:07Z"
       }
     ]
