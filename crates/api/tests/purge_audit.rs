@@ -929,15 +929,23 @@ fn served(answers: &[(String, Reply)], needle: &str) -> Vec<String> {
 }
 
 /// After a purge, the deleted torrents' detail and files answer 404 to
-/// the session and to a key, and no surface serves `needles`.
+/// the session and to a key, every other surface answers 200 (so an
+/// error never counts as absence), and no surface serves `needles`.
 fn assert_gone(answers: &[(String, Reply)], needles: &[&str], hashes: &[&str]) {
     for n in needles {
-        assert_eq!(served(answers, n), Vec::<String>::new(), "{n} still served");
+        assert_eq!(
+            served(answers, n),
+            Vec::<String>::new(),
+            "{n} served after the purge"
+        );
     }
-    for h in hashes {
-        for (surface, r) in answers.iter().filter(|(s, _)| s.contains(h)) {
-            assert_eq!(r.status, StatusCode::NOT_FOUND, "{surface}: {}", r.text);
-        }
+    for (surface, r) in answers {
+        let want = if hashes.iter().any(|h| surface.contains(h)) {
+            StatusCode::NOT_FOUND
+        } else {
+            StatusCode::OK
+        };
+        assert_eq!(r.status, want, "{surface}: {}", r.text);
     }
 }
 
@@ -1010,7 +1018,7 @@ fn assert_records_gone(f: &Fixture, id: u8) {
         {
             assert!(
                 !v.windows(m.len()).any(|w| w == *m),
-                "{plugin}: a setting still holds a purged record"
+                "{plugin}: a setting holds a purged record"
             );
         }
     }
@@ -1045,7 +1053,7 @@ async fn a_feed_source_purge_leaves_nothing_of_its_own_on_any_surface() {
     );
     let detail = f.surfaces(&c, mark::FEED_CLAIM, &[&f.shared.hash]).await;
     assert!(!served(&detail, mark::FEED_CLAIM).is_empty());
-    // The unverified tier isn't served by any route yet; it's checked in
+    // The unverified tier isn't served by any route on main; it's checked in
     // the store.
     let unverified = |f: &Fixture| -> i64 {
         f.store
@@ -1214,7 +1222,12 @@ async fn an_external_service_purge_takes_its_answer_and_marks_the_record() {
     let before = f
         .surfaces(&c, mark::EXTERNAL_TITLE, &[&f.shared.hash])
         .await;
-    assert!(!served(&before, mark::EXTERNAL_TITLE).is_empty());
+    let detail = format!("session /api/v1/torrents/{} (200 OK)", f.shared.hash);
+    assert!(
+        served(&before, mark::EXTERNAL_TITLE).contains(&detail),
+        "{:?}",
+        served(&before, mark::EXTERNAL_TITLE)
+    );
     let logged = |f: &Fixture| {
         f.count(
             "SELECT count(*) FROM reindex_log WHERE torrent_id = ?1",
@@ -1251,7 +1264,8 @@ async fn an_external_service_purge_takes_its_answer_and_marks_the_record() {
     }
     // The torrent itself and the other sources' claims stay.
     let kept = f.surfaces(&c, mark::SHARED, &[&f.shared.hash]).await;
-    assert!(!served(&kept, mark::FEED_CLAIM).is_empty());
+    assert!(served(&kept, mark::FEED_CLAIM).contains(&detail));
+    assert!(served(&kept, mark::ACCOUNT_CLAIM).contains(&detail));
 }
 
 #[tokio::test]
@@ -1276,10 +1290,16 @@ async fn a_dht_purge_keeps_what_other_sources_found() {
         let answers = f.surfaces(&c, mark::DHT_ONLY, &hashes).await;
         assert_gone(&answers, &[mark::DHT_ONLY], &hashes);
     }
-    // Every other source's finds are still served.
+    // Every other source's finds stay served, on every surface that
+    // takes no hash.
     for m in [mark::FEED_ONLY, mark::SHARED, mark::IMPORT_ONLY] {
         let a = f.surfaces(&c, m, &[]).await;
-        assert!(!served(&a, m).is_empty(), "{m}");
+        assert_eq!(
+            served(&a, m).len(),
+            SURFACES - 4,
+            "{m}: {:?}",
+            served(&a, m)
+        );
     }
 }
 

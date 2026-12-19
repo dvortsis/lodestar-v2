@@ -3,12 +3,12 @@
 This audit checks every way Lodestar deletes or isolates data against architecture §18.1 and §18.9 and owner decisions §2.16, §2.17 and §2.21. Each row names the test that proves it. A row without a passing test is a finding, and becomes an `X-*` slice before R-v1-cut (`docs/plan/2026-11-06-m8-hardening.md` §4.3).
 
 Audited at `main` 50a7bf6f8e0dcdfb5f536664f8ceef7ced8002dd on 2026-12-19. The audit is in two parts (runner, step 0):
-- **Part 1 (this PR):** the purge of each source kind, and what every surface still serves afterwards.
+- **Part 1 (this PR):** the purge of each source kind, and what every surface serves after it.
 - **Part 2 (M8-PURGE-b):** the purge by worker (WK-12, WK-13), snapshot and migration-snapshot purge and expiry, quarantine expiry, and the `secure_delete` and WAL byte scans. Its rows are added to this file.
 
 ## How the tests work
 
-All new tests are in `crates/api/tests/purge_audit.rs`. Rows that an existing test already proves cite that test instead.
+All new tests are in `crates/api/tests/purge_audit.rs`. Rows that an existing test already proves cite that test.
 
 - **One store, every surface.** The fixture is one store file. One connection is shared by the purge job, the user-data routes and the search indexer. The routes read through a reader of their own, as the server runs them.
 - **Every kind of source.** The fixture registers one source of each kind:
@@ -24,7 +24,7 @@ All new tests are in `crates/api/tests/purge_audit.rs`. Rows that an existing te
   - plugin state, a queued key, a setting, a consent record and (the Account source) a credential.
 
   The user has a saved-search alert, a collection entry and a mark on every torrent.
-- **The real purge job.** `POST /sources/{id}/purge` runs through the router, with its password check, job and progress. The running process (`OpsApi`) is a fake whose purge calls are the store's own: `begin_source_purge`, `purge_source` (two rows a step) and `finish_source_purge`. The binary's wiring of the same calls is tested in two places:
+- **The real purge job.** `POST /sources/{id}/purge` runs through the router, with its password check, job and progress. The running process (`OpsApi`) is a fake whose purge calls are the store's own: `begin_source_purge`, `purge_source` (two rows a step) and `finish_source_purge`, without the binary's adult-mark and snapshot passes: the fixture has no always-adult source, and snapshots are part 2. The binary's wiring of the same calls is tested in two places:
   - `crates/lodestar/src/ops/tests.rs` (`the_purge_preview_counts_what_the_purge_removes`);
   - `crates/pipeline/tests/control.rs` (`a_purge_stops_the_source_survives_a_crash_and_finishes_when_run_again`).
 - **Markers.** Every item has a word no other item has. Before the purge, each test shows its marker is served, so its absence afterwards is a result:
@@ -52,11 +52,11 @@ Each test also checks three things for its source:
 
 | Kind | What's checked | Test | Result |
 |---|---|---|---|
-| Feed | its only torrent, its claim on the shared torrent and its unverified item go from every surface and the store; the shared torrent stays; other sources' state stays | `a_feed_source_purge_leaves_nothing_of_its_own_on_any_surface` | pass |
+| Feed | its only torrent, its claim on the shared torrent go from every surface and the store; its unverified item goes from the store; the shared torrent stays; other sources' state stays | `a_feed_source_purge_leaves_nothing_of_its_own_on_any_surface` | pass |
 | Account | its private torrent, its private claim and its credential go; the shared torrent stays | `an_account_source_purge_drops_its_credentials_and_private_finds` | pass |
 | Importer | the torrent only it imported goes from every surface and from the store | `an_importer_source_purge_removes_what_only_it_imported` | pass |
 | External | its identification answer goes from the detail; the torrent it answered for is marked to be derived again (`parser_ver` 0) and logged for the index; the torrent and the other claims stay | `an_external_service_purge_takes_its_answer_and_marks_the_record` | pass |
-| DHT | the torrent only it found goes from every surface; every other source's finds are still served | `a_dht_purge_keeps_what_other_sources_found` | pass |
+| DHT | the torrent only it found goes from every surface; every other source's finds stay served | `a_dht_purge_keeps_what_other_sources_found` | pass |
 | Any | a purged source writes nothing more: late unverified items, claims, plugin state and queued keys are refused or dropped | `a_purged_source_writes_nothing_more` | pass |
 
 ### Rows existing tests prove
@@ -85,8 +85,8 @@ Each test also checks three things for its source:
 | Torznab | serves none of a purged source's torrents | every test in the table above (`/api/v1/torznab/api`) |
 | Export | serves none | the same tests (`/api/v1/export?format=json`) |
 | Saved-search feed and alerts | serve none; the alert rows cascade | the same tests (`/api/v1/feeds/{id}`, `/api/v1/saved-searches/{id}/alerts`) |
-| Notifications (ntfy, Discord, email) | checked and clear: a delivery row holds saved-search and torrent ids only, never a name or hash; a send is built from the store, so it carries nothing once the torrent is gone | code read: the payload is `Payload::Alert { saved_search_id, torrent_ids }` (`crates/lodestar/src/notify_dispatch.rs`; `crates/store/src/notify_log.rs` module doc). The nearest test, `a_result_hidden_between_claim_and_send_is_left_out` (same file), covers results hidden or no longer served between claim and send, not deleted ones. |
-| Stremio | not on `main`: the add-on (OUT-1) hasn't merged. Re-audit when it lands. | `grep -rli stremio crates/api/src crates/lodestar/src --include=*.rs` lists only `crates/lodestar/src/settings/content.rs` (the unused `stremio_adult` setting). Elsewhere in `crates/` the word is in comments and in `torznab_and_stremio_outputs_are_not_built_yet` (`crates/lodestar/tests/cli_settings.rs`). |
+| Notifications (ntfy, Discord, email) | checked and clear: a delivery row holds saved-search and torrent ids only, never a name or hash; a send is built from the store, so it carries nothing once the torrent is gone | code read: the payload is `Payload::Alert { saved_search_id, torrent_ids }` (`crates/lodestar/src/notify_dispatch.rs`; `crates/store/src/notify_log.rs` module doc). |
+| Stremio | not on `main`: the add-on (OUT-1) hasn't merged. Re-audit when it lands. | `grep -rli stremio crates/api/src crates/lodestar/src --include=*.rs` lists only `crates/lodestar/src/settings/content.rs` (the unused `stremio_adult` setting). Elsewhere in `crates/` the word is in comments, in `torznab_and_stremio_outputs_are_not_built_yet` (`crates/sources-plugins/tests/safety.rs`), and in `crates/lodestar/tests/cli_settings.rs`, which lists the `content.stremio_adult` setting key. |
 | Unverified tier | no route serves unverified items on `main`, so the test checks their purge in the store only. Re-audit when a route serves them. | `a_feed_source_purge_leaves_nothing_of_its_own_on_any_surface`: before the purge, `verified:no` finds nothing for the session or a key; the purge is then checked by the store count |
 
 ## Findings
