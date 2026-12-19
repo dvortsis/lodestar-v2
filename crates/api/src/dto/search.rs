@@ -214,7 +214,9 @@ pub struct SearchResponse {
     /// Matches in all, not just this page.
     pub total: usize,
     /// `total` is an estimate (above 100,000 matches; shown with "≈");
-    /// ask with `exact` for the exact count.
+    /// ask with `exact` for the exact count. `total` is corrected by the
+    /// rows this page left out; with more matches past the page, it's an
+    /// estimate.
     pub total_approx: bool,
     /// A `/…/` term ran out of its time budget (RX-1): the hits and
     /// `total` are what was checked in time, so show the count with "≈"

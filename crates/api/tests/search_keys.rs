@@ -24,7 +24,7 @@ use lodestar_search::SearchIndex;
 use lodestar_store::claims::Claims;
 use lodestar_store::unverified::{Network, NewUnverified};
 use lodestar_store::{KeyKind, NewApiKey, NewTorrent, SourceId, Store, StoreConfig, flags};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tower::ServiceExt;
 
 #[path = "support/remote.rs"]
@@ -638,6 +638,61 @@ async fn stored_rows_decide_for_a_key_when_the_index_lags() {
     for hash in &f.hashes[1..IMPORT] {
         let r = f.as_key(&key, &format!("/torrents/{hash}")).await;
         assert_eq!(r.status, StatusCode::NOT_FOUND, "{hash}");
+    }
+}
+
+/// A page's total is the index's, less the rows the page left out: exact
+/// when the page holds every match, an estimate when more lie past it.
+#[tokio::test]
+async fn a_page_corrects_its_total_by_what_it_left_out() {
+    let f = fixture(&withheld_library(), true);
+    let key = f.search_key();
+    let r = f.as_key(&key, "/search?q=thing").await;
+    let served = r.body["hits"].as_array().unwrap().len();
+    assert_eq!(served, 2, "{}", r.body);
+    assert_eq!(r.body["total"], served, "{}", r.body);
+    assert_eq!(r.body["total_approx"], false, "{}", r.body);
+    // The index finds four; the stored rows serve none.
+    let r = f.as_key(&key, "/search?q=secret").await;
+    assert_eq!(
+        (&r.body["total"], &r.body["total_approx"]),
+        (&json!(0), &json!(false)),
+        "{}",
+        r.body
+    );
+    let r = f.as_key(&key, "/search?q=secret&limit=1").await;
+    assert_eq!(r.body["hits"], json!([]), "{}", r.body);
+    assert_eq!(r.body["total_approx"], true, "{}", r.body);
+    assert!(r.body["total"].as_u64() < Some(4), "{}", r.body);
+    // Nothing dropped: the index's count, as it was.
+    let cookie = f.session().await;
+    let r = f.as_session(&cookie, "/search?q=visible").await;
+    assert_eq!(r.body["total"], 2, "{}", r.body);
+    assert_eq!(r.body["total_approx"], false, "{}", r.body);
+}
+
+/// A match the index finds but the store doesn't hold, before the index's
+/// next pass, counts nothing: no hits, a total of 0, exact.
+#[tokio::test]
+async fn a_match_gone_from_the_store_counts_nothing() {
+    let f = fixture(&[t("Gone Thing.txt"), t("Kept Thing.txt")], false);
+    let hash: Vec<u8> = (0..20)
+        .map(|i| u8::from_str_radix(&f.hashes[0][2 * i..2 * i + 2], 16).unwrap())
+        .collect();
+    f.users
+        .lock()
+        .unwrap()
+        .delete_torrents(&[hash.try_into().unwrap()])
+        .unwrap();
+    let cookie = f.session().await;
+    let key = f.search_key();
+    for r in [
+        f.as_session(&cookie, "/search?q=gone").await,
+        f.as_key(&key, "/search?q=gone").await,
+    ] {
+        assert_eq!(r.body["hits"], json!([]), "{}", r.body);
+        assert_eq!(r.body["total"], 0, "{}", r.body);
+        assert_eq!(r.body["total_approx"], false, "{}", r.body);
     }
 }
 
