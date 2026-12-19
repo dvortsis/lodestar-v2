@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-19T19:09:30Z",
+  "updated_at": "2026-12-19T19:36:07Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,15 +11932,15 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-19T19:09:30Z",
+    "updated": "2026-12-19T19:36:07Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-worker-id-rollback",
+        "slice": "X-docs-magnetico-ro",
         "role": "build",
         "agent": "claude",
-        "doing": "PR #1582 open; fresh review running",
-        "since": "2026-12-19T17:23:05Z"
+        "doing": "Step 0 check for the read-only import option",
+        "since": "2026-12-19T19:36:07Z"
       },
       {
         "slot": 2,
