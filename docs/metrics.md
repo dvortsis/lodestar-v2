@@ -1141,7 +1141,7 @@ Imports whose metadata isn't verified, and partial file lists, get their info di
 | `reindex_log_entries` | gauge | Entries not yet pruned: the head minus the highest seq pruned. An upper bound: after the STORE-03 repair raised the head past entries that were never written, it counts them too until the prune passes them. |
 | `reindex_log_oldest` | gauge | The oldest entry left: one above the highest seq pruned. Absent while the log is empty. |
 | `reindex_log_floor` | gauge | The highest seq the prune may take: the lowest pin. Absent while the live index has recorded nothing. |
-| `reindex_log_pin{by}` | gauge | The seq each holder keeps the floor at or below: `live` (the live index's committed watermark), `rebuild` (a blue/green build's) and `percolator` (one below the oldest entry its queue of kept promotions still names). A holder with nothing pinned has no series. |
+| `reindex_log_pin{by}` | gauge | The seq each holder keeps the floor at or below: `live` (the live index's committed watermark), `rebuild` (a blue/green build's), `percolator` (one below the oldest entry its queue of kept promotions still names) and `aside` (the lowest seq a filter change that puts stored torrents aside holds while it searches and commits, [X-sig-change-aside](decisions/2026-12-19-X-sig-change-aside.md)). A holder with nothing pinned has no series. |
 
 The indexer's replay of the log ([X-reindex-dedupe](decisions/2026-12-18-X-reindex-dedupe.md)):
 

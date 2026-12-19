@@ -1164,6 +1164,7 @@ pub fn render_search(
             ("live", log.live),
             ("rebuild", log.rebuild),
             ("percolator", log.percolator),
+            ("aside", log.aside),
         ];
         if pins.iter().any(|(_, v)| v.is_some()) {
             let name = "reindex_log_pin";
@@ -2358,6 +2359,7 @@ mod tests {
             live: Some(85),
             rebuild: Some(40),
             percolator: None,
+            aside: Some(42),
         });
         let mut out = String::new();
         render_search(&mut out, 0, &stats, None, [0, 0]);
@@ -2369,6 +2371,7 @@ mod tests {
             "# TYPE lodestar_reindex_log_pin gauge",
             "lodestar_reindex_log_pin{by=\"live\"} 85",
             "lodestar_reindex_log_pin{by=\"rebuild\"} 40",
+            "lodestar_reindex_log_pin{by=\"aside\"} 42",
         ] {
             assert!(out.lines().any(|l| l == line), "missing {line:?} in\n{out}");
         }
@@ -2381,6 +2384,7 @@ mod tests {
             live: Some(90),
             rebuild: None,
             percolator: None,
+            aside: None,
         });
         let mut empty = String::new();
         render_search(&mut empty, 0, &stats, None, [0, 0]);

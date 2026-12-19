@@ -1211,6 +1211,7 @@ placement:
   - X-import-drain-memory
   - X-import-hot-stamp
   - X-import-verify-refetch
+  - X-sig-change-aside
   - X-healthz-cold-start
   - X-healthz-count-async
   - X-remote-verified

@@ -169,6 +169,9 @@ pub struct LogStatus {
     pub rebuild: Option<i64>,
     /// One below the oldest entry the percolator's queue still names.
     pub percolator: Option<i64>,
+    /// The lowest record a filter change holds while it searches and
+    /// commits (`Store::pin_aside`).
+    pub aside: Option<i64>,
 }
 
 impl ReindexReaders {
@@ -190,10 +193,16 @@ impl ReindexReaders {
                      (SELECT CAST(value AS INTEGER) FROM settings WHERE key = :live),
                      (SELECT CAST(value AS INTEGER) FROM settings WHERE key = :rebuild),
                      (SELECT min(CAST(substr(key, :qlen + 1) AS INTEGER)) - 1 FROM settings
-                          WHERE substr(key, 1, :qlen) = :promoted)"
+                          WHERE substr(key, 1, :qlen) = :promoted),
+                     (SELECT min(CAST(value AS INTEGER)) FROM settings
+                          WHERE substr(key, 1, :alen) = :aside)"
             ))?
             .query_row(
-                floor_params!(":rebuild": format!("{READER_PREFIX}{REBUILD}")),
+                floor_params!(
+                    ":rebuild": format!("{READER_PREFIX}{REBUILD}"),
+                    ":aside": crate::filter::ASIDE_PIN_PREFIX,
+                    ":alen": crate::filter::ASIDE_PIN_PREFIX.len() as i64,
+                ),
                 |r| {
                     Ok(LogStatus {
                         head: r.get(0)?,
@@ -202,6 +211,7 @@ impl ReindexReaders {
                         live: r.get(3)?,
                         rebuild: r.get(4)?,
                         percolator: r.get(5)?,
+                        aside: r.get(6)?,
                     })
                 },
             )?)
@@ -327,8 +337,26 @@ mod tests {
                 live: Some(5),
                 rebuild: Some(4),
                 percolator: Some(2),
+                aside: None,
             }
         );
+        // A filter change's record, from where the prune has taken the
+        // log to, holds the floor there until the change lets it go.
+        let mut store = store;
+        let key = store.pin_aside().unwrap();
+        assert_eq!(r.status().unwrap().aside, Some(2));
+        r.set(LIVE, 6).unwrap();
+        r.set(REBUILD, 6).unwrap();
+        store
+            .conn
+            .execute(
+                "DELETE FROM settings WHERE substr(key, 1, ?1) = ?2",
+                rusqlite::params![crate::saved::PROMOTED.len() as i64, crate::saved::PROMOTED],
+            )
+            .unwrap();
+        assert_eq!(r.floor().unwrap(), Some(2));
+        store.unpin_aside(&key).unwrap();
+        assert_eq!(r.status().unwrap().aside, None);
     }
 
     #[test]

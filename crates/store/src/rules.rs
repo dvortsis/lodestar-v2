@@ -186,28 +186,39 @@ pub const MAX_ASIDE: usize = 100_000;
 /// and every one stored after its watermark, unless that's more than
 /// [`MAX_ASIDE`] in all. Returns how many it put aside.
 fn put_aside(tx: &rusqlite::Connection, aside: &Aside<'_>) -> Result<usize> {
+    Ok(put_aside_within(tx, aside.ids, aside.after)?.unwrap_or(0))
+}
+
+/// [`put_aside`] of `ids` and every torrent stored after `after`; `None`,
+/// with nothing put aside, when that's more than [`MAX_ASIDE`] in all.
+pub(crate) fn put_aside_within(
+    tx: &rusqlite::Connection,
+    ids: &[i64],
+    after: i64,
+) -> Result<Option<usize>> {
     let since: i64 = tx.query_row(
-        "SELECT count(*) FROM torrents WHERE id > ?1",
-        [aside.after],
+        "SELECT count(*) FROM (SELECT 1 FROM torrents WHERE id > ?1 LIMIT ?2)",
+        params![after, MAX_ASIDE as i64 + 1],
         |r| r.get(0),
     )?;
-    if since as usize + aside.ids.len() > MAX_ASIDE {
-        return Ok(0);
+    if since as usize + ids.len() > MAX_ASIDE {
+        return Ok(None);
     }
+    let found = ids;
     let mut ids: Vec<i64> = tx
         .prepare("SELECT id FROM torrents WHERE id > ?1")?
-        .query_map([aside.after], |r| r.get(0))?
+        .query_map([after], |r| r.get(0))?
         .collect::<std::result::Result<_, _>>()?;
     {
         let mut stored =
             tx.prepare_cached("SELECT EXISTS (SELECT 1 FROM torrents WHERE id = ?1)")?;
-        for &id in aside.ids {
-            if id <= aside.after && stored.query_row([id], |r| r.get::<_, bool>(0))? {
+        for &id in found {
+            if id <= after && stored.query_row([id], |r| r.get::<_, bool>(0))? {
                 ids.push(id);
             }
         }
     }
-    crate::list_pending::hide_ids(tx, &ids)
+    crate::list_pending::hide_ids(tx, &ids).map(Some)
 }
 
 /// Puts aside, in `tx`, what `aside` names ([`put_aside`]) and every
