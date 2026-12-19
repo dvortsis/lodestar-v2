@@ -1,4 +1,4 @@
-# X-cluster-reconcile-keys decisions
+# X-cluster-reconcile-keys decisions (#1577)
 
 After a clean coordinator restart, a lease a remote worker held stays that worker's under the same token. The built-in worker no longer fetches the key beside it. This is the restart half of finding F1 from M8-CHAOS-1 (#1571). The runner approved the plan at step 0 (2026-12-19Z) and split the fix in two:
 - **This PR:** the restart half.
@@ -26,7 +26,7 @@ After a clean coordinator restart, a lease a remote worker held stays that worke
   - **No room:** a token whose epoch is `u32::MAX` has no later epoch, so it isn't restored to its holder.
 - **One TTL to come back.** A restored holder's lease TTL starts at the restore.
   - **Silent past it:** its restored leases expire and wait for a re-grant.
-  - **No charge until it lists them:** until the holder lists a restored lease in a reconcile, that lease's expiry is treated as the built-in worker's would be. Its holder isn't charged against its allowance and doesn't rest, so no key is dropped as lost (the fresh review: a holder down with the rest of the host would otherwise lose every key past its allowance, which the old restart fetched). Once it has listed them, they're its own, and their expiry counts as any lease's does.
+  - **No charge until it lists them (the runner's call, refining its allowance ruling):** until the holder lists a restored lease in a reconcile, that lease's expiry is treated as the built-in worker's would be. Its holder isn't charged against its allowance and doesn't rest, so no key is dropped as lost (the fresh review: a holder down with the rest of the host would otherwise lose every key past its allowance, which the old restart fetched). Once it has listed them, they're its own, and their expiry counts as any lease's does.
   - **Most it gets:** at most one TTL from the restart.
 - **Vetted once the cluster can judge holders.** `ClusterServer::with_hooks` calls `LeaseAuthority::vet_restored` once.
   - **Who keeps their leases:** a restored lease stays only with a holder whose certificate still stands (`tls.worker_stands`: not revoked, and known to the registry) and whose results the sink takes. `InboundSink::refuses_worker` answers that; for `RemoteSink` (and the binary's wrapping sink, which forwards it) it is `Standing::refuses_late`, which is true for a quarantined worker and for one whose purge has begun.
@@ -54,7 +54,7 @@ After a clean coordinator restart, a lease a remote worker held stays that worke
     - no loss is counted and no allowance is charged;
     - the vet runs once;
     - the returned keys go to any target.
-  - A restored holder past its allowance that never comes back loses nothing and doesn't rest; once it has listed its restored leases, their expiry charges it.
+  - A restored holder past its allowance that never comes back loses nothing and doesn't rest. Once it has listed its restored leases, they count toward its allowance: their expiry past it (cap 1, three leases) drops two as lost and the holder rests, as with live leases (`restored_leases_charge_their_holder_only_once_it_lists_them`).
   - A property test, `no_key_has_two_live_holders_across_restarts`. It runs random claims, commits, losses, fetched marks, silences, ticks, re-grants and restarts (into an earlier, the same or a later epoch). It checks that every live holder's lease is the coordinator's current one, that no key has two live holders, and that harvested = committed + lost + in flight.
     - A worker counts as holding a key from its grant until its own outcome, or until an expiry ends the lease. Expiry is the only takeover §19.8 allows.
     - With the old restart (everything to the built-in worker), it fails on its first restart with a held key. So do three of the unit tests above.
