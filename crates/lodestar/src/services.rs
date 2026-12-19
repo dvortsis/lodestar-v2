@@ -182,6 +182,12 @@ impl Services {
         }
         let key = seal_key(&config.data_dir.join("seal.key"))?;
         pipeline_config.sealer = Some(Arc::new(Sealer::new(&key)));
+        // The core re-judge's readers wait while a search runs.
+        pipeline_config.rejudge_yield =
+            Some(lodestar_pipeline::core_rejudge::YieldHook::new(|| {
+                lodestar_search::searching::SEARCHES
+                    .yield_to_searches(lodestar_search::searching::YIELD_AT_MOST);
+            }));
         // A fixture is served offline: no tracker is ever asked (its swarm
         // rows come from the manifest).
         let health = config

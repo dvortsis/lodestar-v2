@@ -450,3 +450,37 @@ fn a_workers_report_skips_a_hash_whose_partner_has_rows() {
         assert_eq!(after, before, "{what}: nothing taken");
     }
 }
+
+/// X-rejudge-parallel: the partners a stored torrent's judgment reads
+/// ([`Store::swarm_partners`], now a `UNION ALL` lookup) come back each
+/// once, whichever way round a pair is stored and if it's stored both
+/// ways; its own hashes are never among them.
+#[test]
+fn swarm_partners_are_each_named_once_whichever_way_round() {
+    let s = store();
+    let (a, b, c, d) = ([1; 20], [2; 20], [3; 20], [4; 20]);
+    let add = |v1: &[u8; 20], v2: &[u8; 20]| {
+        s.connection()
+            .execute(
+                "INSERT INTO swarm_pairs (v1, v2) VALUES (?1, ?2)",
+                params![&v1[..], &v2[..]],
+            )
+            .unwrap();
+    };
+    // a–b both ways round, c–a reversed, a–d once.
+    add(&a, &b);
+    add(&b, &a);
+    add(&c, &a);
+    add(&a, &d);
+    let mut got = s.swarm_partners(&[a]).unwrap();
+    got.sort();
+    assert_eq!(got, [b, c, d]);
+    // Its own hashes are left out, a partner of both named once.
+    let mut got = s.swarm_partners(&[a, b]).unwrap();
+    got.sort();
+    assert_eq!(got, [c, d]);
+    assert_eq!(
+        s.swarm_partners(&[[9; 20]]).unwrap(),
+        Vec::<[u8; 20]>::new()
+    );
+}

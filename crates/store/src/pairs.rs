@@ -42,6 +42,24 @@ pub(crate) fn partners(c: &Connection, h: &[u8; 20]) -> Result<Vec<[u8; 20]>> {
     Ok(out)
 }
 
+/// [`partners`] with no temporary table: `UNION ALL`, so a pair stored
+/// both ways round comes back twice. A plain `UNION` builds a table to drop
+/// the repeat on every call, which costs about five times as much once
+/// several readers run it at once (X-rejudge-parallel). For callers that
+/// drop repeats themselves.
+fn partners_all(c: &Connection, h: &[u8; 20]) -> Result<Vec<[u8; 20]>> {
+    let mut stmt = c.prepare_cached(
+        "SELECT v2 FROM swarm_pairs WHERE v1 = ?1
+         UNION ALL SELECT v1 FROM swarm_pairs WHERE v2 = ?1",
+    )?;
+    let rows = stmt.query_map([&h[..]], |r| r.get::<_, Vec<u8>>(0))?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.extend(<[u8; 20]>::try_from(row?).ok());
+    }
+    Ok(out)
+}
+
 /// `hashes` and then every hash paired with one of them that isn't among
 /// them, each once, in that order.
 pub(crate) fn with_partners(c: &Connection, hashes: &[[u8; 20]]) -> Result<Vec<[u8; 20]>> {
@@ -69,7 +87,7 @@ pub(crate) fn outside(c: &Connection, hashes: &[[u8; 20]]) -> Result<Vec<[u8; 20
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for h in hashes {
-        for p in partners(c, h)? {
+        for p in partners_all(c, h)? {
             if !own.contains(&p) && seen.insert(p) {
                 out.push(p);
             }
