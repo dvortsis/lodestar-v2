@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-19T14:26:19Z",
+  "updated_at": "2026-12-19T14:44:52Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-19T14:26:19Z",
+    "updated": "2026-12-19T14:44:52Z",
     "items": [
       {
         "slot": 1,
@@ -11968,11 +11968,11 @@
       },
       {
         "slot": 5,
-        "slice": "M8-PURGE-b",
+        "slice": "X-sig-variants-index",
         "role": "build",
         "agent": "claude",
-        "doing": "PR open; review round in",
-        "since": "2026-12-19T09:19Z"
+        "doing": "step 0",
+        "since": "2026-12-19T14:44:52Z"
       },
       {
         "slot": 6,
