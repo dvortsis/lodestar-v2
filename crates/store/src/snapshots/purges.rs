@@ -42,6 +42,14 @@ use crate::import::{Completeness, Privacy, Verification, repair};
 pub(crate) const PURGED_NETWORK_KEY: &str = "networks.purged.";
 /// When a remote worker's Insights rows were purged: this, then its id.
 pub(crate) const PURGED_WORKER_KEY: &str = "workers.purged.";
+/// The lowest worker id the cluster may issue next, written by a restore:
+/// past every id the store it replaced had issued. An integer, outside
+/// `cluster.`, whose rows the coordinator reads all as its own;
+/// `lodestar_cluster` names it too, and its restore tests hold the two
+/// to the same key.
+pub(crate) const NEXT_WORKER_FLOOR_KEY: &str = "workers.next_floor";
+/// The coordinator's next worker id (`lodestar_cluster`'s, as text).
+const NEXT_WORKER_KEY: &str = "cluster.next_worker";
 /// In a snapshot: when the purge it has done ran, by kind: this, then
 /// the plugin, network or worker.
 const SCRUBBED_KEY: &str = "snapshot.source_purged.";
@@ -66,13 +74,18 @@ pub(crate) fn record_purge(conn: &Connection, key: &str) -> rusqlite::Result<()>
     Ok(())
 }
 
-/// The tier and worker purges a store records, and the source purges it
-/// has begun and not ended (`sources.purging.<plugin>`).
+/// The tier and worker purges a store records, the source purges it
+/// has begun and not ended (`sources.purging.<plugin>`), and the lowest
+/// worker id it may issue next.
 #[derive(Debug, Default)]
 pub(crate) struct Records {
     pub(crate) networks: Vec<(i64, i64)>,
     pub(crate) workers: Vec<(i64, i64)>,
     pub(crate) begun: Vec<(String, i64)>,
+    /// Past every worker id the store issued: the highest of its next id,
+    /// its own floor (a restored store whose cluster never ran) and every
+    /// purged worker's id plus one. `None` when it holds none of them.
+    pub(crate) next_floor: Option<i64>,
 }
 
 impl Records {
@@ -80,12 +93,38 @@ impl Records {
         if !has_table(conn, "settings")? {
             return Ok(Records::default());
         }
+        let workers = keyed(conn, PURGED_WORKER_KEY)?;
+        let next_floor = [
+            integer_setting(conn, NEXT_WORKER_KEY)?,
+            integer_setting(conn, NEXT_WORKER_FLOOR_KEY)?,
+            workers.iter().map(|&(w, _)| w.saturating_add(1)).max(),
+        ]
+        .into_iter()
+        .flatten()
+        .max();
         Ok(Records {
             networks: keyed(conn, PURGED_NETWORK_KEY)?,
-            workers: keyed(conn, PURGED_WORKER_KEY)?,
+            workers,
             begun: named(conn, crate::sources::PURGING_KEY)?,
+            next_floor,
         })
     }
+}
+
+/// A setting holding a whole number, as an integer or as its text; `None`
+/// for anything else.
+fn integer_setting(conn: &Connection, key: &str) -> rusqlite::Result<Option<i64>> {
+    use rusqlite::types::Value;
+    let value = conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+            r.get::<_, Value>(0)
+        })
+        .optional()?;
+    Ok(match value {
+        Some(Value::Integer(n)) => Some(n),
+        Some(Value::Text(t)) => t.parse().ok(),
+        _ => None,
+    })
 }
 
 /// `prefix<name>` settings with integer values, as `(name, value)`.
@@ -692,9 +731,11 @@ fn rest(tx: &Connection, id: i64) -> Result<()> {
 /// begun and not ended goes on in the restored store, as one begun can
 /// only end in the source purged: the source off, its consent, credentials
 /// and own settings dropped, and the purge recorded as under way, so it
-/// runs again from the start. And a next worker id the copy holds is
-/// raised past every purged worker's, so none is issued again. (The
-/// purges' own records reach the copy as each purge does.)
+/// runs again from the start. And the copy's worker id floor
+/// ([`NEXT_WORKER_FLOOR_KEY`]) and next worker id, where it holds one, are
+/// raised to the store's floor, so no worker id the store issued is issued
+/// again, whether or not the copy's cluster is set up. (The purges' own
+/// records reach the copy as each purge does.)
 pub(crate) fn carry(tx: &Connection, records: &Records) -> rusqlite::Result<()> {
     if !records.begun.is_empty() && has_table(tx, "settings")? {
         let sources = has_table(tx, "sources")?;
@@ -716,13 +757,30 @@ pub(crate) fn carry(tx: &Connection, records: &Records) -> rusqlite::Result<()> 
             )?;
         }
     }
-    if let Some(top) = records.workers.iter().map(|&(w, _)| w).max()
+    // The copy's own floor as an integer, so the coordinator reads it even
+    // when the store gives none.
+    if has_table(tx, "settings")? {
+        tx.execute(
+            "UPDATE settings SET value = CAST(value AS INTEGER)
+             WHERE key = ?1 AND typeof(value) != 'integer'",
+            [NEXT_WORKER_FLOOR_KEY],
+        )?;
+    }
+    // No worker id the store issued is issued again: the floor, and the
+    // copy's next id where its cluster is set up. Neither goes down.
+    if let Some(floor) = records.next_floor
         && has_table(tx, "settings")?
     {
         tx.execute(
-            "UPDATE settings SET value = CAST(max(CAST(value AS INTEGER), ?1) AS TEXT)
-             WHERE key = 'cluster.next_worker'",
-            [top + 1],
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET
+                 value = max(CAST(value AS INTEGER), excluded.value)",
+            params![NEXT_WORKER_FLOOR_KEY, floor],
+        )?;
+        tx.execute(
+            "UPDATE settings SET value = CAST(max(CAST(value AS INTEGER), ?2) AS TEXT)
+             WHERE key = ?1",
+            params![NEXT_WORKER_KEY, floor],
         )?;
     }
     Ok(())
@@ -849,6 +907,39 @@ mod tests {
             );
             assert_eq!(held(&conn), (0, Some(100)), "v{version}");
         }
+    }
+
+    /// A copy from before the filter tables, with nothing else to change,
+    /// still takes the store's worker id floor: a store that ran a cluster
+    /// rolled back to a schema that predates one.
+    #[test]
+    fn an_old_copy_with_nothing_else_to_change_takes_the_worker_id_floor() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("restore.tmp");
+        drop(at_version(&path, 2));
+        let store = crate::Store::open(
+            dir.path().join("lodestar.db"),
+            crate::StoreConfig::default(),
+        )
+        .unwrap();
+        store
+            .connection()
+            .execute(
+                "INSERT INTO settings (key, value) VALUES (?1, '3')",
+                [NEXT_WORKER_KEY],
+            )
+            .unwrap();
+        super::super::purge_for_restore(store.connection(), &path, 0).unwrap();
+        let floor = Connection::open(&path)
+            .unwrap()
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                [NEXT_WORKER_FLOOR_KEY],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+            .unwrap();
+        assert_eq!(floor, Some(3));
     }
 
     fn prepared(store: &crate::Store, name: &str) -> crate::Prepared {

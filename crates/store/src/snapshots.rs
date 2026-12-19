@@ -1647,7 +1647,7 @@ fn purge_one(
     // a rollback's copy, whose time isn't known, every one.
     let purges_due = purges::due(&conn, &live.purged_sources, &live.records, snap.taken_at)?;
     let carry_records =
-        carry.is_some() && !(live.records.workers.is_empty() && live.records.begun.is_empty());
+        carry.is_some() && (live.records.next_floor.is_some() || !live.records.begun.is_empty());
     if purges_due.is_empty()
         && !carry_records
         && ids.is_empty()
@@ -1853,7 +1853,7 @@ fn purge_one(
             claims::raise_marks(&tx, &due)?;
         }
         // A rollback's copy keeps a begun source purge going, and its next
-        // worker id goes past every purged worker's ([`purges::carry`]).
+        // worker id goes past every id the live store issued ([`purges::carry`]).
         if carry.is_some() {
             purges::carry(&tx, &live.records)?;
         }
