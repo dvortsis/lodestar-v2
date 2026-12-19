@@ -601,6 +601,28 @@ impl Engine {
         }
     }
 
+    /// What decides what a pack rule holds in this engine, as text: whether
+    /// it's on, the versions that apply and those not accepted, and your
+    /// override's effect. Two engines with the same text for a rule hold
+    /// the same torrents with it. A library scan (§20.6) compares it with
+    /// the text the library was last scanned or judged under.
+    pub fn pack_fingerprint(&self, rule: PackRule) -> String {
+        let st = self.pack_versions.state(rule);
+        let effect = match self.pack_overrides.get(rule).map(|o| &o.effect) {
+            None | Some(overrides::Effect::None) => "-".to_owned(),
+            Some(overrides::Effect::Replace(a, unless)) => {
+                format!("={}{}", a.as_str(), if unless.is_some() { "?" } else { "" })
+            }
+            Some(overrides::Effect::AtLeast(a)) => format!(">{}", a.as_str()),
+        };
+        format!(
+            "{}|{:?}|{:?}|{effect}",
+            u8::from(self.packs.is_on(rule)),
+            st.apply,
+            st.unaccepted
+        )
+    }
+
     /// What your classification rules say about this torrent: the newest
     /// matching rule's Is adult (`true`) or Not adult (`false`).
     pub fn class_correction(&self, item: &Item, facts: Option<&Facts>) -> Option<bool> {
@@ -1956,6 +1978,53 @@ mod tests {
             codes: TermSet::default(),
         };
         Engine::new(Core::new(lists, CsList::default(), Switches::default()))
+    }
+
+    #[test]
+    fn a_pack_fingerprint_follows_what_decides_the_rule() {
+        use crate::packs::upgrade::{Rows, current_record};
+        let mut e = engine();
+        let off = e.pack_fingerprint(PackRule::Mw1);
+        e.packs = PackSwitches::all();
+        let on = e.pack_fingerprint(PackRule::Mw1);
+        assert_ne!(off, on, "switched on");
+        let mut again = engine();
+        again.packs = PackSwitches::all();
+        assert_eq!(again.pack_fingerprint(PackRule::Mw1), on, "the same state");
+        let versions = |record: &packs::upgrade::Applied| {
+            let text = record.encode();
+            PackVersions::resolve(
+                &e.manifest,
+                &Rows {
+                    applied: [Some(Ok(text.clone())), Some(Ok(text))],
+                    marker: Some(Ok("1".into())),
+                },
+            )
+        };
+        let current = current_record(&e.manifest);
+        let mut older = current.clone();
+        older.0.insert("MW-2".into(), 1);
+        e.pack_versions = versions(&current);
+        let mw2 = e.pack_fingerprint(PackRule::Mw2);
+        e.pack_versions = versions(&older);
+        assert_ne!(
+            e.pack_fingerprint(PackRule::Mw2),
+            mw2,
+            "the versions that apply"
+        );
+        e.pack_versions = versions(&current);
+        let plain = e.pack_fingerprint(PackRule::Mw1);
+        e.pack_overrides = PackOverrides::resolve(
+            &e.manifest,
+            &e.pack_versions,
+            &[("MW-1".into(), Ok("1\n1\nflag".to_owned()))],
+        );
+        assert_ne!(e.pack_fingerprint(PackRule::Mw1), plain, "an override");
+        e.packs.rules_off.insert(PackRule::Mw1);
+        assert!(
+            e.pack_fingerprint(PackRule::Mw1).starts_with('0'),
+            "switched off"
+        );
     }
 
     fn item(hashes: &[[u8; 20]]) -> Item<'_> {

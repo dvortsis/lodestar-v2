@@ -2478,9 +2478,13 @@ impl FiltersApi {
                     return Err(changed_since_preview());
                 }
                 out.assessment.pack_base = bound;
-                store
-                    .set_pack_override(o.rule.id(), o.set.map(|s| s.encode()).as_deref())
-                    .map_err(internal)?;
+                let value = o.set.map(|s| s.encode());
+                if o.weakening {
+                    store.set_pack_override(o.rule.id(), value.as_deref())
+                } else {
+                    store.set_pack_override_strengthening(o.rule.id(), value.as_deref())
+                }
+                .map_err(internal)?;
             }
             Change::AcceptPackVersions {
                 rules: ids,

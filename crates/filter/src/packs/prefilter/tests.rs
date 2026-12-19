@@ -15,40 +15,77 @@ use proptest::test_runner::TestRunner;
 #[test]
 fn every_rule_has_a_gate_decision() {
     use GateKind::*;
+    // Each rule's versions the gate was read from: a new version, or a
+    // change to the classifier, needs its test read again.
     let table = [
-        ("MW-1", Kept),
-        ("MW-2", Kept),
-        ("MW-3", OneReading),
-        ("MW-4", OneReading),
-        ("MW-5", OneReading),
-        ("MW-6", Kept),
-        ("LU-1", Kept),
-        ("LU-2", OneReading),
-        ("LU-3", Kept),
-        ("LU-4", OneReading),
-        ("FK-1", Weak),
-        ("FK-2", Kept),
-        ("FK-4", Kept),
-        ("FK-5", Kept),
-        ("SP-1", OneReading),
-        ("SP-2", OneReading),
-        ("SP-3", AtCommit),
-        ("SP-4", AtCommit),
-        ("SC-1", OneReading),
-        ("SC-2", OneReading),
-        ("UC-1", OneReading),
-        ("UC-2", Kept),
-        ("UC-3", Full),
+        ("MW-1", Kept, 1),
+        ("MW-2", Kept, 2),
+        ("MW-3", OneReading, 1),
+        ("MW-4", OneReading, 1),
+        ("MW-5", OneReading, 1),
+        ("MW-6", Kept, 1),
+        ("LU-1", Kept, 1),
+        ("LU-2", OneReading, 1),
+        ("LU-3", Kept, 1),
+        ("LU-4", OneReading, 1),
+        ("FK-1", Weak, 1),
+        ("FK-2", Kept, 2),
+        ("FK-4", Kept, 1),
+        ("FK-5", Kept, 1),
+        ("SP-1", OneReading, 1),
+        ("SP-2", OneReading, 1),
+        ("SP-3", AtCommit, 1),
+        ("SP-4", AtCommit, 1),
+        ("SC-1", OneReading, 1),
+        ("SC-2", OneReading, 1),
+        ("UC-1", OneReading, 1),
+        ("UC-2", Kept, 1),
+        ("UC-3", Full, 1),
     ];
     assert_eq!(table.len(), PackRule::COUNT);
+    let manifest = Manifest::builtin();
     for rule in PackRule::ALL {
-        let listed = table.iter().find(|(id, _)| *id == rule.id());
+        let listed = table.iter().find(|(id, _, _)| *id == rule.id());
         assert_eq!(
-            listed.map(|(_, k)| *k),
+            listed.map(|(_, k, _)| *k),
             Some(gate_kind(rule)),
             "{}",
             rule.id()
         );
+        let versions: Vec<u32> = manifest
+            .entry(rule)
+            .versions()
+            .iter()
+            .map(|v| v.version)
+            .collect();
+        assert_eq!(
+            versions.last().copied(),
+            listed.map(|(_, _, v)| *v),
+            "{}: read the gate again against its new version",
+            rule.id()
+        );
+    }
+    assert_eq!(
+        lodestar_classify::CLASSIFY_VERSION,
+        5,
+        "read the prefilter's classifier conditions again"
+    );
+}
+
+/// The prefilter's tiny-video size is the classifier's: an HD film just
+/// under it is tiny, one at it isn't.
+#[test]
+fn tiny_video_is_the_classifiers() {
+    for (size, tiny) in [(TINY_HD_VIDEO - 1, true), (TINY_HD_VIDEO, false)] {
+        let f = files(&[("Film.2021.1080p.WEB-DL.mkv", size)]);
+        let class = classify("Film.2021.1080p.WEB-DL", &f);
+        let reason = class
+            .junk
+            .reasons
+            .contains(&lodestar_classify::JunkReason::TinyVideo);
+        assert_eq!(reason, tiny, "{size}");
+        let p = Prefilter::new("Film.2021.1080p.WEB-DL", &f, &Other::none());
+        assert_eq!(p.may_match(PackRule::Fk2), tiny, "{size}");
     }
 }
 
@@ -61,7 +98,7 @@ fn files(paths: &[(&str, u64)]) -> Vec<FileInfo> {
 
 fn gated(name: &str, paths: &[(&str, u64)]) -> Vec<&'static str> {
     let f = files(paths);
-    let p = Prefilter::new(name, &f, false);
+    let p = Prefilter::new(name, &f, &Other::of(name, &f, None));
     PackRule::ALL
         .into_iter()
         .filter(|r| p.may_match(*r))
@@ -164,7 +201,10 @@ fn each_kind_of_torrent_passes_its_rule() {
 #[test]
 fn another_reading_lets_the_text_parts_through() {
     let f = files(&[("film.mkv", 2 << 30)]);
-    let p = Prefilter::new("Film", &f, true);
+    let utf16 = TextEncoding::for_label(b"utf-16le");
+    let other = Other::of("Film", &f, utf16);
+    assert!(other.is_some());
+    let p = Prefilter::new("Film", &f, &other);
     for rule in [
         PackRule::Sp1,
         PackRule::Sp2,
@@ -316,7 +356,19 @@ const EXTS: &[&str] = &[
     "apk",
     "mp4.exe",
     "mp3 .scr",
+    "pdf.exe",
+    "jpg.scr",
+    "txt.vbs",
     "EXE",
+    "cmd",
+    "vbs",
+    "vbe",
+    "hta",
+    "ps1",
+    "jar",
+    "jse",
+    "wsf",
+    "htm",
     "",
 ];
 
@@ -398,21 +450,31 @@ fn case() -> impl Strategy<Value = Case> {
         prop::option::weighted(0.3, prop::sample::select(RARE)),
         prop::option::weighted(0.1, prop::sample::select(TOP)),
         prop::collection::vec(word(), 0..3),
-        prop::sample::select(&[None, Some("shift_jis"), Some("gbk"), Some("utf-8")][..]),
+        (prop::sample::select(LEGACY), prop::bool::weighted(0.01)),
     )
-        .prop_map(|(name, stuffed, mut files, rare, top, neutral, legacy)| {
-            files.extend(
-                rare.into_iter()
-                    .flatten()
-                    .map(|(p, s)| FileInfo::new(vec![(*p).to_owned()], *s)),
-            );
-            if let Some(top) = top {
-                for f in files.iter_mut().filter(|f| !f.padding) {
-                    f.path.insert(0, top.to_owned());
+        .prop_map(
+            |(name, stuffed, mut files, rare, top, neutral, (legacy, many))| {
+                if many {
+                    // More files than the rules read, ahead of the others.
+                    let mut more: Vec<FileInfo> = (0..crate::MATCH_FILES)
+                        .map(|i| FileInfo::new(vec![format!("part{i}.txt")], 10))
+                        .collect();
+                    more.append(&mut files);
+                    files = more;
                 }
-            }
-            (name, stuffed, files, neutral, legacy)
-        })
+                files.extend(
+                    rare.into_iter()
+                        .flatten()
+                        .map(|(p, s)| FileInfo::new(vec![(*p).to_owned()], *s)),
+                );
+                if let Some(top) = top {
+                    for f in files.iter_mut().filter(|f| !f.padding) {
+                        f.path.insert(0, top.to_owned());
+                    }
+                }
+                (name, stuffed, files, neutral, legacy)
+            },
+        )
         .prop_map(|(name, stuffed, files, neutral, legacy)| Case {
             // A name over 300 characters, its words repeated (SP-2).
             name: if stuffed {
@@ -476,8 +538,8 @@ fn matching(c: &Case, manifest: &Manifest) -> Vec<PackRule> {
 
 /// Holds the gate against every match of `c`, and returns them.
 fn check(c: &Case, manifest: &Manifest) -> Result<Vec<PackRule>, String> {
-    let other = Other::of(&c.name, &c.files, legacy(c)).is_some();
-    let p = Prefilter::new(&c.name, &c.files, other);
+    let other = Other::of(&c.name, &c.files, legacy(c));
+    let p = Prefilter::new(&c.name, &c.files, &other);
     let hits = matching(c, manifest);
     for rule in &hits {
         if !p.may_match(*rule) {
@@ -486,6 +548,17 @@ fn check(c: &Case, manifest: &Manifest) -> Result<Vec<PackRule>, String> {
     }
     Ok(hits)
 }
+
+/// Legacy encodings the store records: none, ASCII-compatible ones, and
+/// ones that aren't (UTF-16, ISO-2022-JP).
+const LEGACY: &[Option<&str>] = &[
+    None,
+    Some("shift_jis"),
+    Some("gbk"),
+    Some("utf-8"),
+    Some("utf-16le"),
+    Some("iso-2022-jp"),
+];
 
 /// Cases per run. CI runs the default; `PREFILTER_CASES` runs more.
 fn cases() -> u32 {
@@ -508,8 +581,11 @@ proptest! {
     }
 }
 
-/// Each rule a scan can match matches at least this often in the default
-/// run, with one reading.
+/// The reach test's cases, from a fixed seed.
+const REACH_CASES: u32 = 1500;
+
+/// Each rule a scan can match matches at least this often in the reach
+/// test, with one reading.
 const MIN_MATCHES: usize = 5;
 
 fn legacy(c: &Case) -> Option<TextEncoding> {
@@ -526,7 +602,7 @@ fn the_generator_reaches_every_rule() {
     // Matches in torrents with one reading, where every part of the gate
     // is tested.
     let mut seen = [0usize; PackRule::COUNT];
-    for _ in 0..cases() {
+    for _ in 0..REACH_CASES {
         let c = strategy.new_tree(&mut runner).expect("a case").current();
         let one = !Other::of(&c.name, &c.files, legacy(&c)).is_some();
         for rule in check(&c, &manifest).unwrap_or_else(|e| panic!("{e}")) {
