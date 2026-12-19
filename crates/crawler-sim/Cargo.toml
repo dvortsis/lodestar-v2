@@ -32,4 +32,9 @@ lodestar-search.workspace = true
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query", "matched-path"] }
 serde_json = "1"
 tower = { version = "0.5", features = ["util"] }
+# M8-CHAOS-1 (`chaos_smoke`): the cluster server, join path and worker
+# session, and the secret store the cluster CA is kept under. Workspace
+# crates only: no new package.
+lodestar-cluster.workspace = true
+lodestar-integrations.workspace = true
 tokio = { version = "1.54.1", features = ["sync", "time", "rt", "rt-multi-thread", "macros", "net", "test-util"] }
