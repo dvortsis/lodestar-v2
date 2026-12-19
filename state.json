@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-19T00:47:26Z",
+  "updated_at": "2026-12-19T02:27Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,13 +11932,13 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-19T00:47:26Z",
+    "updated": "2026-12-19T02:27Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-sig-change-aside",
         "role": "build",
-        "agent": "session_01MMjhnAxLGPpeW2eVBjhMTt",
+        "agent": "claude",
         "doing": "building",
         "since": "2026-12-18T23:53Z"
       },
@@ -11946,7 +11946,7 @@
         "slot": 2,
         "slice": "X-notify-dispatch",
         "role": "build",
-        "agent": "session_01MMjhnB2oti3nR2zFhGFPfi",
+        "agent": "claude",
         "doing": "building part 1",
         "since": "2026-12-18T22:21Z"
       },
@@ -11954,7 +11954,7 @@
         "slot": 3,
         "slice": "X-pack-switch-scan",
         "role": "build",
-        "agent": "session_01MMjhnBUfuG52MCircWHddr",
+        "agent": "claude",
         "doing": "step 0",
         "since": "2026-12-19T00:47Z"
       },
@@ -11962,7 +11962,7 @@
         "slot": 4,
         "slice": "X-rejudge-parallel",
         "role": "build",
-        "agent": "session_01MMjhn96JC216mCCej89xUz",
+        "agent": "claude",
         "doing": "building",
         "since": "2026-12-18T20:41Z"
       }
