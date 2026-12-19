@@ -698,19 +698,26 @@ pub struct Dispatcher {
     /// Where the digest is rendered, and its settings; none, no digest.
     digest: Option<(Arc<dyn DigestSource>, watch::Receiver<Insights>)>,
     /// The digest last rendered, shared by its channels.
-    rendered: tokio::sync::Mutex<RenderedDigest>,
+    rendered: tokio::sync::Mutex<BTreeMap<String, RenderedDigest>>,
 }
 
-/// One render of a digest for all its channels, so each gets the same
-/// numbers and a slow Insights is waited on once. A failed render is
+/// One digest key's render, shared by its channels, so each gets the
+/// same numbers and a slow Insights is waited on once. A failed render is
 /// tried again after [`DispatchConfig::digest_retry`], whichever channel
 /// asks.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct RenderedDigest {
-    key: String,
     digest: Option<lodestar_api::Digest>,
     failed_at: Option<tokio::time::Instant>,
+    /// The render under way. Insights reads in a blocking task, which a
+    /// timed-out wait doesn't stop, so none is started beside it: a hung
+    /// Insights holds one task, never a pile of them.
+    running: Option<JoinHandle<Option<lodestar_api::Digest>>>,
 }
+
+/// Digest keys whose render state is kept; past this, those with no
+/// render under way are dropped (only the latest period is ever sent).
+const RENDERS_KEPT: usize = 4;
 
 /// What a delivery turned out to send.
 enum Built {
@@ -1202,22 +1209,31 @@ impl Dispatcher {
             let Some((source, _)) = &self.digest else {
                 return Built::Empty;
             };
-            let mut cache = self.rendered.lock().await;
-            if cache.key != p.key {
-                *cache = RenderedDigest {
-                    key: p.key.clone(),
-                    ..RenderedDigest::default()
-                };
+            let mut renders = self.rendered.lock().await;
+            if renders.len() >= RENDERS_KEPT && !renders.contains_key(&p.key) {
+                renders.retain(|_, r| r.running.is_some());
             }
-            if cache.digest.is_none()
-                && cache
-                    .failed_at
-                    .is_none_or(|t| t.elapsed() >= self.config.digest_retry)
-            {
-                match tokio::time::timeout(self.config.digest_timeout, source.digest(period)).await
+            let cache = renders.entry(p.key.clone()).or_default();
+            if cache.digest.is_none() {
+                if cache.running.is_none()
+                    && cache
+                        .failed_at
+                        .is_none_or(|t| t.elapsed() >= self.config.digest_retry)
                 {
-                    Ok(Some(d)) => cache.digest = Some(d),
-                    _ => cache.failed_at = Some(tokio::time::Instant::now()),
+                    let source = source.clone();
+                    cache.running = Some(tokio::spawn(async move { source.digest(period).await }));
+                }
+                if let Some(running) = cache.running.as_mut() {
+                    // Still running past the wait: a later pass looks again.
+                    if let Ok(done) =
+                        tokio::time::timeout(self.config.digest_timeout, running).await
+                    {
+                        cache.running = None;
+                        match done {
+                            Ok(Some(d)) => cache.digest = Some(d),
+                            _ => cache.failed_at = Some(tokio::time::Instant::now()),
+                        }
+                    }
                 }
             }
             let Some(d) = &cache.digest else {
@@ -1234,7 +1250,7 @@ impl Dispatcher {
                 d.subject.clone(),
                 d.text.clone(),
             );
-            n.html = Some(d.html.clone());
+            n.html = Some(d.mail_html.clone());
             return Built::Ready(n);
         }
         match self.blocking(move |store| build(store, &p, adult)).await {
@@ -2605,7 +2621,11 @@ mod tests {
     fn rendered() -> lodestar_api::Digest {
         lodestar_api::Digest {
             generated_at: NOW,
-            html: "<!DOCTYPE html>\n<html><body><h1>Lodestar daily digest</h1></body></html>\n"
+            html: "<!DOCTYPE html>\n<html><body><h1>Lodestar daily digest</h1>\
+                   <p><a href=\"/insights\">/insights</a></p></body></html>\n"
+                .into(),
+            mail_html: "<!DOCTYPE html>\n<html><body><h1>Lodestar daily digest</h1>\
+                        <p>/insights</p></body></html>\n"
                 .into(),
             range: lodestar_api::dto::insights::InsightsRange {
                 bucket: lodestar_api::dto::insights::Bucket::Hour,
@@ -2662,24 +2682,72 @@ mod tests {
         failures: u64,
     ) -> (Dispatcher, Arc<Scripted>, Arc<FixedDigest>) {
         let source = Arc::new(FixedDigest(0.into(), failures));
+        let (d, ticks) = digest_built(
+            s,
+            sent,
+            insights,
+            Notifications::default(),
+            source.clone(),
+            digest_config(),
+        );
+        (d, ticks, source)
+    }
+
+    /// Ticks, render retries and the zone for the digest tests.
+    fn digest_config() -> DispatchConfig {
+        DispatchConfig {
+            health_tick: Duration::from_millis(20),
+            digest_tick: Duration::from_millis(20),
+            digest_timeout: Duration::from_millis(20),
+            digest_retry: Duration::from_millis(20),
+            zone: TimeZone::UTC,
+            ..quick()
+        }
+    }
+
+    /// A dispatcher with `source` as its digest, all channels set up.
+    fn digest_built(
+        s: &Setup,
+        sent: &Sent,
+        insights: watch::Receiver<Insights>,
+        notifications: Notifications,
+        source: Arc<dyn DigestSource>,
+        config: DispatchConfig,
+    ) -> (Dispatcher, Arc<Scripted>) {
         let ticks = Arc::new(Scripted(Mutex::new(vec![None]), 0.into()));
         let d = Dispatcher::new(
             store_of(s),
-            watch::channel(Notifications::default()).1,
+            watch::channel(notifications).1,
             watch::channel(Updates::default()).1,
             AdultVisibility::default(),
             Arc::new(senders(&ALL, Answer::Ok, sent)),
-            DispatchConfig {
-                health_tick: Duration::from_millis(20),
-                digest_tick: Duration::from_millis(20),
-                digest_retry: Duration::from_millis(20),
-                zone: TimeZone::UTC,
-                ..quick()
-            },
+            config,
         )
         .with_health(ticks.clone())
-        .with_digest(source.clone(), insights);
-        (d, ticks, source)
+        .with_digest(source, insights);
+        (d, ticks)
+    }
+
+    /// A digest source whose renders never finish; it counts them.
+    struct Hung(std::sync::atomic::AtomicU64);
+
+    impl DigestSource for Hung {
+        fn digest(&self, _: Period) -> BoxFuture<'_, Option<lodestar_api::Digest>> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Box::pin(std::future::pending())
+        }
+    }
+
+    /// The digest's keys and their delivery states.
+    fn digest_rows(store: &Store) -> Vec<(String, i64)> {
+        let mut stmt = store
+            .connection()
+            .prepare("SELECT key, state FROM notify_deliveries WHERE key LIKE 'digest:%'")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
     }
 
     fn running(d: Dispatcher) -> Running {
@@ -2738,7 +2806,8 @@ mod tests {
                 (&want.subject, &want.text),
                 "{channel:?}"
             );
-            assert_eq!(n.html.as_deref(), Some(want.html.as_str()));
+            // Email's copy: links as text.
+            assert_eq!(n.html.as_deref(), Some(want.mail_html.as_str()));
             assert!(n.link.is_none() && n.items.is_empty());
         }
         // What each channel's wire carries is the digest and nothing else:
@@ -2754,7 +2823,7 @@ mod tests {
         .unwrap();
         // Line ends in the parts are CRLF on the wire.
         let mail = email_text(&email.message(&n).unwrap()).replace("\r\n", "\n");
-        assert!(mail.contains(&want.html), "{mail}");
+        assert!(mail.contains(&want.mail_html), "{mail}");
         assert!(mail.contains("New searchable: 8"), "{mail}");
         for body in [Ntfy::message(&n), Discord::payload(&n).to_string()] {
             assert!(body.contains("New searchable: 8"), "{body}");
@@ -2894,6 +2963,164 @@ mod tests {
                 .unwrap(),
             Some(DeliveryState::Failed)
         );
+    }
+
+    /// A render that doesn't finish holds up nothing on its channel past
+    /// its wait (an alert goes out meanwhile), and isn't started again
+    /// beside itself: a hung Insights holds one task.
+    #[tokio::test]
+    async fn a_hung_render_holds_up_nothing_and_isnt_stacked() {
+        let s = setup();
+        let store = store_of(&s);
+        let sent = Sent::default();
+        let source = Arc::new(Hung(0.into()));
+        let (d, ticks) = digest_built(
+            &s,
+            &sent,
+            watch::channel(digest_on(&[DigestChannel::Ntfy])).1,
+            routes(&[Channel::Ntfy], &[]),
+            source.clone(),
+            digest_config(),
+        );
+        let r = running(d);
+        // The alert comes after the digest, on the same channel.
+        until("the render begun", || source.0.load(Ordering::Relaxed) >= 1).await;
+        alert(&store, s.search, s.torrents[1]);
+        r.wiring.wake.notify_one();
+        until("the alert, past the hung digest", || {
+            sent.lock()
+                .unwrap()
+                .iter()
+                .any(|(_, n)| n.kind == NotificationKind::Alert)
+        })
+        .await;
+        ticks_pass(&ticks).await;
+        ticks_pass(&ticks).await;
+        stop(r).await;
+        assert_eq!(
+            source.0.load(Ordering::Relaxed),
+            1,
+            "one render, never stacked"
+        );
+        assert!(
+            sent.lock()
+                .unwrap()
+                .iter()
+                .all(|(_, n)| n.kind != NotificationKind::Digest)
+        );
+        let rows = digest_rows(&store);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].1, 0, "still pending");
+    }
+
+    /// A stop ends the wait for a render, however long its timeout.
+    #[tokio::test]
+    async fn a_stop_ends_the_wait_for_a_render() {
+        let s = setup();
+        let mut store = store_of(&s);
+        store.set_notify_alerts_through(i64::MAX).unwrap();
+        let sent = Sent::default();
+        let source = Arc::new(Hung(0.into()));
+        let (d, _) = digest_built(
+            &s,
+            &sent,
+            watch::channel(digest_on(&[DigestChannel::Ntfy])).1,
+            Notifications::default(),
+            source.clone(),
+            DispatchConfig {
+                digest_timeout: Duration::from_secs(3600),
+                ..digest_config()
+            },
+        );
+        let r = running(d);
+        until("the render begun", || source.0.load(Ordering::Relaxed) >= 1).await;
+        // `stop` fails past its 10 s deadline.
+        stop(r).await;
+        assert!(sent.lock().unwrap().is_empty());
+    }
+
+    /// A failed render isn't tried again before its retry time, however
+    /// many channels and passes ask.
+    #[tokio::test]
+    async fn a_failed_render_waits_for_its_retry_time() {
+        let s = setup();
+        let mut store = store_of(&s);
+        store.set_notify_alerts_through(i64::MAX).unwrap();
+        let sent = Sent::default();
+        let source = Arc::new(FixedDigest(0.into(), u64::MAX));
+        let (d, ticks) = digest_built(
+            &s,
+            &sent,
+            watch::channel(digest_on(&[
+                DigestChannel::Ntfy,
+                DigestChannel::Discord,
+                DigestChannel::Email,
+            ]))
+            .1,
+            Notifications::default(),
+            source.clone(),
+            DispatchConfig {
+                digest_retry: Duration::from_secs(3600),
+                ..digest_config()
+            },
+        );
+        let r = running(d);
+        until("the first render", || source.0.load(Ordering::Relaxed) >= 1).await;
+        ticks_pass(&ticks).await;
+        ticks_pass(&ticks).await;
+        stop(r).await;
+        assert_eq!(source.0.load(Ordering::Relaxed), 1);
+        assert!(sent.lock().unwrap().is_empty());
+        assert_eq!(digest_rows(&store_of(&s)).len(), 3, "each still pending");
+    }
+
+    /// A claim the store refused is tried again on a later tick, and sent
+    /// once; one claimed isn't claimed again while running, even with its
+    /// row gone (pruned).
+    #[tokio::test]
+    async fn a_refused_digest_claim_is_tried_again_and_a_claimed_one_isnt() {
+        let s = setup();
+        let mut store = store_of(&s);
+        store.set_notify_alerts_through(i64::MAX).unwrap();
+        let sent = Sent::default();
+        let (d, ticks) = digest_dispatcher(
+            &s,
+            &sent,
+            watch::channel(digest_on(&[DigestChannel::Ntfy])).1,
+        );
+        // Its store is open: now every claim is refused until the key goes.
+        store
+            .connection()
+            .execute_batch(
+                "INSERT INTO settings (key, value) VALUES ('test.refuse', 1);
+                 CREATE TRIGGER refuse BEFORE INSERT ON notify_deliveries
+                 WHEN EXISTS (SELECT 1 FROM settings WHERE key = 'test.refuse')
+                 BEGIN SELECT RAISE(FAIL, 'full'); END;",
+            )
+            .unwrap();
+        let r = running(d);
+        ticks_pass(&ticks).await;
+        assert!(sent.lock().unwrap().is_empty(), "refused");
+        store
+            .connection()
+            .execute("DELETE FROM settings WHERE key = 'test.refuse'", [])
+            .unwrap();
+        until("sent once the store takes it", || {
+            !sent.lock().unwrap().is_empty()
+        })
+        .await;
+        let pending = || store.notify_unbegun(None, 10).unwrap().len();
+        until("no row left", || pending() == 0).await;
+        // Its row gone: the period isn't claimed again while running.
+        store
+            .connection()
+            .execute("DELETE FROM notify_deliveries", [])
+            .unwrap();
+        ticks_pass(&ticks).await;
+        ticks_pass(&ticks).await;
+        stop(r).await;
+        assert_eq!(sent.lock().unwrap().len(), 1);
+        assert!(digest_rows(&store).is_empty());
     }
 
     struct Scripted(Mutex<Vec<Option<HealthNow>>>, std::sync::atomic::AtomicU64);

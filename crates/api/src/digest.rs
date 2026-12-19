@@ -71,6 +71,10 @@ pub struct Digest {
     /// Unix seconds the numbers were read.
     pub generated_at: i64,
     pub html: String,
+    /// [`Digest::html`] with its links as plain text, for email: a
+    /// root-relative link is dead in a mail client until there's a public
+    /// address.
+    pub mail_html: String,
     pub range: InsightsRange,
     pub subject: String,
     pub text: String,
@@ -898,7 +902,9 @@ fn render_text(m: &Model, alerts: usize) -> String {
 }
 
 /// The HTML part with at most `alerts` exceptions listed.
-fn render_html(m: &Model, alerts: usize) -> String {
+/// The HTML part with at most `alerts` exceptions listed; its paths as
+/// links when `links`, else as plain text (email).
+fn render_html(m: &Model, alerts: usize, links: bool) -> String {
     let mut h = Html::default();
     h.raw("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>")
         .text(&m.subject)
@@ -977,11 +983,15 @@ fn render_html(m: &Model, alerts: usize) -> String {
         for a in m.alerts.iter().take(alerts) {
             h.raw("<li>").text(a.severity).raw(": ").text(&a.message);
             if let Some(link) = &a.link {
-                h.raw(" Fix: <a href=\"")
-                    .text(link)
-                    .raw("\">")
-                    .text(link)
-                    .raw("</a>");
+                if links {
+                    h.raw(" Fix: <a href=\"")
+                        .text(link)
+                        .raw("\">")
+                        .text(link)
+                        .raw("</a>");
+                } else {
+                    h.raw(" Fix: ").text(link);
+                }
             }
             h.raw("</li>\n");
         }
@@ -992,11 +1002,16 @@ fn render_html(m: &Model, alerts: usize) -> String {
         }
         h.raw("</ul>\n");
     }
-    h.raw("<p>Open Insights: <a href=\"")
-        .text(&m.insights)
-        .raw("\">")
-        .text(&m.insights)
-        .raw("</a></p>\n</body>\n</html>\n");
+    if links {
+        h.raw("<p>Open Insights: <a href=\"")
+            .text(&m.insights)
+            .raw("\">")
+            .text(&m.insights)
+            .raw("</a></p>\n");
+    } else {
+        h.raw("<p>Open Insights: ").text(&m.insights).raw("</p>\n");
+    }
+    h.raw("</body>\n</html>\n");
     h.0
 }
 
@@ -1013,15 +1028,19 @@ pub(crate) fn render(o: &OverviewResponse, period: DigestPeriod, now: i64) -> Di
         text = render_text(&m, shown);
     }
     let subject = m.subject.chars().take(MAX_SUBJECT_CHARS).collect();
-    let mut shown_html = m.alerts.len();
-    let mut html = render_html(&m, shown_html);
-    while html.len() > MAX_HTML_BYTES && shown_html > 0 {
-        shown_html -= 1;
-        html = render_html(&m, shown_html);
-    }
+    let fit = |links: bool| {
+        let mut shown = m.alerts.len();
+        let mut html = render_html(&m, shown, links);
+        while html.len() > MAX_HTML_BYTES && shown > 0 {
+            shown -= 1;
+            html = render_html(&m, shown, links);
+        }
+        html
+    };
     Digest {
         generated_at: now,
-        html,
+        html: fit(true),
+        mail_html: fit(false),
         range: o.range.clone(),
         subject,
         text,
@@ -1542,6 +1561,21 @@ mod tests {
         o
     }
 
+    /// `html` with each `<a href="x">x</a>` written as its text.
+    fn unlinked(html: &str) -> String {
+        let mut out = String::new();
+        let mut rest = html;
+        while let Some(at) = rest.find("<a href=\"") {
+            out.push_str(&rest[..at]);
+            let (_, after) = rest[at..].split_once("\">").unwrap();
+            let (text, after) = after.split_once("</a>").unwrap();
+            out.push_str(text);
+            rest = after;
+        }
+        out.push_str(rest);
+        out
+    }
+
     fn golden(name: &str, d: &Digest) {
         let got = format!(
             "subject: {}\ngenerated_at: {}\n\n=== text ({} bytes) ===\n{}\n=== html ({} bytes) ===\n{}",
@@ -1692,6 +1726,13 @@ mod tests {
         // An unknown fix kind has no link either.
         assert!(!t.contains("/page/"));
         assert_eq!(d.html.matches("<a href=").count(), 4); // three fixes and Insights
+        // Email's copy: the same document with each link as its text.
+        assert!(!d.mail_html.contains("<a "), "{}", d.mail_html);
+        assert!(
+            d.mail_html
+                .contains("Open Insights: /insights?range=7d&amp;compare=1</p>")
+        );
+        assert_eq!(d.mail_html, unlinked(&d.html));
     }
 
     // -- Hostile inputs ------------------------------------------------------
