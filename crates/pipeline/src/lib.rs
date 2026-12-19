@@ -1455,6 +1455,8 @@ impl Pipeline {
             #[cfg(test)]
             between: None,
             #[cfg(test)]
+            before_leases: None,
+            #[cfg(test)]
             marked: None,
             #[cfg(test)]
             crash_before_adult: false,

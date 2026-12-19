@@ -288,6 +288,10 @@ pub(crate) struct Writer {
     /// check, so tests can land a release or a rule change exactly there.
     #[cfg(test)]
     pub(crate) between: Option<fn(&mut Store, &HeldSet, &Handle)>,
+    /// Runs after a batch's store commit, before its leases end, so tests
+    /// can land a lease expiry exactly there (X-cluster-funnel-commit).
+    #[cfg(test)]
+    pub(crate) before_leases: Option<Box<dyn Fn() + Send>>,
     /// Runs right after a batch marks its hashes pending, before its store
     /// commit, in every arm (`2026-10-31-B-held-precommit.md`).
     #[cfg(test)]
@@ -1596,6 +1600,10 @@ impl Writer {
         self.stats
             .last_commit
             .store(unix_now() as u64, Ordering::Relaxed);
+        #[cfg(test)]
+        if let Some(f) = &self.before_leases {
+            f();
+        }
         // The have-filter learns the keys before their leases end, so a
         // rediscovery in between is held, never claimed and fetched again.
         for (_, _, _, hashes) in &outcome.stored {
@@ -4278,6 +4286,7 @@ mod tests {
             },
             verify: Default::default(),
             between: None,
+            before_leases: None,
             marked: None,
             crash_before_adult: false,
             fail_writes: None,
@@ -4414,6 +4423,65 @@ mod tests {
         assert_eq!(count(&gate), (1, 1, 1, 1));
         assert_eq!(w.stats.errors.load(Ordering::Relaxed), 1);
         assert_eq!(w.stats.stored.load(Ordering::Relaxed), 1);
+    }
+
+    /// X-cluster-funnel-commit: a remote worker's result whose batch was
+    /// accepted, its lease then expired a TTL after the mark (the
+    /// fetched-lease rule) before the writer committed it, is counted
+    /// Stored once when it commits: the key leaves flight, and the funnel
+    /// balances (harvested = stored + lost + in flight).
+    #[tokio::test]
+    async fn a_commit_after_its_fetched_lease_expired_counts_stored_once() {
+        use lodestar_cluster::FetchedReport;
+        let funnel = Arc::new(FunnelCounts::default());
+        let coordinator = Arc::new(Coordinator::new(1, 600, funnel.clone()));
+        let store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let mut w = writer(store, coordinator.clone(), Arc::new(GateStats::new(0)));
+        w.funnel = funnel.clone();
+        let (retry, _retry_rx) = mpsc::channel(4);
+        let r = leased(&coordinator, results());
+        let (key, token, worker) = (r.key, r.token, r.worker);
+        assert_ne!(worker, WorkerId::LOCAL);
+        let authority = coordinator.authority();
+        assert!(matches!(
+            authority.fetched(worker, &key, token, 10),
+            FetchedReport::Marked(_)
+        ));
+        // The expiry lands after the store commit, before the lease ends:
+        // the writer took the result under a current lease.
+        let expiring = authority.clone();
+        w.before_leases = Some(Box::new(move || {
+            expiring.heartbeat(worker, 611);
+            assert_eq!(expiring.expire(611), 1);
+            assert!(expiring.in_flight(&key), "waiting for a re-grant");
+        }));
+        w.commit(vec![r], vec![], vec![], vec![], &retry).await;
+        w.before_leases = None;
+        // The commit writes the funnel's counts with it: read them there.
+        let stage = |w: &Writer, stage: Stage| -> i64 {
+            w.store
+                .as_ref()
+                .unwrap()
+                .cohorts(i64::MIN, i64::MAX)
+                .unwrap()
+                .iter()
+                .filter(|c| c.stage == stage as u8)
+                .map(|c| c.count)
+                .sum::<i64>()
+                + funnel.total(stage, None)
+        };
+        assert_eq!(
+            (stage(&w, Stage::Harvested), stage(&w, Stage::Stored)),
+            (1, 1)
+        );
+        assert!(!authority.in_flight(&key), "out of flight");
+        assert_eq!(w.stats.stored.load(Ordering::Relaxed), 1);
+        // The same result again: the writer's fencing drops it (its lease
+        // is gone), so nothing more is counted. That a settle happens once
+        // is the lease units' to show.
+        let again = Results { token, ..results() };
+        w.commit(vec![again], vec![], vec![], vec![], &retry).await;
+        assert_eq!(stage(&w, Stage::Stored), 1);
     }
 
     /// A failed commit starts a run of write failures, which `/healthz`
