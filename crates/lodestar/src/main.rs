@@ -19,6 +19,7 @@ mod logging;
 mod memstats;
 mod metrics;
 mod net_watch;
+mod notify_dispatch;
 mod ops;
 mod percolator;
 mod privdrop;

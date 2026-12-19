@@ -678,7 +678,24 @@ fn lock(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {
 /// `hook` (the serving index's commit hook, which outlives swaps). It
 /// stops when `stopped` turns true or its sender is gone, and returns at
 /// once without doing anything if it's already stopped (fixture mode).
+#[cfg(test)]
 pub fn spawn(
+    search: SearchHandle,
+    hook: &CommitHook,
+    store: Store,
+    hub: Arc<EventHub>,
+    adult: AdultVisibility,
+    stopped: watch::Receiver<bool>,
+    config: PercolatorConfig,
+) -> JoinHandle<()> {
+    spawn_with(search, hook, store, hub, adult, stopped, config, None)
+}
+
+/// [`spawn`], waking `notify` after each run that recorded alerts: the
+/// notification dispatcher's wake (X-notify-dispatch). A wake is never
+/// waited on, so the dispatcher can't hold the percolator back.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_with(
     search: SearchHandle,
     hook: &CommitHook,
     store: Store,
@@ -686,6 +703,7 @@ pub fn spawn(
     adult: AdultVisibility,
     mut stopped: watch::Receiver<bool>,
     config: PercolatorConfig,
+    notify: Option<Arc<tokio::sync::Notify>>,
 ) -> JoinHandle<()> {
     if *stopped.borrow() {
         return tokio::spawn(async {});
@@ -759,6 +777,11 @@ pub fn spawn(
             .await;
             more = match ran {
                 Ok((Ok(run), took)) => {
+                    if run.alerts > 0
+                        && let Some(notify) = &notify
+                    {
+                        notify.notify_one();
+                    }
                     if run.alerts > 0 {
                         let mut searches: Vec<i64> =
                             run.created.iter().map(|a| a.saved_search_id).collect();

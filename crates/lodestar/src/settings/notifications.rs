@@ -1,8 +1,10 @@
 //! Notifications (§10.10.8): one of each channel (ntfy, Discord, email,
-//! webhook) and which events go where. Stored and shown, and `POST
-//! /settings/test` sends a test with the values on screen. Nothing reads
-//! the routes yet: delivery is the X-notify-dispatch slice's, and until it
-//! lands Settings labels them "not active yet" (X-crfix-integrations).
+//! webhook) and which events go where. `POST /settings/test` sends a test
+//! with the values on screen. The dispatcher (`crate::notify_dispatch`,
+//! X-notify-dispatch) delivers alerts and update news on `route_alerts`
+//! and `route_updates` to ntfy, Discord and email; webhooks wait for
+//! signing, and `route_health` for its source (X-notify-dispatch-b), and
+//! Settings labels those "not active yet".
 //!
 //! - **Secrets:** the ntfy topic URL (the only thing keeping a public
 //!   topic private) and its token, the Discord webhook URL, the SMTP
@@ -153,7 +155,18 @@ impl Notifications {
     /// topic, a login sent unencrypted to a public host) fails at save,
     /// not at the first alert. No request is made.
     fn check_sender(&self, channel: Channel) -> Result<(), String> {
-        use lodestar_integrations::notify::{discord, email, ntfy, webhook};
+        self.build_sender(channel).map(drop)
+    }
+
+    /// `channel`'s sender as delivery uses it (X-notify-dispatch), built
+    /// from these values; `Ok(None)` when the channel isn't set up, so an
+    /// event routed to it is skipped. No request is made.
+    pub fn build_sender(
+        &self,
+        channel: Channel,
+    ) -> Result<Option<Box<dyn lodestar_integrations::notify::Notifier>>, String> {
+        use lodestar_integrations::notify::{Notifier, discord, email, ntfy, webhook};
+        let boxed = |n: Box<dyn Notifier>| Some(n);
         match channel {
             Channel::Ntfy if !self.ntfy_url.is_empty() => {
                 let mut c = ntfy::NtfyConfig::new(self.ntfy_url.secret());
@@ -162,13 +175,15 @@ impl Notifications {
                 if !self.ntfy_token.is_empty() {
                     c.auth = ntfy::NtfyAuth::Bearer(self.ntfy_token.secret());
                 }
-                ntfy::Ntfy::new(&c).map(drop).map_err(sentence)
+                ntfy::Ntfy::new(&c)
+                    .map(|n| boxed(Box::new(n)))
+                    .map_err(sentence)
             }
             Channel::Discord if !self.discord_url.is_empty() => {
                 discord::Discord::new(&discord::DiscordConfig {
                     webhook_url: self.discord_url.secret(),
                 })
-                .map(drop)
+                .map(|n| boxed(Box::new(n)))
                 .map_err(sentence)
             }
             Channel::Email if !self.email_host.is_empty() => {
@@ -201,19 +216,21 @@ impl Notifications {
                 }
                 // Without a sender or recipients the channel is off.
                 if self.email_from.is_empty() || self.email_to.is_empty() {
-                    return Ok(());
+                    return Ok(None);
                 }
-                email::Email::new(&c).map(drop).map_err(sentence)
+                email::Email::new(&c)
+                    .map(|n| boxed(Box::new(n)))
+                    .map_err(sentence)
             }
             Channel::Webhook if !self.webhook_url.is_empty() => {
                 webhook::Webhook::new(&webhook::WebhookConfig {
                     url: self.webhook_url.secret(),
                     allow_private: self.webhook_allow_private,
                 })
-                .map(drop)
+                .map(|n| boxed(Box::new(n)))
                 .map_err(sentence)
             }
-            _ => Ok(()),
+            _ => Ok(None),
         }
     }
 }

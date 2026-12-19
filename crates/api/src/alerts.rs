@@ -387,6 +387,34 @@ fn feed_xml(store: &Store, id: i64, adult: bool, origin: &str) -> ApiResult<Opti
     rss::render(&channel, &items).map(Some).map_err(internal)
 }
 
+/// X-notify-dispatch: the items of an alert notification for
+/// `torrent_ids`, in order, built from the store as search would show
+/// them, at the moment of sending: a torrent the store no longer serves,
+/// one a filter rule hid, and Adult while `adult` is off are left out
+/// entirely ([`shown_row`] on top of the store's served check). Each
+/// item carries `private_source` from every privacy bit (§18.7), so the
+/// senders keep it on this computer and send only the count
+/// (`Notification::shareable_items`).
+pub fn notification_items(
+    store: &Store,
+    torrent_ids: &[i64],
+    adult: bool,
+) -> ApiResult<Vec<lodestar_integrations::notify::NotificationItem>> {
+    let mut items = Vec::with_capacity(torrent_ids.len());
+    for &id in torrent_ids {
+        let Some((row, _)) = shown_row(store, id, false, adult)? else {
+            continue;
+        };
+        items.push(lodestar_integrations::notify::NotificationItem {
+            private_source: row.flags & flags::PRIVACY != 0,
+            info_hash: torrents::hex(&row.info_hash.0),
+            size_bytes: Some(row.size),
+            name: row.name,
+        });
+    }
+    Ok(items)
+}
+
 /// A strong ETag over the body.
 fn etag(body: &str) -> String {
     let digest = Sha256::digest(body.as_bytes());

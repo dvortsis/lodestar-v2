@@ -1649,7 +1649,9 @@ export default [
 	// narrow-tier actions rule (DR-a-10) and the seeders arrow before a never-scraped "—" (DR-a-11).
 	// X-ctl-geometry (runner §2.26, 2026-12-11): 35,912 → 35,932 B, measured 35,932 B (+20 B, after one trim round): the shared
 	// row's actions on the dense control token and 44 px tall under a coarse pointer (I23, P8).
-	routeEntry('Alert route (own JS + CSS)', alertView, '35932 B'),
+	// X-notify-dispatch (runner §2.26, 2026-12-18): 35,932 → 36,050 B, measured 36,050 B (+118 B): the U20 notifications link,
+	// shown now that alerts send.
+	routeEntry('Alert route (own JS + CSS)', alertView, '36050 B'),
 	routeEntry(
 		'Settings overview (own JS + CSS)',
 		own('/settings', { onDemand: [...settingsFirstView, ...settingsAbout] }),

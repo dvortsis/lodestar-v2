@@ -37,6 +37,7 @@ const SPECS: FieldSpec[] = [
 	spec('notifications.email_from', { group: 'email', order: 10 }),
 	spec('notifications.email_to', { kind: 'string-list', group: 'email', order: 11 }),
 	spec('notifications.route_alerts', { kind: 'unknown', group: 'routing', order: 15 }),
+	spec('notifications.route_health', { kind: 'unknown', group: 'routing', order: 17 }),
 	spec('insights.digest', { kind: 'enum', enum: ['off', 'daily', 'weekly'], group: 'digest' }),
 	spec('insights.digest_channels', { kind: 'unknown', group: 'digest', order: 3 }),
 	spec('insights.query_logging', { kind: 'boolean', group: 'usage', order: 4, danger: 'privacy' }),
@@ -82,7 +83,8 @@ beforeEach(() => {
 			email_host: sv(''),
 			email_from: sv(''),
 			email_to: sv([]),
-			route_alerts: sv([])
+			route_alerts: sv([]),
+			route_health: sv([])
 		}),
 		values('insights', 1, {
 			digest: sv('off'),
@@ -700,9 +702,7 @@ describe('Notifications', () => {
 			server.err(422, 'invalid_setting', { section: 'notifications', field: 'ntfy_priority' })
 		);
 		await open('notifications');
-		const alerts = within(
-			await screen.findByRole('group', { name: 'Alerts go to (not active yet)' })
-		);
+		const alerts = within(await screen.findByRole('group', { name: 'Alerts go to' }));
 		await fireEvent.click(await alerts.findByRole('checkbox', { name: 'Discord' }));
 		await fireEvent.click(await screen.findByRole('button', { name: 'Save changes' }));
 		const summary = await screen.findByTestId('error-summary', {}, { timeout: 10_000 });
@@ -718,23 +718,24 @@ describe('Notifications', () => {
 
 	it('routes events to channels with checkboxes', async () => {
 		await open('notifications');
-		const alerts = within(
-			await screen.findByRole('group', { name: 'Alerts go to (not active yet)' })
-		);
+		const alerts = within(await screen.findByRole('group', { name: 'Alerts go to' }));
 		await fireEvent.click(alerts.getByRole('checkbox', { name: 'Discord' }));
 		await fireEvent.click(await screen.findByRole('button', { name: 'Save changes' }));
 		await until(() => expect(patched()).toHaveLength(1));
 		expect(patched()[0]).toMatchObject({ notifications: { route_alerts: ['discord'] } });
 	});
 
-	it('says the routes aren’t active yet, while Send test still sends', async () => {
+	it('says which routes send now, and that health and webhooks wait', async () => {
 		await open('notifications');
-		// Nothing delivers on the routes yet (X-notify-dispatch), so they say so, as Transport's
-		// fields do; only Send test sends now.
+		// Alerts and update news are delivered (X-notify-dispatch); health routing and webhooks
+		// wait for X-notify-dispatch-b and keep saying so. Send test still sends to any channel.
+		expect(await screen.findByRole('group', { name: 'Alerts go to' })).toBeTruthy();
 		expect(
-			await screen.findByRole('group', { name: 'Alerts go to (not active yet)' })
+			await screen.findByRole('group', { name: 'Health goes to (not active yet)' })
 		).toBeTruthy();
-		expect(screen.getAllByText(/only “Send test” sends a message now/).length).toBeGreaterThan(0);
+		expect(
+			screen.getAllByText(/Webhooks and health messages aren.t active yet/).length
+		).toBeGreaterThan(0);
 		expect(screen.getByRole('button', { name: 'Send test to Webhook' })).toBeTruthy();
 	});
 });

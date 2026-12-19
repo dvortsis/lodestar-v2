@@ -1,6 +1,7 @@
 // Settings that nothing reads yet say so, in both languages, as Transport's uTP fields do
-// (X-crfix-integrations): notification routing, the digest and the search log wait for
-// X-notify-dispatch and the query-log writer. Remove a key here when its consumer lands.
+// (X-crfix-integrations): health routing and the digest wait for X-notify-dispatch-b, the
+// search log for the query-log writer. Remove a key here when its consumer lands. Alerts,
+// update news and Updates' "Notify me" are delivered since X-notify-dispatch.
 import { describe, expect, it } from 'vitest';
 import en from './messages/en.json';
 import zh from './messages/zh.json';
@@ -8,8 +9,6 @@ import updatesEn from './updates/messages/en.json';
 import updatesZh from './updates/messages/zh.json';
 
 const INACTIVE = [
-	'settings_notifications_route_alerts',
-	'settings_notifications_route_updates',
 	'settings_notifications_route_health',
 	'settings_insights_digest',
 	'settings_insights_digest_day',
@@ -21,7 +20,7 @@ const INACTIVE = [
 
 // One help sentence per group says why (trimmed for size); every label carries the marker.
 const EXPLAINED = [
-	'settings_notifications_route_alerts',
+	'settings_notifications_route_health',
 	'settings_insights_digest',
 	'settings_insights_query_logging'
 ];
@@ -46,9 +45,15 @@ describe('settings nothing reads yet', () => {
 			}
 			// The same words as Transport's fields.
 			expect(m.settings_transport_utp_label).toContain(marker[lang].label);
+			// Delivered now (X-notify-dispatch): no marker.
 			const updates: Record<string, string> = lang === 'en' ? updatesEn : updatesZh;
-			expect(updates.settings_updates_adv_notify).toContain(marker[lang].label);
-			expect(updates.settings_updates_adv_notify_help).toContain(marker[lang].help);
+			expect(updates.settings_updates_adv_notify).not.toContain(marker[lang].label);
+			for (const key of [
+				'settings_notifications_route_alerts',
+				'settings_notifications_route_updates'
+			]) {
+				expect(m[`${key}_label`], key).not.toContain(marker[lang].label);
+			}
 		});
 	}
 });

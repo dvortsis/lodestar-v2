@@ -34,7 +34,36 @@ pub(crate) const MIGRATIONS: &[(i64, &str)] = &[
     (21, V21),
     (22, V22),
     (23, V23),
+    (24, V24),
 ];
+
+/// X-notify-dispatch (`docs/decisions/2026-12-18-X-notify-dispatch.md`):
+/// one row per notification event and channel, claimed before its first
+/// send and marked when the send ends, so a restart never sends an event
+/// again and a crash between a send and its mark sends it once more at
+/// most (`crate::notify_log`). `payload` holds what that one re-send
+/// needs to build the notification again from the store (ids and kinds,
+/// never a name or a hash).
+/// Pruned by age and count. Additive only: an older build refuses the
+/// newer store, and a rollback to a copy from before V24 only forgets
+/// what was sent.
+const V24: &str = "
+CREATE TABLE notify_deliveries (
+    key        TEXT    NOT NULL CHECK (length(key) BETWEEN 1 AND 200),
+    channel    INTEGER NOT NULL CHECK (channel BETWEEN 0 AND 255),
+    -- 0 pending, 1 sent, 2 failed, 3 nothing left to send.
+    state      INTEGER NOT NULL CHECK (state BETWEEN 0 AND 3),
+    -- Sends begun; a pending row is sent again after a crash only while
+    -- this is below 2.
+    attempts   INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    created_at INTEGER NOT NULL,
+    done_at    INTEGER,
+    payload    BLOB    NOT NULL CHECK (length(payload) <= 65536),
+    PRIMARY KEY (key, channel)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX notify_deliveries_created ON notify_deliveries (created_at);
+CREATE INDEX notify_deliveries_pending ON notify_deliveries (state) WHERE state = 0;
+";
 
 /// X-sec-S4-lists-api (`docs/decisions/2026-12-17-X-sec-S4-lists-api.md`):
 /// each blocklist subscription keeps its sanity gate's window (§20.13) as
@@ -2081,12 +2110,12 @@ mod tests {
 
     /// Older builds opening this build's store refuse it as newer and
     /// change nothing: no migration, no snapshot, the file as it was. The
-    /// v0.5.1 code path (migrations through V12) and V13–V22 builds all
-    /// refuse a V23 store, and so do their read-only connections.
+    /// v0.5.1 code path (migrations through V12) and V13–V23 builds all
+    /// refuse a V24 store, and so do their read-only connections.
     #[test]
     fn older_builds_refuse_a_newer_store_untouched() {
         let latest = latest_schema_version();
-        assert_eq!(latest, 23);
+        assert_eq!(latest, 24);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("lodestar.db");
         drop(crate::Store::open(&path, crate::StoreConfig::default()).unwrap());
