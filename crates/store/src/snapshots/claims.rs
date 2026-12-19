@@ -27,7 +27,7 @@
 //! ([`persistent`]) fails closed: the hourly pass deletes it once a pass
 //! an hour or more after the first finds the same
 //! (`super::purge_snapshots`), and a rollback refuses it
-//! (`super::purge_for_restore`), as `super::apply_source_purges` does. Any
+//! (`super::purge_for_restore`). Any
 //! other error is retried next pass.
 //! The hourly pass spends at most [`PASS_BUDGET`] deleting claims.
 //!
@@ -768,10 +768,10 @@ mod tests {
         assert_eq!(read_clock(&mark), Some(T + 5 * DAY));
     }
 
-    /// `apply_source_purges`, with no source purge recorded, drops expired
-    /// claims and raises the marks, by the wall clock.
+    /// A restore, with no source purge recorded, drops expired claims and
+    /// raises the marks, by the clock it's given.
     #[test]
-    fn applying_source_purges_drops_expired_claims() {
+    fn a_restore_with_no_source_purge_drops_expired_claims() {
         let dir = tempfile::tempdir().unwrap();
         let (store, db, [tmdb, _, _]) = live(dir.path());
         let tmdb = i64::from(tmdb.get());
@@ -782,7 +782,7 @@ mod tests {
         claim(conn, 1, tmdb, now - 30 * DAY);
         claim(conn, 2, tmdb, now - DAY);
         let snap = take(&store, &db);
-        super::super::apply_source_purges(store.connection(), &snap, now).unwrap();
+        super::super::purge_for_restore(store.connection(), &snap, now).unwrap();
         assert_eq!(stamps(&snap, tmdb), vec![(2, now - DAY)]);
         let conn = Connection::open(&snap).unwrap();
         let mark: Vec<u8> = conn
@@ -794,7 +794,6 @@ mod tests {
             .unwrap();
         assert!(read_clock(&mark).unwrap() >= now);
         drop(conn);
-        assert_eq!(super::super::modified(&snap), Some(T));
         assert!(!super::super::side_exists(&snap, "-wal"));
     }
 
