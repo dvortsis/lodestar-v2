@@ -264,6 +264,9 @@ pub(crate) struct Writer {
     /// Judging the stored torrents waiting for today's filter
     /// ([`crate::core_rejudge::judge_pending`]).
     pub list_pending: PendingSweep,
+    /// The library scan a change that makes the packs hold more runs
+    /// ([`crate::change_scan`]).
+    pub change_scan: crate::change_scan::ChangeScan,
     /// Holds a commit decided but couldn't write: written again until they
     /// are, never dropped.
     pub hold_retry: HoldRetry,
@@ -737,6 +740,7 @@ impl Writer {
         // `errors` when the stop began: a batch the stop loses from then
         // on leaves it unclean.
         let mut at_stop: Option<u64> = None;
+        let scan_wake = self.change_scan.waker();
         loop {
             // Unbiased, so a steady stream of fetches can't starve the
             // rediscoveries or the flush. While a failed batch waits to be
@@ -809,6 +813,7 @@ impl Writer {
                 () = std::future::ready(()), if self.core_rejudge.yields() && self.candidates.ready() => self.refile_candidates().await,
                 () = std::future::ready(()), if self.list_pending.ready() => self.judge_pending().await,
                 () = std::future::ready(()), if self.core_rejudge.ready() => self.rejudge_core().await,
+                () = scan_wake.notified() => self.scan_turn().await,
                 () = std::future::ready(()), if self.core_rejudge.yields() && self.sweep.ready() => self.refile_unverified().await,
                 () = std::future::ready(()), if self.hold_retry.ready() => self.retry_holds().await,
                 _ = engine_look.tick() => self.note_engine(),
@@ -836,6 +841,7 @@ impl Writer {
                     }
 
                     self.note_judged().await;
+                    self.scan_turn().await;
                     if unix_now() - self.last_purge >= PURGE_EVERY {
                         self.purge().await;
                     }
@@ -843,6 +849,9 @@ impl Writer {
                 }
             }
         }
+        // The scan's readers stop; a restart reads on from what's written.
+        let mut scan = std::mem::take(&mut self.change_scan);
+        let _ = tokio::task::spawn_blocking(move || scan.stop()).await;
         // A batch from here on (or from the stop's signal) that fails to
         // commit bumps `errors`: the stop's commits then didn't all land.
         let errors = at_stop.unwrap_or_else(|| self.stats.errors.load(Ordering::Relaxed));
@@ -2336,6 +2345,10 @@ impl Writer {
             self.core_rejudge.backoff.succeeded();
             self.list_pending.done = false;
             self.list_pending.backoff = Backoff::default();
+            self.change_scan.engine_changed();
+            // A pass may be due: the scan's readers claim nothing until
+            // the core re-judge says.
+            self.change_scan.permit.set_core(true);
         }
         if self.candidates.version != Some(version) {
             self.candidates = CandidateSweep {
@@ -2759,7 +2772,62 @@ impl Writer {
         }
     }
 
+    /// The library scan's turn ([`crate::change_scan::ChangeScan::turn`]):
+    /// looks at the packs after a reload, writes what its readers found,
+    /// and ends or stops it. The core re-judge goes first: while it has a
+    /// pass due, the readers claim nothing.
+    async fn scan_turn(&mut self) {
+        let mut store = self.store.take().expect("store");
+        let mut scan = std::mem::take(&mut self.change_scan);
+        let engine = self.filter.current();
+        let core_due = !self.core_rejudge.done;
+        let setup = store
+            .reopen_args()
+            .map(|(path, config)| crate::change_scan::Setup {
+                sealer: self.sealer.clone(),
+                quarantine_secs: self.cfg.quarantine_secs,
+                adult: self.adult,
+                ..crate::change_scan::Setup::new(path, config, self.filter.clone())
+            });
+        let (store, scan, result) = tokio::task::spawn_blocking(move || {
+            let result = scan.turn(&mut store, &engine, core_due, setup.as_ref());
+            (store, scan, result)
+        })
+        .await
+        .expect("change scan task");
+        self.store = Some(store);
+        self.change_scan = scan;
+        match result {
+            Ok(turn) => {
+                // What it put aside waits to be judged: look at once.
+                self.list_pending.done = false;
+                if turn.stopped {
+                    // The re-judge of every stored torrent is due instead,
+                    // and logs as it runs.
+                    self.core_rejudge.done = false;
+                    self.core_rejudge.backoff.succeeded();
+                }
+            }
+            Err(e) => {
+                // Kept, and written at the next turn; past a few in a row
+                // the scan stops and the re-judge stands for it.
+                self.stats.errors.fetch_add(1, Ordering::Relaxed);
+                self.stats.write_failures.failed(unix_now());
+                lodestar_log::log_event!(
+                    crate::log_events::STORE_WRITE_FAILED,
+                    error = crate::log_events::store_error(&e)
+                );
+            }
+        }
+    }
+
     async fn rejudge_core(&mut self) {
+        self.rejudge_core_batch().await;
+        // The library scan's readers claim chunks only while no pass is due.
+        self.change_scan.permit.set_core(!self.core_rejudge.done);
+    }
+
+    async fn rejudge_core_batch(&mut self) {
         let mut store = self.store.take().expect("store");
         let filter = self.filter.clone();
         let sealer = self.sealer.clone();
@@ -4276,6 +4344,7 @@ mod tests {
                 ..Default::default()
             },
             list_pending: Default::default(),
+            change_scan: crate::change_scan::ChangeScan::new(),
             hold_retry: Default::default(),
             retained: None,
             ingest_backoff: Default::default(),
@@ -4883,6 +4952,119 @@ mod tests {
         e.load_class_rules(&[]);
         assert_eq!(rejudge(&e, &mut r, 0, 1000).decision, None);
         assert_eq!((r.fix, stored_type(&r)), (None, detected));
+    }
+
+    /// A pack switched on over a covered library: the writer's scan finds
+    /// what it holds and today's filter judges it, with no re-judge of
+    /// every stored torrent.
+    #[tokio::test]
+    async fn the_writer_scans_for_a_pack_switched_on() {
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        store.register_source("dht", "1", 1).unwrap();
+        store.set_pack_switch("malware", false).unwrap();
+        let add = |store: &mut Store, name: &str, files: &[(&str, i64)], salt: u8| {
+            let files = files
+                .iter()
+                .map(|(p, n)| {
+                    OwnedValue::Dict(
+                        [
+                            (b"length".to_vec(), OwnedValue::Int(*n)),
+                            (
+                                b"path".to_vec(),
+                                OwnedValue::List(vec![OwnedValue::from(*p)]),
+                            ),
+                        ]
+                        .into_iter()
+                        .collect(),
+                    )
+                })
+                .collect();
+            let raw = to_vec(&OwnedValue::Dict(
+                [
+                    (b"files".to_vec(), OwnedValue::List(files)),
+                    (b"name".to_vec(), OwnedValue::from(name)),
+                    (b"piece length".to_vec(), OwnedValue::Int(1 << 20)),
+                    (b"pieces".to_vec(), OwnedValue::Bytes(vec![salt; 20])),
+                ]
+                .into_iter()
+                .collect(),
+            ));
+            let info = Info::parse(&raw).unwrap();
+            store
+                .insert(&[lodestar_store::NewTorrent {
+                    info: &info,
+                    raw_info: Some(&raw),
+                    discovered_at: 1,
+                    metadata_at: 1,
+                    extra_flags: 0,
+                    source: SourceId::new(0).unwrap(),
+                }])
+                .unwrap()[0]
+                .id()
+        };
+        let held = add(&mut store, "Album", &[("a.mp3", 9 << 20), ("x.scr", 1)], 1);
+        let kept = add(&mut store, "Walk 2021 1080p", &[("walk.mkv", 900 << 20)], 2);
+        let funnel = Arc::new(FunnelCounts::default());
+        let coordinator = Arc::new(Coordinator::new(1, 600, funnel));
+        let mut w = writer(store, coordinator, Arc::new(GateStats::new(0)));
+        let reload = |w: &mut Writer| {
+            let from = crate::StoreFilter::read(w.store.as_ref().unwrap()).unwrap();
+            crate::load_filter(&w.filter, &from);
+            w.note_engine();
+        };
+        // Judged and covered under the pack switched off.
+        reload(&mut w);
+        w.core_rejudge.done = false;
+        for _ in 0..10 {
+            if !w.core_rejudge.ready() {
+                break;
+            }
+            w.rejudge_core().await;
+        }
+        assert!(w.core_rejudge.done);
+        w.scan_turn().await;
+        assert!(
+            w.store
+                .as_ref()
+                .unwrap()
+                .pack_scan_covered()
+                .unwrap()
+                .is_some()
+        );
+        // Switched on: no re-judge, a scan.
+        w.store
+            .as_mut()
+            .unwrap()
+            .set_pack_switch("malware", true)
+            .unwrap();
+        reload(&mut w);
+        w.core_rejudge.done = w
+            .store
+            .as_mut()
+            .unwrap()
+            .core_rejudge_due(lodestar_filter::CORE_VERSION)
+            .unwrap()
+            .is_none();
+        assert!(w.core_rejudge.done, "no re-judge of every stored torrent");
+        for _ in 0..10 {
+            w.scan_turn().await;
+            if !w.change_scan.scanning() && w.store.as_ref().unwrap().pack_scan().unwrap().is_none()
+            {
+                break;
+            }
+        }
+        let store = w.store.as_ref().unwrap();
+        assert!(store.torrent(held).unwrap().is_none(), "put aside");
+        assert!(store.torrent(kept).unwrap().is_some());
+        // Judged by today's filter.
+        while w.list_pending.ready() {
+            w.judge_pending().await;
+        }
+        let store = w.store.as_ref().unwrap();
+        let row = store.torrent_any(held).unwrap().unwrap();
+        assert_ne!(row.flags & flags::HIDDEN, 0);
+        assert_eq!(row.flags & flags::LIST_PENDING, 0);
+        assert!(store.torrent(kept).unwrap().is_some());
     }
 
     /// The writer runs the core re-judge to its end: a stored torrent

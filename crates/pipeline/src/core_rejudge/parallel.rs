@@ -773,7 +773,7 @@ fn claim(shared: &Shared, store: &Store, setup: &Setup, window: usize) -> Option
 pub const READ_SLICE: Duration = Duration::from_millis(25);
 
 /// Torrents read in one read transaction at most.
-const READ_ROWS: usize = 1024;
+pub(crate) const READ_ROWS: usize = 1024;
 
 /// Judges a claimed chunk, every row as the serial pass judges it: read
 /// in short transactions ([`READ_SLICE`]), each ended before the rows it
@@ -857,12 +857,12 @@ fn judge_chunk(
     Ok(Some(rows))
 }
 
-fn begin_read(store: &Store) -> Result<(), Error> {
+pub(crate) fn begin_read(store: &Store) -> Result<(), Error> {
     store.connection().execute_batch("BEGIN")?;
     Ok(())
 }
 
-fn end_read(store: &Store) {
+pub(crate) fn end_read(store: &Store) {
     if !store.connection().is_autocommit() {
         let _ = store.connection().execute_batch("COMMIT");
         if !store.connection().is_autocommit() {
