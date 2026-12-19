@@ -15,6 +15,13 @@
 //! | `cluster.token.<id>` | `v1 <hash> <name> <expires_at> <used 0/1> <ca fingerprint>`, then once spent `<public key> <worker> <not_after> <cert>` |
 //! | `cluster.next_worker` | the next worker id |
 //!
+//! Outside `cluster.`, `workers.next_floor` (an integer) is the lowest
+//! worker id this may issue next. A restore writes it (the store's
+//! `snapshots::purge_for_restore`), past every id the replaced store had
+//! issued, so none is issued again, whether or not the restored copy's
+//! cluster is set up. Creating the cluster and spending a token both start
+//! at it or past it.
+//!
 //! Private keys are sealed with the install's secrets key
 //! (`lodestar_integrations::SecretStore`, outside the database), with the
 //! certificate's fingerprint in the context, so a copy of the database
@@ -60,6 +67,8 @@ const KEY_CA: &str = "cluster.ca.current";
 const KEY_CA_PREVIOUS: &str = "cluster.ca.previous";
 const KEY_SERVER: &str = "cluster.server";
 const KEY_NEXT_WORKER: &str = "cluster.next_worker";
+/// The store's restore floor for worker ids (see the module docs).
+const KEY_WORKER_FLOOR: &str = "workers.next_floor";
 
 /// Why a redemption was refused. Until the secret matches, every refusal is
 /// [`JoinError::Unknown`], so a guess learns nothing. The protocol (V6-cluster2)
@@ -269,8 +278,13 @@ impl Coordinator {
         let server = new_server_leaf(&current, now)?;
         let ca = format!("v1 {}", authority_value(&current, secrets)?);
         let leaf = server_value(&server, secrets)?;
-        store.set_settings_text(&[(KEY_CA, &ca), (KEY_SERVER, &leaf), (KEY_NEXT_WORKER, "1")])?;
-        Coordinator::assemble(current, None, server, HashMap::new(), HashMap::new(), 1)
+        let next = worker_floor(store.connection())?.max(1);
+        store.set_settings_text(&[
+            (KEY_CA, &ca),
+            (KEY_SERVER, &leaf),
+            (KEY_NEXT_WORKER, &next.to_string()),
+        ])?;
+        Coordinator::assemble(current, None, server, HashMap::new(), HashMap::new(), next)
     }
 
     fn load(store: &Store, secrets: &SecretStore) -> Result<Coordinator, ClusterError> {
@@ -977,10 +991,11 @@ fn spend_token(
     if read(key)?.as_deref() != Some(unspent) {
         return Ok(None);
     }
-    let worker: u32 = read(KEY_NEXT_WORKER)?
+    let next: u32 = read(KEY_NEXT_WORKER)?
         .ok_or_else(corrupt)?
         .parse()
         .map_err(|_| corrupt())?;
+    let worker = next.max(worker_floor(&tx)?);
     let after = worker.checked_add(1).ok_or_else(corrupt)?;
     let mut upsert = tx.prepare(
         "INSERT INTO settings (key, value) VALUES (?1, ?2)
@@ -993,6 +1008,24 @@ fn spend_token(
     drop(upsert);
     tx.commit()?;
     Ok(Some(WorkerId(worker)))
+}
+
+/// The restore floor for worker ids: 0 when there is none, and corrupt when
+/// it isn't a worker id.
+fn worker_floor(conn: &lodestar_store::rusqlite::Connection) -> Result<u32, ClusterError> {
+    use lodestar_store::rusqlite::{OptionalExtension, types::Value};
+    let floor = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [KEY_WORKER_FLOOR],
+            |r| r.get::<_, Value>(0),
+        )
+        .optional()?;
+    match floor {
+        None => Ok(0),
+        Some(Value::Integer(f)) => u32::try_from(f).map_err(|_| corrupt()),
+        Some(_) => Err(corrupt()),
+    }
 }
 
 fn rows_digest(rows: &[(String, String)]) -> [u8; 32] {
