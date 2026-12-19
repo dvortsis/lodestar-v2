@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-19T20:33:10Z",
+  "updated_at": "2026-12-19T21:08:45Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-19T20:33:10Z",
+    "updated": "2026-12-19T21:08:45Z",
     "items": [
       {
         "slot": 1,
@@ -11952,11 +11952,11 @@
       },
       {
         "slot": 3,
-        "slice": "X-import-recovery-sheet",
+        "slice": "X-core-gate-stalled-severity",
         "role": "build",
         "agent": "claude",
-        "doing": "Step 0 for the recovery-rate run sheet",
-        "since": "2026-12-19T20:33:10Z"
+        "doing": "Building the stuck re-judge severity",
+        "since": "2026-12-19T21:08:45Z"
       },
       {
         "slot": 4,
