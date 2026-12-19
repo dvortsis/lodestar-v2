@@ -3283,6 +3283,128 @@ mod tests {
         assert!(!t.accepted.contains_key(&key));
     }
 
+    /// The key's re-grant went to the built-in worker, which lost it: a
+    /// terminal loss, so the accepted batch's commit counts nothing, and the
+    /// key is counted once, as lost.
+    #[test]
+    fn local_loss_then_accepted_commit_counts_once() {
+        let (a, ev) = counted();
+        let (key, t) = expired_accepted(&a);
+        let local = a.regrant_pending(&[WorkerId::LOCAL], 10, 612)[0].1[0].1;
+        assert!(a.lost(&key, local, 1).is_some());
+        assert!(a.commit(A, &key, t).is_none());
+        assert_eq!((get(&ev.lost), a.len(), a.pending()), (1, 0, 0));
+        assert_eq!(get(&ev.outstanding), 0);
+    }
+
+    /// Expired past its holder's allowance, an accepted key is dropped and
+    /// reported lost: its batch's commit then counts nothing.
+    #[test]
+    fn dropped_past_allowance_then_accepted_commit_counts_once() {
+        let (a, ev) = counted();
+        let mut held = Vec::new();
+        for n in 1..=2 {
+            let Claimed::Granted(t) = a.claim(A, claim(n, 0), 0) else {
+                panic!()
+            };
+            let key = InfoHash([n; 20]);
+            assert!(matches!(
+                a.fetched(A, &key, t, 10),
+                FetchedReport::Marked(_)
+            ));
+            held.push((key, t));
+        }
+        a.set_worker_cap(A, Some(1));
+        a.heartbeat(A, 611);
+        assert_eq!(a.expire(611), 2);
+        assert_eq!((a.pending(), get(&ev.lost)), (1, 1), "one dropped");
+        let waiting = a.lock().pending.keys().copied().collect::<Vec<_>>();
+        let (dropped, t) = held
+            .into_iter()
+            .find(|(k, _)| !waiting.contains(k))
+            .unwrap();
+        assert!(a.commit(A, &dropped, t).is_none());
+        assert_eq!(get(&ev.lost), 1);
+    }
+
+    /// The re-grant's holder commits it itself: a terminal outcome, so the
+    /// earlier accepted batch's commit counts nothing more.
+    #[test]
+    fn a_re_grant_committed_by_its_holder_settles_nothing_later() {
+        let (a, _) = counted();
+        let (key, t) = expired_accepted(&a);
+        a.heartbeat(B, 611);
+        let t2 = a.regrant_pending(&[B], 10, 612)[0].1[0].1;
+        assert!(a.commit(B, &key, t2).is_some());
+        assert!(a.commit(A, &key, t).is_none());
+    }
+
+    /// The re-grant went to the built-in worker, which committed it (its
+    /// commit path, by token alone): the accepted batch's commit counts
+    /// nothing more.
+    #[test]
+    fn a_re_grant_released_by_the_built_in_worker_settles_nothing_later() {
+        let (a, _) = counted();
+        let (key, t) = expired_accepted(&a);
+        let local = a.regrant_pending(&[WorkerId::LOCAL], 10, 612)[0].1[0].1;
+        assert!(a.release(&key, local).is_some());
+        assert!(a.commit(A, &key, t).is_none());
+    }
+
+    /// Past [`MAX_PENDING`], an accepted key that expires is dropped and
+    /// reported lost: its batch's commit counts nothing.
+    #[test]
+    fn dropped_past_the_queue_then_accepted_commit_counts_nothing() {
+        let (a, ev) = counted();
+        let key = InfoHash([1; 20]);
+        let Claimed::Granted(t) = a.claim(A, claim(1, 0), 0) else {
+            panic!()
+        };
+        assert!(matches!(
+            a.fetched(A, &key, t, 10),
+            FetchedReport::Marked(_)
+        ));
+        for i in 0..u32::try_from(MAX_PENDING).unwrap() {
+            a.claim(WorkerId::LOCAL, wide(i), 1);
+        }
+        a.evict(WorkerId::LOCAL);
+        assert_eq!(a.pending(), MAX_PENDING);
+        a.heartbeat(A, 611);
+        assert_eq!(a.expire(611), 1);
+        assert_eq!((a.pending(), get(&ev.evicted)), (MAX_PENDING, 1));
+        assert!(a.commit(A, &key, t).is_none());
+    }
+
+    /// Past [`ACCEPTED_KEYS`] keys, a new key's accepted lease isn't
+    /// remembered; a key already remembered still is.
+    #[test]
+    fn accepted_leases_stop_recording_past_the_key_cap() {
+        let mut t = LeaseTable::new(1, 600);
+        let end = |t: &mut LeaseTable, c: Claim| {
+            let Claimed::Granted(tok) = t.claim(A, c, 0) else {
+                panic!()
+            };
+            assert!(t.mark_fetched(A, &c.key, tok, 0).is_some());
+            t.end_all(vec![c.key]).pop().unwrap()
+        };
+        for i in 0..u32::try_from(ACCEPTED_KEYS).unwrap() {
+            end(&mut t, wide(i));
+        }
+        assert_eq!(t.accepted.len(), ACCEPTED_KEYS);
+        let extra = wide(u32::try_from(ACCEPTED_KEYS).unwrap());
+        let (_, lease) = end(&mut t, extra);
+        assert!(!t.accepted.contains_key(&extra.key), "not recorded");
+        assert!(t.ended_accepted(&extra.key, lease.token, A).is_none());
+        // A key already remembered gets its next hop recorded.
+        let first = wide(0).key;
+        let ended = t.accepted[&first][0];
+        let tok = t.regrant(A, first, ended, 1);
+        assert!(t.mark_fetched(A, &first, tok, 1).is_some());
+        let (_, lease) = t.end_all(vec![first]).pop().unwrap();
+        assert_eq!(t.accepted[&first].len(), 2);
+        assert!(t.ended_accepted(&first, lease.token, A).is_some());
+    }
+
     /// A fetched lease whose commit never comes expires a TTL after the
     /// mark, though its holder still heartbeats; its key waits for a
     /// re-grant like any expired lease, and a late report under the old
