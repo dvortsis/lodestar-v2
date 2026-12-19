@@ -561,7 +561,9 @@ const eventNamesLimits = {
 	// runner §2.26, X-vpn-bind: measured 1174 B with the bootstrap-name event, rounded up to 64 B.
 	// runner §2.26, X-vpn-logs: measured 1364 B with the other-interface event, rounded up to 64 B.
 	dht: '1408 B',
-	filters: '1740 B',
+	// runner §2.26, X-filter-clock-aside: measured 1801 B with the two filter-clock events, + 10%,
+	// rounded up to 64 B.
+	filters: '1984 B',
 	// runner §2.26, X-sec-S8-29-31: measured 2303 B with the file-list event, + 10%, rounded up to 64 B.
 	// runner's grant, X-crfix-search-index-b: measured 2759 B with the store-behind-index event, + 32 B.
 	// runner's grant, X-index-watermark-guard: measured 2924 B with the index-behind-log event, + 32 B.

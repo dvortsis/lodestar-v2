@@ -1097,6 +1097,16 @@ impl Services {
         // them, and they stay pending.
         let requeues = api.filters.clone();
         let requeue_stop = requeues.as_ref().map(|f| f.shutdown.clone());
+        // Filter changes that come with time take the paths a change in
+        // Settings takes: a tick at start and every minute, from here,
+        // where the engine and the store are loaded and a change in
+        // Settings could first run. The shutdown stops it, and awaits a
+        // tick under way, before the store closes.
+        let (clock_stop, clock_stopped) = watch::channel(false);
+        let clock_task = api
+            .filters
+            .clone()
+            .map(|f| tokio::spawn(crate::filter_clock::run(f, clock_stopped)));
         if let Some(f) = requeues {
             // A failure is logged where it happens; it stays pending.
             tokio::task::spawn_blocking(move || {
@@ -1144,6 +1154,7 @@ impl Services {
             if let Some(t) = &requeue_stop {
                 t.cancel();
             }
+            let _ = clock_stop.send(true);
             hub.close();
             jobs.close();
             logs.close();
@@ -1167,6 +1178,9 @@ impl Services {
         // Serving has no error of its own: a failed accept is retried.
         bounded(serve, stopping, || kind_now().grace()).await;
         events.close();
+        if let Some(t) = clock_task {
+            let _ = t.await;
+        }
         let stopped = handles.shutdown(kind_now()).await;
         // Required, and last: pending fold summaries are written first.
         // Unclean too when a save failed, though the stop itself carried
