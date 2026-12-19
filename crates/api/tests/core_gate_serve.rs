@@ -434,7 +434,8 @@ async fn suggest(f: &Fixture, cookie: &str, q: &str) -> Vec<(String, String)> {
 
 /// Suggestions follow the core gate as search does: a torrent it holds
 /// back gives no word, tag value or title, even from a title set built
-/// while it was served.
+/// while it was served, and its title is offered again once the gate
+/// lifts, with no new build.
 #[tokio::test]
 async fn suggestions_leave_out_what_the_core_gate_holds_back() {
     let mut f = fixture();
@@ -463,4 +464,39 @@ async fn suggestions_leave_out_what_the_core_gate_holds_back() {
     assert!(!has(&values, "value", "720p"), "{values:?}");
     assert!(!has(&titles, "title", "tales"), "{titles:?}");
     assert!(!has(&words, "did_you_mean", "tales"), "{words:?}");
+
+    // Once the re-judge finishes, every title is offered, with no build.
+    f.store
+        .finish_core_rejudge(lodestar_filter::CORE_VERSION)
+        .unwrap();
+    let titles = suggest(&f, &cookie, "bunny t").await;
+    assert!(has(&titles, "title", "tales"), "{titles:?}");
+}
+
+/// A search's cursor stays good as the core gate's bound moves: the next
+/// page answers, and serves nothing past where the gate stands.
+#[tokio::test]
+async fn a_cursor_outlasts_the_core_gate_moving() {
+    let mut f = fixture();
+    let cookie = session(&f).await;
+    f.store.set_core_switch("CS-3a", false).unwrap();
+    f.store.set_core_switch("CS-3a", true).unwrap();
+    pass_reached(&mut f.store, f.ids[1]);
+    let (status, body) = get(&f, Some(&cookie), "/api/v1/search?q=bunny&limit=1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["total"], 2);
+    let cursor = v["next_cursor"].as_str().unwrap().to_owned();
+    // Another change: the gate starts over, and serves the first only.
+    f.store.set_core_switch("CS-3a", false).unwrap();
+    f.store.set_core_switch("CS-3a", true).unwrap();
+    pass_reached(&mut f.store, f.ids[0]);
+    let (status, body) = get(
+        &f,
+        Some(&cookie),
+        &format!("/api/v1/search?q=bunny&limit=1&cursor={cursor}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.contains(SECOND), "{body}");
 }

@@ -1495,6 +1495,31 @@ mod tests {
         assert_eq!((pass.phase, pass.start, pass.after), (1, 0, 0));
     }
 
+    /// Putting aside what wouldn't read under the core gate fails closed:
+    /// nothing is put aside, the gate stays, and once it has failed
+    /// [`crate::CORE_GATE_STALL_AFTER`] times in a row status says since
+    /// when; one that succeeds clears the count.
+    #[test]
+    fn failing_to_put_aside_under_the_gate_is_counted() {
+        let mut s = store();
+        let ids: Vec<i64> = (1..=2).map(|n| stored(&s, n)).collect();
+        s.set_core_switch("CS-3a", false).unwrap();
+        s.set_core_switch("CS-3a", true).unwrap();
+        let stalled = |s: &Store| s.core_gate_progress().unwrap().unwrap().stalled;
+        crate::list_pending::FAIL_AFTER_HIDE.with(|f| f.set(true));
+        for n in 1..=crate::CORE_GATE_STALL_AFTER {
+            assert!(s.put_aside_under_gate(&ids).is_err());
+            assert!(!waits(&s, ids[0]));
+            assert_eq!(stalled(&s).map(|(_, n)| n), {
+                (n >= crate::CORE_GATE_STALL_AFTER).then_some(n)
+            });
+        }
+        crate::list_pending::FAIL_AFTER_HIDE.with(|f| f.set(false));
+        assert_eq!(s.put_aside_under_gate(&ids).unwrap(), 2);
+        assert!(waits(&s, ids[0]) && waits(&s, ids[1]));
+        assert_eq!(stalled(&s), None);
+    }
+
     /// The SQL the store serves with reads the gate's own keys.
     #[test]
     fn the_core_gate_sql_reads_the_gate_keys() {

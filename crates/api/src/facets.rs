@@ -27,8 +27,8 @@ use crate::dto::facets::{
 use crate::error::{ApiError, ApiResult, internal};
 use crate::extract::{Json, Query, repeated_param, repeated_parameter, same_origin_json};
 use crate::search::{
-    LeaseClient, Opened, Visibility, base_query, echo, fingerprint, open_cursor, request_ast,
-    scope_of, search_error, shown, sort_param, tz_param, unix_now,
+    LeaseClient, Opened, Visibility, base_query, echo, open_cursor, request_ast, scope_of,
+    search_error, shown, sort_param, tz_param, unix_now,
 };
 use crate::torrents::{Catalogue, Viewer, plugin_names};
 use crate::{ApiState, auth};
@@ -239,7 +239,10 @@ async fn run_facets(
     let cursor = p
         .lease
         .as_deref()
-        .map(|c| open_cursor(c, &fingerprint(&shown, visibility, sort), visibility.public))
+        .map(|c| {
+            let fingerprint = crate::search::cursor_fingerprint(&ast, visibility, sort);
+            open_cursor(c, &fingerprint, visibility.public)
+        })
         .transpose()
         .map_err(|e| match e.code() {
             // The parameter is `lease` here.

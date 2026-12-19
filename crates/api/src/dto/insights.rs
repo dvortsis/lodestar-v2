@@ -471,13 +471,24 @@ pub enum Severity {
 /// Where the core re-judge stands in a `filter_core_gate` exception.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CoreGateProgress {
-    /// 1 while it judges the torrents it judges first, when the store
-    /// serves none; 2 while it judges every torrent in id order.
+    /// 1 while it judges the torrents it judges first; 2 while it judges
+    /// every torrent in id order. The store serves the torrents up to
+    /// `after` in either: a change made while the gate is set starts
+    /// phase 1 again and keeps what's served.
     pub phase: u8,
-    /// In phase 2, the store serves the torrents up to this id.
+    /// The store serves the torrents up to this id.
     pub after: i64,
     /// The highest stored torrent id: phase 2 ends there.
     pub max_id: i64,
+    /// Once the re-judge has failed to put aside the stored torrents
+    /// that wouldn't read in one of its batches three times in a row:
+    /// when the first of those failures was (Unix seconds). It tries the
+    /// batch again, and the store serves no more until it succeeds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stalled_since: Option<i64>,
+    /// With `stalled_since`: how many times in a row it has failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_attempts: Option<u64>,
 }
 
 /// The counts of a `filter_stand_ins_rejudged` exception

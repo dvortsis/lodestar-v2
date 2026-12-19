@@ -144,6 +144,14 @@ pub const CORE_GATE_KEY: &str = "filter.core.gate";
 /// torrent. The change that sets the gate sets it to 0; another filter
 /// change that starts the re-judge again keeps it.
 pub const CORE_GATE_AFTER_KEY: &str = "filter.core.gate.after";
+/// While [`CORE_GATE_KEY`] is set: how many times in a row putting aside
+/// what wouldn't read in a batch the breaker stopped failed
+/// ([`Store::put_aside_under_gate`]), and when the first of them did.
+pub const CORE_GATE_FAILED_KEY: &str = "filter.core.gate.failed";
+pub const CORE_GATE_FAILED_SINCE_KEY: &str = "filter.core.gate.failed_since";
+/// Failures in a row ([`CORE_GATE_FAILED_KEY`]) from which status says
+/// the core re-judge is stuck ([`CoreGate::stalled`]).
+pub const CORE_GATE_STALL_AFTER: i64 = 3;
 
 /// The condition, in SQL, under which the store serves a row of
 /// `torrents` aliased `t` as far as [`CORE_GATE_KEY`] goes: the gate
@@ -175,6 +183,10 @@ pub struct CoreGate {
     pub max_id: i64,
     /// When the gate was set, in Unix seconds.
     pub since: i64,
+    /// Once putting aside what wouldn't read has failed
+    /// [`CORE_GATE_STALL_AFTER`] times in a row: when the first of them
+    /// failed, and how many have.
+    pub stalled: Option<(i64, i64)>,
 }
 
 /// How big a stored file list [`Store::files_bounded`] reads.
@@ -301,10 +313,11 @@ pub(crate) fn gate_core(c: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Whether a snapshot `copy` taking `live`'s core switches and override
-/// list is gated ([`gate_core`]): `live` is, or its core switches or
-/// override list entries differ from `copy`'s, or either has no such
-/// table.
+/// Whether a snapshot `copy` taking `live`'s core switches, override
+/// list and payload signatures is gated ([`gate_core`]): `live` is, its
+/// core switches, override list entries or payload signatures differ
+/// from `copy`'s, either has no such table, or `copy` was taken with a
+/// core re-judge under way.
 pub(crate) fn gate_differs(copy: &Connection, live: &Connection) -> rusqlite::Result<bool> {
     let gated = live
         .query_row(
@@ -338,18 +351,34 @@ pub(crate) fn gate_differs(copy: &Connection, live: &Connection) -> rusqlite::Re
             "SELECT id, kind, value, strength, scope, expires_at, shadow_until
              FROM override_list ORDER BY id",
         ),
+        ("cs_sigs", "SELECT sig FROM cs_sigs ORDER BY sig"),
     ] {
         // A copy from a build that had no such table has none of them.
         if !has(copy, table)? || !has(live, table)? || rows(copy, sql)? != rows(live, sql)? {
             return Ok(true);
         }
     }
-    Ok(gated)
+    // A copy whose core re-judge was under way when it was taken, in a
+    // build that kept no gate: its torrents weren't all judged.
+    let passing = copy
+        .query_row(
+            "SELECT 1 FROM settings WHERE key = ?1",
+            [CORE_PASS_KEY],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    Ok(gated || passing)
 }
 
 /// Lifts [`CORE_GATE_KEY`] in `c`'s transaction.
 fn lift_gate(c: &Connection) -> rusqlite::Result<()> {
-    for key in [CORE_GATE_KEY, CORE_GATE_AFTER_KEY] {
+    for key in [
+        CORE_GATE_KEY,
+        CORE_GATE_AFTER_KEY,
+        CORE_GATE_FAILED_KEY,
+        CORE_GATE_FAILED_SINCE_KEY,
+    ] {
         c.execute("DELETE FROM settings WHERE key = ?1", [key])?;
     }
     Ok(())
@@ -426,7 +455,40 @@ impl Store {
     /// re-judge's breaker stopped the batch they're in, and they wouldn't
     /// read, so the gate moving past them never serves them unjudged.
     /// Returns how many it put aside: none when the gate isn't set.
+    ///
+    /// A failure is counted ([`CORE_GATE_FAILED_KEY`]), and the count
+    /// goes once one succeeds: the batch is tried again from the same
+    /// place, and the gate stays set meanwhile.
     pub fn put_aside_under_gate(&mut self, ids: &[i64]) -> Result<usize> {
+        match self.put_aside_gated(ids) {
+            Ok(n) => {
+                for key in [CORE_GATE_FAILED_KEY, CORE_GATE_FAILED_SINCE_KEY] {
+                    self.conn
+                        .execute("DELETE FROM settings WHERE key = ?1", [key])?;
+                }
+                Ok(n)
+            }
+            Err(e) => {
+                // Counted where it can be: the error is what's returned.
+                let _ = self.conn.execute(
+                    "INSERT INTO settings (key, value)
+                     SELECT ?1, CAST(strftime('%s', 'now') AS INTEGER)
+                     WHERE EXISTS (SELECT 1 FROM settings WHERE key = ?2)
+                     ON CONFLICT (key) DO NOTHING",
+                    params![CORE_GATE_FAILED_SINCE_KEY, CORE_GATE_KEY],
+                );
+                let _ = self.conn.execute(
+                    "INSERT INTO settings (key, value)
+                     SELECT ?1, 1 WHERE EXISTS (SELECT 1 FROM settings WHERE key = ?2)
+                     ON CONFLICT (key) DO UPDATE SET value = value + 1",
+                    params![CORE_GATE_FAILED_KEY, CORE_GATE_KEY],
+                );
+                Err(e)
+            }
+        }
+    }
+
+    fn put_aside_gated(&mut self, ids: &[i64]) -> Result<usize> {
         let tx = crate::begin_write(&mut self.conn)?;
         let gated = tx
             .query_row(
@@ -467,6 +529,10 @@ impl Store {
             after: get(CORE_GATE_AFTER_KEY)?.unwrap_or(0),
             max_id,
             since,
+            stalled: match (get(CORE_GATE_FAILED_SINCE_KEY)?, get(CORE_GATE_FAILED_KEY)?) {
+                (Some(at), Some(n)) if n >= CORE_GATE_STALL_AFTER => Some((at, n)),
+                _ => None,
+            },
         }))
     }
 

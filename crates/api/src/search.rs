@@ -923,7 +923,7 @@ async fn run_search(
     let base = base_query(&ast, visibility);
     let shown = base.query();
     let mut notices = base.notices;
-    let fingerprint = fingerprint(&shown, visibility, sort);
+    let fingerprint = cursor_fingerprint(&ast, visibility, sort);
     let opened = p
         .cursor
         .as_deref()
@@ -1909,6 +1909,18 @@ fn bad_cursor() -> ApiError {
 /// (hidden torrents, Adult) and the sort. A cursor from before "Show
 /// adult content" changed is refused rather than reading its old
 /// snapshot.
+/// A cursor's [`fingerprint`] for the user's `ast` under `v`, without
+/// the core gate's bound ([`core_gate`]): a cursor stays good as the
+/// bound moves, and each page's torrents are served through
+/// `Store::serves`.
+pub(crate) fn cursor_fingerprint(ast: &Node, v: Visibility, sort: Sort) -> [u8; 8] {
+    let v = Visibility {
+        id_at_most: None,
+        ..v
+    };
+    fingerprint(&base_query(ast, v).query(), v, sort)
+}
+
 pub(crate) fn fingerprint(shown: &Node, v: Visibility, sort: Sort) -> [u8; 8] {
     let mut h = Sha256::new();
     h.update(b"lodestar-search-v2|");

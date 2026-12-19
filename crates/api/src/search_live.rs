@@ -688,7 +688,8 @@ pub(crate) async fn register(
     let prepared = hub.live().prepare(&ast, body.hidden.unwrap_or(false));
     // The count the page starts from, under the store's core gate as the
     // page's own search is. The registration keeps the query unbounded:
-    // it counts what arrives once the gate is lifted.
+    // it counts what arrives from then on, the gate set or not, each
+    // torrent judged as it's stored.
     let visibility = crate::search::core_gate(
         &s,
         Visibility::session(body.hidden.unwrap_or(false), prepared.adult),

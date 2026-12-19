@@ -1233,6 +1233,23 @@ async fn the_core_gate_is_an_exception_until_the_re_judge_finishes() {
     assert_eq!(e["core_gate"]["after"], 0);
     assert_eq!(e["severity"], "warning");
     assert_eq!(e["fix"], json!({ "kind": "settings", "target": "filters" }));
+    assert_eq!(e["core_gate"].get("stalled_since"), None);
+    // Putting aside what wouldn't read failed three times in a row.
+    for (key, value) in [
+        (lodestar_store::CORE_GATE_FAILED_KEY, 3),
+        (lodestar_store::CORE_GATE_FAILED_SINCE_KEY, NOW - 60),
+    ] {
+        s.connection()
+            .execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+                lodestar_store::rusqlite::params![key, value],
+            )
+            .unwrap();
+    }
+    let v = json_get(&f, &cookie, "/api/v1/insights/overview?range=24h").await;
+    let e = gate(&v).expect("the gate's exception");
+    assert_eq!(e["core_gate"]["stalled_since"], NOW - 60);
+    assert_eq!(e["core_gate"]["failed_attempts"], 3);
     s.finish_core_rejudge(lodestar_filter::CORE_VERSION)
         .unwrap();
     let v = json_get(&f, &cookie, "/api/v1/insights/overview?range=24h").await;

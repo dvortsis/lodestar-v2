@@ -15096,7 +15096,16 @@
           "after": {
             "type": "integer",
             "format": "int64",
-            "description": "In phase 2, the store serves the torrents up to this id."
+            "description": "The store serves the torrents up to this id."
+          },
+          "failed_attempts": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "With `stalled_since`: how many times in a row it has failed.",
+            "minimum": 0
           },
           "max_id": {
             "type": "integer",
@@ -15106,8 +15115,16 @@
           "phase": {
             "type": "integer",
             "format": "int32",
-            "description": "1 while it judges the torrents it judges first, when the store\nserves none; 2 while it judges every torrent in id order.",
+            "description": "1 while it judges the torrents it judges first; 2 while it judges\nevery torrent in id order. The store serves the torrents up to\n`after` in either: a change made while the gate is set starts\nphase 1 again and keeps what's served.",
             "minimum": 0
+          },
+          "stalled_since": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Once the re-judge has failed to put aside the stored torrents\nthat wouldn't read in one of its batches three times in a row:\nwhen the first of those failures was (Unix seconds). It tries the\nbatch again, and the store serves no more until it succeeds."
           }
         }
       },

@@ -2044,6 +2044,8 @@ fn core_gate(g: lodestar_store::CoreGate) -> InsightsException {
             phase: if g.phase >= 2 { 2 } else { 1 },
             after: g.after,
             max_id: g.max_id,
+            stalled_since: g.stalled.map(|(at, _)| at),
+            failed_attempts: g.stalled.map(|(_, n)| u64::try_from(n).unwrap_or(0)),
         }),
         severity: Severity::Warning,
         since: g.since,

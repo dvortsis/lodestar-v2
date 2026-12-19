@@ -4765,9 +4765,14 @@ export interface components {
         CoreGateProgress: {
             /**
              * Format: int64
-             * @description In phase 2, the store serves the torrents up to this id.
+             * @description The store serves the torrents up to this id.
              */
             after: number;
+            /**
+             * Format: int64
+             * @description With `stalled_since`: how many times in a row it has failed.
+             */
+            failed_attempts?: number | null;
             /**
              * Format: int64
              * @description The highest stored torrent id: phase 2 ends there.
@@ -4775,10 +4780,20 @@ export interface components {
             max_id: number;
             /**
              * Format: int32
-             * @description 1 while it judges the torrents it judges first, when the store
-             *     serves none; 2 while it judges every torrent in id order.
+             * @description 1 while it judges the torrents it judges first; 2 while it judges
+             *     every torrent in id order. The store serves the torrents up to
+             *     `after` in either: a change made while the gate is set starts
+             *     phase 1 again and keeps what's served.
              */
             phase: number;
+            /**
+             * Format: int64
+             * @description Once the re-judge has failed to put aside the stored torrents
+             *     that wouldn't read in one of its batches three times in a row:
+             *     when the first of those failures was (Unix seconds). It tries the
+             *     batch again, and the store serves no more until it succeeds.
+             */
+            stalled_since?: number | null;
         };
         CoreRuleState: {
             action: string;
