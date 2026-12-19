@@ -148,14 +148,13 @@ pub trait SettingsApi: Send + Sync + fmt::Debug {
 
     /// Makes and saves a server-generated secret (only the webhook's
     /// signing secret, `notifications.webhook_secret`), returning it this
-    /// once; `None` when one is set and `replace` isn't true. Refused by
-    /// default.
+    /// once ([`Generated`]). Refused by default.
     fn generate_secret(
         &self,
         section: &str,
         field: &str,
         _replace: bool,
-    ) -> Result<Option<String>, SettingsFailure> {
+    ) -> Result<Generated, SettingsFailure> {
         Err(SettingsFailure::new(
             section,
             SettingsError::ReadOnly(field.to_string()),
@@ -261,6 +260,28 @@ pub struct Imported {
     /// The sections it changed, with their new revisions (none on a dry
     /// run).
     pub changed: Vec<(String, u64)>,
+}
+
+/// What [`SettingsApi::generate_secret`] did.
+#[derive(PartialEq, Eq)]
+pub enum Generated {
+    /// Made and saved; shown this once.
+    Made(String),
+    /// One is set and `replace` wasn't asked for: nothing changed.
+    Set,
+    /// What it belongs to (the webhook's address) isn't saved: nothing
+    /// made, since saving it would clear the secret.
+    Unbound,
+}
+
+impl fmt::Debug for Generated {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Generated::Made(_) => "Made(***)",
+            Generated::Set => "Set",
+            Generated::Unbound => "Unbound",
+        })
+    }
 }
 
 /// Why a batch was refused, and in which section.
@@ -496,18 +517,10 @@ async fn webhook_secret(
         let hub = hub.map(|Extension(h)| h);
         Ok::<_, Refused>(
             blocking(move || {
-                // It's bound to the saved address: one made without one would
-                // be cleared by the save that sets it.
-                let addressed = api.section(SECTION).is_some_and(|v| {
-                    v.fields
-                        .get("webhook_url")
-                        .is_some_and(|f| !matches!(f.source, SettingSource::Default))
-                });
-                if !addressed {
-                    return Ok(Err(Not::NoAddress));
-                }
-                let Some(secret) = api.generate_secret(SECTION, FIELD, body.replace)? else {
-                    return Ok(Err(Not::Set));
+                let secret = match api.generate_secret(SECTION, FIELD, body.replace)? {
+                    Generated::Made(secret) => secret,
+                    Generated::Set => return Ok(Err(Not::Set)),
+                    Generated::Unbound => return Ok(Err(Not::NoAddress)),
                 };
                 // Open screens reload the section, as after any save.
                 if let Some(v) = api.section(SECTION) {

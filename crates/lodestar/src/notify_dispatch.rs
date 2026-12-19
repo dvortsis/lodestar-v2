@@ -81,6 +81,13 @@ pub struct DispatchConfig {
     pub stale_after_secs: i64,
     /// How often health is read.
     pub health_tick: Duration,
+    /// The longest a health reading may take; a slower one counts as
+    /// none, so a store held by a stalled writer never holds up the
+    /// claims.
+    pub health_timeout: Duration,
+    /// After a start or a pause, how long a writer that hasn't flushed
+    /// isn't a stall.
+    pub health_grace_secs: i64,
     pub retry: RetryPolicy,
 }
 
@@ -93,6 +100,8 @@ impl Default for DispatchConfig {
             stop_deadline: Duration::from_secs(3),
             stale_after_secs: 86_400,
             health_tick: Duration::from_secs(60),
+            health_timeout: Duration::from_secs(10),
+            health_grace_secs: HEALTH_RESUME_GRACE_SECS,
             retry: RetryPolicy::default(),
         }
     }
@@ -259,9 +268,8 @@ const HEALTH_RECOVER_SECS: i64 = 300;
 const HEALTH_GAP_SECS: i64 = 1800;
 /// After a pause, how long a writer that hasn't flushed yet isn't a stall.
 const HEALTH_RESUME_GRACE_SECS: i64 = 180;
-/// The longest a health reading may take; a slower one counts as none, so
-/// a store held by a stalled writer never holds up the claims.
-const HEALTH_READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// Health notes kept to claim again when the store refused them.
+const UNCLAIMED_MAX: usize = 16;
 
 #[derive(Debug, Default, Clone, Copy)]
 struct Tracker {
@@ -284,14 +292,36 @@ struct Tracker {
 /// clear; an entry is sent at most once per [`HEALTH_GAP_SECS`], and a
 /// recovery only after a sent entry. Paused, or no reading, changes
 /// nothing.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct HealthWatch {
     trackers: [Tracker; 2],
-    /// The last paused reading.
+    /// The last paused reading, or the start.
     paused_at: Option<i64>,
+    /// How long after it a writer that hasn't flushed isn't a stall.
+    grace: i64,
+}
+
+impl Default for HealthWatch {
+    fn default() -> HealthWatch {
+        HealthWatch {
+            trackers: Default::default(),
+            paused_at: None,
+            grace: HEALTH_RESUME_GRACE_SECS,
+        }
+    }
 }
 
 impl HealthWatch {
+    /// A watch from a start at `now`: the writer gets `grace` seconds, as
+    /// after a resume.
+    pub fn starting(now: i64, grace: i64) -> HealthWatch {
+        HealthWatch {
+            paused_at: Some(now),
+            grace,
+            ..HealthWatch::default()
+        }
+    }
+
     pub fn observe(&mut self, health: Option<&HealthNow>, now: i64) -> Vec<HealthNote> {
         let Some(health) = health else {
             return Vec::new();
@@ -307,9 +337,7 @@ impl HealthWatch {
         }
         // Just after a pause the writer may not have flushed yet: that
         // isn't a stall.
-        let resuming = self
-            .paused_at
-            .is_some_and(|at| now - at < HEALTH_RESUME_GRACE_SECS);
+        let resuming = self.paused_at.is_some_and(|at| now - at < self.grace);
         let mut out = Vec::new();
         for (t, reason) in self.trackers.iter_mut().zip(HealthReason::ALL) {
             let active = match reason {
@@ -423,6 +451,11 @@ pub struct FromSettings;
 
 impl Senders for FromSettings {
     fn sender(&self, settings: &Notifications, channel: Channel) -> Option<Box<dyn Notifier>> {
+        // Never an unsigned webhook (X-notify-dispatch-b); Send test builds
+        // its own sender.
+        if channel == Channel::Webhook && settings.webhook_secret.is_empty() {
+            return None;
+        }
         // A value a sender refuses was refused at save; one that slipped
         // through (an older store) skips the channel.
         settings.build_sender(channel).ok().flatten()
@@ -533,7 +566,10 @@ impl Dispatcher {
         let mut stop = stopped.clone();
         let mut next_prune = tokio::time::Instant::now();
         let mut next_health = tokio::time::Instant::now() + self.config.health_tick;
-        let mut watch = HealthWatch::default();
+        // A start is treated as a resume: the writer may not have flushed yet.
+        let mut watch = HealthWatch::starting(crate::unix_now(), self.config.health_grace_secs);
+        // Notes the store refused, tried again each tick.
+        let mut unclaimed: Vec<HealthNote> = Vec::new();
         loop {
             if *stop.borrow() {
                 return;
@@ -545,12 +581,16 @@ impl Dispatcher {
             if tokio::time::Instant::now() >= next_health {
                 next_health = tokio::time::Instant::now() + self.config.health_tick;
                 if let Some(source) = &self.health {
-                    let health = tokio::time::timeout(HEALTH_READ_TIMEOUT, source.health())
+                    let health = tokio::time::timeout(self.config.health_timeout, source.health())
                         .await
                         .ok()
                         .flatten();
-                    for note in watch.observe(health.as_ref(), crate::unix_now()) {
-                        self.claim_health(note).await;
+                    let mut notes = std::mem::take(&mut unclaimed);
+                    notes.extend(watch.observe(health.as_ref(), crate::unix_now()));
+                    for note in notes {
+                        if !self.claim_health(note).await && unclaimed.len() < UNCLAIMED_MAX {
+                            unclaimed.push(note);
+                        }
                     }
                 }
             }
@@ -714,22 +754,45 @@ impl Dispatcher {
         .unwrap_or(false)
     }
 
-    async fn claim_health(&self, note: HealthNote) {
+    /// Claims a health note on each routed channel. False when the store
+    /// refused, so it's tried again next tick (the keys are idempotent). A
+    /// recovery is claimed only where its outage was: no "saving again"
+    /// with nothing before it.
+    async fn claim_health(&self, note: HealthNote) -> bool {
         let route = {
             let n = self.notifications.borrow();
             routed(&n.route_health, &n)
         };
         let key = note.key();
+        let entry = HealthNote {
+            recovered: false,
+            ..note
+        }
+        .key();
         let Ok(bytes) = serde_json::to_vec(&Payload::Health(note)) else {
-            return;
+            return true;
         };
         self.blocking(move |store| {
             let now = crate::unix_now();
             for &channel in &route {
-                let _ = store.notify_claim(&key, code(channel), &bytes, now);
+                if note.recovered {
+                    match store.notify_state(&entry, code(channel)) {
+                        Ok(Some(_)) => {}
+                        Ok(None) => continue,
+                        Err(_) => return false,
+                    }
+                }
+                if store
+                    .notify_claim(&key, code(channel), &bytes, now)
+                    .is_err()
+                {
+                    return false;
+                }
             }
+            true
         })
-        .await;
+        .await
+        .unwrap_or(false)
     }
 
     async fn claim_update(&self, note: UpdateNote) {
@@ -789,18 +852,17 @@ impl Dispatcher {
     /// Builds and sends one delivery and records how it ended. False when
     /// a stop cut it short (it stays pending).
     /// Whether `p`'s channel is on its route now (alerts or updates).
-    fn still_routed(&self, p: &PendingDelivery) -> bool {
+    fn still_routed(p: &PendingDelivery, settings: &Notifications) -> bool {
         let Ok(payload) = serde_json::from_slice::<Payload>(&p.payload) else {
             // Built empty further on.
             return true;
         };
-        let settings = self.notifications.borrow();
         let route = match payload {
             Payload::Alert { .. } => &settings.route_alerts,
             Payload::Update(_) => &settings.route_updates,
             Payload::Health(_) => &settings.route_health,
         };
-        routed(route, &settings)
+        routed(route, settings)
             .into_iter()
             .any(|c| code(c) == p.channel)
     }
@@ -849,15 +911,18 @@ impl Dispatcher {
             mark(DeliveryState::Failed).await;
             return true;
         }
+        // One snapshot of the settings for the route check and the sender,
+        // so a save between them (a new webhook address clears its secret)
+        // can't build an unsigned sender past a signed check.
+        let settings = self.notifications.borrow().clone();
         // Routed when claimed, but its channel may have been taken off the
         // route since: then it isn't sent.
-        if !self.still_routed(&p) {
+        if !Dispatcher::still_routed(&p, &settings) {
             self.stats.empty.fetch_add(1, Ordering::Relaxed);
             mark(DeliveryState::Empty).await;
             return true;
         }
-        let Some(sender) =
-            channel_of(channel).and_then(|c| self.senders.sender(&self.notifications.borrow(), c))
+        let Some(sender) = channel_of(channel).and_then(|c| self.senders.sender(&settings, c))
         else {
             self.stats.unset.fetch_add(1, Ordering::Relaxed);
             mark(DeliveryState::Failed).await;
@@ -1291,6 +1356,8 @@ mod tests {
         DispatchConfig {
             poll: Duration::from_millis(50),
             stop_deadline: Duration::from_millis(200),
+            health_timeout: Duration::from_millis(200),
+            health_grace_secs: 0,
             retry: RetryPolicy {
                 max_attempts: 1,
                 ..RetryPolicy::default()
@@ -1960,6 +2027,15 @@ mod tests {
         assert_eq!(watch(&mut w, 0, &[both, both]).len(), 2);
     }
 
+    /// A start gets the same grace as a resume.
+    #[test]
+    fn a_slow_start_isnt_a_stall() {
+        let mut w = HealthWatch::starting(0, HEALTH_RESUME_GRACE_SECS);
+        let notes = watch(&mut w, 60, &[STALL, STALL, STALL, STALL]);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].0, 240);
+    }
+
     /// Just after a pause, a writer that hasn't flushed yet isn't a stall.
     #[test]
     fn a_resume_isnt_a_stall() {
@@ -2036,6 +2112,166 @@ mod tests {
         assert_eq!(got[0].0, Channel::Ntfy);
         assert_eq!(got[0].1.kind, NotificationKind::Health);
         assert_eq!(got[0].1.title, "Lodestar has stopped saving");
+    }
+
+    fn health_dispatcher(s: &Setup, sent: &Sent, route: &[Channel]) -> Dispatcher {
+        Dispatcher::new(
+            store_of(s),
+            watch::channel(Notifications {
+                route_health: route.to_vec(),
+                ..Notifications::default()
+            })
+            .1,
+            watch::channel(Updates::default()).1,
+            AdultVisibility::default(),
+            Arc::new(senders(&ALL, Answer::Ok, sent)),
+            DispatchConfig {
+                health_tick: Duration::from_millis(20),
+                ..quick()
+            },
+        )
+    }
+
+    /// A note the store refused is claimed again on a later tick, not lost
+    /// for the gap.
+    #[tokio::test]
+    async fn a_refused_health_claim_is_tried_again() {
+        let s = setup();
+        let mut store = store_of(&s);
+        store.set_notify_alerts_through(i64::MAX).unwrap();
+        let sent = Sent::default();
+        let source = Arc::new(Scripted(Mutex::new(vec![Some(health(STALL))]), 0.into()));
+        let d = health_dispatcher(&s, &sent, &[Channel::Ntfy]).with_health(source.clone());
+        // Its store is open: now every claim is refused until the key goes.
+        store
+            .connection()
+            .execute_batch(
+                "INSERT INTO settings (key, value) VALUES ('test.refuse', 1);
+                 CREATE TRIGGER refuse BEFORE INSERT ON notify_deliveries
+                 WHEN EXISTS (SELECT 1 FROM settings WHERE key = 'test.refuse')
+                 BEGIN SELECT RAISE(FAIL, 'full'); END;",
+            )
+            .unwrap();
+        let stats = d.stats.clone();
+        let (stop_tx, stopped) = watch::channel(false);
+        let (wiring, task) = d.spawn(stopped);
+        until("readings past the entry", || {
+            source.1.load(Ordering::Relaxed) >= 5
+        })
+        .await;
+        assert!(sent.lock().unwrap().is_empty(), "refused");
+        store
+            .connection()
+            .execute("DELETE FROM settings WHERE key = 'test.refuse'", [])
+            .unwrap();
+        until("sent once the store takes it", || {
+            !sent.lock().unwrap().is_empty()
+        })
+        .await;
+        stop(Running {
+            stop: stop_tx,
+            task,
+            wiring,
+            stats,
+        })
+        .await;
+        assert_eq!(sent.lock().unwrap().len(), 1);
+    }
+
+    /// A recovery goes only where its outage was sent.
+    #[tokio::test]
+    async fn no_recovery_without_its_outage() {
+        let s = setup();
+        let store = store_of(&s);
+        let sent = Sent::default();
+        let d = health_dispatcher(&s, &sent, &[Channel::Ntfy]);
+        let entry = HealthNote {
+            reason: HealthReason::WriterStalled,
+            entered_at: 100,
+            recovered: false,
+        };
+        let recovered = HealthNote {
+            recovered: true,
+            ..entry
+        };
+        assert!(d.claim_health(recovered).await);
+        assert_eq!(
+            store
+                .notify_state(&recovered.key(), code(Channel::Ntfy))
+                .unwrap(),
+            None
+        );
+        assert!(d.claim_health(entry).await);
+        assert!(d.claim_health(recovered).await);
+        assert_eq!(
+            store
+                .notify_state(&recovered.key(), code(Channel::Ntfy))
+                .unwrap(),
+            Some(DeliveryState::Pending)
+        );
+    }
+
+    /// A health read that never answers is cut off: alerts still go, and
+    /// later readings still count.
+    #[tokio::test]
+    async fn a_hung_health_read_holds_up_nothing() {
+        struct HangsFirst(std::sync::atomic::AtomicU64);
+        impl HealthSource for HangsFirst {
+            fn health(&self) -> BoxFuture<'_, Option<HealthNow>> {
+                let n = self.0.fetch_add(1, Ordering::Relaxed);
+                Box::pin(async move {
+                    if n == 0 {
+                        std::future::pending::<()>().await;
+                    }
+                    Some(health(STALL))
+                })
+            }
+        }
+        let s = setup();
+        let store = store_of(&s);
+        let sent = Sent::default();
+        let mut d = health_dispatcher(&s, &sent, &[Channel::Ntfy])
+            .with_health(Arc::new(HangsFirst(0.into())));
+        d.notifications = watch::channel(Notifications {
+            route_alerts: vec![Channel::Email],
+            route_health: vec![Channel::Ntfy],
+            ..Notifications::default()
+        })
+        .1;
+        let stats = d.stats.clone();
+        let (stop_tx, stopped) = watch::channel(false);
+        let (wiring, task) = d.spawn(stopped);
+        alert(&store, s.search, s.torrents[0]);
+        wiring.wake.notify_one();
+        until("the alert and the stall", || {
+            let got = sent.lock().unwrap();
+            got.iter().any(|(c, _)| *c == Channel::Email)
+                && got.iter().any(|(c, _)| *c == Channel::Ntfy)
+        })
+        .await;
+        stop(Running {
+            stop: stop_tx,
+            task,
+            wiring,
+            stats,
+        })
+        .await;
+    }
+
+    /// The real senders: a webhook's is built signed with its secret, and
+    /// not at all without one (Send test builds its own).
+    #[test]
+    fn the_webhook_sender_is_signed_or_not_built() {
+        let mut settings = Notifications {
+            webhook_url: crate::settings::SecretText("https://hooks.example/in".to_owned()),
+            ..Notifications::default()
+        };
+        assert!(FromSettings.sender(&settings, Channel::Webhook).is_none());
+        settings.webhook_secret = crate::settings::SecretText(format!("lsw_{}", "a".repeat(64)));
+        let sender = FromSettings.sender(&settings, Channel::Webhook).unwrap();
+        let printed = format!("{sender:?}");
+        assert!(printed.contains("signed: true"), "{printed}");
+        assert!(!printed.contains("aaaa"), "{printed}");
     }
 
     /// A webhook is sent notifications only once it has a signing secret.

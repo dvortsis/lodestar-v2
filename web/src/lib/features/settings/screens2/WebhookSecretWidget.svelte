@@ -77,7 +77,7 @@
 		<!-- Read-only to the form (only the server makes it): locked only by the environment. -->
 		{#if f.env === null}
 			{#if confirming}
-				<Button {dense} variant="danger" loading={busy} onclick={generate}>
+				<Button {dense} variant="danger" loading={busy} disabled={!ready} onclick={generate}>
 					{m.settings_screen_secret_replace()}
 				</Button>
 				<Button {dense} onclick={() => (confirming = false)}>{m.settings_form_cancel()}</Button>

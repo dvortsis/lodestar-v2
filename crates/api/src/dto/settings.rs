@@ -529,12 +529,34 @@ pub struct WebhookSecretRequest {
 }
 
 /// The webhook's new signing secret. Shown this once; afterwards Settings
-/// shows only that it's set.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+/// shows only that it's set. Its `Debug` never prints it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[schema(example = json!({"secret": "lsw_0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"}))]
 pub struct WebhookSecret {
     /// `lsw_` and 64 hex digits: the key for `X-Lodestar-Signature`.
     pub secret: String,
+}
+
+impl std::fmt::Debug for WebhookSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebhookSecret")
+            .field("secret", &"***")
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod webhook_secret_tests {
+    use super::WebhookSecret;
+
+    #[test]
+    fn its_debug_never_prints_the_secret() {
+        let s = WebhookSecret {
+            secret: format!("lsw_{}", "ab".repeat(32)),
+        };
+        let printed = format!("{s:?} {s:#?}");
+        assert!(!printed.contains("abab"), "{printed}");
+    }
 }
 
 /// `POST /usage/clear`.

@@ -29154,7 +29154,7 @@
       },
       "WebhookSecret": {
         "type": "object",
-        "description": "The webhook's new signing secret. Shown this once; afterwards Settings\nshows only that it's set.",
+        "description": "The webhook's new signing secret. Shown this once; afterwards Settings\nshows only that it's set. Its `Debug` never prints it.",
         "required": [
           "secret"
         ],

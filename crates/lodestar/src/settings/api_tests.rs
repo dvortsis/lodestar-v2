@@ -1220,7 +1220,7 @@ async fn the_webhook_secret_is_shown_once_and_never_again() {
         "[notifications]\nwebhook_secret = \"lsw_{}\"\n",
         "0".repeat(64)
     );
-    let _ = send(
+    let (status, text) = send(
         &f,
         post(
             "/api/v1/settings/import",
@@ -1229,6 +1229,13 @@ async fn the_webhook_secret_is_shown_once_and_never_again() {
         ),
     )
     .await;
+    // Skipped as read-only, the rest of the file saved.
+    assert_eq!(status, 200, "{text}");
+    let report: Value = serde_json::from_str(&text).unwrap();
+    assert!(
+        report.to_string().contains("webhook_secret") && report.to_string().contains("read_only"),
+        "{text}"
+    );
     let section = f.registry.entry::<super::notifications::Notifications>();
     assert_eq!(
         section.tx.borrow().webhook_secret.0,
@@ -1273,6 +1280,25 @@ async fn the_webhook_secret_is_shown_once_and_never_again() {
     let (status, text) = send(&f, hook("https://hooks.example/other")).await;
     assert_eq!(status, 200, "{text}");
     assert!(section.tx.borrow().webhook_secret.is_empty(), "cleared");
+    // So does a batch save of a new address.
+    let (status, text) = send(&f, make(false)).await;
+    assert_eq!(status, 200, "{text}");
+    assert!(!section.tx.borrow().webhook_secret.is_empty());
+    let (status, text) = send(
+        &f,
+        patch(
+            "/api/v1/settings",
+            c,
+            &json!({ "notifications": { "webhook_url": "https://hooks.example/third" } })
+                .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{text}");
+    assert!(
+        section.tx.borrow().webhook_secret.is_empty(),
+        "cleared by a batch"
+    );
     // It can be cleared on purpose too (`settings reset`), never set.
     let (status, text) = send(&f, make(false)).await;
     assert_eq!(status, 200, "{text}");

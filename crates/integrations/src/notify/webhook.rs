@@ -520,6 +520,17 @@ mod tests {
             verify(&secret, ts, sig, body, now - 301),
             Err(VerifyError::Stale)
         );
+        // Off by its last digit only: still a mismatch.
+        let last = sig.chars().last().unwrap();
+        let near = format!(
+            "{}{}",
+            &sig[..sig.len() - 1],
+            if last == '0' { '1' } else { '0' }
+        );
+        assert_eq!(
+            verify(&secret, ts, &near, body, now),
+            Err(VerifyError::Mismatch)
+        );
         let other = generate_secret().unwrap();
         assert_eq!(
             verify(&other, ts, sig, body, now),

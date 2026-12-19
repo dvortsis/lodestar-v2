@@ -76,7 +76,7 @@ A webhook with a signing secret (Settings → Notifications → Webhook → Gene
 - **What a receiver checks, in order:**
   1. The timestamp is within **300 seconds** of its own clock, either way. Refuse it otherwise.
   2. The signature matches, compared in constant time. Compute it over the body exactly as received, before any JSON parsing.
-  3. It hasn't already seen this `X-Lodestar-Delivery` id inside the window. A repeat is a retry or a replay: answer 2xx and drop it.
+  3. It hasn't already seen this notification inside the window. Use the body's `id`, which the signature covers, not the `X-Lodestar-Delivery` header, which it doesn't. Refuse a request whose header differs from the body's `id`. A repeat is a retry or a replay: answer 2xx and drop it.
 - **Retries:** each attempt is signed again with its own timestamp, so a retry is never stale.
 - **Redirects:** a redirect to another origin drops the `X-Lodestar-*` headers, so the receiver there refuses the request. Point the webhook at the final address.
 - **Rotation:** Regenerate replaces the secret at once. Requests signed with the old one stop verifying, so update the receiver right away.
@@ -84,15 +84,25 @@ A webhook with a signing secret (Settings → Notifications → Webhook → Gene
 Python:
 
 ```python
-import hashlib, hmac, time
+import hashlib, hmac, json, time
 
-def verify(secret: str, headers, body: bytes, window: int = 300) -> bool:
+seen = {}  # id -> when it was first seen; drop entries older than the window
+
+def accept(secret: str, headers, body: bytes, window: int = 300) -> bool:
     ts = headers["X-Lodestar-Timestamp"]
-    if abs(time.time() - int(ts)) > window:
+    if not ts.isdigit() or abs(time.time() - int(ts)) > window:
         return False
-    expected = "v1=" + hmac.new(secret.encode(), ts.encode() + b"." + body,
-                                hashlib.sha256).hexdigest()
-    return hmac.compare_digest(expected, headers["X-Lodestar-Signature"])
+    expected = b"v1=" + hmac.new(secret.encode(), ts.encode() + b"." + body,
+                                 hashlib.sha256).hexdigest().encode()
+    if not hmac.compare_digest(expected, headers["X-Lodestar-Signature"].encode()):
+        return False
+    note_id = json.loads(body)["id"]          # signed, unlike the header
+    if headers.get("X-Lodestar-Delivery") != note_id:
+        return False
+    if note_id in seen:
+        return False                          # a retry or a replay: answer 2xx, drop it
+    seen[note_id] = time.time()
+    return True
 ```
 
 Shell, to check one saved request (`body.json` holds the raw body):
