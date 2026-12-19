@@ -627,7 +627,10 @@ rendered in English as plain text and simple HTML (§10.9.7). A bad `period`
 is a `400 bad_parameter` with `field: "period"`; `503 insights_unavailable`
 without Insights. JSON only: the client shows `html` only in an
 `<iframe sandbox srcdoc>` (no `allow-scripts`, no `allow-same-origin`) and
-`text` in a `<pre>`.
+`text` in a `<pre>`. The digest the dispatcher sends (X-notify-dispatch-c)
+is the same render at send time, under the server's "Show adult content":
+`subject` as the title, `text` as the body, and `html` as email's HTML
+part. Its links stay root-relative until there is a public address.
 
 | Field | Type | Nullable | Notes |
 |---|---|---|---|
@@ -1151,7 +1154,7 @@ The indexer's replay of the log ([X-reindex-dedupe](decisions/2026-12-18-X-reind
 
 ## Notification delivery (X-notify-dispatch, 2026-12-18)
 
-Alerts, update news and health sent to ntfy, Discord, email and signed webhooks ([part 1](decisions/2026-12-18-X-notify-dispatch.md), [part 2](decisions/2026-12-19-X-notify-dispatch-b.md)). Each delivery is recorded before it's sent, so a stop or crash sends it at most once more. Counted since the start; **absent** until the dispatcher is set up. Counts only: never a search, a name or an address. The Serve KPIs (§6.7) stay null for now.
+Alerts, update news and health sent to ntfy, Discord, email and signed webhooks, and the digest to ntfy, Discord and email ([part 1](decisions/2026-12-18-X-notify-dispatch.md), [part 2](decisions/2026-12-19-X-notify-dispatch-b.md), [part 3](decisions/2026-12-19-X-notify-dispatch-c.md)). A digest counts once per channel like any other notification. Each delivery is recorded before it's sent, so a stop or crash sends it at most once more. Counted since the start; **absent** until the dispatcher is set up. Counts only: never a search, a name or an address. The Serve KPIs (§6.7) stay null for now.
 
 | Series | Type | Meaning |
 |---|---|---|

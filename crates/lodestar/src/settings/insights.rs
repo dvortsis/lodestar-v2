@@ -1,6 +1,7 @@
 //! Insights & digest (§10.9.5, §10.9.7, §10.10.8): the digest's schedule
-//! and channels, and query logging. Stored and shown; the digest job and
-//! the search log read them.
+//! and channels, and query logging. The notification dispatcher sends the
+//! digest (X-notify-dispatch-c; the RSS feed isn't a channel yet); the
+//! search log reads the rest.
 //!
 //! - **Query logging is off by default.** Turning it on records what
 //!   people search for, so it's marked `privacy` (§10.10.7). The log is

@@ -67,10 +67,14 @@ const NO_COHORTS: &str = "No completed cohorts yet";
 
 /// A rendered digest.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Digest {
+pub struct Digest {
     /// Unix seconds the numbers were read.
     pub generated_at: i64,
     pub html: String,
+    /// [`Digest::html`] with its links as plain text, for email: a
+    /// root-relative link is dead in a mail client until there's a public
+    /// address.
+    pub mail_html: String,
     pub range: InsightsRange,
     pub subject: String,
     pub text: String,
@@ -94,9 +98,10 @@ impl DigestPeriod {
     }
 }
 
-/// The digest for `period`, read and rendered now. The sender follow-up
-/// calls this (and adds absolute links, the schedule and the channels).
-pub(crate) async fn digest(state: &ApiState, period: DigestPeriod) -> ApiResult<Digest> {
+/// The digest for `period`, read and rendered now: the preview, and the
+/// dispatcher when one falls due (X-notify-dispatch-c), which sends the
+/// subject, the text and, by email, the HTML. Links stay root-relative.
+pub async fn digest(state: &ApiState, period: DigestPeriod) -> ApiResult<Digest> {
     let overview = insights::overview_response(
         state,
         OverviewQuery {
@@ -897,7 +902,9 @@ fn render_text(m: &Model, alerts: usize) -> String {
 }
 
 /// The HTML part with at most `alerts` exceptions listed.
-fn render_html(m: &Model, alerts: usize) -> String {
+/// The HTML part with at most `alerts` exceptions listed; its paths as
+/// links when `links`, else as plain text (email).
+fn render_html(m: &Model, alerts: usize, links: bool) -> String {
     let mut h = Html::default();
     h.raw("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>")
         .text(&m.subject)
@@ -976,11 +983,15 @@ fn render_html(m: &Model, alerts: usize) -> String {
         for a in m.alerts.iter().take(alerts) {
             h.raw("<li>").text(a.severity).raw(": ").text(&a.message);
             if let Some(link) = &a.link {
-                h.raw(" Fix: <a href=\"")
-                    .text(link)
-                    .raw("\">")
-                    .text(link)
-                    .raw("</a>");
+                if links {
+                    h.raw(" Fix: <a href=\"")
+                        .text(link)
+                        .raw("\">")
+                        .text(link)
+                        .raw("</a>");
+                } else {
+                    h.raw(" Fix: ").text(link);
+                }
             }
             h.raw("</li>\n");
         }
@@ -991,11 +1002,16 @@ fn render_html(m: &Model, alerts: usize) -> String {
         }
         h.raw("</ul>\n");
     }
-    h.raw("<p>Open Insights: <a href=\"")
-        .text(&m.insights)
-        .raw("\">")
-        .text(&m.insights)
-        .raw("</a></p>\n</body>\n</html>\n");
+    if links {
+        h.raw("<p>Open Insights: <a href=\"")
+            .text(&m.insights)
+            .raw("\">")
+            .text(&m.insights)
+            .raw("</a></p>\n");
+    } else {
+        h.raw("<p>Open Insights: ").text(&m.insights).raw("</p>\n");
+    }
+    h.raw("</body>\n</html>\n");
     h.0
 }
 
@@ -1012,15 +1028,19 @@ pub(crate) fn render(o: &OverviewResponse, period: DigestPeriod, now: i64) -> Di
         text = render_text(&m, shown);
     }
     let subject = m.subject.chars().take(MAX_SUBJECT_CHARS).collect();
-    let mut shown_html = m.alerts.len();
-    let mut html = render_html(&m, shown_html);
-    while html.len() > MAX_HTML_BYTES && shown_html > 0 {
-        shown_html -= 1;
-        html = render_html(&m, shown_html);
-    }
+    let fit = |links: bool| {
+        let mut shown = m.alerts.len();
+        let mut html = render_html(&m, shown, links);
+        while html.len() > MAX_HTML_BYTES && shown > 0 {
+            shown -= 1;
+            html = render_html(&m, shown, links);
+        }
+        html
+    };
     Digest {
         generated_at: now,
-        html,
+        html: fit(true),
+        mail_html: fit(false),
         range: o.range.clone(),
         subject,
         text,
@@ -1541,6 +1561,21 @@ mod tests {
         o
     }
 
+    /// `html` with each `<a href="x">x</a>` written as its text.
+    fn unlinked(html: &str) -> String {
+        let mut out = String::new();
+        let mut rest = html;
+        while let Some(at) = rest.find("<a href=\"") {
+            out.push_str(&rest[..at]);
+            let (_, after) = rest[at..].split_once("\">").unwrap();
+            let (text, after) = after.split_once("</a>").unwrap();
+            out.push_str(text);
+            rest = after;
+        }
+        out.push_str(rest);
+        out
+    }
+
     fn golden(name: &str, d: &Digest) {
         let got = format!(
             "subject: {}\ngenerated_at: {}\n\n=== text ({} bytes) ===\n{}\n=== html ({} bytes) ===\n{}",
@@ -1691,6 +1726,13 @@ mod tests {
         // An unknown fix kind has no link either.
         assert!(!t.contains("/page/"));
         assert_eq!(d.html.matches("<a href=").count(), 4); // three fixes and Insights
+        // Email's copy: the same document with each link as its text.
+        assert!(!d.mail_html.contains("<a "), "{}", d.mail_html);
+        assert!(
+            d.mail_html
+                .contains("Open Insights: /insights?range=7d&amp;compare=1</p>")
+        );
+        assert_eq!(d.mail_html, unlinked(&d.html));
     }
 
     // -- Hostile inputs ------------------------------------------------------
@@ -1726,6 +1768,15 @@ mod tests {
 
     /// What no digest may contain, whatever the inputs.
     fn assert_inert(d: &Digest) {
+        // Email's copy is this document with each link as its text, so
+        // everything checked below holds for it too; and it has no link.
+        assert!(!d.mail_html.contains("<a "), "a link in email's html");
+        assert_eq!(d.mail_html, unlinked(&d.html));
+        assert!(
+            d.mail_html.len() <= MAX_HTML_BYTES,
+            "{} bytes",
+            d.mail_html.len()
+        );
         let html = &d.html;
         // `javascript:` may appear as text (a hostile key), never as a link:
         // the href check below sees every link.
@@ -1782,8 +1833,16 @@ mod tests {
     fn hostile_strings_are_inert_in_text_and_html() {
         let d = render(&hostile(), DigestPeriod::Weekly, T);
         assert_inert(&d);
-        // The script text is there as text, escaped.
+        // The script text is there as text, escaped, in both copies.
         assert!(d.html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(
+            d.mail_html
+                .contains("&lt;script&gt;alert(1)&lt;/script&gt;")
+        );
+        assert!(
+            d.mail_html
+                .contains("&quot;&gt;&lt;img src=x onerror=alert(1)&gt;")
+        );
         assert!(
             d.html
                 .contains("&quot;&gt;&lt;img src=x onerror=alert(1)&gt;")
@@ -1833,6 +1892,12 @@ mod tests {
         let d = render(&o, DigestPeriod::Weekly, T);
         assert!(d.text.len() <= MAX_TEXT_BYTES, "{} bytes", d.text.len());
         assert!(d.html.len() <= MAX_HTML_BYTES, "{} bytes", d.html.len());
+        assert!(
+            d.mail_html.len() <= MAX_HTML_BYTES,
+            "{} bytes",
+            d.mail_html.len()
+        );
+        assert!(!d.mail_html.contains("<a "));
         assert!(d.subject.chars().count() <= MAX_SUBJECT_CHARS);
         assert!(d.text.contains("more in Insights"));
         assert_inert(&d);

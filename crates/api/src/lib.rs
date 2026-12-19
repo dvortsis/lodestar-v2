@@ -62,6 +62,8 @@ mod user_items;
 pub mod webhooks;
 pub mod workers;
 
+pub use digest::{Digest, DigestPeriod, digest};
+
 use std::sync::{Arc, Mutex};
 
 use axum::{Extension, Router};

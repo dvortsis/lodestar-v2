@@ -553,9 +553,14 @@ fn text_part(n: &Notification) -> String {
     text
 }
 
-/// The HTML part: the same text, escaped, in one pre-wrapped block, and the
-/// link. No images, remote resources, scripts or external styles.
+/// The HTML part: the notification's own document when it has one within
+/// the cap (the digest's, which escapes what it prints and loads nothing),
+/// else the same text, escaped, in one pre-wrapped block, and the link. No
+/// images, remote resources, scripts or external styles.
 fn html_part(n: &Notification) -> String {
+    if let Some(html) = n.html.as_deref().filter(|h| h.len() <= MAX_HTML_BYTES) {
+        return html.to_owned();
+    }
     let text = compose(n, escape_html, MAX_HTML_BYTES, str::len, truncate_html);
     let mut html = String::with_capacity(text.len() + 512);
     html.push_str("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>");
@@ -1616,6 +1621,27 @@ mod tests {
             .chars()
             .count(),
             MAX_SUBJECT_CHARS
+        );
+    }
+
+    #[test]
+    fn a_documents_own_html_is_sent_when_it_fits() {
+        let mut n = Notification::new(NotificationKind::Digest, "Digest", "Plain body");
+        let doc = "<!DOCTYPE html>\n<html><body><h1>Digest</h1></body></html>\n";
+        n.html = Some(doc.into());
+        assert_eq!(html_part(&n), doc);
+        // The text part is still the body.
+        assert!(text_part(&n).starts_with("Plain body"));
+        let sender = email(&config(25, SmtpSecurity::StartTls));
+        let wire = String::from_utf8(sender.message(&n).unwrap()).unwrap();
+        assert!(wire.contains("text/html") && wire.contains("text/plain"));
+        // One over the cap is never sent: the part built from the body is.
+        n.html = Some(format!("<p>{}</p>", "x".repeat(MAX_HTML_BYTES)));
+        let html = html_part(&n);
+        assert!(
+            html.len() < MAX_HTML_BYTES && html.contains("Plain body"),
+            "{}",
+            html.len()
         );
     }
 
