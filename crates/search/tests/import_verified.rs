@@ -522,3 +522,24 @@ fn older_index_rewrites(old: u32) {
     assert_eq!(names(&index, "verified:yes"), VERIFIED);
     assert_eq!(names(&index, "verified:imported"), IMPORTS);
 }
+
+/// X-import-verify-refetch: a remote worker's find flagged imported
+/// (`remote-dict`) is `imported` until this node fetches and hashes the
+/// same dict, which upgrades it; only then is it `verified:yes`. A remote
+/// find that isn't an import (`remote`) is left to WK-13's re-verification.
+#[test]
+fn a_local_fetch_verifies_a_remote_import_at_its_next_index_write() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut store, index) = library(tmp.path());
+    assert!(!names(&index, "verified:yes").contains(&"remote-dict".to_string()));
+    for name in ["remote-dict", "remote"] {
+        let fetched = prepared(&store, name);
+        write(&mut store, &fetched, 0);
+    }
+    catch_up(&index, &mut store);
+    assert_eq!(
+        names(&index, "verified:yes"),
+        ["network", "remote-dict", "torrent-file"]
+    );
+    assert!(names(&index, "verified:imported").contains(&"remote".to_string()));
+}

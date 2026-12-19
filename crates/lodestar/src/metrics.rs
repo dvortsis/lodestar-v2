@@ -140,7 +140,21 @@ pub fn render(m: &Monitor, dht: Option<&StatsSnapshot>, fetch: &FetchStats) -> S
         get(&i.refused),
     );
 
+    verify_feed(&mut o, m);
+
     let p = m.pool_stats();
+    o.one(
+        "fetch_wanted_lookups",
+        "gauge",
+        "Peer lookups in flight for imports that want verified metadata.",
+        get(&p.wanted_lookups),
+    );
+    o.one(
+        "fetch_wanted_lost_total",
+        "counter",
+        "Keys of imports that want verified metadata the pool gave up on.",
+        get(&p.wanted_lost),
+    );
     o.one(
         "fetch_pending",
         "gauge",
@@ -843,6 +857,64 @@ fn render_core_rejudge(o: &mut Out, w: &lodestar_pipeline::WriterStats) {
         "gauge",
         "Stored torrents in the core re-judge's skipped ranges.",
         get(&w.core_stalled_rows),
+    );
+}
+
+/// The verify feeder's families (X-import-verify-refetch, docs/metrics.md
+/// "Verify feeder"): all zero while it doesn't run.
+fn verify_feed(o: &mut Out, m: &Monitor) {
+    let get = |a: &std::sync::atomic::AtomicU64| a.load(Ordering::Relaxed);
+    let v = m.verify_stats();
+    o.family(
+        "verify_feed_queued_total",
+        "counter",
+        "Imports queued for their verified info dict, by how they were found.",
+    );
+    for (via, n) in [("sighting", &v.queued_sighting), ("sweep", &v.queued_sweep)] {
+        o.value(
+            "verify_feed_queued_total",
+            &format!("via=\"{via}\""),
+            get(n),
+        );
+    }
+    o.one(
+        "verify_feed_upgraded_total",
+        "counter",
+        "Queued imports a verified info dict upgraded.",
+        get(&v.upgraded),
+    );
+    o.family(
+        "verify_feed_lost_total",
+        "counter",
+        "Imports the feeder didn't verify, by reason.",
+    );
+    for (reason, n) in [
+        ("no_metadata", &v.lost_no_metadata),
+        ("queue_full", &v.lost_queue_full),
+    ] {
+        o.value(
+            "verify_feed_lost_total",
+            &format!("reason=\"{reason}\""),
+            get(n),
+        );
+    }
+    o.one(
+        "verify_feed_in_flight",
+        "gauge",
+        "Imports queued and not yet fetched or lost.",
+        get(&v.in_flight),
+    );
+    o.one(
+        "verify_feed_cursor",
+        "gauge",
+        "The last torrent id the walk has read this pass.",
+        get(&v.cursor),
+    );
+    o.one(
+        "verify_feed_max_id",
+        "gauge",
+        "The highest torrent id when the walk last read.",
+        get(&v.max_id),
     );
 }
 
@@ -2520,6 +2592,29 @@ mod tests {
             .filter(|l| l.starts_with("| `lodestar_"))
             .collect();
         assert!(bad.is_empty(), "prefixed series in tables: {bad:?}");
+    }
+
+    /// The verify feeder's families (X-import-verify-refetch) have their
+    /// rows in docs/metrics.md.
+    #[test]
+    fn verify_feed_families_are_documented() {
+        let doc = include_str!("../../../docs/metrics.md");
+        for family in [
+            "verify_feed_queued_total{via}",
+            "verify_feed_upgraded_total",
+            "verify_feed_lost_total{reason}",
+            "verify_feed_in_flight",
+            "verify_feed_cursor",
+            "verify_feed_max_id",
+            "fetch_wanted_lookups",
+            "fetch_wanted_lost_total",
+        ] {
+            let row = format!("| `{family}`");
+            assert!(
+                doc.lines().any(|l| l.starts_with(&row)),
+                "docs/metrics.md has no row for {family}"
+            );
+        }
     }
 
     /// The pool's held- and reserved-bytes families (X-fetch-pool-bytes,

@@ -89,7 +89,8 @@ pub enum Withheld {
     SourceOff,
     /// The store no longer has it: promoted, dropped or purged.
     Gone,
-    /// Stored with its whole file list: a cache has nothing to add.
+    /// Stored with its whole, verified metadata: a cache has nothing to
+    /// add.
     Complete,
 }
 
@@ -132,6 +133,28 @@ impl Gate<'_> {
         }
         key_check(store, self.engine, &sources, key)
     }
+}
+
+/// Whether a stored torrent wants a verified info dict a cache could
+/// give: its file list is partial (an import past bitmagnet's file
+/// threshold), or it's an import whose metadata isn't verified, which a
+/// verified dict upgrades (IMP-01, X-import-verify-refetch). Privacy, a
+/// hold and a hidden row are checked apart, before this.
+fn wants_metadata(
+    store: &Store,
+    row: &lodestar_store::TorrentRow,
+) -> Result<bool, lodestar_store::Error> {
+    use lodestar_store::flags;
+    use lodestar_store::import::Verification;
+    if row.flags & flags::FILES_PARTIAL != 0 {
+        return Ok(true);
+    }
+    if row.flags & flags::IMPORTED == 0 {
+        return Ok(false);
+    }
+    Ok(store
+        .import_quality(row.id)?
+        .is_some_and(|q| q.verification != Verification::Verified))
 }
 
 fn cache_on(sources: &[lodestar_store::SourceRow], plugin: &str) -> bool {
@@ -187,7 +210,7 @@ fn key_check(
         if row.flags & flags::HIDDEN != 0 {
             return Ok(Err(Withheld::Hidden));
         }
-        if row.flags & flags::FILES_PARTIAL == 0 {
+        if !wants_metadata(store, &row)? {
             return Ok(Err(Withheld::Complete));
         }
         return Ok(Ok(()));
@@ -478,7 +501,9 @@ impl std::fmt::Debug for Interest {
 /// may look up, from the store alone. `None` when there's nothing a cache
 /// could add, or the store doesn't know the id:
 /// - **an unverified item** gives its key;
-/// - **a stored torrent** only when its file list is partial (an import);
+/// - **a stored torrent** only when it wants its metadata
+///   ([`wants_metadata`]: a partial file list, or an import not yet
+///   verified);
 /// - anything else (a complete torrent, an unknown id, a non-BitTorrent
 ///   item) gives `None`: it isn't looked up.
 ///
@@ -491,9 +516,8 @@ pub fn interest(
     gate: &Gate<'_>,
     id: i64,
 ) -> Result<Option<Interest>, lodestar_store::Error> {
-    use lodestar_store::flags;
     let key = if let Some(row) = store.torrent(id)? {
-        if row.flags & flags::FILES_PARTIAL == 0 {
+        if !wants_metadata(store, &row)? {
             return Ok(None);
         }
         row.info_hash

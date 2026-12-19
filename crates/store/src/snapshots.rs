@@ -1659,6 +1659,11 @@ fn purge_one(
         // Before the quarantine purge below, which then expires and
         // unseals the merged rows as the store's own tick would.
         if let Some(live) = holds {
+            // Gated as a change that makes the core hold more is
+            // (`crate::filter::gate_core`) where the live store is, or
+            // where its core switches or override list differ from the
+            // copy's: the copy's torrents weren't judged by them.
+            let gate = crate::filter::gate_differs(&tx, live)?;
             carry_holds(&tx, live)?;
             carry_lists(&tx, live)?;
             carry_packs(&tx, live)?;
@@ -1667,7 +1672,11 @@ fn purge_one(
             // re-judge is due from the start, and its floor lists'
             // generation moves past both stores', so no connection's copy
             // of them is taken for current.
-            crate::filter::core_due_from_start(&tx)?;
+            if gate {
+                crate::filter::gate_core(&tx)?;
+            } else {
+                crate::filter::core_due_from_start(&tx)?;
+            }
             let generation = |c: &Connection| -> rusqlite::Result<i64> {
                 Ok(c.query_row(
                     "SELECT value FROM settings WHERE key = ?1",
@@ -3291,6 +3300,59 @@ mod tests {
         assert_eq!(get(crate::CORE_AFTER_KEY), ["0"]);
         assert_eq!(rows(&copy, "SELECT sig FROM cs_sigs"), ["77"]);
         assert_eq!(get(crate::LISTS_GEN_KEY), ["5"]);
+    }
+
+    /// A rollback whose copy takes core switches, override list entries or
+    /// payload signatures that differ from its own, or a live store's under
+    /// the core gate, or whose copy was taken with a core re-judge under
+    /// way, is gated: its torrents are served once the core re-judge
+    /// judges them.
+    #[test]
+    fn a_rollback_taking_another_core_is_gated() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, _db) = live(dir.path());
+        let gated = |copy: &std::path::Path| {
+            rows(
+                copy,
+                &format!(
+                    "SELECT count(*) FROM settings WHERE key = '{}'",
+                    crate::CORE_GATE_KEY
+                ),
+            ) == ["1"]
+        };
+        let restored = |store: &Store, name: &str| {
+            let copy = dir.path().join(name);
+            drop(fixture(&copy, Plan::KNOWN_THROUGH));
+            purge_for_restore(store.connection(), &copy, T + 2 * DAY).unwrap();
+            copy
+        };
+        assert!(!gated(&restored(&store, "same.tmp")), "the same core");
+        store.set_core_switch("CS-3a", false).unwrap();
+        assert!(gated(&restored(&store, "switch.tmp")), "a switch differs");
+        store.set_core_switch("CS-3a", true).unwrap();
+        assert!(
+            gated(&restored(&store, "live.tmp")),
+            "the live store's gate"
+        );
+        // A fresh store: a signature added, and a copy taken with a
+        // re-judge under way by a build with no gate.
+        let second = dir.path().join("second");
+        std::fs::create_dir_all(&second).unwrap();
+        let (mut store, _second_db) = live(&second);
+        assert!(!gated(&restored(&store, "fresh.tmp")), "the same core");
+        let copy = dir.path().join("passing.tmp");
+        drop(fixture(&copy, Plan::KNOWN_THROUGH));
+        Connection::open(&copy)
+            .unwrap()
+            .execute(
+                "INSERT INTO settings (key, value) VALUES (?1, 1)",
+                [crate::CORE_PASS_KEY],
+            )
+            .unwrap();
+        purge_for_restore(store.connection(), &copy, T + 2 * DAY).unwrap();
+        assert!(gated(&copy), "a re-judge under way");
+        store.add_cs_sig(77, T).unwrap();
+        assert!(gated(&restored(&store, "sig.tmp")), "a signature differs");
     }
 
     /// A rollback's copy takes the live store's lists. What's stored in

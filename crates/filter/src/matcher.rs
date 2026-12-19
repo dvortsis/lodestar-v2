@@ -494,6 +494,7 @@ pub(crate) fn compile(node: &Node) -> Compiled {
         | Node::Source { .. }
         | Node::Network { .. }
         | Node::Sig { .. }
+        | Node::IdAtMost { .. }
         | Node::Regex { .. } => Compiled::Leaf(Box::new(node.clone())),
     }
 }
@@ -1532,6 +1533,8 @@ impl<'a> Doc<'a> {
             // A payload signature is the search index's (GS-0); rules block
             // payloads through CS-8's keys instead.
             Node::Sig { .. } => false,
+            // Rules never hold it: only the server's own search does.
+            Node::IdAtMost { .. } => false,
             // Regex search is the search index's (RX-1): the judge doesn't run it.
             Node::Regex { .. } => false,
             // Rules have no time zone: UTC.

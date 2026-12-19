@@ -624,6 +624,38 @@ mod tests {
         assert_eq!(entries(&s, None), Store::MAX_ALL_COLLECTION_ENTRIES);
     }
 
+    /// While the core gate is set, a collection lists and counts only
+    /// the entries the core re-judge has judged.
+    #[test]
+    fn a_collection_leaves_out_what_the_core_gate_holds_back() {
+        let mut s = test_store(4);
+        let c = s.create_collection("c", None, 1).unwrap();
+        s.add_to_collection(c, &[1, 2, 3], 2).unwrap();
+        let shown = |s: &Store| {
+            s.collection_shown_items(c, 0, 10, false, None)
+                .unwrap()
+                .iter()
+                .map(|i| i.torrent_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&s), [1, 2, 3]);
+        s.set_core_switch("CS-3a", false).unwrap();
+        s.set_core_switch("CS-3a", true).unwrap();
+        assert!(shown(&s).is_empty());
+        assert_eq!(s.collections_shown(false, None).unwrap()[0].items, 0);
+        let pass = s.core_rejudge_due(1).unwrap().unwrap();
+        let second = crate::CorePass {
+            phase: 2,
+            after: 2,
+            ..pass
+        };
+        s.set_core_rejudge(1, &second).unwrap();
+        assert_eq!(shown(&s), [1, 2]);
+        assert_eq!(s.collections_shown(false, None).unwrap()[0].items, 2);
+        s.finish_core_rejudge(1).unwrap();
+        assert_eq!(shown(&s), [1, 2, 3]);
+    }
+
     /// The SQL rule against the per-row one the API applies
     /// (`discover::withheld` on `Store::torrent` and `Store::enrichment`),
     /// over every mix of the bits it reads.

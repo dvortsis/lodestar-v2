@@ -1279,6 +1279,7 @@ mod tests {
             counts: None,
             filesystem: None,
             ports: None,
+            core_gate: None,
             severity: Severity::Warning,
             since: T - 600,
             unit: unit.map(Into::into),

@@ -310,6 +310,9 @@ pub(crate) fn rejudge_with(
         };
         let new = add_stall(&mut stalls, stall);
         save_stalls(store, &stalls)?;
+        // Under the core gate, what wouldn't read waits to be judged, so
+        // the gate moving past the range never serves it unjudged.
+        store.put_aside_under_gate(&b.unread)?;
         let after = CorePass {
             after: b.last,
             ..counted(before, &holds, applied.held_back)

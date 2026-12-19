@@ -936,3 +936,57 @@ mod wired {
         pipeline.shutdown().await.unwrap();
     }
 }
+
+/// X-import-verify-refetch: an import whose metadata isn't verified wants
+/// a cache's verified file even with a whole file list; an import already
+/// verified, or a network fetch, is complete. `interest` (a search hit, a
+/// detail view) looks up the same rows the check passes.
+#[test]
+fn an_unverified_import_wants_a_cache_file_and_a_verified_one_does_not() {
+    let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    cache_on(&mut store);
+    let src = store.register_source("nyaa", "1", T).unwrap();
+    let mut put = |name: &str, extra: i64, dict: bool| {
+        let raw = info_bytes(name);
+        let mut info = Info::parse(&raw).unwrap();
+        if !dict {
+            // Another indexer's database: no info dict (IMP-1's read rule
+            // calls it unverified).
+            info.info_size = 0;
+        }
+        store
+            .insert(&[NewTorrent {
+                info: &info,
+                raw_info: dict.then_some(&raw[..]),
+                discovered_at: T,
+                metadata_at: T,
+                extra_flags: extra,
+                source: src,
+            }])
+            .unwrap();
+        let key = info.primary_hash();
+        (store.find(&key).unwrap().unwrap(), key)
+    };
+    let (unverified, uk) = put("Imported Whole", flags::IMPORTED, false);
+    let (verified, vk) = put("Imported Fetched", flags::IMPORTED, true);
+    let (network, nk) = put("Network", 0, true);
+    let (private, pk) = put("Imported Private", flags::IMPORTED | flags::PRIVATE, false);
+    let filter = stand_in();
+    assert_eq!(check(&store, &filter, uk.0), Ok(()));
+    assert_eq!(check(&store, &filter, vk.0), Err(Withheld::Complete));
+    assert_eq!(check(&store, &filter, nk.0), Err(Withheld::Complete));
+    assert_eq!(check(&store, &filter, pk.0), Err(Withheld::Private));
+
+    let engine = filter.current();
+    let gate = Gate {
+        engine: &engine,
+        plugin: CACHE,
+    };
+    let looked_up = |id| torrent_cache::interest(&store, &gate, id).unwrap();
+    let i = looked_up(unverified).expect("looked up");
+    assert_eq!((i.key, i.private_source), (uk, false));
+    assert!(looked_up(verified).is_none());
+    assert!(looked_up(network).is_none());
+    // Private: the host passes `private_source`, which the plugin refuses.
+    assert!(looked_up(private).is_some_and(|i| i.private_source));
+}

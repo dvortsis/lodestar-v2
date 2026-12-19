@@ -1279,6 +1279,16 @@ fn compile_in(node: &Node, f: &Cx<'_>, now: i64, scope: &[ScopeItem]) -> Option<
             };
             Box::new(RangeQuery::new(bound(lo), bound(hi)))
         }
+        // What the store serves under its core gate: by the `id` fast field.
+        Node::IdAtMost { max } => {
+            if f.id == ABSENT {
+                return Some(Box::new(EmptyQuery));
+            }
+            Box::new(RangeQuery::new(
+                Bound::Unbounded,
+                Bound::Included(Term::from_field_u64(f.id, *max)),
+            ))
+        }
         Node::Date { from, to, .. } => {
             if f.discovered == ABSENT {
                 return Some(Box::new(EmptyQuery));

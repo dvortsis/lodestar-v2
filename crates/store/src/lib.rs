@@ -54,6 +54,7 @@ mod swarm;
 pub mod unverified;
 mod user_data;
 mod user_items;
+pub mod wanted;
 pub mod workers;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -73,11 +74,12 @@ pub use collections::{Collection, CollectionItem};
 pub use compress::{BlobCodec, Codec, Compressed};
 pub use filetree::{CodecError, FileTree};
 pub use filter::{
-    CORE_AFTER_KEY, CORE_EPOCH_KEY, CORE_FOUND_KEY, CORE_HELD_KEY, CORE_JUDGED_KEY, CORE_PASS_KEY,
-    CORE_PHASE_KEY, CORE_SEEN_KEY, CORE_START_KEY, CORE_UNREADABLE_KEY, CorePass, FLOOR_RULES,
-    FilesBound, FilterHit, FilterState, Filtered, Floored, Held, HoldRow, KEPT_RULES,
-    LATEST_HITS_CHUNK, Quarantined, Refiled, SHADOW, Tombstone, WORKER_FLOOR_PREFIX, is_floor_hold,
-    is_kept_hold,
+    CORE_AFTER_KEY, CORE_EPOCH_KEY, CORE_FOUND_KEY, CORE_GATE_AFTER_KEY, CORE_GATE_FAILED_KEY,
+    CORE_GATE_FAILED_SINCE_KEY, CORE_GATE_KEY, CORE_GATE_SQL, CORE_GATE_STALL_AFTER, CORE_HELD_KEY,
+    CORE_JUDGED_KEY, CORE_PASS_KEY, CORE_PHASE_KEY, CORE_SEEN_KEY, CORE_START_KEY,
+    CORE_UNREADABLE_KEY, CoreGate, CorePass, FLOOR_RULES, FilesBound, FilterHit, FilterState,
+    Filtered, Floored, Held, HoldRow, KEPT_RULES, LATEST_HITS_CHUNK, Quarantined, Refiled, SHADOW,
+    Tombstone, WORKER_FLOOR_PREFIX, is_floor_hold, is_kept_hold,
 };
 pub use floor::{FloorSource, LISTS_GEN_KEY, PendingFloor, Settled};
 pub use history::{History, trend};
@@ -1417,16 +1419,39 @@ impl Store {
     /// The pipeline's own work (judging, enrichment, privacy and adult
     /// checks) reads [`Store::torrent_any`].
     pub fn torrent(&self, id: i64) -> Result<Option<TorrentRow>> {
-        Ok(self.torrent_any(id)?.filter(Store::serves))
+        let Some(row) = self.torrent_any(id)? else {
+            return Ok(None);
+        };
+        Ok(self.serves(&row)?.then_some(row))
     }
 
     /// Whether a stored torrent may be served (search, its page, export,
     /// Torznab, feeds, alerts, sending to a client, the index): not while
-    /// it waits to be judged by today's filter ([`flags::LIST_PENDING`]).
-    /// SQL that reads `torrents` itself to serve rows uses
-    /// [`flags::UNSERVED`].
-    pub fn serves(row: &TorrentRow) -> bool {
-        row.flags & flags::UNSERVED == 0
+    /// it waits to be judged by today's filter ([`flags::LIST_PENDING`]),
+    /// and, while a change that makes the core hold more is judged
+    /// ([`CORE_GATE_KEY`]), once the core re-judge has judged it. SQL that
+    /// reads `torrents` itself to serve rows uses [`flags::UNSERVED`] and
+    /// [`CORE_GATE_SQL`].
+    pub fn serves(&self, row: &TorrentRow) -> Result<bool> {
+        if row.flags & flags::UNSERVED != 0 {
+            return Ok(false);
+        }
+        Ok(self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT {CORE_GATE_SQL} FROM (SELECT ?1 AS id) AS t"
+            ))?
+            .query_row([row.id], |r| r.get(0))?)
+    }
+
+    /// Stored torrent `id` for the search index: as [`Store::torrent`],
+    /// but whatever [`CORE_GATE_KEY`] says. The index keeps every torrent
+    /// the store may serve once the core re-judge has judged it, and
+    /// search serves its results through [`Store::serves`].
+    pub fn torrent_indexable(&self, id: i64) -> Result<Option<TorrentRow>> {
+        Ok(self
+            .torrent_any(id)?
+            .filter(|r| r.flags & flags::UNSERVED == 0))
     }
 
     /// Stored torrent `id`, whether or not it's served.
@@ -2401,6 +2426,17 @@ fn commit_one(
     }
     let bit = t.source.bit();
     if let Some(id) = find_any(tx, p.swarm_hashes())? {
+        // Reached only through a v2 hash the row claims and nothing here
+        // has vouched for (a remote worker's word, or an import's): a dict
+        // verified here that doesn't hash to the row's own key is another
+        // torrent's, so the claim is dropped and the dict is committed as
+        // what it is.
+        if locally_verified(t)
+            && t.extra_flags & flags::FILES_PARTIAL == 0
+            && drop_v2_claim(tx, id, p)?
+        {
+            return commit_one(tx, codec, t);
+        }
         add_sources(tx, id, bit as u64)?;
         if t.extra_flags & flags::PRIVATE_SOURCE == 0 {
             make_public(tx, id)?;
@@ -2423,6 +2459,48 @@ fn commit_one(
         t.source,
     )?;
     Ok((Inserted::New(id), true))
+}
+
+/// The row's own hash and its stored v2 hash (all 32 bytes), and its flags.
+fn row_hashes(conn: &Connection, id: i64) -> Result<(Vec<u8>, Option<Vec<u8>>, i64)> {
+    Ok(conn
+        .prepare_cached("SELECT info_hash, info_hash_v2, flags FROM torrents WHERE id = ?1")?
+        .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?)
+}
+
+/// Whether row `id`'s v2 hash is its own word: a remote worker's record
+/// (`REMOTE_UNVERIFIED`) or an import whose metadata isn't verified here.
+/// A row this node fetched, or an import a dict verified here, hashed it.
+fn v2_unvouched(conn: &Connection, id: i64, row_flags: i64) -> Result<bool> {
+    if row_flags & flags::REMOTE_UNVERIFIED != 0 {
+        return Ok(true);
+    }
+    if row_flags & flags::IMPORTED == 0 {
+        return Ok(false);
+    }
+    Ok(import::quality(conn, id)?.is_none_or(|q| q.verification != import::Verification::Verified))
+}
+
+/// A dict verified here, `p`, found stored row `id` by a swarm hash that
+/// isn't the row's own key: the row's v2 hash. When nothing here vouched
+/// for that v2 ([`v2_unvouched`]), it was another torrent's, and `p` proves
+/// it: the claim is cleared (with the v2 marks it came with), logged
+/// for reindexing, and `true` says to commit `p` again. Otherwise
+/// nothing changes and `false`.
+fn drop_v2_claim(conn: &Connection, id: i64, p: &Prepared) -> Result<bool> {
+    let (primary, v2, row_flags) = row_hashes(conn, id)?;
+    if p.swarm_hashes().any(|h| h.0[..] == primary[..]) || v2.is_none() {
+        return Ok(false);
+    }
+    if !v2_unvouched(conn, id, row_flags)? {
+        return Ok(false);
+    }
+    conn.prepare_cached(
+        "UPDATE torrents SET info_hash_v2 = NULL, flags = flags & ~?2 WHERE id = ?1",
+    )?
+    .execute(params![id, flags::V2 | flags::HYBRID])?;
+    log_reindex(conn, id)?;
+    Ok(true)
 }
 
 /// Inserts a new torrent's rows (`torrents`, files, extra, raw and
@@ -2541,27 +2619,72 @@ fn upgrade_unverified(
     t: &PreparedTorrent<'_>,
 ) -> Result<bool> {
     let p = t.torrent;
-    let flags_now: i64 = conn
-        .prepare_cached("SELECT flags FROM torrents WHERE id = ?1")?
-        .query_row([id], |r| r.get(0))?;
+    let (primary, stored_v2, flags_now) = row_hashes(conn, id)?;
+    // An upgrade requires the dict's hashes to include the row's own: a
+    // row reached through another hash it carries isn't this dict's.
+    if !p.swarm_hashes().any(|h| h.0[..] == primary[..]) {
+        return Ok(false);
+    }
+    // A remote worker's partial upgrade left the import with its word
+    // (`REMOTE_UNVERIFIED`) and a quality that reads verified: a dict
+    // verified here replaces that too (X-import-verify-refetch).
+    let remote = flags_now & (flags::IMPORTED | flags::REMOTE_UNVERIFIED)
+        == flags::IMPORTED | flags::REMOTE_UNVERIFIED;
     let upgrade = flags_now & flags::FILES_PARTIAL != 0
         // A remote worker's record never rewrites a complete row (WK-9):
         // only a dict verified here upgrades a complete import.
         || (locally_verified(t)
             && flags_now & flags::IMPORTED != 0
-            && import::quality(conn, id)?
-                .is_some_and(|q| q.verification != import::Verification::Verified));
+            && (remote
+                || import::quality(conn, id)?
+                    .is_some_and(|q| q.verification != import::Verification::Verified)));
     if !upgrade {
         return Ok(false);
     }
+    let remote = remote && locally_verified(t);
+    // A stored v2 hash that isn't the dict's: the row's own word (a remote
+    // worker's, or an import's not verified here) gives way to a dict
+    // verified here, which disproves it; a v2 this node vouched for is
+    // kept, and the row isn't upgraded.
+    let dict_v2 = p.info_hash_v2.as_ref().map(|h| h.0.to_vec());
+    if stored_v2.is_some()
+        && stored_v2 != dict_v2
+        && !(locally_verified(t) && v2_unvouched(conn, id, flags_now)?)
+    {
+        return Ok(false);
+    }
+    // The dict's v2 hash is written unless another row holds it (the
+    // unique `torrents_v2` index): then the row keeps no v2 and loses the
+    // v2 marks, as its swarm hash is that row's. A pure v2 dict has no
+    // other hash to stand on, so its row isn't upgraded.
+    let v2_taken = match &p.info_hash_v2 {
+        Some(h) if stored_v2.as_deref() != Some(&h.0[..]) => conn
+            .prepare_cached(V2_TAKEN)?
+            .exists(params![&h.truncated().0[..], id])?,
+        _ => false,
+    };
+    if v2_taken && p.flags & flags::HYBRID == 0 {
+        return Ok(false);
+    }
+    let (new_v2, v2_marks) = if v2_taken {
+        (None, flags::V2 | flags::HYBRID)
+    } else {
+        (p.info_hash_v2.as_ref().map(|h| &h.0[..]), 0)
+    };
     // An import's private restriction is sticky (IMP-1): the fetched info
-    // dict can't clear it.
-    let private = import::sticky_private(conn, id)?;
+    // dict can't clear it. Over a remote row, so is every privacy bit but
+    // `REMOTE_UNVERIFIED`, which this node's own dict settles.
+    let kept_privacy = if remote {
+        flags_now & flags::PRIVACY & !flags::REMOTE_UNVERIFIED
+    } else {
+        0
+    };
+    let private = import::sticky_private(conn, id)? || kept_privacy & flags::PRIVATE != 0;
     let keep = flags::IMPORTED | flags::BACKFILL;
     conn.prepare_cached(
         "UPDATE torrents SET size = ?2, piece_len = ?3, piece_count = ?4, file_count = ?5,
              info_size = ?6, flags = ?7, metadata_at = ?8,
-             info_hash_v2 = coalesce(info_hash_v2, ?9),
+             info_hash_v2 = ?9,
              name = ?10, name_raw = ?11, name_enc = ?12, legacy_enc = ?13
          WHERE id = ?1",
     )?
@@ -2574,13 +2697,14 @@ fn upgrade_unverified(
         to_i64(p.info_size)?,
         // Private-source only if both the stored row and this commit are:
         // an upgrade never makes a public torrent private.
-        p.flags
+        (p.flags & !v2_marks)
             | (t.extra_flags & !flags::PRIVATE_SOURCE)
             | (flags_now & keep)
             | (flags_now & t.extra_flags & flags::PRIVATE_SOURCE)
+            | kept_privacy
             | if private { flags::PRIVATE } else { 0 },
         t.metadata_at,
-        p.info_hash_v2.as_ref().map(|h| &h.0[..]),
+        new_v2,
         p.name,
         stored_name_raw(p).map(|(raw, _)| raw),
         stored_name_raw(p).map(|(_, enc)| enc),
@@ -2616,6 +2740,13 @@ fn upgrade_unverified(
         .execute([id])?;
     }
     import::verified_upgrade(conn, id, private || p.flags & flags::PRIVATE != 0)?;
+    // The info-derived columns are this node's now, not the worker's
+    // whose record wrote them (WK-12's attribution follows the columns):
+    // purging that worker no longer reaches the row.
+    if remote {
+        conn.prepare_cached("DELETE FROM torrent_worker WHERE torrent_id = ?1")?
+            .execute([id])?;
+    }
     conn.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?
         .execute([id])?;
     Ok(true)
@@ -2713,6 +2844,11 @@ const FIND_BY_HASH: &str = "SELECT id FROM torrents WHERE info_hash = ?1
      SELECT id FROM torrents
      WHERE info_hash_v2 IS NOT NULL AND substr(info_hash_v2, 1, 20) = ?1
      LIMIT 1";
+
+/// Whether another row than `?2` holds the truncated v2 hash `?1`, read
+/// through the partial `torrents_v2` index.
+const V2_TAKEN: &str = "SELECT 1 FROM torrents
+     WHERE info_hash_v2 IS NOT NULL AND substr(info_hash_v2, 1, 20) = ?1 AND id != ?2";
 
 /// Every stored torrent under a swarm hash, as either of its own: what a
 /// hold on it deletes.
@@ -3269,6 +3405,29 @@ mod tests {
             .prepare(&format!("EXPLAIN QUERY PLAN {FIND_BY_HASH}"))
             .unwrap()
             .query_map([&[0u8; 20][..]], |r| r.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            plan.iter().all(|step| !step.starts_with("SCAN")),
+            "{plan:?}"
+        );
+        assert!(
+            plan.iter().any(|step| step.contains("torrents_v2")),
+            "{plan:?}"
+        );
+    }
+
+    /// The upgrade's check that another row holds a dict's v2 hash reads
+    /// the partial `torrents_v2` index, not the whole table.
+    #[test]
+    fn the_v2_taken_check_uses_the_v2_index() {
+        let store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let plan: Vec<String> = store
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {V2_TAKEN}"))
+            .unwrap()
+            .query_map(params![&[0u8; 20][..], 1], |r| r.get(3))
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
