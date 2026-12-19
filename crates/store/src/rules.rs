@@ -1229,6 +1229,145 @@ pub(crate) fn class_gen(conn: &rusqlite::Connection) -> Result<i64> {
         .unwrap_or(0))
 }
 
+/// The `settings` row recording the time up to which the filter changes
+/// that come with time (an override reaching its end, a rule leaving
+/// shadow mode) have been applied ([`Store::clock_due`]).
+pub const FILTER_CLOCK_KEY: &str = "filter.clock.through";
+
+/// The filter changes that come with time, due between the time
+/// [`FILTER_CLOCK_KEY`] records and `now` ([`Store::clock_due`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClockDue {
+    /// [`FILTER_CLOCK_KEY`]'s value: `None` before the first settle, when
+    /// everything due up to `now` counts.
+    pub through: Option<i64>,
+    /// [`FILTER_CLOCK_KEY`] is after `now`: the system clock went back.
+    /// The window is empty, and the settle moves the key back to `now`, so
+    /// what falls due after it is applied as it falls due.
+    pub behind: bool,
+    /// An override reached its end in the window.
+    pub override_ended: bool,
+    /// Your rules whose shadow mode ended in the window, as stored.
+    pub shadow_ended: Vec<RuleRow>,
+}
+
+impl ClockDue {
+    /// Nothing to apply, and the time is recorded: a tick writes nothing.
+    pub fn idle(&self) -> bool {
+        self.through.is_some()
+            && !self.behind
+            && !self.override_ended
+            && self.shadow_ended.is_empty()
+    }
+}
+
+/// One of your rules whose shadow mode ended, with what a search of the
+/// index found for it ([`Store::settle_clock`]): `aside` as for
+/// [`Store::add_rule_aside`], `None` when the search found nothing it
+/// could vouch for.
+#[derive(Debug, Clone, Copy)]
+pub struct ShadowEnded<'a> {
+    pub rule: &'a RuleRow,
+    pub aside: Option<(&'a [i64], i64)>,
+}
+
+impl Store {
+    /// The filter changes that come with time, due in the window after
+    /// [`FILTER_CLOCK_KEY`] up to `now` (both ends as the engine compares
+    /// them: an instant at or before `now` is reached). Reads two small
+    /// tables, and the rules only when one is due.
+    pub fn clock_due(&self, now: i64) -> Result<ClockDue> {
+        let c = &self.conn;
+        let through = self.setting_i64(FILTER_CLOCK_KEY)?;
+        let behind = through.is_some_and(|t| t > now);
+        let after = through.unwrap_or(i64::MIN).min(now);
+        let due = |sql: &str| -> Result<bool> {
+            Ok(c.query_row(sql, params![after, now], |r| r.get(0))?)
+        };
+        let override_ended = due("SELECT EXISTS (SELECT 1 FROM override_list
+                 WHERE expires_at > ?1 AND expires_at <= ?2)")?;
+        let shadow_due = due("SELECT EXISTS (SELECT 1 FROM filter_rules
+                 WHERE shadow_until > ?1 AND shadow_until <= ?2)")?;
+        let shadow_ended = if shadow_due {
+            self.rule_set()?
+                .rules
+                .into_iter()
+                .filter(|r| r.shadow_until.is_some_and(|t| t > after && t <= now))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Ok(ClockDue {
+            through,
+            behind,
+            override_ended,
+            shadow_ended,
+        })
+    }
+
+    /// Applies what [`Store::clock_due`] found due up to `through`, in one
+    /// transaction with [`FILTER_CLOCK_KEY`] set to `through`, so a
+    /// restart applies each change once. Returns how many rules in
+    /// `shadow_ended` it applied:
+    /// - **an override that reached its end** gates the core, as taking it
+    ///   out does ([`Store::remove_override`]);
+    /// - **each rule in `shadow_ended` that's stored as it was read** is
+    ///   applied as adding it does ([`Store::add_rule_aside`]): the core
+    ///   re-judge is put due, and its `aside` torrents put aside. A rule
+    ///   changed or taken out since was applied by that change, and one
+    ///   that's off acts on nothing.
+    ///
+    /// A `through` before the key moves it back (the system clock went
+    /// back): applying a window again changes nothing a re-judge doesn't.
+    pub fn settle_clock(
+        &mut self,
+        through: i64,
+        override_ended: bool,
+        shadow_ended: &[ShadowEnded<'_>],
+    ) -> Result<usize> {
+        let tx = crate::begin_write(&mut self.conn)?;
+        let mut applied = 0;
+        for ended in shadow_ended {
+            let r = ended.rule;
+            let stored = tx
+                .query_row(
+                    "SELECT 1 FROM filter_rules
+                     WHERE id = ?1 AND query = ?2 AND action = ?3 AND enabled = ?4
+                       AND shadow_until IS ?5 AND unless_query IS ?6",
+                    params![
+                        r.id,
+                        r.query,
+                        r.action,
+                        r.enabled,
+                        r.shadow_until,
+                        r.unless_query
+                    ],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
+            if !stored || !r.enabled {
+                continue;
+            }
+            applied += 1;
+            crate::filter::core_due_from_start(&tx)?;
+            if let Some((ids, after)) = ended.aside {
+                put_aside(&tx, &Aside { ids, after })?;
+            }
+        }
+        if override_ended {
+            crate::filter::gate_core(&tx)?;
+        }
+        tx.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            params![FILTER_CLOCK_KEY, through],
+        )?;
+        tx.commit()?;
+        Ok(applied)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1861,5 +2000,87 @@ mod tests {
             after.pack_versions, set.pack_versions,
             "Undo never restores versions"
         );
+    }
+
+    /// The window [`Store::clock_due`] reads runs from the recorded time
+    /// (not included) to `now` (included), and the recorded time never
+    /// moves back.
+    #[test]
+    fn the_clock_window_runs_from_the_recorded_time() {
+        let mut s = store();
+        let id = s.add_rule("garden", 2, Some(100), None).unwrap();
+        assert_eq!(s.clock_due(99).unwrap().shadow_ended, []);
+        assert_eq!(s.clock_due(100).unwrap().shadow_ended.len(), 1);
+        s.settle_clock(100, false, &[]).unwrap();
+        assert!(s.clock_due(100).unwrap().idle());
+        assert!(s.clock_due(200).unwrap().idle());
+        let rule = s.rule_set().unwrap().rules.remove(0);
+        assert_eq!(rule.id, id);
+    }
+
+    /// A clock behind the recorded time has an empty window, isn't idle,
+    /// and its settle moves the key back, so what falls due after it is
+    /// applied as it falls due.
+    #[test]
+    fn a_clock_behind_the_recorded_time_moves_it_back() {
+        let mut s = store();
+        s.add_rule("garden", 2, Some(150), None).unwrap();
+        s.settle_clock(1000, false, &[]).unwrap();
+        let due = s.clock_due(100).unwrap();
+        assert!(due.behind && !due.idle());
+        assert_eq!(due.shadow_ended, []);
+        s.settle_clock(100, false, &[]).unwrap();
+        assert_eq!(s.setting_i64(FILTER_CLOCK_KEY).unwrap(), Some(100));
+        assert_eq!(s.clock_due(200).unwrap().shadow_ended.len(), 1);
+    }
+
+    /// A rule that's off leaving shadow mode acts on nothing: nothing is
+    /// put aside, and the re-judge isn't put due.
+    #[test]
+    fn a_rule_that_is_off_is_not_applied() {
+        let mut s = store();
+        let t = stored(&s, 1);
+        s.add_rule("garden", 2, Some(100), None).unwrap();
+        let mut rule = s.rule_set().unwrap().rules.remove(0);
+        rule.enabled = false;
+        assert!(s.update_rule(&rule).unwrap());
+        let epoch = s.setting_i64(crate::CORE_EPOCH_KEY).unwrap();
+        let read = s.clock_due(100).unwrap().shadow_ended;
+        let ids = [t];
+        let ended = [ShadowEnded {
+            rule: &read[0],
+            aside: Some((&ids, t)),
+        }];
+        assert_eq!(s.settle_clock(100, false, &ended).unwrap(), 0);
+        assert!(!waits(&s, t));
+        assert_eq!(s.setting_i64(crate::CORE_EPOCH_KEY).unwrap(), epoch);
+    }
+
+    /// A rule changed since it was read isn't applied by the tick: the
+    /// change applied it.
+    #[test]
+    fn a_rule_changed_since_it_was_read_is_left_to_its_change() {
+        let mut s = store();
+        let t = stored(&s, 1);
+        s.add_rule("garden", 2, Some(100), None).unwrap();
+        let mut read = s.clock_due(100).unwrap().shadow_ended;
+        let mut changed = read[0].clone();
+        changed.query = "lake".into();
+        assert!(s.update_rule(&changed).unwrap());
+        let ids = [t];
+        let ended = [ShadowEnded {
+            rule: &read[0],
+            aside: Some((&ids, t)),
+        }];
+        s.settle_clock(100, false, &ended).unwrap();
+        assert!(!waits(&s, t));
+        // As read, it's applied.
+        read[0] = changed;
+        let ended = [ShadowEnded {
+            rule: &read[0],
+            aside: Some((&ids, t)),
+        }];
+        s.settle_clock(101, false, &ended).unwrap();
+        assert!(waits(&s, t));
     }
 }
