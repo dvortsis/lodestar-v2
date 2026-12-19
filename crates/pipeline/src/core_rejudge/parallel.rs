@@ -249,7 +249,6 @@ pub struct Prefetch {
     recorded: Option<i64>,
     readers: usize,
     /// Rows handed over as a reader judged them.
-    #[cfg(test)]
     handed: u64,
 }
 
@@ -296,7 +295,6 @@ impl Prefetch {
             current: None,
             recorded: None,
             readers,
-            #[cfg(test)]
             handed: 0,
         }
     }
@@ -315,7 +313,12 @@ impl Prefetch {
     }
 
     fn halt(&mut self) {
-        self.shared.stop.store(true, Ordering::Release);
+        // Under the lock: a reader between its check of `stop` and its
+        // wait would otherwise miss the wake-up and never end.
+        {
+            let _st = self.shared.lock();
+            self.shared.stop.store(true, Ordering::Release);
+        }
         self.shared.changed.notify_all();
         for t in self.threads.drain(..) {
             let _ = t.join();
@@ -343,15 +346,18 @@ impl Prefetch {
         if self.is_off() {
             return Ok(Next::Serial);
         }
-        if self
-            .current
-            .as_ref()
-            .is_some_and(|c| c.next_from() != after)
-        {
-            // A batch from it was rejected, or the serial pass judged
-            // here: what's left of it may be out of date.
-            self.current = None;
-            self.restart(store, key, after)?;
+        if let Some(c) = &self.current {
+            if !Arc::ptr_eq(&c.engine, engine) {
+                // The engine was reloaded part way through the chunk: what's
+                // left of it was judged by the old one.
+                self.restart(store, key, after)?;
+                return Ok(Next::Serial);
+            }
+            if c.next_from() != after {
+                // A batch from it was rejected, or the serial pass judged
+                // here: what's left of it may be out of date.
+                self.restart(store, key, after)?;
+            }
         }
         if self.current.is_none() {
             let resync = {
@@ -397,10 +403,7 @@ impl Prefetch {
                     }
                 }
             } else {
-                #[cfg(test)]
-                {
-                    self.handed += 1;
-                }
+                self.handed += 1;
                 std::mem::replace(&mut c.rows[i].1, Row::Gone)
             };
             rows.push((id, row));
@@ -504,7 +507,7 @@ impl Prefetch {
         self.shared.lock().ready.len()
     }
 
-    #[cfg(test)]
+    /// Rows handed over as a reader judged them, not judged again here.
     pub(crate) fn handed(&self) -> u64 {
         self.handed
     }

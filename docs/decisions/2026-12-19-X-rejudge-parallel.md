@@ -16,6 +16,7 @@ The core re-judge's first two phases now read and judge stored torrents on reade
 - **In order.** The writer takes only the chunk that starts where the pass stands (`after`).
   - **One batch per call,** in batches of the writer's 256, each written by the same `commit` as the serial pass. That covers the breaker, B1's `put_aside_under_gate` and the stall before `after` moves, then `set_core_rejudge`, which raises B1's gate mark.
   - **So the breaker trips where it did,** over the same 256-id batches. A 2,048-id batch would hold most of a run of damaged rows where the serial pass keeps it as a stall.
+  - **One difference:** a serial batch also ends at `BATCH_TIME` (250 ms), so on a slow store its batches can be shorter than 256 and the breaker counts over fewer rows. A pooled batch is always 256, since its rows were judged off the writer.
   - **A chunk judged early waits;** one late or lost holds the pass where it is. A batch whose chunk isn't judged yet writes nothing: the writer waits up to 50 ms (`WAIT`), then does its other work.
 - **Changed since read.** Before each batch, the writer reads the `reindex_log` entries past what it has looked at for that chunk. A row among them is judged again on the writer, as it reads now, before the batch commits.
   - **The rules:** a correction moves `class_gen`, so the batch is rejected as the serial one is. The pool then starts again from where the pass stands.
@@ -25,9 +26,9 @@ The core re-judge's first two phases now read and judge stored torrents on reade
   - **Why:** the live index prunes `reindex_log` on every commit, and the re-judge logs an entry for every row it refiles. A chunk can wait about a second in the window at 50 files, so the "entries gone" fallback would have run for most chunks.
   - **How:** the writer records the oldest head of a chunk not yet committed as a reindex reader, `reindex_reader:core_rejudge` (`READER_KEY`), with `Store::set_setting_i64`. The floor already takes the lowest of every `reindex_reader:*` key, so there's no store change.
   - **Ordering:** a restart writes the record (the log's head) before any reader claims. Heads are recorded under the claim lock, and the record is raised, never lowered, as chunks commit.
-  - **Removed:** when the pool stops, when the pass ends, and at a start that finds no pass due, so a crash can't hold the floor for good.
+  - **Removed:** when the pool stops, when the pass ends, and whenever a batch runs with no pool (a start, a pass going one at a time, readers turned off), so a crash can't hold the floor for good.
 - **Falling back** to the serial pass for one batch, with the pool restarted from where the pass stands:
-  - a chunk judged by an engine since reloaded;
+  - a chunk judged by an engine since reloaded, whether the reload came before the writer took it or part way through it;
   - a chunk whose read failed (a reader error that isn't one torrent's own);
   - the pass somewhere the pool didn't expect (a rejected batch, an error);
   - the end of a phase.
@@ -57,4 +58,5 @@ The core re-judge's first two phases now read and judge stored torrents on reade
 
 ## Known limits
 - **A pair recorded after a torrent was read** isn't seen by that chunk's judgment. A pair is recorded with the verified row it comes from, and that write logs the row. The other torrent of the pair is judged as it would be if the pair had been recorded just after a serial batch.
-- **The record is removed best-effort** at a stop and at a pass's end. A failed removal leaves the floor held until the next start, which removes it.
+- **The record is removed best-effort.** A failed removal leaves the floor held until the next batch with no pool, or the next start.
+- **The floor gauges don't name the pool.** `LogStatus` (`crates/store/src/reindex_prune.rs`) has pins for `live` and `rebuild` only. While the pool holds the floor, the gauges show it held with no holder named. Adding a `core_rejudge` pin, and the gauge for it, is outside this slice's files; the runner was asked.

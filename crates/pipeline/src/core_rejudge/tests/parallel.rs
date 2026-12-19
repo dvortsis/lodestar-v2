@@ -54,11 +54,12 @@ fn filter() -> Arc<Handle> {
 
 /// A stored store on disk, so readers can open it.
 struct Fixture {
-    _dir: tempfile::TempDir,
     path: PathBuf,
     store: Store,
     ids: Vec<i64>,
     hashes: Vec<[u8; 20]>,
+    /// Last: the store closes before its folder goes (Windows).
+    _dir: tempfile::TempDir,
 }
 
 /// `n` torrents: every seventh named `bad`, every other one long (judged
@@ -368,7 +369,7 @@ fn a_torrent_changed_after_its_read_is_judged_again() {
             c.execute("DELETE FROM reindex_log", []).unwrap();
         }
         gate.release();
-        pooled(&mut fx, &f, &s, pool);
+        assert!(pooled(&mut fx, &f, &s, pool) > 0, "the readers judged");
         assert!(
             fx.store.torrent_any(changed).unwrap().is_none(),
             "held (pruned {pruned})"
@@ -382,7 +383,8 @@ fn a_torrent_changed_after_its_read_is_judged_again() {
 
 /// The rules change mid-pass (their generation moves): the batch in hand
 /// is rejected, the readers start again from where the pass stands, and
-/// the pass ends as the serial one does.
+/// the pass ends as the serial one does. So it does when the engine is
+/// reloaded part way through a chunk.
 #[test]
 fn a_rule_change_mid_pass_starts_the_readers_again() {
     let want = expected(200, 0..0, false);
@@ -394,6 +396,14 @@ fn a_rule_change_mid_pass_starts_the_readers_again() {
         assert!(!b.rejected);
     }
     fx.store.bump_class_gen().unwrap();
+    // And the engine reloaded part way through a chunk: what's left of it
+    // was judged by the old one, so the writer judges that batch itself.
+    let b = pooled_batch(&mut fx, &f, &s, &mut pool, DEADLINE);
+    assert!(b.rejected, "under the old generation");
+    for _ in 0..2 {
+        pooled_batch(&mut fx, &f, &s, &mut pool, DEADLINE);
+    }
+    f.update(|_| ());
     pooled(&mut fx, &f, &s, pool);
     assert_eq!(written(&fx), want);
 }
@@ -571,10 +581,19 @@ fn store_writes() -> Vec<(String, String, String)> {
         "DELETE FROM swarm_pairs",
         "INTO class_corrections",
         "UPDATE class_corrections",
+        "DELETE FROM class_corrections",
     ];
     let mut found = Vec::new();
     for path in files {
-        let mut text = std::fs::read_to_string(&path).unwrap();
+        // Comments out, and every run of whitespace one space, so a
+        // statement split across lines, or a mention in a comment, counts
+        // as it runs.
+        let mut text = std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
         // An inline test module ends what the crate itself runs.
         let mut at = 0;
         while let Some(i) = text[at..].find("\n#[cfg(test)]\n") {
@@ -592,9 +611,10 @@ fn store_writes() -> Vec<(String, String, String)> {
             .to_string_lossy()
             .replace('\\', "/");
         for stmt in statements {
-            for (pos, _) in text.match_indices(stmt) {
+            for pos in statement_at(&text, stmt) {
                 if stmt == "UPDATE torrents SET" {
-                    let set = &text[pos + stmt.len()..];
+                    let set = &text[pos..];
+                    let set = &set[set.find("SET").expect("matched") + 3..];
                     let set = &set[..set.find("WHERE").unwrap_or(set.len()).min(300)];
                     let words: Vec<&str> = set
                         .split(|c: char| !(c.is_alphanumeric() || c == '_'))
@@ -611,6 +631,24 @@ fn store_writes() -> Vec<(String, String, String)> {
         }
     }
     found
+}
+
+/// Where `stmt` starts in `text`, its words split by any whitespace (a
+/// statement written across lines).
+fn statement_at(text: &str, stmt: &str) -> Vec<usize> {
+    let words: Vec<&str> = stmt.split(' ').collect();
+    text.match_indices(words[0])
+        .map(|(pos, _)| pos)
+        .filter(|&pos| {
+            let mut rest = &text[pos + words[0].len()..];
+            words[1..].iter().all(|w| {
+                let trimmed = rest.trim_start();
+                let ok = trimmed.len() < rest.len() && trimmed.starts_with(w);
+                rest = &trimmed[w.len().min(trimmed.len())..];
+                ok
+            })
+        })
+        .collect()
 }
 
 /// The function `pos` is in, and its text; `-` outside any, `#test` in one
@@ -638,10 +676,14 @@ fn enclosing_fn(text: &str, pos: usize) -> (String, String) {
             if end < pos {
                 break;
             }
-            let attrs = &before[before[..line_start.saturating_sub(1)]
-                .rfind("\n\n")
-                .unwrap_or(0)..line_start];
-            if attrs.contains("#[cfg(test)]") {
+            // Its attributes: the lines right above it that are one.
+            let test_only = before[..line_start]
+                .lines()
+                .rev()
+                .map(str::trim)
+                .take_while(|l| l.starts_with("#["))
+                .any(|l| l == "#[cfg(test)]");
+            if test_only {
                 return ("#test".into(), String::new());
             }
             return (name, text[i..end].to_string());

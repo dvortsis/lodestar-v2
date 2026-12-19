@@ -440,6 +440,9 @@ pub(crate) struct CoreSweep {
     pub prefetch: Option<crate::core_rejudge::Prefetch>,
     /// The readers gave up on this run: the serial pass judges on.
     pub prefetch_off: bool,
+    /// Rows the readers judged that stopped pools handed over.
+    #[cfg(test)]
+    pub handed: u64,
 }
 
 impl CoreSweep {
@@ -2782,7 +2785,7 @@ impl Writer {
                 },
             ));
         }
-        let (store, pool, off, result) = tokio::task::spawn_blocking(move || {
+        let (store, pool, off, handed, result) = tokio::task::spawn_blocking(move || {
             let ctx = crate::enrich::Backfill {
                 filter: Some(&filter),
                 sealer: sealer.as_deref(),
@@ -2808,28 +2811,39 @@ impl Writer {
                 && matches!(&result, Ok(Some(b)) if !b.finished
                     && !b.engine_behind
                     && b.after.phase < crate::core_rejudge::RETRY_PHASE);
+            let mut handed = 0;
             let pool = match pool {
                 Some(p) if !goes_on => {
+                    handed = p.handed();
                     let _ = p.stop(&mut store);
                     None
                 }
                 p => p,
             };
-            // No pass left: a reader record a crash left behind goes too.
-            if matches!(
-                &result,
-                Ok(None)
-                    | Ok(Some(crate::core_rejudge::CoreRejudged {
-                        finished: true,
-                        ..
-                    }))
-            ) {
+            // No pass left, or no readers on it: a reader record a crash
+            // left behind goes too, so the log's floor isn't held.
+            if pool.is_none()
+                || matches!(
+                    &result,
+                    Ok(None)
+                        | Ok(Some(crate::core_rejudge::CoreRejudged {
+                            finished: true,
+                            ..
+                        }))
+                )
+            {
                 let _ = crate::core_rejudge::clear_record(&mut store);
             }
-            (store, pool, off, result)
+            (store, pool, off, handed, result)
         })
         .await
         .expect("core rejudge task");
+        #[cfg(test)]
+        {
+            self.core_rejudge.handed += handed;
+        }
+        #[cfg(not(test))]
+        let _ = handed;
         self.core_rejudge.prefetch = pool;
         self.core_rejudge.prefetch_off |= off;
         self.store = Some(store);
@@ -4910,6 +4924,7 @@ mod tests {
         assert!(w.core_rejudge.done && !w.core_rejudge.prefetch_off);
         assert!(w.core_rejudge.prefetch.is_none(), "stopped");
         assert!(yields.load(Ordering::Relaxed) > 0, "the readers ran");
+        assert!(w.core_rejudge.handed > 0, "their chunks were committed");
         assert!(held.iter().all(|h| w.held.contains(h)));
         let store = w.store.as_ref().unwrap();
         assert_eq!(store.count().unwrap(), 200);
