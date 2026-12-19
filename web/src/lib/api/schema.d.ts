@@ -12236,7 +12236,7 @@ export interface components {
         };
         /**
          * @description The webhook's new signing secret. Shown this once; afterwards Settings
-         *     shows only that it's set.
+         *     shows only that it's set. Its `Debug` never prints it.
          * @example {
          *       "secret": "lsw_0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
          *     }
