@@ -1271,6 +1271,7 @@ async fn the_core_gate_is_an_exception_until_the_re_judge_finishes() {
     let e = gate(&v).expect("the gate's exception");
     assert_eq!(e["core_gate"]["stalled_since"], NOW - 60);
     assert_eq!(e["core_gate"]["failed_attempts"], 3);
+    assert_eq!(e["severity"], "error", "a stuck re-judge is an error");
     s.finish_core_rejudge(lodestar_filter::CORE_VERSION)
         .unwrap();
     let v = json_get(&f, &cookie, "/api/v1/insights/overview?range=24h").await;
