@@ -19,8 +19,14 @@
 //!   and a private-source one is kept local (the senders send only the
 //!   count). A delivery sent again after a crash builds its items again
 //!   the same way, so nothing hidden since leaks.
-//! - **Channels:** ntfy, Discord and email. Webhooks wait for signing
-//!   (X-notify-dispatch-b) and aren't routed yet.
+//! - **Channels:** ntfy, Discord, email and, once signed, webhooks
+//!   (X-notify-dispatch-b).
+//! - **The digest** (§10.9.7, X-notify-dispatch-c) goes out at
+//!   `digest_hour`:00 local time (daily, or on `digest_day`), to
+//!   `digest_channels`. Only the latest period that fell due is sent, once
+//!   (`digest:<period>:<due>`); one missed while stopped is caught up at
+//!   the start. It's rendered when sent, from Insights' rollups, so it
+//!   counts private-source results and never names one (§18.7).
 //! - **Channels run apart:** each channel sends its own deliveries, and
 //!   update events are claimed on their own task, so a channel that's
 //!   down delays only its own messages.
@@ -34,6 +40,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use jiff::tz::TimeZone;
 use lodestar_api::AdultVisibility;
 use lodestar_api::dto::events::{UpdatesEvent, UpdatesState};
 use lodestar_api::insights::HealthNow;
@@ -50,6 +57,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 
+use crate::settings::insights::{self as insights_settings, DigestChannel, Insights, Weekday};
 use crate::settings::notifications::{Channel, Notifications};
 use crate::settings::updates::Updates;
 
@@ -88,6 +96,14 @@ pub struct DispatchConfig {
     /// After a start or a pause, how long a writer that hasn't flushed
     /// isn't a stall.
     pub health_grace_secs: i64,
+    /// How often the digest's schedule is checked.
+    pub digest_tick: Duration,
+    /// The longest a digest may take to read and render; a slower one is
+    /// tried again on a later pass.
+    pub digest_timeout: Duration,
+    /// The zone the digest's hour is in: the host's, as the install
+    /// window's (`update::window::local_zone`).
+    pub zone: TimeZone,
     pub retry: RetryPolicy,
 }
 
@@ -102,6 +118,9 @@ impl Default for DispatchConfig {
             health_tick: Duration::from_secs(60),
             health_timeout: Duration::from_secs(10),
             health_grace_secs: HEALTH_RESUME_GRACE_SECS,
+            digest_tick: Duration::from_secs(60),
+            digest_timeout: Duration::from_secs(30),
+            zone: crate::update::window::local_zone().0,
             retry: RetryPolicy::default(),
         }
     }
@@ -220,6 +239,12 @@ enum Payload {
     },
     Update(UpdateNote),
     Health(HealthNote),
+    /// The digest that fell due at `due` (Unix seconds); rendered when
+    /// it's sent.
+    Digest {
+        period: Period,
+        due: i64,
+    },
 }
 
 /// The health reasons that notify (§10.9.2). `paused` never does: the
@@ -403,6 +428,185 @@ impl HealthSource for ApiHealth {
     }
 }
 
+/// A digest's period (§10.9.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Period {
+    Daily,
+    Weekly,
+}
+
+impl Period {
+    fn as_str(self) -> &'static str {
+        match self {
+            Period::Daily => "daily",
+            Period::Weekly => "weekly",
+        }
+    }
+}
+
+impl From<Period> for lodestar_api::DigestPeriod {
+    fn from(p: Period) -> Self {
+        match p {
+            Period::Daily => lodestar_api::DigestPeriod::Daily,
+            Period::Weekly => lodestar_api::DigestPeriod::Weekly,
+        }
+    }
+}
+
+/// When the digest goes out: `hour`:00 local time, every day or on `day`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DigestSchedule {
+    pub period: Period,
+    pub hour: u8,
+    pub day: Weekday,
+}
+
+impl DigestSchedule {
+    /// The schedule Settings sets; none while the digest is off.
+    pub fn of(i: &Insights) -> Option<DigestSchedule> {
+        let period = match i.digest {
+            insights_settings::Digest::Off => return None,
+            insights_settings::Digest::Daily => Period::Daily,
+            insights_settings::Digest::Weekly => Period::Weekly,
+        };
+        Some(DigestSchedule {
+            period,
+            hour: i.digest_hour.min(23),
+            day: i.digest_day,
+        })
+    }
+
+    /// The last moment at or before `now` that the digest fell due: the
+    /// local date's `hour`:00, on `day` when weekly. An hour a DST gap
+    /// skips is the transition itself (the first moment the clock reads
+    /// past it); an hour that repeats is its first pass (jiff's
+    /// `compatible`, as the install window). Two dates back for daily and
+    /// eight for weekly always find one, a skipped hour included.
+    pub fn latest_due(&self, now: i64, tz: &TimeZone) -> Option<i64> {
+        let mut date = jiff::Timestamp::from_second(now)
+            .ok()?
+            .to_zoned(tz.clone())
+            .date();
+        let (dates, day) = match self.period {
+            Period::Daily => (2, None),
+            Period::Weekly => (8, Some(civil_weekday(self.day))),
+        };
+        for _ in 0..dates {
+            if day.is_none_or(|d| date.weekday() == d)
+                && let Ok(at) = tz
+                    .to_ambiguous_zoned(date.at(self.hour as i8, 0, 0, 0))
+                    .compatible()
+            {
+                let t = at.timestamp().as_second();
+                if t <= now {
+                    return Some(t);
+                }
+            }
+            date = date.yesterday().ok()?;
+        }
+        None
+    }
+}
+
+fn civil_weekday(d: Weekday) -> jiff::civil::Weekday {
+    use jiff::civil::Weekday as W;
+    match d {
+        Weekday::Mon => W::Monday,
+        Weekday::Tue => W::Tuesday,
+        Weekday::Wed => W::Wednesday,
+        Weekday::Thu => W::Thursday,
+        Weekday::Fri => W::Friday,
+        Weekday::Sat => W::Saturday,
+        Weekday::Sun => W::Sunday,
+    }
+}
+
+/// Which digest to claim, tick by tick: only the latest that fell due,
+/// once. A schedule changed while running (turned on, a new hour) counts
+/// from the change, so turning it on at 10:00 doesn't send 03:00's. At a
+/// start there's nothing to count from: the latest missed period is sent
+/// once (the store's key keeps it once across restarts).
+#[derive(Debug, Default)]
+pub struct DigestClock {
+    /// The schedule seen last; none before the first tick.
+    seen: Option<Option<DigestSchedule>>,
+    /// Due times at or before this fell due under an older schedule.
+    floor: Option<i64>,
+    /// The latest due time claimed.
+    claimed: Option<i64>,
+}
+
+impl DigestClock {
+    /// The period to claim at `now`, if one is due and not claimed yet.
+    pub fn due(
+        &mut self,
+        schedule: Option<DigestSchedule>,
+        now: i64,
+        tz: &TimeZone,
+    ) -> Option<(Period, i64)> {
+        let due = schedule.and_then(|s| s.latest_due(now, tz));
+        if self.seen.is_some_and(|seen| seen != schedule) {
+            self.floor = due;
+            self.claimed = None;
+        }
+        self.seen = Some(schedule);
+        let (schedule, due) = (schedule?, due?);
+        // Never one at or before the last claimed: a clock set back doesn't
+        // reach an older period.
+        if self.floor.is_some_and(|f| due <= f) || self.claimed.is_some_and(|c| due <= c) {
+            return None;
+        }
+        Some((schedule.period, due))
+    }
+
+    /// `due` was claimed: neither it nor an older one again while running.
+    pub fn claimed(&mut self, due: i64) {
+        self.claimed = self.claimed.max(Some(due));
+    }
+}
+
+/// The channels the digest goes to: `digest_channels` that are
+/// notification channels (the RSS feed isn't one yet), none while it's
+/// off.
+fn digest_route(i: &Insights, settings: &Notifications) -> Vec<Channel> {
+    if i.digest == insights_settings::Digest::Off {
+        return Vec::new();
+    }
+    let channels: Vec<Channel> = i
+        .digest_channels
+        .iter()
+        .filter_map(|c| match c {
+            DigestChannel::Email => Some(Channel::Email),
+            DigestChannel::Ntfy => Some(Channel::Ntfy),
+            DigestChannel::Discord => Some(Channel::Discord),
+            DigestChannel::Rss => None,
+        })
+        .collect();
+    routed(&channels, settings)
+}
+
+/// Where the digest is read and rendered when one is sent.
+pub trait DigestSource: Send + Sync {
+    fn digest(
+        &self,
+        period: Period,
+    ) -> lodestar_integrations::BoxFuture<'_, Option<lodestar_api::Digest>>;
+}
+
+/// The digest of the running API: Insights' rollups, rendered
+/// (`lodestar_api::digest`).
+pub struct ApiDigest(pub lodestar_api::ApiState);
+
+impl DigestSource for ApiDigest {
+    fn digest(
+        &self,
+        period: Period,
+    ) -> lodestar_integrations::BoxFuture<'_, Option<lodestar_api::Digest>> {
+        Box::pin(async move { lodestar_api::digest(&self.0, period.into()).await.ok() })
+    }
+}
+
 /// The code a channel has in the delivery table (the saved search's
 /// channel bits).
 fn code(c: Channel) -> u8 {
@@ -477,6 +681,8 @@ pub struct Dispatcher {
     build_errors: Mutex<std::collections::HashMap<(String, u8), u32>>,
     /// Where health is read on its tick; none, no health notifications.
     health: Option<Arc<dyn HealthSource>>,
+    /// Where the digest is rendered, and its settings; none, no digest.
+    digest: Option<(Arc<dyn DigestSource>, watch::Receiver<Insights>)>,
 }
 
 /// The dispatcher's handles: its wake for the percolator and its inbox
@@ -508,6 +714,7 @@ impl Dispatcher {
             config,
             build_errors: Mutex::default(),
             health: None,
+            digest: None,
         }
     }
 
@@ -515,6 +722,17 @@ impl Dispatcher {
     /// for `route_health`.
     pub fn with_health(mut self, source: Arc<dyn HealthSource>) -> Dispatcher {
         self.health = Some(source);
+        self
+    }
+
+    /// Sends the digest Insights' settings schedule, rendered by `source`,
+    /// checked every [`DispatchConfig::digest_tick`].
+    pub fn with_digest(
+        mut self,
+        source: Arc<dyn DigestSource>,
+        insights: watch::Receiver<Insights>,
+    ) -> Dispatcher {
+        self.digest = Some((source, insights));
         self
     }
 
@@ -570,6 +788,9 @@ impl Dispatcher {
         let mut watch = HealthWatch::starting(crate::unix_now(), self.config.health_grace_secs);
         // Notes the store refused, tried again each tick.
         let mut unclaimed: Vec<HealthNote> = Vec::new();
+        // At once at a start, so a missed digest is caught up.
+        let mut next_digest = tokio::time::Instant::now();
+        let mut clock = DigestClock::default();
         loop {
             if *stop.borrow() {
                 return;
@@ -594,6 +815,10 @@ impl Dispatcher {
                     }
                 }
             }
+            if tokio::time::Instant::now() >= next_digest {
+                next_digest = tokio::time::Instant::now() + self.config.digest_tick;
+                self.claim_digest(&mut clock).await;
+            }
             let more = self.claim_alerts().await;
             for w in workers {
                 w.notify_one();
@@ -610,6 +835,7 @@ impl Dispatcher {
                 () = tokio::time::sleep(self.config.poll) => {}
                 () = tokio::time::sleep_until(next_prune) => {}
                 () = tokio::time::sleep_until(next_health) => {}
+                () = tokio::time::sleep_until(next_digest) => {}
             }
         }
     }
@@ -795,6 +1021,39 @@ impl Dispatcher {
         .unwrap_or(false)
     }
 
+    /// Claims the digest that fell due, once, on each channel it goes to
+    /// (`digest:<period>:<due>`). One the store refused is tried again
+    /// next tick (the key is idempotent).
+    async fn claim_digest(&self, clock: &mut DigestClock) {
+        let Some((_, insights)) = &self.digest else {
+            return;
+        };
+        let (schedule, route) = {
+            let i = insights.borrow();
+            let n = self.notifications.borrow();
+            (DigestSchedule::of(&i), digest_route(&i, &n))
+        };
+        let Some((period, due)) = clock.due(schedule, crate::unix_now(), &self.config.zone) else {
+            return;
+        };
+        let key = format!("digest:{}:{due}", period.as_str());
+        let Ok(bytes) = serde_json::to_vec(&Payload::Digest { period, due }) else {
+            return;
+        };
+        let claimed = self
+            .blocking(move |store| {
+                let now = crate::unix_now();
+                route
+                    .iter()
+                    .all(|&c| store.notify_claim(&key, code(c), &bytes, now).is_ok())
+            })
+            .await
+            .unwrap_or(false);
+        if claimed {
+            clock.claimed(due);
+        }
+    }
+
     async fn claim_update(&self, note: UpdateNote) {
         if !note.wanted(&self.updates.borrow()) {
             return;
@@ -851,8 +1110,9 @@ impl Dispatcher {
 
     /// Builds and sends one delivery and records how it ended. False when
     /// a stop cut it short (it stays pending).
-    /// Whether `p`'s channel is on its route now (alerts or updates).
-    fn still_routed(p: &PendingDelivery, settings: &Notifications) -> bool {
+    /// Whether `p`'s channel is on its route now (alerts, updates, health
+    /// or, from `digest`, the digest).
+    fn still_routed(p: &PendingDelivery, settings: &Notifications, digest: &[Channel]) -> bool {
         let Ok(payload) = serde_json::from_slice::<Payload>(&p.payload) else {
             // Built empty further on.
             return true;
@@ -861,6 +1121,7 @@ impl Dispatcher {
             Payload::Alert { .. } => &settings.route_alerts,
             Payload::Update(_) => &settings.route_updates,
             Payload::Health(_) => &settings.route_health,
+            Payload::Digest { .. } => return digest.iter().any(|&c| code(c) == p.channel),
         };
         routed(route, settings)
             .into_iter()
@@ -893,6 +1154,31 @@ impl Dispatcher {
         }
     }
 
+    /// What `p` sends: a digest rendered now from Insights' rollups (it
+    /// names no torrent, §18.7), anything else built from the store.
+    /// `Some(Err)` when it couldn't be read or rendered in time.
+    async fn notification(
+        &self,
+        p: PendingDelivery,
+        adult: bool,
+    ) -> Option<lodestar_store::Result<Option<Notification>>> {
+        if let Ok(Payload::Digest { period, .. }) = serde_json::from_slice::<Payload>(&p.payload) {
+            let Some((source, _)) = &self.digest else {
+                return Some(Ok(None));
+            };
+            let rendered =
+                tokio::time::timeout(self.config.digest_timeout, source.digest(period)).await;
+            let Ok(Some(d)) = rendered else {
+                return Some(Err(lodestar_store::Error::Corrupt("digest")));
+            };
+            let id = delivery_id(&p.key, p.channel);
+            let mut n = Notification::with_id(&id, NotificationKind::Digest, d.subject, d.text);
+            n.html = Some(d.html);
+            return Some(Ok(Some(n)));
+        }
+        self.blocking(move |store| build(store, &p, adult)).await
+    }
+
     async fn send_one(&self, p: PendingDelivery, stopped: &watch::Receiver<bool>) -> bool {
         let (key, channel) = (p.key.clone(), p.channel);
         let mark = |state: DeliveryState| {
@@ -915,9 +1201,14 @@ impl Dispatcher {
         // so a save between them (a new webhook address clears its secret)
         // can't build an unsigned sender past a signed check.
         let settings = self.notifications.borrow().clone();
+        let digest = self
+            .digest
+            .as_ref()
+            .map(|(_, i)| digest_route(&i.borrow(), &settings))
+            .unwrap_or_default();
         // Routed when claimed, but its channel may have been taken off the
         // route since: then it isn't sent.
-        if !Dispatcher::still_routed(&p, &settings) {
+        if !Dispatcher::still_routed(&p, &settings, &digest) {
             self.stats.empty.fetch_add(1, Ordering::Relaxed);
             mark(DeliveryState::Empty).await;
             return true;
@@ -929,7 +1220,7 @@ impl Dispatcher {
             return true;
         };
         let adult = self.adult.shown();
-        let notification = match self.blocking(move |store| build(store, &p, adult)).await {
+        let notification = match self.notification(p, adult).await {
             Some(Ok(Some(notification))) => notification,
             Some(Ok(None)) => {
                 self.stats.empty.fetch_add(1, Ordering::Relaxed);
@@ -1059,6 +1350,8 @@ fn build(
                 body,
             )))
         }
+        // Rendered by the dispatcher, never from the store.
+        Payload::Digest { .. } => Ok(None),
         Payload::Health(note) => {
             let (title, body) = match (note.reason, note.recovered) {
                 (HealthReason::WriterStalled, false) => (
@@ -2044,6 +2337,359 @@ mod tests {
         // Ignored for three minutes after the pause, then two readings.
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].0, 240);
+    }
+
+    // -- The digest (X-notify-dispatch-c) ----------------------------------
+
+    fn at(s: &str) -> i64 {
+        s.parse::<jiff::Timestamp>().unwrap().as_second()
+    }
+
+    fn daily(hour: u8) -> DigestSchedule {
+        DigestSchedule {
+            period: Period::Daily,
+            hour,
+            day: Weekday::Mon,
+        }
+    }
+
+    fn weekly(day: Weekday, hour: u8) -> DigestSchedule {
+        DigestSchedule {
+            period: Period::Weekly,
+            hour,
+            day,
+        }
+    }
+
+    /// Central European and US Eastern time, from their POSIX rules.
+    fn cet() -> TimeZone {
+        TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").unwrap()
+    }
+
+    fn eastern() -> TimeZone {
+        TimeZone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap()
+    }
+
+    #[test]
+    fn the_digest_is_due_at_its_hour_and_day() {
+        let utc = TimeZone::UTC;
+        let due = |s: DigestSchedule, now: &str| s.latest_due(at(now), &utc);
+        // 2026-10-22 is a Thursday.
+        assert_eq!(
+            due(daily(3), "2026-10-22T02:59:59Z"),
+            Some(at("2026-10-21T03:00:00Z"))
+        );
+        assert_eq!(
+            due(daily(3), "2026-10-22T03:00:00Z"),
+            Some(at("2026-10-22T03:00:00Z"))
+        );
+        let thu = weekly(Weekday::Thu, 3);
+        assert_eq!(
+            due(thu, "2026-10-22T03:00:00Z"),
+            Some(at("2026-10-22T03:00:00Z"))
+        );
+        assert_eq!(
+            due(thu, "2026-10-22T02:00:00Z"),
+            Some(at("2026-10-15T03:00:00Z"))
+        );
+        assert_eq!(
+            due(thu, "2026-10-28T23:00:00Z"),
+            Some(at("2026-10-22T03:00:00Z"))
+        );
+        // Local time: 03:00 in Central Europe is 01:00 UTC in summer.
+        assert_eq!(
+            daily(3).latest_due(at("2026-07-01T12:00:00Z"), &cet()),
+            Some(at("2026-07-01T01:00:00Z"))
+        );
+    }
+
+    #[test]
+    fn a_skipped_hour_is_its_transition_and_a_repeated_one_its_first_pass() {
+        // 2026-03-29: 02:00 CET jumps to 03:00 CEST (01:00 UTC).
+        assert_eq!(
+            daily(2).latest_due(at("2026-03-29T05:00:00Z"), &cet()),
+            Some(at("2026-03-29T01:00:00Z"))
+        );
+        assert_eq!(
+            weekly(Weekday::Sun, 2).latest_due(at("2026-03-29T05:00:00Z"), &cet()),
+            Some(at("2026-03-29T01:00:00Z"))
+        );
+        // 2026-10-25: 03:00 CEST falls back to 02:00 CET; 02:00 is its
+        // first pass (00:00 UTC), and the second sends nothing new.
+        let first = Some(at("2026-10-25T00:00:00Z"));
+        assert_eq!(
+            daily(2).latest_due(at("2026-10-25T00:30:00Z"), &cet()),
+            first
+        );
+        assert_eq!(
+            daily(2).latest_due(at("2026-10-25T01:30:00Z"), &cet()),
+            first
+        );
+        // US Eastern: 2026-03-08 02:00 is skipped (07:00 UTC); 2026-11-01
+        // 01:00 repeats, first as EDT (05:00 UTC).
+        assert_eq!(
+            daily(2).latest_due(at("2026-03-08T12:00:00Z"), &eastern()),
+            Some(at("2026-03-08T07:00:00Z"))
+        );
+        assert_eq!(
+            daily(1).latest_due(at("2026-11-01T12:00:00Z"), &eastern()),
+            Some(at("2026-11-01T05:00:00Z"))
+        );
+    }
+
+    #[test]
+    fn only_the_latest_missed_period_is_caught_up_once() {
+        let utc = TimeZone::UTC;
+        let on = Some(daily(3));
+        let mut clock = DigestClock::default();
+        // A start after four missed days: the latest only.
+        let latest = at("2026-10-22T03:00:00Z");
+        assert_eq!(
+            clock.due(on, at("2026-10-22T10:00:00Z"), &utc),
+            Some((Period::Daily, latest))
+        );
+        clock.claimed(latest);
+        assert_eq!(clock.due(on, at("2026-10-22T10:01:00Z"), &utc), None);
+        // A clock set back reaches no older period.
+        assert_eq!(clock.due(on, at("2026-10-22T02:00:00Z"), &utc), None);
+        // The next one, when it falls due.
+        assert_eq!(clock.due(on, at("2026-10-23T02:59:00Z"), &utc), None);
+        assert_eq!(
+            clock.due(on, at("2026-10-23T03:00:00Z"), &utc),
+            Some((Period::Daily, at("2026-10-23T03:00:00Z")))
+        );
+        // Unclaimed (the store refused), it's asked for again.
+        assert_eq!(
+            clock.due(on, at("2026-10-23T03:01:00Z"), &utc),
+            Some((Period::Daily, at("2026-10-23T03:00:00Z")))
+        );
+        // Off: nothing.
+        assert_eq!(clock.due(None, at("2026-10-24T03:00:00Z"), &utc), None);
+    }
+
+    #[test]
+    fn a_schedule_changed_while_running_sends_nothing_from_before() {
+        let utc = TimeZone::UTC;
+        let mut clock = DigestClock::default();
+        assert_eq!(clock.due(None, at("2026-10-22T10:00:00Z"), &utc), None);
+        // Turned on at 10:01: 03:00's isn't sent.
+        let on = Some(daily(3));
+        assert_eq!(clock.due(on, at("2026-10-22T10:01:00Z"), &utc), None);
+        let next = at("2026-10-23T03:00:00Z");
+        assert_eq!(clock.due(on, next, &utc), Some((Period::Daily, next)));
+        clock.claimed(next);
+        // Moved to 09:00 at 10:00: today's 09:00 has passed, so tomorrow's.
+        let later = Some(daily(9));
+        assert_eq!(clock.due(later, at("2026-10-23T10:00:00Z"), &utc), None);
+        let nine = at("2026-10-24T09:00:00Z");
+        assert_eq!(clock.due(later, nine, &utc), Some((Period::Daily, nine)));
+        // Weekly from daily: its own latest isn't back-sent either.
+        let thu = Some(weekly(Weekday::Thu, 3));
+        assert_eq!(clock.due(thu, at("2026-10-24T10:00:00Z"), &utc), None);
+        let week = at("2026-10-29T03:00:00Z");
+        assert_eq!(clock.due(thu, week, &utc), Some((Period::Weekly, week)));
+    }
+
+    /// A digest source that renders a fixed digest and counts its reads.
+    struct FixedDigest(std::sync::atomic::AtomicU64);
+
+    fn rendered() -> lodestar_api::Digest {
+        lodestar_api::Digest {
+            generated_at: NOW,
+            html: "<!DOCTYPE html>\n<html><body><h1>Lodestar daily digest</h1></body></html>\n"
+                .into(),
+            range: lodestar_api::dto::insights::InsightsRange {
+                bucket: lodestar_api::dto::insights::Bucket::Hour,
+                from: NOW - 86_400,
+                to: NOW,
+                tz: "UTC".into(),
+            },
+            subject: "Lodestar daily digest".into(),
+            text: "Lodestar daily digest\n\nNew searchable: 8\n".into(),
+        }
+    }
+
+    impl DigestSource for FixedDigest {
+        fn digest(&self, period: Period) -> BoxFuture<'_, Option<lodestar_api::Digest>> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(period, Period::Daily);
+            Box::pin(async { Some(rendered()) })
+        }
+    }
+
+    fn digest_on(channels: &[DigestChannel]) -> Insights {
+        Insights {
+            digest: insights_settings::Digest::Daily,
+            // Midnight UTC: always due today.
+            digest_hour: 0,
+            digest_channels: channels.to_vec(),
+            ..Insights::default()
+        }
+    }
+
+    /// A dispatcher with the digest, ticking fast in UTC; health reads
+    /// count its ticks.
+    fn digest_dispatcher(
+        s: &Setup,
+        sent: &Sent,
+        insights: watch::Receiver<Insights>,
+    ) -> (Dispatcher, Arc<Scripted>) {
+        let ticks = Arc::new(Scripted(Mutex::new(vec![None]), 0.into()));
+        let d = Dispatcher::new(
+            store_of(s),
+            watch::channel(Notifications::default()).1,
+            watch::channel(Updates::default()).1,
+            AdultVisibility::default(),
+            Arc::new(senders(&ALL, Answer::Ok, sent)),
+            DispatchConfig {
+                health_tick: Duration::from_millis(20),
+                digest_tick: Duration::from_millis(20),
+                zone: TimeZone::UTC,
+                ..quick()
+            },
+        )
+        .with_health(ticks.clone())
+        .with_digest(Arc::new(FixedDigest(0.into())), insights);
+        (d, ticks)
+    }
+
+    fn running(d: Dispatcher) -> Running {
+        let stats = d.stats.clone();
+        let (stop, stopped) = watch::channel(false);
+        let (wiring, task) = d.spawn(stopped);
+        Running {
+            stop,
+            task,
+            wiring,
+            stats,
+        }
+    }
+
+    /// Many more ticks after `ticks`' count now.
+    async fn ticks_pass(ticks: &Scripted) {
+        let after = ticks.1.load(Ordering::Relaxed);
+        until("ten more ticks", || {
+            ticks.1.load(Ordering::Relaxed) >= after + 10
+        })
+        .await;
+    }
+
+    /// A due digest goes to each of its channels once (the RSS feed isn't
+    /// one), as rendered: text to every channel, the HTML too by email.
+    /// Started again, it isn't sent again.
+    #[tokio::test]
+    async fn a_due_digest_is_sent_once_and_not_again_after_a_restart() {
+        let s = setup();
+        let mut store = store_of(&s);
+        store.set_notify_alerts_through(i64::MAX).unwrap();
+        let sent = Sent::default();
+        let channels = [
+            DigestChannel::Rss,
+            DigestChannel::Ntfy,
+            DigestChannel::Email,
+        ];
+        let (d, ticks) = digest_dispatcher(&s, &sent, watch::channel(digest_on(&channels)).1);
+        let r = running(d);
+        until("the digest", || sent.lock().unwrap().len() == 2).await;
+        let pending = || store.notify_unbegun(None, 10).unwrap().len();
+        until("no row left", || pending() == 0).await;
+        ticks_pass(&ticks).await;
+        stop(r).await;
+        assert_eq!(sent_to(&sent), vec![Channel::Ntfy, Channel::Email]);
+        let want = rendered();
+        for (channel, n) in sent.lock().unwrap().iter() {
+            assert_eq!(n.kind, NotificationKind::Digest);
+            assert_eq!(
+                (&n.title, &n.body),
+                (&want.subject, &want.text),
+                "{channel:?}"
+            );
+            assert_eq!(n.html.as_deref(), Some(want.html.as_str()));
+            assert!(n.link.is_none() && n.items.is_empty());
+        }
+        // What each channel's wire carries is the digest and nothing else:
+        // no torrent can be named that the digest doesn't name (§18.7; the
+        // API's tests show it names none).
+        let n = sent.lock().unwrap()[0].1.clone();
+        let email = email::Email::new(&email::EmailConfig::new(
+            "mail.example.com".to_owned(),
+            email::SmtpSecurity::Tls,
+            "a@example.com".to_owned(),
+            vec!["b@example.com".to_owned()],
+        ))
+        .unwrap();
+        // Line ends in the parts are CRLF on the wire.
+        let mail = email_text(&email.message(&n).unwrap()).replace("\r\n", "\n");
+        assert!(mail.contains(&want.html), "{mail}");
+        assert!(mail.contains("New searchable: 8"), "{mail}");
+        for body in [Ntfy::message(&n), Discord::payload(&n).to_string()] {
+            assert!(body.contains("New searchable: 8"), "{body}");
+        }
+        // Started again in the same period: not sent again.
+        let (d, ticks) = digest_dispatcher(&s, &sent, watch::channel(digest_on(&channels)).1);
+        let r = running(d);
+        ticks_pass(&ticks).await;
+        stop(r).await;
+        assert_eq!(sent.lock().unwrap().len(), 2);
+        let key = format!(
+            "digest:daily:{}",
+            DigestSchedule::of(&digest_on(&channels))
+                .unwrap()
+                .latest_due(crate::unix_now(), &TimeZone::UTC)
+                .unwrap()
+        );
+        assert!(
+            store
+                .notify_state(&key, code(Channel::Ntfy))
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    /// Turned on while running, it waits for its next hour: today's,
+    /// already past, isn't sent.
+    #[tokio::test]
+    async fn a_digest_turned_on_while_running_waits_for_its_hour() {
+        let s = setup();
+        let mut store = store_of(&s);
+        store.set_notify_alerts_through(i64::MAX).unwrap();
+        let sent = Sent::default();
+        let (tx, rx) = watch::channel(Insights::default());
+        let (d, ticks) = digest_dispatcher(&s, &sent, rx);
+        let r = running(d);
+        ticks_pass(&ticks).await;
+        tx.send(digest_on(&[DigestChannel::Ntfy])).unwrap();
+        ticks_pass(&ticks).await;
+        stop(r).await;
+        assert!(sent.lock().unwrap().is_empty());
+        assert_eq!(store.notify_unbegun(None, 10).unwrap().len(), 0);
+    }
+
+    /// A digest whose channel was taken off `digest_channels`, or turned
+    /// off, before its send isn't sent.
+    #[tokio::test]
+    async fn a_digest_turned_off_before_its_send_isnt_sent() {
+        let s = setup();
+        let mut store = store_of(&s);
+        store.set_notify_alerts_through(i64::MAX).unwrap();
+        let payload = serde_json::to_vec(&Payload::Digest {
+            period: Period::Daily,
+            due: NOW,
+        })
+        .unwrap();
+        store
+            .notify_claim("digest:daily:1", code(Channel::Ntfy), &payload, NOW)
+            .unwrap();
+        let sent = Sent::default();
+        let (d, ticks) = digest_dispatcher(&s, &sent, watch::channel(Insights::default()).1);
+        let r = running(d);
+        until("the row settled", || {
+            store.notify_unbegun(None, 10).unwrap().is_empty()
+        })
+        .await;
+        ticks_pass(&ticks).await;
+        stop(r).await;
+        assert!(sent.lock().unwrap().is_empty());
     }
 
     struct Scripted(Mutex<Vec<Option<HealthNow>>>, std::sync::atomic::AtomicU64);

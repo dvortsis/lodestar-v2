@@ -1,0 +1,58 @@
+# X-notify-dispatch-c decisions
+
+Part 3 of X-notify-dispatch: the digest is sent. It extends [part 1's](2026-12-18-X-notify-dispatch.md) and [part 2's](2026-12-19-X-notify-dispatch-b.md) decisions. The runner pre-approved the design at part 2's step 0, and approved this part's step 0 on 2026-12-19, with the conditions below.
+
+## When it goes out
+- **Local time is the host's:** `update::window::local_zone()` (`TZ`, else `/etc/localtime`, else UTC), the zone the install window uses. There's one meaning of "local" in the app.
+- **Due at `digest_hour`:00,** every day, or on `digest_day` when weekly.
+  - An hour that a DST gap skips is the transition itself, the first moment the clock reads past it.
+  - An hour that repeats is its first pass. That's jiff's `compatible`, as the install window does.
+  - Tests cover Central European and US Eastern time, on both of their changes.
+- **Worked out fresh on each 60 s tick.** The dispatcher computes the latest moment at or before now that the schedule fell due, looking back 2 local dates (daily) or 8 (weekly). It never sleeps until a due time, so a clock change either way only changes the next tick's answer.
+- **Once per period:**
+  - The key is `digest:<daily|weekly>:<due unix>`, claimed per channel through `notify_deliveries`, as alerts are. It holds across restarts, and the rows are kept 30 days, longer than a week.
+  - While running, the dispatcher remembers the latest due it claimed, so a clock set back never reaches an older period.
+  - A claim the store refuses is tried again on the next tick.
+- **Catch-up:**
+  - Only the latest period that fell due is ever considered, so one missed while Lodestar was stopped is sent once at the start, and older ones never are.
+  - A schedule changed while running counts from the change. Turning the digest on at 10:00, or moving its hour, never back-sends that morning's period.
+  - **Known edge (runner call, 2026-12-19):** turn it on at 10:00, restart at 11:00, and that day's 03:00 period goes out once, because the start has no record of the change. That's accepted. 1.0 has no persisted floor, which would need a new store row.
+
+## What it sends
+- **Rendered at send time** by B11c's `digest()`, the same render as `GET /digest/preview`.
+  - It reads Insights' rollups and snapshots, never `torrents` or the index. Each read is an indexed range scan over hour buckets × segment keys (336 buckets for a week with its comparison).
+  - So its cost doesn't grow with the index, and stays under §3's 50 ms Insights p95 (gated in `search-bench`) at 50M, once per period.
+  - "Show adult content" is the server's.
+- **§18.7:** the digest holds counts, rates, Δs, the fixed content-type taxonomy, loss reasons and exception kinds. A private-source result is counted and never named.
+  - `crates/api/tests/digest.rs` stores a private-source torrent with a distinctive name. It checks the torrent adds one to New searchable, and that its name, its hex and base32 hash, `/torrents/` and `magnet:` appear in no subject, text or HTML.
+  - The dispatcher's test checks that every channel's wire carries the rendered digest and nothing else.
+- **Channels:** `digest_channels` that are notification channels: email, ntfy and Discord.
+  - The RSS feed isn't a channel yet. It keeps "(not active yet)" and stays a follow-up. Webhooks aren't a digest channel.
+  - A channel taken off `digest_channels`, or the digest turned off, after a claim isn't sent. The check is the routing check alerts use; the digest turned off is tested.
+- **The notification:** kind `digest`; the subject as the title; the text (≤ 4,000 bytes) as the body; no link (there's no public address yet, as for alerts).
+  - The text's and HTML's links stay root-relative.
+  - A render that fails, or takes over 30 s, is tried on later passes and given up after 3, like a build that fails.
+
+## HTML email (runner, 2026-12-19, with conditions)
+- `Notification` gets an optional `html`: a whole document that email sends as its HTML part, in place of the one it builds from `body`. The other channels send `body`.
+- **Conditions, each met:**
+  - B11c's HTML escapes every value it prints (its builder takes markup only as `&'static str`). Its tests cover markup in segment keys and exception text, and a property test.
+  - It loads nothing: no image, script, style sheet, frame or URL. Its links are root-relative. A test checks every `href` and the banned tags and schemes.
+  - It's capped: B11c renders it within 96 KiB, and email ignores an `html` over its own 96 KiB part cap and falls back to the part built from the text (tested).
+  - The no-names test checks the HTML part too.
+- `crates/integrations/README.md` says how a channel may use it.
+
+## Labels
+- "(not active yet)" comes off the digest, its day, its hour and "Digest goes to", in en and zh.
+  - The channels' help says the RSS feed isn't active yet ("Not active yet: the RSS feed."). It says so in the help rather than on the RSS option's label, whose words are compiled into the on-demand connection screens chunk, which has no room for them.
+  - **Size:** no budget changes. The digest's help is shorter than before (it no longer says nothing is sent), which pays for the channels' notice. Measured with `npm run size:ci`: connection screens 18,437 B (budget 18,438), connection messages 4,539 B (4,583), Insights first view 46,207 B (46,252).
+- `notActive.test.ts` and the Insights screen test hold both.
+- No setting changed, so the API schema didn't either.
+
+## Files outside the brief (runner grants, 2026-12-19)
+- `crates/lodestar/src/settings/insights.rs`: its doc comment (the digest's settings are here, not in `notifications.rs`).
+- `crates/api/src/lib.rs`: the `pub use` of `digest`, `Digest` and `DigestPeriod` for the dispatcher.
+- `crates/api/src/insights.rs`: the two B11c `allow` attributes, no longer needed.
+- `crates/integrations/src/notify/{mod.rs,email.rs}`: the optional `html` only.
+- `crates/lodestar/src/services.rs`: wiring, one line.
+- `crates/api/tests/digest.rs`: the no-names and HTML tests.

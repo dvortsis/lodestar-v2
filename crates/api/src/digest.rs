@@ -67,7 +67,7 @@ const NO_COHORTS: &str = "No completed cohorts yet";
 
 /// A rendered digest.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Digest {
+pub struct Digest {
     /// Unix seconds the numbers were read.
     pub generated_at: i64,
     pub html: String,
@@ -94,9 +94,10 @@ impl DigestPeriod {
     }
 }
 
-/// The digest for `period`, read and rendered now. The sender follow-up
-/// calls this (and adds absolute links, the schedule and the channels).
-pub(crate) async fn digest(state: &ApiState, period: DigestPeriod) -> ApiResult<Digest> {
+/// The digest for `period`, read and rendered now: the preview, and the
+/// dispatcher when one falls due (X-notify-dispatch-c), which sends the
+/// subject, the text and, by email, the HTML. Links stay root-relative.
+pub async fn digest(state: &ApiState, period: DigestPeriod) -> ApiResult<Digest> {
     let overview = insights::overview_response(
         state,
         OverviewQuery {

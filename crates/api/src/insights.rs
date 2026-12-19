@@ -51,7 +51,6 @@ mod stages;
 use crate::extract::Query;
 use crate::ops::OpsApi;
 use crate::{ApiState, auth};
-#[allow(unused_imports)] // B11c's digest dates its lines with it.
 pub(crate) use csv::civil_from_days;
 pub(crate) use stages::{Stage, StagePage, stage_response};
 
@@ -1564,7 +1563,6 @@ fn yield_below_baseline(rows: &[CohortCount], now_h: i64) -> Option<InsightsExce
 /// `by_content_type` by |Δ|, largest first, ties by key (then list). A
 /// key missing on one side counts as 0 there; rows that didn't move are
 /// left out. At most `n`.
-#[cfg_attr(not(test), allow(dead_code))] // B11c's digest calls it.
 pub(crate) fn segment_movers(
     current: &Segments,
     previous: &Segments,

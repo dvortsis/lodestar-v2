@@ -702,3 +702,144 @@ async fn adult_is_left_out_while_hidden() {
         }
     }
 }
+
+/// What the digest sends (X-notify-dispatch-c) for `period`, through the
+/// preview (the dispatcher renders with the same `digest()`).
+async fn parts(f: &Fixture, cookie: &str, period: &str) -> (String, String, String) {
+    let v = json_get(
+        f,
+        cookie,
+        &format!("/api/v1/digest/preview?period={period}"),
+    )
+    .await;
+    let part = |k: &str| v[k].as_str().unwrap().to_owned();
+    (part("subject"), part("text"), part("html"))
+}
+
+fn new_searchable(text: &str) -> String {
+    text.lines()
+        .find_map(|l| l.strip_prefix("- New searchable: "))
+        .and_then(|l| l.split(';').next())
+        .unwrap_or_else(|| panic!("no New searchable line in {text}"))
+        .to_owned()
+}
+
+/// §18.7: a private-source torrent is counted, and its name, its hash and
+/// a link to it appear nowhere in what is sent: subject, text or HTML.
+#[tokio::test]
+async fn a_private_source_result_is_counted_and_never_named() {
+    const NAME: &str = "Members.Only.Private.Release.2160p";
+    const ID: i64 = 900;
+    // Both made searchable to the story's last torrent at the same time,
+    // so the private one is the only difference.
+    let searchable_to_now = |f: &Fixture| {
+        let last: i64 = f
+            .sql()
+            .query_row("SELECT MAX(id) FROM torrents", [], |r| r.get(0))
+            .unwrap();
+        f.store()
+            .record_searchable(last, (NOW_H - 2) * 3600 + 440, CODES)
+            .unwrap();
+    };
+    let with = fixture();
+    story(&with);
+    searchable_to_now(&with);
+    {
+        let c = with.sql();
+        torrent(
+            &c,
+            ID,
+            (NOW_H - 2) * 3600 + 30,
+            1,
+            Some(MOVIE),
+            flags::PRIVATE_SOURCE,
+        );
+        c.execute(
+            "UPDATE torrents SET name = ?1 WHERE id = ?2",
+            params![NAME, ID],
+        )
+        .unwrap();
+        with.store()
+            .record_searchable(ID, (NOW_H - 2) * 3600 + 450, CODES)
+            .unwrap();
+    }
+    let without = fixture();
+    story(&without);
+    searchable_to_now(&without);
+    let (with_cookie, without_cookie) = (session(&with).await, session(&without).await);
+    let hash = ID.to_be_bytes().repeat(3)[..20].to_vec();
+    let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+    let base32 = data_encoding_base32(&hash);
+    for period in ["daily", "weekly"] {
+        let (subject, text, html) = parts(&with, &with_cookie, period).await;
+        let (_, plain, _) = parts(&without, &without_cookie, period).await;
+        let (n, m) = (new_searchable(&text), new_searchable(&plain));
+        assert_eq!(
+            n.parse::<u64>().unwrap(),
+            m.parse::<u64>().unwrap() + 1,
+            "{period}: counted"
+        );
+        for (part, body) in [("subject", &subject), ("text", &text), ("html", &html)] {
+            let lower = body.to_lowercase();
+            for secret in [NAME.to_lowercase(), hex.clone(), base32.to_lowercase()] {
+                assert!(!lower.contains(&secret), "{period} {part} names {secret}");
+            }
+            for word in ["members", "private.release", "/torrents/", "magnet:"] {
+                assert!(!lower.contains(word), "{period} {part} has {word}");
+            }
+        }
+    }
+}
+
+/// RFC 4648 base32 without padding, as a magnet's `btih` may be written.
+fn data_encoding_base32(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let mut out = String::new();
+    let (mut buf, mut bits) = (0u32, 0);
+    for &b in bytes {
+        buf = (buf << 8) | u32::from(b);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            out.push(ALPHABET[((buf >> bits) & 31) as usize] as char);
+        }
+    }
+    if bits > 0 {
+        out.push(ALPHABET[((buf << (5 - bits)) & 31) as usize] as char);
+    }
+    out
+}
+
+/// The HTML loads nothing: no images, scripts, styles or frames from
+/// anywhere, and its links stay inside Lodestar (root-relative).
+#[tokio::test]
+async fn the_html_loads_nothing_and_links_only_inside_lodestar() {
+    let f = fixture();
+    story(&f);
+    let cookie = session(&f).await;
+    for period in ["daily", "weekly"] {
+        let (_, _, html) = parts(&f, &cookie, period).await;
+        let lower = html.to_lowercase();
+        for banned in [
+            "<img",
+            "<script",
+            "<link",
+            "<style",
+            "<iframe",
+            "<object",
+            "<embed",
+            "src=",
+            "url(",
+            "@import",
+            "http:",
+            "https:",
+            "href=\"//",
+        ] {
+            assert!(!lower.contains(banned), "{period}: {banned} in {html}");
+        }
+        for href in lower.split("href=\"").skip(1) {
+            assert!(href.starts_with('/'), "{period}: {href}");
+        }
+        assert!(html.len() <= 96 * 1024);
+    }
+}

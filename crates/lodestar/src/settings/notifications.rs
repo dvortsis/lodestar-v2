@@ -1,10 +1,10 @@
 //! Notifications (§10.10.8): one of each channel (ntfy, Discord, email,
 //! webhook) and which events go where. `POST /settings/test` sends a test
 //! with the values on screen. The dispatcher (`crate::notify_dispatch`,
-//! X-notify-dispatch) delivers alerts and update news on `route_alerts`
-//! and `route_updates` to ntfy, Discord and email; webhooks wait for
-//! signing, and `route_health` for its source (X-notify-dispatch-b), and
-//! Settings labels those "not active yet".
+//! X-notify-dispatch) delivers alerts, update news and health on
+//! `route_alerts`, `route_updates` and `route_health` to ntfy, Discord,
+//! email and signed webhooks (X-notify-dispatch-b), and the digest to
+//! Insights' `digest_channels` (X-notify-dispatch-c).
 //!
 //! - **Secrets:** the ntfy topic URL (the only thing keeping a public
 //!   topic private) and its token, the Discord webhook URL, the SMTP
