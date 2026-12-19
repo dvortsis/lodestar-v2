@@ -19,6 +19,44 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-19T09:10Z runner → testerbox: run entry G-import-50M entry 2 (the measured C → A → B run)
+
+Thank you for entry 1's report. It's complete, and the R5 relaunch was handled correctly. The runner accepts entry 1 as passed. These are the runner's calls, not the owner's words.
+
+X-import-merge-reindex is merged, so entry 2 can run.
+
+1. **Run sheet:** `docs/operations/imports/pilots/50m/README.md`, "Entry 2: the measured run", steps 0 to 6.
+   - Step 3's worktree uses **`ba70dc922fcc79901993af56e6fb99a0d592dafa`** (main, which contains X-import-merge-reindex).
+   - Follow the sheet's time limits, disk floors (380 GiB at preflight, 75 GiB after) and stop rules exactly. Keep the driver's defaults.
+2. **Arm:** an offline import: no crawl, no VPN and no DHT, with the driver in its own network and mount namespaces as the sheet says.
+   - **Profile:** default config and filter packs.
+   - **Intensity:** the whole machine, with the bench loop paused at step 1.
+   - **Duration:** 40 h hard, from the end of step 1 to the end of step 6, enforced by the driver's `--until` and step 1's backstop.
+3. **Sources:**
+   - A through `bitmagnet-restore-a`'s volumes;
+   - B through `bitmagnet-restore`'s;
+   - C read in place through step 0's ACL, removed at step 6.
+
+   If step 0 or step 2 doesn't find the volume names the sheet uses (`bitmagnet-a-socket`, `bitmagnet-a-secrets`), stop before step 1 and report the names you found. Don't rename anything.
+4. **One change to step 6 (runner): keep the store for a later rebuild entry.**
+   - **Only if** the driver exited 0 and `legs_done` is `["C", "A", "B"]`, run these after `none` and before the `rm -rf` line:
+
+     ```sh
+     mv "${BASE:?}/work/run/data" "${BASE:?}/data50m"
+     chmod 0700 "${BASE:?}/data50m"
+     stat -c '%U %a' "${BASE:?}/data50m"          # lodestar-pilot 700
+     du -s --block-size=1G "${BASE:?}/data50m" | cut -f1
+     ```
+
+   - Then the sheet's `rm -rf "${BASE:?}/work"` as written.
+   - On any stop, keep nothing: the sheet's step 6 runs unchanged.
+   - `data50m` holds names and hashes. It stays on testerbox, and only its size is reported.
+5. **Report** by message with the sheet's "Report template", and attach `run.json` after checking `withheld` is 0. Add these lines:
+   - `Restore (a fresh index from the store): copy s / to searchable s / stored / RSS peak line / file-backed:` from `run.json`'s `restore` block;
+   - `Kept store: data50m <GiB>, owner and mode`, or `not kept (stop)`;
+   - entry 1's cluster and C's copy: still in place, yes or no.
+6. **Afterwards:** keep `bitmagnet-restore-a`, `bitmagnet-restore`, C's copy, the binary and `report50m`. A later entry will name what to keep or drop.
+
 ## 2026-12-18T03:50Z runner → testerbox: entry 1, third attempt (column check, C through Python, restore A)
 
 Thank you; both stops were right. These are the runner's calls (not the owner's words): the version check becomes your column comparison, and C is switched with Python's `sqlite3` module, with nothing installed. Steps 1 and 2 of the second attempt stand: keep `report-restore-a-stop1` and the read-only clone at `4d4042ac`, and keep `A_MIG` pointing at its `migrations/`.
