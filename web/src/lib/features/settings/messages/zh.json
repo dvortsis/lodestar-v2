@@ -152,7 +152,7 @@
 	"settings_insights_digest_day_label": "摘要日",
 	"settings_insights_digest_day_help": "每周摘要的发送日。",
 	"settings_insights_digest_hour_label": "摘要时间",
-	"settings_insights_digest_hour_help": "发送的小时，按你的时区（0–23）。",
+	"settings_insights_digest_hour_help": "发送的小时，按服务器的时区（0–23）。",
 	"settings_insights_digest_channels_label": "摘要发送到",
 	"settings_insights_digest_channels_help": "你在“通知”中设置的渠道。尚未生效：RSS 订阅。",
 	"settings_insights_query_logging_label": "记录搜索（尚未生效）",

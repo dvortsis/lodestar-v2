@@ -61,6 +61,10 @@ use crate::settings::insights::{self as insights_settings, DigestChannel, Insigh
 use crate::settings::notifications::{Channel, Notifications};
 use crate::settings::updates::Updates;
 
+/// A digest that couldn't be rendered this long after it fell due is
+/// given up: it's out of date by then.
+const DIGEST_GIVE_UP_SECS: i64 = 6 * 3600;
+
 /// The update events kept waiting at most; more are counted and dropped.
 pub const INBOX: usize = 64;
 /// Alert batches claimed per wake at most, so the stop is looked at between
@@ -99,8 +103,10 @@ pub struct DispatchConfig {
     /// How often the digest's schedule is checked.
     pub digest_tick: Duration,
     /// The longest a digest may take to read and render; a slower one is
-    /// tried again on a later pass.
+    /// tried again after [`DispatchConfig::digest_retry`].
     pub digest_timeout: Duration,
+    /// How long after a failed render the digest is tried again.
+    pub digest_retry: Duration,
     /// The zone the digest's hour is in: the host's, as the install
     /// window's (`update::window::local_zone`).
     pub zone: TimeZone,
@@ -119,7 +125,8 @@ impl Default for DispatchConfig {
             health_timeout: Duration::from_secs(10),
             health_grace_secs: HEALTH_RESUME_GRACE_SECS,
             digest_tick: Duration::from_secs(60),
-            digest_timeout: Duration::from_secs(30),
+            digest_timeout: Duration::from_secs(10),
+            digest_retry: Duration::from_secs(60),
             zone: crate::update::window::local_zone().0,
             retry: RetryPolicy::default(),
         }
@@ -546,6 +553,13 @@ impl DigestClock {
         tz: &TimeZone,
     ) -> Option<(Period, i64)> {
         let due = schedule.and_then(|s| s.latest_due(now, tz));
+        // The clock went back past what was counted (it was ahead, and was
+        // put right): count from now instead, so nothing at or before now
+        // is sent and nothing later is held back.
+        if self.claimed.is_some_and(|c| c > now) || self.floor.is_some_and(|f| f > now) {
+            self.claimed = None;
+            self.floor = due;
+        }
         if self.seen.is_some_and(|seen| seen != schedule) {
             self.floor = due;
             self.claimed = None;
@@ -683,6 +697,32 @@ pub struct Dispatcher {
     health: Option<Arc<dyn HealthSource>>,
     /// Where the digest is rendered, and its settings; none, no digest.
     digest: Option<(Arc<dyn DigestSource>, watch::Receiver<Insights>)>,
+    /// The digest last rendered, shared by its channels.
+    rendered: tokio::sync::Mutex<RenderedDigest>,
+}
+
+/// One render of a digest for all its channels, so each gets the same
+/// numbers and a slow Insights is waited on once. A failed render is
+/// tried again after [`DispatchConfig::digest_retry`], whichever channel
+/// asks.
+#[derive(Default)]
+struct RenderedDigest {
+    key: String,
+    digest: Option<lodestar_api::Digest>,
+    failed_at: Option<tokio::time::Instant>,
+}
+
+/// What a delivery turned out to send.
+enum Built {
+    Ready(Notification),
+    /// Nothing left to send (see [`build`]).
+    Empty,
+    /// The store couldn't be read: tried again, up to [`BUILD_TRIES`].
+    Unreadable,
+    /// Not yet (a digest that couldn't be rendered): a later pass tries it.
+    Later,
+    /// Given up (a digest still not rendered long after it fell due).
+    GiveUp,
 }
 
 /// The dispatcher's handles: its wake for the percolator and its inbox
@@ -715,6 +755,7 @@ impl Dispatcher {
             build_errors: Mutex::default(),
             health: None,
             digest: None,
+            rendered: tokio::sync::Mutex::default(),
         }
     }
 
@@ -1154,29 +1195,53 @@ impl Dispatcher {
         }
     }
 
-    /// What `p` sends: a digest rendered now from Insights' rollups (it
-    /// names no torrent, §18.7), anything else built from the store.
-    /// `Some(Err)` when it couldn't be read or rendered in time.
-    async fn notification(
-        &self,
-        p: PendingDelivery,
-        adult: bool,
-    ) -> Option<lodestar_store::Result<Option<Notification>>> {
-        if let Ok(Payload::Digest { period, .. }) = serde_json::from_slice::<Payload>(&p.payload) {
+    /// What `p` sends: a digest rendered from Insights' rollups (it names
+    /// no torrent, §18.7), anything else built from the store.
+    async fn notification(&self, p: PendingDelivery, adult: bool) -> Built {
+        if let Ok(Payload::Digest { period, due }) = serde_json::from_slice::<Payload>(&p.payload) {
             let Some((source, _)) = &self.digest else {
-                return Some(Ok(None));
+                return Built::Empty;
             };
-            let rendered =
-                tokio::time::timeout(self.config.digest_timeout, source.digest(period)).await;
-            let Ok(Some(d)) = rendered else {
-                return Some(Err(lodestar_store::Error::Corrupt("digest")));
+            let mut cache = self.rendered.lock().await;
+            if cache.key != p.key {
+                *cache = RenderedDigest {
+                    key: p.key.clone(),
+                    ..RenderedDigest::default()
+                };
+            }
+            if cache.digest.is_none()
+                && cache
+                    .failed_at
+                    .is_none_or(|t| t.elapsed() >= self.config.digest_retry)
+            {
+                match tokio::time::timeout(self.config.digest_timeout, source.digest(period)).await
+                {
+                    Ok(Some(d)) => cache.digest = Some(d),
+                    _ => cache.failed_at = Some(tokio::time::Instant::now()),
+                }
+            }
+            let Some(d) = &cache.digest else {
+                return if crate::unix_now() - due > DIGEST_GIVE_UP_SECS {
+                    Built::GiveUp
+                } else {
+                    Built::Later
+                };
             };
             let id = delivery_id(&p.key, p.channel);
-            let mut n = Notification::with_id(&id, NotificationKind::Digest, d.subject, d.text);
-            n.html = Some(d.html);
-            return Some(Ok(Some(n)));
+            let mut n = Notification::with_id(
+                &id,
+                NotificationKind::Digest,
+                d.subject.clone(),
+                d.text.clone(),
+            );
+            n.html = Some(d.html.clone());
+            return Built::Ready(n);
         }
-        self.blocking(move |store| build(store, &p, adult)).await
+        match self.blocking(move |store| build(store, &p, adult)).await {
+            Some(Ok(Some(n))) => Built::Ready(n),
+            Some(Ok(None)) => Built::Empty,
+            Some(Err(_)) | None => Built::Unreadable,
+        }
     }
 
     async fn send_one(&self, p: PendingDelivery, stopped: &watch::Receiver<bool>) -> bool {
@@ -1220,20 +1285,35 @@ impl Dispatcher {
             return true;
         };
         let adult = self.adult.shown();
-        let notification = match self.notification(p, adult).await {
-            Some(Ok(Some(notification))) => notification,
-            Some(Ok(None)) => {
+        // A stop while it's built (a slow digest render) ends the wait.
+        let built = {
+            let mut stop = stopped.clone();
+            tokio::select! {
+                biased;
+                _ = stop.wait_for(|s| *s) => return false,
+                built = self.notification(p, adult) => built,
+            }
+        };
+        let notification = match built {
+            Built::Ready(notification) => notification,
+            Built::Empty => {
                 self.stats.empty.fetch_add(1, Ordering::Relaxed);
                 mark(DeliveryState::Empty).await;
                 return true;
             }
             // The store couldn't be read: it stays pending for a later
             // pass, and is given up after BUILD_TRIES such passes in a row.
-            Some(Err(_)) | None => {
+            Built::Unreadable => {
                 if self.build_failed(&key, channel) {
                     self.stats.stale.fetch_add(1, Ordering::Relaxed);
                     mark(DeliveryState::Failed).await;
                 }
+                return true;
+            }
+            Built::Later => return true,
+            Built::GiveUp => {
+                self.stats.stale.fetch_add(1, Ordering::Relaxed);
+                mark(DeliveryState::Failed).await;
                 return true;
             }
         };
@@ -2452,6 +2532,13 @@ mod tests {
         assert_eq!(clock.due(on, at("2026-10-22T10:01:00Z"), &utc), None);
         // A clock set back reaches no older period.
         assert_eq!(clock.due(on, at("2026-10-22T02:00:00Z"), &utc), None);
+        // Back to the right time, the period claimed before comes up again:
+        // its key is in the store already, so it isn't claimed twice.
+        assert_eq!(
+            clock.due(on, at("2026-10-22T10:02:00Z"), &utc),
+            Some((Period::Daily, latest))
+        );
+        clock.claimed(latest);
         // The next one, when it falls due.
         assert_eq!(clock.due(on, at("2026-10-23T02:59:00Z"), &utc), None);
         assert_eq!(
@@ -2465,6 +2552,27 @@ mod tests {
         );
         // Off: nothing.
         assert_eq!(clock.due(None, at("2026-10-24T03:00:00Z"), &utc), None);
+    }
+
+    /// A clock that was ahead at a start and is then put right holds no
+    /// later period back, and sends none it had passed.
+    #[test]
+    fn a_clock_put_right_holds_nothing_back() {
+        let utc = TimeZone::UTC;
+        let on = Some(daily(3));
+        let mut clock = DigestClock::default();
+        // Started two days ahead.
+        let ahead = at("2026-10-24T03:00:00Z");
+        assert_eq!(
+            clock.due(on, at("2026-10-24T05:00:00Z"), &utc),
+            Some((Period::Daily, ahead))
+        );
+        clock.claimed(ahead);
+        // Put right: today's 03:00 has passed and isn't sent now...
+        assert_eq!(clock.due(on, at("2026-10-22T05:00:00Z"), &utc), None);
+        // ...and tomorrow's is.
+        let next = at("2026-10-23T03:00:00Z");
+        assert_eq!(clock.due(on, next, &utc), Some((Period::Daily, next)));
     }
 
     #[test]
@@ -2490,8 +2598,9 @@ mod tests {
         assert_eq!(clock.due(thu, week, &utc), Some((Period::Weekly, week)));
     }
 
-    /// A digest source that renders a fixed digest and counts its reads.
-    struct FixedDigest(std::sync::atomic::AtomicU64);
+    /// A digest source that renders a fixed digest and counts its reads;
+    /// the first `.1` reads fail.
+    struct FixedDigest(std::sync::atomic::AtomicU64, u64);
 
     fn rendered() -> lodestar_api::Digest {
         lodestar_api::Digest {
@@ -2511,17 +2620,23 @@ mod tests {
 
     impl DigestSource for FixedDigest {
         fn digest(&self, period: Period) -> BoxFuture<'_, Option<lodestar_api::Digest>> {
-            self.0.fetch_add(1, Ordering::Relaxed);
+            let read = self.0.fetch_add(1, Ordering::Relaxed);
             assert_eq!(period, Period::Daily);
-            Box::pin(async { Some(rendered()) })
+            let ok = read >= self.1;
+            Box::pin(async move { ok.then(rendered) })
         }
+    }
+
+    /// The hour it is now, UTC: a daily digest at it fell due this hour,
+    /// and the next is a day away, so a test never sees a second one.
+    fn this_hour() -> u8 {
+        (crate::unix_now().rem_euclid(86_400) / 3600) as u8
     }
 
     fn digest_on(channels: &[DigestChannel]) -> Insights {
         Insights {
             digest: insights_settings::Digest::Daily,
-            // Midnight UTC: always due today.
-            digest_hour: 0,
+            digest_hour: this_hour(),
             digest_channels: channels.to_vec(),
             ..Insights::default()
         }
@@ -2534,6 +2649,19 @@ mod tests {
         sent: &Sent,
         insights: watch::Receiver<Insights>,
     ) -> (Dispatcher, Arc<Scripted>) {
+        let (d, ticks, _) = digest_dispatcher_with(s, sent, insights, 0);
+        (d, ticks)
+    }
+
+    /// [`digest_dispatcher`] whose first `failures` renders fail; and the
+    /// source, to count them.
+    fn digest_dispatcher_with(
+        s: &Setup,
+        sent: &Sent,
+        insights: watch::Receiver<Insights>,
+        failures: u64,
+    ) -> (Dispatcher, Arc<Scripted>, Arc<FixedDigest>) {
+        let source = Arc::new(FixedDigest(0.into(), failures));
         let ticks = Arc::new(Scripted(Mutex::new(vec![None]), 0.into()));
         let d = Dispatcher::new(
             store_of(s),
@@ -2544,13 +2672,14 @@ mod tests {
             DispatchConfig {
                 health_tick: Duration::from_millis(20),
                 digest_tick: Duration::from_millis(20),
+                digest_retry: Duration::from_millis(20),
                 zone: TimeZone::UTC,
                 ..quick()
             },
         )
         .with_health(ticks.clone())
-        .with_digest(Arc::new(FixedDigest(0.into())), insights);
-        (d, ticks)
+        .with_digest(source.clone(), insights);
+        (d, ticks, source)
     }
 
     fn running(d: Dispatcher) -> Running {
@@ -2588,7 +2717,10 @@ mod tests {
             DigestChannel::Ntfy,
             DigestChannel::Email,
         ];
-        let (d, ticks) = digest_dispatcher(&s, &sent, watch::channel(digest_on(&channels)).1);
+        let settings = digest_on(&channels);
+        let started = crate::unix_now();
+        let (d, ticks, source) =
+            digest_dispatcher_with(&s, &sent, watch::channel(settings.clone()).1, 0);
         let r = running(d);
         until("the digest", || sent.lock().unwrap().len() == 2).await;
         let pending = || store.notify_unbegun(None, 10).unwrap().len();
@@ -2596,6 +2728,8 @@ mod tests {
         ticks_pass(&ticks).await;
         stop(r).await;
         assert_eq!(sent_to(&sent), vec![Channel::Ntfy, Channel::Email]);
+        // Rendered once for both: the same numbers in each.
+        assert_eq!(source.0.load(Ordering::Relaxed), 1);
         let want = rendered();
         for (channel, n) in sent.lock().unwrap().iter() {
             assert_eq!(n.kind, NotificationKind::Digest);
@@ -2626,18 +2760,16 @@ mod tests {
             assert!(body.contains("New searchable: 8"), "{body}");
         }
         // Started again in the same period: not sent again.
-        let (d, ticks) = digest_dispatcher(&s, &sent, watch::channel(digest_on(&channels)).1);
+        let (d, ticks) = digest_dispatcher(&s, &sent, watch::channel(settings.clone()).1);
         let r = running(d);
         ticks_pass(&ticks).await;
         stop(r).await;
         assert_eq!(sent.lock().unwrap().len(), 2);
-        let key = format!(
-            "digest:daily:{}",
-            DigestSchedule::of(&digest_on(&channels))
-                .unwrap()
-                .latest_due(crate::unix_now(), &TimeZone::UTC)
-                .unwrap()
-        );
+        let due = DigestSchedule::of(&settings)
+            .unwrap()
+            .latest_due(started, &TimeZone::UTC)
+            .unwrap();
+        let key = format!("digest:daily:{due}");
         assert!(
             store
                 .notify_state(&key, code(Channel::Ntfy))
@@ -2665,31 +2797,103 @@ mod tests {
         assert_eq!(store.notify_unbegun(None, 10).unwrap().len(), 0);
     }
 
-    /// A digest whose channel was taken off `digest_channels`, or turned
-    /// off, before its send isn't sent.
+    /// A digest whose channel was taken off `digest_channels`, or that
+    /// was turned off, after its claim isn't sent; one still routed is.
     #[tokio::test]
-    async fn a_digest_turned_off_before_its_send_isnt_sent() {
+    async fn a_digest_off_its_route_before_its_send_isnt_sent() {
+        for (insights, ntfy) in [
+            (digest_on(&[DigestChannel::Ntfy]), DeliveryState::Sent),
+            (Insights::default(), DeliveryState::Empty),
+        ] {
+            let s = setup();
+            let mut store = store_of(&s);
+            store.set_notify_alerts_through(i64::MAX).unwrap();
+            let due = crate::unix_now() - 60;
+            let payload = serde_json::to_vec(&Payload::Digest {
+                period: Period::Daily,
+                due,
+            })
+            .unwrap();
+            for channel in [Channel::Ntfy, Channel::Discord] {
+                store
+                    .notify_claim("digest:daily:1", code(channel), &payload, due)
+                    .unwrap();
+            }
+            let sent = Sent::default();
+            let (d, ticks) = digest_dispatcher(&s, &sent, watch::channel(insights).1);
+            let r = running(d);
+            until("the rows settled", || {
+                store.notify_unbegun(None, 10).unwrap().is_empty()
+            })
+            .await;
+            ticks_pass(&ticks).await;
+            stop(r).await;
+            let state = |c: Channel| store.notify_state("digest:daily:1", code(c)).unwrap();
+            assert_eq!(state(Channel::Ntfy), Some(ntfy));
+            assert_eq!(state(Channel::Discord), Some(DeliveryState::Empty));
+        }
+    }
+
+    /// A render that fails is tried again later, not given up within a
+    /// few passes; one still failing long after its period fell due is.
+    #[tokio::test]
+    async fn a_failed_render_is_tried_again_then_given_up_once_stale() {
         let s = setup();
         let mut store = store_of(&s);
         store.set_notify_alerts_through(i64::MAX).unwrap();
+        let sent = Sent::default();
+        // Fails more times than BUILD_TRIES, then renders.
+        let failures = u64::from(BUILD_TRIES) + 2;
+        let (d, _, source) = digest_dispatcher_with(
+            &s,
+            &sent,
+            watch::channel(digest_on(&[DigestChannel::Ntfy])).1,
+            failures,
+        );
+        let r = running(d);
+        until("the digest", || !sent.lock().unwrap().is_empty()).await;
+        stop(r).await;
+        assert_eq!(source.0.load(Ordering::Relaxed), failures + 1);
+        // Long past its period and never rendered: given up.
+        let s = setup();
+        let mut store = store_of(&s);
+        store.set_notify_alerts_through(i64::MAX).unwrap();
+        let due = crate::unix_now() - DIGEST_GIVE_UP_SECS - 60;
         let payload = serde_json::to_vec(&Payload::Digest {
             period: Period::Daily,
-            due: NOW,
+            due,
         })
         .unwrap();
         store
-            .notify_claim("digest:daily:1", code(Channel::Ntfy), &payload, NOW)
+            .notify_claim(
+                "digest:daily:1",
+                code(Channel::Ntfy),
+                &payload,
+                crate::unix_now(),
+            )
             .unwrap();
         let sent = Sent::default();
-        let (d, ticks) = digest_dispatcher(&s, &sent, watch::channel(Insights::default()).1);
+        let (d, _, _) = digest_dispatcher_with(
+            &s,
+            &sent,
+            watch::channel(Insights {
+                digest_channels: vec![DigestChannel::Ntfy],
+                ..digest_on(&[])
+            })
+            .1,
+            u64::MAX,
+        );
+        let stats = d.stats.clone();
         let r = running(d);
-        until("the row settled", || {
-            store.notify_unbegun(None, 10).unwrap().is_empty()
-        })
-        .await;
-        ticks_pass(&ticks).await;
+        until("given up", || stats.stale.load(Ordering::Relaxed) == 1).await;
         stop(r).await;
         assert!(sent.lock().unwrap().is_empty());
+        assert_eq!(
+            store
+                .notify_state("digest:daily:1", code(Channel::Ntfy))
+                .unwrap(),
+            Some(DeliveryState::Failed)
+        );
     }
 
     struct Scripted(Mutex<Vec<Option<HealthNow>>>, std::sync::atomic::AtomicU64);

@@ -238,7 +238,7 @@
 	"settings_insights_digest_day_label": "Digest day",
 	"settings_insights_digest_day_help": "The day a weekly digest is sent.",
 	"settings_insights_digest_hour_label": "Digest hour",
-	"settings_insights_digest_hour_help": "The hour it is sent, in your time zone (0–23).",
+	"settings_insights_digest_hour_help": "The hour it is sent, in the server's time zone (0–23).",
 	"settings_insights_digest_channels_label": "Digest goes to",
 	"settings_insights_digest_channels_help": "Channels you set up in Notifications. Not active yet: the RSS feed.",
 	"settings_insights_query_logging_label": "Record searches (not active yet)",

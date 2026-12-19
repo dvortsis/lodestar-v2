@@ -10,8 +10,9 @@ Part 3 of X-notify-dispatch: the digest is sent. It extends [part 1's](2026-12-1
   - Tests cover Central European and US Eastern time, on both of their changes.
 - **Worked out fresh on each 60 s tick.** The dispatcher computes the latest moment at or before now that the schedule fell due, looking back 2 local dates (daily) or 8 (weekly). It never sleeps until a due time, so a clock change either way only changes the next tick's answer.
 - **Once per period:**
-  - The key is `digest:<daily|weekly>:<due unix>`, claimed per channel through `notify_deliveries`, as alerts are. It holds across restarts, and the rows are kept 30 days, longer than a week.
+  - The key is `digest:<daily|weekly>:<due unix>`, claimed per channel through `notify_deliveries`, as alerts are. It holds across restarts. The rows are kept 30 days, and the 10,000-row count trim spares digest rows (`notify_prune`), so heavy alert traffic can't drop a weekly digest's key within its week (tested).
   - While running, the dispatcher remembers the latest due it claimed, so a clock set back never reaches an older period.
+  - A clock that was ahead and is put right (set back past what was counted) counts from the corrected time. Nothing at or before it is sent and nothing later is held back (tested). A period that comes up again is already in the store and isn't claimed twice.
   - A claim the store refuses is tried again on the next tick.
 - **Catch-up:**
   - Only the latest period that fell due is ever considered, so one missed while Lodestar was stopped is sent once at the start, and older ones never are.
@@ -31,7 +32,9 @@ Part 3 of X-notify-dispatch: the digest is sent. It extends [part 1's](2026-12-1
   - A channel taken off `digest_channels`, or the digest turned off, after a claim isn't sent. The check is the routing check alerts use; the digest turned off is tested.
 - **The notification:** kind `digest`; the subject as the title; the text (≤ 4,000 bytes) as the body; no link (there's no public address yet, as for alerts).
   - The text's and HTML's links stay root-relative.
-  - A render that fails, or takes over 30 s, is tried on later passes and given up after 3, like a build that fails.
+  - **Rendered once for all its channels** and kept for its key, so each channel gets the same numbers, and a slow Insights is waited on once (tested).
+  - A render that fails, or takes over 10 s, is tried again 60 s later, whichever channel asks. It isn't given up after a few passes: alert wakes can come seconds apart (fresh review). It's given up, and counted under `notify_stale_total`, once its period fell due over 6 hours ago (tested both ways). A stop ends the wait for a render.
+  - No log line is written for a failed render. The dispatcher logs nothing today, and a new log event is outside this slice. A digest given up shows in `notify_stale_total`.
 
 ## HTML email (runner, 2026-12-19, with conditions)
 - `Notification` gets an optional `html`: a whole document that email sends as its HTML part, in place of the one it builds from `body`. The other channels send `body`.
@@ -44,8 +47,9 @@ Part 3 of X-notify-dispatch: the digest is sent. It extends [part 1's](2026-12-1
 
 ## Labels
 - "(not active yet)" comes off the digest, its day, its hour and "Digest goes to", in en and zh.
+  - The hour's help says it's in the server's time zone, not "your" time zone. A container without `TZ` runs in UTC (fresh review).
   - The channels' help says the RSS feed isn't active yet ("Not active yet: the RSS feed."). It says so in the help rather than on the RSS option's label, whose words are compiled into the on-demand connection screens chunk, which has no room for them.
-  - **Size:** no budget changes. The digest's help is shorter than before (it no longer says nothing is sent), which pays for the channels' notice. Measured with `npm run size:ci`: connection screens 18,437 B (budget 18,438), connection messages 4,539 B (4,583), Insights first view 46,207 B (46,252).
+  - **Size:** no budget changes. The digest's help is shorter than before (it no longer says nothing is sent), which pays for the channels' notice. Measured with `npm run size:ci`: connection screens 18,437 B (budget 18,438), connection messages 4,551 B (4,583), Insights first view 46,219 B (46,252).
 - `notActive.test.ts` and the Insights screen test hold both.
 - No setting changed, so the API schema didn't either.
 
@@ -56,3 +60,4 @@ Part 3 of X-notify-dispatch: the digest is sent. It extends [part 1's](2026-12-1
 - `crates/integrations/src/notify/{mod.rs,email.rs}`: the optional `html` only.
 - `crates/lodestar/src/services.rs`: wiring, one line.
 - `crates/api/tests/digest.rs`: the no-names and HTML tests.
+- `crates/store/src/notify_log.rs` (in the brief's owns): the count trim spares digest rows; no migration.
