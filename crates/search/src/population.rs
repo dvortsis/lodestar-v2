@@ -61,7 +61,7 @@ const FILE_PREFIX: &str = "file.";
 /// existing index then backfills that field, and its acceptance tests
 /// run SB-6 → import → producer on an existing database, including a
 /// restart mid-backfill.
-pub const GENERATIONS: [(&str, u32); 13] = [
+pub const GENERATIONS: [(&str, u32); 14] = [
     // SRC-3 (§18.6): every torrent's provenance.
     // X-import-verified-no: generation 2 writes `imported` for a stored
     // torrent whose metadata was never hashed here, where 1 wrote `yes`.
@@ -77,6 +77,11 @@ pub const GENERATIONS: [(&str, u32); 13] = [
     // Generation 2: files that count as padding are those
     // `lodestar_classify::payload::honoured_padding` names.
     ("payload_sig", 2),
+    // X-sig-variants-index (v9): `payload_sig_by_flags`, written only
+    // where it differs from `payload_sig`. The v9 rebuild fills it. A
+    // change to `payload_sig`'s generation changes what this one is
+    // compared with: review and bump both in the same change.
+    ("payload_sig_flags", 1),
     // GS-2b: `doc::title_identity` in a fast column only (schema v8),
     // ~8 B per torrent, for collapse-by-group (GS-3). It holds the same
     // hash as `title_identity`: a change to that hash bumps both entries
@@ -405,6 +410,7 @@ mod tests {
         let mut want: Vec<String> = crate::schema::V6_FIELDS
             .iter()
             .chain(&crate::schema::V7_FIELDS)
+            .chain(&crate::schema::V9_FIELDS)
             .map(|f| (*f).to_owned())
             .chain(crate::files::V6_FIELDS.iter().map(|f| format!("file.{f}")))
             .collect();
