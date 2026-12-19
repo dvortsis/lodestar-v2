@@ -27,6 +27,8 @@ use lodestar_filter::reclassify::rule_fix;
 use lodestar_filter::{Engine, Facts, Item, Trail, Verdict};
 use lodestar_store::SourceId;
 
+use crate::readings::Other;
+
 /// The registered sources whose manifests say `always_adult`, as a bitset
 /// over [`SourceId`]s (the same form as a torrent's `sources`). Empty
 /// when none is registered, which costs nothing anywhere.
@@ -82,13 +84,20 @@ pub fn correction(own: Correction, sources: u64, adult: AdultSources) -> Correct
 
 /// What filtering makes of an item an always-adult source found, and the
 /// fix to store with it ([`lodestar_filter::reclassify::judge_source_adult`]).
+/// Its other views (`other`) are judged the same way, and the heaviest
+/// verdict stands ([`Other::heaviest`]).
 pub fn judge(
     engine: &Engine,
     item: &Item<'_>,
     facts: &Facts<'_>,
     now: i64,
+    other: &Other<'_>,
 ) -> (Verdict, Option<bool>) {
-    lodestar_filter::reclassify::judge_source_adult(engine, item, facts, now)
+    let (v, fix) = lodestar_filter::reclassify::judge_source_adult(engine, item, facts, now);
+    let v = other.heaviest(engine, item, v, |alt| {
+        lodestar_filter::reclassify::judge_source_adult(engine, alt, facts, now).0
+    });
+    (v, fix)
 }
 
 /// [`judge`] when `adult`, else the engine's verdict with your
@@ -99,14 +108,32 @@ pub fn judge_maybe(
     facts: &Facts<'_>,
     adult: bool,
     now: i64,
+    other: &Other<'_>,
 ) -> (Verdict, Option<bool>) {
-    judge_kept(engine, item, facts, adult, now, None)
+    judge_kept(engine, item, facts, adult, now, None, other)
 }
 
-/// [`judge_maybe`], keeping what the judgment found above the pack layer
-/// in `trail`, for the writer's second judgment of the commit
-/// ([`Engine::judge_at_commit_reusing`]).
+/// [`judge_maybe`], keeping what the judgment of `item` found above the
+/// pack layer in `trail`, for the writer's second judgment of the commit
+/// ([`Engine::judge_at_commit_reusing`]). What the rules change is
+/// `item`'s; each view's verdict counts toward the heaviest one.
 pub fn judge_kept(
+    engine: &Engine,
+    item: &Item<'_>,
+    facts: &Facts<'_>,
+    adult: bool,
+    now: i64,
+    trail: Option<&mut Trail>,
+    other: &Other<'_>,
+) -> (Verdict, Option<bool>) {
+    let (v, fix) = judge_one(engine, item, facts, adult, now, trail);
+    let v = other.heaviest(engine, item, v, |alt| {
+        judge_one(engine, alt, facts, adult, now, None).0
+    });
+    (v, fix)
+}
+
+fn judge_one(
     engine: &Engine,
     item: &Item<'_>,
     facts: &Facts<'_>,
@@ -218,7 +245,7 @@ mod tests {
             discovered_at: 0,
             now: 0,
         };
-        judge_maybe(e, &item, &facts, adult, 0)
+        judge_maybe(e, &item, &facts, adult, 0, &Other::none())
     }
 
     #[test]
@@ -232,6 +259,55 @@ mod tests {
         assert_eq!((v.decision, fix), (None, None));
         let (v, fix) = judged(&e, "Holiday.2019.1080p", &files, true);
         assert_eq!((v.decision, fix), (None, Some(true)));
+    }
+
+    /// A torrent's other view is judged too, as the torrent is: what the
+    /// core holds in it (here, as an always-adult source's find) holds the
+    /// torrent, and a view too large to judge is held as too large.
+    #[test]
+    fn the_other_view_is_judged_too() {
+        let gbk = lodestar_metainfo::TextEncoding::for_label(b"gbk").unwrap();
+        let kept = "Holiday.Caf\u{e9}";
+        // The kept name's bytes read in the legacy encoding: a word only
+        // the view holds.
+        let read = gbk.decode(kept.as_bytes()).into_owned();
+        let word = read.trim_start_matches("Holiday.Caf").to_owned();
+        let mut store =
+            lodestar_store::Store::open_in_memory(lodestar_store::StoreConfig::default()).unwrap();
+        store
+            .add_rule(&word, Action::Hide.code(), None, None)
+            .unwrap();
+        let filter = crate::default_filter();
+        let read = crate::StoreFilter::read(&store).unwrap();
+        assert!(crate::load_filter(&filter, &read).is_empty());
+        let e = filter.current();
+        let files = [FileInfo::new(vec!["Holiday.mkv".into()], 4 << 30)];
+        let class = classify(kept, &files);
+        let hashes = [[7u8; 20]];
+        let item = Item {
+            hashes: &hashes,
+            name: kept,
+            files: &files,
+            content_type: class.content_type,
+        };
+        let facts = Facts {
+            class: &class,
+            size: 4 << 30,
+            piece_len: 0,
+            flags: 0,
+            discovered_at: 0,
+            now: 0,
+        };
+        let other = Other::of(kept, &files, Some(gbk));
+        for adult in [false, true] {
+            let (v, _) = judge_maybe(&e, &item, &facts, adult, 0, &Other::none());
+            assert_eq!(v.decision, None, "clean as kept");
+            let (v, _) = judge_maybe(&e, &item, &facts, adult, 0, &other);
+            let d = v.decision.expect("held in its view");
+            assert_eq!((d.rule, d.action), (RuleRef::User(1), Action::Hide));
+        }
+        let (v, _) = judge(&e, &item, &facts, 0, &other);
+        assert_eq!(v.decision.map(|d| d.action), Some(Action::Hide));
     }
 
     #[test]

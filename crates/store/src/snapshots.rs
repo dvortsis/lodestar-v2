@@ -391,7 +391,7 @@ pub(crate) struct Plan {
 impl Plan {
     /// The newest schema version this table knows. A new migration must
     /// say here what its schema means for the purge.
-    pub(crate) const KNOWN_THROUGH: i64 = 22;
+    pub(crate) const KNOWN_THROUGH: i64 = 24;
 
     /// Per schema version (see the PR's table and `docs/decisions`):
     ///
@@ -504,6 +504,10 @@ impl Plan {
             // indexes: nothing more to purge.
             // V22 (X-sec-S4-lists-api) adds a subscription's gate window,
             // no hashes or names: nothing more to purge.
+            // V23 (X-sec-S1-46b) adds each torrent's legacy encoding id.
+            // V24 (X-notify-dispatch) adds notification delivery rows:
+            // keys, ids and states, no names or hashes (a re-send builds
+            // its items again from the store): nothing more to purge.
             15..=Self::KNOWN_THROUGH => Some(Plan {
                 torrents: true,
                 filter: true,
@@ -1655,14 +1659,24 @@ fn purge_one(
         // Before the quarantine purge below, which then expires and
         // unseals the merged rows as the store's own tick would.
         if let Some(live) = holds {
+            // Gated as a change that makes the core hold more is
+            // (`crate::filter::gate_core`) where the live store is, or
+            // where its core switches or override list differ from the
+            // copy's: the copy's torrents weren't judged by them.
+            let gate = crate::filter::gate_differs(&tx, live)?;
             carry_holds(&tx, live)?;
             carry_lists(&tx, live)?;
+            carry_packs(&tx, live)?;
             // The copy now holds the live core's switches, signatures and
             // floor lists, which its torrents weren't judged by: its core
             // re-judge is due from the start, and its floor lists'
             // generation moves past both stores', so no connection's copy
             // of them is taken for current.
-            crate::filter::core_due_from_start(&tx)?;
+            if gate {
+                crate::filter::gate_core(&tx)?;
+            } else {
+                crate::filter::core_due_from_start(&tx)?;
+            }
             let generation = |c: &Connection| -> rusqlite::Result<i64> {
                 Ok(c.query_row(
                     "SELECT value FROM settings WHERE key = ?1",
@@ -2206,6 +2220,81 @@ fn carry_holds(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
             "UPDATE core_membership SET enabled = 1 WHERE rule = ?1",
             [rule],
         )?;
+    }
+    Ok(())
+}
+
+/// The `settings` keys of the packs' state, by prefix: the applied
+/// versions and their marker, the pending-version review, the pack
+/// defaults and freshness rows, and the pack-rule overrides.
+const PACK_PREFIXES: [&str; 3] = [
+    "filter.packs.",
+    crate::rules::PACK_OVERRIDE_PREFIX,
+    "packs.",
+];
+
+/// Gives a rollback's copy the packs' state of `live` (the store the
+/// rollback restores over), in the copy's transaction: the pack and
+/// pack-rule switches, the overrides, and the applied versions with their
+/// marker and review. The store's state is what you set last, its every
+/// weakening behind the password, so it's the state the restored store
+/// keeps.
+///
+/// Values are copied as they are. A release older than the store's reads
+/// them as it reads any: a version newer than it ships is left as it is
+/// and its own version applies, and a rule, pack or override it doesn't
+/// know is kept and not read. A copy without pack tables (schema 6 or
+/// lower) gets them in `settings` ([`crate::rules::PACKS_CARRIED_KEY`]),
+/// for its upgrade's pack defaults; a store without pack tables has none
+/// to carry.
+fn carry_packs(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
+    if !has_table(live, "pack_switches")? || !has_table(tx, "settings")? {
+        return Ok(());
+    }
+    let switches: Vec<(String, i64)> = live
+        .prepare("SELECT id, enabled FROM pack_switches ORDER BY id")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    // A copy without pack tables keeps the switches in `settings`, where
+    // its upgrade's pack defaults read them, and without the defaults'
+    // markers, so that upgrade runs them.
+    let tables = has_table(tx, "pack_switches")?;
+    if tables {
+        tx.execute("DELETE FROM pack_switches", [])?;
+        let mut add = tx.prepare("INSERT INTO pack_switches (id, enabled) VALUES (?1, ?2)")?;
+        for (id, on) in &switches {
+            add.execute(params![id, on])?;
+        }
+    }
+    let mut add = tx.prepare("INSERT INTO settings (key, value) VALUES (?1, ?2)")?;
+    for prefix in PACK_PREFIXES {
+        let len = prefix.chars().count() as i64;
+        tx.execute(
+            "DELETE FROM settings WHERE substr(key, 1, ?2) = ?1",
+            params![prefix, len],
+        )?;
+        let mut stmt =
+            live.prepare("SELECT key, value FROM settings WHERE substr(key, 1, ?2) = ?1")?;
+        let mut rows = stmt.query(params![prefix, len])?;
+        while let Some(r) = rows.next()? {
+            let key: String = r.get(0)?;
+            let markers = [crate::PACKS_DEFAULTS_KEY, crate::PACKS_FRESH_KEY];
+            // The store's own carried row, from a rollback it wasn't yet
+            // upgraded past, is written below from its switches.
+            if key == crate::rules::PACKS_CARRIED_KEY {
+                continue;
+            }
+            if tables || !markers.contains(&key.as_str()) {
+                add.execute(params![key, r.get::<_, rusqlite::types::Value>(1)?])?;
+            }
+        }
+    }
+    if !tables {
+        let text: Vec<String> = switches
+            .iter()
+            .map(|(id, on)| format!("{id}={on}"))
+            .collect();
+        add.execute(params![crate::rules::PACKS_CARRIED_KEY, text.join("\n")])?;
     }
     Ok(())
 }
@@ -3213,6 +3302,59 @@ mod tests {
         assert_eq!(get(crate::LISTS_GEN_KEY), ["5"]);
     }
 
+    /// A rollback whose copy takes core switches, override list entries or
+    /// payload signatures that differ from its own, or a live store's under
+    /// the core gate, or whose copy was taken with a core re-judge under
+    /// way, is gated: its torrents are served once the core re-judge
+    /// judges them.
+    #[test]
+    fn a_rollback_taking_another_core_is_gated() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, _db) = live(dir.path());
+        let gated = |copy: &std::path::Path| {
+            rows(
+                copy,
+                &format!(
+                    "SELECT count(*) FROM settings WHERE key = '{}'",
+                    crate::CORE_GATE_KEY
+                ),
+            ) == ["1"]
+        };
+        let restored = |store: &Store, name: &str| {
+            let copy = dir.path().join(name);
+            drop(fixture(&copy, Plan::KNOWN_THROUGH));
+            purge_for_restore(store.connection(), &copy, T + 2 * DAY).unwrap();
+            copy
+        };
+        assert!(!gated(&restored(&store, "same.tmp")), "the same core");
+        store.set_core_switch("CS-3a", false).unwrap();
+        assert!(gated(&restored(&store, "switch.tmp")), "a switch differs");
+        store.set_core_switch("CS-3a", true).unwrap();
+        assert!(
+            gated(&restored(&store, "live.tmp")),
+            "the live store's gate"
+        );
+        // A fresh store: a signature added, and a copy taken with a
+        // re-judge under way by a build with no gate.
+        let second = dir.path().join("second");
+        std::fs::create_dir_all(&second).unwrap();
+        let (mut store, _second_db) = live(&second);
+        assert!(!gated(&restored(&store, "fresh.tmp")), "the same core");
+        let copy = dir.path().join("passing.tmp");
+        drop(fixture(&copy, Plan::KNOWN_THROUGH));
+        Connection::open(&copy)
+            .unwrap()
+            .execute(
+                "INSERT INTO settings (key, value) VALUES (?1, 1)",
+                [crate::CORE_PASS_KEY],
+            )
+            .unwrap();
+        purge_for_restore(store.connection(), &copy, T + 2 * DAY).unwrap();
+        assert!(gated(&copy), "a re-judge under way");
+        store.add_cs_sig(77, T).unwrap();
+        assert!(gated(&restored(&store, "sig.tmp")), "a signature differs");
+    }
+
     /// A rollback's copy takes the live store's lists. What's stored in
     /// it under a dropping list that isn't part of the floor (as its v1
     /// hash or its truncated v2 hash): in a V18 copy, put aside until
@@ -3780,6 +3922,165 @@ mod tests {
                 ),
                 ["CS-3 1", "CS-5 0", "CS-6 1"],
                 "v{version}"
+            );
+        }
+    }
+
+    /// A store that holds a carried row of its own rolls back to a copy
+    /// without pack tables: the copy's carried row is written from the
+    /// store's switches, once.
+    #[test]
+    fn purge_for_restore_writes_one_carried_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, _db) = live(dir.path());
+        store.set_pack_switch("malware", true).unwrap();
+        store
+            .update_settings_text(&[(crate::rules::PACKS_CARRIED_KEY, "lures=1")], &[])
+            .unwrap();
+        let copy = dir.path().join("carried-v6.tmp");
+        drop(fixture(&copy, 6));
+        let n = purge_for_restore(store.connection(), &copy, T).unwrap();
+        assert_eq!(n, Some(0));
+        assert_eq!(
+            rows(
+                &copy,
+                &format!(
+                    "SELECT value FROM settings WHERE key = '{}'",
+                    crate::rules::PACKS_CARRIED_KEY
+                )
+            ),
+            ["malware=1"]
+        );
+    }
+
+    /// A rollback's copy keeps the store's pack state: the store's
+    /// switches, overrides and applied versions, a value the copy's
+    /// release may not know included. The copy's core re-judge is due. A
+    /// copy without pack tables gets them in `settings`, and its upgrade's
+    /// pack defaults write them first.
+    #[test]
+    fn purge_for_restore_carries_the_packs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, _db) = live(dir.path());
+        store.set_pack_switch("malware", true).unwrap();
+        store.set_pack_switch("SC-1", false).unwrap();
+        store.set_pack_override("MW-2", Some("1\n2\nhide")).unwrap();
+        store
+            .write_pack_versions([Some("MW-1@1\nMW-2@99\nZZ-9@1"); 2], None)
+            .unwrap();
+        store
+            .update_settings_text(&[(crate::PACKS_SEEDED_KEY, "1")], &[])
+            .unwrap();
+        let live_settings = |prefix: &str| -> Vec<String> {
+            let mut stmt = store
+                .connection()
+                .prepare(
+                    "SELECT key, value FROM settings WHERE substr(key, 1, ?2) = ?1 ORDER BY key",
+                )
+                .unwrap();
+            stmt.query_map(params![prefix, prefix.len() as i64], |r| {
+                Ok(format!(
+                    "{} {}",
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+        };
+        let want: Vec<String> = PACK_PREFIXES
+            .iter()
+            .flat_map(|p| live_settings(p))
+            .collect();
+        assert!(want.iter().any(|r| r.contains("MW-2@99")), "{want:?}");
+
+        for version in [6, 7, Plan::KNOWN_THROUGH] {
+            let copy = dir.path().join(format!("packs-v{version}.tmp"));
+            let conn = fixture(&copy, version);
+            if version >= 7 {
+                conn.execute_batch(
+                    "INSERT INTO pack_switches (id, enabled)
+                     VALUES ('malware', 0), ('lures', 1), ('SC-1', 1);
+                     INSERT INTO settings (key, value) VALUES
+                         ('filter.packs.applied', 'MW-1@1'),
+                         ('filter.pack_override:MW-1', '1\n1\nflag');",
+                )
+                .unwrap();
+            }
+            drop(conn);
+            let n = purge_for_restore(store.connection(), &copy, T).unwrap();
+            assert_eq!(n, Some(0), "v{version}");
+            quick_check(&copy);
+            if version < 7 {
+                // No pack tables: the switches wait in `settings`, without
+                // the defaults' markers, and the upgrade's pack defaults
+                // write them before any off row.
+                let conn = Connection::open(&copy).unwrap();
+                assert!(!has_table(&conn, "pack_switches").unwrap());
+                drop(conn);
+                assert_eq!(
+                    rows(
+                        &copy,
+                        &format!(
+                            "SELECT value FROM settings WHERE key = '{}'",
+                            crate::rules::PACKS_CARRIED_KEY
+                        )
+                    ),
+                    ["SC-1=0\nmalware=1"]
+                );
+                assert!(
+                    rows(
+                        &copy,
+                        &format!(
+                            "SELECT key FROM settings WHERE key = '{}'",
+                            crate::PACKS_DEFAULTS_KEY
+                        )
+                    )
+                    .is_empty()
+                );
+                let mut upgraded = Store::open(&copy, StoreConfig::default()).unwrap();
+                assert!(
+                    upgraded
+                        .apply_pack_defaults(false, &["malware", "lures"], None)
+                        .unwrap()
+                );
+                drop(upgraded);
+                assert_eq!(
+                    rows(&copy, "SELECT id, enabled FROM pack_switches ORDER BY id"),
+                    ["SC-1 0", "lures 0", "malware 1"]
+                );
+                continue;
+            }
+            assert_eq!(
+                rows(&copy, "SELECT id, enabled FROM pack_switches ORDER BY id"),
+                ["SC-1 0", "malware 1"],
+                "v{version}"
+            );
+            let got: Vec<String> = PACK_PREFIXES
+                .iter()
+                .flat_map(|p| {
+                    let len = p.len();
+                    rows(
+                        &copy,
+                        &format!(
+                            "SELECT key, value FROM settings \
+                             WHERE substr(key, 1, {len}) = '{p}' ORDER BY key"
+                        ),
+                    )
+                })
+                .collect();
+            assert_eq!(got, want, "v{version}");
+            assert_eq!(
+                rows(
+                    &copy,
+                    &format!(
+                        "SELECT value FROM settings WHERE key = '{}'",
+                        crate::CORE_PHASE_KEY
+                    )
+                ),
+                ["1"],
+                "v{version}: the re-judge is due"
             );
         }
     }

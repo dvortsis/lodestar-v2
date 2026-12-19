@@ -74,6 +74,8 @@ fn companion(id: &str) -> Companion {
         refusal: None,
         runs: CompanionRuns::Lodestar,
         sandbox: Some(FULL),
+        sandbox_confirmed: Some(SandboxLevel::Full),
+        held: None,
         templates: vec![TemplateKind::Compose, TemplateKind::Unraid],
     }
 }
@@ -170,9 +172,21 @@ impl CompanionsApi for Fake {
             Ok(p)
         })
     }
-    fn restart(&self, id: String) -> BoxFuture<'_, Result<(), CompanionsError>> {
+    fn restart(
+        &self,
+        id: String,
+        accept: Option<SandboxLevel>,
+    ) -> BoxFuture<'_, Result<(), CompanionsError>> {
         Box::pin(async move {
-            self.call(format!("restart {id}"));
+            match accept {
+                None => self.call(format!("restart {id}")),
+                Some(l) => self.call(format!("restart {id} accept {l:?}")),
+            }
+            // This computer gives a partial sandbox: accepting more is
+            // refused, as the manager refuses it.
+            if accept == Some(SandboxLevel::Full) {
+                return Err(CompanionsError::Refused("sandbox_level_dropped"));
+            }
             Err(CompanionsError::Refused("not_wired"))
         })
     }
@@ -732,6 +746,93 @@ async fn actions_pass_the_managers_not_wired_refusal_through() {
     assert_eq!(r.status, 200, "{}", r.text);
     assert_eq!(r.body["lines"], json!(["WebUI: listening"]));
     assert_eq!(r.cache.as_deref(), Some("no-store"));
+}
+
+/// X-companion-sandbox-start: a restart's body is optional; to accept a
+/// lower sandbox level it names that level with the acknowledgement, and
+/// anything else is refused before the manager is asked.
+#[tokio::test]
+async fn a_restart_accepts_a_lower_level_only_when_it_names_it() {
+    let f = fixture();
+    let cookie = session(&f);
+    let path = "/api/v1/companions/qbittorrent/restart";
+    // Left out, or `null`: a plain restart.
+    for body in [None, Some(Value::Null), Some(json!({}))] {
+        let r = send(&f, req("POST", path, Some(&cookie), body)).await;
+        assert_eq!((r.status, r.code()), (409, "not_wired"), "{}", r.text);
+    }
+    let r = send(
+        &f,
+        req(
+            "POST",
+            path,
+            Some(&cookie),
+            Some(json!({ "accept_unsandboxed": true, "level": "partial" })),
+        ),
+    )
+    .await;
+    assert_eq!((r.status, r.code()), (409, "not_wired"), "{}", r.text);
+    // A level this computer no longer gives is the manager's refusal.
+    let r = send(
+        &f,
+        req(
+            "POST",
+            path,
+            Some(&cookie),
+            Some(json!({ "accept_unsandboxed": true, "level": "full" })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.code()),
+        (409, "sandbox_level_dropped"),
+        "{}",
+        r.text
+    );
+    assert!(
+        r.body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("sandbox"),
+        "{}",
+        r.text
+    );
+    let before = f.fake.calls().len();
+    for bad in [
+        json!({ "accept_unsandboxed": true }),
+        json!({ "level": "partial" }),
+        json!({ "accept_unsandboxed": false, "level": "none" }),
+        json!({ "accept_unsandboxed": true, "level": "strong" }),
+        json!({ "accept_unsandboxed": true, "level": "none", "extra": 1 }),
+        json!([]),
+        json!("partial"),
+    ] {
+        let r = send(&f, req("POST", path, Some(&cookie), Some(bad.clone()))).await;
+        assert_eq!((r.status, r.code()), (422, "bad_body"), "{bad}: {}", r.text);
+    }
+    assert_eq!(
+        f.fake.calls().len(),
+        before,
+        "a refused body reached the manager"
+    );
+    assert_eq!(
+        f.fake.calls(),
+        vec![
+            "restart qbittorrent".to_owned(),
+            "restart qbittorrent".to_owned(),
+            "restart qbittorrent".to_owned(),
+            "restart qbittorrent accept Partial".to_owned(),
+            "restart qbittorrent accept Full".to_owned(),
+        ]
+    );
+    // The row names the confirmed level and whether it's held.
+    let r = send(
+        &f,
+        req("GET", "/api/v1/companions/qbittorrent", Some(&cookie), None),
+    )
+    .await;
+    assert_eq!(r.body["sandbox_confirmed"], "full");
+    assert!(r.body["held"].is_null(), "{}", r.text);
 }
 
 #[tokio::test]

@@ -34,6 +34,7 @@ pub mod regex_verify;
 mod retry_dir;
 pub mod saved_rewrite;
 pub mod schema;
+pub mod searching;
 mod seek_guard;
 mod sorted;
 mod space;
@@ -65,8 +66,9 @@ pub use facets::{
 pub use filter::{in_time, minute_of_day};
 pub use handle::SearchHandle;
 pub use index::{
-    CacheUsage, CatchUp, Compiled, Error, Hit, Indexer, Penalty, RankWeights, Result, Results,
-    SEARCH_THREADS, STEM_FALLBACK_BELOW, ScoreParts, SearchIndex, Sort, index_dir,
+    BUILD_MERGE_THREADS, CacheUsage, CatchUp, Compiled, Error, Hit, Indexer, MERGE_THREADS,
+    Penalty, RankWeights, Result, Results, SEARCH_THREADS, STEM_FALLBACK_BELOW, ScoreParts,
+    SearchIndex, Sort, index_dir,
 };
 pub use lease::{EXACT_BUDGET, Lease, LeaseConfig, Leases, Page, Start};
 pub use live::{CommitHook, Committed, IndexStats, LiveConfig, LiveIndexer};

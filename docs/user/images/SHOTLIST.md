@@ -29,6 +29,8 @@ The setup illustration uses labels from `web/src/lib/features/auth/messages/en.j
 | 7.7 | bitmagnet export section of Settings → Outputs | Mock fixtures | Present (`outputs-export-light.png`, `outputs-export-dark.png`); newer than v0.5.1 |
 | 7.7 | bitmagnet export showing Done | Fixture capture | Pending; needs an export-job fixture in `web/e2e/docs/shots.docs.ts` (newer than v0.5.1) |
 | 8.5 | Settings → Companions with qBittorrent, its health and the Install dialog (newer than v0.5.1) | Fixture capture | Pending; `companions.routes.test.ts` has no docs shots yet, so add a test to `web/e2e/docs/shots.docs.ts`; until then `images/companions/companions-screen-illustration.svg` (labels from `web/src/lib/features/settings/companions/messages/en.json`) |
+| 8.5 | The Install dialog's **Sandbox** line, with the warning and the checkbox at **Off** (newer than v0.5.1) | Fixture capture | Pending; needs a test in `web/e2e/docs/shots.docs.ts` |
+| 8.5 | A companion row held with **Not started: its sandbox level dropped**, its two levels and **Start at this level** (newer than v0.5.1) | Fixture capture | Pending; needs a test in `web/e2e/docs/shots.docs.ts` and a fixture row with `held` |
 | 8.4 | Unraid `flash` share showing `config/plugins/dockerMan/templates-user` | Owner | Pending host capture |
 | 8.5 | qBittorrent Tools → Options → Web UI with IP address `127.0.0.1` (Windows) | Owner | Pending capture from qBittorrent, with the version in the caption |
 | 9.4 | Add a worker dialog with Docker selected and an example token | Fixture capture | Present (`workers/workers-add.png`, from `npm run docs:shots`); newer than v0.5.1. The token is an example, not a real one |

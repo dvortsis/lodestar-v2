@@ -1279,6 +1279,11 @@ pub struct PoolStats {
     pub active: AtomicU64,
     pub waiting: AtomicU64,
     pub lookups: AtomicU64,
+    /// Lookups out for [`WANTED`] keys.
+    pub wanted_lookups: AtomicU64,
+    /// [`WANTED`] keys lost (no peers in their one lookup, or any other
+    /// loss).
+    pub wanted_lost: AtomicU64,
     pub lookup_backlog: AtomicU64,
     pub fetched: AtomicU64,
     /// Failed fetch attempts by [`FailureKind`], in declaration order.
@@ -1563,6 +1568,9 @@ pub fn spawn(
         generations: 0,
         admitted: VecDeque::new(),
         lookup_backlog: VecDeque::new(),
+        wanted_backlog: VecDeque::new(),
+        wanted_out: HashSet::new(),
+        wanted_starved: false,
         t1_backlog: VecDeque::new(),
         t1_burst: 0,
         admission,
@@ -2224,6 +2232,13 @@ struct Entry {
 }
 
 impl Entry {
+    /// A wanted key ([`WANTED`] in the [`WANTED_COHORT`]): only the verify
+    /// feeder's. A plugin's own strategy codes are its own, so code 200
+    /// from any other cohort (a real discovery hour) is a crawl key.
+    fn is_wanted(&self) -> bool {
+        self.strategy == WANTED && self.cohort == WANTED_COHORT
+    }
+
     fn has_untried(&self) -> bool {
         self.tried < self.peers.len()
     }
@@ -2325,6 +2340,16 @@ struct Pool {
     /// Admission order, for eviction (lazily cleaned).
     admitted: VecDeque<InfoHash>,
     lookup_backlog: VecDeque<InfoHash>,
+    /// Wanted keys ([`WANTED`]) waiting for a lookup, apart from the
+    /// crawl's backlog so a crawl key takes a free slot first
+    /// ([`Pool::wanted_may_look_up`]). Lazily cleaned, as the backlog is.
+    wanted_backlog: VecDeque<InfoHash>,
+    /// Wanted keys with a lookup out: never more than the ceiling.
+    wanted_out: HashSet<InfoHash>,
+    /// Coordinated admission: the last wanted key that may look up found
+    /// no permits and waits for them. The wakeup then waits on a finder's
+    /// next permit for it, and the permits kept back stay kept.
+    wanted_starved: bool,
     /// CR-HINT-FIRST's T1 beside `lookup_backlog`, with when each was
     /// queued: at most [`T1_WAITING`], live or stale.
     t1_backlog: VecDeque<(InfoHash, Instant)>,
@@ -2392,6 +2417,40 @@ fn send_class(e: &Entry) -> Class {
     } else {
         Class::Background
     }
+}
+
+/// The strategy of a key whose stored metadata is wanted: an import the
+/// verify feeder queued for its verified info dict (the pipeline's
+/// `strategy::REFETCH`). Such a key gets one lookup ([`attempts_for`])
+/// and a bounded share of the lookup slots ([`wanted_floor`],
+/// [`wanted_ceiling`]), so a large import's backlog can't starve new
+/// discoveries (X-import-verify-refetch). With fewer than 8 lookup slots
+/// the floor of one is an eighth or more; at one slot, wanted keys take
+/// it whenever one waits (the runner's ruling: a low preset still makes
+/// progress). A key is wanted only in [`WANTED_COHORT`]: a plugin's own
+/// strategy codes are its own, and its 200 is a crawl key.
+pub const WANTED: u8 = 200;
+
+/// The cohort of a wanted key: the pipeline's `REFETCH_COHORT`, an hour
+/// no discovery has (`i64::MAX / 3600`), so no plugin's find is in it.
+pub const WANTED_COHORT: i64 = i64::MAX / 3600;
+
+/// Lookups a key may use: one for a [`WANTED`] key, so a dead swarm frees
+/// its slot after one `lookup_wait`; `max_attempts` for any other.
+fn attempts_for(cfg: &PoolConfig, e: &Entry) -> u16 {
+    if e.is_wanted() { 1 } else { cfg.max_attempts }
+}
+
+/// Lookup slots [`WANTED`] keys always get: an eighth, at least one, so a
+/// low intensity preset still makes progress.
+pub fn wanted_floor(cfg: &PoolConfig) -> usize {
+    (cfg.max_lookups / 8).max(1)
+}
+
+/// The most lookup slots [`WANTED`] keys take, borrowing while no crawl
+/// key waits: a quarter, never below the floor.
+pub fn wanted_ceiling(cfg: &PoolConfig) -> usize {
+    (cfg.max_lookups / 4).max(wanted_floor(cfg))
 }
 
 /// A queued copy still stands for its entry: the entry waits for a
@@ -2891,7 +2950,7 @@ impl Pool {
             State::Lookup if self.owns_stream(&key) => self.make_ready(key),
             State::Lookup => {
                 if self.requests.remove(&key).is_some() {
-                    self.lookups -= 1;
+                    self.lookup_ended(&key);
                 }
                 debug_assert_eq!(self.lookups, self.requests.len());
                 self.make_ready(key);
@@ -3034,7 +3093,7 @@ impl Pool {
         // CR-ADM's copies do), and the key takes its interest place below.
         let was_hinted = std::mem::take(&mut e.hint);
         self.vouched.waits.ask(&key);
-        let spent = e.attempts >= self.cfg.max_attempts;
+        let spent = e.attempts >= attempts_for(&self.cfg, e);
         match e.state {
             // The stale copy in its source queue is skipped when popped.
             State::Ready => self.interest.push_back(key),
@@ -3047,8 +3106,9 @@ impl Pool {
             State::Backoff => self.request_peers(key, WaitKind::Retry),
             // A copy joins the interactive queue; whichever is granted
             // first makes the other stale.
-            // Private keys never take permits.
-            State::LookupQueued if self.admission.is_some() && !e.private => {
+            // Private keys never take permits; wanted ones never queue
+            // for them (they take theirs directly, `request_peers_as`).
+            State::LookupQueued if self.admission.is_some() && !e.private && !e.is_wanted() => {
                 let kind = if e.lookup_requested {
                     WaitKind::Retry
                 } else {
@@ -3085,9 +3145,8 @@ impl Pool {
     ///
     /// [`drain_admission`]: Self::drain_admission
     fn request_peers_as(&mut self, key: InfoHash, kind: WaitKind, grant: Option<Grant>) {
-        let max_attempts = self.cfg.max_attempts;
         let e = self.entries.get_mut(&key).expect("present");
-        if e.attempts >= max_attempts {
+        if e.attempts >= attempts_for(&self.cfg, e) {
             if self.vouched.waits.still_moving(&key) {
                 // Waiting for a place at an address that keeps giving
                 // them: no more lookups, but not given up.
@@ -3104,11 +3163,30 @@ impl Pool {
             }
             return;
         }
+        let wanted = e.is_wanted();
+        if wanted && !self.wanted_may_look_up() {
+            // Over its share: it waits apart, so a crawl key takes the
+            // next free slot first.
+            debug_assert!(grant.is_none(), "a wanted key is never granted");
+            self.wanted_starved = false;
+            let e = self.entries.get_mut(&key).expect("present");
+            if e.state != State::LookupQueued {
+                e.state = State::LookupQueued;
+                self.waiting += 1;
+            }
+            e.generation = next_generation(&mut self.generations);
+            self.wanted_backlog.push_back(key);
+            return;
+        }
+        let e = self.entries.get_mut(&key).expect("present");
         if e.state == State::LookupQueued {
             self.waiting -= 1;
         }
         e.generation = next_generation(&mut self.generations);
-        let coordinated = !e.private && self.admission.as_ref().is_some_and(Admission::active);
+        // A wanted key takes its permits below (it never queues in
+        // admission): its share is bounded by [`Pool::wanted_may_look_up`].
+        let permitted = !e.private && self.admission.as_ref().is_some_and(Admission::active);
+        let coordinated = !wanted && permitted;
         if self.cfg.paused || self.lookups >= self.cfg.max_lookups {
             // `drain_admission` only grants while neither holds.
             debug_assert!(grant.is_none(), "a grant while paused or at the cap");
@@ -3129,6 +3207,26 @@ impl Pool {
         }
         let grant = match grant {
             Some(grant) => Some(grant),
+            // A wanted key's lookup takes a permit from every finder, as a
+            // crawl key's does, so the finders' own limits hold. Below its
+            // floor it doesn't wait behind the crawl's waiters; above it,
+            // it borrows only while none wait. With no permits now, it
+            // waits apart for them, ahead of the other wanted keys.
+            None if wanted && permitted => {
+                self.poll_unaccepted();
+                let a = self.admission.as_mut().expect("permitted");
+                let Some(permits) = a.take_permits(Instant::now()) else {
+                    let e = self.entries.get_mut(&key).expect("present");
+                    e.state = State::LookupQueued;
+                    self.waiting += 1;
+                    self.wanted_backlog.push_front(key);
+                    self.wanted_starved = true;
+                    return;
+                };
+                self.wanted_starved = false;
+                let class = send_class(&self.entries[&key]);
+                Some(Grant { permits, class })
+            }
             None if coordinated => {
                 self.poll_unaccepted();
                 let entries = &self.entries;
@@ -3252,6 +3350,12 @@ impl Pool {
             },
         );
         self.lookups += 1;
+        if self.entries[&key].is_wanted() {
+            self.wanted_out.insert(key);
+            self.stats
+                .wanted_lookups
+                .store(self.wanted_out.len() as u64, Ordering::Relaxed);
+        }
         let at = Instant::now() + self.cfg.lookup_wait;
         self.schedule(at, key, generation);
     }
@@ -3344,7 +3448,10 @@ impl Pool {
             let (waiter, class) = a.pop(live).expect("a live waiter");
             self.request_peers_as(waiter.key, waiter.kind, Some(Grant { permits, class }));
         }
-        if let Some(a) = &mut self.admission {
+        // Kept back for a wanted key waiting for permits, as for a waiter.
+        if !self.wanted_starved
+            && let Some(a) = &mut self.admission
+        {
             let unused = a.drop_held();
             self.stats.admission_permit_returns[2].fetch_add(unused, Ordering::Relaxed);
         }
@@ -3370,7 +3477,10 @@ impl Pool {
     /// wait for one and the pool could use it.
     fn credit_target(&self) -> Option<admission::WaitTarget> {
         let a = self.admission.as_ref()?;
-        if self.cfg.paused || self.lookups >= self.cfg.max_lookups || !a.has_waiters() {
+        if self.cfg.paused
+            || self.lookups >= self.cfg.max_lookups
+            || !(a.has_waiters() || self.wanted_starved)
+        {
             return None;
         }
         a.wait_target()
@@ -3480,7 +3590,7 @@ impl Pool {
                 .is_some_and(|e| e.state == State::Lookup)
         {
             self.requests.remove(&key);
-            self.lookups -= 1;
+            self.lookup_ended(&key);
             self.entries.get_mut(&key).expect("present").state = State::Backoff;
             self.back_off(key);
         }
@@ -3615,7 +3725,7 @@ impl Pool {
         // Every finder is done: the logical lookup ends, once. (If the
         // request is gone already, its lookup ended with it.)
         if finished && self.requests.remove(&key).is_some() {
-            self.lookups -= 1;
+            self.lookup_ended(&key);
             self.stream_ended(key);
         }
     }
@@ -3632,7 +3742,7 @@ impl Pool {
     /// finder is cancelled, and a key with no peer left to try backs off.
     fn stream_deadline(&mut self, key: InfoHash) {
         self.requests.remove(&key);
-        self.lookups -= 1;
+        self.lookup_ended(&key);
         self.stream_ended(key);
     }
 
@@ -3656,18 +3766,20 @@ impl Pool {
     /// attempt back and queue the key for the next lookup slot, with no
     /// back-off. A paused pool holds it until it resumes.
     fn requeue_cancelled(&mut self, key: InfoHash, coordinated: bool) {
-        self.lookups -= 1;
+        self.lookup_ended(&key);
         let e = self.entries.get_mut(&key).expect("present");
         e.attempts = e.attempts.saturating_sub(1);
         // It was accepted, so its retry isn't a retry of unaccepted work.
         e.lookup_requested = false;
-        if coordinated {
+        if coordinated && !e.is_wanted() {
             self.wait(key, WaitKind::Requeue, true);
             return;
         }
         e.state = State::LookupQueued;
         self.waiting += 1;
-        if e.interest {
+        if e.is_wanted() {
+            self.wanted_backlog.push_front(key);
+        } else if e.interest {
             self.lookup_backlog.push_front(key);
         } else {
             self.lookup_backlog.push_back(key);
@@ -3682,10 +3794,18 @@ impl Pool {
     /// answered, rest now. `refused` says whether any finder refused, so
     /// the refusal counts as refused rather than unacknowledged.
     fn requeue_refused(&mut self, key: InfoHash, refused: bool, silent: &[usize]) {
-        self.lookups -= 1;
+        self.lookup_ended(&key);
         let reason = usize::from(!refused);
         self.stats.admission_refusals[reason].fetch_add(1, Ordering::Relaxed);
         self.hold_finders(silent.iter());
+        let e = self.entries.get_mut(&key).expect("present");
+        if e.is_wanted() {
+            // A wanted key never queues in admission: it waits apart.
+            e.state = State::LookupQueued;
+            self.waiting += 1;
+            self.wanted_backlog.push_front(key);
+            return;
+        }
         self.wait(key, WaitKind::Requeue, true);
     }
 
@@ -3755,7 +3875,7 @@ impl Pool {
                         self.requeue_refused(key, r.refused, &silent);
                         continue;
                     }
-                    self.lookups -= 1;
+                    self.lookup_ended(&key);
                     let e = self.entries.get_mut(&key).expect("present");
                     e.state = State::Backoff;
                     self.back_off(key);
@@ -3787,9 +3907,8 @@ impl Pool {
     /// while a line it waits in still moves, and asked again after the
     /// same wait.
     fn back_off(&mut self, key: InfoHash) {
-        let max_attempts = self.cfg.max_attempts;
         let e = self.entries.get_mut(&key).expect("present");
-        if e.attempts >= max_attempts && !self.vouched.waits.still_moving(&key) {
+        if e.attempts >= attempts_for(&self.cfg, e) && !self.vouched.waits.still_moving(&key) {
             let loss = e.last_failure.map_or(Loss::NoPeers, Loss::from);
             self.lose(key, loss);
             return;
@@ -3826,6 +3945,10 @@ impl Pool {
         if self.cfg.paused {
             return;
         }
+        // Wanted keys below their floor first: under coordinated admission
+        // the crawl's waiters would otherwise take every free slot before
+        // the backlog's drain reaches them.
+        self.serve_wanted_floor();
         if self.admission.is_some() {
             self.drain_admission();
         }
@@ -3955,8 +4078,28 @@ impl Pool {
 
     fn drain_lookup_backlog(&mut self) {
         self.age_t1_backlog(Instant::now());
+        // Once a wanted key finds no permits, no other tries this drain.
+        let mut starved = false;
         while self.lookups < self.cfg.max_lookups {
-            let Some(key) = self.next_backlogged() else {
+            // A wanted key below its floor goes first; otherwise the
+            // crawl's backlog, then a wanted key borrowing up to its
+            // ceiling while no crawl key waits.
+            let floor = self.wanted_out.len() < wanted_floor(&self.cfg);
+            let key = if !starved
+                && floor
+                && let Some(k) = self.next_wanted()
+            {
+                starved = self.try_wanted(k);
+                continue;
+            } else if let Some(k) = self.next_backlogged() {
+                k
+            } else if !starved
+                && self.wanted_may_look_up()
+                && let Some(k) = self.next_wanted()
+            {
+                starved = self.try_wanted(k);
+                continue;
+            } else {
                 break;
             };
             if self
@@ -3966,6 +4109,98 @@ impl Pool {
             {
                 self.request_peers(key, WaitKind::Retry);
             }
+        }
+    }
+
+    /// Starts wanted keys' lookups while they're below their floor and a
+    /// slot is free ([`wanted_floor`]), ahead of every other queue.
+    fn serve_wanted_floor(&mut self) {
+        while !self.cfg.paused
+            && self.lookups < self.cfg.max_lookups
+            && self.wanted_out.len() < wanted_floor(&self.cfg)
+        {
+            let Some(key) = self.next_wanted() else {
+                break;
+            };
+            if self.try_wanted(key) {
+                break;
+            }
+        }
+    }
+
+    /// Starts wanted `key`'s lookup, or parks it; whether it found no
+    /// permits (coordinated admission), so the caller tries no other.
+    fn try_wanted(&mut self, key: InfoHash) -> bool {
+        self.wanted_starved = false;
+        self.request_peers(key, WaitKind::Retry);
+        self.wanted_starved
+    }
+
+    /// The next live wanted key waiting for a lookup.
+    fn next_wanted(&mut self) -> Option<InfoHash> {
+        while let Some(key) = self.wanted_backlog.pop_front() {
+            if self
+                .entries
+                .get(&key)
+                .is_some_and(|e| e.state == State::LookupQueued)
+            {
+                return Some(key);
+            }
+        }
+        // None left to wait for permits.
+        self.wanted_starved = false;
+        None
+    }
+
+    /// Whether a wanted key ([`WANTED`]) may take a free lookup slot now:
+    /// below its floor ([`wanted_floor`]) always; below its ceiling
+    /// ([`wanted_ceiling`]) only while no crawl key waits for one. A
+    /// crawl key always takes a free slot first otherwise, and a wanted
+    /// lookup lasts at most `lookup_wait`, so none is ever taken back.
+    fn wanted_may_look_up(&mut self) -> bool {
+        if self.cfg.paused || self.lookups >= self.cfg.max_lookups {
+            return false;
+        }
+        let out = self.wanted_out.len();
+        if out < wanted_floor(&self.cfg) {
+            return true;
+        }
+        out < wanted_ceiling(&self.cfg) && !self.crawl_waits()
+    }
+
+    /// Whether a crawl key (not [`WANTED`]) waits for a lookup: in the
+    /// backlog, its T1, or coordinated admission's queues. Stale heads
+    /// are dropped on the way, as [`next_backlogged`](Self::next_backlogged)
+    /// would.
+    fn crawl_waits(&mut self) -> bool {
+        let entries = &self.entries;
+        let live = |k: &InfoHash| {
+            entries
+                .get(k)
+                .is_some_and(|e| e.state == State::LookupQueued)
+        };
+        while self.lookup_backlog.front().is_some_and(|k| !live(k)) {
+            self.lookup_backlog.pop_front();
+        }
+        while self.t1_backlog.back().is_some_and(|(k, _)| !live(k)) {
+            self.t1_backlog.pop_back();
+        }
+        if !self.lookup_backlog.is_empty() || !self.t1_backlog.is_empty() {
+            return true;
+        }
+        let entries = &self.entries;
+        self.admission
+            .as_mut()
+            .is_some_and(|a| a.has_live_waiter(|w| is_waiting(entries, w)))
+    }
+
+    /// A lookup for `key` ended, however: the slot is free again.
+    fn lookup_ended(&mut self, key: &InfoHash) {
+        self.lookups -= 1;
+        if self.wanted_out.remove(key) {
+            self.stats
+                .wanted_lookups
+                .store(self.wanted_out.len() as u64, Ordering::Relaxed);
         }
     }
 
@@ -4182,7 +4417,7 @@ impl Pool {
                 self.unvouch(&key, &e);
                 // A verified result cancels every finder still streaming.
                 if self.requests.remove(&key).is_some() {
-                    self.lookups -= 1;
+                    self.lookup_ended(&key);
                 }
                 self.first_batch.remove(&key);
                 self.stats.fetched.fetch_add(1, Ordering::Relaxed);
@@ -4391,6 +4626,9 @@ impl Pool {
     fn lose(&mut self, key: InfoHash, loss: Loss) {
         let e = self.entries.remove(&key).expect("present");
         self.unvouch(&key, &e);
+        if e.is_wanted() {
+            self.stats.wanted_lost.fetch_add(1, Ordering::Relaxed);
+        }
         if loss == Loss::Evicted {
             let stage = if e.fetch_started {
                 3
@@ -4407,7 +4645,7 @@ impl Pool {
         // stream that has already ended took its count with it, though the
         // key may still read `Lookup`.
         if self.requests.remove(&key).is_some() {
-            self.lookups -= 1;
+            self.lookup_ended(&key);
         }
         self.first_batch.remove(&key);
         if e.state == State::LookupQueued {
@@ -5074,6 +5312,118 @@ mod pool_ask {
         p.discover(6, |f| f.hint = true).await;
         let r = p.next().await;
         assert_eq!((r.key, r.ask), (InfoHash([6; 20]), ask(Arrival, Hinted)));
+        p.stop().await;
+    }
+
+    /// X-import-verify-refetch (the review's I2): under coordinated
+    /// admission a freed slot goes to a wanted key below its floor, ahead
+    /// of the crawl keys waiting for permits.
+    #[tokio::test(start_paused = true)]
+    async fn the_wanted_floor_holds_under_coordinated_admission() {
+        let mut p = pool(PoolConfig {
+            coordinated_admission: true,
+            finder_capacity: 64,
+            max_lookups: 8,
+            ..PoolConfig::default()
+        });
+        assert_eq!(
+            wanted_floor(&PoolConfig {
+                max_lookups: 8,
+                ..PoolConfig::default()
+            }),
+            1
+        );
+        // Every slot taken by a crawl lookup, held open.
+        let mut held = Vec::new();
+        for n in 1..=8 {
+            p.discover(n, |_| {}).await;
+            let r = p.next().await;
+            let (tx, rx) = oneshot::channel::<Vec<SocketAddr>>();
+            r.admit.send(Some(rx)).unwrap();
+            held.push(tx);
+        }
+        // Crawl keys wait for a slot, then a wanted key does.
+        for n in 9..=12 {
+            p.discover(n, |_| {}).await;
+        }
+        p.disc
+            .send(Discovery {
+                source: SourceId::new(SOURCE).unwrap(),
+                found: Found::key(InfoHash([100; 20]), WANTED),
+                at: WANTED_COHORT * 3600,
+                reply: false,
+            })
+            .await
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while p.handle.stats().pending.load(Ordering::Relaxed) < 13 {
+            assert!(Instant::now() < deadline, "the keys never arrived");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // One slot frees: it's the wanted key's.
+        held.pop().unwrap().send(Vec::new()).unwrap();
+        let r = p.next().await;
+        assert_eq!(r.key, InfoHash([100; 20]));
+        assert!(r.permit.is_some(), "a wanted lookup takes a permit");
+        drop(held);
+        p.stop().await;
+    }
+
+    /// The runner's review of X-import-verify-refetch: a wanted key's
+    /// lookup takes a finder permit as a crawl key's does, so the finder's
+    /// own limit holds for both and a crawl request is never sent past it.
+    /// Short of permits, a wanted key below its floor waits for the next,
+    /// ahead of the crawl keys waiting for one.
+    #[tokio::test(start_paused = true)]
+    async fn a_wanted_lookup_takes_a_finder_permit_and_waits_for_one() {
+        let mut p = pool(PoolConfig {
+            coordinated_admission: true,
+            finder_capacity: 2,
+            max_lookups: 8,
+            ..PoolConfig::default()
+        });
+        let wanted = |n: u8| Discovery {
+            source: SourceId::new(SOURCE).unwrap(),
+            found: Found::key(InfoHash([n; 20]), WANTED),
+            at: WANTED_COHORT * 3600,
+            reply: false,
+        };
+        // Accepts a request and holds it open: its answer, and its permit.
+        let hold = |mut r: PeerRequest| {
+            let permit = r.permit.take();
+            assert!(permit.is_some(), "{:?} sent without a permit", r.key);
+            let (tx, rx) = oneshot::channel::<Vec<SocketAddr>>();
+            r.admit.send(Some(rx)).unwrap();
+            (tx, permit)
+        };
+        p.disc.send(wanted(100)).await.unwrap();
+        let r = p.next().await;
+        assert_eq!(r.key, InfoHash([100; 20]));
+        let w = hold(r);
+        p.discover(1, |_| {}).await;
+        let c1 = hold(p.next().await);
+        // Both of the finder's permits are out: crawl key 2 waits.
+        p.discover(2, |_| {}).await;
+        let early = tokio::time::timeout(Duration::from_secs(5), p.requests.recv()).await;
+        assert!(early.is_err(), "sent past the finder's limit");
+        // The wanted lookup ends: its permit is crawl key 2's.
+        w.0.send(Vec::new()).unwrap();
+        drop(w.1);
+        let r = p.next().await;
+        assert_eq!(r.key, InfoHash([2; 20]));
+        let c2 = hold(r);
+        // Crawl key 3 waits for a permit, then a wanted key does, below
+        // its floor: the next permit is the wanted key's.
+        p.discover(3, |_| {}).await;
+        p.disc.send(wanted(101)).await.unwrap();
+        let early = tokio::time::timeout(Duration::from_secs(5), p.requests.recv()).await;
+        assert!(early.is_err(), "sent past the finder's limit");
+        c1.0.send(Vec::new()).unwrap();
+        drop(c1.1);
+        let r = p.next().await;
+        assert_eq!(r.key, InfoHash([101; 20]));
+        let w = hold(r);
+        drop((w, c2));
         p.stop().await;
     }
 

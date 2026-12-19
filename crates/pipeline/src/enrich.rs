@@ -8,7 +8,7 @@ use lodestar_classify::{
     Classification, ContentType, Correction, ENRICHMENT_VERSION, EnrichmentMatch, FileInfo,
     MatchKind, Record, classify_enriched,
 };
-use lodestar_filter::reclassify::{Reclassified, reclassify_row};
+use lodestar_filter::reclassify::{Reclassified, reclassify_row, reclassify_row_views};
 use lodestar_filter::{Handle, Sealer};
 use lodestar_metainfo::{File, TextEncoding};
 use lodestar_store::claims::{AdultEnrichment, AdultKind};
@@ -171,7 +171,24 @@ fn enrich_ids(
                 tree.encoding,
                 lodestar_store::hold_sig::layout(row.piece_len, row.flags),
             );
-            let r = reclassify_row(&row, &files, own, was_adult, engine, now);
+            // Judged as adult in its other views too, on its own class.
+            let other = crate::readings::Other::of(
+                &row.name,
+                &files,
+                store.legacy_encoding(id, tree.encoding)?,
+            );
+            // Judged as adult whatever your correction says.
+            let source_adult = ctx.adult.any(row.sources);
+            let r = reclassify_row_views(
+                &row,
+                &files,
+                &other,
+                own,
+                source_adult,
+                was_adult,
+                engine,
+                now,
+            );
             refilings.extend(r.refilings(&row, ctx.sealer));
             // A stored enrichment match pins the adult kind (ENR-1): a
             // newer parser keeps it.
@@ -213,7 +230,8 @@ fn enrich_ids(
 /// Classifies again, at once, the stored torrents among `ids` that an
 /// always-adult source has just found and that aren't stored as adult
 /// yet (X-source-adult): Is adult unless your own correction says Not
-/// adult, judged as adult as at ingest, in one transaction. The rest are
+/// adult, and judged as adult as at ingest whatever it says, in one
+/// transaction. The rest are
 /// left alone. When the rules changed under it, nothing is written and
 /// the torrents are marked for the backfill instead, which applies the
 /// same correction (`rejected` is set: the caller starts that pass).
@@ -236,8 +254,9 @@ pub fn adult_by_source(
         let Some(row) = store.torrent_any(id)? else {
             continue;
         };
-        let own = store.correction(id)?.map(correction).unwrap_or_default();
-        if crate::source_adult::correction(own, row.sources, ctx.adult).adult == Some(true) {
+        // Your Not adult correction keeps its classification, but it's
+        // judged as adult all the same.
+        if ctx.adult.any(row.sources) {
             due.push(id);
         }
     }
@@ -595,18 +614,29 @@ fn judge_candidate(
         .as_deref()
         .map(String::from_utf8_lossy)
         .unwrap_or_default();
+    let base = Candidate {
+        hash: c.hash.0,
+        hash_v2: c.hash_v2.map(|h| h.0),
+        name: "",
+        size: c.size,
+        source_at: c.source_at,
+    };
     let j = judge_candidate(
         engine,
         Candidate {
-            hash: c.hash.0,
-            hash_v2: c.hash_v2.map(|h| h.0),
             name: &name,
-            size: c.size,
-            source_at: c.source_at,
+            ..base
         },
         now,
     );
-    let d = j.verdict.decision?;
+    // Judged in each of its name's readings too; what its rules change is
+    // the kept reading's.
+    let raw = c.name.as_deref().unwrap_or_default();
+    let verdict =
+        lodestar_filter::readings::heaviest_of_bytes(engine, raw, &name, j.verdict, |n| {
+            judge_candidate(engine, Candidate { name: n, ..base }, now).verdict
+        });
+    let d = verdict.decision?;
     let held = match d.action {
         Action::Drop => lodestar_store::Held::Tombstone,
         Action::Quarantine => lodestar_store::Held::Quarantine,
@@ -666,6 +696,87 @@ mod tests {
 
     /// A file list the store refuses reads as none for a walking reader,
     /// so the walk carries on; a readable one reads as it is.
+    /// The refile sweep judges a waiting candidate whose name bytes aren't
+    /// UTF-8 as read in each candidate legacy encoding too: a rule that
+    /// matches only such a reading holds it.
+    #[test]
+    fn a_candidate_is_judged_in_every_reading() {
+        use lodestar_store::StoreConfig;
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let c = lodestar_store::import::WaitingCandidate {
+            id: 1,
+            hash: lodestar_metainfo::InfoHash([7; 20]),
+            hash_v2: None,
+            name: Some(b"Caf\xe9".to_vec()),
+            size: Some(1 << 20),
+            source_at: None,
+        };
+        let held = |store: &Store| {
+            let filter = crate::default_filter();
+            let rules = crate::StoreFilter::read(store).unwrap();
+            assert!(crate::load_filter(&filter, &rules).is_empty());
+            judge_candidate(&filter.current(), &c, None, 0).map(|h| h.held)
+        };
+        assert_eq!(held(&store), None);
+        store
+            .add_rule(
+                "caf\u{e9}",
+                lodestar_filter::Action::Drop.code(),
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(held(&store), Some(lodestar_store::Held::Tombstone));
+    }
+
+    /// The backfill judges a torrent it relabels adult in each of its
+    /// readings: a rule that matches only a reading of the kept name in its
+    /// legacy encoding holds it.
+    #[test]
+    fn the_backfill_judges_every_reading() {
+        use lodestar_store::{ClassCorrection, NewTorrent, StoreConfig};
+        let (_, info, word) = crate::readings::legacy_torrent();
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let dht = store.register_source("dht", "1", 0).unwrap();
+        let id = store
+            .insert(&[NewTorrent {
+                info: &info,
+                raw_info: None,
+                discovered_at: 0,
+                metadata_at: 0,
+                extra_flags: 0,
+                source: dht,
+            }])
+            .unwrap()[0]
+            .id();
+        store
+            .add_rule(
+                &word,
+                lodestar_filter::Action::Quarantine.code(),
+                None,
+                None,
+            )
+            .unwrap();
+        let filter = crate::default_filter();
+        let rules = crate::StoreFilter::read(&store).unwrap();
+        assert!(crate::load_filter(&filter, &rules).is_empty());
+        let fix = ClassCorrection {
+            adult: Some(true),
+            not_junk: false,
+        };
+        assert!(store.set_correction(id, fix).unwrap());
+        store.mark_unenriched(&[id]).unwrap();
+        let ctx = Backfill {
+            filter: Some(&filter),
+            quarantine_secs: 86_400,
+            ..Backfill::default()
+        };
+        let b = enrich_stored_with(&mut store, 0, 10, &ctx)
+            .unwrap()
+            .unwrap();
+        assert_eq!(b.held, vec![info.primary_hash().0]);
+    }
+
     #[test]
     fn a_refused_file_list_is_skipped() {
         use lodestar_bencode::{OwnedValue, to_vec};

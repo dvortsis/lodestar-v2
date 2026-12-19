@@ -83,6 +83,9 @@ pub struct Handles {
     percolator: Option<(watch::Sender<bool>, JoinHandle<()>)>,
     /// The update engine's scheduled checks (B-update).
     updates: Option<(watch::Sender<bool>, JoinHandle<()>)>,
+    /// The notification dispatcher (X-notify-dispatch), when its store
+    /// connection opened.
+    notify: Option<(watch::Sender<bool>, JoinHandle<()>)>,
     /// The storage size sampler (R-gauges).
     storage: (watch::Sender<bool>, JoinHandle<()>),
     /// The torrent cache's feeder (SRC-13b), while it's enabled.
@@ -221,12 +224,17 @@ impl Services {
         let control = {
             let (db, store_config) = (db.clone(), store_config.clone());
             tokio::task::spawn_blocking(move || {
-                let store = Store::open(&db, store_config)?;
+                let mut store = Store::open(&db, store_config)?;
                 // With the store held open here, no offline command or
                 // migration is writing a copy of it. A copy that can't be
                 // removed is tried again at the next start (`lodestar
                 // rollback` refuses until it's gone).
                 let _ = crate::cli::util::remove_stale_copies(&db);
+                // Nor is an import running: one holds the store to itself
+                // for its whole run, and the server drives none. A job
+                // still marked as reading had its process die, so it
+                // resumes only through revalidation (IMP-1's restart rule).
+                store.interrupt_import_jobs(crate::unix_now())?;
                 Ok::<_, BoxError>(store)
             })
             .await??
@@ -238,10 +246,17 @@ impl Services {
         // nothing is crawled and nothing needs saving. A pending address
         // change is armed (`arm`, below) only once the start has run.
         let (listener, listening) = system::address::listen(address, config).await?;
+        // Every hold a filter change took on the log goes, before the API
+        // serves: once this copy holds the address, so a second copy that
+        // can't bind never touches the running one's.
+        control
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear_aside_pins()?;
         // The scrape scheduler opens its own connection (below).
         let (db2, store_config2, hot_dir2) = (db.clone(), store_config.clone(), hot_dir.clone());
         let block_control = control.clone();
-        let (store, user_data, reader, serving, percolation, hot) =
+        let (store, user_data, reader, serving, (percolation, notifying), hot) =
             tokio::task::spawn_blocking(move || {
                 let (db, store_config) = (db2, store_config2);
                 let mut store = Store::open(&db, store_config.clone())?;
@@ -309,6 +324,8 @@ impl Services {
                     let percolation = search
                         .then(|| Store::open(&db, store_config.clone()))
                         .transpose()?;
+                    // The notification dispatcher's, likewise.
+                    let notifying = Store::open(&db, store_config.clone())?;
                     // The index this build serves (rebuilt in the background from
                     // an older one if need be); its indexer follows the store
                     // through its own connection. Every index it serves ranks
@@ -345,7 +362,7 @@ impl Services {
                     } else {
                         None
                     };
-                    Ok::<_, BoxError>((user_data, reader, serving, percolation))
+                    Ok::<_, BoxError>((user_data, reader, serving, (percolation, notifying)))
                 })();
                 match rest {
                     Ok((user_data, reader, serving, percolation)) => {
@@ -874,11 +891,34 @@ impl Services {
                 insights: Some(api.clone()),
             },
         );
+        // Notifications are delivered (X-notify-dispatch), through a
+        // connection of the dispatcher's own; never in fixture mode.
+        let (notify, notify_wake) = {
+            let (stop, stopped) = watch::channel(false);
+            let dispatcher = crate::notify_dispatch::Dispatcher::new(
+                notifying,
+                settings.subscribe(),
+                settings.subscribe(),
+                api.adult.clone(),
+                Arc::new(crate::notify_dispatch::FromSettings),
+                crate::notify_dispatch::DispatchConfig::default(),
+            );
+            let offline = crate::fixture::active();
+            if !offline {
+                crate::notify_dispatch::publish(Some(dispatcher.stats.clone()));
+            }
+            let (wiring, task) = dispatcher.spawn(crate::fixture::unless_offline(stopped));
+            if !offline {
+                crate::notify_dispatch::tee_updates(Some(wiring.inbox));
+            }
+            (Some((stop, task)), Some(wiring.wake))
+        };
         // Saved searches → alerts (B9): it follows the serving index's
-        // commits and publishes on the hub. Never in fixture mode.
+        // commits and publishes on the hub, and wakes the dispatcher.
+        // Never in fixture mode.
         let percolator = serving.as_ref().zip(percolation).map(|(s, store)| {
             let (stop, stopped) = watch::channel(false);
-            let task = crate::percolator::spawn(
+            let task = crate::percolator::spawn_with(
                 SearchHandle::serving(s.clone()),
                 s.commit_hook(),
                 store,
@@ -886,6 +926,7 @@ impl Services {
                 api.adult.clone(),
                 crate::fixture::unless_offline(stopped),
                 crate::percolator::PercolatorConfig::default(),
+                notify_wake,
             );
             (stop, task)
         });
@@ -947,6 +988,7 @@ impl Services {
                 insights: (stop_insights, recorder),
                 percolator,
                 updates: updates.task,
+                notify,
                 storage: (stop_storage, sampler),
                 torrent_cache: cache_task,
                 cluster,
@@ -1252,6 +1294,24 @@ async fn stop_pipeline(
     }
 }
 
+/// How long a full stop waits for the notification dispatcher, from its
+/// stop (sent first): past its own 3 s deadline for a send under way. A
+/// send cut off stays pending and goes once more at the next start.
+pub const NOTIFY_STOP_WAIT: Duration = Duration::from_secs(4);
+
+/// Waits for the dispatcher to end ([`NOTIFY_STOP_WAIT`] at most; not at
+/// all for a short stop), then aborts it.
+async fn stop_notify(mut task: tokio::task::JoinHandle<()>, kind: StopKind) {
+    let wait = match kind {
+        StopKind::Full => NOTIFY_STOP_WAIT,
+        StopKind::Short => Duration::ZERO,
+    };
+    if tokio::time::timeout(wait, &mut task).await.is_err() {
+        task.abort();
+        let _ = task.await;
+    }
+}
+
 /// A short stop's drain of open connections, in place of
 /// [`SHUTDOWN_GRACE`]: a request still running is cut off after it.
 pub const SHORT_STOP_GRACE: Duration = Duration::from_secs(1);
@@ -1359,12 +1419,23 @@ impl Handles {
     /// [`SHORT_PLUGIN_WAIT`], and stops the companions after the saves.
     pub async fn shutdown(self, kind: StopKind) -> Result<Stop, BoxError> {
         lodestar_log::log_event!(crate::logging::events::APP_STOPPING);
+        // The dispatcher's stop goes first, so a send's deadline runs
+        // alongside the waits below (X-notify-dispatch).
+        crate::notify_dispatch::tee_updates(None);
+        if let Some((stop, _)) = &self.notify {
+            let _ = stop.send(true);
+        }
         // First, and never waits on a sample under way.
         let (stop, sampler) = self.storage;
         let _ = stop.send(true);
         let _ = sampler.await;
         if let Some((stop, task)) = self.updates {
             stop_updates(stop, task, UPDATES_STOP_WAIT).await;
+        }
+        // A send under way gets its deadline, then stays pending for the
+        // next start; a short stop doesn't wait for it.
+        if let Some((_, task)) = self.notify {
+            stop_notify(task, kind).await;
         }
         let (stop, refresher) = self.subscriptions;
         let _ = stop.send(true);
@@ -2708,5 +2779,75 @@ mod start_failure_tests {
         assert!(e.to_string().starts_with("loading auth: "), "{e}");
         assert_eq!(next_start_finds(&config), (None, true));
         assert!(!marked_listening(), "a failure after the bind is at start");
+    }
+
+    /// IMP-03: an import job whose process died, left reading, is recorded
+    /// as interrupted when the server opens the store, so `resume` has to
+    /// revalidate it. A paused job stays paused. The store is opened, and
+    /// the jobs marked, before the HTTP bind, so a start that fails there
+    /// has done it too.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_start_records_an_import_that_died_as_interrupted() {
+        use lodestar_store::import::{Control, NewImportJob, Phase, Reason};
+        let dir = tempfile::tempdir().unwrap();
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut config = config(&dir.path().join("data"));
+        config.http.bind = taken.local_addr().unwrap();
+        std::fs::create_dir_all(&config.data_dir).unwrap();
+        let (killed, paused) = {
+            let mut store = Store::open(config.db_path(), config.store_config()).unwrap();
+            let mut job = |dataset: &[u8], to: &[Phase]| {
+                let mut j = store
+                    .create_import_job(&NewImportJob {
+                        adapter: "magnetico",
+                        adapter_ver: 1,
+                        dataset,
+                        schema_sig: b"sig",
+                        options: b"",
+                        credential: None,
+                        at: 1,
+                    })
+                    .unwrap();
+                for &p in to {
+                    j = store.set_import_phase(j.id, j.revision, p, 1).unwrap();
+                }
+                j
+            };
+            let killed = job(b"ds-1", &[Phase::Ready, Phase::Reading]);
+            let paused = job(b"ds-2", &[Phase::Ready, Phase::Reading]);
+            store
+                .pause_import_job(paused.id, paused.revision, 1)
+                .unwrap();
+            (killed.id, paused.id)
+        };
+        assert!(Services::start(&config).await.is_err(), "the port is taken");
+        let store = Store::open(config.db_path(), config.store_config()).unwrap();
+        let j = store.import_job(killed).unwrap().unwrap();
+        assert_eq!(
+            (j.control, j.reason, j.phase),
+            (Control::Blocked, Some(Reason::Interrupted), Phase::Reading)
+        );
+        let p = store.import_job(paused).unwrap().unwrap();
+        assert_eq!((p.control, p.reason), (Control::Paused, None));
+    }
+}
+
+#[cfg(test)]
+mod notify_stop_tests {
+    use super::*;
+
+    /// X-notify-dispatch: a short stop never waits on the dispatcher (a
+    /// send under way stays pending), and a full one doesn't wait on a
+    /// task already ended.
+    #[tokio::test]
+    async fn a_short_stop_never_waits_on_a_send() {
+        let hung = tokio::spawn(std::future::pending::<()>());
+        tokio::time::timeout(Duration::from_secs(10), stop_notify(hung, StopKind::Short))
+            .await
+            .expect("no wait");
+        let done = tokio::spawn(async {});
+        let begun = std::time::Instant::now();
+        stop_notify(done, StopKind::Full).await;
+        assert!(begun.elapsed() < NOTIFY_STOP_WAIT, "ended at once");
     }
 }

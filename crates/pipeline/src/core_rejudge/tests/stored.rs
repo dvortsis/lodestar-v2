@@ -39,7 +39,7 @@ fn rejudge_stored(
     ctx: &Backfill<'_>,
     mark: &dyn Fn(&Store, &[[u8; 20]]),
 ) -> Result<Option<CoreRejudged>, lodestar_store::Error> {
-    let judge = lodestar_filter::reclassify::rejudge_core;
+    let judge = lodestar_filter::reclassify::rejudge_core_views;
     rejudge_with(store, filter, limit, ctx, mark, &judge, UNREACHED)
 }
 
@@ -693,6 +693,44 @@ fn an_always_adult_sources_find_is_read_as_adult() {
     assert_eq!(rule, "CS-5a+adult");
 }
 
+/// A torrent an always-adult source found is read as Adult whatever its
+/// correction says: a Not adult correction changes its classification
+/// only.
+#[test]
+fn an_always_adult_sources_find_is_read_as_adult_under_any_correction() {
+    use crate::source_adult::AdultSources;
+    use lodestar_store::ClassCorrection;
+    let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let (found, hash) = add(&mut store, &long(&format!("Plain {SPREAD}.mp4")));
+    store
+        .set_correction(
+            found,
+            ClassCorrection {
+                adult: Some(false),
+                not_junk: false,
+            },
+        )
+        .unwrap();
+    let (filter, sealer) = (stand_in(), Sealer::new(&[9; 32]));
+    let ctx = Backfill {
+        filter: Some(&filter),
+        sealer: Some(&sealer),
+        quarantine_secs: 86_400,
+        adult: AdultSources(1),
+    };
+    rejudge_stored(&mut store, &filter, 10, &ctx, &|_, _| {}).unwrap();
+    assert!(!stored(&store, found));
+    let rule: String = store
+        .connection()
+        .query_row(
+            "SELECT rule FROM quarantine WHERE hash = ?1",
+            [&hash[..]],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rule, "CS-5a+adult");
+}
+
 /// A torrent with a partial file list, stored as an import left it, is
 /// judged by the list it has: what today's core holds there is deleted
 /// with its hold in one write, and one whose list won't read is held as
@@ -1288,7 +1326,11 @@ fn a_change_to_the_core_judges_a_judged_store_again() {
     ));
     let due = pass(&mut store).expect("due again");
     assert_eq!((due.phase, due.after), (1, 0));
-    assert!(stored(&store, specific), "shown until the pass reaches it");
+    // A signature added by itself sets the core gate: kept, and served
+    // once the pass has judged it.
+    let kept = |store: &Store, id| store.torrent_any(id).unwrap().is_some();
+    assert!(kept(&store, specific) && !stored(&store, specific));
+    assert!(store.core_gate_progress().unwrap().is_some());
     // An engine loaded before the change judges nothing under it: the
     // pass waits for the reload, its place unmoved.
     let behind = Handle::new(engine.clone());
@@ -1296,7 +1338,7 @@ fn a_change_to_the_core_judges_a_judged_store_again() {
     let b = b.unwrap();
     assert!(b.engine_behind && b.judged == 0);
     assert_eq!(pass(&mut store), Some(due));
-    assert!(stored(&store, specific));
+    assert!(kept(&store, specific));
     engine.core_epoch = store.filter_state().unwrap().core_epoch;
     let filter = Handle::new(engine);
     run(&mut store, &filter, &sealer, 2);

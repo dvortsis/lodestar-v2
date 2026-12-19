@@ -44,6 +44,9 @@ pub enum NotificationKind {
     Digest,
     /// "Send a test notification" in Settings.
     Test,
+    /// An update is available, was installed, or failed (§12.2, the
+    /// Updates screen's "Notify me").
+    Update,
 }
 
 impl NotificationKind {
@@ -52,6 +55,7 @@ impl NotificationKind {
             NotificationKind::Alert => "alert",
             NotificationKind::Digest => "digest",
             NotificationKind::Test => "test",
+            NotificationKind::Update => "update",
         }
     }
 }
@@ -103,6 +107,27 @@ impl Notification {
             items: Vec::new(),
             created_at: now.as_secs(),
         }
+    }
+
+    /// [`Notification::new`] with a given `id` (lowercase hex): a
+    /// delivery sent again after a restart keeps the id it was first sent
+    /// with, so receivers can drop the copy. Anything but 1 to 64
+    /// lowercase hex characters gets a random id instead.
+    pub fn with_id(
+        id: &str,
+        kind: NotificationKind,
+        title: impl Into<String>,
+        body: impl Into<String>,
+    ) -> Self {
+        let mut n = Notification::new(kind, title, body);
+        if (1..=64).contains(&id.len())
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            n.id = id.to_owned();
+        }
+        n
     }
 
     pub fn id(&self) -> &str {
@@ -354,6 +379,20 @@ pub async fn deliver(
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    /// X-notify-dispatch: a delivery sent again keeps its id; an id that
+    /// isn't short lowercase hex is replaced by a random one.
+    #[test]
+    fn a_given_id_is_kept_when_it_is_short_hex() {
+        let n = Notification::with_id("0a1b2c", NotificationKind::Update, "t", "b");
+        assert_eq!(n.id(), "0a1b2c");
+        assert_eq!(n.kind.as_str(), "update");
+        for bad in ["", "ABC", "x\r\ny", &"a".repeat(65)] {
+            let n = Notification::with_id(bad, NotificationKind::Alert, "t", "b");
+            assert_ne!(n.id(), bad);
+            assert_eq!(n.id().len(), 32);
+        }
+    }
 
     #[derive(Debug)]
     struct Scripted(Mutex<Vec<Result<(), AttemptError>>>);

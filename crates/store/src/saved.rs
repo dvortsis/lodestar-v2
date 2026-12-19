@@ -105,7 +105,9 @@ pub struct PromotedDue {
 /// The queue's `settings` keys: this prefix and the `reindex_log` seq in
 /// 20 digits, so key order is seq order. Values are text, as every
 /// setting a prefix read returns must be.
-const PROMOTED: &str = "percolator.promoted.";
+/// The prune keeps every entry this queue still names
+/// (`reindex_prune`, X-reindex-log-prune).
+pub(crate) const PROMOTED: &str = "percolator.promoted.";
 
 fn promoted_key(seq: i64) -> String {
     format!("{PROMOTED}{:020}", seq.max(0))
@@ -450,10 +452,15 @@ impl Store {
 /// as classified only with a `torrent_parsed` row (as `Store::enrichment`
 /// reads it), so this is exactly the API's per-row `withheld` rule. A
 /// torrent the store doesn't serve ([`flags::UNSERVED`], whose value the
-/// literal is; a test keeps them equal) is never shown.
-pub(crate) const SHOWN: &str = "(t.flags & :hidden) = 0 AND (t.flags & 32768) = 0
+/// literal is; a test keeps them equal) is never shown, nor one the core
+/// gate holds back ([`crate::CORE_GATE_SQL`]).
+pub(crate) const SHOWN: &str = concat!(
+    "(t.flags & :hidden) = 0 AND (t.flags & 32768) = 0
     AND NOT (:type IS NOT NULL AND coalesce(t.content_type, 0) = :type
-             AND EXISTS (SELECT 1 FROM torrent_parsed p WHERE p.torrent_id = t.id))";
+             AND EXISTS (SELECT 1 FROM torrent_parsed p WHERE p.torrent_id = t.id))
+    AND ",
+    crate::filter::core_gate_sql!()
+);
 
 /// The shown-only reads (B9) and the percolator's guarded record.
 impl Store {
@@ -856,6 +863,32 @@ mod tests {
         assert_eq!(s.unread_shown(None).unwrap(), 1);
         // SHOWN's literal is the store's own bit.
         assert!(SHOWN.contains(&format!("(t.flags & {}) = 0", flags::UNSERVED)));
+    }
+
+    /// While the core gate is set, an alert on a torrent the core
+    /// re-judge hasn't judged isn't listed or counted; once it has, it is.
+    #[test]
+    fn an_alert_the_core_gate_holds_back_is_shown_once_judged() {
+        let mut s = test_store(10);
+        let a = s.create_saved_search(&input("a"), 0, 0).unwrap();
+        s.record_percolation(10, &[hits(a, &[5, 6])], 1).unwrap();
+        assert_eq!(s.unread_shown(None).unwrap(), 2);
+        s.set_core_switch("CS-3a", false).unwrap();
+        s.set_core_switch("CS-3a", true).unwrap();
+        assert_eq!(s.unread_shown(None).unwrap(), 0, "the badge");
+        assert!(s.shown_alerts(a, None, 10, None, false).unwrap().is_empty());
+        let pass = s.core_rejudge_due(1).unwrap().unwrap();
+        let second = crate::CorePass {
+            phase: 2,
+            after: 5,
+            ..pass
+        };
+        s.set_core_rejudge(1, &second).unwrap();
+        assert_eq!(s.unread_shown(None).unwrap(), 1);
+        let t = |v: Vec<Alert>| v.iter().map(|x| x.torrent_id).collect::<Vec<_>>();
+        assert_eq!(t(s.shown_alerts(a, None, 10, None, false).unwrap()), [5]);
+        s.finish_core_rejudge(1).unwrap();
+        assert_eq!(s.unread_shown(None).unwrap(), 2);
     }
 
     /// A promoted torrent's alert is recorded after alerts on higher

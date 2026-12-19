@@ -1131,6 +1131,8 @@ fn field_top(
     k: usize,
     cancel: &CancelToken,
 ) -> Result<Vec<FieldRank>> {
+    // The rebuild yields to this pass while it runs (X-rebuild-scale-cpu).
+    let _running = crate::searching::SEARCHES.start();
     cancel.check()?;
     let weight = compiled
         .query

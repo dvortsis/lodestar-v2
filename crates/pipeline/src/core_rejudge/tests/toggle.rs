@@ -103,7 +103,7 @@ pub(super) fn judge_all(store: &mut Store) -> usize {
         quarantine_secs: 30 * 86_400,
         adult: Default::default(),
     };
-    let judge = lodestar_filter::reclassify::rejudge_core;
+    let judge = lodestar_filter::reclassify::rejudge_core_views;
     let mut judged = 0;
     for _ in 0..10_000 {
         let Some(b) = rejudge_with(store, &filter, 4, &ctx, &|_, _| {}, &judge, UNREACHED).unwrap()

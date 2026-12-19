@@ -34,10 +34,12 @@ mod list_pending;
 #[cfg(test)]
 mod list_pending_tests;
 pub mod memstats;
+pub mod notify_log;
 pub mod open;
 #[cfg(test)]
 mod pair_tests;
 mod pairs;
+pub mod reindex_prune;
 mod reporting;
 mod rules;
 mod saved;
@@ -52,6 +54,7 @@ mod swarm;
 pub mod unverified;
 mod user_data;
 mod user_items;
+pub mod wanted;
 pub mod workers;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -60,8 +63,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use lodestar_metainfo::{
-    File, FileAttrs, Info, InfoHash, InfoHashV2, MetaVersion, Text, TextEncoding, archive_info,
-    archive_safe, info_without_pieces,
+    File, FileAttrs, Info, InfoHash, InfoHashV2, MetaVersion, Text, TextEncoding, archive_forms,
+    archive_info, archive_safe, info_without_pieces, reads_within,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -71,11 +74,13 @@ pub use collections::{Collection, CollectionItem};
 pub use compress::{BlobCodec, Codec, Compressed};
 pub use filetree::{CodecError, FileTree};
 pub use filter::{
-    CORE_AFTER_KEY, CORE_EPOCH_KEY, CORE_FOUND_KEY, CORE_HELD_KEY, CORE_JUDGED_KEY, CORE_PASS_KEY,
-    CORE_PHASE_KEY, CORE_SEEN_KEY, CORE_START_KEY, CORE_UNREADABLE_KEY, CorePass, FLOOR_RULES,
+    ASIDE_PIN_PREFIX, CORE_AFTER_KEY, CORE_EPOCH_KEY, CORE_FOUND_KEY, CORE_GATE_AFTER_KEY,
+    CORE_GATE_FAILED_KEY, CORE_GATE_FAILED_SINCE_KEY, CORE_GATE_KEY, CORE_GATE_SQL,
+    CORE_GATE_STALL_AFTER, CORE_HELD_KEY, CORE_JUDGED_KEY, CORE_PASS_KEY, CORE_PHASE_KEY,
+    CORE_SEEN_KEY, CORE_START_KEY, CORE_UNREADABLE_KEY, CoreGate, CorePass, FLOOR_RULES,
     FilesBound, FilterHit, FilterState, Filtered, Floored, Held, HoldRow, KEPT_RULES,
-    LATEST_HITS_CHUNK, Quarantined, Refiled, SHADOW, Tombstone, WORKER_FLOOR_PREFIX, is_floor_hold,
-    is_kept_hold,
+    LATEST_HITS_CHUNK, Quarantined, Refiled, SHADOW, SigAside, Tombstone, WORKER_FLOOR_PREFIX,
+    is_floor_hold, is_kept_hold,
 };
 pub use floor::{FloorSource, LISTS_GEN_KEY, PendingFloor, Settled};
 pub use history::{History, trend};
@@ -91,8 +96,8 @@ pub use insights_days::{
 pub use list_pending::{LISTS_EPOCH_KEY, LISTS_THROUGH_KEY};
 pub use reporting::{QueryCount, QueryLogEntry, QueryLogging, Resolved};
 pub use rules::{
-    ClassCorrection, ExceptionRow, MARK_CHUNK, OverrideRow, PACKS_APPLIED_KEYS, PACKS_SEEDED_KEY,
-    PackSeed, PackVersionRows, RuleRow, RuleSet, StoredText,
+    ClassCorrection, ExceptionRow, MARK_CHUNK, MAX_ASIDE, OverrideRow, PACKS_APPLIED_KEYS,
+    PACKS_SEEDED_KEY, PackSeed, PackVersionRows, RuleRow, RuleSet, StoredText,
 };
 pub use rusqlite;
 pub use saved::{
@@ -401,6 +406,10 @@ pub struct Prepared {
     /// Raw name bytes and their encoding id, when the name isn't plain
     /// UTF-8.
     pub name_raw: Option<(Vec<u8>, u8)>,
+    /// The torrent's legacy encoding id ([`Info::legacy_encoding`]), UTF-8
+    /// included, where it was read from the info dict; `None` otherwise
+    /// (an import with no dict).
+    pub legacy_enc: Option<u8>,
     pub size: u64,
     pub piece_len: u64,
     pub piece_count: u64,
@@ -431,6 +440,19 @@ pub struct Enriched {
 }
 
 impl Prepared {
+    /// The torrent's legacy encoding: [`Prepared::legacy_enc`] where it
+    /// holds one, else its raw name's ([`legacy_of`]). `None` where neither
+    /// gives one. Its file tree is compressed here, so its encoding isn't
+    /// read: [`Store::legacy_encoding`] reads it for a stored row, and a
+    /// commit records the legacy encoding a prepared row carries.
+    pub fn legacy_encoding(&self) -> Option<TextEncoding> {
+        legacy_of(
+            self.legacy_enc.map(i64::from),
+            self.name_raw.as_ref().map(|(_, e)| i64::from(*e)),
+            TextEncoding::UTF8,
+        )
+    }
+
     /// Every 20-byte hash the swarm announces under: the primary hash,
     /// plus the truncated v2 hash of a hybrid.
     pub fn swarm_hashes(&self) -> impl Iterator<Item = InfoHash> + '_ {
@@ -685,6 +707,12 @@ pub struct WriteBatch<'a> {
     /// moved past it, what the batch stores is put aside until today's
     /// filter judges it ([`flags::LIST_PENDING`]).
     pub lists_epoch: Option<i64>,
+    /// The core epoch ([`CORE_EPOCH_KEY`]: a change to your rules, the
+    /// packs or the core switches moves it) of the engine that judged the
+    /// batch's torrents, read before it judged them. When the store's has
+    /// moved past it, what the batch stores is put aside until today's
+    /// filter judges it ([`flags::LIST_PENDING`]). `None` skips the check.
+    pub core_epoch: Option<i64>,
     /// The payload signature of torrents `filtered` quarantines, by any of
     /// their swarm hashes ([`hold_sig::of_files`]): the hold keeps it until
     /// its name is purged. Only the writer's own judgement of a file list
@@ -815,6 +843,8 @@ pub struct Store {
     path: Option<PathBuf>,
     /// How far each snapshot was checked by [`Store::purge_snapshots`].
     snapshot_marks: snapshots::Marks,
+    /// Archive copies this connection's open dropped ([`blob_check`]).
+    copies_dropped: u64,
     /// The always-adult sources whose finds a write marks for the
     /// backfill ([`Store::set_adult_mark`]).
     adult_mark: AdultMark,
@@ -868,7 +898,7 @@ impl Store {
         schema::migrate(&mut conn, path)?;
         schema_check::check(&conn)?;
         let mut store = Store::load(conn, config)?;
-        blob_check::run(&mut store.conn, &mut store.codec)?;
+        store.copies_dropped = blob_check::run(&mut store.conn, &mut store.codec)?;
         store.path = path.map(Path::to_path_buf);
         Ok(store)
     }
@@ -902,6 +932,7 @@ impl Store {
             scrub_pending: false,
             path: None,
             snapshot_marks: Default::default(),
+            copies_dropped: 0,
             adult_mark: AdultMark::default(),
         })
     }
@@ -961,6 +992,7 @@ impl Store {
             scrub_pending: _,
             path: _,
             snapshot_marks: _,
+            copies_dropped: _,
             adult_mark,
         } = self;
         let adult_mark = *adult_mark;
@@ -1065,6 +1097,9 @@ impl Store {
             .filter_map(|i| i.stored())
             .collect();
         list_pending::note_written(&tx, batch.lists_epoch.unwrap_or(0), &stored)?;
+        if let Some(judged) = batch.core_epoch {
+            note_core_written(&tx, judged, &stored)?;
+        }
         let swarm = batch
             .swarm
             .iter()
@@ -1245,6 +1280,21 @@ impl Store {
         refiled: &[Refiled<'_>],
         judged: &[i64],
     ) -> Result<Option<usize>> {
+        self.set_rejudged_by(generation, lists_epoch, i64::MAX, refiled, judged)
+    }
+
+    /// [`Store::set_rejudged_at`] by an engine loaded at core epoch
+    /// `core_epoch` ([`CORE_EPOCH_KEY`]: a change to your rules, the packs
+    /// or the core switches moves it): while that's behind the store's,
+    /// the torrents keep waiting to be judged, as for `lists_epoch`.
+    pub fn set_rejudged_by(
+        &mut self,
+        generation: i64,
+        lists_epoch: i64,
+        core_epoch: i64,
+        refiled: &[Refiled<'_>],
+        judged: &[i64],
+    ) -> Result<Option<usize>> {
         const MARKS: i64 = flags::HIDDEN | flags::DEMOTED | flags::FLAGGED;
         if refiled.iter().any(|r| r.flags & !MARKS != 0) {
             return Err(Error::Invalid(
@@ -1255,7 +1305,15 @@ impl Store {
         if rules::class_gen(&tx)? != generation {
             return Ok(None);
         }
-        let current = lists_epoch >= list_pending::epoch(&tx)?;
+        let core_now: i64 = tx
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                [CORE_EPOCH_KEY],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        let current = lists_epoch >= list_pending::epoch(&tx)? && core_epoch >= core_now;
         let mut filtered: Vec<Filtered<'_>> = Vec::with_capacity(refiled.len());
         let mut deleted = false;
         let mut marks: HashMap<i64, &Refiled<'_>> = HashMap::new();
@@ -1362,16 +1420,39 @@ impl Store {
     /// The pipeline's own work (judging, enrichment, privacy and adult
     /// checks) reads [`Store::torrent_any`].
     pub fn torrent(&self, id: i64) -> Result<Option<TorrentRow>> {
-        Ok(self.torrent_any(id)?.filter(Store::serves))
+        let Some(row) = self.torrent_any(id)? else {
+            return Ok(None);
+        };
+        Ok(self.serves(&row)?.then_some(row))
     }
 
     /// Whether a stored torrent may be served (search, its page, export,
     /// Torznab, feeds, alerts, sending to a client, the index): not while
-    /// it waits to be judged by today's filter ([`flags::LIST_PENDING`]).
-    /// SQL that reads `torrents` itself to serve rows uses
-    /// [`flags::UNSERVED`].
-    pub fn serves(row: &TorrentRow) -> bool {
-        row.flags & flags::UNSERVED == 0
+    /// it waits to be judged by today's filter ([`flags::LIST_PENDING`]),
+    /// and, while a change that makes the core hold more is judged
+    /// ([`CORE_GATE_KEY`]), once the core re-judge has judged it. SQL that
+    /// reads `torrents` itself to serve rows uses [`flags::UNSERVED`] and
+    /// [`CORE_GATE_SQL`].
+    pub fn serves(&self, row: &TorrentRow) -> Result<bool> {
+        if row.flags & flags::UNSERVED != 0 {
+            return Ok(false);
+        }
+        Ok(self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT {CORE_GATE_SQL} FROM (SELECT ?1 AS id) AS t"
+            ))?
+            .query_row([row.id], |r| r.get(0))?)
+    }
+
+    /// Stored torrent `id` for the search index: as [`Store::torrent`],
+    /// but whatever [`CORE_GATE_KEY`] says. The index keeps every torrent
+    /// the store may serve once the core re-judge has judged it, and
+    /// search serves its results through [`Store::serves`].
+    pub fn torrent_indexable(&self, id: i64) -> Result<Option<TorrentRow>> {
+        Ok(self
+            .torrent_any(id)?
+            .filter(|r| r.flags & flags::UNSERVED == 0))
     }
 
     /// Stored torrent `id`, whether or not it's served.
@@ -1475,6 +1556,23 @@ impl Store {
         self.blob("SELECT data FROM torrent_extra WHERE torrent_id = ?1", id)
     }
 
+    /// How many archive copies opening this store dropped: those a commit
+    /// wouldn't write beside their row ([`raw_fits_row`]).
+    pub fn archive_copies_dropped(&self) -> u64 {
+        self.copies_dropped
+    }
+
+    /// Torrent `id`'s legacy encoding ([`legacy_of`]), its file tree being
+    /// in `tree`; `None` when it isn't stored or none is recorded or read.
+    pub fn legacy_encoding(&self, id: i64, tree: TextEncoding) -> Result<Option<TextEncoding>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT legacy_enc, name_enc FROM torrents WHERE id = ?1")?
+            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?
+            .and_then(|(legacy, name)| legacy_of(legacy, name, tree)))
+    }
+
     /// The archived info dictionary minus `pieces`, if archiving was on
     /// and the copy passes the check a commit makes ([`raw_fits_row`]).
     pub fn raw_info(&self, id: i64) -> Result<Option<Vec<u8>>> {
@@ -1486,11 +1584,13 @@ impl Store {
             i64,
             Option<i64>,
             Vec<u8>,
+            Option<i64>,
         );
         let row: Option<Row> = self
             .conn
             .prepare_cached(
-                "SELECT r.data, t.name, t.name_raw, t.name_enc, f.codec, f.dict_id, f.data
+                "SELECT r.data, t.name, t.name_raw, t.name_enc, f.codec, f.dict_id, f.data,
+                        t.legacy_enc
                  FROM torrent_raw r
                  JOIN torrents t ON t.id = r.torrent_id
                  JOIN torrent_files f ON f.torrent_id = r.torrent_id
@@ -1505,10 +1605,11 @@ impl Store {
                     r.get(4)?,
                     r.get(5)?,
                     r.get(6)?,
+                    r.get(7)?,
                 ))
             })
             .optional()?;
-        let Some((raw, name, name_raw, name_enc, codec_id, dict_id, files)) = row else {
+        let Some((raw, name, name_raw, name_enc, codec_id, dict_id, files, legacy)) = row else {
             return Ok(None);
         };
         let name_raw = match (&name_raw, name_enc) {
@@ -1517,9 +1618,16 @@ impl Store {
             (Some(_), None) => None,
         };
         let fits = match (name_raw, Codec::from_id(codec_id)) {
-            (Some(name_raw), Some(c)) => {
-                raw_fits_row(&self.codec, &raw, &name, name_raw, c, dict_id, &files)
-            }
+            (Some(name_raw), Some(c)) => raw_fits_row(
+                &self.codec,
+                &raw,
+                &name,
+                name_raw,
+                legacy,
+                c,
+                dict_id,
+                &files,
+            ),
             _ => false,
         };
         Ok(fits.then_some(raw))
@@ -1877,15 +1985,18 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The newest `reindex_log` entry, 0 when there are none. An index
-    /// built from scratch starts following the log here: everything it
-    /// indexes is read after the changes logged so far.
+    /// The newest `reindex_log` entry issued, 0 when there has been none.
+    /// An index built from scratch starts following the log here:
+    /// everything it indexes is read after the changes logged so far. It's
+    /// read from the table's `AUTOINCREMENT` counter too, so it never goes
+    /// back when old entries are pruned (X-reindex-log-prune).
     pub fn reindex_head(&self) -> Result<i64> {
-        Ok(self
-            .conn
-            .query_row("SELECT COALESCE(MAX(seq), 0) FROM reindex_log", [], |r| {
-                r.get(0)
-            })?)
+        Ok(self.conn.query_row(
+            "SELECT max(coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'reindex_log'), 0),
+                        coalesce((SELECT max(seq) FROM reindex_log), 0))",
+            [],
+            |r| r.get(0),
+        )?)
     }
 
     /// The highest torrent id and `reindex_log` seq this store has ever
@@ -2186,6 +2297,9 @@ fn prepare(
         info_hash: info.primary_hash(),
         info_hash_v2: info.v2,
         name_raw: (!plain_name).then(|| (info.name.raw.clone(), info.name.encoding.id())),
+        // Known only from an info dict read here: an import's rows (no
+        // dict, `info_size` 0) record none.
+        legacy_enc: (info.info_size > 0).then(|| info.legacy_encoding.id()),
         name: name.into_owned(),
         size: info.total_size,
         piece_len: info.piece_length,
@@ -2300,7 +2414,7 @@ fn commit_live(
 
 /// Inserts one prepared torrent, or adds its source to the stored one.
 /// Also says whether the row's info-derived columns are now `t`'s: a new
-/// row, or a partial import it upgraded (WK-12's provenance follows them).
+/// row, or an import it upgraded (WK-12's provenance follows them).
 fn commit_one(
     tx: &Connection,
     codec: &BlobCodec,
@@ -2313,15 +2427,27 @@ fn commit_one(
     }
     let bit = t.source.bit();
     if let Some(id) = find_any(tx, p.swarm_hashes())? {
+        // Reached only through a v2 hash the row claims and nothing here
+        // has vouched for (a remote worker's word, or an import's): a dict
+        // verified here that doesn't hash to the row's own key is another
+        // torrent's, so the claim is dropped and the dict is committed as
+        // what it is.
+        if locally_verified(t)
+            && t.extra_flags & flags::FILES_PARTIAL == 0
+            && drop_v2_claim(tx, id, p)?
+        {
+            return commit_one(tx, codec, t);
+        }
         add_sources(tx, id, bit as u64)?;
         if t.extra_flags & flags::PRIVATE_SOURCE == 0 {
             make_public(tx, id)?;
         }
-        // An import with an incomplete file list gets the real one when
-        // the info dict is fetched.
+        // An import gets the real metadata when a verified info dict
+        // arrives: a partial one its file list, a complete but unverified
+        // one its verified name, files and quality (IMP-01).
         let upgraded = t.extra_flags & flags::FILES_PARTIAL == 0
             && t.verified
-            && upgrade_partial(tx, codec, id, t)?;
+            && upgrade_unverified(tx, codec, id, t)?;
         return Ok((Inserted::Existing(id), upgraded));
     }
     let id = insert_new(
@@ -2334,6 +2460,48 @@ fn commit_one(
         t.source,
     )?;
     Ok((Inserted::New(id), true))
+}
+
+/// The row's own hash and its stored v2 hash (all 32 bytes), and its flags.
+fn row_hashes(conn: &Connection, id: i64) -> Result<(Vec<u8>, Option<Vec<u8>>, i64)> {
+    Ok(conn
+        .prepare_cached("SELECT info_hash, info_hash_v2, flags FROM torrents WHERE id = ?1")?
+        .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?)
+}
+
+/// Whether row `id`'s v2 hash is its own word: a remote worker's record
+/// (`REMOTE_UNVERIFIED`) or an import whose metadata isn't verified here.
+/// A row this node fetched, or an import a dict verified here, hashed it.
+fn v2_unvouched(conn: &Connection, id: i64, row_flags: i64) -> Result<bool> {
+    if row_flags & flags::REMOTE_UNVERIFIED != 0 {
+        return Ok(true);
+    }
+    if row_flags & flags::IMPORTED == 0 {
+        return Ok(false);
+    }
+    Ok(import::quality(conn, id)?.is_none_or(|q| q.verification != import::Verification::Verified))
+}
+
+/// A dict verified here, `p`, found stored row `id` by a swarm hash that
+/// isn't the row's own key: the row's v2 hash. When nothing here vouched
+/// for that v2 ([`v2_unvouched`]), it was another torrent's, and `p` proves
+/// it: the claim is cleared (with the v2 marks it came with), logged
+/// for reindexing, and `true` says to commit `p` again. Otherwise
+/// nothing changes and `false`.
+fn drop_v2_claim(conn: &Connection, id: i64, p: &Prepared) -> Result<bool> {
+    let (primary, v2, row_flags) = row_hashes(conn, id)?;
+    if p.swarm_hashes().any(|h| h.0[..] == primary[..]) || v2.is_none() {
+        return Ok(false);
+    }
+    if !v2_unvouched(conn, id, row_flags)? {
+        return Ok(false);
+    }
+    conn.prepare_cached(
+        "UPDATE torrents SET info_hash_v2 = NULL, flags = flags & ~?2 WHERE id = ?1",
+    )?
+    .execute(params![id, flags::V2 | flags::HYBRID])?;
+    log_reindex(conn, id)?;
+    Ok(true)
 }
 
 /// Inserts a new torrent's rows (`torrents`, files, extra, raw and
@@ -2352,9 +2520,9 @@ fn insert_new(
     tx.prepare_cached(
         "INSERT INTO torrents (id, info_hash, info_hash_v2, name, name_raw, name_enc,
              size, piece_len, piece_count, file_count, info_size, flags,
-             discovered_at, metadata_at, last_seen_at, sources, first_source)
+             discovered_at, metadata_at, last_seen_at, sources, first_source, legacy_enc)
          VALUES (?14, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?12,
-             ?15, ?16)",
+             ?15, ?16, ?17)",
     )?
     .execute(params![
         &p.info_hash.0[..],
@@ -2373,6 +2541,7 @@ fn insert_new(
         id,
         source.bit(),
         source.get(),
+        stored_legacy(p),
     ])?;
     tx.prepare_cached(
         "INSERT INTO torrent_files (torrent_id, codec, dict_id, data) VALUES (?1, ?2, ?3, ?4)",
@@ -2429,36 +2598,95 @@ fn write_enrichment(conn: &Connection, id: i64, e: &Enriched) -> Result<()> {
     Ok(())
 }
 
-/// Replaces a `FILES_PARTIAL` torrent's file list and info-derived columns
-/// with those of a verified info dict. Does nothing to complete torrents.
-/// Returns whether it replaced them.
+/// Replaces an import's file list and info-derived columns with those of a
+/// verified info dict: a `FILES_PARTIAL` row's, or, for a dict verified
+/// here (not a remote worker's: WK-9), an `IMPORTED` row's whose quality
+/// isn't verified (unknown, unverified or conflicting: IMP-01). Does
+/// nothing to a row already verified. Returns whether it
+/// replaced them.
+///
+/// Only an imported row costs a second read (its quality): a network
+/// row is verified by [`import::quality`]'s rule, so the crawler's
+/// commit of a stored row reads only its flags, as before.
 ///
 /// It rewrites an existing id, which inserts nothing above the open pass's
 /// mark ([`blob_check::advance`] has nothing to move). What it writes is
 /// checked here (`kept_raw`, `stored_files`), and reads apply the same
 /// check.
-fn upgrade_partial(
+fn upgrade_unverified(
     conn: &Connection,
     codec: &BlobCodec,
     id: i64,
     t: &PreparedTorrent<'_>,
 ) -> Result<bool> {
     let p = t.torrent;
-    let flags_now: i64 = conn
-        .prepare_cached("SELECT flags FROM torrents WHERE id = ?1")?
-        .query_row([id], |r| r.get(0))?;
-    if flags_now & flags::FILES_PARTIAL == 0 {
+    let (primary, stored_v2, flags_now) = row_hashes(conn, id)?;
+    // An upgrade requires the dict's hashes to include the row's own: a
+    // row reached through another hash it carries isn't this dict's.
+    if !p.swarm_hashes().any(|h| h.0[..] == primary[..]) {
         return Ok(false);
     }
+    // A remote worker's partial upgrade left the import with its word
+    // (`REMOTE_UNVERIFIED`) and a quality that reads verified: a dict
+    // verified here replaces that too (X-import-verify-refetch).
+    let remote = flags_now & (flags::IMPORTED | flags::REMOTE_UNVERIFIED)
+        == flags::IMPORTED | flags::REMOTE_UNVERIFIED;
+    let upgrade = flags_now & flags::FILES_PARTIAL != 0
+        // A remote worker's record never rewrites a complete row (WK-9):
+        // only a dict verified here upgrades a complete import.
+        || (locally_verified(t)
+            && flags_now & flags::IMPORTED != 0
+            && (remote
+                || import::quality(conn, id)?
+                    .is_some_and(|q| q.verification != import::Verification::Verified)));
+    if !upgrade {
+        return Ok(false);
+    }
+    let remote = remote && locally_verified(t);
+    // A stored v2 hash that isn't the dict's: the row's own word (a remote
+    // worker's, or an import's not verified here) gives way to a dict
+    // verified here, which disproves it; a v2 this node vouched for is
+    // kept, and the row isn't upgraded.
+    let dict_v2 = p.info_hash_v2.as_ref().map(|h| h.0.to_vec());
+    if stored_v2.is_some()
+        && stored_v2 != dict_v2
+        && !(locally_verified(t) && v2_unvouched(conn, id, flags_now)?)
+    {
+        return Ok(false);
+    }
+    // The dict's v2 hash is written unless another row holds it (the
+    // unique `torrents_v2` index): then the row keeps no v2 and loses the
+    // v2 marks, as its swarm hash is that row's. A pure v2 dict has no
+    // other hash to stand on, so its row isn't upgraded.
+    let v2_taken = match &p.info_hash_v2 {
+        Some(h) if stored_v2.as_deref() != Some(&h.0[..]) => conn
+            .prepare_cached(V2_TAKEN)?
+            .exists(params![&h.truncated().0[..], id])?,
+        _ => false,
+    };
+    if v2_taken && p.flags & flags::HYBRID == 0 {
+        return Ok(false);
+    }
+    let (new_v2, v2_marks) = if v2_taken {
+        (None, flags::V2 | flags::HYBRID)
+    } else {
+        (p.info_hash_v2.as_ref().map(|h| &h.0[..]), 0)
+    };
     // An import's private restriction is sticky (IMP-1): the fetched info
-    // dict can't clear it.
-    let private = import::sticky_private(conn, id)?;
+    // dict can't clear it. Over a remote row, so is every privacy bit but
+    // `REMOTE_UNVERIFIED`, which this node's own dict settles.
+    let kept_privacy = if remote {
+        flags_now & flags::PRIVACY & !flags::REMOTE_UNVERIFIED
+    } else {
+        0
+    };
+    let private = import::sticky_private(conn, id)? || kept_privacy & flags::PRIVATE != 0;
     let keep = flags::IMPORTED | flags::BACKFILL;
     conn.prepare_cached(
         "UPDATE torrents SET size = ?2, piece_len = ?3, piece_count = ?4, file_count = ?5,
              info_size = ?6, flags = ?7, metadata_at = ?8,
-             info_hash_v2 = coalesce(info_hash_v2, ?9),
-             name = ?10, name_raw = ?11, name_enc = ?12
+             info_hash_v2 = ?9,
+             name = ?10, name_raw = ?11, name_enc = ?12, legacy_enc = ?13
          WHERE id = ?1",
     )?
     .execute(params![
@@ -2470,16 +2698,18 @@ fn upgrade_partial(
         to_i64(p.info_size)?,
         // Private-source only if both the stored row and this commit are:
         // an upgrade never makes a public torrent private.
-        p.flags
+        (p.flags & !v2_marks)
             | (t.extra_flags & !flags::PRIVATE_SOURCE)
             | (flags_now & keep)
             | (flags_now & t.extra_flags & flags::PRIVATE_SOURCE)
+            | kept_privacy
             | if private { flags::PRIVATE } else { 0 },
         t.metadata_at,
-        p.info_hash_v2.as_ref().map(|h| &h.0[..]),
+        new_v2,
         p.name,
         stored_name_raw(p).map(|(raw, _)| raw),
         stored_name_raw(p).map(|(_, enc)| enc),
+        stored_legacy(p),
     ])?;
     conn.prepare_cached(
         "INSERT INTO torrent_files (torrent_id, codec, dict_id, data) VALUES (?1, ?2, ?3, ?4)
@@ -2511,6 +2741,13 @@ fn upgrade_partial(
         .execute([id])?;
     }
     import::verified_upgrade(conn, id, private || p.flags & flags::PRIVATE != 0)?;
+    // The info-derived columns are this node's now, not the worker's
+    // whose record wrote them (WK-12's attribution follows the columns):
+    // purging that worker no longer reaches the row.
+    if remote {
+        conn.prepare_cached("DELETE FROM torrent_worker WHERE torrent_id = ?1")?
+            .execute([id])?;
+    }
     conn.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?
         .execute([id])?;
     Ok(true)
@@ -2608,6 +2845,11 @@ const FIND_BY_HASH: &str = "SELECT id FROM torrents WHERE info_hash = ?1
      SELECT id FROM torrents
      WHERE info_hash_v2 IS NOT NULL AND substr(info_hash_v2, 1, 20) = ?1
      LIMIT 1";
+
+/// Whether another row than `?2` holds the truncated v2 hash `?1`, read
+/// through the partial `torrents_v2` index.
+const V2_TAKEN: &str = "SELECT 1 FROM torrents
+     WHERE info_hash_v2 IS NOT NULL AND substr(info_hash_v2, 1, 20) = ?1 AND id != ?2";
 
 /// Every stored torrent under a swarm hash, as either of its own: what a
 /// hold on it deletes.
@@ -2766,6 +3008,37 @@ fn stored_name_raw(p: &Prepared) -> Option<(&[u8], u8)> {
     name_raw_ok(&p.name, raw, *enc).then_some((raw.as_slice(), *enc))
 }
 
+/// The legacy encoding id a commit stores: one metainfo picks for names,
+/// UTF-8 included.
+fn stored_legacy(p: &Prepared) -> Option<u8> {
+    p.legacy_enc.filter(|&e| legacy_ok(e))
+}
+
+/// Whether `enc` is an encoding id a stored legacy encoding may hold: one
+/// metainfo picks for names, UTF-8 included.
+fn legacy_ok(enc: u8) -> bool {
+    TextEncoding::from_id(enc).is_some_and(|e| !NOT_NAME_ENCODINGS.contains(&e.name()))
+}
+
+/// A stored torrent's legacy encoding: its `legacy_enc` where it holds
+/// one (UTF-8 included), else (a row the column is empty for, or from a
+/// worker that doesn't send it) its raw name's encoding or its file
+/// tree's, where either isn't UTF-8. `None` where none of them gives one.
+pub fn legacy_of(
+    legacy_enc: Option<i64>,
+    name_enc: Option<i64>,
+    tree: TextEncoding,
+) -> Option<TextEncoding> {
+    let id = |e: Option<i64>| {
+        e.and_then(|e| u8::try_from(e).ok())
+            .filter(|&e| legacy_ok(e))
+            .and_then(TextEncoding::from_id)
+    };
+    id(legacy_enc)
+        .or_else(|| id(name_enc).filter(|&e| e != TextEncoding::UTF8))
+        .or_else(|| (tree != TextEncoding::UTF8).then_some(tree))
+}
+
 /// Encodings metainfo never picks for a name: a raw name held in one is
 /// never stored (as the results wire decoder refuses them).
 const NOT_NAME_ENCODINGS: [&str; 4] = ["UTF-16BE", "UTF-16LE", "x-user-defined", "replacement"];
@@ -2810,6 +3083,7 @@ fn kept_raw<'p>(codec: &BlobCodec, p: &'p Prepared) -> Option<&'p [u8]> {
         raw,
         &p.name,
         name_raw,
+        stored_legacy(p).map(i64::from),
         files.codec,
         files.dict_id,
         &files.data,
@@ -2818,19 +3092,23 @@ fn kept_raw<'p>(codec: &BlobCodec, p: &'p Prepared) -> Option<&'p [u8]> {
 }
 
 /// Whether `raw` may be archived beside a row named `name`, with its raw
-/// name bytes and their encoding id when it has them, and the given
-/// file-tree blob ([`kept_raw`]).
+/// name bytes and their encoding id when it has them, its `legacy_enc`
+/// column, and the given file-tree blob ([`kept_raw`]).
 ///
 /// The copy must pass [`archive_safe`], and metainfo must derive from it
 /// ([`archive_info`]) exactly the row's name and the row's file paths, in
 /// order, decoded as the row decodes them, with the copy's name and each
-/// path segment passing [`reads_alike`]. The row's raw name, when it has
-/// one, must meet [`name_raw_ok`].
+/// path segment passing [`reads_alike`]. The copy's name and each of its
+/// path segments, as its bytes ([`archive_forms`]), must read only as the
+/// row's other readings hold ([`reads_within`]). The row's raw name,
+/// when it has one, must meet [`name_raw_ok`].
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn raw_fits_row(
     codec: &BlobCodec,
     raw: &[u8],
     name: &str,
     name_raw: Option<(&[u8], u8)>,
+    legacy_enc: Option<i64>,
     files_codec: Codec,
     dict_id: Option<i64>,
     files: &[u8],
@@ -2840,13 +3118,62 @@ pub(crate) fn raw_fits_row(
     {
         return false;
     }
-    if !archive_safe(raw) {
-        return false;
-    }
-    let Some(info) = archive_info(raw) else {
+    let Some((_, tree)) = copy_derives(codec, raw, name, files_codec, dict_id, files) else {
         return false;
     };
-    // The copy's name and each path segment must pass [`reads_alike`].
+    // The copy's own bytes: each reads only as the row's readings hold.
+    let Some(forms) = archive_forms(raw) else {
+        return false;
+    };
+    let legacy = legacy_of(
+        legacy_enc,
+        name_raw.map(|(_, e)| i64::from(e)),
+        tree.encoding,
+    )
+    .unwrap_or(TextEncoding::UTF8);
+    reads_within(&forms.name, name, legacy)
+        && forms.paths.len() == tree.files.len()
+        && forms.paths.iter().zip(&tree.files).all(|(raw, t)| {
+            raw.len() == t.path.len()
+                && raw
+                    .iter()
+                    .zip(&t.path)
+                    .all(|(r, s)| reads_within(r, &tree.encoding.decode(s), legacy))
+        })
+}
+
+/// The legacy encoding id metainfo reads in archive copy `raw`, where the
+/// copy derives the row named `name` with the given file-tree blob
+/// ([`copy_derives`]).
+pub(crate) fn copy_legacy(
+    codec: &BlobCodec,
+    raw: &[u8],
+    name: &str,
+    files_codec: Codec,
+    dict_id: Option<i64>,
+    files: &[u8],
+) -> Option<u8> {
+    copy_derives(codec, raw, name, files_codec, dict_id, files)
+        .map(|(info, _)| info.legacy_encoding.id())
+}
+
+/// The info metainfo derives from archive copy `raw` and the row's file
+/// tree, where the copy passes [`archive_safe`] and metainfo derives from
+/// it ([`archive_info`]) exactly the row's name and the row's file paths,
+/// in order, decoded as the row decodes them, with the copy's name and
+/// each path segment passing [`reads_alike`].
+fn copy_derives(
+    codec: &BlobCodec,
+    raw: &[u8],
+    name: &str,
+    files_codec: Codec,
+    dict_id: Option<i64>,
+    files: &[u8],
+) -> Option<(Info, filetree::FileTree)> {
+    if !archive_safe(raw) {
+        return None;
+    }
+    let info = archive_info(raw)?;
     if info.name.decode() != name
         || !reads_alike(info.name.encoding, &info.name.raw)
         || !info
@@ -2855,23 +3182,21 @@ pub(crate) fn raw_fits_row(
             .flat_map(|f| &f.path)
             .all(|s| reads_alike(info.path_encoding, s))
     {
-        return false;
+        return None;
     }
-    let Ok(data) = codec.decompress_capped(files_codec, dict_id, files, KEPT_RAW_TREE_CAP) else {
-        return false;
-    };
-    let Ok(tree) = filetree::decode(&data) else {
-        return false;
-    };
+    let data = codec
+        .decompress_capped(files_codec, dict_id, files, KEPT_RAW_TREE_CAP)
+        .ok()?;
+    let tree = filetree::decode(&data).ok()?;
     let decoded = |enc: TextEncoding, path: &[Vec<u8>]| -> Vec<String> {
         path.iter().map(|s| enc.decode(s).into_owned()).collect()
     };
-    tree.files.len() == info.files.len()
-        && tree
-            .files
-            .iter()
-            .zip(&info.files)
-            .all(|(t, a)| decoded(tree.encoding, &t.path) == decoded(info.path_encoding, &a.path))
+    let same_paths =
+        tree.files.len() == info.files.len()
+            && tree.files.iter().zip(&info.files).all(|(t, a)| {
+                decoded(tree.encoding, &t.path) == decoded(info.path_encoding, &a.path)
+            });
+    same_paths.then_some((info, tree))
 }
 
 /// The largest file tree [`kept_raw`] decompresses to compare.
@@ -2887,6 +3212,28 @@ fn get_u64(r: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<u64> {
     u64::try_from(v).map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(idx, rusqlite::types::Type::Integer, Box::new(e))
     })
+}
+
+/// Puts stored torrents `ids` aside, in `c`'s transaction, when the engine
+/// that judged them was loaded at core epoch `judged` and the store's
+/// [`CORE_EPOCH_KEY`] has moved past it: a change to your rules or the
+/// packs committed after they were judged. Returns how many it put aside.
+pub(crate) fn note_core_written(c: &Connection, judged: i64, ids: &[i64]) -> Result<usize> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let now: i64 = c
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [CORE_EPOCH_KEY],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    if judged >= now {
+        return Ok(0);
+    }
+    list_pending::hide_ids(c, ids)
 }
 
 #[cfg(test)]
@@ -3059,6 +3406,29 @@ mod tests {
             .prepare(&format!("EXPLAIN QUERY PLAN {FIND_BY_HASH}"))
             .unwrap()
             .query_map([&[0u8; 20][..]], |r| r.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            plan.iter().all(|step| !step.starts_with("SCAN")),
+            "{plan:?}"
+        );
+        assert!(
+            plan.iter().any(|step| step.contains("torrents_v2")),
+            "{plan:?}"
+        );
+    }
+
+    /// The upgrade's check that another row holds a dict's v2 hash reads
+    /// the partial `torrents_v2` index, not the whole table.
+    #[test]
+    fn the_v2_taken_check_uses_the_v2_index() {
+        let store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let plan: Vec<String> = store
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {V2_TAKEN}"))
+            .unwrap()
+            .query_map(params![&[0u8; 20][..], 1], |r| r.get(3))
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();

@@ -1193,6 +1193,20 @@ impl Live for Supervision {
     fn busy(&self, id: &CompanionId) -> bool {
         self.manager.busy(id)
     }
+    fn accept_sandbox<'a>(
+        &'a self,
+        id: &'a CompanionId,
+        level: Level,
+    ) -> BoxFuture<'a, Result<(), CompanionsError>> {
+        let (m, id) = (self.manager.clone(), id.clone());
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || m.accept_sandbox(&id, level))
+                .await
+                .map_err(|_| CompanionsError::Internal("panicked"))?
+                .map(drop)
+                .map_err(refused)
+        })
+    }
 }
 
 /// What only a running supervisor can do ([`Supervision`] at serve):
@@ -1219,6 +1233,18 @@ pub trait Live: Send + Sync {
     fn busy(&self, id: &CompanionId) -> bool {
         let _ = id;
         false
+    }
+    /// Records `level`, the one you were shown, as accepted for a
+    /// companion held below its confirmed sandbox level
+    /// ([`Manager::accept_sandbox`]). Nothing runs without a supervisor,
+    /// so `not_wired` by default.
+    fn accept_sandbox<'a>(
+        &'a self,
+        id: &'a CompanionId,
+        level: Level,
+    ) -> BoxFuture<'a, Result<(), CompanionsError>> {
+        let _ = (id, level);
+        Box::pin(async { Err(CompanionsError::Refused("not_wired")) })
     }
 }
 
@@ -1496,6 +1522,13 @@ impl Service {
         // The sandbox only where Lodestar runs it, or would.
         let sandbox =
             (runs == CompanionRuns::Lodestar).then(|| sandbox_dto(self.manager.sandbox()));
+        // Against the level its install was confirmed at, only for one
+        // Lodestar installed (X-companion-sandbox-start).
+        let status = if ours {
+            self.manager.sandbox_status(&e.id).unwrap_or(None)
+        } else {
+            None
+        };
         Ok(Companion {
             available,
             credentials: self
@@ -1517,6 +1550,10 @@ impl Service {
             refusal,
             runs,
             sandbox,
+            sandbox_confirmed: status.and_then(|s| s.confirmed).map(level_dto),
+            held: status
+                .filter(|s| s.held)
+                .map(|_| Refusal::SandboxDropped.code().to_owned()),
             templates: e
                 .templates
                 .iter()
@@ -2122,12 +2159,24 @@ pub const DATA_DIR_REQUIRED: &str = "data_dir_required";
 
 /// The sandbox a companion runs in, as the API shows it: a level and a
 /// reason from the API's closed set.
-fn sandbox_dto(s: Sandboxed) -> CompanionSandbox {
-    let level = match s.level {
+fn level_dto(l: Level) -> SandboxLevel {
+    match l {
         Level::Full => SandboxLevel::Full,
         Level::Partial => SandboxLevel::Partial,
         Level::None => SandboxLevel::None,
-    };
+    }
+}
+
+fn level_back(l: SandboxLevel) -> Level {
+    match l {
+        SandboxLevel::Full => Level::Full,
+        SandboxLevel::Partial => Level::Partial,
+        SandboxLevel::None => Level::None,
+    }
+}
+
+fn sandbox_dto(s: Sandboxed) -> CompanionSandbox {
+    let level = level_dto(s.level);
     let reason = match s.reason {
         "landlock" => SandboxReason::Landlock,
         "landlock_unix_sockets" => SandboxReason::LandlockUnixSockets,
@@ -2302,10 +2351,19 @@ impl CompanionsApi for Service {
         })
     }
 
-    fn restart(&self, id: String) -> lodestar_api::ops::BoxFuture<'_, Result<(), CompanionsError>> {
+    fn restart(
+        &self,
+        id: String,
+        accept: Option<SandboxLevel>,
+    ) -> lodestar_api::ops::BoxFuture<'_, Result<(), CompanionsError>> {
         Box::pin(async move {
             let e = self.entry(&id)?;
             self.ours(e).await?;
+            // The level you were shown is recorded first; the restart then
+            // starts it at that level or above (X-companion-sandbox-start).
+            if let Some(level) = accept {
+                self.live.accept_sandbox(&e.id, level_back(level)).await?;
+            }
             self.live.restart(&e.id).await
         })
     }
@@ -3897,7 +3955,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let s = service(dir.path(), pinned(), NATIVE, Arc::new(Unwired));
         assert_eq!(
-            s.restart("qbittorrent".into()).await,
+            s.restart("qbittorrent".into(), None).await,
             Err(CompanionsError::Refused("not_installed"))
         );
         assert_eq!(
@@ -3914,7 +3972,7 @@ mod tests {
         );
         installed(&s, dir.path(), "qbittorrent").await;
         assert_eq!(
-            s.restart("qbittorrent".into()).await,
+            s.restart("qbittorrent".into(), None).await,
             Err(CompanionsError::Refused("not_wired"))
         );
         assert_eq!(
@@ -4161,7 +4219,7 @@ mod tests {
                 .await,
             not
         );
-        assert_eq!(s.restart("qbittorrent".into()).await, not);
+        assert_eq!(s.restart("qbittorrent".into(), None).await, not);
         assert_eq!(s.logs("qbittorrent".into()).await, Err(no));
         assert_eq!(calls.n(), 0);
         assert_eq!(s.rows.get(&row).unwrap(), before);
@@ -4175,7 +4233,7 @@ mod tests {
         s.regenerate("qbittorrent".into(), "webui_password".into())
             .await
             .unwrap();
-        s.restart("qbittorrent".into()).await.unwrap();
+        s.restart("qbittorrent".into(), None).await.unwrap();
         s.logs("qbittorrent".into()).await.unwrap();
         assert_eq!(calls.n(), 3);
     }
@@ -5327,6 +5385,108 @@ mod tests {
         );
         assert_eq!(runs(&s, "prowlarr").await, CompanionRuns::Yours);
         assert_eq!(runs(&docker, "prowlarr").await, CompanionRuns::Yours);
+    }
+
+    /// [`Live`] that records each sandbox level accepted, then restarts.
+    #[derive(Default)]
+    struct Accepts(Mutex<Vec<String>>);
+
+    impl Live for Accepts {
+        fn restart<'a>(
+            &'a self,
+            id: &'a CompanionId,
+        ) -> BoxFuture<'a, Result<(), CompanionsError>> {
+            self.0.lock().unwrap().push(format!("restart {id}"));
+            Box::pin(async { Ok(()) })
+        }
+        fn logs(&self, _: &CompanionId) -> Result<Vec<String>, CompanionsError> {
+            Ok(Vec::new())
+        }
+        fn regenerate<'a>(
+            &'a self,
+            _: &'a CompanionId,
+            _: Field,
+        ) -> BoxFuture<'a, Result<(), CompanionsError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn accept_sandbox<'a>(
+            &'a self,
+            id: &'a CompanionId,
+            level: Level,
+        ) -> BoxFuture<'a, Result<(), CompanionsError>> {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("accept {id} {}", level.code()));
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    /// X-companion-sandbox-start: the row names the confirmed level and,
+    /// below it, `held`; a restart that accepts the level shown records it
+    /// before it restarts. Without a supervisor nothing is recorded.
+    #[tokio::test]
+    async fn a_held_companion_says_why_and_a_restart_accepts_the_level_shown() {
+        use lodestar_companions::sandbox_record::{self, SANDBOX_FILE, SandboxRecord};
+        let dir = tempfile::tempdir().unwrap();
+        let live = Arc::new(Accepts::default());
+        let s = service(dir.path(), pinned(), NATIVE, live.clone());
+        // This computer's own level: the row is read against it.
+        let now = s.manager.sandbox().level;
+        installed(&s, dir.path(), "qbittorrent").await;
+        // Installed before the record existed: nothing confirmed yet.
+        let c = s.get("qbittorrent".into()).await.unwrap();
+        assert_eq!((c.sandbox_confirmed, c.held), (None, None));
+        let home = dir.path().join("companions").join("qbittorrent");
+        let confirmed = SandboxRecord {
+            level: now,
+            accepted: false,
+        };
+        sandbox_record::save(&home, &confirmed).unwrap();
+        let c = s.get("qbittorrent".into()).await.unwrap();
+        assert_eq!((c.sandbox_confirmed, c.held), (Some(level_dto(now)), None));
+        // A record that can't be read holds it, as a lower level does.
+        std::fs::write(home.join(SANDBOX_FILE), b"{").unwrap();
+        let c = s.get("qbittorrent".into()).await.unwrap();
+        assert_eq!(c.sandbox_confirmed, None);
+        assert_eq!(c.held.as_deref(), Some("sandbox_level_dropped"));
+        assert_eq!(c.sandbox.map(|s| s.level), Some(level_dto(now)));
+        s.restart("qbittorrent".into(), Some(level_dto(now)))
+            .await
+            .unwrap();
+        s.restart("qbittorrent".into(), None).await.unwrap();
+        assert_eq!(
+            *live.0.lock().unwrap(),
+            [
+                format!("accept qbittorrent {}", now.code()),
+                "restart qbittorrent".to_owned(),
+                "restart qbittorrent".to_owned()
+            ]
+        );
+        // Without a supervisor: refused, and the record is as it was.
+        let unwired = Service {
+            live: Arc::new(Unwired),
+            ..s.clone_parts()
+        };
+        assert_eq!(
+            unwired
+                .restart("qbittorrent".into(), Some(level_dto(now)))
+                .await,
+            Err(CompanionsError::Refused("not_wired"))
+        );
+        assert_eq!(std::fs::read(home.join(SANDBOX_FILE)).unwrap(), b"{");
+    }
+
+    /// The API's levels and the manager's map one to one, both ways.
+    #[test]
+    fn sandbox_levels_map_both_ways() {
+        for l in [Level::Full, Level::Partial, Level::None] {
+            assert_eq!(level_back(level_dto(l)), l);
+            assert_eq!(
+                serde_json::to_value(level_dto(l)).unwrap(),
+                serde_json::json!(l.code())
+            );
+        }
     }
 
     /// Two route changes at once: the second waits for the first's

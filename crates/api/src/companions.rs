@@ -46,8 +46,9 @@ use utoipa::OpenApi;
 
 use crate::dto::companions::{
     Companion, CompanionAccepted, CompanionEgressChanged, CompanionEgressRequest,
-    CompanionInstallRequest, CompanionList, CompanionLogs, CompanionTemplate, InstallOffer,
-    RemovalPlan, RemoveRequest, RevealRequest, RevealedCredential, SandboxLevel, TemplateRequest,
+    CompanionInstallRequest, CompanionList, CompanionLogs, CompanionRestartRequest,
+    CompanionTemplate, InstallOffer, RemovalPlan, RemoveRequest, RevealRequest, RevealedCredential,
+    SandboxLevel, TemplateRequest,
 };
 use crate::dto::error::ErrorEnvelope;
 use crate::dto::ops::EgressSetting;
@@ -118,7 +119,14 @@ pub trait CompanionsApi: Send + Sync + std::fmt::Debug {
     /// What removing it deletes, without deleting anything.
     fn removal(&self, id: String) -> BoxFuture<'_, Result<RemovalPlan, CompanionsError>>;
     fn remove(&self, id: String) -> BoxFuture<'_, Result<RemovalPlan, CompanionsError>>;
-    fn restart(&self, id: String) -> BoxFuture<'_, Result<(), CompanionsError>>;
+    /// `accept`: the level you were shown and accept for a companion held
+    /// at `sandbox_level_dropped`; recorded before it restarts, and refused
+    /// `sandbox_level_dropped` when this computer is now below it.
+    fn restart(
+        &self,
+        id: String,
+        accept: Option<SandboxLevel>,
+    ) -> BoxFuture<'_, Result<(), CompanionsError>>;
     /// Recent output, already redacted by the binary with the companion's
     /// own credentials.
     fn logs(&self, id: String) -> BoxFuture<'_, Result<Vec<String>, CompanionsError>>;
@@ -203,6 +211,9 @@ fn refusal_message(code: &str) -> &'static str {
         "credential_present" => "A key or password you added is stored for it. Remove that first.",
         "unsandboxed_unconfirmed" => {
             "This program would run without a sandbox, so it could read Lodestar's data. Confirm that you accept this, then try again."
+        }
+        "sandbox_level_dropped" => {
+            "The sandbox on this computer is now below the level this companion was installed with, so it wasn't started. Check its sandbox level, accept it if you're sure, then try again."
         }
         "folder_in_use" => {
             "Its folder in the data folder holds files Lodestar didn't put there, so it's left alone."
@@ -507,18 +518,23 @@ pub(crate) async fn remove_companion(
     Ok(Json(api.remove(id).await?))
 }
 
-/// Restarts it. `202`: the companion's row shows when it's back.
+/// Restarts it. `202`: the companion's row shows when it's back. The body
+/// may be left out. A companion held at `sandbox_level_dropped` restarts
+/// only with `accept_unsandboxed` and the `level` you were shown, which
+/// is recorded as confirmed first.
 #[utoipa::path(
     operation_id = "restartCompanion",
     post,
     path = "/companions/{id}/restart",
     tag = "companions",
     params(("id" = String, Path, description = "The catalogue id.")),
+    request_body(content = Option<CompanionRestartRequest>, description = "Optional."),
     responses(
         (status = 202, body = CompanionAccepted),
         (status = 403, description = "`cross_origin`.", body = ErrorEnvelope),
         (status = 404, description = "`unknown_companion`.", body = ErrorEnvelope),
-        (status = 409, description = "`not_installed`, `not_wired`, `busy`.", body = ErrorEnvelope),
+        (status = 409, description = "`not_installed`, `not_wired`, `busy`, `sandbox_level_dropped` (the sandbox here is below the level its install was confirmed at, or the `level` you accepted isn't the one it gives now).", body = ErrorEnvelope),
+        (status = 422, description = "`bad_body`: not a restart request, or `accept_unsandboxed` and `level` not given together.", body = ErrorEnvelope),
         (status = 415, description = "`unsupported_media_type`: not JSON.", body = ErrorEnvelope),
         (status = 503, description = "`companions_unavailable`: companions are off in this process.", body = ErrorEnvelope),
     )
@@ -527,10 +543,35 @@ pub(crate) async fn restart_companion(
     handle: Handle,
     headers: HeaderMap,
     Path(id): Path<String>,
+    body: axum::body::Bytes,
 ) -> ApiResult<(StatusCode, Json<CompanionAccepted>)> {
     same_origin_json(&headers)?;
     check_id(&id)?;
-    api(handle)?.restart(id.clone()).await?;
+    let bad = || {
+        ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "bad_body",
+            "The request body isn't valid JSON for this endpoint.",
+        )
+    };
+    // Left out, `null` or an object: as a guided plan's body is read.
+    let request = match body.iter().find(|b| !b.is_ascii_whitespace()) {
+        None => CompanionRestartRequest::default(),
+        Some(b'n') => match serde_json::from_slice::<Option<CompanionRestartRequest>>(&body) {
+            Ok(None) => CompanionRestartRequest::default(),
+            _ => return Err(bad()),
+        },
+        Some(b'{') => {
+            serde_json::from_slice::<CompanionRestartRequest>(&body).map_err(|_| bad())?
+        }
+        Some(_) => return Err(bad()),
+    };
+    let accept = match (request.accept_unsandboxed, request.level) {
+        (true, Some(level)) => Some(level),
+        (false, None) => None,
+        _ => return Err(bad()),
+    };
+    api(handle)?.restart(id.clone(), accept).await?;
     Ok((StatusCode::ACCEPTED, Json(CompanionAccepted { id })))
 }
 
@@ -715,7 +756,7 @@ pub(crate) async fn reveal_credential(
         (status = 202, body = CompanionAccepted),
         (status = 403, description = "`cross_origin`.", body = ErrorEnvelope),
         (status = 404, description = "`unknown_companion`, `no_credential`.", body = ErrorEnvelope),
-        (status = 409, description = "`not_installed`, `not_wired`, `busy`.", body = ErrorEnvelope),
+        (status = 409, description = "`not_installed`, `not_wired`, `busy`, `sandbox_level_dropped` (held below the sandbox level its install was confirmed at: accept it through `POST /companions/{id}/restart` first).", body = ErrorEnvelope),
         (status = 415, description = "`unsupported_media_type`: not JSON.", body = ErrorEnvelope),
         (status = 503, description = "`companions_unavailable`: companions are off in this process.", body = ErrorEnvelope),
     )

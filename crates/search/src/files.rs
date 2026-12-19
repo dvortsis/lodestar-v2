@@ -1703,6 +1703,8 @@ fn torrent_ids_in_pieces(
     cancel: &crate::CancelToken,
     piece_docs: DocId,
 ) -> crate::index::Result<IdSet> {
+    // The rebuild yields to this pass while it runs (X-rebuild-scale-cpu).
+    let _running = crate::searching::SEARCHES.start();
     cancel.check()?;
     if query.downcast_ref::<TorrentLevel>().is_some() {
         return Ok(IdSet::default());
@@ -2628,6 +2630,8 @@ fn bad_torrents_at(
     cancel: &crate::CancelToken,
     limits: Limits,
 ) -> crate::index::Result<Option<IdSet>> {
+    // The rebuild yields to this pass while it runs (X-rebuild-scale-cpu).
+    let _running = crate::searching::SEARCHES.start();
     cancel.check()?;
     if f.torrent == ABSENT || f.ext == ABSENT {
         return Ok(None);

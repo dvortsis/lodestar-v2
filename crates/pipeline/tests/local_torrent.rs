@@ -524,3 +524,71 @@ proptest::proptest! {
         }
     }
 }
+
+/// IMP-01: an upload of a torrent stored as a complete but unverified
+/// import gives the row the verified name, files and quality, through the
+/// writer's lease-free entry that the watch folder and a cache's files
+/// share. The import's private restriction is sticky.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_upload_verifies_a_complete_unverified_import() {
+    use lodestar_store::import::{Privacy, Verification};
+    use lodestar_store::{NewTorrent, flags};
+    for private in [false, true] {
+        let (body, key) = file("Sintel 2010 1080p.mkv", Form::V1, false);
+        let mut text = Info::parse(&to_vec(&info("Imported Text", Form::V1, false))).unwrap();
+        text.v1 = Some(key);
+        // As the legacy importer writes it: no info dict.
+        text.info_size = 0;
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let bm = store.register_source("bitmagnet", "1", 0).unwrap();
+        // A legacy import, whole (not `FILES_PARTIAL`), never verified.
+        store
+            .insert(&[NewTorrent {
+                info: &text,
+                raw_info: None,
+                discovered_at: T,
+                metadata_at: T,
+                extra_flags: flags::IMPORTED | if private { flags::PRIVATE } else { 0 },
+                source: bm,
+            }])
+            .unwrap();
+        let id = store.find(&key).unwrap().unwrap();
+        let q = store.import_quality(id).unwrap().unwrap();
+        assert_ne!(q.verification, Verification::Verified);
+
+        let pipeline = Pipeline::start(config(stand_in(CsList::default())), store, Vec::new())
+            .await
+            .unwrap();
+        let outcome = pipeline.uploads().submit(body).await.unwrap();
+        assert!(matches!(outcome, Outcome::Accepted { .. }), "{private}");
+        let existing = || {
+            pipeline
+                .writer_stats()
+                .torrent_cache
+                .existing
+                .load(Ordering::Relaxed)
+        };
+        until("the upload committed over the import", || existing() == 1).await;
+        let store = pipeline.shutdown().await.unwrap();
+
+        assert_eq!(store.find(&key).unwrap(), Some(id), "the same row");
+        let row = store.torrent(id).unwrap().unwrap();
+        assert_eq!(row.name, "Sintel 2010 1080p.mkv");
+        assert_ne!(row.flags & flags::IMPORTED, 0, "provenance stays");
+        let q = store.import_quality(id).unwrap().unwrap();
+        assert_eq!(q.verification, Verification::Verified);
+        assert_eq!(
+            q.privacy,
+            if private {
+                Privacy::Private
+            } else {
+                Privacy::Public
+            }
+        );
+        assert_eq!(row.flags & flags::PRIVATE != 0, private, "sticky");
+        assert!(
+            !anywhere(&store, "Imported Text"),
+            "the import's text is gone"
+        );
+    }
+}

@@ -388,7 +388,16 @@ docker run --rm -it -e PUID=99 -e PGID=100 \
   import inspect --source magnetico --path /import/database.sqlite3
 ```
 - `/mnt/cache/appdata/lodestar` is your Lodestar **Data** path, and `/mnt/user/appdata/magnetico` the folder with magneticod's `database.sqlite3`. Change both to yours.
-- **Keep the database folder writable** (no `:ro`). SQLite needs to create two small files beside it (see Magnetico, below); a read-only folder is refused with `folder_not_writable`.
+- **Keep the database folder writable** (no `:ro`). This is the simple path. SQLite needs to create two small files beside it (see Magnetico, below); a read-only folder is refused with `folder_not_writable`.
+- **To mount the source `:ro` instead,** import a copy switched to a mode that needs no extra files. This changes only the copy, never magneticod's own database:
+  1. Stop magneticod.
+  2. Copy `database.sqlite3`, and its `database.sqlite3-wal` file if there is one, to a folder with free space.
+  3. On the copy, run:
+     ```bash
+     sqlite3 database.sqlite3 'PRAGMA journal_mode=DELETE;'
+     ```
+     **Result:** it prints `delete`, and no `-wal` or `-shm` file stays beside the copy. If the terminal says `sqlite3: command not found`, see [development import troubleshooting](#development-import-troubleshooting).
+  4. In the `docker run` line, mount that folder read-only: `-v /mnt/user/appdata/magnetico-copy:/import:ro`. Change the path to yours.
 - Everything after the image name is the `lodestar` command. Run each command below the same way, replacing `import inspect …`.
 - `--rm` removes the one-off container when it finishes. Your data stays in the data folder.
 
@@ -407,16 +416,19 @@ lodestar import start --source magnetico --path /import/database.sqlite3 --limit
 lodestar import status
 lodestar import resume 1 --source magnetico --path /import/database.sqlite3
 ```
-- **`status` only reads, and works while Lodestar runs.** While an import runs, it waits a few seconds, then shows that import's progress, and how long ago it was updated, for that job only. Other jobs and the full status show once the import pauses or finishes. If another lodestar command is using the database instead, `status` says so and asks you to run it again later. After an import stops, however it stopped, `status` shows the full status again.
+- **`status` only reads, and works while Lodestar runs.** While an import runs, it waits a few seconds, then shows that import's progress, and how long ago it was updated, for that job only. Other jobs and the full status show once the import pauses or finishes. If another lodestar command is using the database instead, `status` says so and asks you to run it again later. After an import stops, `status` shows the full status again.
+- **If an import was killed** (the computer lost power, or the process was stopped by force), its job shows as `blocked: interrupted`. Until something records it, `status` adds **Not yet recorded**: the database still says the job is running. Lodestar's next start records it, and so does the next `import start`, `resume`, `pause`, `cancel` or `remove` (`inspect` and `status` only read). Nothing is lost. Run `resume` with the same source flags to carry on from the last saved batch.
+- **After an interruption, `resume` checks again before it carries on:** that the source is the same database, and that the data folder has room for **everything still to import**, not just the next batch. If the rest won't fit, the job is blocked for space and nothing more is read. Free some space on the disk that holds the data folder (§6), or move the folder to a bigger disk, then run `resume` again. A `--limit` run checks only for the torrents it imports.
 - **Memory and space:** while it writes, an import uses up to 256 MiB more memory as a database cache, never more than `mmap_mib` under `[store]` in `config.toml` (256 by default). On a NAS or container with little memory, lower `mmap_mib` before you import. The space check also leaves about 300 MB for the database's working file.
 - **Ctrl-C pauses the job at the last saved batch.** A second Ctrl-C quits at once. Either way, `resume` carries on from the last saved batch, with the same source flags. Nothing is imported twice.
 - **`resume` checks the source is the same database** the job started on. If it changed, the job is blocked and says why. Start a new job for the new database.
-- **Start Lodestar again afterwards.** It indexes the imported torrents and re-fetches incomplete file lists.
+- **Start Lodestar again afterwards.** It indexes the imported torrents. Search shows them as imported, not verified, until Lodestar has fetched each one's info dict from other BitTorrent users and checked it against the torrent's hash.
+- **Verifying takes time, and needs nothing from you.** Lodestar fetches the info dicts in the background, a few each second, and gives the work at most a quarter of its peer lookups, and a quarter only while nothing new is waiting, so finding new torrents keeps most of its capacity. Torrents the crawler sees again go first. The rest follow in order; a large import takes weeks or months to get through once. A torrent no one shares any more can't be verified: it stays imported, and Lodestar tries again about a month after each full pass. Lodestar never looks up a torrent that's private or that only a private source reported. To follow the progress, see `verify_feed_cursor` and `verify_feed_upgraded_total` in [docs/metrics.md](metrics.md#verify-feeder-x-import-verify-refetch-2026-12-18).
 - **Every imported torrent goes through your content filters,** as found torrents do. A torrent the filters removed earlier is never brought back.
 - Add `--json` to `inspect`, `start`, `resume`, `status` and `remove` for output a script can read.
 
 **Magnetico:**
-- **Two small files appear beside the database:** `database.sqlite3-wal` and `database.sqlite3-shm`. SQLite creates them whenever anything opens the database, even only to read it. They're harmless, and magneticod uses them too. **Leave them.** If magneticod stopped without shutting down cleanly, the `-wal` file holds torrents that aren't in the database file yet, and deleting it loses them.
+- **Two small files appear beside the database:** `database.sqlite3-wal` and `database.sqlite3-shm`. SQLite creates them whenever anything opens the database, even only to read it. They're harmless, and magneticod uses them too. **Leave them.** (A copy switched to `journal_mode=DELETE` needs neither; see the read-only option above.) If magneticod stopped without shutting down cleanly, the `-wal` file holds torrents that aren't in the database file yet, and deleting it loses them.
 - **A database on a network share is refused unless you allow that share:** `--allow-share \\nas\share`. Opening a share can send your Windows account's credentials to that server, so allow only a server you trust.
 - **On Windows, use the database's drive letter** (`D:\magnetico\database.sqlite3`), not a volume path (`\\?\Volume{…}`), which is refused.
 - **magneticod's oldest layouts (v0 and v1) are refused.** Run a current magneticod on the database once, which upgrades it, then import.
@@ -429,6 +441,19 @@ lodestar import resume 1 --source magnetico --path /import/database.sqlite3
 - **A database that's still being written is refused.** The check watches the whole PostgreSQL server, so run `VACUUM ANALYZE` on a restored copy before importing, as the restore guide does, and don't import from a server other apps write to.
 - **In a one-off container, `--host localhost` is that container,** not your server. If Bitmagnet's PostgreSQL port is published on the same server, add `--network host` to `docker run` and use `--host 127.0.0.1 --allow-plaintext-loopback`. For a database on another machine, use its address; TLS is then required.
 - **Put the password file in a mounted folder,** for example `-v /mnt/user/appdata/lodestar-import:/secrets:ro` with `--password-file /secrets/pg-password`.
+- **A database that isn't on this machine or your local network goes through the importer's route:** a SOCKS5 proxy you save, or the crawl's network interface (`dht.interface`), or else directly. A database on your network is always reached directly. **(newer than v0.5.1)** To send the import through a SOCKS5 proxy that asks for a user name and password:
+  1. Put the user name on the first line of a file, and the password on the second, with a text editor. Make the file readable only by you: `chmod 600 proxy-login`. In a one-off container, put it in the mounted folder that holds the password file (`/secrets/proxy-login`).
+  2. With Lodestar stopped, save the route and the login:
+     ```bash
+     lodestar import egress set socks5 10.8.0.1 1080 proxy --login-file proxy-login
+     ```
+     Change `10.8.0.1 1080` to your proxy's address and port. `proxy` looks names up on the proxy, so the lookup stays inside it; `local` looks them up on this machine. To pipe the login from a password manager instead of a file, use `--login-file -`; in a one-off container, add `-i` to `docker run` so the pipe reaches it. Typing it at the prompt isn't accepted, because the password would show as you type.
+     **Result:** It says it saved the route and its proxy login. The login is stored sealed with your install's key file (`secrets.key`, in the data folder), like the logins you save for sources in the app. It never goes on the command line, so other users can't see it there. Delete the file now: Lodestar doesn't need it again.
+  3. Check it: `lodestar import egress show`.
+     **Result:** It prints the route and `Proxy login saved: yes`, never the login itself.
+  - A login file that other users can read is refused (Linux, Unraid and Docker). On Windows the file's permissions aren't checked, so pipe the login in.
+  - Saving the same proxy's route again without `--login-file` keeps the login; `--no-login` removes it. A route to another proxy (another address or port) needs that proxy's login, or `--no-login`: a login is never sent to a proxy it wasn't saved for. `lodestar import egress set direct` and `lodestar import egress clear` remove it too.
+  - If the proxy refuses the login, the import stops with `proxy_login_refused` and sends nothing to the database. If the saved login can't be read (half of it is missing, or the key file was lost or replaced), the import is refused before anything is sent: save the login again.
 - **`lodestar import-bitmagnet`** still works, as the old name for `lodestar import start --source bitmagnet`. Run again, it carries on with its unfinished job. If the old command left a cursor file, the new job carries on from it once.
   - **Torrents the old command imported before this version can't be taken back** with `lodestar import remove`, because it didn't record which import stored them. A backup from before that import is their only undo.
 

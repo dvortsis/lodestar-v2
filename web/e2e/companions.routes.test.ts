@@ -33,6 +33,8 @@ const rows: Companion[] = [
 		refusal: null,
 		runs: 'lodestar',
 		sandbox: { level: 'full', reason: 'landlock' },
+		sandbox_confirmed: 'full',
+		held: null,
 		templates: ['compose']
 	},
 	{
@@ -49,6 +51,8 @@ const rows: Companion[] = [
 		refusal: 'native_in_container',
 		runs: 'own_container',
 		sandbox: null,
+		sandbox_confirmed: null,
+		held: null,
 		templates: []
 	}
 ];

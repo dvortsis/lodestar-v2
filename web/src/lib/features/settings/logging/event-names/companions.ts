@@ -44,6 +44,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_companions_recovered_n,
 		m.settings_logging_ev_companions_recovered_h
 	],
+	'companions.sandbox_dropped': [
+		m.settings_logging_ev_companions_sandbox_dropped_n,
+		m.settings_logging_ev_companions_sandbox_dropped_h
+	],
 	'companions.stop_incomplete': [
 		m.settings_logging_ev_companions_stop_incomplete_n,
 		m.settings_logging_ev_companions_stop_incomplete_h

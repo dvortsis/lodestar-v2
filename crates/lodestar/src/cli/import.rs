@@ -18,12 +18,13 @@
 //! committed batch.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use clap::{Args, Subcommand, ValueEnum};
 use lodestar_filter::{Engine, Sealer};
 use lodestar_pipeline::StoreFilter;
+use lodestar_sources::consent::SourceCredentials;
 use lodestar_sources_importers::driver::{self, Adapter, Ended, Report};
 use lodestar_sources_importers::{bitmagnet, magnetico};
 use lodestar_store::Store;
@@ -107,6 +108,12 @@ pub enum Action {
     },
     /// Stop a job for good; what it imported stays (server stopped)
     Cancel { job: i64 },
+    /// The Bitmagnet importer's network route and its proxy login: show,
+    /// set, clear (set and clear: server stopped)
+    Egress {
+        #[command(subcommand)]
+        action: egress::EgressAction,
+    },
     /// Take back the torrents a cancelled or finished job imported (server
     /// stopped); asks first unless --yes
     Remove {
@@ -283,6 +290,7 @@ pub fn run(config: &Config, args: ImportArgs) -> Outcome {
             s.cancel_import_job(j.id, j.revision, unix_now())
         }),
         Action::Remove { job, yes, json } => remove(config, job, yes, json),
+        Action::Egress { action } => egress::run(config, action),
     }
 }
 
@@ -310,8 +318,8 @@ pub fn legacy(config: &Config, args: super::ImportBitmagnetArgs) -> Outcome {
     block_on(async {
         // Run again, the old command carried on: so does its new form.
         let unfinished = {
-            let store = open_exclusive(config)?;
-            let opened = open_source(config, Some(&store), &source).await?;
+            let (store, login) = saved_login(open_exclusive(config)?, config, &source)?;
+            let opened = open_source(config, Some(&store), login, &source).await?;
             job_for(&store, &opened.adapter)?.map(|j| j.id)
         };
         match unfinished {
@@ -383,7 +391,15 @@ fn open_exclusive(config: &Config) -> Outcome<Store> {
     lodestar_search::repair_store_behind_index(index_root, &db, &search).map_err(|e| {
         Failure::Failed(format!("checking the search index against the store: {e}"))
     })?;
-    open()
+    let mut store = open()?;
+    // Held to itself now, so no other import is running: a job still
+    // marked as reading had its process die. It's recorded as interrupted
+    // before the verb acts, so `resume` revalidates it (IMP-1's restart
+    // rule).
+    store
+        .interrupt_import_jobs(unix_now())
+        .map_err(failed("marking interrupted import jobs"))?;
+    Ok(store)
 }
 
 /// Marks the hot-column snapshot stale before the store's torrents
@@ -401,11 +417,40 @@ struct Opened {
     counted: bool,
 }
 
+/// The login saved for the Bitmagnet importer's proxy, read through the
+/// sources' sealed-credential path ([`SourceCredentials::socks5_existing`]):
+/// the store's sealed rows, opened with the key file in the data folder,
+/// as the server opens every source's, but never creating that file: an
+/// import may run beside the server, as another user. The verbs hold the store
+/// exclusively, so no second connection can open beside it: it's lent to
+/// the credentials for the read and handed back. Only a Bitmagnet source
+/// reads one.
+fn saved_login(store: Store, config: &Config, args: &SourceArgs) -> Outcome<(Store, route::Login)> {
+    if args.source != SourceKind::Bitmagnet {
+        return Ok((store, Ok(None)));
+    }
+    let shared = Arc::new(Mutex::new(store));
+    // The credentials, and their share of the store, go at the end of the
+    // statement.
+    let login = SourceCredentials::new(shared.clone(), config.data_dir.clone())
+        .socks5_existing(bitmagnet::ADAPTER);
+    let store = Arc::try_unwrap(shared)
+        .map_err(|_| Failure::Failed("reading the importer's proxy login".into()))?
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner);
+    Ok((store, login))
+}
+
 /// The egress route a Bitmagnet connection takes to a host off this
 /// machine and the local network ([`route`]): the importer's saved
-/// setting in `store`, then the crawl interface (`config.toml`'s, or the
-/// one saved in the app). With no store yet, nothing is saved.
-async fn bitmagnet_route(config: &Config, store: Option<&Store>) -> Outcome<route::Dialer> {
+/// setting in `store` with the login saved for its proxy, then the crawl
+/// interface (`config.toml`'s, or the one saved in the app). With no
+/// store yet, nothing is saved.
+async fn bitmagnet_route(
+    config: &Config,
+    store: Option<&Store>,
+    login: route::Login,
+) -> Outcome<route::Dialer> {
     let (saved, config) = match store {
         Some(s) => (
             lodestar_pipeline::control::saved_settings(s, bitmagnet::ADAPTER, false)
@@ -425,13 +470,21 @@ async fn bitmagnet_route(config: &Config, store: Option<&Store>) -> Outcome<rout
         .map(|i| i.map(|i| i.name().to_owned()));
     route::importer_route(
         saved,
+        login,
         interface,
         &lodestar_integrations::net::SystemResolver,
     )
     .await
 }
 
-async fn open_source(config: &Config, store: Option<&Store>, args: &SourceArgs) -> Outcome<Opened> {
+/// Opens the source `args` names. `login` is the one saved for the
+/// Bitmagnet importer's proxy ([`saved_login`]).
+async fn open_source(
+    config: &Config,
+    store: Option<&Store>,
+    login: route::Login,
+    args: &SourceArgs,
+) -> Outcome<Opened> {
     args.check()?;
     match args.source {
         SourceKind::Magnetico => {
@@ -449,7 +502,7 @@ async fn open_source(config: &Config, store: Option<&Store>, args: &SourceArgs) 
         }
         SourceKind::Bitmagnet => {
             let mut settings = args.bitmagnet_settings()?;
-            settings.route = Some(bitmagnet_route(config, store).await?.into_route());
+            settings.route = Some(bitmagnet_route(config, store, login).await?.into_route());
             let src = bitmagnet::Source::open(&settings).await.map_err(refused)?;
             let rows = src.estimate_rows().await.map_err(refused)?;
             Ok(Opened {
@@ -627,7 +680,14 @@ async fn inspect(config: &Config, args: &SourceArgs, json: bool) -> Outcome {
     } else {
         None
     };
-    let opened = open_source(config, store.as_ref().map(|(s, _)| s), args).await?;
+    let (store, login) = match store {
+        Some((s, stored)) => {
+            let (s, login) = saved_login(s, config, args)?;
+            (Some((s, stored)), login)
+        }
+        None => (None, Ok(None)),
+    };
+    let opened = open_source(config, store.as_ref().map(|(s, _)| s), login, args).await?;
     let space = store
         .as_ref()
         .map(|(_, stored)| space_with(config, *stored, opened.rows));
@@ -730,8 +790,8 @@ async fn start(
     json: bool,
     legacy_cursor: Option<&Path>,
 ) -> Outcome {
-    let mut store = open_exclusive(config)?;
-    let mut opened = open_source(config, Some(&store), args).await?;
+    let (mut store, login) = saved_login(open_exclusive(config)?, config, args)?;
+    let mut opened = open_source(config, Some(&store), login, args).await?;
     if let Some(j) = job_for(&store, &opened.adapter)? {
         return Err(Failure::Refused(format!(
             "job {} already imports this source ({}). Carry on with `lodestar import resume {}` \
@@ -877,9 +937,9 @@ async fn resume(
     limit: Option<u64>,
     json: bool,
 ) -> Outcome {
-    let mut store = open_exclusive(config)?;
+    let (mut store, login) = saved_login(open_exclusive(config)?, config, args)?;
     let job = load(&store, id)?;
-    let mut opened = open_source(config, Some(&store), args).await?;
+    let mut opened = open_source(config, Some(&store), login, args).await?;
     if job.adapter != opened.adapter.name() {
         return Err(Failure::Failed(format!(
             "job {id} imports from {}, not {}",
@@ -1324,18 +1384,26 @@ fn status(config: &Config, id: Option<i64>, json: bool) -> Outcome {
             Err(e) => return held(e, "reading the import jobs"),
         },
     };
+    let shown = as_shown(jobs);
     if json {
-        let out: Vec<_> = jobs.iter().map(job_json).collect();
+        let out: Vec<_> = shown
+            .iter()
+            .map(|(j, u)| {
+                let mut v = job_json(j);
+                v["recorded"] = json!(!u);
+                v
+            })
+            .collect();
         println!(
             "{}",
             serde_json::to_string_pretty(&out).map_err(failed("encoding"))?
         );
         return Ok(());
     }
-    if jobs.is_empty() {
+    if shown.is_empty() {
         println!("No import jobs yet. Check a source with `lodestar import inspect`.");
     }
-    for j in &jobs {
+    for (j, unrecorded) in &shown {
         let c = &j.counters;
         println!(
             "Job {} ({}): {}. {} read: {} new, {} already stored, {} waiting for details, {} \
@@ -1351,6 +1419,15 @@ fn status(config: &Config, id: Option<i64>, json: bool) -> Outcome {
             format_count(c.quarantined),
             format_count(c.invalid)
         );
+        if *unrecorded {
+            println!(
+                "  Not yet recorded: the import stopped without saving its state. Lodestar's next \
+                 start, or the next `lodestar import start`, `resume`, `pause`, `cancel` or \
+                 `remove`, records it; `lodestar import resume {}` checks the source again and \
+                 carries on.",
+                j.id
+            );
+        }
         if j.phase == Phase::Indexing && j.control == Control::Running {
             println!(
                 "  Waiting for the search index: the job completes once the running server, with \
@@ -1359,6 +1436,25 @@ fn status(config: &Config, id: Option<i64>, json: bool) -> Outcome {
         }
     }
     Ok(())
+}
+
+/// The jobs as `status` shows them, each with whether it's shown as
+/// interrupted though the store doesn't say so yet. `status` read them
+/// without contention: no import holds the store (one holds it to itself
+/// for its whole run), and the server drives none, so a job still marked
+/// as reading has no process left. It's shown as interrupted, and nothing
+/// is written: the next start or writing verb records it (IMP-03).
+fn as_shown(jobs: Vec<ImportJob>) -> Vec<(ImportJob, bool)> {
+    jobs.into_iter()
+        .map(|mut j| {
+            let dead = j.control == Control::Running && j.phase.code() <= Phase::Committing.code();
+            if dead {
+                j.control = Control::Blocked;
+                j.reason = Some(Reason::Interrupted);
+            }
+            (j, dead)
+        })
+        .collect()
 }
 
 /// A reading verb's store error: another command's lock becomes
@@ -1561,6 +1657,7 @@ fn remove_all(store: &mut Store, id: i64) -> Outcome<Removed> {
     Ok(total)
 }
 
+mod egress;
 mod progress;
 mod route;
 

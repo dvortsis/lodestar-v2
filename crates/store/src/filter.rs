@@ -133,6 +133,61 @@ pub const CORE_UNREADABLE_KEY: &str = "filter.core.unreadable";
 /// ([`Store::core_rejudge_from_start`]): a batch judged before the move
 /// never records its place over the restart.
 pub const CORE_EPOCH_KEY: &str = "filter.core.epoch";
+/// Set by a change that makes the core hold more (a core rule switched
+/// on, an override list entry taken out) until the core re-judge it puts
+/// due has gone over every stored torrent in its second phase: meanwhile
+/// the store serves only the torrents up to [`CORE_GATE_AFTER_KEY`]
+/// ([`CoreGate`]). Its value is when it was set.
+pub const CORE_GATE_KEY: &str = "filter.core.gate";
+/// While [`CORE_GATE_KEY`] is set: the highest torrent id the core
+/// re-judge has judged in a second phase that started at the first stored
+/// torrent. The change that sets the gate sets it to 0; another filter
+/// change that starts the re-judge again keeps it.
+pub const CORE_GATE_AFTER_KEY: &str = "filter.core.gate.after";
+/// While [`CORE_GATE_KEY`] is set: how many times in a row putting aside
+/// what wouldn't read in a batch the breaker stopped failed
+/// ([`Store::put_aside_under_gate`]), and when the first of them did.
+pub const CORE_GATE_FAILED_KEY: &str = "filter.core.gate.failed";
+pub const CORE_GATE_FAILED_SINCE_KEY: &str = "filter.core.gate.failed_since";
+/// Failures in a row ([`CORE_GATE_FAILED_KEY`]) from which status says
+/// the core re-judge is stuck ([`CoreGate::stalled`]).
+pub const CORE_GATE_STALL_AFTER: i64 = 3;
+
+/// The condition, in SQL, under which the store serves a row of
+/// `torrents` aliased `t` as far as [`CORE_GATE_KEY`] goes: the gate
+/// isn't set, or the row's id is at most [`CORE_GATE_AFTER_KEY`].
+/// [`Store::serves`] and every reader that serves stored torrents in SQL
+/// read the gate with it ([`CORE_GATE_SQL`]).
+macro_rules! core_gate_sql {
+    () => {
+        "(NOT EXISTS (SELECT 1 FROM settings WHERE key = 'filter.core.gate') \
+         OR t.id <= coalesce((SELECT CAST(value AS INTEGER) FROM settings \
+                              WHERE key = 'filter.core.gate.after'), 0))"
+    };
+}
+pub(crate) use core_gate_sql;
+
+/// [`core_gate_sql`]'s condition, for a row of `torrents` aliased `t`.
+pub const CORE_GATE_SQL: &str = core_gate_sql!();
+
+/// Where a core re-judge stands while [`CORE_GATE_KEY`] is set, for
+/// status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CoreGate {
+    /// 1: the torrents it judges first; 2: every other.
+    pub phase: i64,
+    /// The store serves the torrents up to this id
+    /// ([`CORE_GATE_AFTER_KEY`]).
+    pub after: i64,
+    /// The highest stored torrent id.
+    pub max_id: i64,
+    /// When the gate was set, in Unix seconds.
+    pub since: i64,
+    /// Once putting aside what wouldn't read has failed
+    /// [`CORE_GATE_STALL_AFTER`] times in a row: when the first of them
+    /// failed, and how many have.
+    pub stalled: Option<(i64, i64)>,
+}
 
 /// How big a stored file list [`Store::files_bounded`] reads.
 #[derive(Debug, Clone, Copy)]
@@ -238,6 +293,97 @@ pub(crate) fn core_due_from_start(c: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Sets [`CORE_GATE_KEY`] in `c`'s transaction, with the core re-judge
+/// put due ([`core_due_from_start`]) and nothing served past id 0 until
+/// it judges it.
+pub(crate) fn gate_core(c: &Connection) -> rusqlite::Result<()> {
+    core_due_from_start(c)?;
+    // Its value is when it was set, kept through later changes.
+    c.execute(
+        "INSERT INTO settings (key, value)
+         VALUES (?1, CAST(strftime('%s', 'now') AS INTEGER))
+         ON CONFLICT (key) DO NOTHING",
+        [CORE_GATE_KEY],
+    )?;
+    c.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, 0)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        [CORE_GATE_AFTER_KEY],
+    )?;
+    Ok(())
+}
+
+/// Whether a snapshot `copy` taking `live`'s core switches, override
+/// list and payload signatures is gated ([`gate_core`]): `live` is, its
+/// core switches, override list entries or payload signatures differ
+/// from `copy`'s, either has no such table, or `copy` was taken with a
+/// core re-judge under way.
+pub(crate) fn gate_differs(copy: &Connection, live: &Connection) -> rusqlite::Result<bool> {
+    let gated = live
+        .query_row(
+            "SELECT 1 FROM settings WHERE key = ?1",
+            [CORE_GATE_KEY],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    let rows = |c: &Connection, sql: &str| -> rusqlite::Result<Vec<Vec<rusqlite::types::Value>>> {
+        let mut stmt = c.prepare(sql)?;
+        let n = stmt.column_count();
+        let rows = stmt.query_map([], |r| (0..n).map(|i| r.get(i)).collect())?;
+        rows.collect()
+    };
+    let has = |c: &Connection, table: &str| -> rusqlite::Result<bool> {
+        c.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [table],
+            |r| r.get::<_, i64>(0),
+        )
+        .map(|n| n > 0)
+    };
+    for (table, sql) in [
+        (
+            "core_membership",
+            "SELECT rule, enabled FROM core_membership ORDER BY rule",
+        ),
+        (
+            "override_list",
+            "SELECT id, kind, value, strength, scope, expires_at, shadow_until
+             FROM override_list ORDER BY id",
+        ),
+        ("cs_sigs", "SELECT sig FROM cs_sigs ORDER BY sig"),
+    ] {
+        // A copy from a build that had no such table has none of them.
+        if !has(copy, table)? || !has(live, table)? || rows(copy, sql)? != rows(live, sql)? {
+            return Ok(true);
+        }
+    }
+    // A copy whose core re-judge was under way when it was taken, in a
+    // build that kept no gate: its torrents weren't all judged.
+    let passing = copy
+        .query_row(
+            "SELECT 1 FROM settings WHERE key = ?1",
+            [CORE_PASS_KEY],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    Ok(gated || passing)
+}
+
+/// Lifts [`CORE_GATE_KEY`] in `c`'s transaction.
+fn lift_gate(c: &Connection) -> rusqlite::Result<()> {
+    for key in [
+        CORE_GATE_KEY,
+        CORE_GATE_AFTER_KEY,
+        CORE_GATE_FAILED_KEY,
+        CORE_GATE_FAILED_SINCE_KEY,
+    ] {
+        c.execute("DELETE FROM settings WHERE key = ?1", [key])?;
+    }
+    Ok(())
+}
+
 fn max_id(tx: &Transaction<'_>) -> Result<i64> {
     Ok(
         tx.query_row("SELECT coalesce(max(id), 0) FROM torrents", [], |r| {
@@ -280,6 +426,7 @@ impl Store {
             put_setting(&tx, CORE_JUDGED_KEY, version)?;
         }
         let epoch = get(CORE_EPOCH_KEY)?.unwrap_or(0);
+        let gated = get(CORE_GATE_KEY)?.is_some();
         let due = if get(CORE_PASS_KEY)? == Some(version) {
             // A pass under way: on from its place.
             Some(CorePass {
@@ -291,7 +438,9 @@ impl Store {
                 unreadable: get(CORE_UNREADABLE_KEY)?.unwrap_or(0),
                 epoch,
             })
-        } else if judged < version {
+        } else if judged < version || gated {
+            // Under the core gate, from the first stored torrent: only a
+            // pass over every one lifts it.
             Some(CorePass::starting(0))
         } else {
             let seen = get(CORE_SEEN_KEY)?.unwrap_or(0);
@@ -299,6 +448,92 @@ impl Store {
         };
         tx.commit()?;
         Ok(due.map(|p| CorePass { epoch, ..p }))
+    }
+
+    /// While [`CORE_GATE_KEY`] is set, puts stored torrents `ids` aside
+    /// to be judged at once ([`crate::flags::LIST_PENDING`]): the core
+    /// re-judge's breaker stopped the batch they're in, and they wouldn't
+    /// read, so the gate moving past them never serves them unjudged.
+    /// Returns how many it put aside: none when the gate isn't set.
+    ///
+    /// A failure is counted ([`CORE_GATE_FAILED_KEY`]), and the count
+    /// goes once one succeeds: the batch is tried again from the same
+    /// place, and the gate stays set meanwhile.
+    pub fn put_aside_under_gate(&mut self, ids: &[i64]) -> Result<usize> {
+        match self.put_aside_gated(ids) {
+            Ok(n) => {
+                for key in [CORE_GATE_FAILED_KEY, CORE_GATE_FAILED_SINCE_KEY] {
+                    self.conn
+                        .execute("DELETE FROM settings WHERE key = ?1", [key])?;
+                }
+                Ok(n)
+            }
+            Err(e) => {
+                // Counted where it can be: the error is what's returned.
+                let _ = self.conn.execute(
+                    "INSERT INTO settings (key, value)
+                     SELECT ?1, CAST(strftime('%s', 'now') AS INTEGER)
+                     WHERE EXISTS (SELECT 1 FROM settings WHERE key = ?2)
+                     ON CONFLICT (key) DO NOTHING",
+                    params![CORE_GATE_FAILED_SINCE_KEY, CORE_GATE_KEY],
+                );
+                let _ = self.conn.execute(
+                    "INSERT INTO settings (key, value)
+                     SELECT ?1, 1 WHERE EXISTS (SELECT 1 FROM settings WHERE key = ?2)
+                     ON CONFLICT (key) DO UPDATE SET value = value + 1",
+                    params![CORE_GATE_FAILED_KEY, CORE_GATE_KEY],
+                );
+                Err(e)
+            }
+        }
+    }
+
+    fn put_aside_gated(&mut self, ids: &[i64]) -> Result<usize> {
+        let tx = crate::begin_write(&mut self.conn)?;
+        let gated = tx
+            .query_row(
+                "SELECT 1 FROM settings WHERE key = ?1",
+                [CORE_GATE_KEY],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        let n = if gated {
+            crate::list_pending::hide_ids(&tx, ids)?
+        } else {
+            0
+        };
+        tx.commit()?;
+        Ok(n)
+    }
+
+    /// Where the core re-judge stands while [`CORE_GATE_KEY`] is set, or
+    /// `None` when it isn't.
+    pub fn core_gate_progress(&self) -> Result<Option<CoreGate>> {
+        let get = |key: &str| -> Result<Option<i64>> {
+            Ok(self
+                .conn
+                .prepare_cached("SELECT CAST(value AS INTEGER) FROM settings WHERE key = ?1")?
+                .query_row([key], |r| r.get(0))
+                .optional()?)
+        };
+        let Some(since) = get(CORE_GATE_KEY)? else {
+            return Ok(None);
+        };
+        let max_id = self
+            .conn
+            .prepare_cached("SELECT coalesce(max(id), 0) FROM torrents")?
+            .query_row([], |r| r.get(0))?;
+        Ok(Some(CoreGate {
+            phase: get(CORE_PHASE_KEY)?.unwrap_or(1),
+            after: get(CORE_GATE_AFTER_KEY)?.unwrap_or(0),
+            max_id,
+            since,
+            stalled: match (get(CORE_GATE_FAILED_SINCE_KEY)?, get(CORE_GATE_FAILED_KEY)?) {
+                (Some(at), Some(n)) if n >= CORE_GATE_STALL_AFTER => Some((at, n)),
+                _ => None,
+            },
+        }))
     }
 
     /// Whether `pass` was read under the current [`CORE_EPOCH_KEY`].
@@ -318,6 +553,11 @@ impl Store {
     /// Nothing is recorded when the core changed since `pass` was read
     /// ([`CorePass::epoch`]): the pass starts again from where that change
     /// put it.
+    ///
+    /// Under the core gate, a second phase from the first stored torrent
+    /// raises [`CORE_GATE_AFTER_KEY`] to `pass.after`, and the phase after
+    /// it, which judges again only the ranges the breaker stopped, lifts
+    /// the gate.
     pub fn set_core_rejudge(&mut self, version: i64, pass: &CorePass) -> Result<()> {
         let tx = crate::begin_write(&mut self.conn)?;
         if !Store::core_epoch_is(&tx, pass.epoch)? {
@@ -334,6 +574,23 @@ impl Store {
         ];
         for (key, value) in CORE_PASS_KEYS.into_iter().zip(values) {
             put_setting(&tx, key, value)?;
+        }
+        let gated: bool = tx
+            .query_row(
+                "SELECT 1 FROM settings WHERE key = ?1",
+                [CORE_GATE_KEY],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if gated && pass.phase == 2 && pass.start == 0 {
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT (key) DO UPDATE SET value = max(value, excluded.value)",
+                params![CORE_GATE_AFTER_KEY, pass.after],
+            )?;
+        } else if gated && pass.phase > 2 {
+            lift_gate(&tx)?;
         }
         tx.commit()?;
         Ok(())
@@ -360,6 +617,7 @@ impl Store {
         for key in CORE_PASS_KEYS {
             tx.execute("DELETE FROM settings WHERE key = ?1", [key])?;
         }
+        lift_gate(&tx)?;
         tx.commit()?;
         Ok(true)
     }
@@ -726,14 +984,43 @@ fn floor_sigs(
     Ok(out)
 }
 
+/// What a change that adds payload signatures (CS-8a keys) found before
+/// the store lock: the stored torrents the search index holds under
+/// `sigs`, the id it had indexed up to, and the re-index it had read up
+/// to. In the change's transaction, they, every torrent stored after
+/// `after`, and every torrent whose re-index is logged after `reindexed`
+/// (its index entry may not match the row as stored) are put aside
+/// to be judged at once ([`crate::flags::LIST_PENDING`]), when the keys
+/// it adds are all among `sigs` and that's at most [`crate::MAX_ASIDE`]
+/// torrents. Otherwise the core gate is set ([`gate_core`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SigAside {
+    /// The signatures searched for.
+    pub sigs: Vec<u64>,
+    /// The stored torrents found under them, and any whose index entry
+    /// may be out of date.
+    pub ids: Vec<i64>,
+    /// The highest torrent id the search could see.
+    pub after: i64,
+    /// The last `reindex_log` entry the search's index had applied.
+    pub reindexed: i64,
+    /// The change's [`Store::pin_aside`] record, which its transaction
+    /// lets go.
+    pub pin: Option<String>,
+}
+
 /// Adds each signature as a CS-8 key given by the CS-1 entry beside it,
-/// and returns the signatures it holds now, each once. A new key puts the
-/// core re-judge due from the start, as [`Store::add_cs_sig`] does. A key
-/// already held that no entry gives (one a rollback carried back without
-/// its entries) stays unowned: an entry linked to it could remove it while
-/// what it came from still needs it.
-fn link_sigs(tx: &Transaction<'_>, linked: &[([u8; 20], u64)], at: i64) -> Result<Vec<u64>> {
-    let mut added = 0;
+/// and returns the signatures these entries give, each once, and the keys
+/// it added ([`keys_added`] takes them). A key already held that no
+/// entry gives (one a rollback carried back without its entries) stays
+/// unowned: an entry linked to it could remove it while what it came from
+/// needs it.
+fn link_sigs(
+    tx: &Transaction<'_>,
+    linked: &[([u8; 20], u64)],
+    at: i64,
+) -> Result<(Vec<u64>, Vec<u64>)> {
+    let mut added: Vec<u64> = Vec::new();
     let mut sigs: Vec<u64> = Vec::new();
     let mut seen: HashSet<u64> = HashSet::new();
     {
@@ -752,14 +1039,77 @@ fn link_sigs(tx: &Transaction<'_>, linked: &[([u8; 20], u64)], at: i64) -> Resul
             if unowned.query_row([sig as i64], |r| r.get::<_, bool>(0))? {
                 continue;
             }
-            added += add.execute(params![sig as i64, at])?;
+            if add.execute(params![sig as i64, at])? > 0 {
+                added.push(sig);
+            }
             link.execute(params![&h[..], sig as i64])?;
         }
     }
-    if added > 0 {
-        core_due_from_start(tx)?;
+    Ok((sigs, added))
+}
+
+/// Whether a `reindex_log` entry after `seq` may be gone (the log is
+/// pruned as a prefix): a torrent changed since a search that read the log
+/// up to `seq` can't be found then.
+fn log_gone_past(c: &Connection, seq: i64) -> Result<bool> {
+    Ok(crate::reindex_prune::pruned_through(c)? > seq)
+}
+
+/// The prefix of the `reindex_reader:*` records [`Store::pin_aside`]
+/// writes, one per change: `reindex_reader:aside:<n>`.
+pub const ASIDE_PIN_PREFIX: &str = "reindex_reader:aside:";
+
+/// Each change's record has its own key, so one never lets another's go.
+static NEXT_PIN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn unpin_aside(c: &Connection, key: &str) -> rusqlite::Result<()> {
+    debug_assert!(key.starts_with(ASIDE_PIN_PREFIX));
+    c.execute("DELETE FROM settings WHERE key = ?1", [key])?;
+    Ok(())
+}
+
+/// New CS-8a keys `added` take effect on what's stored, in `tx`: the
+/// torrents `aside` found are put aside to be judged at once, with the
+/// core re-judge put due for any the search can't find. When `aside`
+/// didn't search for every key added, or would put aside more than
+/// [`crate::MAX_ASIDE`], the core gate is set ([`gate_core`]).
+fn keys_added(tx: &Transaction<'_>, added: &[u64], aside: Option<&SigAside>) -> Result<()> {
+    if added.is_empty() {
+        return Ok(());
     }
-    Ok(sigs)
+    let searched = aside.filter(|a| added.iter().all(|s| a.sigs.contains(s)));
+    let put = match searched {
+        // An entry the search should read in the change's transaction is
+        // gone: a torrent changed since the search can't be found.
+        Some(a) if log_gone_past(tx, a.reindexed)? => None,
+        Some(a) => {
+            // Read here, in the change's transaction: a row changed since
+            // the search is among them.
+            let mut ids = a.ids.clone();
+            let cap = crate::MAX_ASIDE;
+            let pending: Vec<i64> = tx
+                .prepare_cached(
+                    "SELECT torrent_id FROM reindex_log WHERE seq > ?1 ORDER BY seq LIMIT ?2",
+                )?
+                .query_map(params![a.reindexed, cap as i64 + 1], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            ids.extend(pending);
+            ids.sort_unstable();
+            ids.dedup();
+            if ids.len() > cap {
+                None
+            } else {
+                crate::rules::put_aside_within(tx, &ids, a.after)?
+            }
+        }
+        None => None,
+    };
+    if put.is_some() {
+        core_due_from_start(tx)?;
+    } else {
+        gate_core(tx)?;
+    }
+    Ok(())
 }
 
 /// Adds the payload signature of stored torrent `r` to `sigs` when its
@@ -860,11 +1210,27 @@ impl Store {
     /// kept, or that a stored torrent under it has, as a CS-8 key from
     /// this entry ([`Floored`]).
     pub fn confirm_cs(&mut self, hash: &[u8; 20], origin: u8, at: i64) -> Result<Floored> {
+        self.confirm_cs_aside(hash, origin, at, None)
+    }
+
+    /// [`Store::confirm_cs`], with a key it adds taking effect on what's
+    /// stored as [`SigAside`] says.
+    pub fn confirm_cs_aside(
+        &mut self,
+        hash: &[u8; 20],
+        origin: u8,
+        at: i64,
+        aside: Option<&SigAside>,
+    ) -> Result<Floored> {
         let tx = crate::begin_write(&mut self.conn)?;
         let one = std::slice::from_ref(hash);
         let linked = floor_sigs(&tx, &self.codec, one)?;
         add_cs(&tx, one, origin, at)?;
-        let sigs = link_sigs(&tx, &linked, at)?;
+        let (sigs, added) = link_sigs(&tx, &linked, at)?;
+        keys_added(&tx, &added, aside)?;
+        if let Some(key) = aside.and_then(|a| a.pin.as_deref()) {
+            unpin_aside(&tx, key)?;
+        }
         let tomb = crate::pairs::rows_of(
             &tx,
             "tombstones",
@@ -893,10 +1259,26 @@ impl Store {
         origin: u8,
         at: i64,
     ) -> Result<Floored> {
+        self.report_cs_hashes_aside(hashes, origin, at, None)
+    }
+
+    /// [`Store::report_cs_hashes`], with a key it adds taking effect on
+    /// what's stored as [`SigAside`] says.
+    pub fn report_cs_hashes_aside(
+        &mut self,
+        hashes: &[[u8; 20]],
+        origin: u8,
+        at: i64,
+        aside: Option<&SigAside>,
+    ) -> Result<Floored> {
         let tx = crate::begin_write(&mut self.conn)?;
         let linked = floor_sigs(&tx, &self.codec, hashes)?;
         add_cs(&tx, hashes, origin, at)?;
-        let sigs = link_sigs(&tx, &linked, at)?;
+        let (sigs, added) = link_sigs(&tx, &linked, at)?;
+        keys_added(&tx, &added, aside)?;
+        if let Some(key) = aside.and_then(|a| a.pin.as_deref()) {
+            unpin_aside(&tx, key)?;
+        }
         let deleted = crate::delete_stored_under(&tx, hashes)?;
         tx.commit()?;
         if !deleted.is_empty() {
@@ -953,10 +1335,64 @@ impl Store {
         Ok((n, removed))
     }
 
-    /// Adds a CS-8a payload signature. A new one puts the core re-judge
-    /// due from the start in the same transaction: only judging each
-    /// stored torrent's file list finds those it matches (a specific
-    /// payload only, as at ingest).
+    /// Holds every `reindex_log` entry left against the prune until the
+    /// change a [`SigAside`] is searched for commits, or
+    /// [`Store::unpin_aside`]: its transaction reads them. Recorded, in
+    /// one statement, at the highest entry the prune may have taken so
+    /// far ([`crate::reindex_prune::pruned_through`]), before the search
+    /// reads its index: the prune's floor is the lowest `reindex_reader:*`
+    /// record. Returns the record's key, its own for each change.
+    pub fn pin_aside(&mut self) -> Result<String> {
+        let n = NEXT_PIN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let key = format!("{ASIDE_PIN_PREFIX}{n}");
+        self.conn.execute(
+            "INSERT INTO settings (key, value)
+             SELECT ?1, coalesce((SELECT min(seq) FROM reindex_log) - 1,
+                                 (SELECT seq FROM sqlite_sequence WHERE name = 'reindex_log'),
+                                 0)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [&key],
+        )?;
+        Ok(key)
+    }
+
+    /// Lets the prune past the record `key` of [`Store::pin_aside`]: after
+    /// a change that didn't reach the store.
+    pub fn unpin_aside(&mut self, key: &str) -> Result<()> {
+        unpin_aside(&self.conn, key)?;
+        Ok(())
+    }
+
+    /// Lets the prune past every [`Store::pin_aside`] record: at start,
+    /// before any change, when none is held.
+    pub fn clear_aside_pins(&mut self) -> Result<usize> {
+        Ok(self.conn.execute(
+            "DELETE FROM settings WHERE substr(key, 1, ?1) = ?2",
+            params![ASIDE_PIN_PREFIX.len() as i64, ASIDE_PIN_PREFIX],
+        )?)
+    }
+
+    /// The CS-8a keys reporting or confirming `hashes` would add: the
+    /// payload signatures of what's stored or held under them that no key
+    /// gives yet, each once. Read so the search index can be searched for
+    /// them before the change takes the store lock ([`SigAside`]).
+    pub fn cs_sigs_for(&mut self, hashes: &[[u8; 20]]) -> Result<Vec<u64>> {
+        let tx = self.conn.transaction()?;
+        let linked = floor_sigs(&tx, &self.codec, hashes)?;
+        let mut held = tx.prepare_cached("SELECT EXISTS (SELECT 1 FROM cs_sigs WHERE sig = ?1)")?;
+        let mut out: Vec<u64> = Vec::new();
+        for (_, sig) in linked {
+            if !out.contains(&sig) && !held.query_row([sig as i64], |r| r.get::<_, bool>(0))? {
+                out.push(sig);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Adds a CS-8a payload signature. A new one sets the core gate in the
+    /// same transaction ([`gate_core`]): only judging each stored
+    /// torrent's file list finds those it matches (a specific payload
+    /// only, as at ingest).
     pub fn add_cs_sig(&mut self, sig: u64, at: i64) -> Result<()> {
         let tx = crate::begin_write(&mut self.conn)?;
         let added = tx.execute(
@@ -964,7 +1400,7 @@ impl Store {
             params![sig as i64, at],
         )?;
         if added > 0 {
-            core_due_from_start(&tx)?;
+            keys_added(&tx, &[sig], None)?;
         }
         tx.commit()?;
         Ok(())
@@ -1009,7 +1445,7 @@ impl Store {
             params![rule, enabled],
         )?;
         if enabled && !was {
-            core_due_from_start(&tx)?;
+            gate_core(&tx)?;
         }
         tx.commit()?;
         Ok(())

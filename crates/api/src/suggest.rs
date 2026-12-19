@@ -88,6 +88,7 @@ pub(crate) async fn suggest_get(
     }
     let limit = p.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
     let visibility = Visibility::session(p.hidden.unwrap_or(false), s.adult.shown());
+    let visibility = crate::search::core_gate(&s, visibility).await?;
     // Axum drops this future when the client disconnects; the guard then
     // cancels the work on the blocking pool.
     let cancel = CancelToken::new();

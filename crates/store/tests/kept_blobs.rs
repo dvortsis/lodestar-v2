@@ -150,7 +150,7 @@ fn prepare_keeps_archive_only_when_safe() {
         Some(info_without_pieces(&plain).unwrap())
     );
     for raw in [
-        single(b"b\xff", vec![("name.utf-8", b("c"))]),
+        single("b?", vec![("name.utf-8", b("b한"))]),
         single("d", vec![("source", b("text"))]),
         linked("e"),
     ] {

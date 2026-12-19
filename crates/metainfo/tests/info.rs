@@ -295,7 +295,7 @@ fn utf8_keys_take_precedence() {
         ("path", l(vec![b(b"\xb5\xda\xd2\xbb")])),
         ("path.utf-8", path(&["第一"])),
     ])];
-    let v = with(multi("\u{fffd}", files, 16_384, 1), "name.utf-8", b("名字"));
+    let v = with(multi("??", files, 16_384, 1), "name.utf-8", b("名字"));
     let info = parse(&v).unwrap();
     assert_eq!(info.path_encoding, TextEncoding::UTF8);
     assert_eq!(info.name.decode(), "名字");
@@ -636,7 +636,7 @@ fn resolved_paths_respect_the_byte_limit() {
         vec![
             d(vec![
                 ("length", i(1)),
-                ("path", l(vec![b(gbk("第一集"))])),
+                ("path", path(&["???"])),
                 ("path.utf-8", path(&["한국어"])),
             ]),
             d(vec![
@@ -839,7 +839,7 @@ fn combined_path_budget_holds_after_decoding() {
     let files = vec![
         d(vec![
             ("length", i(1)),
-            ("path", l(vec![b(gbk("第一集"))])),
+            ("path", path(&["???"])),
             ("path.utf-8", path(&["한국어"])),
         ]),
         d(vec![
@@ -1116,4 +1116,72 @@ fn an_unreadable_twin_must_hold_the_plain_bytes() {
     }
     let info = named(b"a\xff", b(b"a\xff")).unwrap();
     assert_eq!(info.name.raw, b"a\xff");
+}
+
+/// A plain `name` or `path` that isn't UTF-8 reads in the torrent's legacy
+/// encoding as its `.utf-8` twin does.
+#[test]
+fn a_plain_field_reads_as_its_twin() {
+    let gbk = |s: &str| encoding_rs::GBK.encode(s).0.into_owned();
+    let named = |plain: Vec<u8>, twin: &str| {
+        let v = multi("x", vec![v1_file(&["a"], 1)], 16_384, 1);
+        with(with(v, "name", b(plain)), "name.utf-8", b(twin))
+    };
+    let pathed = |plain: Vec<Vec<u8>>, twin: &[&str]| {
+        // A second legacy file gives detection enough GBK text.
+        let f = d(vec![
+            ("length", i(1)),
+            ("path", l(plain.into_iter().map(b).collect())),
+            ("path.utf-8", path(twin)),
+        ]);
+        let g = d(vec![
+            ("length", i(1)),
+            ("path", l(vec![b(gbk("第二集 高清中文字幕"))])),
+        ]);
+        multi("x", vec![f, g], 16_384, 1)
+    };
+    let twin = "第一集 高清中文字幕";
+    let info = parse(&named(gbk(twin), twin)).unwrap();
+    assert_eq!(info.name.decode(), twin);
+    assert_eq!(info.legacy_encoding.name(), "GBK");
+    assert!(parse(&pathed(vec![gbk(twin)], &[twin])).is_ok());
+    // Another text, a segment more, or one ASCII character off: refused.
+    let refused = [
+        pathed(vec![gbk("第三集 高清中文字幕")], &[twin]),
+        pathed(vec![gbk("第一集"), gbk("高清中文字幕")], &[twin]),
+        pathed(
+            vec![gbk("第一集 高清中文字幕.mkv")],
+            &[&format!("{twin}.mkx")],
+        ),
+        named(gbk("电视剧合集 第二季 高清版本"), twin),
+    ];
+    for v in &refused {
+        assert!(
+            matches!(parse(v), Err(Error::Invalid { .. })),
+            "{:?}",
+            parse(v)
+        );
+    }
+}
+
+/// The legacy encoding is reported where only the plain fields beside
+/// twins are in it, and is UTF-8 where every field is UTF-8.
+#[test]
+fn the_legacy_encoding_is_reported() {
+    let gbk = |s: &str| encoding_rs::GBK.encode(s).0.into_owned();
+    let twin = "第一集 高清中文字幕";
+    let f = d(vec![
+        ("length", i(1)),
+        ("path", l(vec![b(gbk(twin))])),
+        ("path.utf-8", path(&[twin])),
+    ]);
+    let info = parse(&multi("Plain", vec![f], 16_384, 1)).unwrap();
+    assert_eq!(info.path_encoding, TextEncoding::UTF8);
+    assert_eq!(info.legacy_encoding.name(), "GBK");
+    let view = info.other_readings(1 << 20).unwrap().unwrap();
+    assert!(view.paths[0][0].ends_with(twin));
+    assert_ne!(view.paths[0][0], twin);
+    let info = parse(&multi("Plain", vec![v1_file(&[twin], 1)], 16_384, 1)).unwrap();
+    assert_eq!(info.legacy_encoding, TextEncoding::UTF8);
+    assert_eq!(info.other_readings(1 << 20), Ok(None));
 }

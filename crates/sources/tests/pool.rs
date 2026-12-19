@@ -12,7 +12,8 @@ use std::time::Duration;
 use lodestar_metainfo::InfoHash;
 use lodestar_peer_wire::{FailureKind, Fetched};
 use lodestar_sources::pool::{
-    MAX_VOUCHED_PER_IP, OVERSIZE_AGREE, Reservation, SHUTDOWN_DRAIN, address_caps, spawn, wait_caps,
+    MAX_VOUCHED_PER_IP, OVERSIZE_AGREE, Reservation, SHUTDOWN_DRAIN, WANTED, WANTED_COHORT,
+    address_caps, spawn, wait_caps, wanted_ceiling, wanted_floor,
 };
 use lodestar_sources::{
     BoxFuture, Discovery, FetchedKey, Fetcher, Found, Funnel, FunnelCounts, Loss, PeerIpCap,
@@ -3253,4 +3254,157 @@ async fn peer_wire_reserves_these_first() {
             "a dict of {size}"
         );
     }
+}
+
+// X-import-verify-refetch: wanted keys (an import's verified dict, the
+// verify feeder's `WANTED` strategy) get one lookup and a bounded share
+// of the lookup slots: a floor they always get, and up to a ceiling while
+// no crawl key waits. Time here is the pool's paused clock.
+
+fn wanted(n: u32) -> Discovery {
+    Discovery {
+        source: src(0),
+        found: Found::key(key(n), WANTED),
+        // The verify feeder's: the refetch cohort's hour.
+        at: WANTED_COHORT * 3600,
+        reply: false,
+    }
+}
+
+/// 16 lookup slots: a floor of 2 and a ceiling of 4 for wanted keys.
+fn sixteen() -> PoolConfig {
+    PoolConfig {
+        max_lookups: 16,
+        ..config()
+    }
+}
+
+/// Lets the pool take what was sent, then the lookups it asked for.
+async fn settle(h: &mut Harness) -> Vec<InfoHash> {
+    sleep(Duration::from_millis(5)).await;
+    h.drain_lookups()
+}
+
+fn is_wanted_key(k: &InfoHash) -> bool {
+    u32::from_be_bytes(k.0[..4].try_into().unwrap()) >= 1_000
+}
+
+#[test]
+fn the_floor_and_ceiling_are_whole_slots() {
+    let at = |n| PoolConfig {
+        max_lookups: n,
+        ..PoolConfig::default()
+    };
+    assert_eq!((wanted_floor(&at(256)), wanted_ceiling(&at(256))), (32, 64));
+    assert_eq!((wanted_floor(&at(16)), wanted_ceiling(&at(16))), (2, 4));
+    // A low preset still makes progress.
+    assert_eq!((wanted_floor(&at(4)), wanted_ceiling(&at(4))), (1, 1));
+    assert_eq!((wanted_floor(&at(1)), wanted_ceiling(&at(1))), (1, 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wanted_key_gets_one_lookup_then_is_lost() {
+    let mut h = Harness::start(config(), &[], vec![]);
+    h.send(wanted(1_000));
+    assert_eq!(h.lookups.recv().await, Some(key(1_000)));
+    // A crawl key would look up again after `retry_backoff`; this one is
+    // given up once its one lookup times out.
+    sleep(Duration::from_secs(11 + 60 + 11)).await;
+    assert!(h.drain_lookups().is_empty(), "no second lookup");
+    assert_eq!(h.handle.stats().lost_count(Loss::NoPeers), 1);
+    assert_eq!(h.handle.stats().wanted_lost.load(Ordering::Relaxed), 1);
+    assert_eq!(h.handle.stats().wanted_lookups.load(Ordering::Relaxed), 0);
+    assert!(h.stop().await.is_empty());
+}
+
+/// A plugin's own strategy codes are its own: its 200, from a real
+/// discovery hour, is a crawl key, with every attempt and no share.
+#[tokio::test(start_paused = true)]
+async fn a_plugins_own_strategy_200_is_a_crawl_key() {
+    let mut h = Harness::start(config(), &[], vec![]);
+    h.send(Discovery {
+        source: src(0),
+        found: Found::key(key(1_000), WANTED),
+        at: T0,
+        reply: false,
+    });
+    assert_eq!(h.lookups.recv().await, Some(key(1_000)));
+    assert_eq!(h.handle.stats().wanted_lookups.load(Ordering::Relaxed), 0);
+    // Looked up again after its back-off, as a crawl key is.
+    assert_eq!(h.lookups.recv().await, Some(key(1_000)));
+    assert_eq!(h.handle.stats().wanted_lost.load(Ordering::Relaxed), 0);
+    h.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn wanted_keys_borrow_only_up_to_the_ceiling_while_the_crawl_is_idle() {
+    let mut h = Harness::start(sixteen(), &[], vec![]);
+    for n in 0..10 {
+        h.send(wanted(1_000 + n));
+    }
+    let asked = settle(&mut h).await;
+    assert_eq!(asked.len(), 4, "the ceiling, though 12 slots are free");
+    assert!(asked.iter().all(is_wanted_key));
+    assert_eq!(h.handle.stats().wanted_lookups.load(Ordering::Relaxed), 4);
+    // As they end, the next ones take their place, never past it.
+    sleep(Duration::from_secs(11)).await;
+    assert_eq!(h.drain_lookups().len(), 4);
+    assert_eq!(h.handle.stats().wanted_lookups.load(Ordering::Relaxed), 4);
+    h.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn wanted_keys_keep_their_floor_under_a_saturated_crawl() {
+    let mut h = Harness::start(sixteen(), &[], vec![]);
+    for n in 0..40 {
+        h.send(found(0, n, vec![]));
+    }
+    for n in 0..10 {
+        h.send(wanted(1_000 + n));
+    }
+    let asked = settle(&mut h).await;
+    assert_eq!(asked.len(), 16);
+    assert!(
+        asked.iter().all(|k| !is_wanted_key(k)),
+        "every slot was taken before they came"
+    );
+    // The slots free together: the floor's two go to wanted keys though
+    // 24 crawl keys still wait, and no more than two.
+    sleep(Duration::from_secs(11)).await;
+    let asked = h.drain_lookups();
+    assert_eq!(asked.len(), 16);
+    assert_eq!(asked.iter().filter(|k| is_wanted_key(k)).count(), 2);
+    assert!(
+        is_wanted_key(&asked[0]) && is_wanted_key(&asked[1]),
+        "first"
+    );
+    assert_eq!(h.handle.stats().wanted_lookups.load(Ordering::Relaxed), 2);
+    h.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_crawl_key_takes_a_free_slot_ahead_of_a_wanted_key_at_its_floor() {
+    let mut h = Harness::start(sixteen(), &[], vec![]);
+    for n in 0..14 {
+        h.send(found(0, n, vec![]));
+    }
+    settle(&mut h).await;
+    // Five seconds on: two wanted keys take the last slots (their floor),
+    // two more wait.
+    sleep(Duration::from_secs(5)).await;
+    for n in 0..4 {
+        h.send(wanted(1_000 + n));
+    }
+    let asked = settle(&mut h).await;
+    assert_eq!(asked, [key(1_000), key(1_001)]);
+    // A crawl key arrives and waits behind them for a slot.
+    sleep(Duration::from_secs(1)).await;
+    h.send(found(0, 99, vec![]));
+    assert!(settle(&mut h).await.is_empty(), "every slot is out");
+    // The crawl's first fourteen time out: the crawl key goes first,
+    // then the waiting wanted keys borrow, as no crawl key waits now.
+    sleep(Duration::from_secs(5)).await;
+    let asked = h.drain_lookups();
+    assert_eq!(asked, [key(99), key(1_002), key(1_003)]);
+    h.stop().await;
 }

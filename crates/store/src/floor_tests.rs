@@ -1048,7 +1048,7 @@ fn a_remote_promotion_extends_no_hold() {
         newly: 10,
         delay: 11,
     };
-    let got = s.promote_from(item, &pt, codes, T, 3, None).unwrap();
+    let got = s.promote_from(item, &pt, codes, T, 3, None, None).unwrap();
     assert_eq!(got, crate::unverified::Promoted::Held);
     assert_eq!(count(&s, "SELECT count(*) FROM torrents"), 0);
     assert!(!held_under(&s, y));
@@ -1105,7 +1105,7 @@ fn a_promotion_judged_by_an_older_engine_waits() {
             source: SourceId::new(0).unwrap(),
             verified: true,
         };
-        let got = s.promote_from(item, &pt, codes, T, 0, epoch).unwrap();
+        let got = s.promote_from(item, &pt, codes, T, 0, epoch, None).unwrap();
         let crate::unverified::Promoted::Kept(id) = got else {
             panic!("{name}: {got:?}");
         };

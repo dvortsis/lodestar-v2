@@ -17,6 +17,7 @@ mod display;
 mod error;
 mod hash;
 mod info;
+mod readings;
 mod text;
 mod torrent;
 
@@ -27,6 +28,10 @@ pub use hash::{InfoHash, InfoHashV2, ParseHashError};
 pub use info::{
     DECODED_PER_BYTE, DECODED_SLACK, File, FileAttrs, FileHashes, Info, Limits, MIN_DECODE_CEILING,
     MetaVersion, ParseOptions, info_without_pieces,
+};
+pub use readings::{
+    OtherReadings, ReadingsTooLarge, legacy_bytes, other_reading, other_readings, reads_within,
+    writes_back,
 };
 pub use text::{Text, TextEncoding};
 pub use torrent::TorrentFile;

@@ -650,6 +650,19 @@ class Reads(Tmp):
         self.assertEqual((ck["only_left_in_store"], ck["shared_missing_from_store"]), (2, 1))
         self.assertEqual((ck["membership_rows_left"], ck["other_jobs"]["2"]), (5, 4))
 
+    def test_the_reindex_logs_pages_and_entries(self):
+        db = os.path.join(self.d, "s.db")
+        store(db, range(1, 3), {})
+        c = sqlite3.connect(db)
+        c.execute("CREATE TABLE reindex_log (seq INTEGER PRIMARY KEY AUTOINCREMENT,"
+                  " torrent_id INTEGER NOT NULL)")
+        c.executemany("INSERT INTO reindex_log (torrent_id) VALUES (?)", [(i,) for i in range(500)])
+        c.commit()
+        c.close()
+        out = pilot50m.op_reindex_log(db)
+        self.assertEqual(out["entries"], 500)
+        self.assertGreater(out["bytes"], 0)
+
     def test_rmtree_deletes_a_tree_without_following_links(self):
         keep = os.path.join(self.d, "keep")
         os.mkdir(keep)

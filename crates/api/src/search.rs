@@ -227,7 +227,7 @@ impl std::fmt::Debug for AdultVisibility {
 }
 
 /// What a search may show of the index, besides what the query asks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Visibility {
     /// Torrents a filter rule hid are included (`hidden=true`, §20.3).
     pub hidden: bool,
@@ -239,6 +239,45 @@ pub struct Visibility {
     /// serve a key, whatever the query or `hidden` asks. See
     /// [`base_query`].
     pub public: bool,
+    /// Only torrents with an id of at most this ([`core_gate`]): what the
+    /// store serves while its core gate is set.
+    pub id_at_most: Option<u64>,
+}
+
+/// As derived, with `id_at_most` only when set: a search with no core
+/// gate keeps the fingerprint it has without the field ([`fingerprint`]).
+impl std::fmt::Debug for Visibility {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("Visibility");
+        d.field("hidden", &self.hidden)
+            .field("adult", &self.adult)
+            .field("public", &self.public);
+        if let Some(max) = self.id_at_most {
+            d.field("id_at_most", &max);
+        }
+        d.finish()
+    }
+}
+
+/// `v` under the store's core gate: only the torrents the store serves
+/// (`lodestar_store::CORE_GATE_KEY`), so a search's hits, totals and
+/// facets agree with what it serves. Every path that searches the index
+/// for results or counts calls it once per request.
+pub(crate) async fn core_gate(s: &ApiState, v: Visibility) -> ApiResult<Visibility> {
+    let reader = s.reader.clone();
+    let gate = tokio::task::spawn_blocking(move || {
+        reader
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .core_gate_progress()
+    })
+    .await
+    .map_err(internal)?
+    .map_err(internal)?;
+    Ok(Visibility {
+        id_at_most: gate.map(|g| u64::try_from(g.after).unwrap_or(0)),
+        ..v
+    })
 }
 
 impl Visibility {
@@ -249,6 +288,7 @@ impl Visibility {
             hidden,
             adult,
             public: false,
+            id_at_most: None,
         }
     }
 
@@ -262,6 +302,7 @@ impl Visibility {
                 hidden: false,
                 adult: false,
                 public: true,
+                id_at_most: None,
             },
         }
     }
@@ -463,6 +504,9 @@ pub fn base_query(ast: &Node, v: Visibility) -> BaseQuery {
                 any: vec![ADULT.to_string()],
             }),
         });
+    }
+    if let Some(max) = v.id_at_most {
+        visibility.push(Node::IdAtMost { max });
     }
     BaseQuery {
         node,
@@ -866,6 +910,7 @@ async fn run_search(
         p.hidden.unwrap_or(false),
         s.adult.shown(),
     );
+    let visibility = core_gate(&s, visibility).await?;
     // Provenance only for a caller it's for: Discover Newest (no viewer)
     // neither lists the plugins nor reads the source catalogue.
     let viewer = match viewer {
@@ -878,7 +923,7 @@ async fn run_search(
     let base = base_query(&ast, visibility);
     let shown = base.query();
     let mut notices = base.notices;
-    let fingerprint = fingerprint(&shown, visibility, sort);
+    let fingerprint = cursor_fingerprint(&ast, visibility, sort);
     let opened = p
         .cursor
         .as_deref()
@@ -1280,6 +1325,7 @@ pub(crate) async fn hidden_count(
     let ast = request_ast(p.ast, p.q)?;
     let tz = tz_param(p.tz)?;
     let visibility = Visibility::session(p.hidden.unwrap_or(false), s.adult.shown());
+    let visibility = core_gate(&s, visibility).await?;
     let cancel = CancelToken::new();
     let _guard = cancel.cancel_on_drop();
     tokio::task::spawn_blocking(move || {
@@ -1863,6 +1909,18 @@ fn bad_cursor() -> ApiError {
 /// (hidden torrents, Adult) and the sort. A cursor from before "Show
 /// adult content" changed is refused rather than reading its old
 /// snapshot.
+/// A cursor's [`fingerprint`] for the user's `ast` under `v`, without
+/// the core gate's bound ([`core_gate`]): a cursor stays good as the
+/// bound moves, and each page's torrents are served through
+/// `Store::serves`.
+pub(crate) fn cursor_fingerprint(ast: &Node, v: Visibility, sort: Sort) -> [u8; 8] {
+    let v = Visibility {
+        id_at_most: None,
+        ..v
+    };
+    fingerprint(&base_query(ast, v).query(), v, sort)
+}
+
 pub(crate) fn fingerprint(shown: &Node, v: Visibility, sort: Sort) -> [u8; 8] {
     let mut h = Sha256::new();
     h.update(b"lodestar-search-v2|");
@@ -2400,10 +2458,54 @@ mod tests {
         }
     }
 
+    /// With no core gate, a search's view, query and fingerprint are what
+    /// they are without the bound: no clause, and the same text.
+    #[test]
+    fn no_core_gate_leaves_a_search_as_it_is() {
+        let v = Visibility::session(false, false);
+        assert_eq!(
+            format!("{v:?}"),
+            "Visibility { hidden: false, adult: false, public: false }"
+        );
+        let ast = parse("bunny").unwrap();
+        let shown = base_query(&ast, v).query();
+        assert!(!format!("{shown:?}").contains("IdAtMost"));
+        let gated = Visibility {
+            id_at_most: Some(7),
+            ..v
+        };
+        let bounded = base_query(&ast, gated).query();
+        assert!(format!("{bounded:?}").contains("IdAtMost { max: 7 }"));
+        assert_ne!(
+            fingerprint(&shown, v, Sort::Relevance),
+            fingerprint(&bounded, gated, Sort::Relevance)
+        );
+    }
+
+    /// The core gate's bound can't come from outside: its text parses
+    /// neither as a search nor as a filter rule, and it neither
+    /// serializes nor deserializes, so no saved search or rule holds it.
+    #[test]
+    fn the_core_gate_bound_is_never_parsed_or_saved() {
+        let bound = Node::IdAtMost { max: 7 };
+        let text = bound.to_query();
+        assert!(parse(&text).is_err(), "{text:?}");
+        assert!(parse(&format!("bunny {text}")).is_err());
+        assert!(lodestar_filter::load::rule_query(&text).is_none());
+        assert!(serde_json::to_string(&bound).is_err());
+        let and = Node::And {
+            of: vec![parse("bunny").unwrap(), bound],
+        };
+        assert!(serde_json::to_string(&and).is_err());
+        let typed = r#"{"op":"id_at_most","max":7}"#;
+        assert!(serde_json::from_str::<Node>(typed).is_err());
+    }
+
     const HIDDEN: Visibility = Visibility {
         hidden: true,
         adult: false,
         public: false,
+        id_at_most: None,
     };
 
     fn recovery(totals: &[Option<usize>]) -> SearchRecovery {

@@ -61,6 +61,11 @@ pub const PACKS_SEEDED_KEY: &str = "filter.packs.seeded";
 /// `filter.pack_override:MW-1`. The value's meaning is the filter
 /// engine's (`packs::overrides`).
 pub const PACK_OVERRIDE_PREFIX: &str = "filter.pack_override:";
+/// The `settings` row a rollback writes the store's pack switches to when
+/// the copy it restores has no pack tables (`snapshots::carry_packs`):
+/// `id=0|1` lines, read by [`Store::apply_pack_defaults`] once the copy
+/// is upgraded.
+pub(crate) const PACKS_CARRIED_KEY: &str = "packs.carried";
 
 /// One pack-rule override row: `(pack rule id, value as stored)`, the
 /// value's text, or its bytes when it doesn't read as text.
@@ -159,6 +164,79 @@ fn pack_override_rows(conn: &rusqlite::Connection) -> Result<Vec<PackOverrideRow
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// The stored torrents a rule change puts aside, in its own transaction,
+/// to wait until today's filter judges them (§20.3): nothing serves them
+/// meanwhile ([`Store::serves`]), and the writer judges them at once,
+/// serving again each the rules don't hold back
+/// (`docs/decisions/2026-11-29-X-filter03-fix-b.md`).
+#[derive(Debug, Clone, Copy)]
+struct Aside<'a> {
+    /// The torrents the search index found for the rule's query.
+    ids: &'a [i64],
+    /// The index's watermark when it was searched: every torrent stored
+    /// after it is put aside too, since the search didn't see it.
+    after: i64,
+}
+
+/// The most stored torrents one rule change puts aside (runner call); a
+/// change with more is judged by the re-judge of every stored torrent.
+pub const MAX_ASIDE: usize = 100_000;
+
+/// Puts `aside`'s torrents aside, in `tx`: those of its ids stored in `tx`,
+/// and every one stored after its watermark, unless that's more than
+/// [`MAX_ASIDE`] in all. Returns how many it put aside.
+fn put_aside(tx: &rusqlite::Connection, aside: &Aside<'_>) -> Result<usize> {
+    Ok(put_aside_within(tx, aside.ids, aside.after)?.unwrap_or(0))
+}
+
+/// [`put_aside`] of `ids` and every torrent stored after `after`; `None`,
+/// with nothing put aside, when that's more than [`MAX_ASIDE`] in all.
+pub(crate) fn put_aside_within(
+    tx: &rusqlite::Connection,
+    ids: &[i64],
+    after: i64,
+) -> Result<Option<usize>> {
+    let since: i64 = tx.query_row(
+        "SELECT count(*) FROM (SELECT 1 FROM torrents WHERE id > ?1 LIMIT ?2)",
+        params![after, MAX_ASIDE as i64 + 1],
+        |r| r.get(0),
+    )?;
+    if since as usize + ids.len() > MAX_ASIDE {
+        return Ok(None);
+    }
+    let found = ids;
+    let mut ids: Vec<i64> = tx
+        .prepare("SELECT id FROM torrents WHERE id > ?1")?
+        .query_map([after], |r| r.get(0))?
+        .collect::<std::result::Result<_, _>>()?;
+    {
+        let mut stored =
+            tx.prepare_cached("SELECT EXISTS (SELECT 1 FROM torrents WHERE id = ?1)")?;
+        for &id in found {
+            if id <= after && stored.query_row([id], |r| r.get::<_, bool>(0))? {
+                ids.push(id);
+            }
+        }
+    }
+    crate::list_pending::hide_ids(tx, &ids).map(Some)
+}
+
+/// Puts aside, in `tx`, what `aside` names ([`put_aside`]) and every
+/// stored torrent under `hashes` or a hash paired with one of them.
+fn put_aside_all(
+    tx: &rusqlite::Connection,
+    aside: Option<(&[i64], i64)>,
+    hashes: &[[u8; 20]],
+) -> Result<()> {
+    if let Some((ids, after)) = aside {
+        put_aside(tx, &Aside { ids, after })?;
+    }
+    if !hashes.is_empty() {
+        crate::list_pending::hide_under(tx, hashes)?;
+    }
+    Ok(())
+}
+
 /// Writes one pack-rule override row as stored: text as text, bytes as a
 /// blob.
 fn put_pack_override(
@@ -201,6 +279,28 @@ fn pack_switch(conn: &rusqlite::Connection, id: &str) -> Result<Option<bool>> {
         .optional()?)
 }
 
+/// The override list entries, in id order.
+fn overrides_of(c: &rusqlite::Connection) -> Result<Vec<OverrideRow>> {
+    let mut stmt = c.prepare(
+        "SELECT id, kind, value, strength, scope, created_at, expires_at, shadow_until, hits
+         FROM override_list ORDER BY id",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(OverrideRow {
+            id: r.get(0)?,
+            kind: r.get(1)?,
+            value: r.get(2)?,
+            strength: r.get(3)?,
+            scope: r.get(4)?,
+            created_at: r.get(5)?,
+            expires_at: r.get(6)?,
+            shadow_until: r.get(7)?,
+            hits: r.get(8)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 fn upsert_setting(conn: &rusqlite::Connection, key: &str, value: &str) -> Result<()> {
     conn.execute(
         "INSERT INTO settings (key, value) VALUES (?1, ?2)
@@ -234,25 +334,7 @@ impl Store {
         for r in stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
             set.pack_switches.push(r?);
         }
-        let mut stmt = c.prepare(
-            "SELECT id, kind, value, strength, scope, created_at, expires_at, shadow_until, hits
-             FROM override_list ORDER BY id",
-        )?;
-        for r in stmt.query_map([], |r| {
-            Ok(OverrideRow {
-                id: r.get(0)?,
-                kind: r.get(1)?,
-                value: r.get(2)?,
-                strength: r.get(3)?,
-                scope: r.get(4)?,
-                created_at: r.get(5)?,
-                expires_at: r.get(6)?,
-                shadow_until: r.get(7)?,
-                hits: r.get(8)?,
-            })
-        })? {
-            set.overrides.push(r?);
-        }
+        set.overrides = overrides_of(c)?;
         let mut stmt =
             c.prepare("SELECT id, rule, kind, value FROM filter_exceptions ORDER BY id")?;
         for r in stmt.query_map([], |r| {
@@ -441,6 +523,26 @@ impl Store {
         if !ready {
             return Ok(false);
         }
+        // The switches a rollback carried to a store without pack tables
+        // come first: they're your choices.
+        let carried: Option<String> = tx
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                [PACKS_CARRIED_KEY],
+                |r| r.get(0),
+            )
+            .optional()?;
+        for (id, on) in carried
+            .iter()
+            .flat_map(|t| t.lines())
+            .filter_map(|l| l.split_once('='))
+        {
+            tx.execute(
+                "INSERT OR IGNORE INTO pack_switches (id, enabled) VALUES (?1, ?2)",
+                params![id, on == "1"],
+            )?;
+        }
+        tx.execute("DELETE FROM settings WHERE key = ?1", [PACKS_CARRIED_KEY])?;
         for id in packs {
             tx.execute(
                 "INSERT OR IGNORE INTO pack_switches (id, enabled) VALUES (?1, ?2)",
@@ -475,6 +577,21 @@ impl Store {
         shadow_until: Option<i64>,
         unless_query: Option<&str>,
     ) -> Result<i64> {
+        self.add_rule_aside(query, action, shadow_until, unless_query, None)
+    }
+
+    /// [`Store::add_rule`], putting stored torrents aside to be judged at
+    /// once, in the same transaction: `aside` is the ids a search of the
+    /// index found for the rule's query, and the index's watermark when it
+    /// was searched ([`Aside`]).
+    pub fn add_rule_aside(
+        &mut self,
+        query: &str,
+        action: u8,
+        shadow_until: Option<i64>,
+        unless_query: Option<&str>,
+        aside: Option<(&[i64], i64)>,
+    ) -> Result<i64> {
         let tx = crate::begin_write(&mut self.conn)?;
         tx.execute(
             "INSERT INTO filter_rules (position, query, action, shadow_until, unless_query)
@@ -483,11 +600,21 @@ impl Store {
         )?;
         let id = tx.last_insert_rowid();
         crate::filter::core_due_from_start(&tx)?;
+        if let Some((ids, after)) = aside {
+            put_aside(&tx, &Aside { ids, after })?;
+        }
         tx.commit()?;
         Ok(id)
     }
 
     pub fn update_rule(&mut self, r: &RuleRow) -> Result<bool> {
+        self.update_rule_aside(r, None)
+    }
+
+    /// [`Store::update_rule`], putting stored torrents aside to be judged
+    /// at once, in the same transaction, when the rule is there: `aside`
+    /// as for [`Store::add_rule_aside`].
+    pub fn update_rule_aside(&mut self, r: &RuleRow, aside: Option<(&[i64], i64)>) -> Result<bool> {
         let tx = crate::begin_write(&mut self.conn)?;
         let n = tx.execute(
             "UPDATE filter_rules SET query = ?2, action = ?3, enabled = ?4, shadow_until = ?5,
@@ -503,6 +630,9 @@ impl Store {
         )?;
         if n > 0 {
             crate::filter::core_due_from_start(&tx)?;
+            if let Some((ids, after)) = aside {
+                put_aside(&tx, &Aside { ids, after })?;
+            }
         }
         tx.commit()?;
         Ok(n > 0)
@@ -571,7 +701,7 @@ impl Store {
         let tx = crate::begin_write(&mut self.conn)?;
         let n = tx.execute("DELETE FROM override_list WHERE id = ?1", [id])?;
         if n > 0 {
-            crate::filter::core_due_from_start(&tx)?;
+            crate::filter::gate_core(&tx)?;
         }
         tx.commit()?;
         Ok(n > 0)
@@ -593,10 +723,23 @@ impl Store {
     /// Removing it can make the core hold a stored torrent it let
     /// through: the core re-judge is put due in the same transaction.
     pub fn remove_exception(&mut self, id: i64) -> Result<bool> {
+        self.remove_exception_aside(id, None, &[])
+    }
+
+    /// [`Store::remove_exception`], putting stored torrents aside to be
+    /// judged at once, in the same transaction, when the exception is
+    /// there: `aside` and `hashes` as for [`Store::replace_rule_set_aside`].
+    pub fn remove_exception_aside(
+        &mut self,
+        id: i64,
+        aside: Option<(&[i64], i64)>,
+        hashes: &[[u8; 20]],
+    ) -> Result<bool> {
         let tx = crate::begin_write(&mut self.conn)?;
         let n = tx.execute("DELETE FROM filter_exceptions WHERE id = ?1", [id])?;
         if n > 0 {
             crate::filter::core_due_from_start(&tx)?;
+            put_aside_all(&tx, aside, hashes)?;
         }
         tx.commit()?;
         Ok(n > 0)
@@ -615,10 +758,18 @@ impl Store {
     /// Removing it can make the core hold a stored torrent it let
     /// through: the core re-judge is put due in the same transaction.
     pub fn remove_allow(&mut self, id: i64) -> Result<bool> {
+        self.remove_allow_aside(id, None)
+    }
+
+    /// [`Store::remove_allow`], putting stored torrents aside to be judged
+    /// at once, in the same transaction, when the entry is there: `aside`
+    /// as for [`Store::add_rule_aside`].
+    pub fn remove_allow_aside(&mut self, id: i64, aside: Option<(&[i64], i64)>) -> Result<bool> {
         let tx = crate::begin_write(&mut self.conn)?;
         let n = tx.execute("DELETE FROM filter_allow WHERE id = ?1", [id])?;
         if n > 0 {
             crate::filter::core_due_from_start(&tx)?;
+            put_aside_all(&tx, aside, &[])?;
         }
         tx.commit()?;
         Ok(n > 0)
@@ -649,8 +800,33 @@ impl Store {
     /// The core re-judge is put due in the same transaction: the set
     /// replaced (Undo) can make the core hold more.
     pub fn replace_rule_set(&mut self, set: &RuleSet) -> Result<()> {
+        self.replace_rule_set_aside(set, None, &[])
+    }
+
+    /// [`Store::replace_rule_set`], putting stored torrents aside to be
+    /// judged at once, in the same transaction: `aside` as for
+    /// [`Store::add_rule_aside`], and every one stored under `hashes` or a
+    /// hash paired with one of them.
+    pub fn replace_rule_set_aside(
+        &mut self,
+        set: &RuleSet,
+        aside: Option<(&[i64], i64)>,
+        hashes: &[[u8; 20]],
+    ) -> Result<()> {
         let tx = crate::begin_write(&mut self.conn)?;
         crate::filter::core_due_from_start(&tx)?;
+        // An override list entry it doesn't keep as it is makes the core
+        // hold more: the store serves only what the re-judge has judged.
+        let kept = |o: &OverrideRow| {
+            set.overrides.iter().any(|k| {
+                (k.id, k.kind, &k.value, k.strength, &k.scope)
+                    == (o.id, o.kind, &o.value, o.strength, &o.scope)
+                    && (k.expires_at, k.shadow_until) == (o.expires_at, o.shadow_until)
+            })
+        };
+        if !overrides_of(&tx)?.iter().all(kept) {
+            crate::filter::gate_core(&tx)?;
+        }
         for table in [
             "filter_rules",
             "pack_switches",
@@ -719,6 +895,7 @@ impl Store {
                 params![id, q],
             )?;
         }
+        put_aside_all(&tx, aside, hashes)?;
         tx.commit()?;
         Ok(())
     }
@@ -890,6 +1067,54 @@ impl Store {
         Ok(n)
     }
 
+    /// Marks, among stored torrents with ids above `after` up to `to`, those
+    /// that may have another reading, for background enrichment: a legacy
+    /// encoding recorded that isn't UTF-8; or none recorded and a name
+    /// that isn't plain ASCII or is kept as raw bytes; or none recorded and
+    /// a file tree in another encoding than UTF-8 or with a path segment
+    /// that isn't plain ASCII. A tree that can't be read is marked. The
+    /// caller walks the ids in chunks. Returns how many were marked.
+    pub fn mark_unenriched_readings(&mut self, after: i64, to: i64) -> Result<usize> {
+        let mut n = self.conn.execute(
+            "UPDATE torrent_parsed SET parser_ver = 0
+             WHERE torrent_id IN (
+                 SELECT id FROM torrents
+                 WHERE id > ?1 AND id <= ?2
+                   AND ((legacy_enc IS NOT NULL AND legacy_enc != 0)
+                        OR (legacy_enc IS NULL
+                            AND (name GLOB '*[^ -~]*' OR name_raw IS NOT NULL))))",
+            params![after, to],
+        )?;
+        let rest: Vec<i64> = self
+            .conn
+            .prepare_cached(
+                "SELECT id FROM torrents
+                 WHERE id > ?1 AND id <= ?2 AND legacy_enc IS NULL
+                   AND name_raw IS NULL AND name NOT GLOB '*[^ -~]*'",
+            )?
+            .query_map(params![after, to], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut marked = Vec::new();
+        for id in rest {
+            let other = match self.files(id) {
+                Ok(Some(tree)) => {
+                    tree.encoding != lodestar_metainfo::TextEncoding::UTF8
+                        || tree
+                            .files
+                            .iter()
+                            .flat_map(|f| f.path.iter())
+                            .any(|s| !s.is_ascii())
+                }
+                Ok(None) | Err(_) => true,
+            };
+            if other {
+                marked.push(id);
+            }
+        }
+        n += self.mark_unenriched(&marked)?;
+        Ok(n)
+    }
+
     /// The classification rules' generation (§20.9): bumped by every rule
     /// change, checked by every enrichment write.
     pub fn class_gen(&self) -> Result<i64> {
@@ -961,6 +1186,440 @@ mod tests {
 
     fn store() -> Store {
         Store::open_in_memory(StoreConfig::default()).unwrap()
+    }
+
+    /// Stores a torrent under hash `[n; 20]`; its id.
+    fn stored(s: &Store, n: u8) -> i64 {
+        s.conn
+            .execute(
+                "INSERT INTO torrents (info_hash, name, size, piece_len, piece_count,
+                     file_count, info_size, flags, discovered_at, metadata_at, last_seen_at)
+                 VALUES (?1, 'x', 1, 1, 1, 1, 1, 0, 1, 1, 1)",
+                params![&[n; 20][..]],
+            )
+            .unwrap();
+        s.conn.last_insert_rowid()
+    }
+
+    fn waits(s: &Store, id: i64) -> bool {
+        s.conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM list_pending WHERE id = ?1)",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    /// A rule change puts aside the torrents its search found and every
+    /// one stored after the search's watermark, in its own transaction:
+    /// nothing serves them until they're judged. One gone since isn't
+    /// written, and the rest stay served.
+    #[test]
+    fn a_rule_change_puts_its_torrents_aside() {
+        let mut s = store();
+        let ids: Vec<i64> = (1..=5).map(|n| stored(&s, n)).collect();
+        let gone = 99;
+        let rule = s
+            .add_rule_aside("word", 4, None, None, Some((&[ids[1], gone], ids[3])))
+            .unwrap();
+        for (i, id) in ids.iter().enumerate() {
+            let aside = matches!(i, 1 | 4);
+            assert_eq!(waits(&s, *id), aside, "{i}");
+            assert_eq!(s.torrent(*id).unwrap().is_none(), aside, "{i}");
+        }
+        assert!(!waits(&s, gone));
+        // An update does the same.
+        let mut row = s.rule_set().unwrap().rules[0].clone();
+        assert_eq!(row.id, rule);
+        row.action = 3;
+        assert!(
+            s.update_rule_aside(&row, Some((&[ids[0]], ids[4])))
+                .unwrap()
+        );
+        assert!(waits(&s, ids[0]));
+        assert!(!waits(&s, ids[2]));
+        // A rule that's gone puts nothing aside.
+        row.id = 1234;
+        assert!(
+            !s.update_rule_aside(&row, Some((&[ids[2]], ids[4])))
+                .unwrap()
+        );
+        assert!(!waits(&s, ids[2]));
+    }
+
+    /// A batch judged by an engine loaded at an older core epoch leaves
+    /// what a rule change put aside waiting, in the batch's own
+    /// transaction; one loaded with the change serves it.
+    #[test]
+    fn a_batch_from_before_a_rule_change_leaves_its_torrents_waiting() {
+        let mut s = store();
+        let id = stored(&s, 1);
+        let before = s.setting_i64(crate::CORE_EPOCH_KEY).unwrap().unwrap_or(0);
+        s.add_rule_aside("word", 4, None, None, Some((&[id], id)))
+            .unwrap();
+        let after = s.setting_i64(crate::CORE_EPOCH_KEY).unwrap().unwrap();
+        assert!(after > before);
+        let generation = s.class_gen().unwrap();
+        let lists = s.lists_epoch().unwrap();
+        s.set_rejudged_by(generation, lists, before, &[], &[id])
+            .unwrap()
+            .unwrap();
+        assert!(waits(&s, id), "judged before the change");
+        assert!(s.torrent(id).unwrap().is_none());
+        s.set_rejudged_by(generation, lists, after, &[], &[id])
+            .unwrap()
+            .unwrap();
+        assert!(!waits(&s, id));
+        assert!(s.torrent(id).unwrap().is_some());
+    }
+
+    /// A write, or a promotion, judged by an engine loaded before a rule
+    /// change committed puts what it stores aside, in its own transaction;
+    /// one judged at the store's core epoch, or naming none, doesn't.
+    #[test]
+    fn a_write_judged_before_a_rule_change_is_put_aside() {
+        use lodestar_bencode::{OwnedValue, to_vec};
+        let mut s = store();
+        let write = |s: &mut Store, name: &str, core_epoch: Option<i64>| {
+            let raw = to_vec(&OwnedValue::Dict(
+                [
+                    (b"length".to_vec(), OwnedValue::Int(1 << 20)),
+                    (
+                        b"name".to_vec(),
+                        OwnedValue::Bytes(name.as_bytes().to_vec()),
+                    ),
+                    (b"piece length".to_vec(), OwnedValue::Int(1 << 18)),
+                    (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 80])),
+                ]
+                .into_iter()
+                .collect(),
+            ));
+            let info = lodestar_metainfo::Info::parse(&raw).unwrap();
+            let p = s.preparer().prepare(&info, Some(&raw)).unwrap();
+            s.write(&crate::WriteBatch {
+                prepared: &[crate::PreparedTorrent {
+                    torrent: &p,
+                    discovered_at: 1,
+                    metadata_at: 1,
+                    extra_flags: 0,
+                    source: crate::SourceId::new(0).unwrap(),
+                    verified: true,
+                }],
+                core_epoch,
+                ..crate::WriteBatch::default()
+            })
+            .unwrap()
+            .prepared[0]
+                .id()
+        };
+        let before = s.setting_i64(crate::CORE_EPOCH_KEY).unwrap().unwrap_or(0);
+        s.add_rule("word", 4, None, None).unwrap();
+        let after = s.setting_i64(crate::CORE_EPOCH_KEY).unwrap().unwrap();
+        let older = write(&mut s, "older", Some(before));
+        let current = write(&mut s, "current", Some(after));
+        let unnamed = write(&mut s, "unnamed", None);
+        assert!(waits(&s, older));
+        assert!(s.torrent(older).unwrap().is_none());
+        assert!(!waits(&s, current) && !waits(&s, unnamed));
+
+        // A promotion of an unverified item under the torrent's hash.
+        let raw = to_vec(&OwnedValue::Dict(
+            [
+                (b"length".to_vec(), OwnedValue::Int(1 << 20)),
+                (b"name".to_vec(), OwnedValue::Bytes(b"promoted".to_vec())),
+                (b"piece length".to_vec(), OwnedValue::Int(1 << 18)),
+                (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 80])),
+            ]
+            .into_iter()
+            .collect(),
+        ));
+        let info = lodestar_metainfo::Info::parse(&raw).unwrap();
+        let key = info.primary_hash().0;
+        s.conn
+            .execute(
+                "INSERT OR IGNORE INTO sources (id, plugin, version, state, added_at)
+                 VALUES (0, 'dht', '1', 0, 0)",
+                [],
+            )
+            .unwrap();
+        let item: i64 = s
+            .conn
+            .query_row("SELECT next FROM id_seq", [], |r| r.get(0))
+            .unwrap();
+        s.conn
+            .execute("UPDATE id_seq SET next = next + 1", [])
+            .unwrap();
+        s.conn
+            .execute(
+                "INSERT INTO unverified_items (id, network, key, source_id, sources, flags,
+                     claims, first_at, last_at) VALUES (?1, 0, ?2, 0, 1, 0, NULL, 0, 0)",
+                params![item, &key[..]],
+            )
+            .unwrap();
+        let p = s.preparer().prepare(&info, Some(&raw)).unwrap();
+        let pt = crate::PreparedTorrent {
+            torrent: &p,
+            discovered_at: 1,
+            metadata_at: 1,
+            extra_flags: 0,
+            source: crate::SourceId::new(0).unwrap(),
+            verified: true,
+        };
+        let codes = crate::SearchableCodes {
+            stage: 5,
+            newly: 10,
+            delay: 11,
+        };
+        let got = s
+            .promote_from(item, &pt, codes, 1, 0, None, Some(before))
+            .unwrap();
+        let crate::unverified::Promoted::Kept(promoted) = got else {
+            panic!("{got:?}");
+        };
+        assert!(waits(&s, promoted));
+    }
+
+    /// A rule change puts aside at most [`MAX_ASIDE`] torrents, counting
+    /// those stored after the watermark.
+    #[test]
+    fn the_put_aside_is_bounded() {
+        let mut s = store();
+        s.conn
+            .execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+                 INSERT INTO torrents (info_hash, name, size, piece_len, piece_count,
+                     file_count, info_size, flags, discovered_at, metadata_at, last_seen_at)
+                 SELECT randomblob(20), 'x', 1, 1, 1, 1, 1, 0, 1, 1, 1 FROM n",
+                [MAX_ASIDE as i64 + 1],
+            )
+            .unwrap();
+        s.add_rule_aside("word", 4, None, None, Some((&[1], 0)))
+            .unwrap();
+        assert!(!waits(&s, 1));
+        assert!(!waits(&s, MAX_ASIDE as i64 + 1));
+        // At the cap, all of them.
+        s.add_rule_aside("word", 4, None, None, Some((&[1], 2)))
+            .unwrap();
+        assert!(waits(&s, 1));
+        assert!(!waits(&s, 2));
+        assert!(waits(&s, 3));
+    }
+
+    /// A change that makes the core hold more sets the core gate: a
+    /// core rule switched on, an override list entry taken out, and a
+    /// rule set that doesn't keep an entry as it is. Switching a rule off,
+    /// adding an entry and a set that keeps every one leave it unset, and
+    /// the re-judge finishing clears it.
+    #[test]
+    fn changes_that_make_the_core_hold_more_set_the_core_gate() {
+        // The core version the re-judge finishes at.
+        let version = 1;
+        let gated = |s: &Store| s.core_gate_progress().unwrap().is_some();
+        let mut s = store();
+        s.set_core_switch("CS-3a", false).unwrap();
+        s.add_override(1, b"held", 0, None, 1, None, None).unwrap();
+        assert!(!gated(&s));
+        let kept = s.rule_set().unwrap();
+        s.replace_rule_set(&kept).unwrap();
+        assert!(!gated(&s), "a set that keeps every entry");
+        s.set_core_switch("CS-3a", true).unwrap();
+        assert!(gated(&s), "a core rule switched on");
+        s.finish_core_rejudge(version).unwrap();
+        assert!(!gated(&s));
+        let mut dropped = kept.clone();
+        dropped.overrides.clear();
+        s.replace_rule_set(&dropped).unwrap();
+        assert!(gated(&s), "a set without an entry");
+        s.finish_core_rejudge(version).unwrap();
+        s.replace_rule_set(&kept).unwrap();
+        let mut shortened = s.rule_set().unwrap();
+        shortened.overrides[0].expires_at = Some(5);
+        s.replace_rule_set(&shortened).unwrap();
+        assert!(gated(&s), "an entry that expires sooner");
+        s.finish_core_rejudge(version).unwrap();
+        let id = s.rule_set().unwrap().overrides[0].id;
+        assert!(s.remove_override(id).unwrap());
+        assert!(gated(&s), "an entry taken out");
+    }
+
+    /// Under the core gate, the store serves what a second phase from the
+    /// first stored torrent has judged: another filter change that starts
+    /// the re-judge again keeps that, the phase that judges again only the
+    /// ranges the breaker stopped lifts the gate, and a gate with no pass
+    /// under way for this core starts one from the first stored torrent.
+    #[test]
+    fn the_core_gate_follows_the_second_phase() {
+        let version = 1;
+        let mut s = store();
+        let ids: Vec<i64> = (1..=3).map(|n| stored(&s, n)).collect();
+        let served = |s: &Store| {
+            ids.iter()
+                .filter(|id| {
+                    let row = s.torrent_any(**id).unwrap().unwrap();
+                    s.serves(&row).unwrap()
+                })
+                .count()
+        };
+        s.set_core_switch("CS-3a", false).unwrap();
+        s.set_core_switch("CS-3a", true).unwrap();
+        assert_eq!(served(&s), 0);
+        let reach = |s: &mut Store, phase: i64, after: i64| {
+            let pass = s.core_rejudge_due(version).unwrap().unwrap();
+            let next = crate::CorePass {
+                phase,
+                after,
+                ..pass
+            };
+            s.set_core_rejudge(version, &next).unwrap();
+        };
+        reach(&mut s, 1, ids[2]);
+        assert_eq!(served(&s), 0, "the first phase");
+        reach(&mut s, 2, ids[1]);
+        assert_eq!(served(&s), 2);
+        // An exception added starts the re-judge again; what's served stays.
+        s.add_exception("U-1", 0, &[9; 20]).unwrap();
+        assert_eq!(served(&s), 2);
+        reach(&mut s, 2, ids[0]);
+        assert_eq!(served(&s), 2, "never fewer");
+        reach(&mut s, 3, ids[2]);
+        assert_eq!(served(&s), 3, "the breaker's ranges alone left");
+        assert!(s.core_gate_progress().unwrap().is_none());
+        // A gate with no pass under way for this core: from the start.
+        s.set_core_switch("CS-3a", false).unwrap();
+        s.set_core_switch("CS-3a", true).unwrap();
+        s.conn
+            .execute(
+                "DELETE FROM settings WHERE key = ?1",
+                [crate::CORE_PASS_KEY],
+            )
+            .unwrap();
+        // As though every torrent stored were judged by this core.
+        s.conn
+            .execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                rusqlite::params![crate::CORE_SEEN_KEY, ids[2]],
+            )
+            .unwrap();
+        let pass = s.core_rejudge_due(version).unwrap().unwrap();
+        assert_eq!((pass.phase, pass.start, pass.after), (1, 0, 0));
+    }
+
+    /// Putting aside what wouldn't read under the core gate fails closed:
+    /// nothing is put aside, the gate stays, and once it has failed
+    /// [`crate::CORE_GATE_STALL_AFTER`] times in a row status says since
+    /// when; one that succeeds clears the count.
+    #[test]
+    fn failing_to_put_aside_under_the_gate_is_counted() {
+        let mut s = store();
+        let ids: Vec<i64> = (1..=2).map(|n| stored(&s, n)).collect();
+        s.set_core_switch("CS-3a", false).unwrap();
+        s.set_core_switch("CS-3a", true).unwrap();
+        let stalled = |s: &Store| s.core_gate_progress().unwrap().unwrap().stalled;
+        crate::list_pending::FAIL_AFTER_HIDE.with(|f| f.set(true));
+        for n in 1..=crate::CORE_GATE_STALL_AFTER {
+            assert!(s.put_aside_under_gate(&ids).is_err());
+            assert!(!waits(&s, ids[0]));
+            assert_eq!(stalled(&s).map(|(_, n)| n), {
+                (n >= crate::CORE_GATE_STALL_AFTER).then_some(n)
+            });
+        }
+        crate::list_pending::FAIL_AFTER_HIDE.with(|f| f.set(false));
+        assert_eq!(s.put_aside_under_gate(&ids).unwrap(), 2);
+        assert!(waits(&s, ids[0]) && waits(&s, ids[1]));
+        assert_eq!(stalled(&s), None);
+    }
+
+    /// The SQL the store serves with reads the gate's own keys.
+    #[test]
+    fn the_core_gate_sql_reads_the_gate_keys() {
+        for key in [crate::CORE_GATE_KEY, crate::CORE_GATE_AFTER_KEY] {
+            assert!(crate::CORE_GATE_SQL.contains(&format!("'{key}'")), "{key}");
+        }
+    }
+
+    /// Removing an exception or an allow entry, and replacing the rule
+    /// set, put aside what they name in their own transaction: ids, those
+    /// stored after the id they're read up to, and those under hashes. A
+    /// failed put-aside keeps neither change.
+    #[test]
+    fn other_filter_changes_put_their_torrents_aside() {
+        let mut s = store();
+        let ids: Vec<i64> = (1..=4).map(|n| stored(&s, n)).collect();
+        let allow = s.add_allow("word").unwrap();
+        let exception = s.add_exception("U-1", 0, &[1; 20]).unwrap();
+        // A failure keeps the entry and puts nothing aside.
+        crate::list_pending::FAIL_AFTER_HIDE.with(|f| f.set(true));
+        assert!(
+            s.remove_allow_aside(allow, Some((&[ids[0]], ids[3])))
+                .is_err()
+        );
+        crate::list_pending::FAIL_AFTER_HIDE.with(|f| f.set(false));
+        assert_eq!(s.rule_set().unwrap().allow.len(), 1);
+        assert!(!waits(&s, ids[0]));
+        assert!(
+            s.remove_allow_aside(allow, Some((&[ids[0]], ids[3])))
+                .unwrap()
+        );
+        assert!(waits(&s, ids[0]) && !waits(&s, ids[1]));
+        assert!(
+            s.remove_exception_aside(exception, None, &[[2; 20]])
+                .unwrap()
+        );
+        assert!(waits(&s, ids[1]), "under the exception's hash");
+        let set = s.rule_set().unwrap();
+        s.replace_rule_set_aside(&set, Some((&[], ids[2])), &[])
+            .unwrap();
+        assert!(waits(&s, ids[3]), "stored after the id read up to");
+        assert!(!waits(&s, ids[2]));
+
+        // A failure keeps neither change, for the other two as well.
+        let mut s = store();
+        let ids: Vec<i64> = (1..=2).map(|n| stored(&s, n)).collect();
+        let exception = s.add_exception("U-1", 0, &[1; 20]).unwrap();
+        let mut empty = s.rule_set().unwrap();
+        empty.exceptions.clear();
+        crate::list_pending::FAIL_AFTER_HIDE.with(|f| f.set(true));
+        assert!(
+            s.remove_exception_aside(exception, None, &[[1; 20]])
+                .is_err()
+        );
+        assert!(
+            s.replace_rule_set_aside(&empty, Some((&[ids[0]], ids[1])), &[])
+                .is_err()
+        );
+        crate::list_pending::FAIL_AFTER_HIDE.with(|f| f.set(false));
+        assert_eq!(s.rule_set().unwrap().exceptions.len(), 1);
+        assert!(!waits(&s, ids[0]) && !waits(&s, ids[1]));
+    }
+
+    /// A rule change and its put-aside are one transaction: when putting
+    /// aside fails, neither the rule nor the put-aside is kept.
+    #[test]
+    fn a_failed_put_aside_keeps_neither_change() {
+        let mut s = store();
+        let id = stored(&s, 1);
+        crate::list_pending::FAIL_AFTER_HIDE.with(|f| f.set(true));
+        let r = s.add_rule_aside("word", 4, None, None, Some((&[id], id)));
+        crate::list_pending::FAIL_AFTER_HIDE.with(|f| f.set(false));
+        assert!(r.is_err());
+        assert!(s.rule_set().unwrap().rules.is_empty());
+        assert!(!waits(&s, id));
+        assert!(s.torrent(id).unwrap().is_some());
+        let rule = s.add_rule("word", 4, None, None).unwrap();
+        let row = s.rule_set().unwrap().rules[0].clone();
+        assert_eq!(row.id, rule);
+        let changed = RuleRow {
+            action: 3,
+            ..row.clone()
+        };
+        crate::list_pending::FAIL_AFTER_HIDE.with(|f| f.set(true));
+        let r = s.update_rule_aside(&changed, Some((&[id], id)));
+        crate::list_pending::FAIL_AFTER_HIDE.with(|f| f.set(false));
+        assert!(r.is_err());
+        assert_eq!(s.rule_set().unwrap().rules[0].action, row.action);
+        assert!(!waits(&s, id));
     }
 
     #[test]

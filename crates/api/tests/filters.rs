@@ -2197,6 +2197,144 @@ async fn class_rules_are_capped_and_unindexed_torrents_are_requeued() {
     assert_eq!(body["error"]["code"], json!("too_many_class_rules"));
 }
 
+/// Adding an Is adult rule also queues the stored torrents with another
+/// reading, through a background sweep: one the rule matches only in a
+/// reading of its name, or of its path, is classified again, judged as
+/// adult, and held by the backfill.
+#[tokio::test]
+async fn adding_an_is_adult_rule_queues_rows_with_another_reading() {
+    let f = fixture_with(Some(SearchIndex::in_memory().unwrap()));
+    let c = logged_in(&f).await;
+    let gbk = lodestar_metainfo::TextEncoding::for_label(b"gbk").unwrap();
+    let name = "Caf\u{e9} Garden";
+    let word = gbk.decode("\u{e9}".as_bytes()).into_owned();
+    let dict = |entries: Vec<(&str, OwnedValue)>| {
+        OwnedValue::Dict(
+            entries
+                .into_iter()
+                .map(|(k, v)| (k.as_bytes().to_vec(), v))
+                .collect(),
+        )
+    };
+    let file = dict(vec![
+        ("length", OwnedValue::Int(900 << 20)),
+        (
+            "path",
+            OwnedValue::List(vec![OwnedValue::Bytes(
+                gbk.encode_exact("\u{7b2c}\u{4e00}\u{96c6}.mp4").unwrap(),
+            )]),
+        ),
+    ]);
+    let raw = to_vec(&dict(vec![
+        ("files", OwnedValue::List(vec![file])),
+        ("name", OwnedValue::Bytes(name.as_bytes().to_vec())),
+        ("piece length", OwnedValue::Int(1 << 20)),
+        ("pieces", OwnedValue::Bytes(vec![0; 20])),
+    ]));
+    let info = Info::parse(&raw).unwrap();
+    assert_eq!(info.legacy_encoding, gbk);
+    // An ASCII name over a path that isn't, its legacy encoding not
+    // recorded: read in each candidate.
+    let other = to_vec(&dict(vec![
+        (
+            "files",
+            OwnedValue::List(vec![dict(vec![
+                ("length", OwnedValue::Int(900 << 20)),
+                (
+                    "path",
+                    OwnedValue::List(vec![OwnedValue::Bytes("Caf\u{e9}.mp4".as_bytes().to_vec())]),
+                ),
+            ])]),
+        ),
+        ("name", OwnedValue::Bytes(b"Garden Two".to_vec())),
+        ("piece length", OwnedValue::Int(1 << 20)),
+        ("pieces", OwnedValue::Bytes(vec![0; 20])),
+    ]));
+    let other_info = Info::parse(&other).unwrap();
+    let (id, other_id) = {
+        let mut store = f.api.store.lock().unwrap();
+        let ids: Vec<i64> = store
+            .insert(&[
+                NewTorrent {
+                    info: &info,
+                    raw_info: Some(&raw),
+                    discovered_at: 1_700_000_000,
+                    metadata_at: 1_700_000_000,
+                    extra_flags: 0,
+                    source: SourceId::new(0).unwrap(),
+                },
+                NewTorrent {
+                    info: &other_info,
+                    raw_info: None,
+                    discovered_at: 1_700_000_000,
+                    metadata_at: 1_700_000_000,
+                    extra_flags: 0,
+                    source: SourceId::new(0).unwrap(),
+                },
+            ])
+            .unwrap()
+            .iter()
+            .map(|t| t.id())
+            .collect();
+        store
+            .connection()
+            .execute(
+                "UPDATE torrents SET legacy_enc = NULL WHERE id = ?1",
+                [ids[1]],
+            )
+            .unwrap();
+        enrich_all(&mut store);
+        let index = f.api.index.as_ref().unwrap().index();
+        let mut w = index.writer(15 << 20).unwrap();
+        w.catch_up(&mut store, 10).unwrap();
+        w.commit().unwrap();
+        // Your rule that quarantines it, read by the next reload.
+        store
+            .add_rule("garden", Action::Quarantine.code(), None, None)
+            .unwrap();
+        (ids[0], ids[1])
+    };
+    let unenriched = || {
+        f.api
+            .store
+            .lock()
+            .unwrap()
+            .unenriched(0, lodestar_classify::ENRICHMENT_VERSION, 10)
+            .unwrap()
+    };
+    assert!(unenriched().is_empty());
+    let rules = |body: Value| post("/api/v1/classify/rules", Some(&c), body);
+    let (status, _, body) = call(&f.app, rules(json!({ "query": word, "adult": true }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Queued by the sweep the change starts in the background.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while unenriched() != vec![id, other_id] {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "not queued: {:?}",
+            unenriched()
+        );
+        tokio::task::yield_now().await;
+    }
+    let ctx = lodestar_pipeline::enrich::Backfill {
+        filter: Some(&f.api.engine),
+        quarantine_secs: 86_400,
+        ..Default::default()
+    };
+    let b = lodestar_pipeline::enrich::enrich_stored_with(
+        &mut f.api.store.lock().unwrap(),
+        0,
+        10,
+        &ctx,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        b.held,
+        vec![info.primary_hash().0, other_info.primary_hash().0]
+    );
+}
+
 #[tokio::test]
 async fn the_corrections_report_reads_in_chunks() {
     let f = fixture();

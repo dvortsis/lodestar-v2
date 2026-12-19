@@ -1115,3 +1115,50 @@ The start no longer counts the store. The fill thread counts it in a read snapsh
 |---|---|---|
 | `torrents` | gauge | Torrents stored: the count at start plus what the writer has stored since, as `stats.stored_torrents`. **Absent** until the start-up count lands (seconds after a start on a large store), never 0 or a partial count, so a dashboard shows a gap, not a drop. Absent for the rest of the run if the store couldn't be counted in the start's snapshot (`pipeline.have_fill_failed` with `stage` `count` says why; that count isn't tried again, while a failed `scan` is, and crawling waits for it). |
 | `have_capacity`, `have_bytes`, `have_entries` | gauge | While the start-up count runs they read the have-filter's one-word placeholder (capacity 1, 8 bytes, and the hashes the writer has inserted since the start). Once the filter is sized from the count, before the fill's scan, `have_capacity` and `have_bytes` jump to the real filter's; `have_entries` then climbs as the scan fills it. |
+
+## Verify feeder (X-import-verify-refetch, 2026-12-18)
+
+Imports whose metadata isn't verified, and partial file lists, get their info dicts fetched, so a verified dict upgrades them. The verify feeder queues them two ways: rows the crawler sees again first, then a walk over every row by id, resting 30 days after each pass. Each key gets one peer lookup, and wanted keys share the lookup slots: an eighth always (at least one), up to a quarter while no crawl key waits. `docs/decisions/2026-12-18-X-import-verify-refetch.md`. With no enabled peer finder the feeder doesn't run, and every series reads 0.
+
+| Series | Type | Meaning |
+|---|---|---|
+| `verify_feed_queued_total{via}` | counter | Imports queued for their info dict: `sighting` (the crawler saw the hash again: a live swarm), `sweep` (the walk). |
+| `verify_feed_upgraded_total` | counter | Queued imports whose fetch ended with the row reading verified. A row deleted, held or made private meanwhile counts as neither upgraded nor lost. |
+| `verify_feed_lost_total{reason}` | counter | `no_metadata`: queued imports whose fetch ended with the row still wanted (no peers in the one lookup, no dict, or a dict that wasn't the import's). `queue_full`: sightings dropped because 100,000 were already waiting to be checked. The feeder takes at most 10,000 sightings off the wait a tick and examines them only until it has room for no more, so a busy feeder leaves the rest waiting, and a full wait drops them here. |
+| `verify_feed_in_flight` | gauge | Imports queued and not yet fetched or lost: at most twice the wanted keys' lookup ceiling. |
+| `verify_feed_cursor` | gauge | The last torrent id the walk has read this pass; 0 when a new pass starts. With `verify_feed_max_id`, the pass's progress. |
+| `verify_feed_max_id` | gauge | The highest torrent id when the walk last read. |
+| `fetch_wanted_lookups` | gauge | Peer lookups in flight for wanted keys: never above the ceiling (a quarter of the lookup slots). While wanted keys wait, the floor (an eighth) is reached as slots free up; a crawl that held every slot first keeps it until those lookups end. |
+| `fetch_wanted_lost_total` | counter | Wanted keys the fetch pool gave up on: their one lookup found no peers, or none served the dict. `verify_feed_lost_total{reason="no_metadata"}` counts these from the store's side once each lease ends, along with any other fetch that ended without upgrading its row. |
+
+## Reindex log (X-index-watermark-guard, 2026-12-18)
+
+`reindex_log` is pruned behind the indexes that read it ([X-reindex-log-prune](decisions/2026-12-18-X-reindex-log-prune.md)). These show its size and what holds its floor, so a floor that stops moving shows: `reindex_log_entries` climbs while `reindex_log_floor` stays flat, and `reindex_log_pin` names the holder. The live indexer reads them after each prune batch, with lookups whose cost doesn't grow with the log. All are **absent** with search off and until that first read. They're read on the indexer's idle polls, so while a resync or a population backfill keeps it busy they keep their last values, or stay absent if there's none yet. `docs/decisions/2026-12-18-X-index-watermark-guard.md`.
+
+| Series | Type | Meaning |
+|---|---|---|
+| `reindex_log_head` | gauge | The newest entry ever issued. It never goes back. |
+| `reindex_log_entries` | gauge | Entries not yet pruned: the head minus the highest seq pruned. An upper bound: after the STORE-03 repair raised the head past entries that were never written, it counts them too until the prune passes them. |
+| `reindex_log_oldest` | gauge | The oldest entry left: one above the highest seq pruned. Absent while the log is empty. |
+| `reindex_log_floor` | gauge | The highest seq the prune may take: the lowest pin. Absent while the live index has recorded nothing. |
+| `reindex_log_pin{by}` | gauge | The seq each holder keeps the floor at or below: `live` (the live index's committed watermark), `rebuild` (a blue/green build's), `percolator` (one below the oldest entry its queue of kept promotions still names) and `aside` (the lowest seq a filter change that puts stored torrents aside holds while it searches and commits, [X-sig-change-aside](decisions/2026-12-19-X-sig-change-aside.md)). A holder with nothing pinned has no series. |
+
+The indexer's replay of the log ([X-reindex-dedupe](decisions/2026-12-18-X-reindex-dedupe.md)):
+
+| Series | Type | Meaning |
+|---|---|---|
+| `search_indexed_total` | counter | Torrents the indexer added, plus reindex log entries it replayed and torrents a population backfill re-read, counted at commit. Since X-reindex-dedupe it leaves out entries the indexer skipped: an entry for a torrent the same catch-up step added from its row after the entry was logged, or one a later entry for the same torrent in that step supersedes. A replayed entry can still write nothing: a torrent the index hasn't reached yet, or a deletion. |
+
+## Notification delivery (X-notify-dispatch, 2026-12-18)
+
+Alerts and update news sent to ntfy, Discord and email ([the decision](decisions/2026-12-18-X-notify-dispatch.md)). Each delivery is recorded before it's sent, so a stop or crash sends it at most once more. Counted since the start; **absent** until the dispatcher is set up. Counts only: never a search, a name or an address. The Serve KPIs (§6.7) stay null for now.
+
+| Series | Type | Meaning |
+|---|---|---|
+| `notify_delivered_total{channel}` | counter | Notifications a channel accepted, after any retries, by `channel`: `ntfy`, `discord`, `email`, `webhook` (0 until webhooks are routed). Every channel is rendered, 0 included. |
+| `notify_failed_total{channel}` | counter | Notifications a channel didn't accept after their retries (4 attempts). They aren't tried again later. |
+| `notify_retries_total` | counter | Send attempts beyond each notification's first, delivered or not. |
+| `notify_dropped_total` | counter | Update events dropped because the dispatcher's inbox (64) was full. The update itself goes on. |
+| `notify_empty_total` | counter | Notifications not sent because none of their results was shown any more when built (removed, hidden, or not yet served), or their channel was taken off the route after they were claimed. |
+| `notify_stale_total` | counter | Notifications given up: their send had begun twice already, they were left pending more than a day, or the store couldn't build them 3 times in a row. |
+| `notify_unset_total` | counter | Notifications given up because their channel was no longer set up when sent. |

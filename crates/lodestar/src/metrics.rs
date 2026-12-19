@@ -140,7 +140,21 @@ pub fn render(m: &Monitor, dht: Option<&StatsSnapshot>, fetch: &FetchStats) -> S
         get(&i.refused),
     );
 
+    verify_feed(&mut o, m);
+
     let p = m.pool_stats();
+    o.one(
+        "fetch_wanted_lookups",
+        "gauge",
+        "Peer lookups in flight for imports that want verified metadata.",
+        get(&p.wanted_lookups),
+    );
+    o.one(
+        "fetch_wanted_lost_total",
+        "counter",
+        "Keys of imports that want verified metadata the pool gave up on.",
+        get(&p.wanted_lost),
+    );
     o.one(
         "fetch_pending",
         "gauge",
@@ -739,7 +753,75 @@ pub fn render(m: &Monitor, dht: Option<&StatsSnapshot>, fetch: &FetchStats) -> S
             d.harvested_announce,
         );
     }
+    if let Some(n) = crate::notify_dispatch::published() {
+        render_notify(&mut o, &n);
+    }
     o.0
+}
+
+/// X-notify-dispatch: deliveries by channel and what was given up, from the
+/// running dispatcher (`docs/metrics.md`, "Notification delivery").
+/// Counts only: never a search, a name or an address.
+fn render_notify(o: &mut Out, n: &crate::notify_dispatch::DispatchStats) {
+    use crate::settings::notifications::Channel;
+    let get = |a: &std::sync::atomic::AtomicU64| a.load(Ordering::Relaxed);
+    let name = |c: Channel| match c {
+        Channel::Ntfy => "ntfy",
+        Channel::Discord => "discord",
+        Channel::Email => "email",
+        Channel::Webhook => "webhook",
+    };
+    for (family, help, counts) in [
+        (
+            "notify_delivered_total",
+            "Notifications a channel accepted, by channel, after any retries.",
+            &n.delivered,
+        ),
+        (
+            "notify_failed_total",
+            "Notifications a channel didn't accept after their retries, by channel.",
+            &n.failed,
+        ),
+    ] {
+        o.family(family, "counter", help);
+        for (at, c) in crate::notify_dispatch::CHANNELS.into_iter().enumerate() {
+            o.value(
+                family,
+                &format!("channel=\"{}\"", name(c)),
+                get(&counts[at]),
+            );
+        }
+    }
+    o.one(
+        "notify_retries_total",
+        "counter",
+        "Notification send attempts beyond each one's first, delivered or not.",
+        get(&n.retries),
+    );
+    o.one(
+        "notify_dropped_total",
+        "counter",
+        "Update events dropped because the notification inbox was full.",
+        get(&n.dropped),
+    );
+    o.one(
+        "notify_empty_total",
+        "counter",
+        "Notifications not sent: none of their results is shown any more, or their channel left the route.",
+        get(&n.empty),
+    );
+    o.one(
+        "notify_stale_total",
+        "counter",
+        "Notifications given up: sent once more already, left pending too long, or unreadable 3 times.",
+        get(&n.stale),
+    );
+    o.one(
+        "notify_unset_total",
+        "counter",
+        "Notifications given up because their channel was no longer set up.",
+        get(&n.unset),
+    );
 }
 
 /// X-vpn-bind: the crawl's interface, only with one set. Whether it's up
@@ -775,6 +857,64 @@ fn render_core_rejudge(o: &mut Out, w: &lodestar_pipeline::WriterStats) {
         "gauge",
         "Stored torrents in the core re-judge's skipped ranges.",
         get(&w.core_stalled_rows),
+    );
+}
+
+/// The verify feeder's families (X-import-verify-refetch, docs/metrics.md
+/// "Verify feeder"): all zero while it doesn't run.
+fn verify_feed(o: &mut Out, m: &Monitor) {
+    let get = |a: &std::sync::atomic::AtomicU64| a.load(Ordering::Relaxed);
+    let v = m.verify_stats();
+    o.family(
+        "verify_feed_queued_total",
+        "counter",
+        "Imports queued for their verified info dict, by how they were found.",
+    );
+    for (via, n) in [("sighting", &v.queued_sighting), ("sweep", &v.queued_sweep)] {
+        o.value(
+            "verify_feed_queued_total",
+            &format!("via=\"{via}\""),
+            get(n),
+        );
+    }
+    o.one(
+        "verify_feed_upgraded_total",
+        "counter",
+        "Queued imports a verified info dict upgraded.",
+        get(&v.upgraded),
+    );
+    o.family(
+        "verify_feed_lost_total",
+        "counter",
+        "Imports the feeder didn't verify, by reason.",
+    );
+    for (reason, n) in [
+        ("no_metadata", &v.lost_no_metadata),
+        ("queue_full", &v.lost_queue_full),
+    ] {
+        o.value(
+            "verify_feed_lost_total",
+            &format!("reason=\"{reason}\""),
+            get(n),
+        );
+    }
+    o.one(
+        "verify_feed_in_flight",
+        "gauge",
+        "Imports queued and not yet fetched or lost.",
+        get(&v.in_flight),
+    );
+    o.one(
+        "verify_feed_cursor",
+        "gauge",
+        "The last torrent id the walk has read this pass.",
+        get(&v.cursor),
+    );
+    o.one(
+        "verify_feed_max_id",
+        "gauge",
+        "The highest torrent id when the walk last read.",
+        get(&v.max_id),
     );
 }
 
@@ -988,6 +1128,58 @@ pub fn render_search(
         "Unix time of the last index commit.",
         get(&stats.last_commit),
     );
+    // X-index-watermark-guard: the reindex log and what holds its floor.
+    let log = *stats.reindex_log.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(log) = log {
+        let seq = |v: i64| v.max(0) as u64;
+        o.one(
+            "reindex_log_head",
+            "gauge",
+            "Newest reindex log entry issued.",
+            seq(log.head),
+        );
+        o.one(
+            "reindex_log_entries",
+            "gauge",
+            "Reindex log entries not yet pruned.",
+            seq(log.head - log.pruned_through),
+        );
+        if log.head > log.pruned_through {
+            o.one(
+                "reindex_log_oldest",
+                "gauge",
+                "Oldest reindex log entry left.",
+                seq(log.pruned_through + 1),
+            );
+        }
+        if let Some(floor) = log.floor {
+            o.one(
+                "reindex_log_floor",
+                "gauge",
+                "Highest reindex log seq the prune may take.",
+                seq(floor),
+            );
+        }
+        let pins = [
+            ("live", log.live),
+            ("rebuild", log.rebuild),
+            ("percolator", log.percolator),
+            ("aside", log.aside),
+        ];
+        if pins.iter().any(|(_, v)| v.is_some()) {
+            let name = "reindex_log_pin";
+            o.family(
+                name,
+                "gauge",
+                "The reindex log seq each holder keeps the prune's floor at or below.",
+            );
+            for (by, v) in pins {
+                if let Some(v) = v {
+                    o.value(name, &format!("by=\"{by}\""), seq(v));
+                }
+            }
+        }
+    }
     if let Some([main, files]) = mmap {
         let name = "search_mmap_cache_entries";
         o.family(
@@ -2073,6 +2265,33 @@ mod tests {
     use super::*;
     use lodestar_pipeline::gate::{Excluded, Origin};
 
+    /// X-notify-dispatch: every channel is rendered, 0 included, with the
+    /// dispatcher's counts and nothing else.
+    #[test]
+    fn the_notification_delivery_series() {
+        let n = crate::notify_dispatch::DispatchStats::default();
+        n.delivered[1].store(3, Ordering::Relaxed);
+        n.failed[3].store(2, Ordering::Relaxed);
+        n.retries.store(4, Ordering::Relaxed);
+        n.empty.store(1, Ordering::Relaxed);
+        let mut o = Out(String::new());
+        render_notify(&mut o, &n);
+        let text = o.0;
+        for line in [
+            "lodestar_notify_delivered_total{channel=\"ntfy\"} 3",
+            "lodestar_notify_delivered_total{channel=\"webhook\"} 0",
+            "lodestar_notify_failed_total{channel=\"email\"} 2",
+            "lodestar_notify_failed_total{channel=\"discord\"} 0",
+            "lodestar_notify_retries_total 4",
+            "lodestar_notify_empty_total 1",
+            "lodestar_notify_dropped_total 0",
+            "lodestar_notify_stale_total 0",
+            "lodestar_notify_unset_total 0",
+        ] {
+            assert!(text.lines().any(|l| l == line), "{line} missing:\n{text}");
+        }
+    }
+
     /// X-vpn-bind: the two series exist only with an interface set, and
     /// follow the guard.
     #[test]
@@ -2122,6 +2341,71 @@ mod tests {
         let mut ram = String::new();
         render_search(&mut ram, 0, &stats, None, [0, 0]);
         assert!(!ram.contains("mmap_cache"), "{ram}");
+    }
+
+    /// X-index-watermark-guard: the reindex log's gauges render from the
+    /// live indexer's last read, each pin only while it holds, and every
+    /// family has its row in docs/metrics.md.
+    #[test]
+    fn the_reindex_log_gauges_render_and_are_documented() {
+        let stats = lodestar_search::IndexStats::default();
+        let mut none = String::new();
+        render_search(&mut none, 0, &stats, None, [0, 0]);
+        assert!(!none.contains("reindex_log"), "{none}");
+        *stats.reindex_log.lock().unwrap() = Some(lodestar_store::reindex_prune::LogStatus {
+            head: 90,
+            pruned_through: 40,
+            floor: Some(40),
+            live: Some(85),
+            rebuild: Some(40),
+            percolator: None,
+            aside: Some(42),
+        });
+        let mut out = String::new();
+        render_search(&mut out, 0, &stats, None, [0, 0]);
+        for line in [
+            "lodestar_reindex_log_head 90",
+            "lodestar_reindex_log_entries 50",
+            "lodestar_reindex_log_oldest 41",
+            "lodestar_reindex_log_floor 40",
+            "# TYPE lodestar_reindex_log_pin gauge",
+            "lodestar_reindex_log_pin{by=\"live\"} 85",
+            "lodestar_reindex_log_pin{by=\"rebuild\"} 40",
+            "lodestar_reindex_log_pin{by=\"aside\"} 42",
+        ] {
+            assert!(out.lines().any(|l| l == line), "missing {line:?} in\n{out}");
+        }
+        assert!(!out.contains("percolator"), "{out}");
+        // An empty log has no oldest entry.
+        *stats.reindex_log.lock().unwrap() = Some(lodestar_store::reindex_prune::LogStatus {
+            head: 90,
+            pruned_through: 90,
+            floor: Some(90),
+            live: Some(90),
+            rebuild: None,
+            percolator: None,
+            aside: None,
+        });
+        let mut empty = String::new();
+        render_search(&mut empty, 0, &stats, None, [0, 0]);
+        assert!(
+            empty.contains("lodestar_reindex_log_entries 0\n"),
+            "{empty}"
+        );
+        assert!(!empty.contains("reindex_log_oldest"), "{empty}");
+        let doc = include_str!("../../../docs/metrics.md");
+        for family in [
+            "reindex_log_head",
+            "reindex_log_entries",
+            "reindex_log_oldest",
+            "reindex_log_floor",
+            "reindex_log_pin{by}",
+        ] {
+            assert!(
+                doc.lines().any(|l| l.starts_with(&format!("| `{family}`"))),
+                "docs/metrics.md has no row for {family}"
+            );
+        }
     }
 
     #[test]
@@ -2312,6 +2596,29 @@ mod tests {
             .filter(|l| l.starts_with("| `lodestar_"))
             .collect();
         assert!(bad.is_empty(), "prefixed series in tables: {bad:?}");
+    }
+
+    /// The verify feeder's families (X-import-verify-refetch) have their
+    /// rows in docs/metrics.md.
+    #[test]
+    fn verify_feed_families_are_documented() {
+        let doc = include_str!("../../../docs/metrics.md");
+        for family in [
+            "verify_feed_queued_total{via}",
+            "verify_feed_upgraded_total",
+            "verify_feed_lost_total{reason}",
+            "verify_feed_in_flight",
+            "verify_feed_cursor",
+            "verify_feed_max_id",
+            "fetch_wanted_lookups",
+            "fetch_wanted_lost_total",
+        ] {
+            let row = format!("| `{family}`");
+            assert!(
+                doc.lines().any(|l| l.starts_with(&row)),
+                "docs/metrics.md has no row for {family}"
+            );
+        }
     }
 
     /// The pool's held- and reserved-bytes families (X-fetch-pool-bytes,

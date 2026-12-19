@@ -35,6 +35,7 @@ use lodestar_store::{Prepared, Preparer, SourceId, SourceState, Store};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::parse::{Parses, Refused};
+use crate::readings::Other;
 use crate::unverified::VERIFY_ROUND_SECS;
 
 /// What provenance records for metadata from a cache (Q8).
@@ -88,7 +89,8 @@ pub enum Withheld {
     SourceOff,
     /// The store no longer has it: promoted, dropped or purged.
     Gone,
-    /// Stored with its whole file list: a cache has nothing to add.
+    /// Stored with its whole, verified metadata: a cache has nothing to
+    /// add.
     Complete,
 }
 
@@ -131,6 +133,28 @@ impl Gate<'_> {
         }
         key_check(store, self.engine, &sources, key)
     }
+}
+
+/// Whether a stored torrent wants a verified info dict a cache could
+/// give: its file list is partial (an import past bitmagnet's file
+/// threshold), or it's an import whose metadata isn't verified, which a
+/// verified dict upgrades (IMP-01, X-import-verify-refetch). Privacy, a
+/// hold and a hidden row are checked apart, before this.
+fn wants_metadata(
+    store: &Store,
+    row: &lodestar_store::TorrentRow,
+) -> Result<bool, lodestar_store::Error> {
+    use lodestar_store::flags;
+    use lodestar_store::import::Verification;
+    if row.flags & flags::FILES_PARTIAL != 0 {
+        return Ok(true);
+    }
+    if row.flags & flags::IMPORTED == 0 {
+        return Ok(false);
+    }
+    Ok(store
+        .import_quality(row.id)?
+        .is_some_and(|q| q.verification != Verification::Verified))
 }
 
 fn cache_on(sources: &[lodestar_store::SourceRow], plugin: &str) -> bool {
@@ -186,7 +210,7 @@ fn key_check(
         if row.flags & flags::HIDDEN != 0 {
             return Ok(Err(Withheld::Hidden));
         }
-        if row.flags & flags::FILES_PARTIAL == 0 {
+        if !wants_metadata(store, &row)? {
             return Ok(Err(Withheld::Complete));
         }
         return Ok(Ok(()));
@@ -416,6 +440,10 @@ pub fn judge_sealed(
         content_type: class.content_type,
     };
     let (verdict, says) = engine.judge_classified(&item, Some(&facts), now);
+    let other = Other::of(&prepared.name, &files, prepared.legacy_encoding());
+    let verdict = other.heaviest(engine, &item, verdict, |alt| {
+        engine.judge_classified(alt, Some(&facts), now).0
+    });
     let fix = crate::enrich::rule_fix(says, &class);
     let held = verdict.decision.as_ref().map(|d| d.action);
     if matches!(held, Some(Action::Drop | Action::Quarantine)) {
@@ -473,7 +501,9 @@ impl std::fmt::Debug for Interest {
 /// may look up, from the store alone. `None` when there's nothing a cache
 /// could add, or the store doesn't know the id:
 /// - **an unverified item** gives its key;
-/// - **a stored torrent** only when its file list is partial (an import);
+/// - **a stored torrent** only when it wants its metadata
+///   ([`wants_metadata`]: a partial file list, or an import not yet
+///   verified);
 /// - anything else (a complete torrent, an unknown id, a non-BitTorrent
 ///   item) gives `None`: it isn't looked up.
 ///
@@ -486,9 +516,8 @@ pub fn interest(
     gate: &Gate<'_>,
     id: i64,
 ) -> Result<Option<Interest>, lodestar_store::Error> {
-    use lodestar_store::flags;
     let key = if let Some(row) = store.torrent(id)? {
-        if row.flags & flags::FILES_PARTIAL == 0 {
+        if !wants_metadata(store, &row)? {
             return Ok(None);
         }
         row.info_hash
@@ -677,6 +706,29 @@ mod tests {
             sealed: None,
             adult_hold: false,
         }
+    }
+
+    /// A cached file is judged in each of its readings: a rule that
+    /// matches only a reading of the kept name in its legacy encoding holds
+    /// it.
+    #[test]
+    fn a_cached_file_is_judged_in_every_reading() {
+        let (raw, info, word) = crate::readings::legacy_torrent();
+        let key = info.primary_hash();
+        let mut store =
+            lodestar_store::Store::open_in_memory(lodestar_store::StoreConfig::default()).unwrap();
+        let judged = |store: &lodestar_store::Store| {
+            let filter = crate::default_filter();
+            let rules = crate::StoreFilter::read(store).unwrap();
+            assert!(crate::load_filter(&filter, &rules).is_empty());
+            let mut preparer = store.preparer();
+            judge(&filter.current(), &mut preparer, key, &raw, 0)
+        };
+        assert!(matches!(judged(&store), Judged::Store(_)), "clean as kept");
+        store
+            .add_rule(&word, Action::Quarantine.code(), None, None)
+            .unwrap();
+        assert!(matches!(judged(&store), Judged::Held { .. }));
     }
 
     /// A held file judged again while the parse pool has no room stays

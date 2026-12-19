@@ -286,3 +286,90 @@ fn a_correction_never_un_adults_a_source_adult_torrent_but_yours() {
     // A plain source's torrent: clearing leaves it detection's type.
     assert!(is_not(correct(1, None, true)), "plain, Not junk only");
 }
+
+/// Through the API's own handler, a Not adult correction on a torrent an
+/// always-adult source found, and that isn't stored as adult, has it
+/// judged as adult: the Adult-only core holds it, as an adult hold. The
+/// same name from another source is kept.
+#[test]
+fn a_correction_keeps_a_source_adult_torrent_judged_as_adult() {
+    use lodestar_filter::{Core, CsList, Engine, Handle, Lists, Switches, TermSet};
+    // A child-role and a sexual stand-in ten words apart: only the
+    // Adult-only core catches them, and only on an adult reading.
+    const SPREAD: &str = "Plain Rolea one two three four five six seven eight nine Lexa.mkv";
+    const OTHER: &str = "Other Rolea one two three four five six seven eight nine Lexa.mkv";
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path().join("t.db"), StoreConfig::default()).unwrap();
+    let adult = store.register_source("adult", "1", 1).unwrap();
+    let plain = store.register_source("plain", "1", 1).unwrap();
+    let raws: Vec<Vec<u8>> = [SPREAD, OTHER].iter().map(|n| raw(n)).collect();
+    let infos: Vec<Info> = raws.iter().map(|r| Info::parse(r).unwrap()).collect();
+    let batch: Vec<NewTorrent<'_>> = infos
+        .iter()
+        .zip(&raws)
+        .zip([adult, plain])
+        .map(|((info, raw), source)| NewTorrent {
+            info,
+            raw_info: Some(raw),
+            discovered_at: 1_700_000_000,
+            metadata_at: 1_700_000_100,
+            extra_flags: 0,
+            source,
+        })
+        .collect();
+    store.insert(&batch).unwrap();
+    let ids: Vec<i64> = infos
+        .iter()
+        .map(|i| store.find(&i.primary_hash()).unwrap().unwrap())
+        .collect();
+    let lists = Lists {
+        sexual: TermSet::of(&["lexa"]),
+        child_roles: TermSet::of(&["rolea"]),
+        codes: TermSet::of(&["codex"]),
+    };
+    let engine = Handle::new(Engine::new(Core::new(
+        lists,
+        CsList::default(),
+        Switches::default(),
+    )));
+    let api = FiltersApi {
+        store: Arc::new(Mutex::new(store)),
+        engine: Arc::new(engine),
+        held: Default::default(),
+        sealer: None,
+        ips: Default::default(),
+        index: None,
+        reenrich: Arc::new(AtomicBool::new(false)),
+        jobs: Default::default(),
+        quarantine_secs: 30 * 86_400,
+        shutdown: Default::default(),
+        adult_sources: AdultSources(1 << adult.get()).0,
+    };
+    let hex = |i: &Info| -> String {
+        i.primary_hash()
+            .0
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let correct = |i: usize| {
+        api.correct(&CorrectBody {
+            hash: hex(&infos[i]),
+            adult: Some(false),
+            not_junk: false,
+        })
+        .unwrap()
+    };
+    let r = correct(0);
+    assert_eq!(r.held_by.as_deref(), Some("CS-5a"));
+    let store = api.store.lock().unwrap();
+    assert!(store.torrent(ids[0]).unwrap().is_none());
+    let q = store.quarantined(10).unwrap();
+    assert_eq!(q.len(), 1);
+    assert_eq!(q[0].hash, infos[0].primary_hash().0);
+    assert!(q[0].adult_hold);
+    drop(store);
+    let r = correct(1);
+    assert_eq!(r.held_by, None);
+    assert!(api.store.lock().unwrap().torrent(ids[1]).unwrap().is_some());
+}

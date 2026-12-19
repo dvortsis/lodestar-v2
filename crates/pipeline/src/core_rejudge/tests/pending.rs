@@ -113,7 +113,7 @@ fn judge_from(
     let sealer = Sealer::new(&[7; 32]);
     let marked = RefCell::new(Vec::new());
     let mark = |_: &Store, hs: &[[u8; 20]]| marked.borrow_mut().extend_from_slice(hs);
-    let judge = lodestar_filter::reclassify::rejudge_core;
+    let judge = lodestar_filter::reclassify::rejudge_core_views;
     let r = judge_pending_with(
         store,
         filter,
@@ -263,7 +263,7 @@ fn rejudge(store: &mut Store, filter: &Handle) {
         e.load_rules(&rules);
     });
     let mark = |_: &Store, _: &[[u8; 20]]| {};
-    let judge = lodestar_filter::reclassify::rejudge_core;
+    let judge = lodestar_filter::reclassify::rejudge_core_views;
     let ctx = ctx(filter, &sealer);
     for _ in 0..100 {
         match rejudge_with(store, filter, 256, &ctx, &mark, &judge, UNREACHED).unwrap() {
@@ -396,4 +396,125 @@ fn the_rejudge_classifies_with_a_not_junk_correction() {
         0,
         "kept as you said"
     );
+}
+
+/// The legacy-encoded torrent of `crate::readings::legacy_torrent`, its
+/// id and hash, and a filter whose only rule quarantines a word only a
+/// reading of its name holds.
+fn legacy_with_rule(store: &mut Store) -> (i64, [u8; 20], Handle) {
+    let (raw, info, word) = crate::readings::legacy_torrent();
+    let id = store
+        .insert(&[NewTorrent {
+            info: &info,
+            raw_info: Some(&raw),
+            discovered_at: 1_700_000_000,
+            metadata_at: 1_700_000_000,
+            extra_flags: 0,
+            source: SourceId::new(0).unwrap(),
+        }])
+        .unwrap()[0]
+        .id();
+    store
+        .add_rule(&word, Action::Quarantine.code(), None, None)
+        .unwrap();
+    let filter = crate::default_filter();
+    let rules = crate::StoreFilter::read(store).unwrap();
+    assert!(crate::load_filter(&filter, &rules).is_empty());
+    (id, info.primary_hash().0, filter)
+}
+
+/// The core re-judge (`rejudge_stored`) judges each of a stored
+/// torrent's readings: a rule that matches only a reading holds it.
+#[test]
+fn rejudge_stored_judges_every_reading() {
+    let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let (id, hash, filter) = legacy_with_rule(&mut store);
+    let sealer = Sealer::new(&[7; 32]);
+    let ctx = ctx(&filter, &sealer);
+    let mut held = Vec::new();
+    for _ in 0..8 {
+        let Some(b) =
+            crate::core_rejudge::rejudge_stored(&mut store, &filter, 16, &ctx, &|_, _| {}).unwrap()
+        else {
+            break;
+        };
+        held.extend(b.held);
+        if b.finished {
+            break;
+        }
+    }
+    assert_eq!(held, vec![hash]);
+    assert!(store.torrent(id).unwrap().is_none());
+}
+
+/// A stored torrent waiting to be judged (`judge_pending`) is judged in
+/// each of its readings: a rule that matches only a reading holds it.
+#[test]
+fn judge_pending_judges_every_reading() {
+    let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let (id, hash, filter) = legacy_with_rule(&mut store);
+    dropping_list(&mut store, &[hash]);
+    assert_eq!(waiting(&store), 1);
+    let epoch = store.lists_epoch().unwrap();
+    filter.update_engine(|e| e.lists_epoch = epoch);
+    let sealer = Sealer::new(&[7; 32]);
+    let r = crate::core_rejudge::judge_pending(
+        &mut store,
+        &filter,
+        0,
+        16,
+        &ctx(&filter, &sealer),
+        &|_, _| {},
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(r.judged, 1);
+    assert_eq!(waiting(&store), 0);
+    assert!(store.torrent_any(id).unwrap().is_none());
+    assert_eq!(store.quarantined(10).unwrap()[0].hash, hash);
+}
+
+/// What a change to your rules put aside is judged only by an engine
+/// loaded with that change: one loaded at the older core epoch judges
+/// nothing, and the torrents stay unserved until the reloaded engine
+/// judges them.
+#[test]
+fn torrents_a_rule_change_put_aside_wait_for_the_engine_it_loads() {
+    let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let (a, _) = add(&mut store, "Garden Walk 2020");
+    let filter = handle();
+    filter.update_engine(|e| {
+        e.core_epoch = store
+            .setting_i64(lodestar_store::CORE_EPOCH_KEY)
+            .unwrap()
+            .unwrap_or(0)
+    });
+    let rule = store
+        .add_rule_aside("garden", Action::Hide.code(), None, None, Some((&[a], a)))
+        .unwrap();
+    assert!(store.torrent(a).unwrap().is_none());
+
+    // An engine loaded at the older core epoch.
+    let (r, marked) = judge(&mut store, &filter);
+    assert!(r.unwrap().engine_behind);
+    assert!(marked.is_empty());
+    assert_eq!(waiting(&store), 1);
+    assert!(store.torrent(a).unwrap().is_none(), "waiting");
+
+    // Reloaded with it: judged, and served again with the rule's mark.
+    let epoch = store
+        .setting_i64(lodestar_store::CORE_EPOCH_KEY)
+        .unwrap()
+        .unwrap();
+    filter.update_engine(|e| {
+        e.core_epoch = epoch;
+        let notes = e.load_rules(&store.rule_set().unwrap());
+        assert!(notes.is_empty(), "{notes:?}");
+    });
+    assert!(store.rule_set().unwrap().rules.iter().any(|r| r.id == rule));
+    let (r, _) = judge(&mut store, &filter);
+    assert_eq!(r.unwrap().judged, 1);
+    assert_eq!(waiting(&store), 0);
+    assert_ne!(flags_of(&store, a) & flags::HIDDEN, 0);
+    assert!(store.torrent(a).unwrap().is_some());
 }

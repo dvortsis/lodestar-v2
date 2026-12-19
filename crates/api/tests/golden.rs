@@ -1146,7 +1146,15 @@ async fn filters_and_classify_endpoints() {
     )
     .await;
 
-    // Classification.
+    // Classification, once the core re-judge Undo put due (it switched a
+    // core rule on) has judged every stored torrent: until then, the
+    // store serves none of them.
+    f.api
+        .store
+        .lock()
+        .unwrap()
+        .finish_core_rejudge(lodestar_filter::CORE_VERSION)
+        .unwrap();
     golden(&f, "classify_empty", get("/api/v1/classify", c)).await;
     golden(
         &f,

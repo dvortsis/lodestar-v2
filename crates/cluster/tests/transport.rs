@@ -802,6 +802,30 @@ async fn a_silent_session_ends_within_one_heartbeat_of_its_timeout() {
     .await;
 }
 
+/// A protocol 1 worker is refused at `Hello`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_protocol_1_worker_is_refused() {
+    guard(async {
+        assert_eq!(PROTOCOL_MAJOR, 2);
+        let c = coordinator(config()).await;
+        let nas = c.join("nas").await;
+        let mut link = c.link(&nas).await;
+        let hello = Hello {
+            major: 1,
+            ..Hello::new(nas.worker().0, Capabilities::default())
+        };
+        link.send(ToCoordinator::Hello(hello)).await.unwrap();
+        assert_eq!(
+            link.recv().await.unwrap(),
+            Some(ToWorker::Stop(StopReason::VersionMismatch {
+                coordinator_major: 2
+            }))
+        );
+        assert_eq!(link.recv().await.unwrap(), None);
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn another_major_version_or_identity_is_refused() {
     guard(async {

@@ -155,9 +155,21 @@ pub fn alloc(cap: usize) -> usize {
     }
 }
 
+/// How many times a segment's own text its view's text takes at most
+/// (`lodestar_metainfo::other_reading`): two other readings, each with
+/// its copy with U+FFFD dropped, a reading and its copy together at most
+/// six bytes per byte of its own; the text with U+FFFD dropped; and the
+/// text.
+const VIEW_TEXT: usize = 14;
+/// The spaces joining a view segment's six parts.
+const VIEW_SEPARATORS: usize = 5;
+
 /// The heap a prepared torrent holds with what the worker made of it:
 /// its file list, classification and verdict, every buffer by [`alloc`],
-/// plus [`TRAIL_HEAP`] for the judgment's trail.
+/// plus [`TRAIL_HEAP`] for the judgment's trail. A torrent with another
+/// reading (`crate::readings::Other`) is charged one view too, which
+/// judging it builds: its name and file list again, each text at
+/// [`VIEW_TEXT`] times its own and its separators.
 pub fn prepared_weight(
     t: &lodestar_store::Prepared,
     files: &Vec<lodestar_classify::FileInfo>,
@@ -166,11 +178,30 @@ pub fn prepared_weight(
 ) -> usize {
     let vec = |v: &Option<Vec<u8>>| v.as_ref().map_or(0, |v| alloc(v.capacity()));
     let string = |s: &Option<String>| s.as_ref().map_or(0, |s| alloc(s.capacity()));
-    let files: usize = buf(files)
-        + files
-            .iter()
-            .map(|f| buf(&f.path) + f.path.iter().map(|p| alloc(p.capacity())).sum::<usize>())
-            .sum::<usize>();
+    let list = |text: usize| -> usize {
+        buf(files)
+            + files
+                .iter()
+                .map(|f| {
+                    buf(&f.path)
+                        + f.path
+                            .iter()
+                            .map(|p| {
+                                let joins = if text > 1 { VIEW_SEPARATORS } else { 0 };
+                                alloc(p.capacity() * text + joins)
+                            })
+                            .sum::<usize>()
+                })
+                .sum::<usize>()
+    };
+    // Views are built one at a time: one is charged.
+    let viewed = crate::readings::Other::of(&t.name, files, t.legacy_encoding()).is_some();
+    let files = list(1)
+        + if viewed {
+            list(VIEW_TEXT) + alloc(t.name.capacity() * VIEW_TEXT + VIEW_SEPARATORS)
+        } else {
+            0
+        };
     let title = &class.title;
     let r = &title.release;
     let class = alloc(r.title.capacity())

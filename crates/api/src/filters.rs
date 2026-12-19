@@ -454,6 +454,12 @@ pub struct PreviewJobs {
     /// Assessments running now, of every kind: preview jobs, inline
     /// previews and apply ([`MAX_ASSESSMENTS`]).
     assessing: AssessSlots,
+    /// Whether a sweep of torrents with another reading is running
+    /// ([`FiltersApi::sweep_readings`]).
+    sweeping: AtomicBool,
+    /// Held while a change searches for what it puts aside
+    /// ([`FiltersApi::run_plan`]).
+    searching: Mutex<()>,
 }
 
 /// The [`MAX_ASSESSMENTS`] slots.
@@ -2092,7 +2098,7 @@ impl FiltersApi {
         Ok(data.to_string().into_bytes())
     }
 
-    fn undo(&self, store: &mut Store) -> ApiResult<()> {
+    fn undo(&self, store: &mut Store, searched: Option<&Searched>) -> ApiResult<()> {
         let data = store
             .previous()
             .map_err(internal)?
@@ -2100,7 +2106,13 @@ impl FiltersApi {
         let Previous { set, core } = Previous::parse(&data).map_err(internal)?;
         // The set being replaced becomes the one Undo goes back to.
         let replaced = self.previous_data(store)?;
-        store.replace_rule_set(&set).map_err(internal)?;
+        store
+            .replace_rule_set_aside(
+                &set,
+                searched.and_then(Searched::aside),
+                searched.map_or(&[][..], |s| &s.hashes[..]),
+            )
+            .map_err(internal)?;
         for (r, on) in core {
             store.set_core_switch(r.id(), on).map_err(internal)?;
         }
@@ -2285,9 +2297,69 @@ impl FiltersApi {
             exception_entry(rule, what)?;
             self.check_payload_exception(what)?;
         }
+        // Before the store lock too: what the change puts aside is worked
+        // out, and searched for, first ([`FiltersApi::aside_plan`]). Under
+        // the lock it's worked out again: a change to the filter in between
+        // has it searched for again, once; after that, only the hashes of
+        // what it's worked out from under the lock are put aside, and the
+        // rest is judged by the re-judge of every stored torrent.
+        let mut plan = self.aside_plan(&self.store(), change, now)?;
+        let mut searched = plan.as_ref().map(|p| self.run_plan(p, now));
+        // A report or a confirmation that adds payload signatures has
+        // their matches searched for too ([`FiltersApi::sig_aside`]). The
+        // store checks, under the lock, that it searched for every one the
+        // change adds.
+        // Declared before the store guard, so it lets the change's log go
+        // after the lock is released, on every way out, a panic too.
+        let mut pin = PinGuard {
+            api: self,
+            key: None,
+        };
+        let sig_aside = match change {
+            Change::ReportAbuse { hashes } if hashes.len() <= MAX_FLOOR_BATCH => hashes
+                .iter()
+                .map(|h| hex20(h).ok())
+                .collect::<Option<Vec<[u8; 20]>>>()
+                .and_then(|hs| self.sig_aside(&hs, now, &mut pin)),
+            Change::Confirm { hash } => hex20(hash)
+                .ok()
+                .and_then(|h| self.sig_aside(&[h], now, &mut pin)),
+            _ => None,
+        };
+        #[cfg(test)]
+        if let Some(hook) = tests::PLANNED.with(std::cell::Cell::take) {
+            hook(self);
+        }
         let mut guard = self.store();
+        let mut tries = 0;
+        loop {
+            let locked = self.aside_plan(&guard, change, now)?;
+            if locked == plan {
+                break;
+            }
+            tries += 1;
+            if tries > 1 {
+                searched = locked.map(|p| Searched {
+                    ids: Vec::new(),
+                    after: None,
+                    hashes: p.hashes,
+                });
+                break;
+            }
+            drop(guard);
+            plan = locked;
+            searched = plan.as_ref().map(|p| self.run_plan(p, now));
+            guard = self.store();
+        }
         let store = &mut *guard;
-        let out = self.apply_locked(store, change, assessment, now);
+        let out = self.apply_locked(
+            store,
+            change,
+            assessment,
+            now,
+            searched.as_ref(),
+            sig_aside.as_ref(),
+        );
         if out.is_err() {
             // A step that failed after an earlier one committed a core
             // change leaves the engine behind the store's core, and the
@@ -2313,6 +2385,8 @@ impl FiltersApi {
         change: &Change,
         assessment: Assessment,
         now: i64,
+        searched: Option<&Searched>,
+        sig_aside: Option<&lodestar_store::SigAside>,
     ) -> ApiResult<ApplyResponse> {
         // Pack versions are seeded before anything writes a switch or an
         // exception, so the seeding's SC-1 → SC-2 copy sees the set as it
@@ -2487,13 +2561,10 @@ impl FiltersApi {
                     .map(query)
                     .transpose()?
                     .map(|u| u.to_query());
+                let (code, shadow_until) = (action(act)?.code(), days(*shadow_days, now));
+                let aside = searched.and_then(Searched::aside);
                 let id = store
-                    .add_rule(
-                        &q,
-                        action(act)?.code(),
-                        days(*shadow_days, now),
-                        unless.as_deref(),
-                    )
+                    .add_rule_aside(&q, code, shadow_until, unless.as_deref(), aside)
                     .map_err(internal)?;
                 out.id = Some(id);
             }
@@ -2501,11 +2572,10 @@ impl FiltersApi {
                 id,
                 query: q,
                 action: act,
-                enabled,
                 unless,
-                shadow_days,
+                ..
             } => {
-                let mut row = store
+                let row = store
                     .rule_set()
                     .map_err(internal)?
                     .rules
@@ -2521,26 +2591,9 @@ impl FiltersApi {
                         .unless_query
                         .as_deref()
                         .is_some_and(|u| !stored_rule_reads(u));
-                if let Some(q) = q {
-                    row.query = query(q)?.to_query();
-                }
-                if let Some(a) = act {
-                    row.action = action(a)?.code();
-                }
-                if let Some(e) = enabled {
-                    row.enabled = *e;
-                }
-                if let Some(u) = unless {
-                    row.unless_query = if u.is_empty() {
-                        None
-                    } else {
-                        Some(query(u)?.to_query())
-                    };
-                }
-                if shadow_days.is_some() {
-                    row.shadow_until = days(*shadow_days, now);
-                }
-                store.update_rule(&row).map_err(internal)?;
+                let row = updated_rule(row, change, now)?;
+                let aside = searched.and_then(Searched::aside);
+                store.update_rule_aside(&row, aside).map_err(internal)?;
                 // Only a change that can fix it, which `assess` already
                 // counts as weakening: an enable-only update needs no
                 // password, so it never releases.
@@ -2617,7 +2670,12 @@ impl FiltersApi {
                 }
             }
             Change::RemoveException { id } => {
-                if !store.remove_exception(*id).map_err(internal)? {
+                let (aside, hashes) =
+                    searched.map_or((None, &[][..]), |s| (s.aside(), &s.hashes[..]));
+                if !store
+                    .remove_exception_aside(*id, aside, hashes)
+                    .map_err(internal)?
+                {
                     return Err(gone());
                 }
             }
@@ -2626,7 +2684,8 @@ impl FiltersApi {
                 out.id = Some(id);
             }
             Change::RemoveAllow { id } => {
-                if !store.remove_allow(*id).map_err(internal)? {
+                let aside = searched.and_then(Searched::aside);
+                if !store.remove_allow_aside(*id, aside).map_err(internal)? {
                     return Err(gone());
                 }
             }
@@ -2643,9 +2702,10 @@ impl FiltersApi {
                 // In the floor, with the payload signature of what's
                 // stored under them (CS-8a), and gone from the store in one
                 // transaction; the indexer drops the documents on its next
-                // catch-up.
+                // catch-up. What else is stored with that payload is put
+                // aside to be judged at once.
                 let floored = store
-                    .report_cs_hashes(&hs, Origin::Reported.code(), now)
+                    .report_cs_hashes_aside(&hs, Origin::Reported.code(), now, sig_aside)
                     .map_err(internal)?;
                 // Refused from now on, and so are its renamed reposts.
                 self.engine.update(|c| {
@@ -2733,7 +2793,7 @@ impl FiltersApi {
                 // torrent isn't stored, but another of its swarm hashes may
                 // have been), in one transaction.
                 let floored = store
-                    .confirm_cs(&h, Origin::Confirmed.code(), now)
+                    .confirm_cs_aside(&h, Origin::Confirmed.code(), now, sig_aside)
                     .map_err(internal)?;
                 self.engine.update(|c| {
                     c.cs.add_hash(h, Origin::Confirmed);
@@ -2899,7 +2959,7 @@ impl FiltersApi {
                 self.release_many(store, &done.unblocked)?;
                 out.settled = Some(done.settled.len());
             }
-            Change::Undo => self.undo(store)?,
+            Change::Undo => self.undo(store, searched)?,
         }
         #[cfg(test)]
         if FAIL_AFTER_CHANGE.with(std::cell::Cell::get) {
@@ -3343,6 +3403,322 @@ const MAX_CORRECTIONS: usize = 10_000;
 const CORRECTIONS_CHUNK: usize = 500;
 /// Stored torrents one classification rule change re-queues at most.
 const MAX_REQUEUE: usize = 1_000_000;
+/// Stored torrents [`FiltersApi::pre_scan`] reads per store lock, at most.
+const PRE_SCAN_CHUNK: usize = 256;
+/// Bytes of file paths [`FiltersApi::pre_scan`] reads per store lock, at
+/// most: a chunk ends at the torrent that passes it.
+const PRE_SCAN_BYTES: u64 = 16 << 20;
+/// The biggest stored file list [`FiltersApi::pre_scan`] reads, as the
+/// core re-judge reads them: past it, the torrent is put aside unread.
+const PRE_SCAN_FILES: lodestar_store::FilesBound = lodestar_store::FilesBound {
+    files: lodestar_filter::MAX_FILES,
+    path_bytes: 32 << 20,
+    segments: 2_000_000,
+    raw_bytes: 64 << 20,
+};
+
+/// What a filter change puts aside, worked out from the store before the
+/// change takes the store lock ([`FiltersApi::aside_plan`]), and again
+/// under it: the change uses what was searched for only when the two
+/// agree.
+#[derive(Debug, PartialEq, Eq)]
+struct AsidePlan {
+    /// The filter state it's worked out from.
+    key: Vec<u8>,
+    /// Queries whose matches are put aside ([`FiltersApi::aside_for`]).
+    queries: Vec<PlanQuery>,
+    /// Torrents under these hashes, or a hash paired with one of them, are
+    /// put aside.
+    hashes: Vec<[u8; 20]>,
+}
+
+/// One query of an [`AsidePlan`]: what all its `parts` match.
+#[derive(Debug, PartialEq, Eq)]
+struct PlanQuery {
+    parts: Vec<String>,
+    /// The first part is the query of one of your rules that hides or
+    /// holds back: one that won't read holds every torrent back
+    /// (`lodestar_filter::load`).
+    rule: bool,
+}
+
+impl AsidePlan {
+    /// Adds `other`'s queries and hashes, and its key.
+    fn join(&mut self, other: AsidePlan) {
+        self.key.extend(other.key);
+        self.queries.extend(other.queries);
+        self.hashes.extend(other.hashes);
+    }
+}
+
+/// A change's hold on the `reindex_log` ([`Store::pin_aside`]), let go
+/// when it's dropped: the change's transaction lets it go when the change
+/// reaches the store, and this when it doesn't, a panic included.
+struct PinGuard<'a> {
+    api: &'a FiltersApi,
+    key: Option<String>,
+}
+
+impl Drop for PinGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take() {
+            let _ = self.api.store().unpin_aside(&key);
+        }
+    }
+}
+
+/// What a filter change puts aside, as found for an [`AsidePlan`] before
+/// the store lock.
+struct Searched {
+    /// The stored torrents found.
+    ids: Vec<i64>,
+    /// The highest torrent id read before they were found: the store puts
+    /// aside every one stored after it. `None` when only `hashes` are put
+    /// aside.
+    after: Option<i64>,
+    /// Torrents under these hashes, or a hash paired with one of them, are
+    /// put aside too.
+    hashes: Vec<[u8; 20]>,
+}
+
+impl Searched {
+    /// The ids and the id they're read up to, as the store takes them.
+    fn aside(&self) -> Option<(&[i64], i64)> {
+        self.after.map(|after| (&self.ids[..], after))
+    }
+}
+
+/// A key part: `bytes`, then its length, so parts can't run together.
+fn key_part(key: &mut Vec<u8>, bytes: &[u8]) {
+    key.extend_from_slice(bytes);
+    key.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+}
+
+/// The key part of your rule `r` as it stands.
+fn rule_key(r: &RuleRow) -> Vec<u8> {
+    let mut key = Vec::new();
+    key_part(&mut key, &r.id.to_le_bytes());
+    key_part(&mut key, r.query.as_bytes());
+    key_part(&mut key, &[r.action, u8::from(r.enabled)]);
+    key_part(&mut key, &r.shadow_until.unwrap_or(i64::MIN).to_le_bytes());
+    key_part(
+        &mut key,
+        r.unless_query.as_deref().unwrap_or_default().as_bytes(),
+    );
+    key
+}
+
+/// Whether a change leaving your rule with `action`, on or off and in
+/// shadow mode until `shadow_until`, puts its torrents aside: it hides or
+/// holds back, is on, and isn't in shadow mode.
+fn puts_aside(action: u8, enabled: bool, shadow_until: Option<i64>, now: i64) -> bool {
+    matches!(
+        Action::from_code(action),
+        Some(Action::Hide | Action::Quarantine | Action::Drop)
+    ) && enabled
+        && !shadow_until.is_some_and(|t| t > now)
+}
+
+/// What removing *Always allow* entry `id`, with query `q`, puts aside:
+/// what its query matches.
+fn allow_plan(id: i64, q: &str) -> AsidePlan {
+    let mut key = Vec::new();
+    key_part(&mut key, &id.to_le_bytes());
+    key_part(&mut key, q.as_bytes());
+    AsidePlan {
+        key,
+        queries: vec![PlanQuery {
+            parts: vec![q.to_owned()],
+            rule: false,
+        }],
+        hashes: Vec::new(),
+    }
+}
+
+/// What removing exception `e` puts aside, when it's to one of your rules
+/// (`rules`) that hides or holds back, is on and isn't in shadow mode:
+/// - by torrent: those stored under its hashes;
+/// - by query: what both its query and the rule's match;
+/// - by keyword or payload signature: what the rule's own query matches.
+fn exception_plan(
+    e: &lodestar_store::ExceptionRow,
+    rules: &[RuleRow],
+    now: i64,
+) -> Option<AsidePlan> {
+    use lodestar_filter::load::{KIND_HASHES, KIND_QUERY};
+    let id: i64 = e.rule.strip_prefix("U-")?.parse().ok()?;
+    let rule = rules.iter().find(|r| r.id == id)?;
+    if !puts_aside(rule.action, rule.enabled, rule.shadow_until, now) {
+        return None;
+    }
+    let mut key = Vec::new();
+    key_part(&mut key, &e.id.to_le_bytes());
+    key_part(&mut key, e.rule.as_bytes());
+    key_part(&mut key, &[e.kind]);
+    key_part(&mut key, &e.value);
+    key.extend(rule_key(rule));
+    let (queries, hashes) = match e.kind {
+        KIND_HASHES => (
+            Vec::new(),
+            e.value
+                .chunks_exact(20)
+                .map(|h| <[u8; 20]>::try_from(h).expect("20 bytes"))
+                .collect(),
+        ),
+        KIND_QUERY => (
+            vec![PlanQuery {
+                parts: vec![
+                    rule.query.clone(),
+                    String::from_utf8_lossy(&e.value).into_owned(),
+                ],
+                rule: true,
+            }],
+            Vec::new(),
+        ),
+        _ => (
+            vec![PlanQuery {
+                parts: vec![rule.query.clone()],
+                rule: true,
+            }],
+            Vec::new(),
+        ),
+    };
+    Some(AsidePlan {
+        key,
+        queries,
+        hashes,
+    })
+}
+
+/// `node` as the filter reads it for the search index: each clause the
+/// filter reads as never matching (swarm health, `seen:`, which a rule
+/// sees as never scraped) never matches, so the index answers as the
+/// filter does ([`never_scraped`]). Where `words` (a Neutralize entry is
+/// on), with what it excludes left out ([`without_exclusions`]); where
+/// `adult` (an Is adult rule is on, or a source is always adult), with
+/// each part that reads the type matching everything ([`adult_as_any`]).
+fn for_index(node: &Node, words: bool, adult: bool) -> Node {
+    let node = never_scraped(node);
+    let node = if words {
+        without_exclusions(&node)
+    } else {
+        node
+    };
+    if adult { adult_as_any(&node) } else { node }
+}
+
+/// `node` with each clause on swarm health or `seen:` matching nothing,
+/// as a filter rule reads them.
+fn never_scraped(node: &Node) -> Node {
+    use lodestar_search::query::{DateField, NumField};
+    let never = || Node::Not {
+        of: Box::new(Node::All),
+    };
+    match node {
+        Node::Range {
+            field: NumField::Seeders | NumField::Leechers | NumField::Trackers | NumField::Dht,
+            ..
+        } => never(),
+        Node::Date {
+            field: DateField::Seen,
+            ..
+        } => never(),
+        Node::And { of } => Node::And {
+            of: of.iter().map(never_scraped).collect(),
+        },
+        Node::Or { of } => Node::Or {
+            of: of.iter().map(never_scraped).collect(),
+        },
+        Node::Not { of } => Node::Not {
+            of: Box::new(never_scraped(of)),
+        },
+        Node::File { of } => Node::File {
+            of: Box::new(never_scraped(of)),
+        },
+        n => n.clone(),
+    }
+}
+
+/// `node` with each part it excludes left out: it matches wherever
+/// `node` does, with any words taken away.
+fn without_exclusions(node: &Node) -> Node {
+    match node {
+        Node::Not { .. } => Node::All,
+        Node::And { of } => Node::And {
+            of: of.iter().map(without_exclusions).collect(),
+        },
+        Node::Or { of } => Node::Or {
+            of: of.iter().map(without_exclusions).collect(),
+        },
+        Node::File { of } => Node::File {
+            of: Box::new(without_exclusions(of)),
+        },
+        n => n.clone(),
+    }
+}
+
+/// `node` with each part that reads the type matching everything: a
+/// clause that needs an adult torrent (`type:adult`, `adult:`), and any
+/// excluded part that reads `type:` or `adult:`, since the filter reads
+/// an adult torrent's type as adult. It matches wherever `node` does,
+/// whatever type each torrent is stored with.
+fn adult_as_any(node: &Node) -> Node {
+    use lodestar_search::query::TagKey;
+    match node {
+        Node::Tag {
+            key: TagKey::Adult, ..
+        } => Node::All,
+        Node::Tag {
+            key: TagKey::Type,
+            any,
+        } if any.iter().any(|t| t == "adult") => Node::All,
+        Node::Not { of } if of.mentions_tag(TagKey::Type) || of.mentions_tag(TagKey::Adult) => {
+            Node::All
+        }
+        Node::And { of } => Node::And {
+            of: of.iter().map(adult_as_any).collect(),
+        },
+        Node::Or { of } => Node::Or {
+            of: of.iter().map(adult_as_any).collect(),
+        },
+        n => n.clone(),
+    }
+}
+
+/// `row` as Update rule `change` leaves it.
+fn updated_rule(mut row: RuleRow, change: &Change, now: i64) -> ApiResult<RuleRow> {
+    let Change::UpdateRule {
+        query: q,
+        action: act,
+        enabled,
+        unless,
+        shadow_days,
+        ..
+    } = change
+    else {
+        return Ok(row);
+    };
+    if let Some(q) = q {
+        row.query = query(q)?.to_query();
+    }
+    if let Some(a) = act {
+        row.action = action(a)?.code();
+    }
+    if let Some(e) = enabled {
+        row.enabled = *e;
+    }
+    if let Some(u) = unless {
+        row.unless_query = if u.is_empty() {
+            None
+        } else {
+            Some(query(u)?.to_query())
+        };
+    }
+    if shadow_days.is_some() {
+        row.shadow_until = days(*shadow_days, now);
+    }
+    Ok(row)
+}
 /// The `settings` key holding the re-queues not yet finished: a JSON list
 /// of query texts, one per distinct query, written before the rule change
 /// and removed once its marks are in.
@@ -3430,6 +3806,37 @@ fn drop_pending_requeue(store: &mut Store, query: &str) -> ApiResult<()> {
         set_pending_requeues(store, &Pending::Texts(list))?;
     }
     Ok(())
+}
+
+/// The `settings` key holding the background sweep of torrents with
+/// another reading ([`FiltersApi::sweep_readings`]) not yet finished:
+/// `<run>:<after>`, the run it belongs to and the last id it reached.
+const READINGS_SWEEP: &str = "classify.readings_sweep";
+/// Stored torrent ids one step of the sweep covers, under one store lock.
+#[cfg(not(test))]
+const READINGS_CHUNK: i64 = 2_000;
+#[cfg(test)]
+const READINGS_CHUNK: i64 = 2;
+
+/// The pending sweep's run and the last id it reached, if one is pending.
+/// One that can't be read starts again from the first id.
+fn readings_sweep(store: &Store) -> ApiResult<Option<(u64, i64)>> {
+    let Some(text) = store.setting_text(READINGS_SWEEP).map_err(internal)? else {
+        return Ok(None);
+    };
+    let parsed = text
+        .split_once(':')
+        .and_then(|(run, after)| Some((run.parse().ok()?, after.parse().ok()?)));
+    Ok(Some(parsed.unwrap_or((0, 0))))
+}
+
+/// Records a sweep of every torrent with another reading, from the first
+/// id, as a new run: one already going starts again.
+fn push_readings_sweep(store: &mut Store) -> ApiResult<()> {
+    let run = readings_sweep(store)?.map_or(0, |(run, _)| run.wrapping_add(1));
+    store
+        .set_settings_text(&[(READINGS_SWEEP, &format!("{run}:0"))])
+        .map_err(internal)
 }
 
 /// A re-queue stopped by the server's shutdown.
@@ -3563,10 +3970,19 @@ impl FiltersApi {
         let engine = self.engine.current();
         let now = crate::unix_now();
         // Becoming adult, it's judged as adult too, as at ingest (§20.9).
-        let r = lodestar_filter::reclassify::reclassify_row(
+        // Judged in each of its readings, as at ingest.
+        let legacy = store.legacy_encoding(id, tree.encoding).map_err(internal)?;
+        let other = lodestar_filter::readings::Other::of(&row.name, &files, legacy);
+        // An always-adult source's find is judged as adult whatever your
+        // correction says: the correction changes the classification only.
+        let source_adult =
+            lodestar_filter::reclassify::from_source(row.sources, self.adult_sources);
+        let r = lodestar_filter::reclassify::reclassify_row_views(
             &row,
             &files,
+            &other,
             fix,
+            source_adult,
             was_adult,
             Some(&engine),
             now,
@@ -3697,6 +4113,9 @@ impl FiltersApi {
                 ));
             }
             push_pending_requeue(&mut store, &text)?;
+            if body.adult {
+                push_readings_sweep(&mut store)?;
+            }
             let id = store.add_class_rule(&text, body.adult).map_err(internal)?;
             self.rules_changed(&mut store)?;
             id
@@ -3727,6 +4146,9 @@ impl FiltersApi {
             .map(|r| (r.1, r.2))
             .ok_or_else(missing)?;
         let added = push_pending_requeue(&mut store, &q)?;
+        if !adult {
+            push_readings_sweep(&mut store)?;
+        }
         let Some(q) = store.remove_class_rule(id).map_err(internal)? else {
             // Only its own entry: one already there is another change's.
             // If its push collapsed the list to a full re-mark, that stays:
@@ -3808,6 +4230,492 @@ impl FiltersApi {
         self.requeue(&node, text, now)
     }
 
+    /// What `change` puts aside to be judged at once (§20.3), worked out
+    /// from `store`: `None` for any other change, or one that puts nothing
+    /// aside.
+    /// - **Your rule, added or changed,** when it hides or holds back, is
+    ///   on and isn't in shadow mode: its query, its `unless` aside, so
+    ///   never fewer than it acts on.
+    /// - **Taking out an exception to such a rule** ([`exception_plan`]).
+    /// - **Taking out an *Always allow* entry:** its query.
+    /// - **Undo:** what the rule set it goes back to acts on that the
+    ///   current one doesn't, among your rules, exceptions to them and
+    ///   *Always allow*: each rule it brings back, or changes into one, as
+    ///   above, and each exception and entry it drops, as above.
+    fn aside_plan(&self, store: &Store, change: &Change, now: i64) -> ApiResult<Option<AsidePlan>> {
+        let rule_plan = |r: &RuleRow| {
+            puts_aside(r.action, r.enabled, r.shadow_until, now).then(|| AsidePlan {
+                key: rule_key(r),
+                queries: vec![PlanQuery {
+                    parts: vec![r.query.clone()],
+                    rule: true,
+                }],
+                hashes: Vec::new(),
+            })
+        };
+        Ok(match change {
+            Change::AddRule {
+                query: q,
+                action: act,
+                shadow_days,
+                ..
+            } => rule_plan(&RuleRow {
+                id: 0,
+                query: query(q)?.to_query(),
+                action: action(act)?.code(),
+                enabled: true,
+                shadow_until: days(*shadow_days, now),
+                unless_query: None,
+            }),
+            Change::UpdateRule { id, .. } => {
+                let set = store.rule_set().map_err(internal)?;
+                match set.rules.into_iter().find(|r| r.id == *id) {
+                    Some(row) => rule_plan(&updated_rule(row, change, now)?),
+                    None => None,
+                }
+            }
+            Change::RemoveAllow { id } => {
+                let set = store.rule_set().map_err(internal)?;
+                set.allow
+                    .iter()
+                    .find(|(a, _)| a == id)
+                    .map(|(a, q)| allow_plan(*a, q))
+            }
+            Change::RemoveException { id } => {
+                let set = store.rule_set().map_err(internal)?;
+                set.exceptions
+                    .iter()
+                    .find(|e| e.id == *id)
+                    .and_then(|e| exception_plan(e, &set.rules, now))
+            }
+            Change::Undo => {
+                let Some(data) = store.previous().map_err(internal)? else {
+                    return Ok(None);
+                };
+                let Ok(Previous { set, .. }) = Previous::parse(&data) else {
+                    return Ok(None);
+                };
+                let current = store.rule_set().map_err(internal)?;
+                let mut plan = AsidePlan {
+                    key: Vec::new(),
+                    queries: Vec::new(),
+                    hashes: Vec::new(),
+                };
+                for r in &set.rules {
+                    if !current.rules.iter().any(|c| rule_key(c) == rule_key(r))
+                        && let Some(p) = rule_plan(r)
+                    {
+                        plan.join(p);
+                    }
+                }
+                for e in &current.exceptions {
+                    let kept = set
+                        .exceptions
+                        .iter()
+                        .any(|p| p.rule == e.rule && p.kind == e.kind && p.value == e.value);
+                    if !kept && let Some(p) = exception_plan(e, &set.rules, now) {
+                        plan.join(p);
+                    }
+                }
+                for (a, q) in &current.allow {
+                    if !set.allow.iter().any(|(_, p)| p == q) {
+                        plan.join(allow_plan(*a, q));
+                    }
+                }
+                // Keyed by both sets: the one it goes back to, and the
+                // current one.
+                key_part(&mut plan.key, &data);
+                key_part(&mut plan.key, &self.previous_data(store)?);
+                (!plan.queries.is_empty() || !plan.hashes.is_empty()).then_some(plan)
+            }
+            _ => None,
+        })
+    }
+
+    /// What a report or confirmation of `hashes` puts aside, found before
+    /// the store lock: the payload signatures it would add as CS-8a keys
+    /// ([`Store::cs_sigs_for`]), the stored torrents the search index
+    /// holds under them, the id the index has read up to, past which the
+    /// store puts aside every torrent, and the re-index it has read up to,
+    /// past which the store puts aside every torrent whose re-index is
+    /// logged. Matches are found by the indexed signature; others are
+    /// judged by the core re-judge. `None` when it adds none, or with no
+    /// index, an index whose documents don't all carry their signature
+    /// yet, a read that fails, or more than [`lodestar_store::MAX_ASIDE`]:
+    /// the store sets the core gate if the change adds a key.
+    fn sig_aside(
+        &self,
+        hashes: &[[u8; 20]],
+        now: i64,
+        pin: &mut PinGuard<'_>,
+    ) -> Option<lodestar_store::SigAside> {
+        let cap = lodestar_store::MAX_ASIDE;
+        let sigs = self.store().cs_sigs_for(hashes).ok()?;
+        if sigs.is_empty() {
+            return None;
+        }
+        let index = self.index.as_ref()?.index();
+        // A field some documents lack yet (a backfill, or an older index
+        // serving) can't say which torrents have a signature.
+        if index.availability("payload_sig") != lodestar_search::Availability::Ready
+            || index.resyncing()
+        {
+            return None;
+        }
+        // One change searches at a time, as `run_plan`'s do.
+        let _searching = self
+            .jobs
+            .searching
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // First the log is held from where the prune has taken it to,
+        // until the change commits: its transaction reads it. Without the
+        // record, the store gates if the log moves past the search.
+        pin.key = self.store().pin_aside().ok();
+        // The lower of the two indexes' watermarks, as `aside_for` reads.
+        let after = index.watermark().ok()?.min(index.files_watermark().ok()?);
+        // Read before the refresh, as `aside_for` reads it: what it names
+        // is searchable once the handle is refreshed (`reindex_watermark`).
+        let reindexed = index.reindex_watermark().ok()?;
+        index.refresh().ok()?;
+        if index.resyncing() {
+            return None;
+        }
+        let mut ids: Vec<i64> = Vec::new();
+        for &sig in &sigs {
+            let node = Node::Sig {
+                sig: lodestar_search::query::sig_hex(sig),
+            };
+            let compiled = index.query_cancelled(&node, now, 0, &self.shutdown).ok()?;
+            let (hits, truncated) = index.matching_ids(&compiled, cap).ok()?;
+            if truncated {
+                return None;
+            }
+            ids.extend(hits.into_iter().map(|id| id as i64));
+            if ids.len() > cap {
+                return None;
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        Some(lodestar_store::SigAside {
+            sigs,
+            ids,
+            after,
+            reindexed,
+            pin: pin.key.clone(),
+        })
+    }
+
+    /// What's found for `plan` before the store lock: the matches of its
+    /// queries ([`FiltersApi::aside_for`]) and its hashes. Without matches
+    /// (no index, a query that doesn't parse or run there, a read that
+    /// fails, or more than [`lodestar_store::MAX_ASIDE`]), only the hashes:
+    /// the queries' torrents are judged by the re-judge of every stored
+    /// torrent.
+    fn run_plan(&self, plan: &AsidePlan, now: i64) -> Searched {
+        // A query of yours that won't read holds every torrent back: the
+        // re-judge of every stored torrent judges them, and the search
+        // finds nothing. Any other query that won't read matches nothing
+        // in the filter: it's left out, and the rest are searched for.
+        let mut nodes: Vec<Node> = Vec::new();
+        let mut fails_closed = false;
+        for q in &plan.queries {
+            let read: Vec<Option<Node>> = q
+                .parts
+                .iter()
+                .map(|p| lodestar_filter::load::rule_query(p))
+                .collect();
+            if q.rule && read.first().is_some_and(Option::is_none) {
+                fails_closed = true;
+            }
+            if let Some(mut of) = read.into_iter().collect::<Option<Vec<Node>>>() {
+                nodes.push(match of.len() {
+                    1 => of.pop().expect("one part"),
+                    _ => Node::And { of },
+                });
+            }
+        }
+        if fails_closed {
+            nodes.clear();
+        }
+        let found = if nodes.is_empty() {
+            None
+        } else {
+            // One change searches at a time: each reads the stored
+            // torrents past the index's watermark.
+            let _searching = self
+                .jobs
+                .searching
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            self.aside_for(&nodes, now)
+        };
+        let (ids, after) = found.map_or((Vec::new(), None), |(ids, after)| (ids, Some(after)));
+        Searched {
+            ids,
+            after,
+            hashes: plan.hashes.clone(),
+        }
+    }
+
+    /// The stored torrents a filter change that acts on what `nodes`
+    /// match puts aside, and the id they're read up to:
+    /// - those the search index finds for any of `nodes`;
+    /// - those stored after the index's watermark (the lower of the two
+    ///   indexes'; with no index, every one), those whose re-index is
+    ///   pending, and those you corrected, up to the highest id read
+    ///   before them, that the filter matches with any of `nodes` when
+    ///   each is read from the store ([`FiltersApi::pre_scan`]);
+    /// - and, in the change's transaction, every one stored after that id.
+    ///
+    /// The index is searched with each query as the filter reads it
+    /// ([`for_index`]): a Neutralize entry takes words away, an Is adult
+    /// rule or an always-adult source reads a torrent as adult whatever
+    /// type it's stored with, and a rule reads swarm health as never
+    /// scraped.
+    ///
+    /// The search runs, and the stored torrents are read, before the
+    /// change takes the store lock. `None` when a node can't run in the
+    /// index, the store fails, or more than [`lodestar_store::MAX_ASIDE`]
+    /// would be put aside, all of `nodes` together: the re-judge of every
+    /// stored torrent judges them.
+    fn aside_for(&self, nodes: &[Node], now: i64) -> Option<(Vec<i64>, i64)> {
+        let cap = lodestar_store::MAX_ASIDE;
+        let engine = self.engine.current();
+        let mut ids: Vec<i64> = Vec::new();
+        let mut watermark = 0;
+        let mut reindexed = None;
+        if let Some(index) = self.index.as_ref().map(|h| h.index()) {
+            // An index catching up with the store may not match a row.
+            if index.resyncing() {
+                return None;
+            }
+            // The lower of the two indexes' watermarks: a torrent whose
+            // files the file index hasn't reached is read with those past
+            // it.
+            watermark = index.watermark().ok()?.min(index.files_watermark().ok()?);
+            reindexed = Some(index.reindex_watermark().ok()?);
+            index.refresh().ok()?;
+            if index.resyncing() {
+                return None;
+            }
+            let widen = engine.neutralizes();
+            let adult = engine.reads_adult() || self.adult_sources != 0;
+            for node in nodes {
+                let node = for_index(node, widen, adult);
+                let compiled = index.query_cancelled(&node, now, 0, &self.shutdown).ok()?;
+                let (hits, truncated) = index.matching_ids(&compiled, cap).ok()?;
+                if truncated {
+                    return None;
+                }
+                ids.extend(hits.into_iter().map(|id| id as i64));
+                ids.sort_unstable();
+                ids.dedup();
+                if ids.len() > cap {
+                    return None;
+                }
+            }
+        }
+        // The highest id first: what's stored after it is put aside in the
+        // change's own transaction. Enough ids are read past the watermark
+        // that one more than the bound allows is among them when there are
+        // more.
+        let (through, past) = {
+            let store = self.store();
+            let through = store.max_id().ok()?;
+            let found_past = ids.iter().filter(|id| **id > watermark).count();
+            let limit = cap
+                .saturating_sub(ids.len())
+                .saturating_add(found_past)
+                .saturating_add(1);
+            let mut past: Vec<i64> = store
+                .ids_after(watermark, limit)
+                .ok()?
+                .into_iter()
+                .filter(|id| *id <= through)
+                .collect();
+            // At or under the watermark, the index reads a torrent as it
+            // was stored when indexed, and with your corrections: those
+            // whose re-index is pending, and those you corrected, are read
+            // too.
+            if let Some(seq) = reindexed {
+                let pending = store.reindex_after(seq, cap.saturating_add(1)).ok()?;
+                // Read after the entries: an entry the prune took before
+                // the read is a torrent changed since the index, unread.
+                if store.reindex_pruned_through().ok()? > seq {
+                    return None;
+                }
+                if pending.len() > cap {
+                    return None;
+                }
+                past.extend(pending.into_iter().map(|(_, id)| id));
+            }
+            let corrected = store.corrections(cap.saturating_add(1)).ok()?;
+            if corrected.len() > cap {
+                return None;
+            }
+            past.extend(corrected.into_iter().map(|(id, _)| id));
+            past.retain(|id| *id <= through && ids.binary_search(id).is_err());
+            past.sort_unstable();
+            past.dedup();
+            (through, past)
+        };
+        if ids.len() + past.len() > cap {
+            return None;
+        }
+        ids.extend(self.pre_scan(&engine, nodes, &past, now)?);
+        Some((ids, through))
+    }
+
+    /// Those of stored torrents `ids` that the filter matches with any of
+    /// `nodes`, each read from the store as the re-judge of every stored
+    /// torrent reads it: its name, files, facts and hashes (its own, and
+    /// those paired with them), in each of its views, classified with
+    /// your Not junk correction, and read as Adult too where your Is adult
+    /// correction or an always-adult source makes it adult
+    /// ([`lodestar_filter::Engine::user_queries_match`]). One that won't
+    /// read, or is too large to judge or to read in another view, is
+    /// kept: it's put aside.
+    /// Read at most [`PRE_SCAN_CHUNK`] torrents and [`PRE_SCAN_BYTES`] of
+    /// paths per store lock, and matched after it's released. `None` when
+    /// the store fails.
+    fn pre_scan(
+        &self,
+        engine: &lodestar_filter::Engine,
+        nodes: &[Node],
+        ids: &[i64],
+        now: i64,
+    ) -> Option<Vec<i64>> {
+        struct Read {
+            row: lodestar_store::TorrentRow,
+            tree: lodestar_store::FileTree,
+            hashes: Vec<[u8; 20]>,
+            legacy: Option<lodestar_metainfo::TextEncoding>,
+            correction: lodestar_classify::Correction,
+        }
+        let mut out = Vec::new();
+        let mut next = 0;
+        while next < ids.len() {
+            let mut rows: Vec<(i64, Option<Read>)> = Vec::new();
+            {
+                let mut store = self.store();
+                let mut bytes = 0u64;
+                while next < ids.len() && rows.len() < PRE_SCAN_CHUNK && bytes < PRE_SCAN_BYTES {
+                    let id = ids[next];
+                    next += 1;
+                    let row = match store.torrent_any(id) {
+                        Ok(Some(row)) => row,
+                        // Gone since: nothing to put aside.
+                        Ok(None) => continue,
+                        Err(_) => {
+                            rows.push((id, None));
+                            continue;
+                        }
+                    };
+                    let read = (|| -> lodestar_store::Result<Option<Read>> {
+                        let Some(tree) = store.files_bounded(id, &PRE_SCAN_FILES)? else {
+                            return Ok(None);
+                        };
+                        let mut hashes: Vec<[u8; 20]> = std::iter::once(row.info_hash.0)
+                            .chain(row.info_hash_v2.map(|h| h.truncated().0))
+                            .collect();
+                        hashes.dedup();
+                        let partners = store.swarm_partners(&hashes)?;
+                        hashes.extend(partners);
+                        let legacy = store.legacy_encoding(id, tree.encoding)?;
+                        let correction = store
+                            .correction(id)?
+                            .map(|c| lodestar_classify::Correction {
+                                adult: c.adult,
+                                not_junk: c.not_junk,
+                            })
+                            .unwrap_or_default();
+                        Ok(Some(Read {
+                            row,
+                            tree,
+                            hashes,
+                            legacy,
+                            correction,
+                        }))
+                    })();
+                    let read = read.ok().flatten();
+                    bytes = bytes.saturating_add(read.as_ref().map_or(0, |r| {
+                        r.tree
+                            .files
+                            .iter()
+                            .flat_map(|f| &f.path)
+                            .map(|s| s.len() as u64)
+                            .sum()
+                    }));
+                    rows.push((id, read));
+                }
+            }
+            for (id, read) in rows {
+                let Some(Read {
+                    row,
+                    tree,
+                    hashes,
+                    legacy,
+                    correction,
+                }) = read
+                else {
+                    out.push(id);
+                    continue;
+                };
+                let files = lodestar_classify::file_infos(
+                    &tree.files,
+                    tree.encoding,
+                    lodestar_store::hold_sig::layout(row.piece_len, row.flags),
+                );
+                let class = lodestar_classify::classify_corrected(
+                    &row.name,
+                    &files,
+                    lodestar_classify::Correction {
+                        adult: None,
+                        not_junk: correction.not_junk,
+                    },
+                );
+                let also_adult = correction.adult == Some(true)
+                    || lodestar_filter::reclassify::from_source(row.sources, self.adult_sources);
+                let facts = lodestar_filter::Facts {
+                    class: &class,
+                    size: row.size,
+                    piece_len: row.piece_len,
+                    flags: row.flags,
+                    discovered_at: row.discovered_at,
+                    now,
+                };
+                let item = lodestar_filter::Item {
+                    hashes: &hashes,
+                    name: &row.name,
+                    files: &files,
+                    content_type: class.content_type,
+                };
+                let matches = |item: &lodestar_filter::Item<'_>| {
+                    engine.user_queries_match(item, Some(&facts), also_adult, nodes, now)
+                };
+                let mut hit = matches(&item);
+                if !hit {
+                    let other = lodestar_filter::readings::Other::of(&row.name, &files, legacy);
+                    let read = other.each_view(|name, files| {
+                        hit = hit
+                            || matches(&lodestar_filter::Item {
+                                name,
+                                files,
+                                ..item
+                            });
+                    });
+                    hit |= read.is_err();
+                }
+                if hit {
+                    out.push(id);
+                }
+            }
+        }
+        Some(out)
+    }
+
     fn requeue_marks(&self, node: &Node, now: i64) -> ApiResult<(Option<usize>, bool)> {
         let Some(index) = self.index.as_ref().map(|h| h.index()) else {
             return Ok((None, false));
@@ -3847,6 +4755,68 @@ impl FiltersApi {
             .map_err(internal)?;
         self.reenrich.store(true, Ordering::Release);
         Ok((Some(n), truncated))
+    }
+
+    /// Runs the pending sweep of torrents with another reading, if any:
+    /// marks each stored torrent that may have one for background
+    /// enrichment ([`lodestar_store::Store::mark_unenriched_readings`]),
+    /// [`READINGS_CHUNK`] ids per store lock, recording how far it got
+    /// after each step, and clears the key once past the last id. A new
+    /// run recorded meanwhile starts it again from the first id. One sweep
+    /// runs at a time; a call while one runs returns at once, and the one
+    /// running picks up what was recorded. Only the shutdown stops it, and
+    /// [`FiltersApi::resume_requeues`] goes on from where it stopped at the
+    /// next start. Returns how many torrents it marked.
+    pub fn sweep_readings(&self) -> ApiResult<usize> {
+        let mut n = 0;
+        loop {
+            if self.jobs.sweeping.swap(true, Ordering::AcqRel) {
+                return Ok(n);
+            }
+            let ran = self.sweep_readings_once(&mut n);
+            self.jobs.sweeping.store(false, Ordering::Release);
+            ran?;
+            // One recorded after this sweep's last look, while it held the
+            // slot, is run here.
+            if readings_sweep(&self.store())?.is_none() {
+                return Ok(n);
+            }
+        }
+    }
+
+    fn sweep_readings_once(&self, n: &mut usize) -> ApiResult<()> {
+        loop {
+            if self.shutdown.is_stopped() {
+                return Err(stopping());
+            }
+            let mut store = self.store();
+            let Some((run, after)) = readings_sweep(&store)? else {
+                return Ok(());
+            };
+            let last = store.max_id().map_err(internal)?;
+            if after >= last {
+                store
+                    .update_settings_text(&[], &[READINGS_SWEEP])
+                    .map_err(internal)?;
+                self.reenrich.store(true, Ordering::Release);
+                return Ok(());
+            }
+            let to = after.saturating_add(READINGS_CHUNK).min(last);
+            *n += store
+                .mark_unenriched_readings(after, to)
+                .map_err(internal)?;
+            // Under the same lock as the read: a run recorded since isn't
+            // written over.
+            store
+                .set_settings_text(&[(READINGS_SWEEP, &format!("{run}:{to}"))])
+                .map_err(internal)?;
+            drop(store);
+            self.reenrich.store(true, Ordering::Release);
+            #[cfg(test)]
+            if let Some(hook) = tests::SWEPT.with(std::cell::Cell::get) {
+                hook(self);
+            }
+        }
     }
 
     /// The full re-mark ([`Pending::All`]): marks every stored torrent, and
@@ -3923,6 +4893,9 @@ impl FiltersApi {
         let _ = self.undo_stand_ins(now, false);
         // Read under its own statement: the store guard mustn't live on
         // into the re-queue, which takes the lock itself.
+        // The sweep of torrents with another reading needs no index; its
+        // failure is logged where it happens and leaves it recorded.
+        let _ = self.sweep_readings();
         let pending = pending_requeues(&self.store())?;
         let pending = match pending {
             Pending::All => return Ok(self.requeue_all()?.map_or(0, |_| 1)),
@@ -4187,9 +5160,22 @@ pub(crate) async fn add_class_rule(
 ) -> ApiResult<Json<ClassRuleAdded>> {
     same_origin_json(&headers)?;
     let f = filters(&s)?;
-    tokio::task::spawn_blocking(move || f.add_class_rule(&body, crate::unix_now()).map(Json))
-        .await
-        .map_err(internal)?
+    let sweep = f.clone();
+    let added =
+        tokio::task::spawn_blocking(move || f.add_class_rule(&body, crate::unix_now()).map(Json))
+            .await
+            .map_err(internal)?;
+    spawn_sweep(sweep);
+    added
+}
+
+/// Runs the pending sweep of torrents with another reading in the
+/// background, after a classification-rule change. Its failure is logged
+/// where it happens, and the sweep stays recorded.
+fn spawn_sweep(f: Arc<FiltersApi>) {
+    tokio::task::spawn_blocking(move || {
+        let _ = f.sweep_readings();
+    });
 }
 
 /// Removes a classification rule; the torrents it matched are classified
@@ -4210,7 +5196,7 @@ pub(crate) async fn remove_class_rule(
     same_origin_json(&headers)?;
     let f = filters(&s)?;
     let api = f.clone();
-    let (removed, requeued_all) = tokio::task::spawn_blocking(move || {
+    let removed = tokio::task::spawn_blocking(move || {
         // An unreadable rule's removal re-queues every stored torrent.
         let unreadable = f
             .store()
@@ -4222,7 +5208,9 @@ pub(crate) async fn remove_class_rule(
             .map(|r| (r, unreadable))
     })
     .await
-    .map_err(internal)??;
+    .map_err(internal)?;
+    spawn_sweep(api.clone());
+    let (removed, requeued_all) = removed?;
     // The engine is reloaded: what stand-ins of rows that read again did
     // is judged again, after this request.
     api.undo_in_background(requeued_all);
@@ -4484,6 +5472,14 @@ mod tests {
         /// Runs in the full re-mark once its marks are in, before it clears.
         pub(super) static ALL_MARKED: std::cell::Cell<Option<fn(&FiltersApi)>> =
             const { std::cell::Cell::new(None) };
+        /// Runs in the sweep of torrents with another reading after each
+        /// step.
+        pub(super) static SWEPT: std::cell::Cell<Option<fn(&FiltersApi)>> =
+            const { std::cell::Cell::new(None) };
+        /// Runs in `apply` once what the change puts aside is searched
+        /// for, before the store lock.
+        pub(super) static PLANNED: std::cell::Cell<Option<fn(&FiltersApi)>> =
+            const { std::cell::Cell::new(None) };
         /// A pending re-queue text that fails every time it's redone.
         pub(super) static FAIL_REQUEUE: std::cell::RefCell<Option<String>> =
             const { std::cell::RefCell::new(None) };
@@ -4524,10 +5520,75 @@ mod tests {
         assert_eq!(pending_requeues(&store).unwrap(), Pending::All);
     }
 
+    /// A filter change made between the search for what a change puts
+    /// aside and the change's store lock has it worked out again: taking
+    /// out an exception after its rule is switched on puts aside what it
+    /// covered.
+    #[test]
+    fn a_change_in_between_is_worked_out_again_under_the_lock() {
+        use lodestar_bencode::{OwnedValue, to_vec};
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().join("t.db"), Default::default()).unwrap();
+        store.register_source("dht", "1", 1).unwrap();
+        let raw = to_vec(&OwnedValue::Dict(
+            [
+                (b"length".to_vec(), OwnedValue::Int(1 << 30)),
+                (b"name".to_vec(), OwnedValue::Bytes(b"Garden Tour".to_vec())),
+                (b"piece length".to_vec(), OwnedValue::Int(1 << 16)),
+                (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 20])),
+            ]
+            .into_iter()
+            .collect(),
+        ));
+        let info = lodestar_metainfo::Info::parse(&raw).unwrap();
+        let id = store
+            .insert(&[lodestar_store::NewTorrent {
+                info: &info,
+                raw_info: Some(&raw),
+                discovered_at: 1,
+                metadata_at: 1,
+                extra_flags: 0,
+                source: lodestar_store::SourceId::new(0).unwrap(),
+            }])
+            .unwrap()[0]
+            .id();
+        let rule = store
+            .add_rule("garden", Action::Hide.code(), None, None)
+            .unwrap();
+        let mut row = store.rule_set().unwrap().rules[0].clone();
+        row.enabled = false;
+        store.update_rule(&row).unwrap();
+        let exception = store
+            .add_exception(&format!("U-{rule}"), 0, &info.primary_hash().0)
+            .unwrap();
+        let api = test_api(store);
+        // Off when the change is worked out; on before its lock.
+        PLANNED.with(|h| {
+            h.set(Some(|api| {
+                let mut store = api.store();
+                let mut row = store.rule_set().unwrap().rules[0].clone();
+                row.enabled = true;
+                store.update_rule(&row).unwrap();
+            }))
+        });
+        api.apply(
+            &Change::RemoveException { id: exception },
+            Assessment::default(),
+            1_000,
+        )
+        .unwrap();
+        PLANNED.with(|h| h.set(None));
+        assert!(api.store().torrent(id).unwrap().is_none(), "put aside");
+    }
+
     /// An API on `store` with an empty in-memory search index.
     fn test_api(store: Store) -> FiltersApi {
+        test_api_on(Arc::new(Mutex::new(store)))
+    }
+
+    fn test_api_on(store: Arc<Mutex<Store>>) -> FiltersApi {
         FiltersApi {
-            store: Arc::new(Mutex::new(store)),
+            store,
             engine: Arc::new(Handle::new(Engine::new(Core::new(
                 Lists::shipped().unwrap(),
                 CsList::default(),
@@ -4543,6 +5604,328 @@ mod tests {
             shutdown: Default::default(),
             adult_sources: 0,
         }
+    }
+
+    /// A file store of `names`, each a two-file torrent of one specific
+    /// payload (CS-8a), indexed, and the API over it with that index.
+    fn sig_library(names: &[&str]) -> (tempfile::TempDir, FiltersApi, Vec<i64>) {
+        use lodestar_bencode::{OwnedValue, to_vec};
+        let multi = |name: &str| {
+            let file = |n: u8, len: i64| {
+                OwnedValue::Dict(
+                    [
+                        (b"length".to_vec(), OwnedValue::Int(len)),
+                        (
+                            b"path".to_vec(),
+                            OwnedValue::List(vec![OwnedValue::Bytes(vec![b'a' + n])]),
+                        ),
+                    ]
+                    .into_iter()
+                    .collect(),
+                )
+            };
+            to_vec(&OwnedValue::Dict(
+                [
+                    (
+                        b"files".to_vec(),
+                        OwnedValue::List(vec![file(0, 70_001), file(1, 90_003)]),
+                    ),
+                    (
+                        b"name".to_vec(),
+                        OwnedValue::Bytes(name.as_bytes().to_vec()),
+                    ),
+                    (b"piece length".to_vec(), OwnedValue::Int(16_384)),
+                    (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 20 * 10])),
+                ]
+                .into_iter()
+                .collect(),
+            ))
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().join("t.db"), Default::default()).unwrap();
+        let ids: Vec<i64> = names
+            .iter()
+            .map(|n| {
+                let raw = multi(n);
+                let info = lodestar_metainfo::Info::parse(&raw).unwrap();
+                store
+                    .insert(&[lodestar_store::NewTorrent {
+                        info: &info,
+                        raw_info: Some(&raw),
+                        discovered_at: 1,
+                        metadata_at: 1,
+                        extra_flags: 0,
+                        source: lodestar_store::SourceId::new(0).unwrap(),
+                    }])
+                    .unwrap()[0]
+                    .id()
+            })
+            .collect();
+        let index = lodestar_search::SearchIndex::in_memory().unwrap();
+        let mut w = index.writer(15 << 20).unwrap();
+        w.catch_up(&mut store, 100).unwrap();
+        w.commit().unwrap();
+        let api = FiltersApi {
+            index: Some(index.into()),
+            ..test_api(store)
+        };
+        (dir, api, ids)
+    }
+
+    /// In a hook: the last stored torrent changes, and every index has
+    /// applied the log, so the prune takes what no reader holds.
+    fn change_last_and_prune(api: &FiltersApi) {
+        let store = api.store();
+        let last = store.max_id().unwrap();
+        let c = store.connection();
+        c.execute("INSERT INTO reindex_log (torrent_id) VALUES (?1)", [last])
+            .unwrap();
+        c.execute(
+            "INSERT INTO settings (key, value) VALUES ('reindex_reader:live', 1000000)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "DELETE FROM reindex_log WHERE seq <= (SELECT min(CAST(value AS INTEGER))
+                 FROM settings WHERE substr(key, 1, 15) = 'reindex_reader:')",
+            [],
+        )
+        .unwrap();
+    }
+
+    fn aside_pins(store: &Store) -> i64 {
+        store
+            .connection()
+            .query_row(
+                "SELECT count(*) FROM settings WHERE substr(key, 1, ?1) = ?2",
+                lodestar_store::rusqlite::params![
+                    lodestar_store::ASIDE_PIN_PREFIX.len() as i64,
+                    lodestar_store::ASIDE_PIN_PREFIX
+                ],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    fn hex_of(store: &Store, id: i64) -> String {
+        let hash = store.torrent(id).unwrap().unwrap().info_hash.0;
+        hash.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// A report that adds a payload signature, with the `reindex_log`
+    /// pruned as far as every index has applied it while the change waits
+    /// for the store lock: the record the search holds keeps the entries
+    /// its transaction reads, so the change puts its matches aside with no
+    /// gate.
+    #[test]
+    fn the_log_a_signature_change_reads_is_kept_until_it_commits() {
+        let (_dir, api, ids) = sig_library(&["Original Upload", "Renamed Repost", "Unrelated"]);
+        let hex = hex_of(&api.store(), ids[0]);
+        PLANNED.with(|h| h.set(Some(change_last_and_prune)));
+        api.apply(
+            &Change::ReportAbuse { hashes: vec![hex] },
+            Assessment::default(),
+            1_000,
+        )
+        .unwrap();
+        PLANNED.with(|h| h.set(None));
+        let store = api.store();
+        assert!(store.core_gate_progress().unwrap().is_none(), "not gated");
+        assert!(store.torrent(ids[1]).unwrap().is_none(), "the match");
+        assert!(store.torrent(ids[2]).unwrap().is_none(), "changed since");
+        assert_eq!(aside_pins(&store), 0, "let go");
+    }
+
+    /// A change that searched, and so holds the log, but never reaches the
+    /// store (here a confirmation whose hold went in between) lets the log
+    /// go all the same.
+    #[test]
+    fn a_change_that_never_reaches_the_store_lets_the_log_go() {
+        let (_dir, api, _) = sig_library(&["Renamed Repost"]);
+        let held = [0x51; 20];
+        {
+            let hashes = [held];
+            let sig = lodestar_store::hold_sig::specific_sig(vec![70_001, 90_003]).unwrap();
+            api.store()
+                .write(&lodestar_store::WriteBatch {
+                    filtered: &[lodestar_store::Filtered {
+                        hashes: &hashes,
+                        rule: "CS-2a",
+                        action: 3,
+                        held: Some(lodestar_store::Held::Quarantine),
+                        sealed: Some(b"sealed"),
+                        evidence: &[],
+                        at: 10,
+                        expires_at: 100_000,
+                        adult_hold: false,
+                    }],
+                    hold_sigs: &[(held, sig)],
+                    ..lodestar_store::WriteBatch::default()
+                })
+                .unwrap();
+        }
+        PLANNED.with(|h| {
+            h.set(Some(|api| {
+                let store = api.store();
+                assert_eq!(aside_pins(&store), 1, "the search holds the log");
+                store
+                    .connection()
+                    .execute("DELETE FROM quarantine", [])
+                    .unwrap();
+            }))
+        });
+        let hex: String = held.iter().map(|b| format!("{b:02x}")).collect();
+        let out = api.apply(&Change::Confirm { hash: hex }, Assessment::default(), 1_000);
+        PLANNED.with(|h| h.set(None));
+        assert!(out.is_err(), "the hold is gone");
+        assert_eq!(aside_pins(&api.store()), 0);
+    }
+
+    /// A change to your rules whose `reindex_log` is pruned after its
+    /// search read it: what it read is put aside, with no gate.
+    #[test]
+    fn a_rule_change_whose_log_is_pruned_after_its_read_puts_its_torrents_aside() {
+        let (_dir, api, ids) = sig_library(&["Renamed Repost", "Unrelated"]);
+        PLANNED.with(|h| h.set(Some(change_last_and_prune)));
+        api.apply(
+            &Change::AddRule {
+                query: "renamed".into(),
+                action: "hide".into(),
+                unless: None,
+                shadow_days: None,
+            },
+            Assessment::default(),
+            1_000,
+        )
+        .unwrap();
+        PLANNED.with(|h| h.set(None));
+        let store = api.store();
+        assert!(store.core_gate_progress().unwrap().is_none(), "not gated");
+        assert!(store.torrent(ids[0]).unwrap().is_none(), "the rule's own");
+    }
+
+    /// `n` stored torrents, each with a path in GBK (another reading),
+    /// enriched.
+    fn with_readings(n: usize) -> Store {
+        use lodestar_bencode::{OwnedValue, to_vec};
+        let gbk = lodestar_metainfo::TextEncoding::for_label(b"gbk").unwrap();
+        let mut store = Store::open_in_memory(Default::default()).unwrap();
+        for i in 0..n {
+            let file = OwnedValue::Dict(
+                [
+                    (b"length".to_vec(), OwnedValue::Int(1 << 20)),
+                    (
+                        b"path".to_vec(),
+                        OwnedValue::List(vec![OwnedValue::Bytes(
+                            gbk.encode_exact(&format!("\u{7b2c}{i}.mp4")).unwrap(),
+                        )]),
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            );
+            let raw = to_vec(&OwnedValue::Dict(
+                [
+                    (b"files".to_vec(), OwnedValue::List(vec![file])),
+                    (
+                        b"name".to_vec(),
+                        OwnedValue::Bytes(format!("Set {i}").into()),
+                    ),
+                    (b"piece length".to_vec(), OwnedValue::Int(1 << 20)),
+                    (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 20])),
+                ]
+                .into_iter()
+                .collect(),
+            ));
+            let info = lodestar_metainfo::Info::parse(&raw).unwrap();
+            let id = store
+                .insert(&[lodestar_store::NewTorrent {
+                    info: &info,
+                    raw_info: None,
+                    discovered_at: 1,
+                    metadata_at: 1,
+                    extra_flags: 0,
+                    source: lodestar_store::SourceId::new(0).unwrap(),
+                }])
+                .unwrap()[0]
+                .id();
+            let tree = store.files(id).unwrap().unwrap();
+            let files = lodestar_classify::file_infos(
+                &tree.files,
+                tree.encoding,
+                lodestar_store::hold_sig::layout(1 << 20, 0),
+            );
+            let (e, _) = lodestar_filter::reclassify::enrich_corrected(
+                &format!("Set {i}"),
+                &files,
+                Default::default(),
+            );
+            store.set_enrichments(&[(id, e)]).unwrap();
+        }
+        store
+    }
+
+    fn unenriched(store: &Store) -> Vec<i64> {
+        store
+            .unenriched(0, lodestar_classify::ENRICHMENT_VERSION, 100)
+            .unwrap()
+    }
+
+    /// The sweep of torrents with another reading, stopped part-way by the
+    /// shutdown, stays recorded where it got to, and the next start's run
+    /// goes on from there and marks every one.
+    #[test]
+    fn a_stopped_readings_sweep_resumes_at_the_next_start() {
+        let store = Arc::new(Mutex::new(with_readings(5)));
+        assert!(unenriched(&store.lock().unwrap()).is_empty());
+        let api = test_api_on(store.clone());
+        push_readings_sweep(&mut api.store()).unwrap();
+        SWEPT.with(|h| h.set(Some(|api| api.shutdown.cancel())));
+        let stopped = api.sweep_readings();
+        SWEPT.with(|h| h.set(None));
+        assert!(stopped.is_err());
+        let s = store.lock().unwrap();
+        assert_eq!(readings_sweep(&s).unwrap(), Some((0, READINGS_CHUNK)));
+        assert_eq!(unenriched(&s).len(), READINGS_CHUNK as usize);
+        drop(s);
+        let next = test_api_on(store.clone());
+        next.resume_requeues(0).unwrap();
+        let s = store.lock().unwrap();
+        assert_eq!(readings_sweep(&s).unwrap(), None);
+        assert_eq!(unenriched(&s).len(), 5);
+    }
+
+    /// A rule change while the sweep runs starts it again from the first
+    /// id: what it marked ahead of the change is marked again.
+    #[test]
+    fn a_rule_change_mid_sweep_starts_it_again() {
+        static STEPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let api = test_api(with_readings(5));
+        push_readings_sweep(&mut api.store()).unwrap();
+        SWEPT.with(|h| {
+            h.set(Some(|api| {
+                if STEPS.fetch_add(1, Ordering::Relaxed) == 0 {
+                    // The first step's marks taken back, as if enriched
+                    // again, then a rule change.
+                    let mut store = api.store();
+                    store
+                        .connection()
+                        .execute(
+                            "UPDATE torrent_parsed SET parser_ver = ?1",
+                            [lodestar_classify::ENRICHMENT_VERSION],
+                        )
+                        .unwrap();
+                    push_readings_sweep(&mut store).unwrap();
+                }
+            }))
+        });
+        let marked = api.sweep_readings();
+        SWEPT.with(|h| h.set(None));
+        marked.unwrap();
+        let store = api.store();
+        assert_eq!(readings_sweep(&store).unwrap(), None);
+        assert_eq!(unenriched(&store).len(), 5, "from the first id again");
     }
 
     /// A stored torrent whose newest filter hit is `rule`'s `action`, its
@@ -5487,6 +6870,94 @@ mod tests {
             pending_requeues(&api.store()).unwrap(),
             texts(&["fails", "lexb"])
         );
+    }
+
+    /// `correct` judges the torrent in each of its readings: a rule that
+    /// matches only a reading of the kept name in its legacy encoding holds
+    /// it.
+    #[test]
+    fn correct_judges_every_reading() {
+        use lodestar_bencode::{OwnedValue, to_vec};
+        use lodestar_filter::TermSet;
+        let gbk = lodestar_metainfo::TextEncoding::for_label(b"gbk").unwrap();
+        let name = "Caf\u{e9}";
+        let read = gbk.decode(name.as_bytes()).into_owned();
+        let word = read.trim_start_matches("Caf").to_owned();
+        let dict = |entries: Vec<(&str, OwnedValue)>| {
+            OwnedValue::Dict(
+                entries
+                    .into_iter()
+                    .map(|(k, v)| (k.as_bytes().to_vec(), v))
+                    .collect(),
+            )
+        };
+        let file = dict(vec![
+            ("length", OwnedValue::Int(900 << 20)),
+            (
+                "path",
+                OwnedValue::List(vec![OwnedValue::Bytes(
+                    gbk.encode_exact("第一集.mp4").unwrap(),
+                )]),
+            ),
+        ]);
+        let raw = to_vec(&dict(vec![
+            ("files", OwnedValue::List(vec![file])),
+            ("name", OwnedValue::Bytes(name.as_bytes().to_vec())),
+            ("piece length", OwnedValue::Int(1 << 20)),
+            ("pieces", OwnedValue::Bytes(vec![0; 20])),
+        ]));
+        let info = lodestar_metainfo::Info::parse(&raw).unwrap();
+        assert_eq!(info.legacy_encoding, gbk);
+        assert_eq!(info.name.decode(), name);
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().join("t.db"), Default::default()).unwrap();
+        store
+            .insert(&[lodestar_store::NewTorrent {
+                info: &info,
+                raw_info: Some(&raw),
+                discovered_at: 1,
+                metadata_at: 1,
+                extra_flags: 0,
+                source: lodestar_store::SourceId::new(0).unwrap(),
+            }])
+            .unwrap();
+        let hash = info.primary_hash().0;
+        let mut engine = Engine::new(Core::new(
+            Lists {
+                sexual: TermSet::of(&["lexa"]),
+                child_roles: TermSet::of(&["rolea"]),
+                codes: TermSet::of(&["codex"]),
+            },
+            CsList::default(),
+            Switches::default(),
+        ));
+        engine.rules = lodestar_filter::RuleList::from(vec![lodestar_filter::UserRule {
+            id: 1,
+            query: lodestar_search::parse(&word).unwrap(),
+            action: lodestar_filter::Action::Quarantine,
+            enabled: true,
+            shadow_until: None,
+            unless: None,
+        }]);
+        let api = FiltersApi {
+            store: Arc::new(Mutex::new(store)),
+            engine: Arc::new(Handle::new(engine)),
+            held: Default::default(),
+            sealer: None,
+            ips: Default::default(),
+            index: None,
+            reenrich: Default::default(),
+            jobs: Default::default(),
+            quarantine_secs: 86_400,
+            shutdown: Default::default(),
+            adult_sources: 0,
+        };
+        let r = api.correct(&CorrectBody {
+            hash: hash.iter().map(|b| format!("{b:02x}")).collect(),
+            adult: Some(true),
+            not_junk: false,
+        });
+        assert_eq!(r.unwrap().held_by.as_deref(), Some("U-1"));
     }
 
     /// `correct` marks a new hold before its store write: at the mark the

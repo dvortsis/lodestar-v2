@@ -1156,6 +1156,34 @@ impl SearchIndex {
             .unwrap_or(Availability::Ready)
     }
 
+    /// Whether the index is catching up with the store: a walk that reads
+    /// every stored torrent again ([`crate::population::RESYNC`]) is under
+    /// way in either index, so a document may not match its row yet,
+    /// whatever [`SearchIndex::availability`] says of a field.
+    pub fn resyncing(&self) -> bool {
+        self.population
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .states
+            .iter()
+            .any(|s| {
+                s.get(crate::population::RESYNC)
+                    .is_some_and(|r| r.walk.is_some())
+            })
+    }
+
+    /// Marks the torrent index (`files` false) or the file index (`files`
+    /// true) as catching up with the store up to `last_id`, as a walk of
+    /// [`SearchIndex::resyncing`] does: for tests of what reads it.
+    #[doc(hidden)]
+    pub fn start_resync_for_test(&self, files: bool, last_id: i64) {
+        self.population
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .states[usize::from(files)]
+        .resync(last_id);
+    }
+
     /// Every field that isn't [`Availability::Ready`]: the missing ones
     /// ([`SearchIndex::missing_fields`]) first, then the tracked ones
     /// without a producer or being backfilled, so a query or the status
@@ -1405,20 +1433,38 @@ impl SearchIndex {
 
     /// The writer for both indexes. `heap_bytes` is split between them:
     /// a quarter goes to the file index, which has smaller documents.
+    /// Each index's writer runs up to [`MERGE_THREADS`] merges at once.
     pub fn writer(&self, heap_bytes: usize) -> Result<Indexer> {
+        self.writer_merging(heap_bytes, MERGE_THREADS)
+    }
+
+    /// [`SearchIndex::writer`] with each index's writer running at most
+    /// `merge_threads` merges at once (at least one). A merge holds memory
+    /// in proportion to the documents it merges, so this also bounds what
+    /// merging holds (X-rebuild-scale-cpu): the rebuild's writers run
+    /// [`BUILD_MERGE_THREADS`].
+    pub fn writer_merging(&self, heap_bytes: usize, merge_threads: usize) -> Result<Indexer> {
         if self.read_only {
             return Err(Error::ReadOnly);
         }
         // Tantivy wants at least 15 MB per writer.
         let file_heap = (heap_bytes / 4).max(15 << 20);
         let gens = &self.generations;
+        let merge_threads = merge_threads.max(1);
         let torrents = Side::new(
             &self.index,
             heap_bytes.saturating_sub(file_heap).max(15 << 20),
+            merge_threads,
             gens,
             population::Side::Torrents,
         )?;
-        let files = Side::new(&self.files.index, file_heap, gens, population::Side::Files)?;
+        let files = Side::new(
+            &self.files.index,
+            file_heap,
+            merge_threads,
+            gens,
+            population::Side::Files,
+        )?;
         // X-index-enospc-recover: before this writer's first commit. Its
         // errors are `Error::Unfinished`, which the live indexer retries
         // at startup.
@@ -1437,6 +1483,10 @@ impl SearchIndex {
             purged: false,
             #[cfg(test)]
             fail_doc: None,
+            #[cfg(test)]
+            after_rows: None,
+            #[cfg(test)]
+            no_skips: false,
         })
     }
 
@@ -1927,6 +1977,8 @@ impl SearchIndex {
         offset: usize,
         explain: bool,
     ) -> Result<Results> {
+        // The rebuild yields to this search while it runs (X-rebuild-scale-cpu).
+        let _running = crate::searching::SEARCHES.start();
         let searcher = self.reader.searcher();
         self.seal_regex(compiled, &searcher)?;
         let query = compiled.query.as_ref();
@@ -2036,6 +2088,8 @@ impl SearchIndex {
     /// classification rule's torrents, §20.9), not for display.
     /// `true` with them when more matched than `limit`.
     pub fn matching_ids(&self, compiled: &Compiled, limit: usize) -> Result<(Vec<u64>, bool)> {
+        // The rebuild yields to this search while it runs (X-rebuild-scale-cpu).
+        let _running = crate::searching::SEARCHES.start();
         let searcher = self.reader.searcher();
         self.seal_regex(compiled, &searcher)?;
         let left = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(limit));
@@ -2374,7 +2428,10 @@ fn load(store: &mut Store, id: i64) -> Result<Option<Loaded>> {
     // A row this build can't read is passed by, never retried: the same
     // read fails the same way every time, and retrying it would stall
     // every torrent after it (SEARCH-03).
-    let row = match store.torrent(id) {
+    // Indexed whatever the core gate says: search serves each hit through
+    // `Store::serves`, so one the gate holds back is found once the core
+    // re-judge has judged it, with no re-index.
+    let row = match store.torrent_indexable(id) {
         Err(e) if e.is_row_fault() => {
             unreadable(id, "row");
             return Ok(None);
@@ -2635,8 +2692,83 @@ fn read_population(index: &Index, files: &Index, gens: &Generations) -> Result<[
 }
 
 /// One index's writer and how far it has followed the store.
+/// X-reindex-dedupe: spans of torrent ids `(lo, hi]` a writer added in
+/// one catch-up step, each with the `reindex_log` head read before their
+/// rows were. A log entry's write commits with the entry, so an entry at
+/// or below that head is already in the documents the step built from
+/// the store: replaying it would rebuild the same document. That's what
+/// an import does to a following index: enrichment logs each new torrent
+/// before the index reaches it, then the index adds it, already
+/// enriched, and meets the entry after.
+///
+/// Memory only, at most [`Fresh::MAX`] spans: a writer that starts
+/// afresh (a restart, a retried step's reopened writer) knows none, and
+/// only replays what it could have skipped.
+#[derive(Debug, Default)]
+struct Fresh {
+    spans: std::collections::VecDeque<(i64, i64, i64)>,
+}
+
+impl Fresh {
+    /// Spans kept; past this the two oldest merge into one, with the
+    /// lower head (fewer entries covered, never a wrong one).
+    const MAX: usize = 4096;
+
+    /// The step added the ids in `(lo, hi]`, reading their rows after
+    /// the log's head was `head`.
+    fn note(&mut self, lo: i64, hi: i64, head: i64) {
+        if hi <= lo {
+            return;
+        }
+        // Ids only grow, so the spans stay in order and each starts where
+        // the one before ended.
+        debug_assert!(self.spans.back().is_none_or(|&(_, h, _)| h <= lo));
+        self.spans.push_back((lo, hi, head));
+        self.trim(Self::MAX);
+    }
+
+    /// Keeps at most `max` spans: the oldest two merge, with the lower
+    /// head, when one starts where the other ends; across a gap (ids no
+    /// step read) the older one is dropped instead, so no span claims an
+    /// id a step didn't read.
+    fn trim(&mut self, max: usize) {
+        while self.spans.len() > max {
+            let (Some(a), Some(b)) = (self.spans.pop_front(), self.spans.pop_front()) else {
+                return;
+            };
+            if a.1 == b.0 {
+                self.spans.push_front((a.0, b.1, a.2.min(b.2)));
+            } else {
+                self.spans.push_front(b);
+            }
+        }
+    }
+
+    /// Whether the entry `seq` for torrent `id` is already in the
+    /// document this writer added for it.
+    fn covers(&self, id: i64, seq: i64) -> bool {
+        let i = self.spans.partition_point(|&(_, hi, _)| hi < id);
+        self.spans
+            .get(i)
+            .is_some_and(|&(lo, hi, head)| lo < id && id <= hi && seq <= head)
+    }
+
+    /// Forgets the spans no entry after `seq` can be covered by.
+    fn drop_through(&mut self, seq: i64) {
+        while self.spans.front().is_some_and(|&(_, _, head)| head <= seq) {
+            self.spans.pop_front();
+        }
+    }
+
+    fn clear(&mut self) {
+        self.spans.clear();
+    }
+}
+
 struct Side {
     writer: IndexWriter,
+    /// Merges its writer runs at once.
+    merge_threads: usize,
     last_id: i64,
     /// The last `reindex_log` entry applied.
     reindex_seq: i64,
@@ -2650,6 +2782,9 @@ struct Side {
     /// opening): a segment that appeared since may hold a queued one's
     /// documents, merged into it.
     seen: std::collections::BTreeSet<tantivy::index::SegmentId>,
+    /// The torrents this writer added and the log entries their documents
+    /// already hold (X-reindex-dedupe).
+    fresh: Fresh,
     /// Tests only: the pass asks for nothing to be merged, as when its
     /// rewrite never happens.
     #[cfg(test)]
@@ -2660,11 +2795,19 @@ impl Side {
     fn new(
         index: &Index,
         heap_bytes: usize,
+        merge_threads: usize,
         gens: &Generations,
         side: population::Side,
     ) -> Result<Side> {
         let p = payload_of(index)?;
-        let writer: IndexWriter = index.writer_with_num_threads(1, heap_bytes)?;
+        // One indexing thread, as `writer_with_num_threads(1, ..)` gives.
+        let writer: IndexWriter = index.writer_with_options(
+            tantivy::indexer::IndexWriterOptions::builder()
+                .num_worker_threads(1)
+                .memory_budget_per_thread(heap_bytes)
+                .num_merge_threads(merge_threads)
+                .build(),
+        )?;
         // Besides its size-tiered merges, the policy merges a segment's
         // size level once one of its segments is more than a tenth
         // deleted, for segments up to `POLICY_MAX_DOCS`.
@@ -2684,11 +2827,13 @@ impl Side {
         let seen = metas.iter().map(|m| m.id()).collect();
         Ok(Side {
             writer,
+            merge_threads,
             last_id: p.last_id,
             reindex_seq: p.reindex_seq,
             population: population_of(&p, gens, side),
             purge,
             seen,
+            fresh: Fresh::default(),
             #[cfg(test)]
             hold_merges: false,
         })
@@ -2836,6 +2981,9 @@ pub struct CatchUp {
     pub adult_added: usize,
     /// `reindex_log` entries replayed.
     pub replayed: usize,
+    /// How many of `replayed` the step's own adds already held, so no
+    /// document was rewritten for them (X-reindex-dedupe).
+    pub covered: usize,
     /// Torrents re-indexed by a population backfill
     /// ([`crate::population`]), counted once whichever index needed it.
     pub backfilled: usize,
@@ -2861,6 +3009,13 @@ pub struct Indexer {
     /// document, once, as a store read can (a busy database).
     #[cfg(test)]
     pub(crate) fail_doc: Option<i64>,
+    /// Tests only: called once, right after a step loads its first new
+    /// row.
+    #[cfg(test)]
+    after_rows: Option<Box<dyn FnOnce() + Send>>,
+    /// Tests only: replay every entry, as before X-reindex-dedupe.
+    #[cfg(test)]
+    no_skips: bool,
 }
 
 /// The first purge pass waits this long after the writer opens (or the
@@ -2879,6 +3034,18 @@ pub const MERGE_DELETED_RATIO: f32 = 0.1;
 /// The largest segment the merge policy merges, by deletes or by size.
 pub const POLICY_MAX_DOCS: usize = 10_000_000;
 
+/// Merges each writer runs at once: tantivy's default, kept for the live
+/// writers.
+pub const MERGE_THREADS: usize = 4;
+
+/// Merges each of the rebuild's writers runs at once (X-rebuild-scale-cpu,
+/// the runner's call): the rebuild leaves cores to search, and one merge
+/// of at most [`POLICY_MAX_DOCS`] documents holds about 0.5 GB on the
+/// torrent index and 0.22 GB on the file index
+/// (`docs/decisions/2026-12-18-X-rebuild-scale-mem.md`), so this bounds
+/// the build's merging at about 0.72 GB.
+pub const BUILD_MERGE_THREADS: usize = 1;
+
 impl std::fmt::Debug for Indexer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Indexer")
@@ -2890,6 +3057,11 @@ impl std::fmt::Debug for Indexer {
 }
 
 impl Indexer {
+    /// Merges each of its writers runs at once: torrents, files.
+    pub fn merge_threads(&self) -> (usize, usize) {
+        (self.torrents.merge_threads, self.files.merge_threads)
+    }
+
     /// The highest id added to the torrent index (committed or not).
     pub fn last_id(&self) -> i64 {
         self.torrents.last_id
@@ -2898,6 +3070,14 @@ impl Indexer {
     /// Torrents added or replaced since the last commit.
     pub fn pending(&self) -> usize {
         self.pending
+    }
+
+    /// The last `reindex_log` entry both indexes have applied: what this
+    /// writer records as its reader's watermark after a commit
+    /// (X-reindex-log-prune). Between commits it may run ahead of what's
+    /// on disk, so it's read only straight after [`Indexer::commit`].
+    pub fn reindex_seq(&self) -> i64 {
+        self.torrents.reindex_seq.min(self.files.reindex_seq)
     }
 
     /// Indexes up to `limit` torrents stored after the watermarks, then
@@ -2922,13 +3102,59 @@ impl Indexer {
                 side.reindex_seq = store.reindex_head()?;
             }
         }
+        // X-reindex-dedupe: the log's head, read before the step reads its
+        // new rows, so every entry up to it is already in the documents
+        // those rows give. Two properties make that so:
+        // - An entry's seq is issued inside the write transaction that
+        //   makes its change (`INSERT INTO reindex_log` beside the
+        //   change), and SQLite runs one write transaction at a time: an
+        //   entry at or below the head read is committed, and so is its
+        //   change. An uncommitted one is invisible to the head too.
+        // - The store's reader runs each statement in autocommit, each on
+        //   a snapshot at least as new as the one before, so the row reads
+        //   below see at least what this head read saw.
+        // Read on every step, idle polls too (two primary-key lookups); a
+        // step that added nothing notes no span.
+        let head = store.reindex_head()?;
+        let before = [self.torrents.last_id, self.files.last_id];
         let mut counted = self.catch_up_new(store, limit)?;
+        for (side, lo) in [&mut self.torrents, &mut self.files]
+            .into_iter()
+            .zip(before)
+        {
+            side.fresh.note(lo, side.last_id, head);
+        }
         let after = self.torrents.reindex_seq.min(self.files.reindex_seq);
-        for (seq, id) in store.reindex_after(after, limit)? {
+        let entries = store.reindex_after(after, limit)?;
+        // An entry is replayed from the row as it is now, not as the entry
+        // logged it, so one whose torrent has a later entry in this step
+        // adds nothing that later one won't: only the last is applied.
+        let last: std::collections::HashMap<i64, i64> =
+            entries.iter().map(|&(seq, id)| (id, seq)).collect();
+        #[cfg(test)]
+        let skips = !self.no_skips;
+        #[cfg(not(test))]
+        let skips = true;
+        for (seq, id) in entries {
             let fields = &self.index.fields;
-            // Ids past a watermark get their current data when reached.
-            let torrents_due = seq > self.torrents.reindex_seq && id <= self.torrents.last_id;
-            let files_due = seq > self.files.reindex_seq && id <= self.files.last_id;
+            // Ids past a watermark get their current data when reached;
+            // those this writer added since the entry was logged already
+            // have it, and an entry its torrent's later one supersedes
+            // needs nothing.
+            let due = |side: &Side| seq > side.reindex_seq && id <= side.last_id;
+            let (torrents_due, files_due) = (due(&self.torrents), due(&self.files));
+            let superseded = skips && last.get(&id).is_some_and(|&l| l > seq);
+            let skipped = |side: &Side| skips && (superseded || side.fresh.covers(id, seq));
+            let torrents_covered = torrents_due && skipped(&self.torrents);
+            let files_covered = files_due && skipped(&self.files);
+            if (torrents_due || files_due)
+                && torrents_due == torrents_covered
+                && files_due == files_covered
+            {
+                counted.covered += 1;
+            }
+            let torrents_due = torrents_due && !torrents_covered;
+            let files_due = files_due && !files_covered;
             // Read only for an index that takes it, so an unreadable row
             // is reported once per index pass, not for every entry.
             let t = if torrents_due || files_due {
@@ -2993,6 +3219,9 @@ impl Indexer {
             }
             self.pending += 1;
             counted.replayed += 1;
+        }
+        for side in [&mut self.torrents, &mut self.files] {
+            side.fresh.drop_through(side.reindex_seq);
         }
         // A backfill takes what's left of the step, but at least an
         // eighth of it, so a busy crawl slows it without starving it.
@@ -3134,6 +3363,10 @@ impl Indexer {
         for id in ids {
             // Deleted between the reads: nothing to index.
             let t = load(store, id)?;
+            #[cfg(test)]
+            if let Some(f) = self.after_rows.take() {
+                f();
+            }
             // The class of a torrent counted here, from its document when
             // the torrent index takes it.
             let mut class = None;
@@ -3188,6 +3421,9 @@ impl Indexer {
         self.files
             .writer
             .delete_query(above(self.index.files.fields.torrent))?;
+        // The documents those spans name may be gone.
+        self.torrents.fresh.clear();
+        self.files.fresh.clear();
         self.pending = self.pending.max(1);
         self.commit()
     }
@@ -3202,6 +3438,22 @@ impl Indexer {
     pub(crate) fn resync(&mut self) -> Result<()> {
         for side in [&mut self.torrents, &mut self.files] {
             side.population.resync(side.last_id);
+        }
+        self.pending = self.pending.max(1);
+        self.commit()
+    }
+
+    /// X-index-watermark-guard: [`Indexer::resync`] for an index whose
+    /// `reindex_log` watermark is below `through`, the highest seq the
+    /// log's prune may have taken. The walk re-reads every torrent from
+    /// the store, which carries every change those entries named, so the
+    /// watermark rises to `through` in the same commit: the entries still
+    /// in the log replay on top, and a restart mid-walk resumes it rather
+    /// than finding the index behind again.
+    pub(crate) fn resync_through(&mut self, through: i64) -> Result<()> {
+        for side in [&mut self.torrents, &mut self.files] {
+            side.population.resync(side.last_id);
+            side.reindex_seq = side.reindex_seq.max(through);
         }
         self.pending = self.pending.max(1);
         self.commit()
@@ -4392,6 +4644,453 @@ mod population_tests {
                 .encode()
                 .contains(crate::population::RESYNC)
         );
+    }
+
+    /// Logs a `reindex_log` entry for each of `ids`, in order, as the
+    /// store's writes do (without reading `torrents` in SQL: the
+    /// serving-reads check counts every such read).
+    fn log_ids(store: &Store, ids: impl IntoIterator<Item = i64>) {
+        for id in ids {
+            store
+                .connection()
+                .execute("INSERT INTO reindex_log (torrent_id) VALUES (?1)", [id])
+                .unwrap();
+        }
+    }
+
+    /// Search hits for `q`.
+    fn hits(index: &SearchIndex, q: &str) -> usize {
+        index
+            .search(&index.query(&crate::parse(q).unwrap(), 1_800_000_000), 100)
+            .unwrap()
+            .hits
+            .len()
+    }
+
+    /// X-reindex-dedupe: an import's new torrents, each logged before the
+    /// index reaches them (as enrichment does), are added from their rows
+    /// and their entries are covered: no document is rewritten. A change
+    /// or a deletion logged after the add is still applied.
+    #[test]
+    fn entries_the_steps_own_adds_hold_are_covered_and_later_ones_applied() {
+        let mut store = store(10);
+        let index = SearchIndex::in_memory().unwrap();
+        let mut w = index.writer(HEAP).unwrap();
+        while w.catch_up(&mut store, 100).unwrap() > 0 {}
+        w.commit().unwrap();
+        for i in 10..20 {
+            add_one(&mut store, i);
+        }
+        log_ids(&store, 11..=20);
+        let c = w.catch_up_counted(&mut store, 100).unwrap();
+        assert_eq!((c.added, c.replayed, c.covered), (10, 10, 10));
+        w.commit().unwrap();
+        assert_eq!(index.num_docs(), 20);
+        assert_eq!(
+            index.reindex_watermark().unwrap(),
+            store.reindex_head().unwrap(),
+            "the watermark moves past covered entries"
+        );
+        assert_eq!(hits(&index, "walk 15"), 1);
+
+        // Logged after the add: replayed.
+        store
+            .connection()
+            .execute_batch(
+                "UPDATE torrents SET name = 'Renamed.Thing.mkv' WHERE id = 15;
+                 INSERT INTO reindex_log (torrent_id) VALUES (15);",
+            )
+            .unwrap();
+        let c = w.catch_up_counted(&mut store, 100).unwrap();
+        assert_eq!((c.replayed, c.covered), (1, 0));
+        w.commit().unwrap();
+        assert_eq!(hits(&index, "renamed thing"), 1);
+        assert_eq!(index.num_docs(), 20, "replaced, not added");
+        let hash = store.torrent(16).unwrap().unwrap().info_hash.0;
+        store.delete_torrents(&[hash]).unwrap();
+        let c = w.catch_up_counted(&mut store, 100).unwrap();
+        assert_eq!(c.covered, 0);
+        w.commit().unwrap();
+        assert_eq!(index.num_docs(), 19, "the deletion applied");
+    }
+
+    /// X-reindex-dedupe: with steps too small for the adds to outrun the
+    /// log, entries met before their torrent's add or after it give the
+    /// same documents as an index built from the final rows.
+    #[test]
+    fn covered_entries_give_the_documents_a_fresh_index_has() {
+        let mut store = store(10);
+        let index = SearchIndex::in_memory().unwrap();
+        let mut w = index.writer(HEAP).unwrap();
+        while w.catch_up(&mut store, 100).unwrap() > 0 {}
+        w.commit().unwrap();
+        for i in 10..30 {
+            add_one(&mut store, i);
+        }
+        // Logged before the index reaches them, then some changed again.
+        log_ids(&store, 6..=30);
+        store
+            .connection()
+            .execute_batch(
+                "UPDATE torrents SET name = 'Changed.Again.mkv' WHERE id IN (8, 25);
+                 INSERT INTO reindex_log (torrent_id) VALUES (8), (25);",
+            )
+            .unwrap();
+        let mut covered = 0;
+        loop {
+            let c = w.catch_up_counted(&mut store, 3).unwrap();
+            covered += c.covered;
+            if c.added + c.replayed + c.backfilled + c.passed == 0 {
+                break;
+            }
+        }
+        w.commit().unwrap();
+        assert!(covered > 0, "some entries came after their torrent's add");
+        let fresh = SearchIndex::in_memory().unwrap();
+        let mut f = fresh.writer(HEAP).unwrap();
+        while f.catch_up(&mut store, 100).unwrap() > 0 {}
+        f.commit().unwrap();
+        assert_eq!(index.num_docs(), fresh.num_docs());
+        for q in [
+            "walk",
+            "mkv",
+            "changed again",
+            "walk 7",
+            "walk 24",
+            "walk 29",
+        ] {
+            assert_eq!(hits(&index, q), hits(&fresh, q), "{q}");
+        }
+        assert_eq!(hits(&index, "changed again"), 2);
+    }
+
+    /// The stored documents of torrent `id`: its torrent document and its
+    /// file documents, as JSON, the files sorted.
+    fn stored(index: &SearchIndex, id: i64) -> (Vec<String>, Vec<String>) {
+        use tantivy::Document as _;
+        let docs = |searcher: Searcher, field: Field| {
+            let q = TermQuery::new(
+                Term::from_field_u64(field, id as u64),
+                IndexRecordOption::Basic,
+            );
+            let mut out: Vec<String> = searcher
+                .search(&q, &TopDocs::with_limit(1000).order_by_score())
+                .unwrap()
+                .into_iter()
+                .map(|(_, addr)| {
+                    searcher
+                        .doc::<TantivyDocument>(addr)
+                        .unwrap()
+                        .to_json(searcher.schema())
+                })
+                .collect();
+            out.sort();
+            out
+        };
+        (
+            docs(index.searcher(), index.fields.id),
+            docs(index.files.reader.searcher(), index.files.fields.torrent),
+        )
+    }
+
+    /// X-reindex-dedupe: what [`Fresh`] covers, forgets and merges.
+    #[test]
+    fn fresh_spans_cover_their_ids_up_to_their_head() {
+        let mut f = Fresh::default();
+        f.note(0, 10, 5);
+        f.note(10, 10, 9);
+        f.note(10, 20, 8);
+        assert!(f.covers(1, 5) && f.covers(10, 5) && !f.covers(10, 6));
+        assert!(f.covers(11, 8) && f.covers(20, 1) && !f.covers(20, 9));
+        assert!(!f.covers(0, 1) && !f.covers(21, 1));
+        f.drop_through(5);
+        assert!(!f.covers(1, 5), "no entry at or below 5 is replayed again");
+        assert!(f.covers(15, 8));
+        f.drop_through(8);
+        assert!(f.spans.is_empty());
+        // Past the cap, the oldest two merge with the lower head.
+        for i in 0..=Fresh::MAX as i64 {
+            f.note(i * 10, i * 10 + 10, 1000 - i);
+        }
+        assert_eq!(f.spans.len(), Fresh::MAX);
+        assert_eq!(f.spans[0], (0, 20, 999));
+        assert!(f.covers(15, 999) && !f.covers(15, 1000));
+        // Across a gap (ids 10..20 no step read) the older span is dropped,
+        // not merged over the gap.
+        let mut g = Fresh::default();
+        g.note(0, 10, 5);
+        g.note(20, 30, 6);
+        g.note(30, 40, 7);
+        g.trim(2);
+        assert_eq!(g.spans, [(20, 30, 6), (30, 40, 7)]);
+        assert!(!g.covers(15, 1) && !g.covers(5, 1));
+        g.trim(1);
+        assert_eq!(g.spans, [(20, 40, 6)]);
+    }
+
+    /// X-reindex-dedupe: when the two indexes' watermarks differ, each
+    /// side's span holds only the ids that side added in the step. An id
+    /// the file index added but the torrent index already had isn't
+    /// covered on the torrent side, so its entry still rewrites the
+    /// torrent document.
+    #[test]
+    fn each_side_covers_only_the_ids_it_added() {
+        let mut store = store(10);
+        // A backlog longer than one step, so the spans outlive it.
+        for _ in 0..3 {
+            log_ids(&store, 1..=10);
+        }
+        let head = store.reindex_head().unwrap();
+        let index = SearchIndex::in_memory().unwrap();
+        let mut w = index.writer(HEAP).unwrap();
+        // The torrent index ahead (it has ids up to 5 already), both
+        // following the log from its first entry.
+        w.torrents.last_id = 5;
+        w.torrents.reindex_seq = 1;
+        w.files.reindex_seq = 1;
+        w.catch_up_counted(&mut store, 10).unwrap();
+        assert!(w.torrents.reindex_seq < head, "a backlog left");
+        assert_eq!(w.torrents.fresh.spans, [(5, 10, head)]);
+        assert_eq!(w.files.fresh.spans, [(0, 10, head)]);
+        assert!(!w.torrents.fresh.covers(3, head) && w.files.fresh.covers(3, head));
+        assert!(w.torrents.fresh.covers(7, head) && w.files.fresh.covers(7, head));
+    }
+
+    /// X-reindex-dedupe: a write that commits once the step has loaded a
+    /// new row has an entry above the head the step read first, so it's
+    /// applied, not covered. Reading the head anywhere after that row
+    /// would cover it and leave the document as the row was. A write not committed
+    /// yet isn't covered either: its entry isn't visible to the head.
+    #[test]
+    fn a_write_after_the_steps_reads_is_applied() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("s.db");
+        let mut writer = Store::open(&db, lodestar_store::StoreConfig::default()).unwrap();
+        for i in 0..10 {
+            add_one(&mut writer, i);
+        }
+        let mut store = Store::open_reader(&db, lodestar_store::StoreConfig::default()).unwrap();
+        let index = SearchIndex::in_memory().unwrap();
+        let mut w = index.writer(HEAP).unwrap();
+        while w.catch_up(&mut store, 100).unwrap() > 0 {}
+        w.commit().unwrap();
+        for i in 10..20 {
+            add_one(&mut writer, i);
+        }
+        log_ids(&writer, 11..=20);
+        // Committed right after the step loads its first new row (id 11),
+        // so that row's document is from before the write.
+        let late = Store::open(&db, lodestar_store::StoreConfig::default()).unwrap();
+        w.after_rows = Some(Box::new(move || {
+            late.connection()
+                .execute_batch(
+                    "UPDATE torrents SET name = 'Late.Rename.mkv' WHERE id = 11;
+                     INSERT INTO reindex_log (torrent_id) VALUES (11);",
+                )
+                .unwrap();
+        }));
+        let c = w.catch_up_counted(&mut store, 100).unwrap();
+        assert_eq!((c.added, c.replayed, c.covered), (10, 11, 10));
+        w.commit().unwrap();
+        assert_eq!(hits(&index, "late rename"), 1, "the late write applied");
+
+        // Uncommitted while the step runs: neither covered nor seen.
+        writer
+            .connection()
+            .execute_batch(
+                "BEGIN IMMEDIATE;
+                 UPDATE torrents SET name = 'Held.Back.mkv' WHERE id = 16;
+                 INSERT INTO reindex_log (torrent_id) VALUES (16);",
+            )
+            .unwrap();
+        let c = w.catch_up_counted(&mut store, 100).unwrap();
+        assert_eq!((c.added, c.replayed), (0, 0), "nothing committed to read");
+        writer.connection().execute_batch("COMMIT").unwrap();
+        let c = w.catch_up_counted(&mut store, 100).unwrap();
+        assert_eq!((c.replayed, c.covered), (1, 0));
+        w.commit().unwrap();
+        assert_eq!(hits(&index, "held back"), 1);
+    }
+
+    /// X-reindex-dedupe: of a torrent's entries in one step, only the
+    /// last is applied, from the row as it is now.
+    #[test]
+    fn a_torrents_earlier_entries_in_a_step_are_superseded() {
+        let mut store = store(10);
+        let index = SearchIndex::in_memory().unwrap();
+        let mut w = index.writer(HEAP).unwrap();
+        while w.catch_up(&mut store, 100).unwrap() > 0 {}
+        w.commit().unwrap();
+        store
+            .connection()
+            .execute_batch(
+                "UPDATE torrents SET name = 'First.Name.mkv' WHERE id = 3;
+                 INSERT INTO reindex_log (torrent_id) VALUES (3), (4), (3);
+                 UPDATE torrents SET name = 'Second.Name.mkv' WHERE id = 3;
+                 INSERT INTO reindex_log (torrent_id) VALUES (3);",
+            )
+            .unwrap();
+        let c = w.catch_up_counted(&mut store, 100).unwrap();
+        assert_eq!((c.replayed, c.covered), (4, 2));
+        w.commit().unwrap();
+        assert_eq!(hits(&index, "second name"), 1);
+        assert_eq!(hits(&index, "first name"), 0);
+        assert_eq!(index.num_docs(), 10);
+        assert_eq!(
+            index.reindex_watermark().unwrap(),
+            store.reindex_head().unwrap()
+        );
+    }
+
+    /// X-reindex-dedupe: an index built while the store takes writes
+    /// (new torrents, renames, deletions, entries logged before and after
+    /// the index reaches them), as a blue/green build is (its
+    /// `Rebuild::step` is this catch-up), gives the same documents with
+    /// the skips as with every entry replayed.
+    #[test]
+    fn a_build_with_live_writes_gives_the_same_documents_with_or_without_skips() {
+        let mut store = store(5);
+        // The stored torrents' source first, so a merged one is new.
+        let dht = store.register_source("dht", "1", 1).unwrap();
+        assert_eq!(dht, lodestar_store::SourceId::new(0).unwrap());
+        let nyaa = store.register_source("nyaa", "1", 1).unwrap();
+        let (a, b) = (
+            SearchIndex::in_memory().unwrap(),
+            SearchIndex::in_memory().unwrap(),
+        );
+        let (mut wa, mut wb) = (a.writer(HEAP).unwrap(), b.writer(HEAP).unwrap());
+        wb.no_skips = true;
+        let mut covered = 0;
+        for round in 0..12usize {
+            // The store moves between the builds' steps.
+            add_one(&mut store, 5 + round * 2);
+            add_one(&mut store, 6 + round * 2);
+            let n = store.reindex_head().unwrap();
+            let stored = store.ids_after(0, 1000).unwrap();
+            log_ids(
+                &store,
+                stored.into_iter().filter(|id| id % 3 == (round % 3) as i64),
+            );
+            store
+                .connection()
+                .execute_batch(&format!(
+                    "UPDATE torrents SET name = 'Round.{round}.Rename.mkv' WHERE id = {r};
+                     INSERT INTO reindex_log (torrent_id) VALUES ({r});",
+                    r = 1 + (n as usize + round) % (6 + round * 2),
+                ))
+                .unwrap();
+            if round % 4 == 3 {
+                let id = 2 + round as i64;
+                if let Some(t) = store.torrent(id).unwrap() {
+                    store.delete_torrents(&[t.info_hash.0]).unwrap();
+                }
+            }
+            // A merge's new source bit, as an import's are, logged by the
+            // store itself.
+            let merged = 1 + (round as i64 * 5) % (6 + round as i64 * 2);
+            if let Some(t) = store.torrent(merged).unwrap() {
+                store
+                    .write(&lodestar_store::WriteBatch {
+                        touches: &[lodestar_store::Touch {
+                            hash: t.info_hash,
+                            sources: 1u64 << nyaa.get(),
+                            at: 1_700_000_000,
+                            public: false,
+                        }],
+                        ..lodestar_store::WriteBatch::default()
+                    })
+                    .unwrap();
+            }
+            // Put aside for a list's judgment, then served again: no
+            // document while held.
+            let held = 1 + (round as i64 * 7) % (6 + round as i64 * 2);
+            store
+                .connection()
+                .execute_batch(&format!(
+                    "UPDATE torrents SET flags = (flags | {flag}) - (flags & {flag}) WHERE id = {held};
+                     INSERT INTO reindex_log (torrent_id) VALUES ({held});",
+                    flag = lodestar_store::flags::LIST_PENDING,
+                ))
+                .unwrap();
+            covered += wa.catch_up_counted(&mut store, 4).unwrap().covered;
+            wb.catch_up_counted(&mut store, 4).unwrap();
+        }
+        for w in [&mut wa, &mut wb] {
+            while w.catch_up(&mut store, 4).unwrap() > 0 {}
+            w.commit().unwrap();
+        }
+        assert!(covered > 0, "the skips ran");
+        assert_eq!(a.num_docs(), b.num_docs());
+        assert_eq!(a.num_files(), b.num_files());
+        // Each torrent's stored documents, field by field, in both indexes
+        // (flags, privacy, the `type:` tag and the rest).
+        let max = store.reindex_head().unwrap().max(40);
+        let mut seen = 0;
+        for id in 1..=max {
+            let doc = stored(&a, id);
+            seen += doc.0.len() as u64;
+            assert_eq!(doc, stored(&b, id), "torrent {id}");
+        }
+        assert_eq!(seen, a.num_docs(), "every document compared");
+        let mut queries: Vec<String> = (0..30).map(|i| format!("walk {i}")).collect();
+        queries.extend((0..12).map(|r| format!("round {r} rename")));
+        queries.extend(["mkv", "source:nyaa", "source:dht"].map(String::from));
+        assert!(hits(&a, "source:nyaa") > 0, "merges reached the index");
+        for q in &queries {
+            assert_eq!(hits(&a, q), hits(&b, q), "{q}");
+        }
+    }
+
+    /// X-index-watermark-guard: the walk starts and the `reindex_log`
+    /// watermark rises to the pruned point in the same commit, on both
+    /// indexes, and never goes down. A restart mid-walk resumes it from
+    /// its cursor, so a torrent deleted while the index was behind (its
+    /// log entry pruned) goes whether the walk had reached it or not.
+    #[test]
+    fn resync_through_raises_the_watermark_and_a_restart_mid_walk_skips_nothing() {
+        let mut store = store(20);
+        let index = SearchIndex::in_memory().unwrap();
+        let mut w = index.writer(HEAP).unwrap();
+        while w.catch_up(&mut store, 100).unwrap() > 0 {}
+        w.commit().unwrap();
+        // Deleted while the index wasn't following, and one held waiting
+        // for a list's judgment (served by nothing), their entries pruned.
+        for id in [3, 15] {
+            let hash = store.torrent(id).unwrap().unwrap().info_hash.0;
+            store.delete_torrents(&[hash]).unwrap();
+        }
+        store
+            .connection()
+            .execute(
+                "UPDATE torrents SET flags = flags | ?1 WHERE id = 10",
+                [lodestar_store::flags::LIST_PENDING],
+            )
+            .unwrap();
+        store
+            .connection()
+            .execute("DELETE FROM reindex_log", [])
+            .unwrap();
+        let through = store.reindex_head().unwrap();
+        assert!(index.reindex_watermark().unwrap() < through);
+        w.resync_through(through).unwrap();
+        assert_eq!(index.reindex_watermark().unwrap(), through, "committed");
+        assert_eq!(w.torrents.population.pending(), Some((0, 20)));
+        assert_eq!(w.files.population.pending(), Some((0, 20)));
+        w.resync_through(through - 1).unwrap();
+        assert_eq!(index.reindex_watermark().unwrap(), through, "never lower");
+        // Part of the walk, then a restart.
+        assert_eq!(w.catch_up_counted(&mut store, 5).unwrap().backfilled, 5);
+        w.commit().unwrap();
+        w.finish().unwrap();
+        assert_eq!(index.num_docs(), 19, "3 gone, 15 not reached");
+        let mut w = index.writer(HEAP).unwrap();
+        // The first five stored ids end at 6: 3 is gone.
+        assert_eq!(w.torrents.population.pending(), Some((6, 20)), "resumed");
+        assert_eq!(index.reindex_watermark().unwrap(), through);
+        while w.catch_up(&mut store, 3).unwrap() > 0 {}
+        w.commit().unwrap();
+        assert_eq!(w.torrents.population.pending(), None);
+        assert_eq!(index.num_docs(), 17, "15 and the held 10 went too");
     }
 
     /// The walk clears a document whose torrent has no `torrents` row at

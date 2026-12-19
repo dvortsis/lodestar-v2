@@ -26,7 +26,7 @@ use axum::{Extension, Router};
 use lodestar_api::companions::{CompanionsApi, CompanionsError, Revealed};
 use lodestar_api::dto::companions::{
     Companion, CompanionEgress, CompanionEgressChanged, CompanionRuns, CompanionTemplate,
-    EgressFrom, InstallOffer, RemovalPlan, TemplateKind, TemplateRequest,
+    EgressFrom, InstallOffer, RemovalPlan, SandboxLevel, TemplateKind, TemplateRequest,
 };
 use lodestar_api::dto::ops::{EgressRoute, EgressSetting, SocksDns};
 use lodestar_api::ops::BoxFuture;
@@ -105,6 +105,8 @@ fn companion(id: &str) -> Companion {
         refusal: None,
         runs: CompanionRuns::Lodestar,
         sandbox: None,
+        sandbox_confirmed: None,
+        held: None,
         templates: vec![TemplateKind::Compose],
     }
 }
@@ -125,6 +127,8 @@ impl CompanionsApi for Fake {
                     egress: None,
                     runs: CompanionRuns::OwnContainer,
                     sandbox: None,
+                    sandbox_confirmed: None,
+                    held: None,
                     interface: None,
                     installed: None,
                     ..companion(&id)
@@ -152,7 +156,11 @@ impl CompanionsApi for Fake {
     fn remove(&self, _: String) -> BoxFuture<'_, Result<RemovalPlan, CompanionsError>> {
         unused()
     }
-    fn restart(&self, _: String) -> BoxFuture<'_, Result<(), CompanionsError>> {
+    fn restart(
+        &self,
+        _: String,
+        _: Option<SandboxLevel>,
+    ) -> BoxFuture<'_, Result<(), CompanionsError>> {
         unused()
     }
     fn logs(&self, _: String) -> BoxFuture<'_, Result<Vec<String>, CompanionsError>> {

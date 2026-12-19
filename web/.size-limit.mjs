@@ -430,7 +430,7 @@ const settingsUpdatesModules = [/features\/settings\/updates\/(icon|about)\.ts$/
 const settingsCompanionsModules = [/features\/settings\/companions\/icon\.ts$/];
 // Companions' dialogs and panels load on the first press that needs them; gated on their own below.
 const settingsCompanionsParts = [
-	/features\/settings\/companions\/(InstallDialog|RemoveDialog|Credentials|Logs|Templates|Route)\.svelte$/
+	/features\/settings\/companions\/(InstallDialog|RemoveDialog|Credentials|Logs|Templates|Route|Held)\.svelte$/
 ];
 // The route editor (X-cmp-egress-ui) is one of those parts with its own entry (runner, §2.26): its
 // refusal and restart sentences would crowd the other parts' budget.
@@ -564,7 +564,8 @@ const eventNamesLimits = {
 	filters: '1740 B',
 	// runner §2.26, X-sec-S8-29-31: measured 2303 B with the file-list event, + 10%, rounded up to 64 B.
 	// runner's grant, X-crfix-search-index-b: measured 2759 B with the store-behind-index event, + 32 B.
-	search: '2791 B',
+	// runner's grant, X-index-watermark-guard: measured 2924 B with the index-behind-log event, + 32 B.
+	search: '2956 B',
 	// runner §2.26, UP-1: measured 704 B, the watch labels.
 	// runner §2.26, X-filter03-leftovers-3: measured 926 B with the two watch-folder events, + 300 B,
 	// rounded up to 64 B.
@@ -1648,7 +1649,9 @@ export default [
 	// narrow-tier actions rule (DR-a-10) and the seeders arrow before a never-scraped "—" (DR-a-11).
 	// X-ctl-geometry (runner §2.26, 2026-12-11): 35,912 → 35,932 B, measured 35,932 B (+20 B, after one trim round): the shared
 	// row's actions on the dense control token and 44 px tall under a coarse pointer (I23, P8).
-	routeEntry('Alert route (own JS + CSS)', alertView, '35932 B'),
+	// X-notify-dispatch (runner §2.26, 2026-12-18): 35,932 → 36,050 B, measured 36,050 B (+118 B): the U20 notifications link,
+	// shown now that alerts send.
+	routeEntry('Alert route (own JS + CSS)', alertView, '36050 B'),
 	routeEntry(
 		'Settings overview (own JS + CSS)',
 		own('/settings', { onDemand: [...settingsFirstView, ...settingsAbout] }),
@@ -1730,7 +1733,8 @@ export default [
 	// (+1.77 kB): the install dialog's downloads folder (CMP-02), with the field and input it now
 	// imports, its help and seven refusal sentences in en and zh, and the remove dialog's kept folder.
 	// + the install sandbox notice (X-sec-S6-16): 31.75 → 33.23 KB, measured 32.98 kB.
-	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '33.23 KB'),
+	// + the held-row panel (X-companion-sandbox-start): 33.23 → 35.16 KB, measured 34.91 kB.
+	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '35.16 KB'),
 	entry('Settings companions route editor (on demand)', settingsCompanionsRouteLazy, '6 KB'),
 	entry('Settings companions icon and purpose (on demand)', settingsCompanionsModulesLazy, '1 KB'),
 	// WK-16: Workers' icon and purpose line, measured 687 B; limit = measured + ~8%.
@@ -1859,7 +1863,8 @@ export default [
 						? '30.4 KB'
 						: name === 'CompanionsScreen'
 							? // + the install sandbox notice (X-sec-S6-16): 33.6 → 34.22 KB, measured 33.97 kB.
-								'34.22 KB'
+								// + the held row (X-companion-sandbox-start): 34.22 → 34.46 KB, measured 34.27 kB.
+								'34.46 KB'
 							: name === 'SourcesScreen'
 								? // X-crfix-sources-b (runner §2.26): 34.39 → 35.9 KB, measured 35.55 kB: SRC-06's pacing and failure wording and WEBFEAT-03's intro, en and zh.
 									'35.9 KB'
@@ -1911,7 +1916,8 @@ export default [
 	// X-crfix-companions part 2 (runner §2.26): 27.5 → 29.25 KB, measured 29.06 kB (+1.65 kB): the
 	// same install dialog's downloads folder (CMP-02).
 	// + the install sandbox notice (X-sec-S6-16): 29.25 → 31.18 KB, measured 30.93 kB.
-	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '31.18 KB'),
+	// + the restart's sandbox acceptance (X-companion-sandbox-start): 31.18 → 31.48 KB, measured 31.23 kB.
+	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '31.48 KB'),
 	// S-filters-2c: the flows' one door, `flows-door.ts`: the root's preload list (~0.5 KB), fetched
 	// before the flows on the first change from Filters, a result's menu, the drawer or /t, as Save
 	// search's loader is. Measured 0.53 KB; limit = measured + 10%.

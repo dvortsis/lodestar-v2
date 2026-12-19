@@ -152,6 +152,8 @@ pub(crate) fn per_segment<R: Send>(
     cancel: &CancelToken,
     f: impl Fn(&dyn Weight, &SegmentReader) -> tantivy::Result<R> + Sync,
 ) -> Result<Vec<R>> {
+    // The rebuild yields to this pass while it runs (X-rebuild-scale-cpu).
+    let _running = crate::searching::SEARCHES.start();
     cancel.check()?;
     let weight = compiled
         .query

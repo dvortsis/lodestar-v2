@@ -329,28 +329,20 @@ impl StoreHolds {
     }
 }
 
-/// Rows of the store's removal log read per call of [`Holds::changed`],
-/// at most, in pages of this.
-const LOG_PAGE: usize = 4_096;
-const LOG_PAGES: usize = 16;
-
 impl Holds for StoreHolds {
     fn held(&self, hashes: &[[u8; 20]]) -> Option<Vec<bool>> {
         self.with(|s, _| s.held_any(hashes).ok())
     }
 
     fn changed(&self) -> bool {
+        // The log's head, not its rows: the live index prunes the entries
+        // it has applied (X-reindex-log-prune), so a removal logged and
+        // pruned between two polls leaves no row to find. The head never
+        // goes back, so any entry issued since the last call moves it.
         self.with(|s, seq| {
-            let mut moved = false;
-            for _ in 0..LOG_PAGES {
-                let rows = s.reindex_after(*seq, LOG_PAGE).ok()?;
-                let Some(&(last, _)) = rows.last() else { break };
-                *seq = last;
-                moved = true;
-                if rows.len() < LOG_PAGE {
-                    break;
-                }
-            }
+            let head = s.reindex_head().ok()?;
+            let moved = head != *seq;
+            *seq = head;
             Some(moved)
         })
         // A store that can't be read: checked as if it changed, so
@@ -4011,6 +4003,35 @@ mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), b"theirs");
         assert!(outside.path().join("second").is_file());
         assert!(indexed(&w).is_empty(), "entries dropped");
+    }
+
+    /// A removal logged and then pruned between two polls still reads as
+    /// a change: the live index prunes what it has applied
+    /// (X-reindex-log-prune), so no row of it is left to find.
+    #[test]
+    fn a_change_the_log_pruned_before_the_poll_still_counts() {
+        use lodestar_store::reindex_prune::{LIVE, ReindexReaders};
+        use lodestar_store::{Store, StoreConfig};
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("store.db");
+        let store = Store::open(&db, StoreConfig::default()).unwrap();
+        let log = |n: i64| {
+            store
+                .connection()
+                .execute("INSERT INTO reindex_log (torrent_id) VALUES (?1)", [n])
+                .unwrap();
+        };
+        let holds = StoreHolds::new(db.clone(), StoreConfig::default());
+        log(1);
+        assert!(holds.changed(), "the first entry");
+        assert!(!holds.changed(), "nothing since");
+        log(2);
+        let readers = ReindexReaders::open(&db).unwrap();
+        readers.set(LIVE, store.reindex_head().unwrap()).unwrap();
+        assert_eq!(readers.prune(100).unwrap(), 2);
+        assert_eq!(readers.entries().unwrap(), 0);
+        assert!(holds.changed(), "an entry pruned before the poll");
+        assert!(!holds.changed(), "nothing since");
     }
 
     /// Through the store itself: a copy goes within one poll of each kind

@@ -139,6 +139,8 @@ impl CompanionsGuidedApi for Fake {
                 refusal: None,
                 runs: CompanionRuns::Lodestar,
                 sandbox: None,
+                sandbox_confirmed: None,
+                held: None,
                 templates: vec![TemplateKind::Compose],
             })
         })
