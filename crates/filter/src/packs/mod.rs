@@ -25,6 +25,7 @@
 
 pub mod manifest;
 pub mod overrides;
+pub mod prefilter;
 pub mod sp3;
 pub mod sp4;
 pub mod unauthorised_copy;
