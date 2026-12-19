@@ -70,6 +70,10 @@ pub struct FetchRecord {
     pub generation: u32,
     /// Base time.
     pub at_ms: i64,
+    /// Finding F1: a fault the harness injected ended this lease while
+    /// its worker was cut off or before it reconnected, the worker listed
+    /// the token on that reconnect, and fetched after it.
+    pub f1: bool,
 }
 
 /// What the exactly-once rule found.
@@ -78,11 +82,12 @@ pub struct Fetches {
     /// Each key fetched by two nodes with no lease expiry between them.
     pub violations: Vec<String>,
     /// Finding F1's allowance, counted on its own and never folded into
-    /// `violations` (the runner's ruling, 2026-12-19Z): after a coordinator
-    /// restart a worker still fetches a key under its pre-restart lease
-    /// while the coordinator has given the key to another node. The fix
-    /// slice removes this allowance and makes the check strict.
-    pub f1_pre_restart_token: Vec<String>,
+    /// `violations` (the runner's rulings, 2026-12-19Z): after a coordinator
+    /// restart or a lease expiry, a worker still fetches under a lease the
+    /// coordinator ended, because the reconcile answer names no keys. Only
+    /// a fetch the harness marked [`FetchRecord::f1`] from its own fault
+    /// log qualifies. The fix slice removes this allowance.
+    pub f1_ended_lease: Vec<String>,
 }
 
 /// §19.8 exactly-once: each key fetched by two nodes with no lease expiry
@@ -91,9 +96,8 @@ pub struct Fetches {
 /// violation at any gap. The coordinator's own lease records never excuse
 /// a fetch, so a bug there can't hide behind them.
 ///
-/// Two fetches by different nodes in the same coordinator generation under
-/// tokens of different epochs (one lease from before a restart: F1) are
-/// counted in [`Fetches::f1_pre_restart_token`] instead.
+/// A pair in which one fetch is marked [`FetchRecord::f1`] is counted in
+/// [`Fetches::f1_ended_lease`] instead.
 pub fn violations(log: &[FetchRecord], ttl_ms: i64) -> Fetches {
     let mut by_key: HashMap<InfoHash, Vec<FetchRecord>> = HashMap::new();
     for r in log {
@@ -115,8 +119,8 @@ pub fn violations(log: &[FetchRecord], ttl_ms: i64) -> Fetches {
                     "{key:?}: node {} (token {:#x}) at {} ms, then node {} (token {:#x}) at {} ms",
                     a.node, a.token, a.at_ms, b.node, b.token, b.at_ms
                 );
-                if !same_lease && a.token >> 32 != b.token >> 32 {
-                    out.f1_pre_restart_token.push(line);
+                if !same_lease && (a.f1 || b.f1) {
+                    out.f1_ended_lease.push(line);
                 } else {
                     out.violations.push(line);
                 }
@@ -137,6 +141,7 @@ mod tests {
             token,
             generation,
             at_ms,
+            f1: false,
         }
     }
 
@@ -177,18 +182,21 @@ mod tests {
     }
 
     #[test]
-    fn a_fetch_under_a_pre_restart_lease_is_counted_apart_as_f1() {
+    fn only_a_fetch_marked_f1_is_counted_apart() {
         let ttl = 600_000;
-        let (old, new) = (7u64 << 32 | 3, 8u64 << 32 | 1);
-        // Same generation, another node, a token from the earlier run: F1.
-        let f = violations(&[at(0, old, 1, 0), at(usize::MAX, new, 1, 5)], ttl);
-        assert_eq!((f.violations.len(), f.f1_pre_restart_token.len()), (0, 1));
-        // The same pair under one epoch stays a violation.
-        let f = violations(&[at(0, new, 1, 0), at(1, new + 1, 1, 5)], ttl);
-        assert_eq!((f.violations.len(), f.f1_pre_restart_token.len()), (1, 0));
+        let marked = FetchRecord {
+            f1: true,
+            ..at(0, 3, 1, 0)
+        };
+        // Another node within the TTL: F1 when one side is marked.
+        let f = violations(&[marked, at(1, 4, 1, 5)], ttl);
+        assert_eq!((f.violations.len(), f.f1_ended_lease.len()), (0, 1));
+        // The same pair unmarked stays a violation.
+        let f = violations(&[at(0, 3, 1, 0), at(1, 4, 1, 5)], ttl);
+        assert_eq!((f.violations.len(), f.f1_ended_lease.len()), (1, 0));
         // One lease fetched twice is never F1.
-        let f = violations(&[at(0, old, 1, 0), at(1, old, 1, 5)], ttl);
-        assert_eq!((f.violations.len(), f.f1_pre_restart_token.len()), (1, 0));
+        let f = violations(&[marked, at(1, 3, 1, 5)], ttl);
+        assert_eq!((f.violations.len(), f.f1_ended_lease.len()), (1, 0));
     }
 
     #[test]

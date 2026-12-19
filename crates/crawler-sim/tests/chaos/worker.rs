@@ -74,6 +74,10 @@ pub struct State {
     /// The session ended (closed by either side).
     pub ended: bool,
     pub next_batch: u64,
+    /// Sessions started so far.
+    pub connects: u64,
+    /// Each lease listed on a reconnect, with that session's number.
+    pub listed: std::collections::HashMap<([u8; 20], u64), u64>,
 }
 
 fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -202,6 +206,7 @@ impl Worker {
         let listed: Vec<HeldLease> = {
             let mut s = self.state();
             s.ended = false;
+            s.connects += 1;
             for p in s.outbox.values_mut() {
                 p.sent = false;
             }
@@ -215,8 +220,15 @@ impl Worker {
                 .chain(s.outbox.values().flat_map(|p| p.leases.iter().copied()))
                 .chain(s.reports.iter().map(|r| (r.key, r.token)))
                 .map(|(key, token)| HeldLease { key, token })
-                .collect()
+                .collect::<Vec<_>>()
         };
+        {
+            let mut s = self.state();
+            let n = s.connects;
+            for l in &listed {
+                s.listed.insert((l.key, l.token), n);
+            }
+        }
         let (asks, rx) = mpsc::channel(4);
         let events = tokio::spawn(own(session, self.state.clone(), rx));
         let live = Live {

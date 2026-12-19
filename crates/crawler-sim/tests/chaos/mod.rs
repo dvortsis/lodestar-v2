@@ -153,7 +153,7 @@ pub struct Report {
     pub granted: i64,
     pub fetches: usize,
     /// Finding F1's allowance ([`check::Fetches`]): reported, not failed.
-    pub f1_pre_restart_token: usize,
+    pub f1_ended_lease: usize,
     pub stale_sent: u64,
     pub replays: u64,
     pub elapsed: Duration,
@@ -174,6 +174,10 @@ pub struct Harness {
     refound: i64,
     swarm: Arc<coord::Swarm>,
     log: Arc<Mutex<Vec<FetchRecord>>>,
+    /// Finding F1's fault log: per worker, each lease an injected fault
+    /// ended (a coordinator restart, or an expiry while the worker was cut
+    /// off or between sessions), with the worker's session count then.
+    orphans: Vec<HashMap<([u8; 20], u64), u64>>,
     generation: u32,
     /// The token epoch of grants since the last coordinator start.
     epoch: Option<u64>,
@@ -241,6 +245,7 @@ impl Harness {
             authority: Mutex::new(None),
         });
         let coord = Coord::start(&dir.0, dyn_clock.clone(), TTL_SECS, swarm.clone()).await;
+        let n_workers = plan.shape.workers;
         let mut workers = Vec::new();
         for i in 0..plan.shape.workers {
             let token = coord
@@ -264,6 +269,7 @@ impl Harness {
             refound: 0,
             swarm,
             log,
+            orphans: vec![HashMap::new(); n_workers],
             generation: 0,
             epoch: None,
             stale_sent: 0,
@@ -439,7 +445,25 @@ impl Harness {
         let now = self.clock.now_ms();
         let mut fetched = Vec::new();
         let mut lost = Vec::new();
+        let authority = self.coord().authority();
         for (key, token) in held {
+            // F1, from the harness's own fault log: an injected fault ended
+            // this lease, the worker listed it on a later reconnect, and is
+            // fetching after it. The coordinator must agree it's ended.
+            let f1 = self.orphans[w].get(&(key, token)).is_some_and(|&at| {
+                self.workers[w]
+                    .state()
+                    .listed
+                    .get(&(key, token))
+                    .is_some_and(|&n| n > at)
+            });
+            let current = authority.current(&InfoHash(key), Token(token)).is_some();
+            if f1 && current {
+                return Err(format!(
+                    "worker {w}: the harness ended lease {token:#x} by a fault, \
+                     yet the coordinator still has it current"
+                ));
+            }
             let Some(&k) = self.by_hash.get(&key) else {
                 return Err(format!("worker {w} was granted a key nobody found"));
             };
@@ -449,6 +473,7 @@ impl Harness {
                 token,
                 generation: self.generation,
                 at_ms: now,
+                f1,
             });
             match self.keys[k].fate {
                 Fate::Fetches => fetched.push((key, token, self.keys[k].torrent.clone())),
@@ -640,6 +665,16 @@ impl Harness {
             (open == 0, open)
         })
         .await?;
+        // An expiry ends the leases of workers that can't heartbeat now:
+        // cut off, or between sessions.
+        if by >= Duration::from_secs(TTL_SECS as u64) {
+            let silent: Vec<bool> = self
+                .workers
+                .iter()
+                .map(|w| w.relay.is_cut() || !w.connected())
+                .collect();
+            self.orphan(|w| silent[w]);
+        }
         self.clock.advance(by);
         for w in self.reachable() {
             if self.workers[w].connected() {
@@ -658,7 +693,23 @@ impl Harness {
         Ok(())
     }
 
+    /// Records the unfetched leases of the workers `which` picks as ended
+    /// by an injected fault (F1's fault log).
+    fn orphan(&mut self, which: impl Fn(usize) -> bool) {
+        for (w, worker) in self.workers.iter().enumerate() {
+            if !which(w) {
+                continue;
+            }
+            let s = worker.state();
+            for (&key, &token) in &s.held {
+                self.orphans[w].insert((key, token), s.connects);
+            }
+        }
+    }
+
     async fn restart_coordinator(&mut self) -> Result<(), String> {
+        // Every lease a worker holds unfetched ends with this run.
+        self.orphan(|_| true);
         let coord = self.coord.take().expect("a running coordinator");
         coord.stop().await;
         // A new epoch needs a new wall second (the pipeline's start second).
@@ -829,14 +880,8 @@ impl Harness {
                 fetches.violations.join("\n  ")
             ));
         }
-        if self.generation == 0 && !fetches.f1_pre_restart_token.is_empty() {
-            return Err(format!(
-                "F1 allowance with no coordinator restart:\n  {}",
-                fetches.f1_pre_restart_token.join("\n  ")
-            ));
-        }
-        for line in &fetches.f1_pre_restart_token {
-            println!("F1_PRE_RESTART_TOKEN {line}");
+        for line in &fetches.f1_ended_lease {
+            println!("F1_ENDED_LEASE {line}");
         }
         let store = coord::reader(&self.db());
         for (i, k) in self.keys.iter().enumerate() {
@@ -848,7 +893,7 @@ impl Harness {
             funnel: f,
             granted,
             fetches: lock(&self.log).len(),
-            f1_pre_restart_token: fetches.f1_pre_restart_token.len(),
+            f1_ended_lease: fetches.f1_ended_lease.len(),
             stale_sent: self.stale_sent,
             replays: self.replays,
             elapsed: started.elapsed(),

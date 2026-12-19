@@ -95,6 +95,7 @@ impl Fetcher for Swarm {
             token,
             generation: self.generation.load(Ordering::Acquire),
             at_ms: self.clock.now_ms(),
+            f1: false,
         });
         let info = self.torrents.get(&key).cloned().flatten();
         Box::pin(async move {

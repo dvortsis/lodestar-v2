@@ -36,20 +36,14 @@ async fn smoke_seeds_reconcile_and_stay_exactly_once() {
         assert!(report.granted > 0, "seed {seed:#x} granted nothing");
         assert!(report.stale_sent > 0, "seed {seed:#x} fenced nothing");
         replays += report.replays;
-        // F1 (runner's ruling): reported per seed, never folded into the
-        // strict check, and only possible after a coordinator restart.
-        let restarts = Plan::new(seed, Shape::SMOKE)
-            .steps
-            .contains(&Step::RestartCoordinator);
-        assert!(
-            restarts || report.f1_pre_restart_token == 0,
-            "seed {seed:#x}: F1 allowance without a coordinator restart"
-        );
-        f1 += report.f1_pre_restart_token;
+        // F1 (the runner's rulings): reported per seed, never folded into
+        // the strict check, and keyed to the faults the harness injected.
+        println!("seed {seed:#x}: F1_ENDED_LEASE {}", report.f1_ended_lease);
+        f1 += report.f1_ended_lease;
         println!("seed {seed:#x}: {report:?}");
     }
     assert!(replays > 0, "no smoke seed repeated a message");
-    println!("F1_PRE_RESTART_TOKEN total across the smoke set: {f1}");
+    println!("F1_ENDED_LEASE total across the smoke set: {f1}");
     let took = start.elapsed();
     assert!(
         took < SMOKE_BUDGET,
@@ -154,10 +148,7 @@ async fn long_seeds_reconcile_and_stay_exactly_once() {
     let mut failed = Vec::new();
     for seed in long_seeds() {
         match chaos::run(seed, Shape::LONG).await {
-            Ok(r) => println!(
-                "seed {seed:#x}: F1_PRE_RESTART_TOKEN {}",
-                r.f1_pre_restart_token
-            ),
+            Ok(r) => println!("seed {seed:#x}: F1_ENDED_LEASE {}", r.f1_ended_lease),
             Err(e) => {
                 eprintln!("{e}");
                 failed.push(seed);
