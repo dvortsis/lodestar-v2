@@ -1853,7 +1853,7 @@ fn purge_one(
             claims::raise_marks(&tx, &due)?;
         }
         // A rollback's copy keeps a begun source purge going, and its next
-        // worker id goes past every purged worker's ([`purges::carry`]).
+        // worker id goes past every id the live store issued ([`purges::carry`]).
         if carry.is_some() {
             purges::carry(&tx, &live.records)?;
         }
