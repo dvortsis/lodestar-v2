@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-19T17:23:05Z",
+  "updated_at": "2026-12-19T18:24:09Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,14 +11932,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-19T17:23:05Z",
+    "updated": "2026-12-19T18:24:09Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-worker-id-rollback",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0: plan for worker ids across a restore",
+        "doing": "PR #1582 open; fresh review running",
         "since": "2026-12-19T17:23:05Z"
       },
       {
@@ -11952,11 +11952,11 @@
       },
       {
         "slot": 3,
-        "slice": "X-pack-switch-scan-d",
+        "slice": "X-core-gate-progress-ui",
         "role": "build",
         "agent": "claude",
-        "doing": "building",
-        "since": "2026-12-19T14:26:19Z"
+        "doing": "step 0: plan for the core re-judge progress view",
+        "since": "2026-12-19T18:24:09Z"
       },
       {
         "slot": 4,
