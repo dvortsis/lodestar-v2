@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-19T15:39:41Z",
+  "updated_at": "2026-12-19T17:23:05Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,15 +11932,15 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-19T15:39:41Z",
+    "updated": "2026-12-19T17:23:05Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-sec-PURGE-H6-H9",
+        "slice": "X-worker-id-rollback",
         "role": "build",
         "agent": "claude",
-        "doing": "building",
-        "since": "2026-12-19T13:59:46Z"
+        "doing": "step 0: plan for worker ids across a restore",
+        "since": "2026-12-19T17:23:05Z"
       },
       {
         "slot": 2,
