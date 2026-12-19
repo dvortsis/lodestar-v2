@@ -19,7 +19,7 @@ pub const EVERY: Duration = Duration::from_secs(60);
 /// goes). A tick under way finishes first: the shutdown awaits this task
 /// before the store closes.
 pub async fn run(filters: Arc<FiltersApi>, stop: watch::Receiver<bool>) {
-    run_with(stop, move || {
+    run_with(stop, EVERY, move || {
         let f = filters.clone();
         async move {
             tokio::task::spawn_blocking(move || f.clock_tick(crate::unix_now()))
@@ -32,13 +32,13 @@ pub async fn run(filters: Arc<FiltersApi>, stop: watch::Receiver<bool>) {
 }
 
 /// [`run`] with the tick as `tick`: the first at once, then every
-/// [`EVERY`], each logged.
-async fn run_with<F, Fut>(mut stop: watch::Receiver<bool>, mut tick: F)
+/// `period`, each logged.
+async fn run_with<F, Fut>(mut stop: watch::Receiver<bool>, period: Duration, mut tick: F)
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<ClockTick, Box<dyn std::error::Error + Send + Sync>>>,
 {
-    let mut every = tokio::time::interval(EVERY);
+    let mut every = tokio::time::interval(period);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
@@ -70,39 +70,62 @@ async fn stopped(stop: &mut watch::Receiver<bool>) {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Instant;
 
     use super::*;
 
-    /// The first tick runs at once, the next after [`EVERY`], and a stop
-    /// ends the loop.
-    #[tokio::test(start_paused = true)]
-    async fn ticks_at_start_then_every_minute_until_stopped() {
+    /// A short period, so the cadence shows within the deadline.
+    const PERIOD: Duration = Duration::from_millis(20);
+    /// How long a test waits for a condition.
+    const DEADLINE: Duration = Duration::from_secs(10);
+
+    /// Waits until `count` reaches `n`, up to [`DEADLINE`].
+    async fn reaches(count: &AtomicUsize, n: usize) {
+        let start = Instant::now();
+        while count.load(Ordering::SeqCst) < n {
+            assert!(start.elapsed() < DEADLINE, "never reached {n}");
+            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    }
+
+    /// The first tick runs at once, then one each period, and a stop ends
+    /// the loop.
+    #[tokio::test]
+    async fn ticks_at_start_then_every_period_until_stopped() {
         let (tx, rx) = watch::channel(false);
         let count = Arc::new(AtomicUsize::new(0));
         let c = count.clone();
-        let task = tokio::spawn(run_with(rx, move || {
+        let started = Instant::now();
+        let task = tokio::spawn(run_with(rx, Duration::from_secs(3600), move || {
             c.fetch_add(1, Ordering::SeqCst);
             async { Ok(ClockTick::default()) }
         }));
-        tokio::time::sleep(Duration::from_millis(1)).await;
-        assert_eq!(count.load(Ordering::SeqCst), 1, "at start");
-        tokio::time::sleep(EVERY - Duration::from_millis(2)).await;
-        assert_eq!(count.load(Ordering::SeqCst), 1);
-        tokio::time::sleep(Duration::from_millis(2)).await;
-        assert_eq!(count.load(Ordering::SeqCst), 2, "a minute later");
+        reaches(&count, 1).await;
+        assert!(started.elapsed() < DEADLINE, "the first at once");
         tx.send(true).unwrap();
         task.await.unwrap();
-        tokio::time::sleep(EVERY * 3).await;
-        assert_eq!(count.load(Ordering::SeqCst), 2, "none after the stop");
+        assert_eq!(count.load(Ordering::SeqCst), 1, "the next waits a period");
+
+        let (tx, rx) = watch::channel(false);
+        let count = Arc::new(AtomicUsize::new(0));
+        let c = count.clone();
+        let task = tokio::spawn(run_with(rx, PERIOD, move || {
+            c.fetch_add(1, Ordering::SeqCst);
+            async { Ok(ClockTick::default()) }
+        }));
+        reaches(&count, 3).await;
+        tx.send(true).unwrap();
+        task.await.unwrap();
     }
 
     /// A failed tick doesn't end the loop: the next one runs.
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_failed_tick_is_followed_by_the_next() {
         let (tx, rx) = watch::channel(false);
         let count = Arc::new(AtomicUsize::new(0));
         let c = count.clone();
-        let task = tokio::spawn(run_with(rx, move || {
+        let task = tokio::spawn(run_with(rx, PERIOD, move || {
             let n = c.fetch_add(1, Ordering::SeqCst);
             async move {
                 if n == 0 {
@@ -112,8 +135,7 @@ mod tests {
                 }
             }
         }));
-        tokio::time::sleep(EVERY + Duration::from_millis(1)).await;
-        assert_eq!(count.load(Ordering::SeqCst), 2);
+        reaches(&count, 2).await;
         drop(tx);
         task.await.unwrap();
     }

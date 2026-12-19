@@ -33,7 +33,7 @@ Filter changes that come with time take the paths a change in Settings takes (ar
   - `a_clock_set_back_applies_each_change_when_it_falls_due`;
   - `a_failed_tick_is_applied_by_the_next`.
 - `crates/api/src/filters/clock.rs`: `a_rule_changed_during_a_tick_is_left_to_its_change`, `a_tick_reloads_an_engine_behind_the_store`.
-- `crates/lodestar/src/filter_clock.rs` (paused time): `ticks_at_start_then_every_minute_until_stopped`, `a_failed_tick_is_followed_by_the_next`.
+- `crates/lodestar/src/filter_clock.rs`: `ticks_at_start_then_every_period_until_stopped`, `a_failed_tick_is_followed_by_the_next`.
 - `crates/store/src/rules.rs`: `the_clock_window_runs_from_the_recorded_time`, `a_rule_changed_since_it_was_read_is_left_to_its_change`, `a_clock_behind_the_recorded_time_moves_it_back`, `a_rule_that_is_off_is_not_applied`.
 - **Each rule was undone once to show its test fails:**
   - a tick that doesn't gate fails the override-end and first-tick tests;

@@ -101,8 +101,6 @@ flate2 = { version = "1.1.10", default-features = false, features = ["rust_backe
 proptest = "1.11.0"
 sha2 = "0.11.0"
 tower = { version = "0.5.3", features = ["util"] }
-# Paused time for the filter clock tick's cadence test.
-tokio = { version = "1.54.1", features = ["test-util"] }
 lodestar-classify.workspace = true
 lodestar-metainfo.workspace = true
 # The reference general category for preferences' exhaustive shortcut-key
