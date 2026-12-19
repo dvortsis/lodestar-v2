@@ -11,6 +11,11 @@
 //!   (`through`), and the state it covers once done (`target`).
 //! - **A change that makes the packs hold more** ([`note_strengthened`])
 //!   counts itself ([`PACK_SCAN_DUE_KEY`]) in its own transaction.
+//! - **The re-judge of every stored torrent put due** ([`uncover`], from
+//!   `filter::core_due_from_start`) takes away what's covered and any scan
+//!   under way, in the same transaction: the re-judge judges every torrent
+//!   under the state it reads, and what's covered is recorded again once
+//!   it completes ([`Store::seed_pack_scan_covered`]).
 //!
 //! The store doesn't know the pack rules: rules are a bit set and states
 //! are text, both the caller's.
@@ -97,20 +102,47 @@ pub(crate) fn note_strengthened(c: &Connection) -> Result<()> {
     add_one(c, PACK_SCAN_DUE_KEY)
 }
 
+/// In `c`'s transaction, with the re-judge of every stored torrent put
+/// due: nothing is covered and no scan is under way (module docs).
+pub(crate) fn uncover(c: &Connection) -> rusqlite::Result<()> {
+    c.execute(
+        "DELETE FROM settings WHERE key = ?1",
+        [PACK_SCAN_COVERED_KEY],
+    )?;
+    clear(c)
+}
+
+/// The scan under way. A scan whose generation, top or progress doesn't
+/// read starts again from the first torrent, up to the highest id stored.
 fn read(c: &Connection) -> Result<Option<PackScan>> {
     let Some(rules) = get_i64(c, PACK_SCAN_RULES_KEY)? else {
         return Ok(None);
     };
+    let generation = get_i64(c, PACK_SCAN_GEN_KEY)?;
+    let top = get_i64(c, PACK_SCAN_TOP_KEY)?;
+    let through = get_i64(c, PACK_SCAN_THROUGH_KEY)?;
+    let (top, through) = match (generation, top, through) {
+        (Some(_), Some(top), Some(through)) => (top, through),
+        _ => (highest_id(c)?, 0),
+    };
     Ok(Some(PackScan {
-        generation: get_i64(c, PACK_SCAN_GEN_KEY)?.unwrap_or(0),
+        generation: generation.unwrap_or(0),
         rules: rules as u64,
-        top: get_i64(c, PACK_SCAN_TOP_KEY)?.unwrap_or(0),
-        through: get_i64(c, PACK_SCAN_THROUGH_KEY)?.unwrap_or(0),
+        top,
+        through,
         target: get_text(c, PACK_SCAN_TARGET_KEY)?.unwrap_or_default(),
     }))
 }
 
-fn clear(c: &Connection) -> Result<()> {
+fn highest_id(c: &Connection) -> Result<i64> {
+    Ok(
+        c.query_row("SELECT coalesce(max(id), 0) FROM torrents", [], |r| {
+            r.get(0)
+        })?,
+    )
+}
+
+fn clear(c: &Connection) -> rusqlite::Result<()> {
     c.execute(
         "DELETE FROM settings WHERE key IN (?1, ?2, ?3, ?4)",
         [
@@ -157,6 +189,10 @@ impl Store {
     /// Records `covered` as the state the library was judged under, where
     /// none is recorded, no scan is under way and no re-judge of every
     /// stored torrent is due. Returns whether it recorded it.
+    ///
+    /// The caller runs it once it has put due any re-judge its build needs
+    /// (a core whose version moved), so a library judged by another core
+    /// isn't recorded as covered.
     pub fn seed_pack_scan_covered(&mut self, covered: &str) -> Result<bool> {
         let tx = crate::begin_write(&mut self.conn)?;
         let seeded = get_text(&tx, PACK_SCAN_COVERED_KEY)?.is_none()
@@ -172,26 +208,21 @@ impl Store {
     /// Starts a scan of `rules`, to cover `target` once done.
     /// - With none under way: from the first torrent, up to the highest id
     ///   stored.
-    /// - With one under way that reads every rule of `rules`: it goes on
-    ///   from where it is, covering `target` once done.
+    /// - With one under way that reads every rule of `rules` for the same
+    ///   `target`: it goes on from where it is (a start after a restart).
     /// - Otherwise it starts again from the first torrent, with its rules
-    ///   and `rules` together, up to the highest id stored.
+    ///   and `rules` together, up to the highest id stored: what it read
+    ///   was read for another state.
     ///
-    /// Each start goes up a generation.
+    /// Each start from the first torrent goes up a generation.
     pub fn start_pack_scan(&mut self, rules: u64, target: &str) -> Result<PackScan> {
         let tx = crate::begin_write(&mut self.conn)?;
         let under_way = read(&tx)?;
         let scan = match under_way {
-            Some(s) if s.rules & rules == rules => PackScan {
-                target: target.to_owned(),
-                ..s
-            },
+            Some(s) if s.rules & rules == rules && s.target == target => s,
             s => {
                 let generation = get_i64(&tx, PACK_SCAN_GEN_KEY)?.unwrap_or(0) + 1;
-                let top: i64 =
-                    tx.query_row("SELECT coalesce(max(id), 0) FROM torrents", [], |r| {
-                        r.get(0)
-                    })?;
+                let top = highest_id(&tx)?;
                 PackScan {
                     generation,
                     rules: rules | s.map_or(0, |s| s.rules),
@@ -251,15 +282,13 @@ impl Store {
 
     /// Ends the scan of `generation` where it can't go on, and puts the
     /// re-judge of every stored torrent due in the same transaction: that
-    /// judges what the scan would have put aside. Its target becomes what
-    /// the library is covered under. Returns whether it ended it.
+    /// judges what the scan would have put aside, and nothing is covered
+    /// until it completes. Returns whether it ended it.
     pub fn stop_pack_scan(&mut self, generation: i64) -> Result<bool> {
         let tx = crate::begin_write(&mut self.conn)?;
         let stopped = read(&tx)?.filter(|s| s.generation == generation);
-        if let Some(s) = &stopped {
+        if stopped.is_some() {
             crate::filter::core_due_from_start(&tx)?;
-            put(&tx, PACK_SCAN_COVERED_KEY, &s.target)?;
-            clear(&tx)?;
         }
         tx.commit()?;
         Ok(stopped.is_some())
@@ -307,18 +336,23 @@ mod tests {
             (1, 0b01, a, 0)
         );
         assert!(s.pack_scan_progress(1, &[], &[], a).unwrap());
-        // Rules it reads already: it goes on, covering the new state.
-        let same = s.start_pack_scan(0b01, "t2").unwrap();
-        assert_eq!(
-            (same.generation, same.through, same.target.as_str()),
-            (1, a, "t2")
-        );
-        // A rule it doesn't read: it starts again with both.
+        // The same rules for the same state: it goes on.
+        let same = s.start_pack_scan(0b01, "t1").unwrap();
+        assert_eq!((same.generation, same.through), (1, a));
+        // The same rules for another state: what it read was read for the
+        // other, so it starts again.
         let b = stored(&s, 2);
-        let wider = s.start_pack_scan(0b10, "t3").unwrap();
+        let other = s.start_pack_scan(0b01, "t2").unwrap();
+        assert_eq!(
+            (other.generation, other.rules, other.top, other.through),
+            (2, 0b01, b, 0)
+        );
+        s.pack_scan_progress(2, &[], &[], a).unwrap();
+        // A rule it doesn't read: it starts again with both.
+        let wider = s.start_pack_scan(0b10, "t2").unwrap();
         assert_eq!(
             (wider.generation, wider.rules, wider.top, wider.through),
-            (2, 0b11, b, 0)
+            (3, 0b11, b, 0)
         );
         assert_eq!(s.pack_scan().unwrap(), Some(wider));
     }
@@ -374,7 +408,83 @@ mod tests {
         assert!(s.stop_pack_scan(1).unwrap());
         assert!(get_i64(&s.conn, CORE_PASS_KEY).unwrap().is_some());
         assert_eq!(s.pack_scan().unwrap(), None);
-        assert_eq!(s.pack_scan_covered().unwrap().as_deref(), Some("target"));
+        assert_eq!(s.pack_scan_covered().unwrap(), None);
+    }
+
+    /// Covered, with nothing due: as a completed re-judge leaves it.
+    fn covered(s: &mut Store, state: &str) {
+        s.conn
+            .execute("DELETE FROM settings WHERE key = ?1", [CORE_PASS_KEY])
+            .unwrap();
+        assert!(s.seed_pack_scan_covered(state).unwrap());
+    }
+
+    #[test]
+    fn a_change_that_puts_the_re_judge_due_takes_away_whats_covered() {
+        let mut s = store();
+        let a = stored(&s, 1);
+        type Change = fn(&mut Store);
+        let changes: [(&str, Change); 3] = [
+            ("a switch off", |s| {
+                s.set_pack_switch("malware", false).unwrap()
+            }),
+            ("an override", |s| {
+                s.set_pack_override("MW-1", Some("1\n1\nflag")).unwrap()
+            }),
+            ("versions", |s| {
+                s.write_pack_versions([Some("x"), Some("x")], None).unwrap()
+            }),
+        ];
+        for (what, change) in changes {
+            s.set_pack_switch("malware", true).unwrap();
+            covered(&mut s, "c1");
+            s.start_pack_scan(1, "t").unwrap();
+            s.pack_scan_progress(1, &[], &[], a).unwrap();
+            let generation = s.pack_scan().unwrap().unwrap().generation;
+            change(&mut s);
+            assert_eq!(s.pack_scan_covered().unwrap(), None, "{what}");
+            assert_eq!(s.pack_scan().unwrap(), None, "{what}");
+            // The scan it took away ends with nothing written.
+            assert!(!s.finish_pack_scan(generation).unwrap(), "{what}");
+            assert!(!s.stop_pack_scan(generation).unwrap(), "{what}");
+            assert_eq!(s.pack_scan_covered().unwrap(), None, "{what}");
+        }
+    }
+
+    #[test]
+    fn off_then_on_finds_nothing_covered() {
+        let mut s = store();
+        s.set_pack_switch("malware", true).unwrap();
+        covered(&mut s, "malware on");
+        s.set_pack_switch("malware", false).unwrap();
+        s.set_pack_switch("malware", true).unwrap();
+        // The pack is on as it was, and nothing says the library was
+        // judged under it since it was off.
+        assert_eq!(s.pack_scan_covered().unwrap(), None);
+    }
+
+    #[test]
+    fn a_scan_whose_state_doesnt_read_starts_again() {
+        let mut s = store();
+        let a = stored(&s, 1);
+        let b = stored(&s, 2);
+        for key in [PACK_SCAN_GEN_KEY, PACK_SCAN_TOP_KEY, PACK_SCAN_THROUGH_KEY] {
+            s.start_pack_scan(1, "t").unwrap();
+            let generation = s.pack_scan().unwrap().unwrap().generation;
+            s.pack_scan_progress(generation, &[], &[], b).unwrap();
+            assert!(s.pack_scan().unwrap().unwrap().read_all());
+            s.conn
+                .execute("DELETE FROM settings WHERE key = ?1", [key])
+                .unwrap();
+            let scan = s.pack_scan().unwrap().unwrap();
+            assert_eq!((scan.top, scan.through), (b, 0), "{key}");
+            assert!(!scan.read_all(), "{key}");
+            s.pack_scan_progress(scan.generation, &[], &[], a).unwrap();
+            s.finish_pack_scan(scan.generation).unwrap();
+            s.conn
+                .execute("DELETE FROM settings WHERE key = ?1", [PACK_SCAN_RULES_KEY])
+                .unwrap();
+        }
     }
 
     #[test]
@@ -389,9 +499,17 @@ mod tests {
         assert_eq!(due(&s), 1, "a rule switched off");
         s.set_pack_switch("MW-1", true).unwrap();
         assert_eq!(due(&s), 2, "a rule switched on again");
+        s.write_pack_versions([Some("a"), Some("a")], None).unwrap();
+        assert_eq!(due(&s), 2, "versions alone");
         s.write_pack_versions([Some("a"), Some("a")], Some(("lures", true)))
             .unwrap();
-        assert_eq!(due(&s), 3, "a pack switched on with its versions");
+        assert_eq!(due(&s), 3, "a pack switched on, its versions as they were");
+        s.write_pack_versions([Some("a"), Some("a")], Some(("lures", true)))
+            .unwrap();
+        assert_eq!(due(&s), 3, "already on");
+        s.write_pack_versions([Some("b"), Some("b")], Some(("scams", true)))
+            .unwrap();
+        assert_eq!(due(&s), 3, "a pack switched on with versions that change");
         s.write_pack_versions([Some("b"), Some("b")], Some(("lures", false)))
             .unwrap();
         assert_eq!(due(&s), 3, "a pack switched off");

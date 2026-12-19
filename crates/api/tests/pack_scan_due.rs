@@ -74,4 +74,17 @@ fn an_override_that_strengthens_is_recorded_and_one_that_weakens_isnt() {
         start + 2,
         "an unless"
     );
+    // SP-3 and SP-4 read what the writer counts at commit: no scan.
+    for rule in ["SP-3", "SP-4"] {
+        let base = api
+            .engine
+            .current()
+            .manifest
+            .entry(lodestar_filter::PackRule::from_id(rule).unwrap())
+            .current()
+            .version;
+        let drop =
+            json!({ "op": "set_pack_override", "rule": rule, "action": "drop", "base": base });
+        assert_eq!(applied(&api, drop), start + 2, "{rule}");
+    }
 }

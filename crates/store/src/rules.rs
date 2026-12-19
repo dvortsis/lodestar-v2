@@ -472,13 +472,14 @@ impl Store {
         switch: Option<(&str, bool)>,
     ) -> Result<()> {
         let tx = crate::begin_write(&mut self.conn)?;
-        let mut changed = false;
+        let mut versions = false;
         for (key, text) in PACKS_APPLIED_KEYS.iter().zip(applied) {
             if let Some(text) = text {
-                changed |= stored_text(&tx, key)? != Some(Ok(text.to_owned()));
+                versions |= stored_text(&tx, key)? != Some(Ok(text.to_owned()));
                 upsert_setting(&tx, key, text)?;
             }
         }
+        let mut changed = versions;
         tx.execute(
             "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, '1')",
             [PACKS_SEEDED_KEY],
@@ -490,8 +491,9 @@ impl Store {
                 "INSERT OR REPLACE INTO pack_switches (id, enabled) VALUES (?1, ?2)",
                 params![id, on],
             )?;
-            // Turned on: the packs hold more (§20.6).
-            if switched && on {
+            // Turned on, and no version changed with it: the packs hold
+            // more, and nothing less (§20.6).
+            if switched && on && !versions {
                 crate::pack_scan::note_strengthened(&tx)?;
             }
         }
