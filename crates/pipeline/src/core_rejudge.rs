@@ -99,6 +99,10 @@ pub struct CoreRejudged {
     /// The core changed in the store since the engine was loaded: nothing
     /// was judged, and the pass waits for the engine to catch up.
     pub engine_behind: bool,
+    /// The readers hadn't judged the batch's rows yet ([`Prefetch`]):
+    /// nothing was written, and the pass stands where it was. Neither a
+    /// success nor a failure.
+    pub waited: bool,
 }
 
 /// Marks an empty store as judged by today's core: what this build stores
@@ -303,6 +307,7 @@ pub(crate) fn rejudge_in(
                 return Ok(Some(CoreRejudged {
                     before,
                     after: before,
+                    waited: true,
                     stalled: totals(&stalls),
                     ..CoreRejudged::default()
                 }));

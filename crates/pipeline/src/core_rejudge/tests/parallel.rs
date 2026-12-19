@@ -287,9 +287,14 @@ struct Gate {
 }
 
 impl Gate {
-    /// Called by the reader at the torrent: waits for the release.
+    /// Called by a reader at the torrent: the first to reach it waits for
+    /// the release; any later one (the chunk claimed again after a restart)
+    /// goes on.
     fn hold(&self) {
         let mut st = self.state.lock().unwrap();
+        if st.0 {
+            return;
+        }
         st.0 = true;
         self.changed.notify_all();
         // Past any test's own deadline, so a test fails before a held
@@ -409,6 +414,51 @@ fn a_chunk_lost_to_a_stuck_reader_is_judged_on_the_writer() {
     }
     assert!(!gate.released(), "while the reader is still stuck");
     gate.release();
+    pooled(&mut fx, &f, &s, pool);
+    assert_eq!(written(&fx), want);
+}
+
+/// A reader held through a restart (here, past the end of the first phase)
+/// posts a chunk judged for a pass the writer has left: it's dropped (its
+/// round) or refused (its key), never committed. A first-phase chunk
+/// committed in the second phase would leave that phase's torrents
+/// unjudged: every seventh, named `bad`, is held only there.
+#[test]
+fn a_chunk_from_before_a_restart_is_never_committed() {
+    let want = expected(200, 0..0, false);
+    let mut fx = fixture(200, 0..0, false);
+    let (f, s) = (filter(), Arc::new(Sealer::new(&[9; 32])));
+    let gate = Arc::new(Gate::default());
+    let mut pool = Prefetch::start(Setup {
+        judge: gated(&gate, fx.ids[2]),
+        chunk: 10,
+        lost: Duration::from_millis(200),
+        ..setup(&fx, &f, &s, 2)
+    });
+    pooled_batch(&mut fx, &f, &s, &mut pool, Duration::ZERO);
+    until("a first-phase chunk is held", || gate.reached());
+    // The first phase ends without it (the writer judges what it lost).
+    let started = Instant::now();
+    while pooled_batch(&mut fx, &f, &s, &mut pool, Duration::from_millis(20))
+        .after
+        .phase
+        < 2
+    {
+        assert!(started.elapsed() < DEADLINE, "the first phase ends");
+    }
+    // The second phase's readers fill their window, from the same first id.
+    pooled_batch(&mut fx, &f, &s, &mut pool, Duration::ZERO);
+    until("the second phase's chunks are judged", || {
+        pool.judged_ahead() == 4
+    });
+    let (posted, dropped) = (pool.posted(), pool.dropped());
+    gate.release();
+    until("the held reader posts", || pool.posted() > posted);
+    assert_eq!(
+        pool.dropped(),
+        dropped + 1,
+        "dropped as from before the restart"
+    );
     pooled(&mut fx, &f, &s, pool);
     assert_eq!(written(&fx), want);
 }

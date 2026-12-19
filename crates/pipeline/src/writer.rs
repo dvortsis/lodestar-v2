@@ -2876,6 +2876,11 @@ impl Writer {
                 // (`note_engine`); until then it backs off like a failure.
                 self.core_rejudge.backoff.failed(unix_now());
             }
+            // The readers hadn't judged its rows yet: nothing was written,
+            // so it's no success either. Failures in a row and the wait
+            // after them stand, so a store that keeps failing still sends
+            // the pass one torrent at a time.
+            Ok(Some(b)) if b.waited => {}
             Ok(Some(b)) => {
                 let counts = |p: lodestar_store::CorePass| {
                     (p.found as u64, p.held as u64, p.unreadable as u64)
@@ -4941,6 +4946,103 @@ mod tests {
             store.setting_i64(crate::core_rejudge::READER_KEY).unwrap(),
             None
         );
+    }
+
+    /// X-rejudge-parallel: a store that keeps failing the pass's commits
+    /// sends it one torrent at a time with the readers stopped, as the
+    /// serial pass does. A batch that only waited for the readers counts
+    /// as neither a success nor a failure, so it doesn't reset the count.
+    #[tokio::test]
+    async fn failing_commits_under_the_readers_still_escalate() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().join("t.db"), StoreConfig::default()).unwrap();
+        for i in 0..1200 {
+            let raw = to_vec(&OwnedValue::Dict(
+                [
+                    (b"length".to_vec(), OwnedValue::Int(900 << 20)),
+                    (
+                        b"name".to_vec(),
+                        OwnedValue::Bytes(
+                            format!("{}plain film {i}.mp4", "word ".repeat(600)).into_bytes(),
+                        ),
+                    ),
+                    (b"piece length".to_vec(), OwnedValue::Int(1 << 20)),
+                    (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 20])),
+                ]
+                .into_iter()
+                .collect(),
+            ));
+            let info = Info::parse(&raw).unwrap();
+            store
+                .insert(&[lodestar_store::NewTorrent {
+                    info: &info,
+                    raw_info: Some(&raw),
+                    discovered_at: 1,
+                    metadata_at: 1,
+                    extra_flags: 0,
+                    source: SourceId::new(0).unwrap(),
+                }])
+                .unwrap();
+        }
+        let funnel = Arc::new(FunnelCounts::default());
+        let coordinator = Arc::new(Coordinator::new(1, 600, funnel));
+        let mut w = writer(store, coordinator, Arc::new(GateStats::new(0)));
+        // Readers take 100 ms before each chunk, past the writer's 50 ms
+        // wait for it: after each failure the writer's next batch waits.
+        let waited = Arc::new(AtomicU64::new(0));
+        w.cfg.rejudge_yield = Some(crate::core_rejudge::YieldHook::new(|| {
+            let started = std::time::Instant::now();
+            while started.elapsed() < Duration::from_millis(100) {
+                std::hint::spin_loop();
+            }
+        }));
+        w.core_rejudge.done = false;
+        let started = std::time::Instant::now();
+        let deadline = Duration::from_secs(60);
+        // Until the readers run.
+        while !w
+            .core_rejudge
+            .prefetch
+            .as_ref()
+            .is_some_and(|p| p.claims() > 0)
+        {
+            w.rejudge_core().await;
+            assert!(started.elapsed() < deadline, "the readers start");
+        }
+        // From here on, every batch's commit fails: the pass's place won't
+        // write.
+        w.store
+            .as_ref()
+            .unwrap()
+            .connection()
+            .execute_batch(
+                "CREATE TRIGGER fail_place_insert BEFORE INSERT ON settings
+                 WHEN NEW.key = 'filter.core.after' BEGIN SELECT RAISE(ABORT, 'test'); END;
+                 CREATE TRIGGER fail_place_update BEFORE UPDATE ON settings
+                 WHEN NEW.key = 'filter.core.after' BEGIN SELECT RAISE(ABORT, 'test'); END;",
+            )
+            .unwrap();
+        while w.core_rejudge.failures < CORE_REJUDGE_SINGLE {
+            // Its wait after each failure, over at once.
+            w.core_rejudge.backoff.retry_at = None;
+            let before = w.core_rejudge.failures;
+            w.rejudge_core().await;
+            if w.core_rejudge.failures == before {
+                waited.fetch_add(1, Ordering::Relaxed);
+            }
+            assert!(
+                started.elapsed() < deadline,
+                "failures in a row reach one at a time ({})",
+                w.core_rejudge.failures
+            );
+        }
+        assert!(
+            waited.load(Ordering::Relaxed) > 0,
+            "a batch waited between failures"
+        );
+        w.core_rejudge.backoff.retry_at = None;
+        w.rejudge_core().await;
+        assert!(w.core_rejudge.prefetch.is_none(), "the readers stopped");
     }
 
     /// A pass that ends with stalled ranges left waits before it tries

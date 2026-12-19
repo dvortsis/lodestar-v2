@@ -32,6 +32,11 @@
 //! of that chunk itself. A change to the rules moves their generation, and
 //! the batch is rejected as the serial one is.
 //!
+//! **Compression dictionaries.** A reader loads the store's dictionaries
+//! once, when it opens. A torrent written with a dictionary added since
+//! won't read there: its chunk fails, the writer judges it itself, and
+//! three such chunks turn the pool off.
+//!
 //! **Falling back.** Anything off the plan (a chunk that failed or was
 //! lost, an engine reloaded, the pass somewhere the pool didn't expect,
 //! the end of a phase) is the serial pass's to judge: the pool starts
@@ -58,7 +63,7 @@ use crate::source_adult::AdultSources;
 /// Ids a worker claims at a time: eight of the writer's batches, so the
 /// writer's batches start where the serial pass's would. A chunk of
 /// 50-file torrents takes about 140 ms to read and as long again to
-/// judge; its read transaction is open that long.
+/// judge, read in short transactions ([`READ_SLICE`]).
 pub const CHUNK: usize = 2048;
 
 /// Reader threads at most. One fewer than the machine's cores, so the
@@ -179,6 +184,8 @@ pub(crate) struct Key {
 
 /// One chunk's judgments, and how far the writer has committed them.
 struct Chunk {
+    /// The pass it was judged for.
+    key: Key,
     from: i64,
     to: i64,
     generation: i64,
@@ -234,6 +241,12 @@ struct Shared {
     round: AtomicU64,
     #[cfg(test)]
     claims: AtomicU64,
+    /// Results readers have tried to post, kept or dropped, and those
+    /// dropped as from before a restart.
+    #[cfg(test)]
+    posted: AtomicU64,
+    #[cfg(test)]
+    dropped: AtomicU64,
 }
 
 impl Shared {
@@ -296,6 +309,10 @@ impl Prefetch {
             round: AtomicU64::new(0),
             #[cfg(test)]
             claims: AtomicU64::new(0),
+            #[cfg(test)]
+            posted: AtomicU64::new(0),
+            #[cfg(test)]
+            dropped: AtomicU64::new(0),
         });
         let threads = (0..readers)
             .filter_map(|i| {
@@ -391,12 +408,13 @@ impl Prefetch {
                 self.restart(store, key, after)?;
             }
             match self.take(after, wait) {
-                Taken::Chunk(c) if Arc::ptr_eq(&c.engine, engine) => {
+                Taken::Chunk(c) if Arc::ptr_eq(&c.engine, engine) && c.key == key => {
                     self.waiting = None;
                     self.current = Some(*c);
                 }
                 Taken::Chunk(_) => {
-                    // Judged by an engine since reloaded.
+                    // Judged by an engine since reloaded, or for another
+                    // pass or phase (a reader from before a restart).
                     self.restart(store, key, after)?;
                     return Ok(Next::Serial);
                 }
@@ -486,6 +504,8 @@ impl Prefetch {
     /// pruned under it.
     fn restart(&mut self, store: &mut Store, key: Key, after: i64) -> Result<(), Error> {
         self.current = None;
+        // A chunk claimed again gets its own wait.
+        self.waiting = None;
         let head = store.reindex_head()?;
         if self.recorded != Some(head) {
             store.set_setting_i64(READER_KEY, head)?;
@@ -543,6 +563,16 @@ impl Prefetch {
     #[cfg(test)]
     pub(crate) fn claims(&self) -> u64 {
         self.shared.claims.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn posted(&self) -> u64 {
+        self.shared.posted.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dropped(&self) -> u64 {
+        self.shared.dropped.load(Ordering::Acquire)
     }
 
     #[cfg(test)]
@@ -620,7 +650,7 @@ impl Drop for Alive<'_> {
 /// A claimed chunk, before it's judged.
 struct Claim {
     round: u64,
-    phase: i64,
+    key: Key,
     from: i64,
     to: i64,
     generation: i64,
@@ -651,6 +681,7 @@ fn work(shared: &Shared, setup: &Setup) {
         end_read(&store);
         let result = match judged {
             Ok(Ok(Some((rows, engine)))) => Ok(Chunk {
+                key: claim.key,
                 from: claim.from,
                 to: claim.to,
                 generation: claim.generation,
@@ -667,10 +698,17 @@ fn work(shared: &Shared, setup: &Setup) {
             Err(_) => Err(Error::Invalid("a core re-judge reader failed")),
         };
         let mut st = shared.lock();
+        // A reader from before a restart: its chunk is for a pass, phase
+        // or place the writer has left.
         if st.round == claim.round {
             st.ready.insert(claim.from, result);
             shared.changed.notify_all();
+        } else {
+            #[cfg(test)]
+            shared.dropped.fetch_add(1, Ordering::AcqRel);
         }
+        #[cfg(test)]
+        shared.posted.fetch_add(1, Ordering::AcqRel);
     }
 }
 
@@ -707,7 +745,7 @@ fn claim(shared: &Shared, store: &Store, setup: &Setup, window: usize) -> Option
                 shared.claims.fetch_add(1, Ordering::AcqRel);
                 return Some(Claim {
                     round: st.round,
-                    phase: key.phase,
+                    key,
                     from,
                     to,
                     generation,
@@ -783,7 +821,7 @@ fn judge_chunk(
             let id = claim.ids[next];
             next += 1;
             let fetched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                read_row(store, id, claim.phase, &ctx)
+                read_row(store, id, claim.key.phase, &ctx)
             }));
             match fetched {
                 Ok(Ok(f)) => group.push((id, Some(f))),
