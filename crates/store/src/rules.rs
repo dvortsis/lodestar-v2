@@ -392,9 +392,12 @@ impl Store {
                 )?;
             }
         }
-        crate::filter::core_due_from_start(&tx)?;
+        // Holding more and nothing less, a library scan finds what it
+        // holds (§20.6); otherwise every stored torrent is judged again.
         if strengthens {
             crate::pack_scan::note_strengthened(&tx)?;
+        } else {
+            crate::filter::core_due_from_start(&tx)?;
         }
         tx.commit()?;
         Ok(())
@@ -470,6 +473,10 @@ impl Store {
             "1"
         };
         upsert_setting(&tx, PACKS_SEEDED_KEY, marker)?;
+        // The versions that apply, and a switch, may differ from those the
+        // stored torrents were judged by: every one is judged again, and no
+        // library scan stands for it (§20.6).
+        crate::filter::core_due_from_start(&tx)?;
         tx.commit()?;
         Ok(Some(seed))
     }
@@ -503,13 +510,16 @@ impl Store {
                 params![id, on],
             )?;
             // Turned on, and no version changed with it: the packs hold
-            // more, and nothing less (§20.6).
+            // more, and nothing less, and a library scan finds what they
+            // hold (§20.6).
             if switched && on && !versions {
                 crate::pack_scan::note_strengthened(&tx)?;
+                tx.commit()?;
+                return Ok(());
             }
         }
-        // Other pack rules, or a pack switched: the stored torrents are
-        // judged again (§20.3).
+        // Other pack rules, or a pack switched off or with its versions:
+        // the stored torrents are judged again (§20.3).
         if changed {
             crate::filter::core_due_from_start(&tx)?;
         }
@@ -593,6 +603,9 @@ impl Store {
             "DELETE FROM settings WHERE key = ?1",
             [crate::PACKS_FRESH_KEY],
         )?;
+        // Switches and versions the stored torrents weren't judged by: every
+        // one is judged again, and no library scan stands for it (§20.6).
+        crate::filter::core_due_from_start(&tx)?;
         tx.commit()?;
         Ok(true)
     }
@@ -686,10 +699,13 @@ impl Store {
             params![id, enabled],
         )?;
         if changed {
-            crate::filter::core_due_from_start(&tx)?;
-            // Turned on: the packs hold more (§20.6).
+            // Turned on, the packs hold more and nothing less, and a
+            // library scan finds what they hold (§20.6); turned off, every
+            // stored torrent is judged again.
             if enabled {
                 crate::pack_scan::note_strengthened(&tx)?;
+            } else {
+                crate::filter::core_due_from_start(&tx)?;
             }
         }
         tx.commit()?;

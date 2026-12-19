@@ -216,6 +216,12 @@ impl Store {
                 params![BY_WORKER, WORKER_LEASES, i64::from(worker)],
             )?;
         }
+        // Recorded, so the snapshot purge drops the same rows from every
+        // snapshot taken before it.
+        crate::snapshots::record_purge(
+            &tx,
+            &format!("{}{worker}", crate::snapshots::PURGED_WORKER_KEY),
+        )?;
         tx.commit()?;
         if n > 0 {
             self.scrub_wal();
@@ -442,8 +448,8 @@ pub struct RemotePurgeStep {
 const REMOTE: i64 = crate::flags::REMOTE_UNVERIFIED;
 /// The Insights metrics keyed by worker (`lodestar_pipeline::rollups::
 /// metric`): a remote worker's own counters and each worker's leases.
-const BY_WORKER: i64 = 17;
-const WORKER_LEASES: i64 = 18;
+pub(crate) const BY_WORKER: i64 = 17;
+pub(crate) const WORKER_LEASES: i64 = 18;
 
 /// Deletes `ids` from `torrents`, each with its `reindex_log` row, in
 /// `tx`; with `unattributed` set (the remote flag), only rows that still
