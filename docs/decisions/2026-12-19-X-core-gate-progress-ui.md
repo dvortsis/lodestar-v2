@@ -6,6 +6,7 @@ Owns, by the runner's grants:
 - `web/src/lib/features/insights/**` (the exception's branch in `overview/Exceptions.svelte`, its words in `messages/en.json` and `zh.json`, and its tests);
 - `progress` in `CoreGateProgress` (`crates/api/src/dto/insights.rs`), its value in `crates/api/src/insights.rs`, and its assertions in `crates/api/tests/insights.rs`;
 - the regenerated `web/src/lib/api/openapi.json` and `schema.d.ts`;
+- the `exceptions[]` row in `docs/metrics.md`, for `filter_core_gate` and its `core_gate` fields;
 - the "Insights overview (own JS + CSS)" limit in `web/.size-limit.mjs`;
 - this file.
 
