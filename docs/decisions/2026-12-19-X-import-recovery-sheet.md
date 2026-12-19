@@ -25,6 +25,10 @@ Nothing in `infra/fleet/**`, `infra/dev-vm/**` or the product changes.
 - **The start and end counts are read from the copy with the server stopped,** through SQLite's read-only mode.
   - The four counts: stored torrents, partial file lists, imports not yet verified, and an upper bound on what the feeder can queue.
   - The last is the feeder's own predicate less its three exclusions by hash.
+- **A pending migration (runner, review of #1586):** a store older than the build takes a full snapshot of `lodestar.db` (`VACUUM INTO pre-v<N>.db`) in its data folder on the first start, then migrates.
+  - The sheet reads the store's schema version from `data50m` (read-only, immutable, so no file appears beside it) and the build's newest from the clone's `schema.rs`, and records the search index version as at 50M.
+  - With a migration pending, the floor at the copy adds `size(lodestar.db)`.
+  - The snapshot is deleted with the copy at the end.
 - **The copy is handed to Lodestar's account as a whole** (`chown -R`). Lodestar walks its data folder only when the folder itself has another owner.
 
 ## The image (runner, 2026-12-19)
@@ -39,14 +43,19 @@ Nothing in `infra/fleet/**`, `infra/dev-vm/**` or the product changes.
 - **The host guard is held for the whole run.**
   - `run.sh` holds `block-lib.sh`'s two rules for the VPN endpoint with its own functions, from just after the first leak test to just ahead of the second.
   - Its EXIT trap stops Lodestar and releases them on any end, and checks both are gone. The report carries both checks.
-- **Any gluetun or Lodestar stop, restart, replacement, or gluetun health change is a gap, and a gap is a stop.** The watch checks every minute.
+- **Any gluetun or Lodestar stop, restart, replacement, or gluetun health change is a gap, and a gap is a stop.** The watch checks every minute:
+  - both containers' state, with their main process;
+  - every listed Docker event for either container since its last check, so a flap between two checks counts (runner, review of #1586);
+  - `wg0`'s counters in gluetun's namespace, from `/proc/<pid>/net/dev` on the host. A missing `wg0` or a counter that goes down is a stop (runner, review of #1586).
 - **The scrapes read `/metrics` on Compose's loopback-only UI port** into gluetun's namespace, every 10 minutes. They add no route and no container.
 - **§2.118's drop rules on the bench runner's job network aren't touched;** the stack has its own Compose bridge.
 
 ## The run
 - **The run starts only after G-import-50M entry 2's report,** under a new run entry from the runner (runner, 2026-12-19).
-- **Lodestar runs from the pinned commit with the default config and filter packs.** 24 h measured after a 30 min warm-up, enforced by the watch's `--until`. The bench loop is paused for the run, as in the 50M sheet.
-- **Two backstops resume the bench loop if the run hangs:** 8 h for the build, the copy, the owner's login and the first leak test; then 26 h from the run's start.
+- **Lodestar runs from the pinned commit with the default config and filter packs.** It gets up to 6 h to its first healthy `/healthz`, for a snapshot and migration, and the start-up time is reported (runner, review of #1586).
+- **The 30 min warm-up and the measured 24 h count from healthy,** enforced by the watch's `--until`. The bench loop is paused for the run, as in the 50M sheet.
+- **Two backstops resume the bench loop if the run hangs:** 8 h for the build, the copy, the owner's login and the first leak test; then 32 h from step 6, room for 6 h to healthy, the 24.5 h and the clean-up.
+- **Nothing starts after a backstop or the disk watch has fired** (runner, review of #1586). The sheet checks ahead of steps 5, 6 and 7, and `run.sh` checks too.
 
 ## The report
 - **Aggregates only:** upgrades per hour and per day, losses per hour by reason, the queue by way, the share of the feeder's ended fetches that found no metadata, the walk's progress, the crawl's context, and the days to clear the rows left at the measured rate with how many of them would upgrade.

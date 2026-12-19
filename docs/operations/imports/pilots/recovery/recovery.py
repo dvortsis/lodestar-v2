@@ -3,20 +3,24 @@
 feeder upgrades imported torrents whose metadata isn't verified, measured
 on testerbox over one 24 h DHT run through the VPN.
 
-Three commands, all run as root on testerbox with `python3 -I`:
+Four commands, all run as root on testerbox with `python3 -I`:
 
   count DB              the start or end counts, read-only, with the
                         server stopped: stored torrents, partial file
                         lists, imports not yet verified, and the rows the
                         feeder can queue. One JSON object on stdout.
-  watch --until EPOCH --start EPOCH --out DIR
+  watch --until EPOCH --start EPOCH --out DIR --stack DIR
                         every minute, gluetun's and Lodestar's container
-                        state, which must not change (a change is a gap,
-                        and a gap is a stop); every 10 minutes from
-                        --start, a scrape of /metrics on the stack's
-                        loopback port. Each scrape is one line in
+                        state, the Docker events since the last check, and
+                        wg0's counters in gluetun's namespace, none of
+                        which may change (a change is a gap, and a gap is a
+                        stop); every 10 minutes from --start, a scrape of
+                        /metrics on the stack's loopback port. Each scrape is one line in
                         DIR/samples.jsonl; DIR/watch.json says how the
                         watch ended. Exit 0 at --until, 1 on a stop.
+  versions DB SCHEMA_RS the store's schema version (read-only) and the
+                        build's newest, from its crates/store/src/schema.rs:
+                        a pending migration snapshots lodestar.db at start.
   report DIR            DIR/samples.jsonl, watch.json, counts-start.json
                         and counts-end.json in, one JSON of aggregates out.
 
@@ -130,28 +134,33 @@ def parse(text):
 def scrape(url=METRICS_URL, opener=urllib.request.urlopen):
     with opener(url, timeout=30) as r:
         if getattr(r, "status", 200) != 200:
-            raise Stop("STOP: /metrics answered %s" % r.status)
+            raise Stop("STOP: the metrics scrape answered %s" % r.status)
         return r.read().decode("utf-8", "replace")
 
 
 # ---- the containers ---------------------------------------------------------
 
 FORMAT = "{{.Id}}|{{.State.StartedAt}}|{{.State.Running}}|{{.RestartCount}}|" \
-    "{{if .State.Health}}{{.State.Health.Status}}{{end}}"
+    "{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{.State.Pid}}"
+# The Docker events that are a gap in the window since the last check: a
+# health change, or a container stopping, dying, being killed or
+# restarting. One minute's check sees a flap that came and went between two
+# inspects.
+EVENTS = ("health_status", "die", "kill", "oom", "stop", "restart", "start")
 
 
 def inspect(name, run=subprocess.run):
-    """A container's state: id, start time, running, restarts, health."""
+    """A container's state: id, start time, running, restarts, health, pid."""
     r = run(["docker", "inspect", "--type", "container", "-f", FORMAT, name],
             capture_output=True, text=True, timeout=30)
     if r.returncode != 0:
         raise Stop("STOP: %s can't be inspected" % name)
     parts = r.stdout.strip().split("|")
-    if len(parts) != 5:
+    if len(parts) != 6:
         raise Stop("STOP: %s's state can't be read" % name)
-    cid, started, running, restarts, health = parts
+    cid, started, running, restarts, health, pid = parts
     return {"id": cid, "started": started, "running": running == "true",
-            "restarts": restarts, "health": health}
+            "restarts": restarts, "health": health, "pid": pid}
 
 
 def check_state(base, seen):
@@ -163,10 +172,57 @@ def check_state(base, seen):
             raise Stop("STOP: %s not running" % name)
         if n["id"] != b["id"]:
             raise Stop("STOP: %s replaced" % name)
-        if n["started"] != b["started"] or n["restarts"] != b["restarts"]:
+        if n["started"] != b["started"] or n["restarts"] != b["restarts"] or n["pid"] != b["pid"]:
             raise Stop("STOP: %s restarted" % name)
     if seen["gluetun"]["health"] != "healthy":
         raise Stop("STOP: gluetun %s" % (seen["gluetun"]["health"] or "has no health check"))
+
+
+def events(ids, since, until, run=subprocess.run):
+    """The kinds of the Docker events in EVENTS for these containers in
+    [since, until], each a fixed name."""
+    cmd = ["docker", "events", "--since", str(int(since)), "--until", str(int(until)),
+           "--format", "{{.Action}}"]
+    for i in ids:
+        cmd += ["--filter", "container=" + i]
+    for e in EVENTS:
+        cmd += ["--filter", "event=" + e]
+    r = run(cmd, capture_output=True, text=True, timeout=60)
+    if r.returncode != 0:
+        raise Stop("STOP: Docker's events can't be read")
+    return [line.split(":")[0].strip() for line in r.stdout.splitlines() if line.strip()]
+
+
+def check_events(kinds):
+    if kinds:
+        known = [k if k in EVENTS else "other" for k in kinds]
+        raise Stop("STOP: a container event (%s)" % ", ".join(sorted(set(known))))
+
+
+def wg_counters(text, iface="wg0"):
+    """wg0's received and sent bytes from a /proc/<pid>/net/dev, or None."""
+    for line in text.splitlines():
+        name, sep, rest = line.partition(":")
+        if sep and name.strip() == iface:
+            f = rest.split()
+            if len(f) >= 9 and f[0].isdigit() and f[8].isdigit():
+                return int(f[0]), int(f[8])
+            return None
+    return None
+
+
+def read_netdev(pid):
+    with open("/proc/%s/net/dev" % int(pid)) as f:
+        return f.read()
+
+
+def check_wg(prev, cur):
+    """The tunnel's counters: wg0 present in gluetun's namespace, and
+    neither counter going down (a new interface)."""
+    if cur is None:
+        raise Stop("STOP: no wg0 in gluetun's namespace")
+    if prev is not None and (cur[0] < prev[0] or cur[1] < prev[1]):
+        raise Stop("STOP: wg0's counters went down")
 
 
 def free_gib(path, statvfs=os.statvfs):
@@ -177,23 +233,46 @@ def free_gib(path, statvfs=os.statvfs):
 # ---- watch ------------------------------------------------------------------
 
 
-def watch(a, clock=time.time, sleep=time.sleep, state=None, get=None, free=None):
-    """Container checks every minute, scrapes every 10 from a.start, until
-    a.until. Writes samples.jsonl as it goes and watch.json at the end."""
+def write_atomic(path, obj):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(obj, f, sort_keys=True)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def watch(a, clock=time.time, sleep=time.sleep, state=None, get=None, free=None,
+          seen_events=None, netdev=None):
+    """Every minute: both containers' state, the Docker events since the
+    last check, and wg0's counters. Every 10 minutes from a.start: a scrape.
+    Until a.until. Writes samples.jsonl as it goes and watch.json at the
+    end."""
     state = state or (lambda: {n: inspect(n) for n in CONTAINERS})
     get = get or scrape
     free = free or (lambda: free_gib(a.stack))
+    seen_events = seen_events or events
+    netdev = netdev or read_netdev
     samples = os.path.join(a.out, "samples.jsonl")
-    result = {"stopped": None, "checks": 0, "scrapes": 0, "dropped_lines": 0}
+    result = {"stopped": None, "checks": 0, "scrapes": 0, "skipped_scrapes": 0,
+              "dropped_lines": 0}
     next_scrape = a.start
     try:
         base = state()
         check_state(base, base)
+        ids = [base[n]["id"] for n in CONTAINERS]
+        wg = wg_counters(netdev(base["gluetun"]["pid"]))
+        check_wg(None, wg)
+        last = clock()
         while True:
             t = clock()
             if t >= a.until:
                 break
             check_state(base, state())
+            check_events(seen_events(ids, last, t))
+            cur = wg_counters(netdev(base["gluetun"]["pid"]))
+            check_wg(wg, cur)
+            wg, last = cur, t
             result["checks"] += 1
             if t >= next_scrape:
                 kept, dropped = parse(get())
@@ -207,14 +286,14 @@ def watch(a, clock=time.time, sleep=time.sleep, state=None, get=None, free=None)
                 next_scrape += SCRAPE_EVERY
                 while next_scrape <= t:  # a late tick skips, never bunches
                     next_scrape += SCRAPE_EVERY
+                    result["skipped_scrapes"] += 1
             sleep(max(0.0, min(WATCH_EVERY, a.until - clock())))
     except Stop as e:
         result["stopped"] = str(e)
     except Exception as e:  # noqa: BLE001  anything else ends the run too
         result["stopped"] = "STOP: the watch failed (%s)" % type(e).__name__
     result["ended"] = round(clock())
-    with open(os.path.join(a.out, "watch.json"), "w") as f:
-        json.dump(result, f, sort_keys=True)
+    write_atomic(os.path.join(a.out, "watch.json"), result)
     return 0 if result["stopped"] is None else 1
 
 
@@ -247,6 +326,37 @@ def counts(db, connect=sqlite3.connect):
         return {k: conn.execute(q).fetchone()[0] for k, q in COUNTS.items()}
     finally:
         conn.close()
+
+
+MIGRATION = re.compile(r"^\s*\((\d+),\s*V\d+\),", re.M)
+
+
+def build_version(schema_rs):
+    """The newest store schema version a build migrates to: the last entry
+    of `MIGRATIONS` in its crates/store/src/schema.rs."""
+    found = [int(v) for v in MIGRATION.findall(schema_rs)]
+    if not found:
+        raise Stop("STOP: the build's schema version can't be read")
+    return found[-1]
+
+
+def versions(db, schema_rs_path, connect=sqlite3.connect):
+    """The store's schema version, read-only and immutable, and the build's:
+    a pending migration takes a full snapshot of lodestar.db on the first
+    start."""
+    with open(schema_rs_path) as f:
+        build = build_version(f.read())
+    if not os.path.isfile(db) or os.path.islink(db):
+        raise Stop("STOP: no store file")
+    # immutable: this reads data50m itself, which must gain no -shm or -wal file.
+    conn = connect("file:%s?mode=ro&immutable=1" % db, uri=True)
+    try:
+        store = conn.execute("SELECT max(version) FROM schema_migrations").fetchone()[0]
+    finally:
+        conn.close()
+    if store is None or store > build:
+        raise Stop("STOP: the store's schema version doesn't fit the build")
+    return {"store": store, "build": build, "pending": store < build}
 
 
 # ---- report -----------------------------------------------------------------
@@ -285,12 +395,12 @@ def walk(samples):
     if len(pts) < 2:
         return None
     read, passes = 0.0, 0
-    for (_, a, _), (_, b, _) in zip(pts, pts[1:]):
+    for (_, a, prev_max), (_, b, _) in zip(pts, pts[1:]):
         if b >= a:
             read += b - a
-        else:  # a new pass began between the two scrapes
+        else:  # a new pass began between the two scrapes: the old pass's tail, then the new one's start
             passes += 1
-            read += b
+            read += max(0, (prev_max or a) - a) + b
     hours = (pts[-1][0] - pts[0][0]) / 3600.0
     last_max = pts[-1][2]
     return {"ids_per_hour": per(read, hours), "new_passes": passes,
@@ -301,6 +411,7 @@ def report(samples, watch_result, start, end):
     """The aggregates (README "What the report holds")."""
     out = {"stopped": watch_result.get("stopped"), "scrapes": len(samples),
            "dropped_lines": watch_result.get("dropped_lines", 0),
+           "skipped_scrapes": watch_result.get("skipped_scrapes", 0),
            "counts_start": start, "counts_end": end}
     if start and end:
         out["counts_change"] = {k: end[k] - start[k] for k in start if k in end}
@@ -377,16 +488,22 @@ def load(d):
     p = os.path.join(d, "samples.jsonl")
     if os.path.exists(p):
         with open(p) as f:
-            samples = [json.loads(line) for line in f if line.strip()]
+            lines = [line for line in f if line.strip()]
+        for i, line in enumerate(lines):
+            try:
+                samples.append(json.loads(line))
+            except ValueError:
+                if i != len(lines) - 1:  # only a last line cut short by a stop is skipped
+                    raise Stop("STOP: samples.jsonl can't be read")
     return samples, js("watch.json") or {}, js("counts-start.json"), js("counts-end.json")
 
 
 def build(d):
-    samples, w, start, end = load(d)
     try:
+        samples, w, start, end = load(d)
         out = report(samples, w, start, end)
     except Stop as e:
-        out = {"stopped": str(e), "scrapes": len(samples), "measured": None}
+        out = {"stopped": str(e), "measured": None}
     text = json.dumps(out, sort_keys=True, indent=1)
     found = clean(text)
     if found:
@@ -413,6 +530,9 @@ def args(argv=None):
     w.add_argument("--start", type=float, required=True, help="the warm-up's end, epoch seconds")
     w.add_argument("--out", required=True)
     w.add_argument("--stack", required=True, help="the stack folder, for free space")
+    v = sub.add_parser("versions")
+    v.add_argument("db")
+    v.add_argument("schema_rs", help="the build's crates/store/src/schema.rs")
     r = sub.add_parser("report")
     r.add_argument("dir")
     a = p.parse_args(argv)
@@ -430,9 +550,17 @@ def main(argv=None):
             print(json.dumps({"stopped": str(e) if isinstance(e, Stop) else "STOP: the store can't be read"}))
             return 1
         return 0
+    if a.cmd == "versions":
+        try:
+            print(json.dumps(versions(a.db, a.schema_rs), sort_keys=True))
+        except (Stop, sqlite3.Error, OSError) as e:
+            print(json.dumps({"stopped": str(e) if isinstance(e, Stop) else "STOP: the versions can't be read"}))
+            return 1
+        return 0
     if a.cmd == "watch":
         signal.signal(signal.SIGTERM, on_signal)  # the backstop or the disk watch
         signal.signal(signal.SIGHUP, on_signal)
+        signal.signal(signal.SIGINT, on_signal)
         return watch(a)
     text, rc = build(a.dir)
     print(text)

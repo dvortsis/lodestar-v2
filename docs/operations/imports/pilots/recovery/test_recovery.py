@@ -1,12 +1,16 @@
-"""Tests for recovery.py. Run with `python3 -m unittest test_recovery`."""
+"""Tests for recovery.py and run.sh. Run with `python3 -I test_recovery.py` in
+this folder (README "Files")."""
 import json
 import os
 import sqlite3
+import sys
 import tempfile
 import types
 import unittest
 
-import recovery as r
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)  # -I leaves the script's own folder off the path
+import recovery as r  # noqa: E402
 
 SCRAPE = """\
 # HELP lodestar_verify_feed_upgraded_total Queued imports upgraded.
@@ -76,11 +80,37 @@ def fake_state(seq):
     return state
 
 
-def st(gid="g1", lid="l1", started="s", running=True, health="healthy", restarts="0"):
+def st(gid="g1", lid="l1", started="s", running=True, health="healthy", restarts="0", pid="41"):
     return {"gluetun": {"id": gid, "started": started, "running": running,
-                        "restarts": restarts, "health": health},
+                        "restarts": restarts, "health": health, "pid": pid},
             "lodestar": {"id": lid, "started": started, "running": True,
-                         "restarts": "0", "health": ""}}
+                         "restarts": "0", "health": "", "pid": "42"}}
+
+
+NETDEV = """Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo:     100       1    0    0    0     0          0         0      100       1    0    0    0     0       0          0
+  eth0:  999999    5000    0    0    0     0          0         0   888888    4000    0    0    0     0       0          0
+   wg0: {rx}    3000    0    0    0     0          0         0 {tx}    2000    0    0    0     0       0          0
+"""
+
+
+def netdev_seq(pairs):
+    it = iter(pairs)
+
+    def read(_pid):
+        p = next(it)
+        return NETDEV.replace("   wg0:", "  none:") if p is None else NETDEV.format(rx=p[0], tx=p[1])
+    return read
+
+
+def growing():
+    n = [0]
+
+    def read(_pid):
+        n[0] += 1
+        return NETDEV.format(rx=1000 * n[0], tx=500 * n[0])
+    return read
 
 
 class Clock:
@@ -95,12 +125,14 @@ class Clock:
 
 
 class Watch(unittest.TestCase):
-    def run_watch(self, states, until, start=0, get=None):
+    def run_watch(self, states, until, start=0, get=None, evs=None, netdev=None):
         d = tempfile.mkdtemp()
         a = types.SimpleNamespace(until=until, start=start, out=d, stack=d)
         clock = Clock(0)
         rc = r.watch(a, clock=clock, sleep=clock.sleep, state=fake_state(states),
-                     get=get or (lambda: text(up=1)), free=lambda: 250.0)
+                     get=get or (lambda: text(up=1)), free=lambda: 250.0,
+                     seen_events=evs or (lambda ids, since, until: []),
+                     netdev=netdev or growing())
         with open(os.path.join(d, "watch.json")) as f:
             w = json.load(f)
         lines = []
@@ -129,13 +161,70 @@ class Watch(unittest.TestCase):
             "STOP: gluetun restarted": st(started="s2"),
             "STOP: gluetun unhealthy": st(health="unhealthy"),
             "STOP: gluetun not running": st(running=False),
+            "STOP: gluetun restarted ": st(pid="77"),
         }
         for want, bad in cases.items():
             with self.subTest(want):
                 rc, w, _ = self.run_watch([st(), st(), bad] + [st()] * 50, until=3600)
                 self.assertEqual(rc, 1)
-                self.assertEqual(w["stopped"], want)
+                self.assertEqual(w["stopped"], want.strip())
                 self.assertEqual(w["checks"], 1)
+
+    def test_an_event_between_checks_is_a_stop(self):
+        calls = []
+
+        def evs(ids, since, until):
+            calls.append((ids, since, until))
+            return ["health_status", "health_status"] if len(calls) == 3 else []
+        rc, w, _ = self.run_watch([st()] * 50, until=3600, evs=evs)
+        self.assertEqual(rc, 1)
+        self.assertEqual(w["stopped"], "STOP: a container event (health_status)")
+        self.assertEqual(w["checks"], 2)
+        self.assertEqual(calls[0][0], ["g1", "l1"])
+        # Each window starts where the last ended: nothing between two checks is missed.
+        self.assertEqual([c[1] for c in calls[1:]], [c[2] for c in calls[:-1]])
+
+    def test_an_unknown_event_name_reads_as_other(self):
+        with self.assertRaises(r.Stop) as e:
+            r.check_events(["203.0.113.7"])
+        self.assertEqual(str(e.exception), "STOP: a container event (other)")
+
+    def test_wg0_missing_or_going_down_is_a_stop(self):
+        for want, seq in {
+            "STOP: no wg0 in gluetun's namespace": [(10, 10), None],
+            "STOP: wg0's counters went down": [(10, 10), (20, 20), (5, 30)],
+        }.items():
+            with self.subTest(want):
+                rc, w, _ = self.run_watch([st()] * 50, until=3600, netdev=netdev_seq(seq + [(99, 99)] * 60))
+                self.assertEqual(rc, 1)
+                self.assertEqual(w["stopped"], want)
+
+    def test_no_wg0_at_the_start_is_a_stop(self):
+        rc, w, _ = self.run_watch([st()] * 5, until=3600, netdev=netdev_seq([None]))
+        self.assertEqual(w["stopped"], "STOP: no wg0 in gluetun's namespace")
+        self.assertEqual(w["checks"], 0)
+
+    def test_wg_counters_parse_proc_net_dev(self):
+        self.assertEqual(r.wg_counters(NETDEV.format(rx=123, tx=456)), (123, 456))
+        self.assertIsNone(r.wg_counters("   wg0: x y\n"))
+        self.assertIsNone(r.wg_counters("  eth0: 1 2 3 4 5 6 7 8 9\n"))
+
+    def test_a_late_tick_counts_the_scrapes_it_skips(self):
+        d = tempfile.mkdtemp()
+        a = types.SimpleNamespace(until=3600, start=0, out=d, stack=d)
+        clock = Clock(0)
+
+        def slow_get():
+            if clock.t == 0:
+                clock.t = 1900  # the first scrape took 31 minutes
+            return text(up=1)
+        rc = r.watch(a, clock=clock, sleep=clock.sleep, state=fake_state([st()] * 60), get=slow_get,
+                     free=lambda: 1.0, seen_events=lambda *x: [], netdev=growing())
+        with open(os.path.join(d, "watch.json")) as f:
+            w = json.load(f)
+        self.assertEqual(rc, 0)
+        # Slots at 600, 1200 and 1800: the scrape at 1900 takes one, two are skipped.
+        self.assertEqual(w["skipped_scrapes"], 2)
 
     def test_a_failed_scrape_is_a_stop(self):
         def boom():
@@ -148,6 +237,71 @@ class Watch(unittest.TestCase):
         rc, w, _ = self.run_watch([st()] * 10, until=3600, get=lambda: "lodestar_torrents 1\n")
         self.assertEqual(rc, 1)
         self.assertEqual(w["stopped"], "STOP: a scrape with none of the series")
+
+
+class Docker(unittest.TestCase):
+    def test_events_asks_for_both_containers_and_the_listed_kinds(self):
+        seen = {}
+
+        def run(cmd, **kw):
+            seen["cmd"] = cmd
+            return types.SimpleNamespace(returncode=0, stdout="die\nhealth_status: unhealthy\n")
+        kinds = r.events(["g1", "l1"], 100.7, 160.2, run=run)
+        self.assertEqual(kinds, ["die", "health_status"])
+        cmd = seen["cmd"]
+        self.assertEqual(cmd[:6], ["docker", "events", "--since", "100", "--until", "160"])
+        self.assertIn("container=g1", cmd)
+        self.assertIn("container=l1", cmd)
+        for e in r.EVENTS:
+            self.assertIn("event=" + e, cmd)
+
+    def test_unreadable_events_are_a_stop(self):
+        with self.assertRaises(r.Stop):
+            r.events(["g1"], 0, 1, run=lambda cmd, **kw: types.SimpleNamespace(returncode=1, stdout=""))
+
+    def test_inspect_reads_the_pid(self):
+        out = "abc|2026-12-19T00:00:00Z|true|0|healthy|4242\n"
+        got = r.inspect("gluetun", run=lambda cmd, **kw: types.SimpleNamespace(returncode=0, stdout=out))
+        self.assertEqual(got["pid"], "4242")
+        self.assertEqual(got["health"], "healthy")
+
+
+class Versions(unittest.TestCase):
+    SCHEMA = "const MIGRATIONS: &[(i64, &str)] = &[\n    (1, V1),\n    (24, V24),\n    (25, V25),\n];\n"
+
+    def store(self, version):
+        d = tempfile.mkdtemp()
+        db = os.path.join(d, "lodestar.db")
+        c = sqlite3.connect(db)
+        c.execute("CREATE TABLE schema_migrations (version INTEGER, applied_at INTEGER)")
+        c.executemany("INSERT INTO schema_migrations VALUES (?, 0)", [(v,) for v in range(1, version + 1)])
+        c.commit()
+        c.close()
+        rs = os.path.join(d, "schema.rs")
+        with open(rs, "w") as f:
+            f.write(self.SCHEMA)
+        return db, rs
+
+    def test_a_pending_migration(self):
+        self.assertEqual(r.versions(*self.store(23)), {"store": 23, "build": 25, "pending": True})
+
+    def test_none_pending(self):
+        self.assertEqual(r.versions(*self.store(25)), {"store": 25, "build": 25, "pending": False})
+
+    def test_leaves_no_file_beside_the_store(self):
+        db, rs = self.store(25)
+        listed = sorted(os.listdir(os.path.dirname(db)))
+        r.versions(db, rs)
+        self.assertEqual(sorted(os.listdir(os.path.dirname(db))), listed)
+
+    def test_a_store_newer_than_the_build_is_a_stop(self):
+        with self.assertRaises(r.Stop):
+            r.versions(*self.store(26))
+
+    def test_reads_this_repository_s_schema(self):
+        path = os.path.join(HERE, "..", "..", "..", "..", "..", "crates", "store", "src", "schema.rs")
+        with open(path) as f:
+            self.assertGreaterEqual(r.build_version(f.read()), 25)
 
 
 class Counts(unittest.TestCase):
@@ -219,7 +373,8 @@ class Report(unittest.TestCase):
         w = r.walk([{"t": 0, "m": {"verify_feed_cursor": 40, "verify_feed_max_id": 100}},
                     {"t": 3600, "m": {"verify_feed_cursor": 90, "verify_feed_max_id": 100}},
                     {"t": 7200, "m": {"verify_feed_cursor": 30, "verify_feed_max_id": 120}}])
-        self.assertEqual(w, {"ids_per_hour": 40.0, "new_passes": 1, "pass_done": 0.25})
+        # 50 ids, then the old pass's last 10 (90 to 100) and the new pass's first 30: 90 in 2 h.
+        self.assertEqual(w, {"ids_per_hour": 45.0, "new_passes": 1, "pass_done": 0.25})
 
     def test_a_counter_that_goes_down_is_a_stop(self):
         s = [sample(0, up=10), sample(600, up=3)]
@@ -255,6 +410,18 @@ class Clean(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertEqual(json.loads(out), {"withheld": 1})
 
+    def test_build_skips_a_cut_last_line_only(self):
+        d = tempfile.mkdtemp()
+        lines = [json.dumps(x) for x in day_samples()]
+        with open(os.path.join(d, "samples.jsonl"), "w") as f:
+            f.write("\n".join(lines) + "\n" + lines[0][:20])
+        out, rc = r.build(d)
+        self.assertEqual(json.loads(out)["scrapes"], 25)
+        with open(os.path.join(d, "samples.jsonl"), "w") as f:
+            f.write(lines[0][:20] + "\n" + "\n".join(lines) + "\n")
+        out, rc = r.build(d)
+        self.assertEqual(json.loads(out)["stopped"], "STOP: samples.jsonl can't be read")
+
     def test_build_reads_the_folder(self):
         d = tempfile.mkdtemp()
         with open(os.path.join(d, "samples.jsonl"), "w") as f:
@@ -278,10 +445,18 @@ class Signals(unittest.TestCase):
         d = tempfile.mkdtemp()
         a = types.SimpleNamespace(until=3600, start=0, out=d, stack=d)
         clock = Clock(0)
-        rc = r.watch(a, clock=clock, sleep=clock.sleep, state=state, get=lambda: "", free=lambda: 1.0)
+        rc = r.watch(a, clock=clock, sleep=clock.sleep, state=state, get=lambda: "", free=lambda: 1.0,
+                     seen_events=lambda *x: [], netdev=growing())
         self.assertEqual(rc, 1)
         with open(os.path.join(d, "watch.json")) as f:
             self.assertEqual(json.load(f)["stopped"], "STOP: signal SIGTERM")
+        self.assertFalse(os.path.exists(os.path.join(d, "watch.json.tmp")))
+
+    def test_sigint_is_handled_too(self):
+        import signal
+        with self.assertRaises(r.Stop) as e:
+            r.on_signal(signal.SIGINT, None)
+        self.assertEqual(str(e.exception), "STOP: signal SIGINT")
 
 
 class RunScript(unittest.TestCase):
@@ -289,13 +464,12 @@ class RunScript(unittest.TestCase):
     Lodestar runs."""
 
     def setUp(self):
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "run.sh")) as f:
+        with open(os.path.join(HERE, "run.sh")) as f:
             self.src = f.read()
 
     def test_parses(self):
         import subprocess
-        here = os.path.dirname(os.path.abspath(__file__))
-        self.assertEqual(subprocess.run(["bash", "-n", os.path.join(here, "run.sh")]).returncode, 0)
+        self.assertEqual(subprocess.run(["bash", "-n", os.path.join(HERE, "run.sh")]).returncode, 0)
 
     def test_the_trap_comes_before_the_guard_and_the_guard_before_lodestar(self):
         i = self.src.index
@@ -308,6 +482,22 @@ class RunScript(unittest.TestCase):
     def test_release_stops_lodestar_before_the_guard_goes(self):
         body = self.src[self.src.index("release() {"):self.src.index("trap release EXIT")]
         self.assertLess(body.index("stop_lodestar"), body.index("host_guard_release"))
+
+    def test_it_refuses_once_a_backstop_has_fired(self):
+        i = self.src.index
+        self.assertLess(i("backstop-fired"), i("host_guard_hold"))
+        self.assertIn('-e /etc/lodestar-bench/paused', self.src)
+        self.assertIn('! -s $REPORT/disk.log', self.src)
+
+    def test_the_clock_starts_from_healthy(self):
+        i = self.src.index
+        self.assertIn("HEALTHY_WITHIN=$((6 * 3600))", self.src)
+        self.assertLess(i('healthy=$(date +%s)'), i("start=$((healthy + WARM_UP))"))
+
+    def test_an_iptables_error_is_never_read_as_released(self):
+        body = self.src[self.src.index("release() {"):self.src.index("trap release EXIT")]
+        self.assertIn("! in=$(iptables -S INPUT", body)
+        self.assertNotIn("| grep -q", body)
 
     def test_lodestar_never_pulls_and_never_touches_gluetun(self):
         self.assertIn("--pull never --no-deps lodestar", self.src)
