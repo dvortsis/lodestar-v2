@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-18T23:53:22Z",
+  "updated_at": "2026-12-19T00:38:34Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 34,
-  "last_heartbeat": "2026-12-18T21:38:29Z",
+  "last_heartbeat": "2026-12-19T00:38:34Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11932,14 +11932,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-18T23:53:22Z",
+    "updated": "2026-12-19T00:38:34Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-sig-change-aside",
         "role": "build",
         "agent": "session_01MMjhnAxLGPpeW2eVBjhMTt",
-        "doing": "step 0",
+        "doing": "step 0 ruled; build after #1564",
         "since": "2026-12-18T23:53Z"
       },
       {
@@ -11955,7 +11955,7 @@
         "slice": "X-pack-switch-prompt-b",
         "role": "build",
         "agent": "session_01MMjhnBUfuG52MCircWHddr",
-        "doing": "PR #1564: review-fix round",
+        "doing": "PR #1564: CI on review fixes",
         "since": "2026-12-18T20:07Z"
       },
       {
@@ -11963,7 +11963,7 @@
         "slice": "X-rejudge-parallel",
         "role": "build",
         "agent": "session_01MMjhn96JC216mCCej89xUz",
-        "doing": "step 0: plan and measurements",
+        "doing": "step 0 ruled; build after #1564",
         "since": "2026-12-18T20:41Z"
       }
     ]
@@ -12099,7 +12099,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-12-18T21:38Z",
+  "heartbeat": "2026-12-19T00:38Z",
   "updated": "2026-12-11T01:29Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
