@@ -1172,16 +1172,16 @@ impl SearchIndex {
             })
     }
 
-    /// Marks the torrent index as catching up with the store up to
-    /// `last_id`, as a walk of [`SearchIndex::resyncing`] does: for tests
-    /// of what reads it.
+    /// Marks the torrent index (`files` false) or the file index (`files`
+    /// true) as catching up with the store up to `last_id`, as a walk of
+    /// [`SearchIndex::resyncing`] does: for tests of what reads it.
     #[doc(hidden)]
-    pub fn start_resync_for_test(&self, last_id: i64) {
+    pub fn start_resync_for_test(&self, files: bool, last_id: i64) {
         self.population
             .write()
             .unwrap_or_else(PoisonError::into_inner)
-            .states[0]
-            .resync(last_id);
+            .states[usize::from(files)]
+        .resync(last_id);
     }
 
     /// Every field that isn't [`Availability::Ready`]: the missing ones

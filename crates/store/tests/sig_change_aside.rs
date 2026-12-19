@@ -123,6 +123,7 @@ fn a_signature_change_puts_its_matches_aside() {
         ids: vec![repost],
         after: unrelated,
         reindexed: s.reindex_head().unwrap(),
+        pin: None,
     };
     let floored = s
         .report_cs_hashes_aside(&[original], 0, T, Some(&found))
@@ -151,6 +152,7 @@ fn a_confirmation_puts_its_signatures_matches_aside() {
         ids: vec![repost],
         after: unrelated,
         reindexed: s.reindex_head().unwrap(),
+        pin: None,
     };
     s.confirm_cs_aside(&held, 0, T, Some(&found)).unwrap();
     assert!(aside(&s, repost));
@@ -167,6 +169,7 @@ fn a_signature_the_search_did_not_cover_gates_the_core() {
         ids: vec![repost],
         after: unrelated,
         reindexed: s.reindex_head().unwrap(),
+        pin: None,
     };
     s.report_cs_hashes_aside(&[original], 0, T, Some(&found))
         .unwrap();
@@ -189,6 +192,7 @@ fn no_search_or_more_than_the_bound_gates_the_core() {
         ids: (0..=MAX_ASIDE as i64).collect(),
         after: unrelated,
         reindexed: s.reindex_head().unwrap(),
+        pin: None,
     };
     s.report_cs_hashes_aside(&[original], 0, T, Some(&found))
         .unwrap();
@@ -210,6 +214,7 @@ fn a_held_signature_changes_nothing() {
         ids: vec![],
         after: unrelated,
         reindexed: s.reindex_head().unwrap(),
+        pin: None,
     };
     s.report_cs_hashes_aside(&[original], 0, T, Some(&found))
         .unwrap();
@@ -273,6 +278,7 @@ fn a_row_changed_since_the_search_is_put_aside_too() {
         ids: vec![repost],
         after: unrelated,
         reindexed: s.reindex_head().unwrap(),
+        pin: None,
     };
     // Changed after the search read the index: its entry may not match
     // the row as stored.
@@ -306,6 +312,7 @@ fn an_entry_pruned_before_the_change_gates_the_core() {
         ids: vec![repost],
         after: unrelated,
         reindexed: s.reindex_head().unwrap(),
+        pin: None,
     };
     logged_and_pruned(&s, unrelated);
     s.report_cs_hashes_aside(&[original], 0, T, Some(&found))
@@ -314,42 +321,13 @@ fn an_entry_pruned_before_the_change_gates_the_core() {
 }
 
 #[test]
-fn an_entry_pruned_before_a_rule_change_gates_the_core() {
-    let mut s = mem();
-    let (_, repost, unrelated) = library(&mut s);
-    let reindexed = s.reindex_head().unwrap();
-    logged_and_pruned(&s, unrelated);
-    s.add_rule_aside(
-        "unrelated",
-        4,
-        None,
-        None,
-        Some((&[repost], unrelated, reindexed)),
-    )
-    .unwrap();
-    assert!(gated(&s));
-    // With the log there, the search's own torrents are put aside.
-    let mut s = mem();
-    let (_, repost, unrelated) = library(&mut s);
-    let reindexed = s.reindex_head().unwrap();
-    s.add_rule_aside(
-        "renamed",
-        4,
-        None,
-        None,
-        Some((&[repost], unrelated, reindexed)),
-    )
-    .unwrap();
-    assert!(!gated(&s));
-    assert!(aside(&s, repost));
-}
-
-#[test]
 fn the_aside_pin_holds_the_log_against_the_prune() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("t.db");
     let mut s = Store::open(&path, StoreConfig::default()).unwrap();
-    let (_, repost, unrelated) = library(&mut s);
+    let (original, repost, unrelated) = library(&mut s);
+    // Held from where the prune has taken the log to, before the search.
+    let key = s.pin_aside().unwrap();
     let searched = s.reindex_head().unwrap();
     for id in [repost, unrelated] {
         s.connection()
@@ -357,7 +335,6 @@ fn the_aside_pin_holds_the_log_against_the_prune() {
             .unwrap();
     }
     let head = s.reindex_head().unwrap();
-    s.pin_aside(searched).unwrap();
     // Every index has applied the whole log.
     let readers = ReindexReaders::open(&path).unwrap();
     readers.set("live", head).unwrap();
@@ -369,11 +346,43 @@ fn the_aside_pin_holds_the_log_against_the_prune() {
         .map(|(_, id)| id)
         .collect();
     assert_eq!(left, [repost, unrelated], "kept for the change");
-    // The change lets it go in its own transaction; the prune takes it.
-    s.report_cs_hashes_aside(&[[0x77; 20]], 0, T, None).unwrap();
-    assert_eq!(s.setting_i64("reindex_reader:aside").unwrap(), None);
+    // The change lets its own record go in its own transaction, and puts
+    // aside what the log names; the prune then takes the log.
+    let found = SigAside {
+        sigs: vec![sig_of(&SPECIFIC).unwrap()],
+        ids: vec![],
+        after: head,
+        reindexed: searched,
+        pin: Some(key.clone()),
+    };
+    s.report_cs_hashes_aside(&[original], 0, T, Some(&found))
+        .unwrap();
+    assert!(!gated(&s));
+    assert!(aside(&s, repost) && aside(&s, unrelated));
+    assert_eq!(s.setting_i64(&key).unwrap(), None);
     readers.prune(10_000).unwrap();
-    assert!(s.reindex_after(searched, 100).unwrap().is_empty());
+    // Only what the put-aside itself logged, past every index, is left.
+    let left = s.reindex_after(searched, 100).unwrap();
+    assert!(left.iter().all(|(seq, _)| *seq > head), "{left:?}");
+}
+
+#[test]
+fn each_change_holds_the_log_with_its_own_record() {
+    let mut s = mem();
+    let (a, b) = (s.pin_aside().unwrap(), s.pin_aside().unwrap());
+    assert_ne!(a, b);
+    s.unpin_aside(&a).unwrap();
+    assert_eq!(s.setting_i64(&a).unwrap(), None);
+    assert!(
+        s.setting_i64(&b).unwrap().is_some(),
+        "the other change's stays"
+    );
+    // At start, before any change, every record left is let go.
+    let c = s.pin_aside().unwrap();
+    assert_eq!(s.clear_aside_pins().unwrap(), 2);
+    for k in [b, c] {
+        assert_eq!(s.setting_i64(&k).unwrap(), None);
+    }
 }
 
 /// A torrent the writer judged with the engine from before the change, and
@@ -388,6 +397,7 @@ fn a_write_judged_before_the_change_is_put_aside() {
         ids: vec![repost],
         after: unrelated,
         reindexed: s.reindex_head().unwrap(),
+        pin: None,
     };
     s.report_cs_hashes_aside(&[original], 0, T, Some(&found))
         .unwrap();

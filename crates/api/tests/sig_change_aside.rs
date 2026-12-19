@@ -380,22 +380,25 @@ fn an_index_filling_its_signatures_gates_the_core() {
 }
 
 /// An index catching up with the store (a walk that reads every stored
-/// torrent again) may not match a row yet: the change gates the core.
+/// torrent again, in the torrent index or the file index) may not match a
+/// row yet: the change gates the core.
 #[test]
 fn an_index_catching_up_with_the_store_gates_the_core() {
-    let (api, ids, _dir) = setup(
-        &[
-            ("Original Upload", &SPECIFIC),
-            ("Renamed Repost", &SPECIFIC),
-        ],
-        true,
-    );
-    let index = api.index.as_ref().unwrap().index();
-    index.start_resync_for_test(ids[1]);
-    assert!(index.resyncing());
-    report(&api, ids[0]);
-    assert!(gated(&api));
-    assert!(!served(&api, ids[1]));
+    for files in [false, true] {
+        let (api, ids, _dir) = setup(
+            &[
+                ("Original Upload", &SPECIFIC),
+                ("Renamed Repost", &SPECIFIC),
+            ],
+            true,
+        );
+        let index = api.index.as_ref().unwrap().index();
+        index.start_resync_for_test(files, ids[1]);
+        assert!(index.resyncing());
+        report(&api, ids[0]);
+        assert!(gated(&api), "files: {files}");
+        assert!(!served(&api, ids[1]));
+    }
 }
 
 /// The pin that holds the log for the change goes with it.
@@ -410,13 +413,24 @@ fn the_change_lets_the_log_go() {
     );
     report(&api, ids[0]);
     assert!(!gated(&api));
-    let pinned = api
-        .store
+    assert_eq!(pins(&api), 0);
+}
+
+/// The change's records that hold the log.
+fn pins(api: &FiltersApi) -> i64 {
+    api.store
         .lock()
         .unwrap()
-        .setting_i64("reindex_reader:aside")
-        .unwrap();
-    assert_eq!(pinned, None);
+        .connection()
+        .query_row(
+            "SELECT count(*) FROM settings WHERE substr(key, 1, ?1) = ?2",
+            lodestar_store::rusqlite::params![
+                lodestar_store::ASIDE_PIN_PREFIX.len() as i64,
+                lodestar_store::ASIDE_PIN_PREFIX
+            ],
+            |r| r.get(0),
+        )
+        .unwrap()
 }
 
 /// A change to your rules searches the same index: while it catches up
@@ -443,7 +457,35 @@ fn a_rule_change_reads_no_index_catching_up_with_the_store() {
         .as_ref()
         .unwrap()
         .index()
-        .start_resync_for_test(ids[0]);
+        .start_resync_for_test(false, ids[0]);
     rule(&api);
     assert!(served(&api, ids[0]), "left to the re-judge");
+    assert!(!gated(&api));
+}
+
+/// A change to your rules reads the `reindex_log` past its index: an
+/// entry the prune took before that read is a torrent changed since the
+/// index that it can't read, so the rule's torrents are left to the core
+/// re-judge, with no gate.
+#[test]
+fn a_rule_change_whose_log_is_pruned_before_its_read_leaves_its_torrents_to_the_re_judge() {
+    let (api, ids, _dir) = setup(&[("Renamed Repost", &OTHER)], true);
+    {
+        let store = api.store.lock().unwrap();
+        let c = store.connection();
+        c.execute("INSERT INTO reindex_log (torrent_id) VALUES (?1)", [ids[0]])
+            .unwrap();
+        c.execute("DELETE FROM reindex_log", []).unwrap();
+    }
+    apply(
+        &api,
+        Change::AddRule {
+            query: "renamed".into(),
+            action: "hide".into(),
+            unless: None,
+            shadow_days: None,
+        },
+    );
+    assert!(served(&api, ids[0]), "left to the re-judge");
+    assert!(!gated(&api));
 }

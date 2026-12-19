@@ -232,6 +232,9 @@ impl Services {
                 // still marked as reading had its process die, so it
                 // resumes only through revalidation (IMP-1's restart rule).
                 store.interrupt_import_jobs(crate::unix_now())?;
+                // Every hold a filter change took on the log goes, before
+                // the API serves.
+                store.clear_aside_pins()?;
                 Ok::<_, BoxError>(store)
             })
             .await??

@@ -2009,8 +2009,6 @@ impl FiltersApi {
     /// and the conditions recorded.
     fn start_packs(&self, now: i64) -> ApiResult<()> {
         let mut store = self.store();
-        // No change is under way at start.
-        let _ = store.unpin_aside();
         if self.seed_packs(&mut store, now)? {
             self.reload(&store)?;
         }
@@ -2311,13 +2309,21 @@ impl FiltersApi {
         // their matches searched for too ([`FiltersApi::sig_aside`]). The
         // store checks, under the lock, that it searched for every one the
         // change adds.
+        // Declared before the store guard, so it lets the change's log go
+        // after the lock is released, on every way out, a panic too.
+        let mut pin = PinGuard {
+            api: self,
+            key: None,
+        };
         let sig_aside = match change {
             Change::ReportAbuse { hashes } if hashes.len() <= MAX_FLOOR_BATCH => hashes
                 .iter()
                 .map(|h| hex20(h).ok())
                 .collect::<Option<Vec<[u8; 20]>>>()
-                .and_then(|hs| self.sig_aside(&hs, now)),
-            Change::Confirm { hash } => hex20(hash).ok().and_then(|h| self.sig_aside(&[h], now)),
+                .and_then(|hs| self.sig_aside(&hs, now, &mut pin)),
+            Change::Confirm { hash } => hex20(hash)
+                .ok()
+                .and_then(|h| self.sig_aside(&[h], now, &mut pin)),
             _ => None,
         };
         #[cfg(test)]
@@ -2336,7 +2342,6 @@ impl FiltersApi {
                 searched = locked.map(|p| Searched {
                     ids: Vec::new(),
                     after: None,
-                    reindexed: i64::MAX,
                     hashes: p.hashes,
                 });
                 break;
@@ -2355,11 +2360,6 @@ impl FiltersApi {
             searched.as_ref(),
             sig_aside.as_ref(),
         );
-        // The change's transaction lets the log go; one that didn't reach
-        // it lets it go here.
-        if matches!(change, Change::ReportAbuse { .. } | Change::Confirm { .. }) {
-            let _ = store.unpin_aside();
-        }
         if out.is_err() {
             // A step that failed after an earlier one committed a core
             // change leaves the engine behind the store's core, and the
@@ -3451,6 +3451,22 @@ impl AsidePlan {
     }
 }
 
+/// A change's hold on the `reindex_log` ([`Store::pin_aside`]), let go
+/// when it's dropped: the change's transaction lets it go when the change
+/// reaches the store, and this when it doesn't, a panic included.
+struct PinGuard<'a> {
+    api: &'a FiltersApi,
+    key: Option<String>,
+}
+
+impl Drop for PinGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take() {
+            let _ = self.api.store().unpin_aside(&key);
+        }
+    }
+}
+
 /// What a filter change puts aside, as found for an [`AsidePlan`] before
 /// the store lock.
 struct Searched {
@@ -3460,20 +3476,15 @@ struct Searched {
     /// aside every one stored after it. `None` when only `hashes` are put
     /// aside.
     after: Option<i64>,
-    /// The last `reindex_log` entry the search read; `i64::MAX` when it
-    /// needed none.
-    reindexed: i64,
     /// Torrents under these hashes, or a hash paired with one of them, are
     /// put aside too.
     hashes: Vec<[u8; 20]>,
 }
 
 impl Searched {
-    /// The ids, the id they're read up to and the `reindex_log` entry
-    /// the search read up to, as the store takes them.
-    fn aside(&self) -> Option<(&[i64], i64, i64)> {
-        self.after
-            .map(|after| (&self.ids[..], after, self.reindexed))
+    /// The ids and the id they're read up to, as the store takes them.
+    fn aside(&self) -> Option<(&[i64], i64)> {
+        self.after.map(|after| (&self.ids[..], after))
     }
 }
 
@@ -4332,7 +4343,12 @@ impl FiltersApi {
     /// index, an index whose documents don't all carry their signature
     /// yet, a read that fails, or more than [`lodestar_store::MAX_ASIDE`]:
     /// the store sets the core gate if the change adds a key.
-    fn sig_aside(&self, hashes: &[[u8; 20]], now: i64) -> Option<lodestar_store::SigAside> {
+    fn sig_aside(
+        &self,
+        hashes: &[[u8; 20]],
+        now: i64,
+        pin: &mut PinGuard<'_>,
+    ) -> Option<lodestar_store::SigAside> {
         let cap = lodestar_store::MAX_ASIDE;
         let sigs = self.store().cs_sigs_for(hashes).ok()?;
         if sigs.is_empty() {
@@ -4352,13 +4368,17 @@ impl FiltersApi {
             .searching
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        // First the log is held from where the prune has taken it to,
+        // until the change commits: its transaction reads it. Without the
+        // record, the store gates if the log moves past the search.
+        pin.key = self.store().pin_aside().ok();
         // The lower of the two indexes' watermarks, as `aside_for` reads.
         let after = index.watermark().ok()?.min(index.files_watermark().ok()?);
-        let reindexed = index.reindex_watermark().ok()?;
-        // The log after it stays until the change commits: its
-        // transaction reads it.
-        self.store().pin_aside(reindexed).ok()?;
         index.refresh().ok()?;
+        if index.resyncing() {
+            return None;
+        }
+        let reindexed = index.reindex_watermark().ok()?;
         let mut ids: Vec<i64> = Vec::new();
         for &sig in &sigs {
             let node = Node::Sig {
@@ -4381,6 +4401,7 @@ impl FiltersApi {
             ids,
             after,
             reindexed,
+            pin: pin.key.clone(),
         })
     }
 
@@ -4428,14 +4449,10 @@ impl FiltersApi {
                 .unwrap_or_else(|e| e.into_inner());
             self.aside_for(&nodes, now)
         };
-        let (ids, after, reindexed) = found
-            .map_or((Vec::new(), None, i64::MAX), |(ids, after, r)| {
-                (ids, Some(after), r)
-            });
+        let (ids, after) = found.map_or((Vec::new(), None), |(ids, after)| (ids, Some(after)));
         Searched {
             ids,
             after,
-            reindexed,
             hashes: plan.hashes.clone(),
         }
     }
@@ -4461,7 +4478,7 @@ impl FiltersApi {
     /// index, the store fails, or more than [`lodestar_store::MAX_ASIDE`]
     /// would be put aside, all of `nodes` together: the re-judge of every
     /// stored torrent judges them.
-    fn aside_for(&self, nodes: &[Node], now: i64) -> Option<(Vec<i64>, i64, i64)> {
+    fn aside_for(&self, nodes: &[Node], now: i64) -> Option<(Vec<i64>, i64)> {
         let cap = lodestar_store::MAX_ASIDE;
         let engine = self.engine.current();
         let mut ids: Vec<i64> = Vec::new();
@@ -4478,6 +4495,9 @@ impl FiltersApi {
             watermark = index.watermark().ok()?.min(index.files_watermark().ok()?);
             reindexed = Some(index.reindex_watermark().ok()?);
             index.refresh().ok()?;
+            if index.resyncing() {
+                return None;
+            }
             let widen = engine.neutralizes();
             let adult = engine.reads_adult() || self.adult_sources != 0;
             for node in nodes {
@@ -4519,6 +4539,11 @@ impl FiltersApi {
             // too.
             if let Some(seq) = reindexed {
                 let pending = store.reindex_after(seq, cap.saturating_add(1)).ok()?;
+                // Read after the entries: an entry the prune took before
+                // the read is a torrent changed since the index, unread.
+                if store.reindex_pruned_through().ok()? > seq {
+                    return None;
+                }
                 if pending.len() > cap {
                     return None;
                 }
@@ -4538,9 +4563,7 @@ impl FiltersApi {
             return None;
         }
         ids.extend(self.pre_scan(&engine, nodes, &past, now)?);
-        // With no index, every torrent was read: no entry of the log is
-        // needed.
-        Some((ids, through, reindexed.unwrap_or(i64::MAX)))
+        Some((ids, through))
     }
 
     /// Those of stored torrents `ids` that the filter matches with any of
@@ -5581,13 +5604,9 @@ mod tests {
         }
     }
 
-    /// A report that adds a payload signature, with the `reindex_log`
-    /// pruned as far as every index has applied it while the change waits
-    /// for the store lock: the pin the search sets keeps the entries its
-    /// transaction reads, so the change puts its matches aside with no
-    /// gate.
-    #[test]
-    fn the_log_a_signature_change_reads_is_kept_until_it_commits() {
+    /// A file store of `names`, each a two-file torrent of one specific
+    /// payload (CS-8a), indexed, and the API over it with that index.
+    fn sig_library(names: &[&str]) -> (tempfile::TempDir, FiltersApi, Vec<i64>) {
         use lodestar_bencode::{OwnedValue, to_vec};
         let multi = |name: &str| {
             let file = |n: u8, len: i64| {
@@ -5622,7 +5641,7 @@ mod tests {
         };
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(dir.path().join("t.db"), Default::default()).unwrap();
-        let ids: Vec<i64> = ["Original Upload", "Renamed Repost", "Unrelated"]
+        let ids: Vec<i64> = names
             .iter()
             .map(|n| {
                 let raw = multi(n);
@@ -5644,34 +5663,64 @@ mod tests {
         let mut w = index.writer(15 << 20).unwrap();
         w.catch_up(&mut store, 100).unwrap();
         w.commit().unwrap();
-        let hash = store.torrent(ids[0]).unwrap().unwrap().info_hash.0;
         let api = FiltersApi {
             index: Some(index.into()),
             ..test_api(store)
         };
-        PLANNED.with(|h| {
-            h.set(Some(|api| {
-                let store = api.store();
-                let c = store.connection();
-                // A torrent changed since the search, and every index has
-                // applied the log: the prune takes what no reader holds.
-                c.execute("INSERT INTO reindex_log (torrent_id) VALUES (3)", [])
-                    .unwrap();
-                c.execute(
-                    "INSERT INTO settings (key, value) VALUES ('reindex_reader:live', 1000000)
-                     ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-                    [],
-                )
-                .unwrap();
-                c.execute(
-                    "DELETE FROM reindex_log WHERE seq <= (SELECT min(CAST(value AS INTEGER))
-                         FROM settings WHERE substr(key, 1, 15) = 'reindex_reader:')",
-                    [],
-                )
-                .unwrap();
-            }))
-        });
-        let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+        (dir, api, ids)
+    }
+
+    /// In a hook: the last stored torrent changes, and every index has
+    /// applied the log, so the prune takes what no reader holds.
+    fn change_last_and_prune(api: &FiltersApi) {
+        let store = api.store();
+        let last = store.max_id().unwrap();
+        let c = store.connection();
+        c.execute("INSERT INTO reindex_log (torrent_id) VALUES (?1)", [last])
+            .unwrap();
+        c.execute(
+            "INSERT INTO settings (key, value) VALUES ('reindex_reader:live', 1000000)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "DELETE FROM reindex_log WHERE seq <= (SELECT min(CAST(value AS INTEGER))
+                 FROM settings WHERE substr(key, 1, 15) = 'reindex_reader:')",
+            [],
+        )
+        .unwrap();
+    }
+
+    fn aside_pins(store: &Store) -> i64 {
+        store
+            .connection()
+            .query_row(
+                "SELECT count(*) FROM settings WHERE substr(key, 1, ?1) = ?2",
+                lodestar_store::rusqlite::params![
+                    lodestar_store::ASIDE_PIN_PREFIX.len() as i64,
+                    lodestar_store::ASIDE_PIN_PREFIX
+                ],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    fn hex_of(store: &Store, id: i64) -> String {
+        let hash = store.torrent(id).unwrap().unwrap().info_hash.0;
+        hash.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// A report that adds a payload signature, with the `reindex_log`
+    /// pruned as far as every index has applied it while the change waits
+    /// for the store lock: the record the search holds keeps the entries
+    /// its transaction reads, so the change puts its matches aside with no
+    /// gate.
+    #[test]
+    fn the_log_a_signature_change_reads_is_kept_until_it_commits() {
+        let (_dir, api, ids) = sig_library(&["Original Upload", "Renamed Repost", "Unrelated"]);
+        let hex = hex_of(&api.store(), ids[0]);
+        PLANNED.with(|h| h.set(Some(change_last_and_prune)));
         api.apply(
             &Change::ReportAbuse { hashes: vec![hex] },
             Assessment::default(),
@@ -5683,6 +5732,75 @@ mod tests {
         assert!(store.core_gate_progress().unwrap().is_none(), "not gated");
         assert!(store.torrent(ids[1]).unwrap().is_none(), "the match");
         assert!(store.torrent(ids[2]).unwrap().is_none(), "changed since");
+        assert_eq!(aside_pins(&store), 0, "let go");
+    }
+
+    /// A change that searched, and so holds the log, but never reaches the
+    /// store (here a confirmation whose hold went in between) lets the log
+    /// go all the same.
+    #[test]
+    fn a_change_that_never_reaches_the_store_lets_the_log_go() {
+        let (_dir, api, _) = sig_library(&["Renamed Repost"]);
+        let held = [0x51; 20];
+        {
+            let hashes = [held];
+            let sig = lodestar_store::hold_sig::specific_sig(vec![70_001, 90_003]).unwrap();
+            api.store()
+                .write(&lodestar_store::WriteBatch {
+                    filtered: &[lodestar_store::Filtered {
+                        hashes: &hashes,
+                        rule: "CS-2a",
+                        action: 3,
+                        held: Some(lodestar_store::Held::Quarantine),
+                        sealed: Some(b"sealed"),
+                        evidence: &[],
+                        at: 10,
+                        expires_at: 100_000,
+                        adult_hold: false,
+                    }],
+                    hold_sigs: &[(held, sig)],
+                    ..lodestar_store::WriteBatch::default()
+                })
+                .unwrap();
+        }
+        PLANNED.with(|h| {
+            h.set(Some(|api| {
+                let store = api.store();
+                assert_eq!(aside_pins(&store), 1, "the search holds the log");
+                store
+                    .connection()
+                    .execute("DELETE FROM quarantine", [])
+                    .unwrap();
+            }))
+        });
+        let hex: String = held.iter().map(|b| format!("{b:02x}")).collect();
+        let out = api.apply(&Change::Confirm { hash: hex }, Assessment::default(), 1_000);
+        PLANNED.with(|h| h.set(None));
+        assert!(out.is_err(), "the hold is gone");
+        assert_eq!(aside_pins(&api.store()), 0);
+    }
+
+    /// A change to your rules whose `reindex_log` is pruned after its
+    /// search read it: what it read is put aside, with no gate.
+    #[test]
+    fn a_rule_change_whose_log_is_pruned_after_its_read_puts_its_torrents_aside() {
+        let (_dir, api, ids) = sig_library(&["Renamed Repost", "Unrelated"]);
+        PLANNED.with(|h| h.set(Some(change_last_and_prune)));
+        api.apply(
+            &Change::AddRule {
+                query: "renamed".into(),
+                action: "hide".into(),
+                unless: None,
+                shadow_days: None,
+            },
+            Assessment::default(),
+            1_000,
+        )
+        .unwrap();
+        PLANNED.with(|h| h.set(None));
+        let store = api.store();
+        assert!(store.core_gate_progress().unwrap().is_none(), "not gated");
+        assert!(store.torrent(ids[0]).unwrap().is_none(), "the rule's own");
     }
 
     /// `n` stored torrents, each with a path in GBK (another reading),

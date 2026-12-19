@@ -176,10 +176,6 @@ struct Aside<'a> {
     /// The index's watermark when it was searched: every torrent stored
     /// after it is put aside too, since the search didn't see it.
     after: i64,
-    /// The last `reindex_log` entry the search read: one gone past it
-    /// ([`crate::reindex_prune::pruned_through`]) may be a torrent the
-    /// search didn't see, so the core gate is set.
-    reindexed: i64,
 }
 
 /// The most stored torrents one rule change puts aside (runner call); a
@@ -190,18 +186,7 @@ pub const MAX_ASIDE: usize = 100_000;
 /// and every one stored after its watermark, unless that's more than
 /// [`MAX_ASIDE`] in all. Returns how many it put aside.
 fn put_aside(tx: &rusqlite::Connection, aside: &Aside<'_>) -> Result<usize> {
-    if log_gone_past(tx, aside.reindexed)? {
-        crate::filter::gate_core(tx)?;
-        return Ok(0);
-    }
     Ok(put_aside_within(tx, aside.ids, aside.after)?.unwrap_or(0))
-}
-
-/// Whether a `reindex_log` entry after `seq` may be gone (the log is
-/// pruned as a prefix): a torrent changed since a search that read the log
-/// up to `seq` can't be found then.
-pub(crate) fn log_gone_past(tx: &rusqlite::Connection, seq: i64) -> Result<bool> {
-    Ok(crate::reindex_prune::pruned_through(tx)? > seq)
 }
 
 /// [`put_aside`] of `ids` and every torrent stored after `after`; `None`,
@@ -240,18 +225,11 @@ pub(crate) fn put_aside_within(
 /// stored torrent under `hashes` or a hash paired with one of them.
 fn put_aside_all(
     tx: &rusqlite::Connection,
-    aside: Option<(&[i64], i64, i64)>,
+    aside: Option<(&[i64], i64)>,
     hashes: &[[u8; 20]],
 ) -> Result<()> {
-    if let Some((ids, after, reindexed)) = aside {
-        put_aside(
-            tx,
-            &Aside {
-                ids,
-                after,
-                reindexed,
-            },
-        )?;
+    if let Some((ids, after)) = aside {
+        put_aside(tx, &Aside { ids, after })?;
     }
     if !hashes.is_empty() {
         crate::list_pending::hide_under(tx, hashes)?;
@@ -612,7 +590,7 @@ impl Store {
         action: u8,
         shadow_until: Option<i64>,
         unless_query: Option<&str>,
-        aside: Option<(&[i64], i64, i64)>,
+        aside: Option<(&[i64], i64)>,
     ) -> Result<i64> {
         let tx = crate::begin_write(&mut self.conn)?;
         tx.execute(
@@ -622,15 +600,8 @@ impl Store {
         )?;
         let id = tx.last_insert_rowid();
         crate::filter::core_due_from_start(&tx)?;
-        if let Some((ids, after, reindexed)) = aside {
-            put_aside(
-                &tx,
-                &Aside {
-                    ids,
-                    after,
-                    reindexed,
-                },
-            )?;
+        if let Some((ids, after)) = aside {
+            put_aside(&tx, &Aside { ids, after })?;
         }
         tx.commit()?;
         Ok(id)
@@ -643,11 +614,7 @@ impl Store {
     /// [`Store::update_rule`], putting stored torrents aside to be judged
     /// at once, in the same transaction, when the rule is there: `aside`
     /// as for [`Store::add_rule_aside`].
-    pub fn update_rule_aside(
-        &mut self,
-        r: &RuleRow,
-        aside: Option<(&[i64], i64, i64)>,
-    ) -> Result<bool> {
+    pub fn update_rule_aside(&mut self, r: &RuleRow, aside: Option<(&[i64], i64)>) -> Result<bool> {
         let tx = crate::begin_write(&mut self.conn)?;
         let n = tx.execute(
             "UPDATE filter_rules SET query = ?2, action = ?3, enabled = ?4, shadow_until = ?5,
@@ -663,15 +630,8 @@ impl Store {
         )?;
         if n > 0 {
             crate::filter::core_due_from_start(&tx)?;
-            if let Some((ids, after, reindexed)) = aside {
-                put_aside(
-                    &tx,
-                    &Aside {
-                        ids,
-                        after,
-                        reindexed,
-                    },
-                )?;
+            if let Some((ids, after)) = aside {
+                put_aside(&tx, &Aside { ids, after })?;
             }
         }
         tx.commit()?;
@@ -772,7 +732,7 @@ impl Store {
     pub fn remove_exception_aside(
         &mut self,
         id: i64,
-        aside: Option<(&[i64], i64, i64)>,
+        aside: Option<(&[i64], i64)>,
         hashes: &[[u8; 20]],
     ) -> Result<bool> {
         let tx = crate::begin_write(&mut self.conn)?;
@@ -804,11 +764,7 @@ impl Store {
     /// [`Store::remove_allow`], putting stored torrents aside to be judged
     /// at once, in the same transaction, when the entry is there: `aside`
     /// as for [`Store::add_rule_aside`].
-    pub fn remove_allow_aside(
-        &mut self,
-        id: i64,
-        aside: Option<(&[i64], i64, i64)>,
-    ) -> Result<bool> {
+    pub fn remove_allow_aside(&mut self, id: i64, aside: Option<(&[i64], i64)>) -> Result<bool> {
         let tx = crate::begin_write(&mut self.conn)?;
         let n = tx.execute("DELETE FROM filter_allow WHERE id = ?1", [id])?;
         if n > 0 {
@@ -854,7 +810,7 @@ impl Store {
     pub fn replace_rule_set_aside(
         &mut self,
         set: &RuleSet,
-        aside: Option<(&[i64], i64, i64)>,
+        aside: Option<(&[i64], i64)>,
         hashes: &[[u8; 20]],
     ) -> Result<()> {
         let tx = crate::begin_write(&mut self.conn)?;
@@ -1265,13 +1221,7 @@ mod tests {
         let ids: Vec<i64> = (1..=5).map(|n| stored(&s, n)).collect();
         let gone = 99;
         let rule = s
-            .add_rule_aside(
-                "word",
-                4,
-                None,
-                None,
-                Some((&[ids[1], gone], ids[3], i64::MAX)),
-            )
+            .add_rule_aside("word", 4, None, None, Some((&[ids[1], gone], ids[3])))
             .unwrap();
         for (i, id) in ids.iter().enumerate() {
             let aside = matches!(i, 1 | 4);
@@ -1284,7 +1234,7 @@ mod tests {
         assert_eq!(row.id, rule);
         row.action = 3;
         assert!(
-            s.update_rule_aside(&row, Some((&[ids[0]], ids[4], i64::MAX)))
+            s.update_rule_aside(&row, Some((&[ids[0]], ids[4])))
                 .unwrap()
         );
         assert!(waits(&s, ids[0]));
@@ -1292,7 +1242,7 @@ mod tests {
         // A rule that's gone puts nothing aside.
         row.id = 1234;
         assert!(
-            !s.update_rule_aside(&row, Some((&[ids[2]], ids[4], i64::MAX)))
+            !s.update_rule_aside(&row, Some((&[ids[2]], ids[4])))
                 .unwrap()
         );
         assert!(!waits(&s, ids[2]));
@@ -1306,7 +1256,7 @@ mod tests {
         let mut s = store();
         let id = stored(&s, 1);
         let before = s.setting_i64(crate::CORE_EPOCH_KEY).unwrap().unwrap_or(0);
-        s.add_rule_aside("word", 4, None, None, Some((&[id], id, i64::MAX)))
+        s.add_rule_aside("word", 4, None, None, Some((&[id], id)))
             .unwrap();
         let after = s.setting_i64(crate::CORE_EPOCH_KEY).unwrap().unwrap();
         assert!(after > before);
@@ -1444,12 +1394,12 @@ mod tests {
                 [MAX_ASIDE as i64 + 1],
             )
             .unwrap();
-        s.add_rule_aside("word", 4, None, None, Some((&[1], 0, i64::MAX)))
+        s.add_rule_aside("word", 4, None, None, Some((&[1], 0)))
             .unwrap();
         assert!(!waits(&s, 1));
         assert!(!waits(&s, MAX_ASIDE as i64 + 1));
         // At the cap, all of them.
-        s.add_rule_aside("word", 4, None, None, Some((&[1], 2, i64::MAX)))
+        s.add_rule_aside("word", 4, None, None, Some((&[1], 2)))
             .unwrap();
         assert!(waits(&s, 1));
         assert!(!waits(&s, 2));
@@ -1602,14 +1552,14 @@ mod tests {
         // A failure keeps the entry and puts nothing aside.
         crate::list_pending::FAIL_AFTER_HIDE.with(|f| f.set(true));
         assert!(
-            s.remove_allow_aside(allow, Some((&[ids[0]], ids[3], i64::MAX)))
+            s.remove_allow_aside(allow, Some((&[ids[0]], ids[3])))
                 .is_err()
         );
         crate::list_pending::FAIL_AFTER_HIDE.with(|f| f.set(false));
         assert_eq!(s.rule_set().unwrap().allow.len(), 1);
         assert!(!waits(&s, ids[0]));
         assert!(
-            s.remove_allow_aside(allow, Some((&[ids[0]], ids[3], i64::MAX)))
+            s.remove_allow_aside(allow, Some((&[ids[0]], ids[3])))
                 .unwrap()
         );
         assert!(waits(&s, ids[0]) && !waits(&s, ids[1]));
@@ -1619,7 +1569,7 @@ mod tests {
         );
         assert!(waits(&s, ids[1]), "under the exception's hash");
         let set = s.rule_set().unwrap();
-        s.replace_rule_set_aside(&set, Some((&[], ids[2], i64::MAX)), &[])
+        s.replace_rule_set_aside(&set, Some((&[], ids[2])), &[])
             .unwrap();
         assert!(waits(&s, ids[3]), "stored after the id read up to");
         assert!(!waits(&s, ids[2]));
@@ -1636,7 +1586,7 @@ mod tests {
                 .is_err()
         );
         assert!(
-            s.replace_rule_set_aside(&empty, Some((&[ids[0]], ids[1], i64::MAX)), &[])
+            s.replace_rule_set_aside(&empty, Some((&[ids[0]], ids[1])), &[])
                 .is_err()
         );
         crate::list_pending::FAIL_AFTER_HIDE.with(|f| f.set(false));
@@ -1651,7 +1601,7 @@ mod tests {
         let mut s = store();
         let id = stored(&s, 1);
         crate::list_pending::FAIL_AFTER_HIDE.with(|f| f.set(true));
-        let r = s.add_rule_aside("word", 4, None, None, Some((&[id], id, i64::MAX)));
+        let r = s.add_rule_aside("word", 4, None, None, Some((&[id], id)));
         crate::list_pending::FAIL_AFTER_HIDE.with(|f| f.set(false));
         assert!(r.is_err());
         assert!(s.rule_set().unwrap().rules.is_empty());
@@ -1665,7 +1615,7 @@ mod tests {
             ..row.clone()
         };
         crate::list_pending::FAIL_AFTER_HIDE.with(|f| f.set(true));
-        let r = s.update_rule_aside(&changed, Some((&[id], id, i64::MAX)));
+        let r = s.update_rule_aside(&changed, Some((&[id], id)));
         crate::list_pending::FAIL_AFTER_HIDE.with(|f| f.set(false));
         assert!(r.is_err());
         assert_eq!(s.rule_set().unwrap().rules[0].action, row.action);

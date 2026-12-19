@@ -5639,14 +5639,8 @@ mod tests {
         // the engine reloaded with it.
         let mut api = Store::open(&db, StoreConfig::default()).unwrap();
         let change = |api: &mut Store, query: &str, id: i64| {
-            api.add_rule_aside(
-                query,
-                Action::Hide.code(),
-                None,
-                None,
-                Some((&[id], id, i64::MAX)),
-            )
-            .unwrap();
+            api.add_rule_aside(query, Action::Hide.code(), None, None, Some((&[id], id)))
+                .unwrap();
             assert!(api.torrent(id).unwrap().is_none(), "put aside");
             let epoch = api
                 .setting_i64(lodestar_store::CORE_EPOCH_KEY)
