@@ -1768,6 +1768,15 @@ mod tests {
 
     /// What no digest may contain, whatever the inputs.
     fn assert_inert(d: &Digest) {
+        // Email's copy is this document with each link as its text, so
+        // everything checked below holds for it too; and it has no link.
+        assert!(!d.mail_html.contains("<a "), "a link in email's html");
+        assert_eq!(d.mail_html, unlinked(&d.html));
+        assert!(
+            d.mail_html.len() <= MAX_HTML_BYTES,
+            "{} bytes",
+            d.mail_html.len()
+        );
         let html = &d.html;
         // `javascript:` may appear as text (a hostile key), never as a link:
         // the href check below sees every link.
@@ -1824,8 +1833,16 @@ mod tests {
     fn hostile_strings_are_inert_in_text_and_html() {
         let d = render(&hostile(), DigestPeriod::Weekly, T);
         assert_inert(&d);
-        // The script text is there as text, escaped.
+        // The script text is there as text, escaped, in both copies.
         assert!(d.html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(
+            d.mail_html
+                .contains("&lt;script&gt;alert(1)&lt;/script&gt;")
+        );
+        assert!(
+            d.mail_html
+                .contains("&quot;&gt;&lt;img src=x onerror=alert(1)&gt;")
+        );
         assert!(
             d.html
                 .contains("&quot;&gt;&lt;img src=x onerror=alert(1)&gt;")
@@ -1875,6 +1892,12 @@ mod tests {
         let d = render(&o, DigestPeriod::Weekly, T);
         assert!(d.text.len() <= MAX_TEXT_BYTES, "{} bytes", d.text.len());
         assert!(d.html.len() <= MAX_HTML_BYTES, "{} bytes", d.html.len());
+        assert!(
+            d.mail_html.len() <= MAX_HTML_BYTES,
+            "{} bytes",
+            d.mail_html.len()
+        );
+        assert!(!d.mail_html.contains("<a "));
         assert!(d.subject.chars().count() <= MAX_SUBJECT_CHARS);
         assert!(d.text.contains("more in Insights"));
         assert_inert(&d);

@@ -698,7 +698,7 @@ pub struct Dispatcher {
     /// Where the digest is rendered, and its settings; none, no digest.
     digest: Option<(Arc<dyn DigestSource>, watch::Receiver<Insights>)>,
     /// The digest last rendered, shared by its channels.
-    rendered: tokio::sync::Mutex<BTreeMap<String, RenderedDigest>>,
+    rendered: Arc<tokio::sync::Mutex<BTreeMap<String, RenderedDigest>>>,
 }
 
 /// One digest key's render, shared by its channels, so each gets the
@@ -709,10 +709,11 @@ pub struct Dispatcher {
 struct RenderedDigest {
     digest: Option<lodestar_api::Digest>,
     failed_at: Option<tokio::time::Instant>,
-    /// The render under way. Insights reads in a blocking task, which a
-    /// timed-out wait doesn't stop, so none is started beside it: a hung
-    /// Insights holds one task, never a pile of them.
-    running: Option<JoinHandle<Option<lodestar_api::Digest>>>,
+    /// The render under way, and its "done" flag to wait on. Insights
+    /// reads in a blocking task, which a timed-out wait doesn't stop, so
+    /// none is started beside it: a hung Insights holds one task, never a
+    /// pile of them. The task writes its result here itself.
+    running: Option<(JoinHandle<()>, watch::Receiver<bool>)>,
 }
 
 /// Digest keys whose render state is kept; past this, those with no
@@ -762,7 +763,7 @@ impl Dispatcher {
             build_errors: Mutex::default(),
             health: None,
             digest: None,
-            rendered: tokio::sync::Mutex::default(),
+            rendered: Arc::default(),
         }
     }
 
@@ -1202,6 +1203,31 @@ impl Dispatcher {
         }
     }
 
+    /// Starts rendering `key`'s digest on its own task, which writes the
+    /// result (or the failure's time) into [`Dispatcher::rendered`] and
+    /// then raises its flag.
+    fn start_render(
+        &self,
+        source: Arc<dyn DigestSource>,
+        period: Period,
+        key: String,
+    ) -> (JoinHandle<()>, watch::Receiver<bool>) {
+        let (raise, done) = watch::channel(false);
+        let renders = self.rendered.clone();
+        let task = tokio::spawn(async move {
+            let rendered = source.digest(period).await;
+            if let Some(cache) = renders.lock().await.get_mut(&key) {
+                cache.running = None;
+                match rendered {
+                    Some(d) => cache.digest = Some(d),
+                    None => cache.failed_at = Some(tokio::time::Instant::now()),
+                }
+            }
+            let _ = raise.send(true);
+        });
+        (task, done)
+    }
+
     /// What `p` sends: a digest rendered from Insights' rollups (it names
     /// no torrent, §18.7), anything else built from the store.
     async fn notification(&self, p: PendingDelivery, adult: bool) -> Built {
@@ -1209,34 +1235,47 @@ impl Dispatcher {
             let Some((source, _)) = &self.digest else {
                 return Built::Empty;
             };
-            let mut renders = self.rendered.lock().await;
-            if renders.len() >= RENDERS_KEPT && !renders.contains_key(&p.key) {
-                renders.retain(|_, r| r.running.is_some());
-            }
-            let cache = renders.entry(p.key.clone()).or_default();
-            if cache.digest.is_none() {
-                if cache.running.is_none()
+            let key = p.key.clone();
+            // What to wait on, decided under the lock; the wait is outside
+            // it, so no channel holds up another.
+            let waiter = {
+                let mut renders = self.rendered.lock().await;
+                if renders.len() >= RENDERS_KEPT && !renders.contains_key(&key) {
+                    renders
+                        .retain(|_, r| r.running.as_ref().is_some_and(|(h, _)| !h.is_finished()));
+                }
+                let cache = renders.entry(key.clone()).or_default();
+                // Ended without writing its result: it panicked.
+                if cache.running.as_ref().is_some_and(|(h, _)| h.is_finished()) {
+                    cache.running = None;
+                    cache.failed_at = Some(tokio::time::Instant::now());
+                }
+                let due = cache.digest.is_none()
                     && cache
                         .failed_at
-                        .is_none_or(|t| t.elapsed() >= self.config.digest_retry)
-                {
-                    let source = source.clone();
-                    cache.running = Some(tokio::spawn(async move { source.digest(period).await }));
+                        .is_none_or(|t| t.elapsed() >= self.config.digest_retry);
+                if due && cache.running.is_none() {
+                    cache.running = Some(self.start_render(source.clone(), period, key.clone()));
                 }
-                if let Some(running) = cache.running.as_mut() {
-                    // Still running past the wait: a later pass looks again.
-                    if let Ok(done) =
-                        tokio::time::timeout(self.config.digest_timeout, running).await
-                    {
-                        cache.running = None;
-                        match done {
-                            Ok(Some(d)) => cache.digest = Some(d),
-                            _ => cache.failed_at = Some(tokio::time::Instant::now()),
-                        }
-                    }
+                due.then(|| cache.running.as_ref().map(|(_, done)| done.clone()))
+                    .flatten()
+            };
+            if let Some(mut done) = waiter
+                && tokio::time::timeout(self.config.digest_timeout, done.wait_for(|d| *d))
+                    .await
+                    .is_err()
+            {
+                // Still running past its wait: spaced like a failure, so
+                // later passes look at it without waiting again.
+                if let Some(cache) = self.rendered.lock().await.get_mut(&key)
+                    && cache.digest.is_none()
+                {
+                    cache.failed_at = Some(tokio::time::Instant::now());
                 }
             }
-            let Some(d) = &cache.digest else {
+            let renders = self.rendered.lock().await;
+            let cache = renders.get(&key);
+            let Some(d) = cache.and_then(|c| c.digest.as_ref()) else {
                 return if crate::unix_now() - due > DIGEST_GIVE_UP_SECS {
                     Built::GiveUp
                 } else {
@@ -3121,6 +3160,104 @@ mod tests {
         stop(r).await;
         assert_eq!(sent.lock().unwrap().len(), 1);
         assert!(digest_rows(&store).is_empty());
+    }
+
+    /// A render past its wait is spaced like a failure: later passes don't
+    /// wait on it again, so a channel's alerts go out promptly while
+    /// Insights hangs, however many channels the digest goes to.
+    #[tokio::test]
+    async fn a_hung_render_isnt_waited_on_again_before_its_retry() {
+        let s = setup();
+        let store = store_of(&s);
+        let sent = Sent::default();
+        let source = Arc::new(Hung(0.into()));
+        let wait = Duration::from_secs(3);
+        let (d, _) = digest_built(
+            &s,
+            &sent,
+            watch::channel(digest_on(&[
+                DigestChannel::Ntfy,
+                DigestChannel::Discord,
+                DigestChannel::Email,
+            ]))
+            .1,
+            routes(&[Channel::Ntfy], &[]),
+            source.clone(),
+            DispatchConfig {
+                digest_timeout: wait,
+                digest_retry: Duration::from_secs(3600),
+                ..digest_config()
+            },
+        );
+        let r = running(d);
+        until("the render begun", || source.0.load(Ordering::Relaxed) >= 1).await;
+        let alerts = |sent: &Sent| {
+            sent.lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, n)| n.kind == NotificationKind::Alert)
+                .count()
+        };
+        // The first alert waits out the first wait at most.
+        alert(&store, s.search, s.torrents[0]);
+        r.wiring.wake.notify_one();
+        until("the first alert", || alerts(&sent) == 1).await;
+        // The second isn't held up by another wait.
+        let asked = Instant::now();
+        alert(&store, s.search, s.torrents[1]);
+        r.wiring.wake.notify_one();
+        until("the second alert", || alerts(&sent) == 2).await;
+        let took = asked.elapsed();
+        stop(r).await;
+        assert!(took < wait, "held up {took:?} by the hung render");
+        assert_eq!(source.0.load(Ordering::Relaxed), 1);
+    }
+
+    /// Two digest keys keep their own render state: each failing one is
+    /// rendered once until its retry time, neither resetting the other's.
+    #[tokio::test]
+    async fn two_failing_digests_keep_their_own_retry_times() {
+        let s = setup();
+        let mut store = store_of(&s);
+        store.set_notify_alerts_through(i64::MAX).unwrap();
+        let now = crate::unix_now();
+        for (key, due) in [("digest:daily:1", now - 120), ("digest:daily:2", now - 60)] {
+            let payload = serde_json::to_vec(&Payload::Digest {
+                period: Period::Daily,
+                due,
+            })
+            .unwrap();
+            store
+                .notify_claim(key, code(Channel::Ntfy), &payload, due)
+                .unwrap();
+        }
+        let sent = Sent::default();
+        let source = Arc::new(FixedDigest(0.into(), u64::MAX));
+        let (d, ticks) = digest_built(
+            &s,
+            &sent,
+            watch::channel(digest_on(&[DigestChannel::Ntfy])).1,
+            Notifications::default(),
+            source.clone(),
+            DispatchConfig {
+                digest_retry: Duration::from_secs(3600),
+                ..digest_config()
+            },
+        );
+        let r = running(d);
+        // The two above and the period the dispatcher claims itself.
+        until("each key rendered", || {
+            source.0.load(Ordering::Relaxed) >= 3
+        })
+        .await;
+        ticks_pass(&ticks).await;
+        ticks_pass(&ticks).await;
+        stop(r).await;
+        let keys: std::collections::BTreeSet<String> =
+            digest_rows(&store).into_iter().map(|(k, _)| k).collect();
+        assert_eq!(keys.len(), 3);
+        assert_eq!(source.0.load(Ordering::Relaxed), 3, "once per key");
+        assert!(sent.lock().unwrap().is_empty());
     }
 
     struct Scripted(Mutex<Vec<Option<HealthNow>>>, std::sync::atomic::AtomicU64);

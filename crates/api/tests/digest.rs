@@ -177,6 +177,8 @@ impl InsightsSource for FakeSource {
 
 struct Fixture {
     app: Router,
+    /// The router's state, for what the dispatcher renders (`digest()`).
+    state: ApiState,
     auth: Arc<Auth>,
     db: PathBuf,
     _dir: tempfile::TempDir,
@@ -214,9 +216,10 @@ fn fixture_with(insights: bool) -> Fixture {
         hot: None,
         events: None,
     };
-    let app = Router::new().nest("/api/v1", router(state));
+    let app = Router::new().nest("/api/v1", router(state.clone()));
     Fixture {
         app,
+        state,
         auth,
         db,
         _dir: dir,
@@ -779,7 +782,24 @@ async fn a_private_source_result_is_counted_and_never_named() {
             m.parse::<u64>().unwrap() + 1,
             "{period}: counted"
         );
-        for (part, body) in [("subject", &subject), ("text", &text), ("html", &html)] {
+        // What the dispatcher sends: the same render, and email's HTML.
+        let sent = lodestar_api::digest(
+            &with.state,
+            if period == "daily" {
+                lodestar_api::DigestPeriod::Daily
+            } else {
+                lodestar_api::DigestPeriod::Weekly
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!((&sent.subject, &sent.text), (&subject, &text));
+        for (part, body) in [
+            ("subject", &subject),
+            ("text", &text),
+            ("html", &html),
+            ("mail_html", &sent.mail_html),
+        ] {
             let lower = body.to_lowercase();
             for secret in [NAME.to_lowercase(), hex.clone(), base32.to_lowercase()] {
                 assert!(!lower.contains(&secret), "{period} {part} names {secret}");
