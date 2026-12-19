@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-19T05:42Z",
+  "updated_at": "2026-12-19T06:07Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-19T05:42Z",
+    "updated": "2026-12-19T06:07Z",
     "items": [
       {
         "slot": 1,
@@ -11965,6 +11965,22 @@
         "agent": "claude",
         "doing": "PR open, in review",
         "since": "2026-12-18T20:41Z"
+      },
+      {
+        "slot": 5,
+        "slice": "M8-PURGE",
+        "role": "build",
+        "agent": "claude",
+        "doing": "launching",
+        "since": "2026-12-19T06:07Z"
+      },
+      {
+        "slot": 6,
+        "slice": "M8-CHAOS-1",
+        "role": "build",
+        "agent": "claude",
+        "doing": "launching",
+        "since": "2026-12-19T06:07Z"
       }
     ]
   },
