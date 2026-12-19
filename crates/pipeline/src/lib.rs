@@ -19,6 +19,7 @@
 //! backpressure that keeps memory flat.
 
 pub mod adult_enrich;
+pub mod change_scan;
 pub mod control;
 mod coordinator;
 pub mod core_rejudge;
@@ -1443,6 +1444,7 @@ impl Pipeline {
             candidates: Default::default(),
             core_rejudge: Default::default(),
             list_pending: Default::default(),
+            change_scan: crate::change_scan::ChangeScan::new(),
             hold_retry: Default::default(),
             retained: None,
             ingest_backoff: Default::default(),
