@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-19T22:18:59Z",
+  "updated_at": "2026-12-19T23:16:24Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-19T22:18:59Z",
+    "updated": "2026-12-19T23:16:24Z",
     "items": [
       {
         "slot": 1,
@@ -11952,18 +11952,18 @@
       },
       {
         "slot": 3,
-        "slice": "X-core-gate-stalled-severity",
+        "slice": "X-dra-companions-nav",
         "role": "build",
         "agent": "claude",
-        "doing": "PR #1588 polish under check",
-        "since": "2026-12-19T21:08:45Z"
+        "doing": "Step 0 for the Companions navigation fix",
+        "since": "2026-12-19T23:16:24Z"
       },
       {
         "slot": 4,
         "slice": "X-cluster-reconcile-keys-b",
         "role": "build",
         "agent": "claude",
-        "doing": "Building the expiry half",
+        "doing": "PR #1589 under review",
         "since": "2026-12-19T20:16:29Z"
       },
       {
