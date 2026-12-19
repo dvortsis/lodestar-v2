@@ -757,6 +757,15 @@ pub(crate) fn carry(tx: &Connection, records: &Records) -> rusqlite::Result<()> 
             )?;
         }
     }
+    // The copy's own floor as an integer, so the coordinator reads it even
+    // when the store gives none.
+    if has_table(tx, "settings")? {
+        tx.execute(
+            "UPDATE settings SET value = CAST(value AS INTEGER)
+             WHERE key = ?1 AND typeof(value) != 'integer'",
+            [NEXT_WORKER_FLOOR_KEY],
+        )?;
+    }
     // No worker id the store issued is issued again: the floor, and the
     // copy's next id where its cluster is set up. Neither goes down.
     if let Some(floor) = records.next_floor

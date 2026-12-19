@@ -165,3 +165,18 @@ fn a_restore_counts_a_copys_floor_stored_as_text() {
         .unwrap();
     assert_eq!(restore_and_join(&store, &snap), WorkerId(9));
 }
+
+#[test]
+fn a_copys_floor_stored_as_text_is_read_when_the_store_gives_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("lodestar.db"), StoreConfig::default()).unwrap();
+    let snap = snapshot(&store, &dir.path().join("snap.db"));
+    Connection::open(&snap)
+        .unwrap()
+        .execute(
+            "INSERT INTO settings (key, value) VALUES ('workers.next_floor', '9')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(restore_and_join(&store, &snap), WorkerId(9));
+}
