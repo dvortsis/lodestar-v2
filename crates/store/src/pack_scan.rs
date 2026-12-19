@@ -197,6 +197,12 @@ fn fresh_generation(c: &Connection) -> Result<i64> {
 /// to it.
 fn put_generation(c: &Connection, generation: i64) -> Result<()> {
     put(c, PACK_SCAN_GEN_KEY, &generation)?;
+    raise_high(c, generation)
+}
+
+/// Raises the highest generation handed out to `generation`; one that
+/// doesn't read as an integer takes it.
+fn raise_high(c: &Connection, generation: i64) -> Result<()> {
     c.execute(
         "INSERT INTO settings (key, value) VALUES (?1, ?2)
          ON CONFLICT (key) DO UPDATE SET value = CASE
@@ -219,7 +225,9 @@ fn put_scan(c: &Connection, scan: &PackScan) -> Result<()> {
 /// The scan under way, in `c`'s transaction. One whose generation doesn't
 /// read starts again under a fresh generation ([`fresh_generation`]),
 /// from the first torrent: no walker holds it, so none records progress
-/// in it or ends it.
+/// in it or ends it. One whose generation reads raises the highest handed
+/// out to it, so a scan an older build started, which kept no high, is
+/// counted too.
 fn read_repaired(c: &Connection) -> Result<Option<PackScan>> {
     let Some(mut scan) = read(c)? else {
         return Ok(None);
@@ -227,6 +235,8 @@ fn read_repaired(c: &Connection) -> Result<Option<PackScan>> {
     if scan.generation == UNREADABLE_GENERATION {
         scan.generation = fresh_generation(c)?;
         put_scan(c, &scan)?;
+    } else {
+        raise_high(c, scan.generation)?;
     }
     Ok(Some(scan))
 }
@@ -615,6 +625,47 @@ mod tests {
             set_generation(&s, PACK_SCAN_GEN_HIGH_KEY, high);
             assert_eq!(s.start_pack_scan(1, "t").unwrap().generation, next);
         }
+        // A scan under way below the high, gone on with: the high stays,
+        // and a fresh generation goes past it.
+        let mut s = store();
+        let id = stored(&s, 1);
+        s.start_pack_scan(1, "t").unwrap();
+        set_generation(&s, PACK_SCAN_GEN_KEY, "2");
+        set_generation(&s, PACK_SCAN_GEN_HIGH_KEY, "10");
+        assert_eq!(s.start_pack_scan(1, "t").unwrap().generation, 2);
+        assert!(s.pack_scan_progress(2, &[], &[], 0).unwrap());
+        assert_eq!(get_i64(&s.conn, PACK_SCAN_GEN_HIGH_KEY).unwrap(), Some(10));
+        set_generation(&s, PACK_SCAN_GEN_KEY, "'x'");
+        assert!(!s.pack_scan_progress(2, &[], &[], id).unwrap());
+        assert_eq!(s.pack_scan().unwrap().unwrap().generation, 11);
+    }
+
+    #[test]
+    fn a_scan_an_older_build_started_raises_the_high() {
+        let mut s = store();
+        let id = stored(&s, 1);
+        s.start_pack_scan(1, "t").unwrap();
+        // As an older build left it: its generation, no high.
+        set_generation(&s, PACK_SCAN_GEN_KEY, "7");
+        s.conn
+            .execute(
+                "DELETE FROM settings WHERE key = ?1",
+                [PACK_SCAN_GEN_HIGH_KEY],
+            )
+            .unwrap();
+        assert!(s.pack_scan_progress(7, &[], &[], id).unwrap());
+        assert_eq!(get_i64(&s.conn, PACK_SCAN_GEN_HIGH_KEY).unwrap(), Some(7));
+        let mut s = store();
+        s.start_pack_scan(1, "t").unwrap();
+        set_generation(&s, PACK_SCAN_GEN_KEY, "7");
+        s.conn
+            .execute(
+                "DELETE FROM settings WHERE key = ?1",
+                [PACK_SCAN_GEN_HIGH_KEY],
+            )
+            .unwrap();
+        assert!(s.finish_pack_scan(7).unwrap());
+        assert_eq!(get_i64(&s.conn, PACK_SCAN_GEN_HIGH_KEY).unwrap(), Some(7));
     }
 
     #[test]
