@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-19T07:25:50Z",
+  "updated_at": "2026-12-19T08:18:35Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,14 +11932,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-19T07:25:50Z",
+    "updated": "2026-12-19T08:18:35Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-sec-PURGE-H1-H5",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0",
+        "doing": "building",
         "since": "2026-12-19T07:25Z"
       },
       {
@@ -11955,23 +11955,23 @@
         "slice": "X-pack-switch-scan-b",
         "role": "build",
         "agent": "claude",
-        "doing": "fix round after review",
+        "doing": "review",
         "since": "2026-12-19T03:20Z"
       },
       {
         "slot": 4,
-        "slice": "X-rejudge-parallel",
+        "slice": "X-cluster-funnel-commit",
         "role": "build",
         "agent": "claude",
-        "doing": "second review",
-        "since": "2026-12-18T20:41Z"
+        "doing": "step 0",
+        "since": "2026-12-19T08:18Z"
       },
       {
         "slot": 5,
         "slice": "M8-PURGE",
         "role": "build",
         "agent": "claude",
-        "doing": "building audit tests and docs",
+        "doing": "fix round after review",
         "since": "2026-12-19T06:07Z"
       },
       {
@@ -11979,7 +11979,7 @@
         "slice": "M8-CHAOS-1",
         "role": "build",
         "agent": "claude",
-        "doing": "building chaos harness",
+        "doing": "review",
         "since": "2026-12-19T06:07Z"
       }
     ]
