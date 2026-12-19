@@ -693,16 +693,26 @@ impl Harness {
         Ok(())
     }
 
-    /// Records the unfetched leases of the workers `which` picks as ended
-    /// by an injected fault (F1's fault log).
+    /// Records, for the workers `which` picks, every lease an injected
+    /// fault is about to end (F1's fault log): those the worker holds
+    /// unfetched, and those the coordinator holds for it that the worker
+    /// hasn't seen yet (a grant still on the wire to a cut-off worker).
     fn orphan(&mut self, which: impl Fn(usize) -> bool) {
+        let authority = self.coord().authority();
         for (w, worker) in self.workers.iter().enumerate() {
             if !which(w) {
                 continue;
             }
             let s = worker.state();
-            for (&key, &token) in &s.held {
-                self.orphans[w].insert((key, token), s.connects);
+            let at = s.connects;
+            let on_record = self.keys.iter().filter_map(|k| {
+                authority
+                    .get(&k.hash)
+                    .filter(|l| l.holder == worker.id)
+                    .map(|l| (k.hash.0, l.token.0))
+            });
+            for lease in s.held.iter().map(|(&k, &t)| (k, t)).chain(on_record) {
+                self.orphans[w].insert(lease, at);
             }
         }
     }
