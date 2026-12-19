@@ -210,19 +210,25 @@ impl Store {
     /// - nothing is recorded as covered;
     /// - no scan is under way;
     /// - no re-judge of every stored torrent is recorded
-    ///   ([`CORE_PASS_KEY`]);
-    /// - the store's core epoch is `epoch`: no change to the filter, and so
-    ///   none that makes the packs hold more, came after the engine's load.
+    ///   ([`CORE_PASS_KEY`] holds no value of any type);
+    /// - the store's core epoch is `epoch` (an integer, or none for 0): no
+    ///   change recorded through [`note_strengthened`], or that puts the
+    ///   re-judge due, came after the engine's load.
     ///
-    /// A core whose version moves records its re-judge at its first batch,
-    /// so the caller seeds only once it has put due any re-judge its build
-    /// needs.
+    /// The caller passes the core epoch the engine it records was loaded
+    /// at; after a re-judge, the one the pass began with. A core whose
+    /// version moves records its re-judge at its first batch, so the caller
+    /// seeds only once it has put due any re-judge its build needs.
     pub fn seed_pack_scan_covered(&mut self, covered: &str, epoch: i64) -> Result<bool> {
         let tx = crate::begin_write(&mut self.conn)?;
         let seeded = get_text(&tx, PACK_SCAN_COVERED_KEY)?.is_none()
             && read(&tx)?.is_none()
-            && get_i64(&tx, CORE_PASS_KEY)?.is_none()
-            && get_i64(&tx, CORE_EPOCH_KEY)?.unwrap_or(0) == epoch;
+            && get(&tx, CORE_PASS_KEY)?.is_none()
+            && match get(&tx, CORE_EPOCH_KEY)? {
+                None => epoch == 0,
+                Some(rusqlite::types::Value::Integer(e)) => e == epoch,
+                Some(_) => false,
+            };
         if seeded {
             put(&tx, PACK_SCAN_COVERED_KEY, &covered)?;
         }
@@ -246,7 +252,9 @@ impl Store {
         let scan = match under_way {
             Some(s) if s.rules & rules == rules && s.target == target => s,
             s => {
-                let generation = get_i64(&tx, PACK_SCAN_GEN_KEY)?.unwrap_or(0) + 1;
+                let generation = get_i64(&tx, PACK_SCAN_GEN_KEY)?
+                    .unwrap_or(0)
+                    .saturating_add(1);
                 let top = highest_id(&tx)?;
                 PackScan {
                     generation,
@@ -660,6 +668,29 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!aside(&s, a));
+    }
+
+    /// The core's own keys keep the seed closed whatever their type: a
+    /// re-judge recorded as text, or a core epoch that isn't an integer.
+    #[test]
+    fn the_core_keys_keep_the_seed_closed() {
+        let mut s = store();
+        for (key, value) in [(CORE_PASS_KEY, "x"), (CORE_EPOCH_KEY, "x")] {
+            complete(&s);
+            s.conn
+                .execute(
+                    "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                     ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                    [key, value],
+                )
+                .unwrap();
+            assert!(!s.seed_pack_scan_covered("seed", 0).unwrap(), "{key}");
+            s.conn
+                .execute("DELETE FROM settings WHERE key = ?1", [key])
+                .unwrap();
+        }
+        // A fresh store: no epoch reads as 0.
+        assert!(s.seed_pack_scan_covered("seed", 0).unwrap());
     }
 
     #[test]

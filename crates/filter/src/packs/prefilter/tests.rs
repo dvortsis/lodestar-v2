@@ -623,6 +623,14 @@ fn the_generator_reaches_every_rule() {
     }
 }
 
+/// The exact check's cases per run: 400 in CI, `PREFILTER_CASES` for more.
+fn exact_cases() -> u32 {
+    std::env::var("PREFILTER_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(400)
+}
+
 /// An engine with every pack on, each rule at the version this build
 /// ships.
 fn every_pack_on() -> crate::Engine {
@@ -650,7 +658,7 @@ fn every_pack_on() -> crate::Engine {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(400))]
+    #![proptest_config(ProptestConfig::with_cases(exact_cases()))]
 
     /// The exact check a scan runs says yes wherever a rule matches the
     /// torrent as it is, and the gate lets through whatever it says yes to.

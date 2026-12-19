@@ -9,23 +9,28 @@ Owns, by the runner's grants: `crates/store/src/pack_scan.rs`; the scan generati
   - **Writes:** a write judged by an engine loaded ahead of the change is put aside until today's filter judges it. The writer's batch carries the judging engine's core epoch (`WriteBatch::core_epoch`, `note_core_written`), and the torrents a re-judge judges wait while it's behind (`Store::set_rejudged_by`). So once X-pack-switch-scan-d stops such a change from putting the re-judge due, what's written while the change reaches the writer is judged by today's filter all the same.
   - **The covered state:** an engine loaded ahead of the change is never recorded as covering the library (below).
 - **The lists epoch (`LISTS_EPOCH_KEY`) isn't moved for it** (runner, 2026-12-19). An engine takes the lists epoch only when its lists load (`lists::load`). A rule set's load that raised it would claim lists the engine hasn't loaded.
+- **Here the core epoch moves by 2 for each such change:** once for the count, and once from the re-judge every change puts due. That's harmless: the epoch is only compared, never counted, and X-pack-switch-scan-d leaves one move per change.
 - **Why the core epoch (runner, 2026-12-19):** it reuses the path that already puts aside what an engine behind the store's filter judged, with no new state on the engine or the batch. Moving it doesn't put a re-judge due by itself: a pass under way records nothing for a batch read under an older epoch, and judges that one batch again from where it stands.
 
 ## What's covered (#1569, conditions C1 and C5)
 - **`Store::seed_pack_scan_covered(covered, epoch)` takes the core epoch the seeding engine was loaded at** (`Engine::core_epoch`, read from `FilterState` before the rule set). It records `covered` only where all of these hold:
   - nothing is covered;
   - no scan is under way;
-  - no re-judge of every stored torrent is recorded (`CORE_PASS_KEY`);
-  - the store's core epoch is `epoch`: no filter change, and so none that makes the packs hold more, came after the engine's load.
+  - no re-judge of every stored torrent is recorded: `CORE_PASS_KEY` holds no value of any type;
+  - the store's core epoch is `epoch`: an integer, or none for 0. A value of another type refuses. No change recorded through `note_strengthened`, and none that puts the re-judge due, came after the engine's load.
+
+  The scan's own keys read a value of the wrong type as missing (below); the core's keys keep the seed closed whatever their type.
 
   Two cases are refused this way:
   - **(a) A later change.** A re-judge completes under engine E1, a pack is switched on, and the engine reloads to E2: E1's state isn't recorded.
   - **(b) A change during a re-judge.** With nothing covered, a pack is switched on while a re-judge is under way: when the pass completes, the state of the engine it began with isn't recorded.
+- **The caller passes the core epoch its engine was loaded at; after a re-judge, the one the pass began with.** Under X-pack-switch-scan-d's rule that equals the epoch the pass finishes at, since any change during the pass moves it.
 - **A core whose version moves records its re-judge (`CORE_PASS_KEY`) at its first batch.** The caller seeds only once it has put due any re-judge its build needs. The seed's documentation says what it checks.
+- **The seed's guarantee covers the changes recorded through `note_strengthened` and those that put the re-judge due.** Two writers can switch a pack on, or change an applied version row, with neither: `Store::seed_pack_versions` (which the API's `seed_packs` also calls once the engine loads) and `Store::apply_pack_defaults`. X-pack-switch-scan-d has each of them, when it does either, take away what's covered and put the re-judge due (runner, 2026-12-19).
 - **A strengthening change with nothing covered puts the re-judge of every stored torrent due** (runner, 2026-12-19). Every such change does so here. X-pack-switch-scan-d keeps it for this case when it drops the re-judge for the rest.
 
 ## A rollback (C2)
-- **A rollback sets the scan's generation (`PACK_SCAN_GEN_KEY`) to one past the higher of the copy's and the live store's, as it does the floor lists' generation** (`LISTS_GEN_KEY`). The rollback puts the re-judge of every stored torrent due, which leaves no scan under way and nothing covered. A scanner of either store finds its generation isn't the store's at its next progress, records nothing, and stops.
+- **A rollback sets the scan's generation (`PACK_SCAN_GEN_KEY`) to one past the higher of the copy's and the live store's (saturating), as it does the floor lists' generation** (`LISTS_GEN_KEY`). The rollback puts the re-judge of every stored torrent due, which leaves no scan under way and nothing covered. A scanner of either store finds its generation isn't the store's at its next progress, records nothing, and stops.
 
 ## A value of the wrong type (C3)
 - **A scan setting of the wrong type (`settings.value` is `ANY`) reads as missing:**
@@ -53,7 +58,8 @@ Owns, by the runner's grants: `crates/store/src/pack_scan.rs`; the scan generati
   - `a_change_that_makes_the_packs_hold_more_moves_the_core_epoch`: it moves the core epoch and puts no re-judge due by itself; a write judged ahead of it is put aside; an engine loaded ahead of it keeps what it put aside waiting, and one that reloads takes the new epoch and serves it;
   - `a_value_of_the_wrong_type_reads_as_missing`;
   - `a_stopped_scan_puts_the_re_judge_due`: for another generation too;
-  - `covered_is_seeded_only_with_nothing_due`: an engine loaded ahead of a change.
+  - `covered_is_seeded_only_with_nothing_due`: an engine loaded ahead of a change;
+  - `the_core_keys_keep_the_seed_closed`: a re-judge recorded as text, and a core epoch that isn't an integer.
 - `crates/store/src/snapshots.rs`: `a_rollback_moves_the_scan_generation_past_both`.
 - `crates/filter/src/engine.rs`: `a_classifier_change_is_decided_for_the_core`.
 - `crates/filter/src/packs/prefilter/tests.rs`:
