@@ -66,11 +66,13 @@ pub(crate) fn record_purge(conn: &Connection, key: &str) -> rusqlite::Result<()>
     Ok(())
 }
 
-/// The tier and worker purges a store records.
+/// The tier and worker purges a store records, and the source purges it
+/// has begun and not ended (`sources.purging.<plugin>`).
 #[derive(Debug, Default)]
 pub(crate) struct Records {
     pub(crate) networks: Vec<(i64, i64)>,
     pub(crate) workers: Vec<(i64, i64)>,
+    pub(crate) begun: Vec<(String, i64)>,
 }
 
 impl Records {
@@ -81,8 +83,21 @@ impl Records {
         Ok(Records {
             networks: keyed(conn, PURGED_NETWORK_KEY)?,
             workers: keyed(conn, PURGED_WORKER_KEY)?,
+            begun: named(conn, crate::sources::PURGING_KEY)?,
         })
     }
+}
+
+/// `prefix<name>` settings with integer values, as `(name, value)`.
+fn named(conn: &Connection, prefix: &str) -> rusqlite::Result<Vec<(String, i64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT substr(key, ?2 + 1), value FROM settings
+         WHERE substr(key, 1, ?2) = ?1 AND typeof(value) = 'integer'",
+    )?;
+    let rows = stmt.query_map(params![prefix, prefix.chars().count() as i64], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+    })?;
+    rows.collect()
 }
 
 /// `prefix<n>` settings with integer values, as `(n, value)`.
@@ -673,10 +688,34 @@ fn rest(tx: &Connection, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// For a rollback's copy, in its transaction: a next worker id the copy
-/// holds, raised past every purged worker's, so none is issued again. (The
+/// For a rollback's copy, in its transaction: a source purge the store has
+/// begun and not ended goes on in the restored store, as one begun can
+/// only end in the source purged: the source off, its consent, credentials
+/// and own settings dropped, and the purge recorded as under way, so it
+/// runs again from the start. And a next worker id the copy holds is
+/// raised past every purged worker's, so none is issued again. (The
 /// purges' own records reach the copy as each purge does.)
 pub(crate) fn carry(tx: &Connection, records: &Records) -> rusqlite::Result<()> {
+    if !records.begun.is_empty() && has_table(tx, "settings")? {
+        let sources = has_table(tx, "sources")?;
+        for (plugin, at) in &records.begun {
+            if sources {
+                tx.execute(
+                    "UPDATE sources SET state = ?2 WHERE plugin = ?1 AND state != ?3",
+                    params![
+                        plugin,
+                        crate::SourceState::Disabled as i64,
+                        crate::SourceState::Purged as i64
+                    ],
+                )?;
+            }
+            crate::sources::drop_records(tx, plugin)?;
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO NOTHING",
+                params![format!("{}{plugin}", crate::sources::PURGING_KEY), at],
+            )?;
+        }
+    }
     if let Some(top) = records.workers.iter().map(|&(w, _)| w).max()
         && has_table(tx, "settings")?
     {

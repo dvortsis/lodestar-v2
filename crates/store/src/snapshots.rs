@@ -966,8 +966,9 @@ impl Store {
             }
         };
         // One time budget for the claims deletes across the pass, drawn down
-        // only by them (the other purges have their own, below); and a different snapshot first each hour, so a
-        // backlog in one can't starve the rest.
+        // only by them (the other purges have their own, below); and a
+        // different snapshot first each hour, so a backlog in one can't
+        // starve the rest.
         let budget = std::cell::Cell::new(claims::PASS_BUDGET);
         let limit = claims::Limit {
             rows: claims::MAX_PER_PASS,
@@ -1300,8 +1301,8 @@ struct Counts {
     /// The pass's limits (its time budget, or the row cap) stopped the
     /// claims purge with some still due.
     claims_left: bool,
-    /// The pass's time budget stopped a source, tier or worker purge with
-    /// some still due ([`purges`]).
+    /// The pass's time budget stopped a source, tier or worker purge before
+    /// its end ([`purges`]).
     purges_left: bool,
 }
 
@@ -1645,7 +1646,8 @@ fn purge_one(
     // Source, tier and worker purges it has no done marker for ([`purges`]):
     // a rollback's copy, whose time isn't known, every one.
     let purges_due = purges::due(&conn, &live.purged_sources, &live.records, snap.taken_at)?;
-    let carry_records = carry.is_some() && !live.records.workers.is_empty();
+    let carry_records =
+        carry.is_some() && !(live.records.workers.is_empty() && live.records.begun.is_empty());
     if purges_due.is_empty()
         && !carry_records
         && ids.is_empty()
@@ -1850,7 +1852,8 @@ fn purge_one(
         if raise {
             claims::raise_marks(&tx, &due)?;
         }
-        // A rollback's copy's next worker id goes past every purged worker's.
+        // A rollback's copy keeps a begun source purge going, and its next
+        // worker id goes past every purged worker's ([`purges::carry`]).
         if carry.is_some() {
             purges::carry(&tx, &live.records)?;
         }
@@ -1997,90 +2000,7 @@ fn purge_claims_only(
     Ok(Some(result?))
 }
 
-/// Applies every source purge `store` records to `snapshot`, in one
-/// transaction (SRC-14b): the source purges alone, without the rest of
-/// [`purge_for_restore`]. No restore path calls it: every one (`lodestar
-/// rollback`, the update journal's `choose_snapshot`, and the Windows
-/// portable and MSI rollbacks) scrubs its snapshot with
-/// [`purge_for_restore`], which applies the source purges too.
-///
-/// Every purge applies, whatever the snapshot's time, and its record goes
-/// in, as [`purge_for_restore`] does: a restored store goes on scrubbing
-/// the other snapshots. Nothing is written when the snapshot already holds
-/// none of the purged sources' records and every record. The snapshot
-/// ends as one file with its modification time kept. Returns the purges
-/// applied.
-///
-/// Then, as [`purge_for_restore`] does, every identify claim past its
-/// retention by the store's terms and clock goes, and the retention marks
-/// rise to that clock ([`claims`], X-snapshot-claims-retention): the
-/// snapshot can be up to 90 days old. `now` is the caller's clock. An
-/// error refuses the snapshot.
-pub fn apply_source_purges(store: &Connection, snapshot: &Path, now: i64) -> crate::Result<usize> {
-    let terms = claims::LiveTerms::read(store)?;
-    let applied = apply_purges_only(store, snapshot)?;
-    purge_claims_only(snapshot, &terms, now, None, true, None)?;
-    // A WAL left beside it would be lost with the rename.
-    if settle(snapshot)? || side_exists(snapshot, "-wal") {
-        return Err(crate::Error::Corrupt(
-            "the scrubbed snapshot still has a WAL",
-        ));
-    }
-    Ok(applied)
-}
-
-fn apply_purges_only(store: &Connection, snapshot: &Path) -> crate::Result<usize> {
-    let purged = purged_sources(store)?;
-    if purged.is_empty() {
-        return Ok(0);
-    }
-    // Its early returns come after the fold too.
-    let _time = KeepTime {
-        path: snapshot,
-        at: modified(snapshot),
-        failed: None,
-    };
-    let mut conn = open_rw(snapshot)?;
-    settle_conn(&conn)?;
-    if !has_table(&conn, "settings")? {
-        return Ok(0);
-    }
-    let mut due = Vec::new();
-    {
-        let mut recorded = conn.prepare("SELECT value FROM settings WHERE key = ?1")?;
-        for (plugin, at) in &purged {
-            let have: Option<i64> = recorded
-                .query_row([format!("{}{plugin}", crate::sources::PURGED_KEY)], |r| {
-                    r.get(0)
-                })
-                .optional()?;
-            if have.is_none_or(|h| h < *at) || holds_source_records(&conn, plugin)? {
-                due.push((plugin.as_str(), *at));
-            }
-        }
-    }
-    if due.is_empty() {
-        return Ok(0);
-    }
-    conn.pragma_update(None, "secure_delete", true)?;
-    let mode: String = conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get(0))?;
-    let result = (|| -> rusqlite::Result<()> {
-        let tx = crate::begin_write(&mut conn)?;
-        for (plugin, at) in &due {
-            scrub_source(&tx, plugin, *at)?;
-        }
-        tx.commit()
-    })();
-    if mode.eq_ignore_ascii_case("wal") {
-        let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
-        let _ = conn.pragma_update(None, "journal_mode", "DELETE");
-    }
-    // `conn` closes before `_time` puts the time back: declared after it.
-    drop(conn);
-    result?;
-    Ok(due.len())
-}
-
+#[cfg(test)]
 fn side_exists(path: &Path, suffix: &str) -> bool {
     let mut p = path.as_os_str().to_os_string();
     p.push(suffix);

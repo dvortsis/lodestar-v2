@@ -795,13 +795,13 @@ impl Store {
         at: i64,
     ) -> Result<ImportJob> {
         // A job of a source that's purged, or being purged, writes nothing
-        // under it again: it's refused here and cancelled by its next batch.
-        if let Some(job) = self.import_job(id)?
-            && source_leaving(&self.conn, &job.adapter)?
-        {
+        // under it again: refused in the change's own transaction, so a
+        // purge begun meanwhile refuses it too.
+        let tx = begin_write(&mut self.conn)?;
+        if source_leaving(&tx, &load(&tx, id)?.adapter)? {
             return Err(Error::Invalid("the import job's source is purged"));
         }
-        self.change_job(id, revision, at, |job| {
+        let changed = change_in(&tx, id, revision, at, |job| {
             if !matches!(job.control, Control::Paused | Control::Blocked) {
                 return Err(Error::Invalid("the import job isn't paused or blocked"));
             }
@@ -823,7 +823,9 @@ impl Store {
                 },
                 reason,
             }))
-        })
+        })?;
+        tx.commit()?;
+        Ok(changed)
     }
 
     /// Blocks a running job with a reason (the source went away, space ran

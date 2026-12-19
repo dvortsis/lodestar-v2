@@ -15,7 +15,8 @@ Owns:
   - **A tier:** its unverified items.
   - **A worker:** its Insights rows.
 - **The work goes in chunks of 50,000 rows, each its own transaction,** within a time budget of the hourly pass's own, apart from the identify claims' budget; a pass cut short goes on from where it stopped on the next. A source's purge is marked done in the snapshot (`snapshot.source_purged.<plugin>`) only after its last chunk; a snapshot without the marker gets the whole purge.
-- **The records go into the snapshot too,** so a store rolled back to it goes on purging the others.
+- **The records go into the snapshot too,** so a store rolled back to it goes on purging the others. The live store keeps its tier and worker records, and a restored store the `snapshot.*` markers it took, on purpose: they're one key per purge, and the worker records set a restored copy's next worker id.
+- **A restore keeps a begun source purge going:** a rollback's copy takes the store's source purges under way, so the restored source stays off, without its consent, credentials or settings, and its purge runs again from the start (a purge, once begun, only ends in the source purged).
 - **A rollback's copy that holds a next worker id has it raised past every purged worker's,** so a restore to it issues no purged worker's id again. A copy with no cluster set up holds none; what it issues is the cluster's to decide, apart from this slice.
 - **No search index rows are written into snapshots:** every restore path (`lodestar rollback`, and the update rollback on every platform) moves the index aside and rebuilds it from the restored store.
 - **No schema change and no migration:** these are `settings` keys. A build that predates them ignores them, so a rollback to such a build is tolerated.

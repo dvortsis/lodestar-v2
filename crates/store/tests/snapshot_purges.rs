@@ -535,3 +535,49 @@ fn a_restored_copy_holds_nothing_of_a_purged_tier_or_worker() {
         2
     );
 }
+
+#[test]
+fn a_restore_keeps_a_source_purge_that_has_begun() {
+    let Scene {
+        _dir,
+        db,
+        mut store,
+        nyaa,
+        ..
+    } = scene();
+    store.enable_source(nyaa, Some("CONSENT-RECORD-7")).unwrap();
+    let snap = snapshot(&store, &db, T);
+    // Begun, not ended.
+    store.set_source_state(nyaa, SourceState::Disabled).unwrap();
+    store.begin_source_purge(nyaa, T + DAY).unwrap();
+    let copy = db.with_file_name("restore.tmp");
+    std::fs::copy(&snap, &copy).unwrap();
+    purge_for_restore(store.connection(), &copy, T + 2 * DAY).unwrap();
+    let conn = Connection::open(&copy).unwrap();
+    let state: i64 = conn
+        .query_row("SELECT state FROM sources WHERE plugin = 'nyaa'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(state, SourceState::Disabled as i64, "off");
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT count(*) FROM settings WHERE key = 'sources.purging.nyaa'"
+        ),
+        1,
+        "its purge under way, to run again from the start"
+    );
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT count(*) FROM settings WHERE CAST(value AS TEXT) LIKE '%CONSENT-RECORD-7%'"
+        ),
+        0,
+        "its consent dropped"
+    );
+    drop(conn);
+    // The restored store refuses to enable it until the purge ends.
+    let mut restored = Store::open(&copy, StoreConfig::default()).unwrap();
+    assert!(restored.enable_source(nyaa, None).is_err());
+}

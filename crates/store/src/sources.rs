@@ -163,7 +163,7 @@ impl SourceSetting {
 /// plugin's manifest id; the value is when it started (Unix seconds). The
 /// source stays disabled until [`Store::finish_source_purge`] removes it,
 /// and a purge run again goes over everything from the start.
-const PURGING_KEY: &str = "sources.purging.";
+pub(crate) const PURGING_KEY: &str = "sources.purging.";
 /// When a source was last purged (Unix seconds): this, then the plugin's
 /// manifest id. The snapshot purge drops the source's records (consent,
 /// credentials, settings) from every snapshot taken before it, so a
