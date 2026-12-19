@@ -254,7 +254,7 @@ fn an_override_reaching_its_end_gates_the_core_and_its_rule_holds_once_judged() 
         tick(&api, now),
         ClockTick {
             override_ended: true,
-            shadow_ended: 0
+            ..ClockTick::default()
         }
     );
     assert!(gated(&api), "gated as taking it out gates");
@@ -298,8 +298,8 @@ fn a_rule_leaving_shadow_mode_puts_its_matches_aside() {
     assert_eq!(
         tick(&api, clock()),
         ClockTick {
-            override_ended: false,
-            shadow_ended: 1
+            shadow_ended: 1,
+            ..ClockTick::default()
         }
     );
     assert!(!served(&api, ids[0]), "put aside at its end");
@@ -352,7 +352,8 @@ fn a_first_tick_applies_every_change_already_due() {
         tick(&api, clock()),
         ClockTick {
             override_ended: true,
-            shadow_ended: 1
+            shadow_ended: 1,
+            ..ClockTick::default()
         }
     );
     assert!(gated(&api));
@@ -396,4 +397,49 @@ fn removing_an_override_holds_what_a_pack_holds() {
     rejudge_all(&api);
     assert!(!shown(&api, ids[0]), "the pack holds it");
     assert!(shown(&api, ids[1]));
+}
+
+/// A clock that ran ahead and was set back: the recorded time moves back
+/// with it, so an override's end that a later re-judge reads as live is
+/// gated again when the clock reaches it.
+#[test]
+fn a_clock_set_back_applies_each_change_when_it_falls_due() {
+    let (api, ids, _dir) = rule_and_override(Some(1));
+    let end = then() + DAY;
+    assert!(tick(&api, end + 1000).override_ended);
+    rejudge_all(&api);
+    assert!(!gated(&api));
+    let back = tick(&api, end - 400);
+    assert_eq!(back.behind_from, Some(end + 1000));
+    assert!(!back.override_ended);
+    assert_eq!(recorded(&api), Some(end - 400));
+    assert!(
+        tick(&api, end + 100).override_ended,
+        "gated again at its end"
+    );
+    assert!(gated(&api));
+    rejudge_all(&api);
+    assert!(hidden(&api, ids[0]));
+}
+
+/// A tick whose write fails changes nothing, and the next applies the
+/// same window.
+#[test]
+fn a_failed_tick_is_applied_by_the_next() {
+    let (api, ids, dir) = setup(&["Garden Tour 2022", "Lake Walk 2021"]);
+    apply(&api, rule("garden", Some(1)), then());
+    tick(&api, then());
+    let db = lodestar_store::rusqlite::Connection::open(dir.path().join("t.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER clock_fails BEFORE UPDATE ON settings
+             WHEN NEW.key = 'filter.clock.through'
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .unwrap();
+    assert!(api.clock_tick(clock()).is_err());
+    assert_eq!(recorded(&api), Some(then()));
+    assert!(served(&api, ids[0]), "nothing put aside");
+    db.execute_batch("DROP TRIGGER clock_fails;").unwrap();
+    assert_eq!(tick(&api, clock()).shadow_ended, 1);
+    assert!(!served(&api, ids[0]));
 }

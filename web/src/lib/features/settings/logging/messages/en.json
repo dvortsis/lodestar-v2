@@ -263,6 +263,8 @@
 	"settings_logging_ev_filters_subscriptions_apply_failed_h": "Subscribed filters couldn't be applied.",
 	"settings_logging_ev_filters_clock_failed_n": "Scheduled filter change not applied",
 	"settings_logging_ev_filters_clock_failed_h": "A filter change that takes effect at a set time, such as an override's end, couldn't be applied. Lodestar tries again within a minute.",
+	"settings_logging_ev_filters_clock_behind_n": "System clock went back",
+	"settings_logging_ev_filters_clock_behind_h": "The computer's clock is earlier than the last time Lodestar applied scheduled filter changes. Each change is applied when the clock reaches it. Check the clock and time zone settings.",
 	"settings_logging_ev_alerts_search_unreadable_n": "Alert search unreadable",
 	"settings_logging_ev_alerts_search_unreadable_h": "An alert's query couldn't be read.",
 	"settings_logging_ev_alerts_announce_failed_n": "Alert announcement failed",

@@ -511,6 +511,16 @@ lodestar_log::catalogue! {
         message: "Applying the filter changes that come with time failed",
         fields: { error: Error },
     }
+    /// The system clock was behind the time the filter changes that come
+    /// with time were applied up to: that time was set back to the
+    /// clock's, so each change is applied as it falls due.
+    FILTERS_CLOCK_BEHIND {
+        id: "filters.clock_behind",
+        component: Filters,
+        level: Warn,
+        message: "The system clock went back; scheduled filter changes are applied as they fall due",
+        fields: { seconds: Label },
+    }
     /// A saved search's query can't be read by this build; it's skipped
     /// until it's saved again (once per search per run of Lodestar).
     ALERTS_SEARCH_UNREADABLE {

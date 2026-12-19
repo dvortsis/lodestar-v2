@@ -263,6 +263,8 @@
 	"settings_logging_ev_filters_subscriptions_apply_failed_h": "无法应用已订阅的筛选。",
 	"settings_logging_ev_filters_clock_failed_n": "定时筛选更改未应用",
 	"settings_logging_ev_filters_clock_failed_h": "无法应用在设定时间生效的筛选更改（例如覆盖到期）。Lodestar 会在一分钟内重试。",
+	"settings_logging_ev_filters_clock_behind_n": "系统时钟回退",
+	"settings_logging_ev_filters_clock_behind_h": "计算机的时钟早于 Lodestar 上次应用定时筛选更改的时间。每项更改会在时钟到达时应用。请检查时钟和时区设置。",
 	"settings_logging_ev_alerts_search_unreadable_n": "提醒搜索无法读取",
 	"settings_logging_ev_alerts_search_unreadable_h": "无法读取某个提醒的查询。",
 	"settings_logging_ev_alerts_announce_failed_n": "提醒发送失败",

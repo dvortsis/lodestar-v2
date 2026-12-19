@@ -40,6 +40,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_filters_clock_failed_n,
 		m.settings_logging_ev_filters_clock_failed_h
 	],
+	'filters.clock_behind': [
+		m.settings_logging_ev_filters_clock_behind_n,
+		m.settings_logging_ev_filters_clock_behind_h
+	],
 	'filters.rule_set_updated': [
 		m.settings_logging_ev_filters_rule_set_updated_n,
 		m.settings_logging_ev_filters_rule_set_updated_h
