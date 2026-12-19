@@ -622,3 +622,107 @@ fn the_generator_reaches_every_rule() {
         }
     }
 }
+
+/// An engine with every pack on, each rule at the version this build
+/// ships.
+fn every_pack_on() -> crate::Engine {
+    use crate::packs::upgrade::{PackVersions, Rows, current_record};
+    let lists = crate::Lists {
+        sexual: crate::TermSet::default(),
+        child_roles: crate::TermSet::default(),
+        codes: crate::TermSet::default(),
+    };
+    let mut e = crate::Engine::new(crate::Core::new(
+        lists,
+        crate::CsList::default(),
+        crate::Switches::default(),
+    ));
+    e.packs = crate::PackSwitches::all();
+    let record = current_record(&e.manifest).encode();
+    e.pack_versions = PackVersions::resolve(
+        &e.manifest,
+        &Rows {
+            applied: [Some(Ok(record.clone())), Some(Ok(record))],
+            marker: Some(Ok("1".into())),
+        },
+    );
+    e
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(400))]
+
+    /// The exact check a scan runs says yes wherever a rule matches the
+    /// torrent as it is, and the gate lets through whatever it says yes to.
+    #[test]
+    fn the_exact_check_finds_every_match_inside_the_gate(c in case()) {
+        let engine = every_pack_on();
+        let other = Other::of(&c.name, &c.files, legacy(&c));
+        let gate = Prefilter::new(&c.name, &c.files, &other);
+        let class = classify(&c.name, &c.files);
+        let adult = class.as_adult();
+        let mut views: Vec<(String, Vec<FileInfo>)> = vec![(c.name.clone(), c.files.clone())];
+        let _ = other.each_view(|n, f| views.push((n.to_owned(), f.to_vec())));
+        for rule in PackRule::ALL {
+            // The rule as this build ships it, on any reading.
+            let matched = [&class, &adult].into_iter().any(|cl: &Classification| {
+                let facts = Facts { class: cl, size: 0, piece_len: 0, flags: 0, discovered_at: 0, now: 0 };
+                views.iter().any(|(name, files)| {
+                    let item = Item { hashes: &[], name, files, content_type: cl.content_type };
+                    Ctx::new(&item, &facts, &[]).matches(rule)
+                })
+            });
+            let exact = scan_matches(&engine, &c.name, &c.files, &other, false, &[rule]);
+            prop_assert!(!matched || exact, "{} matches and the exact check says no: {:?}", rule.id(), c);
+            prop_assert!(!exact || gate.may_match(rule), "{} passes the exact check and not the gate: {:?}", rule.id(), c);
+        }
+    }
+}
+
+#[test]
+fn the_exact_check_reads_every_reading_and_not_junk() {
+    let engine = every_pack_on();
+    let f = files(&[("Film.2021.1080p.mkv", 900 << 20), ("site.url", 1)]);
+    // LU-3: a web shortcut in a film.
+    let other = Other::none();
+    assert!(scan_matches(
+        &engine,
+        "Film.2021.1080p",
+        &f,
+        &other,
+        false,
+        &[PackRule::Lu3]
+    ));
+    // Your Not junk correction takes the classifier's reasons away.
+    assert!(!scan_matches(
+        &engine,
+        "Film.2021.1080p",
+        &f,
+        &other,
+        true,
+        &[PackRule::Lu3]
+    ));
+    // A rule it isn't asked about.
+    assert!(!scan_matches(
+        &engine,
+        "Film.2021.1080p",
+        &f,
+        &other,
+        false,
+        &[PackRule::Sp1]
+    ));
+    // Another reading too large to read again counts as a match.
+    let many: Vec<FileInfo> = (0..200_000)
+        .map(|i| FileInfo::new(vec!["\u{8a9e}".repeat(40), format!("{i}.txt")], 1))
+        .collect();
+    let too_large = Other::of("\u{8a9e}", &many, None);
+    assert!(too_large.each_view(|_, _| {}).is_err());
+    assert!(scan_matches(
+        &engine,
+        "\u{8a9e}",
+        &many,
+        &too_large,
+        false,
+        &[PackRule::Sp1]
+    ));
+}
