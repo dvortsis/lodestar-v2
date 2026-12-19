@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-19T23:51:02Z",
+  "updated_at": "2026-12-19T23:59:28Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-19T23:51:02Z",
+    "updated": "2026-12-19T23:59:28Z",
     "items": [
       {
         "slot": 1,
@@ -11968,18 +11968,18 @@
       },
       {
         "slot": 5,
-        "slice": "X-filter-clock-aside",
+        "slice": "X-filter-clock-aside-b",
         "role": "build",
         "agent": "claude",
-        "doing": "PR #1584 review fixes",
-        "since": "2026-12-19T19:09:30Z"
+        "doing": "Step 0 for the relative-date half",
+        "since": "2026-12-19T23:59:28Z"
       },
       {
         "slot": 6,
         "slice": "X-pair-keys",
         "role": "build",
         "agent": "claude",
-        "doing": "PR #1587 under review",
+        "doing": "PR #1587 final checks",
         "since": "2026-12-19T20:16:29Z"
       }
     ]
