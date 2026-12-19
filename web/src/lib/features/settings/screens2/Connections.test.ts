@@ -820,17 +820,19 @@ describe('Insights & digest', () => {
 		return dialog();
 	}
 
-	it('says the digest and the search log aren’t active yet', async () => {
+	it('says the search log and the digest’s RSS feed aren’t active yet', async () => {
 		await open('insights');
-		// Nothing sends a digest or records a search yet: each field says so, as Transport's do.
+		// Nothing records a search or fills the digest's feed yet: each says so, as Transport's
+		// fields do. The digest itself is sent (X-notify-dispatch-c).
 		for (const label of [
-			'Digest (not active yet)',
-			'Digest goes to (not active yet)',
 			'Record searches (not active yet)',
 			'Keep searches for (not active yet)'
 		]) {
 			expect((await screen.findAllByText(label)).length).toBeGreaterThan(0);
 		}
+		expect((await screen.findAllByText('Digest goes to')).length).toBeGreaterThan(0);
+		expect((await screen.findAllByText(/Not active yet: the RSS feed/)).length).toBeGreaterThan(0);
+		expect(screen.queryByText('Digest (not active yet)')).toBeNull();
 	});
 
 	it('asks before it records searches, and Cancel saves nothing', async () => {
