@@ -1777,6 +1777,39 @@ async fn a_remote_lease_outlives_a_restart_with_its_holder() {
     );
 }
 
+/// X-cluster-reconcile-keys: every start takes a later lease-token epoch
+/// than the last, so no token is ever issued twice: a restart in the same
+/// second with nothing restored, and one after a restore raised the epoch
+/// past the clock (its floor saved), both go higher.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_start_takes_a_later_epoch_than_the_last() {
+    let rig = Rig::new(&[], 0).await;
+    let first = rig.authority().epoch();
+    let Rig { pipeline, .. } = rig;
+    let mut store = pipeline.shutdown().await.unwrap();
+    assert_eq!(
+        store
+            .setting_i64(lodestar_pipeline::EPOCH_FLOOR_SETTING)
+            .unwrap(),
+        Some(i64::from(first))
+    );
+    // At once, with no wait for a new second.
+    let pipeline = Pipeline::start(config(), store, vec![]).await.unwrap();
+    let second = pipeline.monitor().lease_authority().epoch();
+    assert!(second > first, "{second} > {first}");
+    store = pipeline.shutdown().await.unwrap();
+    // A floor far past the clock, as a store restored from a later copy
+    // leaves.
+    let floor = now() + 1_000;
+    store
+        .set_setting_i64(lodestar_pipeline::EPOCH_FLOOR_SETTING, floor)
+        .unwrap();
+    let pipeline = Pipeline::start(config(), store, vec![]).await.unwrap();
+    let third = pipeline.monitor().lease_authority().epoch();
+    assert_eq!(i64::from(third), floor + 1);
+    pipeline.shutdown().await.unwrap();
+}
+
 /// No lease is granted to a remote worker while the coordinator's
 /// have-filter is still filling at start (X-healthz-cold-start): a worker
 /// with no filter yet would claim and fetch keys already stored. Once the

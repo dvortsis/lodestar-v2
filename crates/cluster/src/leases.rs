@@ -1316,35 +1316,38 @@ impl LeaseAuthority {
 
     /// Vets the leases [`restore_held`](Self::restore_held) gave back, once
     /// the cluster can judge their holders: one whose holder `stands`
-    /// doesn't vouch for (revoked, unknown, quarantined or being purged),
-    /// or past its holder's lease cap, ends and waits for a re-grant as a
-    /// key the built-in worker held (no loss, no allowance charged, no
-    /// holder preferred). A restart never undoes a revocation or a purge.
-    /// Within a cap, the oldest tokens stay. Returns how many went back.
+    /// doesn't vouch for (revoked, unknown, quarantined or being purged)
+    /// ends and waits for a re-grant as a key the built-in worker held (no
+    /// loss, no allowance charged, no holder preferred). A restart never
+    /// undoes a revocation or a purge. A holder that stands keeps every
+    /// restored lease, past its cap or not: the cap only holds back new
+    /// grants until it holds fewer, as a lowered cap does (a lease taken
+    /// back would be fetched twice, by a holder that hasn't been told).
+    /// `stands` runs outside the authority's lock, once per holder.
+    /// Returns how many went back.
     pub fn vet_restored(&self, stands: &dyn Fn(WorkerId) -> bool) -> usize {
-        let mut s = self.lock();
-        let mut restored = std::mem::take(&mut s.restored);
-        restored.sort_unstable_by_key(|&(_, t)| t);
-        let mut kept: HashMap<WorkerId, usize> = HashMap::new();
-        let mut back = Vec::new();
-        for (key, token) in restored {
-            let Some(holder) = s
-                .table
-                .get(&key)
-                .filter(|l| l.token == token)
+        let restored = std::mem::take(&mut self.lock().restored);
+        let mut holders: Vec<WorkerId> = {
+            let s = self.lock();
+            restored
+                .iter()
+                .filter_map(|(k, t)| s.table.get(k).filter(|l| l.token == *t))
                 .map(|l| l.holder)
-            else {
+                .collect()
+        };
+        holders.sort_unstable();
+        holders.dedup();
+        let refused: HashSet<WorkerId> = holders.into_iter().filter(|&w| !stands(w)).collect();
+        let mut s = self.lock();
+        let mut dropped = Vec::new();
+        let mut back = 0;
+        for (key, token) in restored {
+            let Some(lease) = s.table.get(&key).copied().filter(|l| l.token == token) else {
                 continue;
             };
-            let n = kept.entry(holder).or_default();
-            if stands(holder) && s.cap_of(holder).is_none_or(|cap| *n < cap) {
-                *n += 1;
-            } else {
-                back.push((key, token));
+            if !refused.contains(&lease.holder) {
+                continue;
             }
-        }
-        let mut dropped = Vec::new();
-        for &(key, token) in &back {
             s.unconfirmed.remove(&token);
             if let Some(lease) = s.table.release(&key, token) {
                 let lease = Lease {
@@ -1352,12 +1355,13 @@ impl LeaseAuthority {
                     ..lease
                 };
                 dropped.extend(s.park(key, lease, false));
+                back += 1;
             }
         }
         self.gauge(&s);
         drop(s);
         self.dropped(&dropped);
-        back.len()
+        back
     }
 
     /// [`restore`](Self::restore), only if `key` is neither leased, nor
@@ -3646,39 +3650,42 @@ mod tests {
 
     /// The vet once the cluster server is built: a holder that doesn't
     /// stand (revoked, unknown, quarantined, being purged) keeps no
-    /// restored lease, and one past its lease cap keeps its oldest tokens.
-    /// The rest wait for a re-grant as keys the built-in worker held: no
-    /// loss, no allowance charged, no holder preferred.
+    /// restored lease; they wait for a re-grant as keys the built-in worker
+    /// held (no loss, no allowance charged, no holder preferred). One that
+    /// stands keeps them all, past its cap: the cap holds back its new
+    /// grants until it holds fewer, as a lowered cap does.
     #[test]
-    fn restored_leases_stay_only_with_holders_that_stand_within_their_cap() {
+    fn restored_leases_stay_with_every_holder_that_stands() {
         let ev = shared();
         let old = LeaseAuthority::new(100, 600, ev.clone());
-        let mut tokens = Vec::new();
         for n in 1..=3 {
-            let Claimed::Granted(t) = old.claim(A, claim(n, 0), 0) else {
+            let Claimed::Granted(_) = old.claim(A, claim(n, 0), 0) else {
                 panic!()
             };
-            tokens.push(t);
         }
         let Claimed::Granted(_) = old.claim(B, claim(9, 0), 0) else {
             panic!()
         };
         let (a, _) = restart(&old, &ev, 200, 10);
         a.set_lease_cap(Some(2));
-        assert_eq!(a.vet_restored(&|w| w != B), 2, "B's, and A's past its cap");
-        assert_eq!((a.held_by(A), a.held_by(B), a.pending()), (2, 0, 2));
-        assert!(
-            a.held(A, &InfoHash([1; 20]), tokens[0]).is_some(),
-            "oldest kept"
-        );
-        assert!(a.held(A, &InfoHash([3; 20]), tokens[2]).is_none());
+        let asked = std::sync::Mutex::new(Vec::new());
+        let back = a.vet_restored(&|w| {
+            asked.lock().unwrap().push(w);
+            w != B
+        });
+        assert_eq!(back, 1, "B's");
+        assert_eq!(*asked.lock().unwrap(), [A, B], "once per holder");
+        assert_eq!((a.held_by(A), a.held_by(B), a.pending()), (3, 0, 1));
         assert_eq!(get(&ev.lost), 0);
-        assert!(!a.lock().parked.contains_key(&A), "no allowance charged");
+        assert!(!a.lock().parked.contains_key(&B), "no allowance charged");
+        // Past its cap: no new key until it holds fewer.
+        let answers = a.claim_batch(A, &[claim(5, 0)], 11, None, None);
+        assert!(matches!(answers[..], [BatchAnswer::Capped]), "{answers:?}");
         assert_eq!(a.vet_restored(&|_| false), 0, "vetted once");
         // B's key goes to any target, B not preferred.
         a.heartbeat(C, 10);
         let granted = a.regrant_pending(&[C], 10, 11);
-        assert_eq!(granted[0].1.len(), 2);
+        assert_eq!(granted[0].1.len(), 1);
     }
 
     /// A restored holder that never comes back (down with the host, say)

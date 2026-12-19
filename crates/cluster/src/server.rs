@@ -274,10 +274,9 @@ pub trait InboundSink: Send + Sync + 'static {
     }
     /// Everything `worker` sends is refused (quarantined, or being purged):
     /// a lease restored for it across a restart goes back for a re-grant
-    /// ([`LeaseAuthority::vet_restored`]). Only reads; mustn't block.
-    fn refuses_worker(&self, _worker: WorkerId) -> bool {
-        false
-    }
+    /// ([`LeaseAuthority::vet_restored`]). Required, so a wrapping sink
+    /// can't drop it silently. Only reads; mustn't block.
+    fn refuses_worker(&self, worker: WorkerId) -> bool;
 }
 
 /// What [`InboundSink::handed_back`] did with a key.

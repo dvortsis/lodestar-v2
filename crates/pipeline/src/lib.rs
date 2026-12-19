@@ -100,6 +100,32 @@ pub mod event {
 }
 
 const FIRST_RUN_SETTING: &str = "first_run_at";
+
+/// The lease-token epoch the last start took (X-cluster-reconcile-keys):
+/// the next takes a later one, so no token is ever issued twice, even in
+/// the same second or after a restore raised the epoch.
+pub const EPOCH_FLOOR_SETTING: &str = "lease_epoch_floor";
+
+/// This run's lease-token epoch: its start second, unless an earlier run
+/// took that one or later ([`EPOCH_FLOOR_SETTING`]) or a saved holder's
+/// token is from that one or later; then one past the latest of those.
+/// Saved as the next start's floor before any token is issued.
+fn run_epoch(store: &mut Store, queue: &[QueuedKey], now: i64) -> Result<u32, Error> {
+    let floor = store
+        .setting_i64(EPOCH_FLOOR_SETTING)?
+        .and_then(|f| u32::try_from(f).ok());
+    let held = queue
+        .iter()
+        .filter_map(|q| q.held)
+        .map(|h| (h.token >> 32) as u32)
+        .max();
+    let after = |e: Option<u32>| e.map_or(0, |e| e.saturating_add(1));
+    let epoch = (now.clamp(0, i64::from(u32::MAX)) as u32)
+        .max(after(floor))
+        .max(after(held));
+    store.set_setting_i64(EPOCH_FLOOR_SETTING, i64::from(epoch))?;
+    Ok(epoch)
+}
 /// How long a plugin gets to stop before it's aborted, unless the config
 /// says otherwise ([`PipelineConfig::plugin_stop_timeout`]).
 pub const PLUGIN_STOP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -772,6 +798,7 @@ impl Pipeline {
             backfill_until,
             store_filter,
             refetch_finder,
+            epoch,
         ) = tokio::task::spawn_blocking(move || prepare(store, &manifests, backfill))
             .await
             .map_err(Error::Join)??;
@@ -866,8 +893,10 @@ impl Pipeline {
         // The coordinator's lease table. Keys saved in the queue were
         // leased in the last run; they're leased again here, without
         // counting a new harvest.
+        // Past every earlier run's epoch and every saved holder's token
+        // (`run_epoch`), so no token is issued twice.
         let coordinator = Arc::new(Coordinator::with_rollups(
-            started_at as u32,
+            epoch,
             LEASE_TTL_SECS,
             funnel.clone(),
             rollups.clone(),
@@ -1901,6 +1930,7 @@ fn prepare(
         i64,
         StoreFilter,
         Option<SourceId>,
+        u32,
     ),
     Error,
 > {
@@ -1960,6 +1990,7 @@ fn prepare(
         .map(|(_, id)| *id)
         .collect();
     queue.retain(|q| !saved_refetch(q, &finders));
+    let epoch = run_epoch(&mut store, &queue, now)?;
     // Every start: whatever is stored under a held hash (the floor, a
     // tombstone, quarantine) is deleted before anything is queued from the
     // store, and before the API serves anything (it starts after the
@@ -2063,6 +2094,7 @@ fn prepare(
         first_run + backfill,
         filter,
         refetch_finder,
+        epoch,
     ))
 }
 
