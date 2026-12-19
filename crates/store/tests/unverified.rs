@@ -1172,6 +1172,7 @@ fn purge_removes_only_what_the_source_alone_found() {
         priority: 0,
         attempts: 0,
         private_source: false,
+        held: None,
     };
     store
         .save_fetch_queue(&[queued(0x77, nyaa), queued(0x78, dht)])
@@ -1731,6 +1732,7 @@ fn purge_drops_the_sources_queued_keys() {
         priority: 0,
         attempts: 0,
         private_source: false,
+        held: None,
     };
     store.save_fetch_queue(&[key(1), key(2)]).unwrap();
     store.set_source_state(nyaa, SourceState::Disabled).unwrap();

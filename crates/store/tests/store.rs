@@ -513,6 +513,7 @@ fn fetch_queue_round_trips_and_is_replaced() {
         priority,
         attempts: 3,
         private_source: b % 2 == 1,
+        held: None,
     };
     {
         let mut store = Store::open(&path, StoreConfig::default()).unwrap();
@@ -528,6 +529,39 @@ fn fetch_queue_round_trips_and_is_replaced() {
     );
     store.save_fetch_queue(&[key(3, 1)]).unwrap();
     assert_eq!(store.load_fetch_queue().unwrap(), vec![key(3, 1)]);
+}
+
+/// X-cluster-reconcile-keys: a saved key a remote worker held keeps its
+/// holder and token, whatever the token's top bit (its 64-bit pattern is
+/// stored); one with none comes back with none.
+#[test]
+fn fetch_queue_keeps_a_remote_holder_and_its_token() {
+    use lodestar_metainfo::InfoHash;
+    use lodestar_store::{QueueHolder, QueuedKey};
+    let key = |b: u8, held| QueuedKey {
+        info_hash: InfoHash([b; 20]),
+        source: DHT,
+        cohort: 470_000,
+        strategy: 2,
+        priority: 0,
+        attempts: 0,
+        private_source: false,
+        held,
+    };
+    let high = QueueHolder {
+        worker: u32::MAX,
+        token: (u64::from(u32::MAX - 1) << 32) | 7,
+    };
+    let low = QueueHolder {
+        worker: 3,
+        token: (100 << 32) | 1,
+    };
+    let mut store = mem();
+    let saved = [key(1, Some(high)), key(2, Some(low)), key(3, None)];
+    store.save_fetch_queue(&saved).unwrap();
+    let mut loaded = store.load_fetch_queue().unwrap();
+    loaded.sort_by_key(|k| k.info_hash);
+    assert_eq!(loaded, saved);
 }
 
 #[test]

@@ -350,6 +350,9 @@ impl InboundSink for Sink {
     fn local_hints(&self, hints: Vec<HintItem>) {
         self.local_hints.lock().unwrap().push(hints);
     }
+    fn refuses_worker(&self, _worker: WorkerId) -> bool {
+        false
+    }
 }
 
 async fn remote(db: &std::path::Path, authority: Arc<LeaseAuthority>, sink: Arc<Sink>) -> Remote {

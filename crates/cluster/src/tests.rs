@@ -1471,6 +1471,10 @@ mod queues {
         fn refuses_local(&self, key: &lodestar_metainfo::InfoHash) -> bool {
             self.refuse.contains(&key.0)
         }
+
+        fn refuses_worker(&self, _worker: crate::WorkerId) -> bool {
+            false
+        }
     }
 
     /// A server over `authority` handing back to `sink`.

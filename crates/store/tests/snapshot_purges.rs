@@ -151,6 +151,7 @@ fn scene() -> Scene {
         priority: 0,
         attempts: 0,
         private_source: false,
+        held: None,
     };
     store
         .save_fetch_queue(&[queued(0x61, nyaa), queued(0x62, prowlarr)])

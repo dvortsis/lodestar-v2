@@ -333,6 +333,7 @@ async fn a_purged_source_writes_nothing_more() {
             priority: 0,
             attempts: 0,
             private_source: false,
+            held: None,
         }])
         .unwrap();
     let conn = store.connection();

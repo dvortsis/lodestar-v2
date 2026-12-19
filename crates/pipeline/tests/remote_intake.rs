@@ -572,6 +572,7 @@ async fn late_results_follow_q7() {
             priority: 0,
             attempts: 0,
             private_source: false,
+            held: None,
         })
         .collect();
     let rig = Rig::new(&queue, 0).await;
@@ -859,6 +860,7 @@ async fn the_start_queue_is_kept_only_with_workers_allowed() {
             priority: 0,
             attempts: 0,
             private_source: false,
+            held: None,
         })
         .collect();
     for allowed in [false, true] {
@@ -1409,6 +1411,7 @@ async fn a_refused_late_result_is_rebuilt_at_most_once() {
         priority: 0,
         attempts: 0,
         private_source: false,
+        held: None,
     }];
     let rig = Rig::new(&queue, 0).await;
     let authority = rig.authority();
@@ -1611,8 +1614,9 @@ async fn counters_go_into_the_rollups_with_the_worker() {
 /// Remote and waiting leases are saved with the fetch queue (§19.3), each
 /// once. With no server (workers off, WK-1), a revoked worker's key goes
 /// to the built-in worker within a heartbeat instead of waiting. After a
-/// restart, a late result for a key the remote worker held finds its
-/// record (plan Q7) and is stored.
+/// restart, the key the remote worker held is its own again under the same
+/// token (X-cluster-reconcile-keys); once that lease ends, a late result
+/// for the key finds its record (plan Q7) and is stored.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn remote_leases_survive_a_restart_and_parked_ones_go_to_the_built_in_worker() {
     let rig = Rig::new(&[], 0).await;
@@ -1653,8 +1657,9 @@ async fn remote_leases_survive_a_restart_and_parked_ones_go_to_the_built_in_work
     let pipeline = Pipeline::start(config(), store, vec![]).await.unwrap();
     let sink = sink_for(&pipeline, &db, Arc::new(Fake::default()), 0);
     let authority = pipeline.monitor().lease_authority().clone();
-    let l = authority.get(&held).expect("the built-in worker holds it");
-    assert_eq!(l.holder, WorkerId::LOCAL);
+    let l = authority.get(&held).expect("its holder holds it again");
+    assert_eq!((l.holder, l.token, l.source), (W, token, src(1)));
+    assert_eq!(authority.held_by(WorkerId::LOCAL), 1, "only the parked key");
     assert!(authority.lost(&held, l.token, 1).is_some());
     assert!(sink.results(W, payload(1, vec![record(t, token)])));
     until("the late result is stored", || {
@@ -1693,6 +1698,116 @@ async fn remote_leases_survive_a_restart_and_parked_ones_go_to_the_built_in_work
         count(Stage::Harvested),
         count(Stage::Lost) + count(Stage::Stored) - late_rows + 1
     );
+}
+
+/// X-cluster-reconcile-keys: after a clean restart, a lease a remote
+/// worker held is its own again under its pre-restart token, saved with
+/// its holder. The built-in worker doesn't fetch the key, the worker's
+/// result under that token commits as current (not as a late result), and
+/// nothing is counted twice. Another worker's record under that token is
+/// late (it doesn't hold it) and refused while the key is in flight. The sink tells the server which workers keep
+/// no restored lease (quarantined or purged).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_remote_lease_outlives_a_restart_with_its_holder() {
+    let rig = Rig::new(&[], 0).await;
+    let t = prepared(&rig.worker_store, &info("Kept.Over.Restart.2026.mkv", GIB));
+    let key = t.info_hash;
+    let token = rig.lease(W, key, 1);
+    let Rig { db, pipeline, .. } = rig;
+    let stopped = now();
+    let store = pipeline.shutdown().await.unwrap();
+    let queue = store.load_fetch_queue().unwrap();
+    assert_eq!(queue.len(), 1);
+    assert_eq!(
+        queue[0].held,
+        Some(lodestar_store::QueueHolder {
+            worker: W.0,
+            token: token.0
+        })
+    );
+    until("a new second", || now() > stopped).await;
+    let pipeline = Pipeline::start(config(), store, vec![]).await.unwrap();
+    let fake = Arc::new(Fake::default());
+    fake.refused.lock().unwrap().push(WorkerId(9));
+    let sink = sink_for(&pipeline, &db, fake, 0);
+    assert!(sink.refuses_worker(WorkerId(9)) && !sink.refuses_worker(W));
+    let authority = pipeline.monitor().lease_authority().clone();
+    assert!(authority.held(W, &key, token).is_some());
+    assert_eq!(
+        authority.held_by(WorkerId::LOCAL),
+        0,
+        "not the built-in worker's"
+    );
+    // Another worker's result under the same pre-restart token: it doesn't
+    // hold it, so the record is late, and the key is in flight, so it's
+    // refused. The holder keeps its lease.
+    let remote = pipeline.monitor().remote().clone();
+    let other = WorkerId(8);
+    assert!(sink.results(other, payload_as(other, 1, vec![record(t.clone(), token)])));
+    until("the other worker's record is refused", || {
+        stat(&remote, |s| &s.stale) == 1
+    })
+    .await;
+    assert!(authority.held(W, &key, token).is_some());
+    assert!(reader(&db).find(&key).unwrap().is_none());
+    // The holder's, under the same token: current.
+    assert!(sink.results(W, payload(1, vec![record(t, token)])));
+    until("the result is stored", || {
+        reader(&db).find(&key).unwrap().is_some()
+    })
+    .await;
+    until("its lease ends", || !authority.in_flight(&key)).await;
+    assert_eq!(stat(&remote, |s| &s.late), 0, "current, not late");
+    let store = pipeline.shutdown().await.unwrap();
+    let funnel = store.cohorts(0, now().div_euclid(3600) + 1).unwrap();
+    let count = |stage: Stage| -> i64 {
+        funnel
+            .iter()
+            .filter(|c| c.stage == stage as u8)
+            .map(|c| c.count)
+            .sum()
+    };
+    assert_eq!(
+        (
+            count(Stage::Harvested),
+            count(Stage::Stored),
+            count(Stage::Lost)
+        ),
+        (1, 1, 0)
+    );
+}
+
+/// X-cluster-reconcile-keys: every start takes a later lease-token epoch
+/// than the last, so no token is ever issued twice: a restart in the same
+/// second with nothing restored, and one after a restore raised the epoch
+/// past the clock (its floor saved), both go higher.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_start_takes_a_later_epoch_than_the_last() {
+    let rig = Rig::new(&[], 0).await;
+    let first = rig.authority().epoch();
+    let Rig { pipeline, .. } = rig;
+    let mut store = pipeline.shutdown().await.unwrap();
+    assert_eq!(
+        store
+            .setting_i64(lodestar_pipeline::EPOCH_FLOOR_SETTING)
+            .unwrap(),
+        Some(i64::from(first))
+    );
+    // At once, with no wait for a new second.
+    let pipeline = Pipeline::start(config(), store, vec![]).await.unwrap();
+    let second = pipeline.monitor().lease_authority().epoch();
+    assert!(second > first, "{second} > {first}");
+    store = pipeline.shutdown().await.unwrap();
+    // A floor far past the clock, as a store restored from a later copy
+    // leaves.
+    let floor = now() + 1_000;
+    store
+        .set_setting_i64(lodestar_pipeline::EPOCH_FLOOR_SETTING, floor)
+        .unwrap();
+    let pipeline = Pipeline::start(config(), store, vec![]).await.unwrap();
+    let third = pipeline.monitor().lease_authority().epoch();
+    assert_eq!(i64::from(third), floor + 1);
+    pipeline.shutdown().await.unwrap();
 }
 
 /// No lease is granted to a remote worker while the coordinator's
@@ -2340,6 +2455,7 @@ async fn a_saved_row_for_a_stored_key_is_not_restored() {
             priority: 0,
             attempts: 0,
             private_source: false,
+            held: None,
         }])
         .unwrap();
     let pipeline = Pipeline::start(config(), store, vec![]).await.unwrap();
@@ -2393,6 +2509,7 @@ async fn saved_keys_held_or_blocked_are_not_restored() {
             priority: 0,
             attempts: 0,
             private_source: false,
+            held: None,
         })
         .collect();
     let dir = tempfile::tempdir().unwrap();

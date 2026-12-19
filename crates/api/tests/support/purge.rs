@@ -519,6 +519,7 @@ pub fn fixture() -> Fixture {
             priority: 0,
             attempts: 0,
             private_source: i == ACCOUNT,
+            held: None,
         })
         .collect();
     s.save_fetch_queue(&queued).unwrap();

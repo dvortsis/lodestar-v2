@@ -177,8 +177,9 @@ pub struct Harness {
     swarm: Arc<coord::Swarm>,
     log: Arc<Mutex<Vec<FetchRecord>>>,
     /// Finding F1's fault log: per worker, each lease an injected fault
-    /// ended (a coordinator restart, or an expiry while the worker was cut
-    /// off or between sessions), with the worker's session count then.
+    /// ended (an expiry while the worker was cut off or between sessions,
+    /// or a coordinator restart that didn't give it back to its holder),
+    /// with the worker's session count then.
     orphans: Vec<HashMap<([u8; 20], u64), u64>>,
     generation: u32,
     /// The token epoch of grants since the last coordinator start.
@@ -736,7 +737,17 @@ impl Harness {
     /// unfetched, and those the coordinator holds for it that the worker
     /// hasn't seen yet (a grant still on the wire to a cut-off worker).
     fn orphan(&mut self, which: impl Fn(usize) -> bool) {
+        for (w, lease, at) in self.leases_of(which) {
+            self.orphans[w].insert(lease, at);
+        }
+    }
+
+    /// The leases of the workers `which` names, each with the worker's
+    /// session count: those it holds unfetched, and those the coordinator
+    /// holds for it.
+    fn leases_of(&self, which: impl Fn(usize) -> bool) -> Vec<(usize, ([u8; 20], u64), u64)> {
         let authority = self.coord().authority();
+        let mut out = Vec::new();
         for (w, worker) in self.workers.iter().enumerate() {
             if !which(w) {
                 continue;
@@ -750,14 +761,18 @@ impl Harness {
                     .map(|l| (k.hash.0, l.token.0))
             });
             for lease in s.held.iter().map(|(&k, &t)| (k, t)).chain(on_record) {
-                self.orphans[w].insert(lease, at);
+                out.push((w, lease, at));
             }
         }
+        out
     }
 
     async fn restart_coordinator(&mut self) -> Result<(), String> {
-        // Every lease a worker holds unfetched ends with this run.
-        self.orphan(|_| true);
+        // A clean restart gives each lease back to its holder under the
+        // same token (X-cluster-reconcile-keys). One the new run doesn't
+        // have current for that holder (the vet sent it back, or it was
+        // never saved) ended with this run: F1's fault log.
+        let before = self.leases_of(|_| true);
         let coord = self.coord.take().expect("a running coordinator");
         coord.stop().await;
         // A new epoch needs a new wall second (the pipeline's start second).
@@ -778,6 +793,16 @@ impl Harness {
             w.relay.retarget(coord.addr);
         }
         self.coord = Some(coord);
+        let authority = self.coord().authority();
+        for (w, (key, token), at) in before {
+            let id = self.workers[w].id;
+            let kept = authority
+                .get(&InfoHash(key))
+                .is_some_and(|l| l.holder == id && l.token.0 == token);
+            if !kept {
+                self.orphans[w].insert((key, token), at);
+            }
+        }
         for w in self.reachable() {
             let state = self.workers[w].state.clone();
             wait_until("the old session to end", DEADLINE, || {

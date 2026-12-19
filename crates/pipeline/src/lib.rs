@@ -101,6 +101,32 @@ pub mod event {
 }
 
 const FIRST_RUN_SETTING: &str = "first_run_at";
+
+/// The lease-token epoch the last start took (X-cluster-reconcile-keys):
+/// the next takes a later one, so no token is ever issued twice, even in
+/// the same second or after a restore raised the epoch.
+pub const EPOCH_FLOOR_SETTING: &str = "lease_epoch_floor";
+
+/// This run's lease-token epoch: its start second, unless an earlier run
+/// took that one or later ([`EPOCH_FLOOR_SETTING`]) or a saved holder's
+/// token is from that one or later; then one past the latest of those.
+/// Saved as the next start's floor before any token is issued.
+fn run_epoch(store: &mut Store, queue: &[QueuedKey], now: i64) -> Result<u32, Error> {
+    let floor = store
+        .setting_i64(EPOCH_FLOOR_SETTING)?
+        .and_then(|f| u32::try_from(f).ok());
+    let held = queue
+        .iter()
+        .filter_map(|q| q.held)
+        .map(|h| (h.token >> 32) as u32)
+        .max();
+    let after = |e: Option<u32>| e.map_or(0, |e| e.saturating_add(1));
+    let epoch = (now.clamp(0, i64::from(u32::MAX)) as u32)
+        .max(after(floor))
+        .max(after(held));
+    store.set_setting_i64(EPOCH_FLOOR_SETTING, i64::from(epoch))?;
+    Ok(epoch)
+}
 /// How long a plugin gets to stop before it's aborted, unless the config
 /// says otherwise ([`PipelineConfig::plugin_stop_timeout`]).
 pub const PLUGIN_STOP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -773,6 +799,7 @@ impl Pipeline {
             backfill_until,
             store_filter,
             refetch_finder,
+            epoch,
         ) = tokio::task::spawn_blocking(move || prepare(store, &manifests, backfill))
             .await
             .map_err(Error::Join)??;
@@ -867,8 +894,10 @@ impl Pipeline {
         // The coordinator's lease table. Keys saved in the queue were
         // leased in the last run; they're leased again here, without
         // counting a new harvest.
+        // Past every earlier run's epoch and every saved holder's token
+        // (`run_epoch`), so no token is issued twice.
         let coordinator = Arc::new(Coordinator::with_rollups(
-            started_at as u32,
+            epoch,
             LEASE_TTL_SECS,
             funnel.clone(),
             rollups.clone(),
@@ -884,7 +913,42 @@ impl Pipeline {
             held.contains(&key.0) || engine.blocked_hash(&[key.0]).is_some()
         };
         let mut refused = std::collections::HashSet::new();
-        for q in &queue {
+        // A key a remote worker held goes back to it under its own token
+        // (X-cluster-reconcile-keys): its reconcile finds the lease held,
+        // and the built-in worker doesn't fetch the key too. Before any
+        // other restore, so no token of this run can match one restored.
+        // The cluster server vets each holder once it's built
+        // (`LeaseAuthority::vet_restored`); one that never comes back
+        // expires a lease TTL from now.
+        let mut held_back = std::collections::HashSet::new();
+        for q in queue
+            .iter()
+            .filter(|q| config.remote_workers && !refuses(&q.info_hash))
+        {
+            let Some(h) = q.held else { continue };
+            let restored = RestoredLease {
+                cohort: q.cohort,
+                source: q.source,
+                sources: 1u64 << q.source.get(),
+                strategy: q.strategy,
+                discovered_at: if in_funnel(q.cohort) {
+                    q.cohort * 3600
+                } else {
+                    started_at.div_euclid(3600) * 3600
+                },
+            };
+            if coordinator.authority().restore_held(
+                WorkerId(h.worker),
+                q.info_hash,
+                lodestar_cluster::Token(h.token),
+                restored,
+                started_at,
+            ) {
+                prior.push((q.info_hash, restored));
+                held_back.insert(q.info_hash);
+            }
+        }
+        for q in queue.iter().filter(|q| !held_back.contains(&q.info_hash)) {
             // A refetch has no discovery hour: it was found at this start.
             let discovered_at = if in_funnel(q.cohort) {
                 q.cohort * 3600
@@ -909,7 +973,7 @@ impl Pipeline {
             }
             leases.insert(q.info_hash, token);
         }
-        queue.retain(|q| !refused.contains(&q.info_hash));
+        queue.retain(|q| !refused.contains(&q.info_hash) && !held_back.contains(&q.info_hash));
         let preparer = store.preparer();
         // One parse pool for every untrusted dict this node parses.
         let parses = parse::Parses::main(config.fetch.max_metadata);
@@ -1218,7 +1282,9 @@ impl Pipeline {
                 filter: config.filter.clone(),
             }),
             rollups: rollups.clone(),
-            epoch: started_at as u32,
+            // Above every token restored to its holder (X-cluster-reconcile-
+            // keys), so any earlier run's token is late unless held.
+            epoch: coordinator.authority().epoch(),
             prior: remote::Prior::new(prior, started_at),
             private_sources: remote::private_sources(
                 sources
@@ -1866,6 +1932,7 @@ fn prepare(
         i64,
         StoreFilter,
         Option<SourceId>,
+        u32,
     ),
     Error,
 > {
@@ -1925,6 +1992,7 @@ fn prepare(
         .map(|(_, id)| *id)
         .collect();
     queue.retain(|q| !saved_refetch(q, &finders));
+    let epoch = run_epoch(&mut store, &queue, now)?;
     // Every start: whatever is stored under a held hash (the floor, a
     // tombstone, quarantine) is deleted before anything is queued from the
     // store, and before the API serves anything (it starts after the
@@ -2028,6 +2096,7 @@ fn prepare(
         first_run + backfill,
         filter,
         refetch_finder,
+        epoch,
     ))
 }
 
@@ -2926,6 +2995,7 @@ mod tests {
             priority: 0,
             attempts: 0,
             private_source: false,
+            held: None,
         };
         // This build's refetch, whoever's peers it took.
         assert!(saved_refetch(

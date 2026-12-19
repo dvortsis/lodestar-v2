@@ -322,6 +322,58 @@ impl LeaseTable {
         token
     }
 
+    /// Re-establishes a remote worker's lease that outlived a coordinator
+    /// restart under its own `token` (X-cluster-reconcile-keys), so the
+    /// worker's reconcile finds it held and nobody else fetches the key.
+    /// Only before this table has issued a token: tokens issued afterwards
+    /// come from an epoch above every token restored this way, so none is
+    /// ever issued twice. `false` and nothing changed if the key is
+    /// leased, a token was issued already, `token` is in an epoch no
+    /// later one can follow, or `worker` is the built-in worker.
+    pub fn restore_held(
+        &mut self,
+        worker: WorkerId,
+        key: InfoHash,
+        token: Token,
+        lease: RestoredLease,
+        now: i64,
+    ) -> bool {
+        let epoch = (token.0 >> 32) as u32;
+        if worker == WorkerId::LOCAL
+            || self.seq != 0
+            || self.leases.contains_key(&key)
+            || epoch == u32::MAX
+        {
+            return false;
+        }
+        // Every token issued from here on is from a later epoch than any
+        // restored, whatever this run's start time says (a store restored
+        // from a copy may carry tokens from a later epoch than now).
+        if epoch >= self.epoch {
+            self.epoch = epoch + 1;
+        }
+        self.heartbeat(worker, now);
+        self.put(
+            key,
+            Lease {
+                holder: worker,
+                token,
+                cohort: lease.cohort,
+                source: lease.source,
+                sources: lease.sources,
+                strategy: lease.strategy,
+                discovered_at: lease.discovered_at,
+                finder: None,
+            },
+        );
+        true
+    }
+
+    /// The epoch the next token is issued in.
+    pub fn epoch(&self) -> u32 {
+        self.epoch
+    }
+
     /// Whether `token` is the key's current lease.
     pub fn is_current(&self, key: &InfoHash, token: Token) -> bool {
         self.leases.get(key).is_some_and(|l| l.token == token)
@@ -703,6 +755,16 @@ struct AuthorityState {
     /// The same as `hand_backs`, for keys whose record carries a second
     /// swarm hash ([`SWARM_HAND_BACK_ALLOWANCE`]).
     swarm_backs: HashMap<WorkerId, (i64, usize)>,
+    /// Remote leases restored under their own tokens at the start
+    /// ([`LeaseAuthority::restore_held`]), not yet vetted against their
+    /// holders' standing and caps ([`LeaseAuthority::vet_restored`]).
+    restored: Vec<(InfoHash, Token)>,
+    /// Tokens of leases restored to their holders whose holder hasn't
+    /// listed them in a reconcile yet. One that ends without an outcome
+    /// (its holder never came back) waits as a key the built-in worker
+    /// held, charging its holder nothing: the holder may be down with the
+    /// rest of the host. Bounded by the leases restored at the start.
+    unconfirmed: HashSet<Token>,
 }
 
 /// Which allowance a hand-back counts against.
@@ -827,7 +889,9 @@ impl AuthorityState {
     /// against its allowance for the window, marked fetched or not (a mark
     /// is the worker's own word): past it the key is dropped and the
     /// worker rests for a lease TTL. The built-in worker's always wait
-    /// (room permitting). Returns the keys dropped.
+    /// (room permitting), and so does a lease restored to its holder that
+    /// the holder hasn't listed since (`unconfirmed`), as the built-in
+    /// worker's. Returns the keys dropped.
     fn take_back_ended(
         &mut self,
         ended: Vec<(InfoHash, Lease)>,
@@ -835,7 +899,10 @@ impl AuthorityState {
     ) -> Vec<(InfoHash, Lease)> {
         let ttl = self.table.ttl_secs();
         let mut dropped = Vec::new();
-        for (key, lease) in ended {
+        for (key, mut lease) in ended {
+            if self.unconfirmed.remove(&lease.token) {
+                lease.holder = WorkerId::LOCAL;
+            }
             let w = lease.holder;
             if w != WorkerId::LOCAL {
                 let allowance = self.allowance(w);
@@ -1022,6 +1089,8 @@ impl LeaseAuthority {
                 hand_backs: HashMap::new(),
                 hand_back_allowance: HAND_BACK_ALLOWANCE,
                 swarm_backs: HashMap::new(),
+                restored: Vec::new(),
+                unconfirmed: HashSet::new(),
             }),
             events,
         }
@@ -1212,6 +1281,87 @@ impl LeaseAuthority {
         let token = s.table.restore(worker, key, lease, now);
         self.gauge(&s);
         token
+    }
+
+    /// Re-establishes a remote worker's lease saved by the previous run,
+    /// under its own token (not a harvest): its reconcile then finds it
+    /// held, and nobody else fetches the key (X-cluster-reconcile-keys).
+    /// Its holder gets a lease TTL from now to come back. `false` and
+    /// nothing changed if it can't be ([`LeaseTable::restore_held`]): the
+    /// caller restores the key as before. Call each before any other
+    /// restore or grant.
+    pub fn restore_held(
+        &self,
+        worker: WorkerId,
+        key: InfoHash,
+        token: Token,
+        lease: RestoredLease,
+        now: i64,
+    ) -> bool {
+        let mut s = self.lock_at(now);
+        if s.pending.contains_key(&key) || !s.table.restore_held(worker, key, token, lease, now) {
+            return false;
+        }
+        s.restored.push((key, token));
+        s.unconfirmed.insert(token);
+        self.gauge(&s);
+        true
+    }
+
+    /// The epoch the next token is issued in: above every token restored
+    /// with [`restore_held`](Self::restore_held).
+    pub fn epoch(&self) -> u32 {
+        self.lock().table.epoch()
+    }
+
+    /// Vets the leases [`restore_held`](Self::restore_held) gave back, once
+    /// the cluster can judge their holders: one whose holder `stands`
+    /// doesn't vouch for (revoked, unknown, quarantined or being purged)
+    /// ends and waits for a re-grant as a key the built-in worker held (no
+    /// loss, no allowance charged, no holder preferred). A restart never
+    /// undoes a revocation or a purge. A holder that stands keeps every
+    /// restored lease, past its cap or not: the cap only holds back new
+    /// grants until it holds fewer, as a lowered cap does (a lease taken
+    /// back would be fetched twice, by a holder that hasn't been told).
+    /// `stands` runs outside the authority's lock, once per holder.
+    /// Returns how many went back.
+    pub fn vet_restored(&self, stands: &dyn Fn(WorkerId) -> bool) -> usize {
+        let restored = std::mem::take(&mut self.lock().restored);
+        let mut holders: Vec<WorkerId> = {
+            let s = self.lock();
+            restored
+                .iter()
+                .filter_map(|(k, t)| s.table.get(k).filter(|l| l.token == *t))
+                .map(|l| l.holder)
+                .collect()
+        };
+        holders.sort_unstable();
+        holders.dedup();
+        let refused: HashSet<WorkerId> = holders.into_iter().filter(|&w| !stands(w)).collect();
+        let mut s = self.lock();
+        let mut dropped = Vec::new();
+        let mut back = 0;
+        for (key, token) in restored {
+            let Some(lease) = s.table.get(&key).copied().filter(|l| l.token == token) else {
+                continue;
+            };
+            if !refused.contains(&lease.holder) {
+                continue;
+            }
+            s.unconfirmed.remove(&token);
+            if let Some(lease) = s.table.release(&key, token) {
+                let lease = Lease {
+                    holder: WorkerId::LOCAL,
+                    ..lease
+                };
+                dropped.extend(s.park(key, lease, false));
+                back += 1;
+            }
+        }
+        self.gauge(&s);
+        drop(s);
+        self.dropped(&dropped);
+        back
     }
 
     /// [`restore`](Self::restore), only if `key` is neither leased, nor
@@ -1772,6 +1922,11 @@ impl LeaseAuthority {
         }
         let mut s = self.lock();
         let now = s.latest;
+        // Its restored leases it listed are its own again: from here on
+        // they count against its allowance as any lease does.
+        for t in listed {
+            s.unconfirmed.remove(t);
+        }
         let returned = s.table.reconcile(worker, session, listed);
         let n = returned.len();
         let dropped = s.take_back_ended(returned, now);
@@ -1810,15 +1965,22 @@ impl LeaseAuthority {
     /// re-grant, for the coordinator's fetch queue (§19.3: outstanding
     /// leases survive restarts), read under one lock into an owned list.
     /// The built-in worker's leases are in its pool's own snapshot.
-    pub fn outstanding_remote(&self) -> Vec<(InfoHash, RestoredLease)> {
+    /// A held lease comes with its holder and token, so a restart can give
+    /// it back to that worker (X-cluster-reconcile-keys); a waiting key
+    /// with none.
+    pub fn outstanding_remote(&self) -> Vec<Outstanding> {
         let s = self.lock();
-        s.table
+        let held = s
+            .table
             .leases
             .iter()
             .filter(|(_, l)| l.holder != WorkerId::LOCAL)
-            .chain(s.pending.iter())
-            .map(|(k, l)| (*k, RestoredLease::from(*l)))
-            .collect()
+            .map(|(k, l)| (*k, RestoredLease::from(*l), Some((l.holder, l.token))));
+        let waiting = s
+            .pending
+            .iter()
+            .map(|(k, l)| (*k, RestoredLease::from(*l), None));
+        held.chain(waiting).collect()
     }
 
     /// Leases held now.
@@ -1845,6 +2007,11 @@ impl LeaseAuthority {
         workers.iter().map(|&w| s.table.held_by(w)).collect()
     }
 }
+
+/// A remote lease or waiting key to save across a restart
+/// ([`LeaseAuthority::outstanding_remote`]): the key, what its lease keeps,
+/// and the holder and token if a remote worker holds it.
+pub type Outstanding = (InfoHash, RestoredLease, Option<(WorkerId, Token)>);
 
 /// What a lease keeps across a restart or a re-grant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2964,15 +3131,26 @@ mod tests {
             panic!()
         };
         assert_eq!(a.evict(B), 1);
-        let mut out: Vec<u8> = a.outstanding_remote().iter().map(|(k, _)| k.0[0]).collect();
+        let mut out: Vec<u8> = a
+            .outstanding_remote()
+            .iter()
+            .map(|(k, ..)| k.0[0])
+            .collect();
         out.sort_unstable();
         assert_eq!(out, [2, 3], "held by A, and waiting; not the local one");
-        let (_, l) = a
+        let (_, l, held) = a
             .outstanding_remote()
             .into_iter()
-            .find(|(k, _)| k.0[0] == 3)
+            .find(|(k, ..)| k.0[0] == 3)
             .unwrap();
         assert_eq!((l.sources, l.cohort), (1 << 3, (7_200 + 5) / 3600));
+        assert_eq!(held, None, "waiting: no holder");
+        let (.., held) = a
+            .outstanding_remote()
+            .into_iter()
+            .find(|(k, ..)| k.0[0] == 2)
+            .unwrap();
+        assert_eq!(held.map(|(w, _)| w), Some(A), "held: its holder");
     }
 
     /// WK-15: a lease keeps its finder only while no other worker (the
@@ -3349,6 +3527,338 @@ mod tests {
         let local = a.regrant_pending(&[WorkerId::LOCAL], 10, 612)[0].1[0].1;
         assert!(a.release(&key, local).is_some());
         assert!(a.commit(A, &key, t).is_none());
+    }
+
+    /// A coordinator restart as the pipeline does it (X-cluster-reconcile-
+    /// keys): the saved remote leases go back to their holders under their
+    /// own tokens first, then waiting keys and the built-in worker's keys
+    /// to the built-in worker. One event sink across both runs, so the
+    /// funnel spans the restart.
+    fn restart(
+        old: &LeaseAuthority,
+        events: &Arc<Counted>,
+        epoch: u32,
+        now: i64,
+    ) -> (LeaseAuthority, Vec<(InfoHash, Token)>) {
+        let a = LeaseAuthority::new(epoch, 600, events.clone());
+        let saved = old.outstanding_remote();
+        for (k, l, held) in &saved {
+            if let Some((w, t)) = held {
+                assert!(a.restore_held(*w, *k, *t, *l, now));
+            }
+        }
+        let local = saved
+            .iter()
+            .filter(|(.., held)| held.is_none())
+            .map(|&(k, l, _)| (k, a.restore(WorkerId::LOCAL, k, l, now)))
+            .collect();
+        (a, local)
+    }
+
+    fn shared() -> Arc<Counted> {
+        Arc::new(Counted::default())
+    }
+
+    /// After a restart, a remote worker's leases are its own again under
+    /// the same tokens: its reconcile lists them as held (nothing unknown,
+    /// nothing returned), the built-in worker holds none of them, and
+    /// nothing counts as harvested again.
+    #[test]
+    fn a_restart_gives_remote_leases_back_to_their_holders() {
+        let ev = shared();
+        let old = LeaseAuthority::new(100, 600, ev.clone());
+        let Claimed::Granted(t) = old.claim(A, claim(1, 0), 0) else {
+            panic!()
+        };
+        let Claimed::Granted(_) = old.claim(B, claim(2, 0), 0) else {
+            panic!()
+        };
+        assert_eq!(old.evict(B), 1, "waiting");
+        let (a, local) = restart(&old, &ev, 200, 50);
+        let key = InfoHash([1; 20]);
+        assert_eq!(a.held(A, &key, t).map(|l| l.cohort), Some(2));
+        assert_eq!(a.held_tokens(A, &[(key, t)]), [t], "nothing unknown");
+        assert_eq!(a.reconcile(A, 1, &[t].into_iter().collect()), 0);
+        assert_eq!(
+            local.len(),
+            1,
+            "the waiting key goes to the built-in worker"
+        );
+        assert_eq!(local[0].0, InfoHash([2; 20]));
+        assert_eq!(a.held_by(WorkerId::LOCAL), 1);
+        assert_eq!(get(&ev.harvested), 2, "no harvest again");
+        // The holder's commit under its pre-restart token counts once.
+        assert!(a.commit(A, &key, t).is_some());
+        assert!(a.commit(A, &key, t).is_none());
+    }
+
+    /// The holder gets one lease TTL from the restart to come back; silent
+    /// past it, its restored leases expire and wait for a re-grant.
+    #[test]
+    fn a_restored_holder_that_never_comes_back_expires_a_ttl_later() {
+        let ev = shared();
+        let old = LeaseAuthority::new(100, 600, ev.clone());
+        let Claimed::Granted(t) = old.claim(A, claim(1, 0), 0) else {
+            panic!()
+        };
+        let (a, _) = restart(&old, &ev, 200, 5_000);
+        assert_eq!(a.expire(5_600), 0, "within its TTL");
+        assert_eq!(a.expire(5_601), 1);
+        assert_eq!((a.len(), a.pending()), (0, 1));
+        assert!(a.commit(A, &InfoHash([1; 20]), t).is_none(), "stale now");
+    }
+
+    /// Tokens restored from a later epoch than this run's (a store restored
+    /// from a copy) are never issued again: the next token is from a later
+    /// epoch still. A restore under its own token comes before any grant.
+    #[test]
+    fn tokens_issued_after_a_restore_follow_every_restored_epoch() {
+        let ev = shared();
+        let a = LeaseAuthority::new(100, 600, ev.clone());
+        let future = Token((500u64 << 32) | 7);
+        let past = Token((50u64 << 32) | 9);
+        let l = RestoredLease::from(Lease {
+            holder: A,
+            token: future,
+            cohort: 2,
+            source: src(0),
+            sources: 1,
+            strategy: 1,
+            discovered_at: 7_200,
+            finder: None,
+        });
+        assert!(a.restore_held(A, InfoHash([1; 20]), future, l, 0));
+        assert!(a.restore_held(B, InfoHash([2; 20]), past, l, 0));
+        assert!(!a.restore_held(B, InfoHash([1; 20]), past, l, 0), "leased");
+        assert!(!a.restore_held(WorkerId::LOCAL, InfoHash([3; 20]), past, l, 0));
+        assert_eq!(a.epoch(), 501);
+        let Claimed::Granted(t) = a.claim(C, claim(4, 0), 0) else {
+            panic!()
+        };
+        assert_eq!(t.0 >> 32, 501);
+        assert!(
+            !a.restore_held(A, InfoHash([5; 20]), Token((900u64 << 32) | 1), l, 0),
+            "after a grant: refused"
+        );
+        let edge = Token(u64::from(u32::MAX) << 32);
+        let b = LeaseAuthority::new(100, 600, ev);
+        assert!(
+            !b.restore_held(A, InfoHash([1; 20]), edge, l, 0),
+            "no later epoch"
+        );
+    }
+
+    /// The vet once the cluster server is built: a holder that doesn't
+    /// stand (revoked, unknown, quarantined, being purged) keeps no
+    /// restored lease; they wait for a re-grant as keys the built-in worker
+    /// held (no loss, no allowance charged, no holder preferred). One that
+    /// stands keeps them all, past its cap: the cap holds back its new
+    /// grants until it holds fewer, as a lowered cap does.
+    #[test]
+    fn restored_leases_stay_with_every_holder_that_stands() {
+        let ev = shared();
+        let old = LeaseAuthority::new(100, 600, ev.clone());
+        for n in 1..=3 {
+            let Claimed::Granted(_) = old.claim(A, claim(n, 0), 0) else {
+                panic!()
+            };
+        }
+        let Claimed::Granted(_) = old.claim(B, claim(9, 0), 0) else {
+            panic!()
+        };
+        let (a, _) = restart(&old, &ev, 200, 10);
+        a.set_lease_cap(Some(2));
+        let asked = std::sync::Mutex::new(Vec::new());
+        let back = a.vet_restored(&|w| {
+            asked.lock().unwrap().push(w);
+            w != B
+        });
+        assert_eq!(back, 1, "B's");
+        assert_eq!(*asked.lock().unwrap(), [A, B], "once per holder");
+        assert_eq!((a.held_by(A), a.held_by(B), a.pending()), (3, 0, 1));
+        assert_eq!(get(&ev.lost), 0);
+        assert!(!a.lock().parked.contains_key(&B), "no allowance charged");
+        // Past its cap: no new key until it holds fewer.
+        let answers = a.claim_batch(A, &[claim(5, 0)], 11, None, None);
+        assert!(matches!(answers[..], [BatchAnswer::Capped]), "{answers:?}");
+        assert_eq!(a.vet_restored(&|_| false), 0, "vetted once");
+        // B's key goes to any target, B not preferred.
+        a.heartbeat(C, 10);
+        let granted = a.regrant_pending(&[C], 10, 11);
+        assert_eq!(granted[0].1.len(), 1);
+    }
+
+    /// A restored holder that never comes back (down with the host, say)
+    /// isn't charged for its restored leases' expiry: past its allowance,
+    /// they still all wait, nothing is lost, and it doesn't rest. Once it
+    /// has listed them in a reconcile they're its own, and their expiry
+    /// counts against it as any lease's does.
+    #[test]
+    fn restored_leases_charge_their_holder_only_once_it_lists_them() {
+        let ev = shared();
+        let old = LeaseAuthority::new(100, 600, ev.clone());
+        let mut tokens = Vec::new();
+        for n in 1..=3 {
+            let Claimed::Granted(t) = old.claim(A, claim(n, 0), 0) else {
+                panic!()
+            };
+            tokens.push(t);
+        }
+        let (a, _) = restart(&old, &ev, 200, 10);
+        a.set_lease_cap(Some(1));
+        assert_eq!(a.lock().allowance(A), 1);
+        assert_eq!(a.expire(611), 3);
+        assert_eq!((a.pending(), get(&ev.lost)), (3, 0), "all wait");
+        assert!(!a.resting(A, 612));
+        // Listed: its own again.
+        let (b, _) = restart(&old, &ev, 300, 1_000);
+        b.set_lease_cap(Some(1));
+        b.heartbeat(A, 1_000);
+        assert_eq!(b.reconcile(A, 1, &tokens.iter().copied().collect()), 0);
+        b.heartbeat(A, 1_000);
+        assert_eq!(b.expire(1_601), 3);
+        assert_eq!((b.pending(), get(&ev.lost)), (1, 2), "past its allowance");
+        assert!(b.resting(A, 1_602));
+    }
+
+    #[derive(Debug, Clone)]
+    enum Op {
+        Claim(u8, u8),
+        Commit(u8, u8),
+        Lose(u8, u8),
+        Fetched(u8, u8),
+        Silence(u8),
+        Tick(i64),
+        Regrant,
+        Restart(i8),
+    }
+
+    fn op() -> impl proptest::strategy::Strategy<Value = Op> {
+        use proptest::prelude::*;
+        prop_oneof![
+            4 => (0..4u8, 0..6u8).prop_map(|(w, k)| Op::Claim(w, k)),
+            2 => (0..4u8, 0..6u8).prop_map(|(w, k)| Op::Commit(w, k)),
+            1 => (0..4u8, 0..6u8).prop_map(|(w, k)| Op::Lose(w, k)),
+            1 => (0..4u8, 0..6u8).prop_map(|(w, k)| Op::Fetched(w, k)),
+            1 => (1..4u8).prop_map(Op::Silence),
+            2 => (1..900i64).prop_map(Op::Tick),
+            1 => Just(Op::Regrant),
+            1 => (-1..=1i8).prop_map(Op::Restart),
+        ]
+    }
+
+    proptest::proptest! {
+        /// X-cluster-reconcile-keys: across claims, outcomes, expiries,
+        /// re-grants and coordinator restarts (some into an earlier or the
+        /// same epoch), no key has two live holders. A worker holds a key
+        /// from its grant until its own outcome, or until an expiry ends
+        /// its lease (the only takeover §19.8 allows); every such lease is
+        /// the coordinator's current one for that worker. And the funnel
+        /// balances: harvested = committed + lost + in flight.
+        #[test]
+        fn no_key_has_two_live_holders_across_restarts(
+            ops in proptest::collection::vec(op(), 1..80)
+        ) {
+            let ev = shared();
+            let mut epoch = 100u32;
+            let mut a = LeaseAuthority::new(epoch, 600, ev.clone());
+            let mut now = 0i64;
+            let mut silent = HashSet::new();
+            let mut held: HashMap<(WorkerId, InfoHash), Token> = HashMap::new();
+            let mut committed = 0usize;
+            let worker = |w: u8| if w == 0 { WorkerId::LOCAL } else { WorkerId(u32::from(w)) };
+            for op in ops {
+                match op {
+                    Op::Claim(w, k) => {
+                        let w = worker(w);
+                        if silent.contains(&w) {
+                            continue;
+                        }
+                        if let Claimed::Granted(t) = a.claim(w, claim(k + 1, 0), now) {
+                            held.insert((w, InfoHash([k + 1; 20])), t);
+                        }
+                    }
+                    Op::Commit(w, k) | Op::Lose(w, k) | Op::Fetched(w, k) => {
+                        let (w, key) = (worker(w), InfoHash([k + 1; 20]));
+                        let Some(&t) = held.get(&(w, key)) else { continue };
+                        match op {
+                            Op::Commit(..) => {
+                                let done = if w == WorkerId::LOCAL {
+                                    a.release(&key, t)
+                                } else {
+                                    a.commit(w, &key, t)
+                                };
+                                proptest::prop_assert!(done.is_some());
+                                committed += 1;
+                                held.remove(&(w, key));
+                            }
+                            Op::Lose(..) => {
+                                proptest::prop_assert!(a.lost(&key, t, 1).is_some());
+                                held.remove(&(w, key));
+                            }
+                            _ if w != WorkerId::LOCAL => {
+                                a.fetched(w, &key, t, now);
+                            }
+                            _ => {}
+                        }
+                    }
+                    Op::Silence(w) => {
+                        silent.insert(worker(w));
+                    }
+                    Op::Tick(dt) => {
+                        now += dt;
+                        for w in 1..4 {
+                            if !silent.contains(&worker(w)) {
+                                a.heartbeat(worker(w), now);
+                            }
+                        }
+                        a.expire(now);
+                        // Ended by an expiry: the holder no longer counts.
+                        held.retain(|&(w, k), t| a.held(w, &k, *t).is_some());
+                    }
+                    Op::Regrant => {
+                        let targets: Vec<WorkerId> =
+                            (1..4).map(worker).filter(|w| !silent.contains(w)).collect();
+                        for (w, keys) in a.regrant_pending(&targets, 4, now) {
+                            for (k, t) in keys {
+                                held.insert((w, k), t);
+                            }
+                        }
+                    }
+                    Op::Restart(shift) => {
+                        epoch = epoch.saturating_add_signed(i32::from(shift));
+                        // The built-in worker's own keys come back from its
+                        // pool's snapshot, under new tokens.
+                        let mine: Vec<(InfoHash, Lease)> = held
+                            .iter()
+                            .filter(|((w, _), _)| *w == WorkerId::LOCAL)
+                            .map(|(&(_, k), _)| (k, a.get(&k).unwrap()))
+                            .collect();
+                        let (b, local) = restart(&a, &ev, epoch, now);
+                        b.vet_restored(&|_| true);
+                        held.retain(|(w, _), _| *w != WorkerId::LOCAL);
+                        for (k, t) in local {
+                            held.insert((WorkerId::LOCAL, k), t);
+                        }
+                        for (k, l) in mine {
+                            let t = b.restore(WorkerId::LOCAL, k, l.into(), now);
+                            held.insert((WorkerId::LOCAL, k), t);
+                        }
+                        a = b;
+                    }
+                }
+                let mut keys = HashSet::new();
+                for (&(w, k), &t) in &held {
+                    proptest::prop_assert!(keys.insert(k), "two live holders of {k:?}");
+                    proptest::prop_assert!(a.held(w, &k, t).is_some(), "{w:?} lost {k:?}");
+                }
+                let in_flight = a.len() + a.pending();
+                proptest::prop_assert_eq!(
+                    get(&ev.harvested),
+                    committed + get(&ev.lost) + in_flight
+                );
+            }
+        }
     }
 
     /// Past [`MAX_PENDING`], an accepted key that expires is dropped and

@@ -110,7 +110,9 @@ pub use saved::{
 };
 pub use schema::{PACKS_DEFAULTS_KEY, PACKS_FRESH_KEY, SNAPSHOT_MARGIN, latest_schema_version};
 pub use settings::RawSetting;
-pub use sources::{MAX_SOURCES, QueuedKey, SourceId, SourceRow, SourceSetting, SourceState};
+pub use sources::{
+    MAX_SOURCES, QueueHolder, QueuedKey, SourceId, SourceRow, SourceSetting, SourceState,
+};
 pub use subscriptions::{NewSubscription, Refresh, Subscription};
 pub use swarm::{
     SwarmRow, SwarmUpdate, TrackerCounts, TrackerRow, TrackerSample, swarm_flags, tracker_state,

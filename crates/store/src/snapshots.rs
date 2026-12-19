@@ -397,7 +397,7 @@ pub(crate) struct Plan {
 impl Plan {
     /// The newest schema version this table knows. A new migration must
     /// say here what its schema means for the purge.
-    pub(crate) const KNOWN_THROUGH: i64 = 24;
+    pub(crate) const KNOWN_THROUGH: i64 = 25;
 
     /// Per schema version (see the PR's table and `docs/decisions`):
     ///
@@ -514,6 +514,9 @@ impl Plan {
             // V24 (X-notify-dispatch) adds notification delivery rows:
             // keys, ids and states, no names or hashes (a re-send builds
             // its items again from the store): nothing more to purge.
+            // V25 (X-cluster-reconcile-keys) adds a saved key's remote
+            // holder id and lease token, fencing numbers beside a row
+            // already there: nothing more to purge.
             15..=Self::KNOWN_THROUGH => Some(Plan {
                 torrents: true,
                 filter: true,
