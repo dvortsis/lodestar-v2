@@ -420,7 +420,8 @@ fn migrates_a_v4_database_with_data() {
         store
             .connection()
             .execute_batch(
-                "ALTER TABLE torrents DROP COLUMN legacy_enc;
+                "DROP TABLE notify_deliveries;
+                 ALTER TABLE torrents DROP COLUMN legacy_enc;
                  DROP TABLE cs_sig_hashes; ALTER TABLE quarantine DROP COLUMN sig;
                  DROP TRIGGER paired_tombstoned; DROP TRIGGER paired_quarantined;
                  DROP TRIGGER paired_floored; DROP TABLE swarm_pairs; DROP TABLE floor_lists_delta;

@@ -815,6 +815,8 @@ impl Notifier {
     ) -> Notifier {
         let (tz, name, _) = crate::update::window::local_zone();
         let publish: Publish = Arc::new(move |e| {
+            // X-notify-dispatch: never blocks (a `try_send`).
+            crate::notify_dispatch::offer_update(&e);
             hub.publish(&Event::Updates(e));
         });
         Notifier::with(

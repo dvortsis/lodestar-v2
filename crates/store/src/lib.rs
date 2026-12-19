@@ -34,6 +34,7 @@ mod list_pending;
 #[cfg(test)]
 mod list_pending_tests;
 pub mod memstats;
+pub mod notify_log;
 pub mod open;
 #[cfg(test)]
 mod pair_tests;

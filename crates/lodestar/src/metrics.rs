@@ -753,7 +753,75 @@ pub fn render(m: &Monitor, dht: Option<&StatsSnapshot>, fetch: &FetchStats) -> S
             d.harvested_announce,
         );
     }
+    if let Some(n) = crate::notify_dispatch::published() {
+        render_notify(&mut o, &n);
+    }
     o.0
+}
+
+/// X-notify-dispatch: deliveries by channel and what was given up, from the
+/// running dispatcher (`docs/metrics.md`, "Notification delivery").
+/// Counts only: never a search, a name or an address.
+fn render_notify(o: &mut Out, n: &crate::notify_dispatch::DispatchStats) {
+    use crate::settings::notifications::Channel;
+    let get = |a: &std::sync::atomic::AtomicU64| a.load(Ordering::Relaxed);
+    let name = |c: Channel| match c {
+        Channel::Ntfy => "ntfy",
+        Channel::Discord => "discord",
+        Channel::Email => "email",
+        Channel::Webhook => "webhook",
+    };
+    for (family, help, counts) in [
+        (
+            "notify_delivered_total",
+            "Notifications a channel accepted, by channel, after any retries.",
+            &n.delivered,
+        ),
+        (
+            "notify_failed_total",
+            "Notifications a channel didn't accept after their retries, by channel.",
+            &n.failed,
+        ),
+    ] {
+        o.family(family, "counter", help);
+        for (at, c) in crate::notify_dispatch::CHANNELS.into_iter().enumerate() {
+            o.value(
+                family,
+                &format!("channel=\"{}\"", name(c)),
+                get(&counts[at]),
+            );
+        }
+    }
+    o.one(
+        "notify_retries_total",
+        "counter",
+        "Notification send attempts beyond each one's first, delivered or not.",
+        get(&n.retries),
+    );
+    o.one(
+        "notify_dropped_total",
+        "counter",
+        "Update events dropped because the notification inbox was full.",
+        get(&n.dropped),
+    );
+    o.one(
+        "notify_empty_total",
+        "counter",
+        "Notifications not sent: none of their results is shown any more, or their channel left the route.",
+        get(&n.empty),
+    );
+    o.one(
+        "notify_stale_total",
+        "counter",
+        "Notifications given up: sent once more already, left pending too long, or unreadable 3 times.",
+        get(&n.stale),
+    );
+    o.one(
+        "notify_unset_total",
+        "counter",
+        "Notifications given up because their channel was no longer set up.",
+        get(&n.unset),
+    );
 }
 
 /// X-vpn-bind: the crawl's interface, only with one set. Whether it's up
@@ -2195,6 +2263,33 @@ pub fn render_caches(
 mod tests {
     use super::*;
     use lodestar_pipeline::gate::{Excluded, Origin};
+
+    /// X-notify-dispatch: every channel is rendered, 0 included, with the
+    /// dispatcher's counts and nothing else.
+    #[test]
+    fn the_notification_delivery_series() {
+        let n = crate::notify_dispatch::DispatchStats::default();
+        n.delivered[1].store(3, Ordering::Relaxed);
+        n.failed[3].store(2, Ordering::Relaxed);
+        n.retries.store(4, Ordering::Relaxed);
+        n.empty.store(1, Ordering::Relaxed);
+        let mut o = Out(String::new());
+        render_notify(&mut o, &n);
+        let text = o.0;
+        for line in [
+            "lodestar_notify_delivered_total{channel=\"ntfy\"} 3",
+            "lodestar_notify_delivered_total{channel=\"webhook\"} 0",
+            "lodestar_notify_failed_total{channel=\"email\"} 2",
+            "lodestar_notify_failed_total{channel=\"discord\"} 0",
+            "lodestar_notify_retries_total 4",
+            "lodestar_notify_empty_total 1",
+            "lodestar_notify_dropped_total 0",
+            "lodestar_notify_stale_total 0",
+            "lodestar_notify_unset_total 0",
+        ] {
+            assert!(text.lines().any(|l| l == line), "{line} missing:\n{text}");
+        }
+    }
 
     /// X-vpn-bind: the two series exist only with an interface set, and
     /// follow the guard.

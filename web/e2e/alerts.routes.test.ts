@@ -557,7 +557,11 @@ test.describe('the alert page header at 320 px (DR-a-18)', () => {
 		expect(
 			await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
 		).toBe(true);
-		await expect(page.getByTestId('alert-notifications-link')).toHaveCount(0);
+		// X-notify-dispatch: the link shows, and leads to where alerts are routed.
+		await expect(page.getByTestId('alert-notifications-link')).toHaveAttribute(
+			'href',
+			/\/settings\/notifications(\?|$)/
+		);
 	});
 });
 

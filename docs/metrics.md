@@ -1148,3 +1148,17 @@ The indexer's replay of the log ([X-reindex-dedupe](decisions/2026-12-18-X-reind
 | Series | Type | Meaning |
 |---|---|---|
 | `search_indexed_total` | counter | Torrents the indexer added, plus reindex log entries it replayed and torrents a population backfill re-read, counted at commit. Since X-reindex-dedupe it leaves out entries the indexer skipped: an entry for a torrent the same catch-up step added from its row after the entry was logged, or one a later entry for the same torrent in that step supersedes. A replayed entry can still write nothing: a torrent the index hasn't reached yet, or a deletion. |
+
+## Notification delivery (X-notify-dispatch, 2026-12-18)
+
+Alerts and update news sent to ntfy, Discord and email ([the decision](decisions/2026-12-18-X-notify-dispatch.md)). Each delivery is recorded before it's sent, so a stop or crash sends it at most once more. Counted since the start; **absent** until the dispatcher is set up. Counts only: never a search, a name or an address. The Serve KPIs (§6.7) stay null for now.
+
+| Series | Type | Meaning |
+|---|---|---|
+| `notify_delivered_total{channel}` | counter | Notifications a channel accepted, after any retries, by `channel`: `ntfy`, `discord`, `email`, `webhook` (0 until webhooks are routed). Every channel is rendered, 0 included. |
+| `notify_failed_total{channel}` | counter | Notifications a channel didn't accept after their retries (4 attempts). They aren't tried again later. |
+| `notify_retries_total` | counter | Send attempts beyond each notification's first, delivered or not. |
+| `notify_dropped_total` | counter | Update events dropped because the dispatcher's inbox (64) was full. The update itself goes on. |
+| `notify_empty_total` | counter | Notifications not sent because none of their results was shown any more when built (removed, hidden, or not yet served), or their channel was taken off the route after they were claimed. |
+| `notify_stale_total` | counter | Notifications given up: their send had begun twice already, they were left pending more than a day, or the store couldn't build them 3 times in a row. |
+| `notify_unset_total` | counter | Notifications given up because their channel was no longer set up when sent. |

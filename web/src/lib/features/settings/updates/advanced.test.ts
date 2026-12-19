@@ -103,12 +103,11 @@ describe('Advanced', () => {
 		);
 	});
 
-	it('says the Notify me switches aren’t active yet', async () => {
+	it('says where Notify me sends', async () => {
 		await open();
-		// Nothing sends update messages yet (X-notify-dispatch): the group says so, as Transport's
-		// fields do, rather than presenting the switches as working.
-		expect(screen.getByRole('group', { name: 'Notify me (not active yet)' })).toBeTruthy();
-		expect(screen.getByText(/update messages aren.t sent until a later release/)).toBeTruthy();
+		// Update messages are delivered (X-notify-dispatch): the group points at the routes.
+		expect(screen.getByRole('group', { name: 'Notify me' })).toBeTruthy();
+		expect(screen.getByText(/chosen for updates in Settings → Notifications/)).toBeTruthy();
 	});
 
 	it('offers Stable and Beta only', async () => {
