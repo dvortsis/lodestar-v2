@@ -477,19 +477,42 @@ fn applied() -> String {
     .encode()
 }
 
-fn version(rule: PackRule) -> u32 {
-    lodestar_filter::packs::manifest::Manifest::builtin()
-        .entry(rule)
-        .current()
-        .version
+/// MW-2 and FK-2 at version 1, the rest as this build ships them, as the
+/// applied rows: an install that hasn't taken their narrowing.
+fn older() -> String {
+    at_version_1(&[PackRule::Mw2, PackRule::Fk2])
+}
+
+/// `rules` at version 1, the rest as this build ships them, as the applied
+/// rows.
+fn at_version_1(rules: &[PackRule]) -> String {
+    let manifest = lodestar_filter::packs::manifest::Manifest::builtin();
+    let mut record = lodestar_filter::packs::upgrade::current_record(&manifest);
+    for &rule in rules {
+        assert!(manifest.entry(rule).current().version > 1, "{}", rule.id());
+        record.0.insert(rule.id().to_owned(), 1);
+    }
+    record.encode()
+}
+
+/// `rule`'s version in the applied rows `rows`.
+fn version(rule: PackRule, rows: &str) -> u32 {
+    lodestar_filter::packs::upgrade::Applied::decode(rows)
+        .and_then(|a| a.get(rule))
+        .expect("every rule is applied")
 }
 
 /// The store before `change`: `on` packs switched on, as the change needs
-/// them, the corpus stored. Returns each torrent's id and hash.
-fn library(corpus: &[Torrent], on: &[&str], change: Change) -> (Store, Vec<(i64, [u8; 20])>) {
+/// them, the rules at the versions of the applied rows `rows`, the corpus
+/// stored. Returns each torrent's id and hash.
+fn library(
+    corpus: &[Torrent],
+    on: &[&str],
+    change: Change,
+    rows: &str,
+) -> (Store, Vec<(i64, [u8; 20])>) {
     let mut s = memory();
-    let rows = applied();
-    s.write_pack_versions([Some(&rows), Some(&rows)], None)
+    s.write_pack_versions([Some(rows), Some(rows)], None)
         .unwrap();
     for p in PACKS {
         s.set_pack_switch(p, on.contains(p)).unwrap();
@@ -515,22 +538,35 @@ fn library(corpus: &[Torrent], on: &[&str], change: Change) -> (Store, Vec<(i64,
     (s, ids)
 }
 
-fn apply(store: &mut Store, change: Change) {
+/// `change`, on a store whose rules are at the versions of `rows`.
+fn apply(store: &mut Store, change: Change, rows: &str) {
     match change {
         Change::Pack(p) => store.set_pack_switch(p, true).unwrap(),
-        Change::Versions(p) => {
-            let rows = applied();
-            store
-                .write_pack_versions([Some(&rows), Some(&rows)], Some((p, true)))
-                .unwrap()
-        }
+        Change::Versions(p) => store
+            .write_pack_versions([Some(rows), Some(rows)], Some((p, true)))
+            .unwrap(),
         Change::Rule(r) => store.set_pack_switch(r.id(), true).unwrap(),
         Change::Drop(r) => store
-            .set_pack_override_strengthening(r.id(), Some(&format!("1\n{}\ndrop", version(r))))
+            .set_pack_override_strengthening(
+                r.id(),
+                Some(&format!("1\n{}\ndrop", version(r, rows))),
+            )
             .unwrap(),
         Change::AtLeast(r) => store
-            .set_pack_override_strengthening(r.id(), Some(&format!("1\n{}\ndrop", version(r) + 7)))
+            .set_pack_override_strengthening(
+                r.id(),
+                Some(&format!("1\n{}\ndrop", version(r, rows) + 7)),
+            )
             .unwrap(),
+    }
+}
+
+/// `change` switched back.
+fn undo(store: &mut Store, change: Change) {
+    match change {
+        Change::Pack(p) | Change::Versions(p) => store.set_pack_switch(p, false).unwrap(),
+        Change::Rule(r) => store.set_pack_switch(r.id(), false).unwrap(),
+        Change::Drop(r) | Change::AtLeast(r) => store.set_pack_override(r.id(), None).unwrap(),
     }
 }
 
@@ -542,22 +578,23 @@ fn equivalent(
     corpus: &[Torrent],
     on: &[&str],
     change: Change,
+    rows: &str,
 ) -> Result<Vec<(PackRule, usize)>, String> {
     // By the re-judge of every stored torrent: nothing covered.
-    let (mut full, ids) = library(corpus, on, change);
+    let (mut full, ids) = library(corpus, on, change, rows);
     let f = loaded(&full);
     rejudge_all(&mut full, &f);
-    apply(&mut full, change);
+    apply(&mut full, change, rows);
     if full.pack_scan_covered().unwrap().is_some() {
         return Err("covered with no scan".into());
     }
     let f = loaded(&full);
     rejudge_all(&mut full, &f);
     // By the scan: covered, so the change puts no re-judge due.
-    let (mut scanned, same) = library(corpus, on, change);
+    let (mut scanned, same) = library(corpus, on, change, rows);
     assert_eq!(ids, same);
     judged_and_covered(&mut scanned);
-    apply(&mut scanned, change);
+    apply(&mut scanned, change, rows);
     let filter = loaded(&scanned);
     let engine = filter.current();
     if scanned
@@ -630,7 +667,203 @@ proptest! {
     /// exactly as the re-judge of every stored torrent leaves it.
     #[test]
     fn the_scan_judges_as_the_re_judge((corpus, on, change) in library_strategy()) {
-        if let Err(e) = equivalent(&corpus, &on, change) {
+        if let Err(e) = equivalent(&corpus, &on, change, &applied()) {
+            prop_assert!(false, "{:?}: {}", change, e);
+        }
+    }
+}
+
+/// The rules with an earlier version this build keeps.
+const OLDER: [PackRule; 2] = [PackRule::Mw2, PackRule::Fk2];
+
+const MB: u64 = 1 << 20;
+
+/// A music-production pack near MW-2@2's guard: samples in sample folders
+/// or not, presets, and an installer of one kind or another.
+fn sample_pack() -> impl Strategy<Value = Torrent> {
+    (
+        prop::collection::vec(
+            prop::sample::select(vec!["Kicks/", "Snares/", "Samples/", ""]),
+            1..4,
+        ),
+        0..3usize,
+        prop::sample::select(vec!["setup.exe", "setup.msi", "setup.bat"]),
+    )
+        .prop_map(|(folders, presets, installer)| {
+            let mut files: Vec<(String, u64)> = folders
+                .iter()
+                .enumerate()
+                .map(|(i, d)| (format!("{d}Sound {i:02}.wav"), 30 * MB))
+                .collect();
+            files.extend((0..presets).map(|i| (format!("Preset {i}.fxp"), 40_000)));
+            files.push((installer.to_owned(), 2 * MB));
+            Torrent {
+                name: "Example Pack WAV".to_owned(),
+                files,
+            }
+        })
+}
+
+/// A season of short episodes near FK-2@2's guard: the episodes' sizes
+/// about its floor and spread, under a name of the series or not.
+fn short_episodes() -> impl Strategy<Value = Torrent> {
+    (
+        prop::sample::select(vec![
+            "Example Shorts S01 1080p WEB",
+            "Example.Shorts.S01.1080p",
+        ]),
+        prop::collection::vec(
+            prop::sample::select(vec![16 * MB - 1, 16 * MB, 17 * MB, 30 * MB, 34 * MB + 1]),
+            1..4,
+        ),
+    )
+        .prop_map(|(name, sizes)| Torrent {
+            name: name.to_owned(),
+            files: sizes
+                .into_iter()
+                .enumerate()
+                .map(|(i, size)| {
+                    (
+                        format!("Example Shorts S01E{:02} 1080p WEB.mkv", i + 1),
+                        size,
+                    )
+                })
+                .collect(),
+        })
+}
+
+/// The general torrents, and ones near the guards MW-2 and FK-2 took after
+/// version 1.
+fn older_torrent() -> impl Strategy<Value = Torrent> {
+    prop_oneof![
+        3 => torrent(),
+        1 => sample_pack(),
+        1 => short_episodes(),
+    ]
+}
+
+/// A change that makes MW-2 or FK-2 hold more.
+fn older_change() -> impl Strategy<Value = Change> {
+    let pack = || prop::sample::select(vec!["malware", "fakes"]);
+    let rule = || prop::sample::select(OLDER.to_vec());
+    prop_oneof![
+        pack().prop_map(Change::Pack),
+        pack().prop_map(Change::Versions),
+        rule().prop_map(Change::Rule),
+        rule().prop_map(Change::Drop),
+        rule().prop_map(Change::AtLeast),
+    ]
+}
+
+/// What the scan put aside under `change`, switched back before today's
+/// filter judged it, is released: switching back holds less, which puts
+/// the re-judge of every stored torrent due, and that leaves every
+/// torrent's verdict as before the change.
+fn released(corpus: &[Torrent], on: &[&str], change: Change, rows: &str) -> Result<(), String> {
+    let (mut before, ids) = library(corpus, on, change, rows);
+    judged_and_covered(&mut before);
+    let (mut s, same) = library(corpus, on, change, rows);
+    assert_eq!(ids, same);
+    judged_and_covered(&mut s);
+    apply(&mut s, change, rows);
+    let engine = loaded(&s).current();
+    look(&mut s, &engine, false).unwrap();
+    let filter = loaded(&s);
+    scan_to_end(&mut s, &engine, &ctx(&filter)).unwrap();
+    undo(&mut s, change);
+    if s.core_rejudge_due(lodestar_filter::CORE_VERSION)
+        .unwrap()
+        .is_none()
+    {
+        return Err("switching back put no re-judge due".into());
+    }
+    let filter = loaded(&s);
+    rejudge_all(&mut s, &filter);
+    judge_waiting(&mut s, &filter);
+    let (a, b) = (verdicts(&before, &ids), verdicts(&s, &ids));
+    for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+        if x != y {
+            return Err(format!(
+                "{:?}: before the change {x:?}, switched back {y:?}",
+                corpus[i]
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn older_cases() -> u32 {
+    (equivalence_cases() / 4).max(1)
+}
+
+/// The engine on a store with `malware` and `fakes` on, its rules at the
+/// versions of `rows`.
+fn engine_at(rows: &str) -> Arc<Engine> {
+    let (s, _) = library(&[], &["malware", "fakes"], Change::Pack("spam"), rows);
+    loaded(&s).current()
+}
+
+/// The verdicts of `corpus` judged with `malware` and `fakes` on, the
+/// rules at the versions of `rows`.
+fn judged_at(corpus: &[Torrent], rows: &str) -> Vec<Verdict> {
+    let (mut s, ids) = library(corpus, &["malware", "fakes"], Change::Pack("spam"), rows);
+    let filter = loaded(&s);
+    rejudge_all(&mut s, &filter);
+    verdicts(&s, &ids)
+}
+
+/// The generated libraries reach what MW-2 and FK-2 hold only at version
+/// 1: over corpora from a fixed seed, each rule alone at version 1 leaves
+/// some torrents' verdicts other than at the version this build ships. So
+/// the test below tells the older versions from the newer.
+#[test]
+fn the_generator_reaches_what_only_version_1_holds() {
+    let mut runner = TestRunner::deterministic();
+    let corpora = prop::collection::vec(older_torrent(), 200);
+    let new = applied();
+    let mut reach: Map<PackRule, usize> = Map::new();
+    for _ in 0..4 {
+        let corpus = corpora.new_tree(&mut runner).unwrap().current();
+        let b = judged_at(&corpus, &new);
+        for rule in OLDER {
+            let a = judged_at(&corpus, &at_version_1(&[rule]));
+            *reach.entry(rule).or_default() += a.iter().zip(&b).filter(|(x, y)| x != y).count();
+        }
+    }
+    for rule in OLDER {
+        let n = reach.get(&rule).copied().unwrap_or(0);
+        assert!(n >= MIN_REACH, "{} at version 1 alone held {n}", rule.id());
+    }
+}
+
+/// The engine applies the older versions the rows hold.
+#[test]
+fn the_older_rows_apply_the_older_versions() {
+    let engine = engine_at(&older());
+    for rule in OLDER {
+        assert_eq!(engine.pack_versions.state(rule).apply, [1], "{}", rule.id());
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(older_cases()))]
+
+    /// With MW-2 and FK-2 at version 1: a change that makes them hold
+    /// more, handled by the scan, holds what the re-judge at that version
+    /// holds, and switched back it releases what it put aside.
+    #[test]
+    fn the_scan_judges_as_the_re_judge_at_older_versions(
+        (corpus, on, change) in (
+            prop::collection::vec(older_torrent(), 200),
+            prop::sample::subsequence(PACKS, 0..4),
+            older_change(),
+        )
+    ) {
+        let rows = older();
+        if let Err(e) = equivalent(&corpus, &on, change, &rows) {
+            prop_assert!(false, "{:?}: {}", change, e);
+        }
+        if let Err(e) = released(&corpus, &on, change, &rows) {
             prop_assert!(false, "{:?}: {}", change, e);
         }
     }
@@ -663,8 +896,8 @@ fn the_generator_reaches_every_rule() {
             1 => Change::Drop(r),
             _ => Change::AtLeast(r),
         };
-        for (rule, n) in
-            equivalent(&corpus, &on, change).unwrap_or_else(|e| panic!("{change:?}: {e}"))
+        for (rule, n) in equivalent(&corpus, &on, change, &applied())
+            .unwrap_or_else(|e| panic!("{change:?}: {e}"))
         {
             *reach.entry(rule).or_default() += n;
         }
@@ -684,7 +917,7 @@ fn the_scan_judges_as_the_re_judge_at_length() {
     let strategy = library_strategy();
     for _ in 0..equivalence_cases() {
         let (corpus, on, change) = strategy.new_tree(&mut runner).unwrap().current();
-        equivalent(&corpus, &on, change).unwrap_or_else(|e| panic!("{change:?}: {e}"));
+        equivalent(&corpus, &on, change, &applied()).unwrap_or_else(|e| panic!("{change:?}: {e}"));
     }
 }
 
@@ -706,7 +939,7 @@ fn every_rule_is_needed() {
         test_hooks::SKIP_RULE.with(|s| s.set(Some(r)));
         let caught = (0..32).find(|_| {
             let (corpus, on) = corpora.new_tree(&mut runner).unwrap().current();
-            equivalent(&corpus, &on, Change::Rule(r)).is_err()
+            equivalent(&corpus, &on, Change::Rule(r), &applied()).is_err()
         });
         test_hooks::SKIP_RULE.with(|s| s.set(None));
         println!(
@@ -973,7 +1206,7 @@ fn a_scan_goes_on_after_a_stop_and_starts_again_for_a_change_made_while_down() {
     again.stop();
     // A change while down: the next start finds the state differs from the
     // scan's and starts again from the first torrent.
-    let base = version(PackRule::Mw1);
+    let base = version(PackRule::Mw1, &applied());
     store
         .set_pack_override_strengthening("MW-1", Some(&format!("1\n{base}\ndrop")))
         .unwrap();
