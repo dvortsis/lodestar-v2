@@ -599,7 +599,8 @@ impl World {
                     .store()
                     .connection()
                     .query_row(
-                        "SELECT EXISTS (SELECT 1 FROM swarm_pairs WHERE v1 = ?1 AND v2 = ?2)",
+                        "SELECT EXISTS (SELECT 1 FROM swarm_pair_keys
+                         WHERE k = pair_k(?1) AND pair_open(?1, sealed) = ?2)",
                         [&hs[0][..], &hs[1][..]],
                         |r| r.get::<_, bool>(0),
                     )

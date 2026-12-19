@@ -2060,11 +2060,11 @@ impl Store {
                      SELECT hash FROM tombstones UNION SELECT hash FROM quarantine
                      UNION SELECT hash FROM cs_hashes UNION SELECT hash FROM temp.floor_lists
                  )
-                 SELECT p.v2 FROM held CROSS JOIN swarm_pairs p ON p.v1 = held.h
-                 WHERE p.v2 NOT IN held
-                 UNION
-                 SELECT p.v1 FROM held CROSS JOIN swarm_pairs p ON p.v2 = held.h
-                 WHERE p.v1 NOT IN held",
+                 SELECT DISTINCT p FROM (
+                     SELECT pair_open(held.h, s.sealed) AS p
+                     FROM held CROSS JOIN swarm_pair_keys s ON s.k = pair_k(held.h)
+                 )
+                 WHERE p NOT IN held",
             )?
             .query_map([], |r| r.get::<_, Vec<u8>>(0))?
             .filter_map(|h| h.map(|h| <[u8; 20]>::try_from(h).ok()).transpose())

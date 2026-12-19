@@ -56,8 +56,9 @@ fn fetched(s: &mut Store, raw: &[u8], extra_flags: i64, worker: u32) -> Inserted
     .prepared[0]
 }
 
+/// Pairs recorded: two keyed rows each.
 fn pair_count(s: &Store) -> i64 {
-    count(s, "SELECT count(*) FROM swarm_pairs")
+    count(s, "SELECT count(*) FROM swarm_pair_keys") / 2
 }
 
 fn waiting(s: &Store, id: i64) -> bool {
@@ -331,8 +332,8 @@ fn a_write_paired_outside_its_own_hashes_waits_to_be_judged() {
     );
 }
 
-/// A pair's rows are hashes only, and a delete through `delete_torrents`
-/// (Report) reaches the partner's row too.
+/// A pair's rows are keyed values only, and a delete through
+/// `delete_torrents` (Report) reaches the partner's row too.
 #[test]
 fn a_report_deletes_under_the_partner_too() {
     let mut s = store();
@@ -342,13 +343,13 @@ fn a_report_deletes_under_the_partner_too() {
     assert_eq!(s.delete_torrents(&[x]).unwrap(), [id]);
     let cols: Vec<String> = s
         .conn
-        .prepare("SELECT name FROM pragma_table_info('swarm_pairs') ORDER BY cid")
+        .prepare("SELECT name FROM pragma_table_info('swarm_pair_keys') ORDER BY cid")
         .unwrap()
         .query_map(params![], |r| r.get(0))
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(cols, ["v1", "v2"]);
+    assert_eq!(cols, ["k", "sealed"]);
 }
 
 /// What intake asks: a hash paired with a held one (a tombstone, a
@@ -460,12 +461,7 @@ fn swarm_partners_are_each_named_once_whichever_way_round() {
     let s = store();
     let (a, b, c, d) = ([1; 20], [2; 20], [3; 20], [4; 20]);
     let add = |v1: &[u8; 20], v2: &[u8; 20]| {
-        s.connection()
-            .execute(
-                "INSERT INTO swarm_pairs (v1, v2) VALUES (?1, ?2)",
-                params![&v1[..], &v2[..]],
-            )
-            .unwrap();
+        pairs::record(s.connection(), &[*v1, *v2]).unwrap();
     };
     // a–b both ways round, c–a reversed, a–d once.
     add(&a, &b);
@@ -483,4 +479,323 @@ fn swarm_partners_are_each_named_once_whichever_way_round() {
         s.swarm_partners(&[[9; 20]]).unwrap(),
         Vec::<[u8; 20]>::new()
     );
+}
+
+// ---------------------------------------------------------------------
+// The keyed format (`swarm_pair_keys`, `crate::pair_key`, X-pair-keys).
+
+use crate::StoreConfig;
+use crate::pair_key::PairKey;
+
+/// Whether `needle` appears anywhere in `hay`.
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+/// The bytes of a store file and its side file, as stored.
+fn file_bytes(db: &std::path::Path) -> Vec<u8> {
+    let mut out = std::fs::read(db).unwrap();
+    let wal = db.with_file_name(format!("{}-wal", db.file_name().unwrap().to_string_lossy()));
+    if let Ok(w) = std::fs::read(wal) {
+        out.extend(w);
+    }
+    out
+}
+
+fn keyed_config(seal: u8) -> StoreConfig {
+    StoreConfig {
+        pair_key: Some(PairKey::from_seal_key(&[seal; 32])),
+        ..StoreConfig::default()
+    }
+}
+
+/// Every way the store opens a connection gives it the pair functions:
+/// the writer, a reader beside it, the offline opener both ways, the
+/// immutable one, an in-memory store and a schema check's own build.
+#[test]
+fn every_store_connection_has_the_pair_functions() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("lodestar.db");
+    let writer = Store::open(&db, StoreConfig::default()).unwrap();
+    let has = |c: &rusqlite::Connection, what: &str| {
+        let k: Option<Vec<u8>> = c
+            .query_row("SELECT pair_k(?1)", [&[5u8; 20][..]], |r| r.get(0))
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(k.map(|k| k.len()), Some(20), "{what}");
+    };
+    has(writer.connection(), "writer");
+    let reader = Store::open_reader(&db, StoreConfig::default()).unwrap();
+    has(reader.connection(), "reader");
+    let busy = std::time::Duration::from_secs(10);
+    for access in [
+        crate::open::Access::ReadOnly,
+        crate::open::Access::ReadWrite,
+    ] {
+        let c = crate::open::open_file(&db, access, busy).unwrap();
+        has(&c, &format!("open_file {access:?}"));
+    }
+    drop((writer, reader));
+    has(
+        &crate::open::open_immutable(&db, busy).unwrap(),
+        "immutable",
+    );
+    has(
+        Store::open_in_memory(StoreConfig::default())
+            .unwrap()
+            .connection(),
+        "in memory",
+    );
+    let mut fresh = rusqlite::Connection::open_in_memory().unwrap();
+    crate::schema::migrate_to(&mut fresh, crate::schema::MIGRATIONS).unwrap();
+    has(&fresh, "a schema build");
+}
+
+/// A pair is stored as lookup values and sealed partners, never as the
+/// hashes themselves, and a hash's partner comes back from the hash.
+#[test]
+fn pair_records_are_stored_keyed() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("lodestar.db");
+    let (x, y) = ([0x5au8; 20], [0xa5u8; 20]);
+    {
+        let s = Store::open(&db, keyed_config(1)).unwrap();
+        pairs::record(&s.conn, &[x, y]).unwrap();
+        assert_eq!(pairs::partners(&s.conn, &x).unwrap(), [y]);
+        assert_eq!(pairs::partners(&s.conn, &y).unwrap(), [x]);
+        let bytes = file_bytes(&db);
+        assert!(
+            !contains(&bytes, &x) && !contains(&bytes, &y),
+            "before a checkpoint"
+        );
+    }
+    let bytes = file_bytes(&db);
+    assert!(
+        !contains(&bytes, &x) && !contains(&bytes, &y),
+        "after close"
+    );
+}
+
+/// A V25 store's `swarm_pairs` rows convert to the keyed format on the
+/// open that migrates it: each hash's partners come from
+/// `swarm_pair_keys`.
+#[test]
+fn the_migration_converts_to_the_keyed_format() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("lodestar.db");
+    let (x, y) = ([0x6bu8; 20], [0xb6u8; 20]);
+    {
+        let mut c = rusqlite::Connection::open(&db).unwrap();
+        crate::schema::configure(&c, 0).unwrap();
+        crate::schema::migrate_to(&mut c, &crate::schema::MIGRATIONS[..25]).unwrap();
+        c.execute(
+            "INSERT INTO swarm_pairs (v1, v2) VALUES (?1, ?2)",
+            params![&x[..], &y[..]],
+        )
+        .unwrap();
+        assert!(contains(&file_bytes(&db), &x), "the plain row is stored");
+    }
+    let s = Store::open(&db, keyed_config(2)).unwrap();
+    assert_eq!(pairs::partners(&s.conn, &x).unwrap(), [y]);
+    assert_eq!(pairs::partners(&s.conn, &y).unwrap(), [x]);
+    let bytes = file_bytes(&db);
+    assert!(
+        !contains(&bytes, &x) && !contains(&bytes, &y),
+        "after the migration"
+    );
+    drop(s);
+    let bytes = file_bytes(&db);
+    assert!(
+        !contains(&bytes, &x) && !contains(&bytes, &y),
+        "after close"
+    );
+}
+
+/// A store's pair records answer only to the key that wrote them: a
+/// writable open under another key is refused, a reader under it can't
+/// look a pair up, and a reset drops the records for the new key.
+#[test]
+fn a_pair_lookup_needs_the_install_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("lodestar.db");
+    let (x, y) = ([0x71u8; 20], [0x72u8; 20]);
+    {
+        let s = Store::open(&db, keyed_config(3)).unwrap();
+        pairs::record(&s.conn, &[x, y]).unwrap();
+    }
+    let err = Store::open(&db, keyed_config(4)).unwrap_err().to_string();
+    assert!(err.contains("seal.key"), "{err}");
+    assert!(!err.contains("PairKey"), "{err}");
+    let reader = Store::open_reader(&db, keyed_config(4)).unwrap();
+    assert!(
+        reader.swarm_partners(&[x]).is_err(),
+        "a reader under another key"
+    );
+    drop(reader);
+    // The reset, for a lost key: the records go, the new key is recorded.
+    let c = crate::open::open_to_replace(&db, std::time::Duration::ZERO).unwrap();
+    assert_eq!(
+        crate::pair_key::reset(&c, &PairKey::from_seal_key(&[4; 32])).unwrap(),
+        2
+    );
+    drop(c);
+    let s = Store::open(&db, keyed_config(4)).unwrap();
+    assert!(pairs::partners(&s.conn, &x).unwrap().is_empty());
+    // And the first key is the wrong one.
+    drop(s);
+    assert!(Store::open(&db, keyed_config(3)).is_err());
+}
+
+mod oracle {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn h(n: u8) -> [u8; 20] {
+        [n; 20]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(48))]
+
+        /// The keyed lookup gives exactly a plain model's partners for any
+        /// set of pairs, and a hold under any hash covers its partners as
+        /// the model says (`held_with_partners`).
+        #[test]
+        fn keyed_lookups_match_a_plain_model(
+            pairs in proptest::collection::vec((1u8..12, 1u8..12), 0..14),
+            held in proptest::collection::btree_set(1u8..12, 0..4),
+        ) {
+            let s = store();
+            let mut model: BTreeMap<u8, BTreeSet<u8>> = BTreeMap::new();
+            for &(a, b) in &pairs {
+                pairs::record(&s.conn, &[h(a), h(b)]).unwrap();
+                if a != b {
+                    model.entry(a).or_default().insert(b);
+                    model.entry(b).or_default().insert(a);
+                }
+            }
+            for n in &held {
+                hold_row(&s, "tombstones", h(*n));
+            }
+            for n in 1u8..12 {
+                let mut got: Vec<u8> = pairs::partners(&s.conn, &h(n))
+                    .unwrap()
+                    .into_iter()
+                    .map(|p| p[0])
+                    .collect();
+                got.sort_unstable();
+                let want: Vec<u8> = model.get(&n).map(|m| m.iter().copied().collect()).unwrap_or_default();
+                prop_assert_eq!(&got, &want, "partners of {}", n);
+                let covered = held.contains(&n)
+                    || model.get(&n).is_some_and(|m| m.iter().any(|p| held.contains(p)));
+                prop_assert_eq!(s.held_with_partners(&[h(n)]).unwrap(), covered, "hold reach of {}", n);
+            }
+        }
+    }
+}
+
+/// Records with no check row can't be told from another key's: a
+/// writable open is refused, and the reset mends it.
+#[test]
+fn records_without_a_check_are_held_as_another_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("lodestar.db");
+    {
+        let s = Store::open(&db, keyed_config(5)).unwrap();
+        pairs::record(&s.conn, &[[0x81; 20], [0x82; 20]]).unwrap();
+        s.conn
+            .execute(
+                "DELETE FROM settings WHERE key = ?1",
+                [crate::pair_key::CHECK_SETTING],
+            )
+            .unwrap();
+    }
+    assert!(Store::open(&db, keyed_config(5)).is_err());
+    let c = crate::open::open_to_replace(&db, std::time::Duration::ZERO).unwrap();
+    crate::pair_key::reset(&c, &PairKey::from_seal_key(&[5; 32])).unwrap();
+    drop(c);
+    drop(Store::open(&db, keyed_config(5)).unwrap());
+}
+
+/// The hold check's partner lookup, timed as X-rejudge-parallel timed it
+/// (several readers at once, each with its own connection): the
+/// `swarm_pairs` query and the keyed lookup, on the same pairs and disk. Run by hand:
+/// `cargo test -p lodestar-store --release pair_lookup_cost -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn pair_lookup_cost() {
+    use std::time::Instant;
+    const PAIRS: u32 = 100_000;
+    const LOOKUPS: u32 = 200_000;
+    let h = |i: u32, side: u8| -> [u8; 20] {
+        let mut b = [side; 20];
+        b[..4].copy_from_slice(&i.to_le_bytes());
+        b
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("cost.db");
+    let key = PairKey::from_seal_key(&[7; 32]);
+    {
+        let c = rusqlite::Connection::open(&db).unwrap();
+        crate::pair_key::register(&c, Some(key.clone())).unwrap();
+        c.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE swarm_pairs (v1 BLOB NOT NULL, v2 BLOB NOT NULL,
+                 PRIMARY KEY (v1, v2)) STRICT, WITHOUT ROWID;
+             CREATE INDEX swarm_pairs_v2 ON swarm_pairs (v2);
+             CREATE TABLE swarm_pair_keys (k BLOB NOT NULL, sealed BLOB NOT NULL,
+                 PRIMARY KEY (k, sealed)) STRICT, WITHOUT ROWID;
+             BEGIN;",
+        )
+        .unwrap();
+        for i in 0..PAIRS {
+            let (a, b) = (h(i, 1), h(i, 2));
+            c.execute(
+                "INSERT INTO swarm_pairs VALUES (?1, ?2)",
+                params![&a[..], &b[..]],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO swarm_pair_keys VALUES (pair_k(?1), pair_open(?1, ?2)),
+                                                    (pair_k(?2), pair_open(?2, ?1))",
+                params![&a[..], &b[..]],
+            )
+            .unwrap();
+        }
+        c.execute_batch("COMMIT; PRAGMA wal_checkpoint(TRUNCATE);")
+            .unwrap();
+    }
+    let old = "SELECT v2 FROM swarm_pairs WHERE v1 = ?1
+               UNION ALL SELECT v1 FROM swarm_pairs WHERE v2 = ?1";
+    let new = "SELECT pair_open(?1, sealed) FROM swarm_pair_keys WHERE k = pair_k(?1)";
+    for readers in [1u32, 4] {
+        for (name, sql) in [("V24 plain", old), ("V26 keyed", new)] {
+            let start = Instant::now();
+            std::thread::scope(|s| {
+                for r in 0..readers {
+                    let (db, key) = (db.clone(), key.clone());
+                    s.spawn(move || {
+                        let c = rusqlite::Connection::open(&db).unwrap();
+                        crate::pair_key::register(&c, Some(key)).unwrap();
+                        let mut stmt = c.prepare_cached(sql).unwrap();
+                        let mut found = 0u32;
+                        for i in 0..LOOKUPS / readers {
+                            // Half the hashes are paired, half aren't.
+                            let n = (i * 7919 + r * 104_729) % (2 * PAIRS);
+                            let q = if n < PAIRS { h(n, 1) } else { h(n, 3) };
+                            found += stmt
+                                .query_map([&q[..]], |r| r.get::<_, Vec<u8>>(0))
+                                .unwrap()
+                                .count() as u32;
+                        }
+                        assert!(found > 0);
+                    });
+                }
+            });
+            let per = start.elapsed().as_secs_f64() * 1e6 / f64::from(LOOKUPS);
+            println!("{readers} reader(s), {name}: {per:.2} µs a lookup (wall, all readers)");
+        }
+    }
 }

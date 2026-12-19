@@ -761,6 +761,14 @@ const WRITES: &[(&str, &str, Reaches)] = &[
     ("store/list_pending.rs", "hide_under_lists", Reaches::Logs),
     ("store/list_pending.rs", "hold_in_copy", COPY),
     (
+        "store/pair_key.rs",
+        "reset",
+        Reaches::Otherwise(
+            "only `lodestar reset-pair-records`, with the store held exclusively and the \
+             server stopped: no batch runs alongside it",
+        ),
+    ),
+    (
         "store/pairs.rs",
         "record",
         Reaches::Otherwise(
@@ -812,7 +820,7 @@ const NEVER_READ: &[&str] = &[
 const TABLES: &[&str] = &[
     "torrents",
     "torrent_files",
-    "swarm_pairs",
+    "swarm_pair_keys",
     "class_corrections",
 ];
 
@@ -1104,7 +1112,7 @@ fn the_guard_reads_every_form_of_a_write() {
         r#""INSERT OR REPLACE INTO torrents (id) VALUES (1)""#,
         r#""INSERT INTO torrents (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET comp = 1""#,
         r#""REPLACE INTO torrent_files (torrent_id) VALUES (1)""#,
-        r#""DELETE FROM swarm_pairs""#,
+        r#""DELETE FROM swarm_pair_keys""#,
         r#""DELETE
             FROM class_corrections WHERE torrent_id = 1""#,
     ] {

@@ -15,6 +15,11 @@
 //!   not left in free pages or a rollback journal, so a copy of the data
 //!   folder (which also holds the seal key) doesn't yield it (owner,
 //!   2026-10-22). Set on every connection, read-only ones included.
+//! - **The pair-record functions** (`pair_k`, `pair_open`,
+//!   [`crate::pair_key`]): registered under the process's key, which the
+//!   hold tables' triggers and the pair queries call. A connection is then
+//!   held to the key that wrote the store's pair records
+//!   ([`crate::pair_key::verify`]).
 
 use std::path::Path;
 use std::time::Duration;
@@ -62,7 +67,13 @@ pub fn open_file(path: &Path, access: Access, busy: Duration) -> Result<Connecti
     if schema_check::recorded_version(&conn)? > crate::schema::latest_schema_version() {
         return inert(conn);
     }
-    checked(conn, access)
+    let conn = checked(conn, access)?;
+    crate::pair_key::verify(
+        &conn,
+        access,
+        crate::pair_key::resolve(None, Some(path)).as_ref(),
+    )?;
+    Ok(conn)
 }
 
 /// Opens an existing store file to replace it, whatever its schema: the
@@ -120,6 +131,8 @@ pub fn harden(conn: &Connection) -> Result<()> {
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL, false)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
     conn.pragma_update(None, "secure_delete", true)?;
+    let db = crate::pair_key::db_path(conn);
+    crate::pair_key::register(conn, crate::pair_key::resolve(None, db.as_deref()))?;
     Ok(())
 }
 
@@ -182,7 +195,13 @@ pub fn open_immutable(path: &Path, busy: Duration) -> Result<Connection> {
     if schema_check::recorded_version(&conn)? > crate::schema::latest_schema_version() {
         return inert(conn);
     }
-    checked(conn, Access::ReadOnly)
+    let conn = checked(conn, Access::ReadOnly)?;
+    crate::pair_key::verify(
+        &conn,
+        Access::ReadOnly,
+        crate::pair_key::resolve(None, Some(path)).as_ref(),
+    )?;
+    Ok(conn)
 }
 
 #[cfg(test)]

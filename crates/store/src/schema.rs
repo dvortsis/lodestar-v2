@@ -36,6 +36,7 @@ pub(crate) const MIGRATIONS: &[(i64, &str)] = &[
     (23, V23),
     (24, V24),
     (25, V25),
+    (26, V26),
 ];
 
 /// X-cluster-reconcile-keys (`docs/decisions/2026-12-19-X-cluster-reconcile-keys.md`):
@@ -50,6 +51,106 @@ const V25: &str = "
 ALTER TABLE fetch_queue ADD COLUMN holder INTEGER
     CHECK (holder IS NULL OR holder BETWEEN 1 AND 4294967295);
 ALTER TABLE fetch_queue ADD COLUMN token INTEGER;
+";
+
+/// X-pair-keys (`docs/decisions/2026-12-19-X-pair-keys.md`): the hybrid
+/// swarm pairs ([`crate::pairs`]) in a keyed format, `swarm_pair_keys`,
+/// two rows a pair: one per hash, its lookup value and its partner sealed
+/// under its own pad ([`crate::pair_key`]), under the install's key. The
+/// triggers that clear the unverified items and import candidates under a
+/// held hash's partner look it up the same way. `swarm_pairs` and its
+/// index go once their rows are converted. Needs the pair functions on
+/// the migrating connection (every store connection has them). An older
+/// build refuses the newer store (its schema version is too new).
+const V26: &str = "
+CREATE TABLE swarm_pair_keys (
+    k      BLOB NOT NULL CHECK (length(k) = 20),
+    sealed BLOB NOT NULL CHECK (length(sealed) = 20),
+    PRIMARY KEY (k, sealed)
+) STRICT, WITHOUT ROWID;
+INSERT OR IGNORE INTO swarm_pair_keys (k, sealed)
+    SELECT pair_k(v1), pair_open(v1, v2) FROM swarm_pairs
+    UNION ALL SELECT pair_k(v2), pair_open(v2, v1) FROM swarm_pairs;
+INSERT INTO settings (key, value)
+    SELECT 'pairs.key_check', pair_check() WHERE EXISTS (SELECT 1 FROM swarm_pair_keys)
+    ON CONFLICT (key) DO NOTHING;
+DROP TRIGGER paired_tombstoned;
+DROP TRIGGER paired_quarantined;
+DROP TRIGGER paired_floored;
+DROP INDEX swarm_pairs_v2;
+DROP TABLE swarm_pairs;
+CREATE TRIGGER paired_tombstoned AFTER INSERT ON tombstones BEGIN
+    INSERT INTO snapshot_deletions (hash, at)
+        SELECT key, unixepoch() FROM unverified_items
+        WHERE network = 0 AND key IN (SELECT pair_open(new.hash, sealed) FROM swarm_pair_keys
+                       WHERE k = pair_k(new.hash))
+        ON CONFLICT (hash) DO UPDATE SET at = max(at, excluded.at);
+    DELETE FROM unverified_items
+        WHERE network = 0 AND key IN (SELECT pair_open(new.hash, sealed) FROM swarm_pair_keys
+                       WHERE k = pair_k(new.hash));
+    INSERT INTO snapshot_deletions (hash, at)
+        SELECT hash, unixepoch() FROM import_candidates
+        WHERE hash IN (SELECT pair_open(new.hash, sealed) FROM swarm_pair_keys
+                       WHERE k = pair_k(new.hash))
+           OR (hash_v2 IS NOT NULL
+               AND substr(hash_v2, 1, 20) IN (SELECT pair_open(new.hash, sealed) FROM swarm_pair_keys
+                       WHERE k = pair_k(new.hash)))
+        ON CONFLICT (hash) DO UPDATE SET at = max(at, excluded.at);
+    DELETE FROM import_candidates
+        WHERE hash IN (SELECT pair_open(new.hash, sealed) FROM swarm_pair_keys
+                       WHERE k = pair_k(new.hash))
+           OR (hash_v2 IS NOT NULL
+               AND substr(hash_v2, 1, 20) IN (SELECT pair_open(new.hash, sealed) FROM swarm_pair_keys
+                       WHERE k = pair_k(new.hash)));
+END;
+CREATE TRIGGER paired_quarantined AFTER INSERT ON quarantine BEGIN
+    INSERT INTO snapshot_deletions (hash, at)
+        SELECT key, unixepoch() FROM unverified_items
+        WHERE network = 0 AND key IN (SELECT pair_open(new.hash, sealed) FROM swarm_pair_keys
+                       WHERE k = pair_k(new.hash))
+        ON CONFLICT (hash) DO UPDATE SET at = max(at, excluded.at);
+    DELETE FROM unverified_items
+        WHERE network = 0 AND key IN (SELECT pair_open(new.hash, sealed) FROM swarm_pair_keys
+                       WHERE k = pair_k(new.hash));
+    INSERT INTO snapshot_deletions (hash, at)
+        SELECT hash, unixepoch() FROM import_candidates
+        WHERE hash IN (SELECT pair_open(new.hash, sealed) FROM swarm_pair_keys
+                       WHERE k = pair_k(new.hash))
+           OR (hash_v2 IS NOT NULL
+               AND substr(hash_v2, 1, 20) IN (SELECT pair_open(new.hash, sealed) FROM swarm_pair_keys
+                       WHERE k = pair_k(new.hash)))
+        ON CONFLICT (hash) DO UPDATE SET at = max(at, excluded.at);
+    DELETE FROM import_candidates
+        WHERE hash IN (SELECT pair_open(new.hash, sealed) FROM swarm_pair_keys
+                       WHERE k = pair_k(new.hash))
+           OR (hash_v2 IS NOT NULL
+               AND substr(hash_v2, 1, 20) IN (SELECT pair_open(new.hash, sealed) FROM swarm_pair_keys
+                       WHERE k = pair_k(new.hash)));
+END;
+CREATE TRIGGER paired_floored AFTER INSERT ON cs_hashes BEGIN
+    INSERT INTO snapshot_deletions (hash, at)
+        SELECT key, unixepoch() FROM unverified_items
+        WHERE network = 0 AND key IN (SELECT pair_open(new.hash, sealed) FROM swarm_pair_keys
+                       WHERE k = pair_k(new.hash))
+        ON CONFLICT (hash) DO UPDATE SET at = max(at, excluded.at);
+    DELETE FROM unverified_items
+        WHERE network = 0 AND key IN (SELECT pair_open(new.hash, sealed) FROM swarm_pair_keys
+                       WHERE k = pair_k(new.hash));
+    INSERT INTO snapshot_deletions (hash, at)
+        SELECT hash, unixepoch() FROM import_candidates
+        WHERE hash IN (SELECT pair_open(new.hash, sealed) FROM swarm_pair_keys
+                       WHERE k = pair_k(new.hash))
+           OR (hash_v2 IS NOT NULL
+               AND substr(hash_v2, 1, 20) IN (SELECT pair_open(new.hash, sealed) FROM swarm_pair_keys
+                       WHERE k = pair_k(new.hash)))
+        ON CONFLICT (hash) DO UPDATE SET at = max(at, excluded.at);
+    DELETE FROM import_candidates
+        WHERE hash IN (SELECT pair_open(new.hash, sealed) FROM swarm_pair_keys
+                       WHERE k = pair_k(new.hash))
+           OR (hash_v2 IS NOT NULL
+               AND substr(hash_v2, 1, 20) IN (SELECT pair_open(new.hash, sealed) FROM swarm_pair_keys
+                       WHERE k = pair_k(new.hash)));
+END;
 ";
 
 /// X-notify-dispatch (`docs/decisions/2026-12-18-X-notify-dispatch.md`):
@@ -1383,6 +1484,7 @@ fn wal_took(conn: &Connection, mode: String) -> Result<()> {
 /// newer version, and snapshots an existing database before changing it
 /// (architecture §12).
 pub(crate) fn migrate(conn: &mut Connection, path: Option<&Path>) -> Result<()> {
+    let plain_pairs = has_table(conn, "swarm_pairs")?;
     migrate_creating(
         conn,
         path,
@@ -1390,7 +1492,20 @@ pub(crate) fn migrate(conn: &mut Connection, path: Option<&Path>) -> Result<()> 
         Some(CREATED),
         &crate::space::free_bytes,
     )?;
+    // V26 converted the `swarm_pairs` rows: a checkpoint folds the
+    // conversion into the file at once.
+    if plain_pairs && !has_table(conn, "swarm_pairs")? {
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    }
     repair_v12(conn)
+}
+
+fn has_table(conn: &Connection, name: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
+        [name],
+        |r| r.get(0),
+    )?)
 }
 
 /// Applies [`V12_REPAIR`] to a store with V12's pre-release journal (no
@@ -1502,6 +1617,7 @@ fn migrate_creating(
     created: Option<&str>,
     free: FreeSpace<'_>,
 ) -> Result<()> {
+    crate::pair_key::ensure_registered(conn)?;
     let tx = crate::begin_write(conn)?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -2125,12 +2241,12 @@ mod tests {
 
     /// Older builds opening this build's store refuse it as newer and
     /// change nothing: no migration, no snapshot, the file as it was. The
-    /// v0.5.1 code path (migrations through V12) and V13–V24 builds all
-    /// refuse a V25 store, and so do their read-only connections.
+    /// v0.5.1 code path (migrations through V12) and V13–V25 builds all
+    /// refuse a V26 store, and so do their read-only connections.
     #[test]
     fn older_builds_refuse_a_newer_store_untouched() {
         let latest = latest_schema_version();
-        assert_eq!(latest, 25);
+        assert_eq!(latest, 26);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("lodestar.db");
         drop(crate::Store::open(&path, crate::StoreConfig::default()).unwrap());
@@ -2851,7 +2967,7 @@ mod tests {
         assert_eq!(version(&conn), MIGRATIONS.last().unwrap().0);
         assert!(dir.path().join("lodestar.pre-v19.1.db").exists());
         assert_eq!(count(&conn, "torrents"), 49);
-        assert_eq!(count(&conn, "swarm_pairs"), 1);
+        assert_eq!(count(&conn, "swarm_pair_keys"), 2, "one pair, keyed");
     }
 
     #[test]

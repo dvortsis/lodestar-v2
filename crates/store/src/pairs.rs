@@ -1,6 +1,8 @@
 //! Hybrid swarms: which v1 hash and truncated v2 hash an info dict
-//! verified on this node proved to be one torrent's (`swarm_pairs`,
-//! schema V19, `docs/decisions/2026-11-29-X-filter03-fix-c.md`).
+//! verified on this node proved to be one torrent's (schema V19,
+//! `docs/decisions/2026-11-29-X-filter03-fix-c.md`), kept in a
+//! keyed format (`swarm_pair_keys`, [`crate::pair_key`]): a hash's
+//! partners come back from the hash itself and the install's key.
 //!
 //! A hold under either hash of a pair covers the other: every hold check
 //! on a write path asks [`held_hashes`], every delete under a held hash
@@ -21,8 +23,17 @@ pub(crate) fn record(c: &Connection, hashes: &[[u8; 20]]) -> Result<()> {
     if let [v1, v2] = hashes
         && v1 != v2
     {
-        c.prepare_cached("INSERT OR IGNORE INTO swarm_pairs (v1, v2) VALUES (?1, ?2)")?
-            .execute(params![&v1[..], &v2[..]])?;
+        c.prepare_cached(
+            "INSERT OR IGNORE INTO swarm_pair_keys (k, sealed)
+             VALUES (pair_k(?1), pair_open(?1, ?2)), (pair_k(?2), pair_open(?2, ?1))",
+        )?
+        .execute(params![&v1[..], &v2[..]])?;
+        // The key that writes the first record is the store's.
+        c.prepare_cached(
+            "INSERT INTO settings (key, value) VALUES ('pairs.key_check', pair_check())
+             ON CONFLICT (key) DO NOTHING",
+        )?
+        .execute([])?;
     }
     Ok(())
 }
@@ -30,28 +41,17 @@ pub(crate) fn record(c: &Connection, hashes: &[[u8; 20]]) -> Result<()> {
 /// The hashes `h` is paired with: its v2 hash when it's a v1 hash, and
 /// the other way round.
 pub(crate) fn partners(c: &Connection, h: &[u8; 20]) -> Result<Vec<[u8; 20]>> {
-    let mut stmt = c.prepare_cached(
-        "SELECT v2 FROM swarm_pairs WHERE v1 = ?1
-         UNION SELECT v1 FROM swarm_pairs WHERE v2 = ?1",
-    )?;
-    let rows = stmt.query_map([&h[..]], |r| r.get::<_, Vec<u8>>(0))?;
-    let mut out = Vec::new();
-    for row in rows {
-        out.extend(<[u8; 20]>::try_from(row?).ok());
-    }
-    Ok(out)
+    partners_all(c, h)
 }
 
-/// [`partners`] with no temporary table: `UNION ALL`, so a pair stored
-/// both ways round comes back twice. A plain `UNION` builds a table to drop
-/// the repeat on every call, which costs about five times as much once
-/// several readers run it at once (X-rejudge-parallel). For callers that
-/// drop repeats themselves.
+/// [`partners`]: one probe of the keyed table, each partner once (a row's
+/// key is its lookup value and sealed partner together), with no
+/// temporary table: X-rejudge-parallel measured a `UNION` that built one
+/// on every call at about five times the cost once several readers ran
+/// it at once.
 fn partners_all(c: &Connection, h: &[u8; 20]) -> Result<Vec<[u8; 20]>> {
-    let mut stmt = c.prepare_cached(
-        "SELECT v2 FROM swarm_pairs WHERE v1 = ?1
-         UNION ALL SELECT v1 FROM swarm_pairs WHERE v2 = ?1",
-    )?;
+    let mut stmt =
+        c.prepare_cached("SELECT pair_open(?1, sealed) FROM swarm_pair_keys WHERE k = pair_k(?1)")?;
     let rows = stmt.query_map([&h[..]], |r| r.get::<_, Vec<u8>>(0))?;
     let mut out = Vec::new();
     for row in rows {
@@ -215,15 +215,24 @@ pub(crate) fn row_held(c: &Connection, h: &[u8; 20]) -> Result<bool> {
 /// A rollback's copy and the live store's pairs, in the copy's
 /// transaction `tx`, once it has taken the live store's holds and lists.
 ///
-/// A copy with `swarm_pairs` takes the live store's pairs, and its build's
-/// start-up sweep removes what's stored under a held hash's partner.
+/// - A copy with the keyed format (V26 or later, the same install's key)
+///   takes the live store's records as they are, and its build's start-up
+///   sweep removes what's stored under a held hash's partner.
+/// - A copy from V19 to V25 reads pairs from `swarm_pairs`. It gets a
+///   row there, from the live store's records, for each hash it holds or
+///   one of its lists names: enough for its build to keep each hold, and
+///   each list's put-aside, reaching the partner. A pair with neither
+///   hash held or listed in the copy isn't written into it, so in that
+///   build a later hold under one of them doesn't reach the other.
+/// - A copy at a schema below V19 doesn't know the pairs, so they're applied to
+///   it: for each hash it holds, a partner not held there gets a copy of
+///   the hold's tombstone or quarantine row (a floor hash's partner a
+///   tombstone under the floor's rule, never a floor entry), and every
+///   stored torrent under either hash is deleted and logged for the
+///   indexer.
 ///
-/// An older copy's build doesn't know the pairs, so they're applied to it:
-/// for each pair with one hash held there and the other not, the other
-/// gets a copy of the hold's tombstone or quarantine row (a floor hash's
-/// partner a tombstone under the floor's rule, never a floor entry), and
-/// every stored torrent under either hash is deleted and logged for the
-/// indexer. Returns how many it deleted.
+/// Returns how many torrents it deleted. `live`'s pair functions read the
+/// live store's records; the copy's connection has the same key.
 pub(crate) fn carry_to_copy(
     tx: &Connection,
     live: &Connection,
@@ -236,52 +245,113 @@ pub(crate) fn carry_to_copy(
             |r| r.get(0),
         )
     };
-    if !has(live, "swarm_pairs")? {
+    if !has(live, "swarm_pair_keys")? {
         return Ok(0);
     }
-    let mut stmt = live.prepare("SELECT v1, v2 FROM swarm_pairs")?;
-    let pairs: Vec<(Vec<u8>, Vec<u8>)> = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    if has(tx, "swarm_pairs")? {
-        let mut add = tx.prepare("INSERT OR IGNORE INTO swarm_pairs (v1, v2) VALUES (?1, ?2)")?;
-        for (a, b) in &pairs {
-            add.execute(params![a, b])?;
+    let sqlite = |e: crate::Error| match e {
+        crate::Error::Sqlite(e) => e,
+        other => rusqlite::Error::ToSqlConversionFailure(Box::new(other)),
+    };
+    if has(tx, "swarm_pair_keys")? {
+        let rows: Vec<(Vec<u8>, Vec<u8>)> = live
+            .prepare("SELECT k, sealed FROM swarm_pair_keys")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut add =
+            tx.prepare("INSERT OR IGNORE INTO swarm_pair_keys (k, sealed) VALUES (?1, ?2)")?;
+        for (k, sealed) in &rows {
+            add.execute(params![k, sealed])?;
+        }
+        // The records come with the check of the key that wrote them (the
+        // copy's own, if it has one, stays: a different one is a mismatch
+        // the copy's next writable open refuses).
+        let check: Option<String> = live
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                [crate::pair_key::CHECK_SETTING],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(check) = check {
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO NOTHING",
+                [crate::pair_key::CHECK_SETTING, &check],
+            )?;
         }
         return Ok(0);
     }
     // What the floor-marked lists the copy took hold: the live store's.
-    let lists = crate::floor::list_hashes(live).map_err(|e| match e {
-        crate::Error::Sqlite(e) => e,
-        other => rusqlite::Error::ToSqlConversionFailure(Box::new(other)),
-    })?;
+    let lists = crate::floor::list_hashes(live).map_err(sqlite)?;
+    // Every hash the copy holds, read before anything below adds to them.
+    let mut held: BTreeSet<[u8; 20]> = lists.clone();
+    for table in ["cs_hashes", "tombstones", "quarantine"] {
+        let rows: Vec<Vec<u8>> = tx
+            .prepare(&format!("SELECT hash FROM {table}"))?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        held.extend(
+            rows.into_iter()
+                .filter_map(|h| <[u8; 20]>::try_from(h).ok()),
+        );
+    }
+    if has(tx, "swarm_pairs")? {
+        // The copy's other lists are followed through its own pairs
+        // (`list_pending::hide_under_lists`), so their hashes' pairs come
+        // too.
+        let mut reach = held.clone();
+        if has(tx, "subscriptions")? {
+            let data: Vec<Vec<u8>> = tx
+                .prepare(
+                    "SELECT d.data FROM subscriptions s
+                     JOIN subscription_data d ON d.sub_id = s.id AND d.pending = 0
+                     WHERE s.enabled AND NOT s.floor AND s.kind = 0",
+                )?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for d in &data {
+                reach.extend(
+                    d.chunks_exact(20)
+                        .filter_map(|h| <[u8; 20]>::try_from(h).ok()),
+                );
+            }
+        }
+        let mut add = tx.prepare(
+            "INSERT INTO swarm_pairs (v1, v2) SELECT ?1, ?2
+             WHERE NOT EXISTS (SELECT 1 FROM swarm_pairs
+                               WHERE (v1 = ?1 AND v2 = ?2) OR (v1 = ?2 AND v2 = ?1))",
+        )?;
+        for h in &reach {
+            for p in partners(live, h).map_err(sqlite)? {
+                add.execute(params![&h[..], &p[..]])?;
+            }
+        }
+        return Ok(0);
+    }
     let log = has(tx, "reindex_log")?;
     let mut deleted = 0;
-    for (a, b) in &pairs {
-        let (Ok(a), Ok(b)) = (<[u8; 20]>::try_from(&a[..]), <[u8; 20]>::try_from(&b[..])) else {
-            continue;
-        };
-        let (ha, hb) = (copy_hold(tx, &a, &lists)?, copy_hold(tx, &b, &lists)?);
-        match (&ha, &hb) {
-            (None, None) => continue,
-            (Some(src), None) => give_copy(tx, &b, src, now)?,
-            (None, Some(src)) => give_copy(tx, &a, src, now)?,
-            (Some(_), Some(_)) => {}
-        }
-        for h in [a, b] {
-            let ids: Vec<i64> = tx
-                .prepare_cached(
-                    "SELECT id FROM torrents WHERE info_hash = ?1
-                     UNION SELECT id FROM torrents
-                     WHERE info_hash_v2 IS NOT NULL AND substr(info_hash_v2, 1, 20) = ?1",
-                )?
-                .query_map([&h[..]], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
-            for id in ids {
-                if tx.execute("DELETE FROM torrents WHERE id = ?1", [id])? > 0 {
-                    deleted += 1;
-                    if log {
-                        tx.execute("INSERT INTO reindex_log (torrent_id) VALUES (?1)", [id])?;
+    for a in &held {
+        for b in partners(live, a).map_err(sqlite)? {
+            let (ha, hb) = (copy_hold(tx, a, &lists)?, copy_hold(tx, &b, &lists)?);
+            match (&ha, &hb) {
+                (Some(src), None) => give_copy(tx, &b, src, now)?,
+                (None, Some(src)) => give_copy(tx, a, src, now)?,
+                _ => {}
+            }
+            for h in [*a, b] {
+                let ids: Vec<i64> = tx
+                    .prepare_cached(
+                        "SELECT id FROM torrents WHERE info_hash = ?1
+                         UNION SELECT id FROM torrents
+                         WHERE info_hash_v2 IS NOT NULL AND substr(info_hash_v2, 1, 20) = ?1",
+                    )?
+                    .query_map([&h[..]], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                for id in ids {
+                    if tx.execute("DELETE FROM torrents WHERE id = ?1", [id])? > 0 {
+                        deleted += 1;
+                        if log {
+                            tx.execute("INSERT INTO reindex_log (torrent_id) VALUES (?1)", [id])?;
+                        }
                     }
                 }
             }

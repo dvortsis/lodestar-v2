@@ -294,7 +294,9 @@ fn load_paths(
             default_data_dir_unless_set(&mut c, default_dir);
             c
         })
-        .map_err(|e| format!("config: {e}"));
+        .map_err(|e| format!("config: {e}"))
+        // Before any store opens: the folder's pair key (X-pair-keys).
+        .and_then(|c| c.install_pair_key().map(|()| c));
     let data_dir = config
         .as_ref()
         .map_or(default_dir.to_path_buf(), |c| c.data_dir.clone());
