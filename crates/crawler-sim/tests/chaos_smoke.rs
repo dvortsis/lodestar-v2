@@ -151,7 +151,10 @@ async fn long_seeds_reconcile_and_stay_exactly_once() {
     let mut failed = Vec::new();
     for seed in long_seeds() {
         match chaos::run(seed, Shape::LONG).await {
-            Ok(r) => println!("seed {seed:#x}: F1_ENDED_LEASE {}", r.f1_ended_lease),
+            Ok(r) => println!(
+                "seed {seed:#x}: F1_ENDED_LEASE {} RETRY_AFTER_LOSS {}",
+                r.f1_ended_lease, r.retry_after_loss
+            ),
             Err(e) => {
                 eprintln!("{e}");
                 failed.push(seed);
