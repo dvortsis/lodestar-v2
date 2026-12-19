@@ -27,13 +27,17 @@ const SMOKE_BUDGET: Duration = Duration::from_secs(60);
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn smoke_seeds_reconcile_and_stay_exactly_once() {
     let start = Instant::now();
+    let mut replays = 0;
     for seed in SMOKE_SEEDS {
         let report = chaos::run(seed, Shape::SMOKE)
             .await
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(report.granted > 0, "seed {seed:#x} granted nothing");
+        assert!(report.stale_sent > 0, "seed {seed:#x} fenced nothing");
+        replays += report.replays;
         println!("seed {seed:#x}: {report:?}");
     }
+    assert!(replays > 0, "no smoke seed repeated a message");
     let took = start.elapsed();
     assert!(
         took < SMOKE_BUDGET,
@@ -98,6 +102,7 @@ fn every_plan_finds_every_key_once_and_the_smoke_set_draws_every_fault() {
         Step::Sever { worker: 0 },
         Step::RestartCoordinator,
         Step::Expire,
+        Step::Tick,
     ];
     assert!(delayed, "no smoke seed delays a message");
     for s in every {
@@ -125,7 +130,9 @@ fn long_seeds() -> std::ops::Range<u64> {
                 .expect("LODESTAR_CHAOS_SEEDS is <first>..<end>");
             parse(a)..parse(b)
         }
-        Err(_) => 0..0,
+        // Run with --ignored but no range: refuse, rather than pass having
+        // run nothing.
+        Err(_) => panic!("set LODESTAR_CHAOS_SEEDS=<first>..<end> to run the long seeds"),
     }
 }
 

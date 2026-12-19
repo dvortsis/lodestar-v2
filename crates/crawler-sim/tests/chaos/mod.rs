@@ -115,9 +115,9 @@ struct Folder(PathBuf);
 
 impl Folder {
     fn new(seed: u64) -> Folder {
-        let nanos = SystemClock.now_ms();
+        let ms = SystemClock.now_ms();
         let p = std::env::temp_dir().join(format!(
-            "lodestar-chaos-{}-{seed:x}-{nanos}",
+            "lodestar-chaos-{}-{seed:x}-{ms}",
             std::process::id()
         ));
         std::fs::create_dir_all(&p).expect("a scratch folder");
@@ -317,28 +317,31 @@ impl Harness {
         Ok(())
     }
 
-    /// Runs the plan, then the drain and the end checks.
+    /// Runs the plan, then the drain and the end checks. The coordinator
+    /// and workers stop either way, so a failed seed leaves nothing running
+    /// into the next one.
     pub async fn run(mut self) -> Result<Report, String> {
+        let result = self.run_inner().await;
+        self.shutdown().await;
+        result
+    }
+
+    async fn run_inner(&mut self) -> Result<Report, String> {
         let started = Instant::now();
         let steps = self.plan.steps.clone();
         for (i, step) in steps.iter().enumerate() {
             self.trace.push(format!("{i}: {step:?}"));
-            self.step(step)
-                .await
-                .map_err(|e| self.failure(&format!("step {i} {step:?}: {e}")))?;
-            self.wait_reconciled(|_| true)
-                .await
-                .map_err(|e| self.failure(&format!("after step {i} {step:?}: {e}")))?;
+            if let Err(e) = self.step(step).await {
+                return Err(self.failure(&format!("step {i} {step:?}: {e}")));
+            }
+            if let Err(e) = self.wait_reconciled(|_| true).await {
+                return Err(self.failure(&format!("after step {i} {step:?}: {e}")));
+            }
         }
-        self.drain()
-            .await
-            .map_err(|e| self.failure(&format!("drain: {e}")))?;
-        let report = self
-            .end_checks(started)
-            .await
-            .map_err(|e| self.failure(&e))?;
-        self.shutdown().await;
-        Ok(report)
+        if let Err(e) = self.drain().await {
+            return Err(self.failure(&format!("drain: {e}")));
+        }
+        self.end_checks(started).await.map_err(|e| self.failure(&e))
     }
 
     async fn step(&mut self, step: &Step) -> Result<(), String> {
@@ -404,7 +407,7 @@ impl Harness {
 
     async fn find(&mut self, w: usize, keys: &[usize]) -> Result<(), String> {
         let hashes: Vec<InfoHash> = keys.iter().map(|&k| self.keys[k].hash).collect();
-        let grants = self.workers[w].find(&hashes, &[]).await;
+        let grants = self.workers[w].find(&hashes, &[]).await?;
         if grants.len() != keys.len() {
             return Err(format!(
                 "worker {w}: {} answers to {} claims",
@@ -493,6 +496,9 @@ impl Harness {
         };
         let records_before = self.coord().remote().stats.records.load(Ordering::Acquire);
         let has_records = !payload.bytes.is_empty();
+        if !has_records && reports.is_empty() {
+            return Ok(());
+        }
         worker.send_raw(Some(payload), reports).await;
         worker.heartbeat().await;
         self.replays += 1;
@@ -528,15 +534,28 @@ impl Harness {
                 });
             }
         }
-        // Guessed tokens in this coordinator's epoch: never issued.
-        if let Some(epoch) = self.epoch {
-            for &(key, token) in history
+        // Guessed tokens in this coordinator's epoch: never issued. Before
+        // any grant since a restart, the epoch is read from a lease the
+        // coordinator restored.
+        let authority = self.coord().authority();
+        let epoch = self.epoch.or_else(|| {
+            self.keys
                 .iter()
-                .rev()
-                .filter(|(_, t)| t >> 32 == epoch)
-                .take(3)
-            {
-                let guess = token ^ (1 << 31);
+                .find_map(|k| authority.get(&k.hash))
+                .map(|l| l.token.0 >> 32)
+        });
+        if let Some(epoch) = epoch {
+            // Keys this worker held, newest first, then any key granted so
+            // far: three distinct ones.
+            let mut keys: Vec<[u8; 20]> = Vec::new();
+            let granted = self.first.keys().map(|&k| self.keys[k].hash.0);
+            for key in history.iter().rev().map(|&(k, _)| k).chain(granted) {
+                if keys.len() < 3 && !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+            for (n, key) in keys.into_iter().enumerate() {
+                let guess = (epoch << 32) | (1 << 31) | n as u64;
                 reports.push(OutcomeItem {
                     key,
                     token: guess,
@@ -544,24 +563,21 @@ impl Harness {
                         reason: Loss::TimedOut as u8,
                     },
                 });
+                // Keys whose fetch always fails get records too: if one
+                // were ever committed, the end checks find it stored.
                 let k = self.by_hash[&key];
-                // One record a key: a batch refuses a repeat whole.
-                if self.keys[k].fate == Fate::Fetches
-                    && !records.iter().any(|r: &ResultRecord| r.key.0 == key)
-                {
-                    records.push(ResultRecord {
-                        key: InfoHash(key),
-                        token: Token(guess),
-                        torrent: self.keys[k].torrent.clone(),
-                        sources: 0,
-                        metadata_at: self.clock.now_secs(),
-                        action: None,
-                        rule_version: 0,
-                        fix: None,
-                        private_source: false,
-                        source_adult: false,
-                    });
-                }
+                records.push(ResultRecord {
+                    key: InfoHash(key),
+                    token: Token(guess),
+                    torrent: self.keys[k].torrent.clone(),
+                    sources: 0,
+                    metadata_at: self.clock.now_secs(),
+                    action: None,
+                    rule_version: 0,
+                    fix: None,
+                    private_source: false,
+                    source_adult: false,
+                });
             }
         }
         if reports.is_empty() {
@@ -604,6 +620,24 @@ impl Harness {
     /// Moves base time; workers that can heartbeat do, then the server
     /// ticks (twice: expiry, then re-grants to the sessions left).
     async fn advance(&mut self, by: Duration) -> Result<(), String> {
+        // Results the coordinator took are committed before time moves:
+        // a commit delayed by a whole TTL is a stalled writer, which this
+        // harness doesn't inject (the decisions file names the finding it
+        // hides).
+        let authority = self.coord().authority();
+        let accepted: Vec<([u8; 20], u64)> = self
+            .workers
+            .iter()
+            .flat_map(|w| w.state().accepted_leases.clone())
+            .collect();
+        wait_until("accepted results to commit", DEADLINE, || {
+            let open = accepted
+                .iter()
+                .filter(|&&(k, t)| authority.current(&InfoHash(k), Token(t)).is_some())
+                .count();
+            (open == 0, open)
+        })
+        .await?;
         self.clock.advance(by);
         for w in self.reachable() {
             if self.workers[w].connected() {
@@ -700,7 +734,13 @@ impl Harness {
         let accepted: std::collections::HashSet<[u8; 20]> = self
             .workers
             .iter()
-            .flat_map(|w| w.state().accepted_keys.clone())
+            .flat_map(|w| {
+                w.state()
+                    .accepted_leases
+                    .iter()
+                    .map(|&(k, _)| k)
+                    .collect::<Vec<_>>()
+            })
             .collect();
         self.keys.iter().all(|k| match authority.get(&k.hash) {
             None => true,
@@ -758,7 +798,7 @@ impl Harness {
                     left.len()
                 ));
             }
-            let grants = self.workers[w].find(&left, &[peer()]).await;
+            let grants = self.workers[w].find(&left, &[peer()]).await?;
             for g in grants {
                 if let GrantItem::Granted { key, token, .. } = g {
                     // Lost between the look and the claim: found again.
@@ -857,7 +897,7 @@ impl Harness {
         s
     }
 
-    async fn shutdown(mut self) {
+    async fn shutdown(&mut self) {
         for w in &mut self.workers {
             w.forget_session();
         }

@@ -231,6 +231,36 @@ impl Plan {
             steps.push(step);
             drawn += 1;
         }
+        // Every plan fences and repeats at least once, on a worker that is
+        // up by then (the drain brings the rest back after).
+        for make in [
+            (|worker| Step::Stale { worker }) as fn(usize) -> Step,
+            |worker| Step::Replay { worker },
+        ] {
+            let probe = make(0);
+            let has = steps
+                .iter()
+                .any(|s| std::mem::discriminant(s) == std::mem::discriminant(&probe));
+            if !has {
+                let live: Vec<usize> = (0..shape.workers)
+                    .filter(|&w| state[w] == Up::Live)
+                    .collect();
+                let w = match live.first() {
+                    Some(&w) => w,
+                    None => {
+                        let w = rng.below(shape.workers);
+                        steps.push(if state[w] == Up::Dead {
+                            Step::Restart { worker: w }
+                        } else {
+                            Step::Heal { worker: w }
+                        });
+                        state[w] = Up::Live;
+                        w
+                    }
+                };
+                steps.push(make(w));
+            }
+        }
         Plan {
             seed,
             shape,

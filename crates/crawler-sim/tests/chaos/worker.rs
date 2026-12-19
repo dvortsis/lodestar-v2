@@ -7,9 +7,9 @@
 //! What survives a kill is what a worker keeps on disk: its credentials,
 //! its batch counter and its outbox (the results not yet accepted and the
 //! outcome reports not yet sent: the spool's job). Leases it held but
-//! hadn't fetched are memory and go with the process. On every new
-//! session it lists the leases its outbox still answers for (results and
-//! losses not yet acknowledged)
+//! hadn't fetched are memory: they survive a reconnect, not a kill. On
+//! every new session it lists every lease it still answers for (held,
+//! results and losses not yet acknowledged)
 //! ([`SessionHandle::holding`], WK-11b), so the coordinator gives the rest
 //! back for re-grant at once.
 
@@ -67,8 +67,8 @@ pub struct State {
     pub last: Option<(Payload, Vec<OutcomeItem>)>,
     /// Batches the coordinator accepted.
     pub accepted: BTreeSet<u64>,
-    /// The keys those batches carried.
-    pub accepted_keys: Vec<[u8; 20]>,
+    /// The leases those batches carried.
+    pub accepted_leases: Vec<([u8; 20], u64)>,
     /// Batches it refused for now (backpressure).
     pub refused: u64,
     /// The session ended (closed by either side).
@@ -202,17 +202,17 @@ impl Worker {
         let listed: Vec<HeldLease> = {
             let mut s = self.state();
             s.ended = false;
-            // Leases granted to an earlier session and never fetched:
-            // forgotten, so the coordinator gives them back.
-            s.held.clear();
             for p in s.outbox.values_mut() {
                 p.sent = false;
             }
-            // Fetched and not yet reported: results waiting for an answer
-            // and losses not yet sent.
-            s.outbox
-                .values()
-                .flat_map(|p| p.leases.iter().copied())
+            // Every lease it still answers for, as the worker runtime lists
+            // them: held and not yet fetched (kept across a reconnect, gone
+            // after a kill), results waiting for an answer, and losses not
+            // yet sent.
+            s.held
+                .iter()
+                .map(|(&k, &t)| (k, t))
+                .chain(s.outbox.values().flat_map(|p| p.leases.iter().copied()))
                 .chain(s.reports.iter().map(|r| (r.key, r.token)))
                 .map(|(key, token)| HeldLease { key, token })
                 .collect()
@@ -270,9 +270,13 @@ impl Worker {
 
     /// Claims `keys` (found now, with no peers). Returns how many were
     /// granted; each granted one is held.
-    pub async fn find(&self, keys: &[InfoHash], hints: &[std::net::SocketAddr]) -> Vec<GrantItem> {
+    pub async fn find(
+        &self,
+        keys: &[InfoHash],
+        hints: &[std::net::SocketAddr],
+    ) -> Result<Vec<GrantItem>, String> {
         let Some(live) = &self.live else {
-            return Vec::new();
+            return Err(format!("worker {} has no session to claim on", self.index));
         };
         let now = self.clock.now_ms();
         let items = keys
@@ -285,7 +289,11 @@ impl Worker {
                 hints: hints.to_vec(),
             })
             .collect();
-        let grants = live.handle.claim(items).await.expect("the claim's answer");
+        let grants = live
+            .handle
+            .claim(items)
+            .await
+            .map_err(|e| format!("worker {}'s claim: {e:?}", self.index))?;
         let mut s = self.state();
         for g in &grants {
             if let GrantItem::Granted { key, token, .. } = *g {
@@ -293,7 +301,7 @@ impl Worker {
                 s.history.push((key, token));
             }
         }
-        grants
+        Ok(grants)
     }
 
     /// Takes every lease held for fetching, in key order.
@@ -472,7 +480,7 @@ async fn on_event(state: &Mutex<State>, handle: &SessionHandle, event: WorkerEve
                 s.accepted.insert(batch);
                 match s.outbox.remove(&batch) {
                     Some(p) => {
-                        s.accepted_keys.extend(p.leases.iter().map(|&(k, _)| k));
+                        s.accepted_leases.extend(p.leases.iter().copied());
                         p.leases
                     }
                     None => return,
