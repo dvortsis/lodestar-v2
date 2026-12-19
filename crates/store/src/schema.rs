@@ -1493,9 +1493,20 @@ pub(crate) fn migrate(conn: &mut Connection, path: Option<&Path>) -> Result<()> 
         &crate::space::free_bytes,
     )?;
     // V26 converted the `swarm_pairs` rows: a checkpoint folds the
-    // conversion into the file at once.
+    // conversion into the file at once. One a reader keeps busy is tried
+    // once more, then said: a later checkpoint completes it.
     if plain_pairs && !has_table(conn, "swarm_pairs")? {
-        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        let busy = || -> Result<bool> {
+            Ok(conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                r.get::<_, i64>(0)
+            })? != 0)
+        };
+        if busy()? && busy()? {
+            eprintln!(
+                "warning: the store's checkpoint after its pair-record migration was busy; \
+                 a later checkpoint completes it"
+            );
+        }
     }
     repair_v12(conn)
 }

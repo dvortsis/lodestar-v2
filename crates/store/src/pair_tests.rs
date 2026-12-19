@@ -645,6 +645,56 @@ fn a_pair_lookup_needs_the_install_key() {
     assert!(Store::open(&db, keyed_config(3)).is_err());
 }
 
+/// Every open that takes no schema check gets the key check too: under
+/// another key, its pair functions refuse every call, so no query reads
+/// the store's pairs as empty.
+#[test]
+fn every_unchecked_open_holds_to_the_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("lodestar.db");
+    let (x, y) = ([0x73u8; 20], [0x74u8; 20]);
+    {
+        // Another key than the one a connection here resolves to.
+        let s = Store::open(&db, keyed_config(6)).unwrap();
+        pairs::record(&s.conn, &[x, y]).unwrap();
+    }
+    let busy = std::time::Duration::ZERO;
+    let refuses = |c: &rusqlite::Connection, what: &str| {
+        assert!(
+            c.query_row("SELECT pair_k(?1)", [&x[..]], |_| Ok(()))
+                .is_err(),
+            "{what}"
+        );
+    };
+    refuses(
+        &crate::open::open_to_replace(&db, busy).unwrap(),
+        "replacing",
+    );
+    refuses(&crate::open::open_beside(&db, busy).unwrap(), "beside");
+    // A newer schema's file opens inert, and is held to the key as well.
+    {
+        let c = rusqlite::Connection::open(&db).unwrap();
+        c.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, 0)",
+            [crate::schema::latest_schema_version() + 1],
+        )
+        .unwrap();
+    }
+    for access in [
+        crate::open::Access::ReadOnly,
+        crate::open::Access::ReadWrite,
+    ] {
+        refuses(
+            &crate::open::open_file(&db, access, busy).unwrap(),
+            &format!("newer, {access:?}"),
+        );
+    }
+    refuses(
+        &crate::open::open_immutable(&db, busy).unwrap(),
+        "newer, immutable",
+    );
+}
+
 mod oracle {
     use std::collections::{BTreeMap, BTreeSet};
 

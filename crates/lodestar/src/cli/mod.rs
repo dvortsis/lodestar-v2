@@ -684,16 +684,18 @@ fn load_config_on(
         config.local_only_by_default();
     }
     guard.after(&config.data_dir)?;
-    // Before any store opens: the folder's pair key (X-pair-keys). The
-    // verbs that only read the store use the key if it's there, and never
-    // make it.
-    let reads_only = matches!(
-        command,
-        Command::Healthcheck | Command::Stats(_) | Command::Backup(_) | Command::Lists
-    );
-    config
-        .install_pair_key_with(!reads_only)
-        .map_err(|e| LoadError::Folder(Failure::Failed(e)))?;
+    // Before any store opens: the folder's pair key (X-pair-keys). A verb
+    // that opens no store leaves it alone; one that only reads the store
+    // uses it if it's there and never makes it; the others make it.
+    match command {
+        Command::Healthcheck | Command::Lists => {}
+        Command::Stats(_) | Command::Backup(_) => config
+            .install_pair_key_with(false)
+            .map_err(|e| LoadError::Folder(Failure::Failed(e)))?,
+        _ => config
+            .install_pair_key_with(true)
+            .map_err(|e| LoadError::Folder(Failure::Failed(e)))?,
+    }
     Ok((config, file))
 }
 

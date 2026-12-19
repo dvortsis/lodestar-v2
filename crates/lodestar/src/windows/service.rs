@@ -294,9 +294,7 @@ fn load_paths(
             default_data_dir_unless_set(&mut c, default_dir);
             c
         })
-        .map_err(|e| format!("config: {e}"))
-        // Before any store opens: the folder's pair key (X-pair-keys).
-        .and_then(|c| c.install_pair_key().map(|()| c));
+        .map_err(|e| format!("config: {e}"));
     let data_dir = config
         .as_ref()
         .map_or(default_dir.to_path_buf(), |c| c.data_dir.clone());
@@ -720,6 +718,9 @@ pub fn scrub_start(data_dir: &Path, snapshot: &str, nonce: &str) -> Result<(), S
     {
         return Err("the snapshot to scrub isn't one beside the store".into());
     }
+    // The folder's pair key, read and never made: the folder has passed
+    // the service's checks, and the store it scrubs against has one.
+    crate::config::install_folder_pair_key(data_dir, false)?;
     crate::update::restore_scrub::scrub(
         &data_dir.join(STORE),
         &data_dir.join(snapshot),

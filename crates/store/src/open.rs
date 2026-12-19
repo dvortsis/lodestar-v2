@@ -65,7 +65,9 @@ pub fn open_file(path: &Path, access: Access, busy: Duration) -> Result<Connecti
     conn.busy_timeout(busy)?;
     harden(&conn)?;
     if schema_check::recorded_version(&conn)? > crate::schema::latest_schema_version() {
-        return inert(conn);
+        let conn = inert(conn)?;
+        held_to_key(&conn, path)?;
+        return Ok(conn);
     }
     let conn = checked(conn, access)?;
     crate::pair_key::verify(
@@ -88,7 +90,21 @@ pub fn open_to_replace(path: &Path, busy: Duration) -> Result<Connection> {
     )?;
     conn.busy_timeout(busy)?;
     harden(&conn)?;
-    inert(conn)
+    let conn = inert(conn)?;
+    held_to_key(&conn, path)?;
+    Ok(conn)
+}
+
+/// The key check a read-only connection gets ([`crate::pair_key::verify`]):
+/// a store whose records another key wrote leaves `conn`'s pair functions
+/// refusing every call, so no query reads its pairs as empty. For the
+/// opens that take no schema check or write to the store as it is.
+fn held_to_key(conn: &Connection, path: &Path) -> Result<()> {
+    crate::pair_key::verify(
+        conn,
+        Access::ReadOnly,
+        crate::pair_key::resolve(None, Some(path)).as_ref(),
+    )
 }
 
 /// Turns off every trigger and view on `conn`.
@@ -109,6 +125,7 @@ pub(crate) fn open_beside(path: &Path, busy: Duration) -> Result<Connection> {
     )?;
     conn.busy_timeout(busy)?;
     harden(&conn)?;
+    held_to_key(&conn, path)?;
     Ok(conn)
 }
 
@@ -193,7 +210,9 @@ pub fn open_immutable(path: &Path, busy: Duration) -> Result<Connection> {
     conn.busy_timeout(busy)?;
     harden(&conn)?;
     if schema_check::recorded_version(&conn)? > crate::schema::latest_schema_version() {
-        return inert(conn);
+        let conn = inert(conn)?;
+        held_to_key(&conn, path)?;
+        return Ok(conn);
     }
     let conn = checked(conn, Access::ReadOnly)?;
     crate::pair_key::verify(

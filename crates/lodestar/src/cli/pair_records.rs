@@ -81,6 +81,17 @@ pub fn reset(config: &Config) -> Outcome<Reset> {
     let seal =
         crate::config::seal_key(&config.data_dir.join("seal.key")).map_err(Failure::Failed)?;
     let key = PairKey::from_seal_key(&seal);
+    // The store's connections must take that key: a reset under any other
+    // would leave a store that's refused.
+    if pair_key::install(&config.data_dir, key.clone()).is_err()
+        || !pair_key::key_installed_for(&db)
+    {
+        return Err(Failure::Failed(format!(
+            "the data folder's seal.key isn't the key this process uses for {}; nothing was \
+             changed",
+            db.display()
+        )));
+    }
     // The store, held exclusively from here: opened as usual when the key
     // reads it, else with the replacing open a rollback uses (only for the key
     // check's refusals; any other, its schema or the file, stands).
@@ -233,6 +244,33 @@ mod tests {
     use lodestar_store::{Store, StoreConfig};
 
     use super::*;
+
+    /// A reset runs only under the key the store's connections take: with
+    /// another installed for the folder, it changes nothing.
+    #[test]
+    fn a_reset_under_another_installed_key_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let mut config = Config::load(None, |_| None).unwrap();
+        config.data_dir = data.clone();
+        crate::config::seal_key(&data.join("seal.key")).unwrap();
+        let other = PairKey::from_seal_key(&[0x98; 32]);
+        drop(
+            Store::open(
+                config.db_path(),
+                StoreConfig {
+                    pair_key: Some(other.clone()),
+                    ..StoreConfig::default()
+                },
+            )
+            .unwrap(),
+        );
+        pair_key::install(&data, other).unwrap();
+        let before = std::fs::read(config.db_path()).unwrap();
+        assert!(matches!(reset(&config), Err(Failure::Failed(_))));
+        assert_eq!(std::fs::read(config.db_path()).unwrap(), before);
+    }
 
     /// A store whose pair records another key wrote is refused; the reset
     /// drops them under the folder's key, and the store opens.

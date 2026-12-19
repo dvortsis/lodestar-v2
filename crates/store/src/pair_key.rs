@@ -164,7 +164,7 @@ impl std::error::Error for AlreadyInstalled {}
 /// `seal.key`). The same key twice is fine; another for the same folder
 /// is refused, never swapped in.
 pub fn install(data_dir: &Path, key: PairKey) -> std::result::Result<(), AlreadyInstalled> {
-    let dir = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
+    let dir = folder_key(data_dir);
     let mut keys = installed_keys();
     match keys.iter().find(|(d, _)| *d == dir) {
         Some((_, k)) if *k == key => Ok(()),
@@ -187,11 +187,17 @@ pub fn key_installed_for(db: &Path) -> bool {
     installed_for(db).is_some()
 }
 
+/// How a folder is named in the registry, the same way when installing
+/// and when looking up: its canonical path, or the path as given when it
+/// can't be resolved.
+fn folder_key(dir: &Path) -> PathBuf {
+    std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
+}
+
 /// The key installed for the folder holding `db`, the deepest one if
 /// folders nest.
 fn installed_for(db: &Path) -> Option<PairKey> {
-    let dir = db.parent()?;
-    let dir = std::fs::canonicalize(dir).ok()?;
+    let dir = folder_key(db.parent()?);
     installed_keys()
         .iter()
         .filter(|(d, _)| dir.starts_with(d))

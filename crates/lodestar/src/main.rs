@@ -246,7 +246,9 @@ fn run() -> ExitCode {
             }
             // Before any store opens: the folder's pair key, which `serve`
             // makes if missing (its update rollbacks open snapshots
-            // writable).
+            // writable). On Unix, once the folder check above has passed;
+            // on Windows, once the folder is made private (below).
+            #[cfg(unix)]
             if let Err(e) = config.install_pair_key() {
                 return cli::report(&cli::LoadError::Folder(cli::util::Failure::Failed(e)));
             }
@@ -286,6 +288,10 @@ fn run() -> ExitCode {
                 }
                 _ => windows::data_folder::secure(&config.data_dir),
             };
+            #[cfg(windows)]
+            if let Err(e) = config.install_pair_key() {
+                return cli::report(&cli::LoadError::Folder(cli::util::Failure::Failed(e)));
+            }
             // Logging first, so the child's update events are kept.
             init_logging(&config.log);
             dropped.log(&config.data_dir);

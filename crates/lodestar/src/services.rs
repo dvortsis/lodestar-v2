@@ -1735,9 +1735,6 @@ impl lodestar_api::webhooks::WebhookSink for ArrSink {
     }
 }
 
-/// The key that seals quarantined names (§20.3), created on first use.
-/// It lives beside the database, not in it, so a copy of the database
-/// alone doesn't reveal names; on Unix only the owner can read it.
 /// The API's interest hints go to the scrape scheduler; its searches to
 /// the Serve rollups (§10.9.5).
 #[derive(Debug)]
