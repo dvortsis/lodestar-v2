@@ -362,6 +362,26 @@ impl Store {
     /// The stored torrents are judged again (§20.3), put due in the same
     /// transaction.
     pub fn set_pack_override(&mut self, rule: &str, value: Option<&str>) -> Result<()> {
+        self.write_pack_override(rule, value, false)
+    }
+
+    /// [`Store::set_pack_override`] for a change that makes the packs hold
+    /// more, and nothing less: recorded as such in the same transaction
+    /// (§20.6).
+    pub fn set_pack_override_strengthening(
+        &mut self,
+        rule: &str,
+        value: Option<&str>,
+    ) -> Result<()> {
+        self.write_pack_override(rule, value, true)
+    }
+
+    fn write_pack_override(
+        &mut self,
+        rule: &str,
+        value: Option<&str>,
+        strengthens: bool,
+    ) -> Result<()> {
         let tx = crate::begin_write(&mut self.conn)?;
         match value {
             Some(v) => put_pack_override(&tx, rule, &Ok(v.to_owned()))?,
@@ -373,6 +393,9 @@ impl Store {
             }
         }
         crate::filter::core_due_from_start(&tx)?;
+        if strengthens {
+            crate::pack_scan::note_strengthened(&tx)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -460,23 +483,30 @@ impl Store {
         switch: Option<(&str, bool)>,
     ) -> Result<()> {
         let tx = crate::begin_write(&mut self.conn)?;
-        let mut changed = false;
+        let mut versions = false;
         for (key, text) in PACKS_APPLIED_KEYS.iter().zip(applied) {
             if let Some(text) = text {
-                changed |= stored_text(&tx, key)? != Some(Ok(text.to_owned()));
+                versions |= stored_text(&tx, key)? != Some(Ok(text.to_owned()));
                 upsert_setting(&tx, key, text)?;
             }
         }
+        let mut changed = versions;
         tx.execute(
             "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, '1')",
             [PACKS_SEEDED_KEY],
         )?;
         if let Some((id, on)) = switch {
-            changed |= pack_switch(&tx, id)? != Some(on);
+            let switched = pack_switch(&tx, id)? != Some(on);
+            changed |= switched;
             tx.execute(
                 "INSERT OR REPLACE INTO pack_switches (id, enabled) VALUES (?1, ?2)",
                 params![id, on],
             )?;
+            // Turned on, and no version changed with it: the packs hold
+            // more, and nothing less (§20.6).
+            if switched && on && !versions {
+                crate::pack_scan::note_strengthened(&tx)?;
+            }
         }
         // Other pack rules, or a pack switched: the stored torrents are
         // judged again (§20.3).
@@ -657,6 +687,10 @@ impl Store {
         )?;
         if changed {
             crate::filter::core_due_from_start(&tx)?;
+            // Turned on: the packs hold more (§20.6).
+            if enabled {
+                crate::pack_scan::note_strengthened(&tx)?;
+            }
         }
         tx.commit()?;
         Ok(())

@@ -290,7 +290,8 @@ pub(crate) fn core_due_from_start(c: &Connection) -> rusqlite::Result<()> {
     put(CORE_PHASE_KEY, 1)?;
     put(CORE_START_KEY, 0)?;
     put(CORE_AFTER_KEY, 0)?;
-    Ok(())
+    // The re-judge judges every torrent: no library scan stands for it.
+    crate::pack_scan::uncover(c)
 }
 
 /// Sets [`CORE_GATE_KEY`] in `c`'s transaction, with the core re-judge

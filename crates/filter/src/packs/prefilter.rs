@@ -42,6 +42,7 @@ use super::{
     EXECUTABLE, GAMES, HOW_TO, HUMAN_VERIFICATION, LURE_NAMES, NOTES, PackRule, SCAM_WORDS,
     SERVICES, SURVEY, UNLOCK_PASSWORD, UNLOCK_WORDS, site_advert, stuffed,
 };
+use crate::readings::Other;
 
 /// What a rule's test reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,10 +115,17 @@ pub struct Prefilter<'a> {
 }
 
 impl<'a> Prefilter<'a> {
-    /// Reads `name` and `files` once. `other_readings` is
-    /// [`crate::readings::Other::is_some`] for the torrent, as the engine
-    /// plans its readings.
-    pub fn new(name: &'a str, files: &'a [FileInfo], other_readings: bool) -> Prefilter<'a> {
+    /// Reads `name` and `files` once. `other` is the torrent's other
+    /// readings, as the engine plans them for its judgment
+    /// ([`Other::of`] with the stored legacy encoding).
+    ///
+    /// [`Prefilter::may_match`] holds against a judgment whose facts are
+    /// today's classification of this same `name` and `files`, with
+    /// padding honoured as the store reads it
+    /// ([`lodestar_classify::FileInfo::padding`]), and whose readings are
+    /// `other`'s.
+    pub fn new(name: &'a str, files: &'a [FileInfo], other: &Other<'_>) -> Prefilter<'a> {
+        let other_readings = other.is_some();
         let mut p = Prefilter {
             name,
             files,
@@ -207,23 +215,23 @@ impl<'a> Prefilter<'a> {
         let tiny = has(Category::Video) && self.largest_video < TINY_HD_VIDEO;
         // A part read from the name or a file: met wherever the torrent
         // has another reading.
-        let text = |met: bool| self.other_readings || met;
+        let text = |met: &dyn Fn() -> bool| self.other_readings || met();
         match rule {
             Mw1 => self.double,
             Mw2 => self.dangerous,
-            Mw3 => !disc_layout && text(self.program_lure),
-            Mw4 => tiny && text(self.program),
-            Mw5 => text(self.screensaver),
+            Mw3 => !disc_layout && text(&|| self.program_lure),
+            Mw4 => tiny && text(&|| self.program),
+            Mw5 => text(&|| self.screensaver),
             Mw6 | Uc2 => self.crack(),
             Lu1 => self.lure && archive_for_media,
             Lu2 => {
                 !bytes(Category::Video)
                     && !bytes(Category::Audio)
                     && bytes(Category::Archive)
-                    && text(self.how_to)
+                    && text(&|| self.how_to)
             }
             Lu3 => self.shortcut,
-            Lu4 => text(self.unlock),
+            Lu4 => text(&|| self.unlock),
             Fk1 => c.total_count() > 0 && missing && !archive && !scene,
             Fk2 => tiny && !s.contains(Structure::SAMPLE),
             Fk4 => {
@@ -231,13 +239,15 @@ impl<'a> Prefilter<'a> {
                     || (c.total_count() > 0 && c.total_bytes() == 0)
             }
             Fk5 => archive_for_media && !scene,
-            Sp1 => text(site_advert(self.name)),
-            Sp2 => text(stuffed(self.name)),
-            Sc1 => text(self.scam(|x| !GAMES.contains(&x))),
-            Sc2 => text(self.scam(|x| GAMES.contains(&x))),
-            Uc1 => text(self.name_words().iter().any(|w| {
-                STRONG_MARKERS.contains(&w.as_str()) || WEAK_MARKERS.contains(&w.as_str())
-            })),
+            Sp1 => text(&|| site_advert(self.name)),
+            Sp2 => text(&|| stuffed(self.name)),
+            Sc1 => text(&|| self.scam(|x| !GAMES.contains(&x))),
+            Sc2 => text(&|| self.scam(|x| GAMES.contains(&x))),
+            Uc1 => text(&|| {
+                self.name_words().iter().any(|w| {
+                    STRONG_MARKERS.contains(&w.as_str()) || WEAK_MARKERS.contains(&w.as_str())
+                })
+            }),
             Uc3 => true,
             Sp3 | Sp4 => false,
         }

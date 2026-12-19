@@ -601,6 +601,35 @@ impl Engine {
         }
     }
 
+    /// A pack rule's state in this engine as the changes recorded as
+    /// making the packs hold more (switches and overrides) set it, as
+    /// text: whether it's on, the versions that apply and those not
+    /// accepted, and your override's effect with its `unless` query. Two
+    /// engines with the same text for a rule hold the same torrents with
+    /// it, all else equal. A library scan (§20.6) compares it with the text
+    /// the library was last scanned or judged under.
+    ///
+    /// It leaves out what decides a rule's matches through other changes,
+    /// each of which puts the re-judge of every stored torrent due:
+    /// Neutralize entries, exceptions, and the classifier's version.
+    pub fn pack_fingerprint(&self, rule: PackRule) -> String {
+        let st = self.pack_versions.state(rule);
+        let effect = match self.pack_overrides.get(rule).map(|o| &o.effect) {
+            None | Some(overrides::Effect::None) => "-".to_owned(),
+            Some(overrides::Effect::Replace(a, None)) => format!("={}", a.as_str()),
+            Some(overrides::Effect::Replace(a, Some(unless))) => {
+                format!("={}?{}", a.as_str(), unless.to_query())
+            }
+            Some(overrides::Effect::AtLeast(a)) => format!(">{}", a.as_str()),
+        };
+        format!(
+            "{}|{:?}|{:?}|{effect}",
+            u8::from(self.packs.is_on(rule)),
+            st.apply,
+            st.unaccepted
+        )
+    }
+
     /// What your classification rules say about this torrent: the newest
     /// matching rule's Is adult (`true`) or Not adult (`false`).
     pub fn class_correction(&self, item: &Item, facts: Option<&Facts>) -> Option<bool> {
@@ -1956,6 +1985,106 @@ mod tests {
             codes: TermSet::default(),
         };
         Engine::new(Core::new(lists, CsList::default(), Switches::default()))
+    }
+
+    #[test]
+    fn a_pack_fingerprint_follows_what_decides_the_rule() {
+        use crate::packs::upgrade::{Rows, current_record};
+        let mut e = engine();
+        let off = e.pack_fingerprint(PackRule::Mw1);
+        e.packs = PackSwitches::all();
+        let on = e.pack_fingerprint(PackRule::Mw1);
+        assert_ne!(off, on, "switched on");
+        let mut again = engine();
+        again.packs = PackSwitches::all();
+        assert_eq!(again.pack_fingerprint(PackRule::Mw1), on, "the same state");
+        let versions = |record: &packs::upgrade::Applied| {
+            let text = record.encode();
+            PackVersions::resolve(
+                &e.manifest,
+                &Rows {
+                    applied: [Some(Ok(text.clone())), Some(Ok(text))],
+                    marker: Some(Ok("1".into())),
+                },
+            )
+        };
+        let current = current_record(&e.manifest);
+        let mut older = current.clone();
+        older.0.insert("MW-2".into(), 1);
+        e.pack_versions = versions(&current);
+        let mw2 = e.pack_fingerprint(PackRule::Mw2);
+        e.pack_versions = versions(&older);
+        assert_ne!(
+            e.pack_fingerprint(PackRule::Mw2),
+            mw2,
+            "the versions that apply"
+        );
+        // The same versions apply; which aren't accepted differs.
+        let rows = |a: String, b: String| Rows {
+            applied: [Some(Ok(a)), Some(Ok(b))],
+            marker: Some(Ok("1".into())),
+        };
+        let differ = PackVersions::resolve(&e.manifest, &rows(current.encode(), older.encode()));
+        let lost = PackVersions::resolve(&e.manifest, &rows("x".into(), "y".into()));
+        assert_eq!(
+            differ.state(PackRule::Mw2).apply,
+            lost.state(PackRule::Mw2).apply
+        );
+        e.pack_versions = differ;
+        let differ = e.pack_fingerprint(PackRule::Mw2);
+        e.pack_versions = lost;
+        assert_ne!(
+            e.pack_fingerprint(PackRule::Mw2),
+            differ,
+            "the versions not accepted"
+        );
+        e.pack_versions = versions(&current);
+        // Each override effect reads differently: none, replace, replace
+        // with an `unless` (each query its own), at least.
+        let with = |e: &mut Engine, row: Option<&str>| {
+            let rows: Vec<(String, Result<String, Vec<u8>>)> = row
+                .map(|r| ("MW-1".into(), Ok(r.to_owned())))
+                .into_iter()
+                .collect();
+            e.pack_overrides = PackOverrides::resolve(&e.manifest, &e.pack_versions, &rows);
+            let o = e
+                .pack_overrides
+                .get(PackRule::Mw1)
+                .map(|o| o.effect.clone());
+            (e.pack_fingerprint(PackRule::Mw1), o)
+        };
+        let seen: Vec<(String, Option<overrides::Effect>)> = [
+            None,
+            Some("1\n1\ndrop"),
+            Some("1\n1\ndrop\ngroup:a"),
+            Some("1\n1\ndrop\ngroup:b"),
+            Some("1\n9\ndrop"),
+        ]
+        .into_iter()
+        .map(|row| with(&mut e, row))
+        .collect();
+        assert!(matches!(
+            seen[1].1,
+            Some(overrides::Effect::Replace(Action::Drop, None))
+        ));
+        assert!(matches!(
+            seen[2].1,
+            Some(overrides::Effect::Replace(Action::Drop, Some(_)))
+        ));
+        assert!(matches!(
+            seen[4].1,
+            Some(overrides::Effect::AtLeast(Action::Drop))
+        ));
+        for (i, a) in seen.iter().enumerate() {
+            for b in &seen[i + 1..] {
+                assert_ne!(a.0, b.0, "{:?} and {:?}", a.1, b.1);
+            }
+        }
+        e.packs.rules_off.insert(PackRule::Mw1);
+        assert!(
+            e.pack_fingerprint(PackRule::Mw1).starts_with('0'),
+            "switched off"
+        );
     }
 
     fn item(hashes: &[[u8; 20]]) -> Item<'_> {

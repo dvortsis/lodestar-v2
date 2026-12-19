@@ -2507,9 +2507,17 @@ impl FiltersApi {
                     return Err(changed_since_preview());
                 }
                 out.assessment.pack_base = bound;
-                store
-                    .set_pack_override(o.rule.id(), o.set.map(|s| s.encode()).as_deref())
-                    .map_err(internal)?;
+                let value = o.set.map(|s| s.encode());
+                // SP-3 and SP-4 read what the writer counts at commit, which
+                // a library scan doesn't: their overrides are judged by the
+                // re-judge of every stored torrent.
+                let at_commit = matches!(o.rule, PackRule::Sp3 | PackRule::Sp4);
+                if o.weakening || at_commit {
+                    store.set_pack_override(o.rule.id(), value.as_deref())
+                } else {
+                    store.set_pack_override_strengthening(o.rule.id(), value.as_deref())
+                }
+                .map_err(internal)?;
             }
             Change::AcceptPackVersions {
                 rules: ids,

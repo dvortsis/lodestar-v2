@@ -36,6 +36,7 @@ mod list_pending_tests;
 pub mod memstats;
 pub mod notify_log;
 pub mod open;
+mod pack_scan;
 #[cfg(test)]
 mod pair_tests;
 mod pairs;
@@ -94,6 +95,10 @@ pub use insights_days::{
     repair_rollups,
 };
 pub use list_pending::{LISTS_EPOCH_KEY, LISTS_THROUGH_KEY};
+pub use pack_scan::{
+    PACK_SCAN_COVERED_KEY, PACK_SCAN_DUE_KEY, PACK_SCAN_GEN_KEY, PACK_SCAN_RULES_KEY,
+    PACK_SCAN_TARGET_KEY, PACK_SCAN_THROUGH_KEY, PACK_SCAN_TOP_KEY, PackScan,
+};
 pub use reporting::{QueryCount, QueryLogEntry, QueryLogging, Resolved};
 pub use rules::{
     ClassCorrection, ExceptionRow, MARK_CHUNK, MAX_ASIDE, OverrideRow, PACKS_APPLIED_KEYS,
