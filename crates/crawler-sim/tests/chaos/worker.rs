@@ -468,6 +468,7 @@ impl Worker {
         self.relay.heal();
         let mut s = self.state();
         s.held.clear();
+        // The aborted task's guard gives its count back; reset anyway.
         s.reporting = 0;
         // The runtime's out entries are memory too.
         s.finished.clear();
@@ -490,6 +491,16 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         self.forget_session();
+    }
+}
+
+/// Holds one count in [`State::reporting`] and gives it back on drop.
+struct Reporting<'a>(&'a Mutex<State>);
+
+impl Drop for Reporting<'_> {
+    fn drop(&mut self) {
+        let mut s = lock(self.0);
+        s.reporting = s.reporting.saturating_sub(1);
     }
 }
 
@@ -527,6 +538,11 @@ async fn on_event(state: &Mutex<State>, handle: &SessionHandle, now_ms: i64, eve
                     None => return,
                 }
             };
+            // Lowers `reporting` when the reports are out, or when the event
+            // task is aborted mid-way (a kill or a dropped session): the
+            // guard's drop runs either way, so the count can't stick above
+            // zero and stall a later step's wait.
+            let _reporting = Reporting(state);
             // As the worker runtime does: `Fetched`, then forgotten.
             let fetched = leases
                 .iter()
@@ -538,11 +554,37 @@ async fn on_event(state: &Mutex<State>, handle: &SessionHandle, now_ms: i64, eve
                 .collect();
             let _ = handle.report(fetched).await;
             let _ = handle.committed(leases).await;
-            lock(state).reporting -= 1;
         }
         WorkerEvent::Ended(_) => lock(state).ended = true,
         // Hints need peers to dial and nothing here dials; snapshots,
         // drains and re-verification are later targets' (CHAOS-2, -3).
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An event task aborted while its reports are awaiting still gives
+    /// its `reporting` count back.
+    #[tokio::test]
+    async fn an_aborted_report_gives_its_count_back() {
+        let state: Arc<Mutex<State>> = Arc::default();
+        let (started, ready) = oneshot::channel();
+        let task = {
+            let state = state.clone();
+            tokio::spawn(async move {
+                lock(&state).reporting += 1;
+                let _guard = Reporting(&state);
+                let _ = started.send(());
+                std::future::pending::<()>().await;
+            })
+        };
+        ready.await.expect("the task started");
+        assert_eq!(lock(&state).reporting, 1);
+        task.abort();
+        let _ = task.await;
+        assert_eq!(lock(&state).reporting, 0);
     }
 }
