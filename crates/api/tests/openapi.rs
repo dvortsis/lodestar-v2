@@ -78,6 +78,7 @@ const ROUTES: &[(&str, &str)] = &[
     ("PATCH", "/settings"),
     ("POST", "/settings/preview"),
     ("POST", "/settings/test"),
+    ("POST", "/settings/notifications/webhook-secret"),
     ("POST", "/send"),
     ("GET", "/usage"),
     ("POST", "/usage/clear"),

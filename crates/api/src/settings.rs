@@ -53,6 +53,7 @@ pub use crate::dto::settings::{
     SettingField, SettingSource, SettingValue, SettingsBatch, SettingsBatchValues,
     SettingsErrorBody, SettingsErrorEnvelope, SettingsImport, SettingsIndex, SettingsPatch,
     SettingsPreview, SettingsSection, SettingsTest, SettingsTestFailure, SettingsTestResult,
+    WebhookSecret, WebhookSecretRequest,
 };
 use crate::error::{ApiError, ApiResult, internal};
 use crate::events::EventHub;
@@ -73,6 +74,7 @@ use crate::extract::{Json as JsonBody, Path, Query, same_origin_json};
         send::send,
         usage::usage,
         usage::clear,
+        webhook_secret,
         listeners::approve,
         listeners::list,
         listeners::remove
@@ -142,6 +144,22 @@ pub trait SettingsApi: Send + Sync + fmt::Debug {
     /// booleans and a deadline, nothing else. Off by default.
     fn privacy(&self, _now: i64) -> crate::dto::insights::PrivacySummary {
         Default::default()
+    }
+
+    /// Makes and saves a server-generated secret (only the webhook's
+    /// signing secret, `notifications.webhook_secret`), returning it this
+    /// once; `None` when one is set and `replace` isn't true. Refused by
+    /// default.
+    fn generate_secret(
+        &self,
+        section: &str,
+        field: &str,
+        _replace: bool,
+    ) -> Result<Option<String>, SettingsFailure> {
+        Err(SettingsFailure::new(
+            section,
+            SettingsError::ReadOnly(field.to_string()),
+        ))
     }
 
     /// A saved secret, for a test or a send on values that leave it out
@@ -424,6 +442,10 @@ pub fn routes() -> Router<ApiState> {
             .route("/settings", get(index).patch(patch_many))
             .route("/settings/preview", post(preview))
             .route("/settings/test", post(test))
+            .route(
+                "/settings/notifications/webhook-secret",
+                post(webhook_secret),
+            )
             .route("/settings/export", get(export))
             .route("/settings/import", post(import))
             .route("/settings/{section}", get(section).patch(patch))
@@ -437,6 +459,86 @@ pub fn routes() -> Router<ApiState> {
             )
             .route("/settings/listeners", get(listeners::list)),
     )
+}
+
+/// Makes the webhook's signing secret, or a new one in place of the old
+/// with `replace` (X-notify-dispatch-b). The answer carries it this once,
+/// never cached; Settings shows only that it's set from then on.
+#[utoipa::path(
+    operation_id = "generateWebhookSecret",
+    post,
+    path = "/settings/notifications/webhook-secret",
+    tag = "settings",
+    request_body = WebhookSecretRequest,
+    responses(
+        (status = 200, body = WebhookSecret, description = "The new secret, shown once. `Cache-Control: no-store`."),
+        (status = 403, body = ErrorEnvelope, description = "`cross_origin`."),
+        (status = 409, body = ErrorEnvelope, description = "`secret_set`: a secret is set and `replace` isn't true; `webhook_url_unset`: no webhook address is saved yet."),
+        (status = 415, body = ErrorEnvelope, description = "`unsupported_media_type`: not `application/json`."),
+    )
+)]
+async fn webhook_secret(
+    State(s): State<ApiState>,
+    hub: Option<Extension<Arc<EventHub>>>,
+    headers: HeaderMap,
+    JsonBody(body): JsonBody<WebhookSecretRequest>,
+) -> Response {
+    const SECTION: &str = "notifications";
+    const FIELD: &str = "webhook_secret";
+    /// Why no secret was made.
+    enum Not {
+        Set,
+        NoAddress,
+    }
+    let made = async {
+        same_origin_json(&headers)?;
+        let api = settings(&s)?;
+        let hub = hub.map(|Extension(h)| h);
+        Ok::<_, Refused>(
+            blocking(move || {
+                // It's bound to the saved address: one made without one would
+                // be cleared by the save that sets it.
+                let addressed = api.section(SECTION).is_some_and(|v| {
+                    v.fields
+                        .get("webhook_url")
+                        .is_some_and(|f| !matches!(f.source, SettingSource::Default))
+                });
+                if !addressed {
+                    return Ok(Err(Not::NoAddress));
+                }
+                let Some(secret) = api.generate_secret(SECTION, FIELD, body.replace)? else {
+                    return Ok(Err(Not::Set));
+                };
+                // Open screens reload the section, as after any save.
+                if let Some(v) = api.section(SECTION) {
+                    announce(hub.as_deref(), &[(SECTION.to_string(), v.revision)]);
+                }
+                Ok::<_, SettingsFailure>(Ok(secret))
+            })
+            .await??,
+        )
+    };
+    match made.await {
+        Ok(Ok(secret)) => (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(WebhookSecret { secret }),
+        )
+            .into_response(),
+        Ok(Err(Not::Set)) => ApiError::new(
+            StatusCode::CONFLICT,
+            "secret_set",
+            "A signing secret is set. Replace it only if you'll update the receiver: \
+             requests signed with the old one stop verifying.",
+        )
+        .into_response(),
+        Ok(Err(Not::NoAddress)) => ApiError::new(
+            StatusCode::CONFLICT,
+            "webhook_url_unset",
+            "Save the webhook's address first: the secret belongs to that receiver.",
+        )
+        .into_response(),
+        Err(refused) => refused.into_response(),
+    }
 }
 
 fn settings(s: &ApiState) -> ApiResult<Arc<dyn SettingsApi>> {

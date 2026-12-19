@@ -108,7 +108,9 @@
 		}
 	}
 
-	const readOnly = $derived(f.locked && f.env === null);
+	// A secret only the server sets shows its own control's status. A write-only field locked by no
+	// environment variable is only ever that one (read-only too).
+	const readOnly = $derived(f.locked && f.env === null && !spec.writeOnly);
 	let showKeys = $state(false);
 
 	// The menu loads when it's first opened; until then a plain button stands in for its trigger.

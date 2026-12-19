@@ -895,7 +895,8 @@ impl Services {
                 api.adult.clone(),
                 Arc::new(crate::notify_dispatch::FromSettings),
                 crate::notify_dispatch::DispatchConfig::default(),
-            );
+            )
+            .with_health(Arc::new(crate::notify_dispatch::ApiHealth(api.clone())));
             let offline = crate::fixture::active();
             if !offline {
                 crate::notify_dispatch::publish(Some(dispatcher.stats.clone()));

@@ -493,6 +493,11 @@ async fn every_settings_route_needs_a_session_and_a_same_origin_json_write() {
             "/api/v1/settings/test",
             r#"{"kind":"download_client","client":"qbittorrent","url":"http://127.0.0.1:1/"}"#,
         ),
+        (
+            "POST",
+            "/api/v1/settings/notifications/webhook-secret",
+            r#"{"replace":true}"#,
+        ),
     ];
     // 401 without a session, reads and writes alike.
     for uri in ["/api/v1/settings", "/api/v1/settings/export"] {
@@ -1114,4 +1119,249 @@ async fn an_integration_secret_follows_its_exact_address_on_every_write_route() 
     .await;
     assert_eq!(status, 200, "{text}");
     assert_eq!(saved(&text), (json!(["home.password"]), json!("db")));
+}
+
+/// X-notify-dispatch-b: the webhook's signing secret is made by the server,
+/// shown once (never cached), and never shown, exported or set again by
+/// any other route.
+#[tokio::test]
+async fn the_webhook_secret_is_shown_once_and_never_again() {
+    let f = fixture();
+    let cookie = session(&f).await;
+    let c = Some(cookie.as_str());
+    let uri = "/api/v1/settings/notifications/webhook-secret";
+    let make = |replace: bool| post(uri, c, &json!({ "replace": replace }).to_string());
+    // It belongs to a saved address: none yet, none made.
+    let (status, text) = send(&f, make(false)).await;
+    assert_eq!(status, 409, "{text}");
+    assert!(text.contains("webhook_url_unset"), "{text}");
+    let hook = |url: &str| {
+        patch(
+            "/api/v1/settings/notifications",
+            c,
+            &json!({ "webhook_url": url }).to_string(),
+        )
+    };
+    let (status, text) = send(&f, hook("https://hooks.example/in")).await;
+    assert_eq!(status, 200, "{text}");
+    let mut req = make(false);
+    req.extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([10, 9, 0, 1], 1))));
+    let resp = f.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-store");
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let first: Value = serde_json::from_slice(&bytes).unwrap();
+    let first = first["secret"].as_str().unwrap().to_owned();
+    assert!(
+        lodestar_integrations::notify::webhook::is_secret(&first),
+        "{first}"
+    );
+    // Set: another needs `replace`, which makes a new one.
+    let (status, text) = send(&f, make(false)).await;
+    assert_eq!(status, 409, "{text}");
+    assert!(text.contains("secret_set"), "{text}");
+    let (status, text) = send(&f, make(true)).await;
+    assert_eq!(status, 200, "{text}");
+    let second: Value = serde_json::from_str(&text).unwrap();
+    let second = second["secret"].as_str().unwrap().to_owned();
+    assert_ne!(first, second);
+    // Never shown again, by any route; only that it's set.
+    let hex = |s: &str| s["lsw_".len()..].to_owned();
+    for path in [
+        "/api/v1/settings/notifications",
+        "/api/v1/settings",
+        "/api/v1/settings/export",
+        "/api/v1/settings/export?preferences=true",
+    ] {
+        let (status, text) = send(&f, get(path, c)).await;
+        assert_eq!(status, 200, "{path}: {text}");
+        for s in [&first, &second] {
+            assert!(!text.contains(&hex(s)), "{path} shows the secret");
+        }
+    }
+    let (_, text) = send(&f, get("/api/v1/settings/notifications", c)).await;
+    let v: Value = serde_json::from_str(&text).unwrap();
+    let field = &v["fields"]["webhook_secret"];
+    assert_eq!(field["value"], Value::Null);
+    assert_eq!(field["source"], "db");
+    assert_eq!(field["read_only"], true);
+    // No other route sets it.
+    let mine = json!({ "webhook_secret": format!("lsw_{}", "0".repeat(64)) });
+    for (req, what) in [
+        (
+            patch("/api/v1/settings/notifications", c, &mine.to_string()),
+            "patch",
+        ),
+        (
+            patch(
+                "/api/v1/settings",
+                c,
+                &json!({ "notifications": mine }).to_string(),
+            ),
+            "batch",
+        ),
+        (
+            post(
+                "/api/v1/settings/preview",
+                c,
+                &json!({ "notifications": mine }).to_string(),
+            ),
+            "preview",
+        ),
+    ] {
+        let (status, text) = send(&f, req).await;
+        assert_eq!(status, 409, "{what}: {text}");
+        assert!(text.contains("read_only"), "{what}: {text}");
+    }
+    let toml = format!(
+        "[notifications]\nwebhook_secret = \"lsw_{}\"\n",
+        "0".repeat(64)
+    );
+    let _ = send(
+        &f,
+        post(
+            "/api/v1/settings/import",
+            c,
+            &json!({ "toml": toml }).to_string(),
+        ),
+    )
+    .await;
+    let section = f.registry.entry::<super::notifications::Notifications>();
+    assert_eq!(
+        section.tx.borrow().webhook_secret.0,
+        second,
+        "the import didn't change it"
+    );
+    // Only the allowlisted field is ever generated.
+    for (section, field) in [
+        ("notifications", "webhook_url"),
+        ("general", "data_dir"),
+        ("nope", "webhook_secret"),
+    ] {
+        let refused = f.registry.generate_secret(section, field, true);
+        assert!(refused.is_err(), "{section}.{field}");
+    }
+    // Bound to the saved address: a test elsewhere doesn't get it (so it
+    // goes unsigned), the saved one does.
+    let at = |url: &str| {
+        f.registry.saved_secret(
+            "notifications",
+            "webhook_secret",
+            &[("webhook_url", json!(url))],
+        )
+    };
+    assert_eq!(
+        at("https://hooks.example/in").as_deref(),
+        Some(second.as_str())
+    );
+    assert_eq!(at("https://elsewhere.example/in"), None);
+    // Another setting of the channel keeps it; a new address clears it.
+    let (status, text) = send(
+        &f,
+        patch(
+            "/api/v1/settings/notifications",
+            c,
+            r#"{"webhook_allow_private":true}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(section.tx.borrow().webhook_secret.0, second, "kept");
+    let (status, text) = send(&f, hook("https://hooks.example/other")).await;
+    assert_eq!(status, 200, "{text}");
+    assert!(section.tx.borrow().webhook_secret.is_empty(), "cleared");
+    // It can be cleared on purpose too (`settings reset`), never set.
+    let (status, text) = send(&f, make(false)).await;
+    assert_eq!(status, 200, "{text}");
+    let (status, text) = send(
+        &f,
+        patch(
+            "/api/v1/settings/notifications",
+            c,
+            r#"{"webhook_secret":null}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{text}");
+    assert!(section.tx.borrow().webhook_secret.is_empty());
+}
+
+/// X-notify-dispatch-b: making the signing secret and a signed Send test
+/// log nothing of it.
+#[test]
+fn the_webhook_secret_is_never_logged() {
+    #[derive(Clone, Default)]
+    struct Buf(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Buf {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let buf = Buf::default();
+    let writer = buf.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .finish();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let secret = tracing::subscriber::with_default(subscriber, || {
+        runtime.block_on(async {
+            let f = fixture();
+            let cookie = session(&f).await;
+            let c = Some(cookie.as_str());
+            // A name that never resolves (RFC 6761): the request is built
+            // and signed, then fails at once. A channel refuses loopback.
+            let url = "http://hooks.invalid/hook";
+            let (status, text) = send(
+                &f,
+                patch(
+                    "/api/v1/settings/notifications",
+                    c,
+                    &json!({ "webhook_url": url, "webhook_allow_private": true }).to_string(),
+                ),
+            )
+            .await;
+            assert_eq!(status, 200, "{text}");
+            let (status, text) = send(
+                &f,
+                post(
+                    "/api/v1/settings/notifications/webhook-secret",
+                    c,
+                    r#"{"replace":false}"#,
+                ),
+            )
+            .await;
+            assert_eq!(status, 200, "{text}");
+            let secret: Value = serde_json::from_str(&text).unwrap();
+            // Signed: the saved URL and the one on screen are the same.
+            let (status, text) = send(
+                &f,
+                post(
+                    "/api/v1/settings/test",
+                    c,
+                    &json!({ "kind": "webhook", "allow_private": true }).to_string(),
+                ),
+            )
+            .await;
+            assert_eq!(status, 200, "{text}");
+            secret["secret"].as_str().unwrap().to_owned()
+        })
+    });
+    let logged = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    assert!(!logged.is_empty(), "nothing was captured");
+    assert!(
+        !logged.contains(&secret["lsw_".len()..]),
+        "the secret in:\n{logged}"
+    );
 }

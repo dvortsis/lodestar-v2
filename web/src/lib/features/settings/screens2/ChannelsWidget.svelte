@@ -11,6 +11,11 @@
 	const f = $derived(form.field(key));
 	const options = $derived(CHOICES[f.spec.name] ?? []);
 	const chosen = $derived(Array.isArray(f.value) ? (f.value as unknown[]) : []);
+	// A route sends to a webhook only once it has a signing secret (X-notify-dispatch-b): until
+	// then its box is off and says why. One already chosen stays so it can be cleared.
+	const route = $derived(f.spec.name.startsWith('route_'));
+	const signed = $derived(form.field('notifications.webhook_secret').secretSet);
+	const waiting = $derived(route && !signed);
 	function toggle(option: string, on: boolean) {
 		const next = options.filter((o) => (o === option ? on : chosen.includes(o)));
 		form.set(key, next);
@@ -27,10 +32,13 @@
 		<Checkbox
 			label={channelLabel(option)}
 			checked={chosen.includes(option)}
-			disabled={f.locked}
+			disabled={f.locked || (waiting && option === 'webhook' && !chosen.includes(option))}
 			onchange={(e) => toggle(option, e.currentTarget.checked)}
 		/>
 	{:else}
 		<p class="text-muted-text">{m.settings_screen_channels_none()}</p>
 	{/each}
 </div>
+{#if waiting && options.includes('webhook')}
+	<p class="text-small text-muted-text">{m.settings_screen_webhook_needs_secret()}</p>
+{/if}

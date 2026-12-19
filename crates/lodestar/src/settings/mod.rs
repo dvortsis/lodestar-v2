@@ -566,6 +566,19 @@ fn stamp_new_items(field: &Field, old: Option<&Value>, new: &mut Value) {
     }
 }
 
+/// The secrets the server makes itself, by section and field, each with
+/// how it's made: the only read-only fields [`Registry::generate_secret`]
+/// sets. Nothing else may be added without a security review.
+type MakeSecret = fn() -> Option<String>;
+const GENERATED_SECRETS: &[(&str, &str, MakeSecret)] =
+    &[("notifications", "webhook_secret", webhook_signing_secret)];
+
+fn webhook_signing_secret() -> Option<String> {
+    lodestar_integrations::notify::webhook::generate_secret()
+        .ok()
+        .map(|s| s.expose().to_owned())
+}
+
 /// How a sealed value is saved: a JSON string with this prefix, then the
 /// [`SealedSecret`] in hex.
 const SEALED: &str = "sealed:";
@@ -1148,6 +1161,16 @@ impl<T: Section> Entry<T> {
     /// removed), the section they make, and whether the saved values
     /// change.
     fn plan(&self, patch: &Map<String, Value>) -> Result<(Changes, T, bool), SettingsError> {
+        self.plan_with(patch, None)
+    }
+
+    /// [`Entry::plan`], letting `generated` (a server-generated secret,
+    /// [`GENERATED_SECRETS`]) through though it's read-only.
+    fn plan_with(
+        &self,
+        patch: &Map<String, Value>,
+        generated: Option<&str>,
+    ) -> Result<(Changes, T, bool), SettingsError> {
         let state = self.lock();
         let saved = &state.saved;
         let mut next = saved.clone();
@@ -1159,7 +1182,13 @@ impl<T: Section> Entry<T> {
             let Some(field) = find::<T>(name) else {
                 return Err(SettingsError::UnknownField(name.clone()));
             };
-            if field.read_only {
+            // A server-made secret may still be cleared (`settings reset`,
+            // a reset in the app): clearing is always safe.
+            let clearing = value.is_null()
+                && GENERATED_SECRETS
+                    .iter()
+                    .any(|(s, f, _)| *s == T::SECTION && *f == name.as_str());
+            if field.read_only && generated != Some(name.as_str()) && !clearing {
                 return Err(SettingsError::ReadOnly(name.clone()));
             }
             if self.env_set(field) {
@@ -1292,6 +1321,13 @@ trait Erased: Send + Sync + std::fmt::Debug {
     /// section.
     fn stale(&self, patch: &Map<String, Value>) -> Result<Option<SectionValues>, SettingsError>;
     fn plan(&self, patch: &Map<String, Value>) -> Result<Planned, SettingsError>;
+    /// [`Erased::plan`] for [`Registry::generate_secret`]: `field` may be
+    /// set though it's read-only.
+    fn plan_generated(
+        &self,
+        patch: &Map<String, Value>,
+        field: &str,
+    ) -> Result<Planned, SettingsError>;
     fn preview(&self, planned: &Planned) -> SectionPreview;
     fn commit(&self, planned: Planned) -> SectionValues;
     fn apply(&self, config: &mut Config);
@@ -1365,6 +1401,21 @@ impl<T: Section> Erased for Entry<T> {
 
     fn plan(&self, patch: &Map<String, Value>) -> Result<Planned, SettingsError> {
         let (fields, section, changed) = Entry::plan(self, patch)?;
+        let revision = self.lock().revision.saturating_add(u64::from(changed));
+        Ok(Planned {
+            fields,
+            section: Box::new(section),
+            changed,
+            revision,
+        })
+    }
+
+    fn plan_generated(
+        &self,
+        patch: &Map<String, Value>,
+        field: &str,
+    ) -> Result<Planned, SettingsError> {
+        let (fields, section, changed) = Entry::plan_with(self, patch, Some(field))?;
         let revision = self.lock().revision.saturating_add(u64::from(changed));
         Ok(Planned {
             fields,
@@ -1854,6 +1905,58 @@ impl Registry {
             .map(|s| s.as_ref())
     }
 
+    /// Makes a new server-generated secret for `section`'s `field` and
+    /// saves it, sealed, as any save does (X-notify-dispatch-b). Only the
+    /// fields in [`GENERATED_SECRETS`] are taken, and the value is made
+    /// here, from the OS's random source, never given by the caller. It's
+    /// returned this once; the section shows only that it's set. `None`,
+    /// changing nothing, when one is set and `replace` isn't true: checked
+    /// under the write lock, so two requests can't both make one.
+    pub fn generate_secret(
+        &self,
+        section: &str,
+        field: &str,
+        replace: bool,
+    ) -> Result<Option<String>, SettingsFailure> {
+        let Some((_, _, make)) = GENERATED_SECRETS
+            .iter()
+            .find(|(s, f, _)| *s == section && *f == field)
+        else {
+            return Err(SettingsFailure::new(
+                section,
+                SettingsError::ReadOnly(field.to_string()),
+            ));
+        };
+        let secret = make().ok_or_else(|| {
+            SettingsFailure::new(
+                section,
+                SettingsError::Store("Couldn't make a secret.".into()),
+            )
+        })?;
+        let _write = self.write.lock().expect("settings write lock");
+        let i = self
+            .sections
+            .iter()
+            .position(|s| s.name() == section)
+            .ok_or_else(|| SettingsFailure::new(section, SettingsError::UnknownSection))?;
+        let set = self.sections[i]
+            .values()
+            .fields
+            .get(field)
+            .is_some_and(|f| !matches!(f.source, SettingSource::Default));
+        if set && !replace {
+            return Ok(None);
+        }
+        let mut patch = Map::new();
+        patch.insert(field.to_string(), Value::String(secret.clone()));
+        let s = &self.sections[i];
+        let planned = s
+            .plan_generated(&patch, field)
+            .map_err(|e| SettingsFailure::new(s.name(), e))?;
+        self.commit(vec![(i, planned)])?;
+        Ok(Some(secret))
+    }
+
     /// Checks a whole batch, in display order: every revision first (all
     /// stale sections are reported together), then each section's fields
     /// and confirmations. The caller holds the write lock.
@@ -2063,6 +2166,15 @@ impl SettingsApi for Registry {
 
     fn remove_listener_approval(&self, port: u16) -> bool {
         self.listeners.get().is_some_and(|l| l.remove(port))
+    }
+
+    fn generate_secret(
+        &self,
+        section: &str,
+        field: &str,
+        replace: bool,
+    ) -> Result<Option<String>, SettingsFailure> {
+        Registry::generate_secret(self, section, field, replace)
     }
 
     fn download_client(&self, id: Option<&str>) -> Option<SavedClient> {

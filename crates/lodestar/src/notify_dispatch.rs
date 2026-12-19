@@ -36,6 +36,7 @@ use std::time::Duration;
 
 use lodestar_api::AdultVisibility;
 use lodestar_api::dto::events::{UpdatesEvent, UpdatesState};
+use lodestar_api::insights::HealthNow;
 use lodestar_integrations::IntegrationMetrics;
 use lodestar_integrations::notify::{
     DeliveryOutcome, Notification, NotificationKind, Notifier, RetryPolicy, deliver,
@@ -78,6 +79,8 @@ pub struct DispatchConfig {
     /// A delivery left pending longer than this is given up at the next
     /// start rather than sent late.
     pub stale_after_secs: i64,
+    /// How often health is read.
+    pub health_tick: Duration,
     pub retry: RetryPolicy,
 }
 
@@ -89,6 +92,7 @@ impl Default for DispatchConfig {
             prune_every: Duration::from_secs(3600),
             stop_deadline: Duration::from_secs(3),
             stale_after_secs: 86_400,
+            health_tick: Duration::from_secs(60),
             retry: RetryPolicy::default(),
         }
     }
@@ -206,6 +210,169 @@ enum Payload {
         torrent_ids: Vec<i64>,
     },
     Update(UpdateNote),
+    Health(HealthNote),
+}
+
+/// The health reasons that notify (§10.9.2). `paused` never does: the
+/// user chose it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HealthReason {
+    /// No writer flush for over two minutes while running.
+    WriterStalled,
+    /// The search index more than 30 s behind.
+    IndexLag,
+}
+
+impl HealthReason {
+    const ALL: [HealthReason; 2] = [HealthReason::WriterStalled, HealthReason::IndexLag];
+
+    fn as_str(self) -> &'static str {
+        match self {
+            HealthReason::WriterStalled => "writer_stalled",
+            HealthReason::IndexLag => "index_lag",
+        }
+    }
+}
+
+/// A health transition to send: a reason entered, or recovered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HealthNote {
+    reason: HealthReason,
+    /// When it was entered (Unix seconds): the transition's identity.
+    entered_at: i64,
+    recovered: bool,
+}
+
+impl HealthNote {
+    fn key(&self) -> String {
+        let end = if self.recovered { ":recovered" } else { "" };
+        format!("health:{}:{}{end}", self.reason.as_str(), self.entered_at)
+    }
+}
+
+/// Ticks in a row a reason must hold before it counts as entered.
+const HEALTH_ENTER_TICKS: u32 = 2;
+/// How long a reason must stay clear to count as recovered.
+const HEALTH_RECOVER_SECS: i64 = 300;
+/// The least time between two notifications that a reason was entered.
+const HEALTH_GAP_SECS: i64 = 1800;
+/// After a pause, how long a writer that hasn't flushed yet isn't a stall.
+const HEALTH_RESUME_GRACE_SECS: i64 = 180;
+/// The longest a health reading may take; a slower one counts as none, so
+/// a store held by a stalled writer never holds up the claims.
+const HEALTH_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Default, Clone, Copy)]
+struct Tracker {
+    /// Ticks in a row it has held.
+    streak: u32,
+    /// Since when it counts as entered.
+    entered_at: Option<i64>,
+    /// Whether that entry was sent (one inside the gap isn't, nor is its
+    /// recovery).
+    announced: bool,
+    /// Since when it has been clear, while entered.
+    clear_since: Option<i64>,
+    /// When an entry was last sent.
+    last_sent: Option<i64>,
+}
+
+/// Turns health readings into transitions to send, damped (X-notify-
+/// dispatch-b): a reason counts as entered after [`HEALTH_ENTER_TICKS`]
+/// readings in a row and as recovered after [`HEALTH_RECOVER_SECS`]
+/// clear; an entry is sent at most once per [`HEALTH_GAP_SECS`], and a
+/// recovery only after a sent entry. Paused, or no reading, changes
+/// nothing.
+#[derive(Debug, Default)]
+pub struct HealthWatch {
+    trackers: [Tracker; 2],
+    /// The last paused reading.
+    paused_at: Option<i64>,
+}
+
+impl HealthWatch {
+    pub fn observe(&mut self, health: Option<&HealthNow>, now: i64) -> Vec<HealthNote> {
+        let Some(health) = health else {
+            return Vec::new();
+        };
+        if health.paused {
+            // The user's choice: no transition, and none carried across it.
+            for t in &mut self.trackers {
+                t.streak = 0;
+                t.clear_since = None;
+            }
+            self.paused_at = Some(now);
+            return Vec::new();
+        }
+        // Just after a pause the writer may not have flushed yet: that
+        // isn't a stall.
+        let resuming = self
+            .paused_at
+            .is_some_and(|at| now - at < HEALTH_RESUME_GRACE_SECS);
+        let mut out = Vec::new();
+        for (t, reason) in self.trackers.iter_mut().zip(HealthReason::ALL) {
+            let active = match reason {
+                HealthReason::WriterStalled => health.writer_stalled && !resuming,
+                HealthReason::IndexLag => health.index_lag,
+            };
+            if active {
+                t.clear_since = None;
+                t.streak = t.streak.saturating_add(1);
+                if t.entered_at.is_none() && t.streak >= HEALTH_ENTER_TICKS {
+                    t.entered_at = Some(now);
+                }
+                // Sent at entry, or, when an earlier one was sent inside the
+                // gap, once the gap has passed and it still holds.
+                if let Some(entered_at) = t.entered_at
+                    && !t.announced
+                    && t.last_sent.is_none_or(|at| now - at >= HEALTH_GAP_SECS)
+                {
+                    t.announced = true;
+                    t.last_sent = Some(now);
+                    out.push(HealthNote {
+                        reason,
+                        entered_at,
+                        recovered: false,
+                    });
+                }
+                continue;
+            }
+            t.streak = 0;
+            let Some(entered_at) = t.entered_at else {
+                continue;
+            };
+            let since = *t.clear_since.get_or_insert(now);
+            if now - since >= HEALTH_RECOVER_SECS {
+                if t.announced {
+                    out.push(HealthNote {
+                        reason,
+                        entered_at,
+                        recovered: true,
+                    });
+                }
+                t.entered_at = None;
+                t.announced = false;
+                t.clear_since = None;
+            }
+        }
+        out
+    }
+}
+
+/// Where the dispatcher reads health on its tick: the overview's rule
+/// (`lodestar_api::insights::health_now`). `None` while it can't tell.
+pub trait HealthSource: Send + Sync {
+    fn health(&self) -> lodestar_integrations::BoxFuture<'_, Option<HealthNow>>;
+}
+
+/// Health as the overview reads it, from the API's state.
+pub struct ApiHealth(pub lodestar_api::ApiState);
+
+impl HealthSource for ApiHealth {
+    fn health(&self) -> lodestar_integrations::BoxFuture<'_, Option<HealthNow>> {
+        Box::pin(lodestar_api::insights::health_now(&self.0))
+    }
 }
 
 /// The code a channel has in the delivery table (the saved search's
@@ -231,13 +398,14 @@ fn channel_of(code: u8) -> Option<Channel> {
     CHANNELS.into_iter().find(|&c| self::code(c) == code)
 }
 
-/// The channels `route` sends to now: webhooks wait for signing
-/// (X-notify-dispatch-b).
-fn routed(route: &[Channel]) -> Vec<Channel> {
+/// The channels `route` sends to now: a webhook only once it has a
+/// signing secret (X-notify-dispatch-b), so nothing goes out unsigned.
+fn routed(route: &[Channel], settings: &Notifications) -> Vec<Channel> {
+    let signed = !settings.webhook_secret.is_empty();
     let mut out: Vec<Channel> = route
         .iter()
         .copied()
-        .filter(|c| *c != Channel::Webhook)
+        .filter(|c| *c != Channel::Webhook || signed)
         .collect();
     out.sort_unstable();
     out.dedup();
@@ -274,6 +442,8 @@ pub struct Dispatcher {
     /// Builds that failed in a row, by delivery: one that keeps failing is
     /// given up rather than tried on every pass.
     build_errors: Mutex<std::collections::HashMap<(String, u8), u32>>,
+    /// Where health is read on its tick; none, no health notifications.
+    health: Option<Arc<dyn HealthSource>>,
 }
 
 /// The dispatcher's handles: its wake for the percolator and its inbox
@@ -304,7 +474,15 @@ impl Dispatcher {
             stats: Arc::new(DispatchStats::default()),
             config,
             build_errors: Mutex::default(),
+            health: None,
         }
+    }
+
+    /// Reads health from `source` every [`DispatchConfig::health_tick`],
+    /// for `route_health`.
+    pub fn with_health(mut self, source: Arc<dyn HealthSource>) -> Dispatcher {
+        self.health = Some(source);
+        self
     }
 
     /// Starts the dispatcher; it stops when `stopped` turns true.
@@ -354,6 +532,8 @@ impl Dispatcher {
     async fn run(&self, wake: &Notify, workers: &[Arc<Notify>], stopped: &watch::Receiver<bool>) {
         let mut stop = stopped.clone();
         let mut next_prune = tokio::time::Instant::now();
+        let mut next_health = tokio::time::Instant::now() + self.config.health_tick;
+        let mut watch = HealthWatch::default();
         loop {
             if *stop.borrow() {
                 return;
@@ -361,6 +541,18 @@ impl Dispatcher {
             if tokio::time::Instant::now() >= next_prune {
                 next_prune = tokio::time::Instant::now() + self.config.prune_every;
                 self.prune().await;
+            }
+            if tokio::time::Instant::now() >= next_health {
+                next_health = tokio::time::Instant::now() + self.config.health_tick;
+                if let Some(source) = &self.health {
+                    let health = tokio::time::timeout(HEALTH_READ_TIMEOUT, source.health())
+                        .await
+                        .ok()
+                        .flatten();
+                    for note in watch.observe(health.as_ref(), crate::unix_now()) {
+                        self.claim_health(note).await;
+                    }
+                }
             }
             let more = self.claim_alerts().await;
             for w in workers {
@@ -377,6 +569,7 @@ impl Dispatcher {
                 () = wake.notified() => {}
                 () = tokio::time::sleep(self.config.poll) => {}
                 () = tokio::time::sleep_until(next_prune) => {}
+                () = tokio::time::sleep_until(next_health) => {}
             }
         }
     }
@@ -478,7 +671,10 @@ impl Dispatcher {
     /// per call so a stop is never kept waiting on a backlog. True when
     /// there may be more.
     async fn claim_alerts(&self) -> bool {
-        let route = routed(&self.notifications.borrow().route_alerts);
+        let route = {
+            let n = self.notifications.borrow();
+            routed(&n.route_alerts, &n)
+        };
         let batch = self.config.batch;
         self.blocking(move |store| {
             let claims = |alerts: &[AlertToNotify]| {
@@ -518,11 +714,32 @@ impl Dispatcher {
         .unwrap_or(false)
     }
 
+    async fn claim_health(&self, note: HealthNote) {
+        let route = {
+            let n = self.notifications.borrow();
+            routed(&n.route_health, &n)
+        };
+        let key = note.key();
+        let Ok(bytes) = serde_json::to_vec(&Payload::Health(note)) else {
+            return;
+        };
+        self.blocking(move |store| {
+            let now = crate::unix_now();
+            for &channel in &route {
+                let _ = store.notify_claim(&key, code(channel), &bytes, now);
+            }
+        })
+        .await;
+    }
+
     async fn claim_update(&self, note: UpdateNote) {
         if !note.wanted(&self.updates.borrow()) {
             return;
         }
-        let route = routed(&self.notifications.borrow().route_updates);
+        let route = {
+            let n = self.notifications.borrow();
+            routed(&n.route_updates, &n)
+        };
         let key = note.key();
         let (kind, version) = (note.what.as_str(), note.version.clone());
         let Ok(bytes) = serde_json::to_vec(&Payload::Update(note)) else {
@@ -581,8 +798,11 @@ impl Dispatcher {
         let route = match payload {
             Payload::Alert { .. } => &settings.route_alerts,
             Payload::Update(_) => &settings.route_updates,
+            Payload::Health(_) => &settings.route_health,
         };
-        routed(route).into_iter().any(|c| code(c) == p.channel)
+        routed(route, &settings)
+            .into_iter()
+            .any(|c| code(c) == p.channel)
     }
 
     /// Counts a failed build of `(key, channel)`; true once it has failed
@@ -770,6 +990,34 @@ fn build(
             Ok(Some(Notification::with_id(
                 &id,
                 NotificationKind::Update,
+                title,
+                body,
+            )))
+        }
+        Payload::Health(note) => {
+            let (title, body) = match (note.reason, note.recovered) {
+                (HealthReason::WriterStalled, false) => (
+                    "Lodestar has stopped saving",
+                    "Nothing new has been saved for over two minutes. \
+                     Open Lodestar \u{2192} Insights to see why.",
+                ),
+                (HealthReason::WriterStalled, true) => (
+                    "Lodestar is saving again",
+                    "New torrents are being saved again.",
+                ),
+                (HealthReason::IndexLag, false) => (
+                    "Lodestar's search is behind",
+                    "New torrents are taking more than 30 seconds to show up in search. \
+                     Open Lodestar \u{2192} Insights to see why.",
+                ),
+                (HealthReason::IndexLag, true) => (
+                    "Lodestar's search has caught up",
+                    "New torrents show up in search again within seconds.",
+                ),
+            };
+            Ok(Some(Notification::with_id(
+                &id,
+                NotificationKind::Health,
                 title,
                 body,
             )))
@@ -1580,6 +1828,260 @@ mod tests {
         Channel::Email,
         Channel::Webhook,
     ];
+
+    fn health(reason: Option<&str>) -> HealthNow {
+        HealthNow {
+            paused: reason == Some("paused"),
+            writer_stalled: reason == Some("writer_stalled") || reason == Some("both"),
+            index_lag: reason == Some("index_lag") || reason == Some("both"),
+        }
+    }
+
+    /// Reads `seq` a minute apart from `start`; the notes each gave.
+    fn watch(w: &mut HealthWatch, start: i64, seq: &[Option<&str>]) -> Vec<(i64, HealthNote)> {
+        seq.iter()
+            .enumerate()
+            .flat_map(|(i, r)| {
+                let now = start + 60 * i as i64;
+                w.observe(Some(&health(*r)), now)
+                    .into_iter()
+                    .map(move |n| (now, n))
+            })
+            .collect()
+    }
+
+    const STALL: Option<&str> = Some("writer_stalled");
+    const LAG: Option<&str> = Some("index_lag");
+    const OK: Option<&str> = None;
+
+    /// One note per transition: entered after two readings, recovered
+    /// after five minutes clear.
+    #[test]
+    fn health_sends_one_note_per_transition() {
+        let mut w = HealthWatch::default();
+        let notes = watch(
+            &mut w,
+            0,
+            &[OK, STALL, STALL, STALL, STALL, OK, OK, OK, OK, OK, OK, OK],
+        );
+        let keys: Vec<String> = notes.iter().map(|(_, n)| n.key()).collect();
+        assert_eq!(
+            keys,
+            [
+                "health:writer_stalled:120",
+                "health:writer_stalled:120:recovered"
+            ]
+        );
+        assert_eq!(notes[1].0, 300 + 300, "five minutes after it cleared");
+        // One reading isn't a transition.
+        let mut w = HealthWatch::default();
+        assert!(watch(&mut w, 0, &[OK, LAG, OK, LAG, OK, OK]).is_empty());
+    }
+
+    /// Flapping is damped: a reason that clears and comes back inside the
+    /// recovery window is still the same transition; one that comes back
+    /// inside the gap after recovering isn't sent, nor is its recovery.
+    #[test]
+    fn flapping_health_is_damped() {
+        let mut w = HealthWatch::default();
+        let mut seq = vec![STALL, STALL];
+        for _ in 0..10 {
+            seq.extend([OK, OK, STALL]);
+        }
+        let notes = watch(&mut w, 0, &seq);
+        assert_eq!(notes.len(), 1, "one entry: {notes:?}");
+        // Recovers, then flaps back in within 30 minutes: nothing more.
+        let mut w = HealthWatch::default();
+        let mut seq = vec![LAG, LAG];
+        seq.extend([OK; 6]);
+        seq.extend([LAG, LAG]);
+        seq.extend([OK; 6]);
+        let keys: Vec<String> = watch(&mut w, 0, &seq)
+            .iter()
+            .map(|(_, n)| n.key())
+            .collect();
+        assert_eq!(
+            keys,
+            ["health:index_lag:60", "health:index_lag:60:recovered"]
+        );
+        // After the gap it's sent again.
+        let mut w = HealthWatch::default();
+        let mut seq = vec![LAG, LAG];
+        seq.extend([OK; 40]);
+        seq.extend([LAG, LAG]);
+        let notes = watch(&mut w, 0, &seq);
+        assert_eq!(notes.len(), 3, "{notes:?}");
+        assert!(!notes[2].1.recovered);
+    }
+
+    /// Paused (the user's choice) and no reading change nothing; each
+    /// reason is tracked on its own.
+    #[test]
+    fn paused_or_unread_health_changes_nothing() {
+        let mut w = HealthWatch::default();
+        let notes = watch(&mut w, 0, &[STALL, STALL, Some("paused"), Some("paused")]);
+        assert_eq!(notes.len(), 1);
+        for i in 0..20 {
+            assert!(
+                w.observe(Some(&health(Some("paused"))), 300 + i * 60)
+                    .is_empty()
+            );
+            assert!(w.observe(None, 300 + i * 60).is_empty());
+        }
+        // Still entered: the stall then the lag each count.
+        let notes = watch(&mut w, 2000, &[LAG, LAG]);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].1.reason, HealthReason::IndexLag);
+    }
+
+    /// An outage that starts inside the gap after an earlier one is sent
+    /// once the gap has passed, while it lasts; a stall and a lag at once
+    /// each count.
+    #[test]
+    fn a_long_outage_inside_the_gap_is_still_sent() {
+        let mut w = HealthWatch::default();
+        let mut seq = vec![LAG, LAG];
+        seq.extend([OK; 6]);
+        seq.extend([LAG; 40]);
+        let keys: Vec<(i64, String)> = watch(&mut w, 0, &seq)
+            .into_iter()
+            .map(|(at, n)| (at, n.key()))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                (60, "health:index_lag:60".to_owned()),
+                (420, "health:index_lag:60:recovered".to_owned()),
+                (1860, "health:index_lag:540".to_owned()),
+            ]
+        );
+        let mut w = HealthWatch::default();
+        let both = Some("both");
+        assert_eq!(watch(&mut w, 0, &[both, both]).len(), 2);
+    }
+
+    /// Just after a pause, a writer that hasn't flushed yet isn't a stall.
+    #[test]
+    fn a_resume_isnt_a_stall() {
+        let mut w = HealthWatch::default();
+        let notes = watch(&mut w, 0, &[Some("paused"), STALL, STALL, STALL, STALL]);
+        // Ignored for three minutes after the pause, then two readings.
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].0, 240);
+    }
+
+    struct Scripted(Mutex<Vec<Option<HealthNow>>>, std::sync::atomic::AtomicU64);
+
+    impl HealthSource for Scripted {
+        fn health(&self) -> BoxFuture<'_, Option<HealthNow>> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            let next = {
+                let mut v = self.0.lock().unwrap();
+                if v.len() > 1 { v.remove(0) } else { v[0] }
+            };
+            Box::pin(async move { next })
+        }
+    }
+
+    /// The health tick sends a stall once, on `route_health`, and nothing
+    /// more while it lasts.
+    #[tokio::test]
+    async fn a_stall_is_sent_once_on_the_health_route() {
+        let s = setup();
+        let mut store = store_of(&s);
+        store.set_notify_alerts_through(i64::MAX).unwrap();
+        let sent = Sent::default();
+        let reads: Arc<Scripted>;
+        let d = Dispatcher::new(
+            store_of(&s),
+            watch::channel(Notifications {
+                route_health: vec![Channel::Ntfy],
+                ..Notifications::default()
+            })
+            .1,
+            watch::channel(Updates::default()).1,
+            AdultVisibility::default(),
+            Arc::new(senders(&ALL, Answer::Ok, &sent)),
+            DispatchConfig {
+                health_tick: Duration::from_millis(20),
+                ..quick()
+            },
+        )
+        .with_health({
+            let source = Arc::new(Scripted(Mutex::new(vec![Some(health(STALL))]), 0.into()));
+            reads = source.clone();
+            source
+        });
+        let stats = d.stats.clone();
+        let (stop_tx, stopped) = watch::channel(false);
+        let (wiring, task) = d.spawn(stopped);
+        until("the stall", || !sent.lock().unwrap().is_empty()).await;
+        // Many more readings of the same stall.
+        let after = reads.1.load(Ordering::Relaxed);
+        until("ten more readings", || {
+            reads.1.load(Ordering::Relaxed) >= after + 10
+        })
+        .await;
+        let pending = || store.notify_unbegun(None, 10).unwrap().len();
+        until("no row left", || pending() == 0).await;
+        stop(Running {
+            stop: stop_tx,
+            task,
+            wiring,
+            stats,
+        })
+        .await;
+        let got = sent.lock().unwrap();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].0, Channel::Ntfy);
+        assert_eq!(got[0].1.kind, NotificationKind::Health);
+        assert_eq!(got[0].1.title, "Lodestar has stopped saving");
+    }
+
+    /// A webhook is sent notifications only once it has a signing secret.
+    #[tokio::test]
+    async fn a_webhook_is_routed_only_once_signed() {
+        for signed in [false, true] {
+            let s = setup();
+            let store = store_of(&s);
+            alert(&store, s.search, s.torrents[0]);
+            let sent = Sent::default();
+            let mut settings = routes(&[Channel::Webhook, Channel::Ntfy], &[]);
+            if signed {
+                settings.webhook_secret =
+                    crate::settings::SecretText(format!("lsw_{}", "a".repeat(64)));
+            }
+            let r = start(
+                &s,
+                settings,
+                Updates::default(),
+                senders(&ALL, Answer::Ok, &sent),
+                quick(),
+            );
+            r.wiring.wake.notify_one();
+            until("ntfy", || {
+                store
+                    .notify_state(&format!("alert:{}:1", s.search), code(Channel::Ntfy))
+                    .unwrap()
+                    == Some(DeliveryState::Sent)
+            })
+            .await;
+            if signed {
+                until("the webhook", || {
+                    store
+                        .notify_state(&format!("alert:{}:1", s.search), code(Channel::Webhook))
+                        .unwrap()
+                        == Some(DeliveryState::Sent)
+                })
+                .await;
+            }
+            stop(r).await;
+            let webhook = store
+                .notify_state(&format!("alert:{}:1", s.search), code(Channel::Webhook))
+                .unwrap();
+            assert_eq!(webhook.is_some(), signed, "signed: {signed}");
+        }
+    }
 
     #[tokio::test]
     async fn an_alert_goes_to_each_routed_channel_once_and_never_again() {

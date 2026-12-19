@@ -1807,6 +1807,33 @@ fn stale_of(now: i64, paused: bool, last_flush: Option<i64>, started_at: i64) ->
     })
 }
 
+/// X-notify-dispatch-b: the conditions behind the overview's health, each
+/// on its own (the overview shows only the first that holds), for the
+/// notification dispatcher's health tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HealthNow {
+    pub paused: bool,
+    /// `writer_stalled`: no writer flush for over [`STALE_AFTER_S`] while
+    /// running.
+    pub writer_stalled: bool,
+    /// `index_lag`: the index more than [`INDEX_LAG_S`] behind.
+    pub index_lag: bool,
+}
+
+/// [`HealthNow`] by the overview's own rules (`stale_of`, [`INDEX_LAG_S`]).
+/// `None` while the ops or insights source isn't set up.
+pub async fn health_now(s: &ApiState) -> Option<HealthNow> {
+    let (ops, source) = sources(s).ok()?;
+    let stats = ops.stats().await;
+    let now = source.now();
+    Some(HealthNow {
+        paused: stats.paused,
+        writer_stalled: !stats.paused
+            && stale_of(now, false, source.last_flush(), source.started_at()).is_some(),
+        index_lag: stats.index_lag_s.is_some_and(|l| l > INDEX_LAG_S),
+    })
+}
+
 fn apply_snapshot(r: &mut OverviewResponse, s: Snapshot) {
     r.stale = stale_of(s.now, s.paused, s.last_flush, s.started_at);
     let lagging = s.index_lag_s.filter(|&l| l > INDEX_LAG_S);

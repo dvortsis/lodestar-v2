@@ -87,6 +87,12 @@ pub struct Notifications {
     pub webhook_url: SecretText,
     /// Allow a receiver on the local network.
     pub webhook_allow_private: bool,
+    /// The webhook's signing secret (X-notify-dispatch-b): made by the
+    /// server (`POST /settings/notifications/webhook-secret`), shown once,
+    /// sealed at rest and never returned. Notifications go to a webhook
+    /// only once it's set.
+    #[schema(value_type = String)]
+    pub webhook_secret: SecretText,
     /// Where an alert's new results go (§10.8).
     #[schema(inline)]
     pub route_alerts: Vec<Channel>,
@@ -226,6 +232,7 @@ impl Notifications {
                 webhook::Webhook::new(&webhook::WebhookConfig {
                     url: self.webhook_url.secret(),
                     allow_private: self.webhook_allow_private,
+                    secret: (!self.webhook_secret.is_empty()).then(|| self.webhook_secret.secret()),
                 })
                 .map(|n| boxed(Box::new(n)))
                 .map_err(sentence)
@@ -271,12 +278,19 @@ impl Section for Notifications {
         Field::new("webhook_allow_private")
             .group("webhook")
             .advanced(),
+        Field::new("webhook_secret")
+            .group("webhook")
+            .secret()
+            .read_only(),
         Field::new("route_alerts").group("routing"),
         Field::new("route_updates").group("routing"),
         Field::new("route_health").group("routing"),
     ];
     const SECRET_ENDPOINTS: &'static [(&'static str, &'static [Endpoint])] = &[
         ("ntfy_token", &[Endpoint::Url("ntfy_url")]),
+        // The signing secret belongs to one receiver: a new webhook URL
+        // clears it, and a test signs only for the saved address.
+        ("webhook_secret", &[Endpoint::Address("webhook_url")]),
         // A downgrade to no encryption asks for the password again too.
         (
             "email_password",
@@ -314,6 +328,14 @@ impl Notifications {
             "ntfy_url" => check_secret_url(&self.ntfy_url),
             "discord_url" => check_secret_url(&self.discord_url),
             "webhook_url" => check_secret_url(&self.webhook_url),
+            "webhook_secret"
+                if !self.webhook_secret.is_empty()
+                    && !lodestar_integrations::notify::webhook::is_secret(
+                        &self.webhook_secret.0,
+                    ) =>
+            {
+                Err("Must be a secret made by Lodestar.".to_string())
+            }
             "ntfy_token" | "email_password" | "email_username" => {
                 let v = match field {
                     "ntfy_token" => &self.ntfy_token.0,

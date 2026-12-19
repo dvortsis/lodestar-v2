@@ -234,7 +234,7 @@ const settingsEdit = [/features\/settings\/form\/edit\.ts$/];
 // the per-group test, the Clear usage data panel and the Privacy dialog load once their fields are
 // on the page or on an interaction, so a first view stops at them. Gated on their own below.
 const settingsConnections = [
-	/features\/settings\/screens2\/(GroupTest|ClearUsage|ClientsWidget|ClientSelectWidget|ChannelsWidget|Advanced|LoadFailed)\.svelte$/,
+	/features\/settings\/screens2\/(GroupTest|ClearUsage|ClientsWidget|ClientSelectWidget|ChannelsWidget|WebhookSecretWidget|Advanced|LoadFailed)\.svelte$/,
 	/features\/settings\/screens2\/privacy\.ts$/,
 	// The five navigation icons (Language too), loaded after the navigation shows (`Screen.iconLoad`).
 	/features\/settings\/screens2\/icons\.ts$/
@@ -1690,10 +1690,15 @@ export default [
 	entry('Settings messages (on demand)', settingsMessagesLazy, '5.93 KB'),
 	// X-crfix-integrations (runner grant, measured + ≤ 32 B): 4.3 → 4.51 KB, measured 4,480 B: the
 	// "(not active yet)" labels and help on notification routing and the digest (en and zh).
-	entry('Settings connection messages (on demand)', settingsConnectionMaps, '4.51 KB'),
+	// X-notify-dispatch-b (runner §2.26, 2026-12-19): 4.51 KB → 4,583 B, measured 4,583 B (+73 B): the
+	// webhook signing secret's label and help, and route help that says webhooks need one (en and zh).
+	entry('Settings connection messages (on demand)', settingsConnectionMaps, '4583 B'),
 	// + the listener steps beside the client and Torznab tests (X-sec-S6-18b, runner §2.26):
 	// 14.2 → 16.23 KB, measured 15.98 kB.
-	entry('Settings connection screens (on demand)', settingsConnectionsLazy, '16.23 KB'),
+	// X-notify-dispatch-b (runner §2.26, 2026-12-19): 16.23 KB → 18,438 B, measured 18,438 B (+2,208 B):
+	// the webhook signing secret's widget (shown once, Copy, an inline confirm, the address warning,
+	// waiting for a saved address).
+	entry('Settings connection screens (on demand)', settingsConnectionsLazy, '18438 B'),
 	// The listener approval step (X-sec-S6-18b), beyond a section's first view and the connection
 	// screens' parts.
 	entry(
@@ -1869,15 +1874,21 @@ export default [
 								? // X-crfix-sources-b (runner §2.26): 34.39 → 35.9 KB, measured 35.55 kB: SRC-06's pacing and failure wording and WEBFEAT-03's intro, en and zh.
 									'35.9 KB'
 								: name === 'NotificationsScreen'
-									? '46.51 KB'
+									? // X-notify-dispatch-b (runner §2.26, 2026-12-19): 46.51 KB → 46,548 B, measured
+										// 46,548 B (+38 B): the form engine's own control for a server-made secret.
+										'46548 B'
 									: name === 'InsightsScreen'
-										? '46.24 KB'
+										? // X-notify-dispatch-b (runner §2.26, 2026-12-19): 46.24 KB → 46,252 B, measured
+											// 46,252 B (+12 B), the same.
+											'46252 B'
 										: name === 'LanguageScreen'
 											? '45.79 KB'
 											: name === 'LoggingScreen'
 												? '45.42 KB'
 												: name === 'IntegrationsScreen'
-													? '45.4 KB'
+													? // X-notify-dispatch-b (runner §2.26, 2026-12-19): 45.4 KB → 45,449 B,
+														// measured 45,449 B (+49 B), the same.
+														'45449 B'
 													: name === 'UploadScreen'
 														? '27.84 KB'
 														: '45 KB'

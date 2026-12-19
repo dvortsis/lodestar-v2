@@ -517,6 +517,26 @@ pub struct UsageStats {
     pub queries: u64,
 }
 
+/// `POST /settings/notifications/webhook-secret`: makes the webhook's
+/// signing secret (X-notify-dispatch-b).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WebhookSecretRequest {
+    /// Must be true to replace a secret already set: requests signed with
+    /// the old one stop verifying at once.
+    #[serde(default)]
+    pub replace: bool,
+}
+
+/// The webhook's new signing secret. Shown this once; afterwards Settings
+/// shows only that it's set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[schema(example = json!({"secret": "lsw_0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"}))]
+pub struct WebhookSecret {
+    /// `lsw_` and 64 hex digits: the key for `X-Lodestar-Signature`.
+    pub secret: String,
+}
+
 /// `POST /usage/clear`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]

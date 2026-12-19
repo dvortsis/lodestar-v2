@@ -11,5 +11,6 @@ export const WIDGETS: Record<string, Load> = {
 	route_alerts: () => import('./ChannelsWidget.svelte'),
 	route_updates: () => import('./ChannelsWidget.svelte'),
 	route_health: () => import('./ChannelsWidget.svelte'),
-	digest_channels: () => import('./ChannelsWidget.svelte')
+	digest_channels: () => import('./ChannelsWidget.svelte'),
+	webhook_secret: () => import('./WebhookSecretWidget.svelte')
 };

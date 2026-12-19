@@ -1,7 +1,8 @@
 // Settings that nothing reads yet say so, in both languages, as Transport's uTP fields do
-// (X-crfix-integrations): health routing and the digest wait for X-notify-dispatch-b, the
-// search log for the query-log writer. Remove a key here when its consumer lands. Alerts,
-// update news and Updates' "Notify me" are delivered since X-notify-dispatch.
+// (X-crfix-integrations): the digest waits for X-notify-dispatch-c, the search log for the
+// query-log writer. Remove a key here when its consumer lands. Alerts, update news and Updates'
+// "Notify me" are delivered since X-notify-dispatch; health and signed webhooks since
+// X-notify-dispatch-b.
 import { describe, expect, it } from 'vitest';
 import en from './messages/en.json';
 import zh from './messages/zh.json';
@@ -9,7 +10,6 @@ import updatesEn from './updates/messages/en.json';
 import updatesZh from './updates/messages/zh.json';
 
 const INACTIVE = [
-	'settings_notifications_route_health',
 	'settings_insights_digest',
 	'settings_insights_digest_day',
 	'settings_insights_digest_hour',
@@ -19,11 +19,7 @@ const INACTIVE = [
 ];
 
 // One help sentence per group says why (trimmed for size); every label carries the marker.
-const EXPLAINED = [
-	'settings_notifications_route_health',
-	'settings_insights_digest',
-	'settings_insights_query_logging'
-];
+const EXPLAINED = ['settings_insights_digest', 'settings_insights_query_logging'];
 
 const messages: Record<'en' | 'zh', Record<string, string>> = { en, zh };
 const marker = {
@@ -50,7 +46,8 @@ describe('settings nothing reads yet', () => {
 			expect(updates.settings_updates_adv_notify).not.toContain(marker[lang].label);
 			for (const key of [
 				'settings_notifications_route_alerts',
-				'settings_notifications_route_updates'
+				'settings_notifications_route_updates',
+				'settings_notifications_route_health'
 			]) {
 				expect(m[`${key}_label`], key).not.toContain(marker[lang].label);
 			}

@@ -7903,6 +7903,75 @@
         ]
       }
     },
+    "/settings/notifications/webhook-secret": {
+      "post": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Makes the webhook's signing secret, or a new one in place of the old\nwith `replace` (X-notify-dispatch-b). The answer carries it this once,\nnever cached; Settings shows only that it's set from then on.",
+        "operationId": "generateWebhookSecret",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookSecretRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The new secret, shown once. `Cache-Control: no-store`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookSecret"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`cross_origin`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`secret_set`: a secret is set and `replace` isn't true; `webhook_url_unset`: no webhook address is saved yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: not `application/json`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/settings/preview": {
       "post": {
         "tags": [
@@ -29082,6 +29151,33 @@
             "description": "The event named a torrent, which went to the pipeline."
           }
         }
+      },
+      "WebhookSecret": {
+        "type": "object",
+        "description": "The webhook's new signing secret. Shown this once; afterwards Settings\nshows only that it's set.",
+        "required": [
+          "secret"
+        ],
+        "properties": {
+          "secret": {
+            "type": "string",
+            "description": "`lsw_` and 64 hex digits: the key for `X-Lodestar-Signature`."
+          }
+        },
+        "example": {
+          "secret": "lsw_0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
+        }
+      },
+      "WebhookSecretRequest": {
+        "type": "object",
+        "description": "`POST /settings/notifications/webhook-secret`: makes the webhook's\nsigning secret (X-notify-dispatch-b).",
+        "properties": {
+          "replace": {
+            "type": "boolean",
+            "description": "Must be true to replace a secret already set: requests signed with\nthe old one stop verifying at once."
+          }
+        },
+        "additionalProperties": false
       },
       "WebhookToken": {
         "type": "object",
