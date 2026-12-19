@@ -1326,7 +1326,11 @@ fn a_change_to_the_core_judges_a_judged_store_again() {
     ));
     let due = pass(&mut store).expect("due again");
     assert_eq!((due.phase, due.after), (1, 0));
-    assert!(stored(&store, specific), "shown until the pass reaches it");
+    // A signature added by itself sets the core gate: kept, and served
+    // once the pass has judged it.
+    let kept = |store: &Store, id| store.torrent_any(id).unwrap().is_some();
+    assert!(kept(&store, specific) && !stored(&store, specific));
+    assert!(store.core_gate_progress().unwrap().is_some());
     // An engine loaded before the change judges nothing under it: the
     // pass waits for the reload, its place unmoved.
     let behind = Handle::new(engine.clone());
@@ -1334,7 +1338,7 @@ fn a_change_to_the_core_judges_a_judged_store_again() {
     let b = b.unwrap();
     assert!(b.engine_behind && b.judged == 0);
     assert_eq!(pass(&mut store), Some(due));
-    assert!(stored(&store, specific));
+    assert!(kept(&store, specific));
     engine.core_epoch = store.filter_state().unwrap().core_epoch;
     let filter = Handle::new(engine);
     run(&mut store, &filter, &sealer, 2);

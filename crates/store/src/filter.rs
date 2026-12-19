@@ -984,14 +984,40 @@ fn floor_sigs(
     Ok(out)
 }
 
+/// What a change that adds payload signatures (CS-8a keys) found before
+/// the store lock: the stored torrents the search index holds under
+/// `sigs`, the id it had indexed up to, and the re-index it had read up
+/// to. In the change's transaction, they, every torrent stored after
+/// `after`, and every torrent whose re-index is logged after `reindexed`
+/// (its index entry may not match the row as stored) are put aside
+/// to be judged at once ([`crate::flags::LIST_PENDING`]), when the keys
+/// it adds are all among `sigs` and that's at most [`crate::MAX_ASIDE`]
+/// torrents. Otherwise the core gate is set ([`gate_core`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SigAside {
+    /// The signatures searched for.
+    pub sigs: Vec<u64>,
+    /// The stored torrents found under them, and any whose index entry
+    /// may be out of date.
+    pub ids: Vec<i64>,
+    /// The highest torrent id the search could see.
+    pub after: i64,
+    /// The last `reindex_log` entry the search's index had applied.
+    pub reindexed: i64,
+}
+
 /// Adds each signature as a CS-8 key given by the CS-1 entry beside it,
-/// and returns the signatures it holds now, each once. A new key puts the
-/// core re-judge due from the start, as [`Store::add_cs_sig`] does. A key
-/// already held that no entry gives (one a rollback carried back without
-/// its entries) stays unowned: an entry linked to it could remove it while
-/// what it came from still needs it.
-fn link_sigs(tx: &Transaction<'_>, linked: &[([u8; 20], u64)], at: i64) -> Result<Vec<u64>> {
-    let mut added = 0;
+/// and returns the signatures these entries give, each once, and the keys
+/// it added ([`keys_added`] takes them). A key already held that no
+/// entry gives (one a rollback carried back without its entries) stays
+/// unowned: an entry linked to it could remove it while what it came from
+/// needs it.
+fn link_sigs(
+    tx: &Transaction<'_>,
+    linked: &[([u8; 20], u64)],
+    at: i64,
+) -> Result<(Vec<u64>, Vec<u64>)> {
+    let mut added: Vec<u64> = Vec::new();
     let mut sigs: Vec<u64> = Vec::new();
     let mut seen: HashSet<u64> = HashSet::new();
     {
@@ -1010,14 +1036,54 @@ fn link_sigs(tx: &Transaction<'_>, linked: &[([u8; 20], u64)], at: i64) -> Resul
             if unowned.query_row([sig as i64], |r| r.get::<_, bool>(0))? {
                 continue;
             }
-            added += add.execute(params![sig as i64, at])?;
+            if add.execute(params![sig as i64, at])? > 0 {
+                added.push(sig);
+            }
             link.execute(params![&h[..], sig as i64])?;
         }
     }
-    if added > 0 {
-        core_due_from_start(tx)?;
+    Ok((sigs, added))
+}
+
+/// New CS-8a keys `added` take effect on what's stored, in `tx`: the
+/// torrents `aside` found are put aside to be judged at once, with the
+/// core re-judge put due for any the search can't find. When `aside`
+/// didn't search for every key added, or would put aside more than
+/// [`crate::MAX_ASIDE`], the core gate is set ([`gate_core`]).
+fn keys_added(tx: &Transaction<'_>, added: &[u64], aside: Option<&SigAside>) -> Result<()> {
+    if added.is_empty() {
+        return Ok(());
     }
-    Ok(sigs)
+    let searched = aside.filter(|a| added.iter().all(|s| a.sigs.contains(s)));
+    let put = match searched {
+        Some(a) => {
+            // Read here, in the change's transaction: a row changed since
+            // the search is among them.
+            let mut ids = a.ids.clone();
+            let cap = crate::MAX_ASIDE;
+            let pending: Vec<i64> = tx
+                .prepare_cached(
+                    "SELECT torrent_id FROM reindex_log WHERE seq > ?1 ORDER BY seq LIMIT ?2",
+                )?
+                .query_map(params![a.reindexed, cap as i64 + 1], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            ids.extend(pending);
+            ids.sort_unstable();
+            ids.dedup();
+            if ids.len() > cap {
+                None
+            } else {
+                crate::rules::put_aside_within(tx, &ids, a.after)?
+            }
+        }
+        None => None,
+    };
+    if put.is_some() {
+        core_due_from_start(tx)?;
+    } else {
+        gate_core(tx)?;
+    }
+    Ok(())
 }
 
 /// Adds the payload signature of stored torrent `r` to `sigs` when its
@@ -1118,11 +1184,24 @@ impl Store {
     /// kept, or that a stored torrent under it has, as a CS-8 key from
     /// this entry ([`Floored`]).
     pub fn confirm_cs(&mut self, hash: &[u8; 20], origin: u8, at: i64) -> Result<Floored> {
+        self.confirm_cs_aside(hash, origin, at, None)
+    }
+
+    /// [`Store::confirm_cs`], with a key it adds taking effect on what's
+    /// stored as [`SigAside`] says.
+    pub fn confirm_cs_aside(
+        &mut self,
+        hash: &[u8; 20],
+        origin: u8,
+        at: i64,
+        aside: Option<&SigAside>,
+    ) -> Result<Floored> {
         let tx = crate::begin_write(&mut self.conn)?;
         let one = std::slice::from_ref(hash);
         let linked = floor_sigs(&tx, &self.codec, one)?;
         add_cs(&tx, one, origin, at)?;
-        let sigs = link_sigs(&tx, &linked, at)?;
+        let (sigs, added) = link_sigs(&tx, &linked, at)?;
+        keys_added(&tx, &added, aside)?;
         let tomb = crate::pairs::rows_of(
             &tx,
             "tombstones",
@@ -1151,10 +1230,23 @@ impl Store {
         origin: u8,
         at: i64,
     ) -> Result<Floored> {
+        self.report_cs_hashes_aside(hashes, origin, at, None)
+    }
+
+    /// [`Store::report_cs_hashes`], with a key it adds taking effect on
+    /// what's stored as [`SigAside`] says.
+    pub fn report_cs_hashes_aside(
+        &mut self,
+        hashes: &[[u8; 20]],
+        origin: u8,
+        at: i64,
+        aside: Option<&SigAside>,
+    ) -> Result<Floored> {
         let tx = crate::begin_write(&mut self.conn)?;
         let linked = floor_sigs(&tx, &self.codec, hashes)?;
         add_cs(&tx, hashes, origin, at)?;
-        let sigs = link_sigs(&tx, &linked, at)?;
+        let (sigs, added) = link_sigs(&tx, &linked, at)?;
+        keys_added(&tx, &added, aside)?;
         let deleted = crate::delete_stored_under(&tx, hashes)?;
         tx.commit()?;
         if !deleted.is_empty() {
@@ -1211,10 +1303,27 @@ impl Store {
         Ok((n, removed))
     }
 
-    /// Adds a CS-8a payload signature. A new one puts the core re-judge
-    /// due from the start in the same transaction: only judging each
-    /// stored torrent's file list finds those it matches (a specific
-    /// payload only, as at ingest).
+    /// The CS-8a keys reporting or confirming `hashes` would add: the
+    /// payload signatures of what's stored or held under them that no key
+    /// gives yet, each once. Read so the search index can be searched for
+    /// them before the change takes the store lock ([`SigAside`]).
+    pub fn cs_sigs_for(&mut self, hashes: &[[u8; 20]]) -> Result<Vec<u64>> {
+        let tx = self.conn.transaction()?;
+        let linked = floor_sigs(&tx, &self.codec, hashes)?;
+        let mut held = tx.prepare_cached("SELECT EXISTS (SELECT 1 FROM cs_sigs WHERE sig = ?1)")?;
+        let mut out: Vec<u64> = Vec::new();
+        for (_, sig) in linked {
+            if !out.contains(&sig) && !held.query_row([sig as i64], |r| r.get::<_, bool>(0))? {
+                out.push(sig);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Adds a CS-8a payload signature. A new one sets the core gate in the
+    /// same transaction ([`gate_core`]): only judging each stored
+    /// torrent's file list finds those it matches (a specific payload
+    /// only, as at ingest).
     pub fn add_cs_sig(&mut self, sig: u64, at: i64) -> Result<()> {
         let tx = crate::begin_write(&mut self.conn)?;
         let added = tx.execute(
@@ -1222,7 +1331,7 @@ impl Store {
             params![sig as i64, at],
         )?;
         if added > 0 {
-            core_due_from_start(&tx)?;
+            keys_added(&tx, &[sig], None)?;
         }
         tx.commit()?;
         Ok(())

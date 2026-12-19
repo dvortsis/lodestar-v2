@@ -78,7 +78,7 @@ pub use filter::{
     CORE_JUDGED_KEY, CORE_PASS_KEY, CORE_PHASE_KEY, CORE_SEEN_KEY, CORE_START_KEY,
     CORE_UNREADABLE_KEY, CoreGate, CorePass, FLOOR_RULES, FilesBound, FilterHit, FilterState,
     Filtered, Floored, Held, HoldRow, KEPT_RULES, LATEST_HITS_CHUNK, Quarantined, Refiled, SHADOW,
-    Tombstone, WORKER_FLOOR_PREFIX, is_floor_hold, is_kept_hold,
+    SigAside, Tombstone, WORKER_FLOOR_PREFIX, is_floor_hold, is_kept_hold,
 };
 pub use floor::{FloorSource, LISTS_GEN_KEY, PendingFloor, Settled};
 pub use history::{History, trend};

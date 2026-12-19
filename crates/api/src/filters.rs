@@ -2305,6 +2305,19 @@ impl FiltersApi {
         // rest is judged by the re-judge of every stored torrent.
         let mut plan = self.aside_plan(&self.store(), change, now)?;
         let mut searched = plan.as_ref().map(|p| self.run_plan(p, now));
+        // A report or a confirmation that adds payload signatures has
+        // their matches searched for too ([`FiltersApi::sig_aside`]). The
+        // store checks, under the lock, that it searched for every one the
+        // change adds.
+        let sig_aside = match change {
+            Change::ReportAbuse { hashes } if hashes.len() <= MAX_FLOOR_BATCH => hashes
+                .iter()
+                .map(|h| hex20(h).ok())
+                .collect::<Option<Vec<[u8; 20]>>>()
+                .and_then(|hs| self.sig_aside(&hs, now)),
+            Change::Confirm { hash } => hex20(hash).ok().and_then(|h| self.sig_aside(&[h], now)),
+            _ => None,
+        };
         #[cfg(test)]
         if let Some(hook) = tests::PLANNED.with(std::cell::Cell::take) {
             hook(self);
@@ -2331,7 +2344,14 @@ impl FiltersApi {
             guard = self.store();
         }
         let store = &mut *guard;
-        let out = self.apply_locked(store, change, assessment, now, searched.as_ref());
+        let out = self.apply_locked(
+            store,
+            change,
+            assessment,
+            now,
+            searched.as_ref(),
+            sig_aside.as_ref(),
+        );
         if out.is_err() {
             // A step that failed after an earlier one committed a core
             // change leaves the engine behind the store's core, and the
@@ -2358,6 +2378,7 @@ impl FiltersApi {
         assessment: Assessment,
         now: i64,
         searched: Option<&Searched>,
+        sig_aside: Option<&lodestar_store::SigAside>,
     ) -> ApiResult<ApplyResponse> {
         // Pack versions are seeded before anything writes a switch or an
         // exception, so the seeding's SC-1 → SC-2 copy sees the set as it
@@ -2673,9 +2694,10 @@ impl FiltersApi {
                 // In the floor, with the payload signature of what's
                 // stored under them (CS-8a), and gone from the store in one
                 // transaction; the indexer drops the documents on its next
-                // catch-up.
+                // catch-up. What else is stored with that payload is put
+                // aside to be judged at once.
                 let floored = store
-                    .report_cs_hashes(&hs, Origin::Reported.code(), now)
+                    .report_cs_hashes_aside(&hs, Origin::Reported.code(), now, sig_aside)
                     .map_err(internal)?;
                 // Refused from now on, and so are its renamed reposts.
                 self.engine.update(|c| {
@@ -2763,7 +2785,7 @@ impl FiltersApi {
                 // torrent isn't stored, but another of its swarm hashes may
                 // have been), in one transaction.
                 let floored = store
-                    .confirm_cs(&h, Origin::Confirmed.code(), now)
+                    .confirm_cs_aside(&h, Origin::Confirmed.code(), now, sig_aside)
                     .map_err(internal)?;
                 self.engine.update(|c| {
                     c.cs.add_hash(h, Origin::Confirmed);
@@ -4283,6 +4305,64 @@ impl FiltersApi {
                 (!plan.queries.is_empty() || !plan.hashes.is_empty()).then_some(plan)
             }
             _ => None,
+        })
+    }
+
+    /// What a report or confirmation of `hashes` puts aside, found before
+    /// the store lock: the payload signatures it would add as CS-8a keys
+    /// ([`Store::cs_sigs_for`]), the stored torrents the search index
+    /// holds under them, the id the index has read up to, past which the
+    /// store puts aside every torrent, and the re-index it has read up to,
+    /// past which the store puts aside every torrent whose re-index is
+    /// logged. Matches are found by the indexed signature; others are
+    /// judged by the core re-judge. `None` when it adds none, or with no
+    /// index, an index whose documents don't all carry their signature
+    /// yet, a read that fails, or more than [`lodestar_store::MAX_ASIDE`]:
+    /// the store sets the core gate if the change adds a key.
+    fn sig_aside(&self, hashes: &[[u8; 20]], now: i64) -> Option<lodestar_store::SigAside> {
+        let cap = lodestar_store::MAX_ASIDE;
+        let sigs = self.store().cs_sigs_for(hashes).ok()?;
+        if sigs.is_empty() {
+            return None;
+        }
+        let index = self.index.as_ref()?.index();
+        // A field some documents lack yet (a backfill, or an older index
+        // serving) can't say which torrents have a signature.
+        if index.availability("payload_sig") != lodestar_search::Availability::Ready {
+            return None;
+        }
+        // One change searches at a time, as `run_plan`'s do.
+        let _searching = self
+            .jobs
+            .searching
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // The lower of the two indexes' watermarks, as `aside_for` reads.
+        let after = index.watermark().ok()?.min(index.files_watermark().ok()?);
+        let reindexed = index.reindex_watermark().ok()?;
+        index.refresh().ok()?;
+        let mut ids: Vec<i64> = Vec::new();
+        for &sig in &sigs {
+            let node = Node::Sig {
+                sig: lodestar_search::query::sig_hex(sig),
+            };
+            let compiled = index.query_cancelled(&node, now, 0, &self.shutdown).ok()?;
+            let (hits, truncated) = index.matching_ids(&compiled, cap).ok()?;
+            if truncated {
+                return None;
+            }
+            ids.extend(hits.into_iter().map(|id| id as i64));
+            if ids.len() > cap {
+                return None;
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        Some(lodestar_store::SigAside {
+            sigs,
+            ids,
+            after,
+            reindexed,
         })
     }
 
