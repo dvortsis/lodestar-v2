@@ -35,7 +35,8 @@ use crate::readings::Other;
 
 mod parallel;
 pub use parallel::{
-    CHUNK, IdSource, MAX_READERS, Prefetch, READER_KEY, Setup, SharedJudge, YieldHook, clear_record,
+    CHUNK, IdSource, LOST, MAX_READERS, Prefetch, READ_SLICE, READER_KEY, Setup, SharedJudge,
+    YieldHook, clear_record,
 };
 
 /// How long one batch may hold the store: the writer's other work waits
@@ -124,7 +125,7 @@ pub fn is_current(store: &mut Store) -> Result<bool, Error> {
 /// decode, or are bigger than [`FILES_BOUND`]), so that torrent can't be
 /// judged and is held, rather than the store failing (the batch is tried
 /// again). A missing compression dictionary is the store's fault.
-fn row_level(e: &Error) -> bool {
+pub(crate) fn row_level(e: &Error) -> bool {
     use lodestar_store::rusqlite::Error as Sql;
     match e {
         Error::Compression(e) => e.kind() != std::io::ErrorKind::NotFound,
@@ -1019,18 +1020,23 @@ pub(crate) fn judge_one(
         // by the hashes as stored, and deleted. A row whose hashes won't
         // read either is deleted with no hold, counted as held (it's no
         // longer shown).
-        Ok(Err(_)) | Err(_) => {
-            let hashes = match store.raw_hashes(id) {
-                Ok(h) => h,
-                Err(e) if row_level(&e) => Vec::new(),
-                Err(e) => return Err(e),
-            };
-            Ok(Row::Judged(
-                Some(Refiling::unread(id, hashes, &engine.unjudgeable())),
-                true,
-            ))
-        }
+        Ok(Err(_)) | Err(_) => unread(store, id, engine),
     }
+}
+
+/// Stored torrent `id` held because it can't be judged, by the hashes as
+/// stored. A row whose hashes won't read either is deleted with no hold,
+/// counted as held (it's no longer shown).
+pub(crate) fn unread(store: &Store, id: i64, engine: &Engine) -> Result<Row, Error> {
+    let hashes = match store.raw_hashes(id) {
+        Ok(h) => h,
+        Err(e) if row_level(&e) => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    Ok(Row::Judged(
+        Some(Refiling::unread(id, hashes, &engine.unjudgeable())),
+        true,
+    ))
 }
 
 /// What a batch's write held.
@@ -1131,8 +1137,44 @@ fn judge_row(
     now: i64,
     judge: &Judge<'_>,
 ) -> Result<Row, Error> {
+    Ok(match read_row(store, id, phase, ctx)? {
+        Fetched::Gone => Row::Gone,
+        Fetched::Left => Row::Left,
+        Fetched::Read(r) => judge_read(&r, engine, ctx, now, judge),
+    })
+}
+
+/// What a judgment of one stored torrent reads from the store.
+pub(crate) struct Read {
+    row: TorrentRow,
+    files: Vec<FileInfo>,
+    legacy: Option<lodestar_metainfo::TextEncoding>,
+    also_adult: bool,
+    not_junk: bool,
+    partners: Vec<[u8; 20]>,
+}
+
+/// One stored torrent's rows, read for its judgment in `phase`.
+pub(crate) enum Fetched {
+    /// No longer stored.
+    Gone,
+    /// Judged in the other phase.
+    Left,
+    Read(Box<Read>),
+}
+
+/// Reads what [`judge_read`] judges stored torrent `id` by, and whether
+/// `phase` judges it at all: every store read of its judgment, so a
+/// reader can end its transaction before judging. An error from its own
+/// rows is the caller's to hold.
+pub(crate) fn read_row(
+    store: &mut Store,
+    id: i64,
+    phase: i64,
+    ctx: &Backfill<'_>,
+) -> Result<Fetched, Error> {
     let Some(row) = store.torrent_any(id)? else {
-        return Ok(Row::Gone);
+        return Ok(Fetched::Gone);
     };
     let (files, tree_encoding) = match store.files_bounded(id, &FILES_BOUND)? {
         Some(tree) => (
@@ -1147,19 +1189,21 @@ fn judge_row(
         None => return Err(Error::Corrupt("no file list")),
     };
     let legacy = store.legacy_encoding(id, tree_encoding)?;
-    let other = Other::of(&row.name, &files, legacy);
-    let item = Item {
-        hashes: &[],
-        name: &row.name,
-        files: &files,
-        content_type: ContentType::Other,
-    };
     // The first phase judges what the earlier core may have judged
     // differently, the second every other torrent.
     // Phase 0 (torrents waiting to be judged) judges every one.
     // A torrent with another reading is judged first.
-    if phase != 0 && (other.is_some() || rejudge_first(&item)) != (phase == 1) {
-        return Ok(Row::Left);
+    if phase != 0 {
+        let other = Other::of(&row.name, &files, legacy).is_some();
+        let item = Item {
+            hashes: &[],
+            name: &row.name,
+            files: &files,
+            content_type: ContentType::Other,
+        };
+        if (other || rejudge_first(&item)) != (phase == 1) {
+            return Ok(Fetched::Left);
+        }
     }
     let own = store
         .correction(id)?
@@ -1176,17 +1220,36 @@ fn judge_row(
         .chain(row.info_hash_v2.map(|h| h.truncated().0))
         .collect();
     let partners = store.swarm_partners(&own_hashes)?;
-    let stored = Stored {
+    Ok(Fetched::Read(Box::new(Read {
         also_adult: own.adult == Some(true) || source_adult,
         not_junk: own.not_junk,
-        partners: &partners,
+        row,
+        files,
+        legacy,
+        partners,
+    })))
+}
+
+/// Today's core on a torrent [`read_row`] read: no store read.
+pub(crate) fn judge_read(
+    r: &Read,
+    engine: &Engine,
+    ctx: &Backfill<'_>,
+    now: i64,
+    judge: &Judge<'_>,
+) -> Row {
+    let other = Other::of(&r.row.name, &r.files, r.legacy);
+    let stored = Stored {
+        also_adult: r.also_adult,
+        not_junk: r.not_junk,
+        partners: &r.partners,
     };
-    let judged = judge(&row, &files, &other, &stored, engine, now);
+    let judged = judge(&r.row, &r.files, &other, &stored, engine, now);
     let refiling = judged.map(|(d, adult_hold)| Refiling {
         adult_hold,
-        ..Refiling::new(&row, &d, ctx.sealer)
+        ..Refiling::new(&r.row, &d, ctx.sealer)
     });
-    Ok(Row::Judged(refiling, false))
+    Row::Judged(refiling, false)
 }
 
 #[cfg(test)]

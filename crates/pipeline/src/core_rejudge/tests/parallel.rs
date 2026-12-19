@@ -17,7 +17,7 @@ use lodestar_store::{CORE_GATE_AFTER_KEY, CORE_GATE_KEY, Error, Store, StoreConf
 
 use super::{UNREACHED, add};
 use crate::core_rejudge::{
-    CoreRejudged, Prefetch, READER_KEY, STALLS_KEY, Setup, rejudge_in, rejudge_with,
+    CoreRejudged, Judge, Prefetch, READER_KEY, STALLS_KEY, Setup, rejudge_in, rejudge_with,
 };
 use crate::enrich::Backfill;
 use crate::readings::Other;
@@ -66,22 +66,34 @@ struct Fixture {
 /// in the first phase), and those at `unreadable` with a file list that
 /// won't read. Under the core gate when `gate`.
 fn fixture(n: usize, unreadable: std::ops::Range<usize>, gate: bool) -> Fixture {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("s.db");
-    let mut store = Store::open(&path, StoreConfig::default()).unwrap();
-    let (mut ids, mut hashes) = (Vec::new(), Vec::new());
-    for i in 0..n {
+    fixture_named(n, unreadable, gate, |i| {
         let name = if i % 7 == 3 {
             format!("bad film {i}.mkv")
         } else {
             format!("plain film {i}.mkv")
         };
-        let name = if i % 2 == 0 {
-            format!("{}{name}", "word ".repeat(600))
-        } else {
-            name
-        };
-        let (id, hash) = add(&mut store, &name);
+        if i % 2 == 0 { long(&name) } else { name }
+    })
+}
+
+/// `name` after many plain words: judged in the first phase.
+fn long(name: &str) -> String {
+    format!("{}{name}", "word ".repeat(600))
+}
+
+/// [`fixture`] with each torrent named by `name`.
+fn fixture_named(
+    n: usize,
+    unreadable: std::ops::Range<usize>,
+    gate: bool,
+    name: impl Fn(usize) -> String,
+) -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.db");
+    let mut store = Store::open(&path, StoreConfig::default()).unwrap();
+    let (mut ids, mut hashes) = (Vec::new(), Vec::new());
+    for i in 0..n {
+        let (id, hash) = add(&mut store, &name(i));
         ids.push(id);
         hashes.push(hash);
     }
@@ -164,24 +176,32 @@ fn ends(b: &CoreRejudged) -> bool {
 
 /// The serial pass to its end (or its stalled ranges).
 fn serial(fx: &mut Fixture, filter: &Handle, sealer: &Sealer) {
+    serial_by(fx, filter, sealer, &judge, usize::MAX);
+}
+
+/// The serial pass judging by `by`, for at most `batches` batches (to its
+/// end, or its stalled ranges, before that).
+fn serial_by(fx: &mut Fixture, filter: &Handle, sealer: &Sealer, by: &Judge<'_>, batches: usize) {
     let ctx = ctx(filter, sealer);
-    for _ in 0..10_000 {
-        let b = rejudge_with(
+    for _ in 0..batches.min(10_000) {
+        // `None`: the pass ended before (a reload after it).
+        let Some(b) = rejudge_with(
             &mut fx.store,
             filter,
             LIMIT,
             &ctx,
             &|_, _| {},
-            &judge,
+            by,
             UNREACHED,
         )
-        .unwrap()
-        .unwrap();
+        .unwrap() else {
+            return;
+        };
         if ends(&b) {
             return;
         }
     }
-    panic!("the serial pass ends");
+    assert!(batches < 10_000, "the serial pass ends");
 }
 
 /// One pooled batch, waiting up to `wait` for its chunk.
@@ -192,6 +212,17 @@ fn pooled_batch(
     pool: &mut Prefetch,
     wait: Duration,
 ) -> CoreRejudged {
+    pooled_batch_by(fx, filter, sealer, pool, wait, &judge)
+}
+
+fn pooled_batch_by(
+    fx: &mut Fixture,
+    filter: &Handle,
+    sealer: &Sealer,
+    pool: &mut Prefetch,
+    wait: Duration,
+    by: &Judge<'_>,
+) -> CoreRejudged {
     let ctx = ctx(filter, sealer);
     rejudge_in(
         &mut fx.store,
@@ -199,7 +230,7 @@ fn pooled_batch(
         LIMIT,
         &ctx,
         &|_, _| {},
-        &judge,
+        by,
         UNREACHED,
         Some((pool, wait)),
     )
@@ -209,10 +240,20 @@ fn pooled_batch(
 
 /// The pooled pass to its end (or its stalled ranges); the pool is
 /// stopped after. How many rows the readers' judgments gave.
-fn pooled(fx: &mut Fixture, filter: &Handle, sealer: &Sealer, mut pool: Prefetch) -> u64 {
+fn pooled(fx: &mut Fixture, filter: &Handle, sealer: &Sealer, pool: Prefetch) -> u64 {
+    pooled_by(fx, filter, sealer, pool, &judge)
+}
+
+fn pooled_by(
+    fx: &mut Fixture,
+    filter: &Handle,
+    sealer: &Sealer,
+    mut pool: Prefetch,
+    by: &Judge<'_>,
+) -> u64 {
     let started = Instant::now();
     while started.elapsed() < DEADLINE {
-        let b = pooled_batch(fx, filter, sealer, &mut pool, DEADLINE);
+        let b = pooled_batch_by(fx, filter, sealer, &mut pool, DEADLINE, by);
         if ends(&b) {
             let handed = pool.handed();
             pool.stop(&mut fx.store).unwrap();
@@ -251,14 +292,20 @@ impl Gate {
         let mut st = self.state.lock().unwrap();
         st.0 = true;
         self.changed.notify_all();
+        // Past any test's own deadline, so a test fails before a held
+        // reader goes on by itself.
         let started = Instant::now();
-        while !st.1 && started.elapsed() < DEADLINE {
+        while !st.1 && started.elapsed() < 3 * DEADLINE {
             st = self.changed.wait_timeout(st, DEADLINE).unwrap().0;
         }
     }
 
     fn reached(&self) -> bool {
         self.state.lock().unwrap().0
+    }
+
+    fn released(&self) -> bool {
+        self.state.lock().unwrap().1
     }
 
     fn release(&self) {
@@ -335,6 +382,37 @@ fn a_late_chunk_holds_the_pass_and_the_claims() {
     assert_eq!(written(&fx), want);
 }
 
+/// A reader stuck on one torrent past the deadline ([`Setup::lost`])
+/// loses its chunk: the writer judges that batch itself and starts the
+/// readers again, and the pass goes on to the serial pass's end.
+#[test]
+fn a_chunk_lost_to_a_stuck_reader_is_judged_on_the_writer() {
+    let want = expected(200, 0..0, false);
+    let mut fx = fixture(200, 0..0, false);
+    let (f, s) = (filter(), Arc::new(Sealer::new(&[9; 32])));
+    let gate = Arc::new(Gate::default());
+    let mut pool = Prefetch::start(Setup {
+        judge: gated(&gate, fx.ids[2]),
+        chunk: 10,
+        lost: Duration::from_millis(200),
+        ..setup(&fx, &f, &s, 2)
+    });
+    pooled_batch(&mut fx, &f, &s, &mut pool, Duration::ZERO);
+    until("the first chunk is held", || gate.reached());
+    let started = Instant::now();
+    loop {
+        let b = pooled_batch(&mut fx, &f, &s, &mut pool, Duration::from_millis(20));
+        if b.after.after > 0 {
+            break;
+        }
+        assert!(started.elapsed() < DEADLINE, "the lost chunk is judged");
+    }
+    assert!(!gate.released(), "while the reader is still stuck");
+    gate.release();
+    pooled(&mut fx, &f, &s, pool);
+    assert_eq!(written(&fx), want);
+}
+
 /// A torrent written after its chunk was read, and logged for reindexing,
 /// is judged again on the writer before its batch commits: what it reads
 /// now holds it. So is every torrent left in a chunk once entries past its
@@ -383,8 +461,7 @@ fn a_torrent_changed_after_its_read_is_judged_again() {
 
 /// The rules change mid-pass (their generation moves): the batch in hand
 /// is rejected, the readers start again from where the pass stands, and
-/// the pass ends as the serial one does. So it does when the engine is
-/// reloaded part way through a chunk.
+/// the pass ends as the serial one does.
 #[test]
 fn a_rule_change_mid_pass_starts_the_readers_again() {
     let want = expected(200, 0..0, false);
@@ -395,15 +472,11 @@ fn a_rule_change_mid_pass_starts_the_readers_again() {
         let b = pooled_batch(&mut fx, &f, &s, &mut pool, DEADLINE);
         assert!(!b.rejected);
     }
+    // The next chunk is claimed under the old generation.
+    until("the next chunk is claimed", || pool.claims() >= 2);
     fx.store.bump_class_gen().unwrap();
-    // And the engine reloaded part way through a chunk: what's left of it
-    // was judged by the old one, so the writer judges that batch itself.
     let b = pooled_batch(&mut fx, &f, &s, &mut pool, DEADLINE);
     assert!(b.rejected, "under the old generation");
-    for _ in 0..2 {
-        pooled_batch(&mut fx, &f, &s, &mut pool, DEADLINE);
-    }
-    f.update(|_| ());
     pooled(&mut fx, &f, &s, pool);
     assert_eq!(written(&fx), want);
 }
@@ -463,6 +536,125 @@ fn a_stop_and_a_restart_resume_the_pass() {
     assert_eq!(written(&fx), want);
 }
 
+/// Torrents today's core judges by its term lists: every fifth names a
+/// child role beside `zeta`, which [`with_zeta`] makes a sexual term.
+fn zeta_fixture() -> Fixture {
+    fixture_named(200, 0..0, false, |i| {
+        if i % 5 == 0 {
+            long(&format!("rolea zeta {i}.mkv"))
+        } else {
+            long(&format!("plain film {i}.mkv"))
+        }
+    })
+}
+
+/// Reloads the engine with `zeta` among the sexual terms.
+fn with_zeta(f: &Handle) {
+    f.update(|core| {
+        core.set_lists(Lists {
+            sexual: TermSet::of(&["lexa", "zeta"]),
+            child_roles: TermSet::of(&["rolea"]),
+            codes: TermSet::of(&["codex"]),
+        });
+    });
+}
+
+/// The serial pass by today's core, with the engine reloaded after
+/// `before` batches.
+fn serial_reloaded(before: usize) -> Written {
+    let real = lodestar_filter::reclassify::rejudge_core_views;
+    let mut fx = zeta_fixture();
+    let (f, s) = (filter(), Sealer::new(&[9; 32]));
+    serial_by(&mut fx, &f, &s, &real, before);
+    with_zeta(&f);
+    serial_by(&mut fx, &f, &s, &real, usize::MAX);
+    written(&fx)
+}
+
+/// The engine is reloaded while the writer is part way through a chunk,
+/// or while chunks the old engine judged wait: the writer judges those
+/// batches itself and starts the readers again, and the pass writes what
+/// a serial pass reloaded at the same place writes.
+#[test]
+fn an_engine_reloaded_mid_pass_leaves_no_old_judgment() {
+    let real = lodestar_filter::reclassify::rejudge_core_views;
+    // The reload changes what's held: the test can tell the two engines'
+    // judgments apart.
+    assert_ne!(serial_reloaded(1), serial_reloaded(usize::MAX));
+    // After one batch, the writer holds the rest of the first chunk; after
+    // two, the next chunk waits, judged.
+    for before in [1, 2] {
+        let want = serial_reloaded(before);
+        let mut fx = zeta_fixture();
+        let (f, s) = (filter(), Arc::new(Sealer::new(&[9; 32])));
+        let mut pool = Prefetch::start(Setup {
+            judge: Arc::new(real),
+            ..setup(&fx, &f, &s, 2)
+        });
+        for _ in 0..before {
+            pooled_batch_by(&mut fx, &f, &s, &mut pool, DEADLINE, &real);
+        }
+        until("a chunk the old engine judged waits", || {
+            pool.judged_ahead() >= 1
+        });
+        with_zeta(&f);
+        let handed = pooled_by(&mut fx, &f, &s, pool, &real);
+        assert_eq!(written(&fx), want, "reloaded after {before}");
+        // Both phases' 400 rows, but a batch's worth at least judged here.
+        assert!(handed <= 400 - LIMIT as u64, "{handed}");
+    }
+}
+
+/// The WAL scrub after a delete (owner decision: deleted data is
+/// overwritten) isn't held off by the readers: they keep each read
+/// transaction short and judge between them. A held torrent's name is gone
+/// from the WAL once its batch commits, though the readers judge slowly
+/// and read on meanwhile.
+#[test]
+fn the_readers_leave_the_wal_scrub_room_to_run() {
+    const MARK: &str = "zqxwalmark";
+    let mut fx = fixture_named(120, 0..0, false, |i| {
+        if i == 5 {
+            long(&format!("bad {MARK}.mkv"))
+        } else {
+            long(&format!("plain film {i}.mkv"))
+        }
+    });
+    let wal_path = {
+        let mut p = fx.path.clone().into_os_string();
+        p.push("-wal");
+        PathBuf::from(p)
+    };
+    let wal = || std::fs::read(&wal_path).unwrap_or_default();
+    let has = |bytes: &[u8]| bytes.windows(MARK.len()).any(|w| w == MARK.as_bytes());
+    assert!(has(&wal()), "the name is in the WAL to begin with");
+    let (f, s) = (filter(), Arc::new(Sealer::new(&[9; 32])));
+    // Each torrent takes the readers 15 ms to judge: a chunk keeps a reader
+    // busy for 150 ms, longer than the scrub waits (100 ms), back to back.
+    // Judged inside its read transaction, it would hold the scrub off.
+    let slow: crate::core_rejudge::SharedJudge = Arc::new(|row, files, other, stored, e, now| {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(15) {
+            std::hint::spin_loop();
+        }
+        judge(row, files, other, stored, e, now)
+    });
+    let mut pool = Prefetch::start(Setup {
+        judge: slow,
+        chunk: 10,
+        ..setup(&fx, &f, &s, 3)
+    });
+    // Checked as soon as the batch that holds it commits, while the
+    // readers read the chunks after it.
+    let started = Instant::now();
+    while fx.store.torrent_any(fx.ids[5]).unwrap().is_some() {
+        assert!(started.elapsed() < DEADLINE, "held");
+        pooled_batch(&mut fx, &f, &s, &mut pool, DEADLINE);
+    }
+    assert!(!has(&wal()), "scrubbed from the WAL");
+    pool.stop(&mut fx.store).unwrap();
+}
+
 /// How a store write that changes what a stored torrent's judgment reads
 /// reaches a chunk read before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -477,155 +669,164 @@ enum Reaches {
 const COPY: Reaches = Reaches::Otherwise("a snapshot's copy, not the live store");
 const AT_OPEN: Reaches = Reaches::Otherwise("at open or in a migration, before the writer runs");
 
-/// Every write in the store crate to what [`super::super::judge_row`]
-/// reads (a torrent's row, its file list, its pairs, its correction), by
+/// Every write to what [`super::super::judge_row`] reads (a torrent's row, its file list, its pairs, its correction), by
 /// file and function, and how it reaches a chunk the readers judged
 /// before it. X-rejudge-parallel's staleness check rests on this list.
 const WRITES: &[(&str, &str, Reaches)] = &[
-    ("blob_check.rs", "raw_batch", AT_OPEN),
-    ("blob_check.rs", "names_batch", AT_OPEN),
-    ("blob_check.rs", "files_batch", AT_OPEN),
-    ("schema.rs", "-", AT_OPEN),
-    ("filter.rs", "delete_torrents", Reaches::Logs),
-    ("import.rs", "remove_import_job_records", Reaches::Logs),
-    ("import.rs", "merge", Reaches::Logs),
-    ("lib.rs", "set_enrichments_at", Reaches::Logs),
-    ("lib.rs", "set_rejudged_by", Reaches::Logs),
-    ("lib.rs", "sweep_by_torrent", Reaches::Logs),
+    ("store/blob_check.rs", "raw_batch", AT_OPEN),
+    ("store/blob_check.rs", "names_batch", AT_OPEN),
+    ("store/blob_check.rs", "files_batch", AT_OPEN),
+    ("store/schema.rs", "-", AT_OPEN),
+    ("store/filter.rs", "delete_torrents", Reaches::Logs),
     (
-        "lib.rs",
+        "store/import.rs",
+        "remove_import_job_records",
+        Reaches::Logs,
+    ),
+    ("store/import.rs", "merge", Reaches::Logs),
+    ("store/lib.rs", "set_enrichments_at", Reaches::Logs),
+    ("store/lib.rs", "set_rejudged_by", Reaches::Logs),
+    ("store/lib.rs", "sweep_by_torrent", Reaches::Logs),
+    (
+        "store/lib.rs",
         "recompress_files",
         Reaches::Otherwise("the same file list, compressed again"),
     ),
-    ("lib.rs", "drop_v2_claim", Reaches::Logs),
+    ("store/lib.rs", "drop_v2_claim", Reaches::Logs),
     (
-        "lib.rs",
+        "store/lib.rs",
         "insert_new",
         Reaches::Otherwise("a new row: ids only go up, so it's past every chunk claimed"),
     ),
-    ("lib.rs", "upgrade_unverified", Reaches::Logs),
-    ("lib.rs", "make_public", Reaches::Logs),
+    ("store/lib.rs", "upgrade_unverified", Reaches::Logs),
+    ("store/lib.rs", "make_public", Reaches::Logs),
     (
-        "lib.rs",
+        "store/lib.rs",
         "or_sources",
         Reaches::Otherwise("add_sources logs it, or the promotion that stores the row"),
     ),
-    ("lib.rs", "delete_stored_exact", Reaches::Logs),
-    ("lib.rs", "delete_stored_ids", Reaches::Logs),
-    ("list_pending.rs", "hide_ids", Reaches::Logs),
-    ("list_pending.rs", "hide_under_lists", Reaches::Logs),
-    ("list_pending.rs", "hold_in_copy", COPY),
+    ("store/lib.rs", "delete_stored_exact", Reaches::Logs),
+    ("store/lib.rs", "delete_stored_ids", Reaches::Logs),
+    ("store/list_pending.rs", "hide_ids", Reaches::Logs),
+    ("store/list_pending.rs", "hide_under_lists", Reaches::Logs),
+    ("store/list_pending.rs", "hold_in_copy", COPY),
     (
-        "pairs.rs",
+        "store/pairs.rs",
         "record",
         Reaches::Otherwise(
             "a pair is recorded with the verified row it comes from, which that write logs; \
              one recorded after a torrent was read is as one recorded just after a serial batch",
         ),
     ),
-    ("pairs.rs", "carry_to_copy", COPY),
+    ("store/pairs.rs", "carry_to_copy", COPY),
     (
-        "rules.rs",
+        "store/rules.rs",
         "set_correction",
         Reaches::Otherwise("moves the rules' generation: the batch is rejected"),
     ),
-    ("snapshots.rs", "purge_one", COPY),
-    ("unverified.rs", "hold_claims", Reaches::Logs),
-    ("unverified.rs", "refile_unverified_keeping", Reaches::Logs),
-    ("unverified.rs", "refile_claims", Reaches::Logs),
-    ("unverified.rs", "purge_source", Reaches::Logs),
-    ("workers.rs", "clear_remote_unverified", Reaches::Logs),
-    ("workers.rs", "delete_ids", Reaches::Logs),
+    ("store/snapshots.rs", "purge_one", COPY),
+    ("store/unverified.rs", "hold_claims", Reaches::Logs),
+    (
+        "store/unverified.rs",
+        "refile_unverified_keeping",
+        Reaches::Logs,
+    ),
+    ("store/unverified.rs", "refile_claims", Reaches::Logs),
+    ("store/unverified.rs", "purge_source", Reaches::Logs),
+    ("store/workers.rs", "clear_remote_unverified", Reaches::Logs),
+    ("store/workers.rs", "delete_ids", Reaches::Logs),
 ];
 
-/// The columns of `torrents` a judgment reads.
-const READ: &[&str] = &[
-    "name",
-    "name_raw",
-    "name_enc",
-    "legacy_enc",
-    "flags",
-    "sources",
-    "piece_len",
-    "info_hash",
-    "info_hash_v2",
+/// The columns of `torrents` no judgment reads: a write to any other
+/// column counts, so a new column counts until it's added here. A
+/// judgment reads its row through `Store::torrent_any` and
+/// `legacy_encoding`; of the columns those read, these reach no judge
+/// (`lodestar_filter` and `lodestar_classify` read none of them).
+const NEVER_READ: &[&str] = &[
+    "last_seen_at",
+    "metadata_at",
+    "first_source",
+    "info_size",
+    "piece_count",
+    "file_count",
+    "content_type",
+    "junk_score",
+    "group_key",
+    "comp",
 ];
 
-/// The writes the store crate's own code makes (its test modules left
-/// out) to what a judgment reads: `(file, function, its body)`.
-fn store_writes() -> Vec<(String, String, String)> {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../store/src");
-    let mut files = Vec::new();
-    let mut dirs = vec![root.clone()];
-    while let Some(dir) = dirs.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                if path.file_name().is_some_and(|n| n != "tests") {
-                    dirs.push(path);
-                }
-            } else if path.extension().is_some_and(|e| e == "rs")
-                && !path.to_string_lossy().ends_with("tests.rs")
-            {
-                files.push(path);
-            }
-        }
-    }
-    let statements = [
-        "UPDATE torrents SET",
-        "DELETE FROM torrents",
-        "INTO torrent_files",
-        "UPDATE torrent_files",
-        "DELETE FROM torrent_files",
-        "INTO swarm_pairs",
-        "DELETE FROM swarm_pairs",
-        "INTO class_corrections",
-        "UPDATE class_corrections",
-        "DELETE FROM class_corrections",
-    ];
+/// The tables a judgment reads: a torrent's row, its file list, its pairs
+/// and your correction.
+const TABLES: &[&str] = &[
+    "torrents",
+    "torrent_files",
+    "swarm_pairs",
+    "class_corrections",
+];
+
+/// One write found: `(crate/file, function, its body, the statement's
+/// place in the body)`.
+type Found = (String, String, String, usize);
+
+/// The writes every crate's own code makes (test modules and test-only
+/// files left out) to what a judgment reads. `Store::connection()` is
+/// public, so any crate could make one.
+fn store_writes() -> Vec<Found> {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut found = Vec::new();
-    for path in files {
-        // Comments out, and every run of whitespace one space, so a
-        // statement split across lines, or a mention in a comment, counts
-        // as it runs.
-        let mut text = std::fs::read_to_string(&path)
-            .unwrap()
-            .lines()
-            .filter(|l| !l.trim_start().starts_with("//"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        // An inline test module ends what the crate itself runs.
-        let mut at = 0;
-        while let Some(i) = text[at..].find("\n#[cfg(test)]\n") {
-            let start = at + i;
-            let next = text[start + 14..].lines().next().unwrap_or("");
-            if next.contains("mod ") && next.trim_end().ends_with('{') {
-                text.truncate(start);
-                break;
-            }
-            at = start + 1;
+    for krate in std::fs::read_dir(&crates).unwrap() {
+        let root = krate.unwrap().path().join("src");
+        if !root.is_dir() {
+            continue;
         }
-        let file = path
-            .strip_prefix(&root)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
-        for stmt in statements {
-            for pos in statement_at(&text, stmt) {
-                if stmt == "UPDATE torrents SET" {
-                    let set = &text[pos..];
-                    let set = &set[set.find("SET").expect("matched") + 3..];
-                    let set = &set[..set.find("WHERE").unwrap_or(set.len()).min(300)];
-                    let words: Vec<&str> = set
-                        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                        .collect();
-                    if !READ.iter().any(|c| words.contains(c)) {
-                        continue;
+        let mut skip: Vec<PathBuf> = Vec::new();
+        let mut files = Vec::new();
+        let mut dirs = vec![root.clone()];
+        while let Some(dir) = dirs.pop() {
+            let mut entries: Vec<PathBuf> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect();
+            entries.sort();
+            for path in entries {
+                if path.is_dir() {
+                    if path.file_name().is_some_and(|n| n != "tests") {
+                        dirs.push(path);
                     }
+                } else if path.extension().is_some_and(|e| e == "rs")
+                    && !path.to_string_lossy().ends_with("tests.rs")
+                {
+                    files.push(path);
                 }
-                let (name, body) = enclosing_fn(&text, pos);
+            }
+        }
+        // Test-only files declared by their parent first, so they're known
+        // before they're read.
+        let mut texts = Vec::new();
+        for path in &files {
+            let text = strip(&std::fs::read_to_string(path).unwrap(), path, &mut skip);
+            texts.push((path.clone(), text));
+        }
+        for (path, text) in texts {
+            if skip.iter().any(|s| path.starts_with(s)) {
+                continue;
+            }
+            let file = format!(
+                "{}/{}",
+                root.parent()
+                    .unwrap()
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy(),
+                path.strip_prefix(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            );
+            for pos in writes(&text) {
+                let (name, body, at) = enclosing_fn(&text, pos);
                 if name != "#test" {
-                    found.push((file.clone(), name, body));
+                    found.push((file.clone(), name, body, at));
                 }
             }
         }
@@ -633,27 +834,143 @@ fn store_writes() -> Vec<(String, String, String)> {
     found
 }
 
-/// Where `stmt` starts in `text`, its words split by any whitespace (a
-/// statement written across lines).
-fn statement_at(text: &str, stmt: &str) -> Vec<usize> {
-    let words: Vec<&str> = stmt.split(' ').collect();
-    text.match_indices(words[0])
-        .map(|(pos, _)| pos)
-        .filter(|&pos| {
-            let mut rest = &text[pos + words[0].len()..];
-            words[1..].iter().all(|w| {
-                let trimmed = rest.trim_start();
-                let ok = trimmed.len() < rest.len() && trimmed.starts_with(w);
-                rest = &trimmed[w.len().min(trimmed.len())..];
-                ok
-            })
-        })
-        .collect()
+/// `text` without comment lines and test-only modules. A test-only module
+/// in a file of its own is added to `skip`.
+fn strip(text: &str, path: &std::path::Path, skip: &mut Vec<PathBuf>) -> String {
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect();
+    let test_attr = |l: &str| {
+        let l = l.trim();
+        l.starts_with("#[cfg(") && l.contains("test")
+    };
+    let mod_dir = match path.file_stem().and_then(|s| s.to_str()) {
+        Some("lib" | "main" | "mod") => path.parent().unwrap().to_path_buf(),
+        Some(stem) => path.parent().unwrap().join(stem),
+        None => return String::new(),
+    };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if test_attr(lines[i]) && i + 1 < lines.len() {
+            let next = lines[i + 1].trim_end();
+            let decl = next
+                .trim_start()
+                .trim_start_matches("pub(crate) ")
+                .trim_start_matches("pub ");
+            if let Some(name) = decl.strip_prefix("mod ") {
+                if let Some(name) = name.strip_suffix(';') {
+                    skip.push(mod_dir.join(format!("{name}.rs")));
+                    skip.push(mod_dir.join(name));
+                    i += 2;
+                    continue;
+                }
+                if name.ends_with('{') {
+                    // Its span: to the closing brace at its indent.
+                    let indent = &next[..next.len() - next.trim_start().len()];
+                    let close = format!("{indent}}}");
+                    let mut j = i + 2;
+                    while j < lines.len() && lines[j].trim_end() != close {
+                        j += 1;
+                    }
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(lines[i]);
+        i += 1;
+    }
+    out.join("\n")
 }
 
-/// The function `pos` is in, and its text; `-` outside any, `#test` in one
-/// only tests build.
-fn enclosing_fn(text: &str, pos: usize) -> (String, String) {
+/// Where `text` writes one of [`TABLES`]: `UPDATE [OR …] t`, `INSERT [OR
+/// …] INTO t`, `REPLACE INTO t` and `DELETE FROM t`, in any spacing. An
+/// update of `torrents` counts unless it sets only [`NEVER_READ`]
+/// columns; an insert or upsert into it always counts.
+fn writes(text: &str) -> Vec<usize> {
+    // The words of `text`, with where each starts.
+    let mut words: Vec<(usize, &str)> = Vec::new();
+    let mut start = None;
+    for (i, c) in text
+        .char_indices()
+        .chain(std::iter::once((text.len(), ' ')))
+    {
+        let word = c.is_alphanumeric() || c == '_';
+        match (word, start) {
+            (true, None) => start = Some(i),
+            (false, Some(s)) => {
+                words.push((s, &text[s..i]));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    let word = |k: usize| words.get(k).map_or("", |w| w.1);
+    let mut out = Vec::new();
+    for k in 0..words.len() {
+        let mut t = k + 1;
+        let target = match word(k) {
+            "UPDATE" => {
+                if word(t) == "OR" {
+                    t += 2;
+                }
+                t
+            }
+            "INSERT" => {
+                if word(t) == "OR" {
+                    t += 2;
+                }
+                if word(t) != "INTO" {
+                    continue;
+                }
+                t + 1
+            }
+            // Not the `OR REPLACE` of an insert or update.
+            "REPLACE" if word(t) == "INTO" && (k == 0 || word(k - 1) != "OR") => t + 1,
+            "DELETE" if word(t) == "FROM" => t + 1,
+            _ => continue,
+        };
+        let table = word(target);
+        if !TABLES.contains(&table) {
+            continue;
+        }
+        if word(k) == "UPDATE" && table == "torrents" {
+            // The columns it sets: the first word of each assignment, to
+            // the end of its SET clause or of the string.
+            let from = words[target].0;
+            let rest = &text[from..];
+            let Some(set) = rest.find("SET") else {
+                continue;
+            };
+            let clause = &rest[set + 3..];
+            let stop = ["WHERE", "FROM", "RETURNING", "\""]
+                .iter()
+                .filter_map(|w| clause.find(w))
+                .min()
+                .unwrap_or(clause.len());
+            let only_unread = clause[..stop].split(',').all(|a| {
+                let col = a
+                    .trim()
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+                    .next()
+                    .unwrap_or("");
+                let col = col.rsplit('.').next().unwrap_or(col);
+                NEVER_READ.contains(&col)
+            });
+            if only_unread {
+                continue;
+            }
+        }
+        out.push(words[k].0);
+    }
+    out
+}
+
+/// The function `pos` is in, its text and `pos`'s place in it; `-`
+/// outside any, `#test` in one only tests build.
+fn enclosing_fn(text: &str, pos: usize) -> (String, String, usize) {
     let before = &text[..pos];
     let mut at = before.len();
     while let Some(i) = before[..at].rfind("fn ") {
@@ -682,23 +999,84 @@ fn enclosing_fn(text: &str, pos: usize) -> (String, String) {
                 .rev()
                 .map(str::trim)
                 .take_while(|l| l.starts_with("#["))
-                .any(|l| l == "#[cfg(test)]");
+                .any(|l| l.starts_with("#[cfg(") && l.contains("test"));
             if test_only {
-                return ("#test".into(), String::new());
+                return ("#test".into(), String::new(), 0);
             }
-            return (name, text[i..end].to_string());
+            return (name, text[i..end].to_string(), pos - i);
         }
     }
-    ("-".into(), String::new())
+    ("-".into(), String::new(), 0)
+}
+
+/// Whether `body` logs a torrent for reindexing after `at`: a
+/// `log_reindex` call, a log insert run there, or the run there of a log
+/// insert prepared before.
+fn logs_after(body: &str, at: usize) -> bool {
+    let after = &body[at..];
+    if after.contains("log_reindex(") {
+        return true;
+    }
+    body.match_indices("INSERT INTO reindex_log").any(|(i, _)| {
+        // Bound to a name (`let mut log = …prepare…("INSERT INTO
+        // reindex_log …")`): that name run after `at`.
+        let line_start = body[..i]
+            .rfind("let ")
+            .filter(|&l| !body[l..i].contains(';'));
+        match line_start {
+            Some(l) => {
+                let name: String = body[l + 4..]
+                    .trim_start_matches("mut ")
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                after.contains(&format!("{name}.execute(")) || after.contains(&format!("{name}\n"))
+            }
+            None => i > at,
+        }
+    })
+}
+
+/// The guard knows a write in every form SQLite takes, and an update of
+/// `torrents` counts unless it sets only columns no judgment reads.
+#[test]
+fn the_guard_reads_every_form_of_a_write() {
+    for sql in [
+        r#""UPDATE torrents SET name = ?1 WHERE id = ?2""#,
+        r#""UPDATE OR IGNORE torrents SET flags = 0""#,
+        r#""UPDATE OR REPLACE torrents
+            SET sources = 1""#,
+        r#""UPDATE torrents AS t SET t.size = 0""#,
+        r#""UPDATE torrents SET last_seen_at = 1, a_new_column = 2""#,
+        r#""INSERT INTO torrents (id) VALUES (1)""#,
+        r#""INSERT OR REPLACE INTO torrents (id) VALUES (1)""#,
+        r#""INSERT INTO torrents (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET comp = 1""#,
+        r#""REPLACE INTO torrent_files (torrent_id) VALUES (1)""#,
+        r#""DELETE FROM swarm_pairs""#,
+        r#""DELETE
+            FROM class_corrections WHERE torrent_id = 1""#,
+    ] {
+        assert_eq!(writes(sql).len(), 1, "{sql}");
+    }
+    for sql in [
+        r#""UPDATE torrents SET last_seen_at = ?2 WHERE id = ?1""#,
+        r#""UPDATE torrents SET content_type = ?2, junk_score = ?3, comp = ?4 WHERE id = ?1""#,
+        r#""UPDATE torrent_parsed SET parser_ver = 0""#,
+        r#""SELECT name FROM torrents""#,
+        "let mut delete = tx.prepare(x)?; update(torrents);",
+    ] {
+        assert_eq!(writes(sql), Vec::<usize>::new(), "{sql}");
+    }
 }
 
 /// X-rejudge-parallel: every write to what a judgment reads is on the
-/// list, and each listed as logging still logs. A new write, or one that
-/// stops logging, fails here until the staleness check is squared with it.
+/// list, and each listed as logging logs the torrent after it, in the same
+/// function. A new write, or one that stops logging, fails here until the
+/// staleness check is squared with it.
 #[test]
 fn every_write_a_judgment_reads_reaches_a_chunk_read_before_it() {
     let found = store_writes();
-    for (file, name, body) in &found {
+    for (file, name, body, at) in &found {
         let listed = WRITES
             .iter()
             .find(|(f, n, _)| f == file && n == name)
@@ -707,14 +1085,14 @@ fn every_write_a_judgment_reads_reaches_a_chunk_read_before_it() {
             });
         if listed.2 == Reaches::Logs {
             assert!(
-                body.contains("reindex_log") || body.contains("log_reindex("),
-                "{file}: {name} no longer logs reindex_log"
+                logs_after(body, *at),
+                "{file}: {name} no longer logs reindex_log after its write"
             );
         }
     }
     for (file, name, _) in WRITES {
         assert!(
-            found.iter().any(|(f, n, _)| f == file && n == name),
+            found.iter().any(|(f, n, _, _)| f == file && n == name),
             "{file}: {name} is listed but writes none of it now"
         );
     }

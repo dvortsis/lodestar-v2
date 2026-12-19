@@ -2767,25 +2767,30 @@ impl Writer {
         };
         // The readers judge the first two phases ahead of the writer; not
         // while it goes one at a time, nor in memory. They start once a
-        // batch has shown a pass under way, not at every start.
+        // batch has shown a pass under way, and only while it's in one of
+        // those phases.
         let mut pool = self.core_rejudge.prefetch.take();
         let pooled = limit > 1 && !self.core_rejudge.prefetch_off;
-        if pooled
-            && pool.is_none()
-            && self.core_rejudge.started
-            && let Some((path, config)) = store.reopen_args()
-        {
-            pool = Some(crate::core_rejudge::Prefetch::start(
-                crate::core_rejudge::Setup {
-                    sealer: sealer.clone(),
-                    quarantine_secs,
-                    adult,
-                    yield_hook: self.cfg.rejudge_yield.clone(),
-                    ..crate::core_rejudge::Setup::core(path, config, filter.clone())
-                },
-            ));
-        }
+        let start = pooled && pool.is_none() && self.core_rejudge.started;
+        let yield_hook = self.cfg.rejudge_yield.clone();
         let (store, pool, off, handed, result) = tokio::task::spawn_blocking(move || {
+            if start
+                && matches!(
+                    store.core_rejudge_due(lodestar_filter::CORE_VERSION),
+                    Ok(Some(p)) if p.phase < crate::core_rejudge::RETRY_PHASE
+                )
+                && let Some((path, config)) = store.reopen_args()
+            {
+                pool = Some(crate::core_rejudge::Prefetch::start(
+                    crate::core_rejudge::Setup {
+                        sealer: sealer.clone(),
+                        quarantine_secs,
+                        adult,
+                        yield_hook,
+                        ..crate::core_rejudge::Setup::core(path, config, filter.clone())
+                    },
+                ));
+            }
             let ctx = crate::enrich::Backfill {
                 filter: Some(&filter),
                 sealer: sealer.as_deref(),
@@ -2804,13 +2809,17 @@ impl Writer {
             };
             // Committed, rejected or failed: the store says which hold.
             hold_committed(&store, pending.into_inner(), false);
-            // The readers go on only while the first two phases do.
+            // The readers go on while the first two phases do: through a
+            // wait for the engine and a store error too, which the next
+            // batch tries again.
             let off = pool.as_ref().is_some_and(|p| p.is_off());
             let goes_on = pooled
                 && !off
-                && matches!(&result, Ok(Some(b)) if !b.finished
-                    && !b.engine_behind
-                    && b.after.phase < crate::core_rejudge::RETRY_PHASE);
+                && match &result {
+                    Ok(Some(b)) => !b.finished && b.after.phase < crate::core_rejudge::RETRY_PHASE,
+                    Ok(None) => false,
+                    Err(e) => !crate::core_rejudge::is_breaker(e),
+                };
             let mut handed = 0;
             let pool = match pool {
                 Some(p) if !goes_on => {

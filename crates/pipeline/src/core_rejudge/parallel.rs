@@ -4,29 +4,39 @@
 //!
 //! **Chunks.** A worker claims the next contiguous run of ids after the
 //! last one claimed ([`CHUNK`] of them), on its own read-only connection.
-//! It judges every row of it inside one read transaction, which first
-//! reads the rules' generation and the `reindex_log` head: the chunk's
-//! snapshot. The transaction ends before the result goes back.
+//! At the claim it reads the rules' generation, then the `reindex_log`
+//! head: the chunk's snapshot. Every row is read after both.
+//!
+//! **Short read transactions (a constraint on every user of this pool,
+//! X-pack-switch-scan-c's included).** A reader reads a few rows in one
+//! read transaction, at most [`READ_SLICE`] (25 ms) and [`READ_ROWS`],
+//! ends it, and only then judges them. The WAL scrub after a delete waits
+//! 100 ms for every reader to be done with the WAL, and deleted data must
+//! be overwritten (owner decision): a reader that held one transaction for
+//! a whole chunk would keep the scrub from ever running.
 //!
 //! **In order.** The writer takes only the chunk that starts where the
 //! pass stands (`after`), and commits it in batches of the serial pass's
 //! size, so the breaker trips exactly as it does there. The pass's place
 //! (and B1's gate mark with it) only ever moves over committed ids. A
-//! chunk judged early waits; one late or lost holds the pass where it is.
+//! chunk judged early waits; one late holds the pass where it is, and one
+//! lost past [`LOST`] is judged by the writer.
 //! Workers claim at most `2·N` chunks past the one the writer is on.
 //!
-//! **Changed since read.** A row written after its chunk's snapshot is
-//! logged in `reindex_log` past the chunk's head: the writer judges it
-//! again itself before the batch commits. So the log isn't pruned under
-//! a chunk still to commit, the oldest such head is recorded as a reindex
-//! reader ([`READER_KEY`]); if entries past a head are gone all the same,
-//! the writer judges the rest of that chunk itself. A change to the rules
-//! moves their generation, and the batch is rejected as the serial one is.
+//! **Changed since read.** Any write committed after a chunk's head was
+//! read logs its torrent in `reindex_log` past that head, in the same
+//! transaction: the writer judges it again itself before the batch
+//! commits. So the log isn't pruned under a chunk still to commit, the
+//! oldest such head is recorded as a reindex reader ([`READER_KEY`]); if
+//! entries past a head are gone all the same, the writer judges the rest
+//! of that chunk itself. A change to the rules moves their generation, and
+//! the batch is rejected as the serial one is.
 //!
-//! **Falling back.** Anything off the plan (a chunk that failed, an engine
-//! reloaded, the pass somewhere the pool didn't expect, the end of a
-//! phase) is the serial pass's to judge: the pool starts again from where
-//! the pass stands. Readers that keep failing turn the pool off.
+//! **Falling back.** Anything off the plan (a chunk that failed or was
+//! lost, an engine reloaded, the pass somewhere the pool didn't expect,
+//! the end of a phase) is the serial pass's to judge: the pool starts
+//! again from where the pass stands. Readers that keep failing turn the
+//! pool off.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
@@ -40,7 +50,7 @@ use lodestar_filter::reclassify::Stored;
 use lodestar_filter::{Decision, Engine, Handle, Sealer};
 use lodestar_store::{Error, Store, StoreConfig, TorrentRow};
 
-use super::{Judge, Row, judge_one};
+use super::{Fetched, Judge, Row, judge_one, judge_read, read_row, row_level, unread};
 use crate::enrich::Backfill;
 use crate::readings::Other;
 use crate::source_adult::AdultSources;
@@ -60,6 +70,11 @@ pub const MAX_READERS: usize = 4;
 /// committed, so the log isn't pruned past what the writer must still
 /// look at.
 pub const READER_KEY: &str = "reindex_reader:core_rejudge";
+
+/// How long the writer waits for the chunk it needs before it takes it
+/// as lost (a reader stuck on one torrent), judges that batch itself and
+/// starts the readers again. Counted as a failed chunk.
+pub const LOST: Duration = Duration::from_secs(30);
 
 /// Chunks failed in a row before the pool turns itself off for this run.
 const ERRORS_OFF: u32 = 3;
@@ -119,6 +134,8 @@ pub struct Setup {
     pub yield_hook: Option<YieldHook>,
     pub readers: usize,
     pub chunk: usize,
+    /// [`LOST`] outside tests.
+    pub lost: Duration,
 }
 
 impl std::fmt::Debug for Setup {
@@ -147,6 +164,7 @@ impl Setup {
             yield_hook: None,
             readers: cores.saturating_sub(1).clamp(1, MAX_READERS),
             chunk: CHUNK,
+            lost: LOST,
         }
     }
 }
@@ -248,6 +266,9 @@ pub struct Prefetch {
     /// The reader record as last written.
     recorded: Option<i64>,
     readers: usize,
+    /// Since when the writer has waited for the chunk at this id.
+    waiting: Option<(i64, Instant)>,
+    lost: Duration,
     /// Rows handed over as a reader judged them.
     handed: u64,
 }
@@ -295,6 +316,8 @@ impl Prefetch {
             current: None,
             recorded: None,
             readers,
+            waiting: None,
+            lost: setup.lost,
             handed: 0,
         }
     }
@@ -369,6 +392,7 @@ impl Prefetch {
             }
             match self.take(after, wait) {
                 Taken::Chunk(c) if Arc::ptr_eq(&c.engine, engine) => {
+                    self.waiting = None;
                     self.current = Some(*c);
                 }
                 Taken::Chunk(_) => {
@@ -380,7 +404,26 @@ impl Prefetch {
                     self.restart(store, key, after)?;
                     return Ok(Next::Serial);
                 }
-                Taken::Wait => return Ok(Next::Wait),
+                Taken::Wait => {
+                    if self.waiting.is_none_or(|(at, _)| at != after) {
+                        self.waiting = Some((after, Instant::now()));
+                    }
+                    let since = self.waiting.map_or_else(Instant::now, |(_, t)| t);
+                    if since.elapsed() < self.lost {
+                        return Ok(Next::Wait);
+                    }
+                    // Lost: a reader is stuck on it. Counted as failed.
+                    self.waiting = None;
+                    {
+                        let mut st = self.shared.lock();
+                        st.errors += 1;
+                        if st.errors >= ERRORS_OFF {
+                            st.off = true;
+                        }
+                    }
+                    self.restart(store, key, after)?;
+                    return Ok(Next::Serial);
+                }
                 Taken::Serial => return Ok(Next::Serial),
             }
         }
@@ -599,14 +642,15 @@ fn work(shared: &Shared, setup: &Setup) {
         let Some(claim) = claim(shared, &store, setup, window) else {
             return;
         };
-        let engine = setup.filter.current();
         let judged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let engine = setup.filter.current();
             judge_chunk(shared, &mut store, setup, &claim, &engine)
+                .map(|rows| rows.map(|rows| (rows, engine)))
         }));
-        // The snapshot ends before the result goes back.
+        // A panic part way through a group leaves its transaction open.
         end_read(&store);
         let result = match judged {
-            Ok(Ok(Some(rows))) => Ok(Chunk {
+            Ok(Ok(Some((rows, engine)))) => Ok(Chunk {
                 from: claim.from,
                 to: claim.to,
                 generation: claim.generation,
@@ -630,10 +674,12 @@ fn work(shared: &Shared, setup: &Setup) {
     }
 }
 
-/// Waits for room in the window, then claims the next chunk: its read
-/// transaction begins here, under the lock, so chunks are claimed in id
-/// order and each head is recorded before the writer can raise the
-/// reader record past it. `None` once stopped.
+/// Waits for room in the window, then claims the next chunk, under the
+/// lock, so chunks are claimed in id order and each head is recorded
+/// before the writer can raise the reader record past it. Its snapshot is
+/// the rules' generation, then the `reindex_log` head, each read on its
+/// own (no transaction is held): every row is read after both. `None`
+/// once stopped.
 fn claim(shared: &Shared, store: &Store, setup: &Setup, window: usize) -> Option<Claim> {
     let mut st = shared.lock();
     loop {
@@ -646,12 +692,12 @@ fn claim(shared: &Shared, store: &Store, setup: &Setup, window: usize) -> Option
         }
         let key = st.key.expect("a pass");
         let from = st.cursor;
-        let read = begin_read(store).and_then(|()| {
+        let read = (|| {
             let generation = store.class_gen()?;
             let head = store.reindex_head()?;
             let ids = (setup.ids)(store, from, setup.chunk.max(1))?;
-            Ok((generation, head, ids))
-        });
+            Ok::<_, Error>((generation, head, ids))
+        })();
         match read {
             Ok((generation, head, ids)) if !ids.is_empty() => {
                 let to = *ids.last().expect("not empty");
@@ -677,13 +723,23 @@ fn claim(shared: &Shared, store: &Store, setup: &Setup, window: usize) -> Option
                 st.blocked = true;
             }
         }
-        end_read(store);
         shared.changed.notify_all();
     }
 }
 
-/// Judges a claimed chunk, every row as the serial pass judges it.
-/// `None` when the pool stopped or restarted meanwhile.
+/// How long a reader keeps one read transaction open, at most (and one
+/// torrent's reads past it). The WAL scrub after a delete waits 100 ms
+/// for every reader to be done with the WAL (`SCRUB_WAIT` in the store),
+/// so a reader never holds one nearly that long: deleted data is
+/// overwritten (owner decision). Judging runs between transactions.
+pub const READ_SLICE: Duration = Duration::from_millis(25);
+
+/// Torrents read in one read transaction at most.
+const READ_ROWS: usize = 1024;
+
+/// Judges a claimed chunk, every row as the serial pass judges it: read
+/// in short transactions ([`READ_SLICE`]), each ended before the rows it
+/// read are judged. `None` when the pool stopped or restarted meanwhile.
 fn judge_chunk(
     shared: &Shared,
     store: &mut Store,
@@ -704,17 +760,61 @@ fn judge_chunk(
                  stored: &Stored<'_>,
                  e: &Engine,
                  now: i64| (setup.judge)(row, files, other, stored, e, now);
+    let abandoned = || {
+        shared.stop.load(Ordering::Acquire) || shared.round.load(Ordering::Acquire) != claim.round
+    };
     let mut rows = Vec::with_capacity(claim.ids.len());
-    for &id in &claim.ids {
-        if shared.stop.load(Ordering::Acquire)
-            || shared.round.load(Ordering::Acquire) != claim.round
+    let mut next = 0;
+    while next < claim.ids.len() {
+        // One group's reads, in one short transaction. `None` for a
+        // torrent whose rows won't read, or whose read panicked.
+        begin_read(store)?;
+        let started = Instant::now();
+        let mut group: Vec<(i64, Option<Fetched>)> = Vec::new();
+        let mut failed = None;
+        while next < claim.ids.len()
+            && group.len() < READ_ROWS
+            && (group.is_empty() || started.elapsed() < READ_SLICE)
         {
-            return Ok(None);
+            if abandoned() {
+                end_read(store);
+                return Ok(None);
+            }
+            let id = claim.ids[next];
+            next += 1;
+            let fetched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                read_row(store, id, claim.phase, &ctx)
+            }));
+            match fetched {
+                Ok(Ok(f)) => group.push((id, Some(f))),
+                Ok(Err(e)) if !row_level(&e) => {
+                    failed = Some(e);
+                    break;
+                }
+                Ok(Err(_)) | Err(_) => group.push((id, None)),
+            }
         }
-        rows.push((
-            id,
-            judge_one(store, id, claim.phase, engine, &ctx, now, &judge)?,
-        ));
+        end_read(store);
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        // Judged with no transaction open.
+        for (id, fetched) in group {
+            let row = match fetched {
+                Some(Fetched::Gone) => Row::Gone,
+                Some(Fetched::Left) => Row::Left,
+                Some(Fetched::Read(r)) => {
+                    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        judge_read(&r, engine, &ctx, now, &judge)
+                    })) {
+                        Ok(row) => row,
+                        Err(_) => unread(store, id, engine)?,
+                    }
+                }
+                None => unread(store, id, engine)?,
+            };
+            rows.push((id, row));
+        }
     }
     Ok(Some(rows))
 }
