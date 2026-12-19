@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-19T14:22:42Z",
+  "updated_at": "2026-12-19T14:26:19Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,14 +11932,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-19T14:22:42Z",
+    "updated": "2026-12-19T14:26:19Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-sec-PURGE-H6-H9",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0",
+        "doing": "building",
         "since": "2026-12-19T13:59:46Z"
       },
       {
@@ -11952,11 +11952,11 @@
       },
       {
         "slot": 3,
-        "slice": "X-pack-switch-scan-c",
+        "slice": "X-pack-switch-scan-d",
         "role": "build",
         "agent": "claude",
-        "doing": "PR open; review round in",
-        "since": "2026-12-19T08:34Z"
+        "doing": "building",
+        "since": "2026-12-19T14:26:19Z"
       },
       {
         "slot": 4,
