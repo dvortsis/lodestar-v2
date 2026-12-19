@@ -72,17 +72,34 @@ pub struct FetchRecord {
     pub at_ms: i64,
 }
 
+/// What the exactly-once rule found.
+#[derive(Debug, Default)]
+pub struct Fetches {
+    /// Each key fetched by two nodes with no lease expiry between them.
+    pub violations: Vec<String>,
+    /// Finding F1's allowance, counted on its own and never folded into
+    /// `violations` (the runner's ruling, 2026-12-19Z): after a coordinator
+    /// restart a worker still fetches a key under its pre-restart lease
+    /// while the coordinator has given the key to another node. The fix
+    /// slice removes this allowance and makes the check strict.
+    pub f1_pre_restart_token: Vec<String>,
+}
+
 /// §19.8 exactly-once: each key fetched by two nodes with no lease expiry
 /// between them. A second node may fetch a key only after a coordinator
 /// restart or a TTL of base time; two fetches under one lease are a
 /// violation at any gap. The coordinator's own lease records never excuse
 /// a fetch, so a bug there can't hide behind them.
-pub fn violations(log: &[FetchRecord], ttl_ms: i64) -> Vec<String> {
+///
+/// Two fetches by different nodes in the same coordinator generation under
+/// tokens of different epochs (one lease from before a restart: F1) are
+/// counted in [`Fetches::f1_pre_restart_token`] instead.
+pub fn violations(log: &[FetchRecord], ttl_ms: i64) -> Fetches {
     let mut by_key: HashMap<InfoHash, Vec<FetchRecord>> = HashMap::new();
     for r in log {
         by_key.entry(r.key).or_default().push(*r);
     }
-    let mut out = Vec::new();
+    let mut out = Fetches::default();
     let mut keys: Vec<_> = by_key.into_iter().collect();
     keys.sort_by_key(|(k, _)| k.0);
     for (key, fetches) in keys {
@@ -91,11 +108,17 @@ pub fn violations(log: &[FetchRecord], ttl_ms: i64) -> Vec<String> {
                 let same_lease = a.token == b.token;
                 let other_node = a.node != b.node;
                 let handed_over = a.generation != b.generation || b.at_ms - a.at_ms > ttl_ms;
-                if same_lease || (other_node && !handed_over) {
-                    out.push(format!(
-                        "{key:?}: node {} (token {:#x}) at {} ms, then node {} (token {:#x}) at {} ms",
-                        a.node, a.token, a.at_ms, b.node, b.token, b.at_ms
-                    ));
+                if !same_lease && (!other_node || handed_over) {
+                    continue;
+                }
+                let line = format!(
+                    "{key:?}: node {} (token {:#x}) at {} ms, then node {} (token {:#x}) at {} ms",
+                    a.node, a.token, a.at_ms, b.node, b.token, b.at_ms
+                );
+                if !same_lease && a.token >> 32 != b.token >> 32 {
+                    out.f1_pre_restart_token.push(line);
+                } else {
+                    out.violations.push(line);
                 }
             }
         }
@@ -122,19 +145,50 @@ mod tests {
         let ttl = 600_000;
         // Within the TTL, another node: a violation.
         assert_eq!(
-            violations(&[at(0, 1, 0, 0), at(1, 2, 0, ttl)], ttl).len(),
+            violations(&[at(0, 1, 0, 0), at(1, 2, 0, ttl)], ttl)
+                .violations
+                .len(),
             1
         );
         // Past it, or after a restart: allowed.
-        assert!(violations(&[at(0, 1, 0, 0), at(1, 2, 0, ttl + 1)], ttl).is_empty());
-        assert!(violations(&[at(0, 1, 0, 0), at(1, 2, 1, 5)], ttl).is_empty());
+        assert!(
+            violations(&[at(0, 1, 0, 0), at(1, 2, 0, ttl + 1)], ttl)
+                .violations
+                .is_empty()
+        );
+        assert!(
+            violations(&[at(0, 1, 0, 0), at(1, 2, 1, 5)], ttl)
+                .violations
+                .is_empty()
+        );
         // One lease fetched twice: a violation at any gap.
         assert_eq!(
-            violations(&[at(0, 1, 0, 0), at(1, 1, 1, 10 * ttl)], ttl).len(),
+            violations(&[at(0, 1, 0, 0), at(1, 1, 1, 10 * ttl)], ttl)
+                .violations
+                .len(),
             1
         );
         // The same node again under a new lease: allowed.
-        assert!(violations(&[at(0, 1, 0, 0), at(0, 2, 0, 5)], ttl).is_empty());
+        assert!(
+            violations(&[at(0, 1, 0, 0), at(0, 2, 0, 5)], ttl)
+                .violations
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_fetch_under_a_pre_restart_lease_is_counted_apart_as_f1() {
+        let ttl = 600_000;
+        let (old, new) = (7u64 << 32 | 3, 8u64 << 32 | 1);
+        // Same generation, another node, a token from the earlier run: F1.
+        let f = violations(&[at(0, old, 1, 0), at(usize::MAX, new, 1, 5)], ttl);
+        assert_eq!((f.violations.len(), f.f1_pre_restart_token.len()), (0, 1));
+        // The same pair under one epoch stays a violation.
+        let f = violations(&[at(0, new, 1, 0), at(1, new + 1, 1, 5)], ttl);
+        assert_eq!((f.violations.len(), f.f1_pre_restart_token.len()), (1, 0));
+        // One lease fetched twice is never F1.
+        let f = violations(&[at(0, old, 1, 0), at(1, old, 1, 5)], ttl);
+        assert_eq!((f.violations.len(), f.f1_pre_restart_token.len()), (1, 0));
     }
 
     #[test]

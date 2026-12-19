@@ -152,6 +152,8 @@ pub struct Report {
     pub funnel: Funnel,
     pub granted: i64,
     pub fetches: usize,
+    /// Finding F1's allowance ([`check::Fetches`]): reported, not failed.
+    pub f1_pre_restart_token: usize,
     pub stale_sent: u64,
     pub replays: u64,
     pub elapsed: Duration,
@@ -820,12 +822,21 @@ impl Harness {
             ));
         }
         let ttl_ms = TTL_SECS * 1000;
-        let bad = violations(&lock(&self.log), ttl_ms);
-        if !bad.is_empty() {
+        let fetches = violations(&lock(&self.log), ttl_ms);
+        if !fetches.violations.is_empty() {
             return Err(format!(
                 "exactly-once: fetched twice:\n  {}",
-                bad.join("\n  ")
+                fetches.violations.join("\n  ")
             ));
+        }
+        if self.generation == 0 && !fetches.f1_pre_restart_token.is_empty() {
+            return Err(format!(
+                "F1 allowance with no coordinator restart:\n  {}",
+                fetches.f1_pre_restart_token.join("\n  ")
+            ));
+        }
+        for line in &fetches.f1_pre_restart_token {
+            println!("F1_PRE_RESTART_TOKEN {line}");
         }
         let store = coord::reader(&self.db());
         for (i, k) in self.keys.iter().enumerate() {
@@ -837,6 +848,7 @@ impl Harness {
             funnel: f,
             granted,
             fetches: lock(&self.log).len(),
+            f1_pre_restart_token: fetches.f1_pre_restart_token.len(),
             stale_sent: self.stale_sent,
             replays: self.replays,
             elapsed: started.elapsed(),
