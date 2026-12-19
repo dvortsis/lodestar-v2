@@ -25,6 +25,12 @@
 //! term, which holds the same value. A field's options can't change in
 //! place, so this is a version bump and a rebuild.
 //!
+//! v9 (X-sig-variants-index): `payload_sig_flags`, the payload signature
+//! the padding flags alone give
+//! ([`lodestar_classify::payload::payload_sig_by_flags`]), indexed only
+//! and written only where it differs from `payload_sig`, so `sig:` finds
+//! a torrent by either variant. The rebuild fills it.
+//!
 //! Only `id` and `name` are stored; everything shown comes from SQLite.
 
 use lodestar_classify::Category;
@@ -49,7 +55,7 @@ pub fn trigram_analyzer() -> tantivy::tokenizer::TextAnalyzer {
 
 /// Bump on any schema change: a new version is a new index directory,
 /// built in the background while the old one serves (§8).
-pub const SCHEMA_VERSION: u32 = 8;
+pub const SCHEMA_VERSION: u32 = 9;
 /// Bump on any tokenizer change, for the same reason. 2: names are
 /// composed before tokenizing (SEARCH-04).
 pub const TOKENIZER_VERSION: u32 = 2;
@@ -127,6 +133,11 @@ pub struct Fields {
     /// non-padding file sizes), indexed for `sig:` and fast for the
     /// "Identical clones" panel.
     pub payload_sig: Field,
+    /// v9. The payload signature the padding flags alone give, where it
+    /// differs from `payload_sig` (a file flagged as padding that isn't
+    /// honoured as padding): in the inverted index only, for `sig:`.
+    /// Absent on most documents.
+    pub payload_sig_flags: Field,
     /// v6. The grouping key: [`doc::title_identity`](crate::doc::title_identity),
     /// the same value as `title_identity`'s term (plan Q8). A fast column
     /// only since v8 (GS-2b), for collapse-by-group's "+N others".
@@ -169,6 +180,9 @@ pub const V6_FIELDS: [&str; 7] = [
 /// The fields v7 added to the torrent index, by name, tracked as
 /// [`V6_FIELDS`] are.
 pub const V7_FIELDS: [&str; 3] = ["file_bucket", "file_ext_bucket", "title_identity"];
+
+/// The field v9 added to the torrent index, tracked as [`V6_FIELDS`] are.
+pub const V9_FIELDS: [&str; 1] = ["payload_sig_flags"];
 
 /// The fast-field name of a category share.
 pub fn share_field(bytes: bool, cat: Category) -> String {
@@ -245,6 +259,7 @@ pub fn build() -> (Schema, Fields) {
         source: b.add_text_field("source", keyword.clone()),
         network: b.add_text_field("network", keyword.clone()),
         payload_sig: b.add_u64_field("payload_sig", INDEXED | FAST),
+        payload_sig_flags: b.add_u64_field("payload_sig_flags", multi()),
         group_key: b.add_u64_field("group_key", num()),
         group_minhash: b.add_u64_field("group_minhash", multi()),
         name_trigram: b.add_text_field(
@@ -278,9 +293,16 @@ mod tests {
     #[test]
     fn v6_fields_exist_with_their_names() {
         let (schema, f) = build();
-        for name in V6_FIELDS.iter().chain(&V7_FIELDS) {
+        for name in V6_FIELDS.iter().chain(&V7_FIELDS).chain(&V9_FIELDS) {
             assert!(schema.get_field(name).is_ok(), "{name}");
         }
+        // v9: in the inverted index only, never a column.
+        let flags = schema.get_field_entry(f.payload_sig_flags);
+        assert!(flags.is_indexed() && !flags.is_fast() && !flags.is_stored());
+        assert_eq!(
+            schema.get_field_name(f.payload_sig_flags),
+            "payload_sig_flags"
+        );
         let named = [
             (f.verified, "verified"),
             (f.source, "source"),

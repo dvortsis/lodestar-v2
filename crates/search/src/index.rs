@@ -368,6 +368,7 @@ fn resolve_fields(f: &Fields, r: &Resolver<'_>) -> Fields {
         source: m(f.source),
         network: m(f.network),
         payload_sig: m(f.payload_sig),
+        payload_sig_flags: m(f.payload_sig_flags),
         group_key: m(f.group_key),
         group_minhash: m(f.group_minhash),
         name_trigram: m(f.name_trigram),

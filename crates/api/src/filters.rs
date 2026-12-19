@@ -4365,7 +4365,9 @@ impl FiltersApi {
         let index = self.index.as_ref()?.index();
         // A field some documents lack yet (a backfill, or an older index
         // serving) can't say which torrents have a signature.
-        if index.availability("payload_sig") != lodestar_search::Availability::Ready
+        if ["payload_sig", "payload_sig_flags"]
+            .iter()
+            .any(|f| index.availability(f) != lodestar_search::Availability::Ready)
             || index.resyncing()
         {
             return None;

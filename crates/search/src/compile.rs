@@ -1423,7 +1423,7 @@ fn compile_in(node: &Node, f: &Cx<'_>, now: i64, scope: &[ScopeItem]) -> Option<
             _ => Box::new(EmptyQuery),
         },
         Node::Sig { sig } => match (hex16(sig), hex20(sig)) {
-            (Some(sig), _) => sig_term(f.payload_sig, sig),
+            (Some(sig), _) => sig_term(f.payload_sig, f.payload_sig_flags, sig),
             (None, Some(hash)) if f.hash != ABSENT => {
                 let kept = f.refs.iter().find(|r| r.hash == hash);
                 debug_assert!(kept.is_some(), "sig:<info hash> not in the query's refs");
@@ -1437,17 +1437,30 @@ fn compile_in(node: &Node, f: &Cx<'_>, now: i64, scope: &[ScopeItem]) -> Option<
     })
 }
 
-/// The documents whose `payload_sig` is `sig`; none on an index without
-/// the field. While a backfill fills it, only those done so far: the
-/// search reports it partial ([`Node::population_fields`]).
-fn sig_term(field: Field, sig: u64) -> Q {
-    if field == ABSENT {
-        return Box::new(EmptyQuery);
+/// The documents with `sig` as either payload signature variant: their
+/// `payload_sig`, or the one the padding flags alone give
+/// (`payload_sig_flags`, v9), as CS-8a matches either. A field the index
+/// lacks adds nothing. While a backfill fills them, only the documents
+/// done so far: the search reports it partial
+/// ([`Node::population_fields`]).
+fn sig_term(field: Field, flags_field: Field, sig: u64) -> Q {
+    let terms: Vec<(Occur, Q)> = [field, flags_field]
+        .into_iter()
+        .filter(|f| *f != ABSENT)
+        .map(|f| {
+            let q: Q = Box::new(TermQuery::new(
+                Term::from_field_u64(f, sig),
+                IndexRecordOption::Basic,
+            ));
+            (Occur::Should, q)
+        })
+        .collect();
+    let mut terms = terms;
+    match terms.len() {
+        0 => Box::new(EmptyQuery),
+        1 => terms.pop().expect("one term").1,
+        _ => Box::new(BooleanQuery::new(terms)),
     }
-    Box::new(TermQuery::new(
-        Term::from_field_u64(field, sig),
-        IndexRecordOption::Basic,
-    ))
 }
 
 /// `sig:<info hash>`, "same payload as this torrent": the torrent with
@@ -1653,7 +1666,7 @@ impl Query for SamePayload {
         let q: Q = match self.resolved(searcher)? {
             Some(sig) => Box::new(BooleanQuery::new(vec![
                 (Occur::Should, own),
-                (Occur::Should, sig_term(self.sig_field, sig)),
+                (Occur::Should, sig_term(self.sig_field, ABSENT, sig)),
             ])),
             None => own,
         };

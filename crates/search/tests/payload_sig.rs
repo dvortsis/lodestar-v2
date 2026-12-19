@@ -200,7 +200,7 @@ fn every_torrent_carries_its_payload_signature() {
     // it's partial ([`lodestar_search::Node::population_fields`]).
     assert_eq!(
         parse(&format!("sig:{a}")).unwrap().population_fields(),
-        ["payload_sig"]
+        ["payload_sig", "payload_sig_flags"]
     );
 }
 
@@ -299,7 +299,12 @@ fn the_backfill_resumes_after_a_restart_and_reports_sig_partial_meanwhile() {
             .collect::<Vec<_>>()
     };
     assert_eq!(partial(&late), [backfilling(0)]);
-    assert_eq!(partial(&format!("item -{by_sig}")), [backfilling(0)]);
+    // A signature reads both variants' fields; only `payload_sig` is
+    // being backfilled here.
+    assert_eq!(
+        partial(&format!("item -{by_sig}")),
+        [backfilling(0), lodestar_search::Availability::Ready]
+    );
     // An info hash no torrent has: empty, still not an error.
     let unknown = "sig:0123456789abcdef0123456789abcdef01234567";
     assert_eq!(count(&index, unknown), 0);
