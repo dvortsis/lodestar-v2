@@ -611,6 +611,7 @@ fn kind(e: &WorkerEvent) -> &'static str {
         WorkerEvent::Reverify(_) => "reverify",
         WorkerEvent::ClockSkewed { .. } => "clock_skewed",
         WorkerEvent::Ended(_) => "ended",
+        WorkerEvent::LeasesEnded(_) => "leases_ended",
     }
 }
 

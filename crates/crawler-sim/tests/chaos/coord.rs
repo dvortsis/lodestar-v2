@@ -104,7 +104,6 @@ impl Fetcher for Swarm {
             token,
             generation: self.generation.load(Ordering::Acquire),
             at_ms: self.clock.now_ms(),
-            f1: false,
             lost: !self.torrents.get(&key).is_some_and(Option::is_some),
         });
         let info = self.torrents.get(&key).cloned().flatten();

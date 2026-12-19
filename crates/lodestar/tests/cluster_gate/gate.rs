@@ -1424,6 +1424,11 @@ fn every_message() -> (Vec<ToCoordinator>, Vec<ToWorker>) {
         ToWorker::Stop(StopReason::HeartbeatTimeout),
         ToWorker::Stop(StopReason::Replaced),
         ToWorker::Stop(StopReason::Shutdown),
+        // Minor 4 (X-cluster-reconcile-keys-b).
+        ToWorker::Ended(proto::Ended {
+            round: 1,
+            leases: proto::HeldList(vec![proto::HeldLease { key, token: 11 }]),
+        }),
     ];
     (to_c, to_w)
 }
@@ -1517,6 +1522,7 @@ fn variant_w(m: &ToWorker) -> Vec<String> {
             proto::ReconcileAnswer::Done { .. } => "Reconciled/Done",
             proto::ReconcileAnswer::Refused => "Reconciled/Refused",
         }),
+        ToWorker::Ended(_) => one("Ended"),
     }
 }
 
@@ -1568,14 +1574,16 @@ const VARIANTS: &[&str] = &[
     "Reverify",
     "Reconciled/Done",
     "Reconciled/Refused",
+    "Ended",
 ];
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// Plan Q11: WK-G freezes protocol 2 at minor 3 (results payload version
-/// 2). The version and the bytes of every variant of every message, and of
+/// Plan Q11: WK-G froze protocol 2 at minor 3 (results payload version
+/// 2); minor 4 (X-cluster-reconcile-keys-b) adds `ToWorker::Ended` last,
+/// and only the minor in `Hello` and `Welcome` changed with it. The version and the bytes of every variant of every message, and of
 /// every enum inside one, are pinned, with `Assign` and the have-filter
 /// header carrying real payloads (the `Results` and `Counters` payloads are
 /// pinned by `pipeline/tests/wire.rs`). A change shows here and must go out
@@ -1585,7 +1593,7 @@ fn hex(b: &[u8]) -> String {
 #[test]
 fn protocol_2_is_frozen() {
     assert_eq!(proto::PROTOCOL_MAJOR, 2);
-    assert_eq!(proto::PROTOCOL_MINOR, 3);
+    assert_eq!(proto::PROTOCOL_MINOR, 4);
     let (to_c, to_w) = every_message();
     // Every variant has a frame below.
     let covered: std::collections::BTreeSet<String> = to_c
@@ -1621,10 +1629,10 @@ fn protocol_2_is_frozen() {
     }
 }
 
-/// Protocol 2.3's frames, in `every_message`'s order: ToCoordinator, then
+/// Protocol 2.4's frames, in `every_message`'s order: ToCoordinator, then
 /// ToWorker.
-const FROZEN: [&str; 43] = [
-    "00000203030480020100c63364040102",
+const FROZEN: [&str; 44] = [
+    "00000204030480020100c63364040102",
     "00010980a0abfef9620108c8a1abfef962050102039003788020",
     "000201010707070707070707070707070707070707070707010280a0abfef9620100cb007109e135",
     "00030307070707070707070707070707070707070707070b0007070707070707070707070707070707070707070c010107070707070707070707070707070707070707070d0202",
@@ -1639,7 +1647,7 @@ const FROZEN: [&str; 43] = [
     "000c01",
     "0008000401",
     "0008010401",
-    "00000103038827d80400",
+    "00000104038827d80400",
     "0001023801020000000000000007000080000f01e80300000000000000000000000050c3000003000000000000000900000000000000010000000201",
     "000209e4a0abfef962270005",
     "000301020007070707070707070707070707070707070707070bd80401070707070707070707070707070707070707070701",
@@ -1667,4 +1675,5 @@ const FROZEN: [&str; 43] = [
     "000704",
     "000706",
     "000707",
+    "0010010107070707070707070707070707070707070707070b",
 ];

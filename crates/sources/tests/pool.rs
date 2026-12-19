@@ -2229,6 +2229,115 @@ async fn drop_source_drops_its_own_keys_and_keeps_shared_ones() {
     assert_eq!(queue.len(), 1);
 }
 
+/// A withdraw (X-cluster-reconcile-keys-b: the worker's lease ended
+/// elsewhere) forgets each key held and not being fetched, with no loss
+/// counted or reported; a key being fetched finishes and comes out as
+/// usual (its consumer drops it), and a key the pool doesn't hold is
+/// skipped.
+#[tokio::test(start_paused = true)]
+async fn withdraw_forgets_unfetched_keys_and_lets_a_fetch_finish() {
+    let mut h = Harness::start(config(), &[], vec![]);
+    // Key 1 is fetching, key 2 is looking for peers.
+    h.script(peer(1, 1), 5_000, Ok(()));
+    h.script(peer(3, 1), 5_000, Ok(()));
+    h.send(found(1, 1, vec![peer(1, 1)]));
+    h.send(found(1, 2, vec![]));
+    sleep(Duration::from_millis(10)).await;
+    assert_eq!(h.fake.started.lock().unwrap().len(), 1);
+    let stats = h.handle.stats();
+    let lost_before = stats
+        .lost
+        .iter()
+        .map(|l| l.load(Ordering::Relaxed))
+        .sum::<u64>();
+    let withdrawn = h
+        .handle
+        .withdraw(vec![key(1), key(2), key(9)], Box::new(|_: &InfoHash| false))
+        .await;
+    assert_eq!(withdrawn, 1, "key 2 only");
+    assert_eq!(stats.withdrawn.load(Ordering::Relaxed), 1);
+    let queue = h.handle.snapshot().await;
+    assert_eq!(
+        queue.iter().map(|q| q.info_hash).collect::<Vec<_>>(),
+        [key(1)]
+    );
+    // The fetch under way finishes and comes out.
+    let out = tokio::time::timeout(Duration::from_secs(60), h.out.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(out.key, key(1));
+    // Nothing was lost, and key 2 was never fetched.
+    assert!(h.causes.lost.lock().unwrap().is_empty());
+    let lost_after = stats
+        .lost
+        .iter()
+        .map(|l| l.load(Ordering::Relaxed))
+        .sum::<u64>();
+    assert_eq!(lost_after, lost_before);
+    assert!(started_at(&h, peer(1, 1)).iter().all(|k| *k == key(1)));
+    // A new key after the withdraw is taken as usual.
+    h.send(found(1, 3, vec![peer(3, 1)]));
+    until("key 3 fetching", || started_at(&h, peer(3, 1)) == [key(3)]).await;
+    assert_eq!(
+        h.handle
+            .withdraw(vec![], Box::new(|_: &InfoHash| false))
+            .await,
+        0
+    );
+    h.stop().await;
+}
+
+/// A withdraw forgets a key in each waiting state: ready (its peer's
+/// address is busy), waiting for a lookup slot, looking, and backing off
+/// after a lookup found nothing. The pool's own checks (`snapshot`) hold
+/// after each, no loss is counted, and nothing withdrawn is looked up or
+/// fetched later.
+#[tokio::test(start_paused = true)]
+async fn withdraw_forgets_a_key_in_every_waiting_state() {
+    let cfg = PoolConfig {
+        per_ip: 1,
+        max_lookups: 1,
+        ..config()
+    };
+    let mut h = Harness::start(cfg, &[], vec![]);
+    h.script(peer(1, 1), 3_600_000, Ok(()));
+    h.send(found(1, 1, vec![peer(1, 1)]));
+    h.send(found(1, 2, vec![peer(1, 2)]));
+    h.send(found(1, 7, vec![]));
+    h.send(found(1, 8, vec![]));
+    assert_eq!(h.lookups.recv().await, Some(key(7)));
+    sleep(Duration::from_millis(10)).await;
+    assert_eq!(started_at(&h, peer(1, 1)), [key(1)]);
+    assert!(started_at(&h, peer(1, 2)).is_empty(), "key 2 waits, ready");
+    let stats = h.handle.stats();
+    let none = || Box::new(|_: &InfoHash| false) as Box<dyn Fn(&InfoHash) -> bool + Send>;
+    // Ready and waiting for a lookup slot.
+    assert_eq!(h.handle.withdraw(vec![key(2), key(8)], none()).await, 2);
+    assert_eq!(h.handle.snapshot().await.len(), 2, "keys 1 and 7");
+    // Key 7's lookup finds nothing: it backs off.
+    sleep(Duration::from_secs(15)).await;
+    // Kept: the caller holds it again.
+    let kept = Box::new(|k: &InfoHash| *k == key(7)) as Box<dyn Fn(&InfoHash) -> bool + Send>;
+    assert_eq!(h.handle.withdraw(vec![key(7)], kept).await, 0);
+    assert_eq!(h.handle.withdraw(vec![key(7)], none()).await, 1);
+    let left: Vec<InfoHash> = h
+        .handle
+        .snapshot()
+        .await
+        .iter()
+        .map(|q| q.info_hash)
+        .collect();
+    assert_eq!(left, [key(1)]);
+    assert_eq!(stats.withdrawn.load(Ordering::Relaxed), 3);
+    // Nothing withdrawn is looked up or fetched later, and nothing lost.
+    sleep(Duration::from_secs(600)).await;
+    assert!(h.drain_lookups().is_empty());
+    assert!(started_at(&h, peer(1, 2)).is_empty());
+    assert!(h.causes.lost.lock().unwrap().is_empty());
+    h.stop().await;
+}
+
 /// Results fetched but still waiting for an output slot are dropped by
 /// their source like any of its keys, and shared ones pass to the rest.
 #[tokio::test(start_paused = true)]

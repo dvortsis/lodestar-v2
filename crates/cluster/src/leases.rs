@@ -1885,6 +1885,21 @@ impl LeaseAuthority {
 
     /// Of `leases`, the tokens `worker` holds under their key now, under
     /// one lock (a reconcile's list, WK-11b).
+    /// For each listed pair, whether `worker` holds that key under that
+    /// token now, read under one lock (X-cluster-reconcile-keys-b: the
+    /// pairs it doesn't hold are named back to it in `Ended`).
+    pub fn held_mask(&self, worker: WorkerId, leases: &[(InfoHash, Token)]) -> Vec<bool> {
+        let s = self.lock();
+        leases
+            .iter()
+            .map(|(k, t)| {
+                s.table
+                    .get(k)
+                    .is_some_and(|l| l.holder == worker && l.token == *t)
+            })
+            .collect()
+    }
+
     pub fn held_tokens(&self, worker: WorkerId, leases: &[(InfoHash, Token)]) -> Vec<Token> {
         let s = self.lock();
         leases
@@ -3728,6 +3743,7 @@ mod tests {
         Lose(u8, u8),
         Fetched(u8, u8),
         Silence(u8),
+        Reconnect(u8),
         Tick(i64),
         Regrant,
         Restart(i8),
@@ -3741,6 +3757,7 @@ mod tests {
             1 => (0..4u8, 0..6u8).prop_map(|(w, k)| Op::Lose(w, k)),
             1 => (0..4u8, 0..6u8).prop_map(|(w, k)| Op::Fetched(w, k)),
             1 => (1..4u8).prop_map(Op::Silence),
+            1 => (1..4u8).prop_map(Op::Reconnect),
             2 => (1..900i64).prop_map(Op::Tick),
             1 => Just(Op::Regrant),
             1 => (-1..=1i8).prop_map(Op::Restart),
@@ -3755,6 +3772,12 @@ mod tests {
         /// its lease (the only takeover §19.8 allows); every such lease is
         /// the coordinator's current one for that worker. And the funnel
         /// balances: harvested = committed + lost + in flight.
+        ///
+        /// Part b: a silent (cut-off) worker keeps its leases through an
+        /// expiry, as a real one does, until it reconnects, lists them, and
+        /// drops what the reconcile names ended (`Ended`: listed and not
+        /// held). From then on it counts again, and its every lease must be
+        /// current.
         #[test]
         fn no_key_has_two_live_holders_across_restarts(
             ops in proptest::collection::vec(op(), 1..80)
@@ -3766,6 +3789,7 @@ mod tests {
             let mut silent = HashSet::new();
             let mut held: HashMap<(WorkerId, InfoHash), Token> = HashMap::new();
             let mut committed = 0usize;
+            let mut session = 0u64;
             let worker = |w: u8| if w == 0 { WorkerId::LOCAL } else { WorkerId(u32::from(w)) };
             for op in ops {
                 match op {
@@ -3780,6 +3804,10 @@ mod tests {
                     }
                     Op::Commit(w, k) | Op::Lose(w, k) | Op::Fetched(w, k) => {
                         let (w, key) = (worker(w), InfoHash([k + 1; 20]));
+                        // A cut-off worker's reports don't reach anyone.
+                        if silent.contains(&w) {
+                            continue;
+                        }
                         let Some(&t) = held.get(&(w, key)) else { continue };
                         match op {
                             Op::Commit(..) => {
@@ -3805,6 +3833,28 @@ mod tests {
                     Op::Silence(w) => {
                         silent.insert(worker(w));
                     }
+                    Op::Reconnect(w) => {
+                        let w = worker(w);
+                        if !silent.remove(&w) {
+                            continue;
+                        }
+                        a.heartbeat(w, now);
+                        session += 1;
+                        let listed: Vec<(InfoHash, Token)> = held
+                            .iter()
+                            .filter(|((h, _), _)| *h == w)
+                            .map(|(&(_, k), &t)| (k, t))
+                            .collect();
+                        let current: HashSet<Token> =
+                            a.held_tokens(w, &listed).into_iter().collect();
+                        // `Ended`: listed, not held. The worker drops them.
+                        for (k, t) in &listed {
+                            if !current.contains(t) {
+                                held.remove(&(w, *k));
+                            }
+                        }
+                        a.reconcile(w, session, &current);
+                    }
                     Op::Tick(dt) => {
                         now += dt;
                         for w in 1..4 {
@@ -3813,8 +3863,10 @@ mod tests {
                             }
                         }
                         a.expire(now);
-                        // Ended by an expiry: the holder no longer counts.
-                        held.retain(|&(w, k), t| a.held(w, &k, *t).is_some());
+                        // Ended by an expiry: a connected holder learns at
+                        // once and no longer counts; a cut-off one keeps
+                        // fetching until its reconnect's `Ended`.
+                        held.retain(|&(w, k), t| silent.contains(&w) || a.held(w, &k, *t).is_some());
                     }
                     Op::Regrant => {
                         let targets: Vec<WorkerId> =
@@ -3848,7 +3900,7 @@ mod tests {
                     }
                 }
                 let mut keys = HashSet::new();
-                for (&(w, k), &t) in &held {
+                for (&(w, k), &t) in held.iter().filter(|((w, _), _)| !silent.contains(w)) {
                     proptest::prop_assert!(keys.insert(k), "two live holders of {k:?}");
                     proptest::prop_assert!(a.held(w, &k, t).is_some(), "{w:?} lost {k:?}");
                 }

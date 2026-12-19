@@ -2180,6 +2180,79 @@ fn done(returned: u32, unknown: u32, leases: u32) -> Option<ReconcileAnswer> {
     })
 }
 
+/// X-cluster-reconcile-keys-b: leases that expired while their worker was
+/// away are named back to it in `Ended` when it lists them on reconnect,
+/// before the answer; a worker below minor 4 gets the count only, and a
+/// report under such a token counts nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reconnected_worker_is_told_which_listed_leases_ended() {
+    guard(async {
+        let c = coordinator(config()).await;
+        let nas = c.join("nas").await;
+        let pi = c.join("pi").await;
+        let first = c.session(&nas).await;
+        let t: Vec<u64> = first
+            .claim(found(&*c.clock, &[1, 2]))
+            .await
+            .unwrap()
+            .iter()
+            .map(token_of)
+            .collect();
+        let old = c.session(&pi).await;
+        let p = token_of(&old.claim(found(&*c.clock, &[5])).await.unwrap()[0]);
+        drop((first, old));
+        until(&c.server, |s| s.workers.iter().all(|w| !w.connected)).await;
+        c.advance(config().lease_ttl_secs as u64 + 1);
+        c.server.tick().await;
+        assert_eq!(c.server.snapshot().pending, 3, "expired, waiting");
+
+        // Minor 4: told.
+        let mut a = c.session(&nas).await;
+        let answer = a.holding(vec![held(1, t[0]), held(2, t[1])]).await.unwrap();
+        assert!(matches!(
+            answer,
+            Some(ReconcileAnswer::Done { unknown: 2, .. })
+        ));
+        let ended = loop {
+            match event(&mut a).await {
+                WorkerEvent::LeasesEnded(l) => break l,
+                WorkerEvent::Regranted(_) => {}
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(ended, vec![held(1, t[0]), held(2, t[1])]);
+        assert_eq!(c.server.snapshot().reconcile_ended, 2);
+
+        // Minor 3: counted only, never told.
+        let link = connect(&c.addr, &pi, c.clock(), WAIT).await.unwrap();
+        let mut hello = Hello::new(pi.worker().0, Capabilities::default());
+        hello.minor = MINOR_ENDED - 1;
+        let mut b = WorkerSession::start(link, hello, c.clock(), manual())
+            .await
+            .unwrap();
+        let answer = b.holding(vec![held(5, p)]).await.unwrap();
+        assert!(matches!(
+            answer,
+            Some(ReconcileAnswer::Done { unknown: 1, .. })
+        ));
+        let events = quiet_events(&mut b).await;
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, WorkerEvent::LeasesEnded(_))),
+            "{events:?}"
+        );
+        assert_eq!(c.server.snapshot().reconcile_ended, 2);
+        // What it still sends under that token counts nothing.
+        let before = c.server.snapshot();
+        b.report(vec![fetched(key(5), p)]).await.unwrap();
+        until(&c.server, |s| s.stale_reports > before.stale_reports).await;
+        let after = c.server.snapshot();
+        assert_eq!(after.outcomes, before.outcomes);
+    })
+    .await;
+}
+
 /// A worker that reconnected lists what it still holds. The coordinator
 /// gives back the leases from earlier sessions the list leaves out, as an
 /// expiry would (granted again under new tokens, harvested once), keeps
@@ -2206,9 +2279,23 @@ async fn a_reconnected_worker_gets_back_only_the_leases_its_list_leaves_out() {
             .await
             .unwrap();
         assert_eq!(answer, done(1, 1, 3));
-        let WorkerEvent::Regranted(items) = event(&mut a).await else {
-            panic!("no re-grant");
+        // The listed lease it doesn't have is named back (minor 4), in
+        // whatever order beside the re-grant.
+        let mut ended = Vec::new();
+        let items = loop {
+            match event(&mut a).await {
+                WorkerEvent::Regranted(items) => break items,
+                WorkerEvent::LeasesEnded(l) => ended.extend(l),
+                other => panic!("no re-grant: {other:?}"),
+            }
         };
+        if ended.is_empty() {
+            let WorkerEvent::LeasesEnded(l) = event(&mut a).await else {
+                panic!("no LeasesEnded")
+            };
+            ended = l;
+        }
+        assert_eq!(ended, vec![held(9, 12_345)]);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].key(), key(2));
         assert_ne!(token_of(&items[0]), t[1]);

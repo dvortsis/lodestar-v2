@@ -19,7 +19,10 @@ use chaos::plan::{Plan, Shape, Step};
 
 /// The smoke set. Chosen so together they draw every kind of step (a
 /// test below checks that), not tuned to pass.
-const SMOKE_SEEDS: [u64; 6] = [0x1, 0x2, 0x3, 0x4, 0x5, 0x6];
+/// 0x8 is F2's regression seed (X-cluster-funnel-commit): a lease
+/// expiry racing the writer's commit, which it showed about one run in
+/// four while the harness still waited for commits before moving time.
+const SMOKE_SEEDS: [u64; 7] = [0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x8];
 
 /// CI's budget for the whole smoke set (the brief: under 60 s).
 const SMOKE_BUDGET: Duration = Duration::from_secs(60);
@@ -28,7 +31,7 @@ const SMOKE_BUDGET: Duration = Duration::from_secs(60);
 async fn smoke_seeds_reconcile_and_stay_exactly_once() {
     let start = Instant::now();
     let mut replays = 0;
-    let mut f1 = 0;
+    let mut ended = 0;
     for seed in SMOKE_SEEDS {
         let report = chaos::run(seed, Shape::SMOKE)
             .await
@@ -36,17 +39,18 @@ async fn smoke_seeds_reconcile_and_stay_exactly_once() {
         assert!(report.granted > 0, "seed {seed:#x} granted nothing");
         assert!(report.stale_sent > 0, "seed {seed:#x} fenced nothing");
         replays += report.replays;
-        // F1 (the runner's rulings): reported per seed, never folded into
-        // the strict check, and keyed to the faults the harness injected.
+        // F1 has no allowance any more (X-cluster-reconcile-keys-b): a
+        // fetch under a lease a fault ended fails the seed. What `Ended`
+        // dropped is reported.
         println!(
-            "seed {seed:#x}: F1_ENDED_LEASE {} RETRY_AFTER_LOSS {}",
-            report.f1_ended_lease, report.retry_after_loss
+            "seed {seed:#x}: LEASES_ENDED {} RETRY_AFTER_LOSS {}",
+            report.leases_ended, report.retry_after_loss
         );
-        f1 += report.f1_ended_lease;
+        ended += report.leases_ended;
         println!("seed {seed:#x}: {report:?}");
     }
     assert!(replays > 0, "no smoke seed repeated a message");
-    println!("F1_ENDED_LEASE total across the smoke set: {f1}");
+    println!("LEASES_ENDED total across the smoke set: {ended}");
     let took = start.elapsed();
     assert!(
         took < SMOKE_BUDGET,
@@ -152,8 +156,8 @@ async fn long_seeds_reconcile_and_stay_exactly_once() {
     for seed in long_seeds() {
         match chaos::run(seed, Shape::LONG).await {
             Ok(r) => println!(
-                "seed {seed:#x}: F1_ENDED_LEASE {} RETRY_AFTER_LOSS {}",
-                r.f1_ended_lease, r.retry_after_loss
+                "seed {seed:#x}: LEASES_ENDED {} RETRY_AFTER_LOSS {}",
+                r.leases_ended, r.retry_after_loss
             ),
             Err(e) => {
                 eprintln!("{e}");

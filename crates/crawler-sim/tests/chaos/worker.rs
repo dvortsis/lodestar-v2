@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use lodestar_cluster::proto::{
     Capabilities, ClaimItem, GrantItem, HeldLease, Hello, Outcome, OutcomeItem, Payload,
-    ToCoordinator,
+    ReconcileAnswer, ToCoordinator,
 };
 use lodestar_cluster::{
     Clock, Credentials, JoinToken, Joining, SessionHandle, Token, WorkerConfig, WorkerEvent,
@@ -88,6 +88,8 @@ pub struct State {
     pub connects: u64,
     /// Each lease listed on a reconnect, with that session's number.
     pub listed: std::collections::HashMap<([u8; 20], u64), u64>,
+    /// Held leases dropped because an `Ended` named them.
+    pub leases_ended: u64,
 }
 
 fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -138,7 +140,26 @@ async fn own(
                 Ask::Holding(leases, tx) => {
                     // The answer is only counted: a refusal leaves the
                     // leases with the coordinator, to expire.
-                    let _ = session.holding(leases).await;
+                    let answer = session.holding(leases).await;
+                    // The round's ended leases follow its answer: as many
+                    // as it counted `unknown` (the listed pairs not held).
+                    // Applied before the reconnect returns, as the runtime
+                    // drops them before its pool could start them
+                    // (X-cluster-reconcile-keys-b).
+                    let mut due = match answer {
+                        Ok(Some(ReconcileAnswer::Done { unknown, .. })) => unknown as usize,
+                        _ => 0,
+                    };
+                    while due > 0 {
+                        let Ok(Some(e)) = tokio::time::timeout(WITHIN, session.next_event()).await
+                        else {
+                            break;
+                        };
+                        if let WorkerEvent::LeasesEnded(l) = &e {
+                            due = due.saturating_sub(l.len());
+                        }
+                        on_event(&state, &handle, clock.now_ms(), e).await;
+                    }
                     let _ = tx.send(());
                 }
             },
@@ -556,6 +577,18 @@ async fn on_event(state: &Mutex<State>, handle: &SessionHandle, now_ms: i64, eve
             let _ = handle.committed(leases).await;
         }
         WorkerEvent::Ended(_) => lock(state).ended = true,
+        // Listed leases the coordinator ended while this worker was away
+        // (minor 4): out of the queue if still held under that token, as
+        // the runtime's pool withdraws them.
+        WorkerEvent::LeasesEnded(leases) => {
+            let mut s = lock(state);
+            for l in leases {
+                if s.held.get(&l.key) == Some(&l.token) {
+                    s.held.remove(&l.key);
+                    s.leases_ended += 1;
+                }
+            }
+        }
         // Hints need peers to dial and nothing here dials; snapshots,
         // drains and re-verification are later targets' (CHAOS-2, -3).
         _ => {}

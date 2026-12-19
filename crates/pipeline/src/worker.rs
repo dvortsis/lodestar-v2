@@ -102,7 +102,17 @@ struct Leases {
     /// Out entries kept and not finished yet.
     pending: usize,
     next_seq: u64,
+    /// Keys whose lease the coordinator ended while this worker was away
+    /// ([`WorkerLeases::drop_if`]): a fetch of one that finishes later
+    /// finds no lease, and is dropped quietly rather than logged as a
+    /// missing lease. Gone when the key is granted again or its fetch
+    /// ends; at most [`MAX_ENDED`].
+    ended: std::collections::HashSet<InfoHash>,
 }
+
+/// Keys [`Leases::ended`] keeps at most; past it a late fetch logs
+/// `LEASE_MISSING`, as before.
+const MAX_ENDED: usize = 65_536;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Out {
@@ -243,10 +253,23 @@ impl WorkerLeases {
                 return Insert::Out;
             }
         }
+        l.ended.remove(&key);
         match l.held.insert(key, token) {
             Some(t) if t == token => Insert::Held,
             _ => Insert::New,
         }
+    }
+
+    /// Whether `key` is held under any token.
+    pub fn holds(&self, key: &InfoHash) -> bool {
+        self.lock().held.contains_key(key)
+    }
+
+    /// Whether `key`'s lease ended while this worker was away
+    /// ([`drop_if`](Self::drop_if)); forgets it either way, as its fetch
+    /// ends here.
+    pub fn ended(&self, key: &InfoHash) -> bool {
+        self.lock().ended.remove(key)
     }
 
     /// Gives a held key `token` in place of the one it's held under;
@@ -266,6 +289,23 @@ impl WorkerLeases {
     /// The key's token, removed: the lease ends with this report.
     pub fn take(&self, key: &InfoHash) -> Option<Token> {
         self.lock().held.remove(key)
+    }
+
+    /// Removes `key` from held only if it's held under `token`: the
+    /// coordinator ended that lease while this worker was away
+    /// (X-cluster-reconcile-keys-b). Its fetch, if one is under way, then
+    /// finds no lease and sends nothing. `false`, and nothing changed, for
+    /// a key held under another token or not held.
+    pub fn drop_if(&self, key: &InfoHash, token: Token) -> bool {
+        let mut l = self.lock();
+        if l.held.get(key) != Some(&token) {
+            return false;
+        }
+        l.held.remove(key);
+        if l.ended.len() < MAX_ENDED {
+            l.ended.insert(*key);
+        }
+        true
     }
 
     /// The key's token, removed from held: its result carries the lease
@@ -416,6 +456,9 @@ impl Funnel for WorkerFunnel {
                     self.gate.exclude(Excluded::FailedVerification, 1);
                 }
             }
+            // Its lease ended while this worker was away: nothing to
+            // report it under.
+            None if self.leases.ended(key) => {}
             // Every key enters the pool under a lease; one without is a
             // bug, and counting it would unbalance the funnel.
             None => lodestar_log::log_event!(
@@ -601,6 +644,12 @@ impl PrepareStage {
             self.leases.take(&fk.key)
         };
         let Some(token) = token else {
+            // Its lease ended while this worker was away (an `Ended`, X-
+            // cluster-reconcile-keys-b): the fetch was under way, and its
+            // result has no lease to go out under.
+            if self.leases.ended(&fk.key) {
+                return true;
+            }
             lodestar_log::log_event!(
                 crate::log_events::LEASE_MISSING,
                 key = lodestar_log::Torrent(&fk.key.0),
@@ -803,6 +852,40 @@ mod tests {
 
     fn tracking() -> WorkerLeases {
         WorkerLeases::tracking_out(H)
+    }
+
+    /// X-cluster-reconcile-keys-b: an `Ended` drops a held key only under
+    /// the token it names. After it, the key's fetch, if one finishes,
+    /// finds no lease (`send_out`, or `take` for a loss), so nothing is
+    /// sent or reported under the ended token; nothing is listed for it
+    /// either.
+    #[test]
+    fn an_ended_lease_drops_only_under_its_token() {
+        let l = tracking();
+        assert_eq!(l.insert(K, Token(7)), Insert::New);
+        assert!(!l.drop_if(&K, Token(8)), "another token");
+        assert!(!l.drop_if(&InfoHash([2; 20]), Token(7)), "not held");
+        assert_eq!(l.tokens(), [(K, Token(7))]);
+        assert!(l.drop_if(&K, Token(7)));
+        assert!(!l.drop_if(&K, Token(7)), "once");
+        assert_eq!(l.send_out(&K), None, "a finished fetch sends nothing");
+        assert_eq!(l.take(&K), None, "nor reports a loss");
+        assert!(l.ended(&K), "known as ended, so dropped quietly");
+        assert!(!l.ended(&K), "once");
+        assert!(l.tokens().is_empty());
+        // Granted again: held, and no longer known as ended.
+        assert_eq!(l.insert(K, Token(7)), Insert::New);
+        assert!(l.drop_if(&K, Token(7)));
+        assert_eq!(l.insert(K, Token(8)), Insert::New);
+        assert!(l.holds(&K));
+        assert!(!l.ended(&K));
+        assert!(l.drop_if(&K, Token(8)));
+        assert!(l.ended(&K));
+        // A result already out under the token isn't touched: it's late.
+        assert_eq!(l.insert(K, Token(9)), Insert::New);
+        assert_eq!(l.send_out(&K), Some(Token(9)));
+        assert!(!l.drop_if(&K, Token(9)));
+        assert_eq!(l.tokens(), [(K, Token(9))], "still listed as out");
     }
 
     #[test]
