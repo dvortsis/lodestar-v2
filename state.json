@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-19T06:07Z",
+  "updated_at": "2026-12-19T06:38:42Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 34,
-  "last_heartbeat": "2026-12-19T03:38Z",
+  "last_heartbeat": "2026-12-19T06:38:42Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11932,14 +11932,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-19T06:07Z",
+    "updated": "2026-12-19T06:38:42Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-sig-change-aside",
         "role": "build",
         "agent": "claude",
-        "doing": "PR open, review fixes",
+        "doing": "fix round after review",
         "since": "2026-12-18T23:53Z"
       },
       {
@@ -11947,7 +11947,7 @@
         "slice": "X-notify-dispatch-b",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0",
+        "doing": "building webhooks and health",
         "since": "2026-12-19T05:42Z"
       },
       {
@@ -11955,7 +11955,7 @@
         "slice": "X-pack-switch-scan-b",
         "role": "build",
         "agent": "claude",
-        "doing": "building part 1",
+        "doing": "fix round after review",
         "since": "2026-12-19T03:20Z"
       },
       {
@@ -11963,7 +11963,7 @@
         "slice": "X-rejudge-parallel",
         "role": "build",
         "agent": "claude",
-        "doing": "PR open, in review",
+        "doing": "second review",
         "since": "2026-12-18T20:41Z"
       },
       {
@@ -11971,7 +11971,7 @@
         "slice": "M8-PURGE",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0",
+        "doing": "building audit tests and docs",
         "since": "2026-12-19T06:07Z"
       },
       {
@@ -11979,7 +11979,7 @@
         "slice": "M8-CHAOS-1",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0",
+        "doing": "building chaos harness",
         "since": "2026-12-19T06:07Z"
       }
     ]
@@ -12115,7 +12115,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-12-19T03:38Z",
+  "heartbeat": "2026-12-19T06:38:42Z",
   "updated": "2026-12-11T01:29Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
