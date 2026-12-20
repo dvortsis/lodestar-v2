@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-20T03:38:49Z",
+  "updated_at": "2026-12-20T04:54:16Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,30 +11932,30 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-20T03:38:49Z",
+    "updated": "2026-12-20T04:54:16Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-tz-image-check",
         "role": "build",
         "agent": "claude",
-        "doing": "Building: image time-zone smoke check",
+        "doing": "PR #1599 fix round in CI",
         "since": "2026-12-20T02:55:04Z"
       },
       {
         "slot": 2,
-        "slice": "X-windows-tz",
+        "slice": "X-setup-facts-regen",
         "role": "build",
         "agent": "claude",
-        "doing": "PR #1596 fix round",
-        "since": "2026-12-20T02:05:37Z"
+        "doing": "Step 0: setup facts regeneration",
+        "since": "2026-12-20T04:54:16Z"
       },
       {
         "slot": 3,
         "slice": "X-secret-set-refresh",
         "role": "build",
         "agent": "claude",
-        "doing": "Building: signing-secret state refresh",
+        "doing": "PR #1600 fix round in CI",
         "since": "2026-12-20T03:26:34Z"
       },
       {
@@ -11963,7 +11963,7 @@
         "slice": "X-sec-S4-09-c",
         "role": "build",
         "agent": "claude",
-        "doing": "In review",
+        "doing": "PR fix round",
         "since": "2026-12-20T02:25:08Z"
       },
       {
@@ -11979,7 +11979,7 @@
         "slice": "X-pair-keys-b",
         "role": "build",
         "agent": "claude",
-        "doing": "Building the snapshot pass",
+        "doing": "PR #1601 fix round",
         "since": "2026-12-20T00:17:10Z"
       }
     ]
