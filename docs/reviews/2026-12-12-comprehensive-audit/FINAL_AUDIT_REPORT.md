@@ -89,9 +89,9 @@
 | 02 | Feature necessity and scope optimization | A | Applicable | Wide scope; owner already moved v0.8 and v0.7 tails to 1.1 (§2.93) | Reviewed, findings recorded | E-002 | F-028 | No usage data pre-release |
 | 03 | Competitive analysis and industry best practices | A | Applicable | bitmagnet comparator measured 316.65/min on host of record | Reviewed, findings recorded | E-010;E-011 | F-001;F-005 | Better-than-bitmagnet scorecard not yet run |
 | 04 | Overall architecture, topology and design simplicity | B | Applicable | Built; v0.5.1 shipped | Reviewed, findings recorded | E-040;E-041 | F-010;F-014;F-027 | Runtime topology under load not observed |
-| 05 | Technology stack and open-source reuse | B | Applicable | Built; 466 locked packages | Reviewed, findings recorded | E-042 | F-026;F-029 | None |
+| 05 | Technology stack and open-source reuse | B | Applicable | Built; 466 locked packages | Reviewed, findings recorded | E-042 | F-029 | None |
 | 06 | Data architecture and integrity | B | Applicable | Built | Reviewed, no material findings | E-043 | — | Positive: forward-only snapshot migrations; v1/v2 dedup; watermarked index |
-| 07 | Security and privacy | D | Applicable | Strong design; 4 of 8 M8 surface reviews done; 13 held fix slices open | Reviewed, findings recorded | E-050;E-051;E-012 | F-002;F-003;F-006 | Sampled, not a certification; held detail out of repo |
+| 07 | Security and privacy | D | Applicable | Strong design; 4 of 8 M8 surface reviews done; 13 held fix slices open | Reviewed, findings recorded | E-050;E-051;E-012 | F-002;F-003;F-006;F-026 | Sampled, not a certification; held detail out of repo |
 | 08 | Protocol, standards and ecosystem compatibility | B | Applicable | Built | Reviewed, no material findings | E-044 | — | No interop run against live clients |
 | 09 | Algorithmic efficiency and computational complexity | B | Applicable | Built | Partially reviewed | E-045 | F-030 | No crawler profile at 100/min |
 | 10 | Testing and quality assurance strategy | C | Applicable | Mature: 9,310 tests, 268 proptest blocks, 59 fuzz targets, 126 Playwright specs | Reviewed, findings recorded | E-060;E-001 | F-016;F-011 | Parent ran core-crate tests only (disk budget) |
@@ -115,7 +115,7 @@
 | 28 | Maintainability and extensibility | B | Applicable | Built | Reviewed, findings recorded | E-047 | F-012;F-014;F-027 | None |
 | 29 | Dependency and software supply-chain management | D | Applicable | 0 RustSec matches (advisory-db 2026-12-11); cargo-deny in ci-ok; actions SHA-pinned | Reviewed, findings recorded | E-052 | F-021 | npm advisories reasoned only, no audit run |
 | 30 | Configuration and state management | B | Applicable | Clear precedence; validated settings | Reviewed, findings recorded | E-048 | F-029 | None |
-| 31 | Development workflow and quality governance | D | Applicable | Mature process | Reviewed, findings recorded | E-053;E-012 | F-003;F-013;F-017 | Environment protection rules returned 403 |
+| 31 | Development workflow and quality governance | D | Applicable | Mature process | Reviewed, findings recorded | E-053;E-012 | F-003;F-013;F-017 | Some repository settings couldn't be read from the audit session |
 | 32 | Documentation and knowledge management | D | Applicable | User docs accurate on 12-claim sample; plan docs stale | Reviewed, findings recorded | E-054 | F-014 | None |
 | 33 | Cross-platform compatibility and portability | D | Applicable | Linux/Windows/macOS in CI; arm64 built | Reviewed, no material findings | E-055 | — | arm64 runtime depth; Windows VPN bind proof open (PR 1409) |
 | 34 | Deployment, installation and packaging | D | Applicable | Digest-pinned distroless image; compose binds 127.0.0.1 | Reviewed, findings recorded | E-056 | F-020 | Clean installs not executed |
@@ -126,14 +126,14 @@
 | 39 | Legal, regulatory and licensing compliance | D | Applicable | AGPL-3.0-or-later; licence allowlist enforced | Reviewed, no material findings | E-070 | — | Not legal advice; jurisdictional review not done |
 | 40 | Production readiness and release qualification | C | Applicable | 1.0 gates defined; 0 of 14 RC gates green | Reviewed, findings recorded | E-011;E-071 | F-001;F-004;F-005 | None |
 | 41 | End-to-end integration and system consistency | C | Applicable | In-process DHT-to-search e2e; real UI-API nightly only | Reviewed, findings recorded | E-072 | F-004 | None |
-| 42 | Architectural complexity and technical debt reassessment | B | Applicable | ~361k production lines; core engine ~109k | Reviewed, findings recorded | E-040 | F-012;F-026;F-028 | Scope value is owner-approved |
+| 42 | Architectural complexity and technical debt reassessment | B | Applicable | ~361k production lines; core engine ~109k | Reviewed, findings recorded | E-040 | F-012;F-028 | Scope value is owner-approved |
 | 43 | Requirements reconciliation and traceability | A | Applicable | Excellent decision trail; stale plan text | Reviewed, findings recorded | E-038 | F-014 | None |
 | 44 | Independent comprehensive final review | Parent | Applicable | Parent synthesis plus one reciprocal specialist round | Reviewed, findings recorded | E-000;E-090 | F-001;F-002;F-003 | Specialists share one model family; independence is procedural only |
 | 45 | Implementation and architecture drift | B | Applicable | Built | Reviewed, findings recorded | E-049 | F-010;F-014 | None |
-| 46 | Dead code and redundancy elimination | B | Applicable | Built | Reviewed, findings recorded | E-049 | F-026;F-028 | Release-binary symbol check not run |
+| 46 | Dead code and redundancy elimination | B | Applicable | Built | Reviewed, findings recorded | E-049 | F-028 | Release-binary symbol check not run |
 | 47 | Legacy modernization | B | Limited (greenfield 2026, edition 2024) | Current dependencies | Reviewed, no material findings | E-042 | — | None |
 | 48 | Historical defect and regression analysis | C | Applicable | 40 flake and 54 fix records; flakes root-caused | Reviewed, findings recorded | E-073 | F-017 | Shallow clone (237 commits) |
-| 49 | Refactoring and consolidation opportunities | B | Applicable | Built | Reviewed, findings recorded | E-047 | F-012;F-026;F-027 | None |
+| 49 | Refactoring and consolidation opportunities | B | Applicable | Built | Reviewed, findings recorded | E-047 | F-012;F-027 | None |
 | 50 | Feature utilization and effectiveness | A | Applicable (pre-release) | No telemetry by design | Partially reviewed | E-039 | F-025 | Production utilization unverified (E5) |
 | 51 | Implementation completeness and gap analysis | A | Applicable | Tracked slices mostly done; 39 of 134 R-v1-cut deps open (connector, 2026-12-12) | Reviewed, findings recorded | E-002;E-011 | F-007;F-008;F-009 | Connector derives state from PR titles |
 | 52 | Development sequencing and dependency analysis | B | Applicable | 1.0 path in progress | Reviewed, findings recorded | E-002;E-010 | F-001;F-005;F-006 | None |
@@ -181,7 +181,7 @@
 | F-023 | P3 | Defect | Web sends tz: null, so time-of-day and day filters run in UTC while dates display in the user's zone | 14 (17;13) | E2 | XS | Fix when convenient |
 | F-024 | P3 | Defect (latent) | Two uTP switches: Settings shows 'uTP (not active yet)' while the real switch is dht.utp; label will be wrong when CR-COMB enables uTP | 56 (13;15) | E2 | XS | Before dependency |
 | F-025 | P3 | Validation gap | Nobody from the target audience has used the product yet (owner queue 26) | 50 (11) | E3 | S | Before release |
-| F-026 | P3 | Security finding (held) | Held security finding; surface: network-policy (address classification and HTTP egress) | 05 | held | held | Held |
+| F-026 | P3 | Security finding (held) | Held security finding; surface: network-policy (address classification and HTTP egress) | 07 | held | held | Held |
 | F-027 | P3 | Design risk (coupling) | Public Store::connection() lets other crates run raw SQL on store tables (e.g. duplicated logic in api filters) | 28 (04;49) | E2 | M | Defer |
 | F-028 | P4 | Optional enhancement | Dormant code ships switched off in 1.0: Nostr/Lemmy parsers in sources-feeds (sources-irc is not linked) | 46 (02;42;57) | E2 | XS | Optional |
 | F-029 | P4 | Optional enhancement | Env-var list in config.rs incomplete; mixed dependency version pins | 30 (05) | E2 | XS | Optional |
