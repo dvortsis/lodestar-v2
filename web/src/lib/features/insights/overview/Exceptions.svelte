@@ -66,7 +66,7 @@
 					: m.insights_overview_exc_filter_core_gate_1();
 			// Stuck, the card asks for a report (below): no "No action needed." then.
 			return g?.stalled_since == null
-				? `${line} ${m.insights_overview_exc_core_gate_no_action()}`
+				? m.insights_overview_exc_core_gate_with_no_action({ line })
 				: line;
 		}
 		if (e.kind === 'data_filesystem') {

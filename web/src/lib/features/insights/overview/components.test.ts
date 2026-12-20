@@ -10,6 +10,7 @@ import {
 	formatPercent,
 	formatSpan
 } from '$lib/format';
+import { setLocale } from '$lib/paraglide/runtime.js';
 import Exceptions from './Exceptions.svelte';
 import Funnel from './Funnel.svelte';
 import {
@@ -421,6 +422,24 @@ describe('Exceptions', () => {
 		expect(row).toContain('No action needed.');
 		expect(row).not.toContain('%');
 		expect(row).not.toContain('—');
+	});
+
+	it('says no "No action needed." for a re-judge stuck in phase 1 either', () => {
+		coreGate({ phase: 1, stalled_since: 100, failed_attempts: 3 });
+		const row = text('insights-exception-filter_core_gate');
+		expect(row).toContain('the likeliest first');
+		expect(row).not.toContain('No action needed.');
+		expect(row).toContain('Copy diagnostics (Settings → About)');
+	});
+
+	it('joins "No action needed." with no space in zh', () => {
+		setLocale('zh', { reload: false });
+		try {
+			coreGate({ phase: 1 });
+			expect(text('insights-exception-filter_core_gate')).toContain('种子。无需操作。');
+		} finally {
+			setLocale('en', { reload: false });
+		}
 	});
 
 	it('says how long the re-judge has been stuck and how many tries failed', () => {

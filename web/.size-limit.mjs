@@ -2367,8 +2367,8 @@ export default [
 		// X-core-gate-progress-ui (runner §2.26, 2026-12-19): 49,920 B → 50,432 B, measured 50,412 B
 		// (+554 B): the core re-judge's two sentences, its stuck and report lines (en and zh) and
 		// their branch in `Exceptions.svelte`; rounded up to 64 B.
-		// X-core-gate-stuck-copy (runner §2.26, 2026-12-20): 50,432 → 50,560 B, measured 50,438 B
-		// (+6 B): "No action needed." as its own line, left out while the re-judge is stuck (en and zh).
+		// X-core-gate-stuck-copy (runner §2.26, 2026-12-20): 50,432 → 50,560 B, measured 50,459 B
+		// (with the review round): "No action needed." as its own line, left out while the re-judge is stuck (en and zh).
 		'50560 B'
 	),
 	entry(

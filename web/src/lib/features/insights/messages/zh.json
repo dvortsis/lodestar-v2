@@ -259,7 +259,7 @@
 	"insights_overview_exc_filter_core_gate_2": "规则更改后，过滤正在重新检查每个已存储的种子：已完成 {percent}。完成之前，搜索和浏览只显示已检查过的种子。",
 	"insights_overview_exc_core_gate_stuck": "连续尝试 {count} 次后卡住。首次失败：",
 	"insights_overview_exc_core_gate_report": "如果一直没有恢复，请使用“复制诊断信息”（设置 → 关于）并报告问题。",
-	"insights_overview_exc_core_gate_no_action": "无需操作。",
+	"insights_overview_exc_core_gate_with_no_action": "{line}无需操作。",
 	"insights_overview_exc_filter_rows_unreadable": "有 {count} 条已保存的过滤条目无法读取（{rows}）。在“设置”→“过滤与安全”中修复或删除它们之前，过滤会拦截更多内容。",
 	"insights_overview_exc_unknown": "需要处理：{kind}",
 	"insights_overview_exc_fix": "查看详情",
