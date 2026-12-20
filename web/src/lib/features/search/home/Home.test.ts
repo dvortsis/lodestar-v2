@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { m } from '$lib/paraglide/messages.js';
 import { addRecent, loadRecent } from '../assist/recent';
 
 vi.mock('$app/state', async () => ({
@@ -95,10 +96,13 @@ describe('Search home', () => {
 		render(Home, props);
 		const home = screen.getByTestId('results-empty');
 		const kids = [...home.children];
-		const lead = kids.findIndex((el) => el.textContent?.includes('try one of these'));
+		const lead = kids.findIndex((el) => el.textContent === m.search_home_lead());
 		expect(lead).toBeGreaterThan(-1);
 		expect(kids[lead + 1]!.classList.contains('rp-examples')).toBe(true);
-		const help = kids.findIndex((el) => el.querySelector('a[href="/help"]'));
+		const help = kids.indexOf(
+			screen.getByRole('link', { name: m.search_home_help() }).closest('p')!
+		);
+		expect(help).toBeGreaterThan(-1);
 		const health = kids.indexOf(screen.getByTestId('home-health'));
 		const recent = kids.indexOf(screen.getByTestId('home-recent'));
 		expect(health).toBe(help + 1);
