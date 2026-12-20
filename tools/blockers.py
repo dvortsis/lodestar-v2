@@ -96,10 +96,13 @@ for r in runs:
     if k not in newest or r["created_at"] > newest[k]["created_at"]:
         newest[k] = r
 
-# 1a. Main red: the latest completed run of each workflow on main.
+# 1a. Main red: the latest completed run of each workflow on main. A cancelled run
+# (a main run a newer merge superseded, X-ci-main-concurrency) is skipped, so it
+# never hides the result of the run before it.
 main_latest = {}
 for r in runs:
-    if r["head_branch"] == "main" and r["status"] == "completed" and r["event"] in ("push", "schedule", "workflow_dispatch"):
+    if (r["head_branch"] == "main" and r["status"] == "completed" and r["conclusion"] != "cancelled"
+            and r["event"] in ("push", "schedule", "workflow_dispatch")):
         k = r["name"]
         if k not in main_latest or r["created_at"] > main_latest[k]["created_at"]:
             main_latest[k] = r
