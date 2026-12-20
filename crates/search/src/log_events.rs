@@ -261,7 +261,7 @@ pub fn error(e: &crate::Error) -> LogError<'static> {
     use crate::Error as E;
     match e {
         E::Tantivy(_) => LogError::kind("tantivy"),
-        E::Store(_) => LogError::kind("store"),
+        E::Store(e) => store_error(e),
         E::Io(e) | E::Unfinished(e) => LogError::io(e),
         E::Corrupt(_) => LogError::kind("corrupt"),
         E::Locked(_) => LogError::kind("locked"),
@@ -275,10 +275,65 @@ pub fn error(e: &crate::Error) -> LogError<'static> {
     }
 }
 
+/// A store error by its kind (X-indexer-start-retry): `store:busy` for
+/// another connection's lock, SQLite's other failures by their result
+/// code, the rest by the store's own variant. Never the message, which
+/// can name a path.
+pub fn store_error(e: &lodestar_store::Error) -> LogError<'static> {
+    use lodestar_store::Error as S;
+    use lodestar_store::rusqlite::ErrorCode as C;
+    LogError::kind(match e {
+        S::Sqlite(_) if e.is_busy() => "store:busy",
+        // A value in one row that doesn't convert (as `is_row_fault`).
+        S::Sqlite(_) | S::Codec(_) | S::FileListRefused if e.is_row_fault() => "store:row",
+        S::Sqlite(s) => match s.sqlite_error_code() {
+            Some(C::OutOfMemory) => "store:no_memory",
+            Some(C::ReadOnly) => "store:read_only",
+            Some(C::OperationInterrupted) => "store:interrupted",
+            Some(C::SystemIoFailure) => "store:io",
+            Some(C::DatabaseCorrupt | C::NotADatabase) => "store:damaged",
+            Some(C::DiskFull) => "store:disk_full",
+            Some(C::CannotOpen) => "store:cant_open",
+            // Another SQLite code, or none (rusqlite's own: no row, say).
+            _ => "store:sqlite",
+        },
+        S::Compression(_) => "store:io",
+        S::SchemaTooNew { .. } | S::SchemaMismatch(_) => "store:schema",
+        S::Corrupt(_) => "store:corrupt",
+        S::WalUnavailable => "store:wal",
+        _ => "store",
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
     fn ids_are_unique() {
         lodestar_log::check_ids(&[&super::CATALOGUE]).unwrap();
+    }
+
+    /// A busy store says so (X-indexer-start-retry): a plain `store`
+    /// hid what the 50M gate's start-up lines were.
+    #[test]
+    fn a_store_error_logs_its_kind() {
+        use lodestar_store::Error as S;
+        use lodestar_store::rusqlite::{Error as R, ffi};
+        let sqlite = |code: i32| S::Sqlite(R::SqliteFailure(ffi::Error::new(code), None));
+        let kind = |e: S| super::error(&crate::Error::Store(e)).to_string();
+        assert_eq!(kind(sqlite(5)), "store:busy");
+        assert_eq!(kind(sqlite(6)), "store:busy", "locked");
+        assert_eq!(kind(sqlite(5 | (2 << 8))), "store:busy", "an extended code");
+        assert_eq!(kind(sqlite(10 | (3 << 8))), "store:io");
+        assert_eq!(kind(sqlite(13)), "store:disk_full");
+        assert_eq!(kind(sqlite(11)), "store:damaged");
+        assert_eq!(kind(sqlite(1)), "store:sqlite");
+        assert_eq!(kind(S::Sqlite(R::QueryReturnedNoRows)), "store:sqlite");
+        assert_eq!(
+            kind(S::Sqlite(R::IntegralValueOutOfRange(0, 1 << 40))),
+            "store:row"
+        );
+        assert_eq!(kind(S::Corrupt("x")), "store:corrupt");
+        assert_eq!(kind(S::FileListRefused), "store:row");
+        assert_eq!(kind(S::Invalid("x")), "store");
     }
 }
