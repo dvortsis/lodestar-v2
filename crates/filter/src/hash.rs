@@ -73,7 +73,11 @@ fn process_keys() -> (u64, u64) {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos() as u64);
             let here = &key as *const _ as u64;
-            key[..8].copy_from_slice(&fmix64(nanos).to_le_bytes());
+            // Std's own keys where they can be had; never a stop.
+            let std_keys =
+                std::panic::catch_unwind(|| std::hash::RandomState::new().hash_one((nanos, here)))
+                    .unwrap_or(0);
+            key[..8].copy_from_slice(&fmix64(nanos ^ std_keys).to_le_bytes());
             key[8..].copy_from_slice(&fmix64(here ^ nanos.rotate_left(32)).to_le_bytes());
         }
         let half = |b: &[u8]| u64::from_le_bytes(b.try_into().unwrap_or_default());

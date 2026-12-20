@@ -808,27 +808,24 @@ fn varied_collections_in_each_script_are_judged() {
 }
 
 /// Each way the engine judges a torrent, with facts and a trail: the
-/// rule each decides by.
-fn every_way(e: &Engine, it: &Item, facts: &Facts) -> Vec<Option<RuleRef>> {
+/// verdict each gives.
+fn every_way(e: &Engine, it: &Item, facts: &Facts) -> Vec<lodestar_filter::Verdict> {
     use lodestar_filter::Trail;
     use lodestar_filter::packs::sp4::AtCommit;
-    let rule = |v: lodestar_filter::Verdict| v.decision.map(|d| d.rule);
     let mut out = vec![
-        rule(e.judge(it, Some(facts), 1000)),
-        rule(e.judge(it, None, 1000)),
-        rule(e.judge_classified(it, Some(facts), 1000).0),
+        e.judge(it, Some(facts), 1000),
+        e.judge(it, None, 1000),
+        e.judge_classified(it, Some(facts), 1000).0,
     ];
     for adult in [false, true] {
         let mut trail = Trail::default();
         let at = AtCommit::default();
-        out.push(rule(
+        out.push(
             e.judge_classified_with(it, Some(facts), 1000, adult, Some(&mut trail))
                 .0,
-        ));
-        out.push(rule(e.judge_at_commit(it, facts, 1000, at, adult)));
-        out.push(rule(
-            e.judge_at_commit_reusing(&trail, it, facts, 1000, at, adult),
-        ));
+        );
+        out.push(e.judge_at_commit(it, facts, 1000, at, adult));
+        out.push(e.judge_at_commit_reusing(&trail, it, facts, 1000, at, adult));
     }
     out
 }
@@ -897,8 +894,21 @@ proptest! {
             .collect::<Vec<_>>()
             .into();
         let cs0a = Some(RuleRef::Core(CoreRule::Cs0a));
-        let alone = every_way(&plain, &it, &facts);
-        let with = every_way(&e, &it, &facts);
+        let rules = |vs: Vec<lodestar_filter::Verdict>| -> Vec<Option<RuleRef>> {
+            vs.into_iter().map(|v| v.decision.map(|d| d.rule)).collect()
+        };
+        let verdicts = every_way(&e, &it, &facts);
+        for (way, v) in verdicts.iter().enumerate() {
+            // A torrent the entries can't release logs no release either.
+            if v.decision.as_ref().map(|d| d.rule) == cs0a {
+                prop_assert!(
+                    !v.shadow.iter().any(|d| matches!(d.rule, RuleRef::Override(_))),
+                    "way {}: {:?}", way, v.shadow
+                );
+            }
+        }
+        let alone = rules(every_way(&plain, &it, &facts));
+        let with = rules(verdicts);
         for (way, (b, w)) in alone.iter().zip(&with).enumerate() {
             if *b == cs0a {
                 prop_assert_eq!(*w, cs0a, "way {}", way);

@@ -168,6 +168,9 @@ impl std::fmt::Display for Invalid {
 
 impl std::error::Error for Invalid {}
 
+/// The most words a keyword entry takes.
+pub const MAX_KEYWORD_WORDS: usize = 32;
+
 impl Override {
     pub fn validate(&self) -> Result<(), Invalid> {
         match (&self.what, self.strength) {
@@ -184,6 +187,9 @@ impl Override {
             (Match::Keyword(k), _) if keyword_tokens(k) != keyword_tokens_split(k) => Err(Invalid(
                 "the keyword has an invisible character, format mark or line break inside a word; type it without one",
             )),
+            (Match::Keyword(k), _) if keyword_tokens(k).len() > MAX_KEYWORD_WORDS => {
+                Err(Invalid("a keyword takes at most 32 words"))
+            }
             (Match::Keyword(k), Strength::Neutralize) if keyword_tokens(k).len() > 1 => {
                 Err(Invalid("Neutralize term takes one word"))
             }
@@ -556,6 +562,17 @@ mod tests {
                 .is_ok()
         );
         assert!(entry(kw(" "), Strength::Override).validate().is_err());
+        let words = |n: usize| vec!["alpha"; n].join(" ");
+        assert!(
+            entry(kw(&words(MAX_KEYWORD_WORDS)), Strength::Override)
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            entry(kw(&words(MAX_KEYWORD_WORDS + 1)), Strength::Override)
+                .validate()
+                .is_err()
+        );
         assert!(
             entry(Match::Payload(1), Strength::Override)
                 .validate()

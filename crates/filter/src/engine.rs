@@ -470,7 +470,13 @@ fn both_readings(joined: (Verdict, Vec<u32>), before: Option<(Verdict, Vec<u32>)
             }
         }
     }
-    if let Some(d) = &v.decision {
+    // A locked rule's decision is what going live gives too: no entry
+    // releases it, so none is logged as releasing it.
+    if let Some(d) = v
+        .decision
+        .as_ref()
+        .filter(|d| !matches!(d.rule, RuleRef::Core(r) if r.locked()))
+    {
         for id in released {
             v.shadow.push(Decision {
                 rule: RuleRef::Override(id),
