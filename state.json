@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-20T07:54:37Z",
+  "updated_at": "2026-12-20T08:21:53Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-20T07:54:37Z",
+    "updated": "2026-12-20T08:21:53Z",
     "items": [
       {
         "slot": 1,
@@ -11945,11 +11945,12 @@
       },
       {
         "slot": 2,
-        "slice": "X-search-gate-followups",
+        "slice": "",
         "role": "build",
         "agent": "claude",
-        "doing": "PR #1605, review fixes",
-        "since": "2026-12-20T05:14:42Z"
+        "doing": "Handed to Duet",
+        "since": "2026-12-20T08:21:53Z",
+        "status": "idle"
       },
       {
         "slot": 3,
@@ -11965,7 +11966,7 @@
         "slice": "X-sec-S4-05-06-14",
         "role": "build",
         "agent": "claude",
-        "doing": "Building; step 0 approved",
+        "doing": "PR #1606, review fixes",
         "since": "2026-12-20T05:24:34Z"
       },
       {
@@ -11982,7 +11983,7 @@
         "slice": "X-sec-S8-37",
         "role": "build",
         "agent": "claude",
-        "doing": "Building; step 0 approved",
+        "doing": "Waiting on a push",
         "since": "2026-12-20T06:05:13Z"
       }
     ]
