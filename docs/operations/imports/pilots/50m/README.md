@@ -598,7 +598,7 @@ The defaults are `--legs C,A,B`, `--load-secs 20`, `--idle-at 60,180,600`, `--na
 | 4 | Backup | `lodestar backup` of the empty store. |
 | 5 | **The legs, C then A then B** | Each leg: the time and floor check; `import start <source> --json` with the server stopped, to the source's end (`ended: done`); the leg's password copy deleted at once; `import status`; then the server started offline and timed from launch to searchable = stored with index lag 0, the RSS split sampled to 40 s after. The server stops between legs and stays up after the last. Each leg's block (`legs.C`, `legs.A`, `legs.B`) has its job, counters (read, new, merged, quarantined, …), findings, write time and rate, drain time and the rate of the rows it added, end to end, and free space after. `import` adds them up. |
 | 6 | Idle | **Nothing else runs until 10 minutes after the last leg is searchable.** The RSS split at 1, 3 and 10 minutes; the 10-minute one is `rss_idle`, the steady state. Then `fields` (below), the merged-rows source check (above, "Merged rows' sources"), the have-filter, the review queue (counts) and 10 Insights rounds. It stops the server and measures every part's size, and the file-list mix. |
-| 7 | Cold start | As at 10M: drops the page cache, starts, times `/healthz` and a first file search, then the same search again. |
+| 7 | Cold start | As at 10M: drops the page cache, starts and times `/healthz`. Then it waits, within the `/healthz` limit, until `/api/v1/stats` reads search-ready the way the drain does (the start-up count has landed, searchable = stored, index lag 0), and records the wait (`ready`, `ready_wait_s`). Then the first file search and the same search again, each with its status and time (`first_file_search_code` and `_ms`, `second_same_code` and `_ms`) and, when refused, the API's error label (`search_timeout`, `search_busy`, or `other`). **A refused search, a 503 included, is a finding, not a stop:** the run carries on to step 8. A server that has gone (its process exited, or the disk watch tripped) is still a stop. |
 | 8 | Query load | The 10M mix (a seeded sample of 1,000,000 stored names, seed 20261217; queries seed 20261216), then R3b's and R3c's phases (`diag10m.run_phases`): 1 client, 4, and 4 with Insights every second, **cold** (each on a restarted server after a page-cache drop), one full warm-up pass, the same three **warm**, then 4 clients with the client at nice 10. Each phase waits for a quiet server first and is sampled from `/proc` (server CPU, faults, storage reads, iowait, page cache) with the RSS split; `classify` gives each 10M line's row a verdict. |
 | 9 | Backup and restore | `lodestar backup`, then a restore into a new folder: copy as the user, `reindex`, start, drain, with the RSS split sampled. **Then the restore copy and that backup are deleted, as the user,** before the removal. |
 | 10 | Removal by job | Below. |
@@ -738,7 +738,7 @@ Run:                                  exit <n>; withheld <n>; stopped: <none|the
   reindex log (X-reindex-log-prune):  <B>/torrent; <n> entries left
   data folder / backup / backup s:    <GiB> / <GiB> / <s>
   restore to searchable:              <s>
-  cold start / first cold file search: <s> / <ms>
+  cold start / ready wait / first cold file search, second: <s> / <s> / <status> <ms>, <status> <ms>
   RSS idle at 10 min: line (anon + shmem) / file-backed: <MB> / <MB> (line 1 GB)
   RSS peak drain / load 4 clients, line / file-backed: <MB> / <MB>, <MB> / <MB>
   p95 cold / warm, 1 client, keyword: <ms> / <ms> (< 30 ms)
@@ -768,7 +768,7 @@ The results PR adds `results/*.json` and a results section here. **The §1.6 lin
 | Backup size and time; restore to searchable | reported | `backup_post`; `restore.total_to_searchable_s` |
 | RSS idle (10 min after the drain), in the drains, under load | < 1 GB steady state, read on anon + shmem (owner §1.6; the G-rebuild-10M ruling), file-backed beside it | `rss_idle.line`, `.total_file`; `legs.*.drain.rss`; `cold_phases.*.rss`, `warm_phases.*.rss` |
 | Search p50 and p95, 1 and 4 clients, cold and warm: keyword, field, file | < 30 / 50 / 150 ms (10M/NVMe lines) | `cold_phases`, `warm_phases`, `classification` |
-| Cold start; first cold file search | reported | `cold.start_s`, `cold.first_file_search_ms` |
+| Cold start; the wait for search-ready; first cold file search and the same again | reported | `cold.start_s`; `cold.ready`, `.ready_wait_s`; `cold.first_file_search_code`, `_ms`, `_error`; `cold.second_same_code`, `_ms`, `_error` |
 | Insights overhead | ≤ 1 % of the period; search p95 +≤ 5 % | `insights_round_ms`; the `load_insights_1s` phases |
 | Removal by job provenance | exact, no collateral | `remove.check` |
 | The populated fields | named for the approval | `fields` |
