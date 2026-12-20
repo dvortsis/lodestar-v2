@@ -1,4 +1,4 @@
-# X-filter-clock-aside-b decisions (#PR)
+# X-filter-clock-aside-b decisions (#1595)
 
 Filter rules with relative dates follow the clock: the filter clock tick of X-filter-clock-aside (#1584, `docs/decisions/2026-12-19-X-filter-clock-aside.md`) also puts aside the stored torrents whose discovery time crossed a relative date in a filter query, where that can hold them more (architecture §20.3). The runner approved the design at step 0 (2026-12-20).
 
