@@ -3,16 +3,25 @@
 //! - **an override reaching its end** gates the core, as taking it out
 //!   does;
 //! - **one of your rules leaving shadow mode** puts aside what its query
-//!   matches, as adding it does.
+//!   matches, as adding it does;
+//! - **a relative date in a query** (`discovered:<7d`) puts aside the
+//!   stored torrents whose discovery time crossed it, where that can hold
+//!   them more ([`lodestar_filter::clock_terms`];
+//!   docs/decisions/2026-12-20-X-filter-clock-aside-b.md).
 //!
 //! A tick ([`FiltersApi::clock_tick`]) applies what fell due since the
 //! time the store records ([`lodestar_store::FILTER_CLOCK_KEY`]), and
 //! moves that time in the same transaction, so a restart applies what
 //! fell due while the server was down, each once.
 
-use lodestar_store::ShadowEnded;
+use lodestar_filter::clock_terms::{Role, tightening_ages};
+use lodestar_filter::load::{KIND_QUERY, rule_query};
+use lodestar_filter::packs::overrides::Decoded;
+use lodestar_search::Node;
+use lodestar_search::query::{DateField, When};
+use lodestar_store::{ClockDates, RuleSet, ShadowEnded};
 
-use super::{FiltersApi, Searched, rule_plan};
+use super::{FiltersApi, Searched, puts_aside, rule_plan};
 use crate::error::{ApiResult, internal};
 
 /// What one tick applied.
@@ -25,6 +34,102 @@ pub struct ClockTick {
     /// The time the store recorded, when the system clock was behind it:
     /// the tick moved it back to the tick's time.
     pub behind_from: Option<i64>,
+    /// The torrents put aside for relative dates, found by the index.
+    pub dates_aside: usize,
+    /// Relative dates the search couldn't vouch for: the re-judge of every
+    /// stored torrent is put due, or the core gated.
+    pub dates_rejudged: bool,
+}
+
+/// The ages whose crossing can make an entry of the filter, as stored,
+/// hold more ([`tightening_ages`]), and whether one is an override's:
+/// your rules that hide or hold back and act at `now` (their queries, and
+/// their `unless` releasing), query exceptions, *Always allow*, overrides
+/// in force at `now` (their queries and scopes), and classification rules
+/// (Is adult holding, Not adult releasing). A query that won't read is
+/// left out: the filter holds every torrent with it.
+pub(super) fn clock_ages(
+    set: &RuleSet,
+    class: &[(i64, String, bool)],
+    now: i64,
+) -> (Vec<i64>, bool) {
+    let mut ages = Vec::new();
+    let mut add = |text: &str, role: Role| {
+        let n = rule_query(text)
+            .map(|n| tightening_ages(&n, role))
+            .unwrap_or_default();
+        let any = !n.is_empty();
+        ages.extend(n);
+        any
+    };
+    for r in &set.rules {
+        if puts_aside(r.action, r.enabled, r.shadow_until, now) {
+            add(&r.query, Role::Holds);
+            if let Some(u) = &r.unless_query {
+                add(u, Role::Releases);
+            }
+        }
+    }
+    for e in set.exceptions.iter().filter(|e| e.kind == KIND_QUERY) {
+        add(&String::from_utf8_lossy(&e.value), Role::Releases);
+    }
+    for (_, q) in &set.allow {
+        add(q, Role::Releases);
+    }
+    // A pack rule's override reads `unless` as one of your rules does.
+    for (_, value) in &set.pack_overrides {
+        if let Some(Some((text, _))) = Decoded::read(value).unless {
+            add(&text, Role::Releases);
+        }
+    }
+    let mut via_override = false;
+    for o in &set.overrides {
+        let in_force =
+            o.expires_at.is_none_or(|t| t > now) && o.shadow_until.is_none_or(|t| t <= now);
+        if !in_force {
+            continue;
+        }
+        // An Override entry releases what it matches. A Neutralize entry
+        // takes a word away, which can make a rule hold more as well as
+        // less: both ways count.
+        let roles: &[Role] = if o.strength == 0 {
+            &[Role::Releases]
+        } else {
+            &[Role::Releases, Role::Holds]
+        };
+        let mut texts: Vec<String> = Vec::new();
+        if o.kind == KIND_QUERY {
+            texts.push(String::from_utf8_lossy(&o.value).into_owned());
+        }
+        texts.extend(o.scope.clone());
+        for text in &texts {
+            for role in roles {
+                via_override |= add(text, *role);
+            }
+        }
+    }
+    for (_, q, adult) in class {
+        add(q, if *adult { Role::Holds } else { Role::Releases });
+    }
+    ages.sort_unstable();
+    ages.dedup();
+    (ages, via_override)
+}
+
+/// The torrents whose discovery time crossed one of `ages` in the window
+/// after `after` up to `now`: discovered from `after − s` to `now − s`,
+/// both included, which covers a crossing on either side of a bound.
+pub(super) fn crossed(ages: &[i64], after: i64, now: i64) -> Node {
+    Node::Or {
+        of: ages
+            .iter()
+            .map(|s| Node::Date {
+                field: DateField::Discovered,
+                from: Some(When::At(after.saturating_sub(*s))),
+                to: Some(When::At(now.saturating_sub(*s))),
+            })
+            .collect(),
+    }
 }
 
 impl FiltersApi {
@@ -41,10 +146,26 @@ impl FiltersApi {
     /// re-judge waits for it.
     pub fn clock_tick(&self, now: i64) -> ApiResult<ClockTick> {
         self.catch_up_engine()?;
-        let due = self.store().clock_due(now).map_err(internal)?;
-        if due.idle() {
+        let (due, ages, via_override) = {
+            let store = self.store();
+            let due = store.clock_due(now).map_err(internal)?;
+            let set = store.rule_set().map_err(internal)?;
+            let class = store.class_rules().map_err(internal)?;
+            let (ages, via_override) = clock_ages(&set, &class, now);
+            (due, ages, via_override)
+        };
+        // The window after the recorded time (none when it's after `now`).
+        let after = due.through.map(|t| t.min(now));
+        let crossing = !ages.is_empty() && after.is_some_and(|a| a < now);
+        if due.idle() && due.dates_applied && !crossing {
             return Ok(ClockTick::default());
         }
+        let found = match after {
+            Some(after) if due.dates_applied && crossing => {
+                Some(self.search_crossed(&crossed(&ages, after, now), now))
+            }
+            _ => None,
+        };
         let searched: Vec<Option<Searched>> = due
             .shadow_ended
             .iter()
@@ -63,20 +184,55 @@ impl FiltersApi {
         if let Some(hook) = tests::READ.with(std::cell::Cell::take) {
             hook(self);
         }
-        let mut store = self.store();
-        let applied = store
-            .settle_clock(now, due.override_ended, &ended)
+        let dates = if !due.dates_applied {
+            ClockDates::First {
+                rejudge: !ages.is_empty(),
+            }
+        } else {
+            match &found {
+                None => ClockDates::None,
+                Some(Some((ids, after))) => ClockDates::Aside {
+                    ids,
+                    after: *after,
+                    gate: via_override,
+                },
+                Some(None) if via_override => ClockDates::Gate,
+                Some(None) => ClockDates::Rejudge,
+            }
+        };
+        let applied = self
+            .store()
+            .settle_clock_dates(now, due.override_ended, &ended, dates)
             .map_err(internal)?;
-        if due.override_ended || applied > 0 {
-            // The core re-judge waits for an engine that has caught up
-            // with the store's core epoch.
-            self.reload(&store)?;
-        }
+        // The core re-judge waits for an engine that has caught up with
+        // the store's core epoch.
+        self.catch_up_engine()?;
         Ok(ClockTick {
             override_ended: due.override_ended,
             shadow_ended: applied,
             behind_from: due.through.filter(|_| due.behind),
+            dates_aside: match &found {
+                Some(Some((ids, _))) => ids.len(),
+                _ => 0,
+            },
+            dates_rejudged: matches!(
+                dates,
+                ClockDates::Rejudge | ClockDates::Gate | ClockDates::First { rejudge: true }
+            ),
         })
+    }
+
+    /// The stored torrents `node` matches ([`FiltersApi::aside_for`]),
+    /// one search at a time as a change's: `None` when the search can't
+    /// vouch for them (no index to bound them, an index catching up, more
+    /// than [`lodestar_store::MAX_ASIDE`]).
+    fn search_crossed(&self, node: &Node, now: i64) -> Option<(Vec<i64>, i64)> {
+        let _searching = self
+            .jobs
+            .searching
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        self.aside_for(std::slice::from_ref(node), now)
     }
 
     /// Reloads the engine when it's behind the store's core epoch.
@@ -164,5 +320,104 @@ mod tests {
         assert!(epoch(&api) > api.engine.current().core_epoch);
         assert_eq!(api.clock_tick(10).unwrap(), ClockTick::default());
         assert_eq!(api.engine.current().core_epoch, epoch(&api));
+    }
+
+    /// Which entries' relative dates can hold more, and which come from an
+    /// override in force.
+    #[test]
+    fn each_entry_counts_its_relative_dates_by_role() {
+        use lodestar_store::{ExceptionRow, OverrideRow, RuleSet};
+        const D: i64 = 86_400;
+        let rule = |id, q: &str, action, shadow_until, unless: Option<&str>| RuleRow {
+            id,
+            query: q.into(),
+            action,
+            enabled: true,
+            shadow_until,
+            unless_query: unless.map(Into::into),
+        };
+        let hide = lodestar_filter::Action::Hide.code();
+        let flag = lodestar_filter::Action::Flag.code();
+        let over = |value: &str, scope: Option<&str>, expires_at| OverrideRow {
+            id: 1,
+            kind: lodestar_filter::load::KIND_QUERY,
+            value: value.as_bytes().to_vec(),
+            strength: 0,
+            scope: scope.map(Into::into),
+            created_at: 0,
+            expires_at,
+            shadow_until: None,
+            hits: 0,
+        };
+        let set = RuleSet {
+            rules: vec![
+                rule(1, "discovered:>1d", hide, None, Some("discovered:<2d")),
+                rule(2, "discovered:>3d", flag, None, None),
+                rule(3, "discovered:>4d", hide, Some(1_000), None),
+                rule(4, "discovered:<5d", hide, None, None),
+            ],
+            exceptions: vec![ExceptionRow {
+                id: 1,
+                rule: "U-1".into(),
+                kind: lodestar_filter::load::KIND_QUERY,
+                value: b"discovered:<6d".to_vec(),
+            }],
+            allow: vec![(1, "discovered:<7d".into())],
+            overrides: vec![
+                over("movie", Some("discovered:<8d"), None),
+                over("discovered:<9d", None, Some(50)),
+                OverrideRow {
+                    strength: 1,
+                    ..over("sample", Some("discovered:>14d"), None)
+                },
+            ],
+            pack_overrides: vec![(
+                "MW-1".into(),
+                Ok(lodestar_filter::packs::overrides::PackOverride {
+                    base: 1,
+                    action: lodestar_filter::Action::Hide,
+                    unless: Some("discovered:<13d".into()),
+                }
+                .encode()),
+            )],
+            ..RuleSet::default()
+        };
+        let class = vec![
+            (1, "discovered:>10d".to_owned(), true),
+            (2, "discovered:<11d".to_owned(), false),
+            (3, "discovered:<12d".to_owned(), true),
+        ];
+        let (ages, via_override) = clock_ages(&set, &class, 100);
+        let days: Vec<i64> = ages.iter().map(|a| a / D).collect();
+        // Not a rule that flags (3), one in shadow mode (4), a release
+        // crossing (5, 12), nor an override past its end (9); a pack
+        // override's `unless` (13), and a Neutralize scope both ways (14).
+        assert_eq!(days, [1, 2, 6, 7, 8, 10, 11, 13, 14]);
+        assert!(via_override);
+        let (_, via_override) = clock_ages(
+            &RuleSet {
+                overrides: vec![over("movie", Some("discovered:<8d"), Some(50))],
+                ..RuleSet::default()
+            },
+            &[],
+            100,
+        );
+        assert!(!via_override, "an override past its end releases nothing");
+    }
+
+    /// The band runs from the window's start to its end, each `s` back.
+    #[test]
+    fn the_band_covers_the_window_each_age_back() {
+        let Node::Or { of } = crossed(&[10], 100, 160) else {
+            panic!("an Or")
+        };
+        assert_eq!(
+            of,
+            [Node::Date {
+                field: DateField::Discovered,
+                from: Some(When::At(90)),
+                to: Some(When::At(150)),
+            }]
+        );
     }
 }

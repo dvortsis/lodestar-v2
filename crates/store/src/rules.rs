@@ -1234,6 +1234,40 @@ pub(crate) fn class_gen(conn: &rusqlite::Connection) -> Result<i64> {
 /// shadow mode) have been applied ([`Store::clock_due`]).
 pub const FILTER_CLOCK_KEY: &str = "filter.clock.through";
 
+/// The `settings` row set once the tick first applies relative dates in
+/// the filter's queries ([`ClockDates::First`]).
+pub const FILTER_CLOCK_DATES_KEY: &str = "filter.clock.dates";
+
+/// What the tick applies for the relative dates in the filter's queries
+/// (`discovered:<7d`): the stored torrents whose discovery time crossed a
+/// date that can hold them more ([`Store::settle_clock_dates`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClockDates<'a> {
+    /// Nothing crossed, or no query has a relative date.
+    None,
+    /// The torrents a search of the index found in the window, and the
+    /// index's watermark when it was searched: put aside as a rule change
+    /// puts its torrents aside. More than [`MAX_ASIDE`] in all, with those
+    /// stored since, falls back to [`ClockDates::Gate`] when `gate`, else
+    /// to [`ClockDates::Rejudge`].
+    Aside {
+        ids: &'a [i64],
+        after: i64,
+        gate: bool,
+    },
+    /// The search couldn't vouch for them: the re-judge of every stored
+    /// torrent is put due.
+    Rejudge,
+    /// The same, for an entry that lets torrents past the core (an
+    /// override): the core is gated.
+    Gate,
+    /// The first tick that applies relative dates
+    /// ([`FILTER_CLOCK_DATES_KEY`] isn't set): what crossed before it is
+    /// unknown, so, when `rejudge`, the re-judge of every stored torrent is
+    /// put due. The row is set.
+    First { rejudge: bool },
+}
+
 /// The filter changes that come with time, due between the time
 /// [`FILTER_CLOCK_KEY`] records and `now` ([`Store::clock_due`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1241,6 +1275,8 @@ pub struct ClockDue {
     /// [`FILTER_CLOCK_KEY`]'s value: `None` before the first settle, when
     /// everything due up to `now` counts.
     pub through: Option<i64>,
+    /// [`FILTER_CLOCK_DATES_KEY`] is set.
+    pub dates_applied: bool,
     /// [`FILTER_CLOCK_KEY`] is after `now`: the system clock went back.
     /// The window is empty, and the settle moves the key back to `now`, so
     /// what falls due after it is applied as it falls due.
@@ -1297,8 +1333,10 @@ impl Store {
         } else {
             Vec::new()
         };
+        let dates_applied = self.setting_i64(FILTER_CLOCK_DATES_KEY)?.is_some();
         Ok(ClockDue {
             through,
+            dates_applied,
             behind,
             override_ended,
             shadow_ended,
@@ -1324,6 +1362,17 @@ impl Store {
         through: i64,
         override_ended: bool,
         shadow_ended: &[ShadowEnded<'_>],
+    ) -> Result<usize> {
+        self.settle_clock_dates(through, override_ended, shadow_ended, ClockDates::None)
+    }
+
+    /// [`Store::settle_clock`], applying `dates` in the same transaction.
+    pub fn settle_clock_dates(
+        &mut self,
+        through: i64,
+        override_ended: bool,
+        shadow_ended: &[ShadowEnded<'_>],
+        dates: ClockDates<'_>,
     ) -> Result<usize> {
         let tx = crate::begin_write(&mut self.conn)?;
         let mut applied = 0;
@@ -1357,6 +1406,30 @@ impl Store {
         }
         if override_ended {
             crate::filter::gate_core(&tx)?;
+        }
+        match dates {
+            ClockDates::None => {}
+            ClockDates::Aside { ids, after, gate } => {
+                if put_aside_within(&tx, ids, after)?.is_none() {
+                    if gate {
+                        crate::filter::gate_core(&tx)?;
+                    } else {
+                        crate::filter::core_due_from_start(&tx)?;
+                    }
+                }
+            }
+            ClockDates::Rejudge => crate::filter::core_due_from_start(&tx)?,
+            ClockDates::Gate => crate::filter::gate_core(&tx)?,
+            ClockDates::First { rejudge } => {
+                if rejudge {
+                    crate::filter::core_due_from_start(&tx)?;
+                }
+                tx.execute(
+                    "INSERT INTO settings (key, value) VALUES (?1, 1)
+                     ON CONFLICT (key) DO NOTHING",
+                    [FILTER_CLOCK_DATES_KEY],
+                )?;
+            }
         }
         tx.execute(
             "INSERT INTO settings (key, value) VALUES (?1, ?2)
@@ -2082,5 +2155,88 @@ mod tests {
         }];
         s.settle_clock(101, false, &ended).unwrap();
         assert!(waits(&s, t));
+    }
+
+    fn epoch_of(s: &Store) -> i64 {
+        s.setting_i64(crate::CORE_EPOCH_KEY).unwrap().unwrap_or(0)
+    }
+
+    fn gated(s: &Store) -> bool {
+        s.setting_i64(crate::filter::CORE_GATE_KEY)
+            .unwrap()
+            .is_some()
+    }
+
+    /// Relative dates' torrents are put aside; a search that couldn't
+    /// vouch for them puts the re-judge due, or gates the core for an
+    /// override; the first tick records that it ran.
+    #[test]
+    fn each_dates_outcome_takes_its_path() {
+        let mut s = store();
+        let t = stored(&s, 1);
+        let ids = [t];
+        s.settle_clock_dates(
+            10,
+            false,
+            &[],
+            ClockDates::Aside {
+                ids: &ids,
+                after: t,
+                gate: false,
+            },
+        )
+        .unwrap();
+        assert!(waits(&s, t));
+        let e = epoch_of(&s);
+        s.settle_clock_dates(20, false, &[], ClockDates::Rejudge)
+            .unwrap();
+        assert!(epoch_of(&s) > e && !gated(&s));
+        s.settle_clock_dates(30, false, &[], ClockDates::Gate)
+            .unwrap();
+        assert!(gated(&s));
+
+        let mut s = store();
+        s.settle_clock_dates(10, false, &[], ClockDates::First { rejudge: false })
+            .unwrap();
+        assert_eq!(s.setting_i64(FILTER_CLOCK_DATES_KEY).unwrap(), Some(1));
+        assert_eq!(epoch_of(&s), 0);
+        assert!(s.clock_due(20).unwrap().dates_applied);
+        let mut s = store();
+        s.settle_clock_dates(10, false, &[], ClockDates::First { rejudge: true })
+            .unwrap();
+        assert!(epoch_of(&s) > 0);
+    }
+
+    /// More than [`MAX_ASIDE`] to put aside falls back: the re-judge, or
+    /// the core gated for an override.
+    #[test]
+    fn dates_over_the_cap_fall_back() {
+        for gate in [false, true] {
+            let mut s = store();
+            s.conn
+                .execute(
+                    "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x <= ?1)
+                     INSERT INTO torrents (info_hash, name, size, piece_len, piece_count,
+                         file_count, info_size, flags, discovered_at, metadata_at, last_seen_at)
+                     SELECT randomblob(20), 'x', 1, 1, 1, 1, 1, 0, 1, 1, 1 FROM n",
+                    [MAX_ASIDE as i64],
+                )
+                .unwrap();
+            let e = epoch_of(&s);
+            s.settle_clock_dates(
+                10,
+                false,
+                &[],
+                ClockDates::Aside {
+                    ids: &[],
+                    after: 0,
+                    gate,
+                },
+            )
+            .unwrap();
+            assert!(epoch_of(&s) > e);
+            assert_eq!(gated(&s), gate);
+            assert!(!waits(&s, 1));
+        }
     }
 }
