@@ -10,13 +10,13 @@ Owns, by the runner's grants:
 - this file.
 
 ## The ports exception's join (runner, 2026-12-20)
-- **One message per locale joins the two sentences:** `insights_overview_exc_ports_left_fix` and `_left_lower` take the first sentence as `{left}`. en "{left} To fix it, …" and "{left} No port range …"; zh "{left}要修复…" and "{left}没有足够大的端口范围…", with no space after "。". The English text is word for word what it was. The two keys they take the place of (`_ports_fix`, `_ports_lower`) had no other use and are gone.
+- **One message per locale joins the two sentences:** `insights_overview_exc_ports_left_fix` and `_left_lower` take the first sentence as `{left}`. en "{left} To fix it, …" and "{left} No port range …"; zh "{left}要修复…" and "{left}没有足够大的端口范围…", with no space after "。". The English wording is the same as the two-key text it joins. `_ports_fix` and `_ports_lower` are removed; nothing else used them.
 - The same pattern as the core-gate exception's "No action needed." (#1594).
 
 ## The webhook-secret line, said once (runner, 2026-12-20)
-- **The routes' help doesn't say it:** "Webhooks need a signing secret." (zh "Webhook 需要签名密钥。") is gone from `settings_notifications_route_alerts_help` and `_route_updates_help`, the two route helps that ended with it. Health's never did.
+- **The routes' help doesn't say it:** `settings_notifications_route_alerts_help` and `_route_updates_help` hold only what each route sends ("New results for your alerts.", "New versions, as Updates' “Notify me” chooses."), and no route help states the signing-secret rule.
 - **The notice says it** ("Webhooks need a signing secret first."), and it shows in every state where a route can't send to a webhook: `ChannelsWidget` shows it under each route while the webhook has no signing secret, whether or not Webhook is ticked, and while the field is locked. No state leaves the rule to the help text alone.
-- **The guide:** appendix B's route rows quote the help, and match it. The Notifications screenshot in section 5.4 is taken again (`npm run docs:shots`, its one shot).
+- **The guide:** in appendix B, the alerts row quotes the help; the updates row paraphrases it, and neither repeats the rule. The Notifications screenshot in section 5.4 is taken again (`npm run docs:shots`, its one shot).
 
 ## Tests
 - `components.test.ts`: the ports sentences joined with a space in en, and with none in zh, for the netsh fix and for lowering the intensity.

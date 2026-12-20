@@ -49,6 +49,9 @@
 				body: { replace: set }
 			});
 			made = r.secret;
+			// The form's saved state (the routes' notices read it) follows at once, without waiting
+			// for the settings event; a failed re-read leaves this widget's own "Set" as it is.
+			void form.refetch('notifications').catch(() => {});
 		} catch (e) {
 			note = e instanceof ApiError && e.message ? e.message : m.settings_screen_secret_failed();
 		}

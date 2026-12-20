@@ -107,6 +107,8 @@ export interface SettingsForm {
 	received(e: SettingsEvent): void;
 	/** The events stream resynced: refetch every section. */
 	resync(): Promise<void>;
+	/** Re-reads one section and merges it, keeping unsaved edits; a failure is ignored. */
+	refetch(section: string, force?: boolean): Promise<void>;
 	destroy(): void;
 }
 
