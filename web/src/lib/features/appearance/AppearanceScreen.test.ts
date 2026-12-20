@@ -269,6 +269,15 @@ describe('AppearanceScreen', () => {
 		expect(patch.mock.calls[2]![1].body).toEqual({ motion: 'system', if_revision: 6 });
 	});
 
+	it("says illustrations stay off for the browser's data saver, not a low-resource mode", async () => {
+		render(AppearanceScreen);
+		await screen.findByText('Show illustrations');
+		expect(document.body.textContent).toContain(
+			"Pictures in empty and first-run screens. The browser's data saver keeps them off too."
+		);
+		expect(document.body.textContent).not.toMatch(/low-resource/i);
+	});
+
 	it('Undo moves focus to the control the change was made with', async () => {
 		render(AppearanceScreen);
 		await fireEvent.click(await screen.findByRole('radio', { name: 'Compact' }));

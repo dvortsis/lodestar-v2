@@ -314,6 +314,7 @@
 	"settings_screen_channel_email": "Email",
 	"settings_screen_channel_webhook": "Webhook",
 	"settings_screen_channel_rss": "RSS feed",
+	"settings_screen_channel_rss_inactive": "RSS feed (not active yet)",
 	"settings_screen_webhook_needs_secret": "Webhooks need a signing secret first.",
 	"settings_screen_secret_failed": "Couldn't make a secret. Try again.",
 	"settings_screen_secret_copy_manual": "Couldn't copy: select it and press Ctrl+C.",

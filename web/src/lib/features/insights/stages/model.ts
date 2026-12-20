@@ -606,7 +606,8 @@ export function mapServe(r: ServeResponse, locale?: string): StageModel {
 		{ key: 'count', label: m.insights_stage_serve_col_count(), numeric: true },
 		{ key: 'zero', label: m.insights_stage_serve_col_zero(), numeric: true }
 	];
-	// Query logging is off by default: a null list means no log, and the page says so.
+	// Nothing records searches yet: a null list means no log. The page says so and points to no
+	// switch, since turning one on would record nothing (X-aud-inactive-cta).
 	out.tables = [
 		{
 			id: 'top-queries',

@@ -948,6 +948,20 @@ describe('Insights & digest', () => {
 		expect((await screen.findAllByText('Digest goes to')).length).toBeGreaterThan(0);
 		expect((await screen.findAllByText(/Not active yet: the RSS feed/)).length).toBeGreaterThan(0);
 		expect(screen.queryByText('Digest (not active yet)')).toBeNull();
+		// The RSS box can't be ticked while nothing sends the feed, and says why (X-aud-inactive-cta).
+		const digest = within(await screen.findByRole('group', { name: 'Digest goes to' }));
+		const rss = digest.getByRole('checkbox', { name: 'RSS feed (not active yet)' });
+		expect(rss).toHaveProperty('disabled', true);
+		expect(digest.getByRole('checkbox', { name: 'Email' })).toHaveProperty('disabled', false);
+	});
+
+	it('keeps a saved RSS choice clearable', async () => {
+		server.change('insights', { digest_channels: { value: ['rss'], source: 'db' } });
+		await open('insights');
+		const digest = within(await screen.findByRole('group', { name: 'Digest goes to' }));
+		const rss = digest.getByRole('checkbox', { name: 'RSS feed (not active yet)' });
+		expect(rss).toHaveProperty('disabled', false);
+		expect(rss).toHaveProperty('checked', true);
 	});
 
 	it('asks before it records searches, and Cancel saves nothing', async () => {
