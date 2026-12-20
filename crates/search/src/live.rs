@@ -267,6 +267,7 @@ impl LiveIndexer {
                     None
                 }
             });
+        let mut recorder = Recorder::new(readers);
         let stop = Arc::new(AtomicBool::new(false));
         let finish = Arc::new(AtomicBool::new(false));
         stats.watermark.store(watermark, Ordering::Relaxed);
@@ -303,7 +304,7 @@ impl LiveIndexer {
                             (&st, &hook, &titles),
                             &s,
                             (&mut backoff, &mut reported),
-                            readers.as_ref(),
+                            &mut recorder,
                         )?;
                         // Dropped, the writer leaves a merge under way
                         // running, still writing in the index folder
@@ -386,7 +387,7 @@ fn follow(
     (st, hook, titles): (&IndexStats, &CommitHook, &Arc<Titles>),
     stop: &AtomicBool,
     (backoff, reported): (&mut Duration, &mut i64),
-    readers: Option<&ReindexReaders>,
+    recorder: &mut Recorder,
 ) -> Result<()> {
     let mut since = Instant::now();
     let mut pending = Pending::default();
@@ -421,7 +422,7 @@ fn follow(
             // After the titles hear of the commit: a record that waits on
             // the store's writer mustn't open a window in which the commit
             // is counted but its title build not yet asked for.
-            record(readers, indexer);
+            recorder.committed(indexer.reindex_seq());
             prune_due = true;
             (*backoff, *reported) = (config.poll, indexer.last_id());
             since = Instant::now();
@@ -434,11 +435,19 @@ fn follow(
             if indexer.pending() == 0 {
                 *backoff = config.poll;
                 idle(indexer, config);
-                if prune_due || published.is_none_or(|t| t.elapsed() >= STATUS_EVERY) {
-                    if prune_due {
-                        prune_due = prune(readers);
-                    }
-                    publish(readers, st);
+                // A record the store's writer refused is owed: tried again
+                // here, with no new commit to carry it. Once it lands, the
+                // floor may have moved, so a prune is due again.
+                if recorder.flush() {
+                    prune_due = true;
+                }
+                // A prune put off for a busy store waits for its retry.
+                let mut pruned = false;
+                if prune_due && let Some(due) = recorder.prune() {
+                    (prune_due, pruned) = (due, true);
+                }
+                if pruned || published.is_none_or(|t| t.elapsed() >= STATUS_EVERY) {
+                    recorder.publish(st);
                     published = Some(Instant::now());
                 }
             }
@@ -450,7 +459,7 @@ fn follow(
     titles.unfollow();
     if indexer.pending() > 0 {
         commit(indexer, &mut pending, config, st, hook)?;
-        record(readers, indexer);
+        recorder.committed(indexer.reindex_seq());
         *reported = indexer.last_id();
     }
     Ok(())
@@ -463,45 +472,172 @@ const STATUS_EVERY: Duration = Duration::from_secs(60);
 /// `reindex_log` entries pruned per idle poll.
 pub(crate) const PRUNE_BATCH: usize = 10_000;
 
-/// Records the watermark just committed as the live reader's. A failure
-/// is only logged, as an indexer step that's tried again (the next commit
-/// records afresh; `backoff_ms` 0: indexing doesn't wait): the floor stays
-/// where it was, which is safe.
-fn record(readers: Option<&ReindexReaders>, indexer: &crate::Indexer) {
-    if let Some(r) = readers
-        && let Err(e) = r.set(reindex_prune::LIVE, indexer.reindex_seq())
-    {
-        lodestar_log::log_event!(
-            crate::log_events::INDEXER_RETRY,
-            backoff_ms = 0u64,
-            error = crate::log_events::error(&e.into())
-        );
-    }
+/// How long the store's writer may hold off the live index's `reindex_log`
+/// record, or its prune, before that's logged as a failed step: the
+/// store's own busy timeout, which every other store connection waits
+/// (X-indexer-start-retry). Each try still waits at most
+/// [`reindex_prune::BUSY`], so indexing never waits on the writer: a
+/// refused record is owed and tried again at the next commit or idle
+/// poll, and a refused prune at the next idle poll.
+///
+/// For the record, the time counts from its first refusal until it lands,
+/// over however many commits; for the prune, from its first refusal since
+/// the last commit made it due. A failure is logged at most once per this
+/// interval while it lasts.
+pub const RECORD_PATIENCE: Duration = Duration::from_secs(5);
+
+/// While a record or a prune is being refused, an idle poll tries it
+/// again at most this often.
+const RETRY_EVERY: Duration = Duration::from_secs(1);
+
+/// The live index's `reindex_log` bookkeeping (X-reindex-log-prune): its
+/// committed watermark as the live reader's, and the prune below every
+/// reader's, on the write connection [`ReindexReaders`] opens. Without
+/// one, it does nothing.
+///
+/// A record that's never written is safe (the older, lower value holds
+/// the floor lower), and so is a prune that's put off. So a store that's
+/// only busy, as when start-up work holds its writer (the 50M gate's 2 to
+/// 4 lines in each start's first 30 s), isn't a failed step until it has
+/// lasted [`RECORD_PATIENCE`]; any other error is one at once. Each is
+/// still tried again.
+struct Recorder {
+    readers: Option<ReindexReaders>,
+    /// The committed watermark not yet recorded.
+    owed: Option<i64>,
+    record: Refusals,
+    prune: Refusals,
 }
 
-/// One batch of the prune; whether another is due (a full batch went).
-/// A failure (the store's writer busy past the timeout, say) is logged
-/// and leaves the prune to the next commit.
-fn prune(readers: Option<&ReindexReaders>) -> bool {
-    let Some(r) = readers else { return false };
-    match r.prune(PRUNE_BATCH) {
-        Ok(n) => n == PRUNE_BATCH,
-        Err(e) => {
-            lodestar_log::log_event!(
-                crate::log_events::INDEXER_RETRY,
-                backoff_ms = 0u64,
-                error = crate::log_events::error(&e.into())
-            );
-            false
+impl Recorder {
+    fn new(readers: Option<ReindexReaders>) -> Recorder {
+        Recorder {
+            readers,
+            owed: None,
+            record: Refusals::default(),
+            prune: Refusals::default(),
+        }
+    }
+
+    /// Records `seq`, which the index has just committed, as the live
+    /// reader's watermark. The commit makes the prune due afresh.
+    fn committed(&mut self, seq: i64) {
+        if self.readers.is_some() {
+            self.owed = Some(seq);
+            self.prune = Refusals::default();
+            let _ = self.try_record();
+        }
+    }
+
+    /// At an idle poll: tries an owed record again, if a retry is due.
+    /// Whether it was written.
+    fn flush(&mut self) -> bool {
+        self.record.retry_due(Instant::now()) && self.try_record()
+    }
+
+    /// Tries the owed record, if there is one. Whether it was written.
+    fn try_record(&mut self) -> bool {
+        let (Some(r), Some(seq)) = (&self.readers, self.owed) else {
+            return false;
+        };
+        match r.set(reindex_prune::LIVE, seq) {
+            Ok(()) => {
+                self.owed = None;
+                self.record = Refusals::default();
+                true
+            }
+            Err(e) => {
+                self.record.refused(&e, Instant::now());
+                false
+            }
+        }
+    }
+
+    /// One batch of the prune; whether another is due: a full batch went,
+    /// or a busy store put it off (tried again at an idle poll, at most
+    /// every [`RETRY_EVERY`]). Any other failure leaves the prune to the
+    /// next commit. `None` when it wasn't tried: a retry isn't due yet.
+    fn prune(&mut self) -> Option<bool> {
+        let Some(r) = &self.readers else {
+            return Some(false);
+        };
+        if !self.prune.retry_due(Instant::now()) {
+            return None;
+        }
+        Some(match r.prune(PRUNE_BATCH) {
+            Ok(n) => {
+                self.prune = Refusals::default();
+                n == PRUNE_BATCH
+            }
+            Err(e) => {
+                self.prune.refused(&e, Instant::now());
+                e.is_busy()
+            }
+        })
+    }
+
+    /// Publishes the log's status for the gauges. A read that fails keeps
+    /// the last one: the gauges are best effort.
+    fn publish(&self, st: &IndexStats) {
+        if let Some(status) = self.readers.as_ref().and_then(|r| r.status().ok()) {
+            *st.reindex_log.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
         }
     }
 }
 
-/// Publishes the log's status for the gauges. A read that fails keeps
-/// the last one: the gauges are best effort.
-fn publish(readers: Option<&ReindexReaders>, st: &IndexStats) {
-    if let Some(status) = readers.and_then(|r| r.status().ok()) {
-        *st.reindex_log.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
+/// A run of refusals of one write (the record, or the prune), reset when
+/// it succeeds.
+#[derive(Debug, Default, Clone, Copy)]
+struct Refusals {
+    /// When the store started refusing it as busy, in an unbroken run.
+    busy_since: Option<Instant>,
+    /// When a refusal was last logged.
+    logged: Option<Instant>,
+    /// When it was last refused.
+    refused: Option<Instant>,
+}
+
+impl Refusals {
+    /// Notes a refusal at `now`, and logs it as an indexer step that's
+    /// tried again (`backoff_ms` 0: indexing doesn't wait) when
+    /// [`Refusals::note`] says so.
+    fn refused(&mut self, e: &lodestar_store::Error, now: Instant) {
+        if self.note(e.is_busy(), now) {
+            lodestar_log::log_event!(
+                crate::log_events::INDEXER_RETRY,
+                backoff_ms = 0u64,
+                error = crate::log_events::store_error(e)
+            );
+        }
+    }
+
+    /// Notes a refusal at `now`; whether to log it. A busy store only
+    /// once it has refused for [`RECORD_PATIENCE`]; any other error at
+    /// once. Either at most once per [`RECORD_PATIENCE`].
+    fn note(&mut self, busy: bool, now: Instant) -> bool {
+        self.refused = Some(now);
+        if busy {
+            let since = *self.busy_since.get_or_insert(now);
+            if now.duration_since(since) < RECORD_PATIENCE {
+                return false;
+            }
+        } else {
+            self.busy_since = None;
+        }
+        let due = self
+            .logged
+            .is_none_or(|t| now.duration_since(t) >= RECORD_PATIENCE);
+        if due {
+            self.logged = Some(now);
+        }
+        due
+    }
+
+    /// Whether to try again at `now`: at once unless it was refused less
+    /// than [`RETRY_EVERY`] ago.
+    fn retry_due(&self, now: Instant) -> bool {
+        self.refused
+            .is_none_or(|t| now.duration_since(t) >= RETRY_EVERY)
     }
 }
 
@@ -673,6 +809,41 @@ mod tests {
             .iter()
             .map(|m| m.num_deleted_docs())
             .sum()
+    }
+
+    /// X-indexer-start-retry: a busy store is logged only once it has
+    /// refused for the patience, any other error at once, and either at
+    /// most once per patience while it lasts.
+    #[test]
+    fn refusals_are_logged_after_the_patience_and_at_most_once_per_it() {
+        use super::{RECORD_PATIENCE as P, Refusals};
+        let t0 = Instant::now();
+        let at = |d: Duration| t0 + d;
+        let ms = Duration::from_millis;
+
+        let mut busy = Refusals::default();
+        assert!(!busy.note(true, t0), "the first refusal");
+        assert!(!busy.note(true, at(P - ms(1))), "within the patience");
+        assert!(busy.note(true, at(P)), "at the patience");
+        assert!(!busy.note(true, at(P + ms(10))), "logged just now");
+        assert!(!busy.note(true, at(P * 2 - ms(1))));
+        assert!(busy.note(true, at(P * 2)), "once per patience");
+
+        let mut other = Refusals::default();
+        assert!(other.note(false, t0), "any other error at once");
+        assert!(!other.note(false, at(ms(500))), "not at every poll");
+        assert!(other.note(false, at(P)));
+        // A busy run after it starts its own patience.
+        assert!(!other.note(true, at(P + ms(1))));
+        assert!(!other.note(true, at(P * 2)), "busy for under the patience");
+        assert!(other.note(true, at(P * 2 + ms(1))));
+
+        // Retries wait `RETRY_EVERY` after a refusal; none before one.
+        assert!(Refusals::default().retry_due(t0));
+        let mut r = Refusals::default();
+        r.note(true, t0);
+        assert!(!r.retry_due(at(super::RETRY_EVERY - ms(1))));
+        assert!(r.retry_due(at(super::RETRY_EVERY)));
     }
 
     fn purging(every: Duration) -> LiveConfig {
