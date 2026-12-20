@@ -78,6 +78,8 @@ describe('the index on the golden schema', () => {
 		const byKey = new Map(
 			entries.filter((e) => e.spec).map((e) => [e.spec!.key as string, e] as const)
 		);
+		// Nothing offers the uTP switches, which change only what's saved (X-aud-inactive-cta).
+		expect(hrefs(search(entries, 'uTP', 500)).filter((h) => h.includes('#transport.'))).toEqual([]);
 		let reached = 0;
 		for (const spec of view.fieldsOf(golden().sections.map((s) => s.section))) {
 			const entry = byKey.get(spec.key);

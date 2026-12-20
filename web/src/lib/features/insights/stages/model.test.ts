@@ -140,9 +140,13 @@ describe('mapServe', () => {
 		).tables;
 		expect(t[0]?.rows[0]?.count).toBe('1.234');
 	});
-	it('says query logging is off when the lists are null', () => {
+	it("says searches aren't recorded yet when the lists are null, and points to no switch", () => {
 		const t = mapServe(serveFixture()).tables;
 		expect(t.every((x) => x.empty && x.rows.length === 0)).toBe(true);
+		for (const x of t) {
+			expect(x.empty).toBe("Lodestar doesn't record searches yet, so there is nothing to list.");
+			expect(x.empty).not.toMatch(/turn it on|Settings/i);
+		}
 	});
 	it('lists queries when logging is on', () => {
 		const t = mapServe(

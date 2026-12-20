@@ -228,6 +228,7 @@
 	"settings_screen_channel_email": "电子邮件",
 	"settings_screen_channel_webhook": "Webhook",
 	"settings_screen_channel_rss": "RSS 订阅",
+	"settings_screen_channel_rss_inactive": "RSS 订阅（尚未生效）",
 	"settings_screen_webhook_needs_secret": "Webhook 需要先有签名密钥。",
 	"settings_screen_secret_failed": "无法生成密钥。请重试。",
 	"settings_screen_secret_copy_manual": "无法复制：请选中后按 Ctrl+C。",
