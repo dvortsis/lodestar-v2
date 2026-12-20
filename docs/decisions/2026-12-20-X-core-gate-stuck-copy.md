@@ -1,4 +1,4 @@
-# X-core-gate-stuck-copy decisions (PR #TBD)
+# X-core-gate-stuck-copy decisions (#1594)
 
 On the Insights overview, the core re-judge's exception (`filter_core_gate`) says "No action needed." only while the re-judge moves. Stuck, the same card asks for a report, so the sentence goes, as the digest does (#1591, X-digest-core-gate-line). Calls were made by message with the runner and are flagged to the owner under §2.19. The size limit is a §2.26 decision of the runner's.
 
