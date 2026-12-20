@@ -1669,7 +1669,9 @@ export default [
 	// X-vpn-companions part 2 (runner §2.26): 33.23 → 33.57 KB, measured 33.56 KB (+330 B): the VPN interface's
 	// set note now says which companions follow it and states qBittorrent's limits (en and zh).
 	// X-crfix-web (runner §2.26, 2026-12-05): +135 B measured, the slow retry of a rejected /events stream (WEBCORE-03) in the shared events chunk.
-	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '33.71 KB'),
+	// runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
+	// 33.71 KB → 33,792 B, measured 33,722 B.
+	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '33792 B'),
 	// The engine's on-demand code on a Settings screen, still gated: 34.34 KB with S-settings-1's
 	// screen (limit = measured + 10%). The production screen now uses it: missing chunks fail.
 	entry('Settings controls (on demand)', settingsLazy, '38 KB'),
@@ -1986,8 +1988,8 @@ export default [
 	),
 	entry('Settings screen icons (on demand)', settingsIconsLazy, '1.66 KB'),
 	// runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
-	// 6 KB → 6,272 B, measured 6,191 B.
-	entry('Settings find (on demand)', settingsFindLazy, '6272 B'),
+	// 6 KB → 6,400 B, measured 6,292 B (with the command palette's own `/system` check).
+	entry('Settings find (on demand)', settingsFindLazy, '6400 B'),
 	// The dialogs' on-demand code (Bits UI overlays, Dialog, both dialogs), still gated.
 	entry(
 		'Alert dialogs (on demand)',

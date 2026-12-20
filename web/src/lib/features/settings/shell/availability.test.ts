@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/svelte';
 import { createRawSnippet } from 'svelte';
 import type { components } from '$lib/api/schema';
-import { checkAvailable, forgetAvailable, hiddenBy } from './find-keys';
+import { checkAvailable, forgetAvailable, hiddenBy } from './availability';
 import { isHidden } from './screens';
 import { search, type FindEntry } from './find';
 import SettingsShell from './SettingsShell.svelte';

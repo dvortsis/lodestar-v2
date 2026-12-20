@@ -7,18 +7,24 @@
 	import { m } from '$lib/paraglide/messages.js';
 	import { withDensity, type Route } from '$lib/shell/nav';
 	import NavIcon from './NavIcon.svelte';
-	import { groups, screens } from './screens';
+	import { groups, hiddenNow, screens } from './screens';
 	import type { Component } from 'svelte';
 	let { children }: { children: Snippet } = $props();
 	let query = $state('');
 	let input = $state<HTMLInputElement>();
 	let icons = $state.raw<Record<string, Component>>();
 	// Screens that can't act in this run (screens.ts `isHidden`), once find-keys has read `/system`.
-	let hidden = $state.raw<readonly string[]>([]);
+	let hidden = $state.raw<readonly string[]>(hiddenNow());
 	// Settings search (find.ts, FindPanel.svelte) loads the first time the box is focused, and with
 	// it the `/` key; until then, and if it fails to load, the screen list stays as it is.
-	let Panel =
-		$state.raw<Component<{ input: HTMLInputElement; query: string; clear: () => void }>>();
+	let Panel = $state.raw<
+		Component<{
+			input: HTMLInputElement;
+			query: string;
+			clear: () => void;
+			hidden: readonly string[];
+		}>
+	>();
 	let lazy: Promise<typeof import('./find-keys')> | undefined;
 	function ask() {
 		void lazy?.then((mod) => mod.loadPanel()).then((mod) => (Panel = mod.default));
@@ -95,7 +101,7 @@
 					/>
 				</label>
 				{#if Panel && input}
-					<Panel {input} bind:query clear={() => (query = '')} />
+					<Panel {input} bind:query clear={() => (query = '')} {hidden} />
 				{/if}
 				<div class="hidden flex-col x-large:flex">{@render nav()}</div>
 			</aside>

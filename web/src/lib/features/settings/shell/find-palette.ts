@@ -5,6 +5,7 @@ import { resolve } from '$app/paths';
 import { m } from '$lib/paraglide/messages.js';
 import type { Route } from '$lib/shell/nav';
 import { onSessionOk } from '$lib/api/client';
+import { checkAvailable } from './availability';
 import { highlight, loadFindIndex, search } from './find';
 
 /** The fields that match, as palette options; none when the index can't load (signed out, offline). */
@@ -25,6 +26,9 @@ export async function settingsRows(query: string) {
 		failedAt = Date.now();
 		return [];
 	}
+	// Leaves out the screens that can't act in this run, whether or not Settings has been open in
+	// this page load; until `/system` answers, and if it fails, none.
+	await checkAvailable();
 	return search(entries, query, 8).map((entry) => ({
 		id: `settings:${entry.href}`,
 		title: m.settings_find_palette_title({ label: entry.label }),
