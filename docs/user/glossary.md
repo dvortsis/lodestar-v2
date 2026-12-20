@@ -46,6 +46,10 @@ A router setting that always gives one device the same address on your home netw
 
 Distributed hash table: the way BitTorrent nodes find torrents and each other without a central server. It uses UDP.
 
+## Digest
+
+A short summary Lodestar sends every day or every week: its key numbers, how they changed, and anything that needs attention. It holds counts only, never a torrent's name. See [section 5.4](05-use-lodestar.md#turn-on-the-digest).
+
 ## DMZ
 
 A router setting that sends all unrequested internet traffic to one device. Never use it for Lodestar.
@@ -109,6 +113,10 @@ NFS, SMB, a Windows network drive, or a shared folder such as the ones WSL2 and 
 ## Newznab category
 
 A number that files a result by kind, such as `5000` for TV or `2000` for movies. Apps search only the categories you choose.
+
+## Notification channel
+
+A place Lodestar can send a message: an ntfy topic, a Discord channel, an email address or a webhook. You set them up in **Settings → Notifications**. See [section 5.4](05-use-lodestar.md#set-up-a-notification-channel).
 
 ## Overlay network
 
@@ -193,6 +201,10 @@ The setting **Settings → Crawler → VPN interface**: the [network interface](
 ## VPS
 
 A rented server in a data centre, also called a cloud server. It sits on the internet, with no home router in front of it.
+
+## Webhook signing secret
+
+A secret Lodestar makes for your webhook and shows once. Lodestar signs every webhook request with it, so the receiver can check the request came from Lodestar. See [section 5.4](05-use-lodestar.md#sign-webhook-messages).
 
 ## Worker
 

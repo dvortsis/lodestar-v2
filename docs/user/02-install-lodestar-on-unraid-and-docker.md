@@ -97,9 +97,22 @@ The user ID and group ID Lodestar runs as. The [PUID and PGID](glossary.md#puid-
 
 ### TZ (advanced)
 
-The time zone for log timestamps. Log timestamps are UTC today whatever you set.
+The server's time zone. It sets when the [digest](glossary.md#digest) goes out (its **Digest hour**) and the time zone of the update [install window](glossary.md#install-window). Log timestamps stay in UTC whatever you set.
 
-**Recommended:** leave `Etc/UTC`.
+**Recommended:** your own time zone, as a name from the time zone list, such as `Europe/Berlin` or `America/New_York`. Then the digest and updates come at the hours you chose. If unsure, leave `Etc/UTC`, and pick those hours in UTC.
+
+- **Unraid:** select **Show more settings** in the template, and type the name in **TZ**.
+- **Docker Compose:** in `docker-compose.yml`, change the line under `environment:` to your zone:
+
+  ```yaml
+  TZ: Europe/Berlin
+  ```
+
+  Then run `docker compose up -d` in the folder containing `docker-compose.yml`.
+
+**Unsafe:** a misspelled name. If Lodestar can't find the zone you set, it works in UTC. Copy the name exactly from the list.
+
+**Safe to change later:** Yes. It applies when the container restarts.
 
 ### Intensity (advanced)
 
