@@ -1,4 +1,4 @@
-# X-aud-inactive-cta decisions
+# X-aud-inactive-cta decisions (#1604)
 
 The UI doesn't invite users to turn on a feature that does nothing yet: Insights doesn't point to a search-log switch, the digest's RSS box is off and says it isn't active, and Appearance says what turns illustrations off. Calls were made by message with the runner and are flagged to the owner under §2.19.
 
