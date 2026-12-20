@@ -130,11 +130,9 @@ mod tests {
             "movie",
             "time:08:00..09:00",
         ] {
-            let n = lodestar_search::parse(q).unwrap();
-            assert!(!reads_clock(&n), "{q}");
+            for role in [Role::Holds, Role::Releases] {
+                assert_eq!(ages(q, role), [0i64; 0], "{q}");
+            }
         }
-        assert!(reads_clock(
-            &lodestar_search::parse("discovered:<7d").unwrap()
-        ));
     }
 }

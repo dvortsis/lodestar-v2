@@ -19,7 +19,7 @@ use lodestar_filter::load::{KIND_QUERY, rule_query};
 use lodestar_filter::packs::overrides::Decoded;
 use lodestar_search::Node;
 use lodestar_search::query::{DateField, When};
-use lodestar_store::{ClockDates, RuleSet, ShadowEnded};
+use lodestar_store::{ClockDates, DatesDone, RuleSet, ShadowEnded};
 
 use super::{FiltersApi, Searched, puts_aside, rule_plan};
 use crate::error::{ApiResult, internal};
@@ -34,11 +34,23 @@ pub struct ClockTick {
     /// The time the store recorded, when the system clock was behind it:
     /// the tick moved it back to the tick's time.
     pub behind_from: Option<i64>,
-    /// The torrents put aside for relative dates, found by the index.
-    pub dates_aside: usize,
-    /// Relative dates the search couldn't vouch for: the re-judge of every
-    /// stored torrent is put due, or the core gated.
-    pub dates_rejudged: bool,
+    /// What the tick did for relative dates.
+    pub dates: DatesDone,
+    /// Why no search for them could be made: the next tick covers the
+    /// same window, and a re-judge of every stored torrent runs meanwhile.
+    pub dates_retry: Option<DatesRetry>,
+}
+
+/// Why a tick couldn't search for the torrents that crossed a relative
+/// date.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DatesRetry {
+    /// Search is off: there's no index.
+    NoIndex,
+    /// The index is catching up with the store.
+    Resync,
+    /// A read failed.
+    Read,
 }
 
 /// The ages whose crossing can make an entry of the filter, as stored,
@@ -154,13 +166,14 @@ impl FiltersApi {
             let (ages, via_override) = clock_ages(&set, &class, now);
             (due, ages, via_override)
         };
-        // The window after the recorded time (none when it's after `now`).
-        let after = due.through.map(|t| t.min(now));
-        let crossing = !ages.is_empty() && after.is_some_and(|a| a < now);
+        // The dates' window: after the time they're applied up to (none
+        // when it's after `now`).
+        let dates_after = due.dates_through.or(due.through).map(|t| t.min(now));
+        let crossing = !ages.is_empty() && dates_after.is_some_and(|a| a < now);
         if due.idle() && due.dates_applied && !crossing {
             return Ok(ClockTick::default());
         }
-        let found = match after {
+        let found = match dates_after {
             Some(after) if due.dates_applied && crossing => {
                 Some(self.search_crossed(&crossed(&ages, after, now), now))
             }
@@ -191,16 +204,16 @@ impl FiltersApi {
         } else {
             match &found {
                 None => ClockDates::None,
-                Some(Some((ids, after))) => ClockDates::Aside {
+                Some(Ok(Some((ids, after)))) => ClockDates::Aside {
                     ids,
                     after: *after,
                     gate: via_override,
                 },
-                Some(None) if via_override => ClockDates::Gate,
-                Some(None) => ClockDates::Rejudge,
+                Some(Ok(None)) => ClockDates::Fresh { gate: via_override },
+                Some(Err(_)) => ClockDates::Retry { gate: via_override },
             }
         };
-        let applied = self
+        let (applied, done) = self
             .store()
             .settle_clock_dates(now, due.override_ended, &ended, dates)
             .map_err(internal)?;
@@ -211,28 +224,71 @@ impl FiltersApi {
             override_ended: due.override_ended,
             shadow_ended: applied,
             behind_from: due.through.filter(|_| due.behind),
-            dates_aside: match &found {
-                Some(Some((ids, _))) => ids.len(),
-                _ => 0,
+            dates: done,
+            dates_retry: match found {
+                Some(Err(why)) => Some(why),
+                _ => None,
             },
-            dates_rejudged: matches!(
-                dates,
-                ClockDates::Rejudge | ClockDates::Gate | ClockDates::First { rejudge: true }
-            ),
         })
     }
 
-    /// The stored torrents `node` matches ([`FiltersApi::aside_for`]),
-    /// one search at a time as a change's: `None` when the search can't
-    /// vouch for them (no index to bound them, an index catching up, more
-    /// than [`lodestar_store::MAX_ASIDE`]).
-    fn search_crossed(&self, node: &Node, now: i64) -> Option<(Vec<i64>, i64)> {
+    /// The stored torrents whose discovery time `node` (a relative date's
+    /// bands) matches, and the id they're read up to: the index's matches,
+    /// and those stored past its watermark, read from the store. A
+    /// correction or a re-index doesn't change a discovery time, so
+    /// neither is read again. `Ok(None)` past [`lodestar_store::MAX_ASIDE`];
+    /// `Err` when no search can be made. One search at a time, as a
+    /// change's.
+    fn search_crossed(&self, node: &Node, now: i64) -> Result<Option<(Vec<i64>, i64)>, DatesRetry> {
+        let cap = lodestar_store::MAX_ASIDE;
         let _searching = self
             .jobs
             .searching
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        self.aside_for(std::slice::from_ref(node), now)
+        let Some(index) = self.index.as_ref().map(|h| h.index()) else {
+            return Err(DatesRetry::NoIndex);
+        };
+        if index.resyncing() {
+            return Err(DatesRetry::Resync);
+        }
+        let watermark = index.watermark().map_err(|_| DatesRetry::Read)?;
+        index.refresh().map_err(|_| DatesRetry::Read)?;
+        if index.resyncing() {
+            return Err(DatesRetry::Resync);
+        }
+        let compiled = index
+            .query_cancelled(node, now, 0, &self.shutdown)
+            .map_err(|_| DatesRetry::Read)?;
+        let (hits, truncated) = index
+            .matching_ids(&compiled, cap)
+            .map_err(|_| DatesRetry::Read)?;
+        if truncated {
+            return Ok(None);
+        }
+        let mut ids: Vec<i64> = hits.into_iter().map(|id| id as i64).collect();
+        let (through, past) = {
+            let store = self.store();
+            let through = store.max_id().map_err(|_| DatesRetry::Read)?;
+            let past: Vec<i64> = store
+                .ids_after(watermark, cap.saturating_sub(ids.len()).saturating_add(1))
+                .map_err(|_| DatesRetry::Read)?
+                .into_iter()
+                .filter(|id| *id <= through && ids.binary_search(id).is_err())
+                .collect();
+            (through, past)
+        };
+        if ids.len() + past.len() > cap {
+            return Ok(None);
+        }
+        let engine = self.engine.current();
+        let matched = self
+            .pre_scan(&engine, std::slice::from_ref(node), &past, now)
+            .ok_or(DatesRetry::Read)?;
+        ids.extend(matched);
+        ids.sort_unstable();
+        ids.dedup();
+        Ok(Some((ids, through)))
     }
 
     /// Reloads the engine when it's behind the store's core epoch.

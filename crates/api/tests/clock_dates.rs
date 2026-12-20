@@ -11,7 +11,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use lodestar_api::filters::FiltersApi;
+use lodestar_api::filters::{DatesRetry, FiltersApi};
 use lodestar_bencode::{OwnedValue, to_vec};
 use lodestar_filter::{Action, Handle};
 use lodestar_metainfo::Info;
@@ -20,7 +20,8 @@ use lodestar_pipeline::enrich::Backfill;
 use lodestar_search::query::{DateField, When};
 use lodestar_search::{Node, SearchIndex, index_dir};
 use lodestar_store::{
-    CORE_EPOCH_KEY, FILTER_CLOCK_DATES_KEY, NewTorrent, SourceId, Store, StoreConfig, flags,
+    CORE_AFTER_KEY, CORE_EPOCH_KEY, CORE_GATE_AFTER_KEY, DatesDone, FILTER_CLOCK_DATES_KEY,
+    FILTER_CLOCK_DATES_THROUGH_KEY, NewTorrent, SourceId, Store, StoreConfig, flags,
 };
 
 const DAY: i64 = 86_400;
@@ -105,7 +106,7 @@ fn cost_of_a_ticks_search() {
     while w.catch_up(&mut store, 50_000).unwrap() > 0 {}
     w.commit().unwrap();
     w.finish().unwrap();
-    let mut times = Vec::new();
+    let mut search = Vec::new();
     let mut found = Vec::new();
     for k in 0..300 {
         let tick = now - k * 60;
@@ -114,16 +115,48 @@ fn cost_of_a_ticks_search() {
         let (ids, truncated) = index
             .matching_ids(&compiled, lodestar_store::MAX_ASIDE)
             .unwrap();
-        times.push(t.elapsed().as_secs_f64() * 1000.0);
+        search.push(t.elapsed().as_secs_f64() * 1000.0);
         assert!(!truncated);
         found.push(ids.len());
     }
-    times.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    let pct = |p: f64| times[((times.len() as f64 * p) as usize).min(times.len() - 1)];
+    // The whole tick: the rule set read, the search, and the write that
+    // puts the crossed torrents aside, for hide rules on the three ages.
+    let api = FiltersApi {
+        store: Arc::new(Mutex::new(store)),
+        engine: Arc::new(lodestar_pipeline::default_filter()),
+        held: Default::default(),
+        sealer: None,
+        ips: Default::default(),
+        index: Some(index.into()),
+        reenrich: Arc::new(AtomicBool::new(false)),
+        jobs: Default::default(),
+        quarantine_secs: 30 * DAY,
+        shutdown: Default::default(),
+        adult_sources: 0,
+    };
+    for d in [7, 30, 365] {
+        hide(&api, &format!("discovered:>{d}d"), None);
+    }
+    let start = now - 300 * 60;
+    api.clock_tick(start).unwrap();
+    let mut ticks = Vec::new();
+    for k in 1..=300 {
+        let t = Instant::now();
+        let r = api.clock_tick(start + k * 60).unwrap();
+        ticks.push(t.elapsed().as_secs_f64() * 1000.0);
+        assert!(matches!(r.dates, DatesDone::Aside(_)), "{r:?}");
+    }
+    let pct = |v: &mut Vec<f64>, p: f64| {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v[((v.len() as f64 * p) as usize).min(v.len() - 1)]
+    };
     println!(
-        "n={n} tick_search_p50_ms={:.3} p99_ms={:.3} band_mean={:.1} band_max={}",
-        pct(0.50),
-        pct(0.99),
+        "n={n} search_p50_ms={:.3} search_p99_ms={:.3} tick_p50_ms={:.3} tick_p99_ms={:.3} \
+         band_mean={:.1} band_max={}",
+        pct(&mut search, 0.50),
+        pct(&mut search, 0.99),
+        pct(&mut ticks, 0.50),
+        pct(&mut ticks, 0.99),
         found.iter().sum::<usize>() as f64 / found.len() as f64,
         found.iter().max().unwrap(),
     );
@@ -235,7 +268,7 @@ fn judge_waiting(api: &FiltersApi) {
 /// before it is judged by the re-judge of every stored torrent.
 fn first_tick(api: &FiltersApi, at: i64) {
     let t = api.clock_tick(at).unwrap();
-    assert!(t.dates_rejudged);
+    assert_eq!(t.dates, DatesDone::Rejudged);
     assert_eq!(setting(api, FILTER_CLOCK_DATES_KEY), Some(1));
 }
 
@@ -255,11 +288,10 @@ fn an_older_than_rule_holds_a_torrent_at_the_tick_it_crosses() {
     hide(&api, "discovered:>30d", None);
     first_tick(&api, t0);
     // Its date isn't in this window yet.
-    assert_eq!(api.clock_tick(t0 + 30).unwrap().dates_aside, 0);
+    assert_eq!(api.clock_tick(t0 + 30).unwrap().dates, DatesDone::Aside(0));
     assert!(shown(&api, ids[0]));
     let t = api.clock_tick(t1).unwrap();
-    assert_eq!(t.dates_aside, 2, "crossed, and on the date");
-    assert!(!t.dates_rejudged);
+    assert_eq!(t.dates, DatesDone::Aside(2), "crossed, and on the date");
     assert!(!served(&api, ids[0]) && !served(&api, ids[2]));
     assert!(shown(&api, ids[1]) && shown(&api, ids[3]));
     judge_waiting(&api);
@@ -300,7 +332,11 @@ fn a_newer_than_release_stops_releasing_a_torrent_that_crosses() {
             }
         }
         first_tick(&api, t0);
-        assert_eq!(api.clock_tick(t1).unwrap().dates_aside, 1, "{how}");
+        assert_eq!(
+            api.clock_tick(t1).unwrap().dates,
+            DatesDone::Aside(1),
+            "{how}"
+        );
         assert!(!served(&api, ids[0]), "{how}");
         judge_waiting(&api);
         assert!(hidden(&api, ids[0]), "{how}");
@@ -317,8 +353,8 @@ fn a_crossing_that_only_releases_puts_nothing_aside() {
     let (api, ids, _dir) = setup(&[("Leaving Item", t1 - 7 * DAY - 60)]);
     hide(&api, "discovered:<7d", None);
     let t = api.clock_tick(t1 - 120).unwrap();
-    assert!(!t.dates_rejudged, "no date can hold more");
-    assert_eq!(api.clock_tick(t1).unwrap().dates_aside, 0);
+    assert_eq!(t.dates, DatesDone::Nothing, "no date can hold more");
+    assert_eq!(api.clock_tick(t1).unwrap().dates, DatesDone::Nothing);
     assert!(served(&api, ids[0]));
 }
 
@@ -330,7 +366,7 @@ fn a_negated_date_holds_as_its_torrent_crosses() {
     let (api, ids, _dir) = setup(&[("Garden Old", t1 - 7 * DAY - 60)]);
     hide(&api, "garden -discovered:<7d", None);
     first_tick(&api, t1 - 120);
-    assert_eq!(api.clock_tick(t1).unwrap().dates_aside, 1);
+    assert_eq!(api.clock_tick(t1).unwrap().dates, DatesDone::Aside(1));
     judge_waiting(&api);
     assert!(hidden(&api, ids[0]));
 }
@@ -345,7 +381,7 @@ fn a_restart_applies_the_crossings_meanwhile() {
     first_tick(&api, t1 - 3600);
     drop(api);
     let api = api_over(&dir.path().join("t.db"));
-    assert_eq!(api.clock_tick(t1).unwrap().dates_aside, 1);
+    assert_eq!(api.clock_tick(t1).unwrap().dates, DatesDone::Aside(1));
     assert!(!served(&api, ids[0]));
 }
 
@@ -357,13 +393,20 @@ fn a_clock_set_back_covers_the_crossings_again() {
     let (api, ids, _dir) = setup(&[("Crossed Item", t1 - 30 * DAY - 60)]);
     hide(&api, "discovered:>30d", None);
     first_tick(&api, t1 - 120);
-    assert_eq!(api.clock_tick(t1 + 3600).unwrap().dates_aside, 1);
+    assert_eq!(
+        api.clock_tick(t1 + 3600).unwrap().dates,
+        DatesDone::Aside(1)
+    );
     judge_waiting(&api);
     assert!(hidden(&api, ids[0]));
     let back = api.clock_tick(t1 - 120).unwrap();
     assert!(back.behind_from.is_some());
-    assert_eq!(back.dates_aside, 0);
-    assert_eq!(api.clock_tick(t1).unwrap().dates_aside, 1, "covered again");
+    assert_eq!(back.dates, DatesDone::Nothing);
+    assert_eq!(
+        api.clock_tick(t1).unwrap().dates,
+        DatesDone::Aside(1),
+        "covered again"
+    );
 }
 
 /// The first tick that applies relative dates puts the re-judge of every
@@ -376,11 +419,15 @@ fn the_first_tick_rejudges_once_when_a_date_can_hold_more() {
     hide(&api, "movie", None);
     let epoch = setting(&api, CORE_EPOCH_KEY);
     let t = api.clock_tick(t1 - 120).unwrap();
-    assert!(!t.dates_rejudged);
+    assert_eq!(t.dates, DatesDone::Nothing);
     assert_eq!(setting(&api, FILTER_CLOCK_DATES_KEY), Some(1));
     assert_eq!(setting(&api, CORE_EPOCH_KEY), epoch);
     hide(&api, "discovered:>30d", None);
-    assert!(!api.clock_tick(t1).unwrap().dates_rejudged, "once only");
+    assert_ne!(
+        api.clock_tick(t1).unwrap().dates,
+        DatesDone::Rejudged,
+        "once only"
+    );
 
     let (api, _ids, _dir) = setup(&[("Item", t1 - DAY)]);
     hide(&api, "discovered:>30d", None);
@@ -389,20 +436,121 @@ fn the_first_tick_rejudges_once_when_a_date_can_hold_more() {
     assert!(setting(&api, CORE_EPOCH_KEY).unwrap_or(0) > epoch);
 }
 
-/// With no index to bound what crossed, the store is read; a store too
-/// large to read that way would put the re-judge of every stored torrent
-/// due (see the store's tests).
+/// With no index, no search can be made: the dates' window stays for the
+/// next tick, and a re-judge of every stored torrent starts, but one under
+/// way is never started again.
 #[test]
-fn without_an_index_the_crossed_torrents_are_read_from_the_store() {
+fn without_an_index_a_rejudge_runs_and_is_never_restarted() {
     let t1 = clock();
-    let (mut api, ids, _dir) = setup(&[
-        ("Crossed Item", t1 - 30 * DAY - 60),
-        ("Young Item", t1 - DAY),
-    ]);
-    api.index = None;
+    let (mut api, _ids, _dir) = setup(&[("Crossed Item", t1 - 30 * DAY - 60)]);
     hide(&api, "discovered:>30d", None);
-    first_tick(&api, t1 - 120);
-    assert_eq!(api.clock_tick(t1).unwrap().dates_aside, 1);
-    assert!(!served(&api, ids[0]));
-    assert!(served(&api, ids[1]));
+    first_tick(&api, t1 - 300);
+    rejudge_all(&api);
+    api.index = None;
+    let t = api.clock_tick(t1 - 240).unwrap();
+    assert_eq!(t.dates_retry, Some(DatesRetry::NoIndex));
+    assert_eq!(t.dates, DatesDone::Rejudged);
+    assert_eq!(
+        setting(&api, FILTER_CLOCK_DATES_THROUGH_KEY),
+        Some(t1 - 300)
+    );
+    // The pass moves on; the next tick leaves it where it is.
+    api.store
+        .lock()
+        .unwrap()
+        .set_setting_i64(CORE_AFTER_KEY, 1)
+        .unwrap();
+    let t = api.clock_tick(t1).unwrap();
+    assert_eq!(t.dates, DatesDone::Running);
+    assert_eq!(setting(&api, CORE_AFTER_KEY), Some(1));
+    assert_eq!(
+        setting(&api, FILTER_CLOCK_DATES_THROUGH_KEY),
+        Some(t1 - 300)
+    );
+}
+
+/// A relative date in an override, with no index: the core is gated with
+/// the re-judge that starts, once, and the gate shows as the core
+/// re-judge's progress (Insights' core-gate exception).
+#[test]
+fn an_override_date_without_an_index_gates_once_with_the_rejudge() {
+    let t1 = clock();
+    let (mut api, _ids, _dir) = setup(&[("Garden Item", t1 - DAY)]);
+    hide(&api, "garden", None);
+    api.store
+        .lock()
+        .unwrap()
+        .add_override(
+            lodestar_filter::load::KIND_QUERY,
+            b"garden",
+            0,
+            Some("discovered:<7d"),
+            t1 - DAY,
+            None,
+            None,
+        )
+        .unwrap();
+    first_tick(&api, t1 - 300);
+    rejudge_all(&api);
+    api.index = None;
+    let t = api.clock_tick(t1 - 240).unwrap();
+    assert_eq!(t.dates, DatesDone::Gated);
+    let gate = api.store.lock().unwrap().core_gate_progress().unwrap();
+    assert!(gate.is_some(), "shown as the core re-judge's progress");
+    api.store
+        .lock()
+        .unwrap()
+        .set_setting_i64(CORE_GATE_AFTER_KEY, 1)
+        .unwrap();
+    assert_eq!(api.clock_tick(t1).unwrap().dates, DatesDone::Running);
+    assert_eq!(
+        setting(&api, CORE_GATE_AFTER_KEY),
+        Some(1),
+        "not gated again"
+    );
+}
+
+/// Runs the re-judge of every stored torrent to its end, as the writer
+/// does.
+fn rejudge_all(api: &FiltersApi) {
+    let handle: &Handle = &api.engine;
+    let ctx = Backfill {
+        filter: Some(handle),
+        quarantine_secs: 30 * DAY,
+        ..Backfill::default()
+    };
+    let mut store = api.store.lock().unwrap();
+    for _ in 0..10_000 {
+        match core_rejudge::rejudge_stored(&mut store, handle, 64, &ctx, &|_, _| {}).unwrap() {
+            Some(b) if !b.finished => {}
+            _ => return,
+        }
+    }
+    panic!("the re-judge ends");
+}
+
+/// An Is adult classification rule on torrents older than 30 days, and a
+/// Not adult one on torrents newer than 7 days, each put aside a torrent
+/// that crosses: classified again, it may be held as Adult.
+#[test]
+fn classification_rules_put_aside_a_torrent_that_crosses() {
+    let t1 = clock();
+    for (query, adult, at) in [
+        ("discovered:>30d", true, t1 - 30 * DAY - 60),
+        ("discovered:<7d", false, t1 - 7 * DAY - 60),
+    ] {
+        let (api, ids, _dir) = setup(&[("Crossed Item", at)]);
+        api.store
+            .lock()
+            .unwrap()
+            .add_class_rule(query, adult)
+            .unwrap();
+        first_tick(&api, t1 - 120);
+        assert_eq!(
+            api.clock_tick(t1).unwrap().dates,
+            DatesDone::Aside(1),
+            "{query}"
+        );
+        assert!(!served(&api, ids[0]), "{query}");
+    }
 }

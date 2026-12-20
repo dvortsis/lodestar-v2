@@ -66,7 +66,7 @@ use crate::extract::{ClientIp, Json as JsonBody, Path, Query, same_origin_json};
 mod clock;
 mod packs;
 mod standin;
-pub use clock::ClockTick;
+pub use clock::{ClockTick, DatesRetry};
 pub use standin::{Rejudged, stand_in_notice};
 
 /// This module's half of `/openapi.json`.
