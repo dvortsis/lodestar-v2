@@ -210,7 +210,7 @@ New matches show on **Alerts** and go to the channels in **Alerts go to**. To st
 7. Under **Preview**, select **Preview digest**.
    **Result:** The digest shows as it would be sent now.
 
-The digest goes out at the start of **Digest hour**, in the server's time zone. In a [container](glossary.md#container), that's UTC unless you set [TZ](02-install-lodestar-on-unraid-and-docker.md#tz-advanced). On Windows it's always UTC: pick the hour in UTC. Each period goes out once. If Lodestar was stopped at that hour, the latest missed digest goes out once at the next start.
+The digest goes out at the start of **Digest hour**, in the server's time zone. In a [container](glossary.md#container), that's UTC unless you set [TZ](02-install-lodestar-on-unraid-and-docker.md#tz-advanced). On Windows, it's the PC's time zone. Each period goes out once. If Lodestar was stopped at that hour, the latest missed digest goes out once at the next start.
 
 It holds the key numbers from **Insights** and how they changed, the funnel, the content types that changed most, and anything that needs attention. Email also gets a formatted copy. The digest is in English.
 
@@ -227,7 +227,7 @@ It holds the key numbers from **Insights** and how they changed, the funnel, the
 > - Open **Insights** to check whether the DHT crawler and index are healthy.
 > - Leave **Trigram index** on unless disk is short and nobody uses pattern searches.
 > - (Newer than v0.5.1) Send alerts to a channel only you can read, and test each channel with **Send test**.
-> - (Newer than v0.5.1) The digest goes out at **Digest hour** in the server's time zone (UTC on Windows), and never names a torrent.
+> - (Newer than v0.5.1) The digest goes out at **Digest hour** in the server's time zone, and never names a torrent.
 
 <!-- nav:start -->
 ---

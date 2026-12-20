@@ -2,6 +2,7 @@
 
 | Version | Date | Change |
 |---|---|---|
+| 3.30 | 2026-12-20T02:40:00Z | Newer than v0.5.1. On Windows, the digest hour and the update install window are in the PC's time zone (v0.5.1 used UTC there): section 4.8's settings, section 5.4, appendix B and the glossary's **Install window**. |
 | 3.29 | 2026-12-20T01:15:00Z | Newer than v0.5.1. New section 5.4, "Get alerts and the digest": set up ntfy, Discord, email or a webhook with its signing secret, choose where alerts, updates and health messages go, create an alert from a search, what each message holds, and turn on and preview the digest. Section 2.2: **TZ** sets the digest hour and the install window's time zone; log timestamps stay UTC. Section 3.4: report a problem with **Copy diagnostics** in **Settings → About**. Appendix B: **Notify me** is active, and the notification and digest settings. Glossary: digest, notification channel, webhook signing secret. |
 | 3.28 | 2026-12-15T09:30:00Z | Newer than v0.5.1. Appendix B: the update channel is Stable or Beta. An older `nightly` value is followed as Beta, with a notice in the log and on the Updates screen. |
 | 3.27 | 2026-12-15T08:10:00Z | Newer than v0.5.1. Section 3.3, route B: Lodestar's Linux service can use **VPN interface** on Linux 5.7 or later, with the service file from the same download, and how to install it over an older one. The route table lists the Linux service under route B. Appendix B: the **VPN interface** row says the same. |

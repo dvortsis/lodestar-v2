@@ -121,7 +121,10 @@ fn first(now: i64, tz: &TimeZone, hit: impl Fn(i64) -> bool) -> Option<i64> {
 }
 
 /// The host's time zone and its name; UTC (`found` false) when none can
-/// be found.
+/// be found. On Unix, from `TZ` or `/etc/localtime` with the system's
+/// zoneinfo; on Windows, the PC's zone, looked up in the database bundled
+/// with the build (jiff's `tzdb-bundle-platform`, X-windows-tz), which
+/// changes with that crate, not with Windows Update.
 pub fn local_zone() -> (TimeZone, String, bool) {
     match TimeZone::try_system() {
         Ok(tz) => {
@@ -402,6 +405,35 @@ mod tests {
                     now += 300;
                 }
             }
+        }
+    }
+
+    /// Windows has no zoneinfo: the bundled database resolves a named zone,
+    /// and the PC's own zone (X-windows-tz). A runner set to UTC checks the
+    /// lookup only.
+    #[cfg(windows)]
+    #[test]
+    fn windows_resolves_named_zones_and_the_pcs_own() {
+        let berlin =
+            TimeZone::get("Europe/Berlin").expect("the bundled database has Europe/Berlin");
+        let winter = ts("2026-01-15T12:00:00Z");
+        let offset = berlin
+            .to_offset(Timestamp::from_second(winter).unwrap())
+            .seconds();
+        assert_eq!(offset, 3_600, "CET in January");
+        let (zone, name, found) = local_zone();
+        assert!(found, "the PC's zone resolves");
+        assert_eq!(zone.iana_name(), Some(name.as_str()));
+        let utc = zone
+            .to_offset(Timestamp::from_second(winter).unwrap())
+            .seconds()
+            == 0
+            && zone
+                .to_offset(Timestamp::from_second(ts("2026-07-15T12:00:00Z")).unwrap())
+                .seconds()
+                == 0;
+        if !utc {
+            assert_ne!(name, "UTC", "a non-UTC PC isn't the fallback");
         }
     }
 }

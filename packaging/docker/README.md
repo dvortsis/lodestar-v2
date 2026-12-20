@@ -105,7 +105,7 @@ compose project a network with `enable_ipv6: true` and an IPv6 subnet. With
 | `PUID`                 | `65532`           | User ID Lodestar runs as. See below.       |
 | `PGID`                 | `65532`           | Group ID Lodestar runs as. See below.      |
 | `LODESTAR_ALLOW_ROOT`  |                   | Leave unset. `1` allows running as root, which is unsafe. |
-| `TZ`                   |                   | Accepted, but log timestamps are UTC today. |
+| `TZ`                   |                   | Sets the digest hour and the update install window, for example `Europe/Berlin`. Log timestamps stay UTC. |
 
 Settings can also go in `/data/config.toml`; environment variables take precedence
 when both set a value. Because the image sets `LODESTAR_HTTP_BIND`, it replaces `[http] bind` in

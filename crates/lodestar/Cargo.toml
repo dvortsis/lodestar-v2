@@ -11,8 +11,11 @@ repository.workspace = true
 default-run = "lodestar"
 
 [dependencies]
-# The update window's local time (B-update, §12.2).
-jiff = { version = "=0.2.38", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+# The update window's and the digest's local time (B-update, §12.2;
+# X-windows-tz). `tzdb-bundle-platform` embeds the zone database only where
+# the OS has none (Windows), so the PC's zone resolves there; Linux, macOS and
+# the image read the system's zoneinfo as before.
+jiff = { version = "=0.2.38", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
 # Served directly, for the head timeout and connection limits axum's
 # `serve` can't set; both are already axum's own dependencies.

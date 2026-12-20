@@ -27,7 +27,8 @@ services:
       # a PUID nothing else on the host uses, so /data stays Lodestar's alone.
       # PUID: "65532"
       # PGID: "65532"
-      # Accepted, but log timestamps are UTC today (the tracing timer is UTC).
+      # Sets the digest hour and the update install window, e.g. Europe/Berlin.
+      # Log timestamps stay UTC.
       TZ: Etc/UTC
       # LODESTAR_INTENSITY: balanced   # low | balanced | aggressive
       # LODESTAR_LOG: info             # error | warn | info | debug
