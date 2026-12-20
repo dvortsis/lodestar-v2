@@ -234,6 +234,10 @@ ID_PARENTS = {"pulls", "issues", "comments", "runs", "commits", "reviews", "chec
 # the runner's too (X-sec-S5-08-09). main() exits 4 for these.
 INSTRUCTION = "operator-instruction v1"
 COMMENT = "comment"
+# A pull request's merge or auto-merge: refused but for the runner and the
+# builder that merges its own PRs (~/.lodestar-merger). main() exits 5 when
+# every merge in the command is one of these.
+PR_MERGE = "pr-merge"
 INSTRUCTION_REFUSAL = (COMMENT, "this session may not post an operator instruction.")
 UNREAD_REFUSAL = (COMMENT, "this session may not post a comment whose body the guard can't read.")
 
@@ -504,8 +508,10 @@ def check_gh(args, whole):
         refs = [f.split("=", 1)[1] for f in fields if f.startswith("ref=")]
         if input_src is not None or not refs or not all(r.startswith("refs/heads/") and not bad_ref(r) for r in refs):
             return "this session may create only branch refs."
-    if re.search(r"(^|/)pulls/[^/]+/(merge|ccr/auto_merge)$", path) or re.search(r"(^|/)merges$", path):
-        return ("merge", "this session may not merge pull requests.")
+    if re.search(r"(^|/)pulls/[^/]+/(merge|ccr/auto_merge)$", path):
+        return (PR_MERGE, "this session may not merge pull requests.")
+    if re.search(r"(^|/)merges$", path):
+        return ("merge", "this session may not merge branches through the API.")
     return None
 
 
@@ -518,7 +524,7 @@ def main():
     cmds = commands(scan(whole))
     for line in whole.split("\n"):
         cmds += commands(line)
-    merge = comment = None
+    merge = comment = pr_merge = None
     for cmd in cmds:
         for w in cmd:
             if w.startswith("GIT_CONFIG") and re.search(r"push\.followtags|remote\.[^=\s]+\.(push|mirror)", w.lower()):
@@ -534,6 +540,8 @@ def main():
                 continue
             if isinstance(reason, tuple) and reason[0] == COMMENT:
                 comment = comment or reason[1]
+            elif isinstance(reason, tuple) and reason[0] == PR_MERGE:
+                pr_merge = pr_merge or reason[1]
             elif isinstance(reason, tuple):
                 merge = merge or reason[1]
             elif reason:
@@ -542,9 +550,14 @@ def main():
     if merge:
         print(merge)
         return 3
+    # An operator instruction is the runner's alone, so it's reported ahead
+    # of a PR's merge, which the merger may make.
     if comment:
         print(comment)
         return 4
+    if pr_merge:
+        print(pr_merge)
+        return 5
     return 0
 
 
@@ -553,6 +566,7 @@ PY
 )
 
 merge_reason=
+pr_merge_only=
 comment_reason=
 parsed=
 if [ "$tool" = Bash ]; then
@@ -564,6 +578,7 @@ if [ "$tool" = Bash ]; then
     0) parsed=1 ;;
     2) refuse_tag "$reason" ;;
     3) parsed=1; merge_reason=$reason ;;
+    5) parsed=1; merge_reason=$reason; pr_merge_only=1 ;;
     4) parsed=1; comment_reason=$reason ;;
     *)
       # The parser didn't run (no python3) or failed: refuse only the
@@ -582,6 +597,13 @@ fi
 
 [ -f "$HOME/.lodestar-runner" ] && exit 0
 
+# The builder that merges its own reviewed, green PRs (owner, 2026-12-20,
+# docs/decisions/2026-12-20-X-duet-merges.md) holds ~/.lodestar-merger: it
+# may merge a pull request or turn on its auto-merge, and nothing else the
+# runner alone may do.
+merger=
+[ -f "$HOME/.lodestar-merger" ] && merger=1
+
 refuse() {
   echo "Blocked by .claude/hooks/merge-guard.sh: $1 Only the build runner merges or writes to main. Push to your own branch, open or update the PR, and tell the runner (send_message to runner_session in state.json on the runner-state branch) that it's ready." >&2
   exit 2
@@ -594,7 +616,7 @@ refuse_comment() {
 
 case "$tool" in
   mcp__github__merge_pull_request | mcp__github__enable_pr_auto_merge)
-    refuse "this session may not merge pull requests." ;;
+    [ -n "$merger" ] || refuse "this session may not merge pull requests." ;;
   mcp__github__push_files | mcp__github__create_or_update_file | mcp__github__delete_file)
     branch=$(printf '%s' "$input" | jq -r '.tool_input.branch // empty' 2>/dev/null)
     case "$branch" in main | refs/heads/main) refuse "this session may not write to main." ;; esac ;;
@@ -603,7 +625,9 @@ case "$tool" in
     body=${body#"${body%%[![:space:]]*}"}
     case "$body" in "operator-instruction v1"*) refuse_comment "this session may not post an operator instruction." ;; esac ;;
   Bash)
-    [ -n "$merge_reason" ] && refuse "$merge_reason"
+    if [ -n "$merge_reason" ] && ! { [ -n "$merger" ] && [ -n "$pr_merge_only" ]; }; then
+      refuse "$merge_reason"
+    fi
     [ -n "$comment_reason" ] && refuse_comment "$comment_reason"
     # $segs (above) holds only the push itself, not other commands chained
     # with it. A bare `git push` while on main, and raw API calls, get
