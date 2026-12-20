@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-19T23:59:28Z",
+  "updated_at": "2026-12-20T00:17:10Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,14 +11932,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-19T23:59:28Z",
+    "updated": "2026-12-20T00:17:10Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-sec-S8-39",
         "role": "build",
         "agent": "claude",
-        "doing": "Step 0 for a held fix",
+        "doing": "Building a held fix",
         "since": "2026-12-19T22:18:59Z"
       },
       {
@@ -11976,11 +11976,11 @@
       },
       {
         "slot": 6,
-        "slice": "X-pair-keys",
+        "slice": "X-pair-keys-b",
         "role": "build",
         "agent": "claude",
-        "doing": "PR #1587 final checks",
-        "since": "2026-12-19T20:16:29Z"
+        "doing": "Step 0 for the snapshot pass",
+        "since": "2026-12-20T00:17:10Z"
       }
     ]
   },
