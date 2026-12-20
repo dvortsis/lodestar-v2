@@ -635,8 +635,10 @@ impl Marks {
 struct Live {
     /// The deletion journal: hashes the store deleted, with when.
     deleted: Vec<([u8; 20], i64)>,
-    /// Quarantined hashes that still have a sealed name.
+    /// Quarantined hashes that have a sealed name.
     sealed: HashSet<[u8; 20]>,
+    /// Quarantined hashes, with a sealed name or without.
+    quarantined: HashSet<[u8; 20]>,
     /// Hashes you confirmed or reported as CS-1: looked up in every pass,
     /// whenever they were recorded. Few, and `add_cs_hashes` keeps an
     /// imported entry's old time when you report it.
@@ -686,11 +688,18 @@ impl Live {
             }
         }
         let mut sealed = HashSet::new();
+        let mut quarantined = HashSet::new();
         let mut reported = Vec::new();
         let mut held = Vec::new();
         // V4 adds cs_hashes, tombstones and quarantine together.
         if has_table(conn, "cs_hashes")? {
-            Self::read_holds(conn, since, &mut sealed, &mut reported, &mut held)?;
+            Self::read_holds(
+                conn,
+                since,
+                (&mut sealed, &mut quarantined),
+                &mut reported,
+                &mut held,
+            )?;
         }
         let oldest_query = if has_table(conn, "query_log")? {
             conn.query_row(
@@ -736,6 +745,7 @@ impl Live {
         Ok(Live {
             deleted,
             sealed,
+            quarantined,
             reported,
             held,
             oldest_query,
@@ -750,14 +760,21 @@ impl Live {
     fn read_holds(
         conn: &Connection,
         since: i64,
-        sealed: &mut HashSet<[u8; 20]>,
+        (sealed, quarantined): (&mut HashSet<[u8; 20]>, &mut HashSet<[u8; 20]>),
         reported: &mut Vec<[u8; 20]>,
         held: &mut Vec<([u8; 20], i64)>,
     ) -> rusqlite::Result<()> {
         let hash = |h: Vec<u8>| <[u8; 20]>::try_from(h).ok();
-        let mut stmt = conn.prepare("SELECT hash FROM quarantine WHERE sealed IS NOT NULL")?;
-        for h in stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))? {
-            sealed.extend(hash(h?));
+        let mut stmt = conn.prepare("SELECT hash, sealed IS NOT NULL FROM quarantine")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, bool>(1)?)))?;
+        for row in rows {
+            let (h, named) = row?;
+            if let Some(h) = hash(h) {
+                quarantined.insert(h);
+                if named {
+                    sealed.insert(h);
+                }
+            }
         }
         let mut stmt = conn.prepare("SELECT hash FROM cs_hashes WHERE origin != ?1")?;
         for h in stmt.query_map([IMPORTED], |r| r.get::<_, Vec<u8>>(0))? {
@@ -1552,14 +1569,17 @@ fn purge_one(
         let mut stmt = conn.prepare("SELECT hash FROM quarantine WHERE sealed IS NOT NULL")?;
         for h in stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))? {
             let h = h?;
-            if !<[u8; 20]>::try_from(h.as_slice()).is_ok_and(|h| live.sealed.contains(&h)) {
-                unsealed.push(h);
+            let h20 = <[u8; 20]>::try_from(h.as_slice()).ok();
+            if !h20.is_some_and(|h| live.sealed.contains(&h)) {
+                let held = h20.is_some_and(|h| live.quarantined.contains(&h));
+                unsealed.push((h, held));
             }
         }
         drop(stmt);
         expiring = conn.query_row(
             &format!(
-                "SELECT count(*) FROM quarantine WHERE expires_at <= ?1 AND NOT {}",
+                "SELECT count(*) FROM quarantine WHERE expires_at <= ?1
+                 AND (NOT {} OR sealed IS NOT NULL)",
                 crate::filter::kept_hold_sql("rule")
             ),
             [now],
@@ -1797,19 +1817,29 @@ fn purge_one(
         let mut quarantine = 0;
         if plan.filter {
             let sig_column = crate::hold_sig::has_column(&tx)?;
-            for h in &unsealed {
-                // A kept hold never expires, so it's cleared here whatever
-                // its expiry: the purge below leaves it.
-                // The signature goes with the name (V20).
-                quarantine += tx.execute(
-                    &format!(
-                        "UPDATE quarantine SET sealed = NULL{}
-                         WHERE hash = ?1 AND (expires_at > ?2 OR {})",
-                        if sig_column { ", sig = NULL" } else { "" },
+            for (h, held) in &unsealed {
+                // A kept hold's name is cleared here whatever its expiry.
+                // The signature goes with the name (V20), except a kept
+                // hold's while the store holds its hash: it stays for as
+                // long as the hold stands (`hold_sig`).
+                let sig = if sig_column {
+                    format!(
+                        ", sig = CASE WHEN ?3 AND {} THEN sig END",
                         crate::filter::kept_hold_sql("rule")
-                    ),
-                    params![h, now],
-                )?;
+                    )
+                } else {
+                    String::new()
+                };
+                let sql = format!(
+                    "UPDATE quarantine SET sealed = NULL{sig}
+                     WHERE hash = ?1 AND (expires_at > ?2 OR {})",
+                    crate::filter::kept_hold_sql("rule")
+                );
+                quarantine += if sig_column {
+                    tx.execute(&sql, params![h, now, held])?
+                } else {
+                    tx.execute(&sql, params![h, now])?
+                };
             }
             // As `Store::purge_filter`: an expired adult hold becomes a
             // tombstone, replacing any but a local floor row (a worker's
@@ -1833,6 +1863,9 @@ fn purge_one(
                 ),
                 [now],
             )?;
+            // A kept hold stays, past its expiry too; its sealed name goes
+            // then, as live (`Store::purge_filter`).
+            quarantine += tx.execute(&crate::filter::expire_kept_names_sql(), [now])?;
             tx.execute("DELETE FROM filter_hits WHERE at < ?1", [hits_before])?;
         }
         let mut query_log = 0;
@@ -3181,6 +3214,121 @@ mod tests {
                     .as_str()
             ),
             [format!("h34 {floor}"), format!("h35 {floor}")]
+        );
+    }
+
+    /// A snapshot's kept hold keeps its sealed name for its own hold time,
+    /// then loses it at the next pass, also while the store holds its hash
+    /// again under a fresh name: the hold and its signature stay. A pass
+    /// with nothing else to do runs for it.
+    #[test]
+    fn a_snapshots_kept_hold_keeps_its_name_for_its_hold_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, db) = live(dir.path());
+        let [kept] = crate::KEPT_RULES;
+        let c = store.connection();
+        quarantine(c, [40; 20], kept, b"fresh-name", T + 60 * DAY);
+        quarantine(c, [41; 20], kept, b"fresh-name", T + 60 * DAY);
+        let snap = crate::schema::snapshot_path(&db, Plan::KNOWN_THROUGH);
+        let conn = fixture(&snap, Plan::KNOWN_THROUGH);
+        quarantine(&conn, [40; 20], kept, b"kept-marker-over-4e1a", T + DAY);
+        quarantine(
+            &conn,
+            [41; 20],
+            kept,
+            b"kept-marker-held-7c2b",
+            T + 40 * DAY,
+        );
+        conn.execute("UPDATE quarantine SET sig = 77", []).unwrap();
+        drop(conn);
+        set_modified(&snap, T).unwrap();
+        let r = store.purge_snapshots(T + 2 * DAY, 0);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        assert!(!contains(&snap, b"kept-marker-over-4e1a"));
+        assert!(
+            contains(&snap, b"kept-marker-held-7c2b"),
+            "its hold time isn't over"
+        );
+        assert_eq!(
+            rows(
+                &snap,
+                "SELECT hash, rule, sealed IS NULL, sig FROM quarantine ORDER BY hash"
+            ),
+            [format!("h40 {kept} 1 77"), format!("h41 {kept} 0 77")]
+        );
+    }
+
+    /// A kept hold the store holds keeps its signature in a snapshot and
+    /// in a rollback's copy once the store's own name for it has gone: only
+    /// the name goes there. A hold the store doesn't have loses both.
+    #[test]
+    fn a_kept_hold_keeps_its_signature_in_every_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, db) = live(dir.path());
+        let [kept] = crate::KEPT_RULES;
+        quarantine(store.connection(), [60; 20], kept, b"live-name", T + DAY);
+        store
+            .connection()
+            .execute("UPDATE quarantine SET sig = 88", [])
+            .unwrap();
+        let with_holds = |path: &Path| {
+            let conn = fixture(path, Plan::KNOWN_THROUGH);
+            quarantine(&conn, [60; 20], kept, b"kept-sig-marker-60", T + 40 * DAY);
+            quarantine(&conn, [61; 20], kept, b"kept-sig-marker-61", T + 40 * DAY);
+            conn.execute("UPDATE quarantine SET sig = 88", []).unwrap();
+        };
+        let snap = crate::schema::snapshot_path(&db, Plan::KNOWN_THROUGH);
+        with_holds(&snap);
+        set_modified(&snap, T).unwrap();
+        let copy = dir.path().join("kept-sig.tmp");
+        with_holds(&copy);
+        store.purge_filter(T + 2 * DAY, 0).unwrap();
+        let r = store.purge_snapshots(T + 2 * DAY, 0);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        purge_for_restore(store.connection(), &copy, T + 2 * DAY).unwrap();
+        for path in [&snap, &copy] {
+            assert!(!contains(path, b"kept-sig-marker-60"), "{}", path.display());
+            assert!(!contains(path, b"kept-sig-marker-61"), "{}", path.display());
+            assert_eq!(
+                rows(
+                    path,
+                    "SELECT hash, sealed IS NULL, sig IS NULL FROM quarantine ORDER BY hash"
+                ),
+                ["h60 1 0", "h61 1 1"],
+                "{}",
+                path.display()
+            );
+        }
+        assert_eq!(
+            rows(&copy, "SELECT sig FROM quarantine WHERE sig IS NOT NULL"),
+            ["88"]
+        );
+    }
+
+    /// A rollback's copy holds no kept hold's sealed name past its hold
+    /// time, even one the store hasn't yet purged itself: the hold stays.
+    #[test]
+    fn a_restored_copy_holds_no_kept_name_past_its_hold_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _db) = live(dir.path());
+        let [kept] = crate::KEPT_RULES;
+        quarantine(
+            store.connection(),
+            [50; 20],
+            kept,
+            b"kept-marker-live-1d",
+            T + DAY,
+        );
+        let copy = dir.path().join("kept-name.tmp");
+        let conn = fixture(&copy, Plan::KNOWN_THROUGH);
+        quarantine(&conn, [50; 20], kept, b"kept-marker-copy-2e", T + DAY);
+        drop(conn);
+        purge_for_restore(store.connection(), &copy, T + 2 * DAY).unwrap();
+        assert!(!contains(&copy, b"kept-marker-live-1d"));
+        assert!(!contains(&copy, b"kept-marker-copy-2e"));
+        assert_eq!(
+            rows(&copy, "SELECT hash, rule, sealed IS NULL FROM quarantine"),
+            [format!("h50 {kept} 1")]
         );
     }
 

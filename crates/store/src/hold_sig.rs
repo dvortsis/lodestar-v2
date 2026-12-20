@@ -2,6 +2,8 @@
 //! hash of a torrent's content file sizes, the same under any name. A
 //! quarantine hold keeps its torrent's signature until its name is
 //! purged, and reporting or confirming a torrent adds it to `cs_sigs`.
+//! A kept hold (`KEPT_RULES`) keeps its signature for as long as the hold
+//! stands, past its sealed name's expiry.
 //!
 //! Only a **specific** payload gets one, as CS-8a judges: one that an
 //! unrelated torrent can't share. Anything else could never match, and
