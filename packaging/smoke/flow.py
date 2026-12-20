@@ -238,11 +238,15 @@ def cmd_zone(args):
         u = get_json(args.url, API + "/updates", cookie)
         if u.get("unavailable") is not None:
             fail(f"/updates is unavailable ({u['unavailable']}): window_zone proves nothing")
-        return u.get("window_zone") in args.expect and u
+        got = u["policy"]["window_zone"]
+        if got not in args.expect:
+            # Kept as the last reading, so a timeout says what it read.
+            raise ValueError(f"policy.window_zone = {got!r}")
+        return got
 
-    u = wait_for(f"window_zone to read one of {args.expect!r}", ZONE_WAIT, zone)
+    got = wait_for(f"policy.window_zone to read one of {args.expect!r}", ZONE_WAIT, zone)
     host = get_json(args.url, API + "/system", cookie).get("host", {}).get("time_zone")
-    print(f"zone: window_zone = {u['window_zone']!r}, host.time_zone = {host!r}")
+    print(f"zone: policy.window_zone = {got!r}, host.time_zone = {host!r}")
 
 
 def main():
