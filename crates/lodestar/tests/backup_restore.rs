@@ -564,19 +564,15 @@ fn a_backup_restored_into_an_empty_data_folder_finds_its_torrents() {
         !notice_required(port, &cookie),
         "the accepted notice is lost"
     );
-    // The index is built from the store here (the folder had none) under
-    // `<version>.building`, and takes its own name once it's finished.
+    // The folder had no index of any version, so the start made
+    // `index/<version>` itself before it served, and fills it live from the
+    // restored store. `find_everything` waits for the fill.
     let current = lodestar_search::IndexVersion::CURRENT.dir_name();
-    let index = data.join("index").join(&current);
-    let start = Instant::now();
-    while !index.is_dir() {
-        assert!(
-            start.elapsed() < DEADLINE,
-            "no index/{current} after {DEADLINE:?}:\n{}",
-            server.drain()
-        );
-        std::thread::sleep(Duration::from_millis(200));
-    }
+    assert!(
+        data.join("index").join(&current).is_dir(),
+        "no index/{current} once serving:\n{}",
+        server.drain()
+    );
     find_everything(&mut server, port, &cookie);
     for (f, want) in [
         ("seal.key", fixture().join("data/seal.key")),

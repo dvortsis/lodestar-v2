@@ -1,4 +1,4 @@
-# X-aud-restore-drill decisions
+# X-aud-restore-drill decisions (#1607)
 
 The restore drill the 2026-12-12 audit asked for (F-007): one integration test, `crates/lodestar/tests/backup_restore.rs`, runs `lodestar backup` while the server serves, restores by the guide's own steps into an empty data folder, and searches the rebuilt index. It runs on every OS the binary's tests run on. Architecture §7 and §8 are unchanged.
 
@@ -20,4 +20,7 @@ The restore drill the 2026-12-12 audit asked for (F-007): one integration test, 
 
 ## What the drill found
 - **The backup and restore work as the guide says.** No code changed.
-- **One guide result didn't match.** In a data folder with no index for the running version, such as one Lodestar never started on, `lodestar reindex` prints `There's no search index yet.`, not the `The search index is marked for rebuild.` that the guide's Unraid, Compose and Windows step 4 and its "Rebuild the search index" table promise. v0.5.1 prints the same. Section 3.7 now gives both results (guide revision 3.32). The README's step 4 makes no promise about the output, so it's unchanged.
+- **One guide result didn't match.** In a data folder with no index for the running version, such as one Lodestar never started on, `lodestar reindex` prints `There's no search index yet.`, not the `The search index is marked for rebuild.` that the guide's Unraid, Compose and Windows step 4 and its "Rebuild the search index" table promise. v0.5.1 prints the same. Section 3.7 now gives both results (guide revision 3.32). It also says that `reindex` moves aside only this version's index: when an older version's index is still in the folder, the start serves it while the new one builds, so results can be incomplete or out of date until the build finishes. The README's step 4 makes no promise about the output, so it's unchanged.
+
+## Follow-ups
+- **`reindex` could also move older versions' indexes aside,** so a restored folder never serves an out-of-date index while it rebuilds. That's for a later slice that owns `crates/lodestar/src/cli/reindex.rs`.
