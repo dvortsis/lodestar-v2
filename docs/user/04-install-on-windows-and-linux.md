@@ -393,7 +393,7 @@ These settings are on the same screen. They apply to **Install automatically**, 
 | **Which releases** | **Fixes only**: bug and security fixes, no changes to your library's format. **Fixes and features**: may also update your library's format, after a snapshot, or rebuild the search index in the background. **All releases**: major releases too. | **Fixes only** |
 | **Always install security fixes** | On or off. On, a security release installs at the next install window, whatever you chose under **Which releases**, without the days to wait. | On |
 | **Days to wait after a release** | 0 to 14. A release that turns out bad can be withdrawn before it reaches you. Security releases don't wait. | 3 |
-| **Install window** | A daily time range in the PC's local time. | `03:00-05:00` |
+| **Install window** | A daily time range in the PC's local time. In v0.5.1 it's in UTC on Windows. | `03:00-05:00` |
 
 Some releases never install by themselves:
 
@@ -436,7 +436,7 @@ Keep secrets out of service variables: anyone who can sign in to this PC can rea
 
 Two things don't stop **Install now**.
 
-- **The install window** is a daily time range in the PC's local time, `03:00-05:00` by default. It holds back automatic installs. **Install now** ignores the window and the **Days to wait** setting.
+- **The install window** is a daily time range in the PC's local time (newer than v0.5.1; v0.5.1 uses UTC on Windows), `03:00-05:00` by default. It holds back automatic installs. **Install now** ignores the window and the **Days to wait** setting.
 - **Updates Off or paused.** **Check now** and **Install now** both work while updates are **Off** or paused: they are your own request. Switching to **Off**, or starting a pause, withdraws an **Install now** that still waits for the update helper. An example is one waiting for Windows to restart. That install then doesn't happen. To pause updates, use **Pause automatic updates** on the same screen.
 
 If an **Install now** is waiting and you would rather it didn't run, switch updates to **Off** or start a pause. If they are already **Off**, switch to **Check and notify** and back to **Off**.

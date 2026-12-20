@@ -1696,7 +1696,9 @@ export default [
 	// "(not active yet)" labels and help on notification routing and the digest (en and zh).
 	// X-notify-dispatch-b (runner §2.26, 2026-12-19): 4.51 KB → 4,583 B, measured 4,583 B (+73 B): the
 	// webhook signing secret's label and help, and route help that says webhooks need one (en and zh).
-	entry('Settings connection messages (on demand)', settingsConnectionMaps, '4583 B'),
+	// X-windows-tz (runner §2.26, 2026-12-20): 4,583 → 4,672 B, measured 4,608 B + 64 B: the Digest
+	// hour help says a container is UTC unless TZ is set, right on Windows too (en and zh).
+	entry('Settings connection messages (on demand)', settingsConnectionMaps, '4672 B'),
 	// + the listener steps beside the client and Torznab tests (X-sec-S6-18b, runner §2.26):
 	// 14.2 → 16.23 KB, measured 15.98 kB.
 	// X-notify-dispatch-b (runner §2.26, 2026-12-19): 16.23 KB → 18,438 B, measured 18,438 B (+2,208 B):
