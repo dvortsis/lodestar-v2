@@ -8,6 +8,7 @@ subcommand talks to a Lodestar on `--url` (default http://127.0.0.1:8090).
   flow.py setup    --log FILE --state DIR    complete first-run setup with the logged token
   flow.py crawler  --state DIR [--dht]       wait until the crawler has left the setup hold
   flow.py search   --state DIR               wait until the fixture is searchable
+  flow.py zone     --state DIR --expect ZONE wait until the update window's zone reads ZONE
 
 Nothing here fetches anything outside the Lodestar under test (the Lodestar itself may reach the public DHT when DHT is on). The setup token is
 read from the server's own log and is only ever printed redacted. The password is random,
@@ -38,6 +39,7 @@ NAMES = [
 SETUP_WAIT = 60
 CRAWLER_WAIT = 60
 SEARCH_WAIT = 90
+ZONE_WAIT = 30
 TOKEN = re.compile(r"setup token\s+([0-9A-Fa-f]{4}(?:-[0-9A-Fa-f]{4}){3})")
 
 
@@ -227,6 +229,36 @@ def cmd_search(args):
     print(f"search: {len(hits)} hits for {WORD!r}")
 
 
+def cmd_zone(args):
+    """The update window's zone: what jiff read from the system (`TZ` and the image's
+    zoneinfo), so it proves the image honours `TZ`. The engine must be there: one that
+    couldn't be built reads "UTC" whatever the zone."""
+    cookie = read_cookie(args.state)
+
+    def zone():
+        u = get_json(args.url, API + "/updates", cookie)
+        try:
+            unavailable = u.get("unavailable")
+            got = u["policy"]["window_zone"]
+        except (KeyError, TypeError, AttributeError) as e:
+            # Kept as the last reading: a body of another shape fails at the deadline.
+            raise ValueError(f"/updates has no policy.window_zone ({e!r})") from e
+        if unavailable is not None:
+            fail(f"/updates is unavailable ({unavailable}): window_zone proves nothing")
+        if got not in args.expect:
+            # Kept as the last reading, so a timeout says what it read.
+            raise ValueError(f"policy.window_zone = {got!r}")
+        return got
+
+    got = wait_for(f"policy.window_zone to read one of {args.expect!r}", ZONE_WAIT, zone)
+    # Shown only: it echoes TZ, so it proves nothing about the image.
+    try:
+        host = repr(get_json(args.url, API + "/system", cookie)["host"]["time_zone"])
+    except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError) as e:
+        host = f"(unreadable: {e})"
+    print(f"zone: policy.window_zone = {got!r}, host.time_zone = {host}")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -251,6 +283,15 @@ def main():
     s = sub.add_parser("search")
     common(s)
     s.set_defaults(fn=cmd_search)
+    s = sub.add_parser("zone")
+    common(s)
+    s.add_argument(
+        "--expect",
+        required=True,
+        action="append",
+        help="an IANA zone window_zone may read (repeat for its aliases, e.g. UTC and Etc/UTC)",
+    )
+    s.set_defaults(fn=cmd_zone)
     args = p.parse_args()
     args.fn(args)
 

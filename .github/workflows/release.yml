@@ -216,6 +216,9 @@ jobs:
             --log "$state/log.txt" --state "$state"
           python3 -I packaging/smoke/flow.py crawler --url http://127.0.0.1:8090 \
             --state "$state" --dht
+          # No TZ: the update window's zone is UTC.
+          python3 -I packaging/smoke/flow.py zone --url http://127.0.0.1:8090 \
+            --state "$state" --expect UTC
 
       - name: Compose file is valid
         run: docker compose -f docker-compose.yml config --quiet
@@ -259,14 +262,43 @@ jobs:
           code=$(docker inspect --format '{{.State.ExitCode}}' lodestar-smoke)
           [ "$code" = 0 ] || { echo "::error::lodestar-smoke exited with $code after the second stop"; exit 1; }
 
+      # The image honours TZ: jiff reads the zone from the image's zoneinfo (tzdata in the
+      # distroless base, jiff's `tzdb-zoneinfo`), so a base or feature change that loses it
+      # fails here. The same data folder and account, so the session from setup still holds.
+      - name: The image honours TZ
+        run: |
+          set -euo pipefail
+          docker run -d --name lodestar-tz --user 65532:65532 -e TZ=Europe/Berlin \
+            --health-interval 2s --health-timeout 5s \
+            --health-start-period 30s --health-retries 5 \
+            -p 8090:8090 -v "$SMOKE_DATA:/data" \
+            lodestar:smoke
+          health=
+          for i in $(seq 1 60); do
+            state=$(docker inspect --format '{{.State.Status}}' lodestar-tz)
+            health=$(docker inspect --format '{{.State.Health.Status}}' lodestar-tz)
+            echo "lodestar-tz [$i] state=$state health=$health"
+            if [ "$health" = healthy ]; then break; fi
+            if [ "$state" != running ] || [ "$health" = unhealthy ]; then break; fi
+            sleep 2
+          done
+          [ "$health" = healthy ] || { echo "::error::lodestar-tz did not become healthy"; exit 1; }
+          python3 -I packaging/smoke/flow.py zone --url http://127.0.0.1:8090 \
+            --state "$SMOKE_STATE" --expect Europe/Berlin
+          docker stop --time 60 lodestar-tz
+          code=$(docker inspect --format '{{.State.ExitCode}}' lodestar-tz)
+          [ "$code" = 0 ] || { echo "::error::lodestar-tz exited with $code after docker stop"; exit 1; }
+
       - name: Container logs
         if: always()
         run: |
           # The first-run setup token is printed redacted, even though it stops working at setup.
           redact() { sed -E 's/(setup token )[0-9A-Fa-f]{4}(-[0-9A-Fa-f]{4}){3}/\1XXXX-XXXX-XXXX-XXXX/'; }
-          for name in lodestar-smoke lodestar-volume lodestar-puid lodestar-capdrop; do
+          for name in lodestar-smoke lodestar-volume lodestar-puid lodestar-capdrop lodestar-tz; do
             docker logs "$name" 2>&1 | redact || true
           done
+          # A failed TZ step leaves its container running.
+          docker rm -f lodestar-tz >/dev/null 2>&1 || true
           # The state folder's log.txt holds the raw first-run token, and the fixture folder is
           # scratch: remove both, whatever happened before.
           rm -rf "${SMOKE_STATE:-}" "${SMOKE_FIXTURE:-}"
