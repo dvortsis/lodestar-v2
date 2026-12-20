@@ -281,6 +281,8 @@ fn action(name: &str) -> ApiResult<Action> {
 /// units, which reads the same both ways: sending the listed text back
 /// (the pack override editor resends its `unless`) keeps the row's match
 /// set. Every other row, and one that doesn't read, is listed as stored.
+/// A row near the parser's limit can write out past it: that listed text
+/// is then refused when sent back, rather than read with another size.
 fn listed(text: &str) -> String {
     match lodestar_filter::load::rule_query(text) {
         Some(stored) if parse_with(text, Units::Typed).ok().as_ref() != Some(&stored) => {
@@ -4163,7 +4165,11 @@ impl FiltersApi {
             },
             rules: rules
                 .into_iter()
-                .map(|(id, query, adult)| ClassRule { adult, id, query })
+                .map(|(id, query, adult)| ClassRule {
+                    adult,
+                    id,
+                    query: listed(&query),
+                })
                 .collect(),
         })
     }
@@ -8259,8 +8265,28 @@ mod tests {
             store
                 .set_pack_override("MW-2", Some("1\n0\nhide\nsize:<1GB"))
                 .unwrap();
+            store
+                .add_override(
+                    KIND_QUERY,
+                    b"size:<1GB",
+                    0,
+                    Some("size:>2KB"),
+                    1,
+                    None,
+                    None,
+                )
+                .unwrap();
+            store
+                .add_exception("U-1", KIND_QUERY, b"size:<3MB")
+                .unwrap();
+            store.add_class_rule("size:<5GB", false).unwrap();
         }
         let ov = api.overview().unwrap();
+        let o = &ov.overrides[0];
+        assert_eq!(o.query.as_deref(), Some("size:<1GiB"));
+        assert_eq!(o.scope.as_deref(), Some("size:>2KiB"));
+        assert_eq!(ov.exceptions[0].query.as_deref(), Some("size:<3MiB"));
+        assert_eq!(api.classes().unwrap().rules[0].query, "size:<5GiB");
         let rules: Vec<(&str, Option<&str>)> = ov
             .rules
             .iter()
@@ -8309,6 +8335,21 @@ mod tests {
             stored(row.unless_query.as_deref().unwrap()),
             stored("size:<=2MB")
         );
+    }
+
+    /// A stored row near the parser's limit can write out past it once
+    /// listed as it reads: sent back, that text is refused, not read with
+    /// another size.
+    #[test]
+    fn a_listed_row_past_the_limit_is_refused_when_sent_back() {
+        let max = lodestar_search::query::MAX_QUERY_BYTES;
+        let stored = "size:1.1TB..1.3TB ".repeat(lodestar_search::query::MAX_CLAUSES);
+        assert!(stored.len() <= max);
+        assert!(lodestar_filter::load::rule_query(&stored).is_some());
+        let shown = listed(&stored);
+        assert!(shown.len() > max, "{}", shown.len());
+        assert_eq!(query(&shown).unwrap_err().code(), "query_syntax");
+        assert!(query(&stored).is_err(), "typed, it writes out too long too");
     }
 
     /// Confirming a pack override again keeps its stored `unless` as it
