@@ -97,8 +97,8 @@ pub const FLOOR_RULES: [&str; 3] = ["CS-1a", "CS-1b", "CS-8a"];
 /// Rules whose quarantine never expires (the filter's CS-0a; a filter
 /// test keeps it equal): the core couldn't judge the torrent, so only a
 /// release lifts the hold, never the passing of time. Its sealed name
-/// goes at its expiry ([`Store::purge_filter`]):
-/// the hold keeps its hash, rule and payload signature.
+/// goes at its expiry ([`Store::purge_filter`]): the hold keeps its hash,
+/// rule and payload signature.
 pub const KEPT_RULES: [&str; 1] = ["CS-0a"];
 
 /// A quarantine row under one of [`KEPT_RULES`], with or without a
@@ -3335,7 +3335,10 @@ mod tests {
         };
         assert!(contains(&on_disk()), "the name was written");
         s.purge_filter(100, 0).unwrap();
-        assert!(!contains(&on_disk()), "the name survived its hold time");
+        assert!(
+            !contains(&on_disk()),
+            "the name is gone after its hold time"
+        );
         assert_eq!(s.held_among(&[h]).unwrap(), [true]);
     }
 

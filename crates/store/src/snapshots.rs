@@ -1576,6 +1576,22 @@ fn purge_one(
             }
         }
         drop(stmt);
+        // A kept hold's signature stays only while the store holds its
+        // hash (`hold_sig`): one the store doesn't hold loses it.
+        if crate::hold_sig::has_column(&conn)? {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT hash FROM quarantine
+                 WHERE sealed IS NULL AND sig IS NOT NULL AND {}",
+                crate::filter::kept_hold_sql("rule")
+            ))?;
+            for h in stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))? {
+                let h = h?;
+                let h20 = <[u8; 20]>::try_from(h.as_slice()).ok();
+                if !h20.is_some_and(|h| live.quarantined.contains(&h)) {
+                    unsealed.push((h, false));
+                }
+            }
+        }
         expiring = conn.query_row(
             &format!(
                 "SELECT count(*) FROM quarantine WHERE expires_at <= ?1
@@ -3303,6 +3319,36 @@ mod tests {
             rows(&copy, "SELECT sig FROM quarantine WHERE sig IS NOT NULL"),
             ["88"]
         );
+    }
+
+    /// A kept hold's signature in a snapshot goes once the store releases
+    /// the hold, at the next pass.
+    #[test]
+    fn a_kept_holds_signature_goes_with_its_release_in_a_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, db) = live(dir.path());
+        let [kept] = crate::KEPT_RULES;
+        quarantine(store.connection(), [70; 20], kept, b"live-name", T + DAY);
+        store
+            .connection()
+            .execute("UPDATE quarantine SET sig = 88", [])
+            .unwrap();
+        let snap = crate::schema::snapshot_path(&db, Plan::KNOWN_THROUGH);
+        let conn = fixture(&snap, Plan::KNOWN_THROUGH);
+        quarantine(&conn, [70; 20], kept, b"snap-name", T + 40 * DAY);
+        conn.execute("UPDATE quarantine SET sig = 88", []).unwrap();
+        drop(conn);
+        set_modified(&snap, T).unwrap();
+        store.purge_filter(T + 2 * DAY, 0).unwrap();
+        store.purge_snapshots(T + 2 * DAY, 0);
+        let sig = || rows(&snap, "SELECT sealed IS NULL, sig IS NULL FROM quarantine");
+        assert_eq!(sig(), ["1 0"], "held: the signature stays");
+        store.purge_snapshots(T + 2 * DAY + 1, 0);
+        assert_eq!(sig(), ["1 0"], "held: it stays at every pass");
+        assert!(store.release(&[70; 20]).unwrap());
+        let r = store.purge_snapshots(T + 3 * DAY, 0);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        assert_eq!(sig(), ["1 1"], "released: the signature goes");
     }
 
     /// A rollback's copy holds no kept hold's sealed name past its hold
