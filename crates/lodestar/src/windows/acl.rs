@@ -797,16 +797,54 @@ if ($f.LinkType -eq 'SymbolicLink' -or $f.LinkType -eq 'Junction') { exit 0 }
 /// `SYSTEM` and `Administrators`, inherited by everything made in it.
 pub const OWNER_ONLY_SDDL: &str = "D:PAI(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 
-/// Creates `dir` with [`OWNER_ONLY_SDDL`] in one call ([`CREATE_SCRIPT`]),
-/// so it is never open to anyone else. Needs Full Language Mode. On a path
-/// that exists by then, it changes nothing: the caller checks what's there.
+/// A backup folder's DACL ([`OWNER_ONLY_SDDL`]), with full control for
+/// `server` too when given: the account the server runs as, for a backup
+/// in the data folder's default backup folder, which the server's hourly
+/// purge keeps in step with the store and deletes when it expires.
+pub fn backup_sddl(server: Option<&str>) -> String {
+    let mut s = OWNER_ONLY_SDDL.to_string();
+    if let Some(sid) = server {
+        s.push_str(&format!("(A;OICI;FA;;;{sid})"));
+    }
+    s
+}
+
+/// [`log_folder_private`] for a backup folder: its allow entries may also
+/// name `server` ([`backup_sddl`]).
+pub fn backup_folder_private(
+    sddl: &str,
+    own: Option<&str>,
+    server: Option<&str>,
+) -> Result<(), String> {
+    let d = parse_sddl(sddl)?;
+    let owner = full_sid(&d.owner, own);
+    if !matches!(owner.as_str(), "S-1-5-18" | "S-1-5-32-544") && Some(owner.as_str()) != own {
+        return Err(format!("it belongs to {}", d.owner));
+    }
+    check_entries(&d.dacl, false, true, &|sid| {
+        private_sid(sid, own) || server.is_some_and(|s| full_sid(sid, own) == s)
+    })
+}
+
+/// Creates `dir` with [`backup_sddl`] for `server` in one call
+/// ([`CREATE_SCRIPT`]), so it is never open to anyone else. Needs Full
+/// Language Mode. On a path that exists by then, it changes nothing: the
+/// caller checks what's there.
 #[cfg(windows)]
-pub fn create_owner_only(dir: &Path) -> io::Result<()> {
+pub fn create_backup_folder(dir: &Path, server: Option<&str>) -> io::Result<()> {
     let ops = Windows {
         own_sid: process_sid(),
     };
-    ops.powershell_with(CREATE_SCRIPT, dir, OWNER_ONLY_SDDL)
+    ops.powershell_with(CREATE_SCRIPT, dir, &backup_sddl(server))
         .map(drop)
+}
+
+/// Why the backup folder `dir` isn't private ([`backup_folder_private`]
+/// for the account this process runs as and `server`), or `Ok` when it is.
+/// A folder whose descriptor can't be read isn't private: fail closed.
+#[cfg(windows)]
+pub fn backup_folder(dir: &Path, server: Option<&str>) -> Result<(), String> {
+    backup_folder_private(&folder_sddl(dir)?, process_sid(), server)
 }
 
 /// The account this process runs as, from `whoami` (the workspace forbids

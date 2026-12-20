@@ -1668,7 +1668,7 @@ fn earliest_new(ctx: &Context, before: &[String]) -> Result<Option<StoreSnapshot
         .filter(|s| !before.contains(&s.name))
         .filter_map(|s| match s.kind {
             SnapKind::PreMigration { version, repeat } => Some(((version, repeat), s)),
-            SnapKind::BeforeRollback => None,
+            SnapKind::BeforeRollback | SnapKind::Backup => None,
         })
         .min_by_key(|(k, _)| *k)
         .map(|(_, s)| s))

@@ -302,7 +302,9 @@ this on the home side because the tunnel carries the load.
   one folder to the pool path above; there are no separate hot and cold
   mappings. To keep a backup on the array, run `lodestar backup` (it writes
   into the data folder), then copy that folder to a private share with
-  `cp -a`. A backup holds `seal.key` and `auth.json`, so keep it private. See
+  `cp -a`. A backup holds `seal.key` and `auth.json`, so keep it private.
+  Backups in the data folder follow the hourly purge, and each is deleted 90
+  days after it's made. See
   [Chapter 3, §3.7](user/03-keep-lodestar-safe.md#37-back-up-and-restore). `--to` only works for a
   path the container can see, which needs its own path mapping.
 
@@ -366,6 +368,8 @@ the `hot/` folder is a subfolder of it, not a separate place.
   inside the data folder (or `--to <folder>`). It's safe while Lodestar runs.
   On Windows, a `--to` folder must be on an NTFS drive.
   The search index isn't copied: Lodestar rebuilds it from the store.
+  Backups in `backups/` follow the hourly snapshot purge, and each is deleted
+  90 days after it's made; a `--to` copy is yours to keep or delete.
 - **Update checks** are off until you turn them on (see above). When on, Lodestar checks the project's signed release page every 6 hours, and when you ask (on Windows, **(newer than v0.5.1)**). Lodestar sends no telemetry.
 
 ### Importing from Magnetico or Bitmagnet

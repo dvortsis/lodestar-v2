@@ -61,7 +61,7 @@ pub fn snapshots(db: &Path) -> Outcome<Vec<Snapshot>> {
         .map(|s| {
             let (version, repeat) = match s.kind {
                 snapshots::Kind::PreMigration { version, repeat } => (Some(version), repeat),
-                snapshots::Kind::BeforeRollback => (None, 0),
+                snapshots::Kind::BeforeRollback | snapshots::Kind::Backup => (None, 0),
             };
             Snapshot {
                 bytes: file_len(&s.path),
