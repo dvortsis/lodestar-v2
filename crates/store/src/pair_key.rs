@@ -117,8 +117,8 @@ fn first20(b: [u8; 32]) -> [u8; 20] {
     out
 }
 
-/// The keys installed in this process, each for its data folder
-/// (canonical path).
+/// The keys installed in this process, each for its data folder, named
+/// by [`folder_key`].
 static INSTALLED: Mutex<Vec<(PathBuf, PairKey)>> = Mutex::new(Vec::new());
 
 /// Whether this process has warned that a connection fell back to the
@@ -147,33 +147,46 @@ fn installed_keys() -> std::sync::MutexGuard<'static, Vec<(PathBuf, PairKey)>> {
     INSTALLED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Another key is installed for that folder.
+/// Why [`install`] installed nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AlreadyInstalled;
+pub enum InstallError {
+    /// Another key is installed for that folder.
+    AlreadyInstalled,
+    /// The path names no folder ([`folder_key`]): it goes through a `..`
+    /// after a folder that doesn't exist yet, or it can't be made
+    /// absolute (an empty path).
+    NoFolder,
+}
 
-impl std::fmt::Display for AlreadyInstalled {
+impl std::fmt::Display for InstallError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("another pair key is installed for this data folder")
+        f.write_str(match self {
+            InstallError::AlreadyInstalled => "another pair key is installed for this data folder",
+            InstallError::NoFolder => {
+                "the data folder's path names no folder (it is empty, or goes through `..` \
+                 after a folder that doesn't exist); name the data folder by a non-empty path \
+                 without `..`"
+            }
+        })
     }
 }
 
-impl std::error::Error for AlreadyInstalled {}
+impl std::error::Error for InstallError {}
 
 /// Makes `key` the key of every store file under `data_dir` that this
 /// process opens without a key of its own (the binary, from the folder's
 /// `seal.key`). The same key twice is fine; another for the same folder
-/// is refused, never swapped in. A folder named through a `..` under a
-/// folder that doesn't exist yet names no folder ([`folder_key`]): nothing
-/// is installed, so a writable open there is refused once
-/// [`require_install`] ran.
-pub fn install(data_dir: &Path, key: PairKey) -> std::result::Result<(), AlreadyInstalled> {
-    let Some(dir) = folder_key(data_dir) else {
-        return Ok(());
-    };
+/// is refused ([`InstallError::AlreadyInstalled`]), never swapped in. A
+/// path through a `..` after a folder that doesn't exist yet names no
+/// folder ([`folder_key`]) and is refused too ([`InstallError::NoFolder`]):
+/// nothing is installed, and the caller stops rather than going on
+/// without a key.
+pub fn install(data_dir: &Path, key: PairKey) -> std::result::Result<(), InstallError> {
+    let dir = folder_key(data_dir).ok_or(InstallError::NoFolder)?;
     let mut keys = installed_keys();
     match keys.iter().find(|(d, _)| *d == dir) {
         Some((_, k)) if *k == key => Ok(()),
-        Some(_) => Err(AlreadyInstalled),
+        Some(_) => Err(InstallError::AlreadyInstalled),
         None => {
             keys.push((dir, key));
             Ok(())
@@ -563,8 +576,12 @@ mod tests {
                 folder_key(&root.path().join("x").join("..").join("b")),
                 None
             );
-            // Through a `..` after a missing folder: nothing installed.
-            install(&root.path().join("x").join("..").join("c"), key).unwrap();
+            // Through a `..` after a missing folder: refused, and nothing
+            // installed.
+            assert_eq!(
+                install(&root.path().join("x").join("..").join("c"), key),
+                Err(InstallError::NoFolder)
+            );
             std::fs::create_dir(root.path().join("c")).unwrap();
             assert!(!key_installed_for(
                 &root.path().join("c").join("lodestar.db")

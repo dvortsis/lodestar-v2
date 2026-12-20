@@ -352,7 +352,38 @@ fn served_router_checks_the_host() {
         let r = get_as(port, path, &format!("elsewhere.example:{port}")).unwrap();
         assert!(r.starts_with("HTTP/1.0 421"), "{path}: {r}");
     }
-    child.kill().unwrap();
-    child.wait().unwrap();
+    // Stopped with SIGTERM, which the Unix supervisor forwards to its
+    // `serve --child`. A SIGKILL would end only the supervisor: Linux
+    // stops the child through its parent-death signal, but macOS has none,
+    // so the child kept serving and kept the stderr pipe open, and the
+    // log reader below never finished (X-macos-tests-b-hang).
+    let stopped = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(stopped.success());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let exit = loop {
+        if let Some(exit) = child.try_wait().unwrap() {
+            break exit;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("serve was still running 30 s after SIGTERM");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(exit.success(), "exit {exit:?}");
+    // The supervisor exits only once its child has, so nothing holds the
+    // pipe any more and the reader sees its end.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !log.is_finished() {
+        assert!(
+            Instant::now() < deadline,
+            "the server's stderr was still open 10 s after it exited"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
     log.join().unwrap();
 }
