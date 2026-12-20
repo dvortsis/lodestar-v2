@@ -33,9 +33,10 @@ What this file adds (README "What the driver does"):
   holds: the snapshot and its checks by any other job, not one;
 - the restore copy and the backup it came from are deleted, as the pilot
   user, straight after the restore is measured;
-- the cold start waits for search readiness before its first search, and
-  records each cold search's status: a refused one (a 503) is a finding,
-  not the run's end.
+- the cold start searches once straight after login, as at 10M, then waits
+  for search readiness before its first and second searches, and records
+  each cold search's status: a refused one (a 503) is a finding, not the
+  run's end.
 
 Run it as root inside new network and mount namespaces (README step 4):
 
@@ -628,6 +629,8 @@ def leg_summary(out, status, write_s, drain):
 
 COLD_QUERY = "file:(ext:flac size:>50MB)"  # 10M's first cold file search
 READY_POLL_S = 0.25
+READY_REQ_S = 60  # one readiness poll's request timeout, cut to the wait's time left
+READY_REQ_MIN_S = 0.1  # urllib reads a timeout of 0 as "don't block"
 ERROR_CODE_MAX = 40
 
 
@@ -642,18 +645,24 @@ def check_server(ls):
 
 
 def ready_wait(ls, limit):
-    """Before the first cold search: `/api/v1/stats` polled until the
+    """After the immediate search: `/api/v1/stats` polled until the
     server reads search-ready the way the drain reads searchable (the
     start-up count has landed, searchable equals stored, index lag 0), for
-    at most `limit` seconds. Returns (ready, seconds waited, polls that
-    failed). A server not ready in time is recorded, not a stop, and the
-    searches go ahead; a server that has gone is a stop (`check_server`)."""
+    at most `limit` seconds, each poll's request timed out at
+    min(`READY_REQ_S`, the wait's time left) so one hung poll can't
+    overrun it. Returns (ready, seconds waited, polls that failed). A
+    server not ready in time is recorded, not a stop, and the searches go
+    ahead; a server that has gone is a stop (`check_server`)."""
     t = now()
     failed = 0
     while True:
         check_server(ls)
+        left = limit - (now() - t)
         try:
-            s = ls.get("/api/v1/stats")
+            s = json.load(ls.req("/api/v1/stats",
+                                 timeout=max(READY_REQ_MIN_S, min(READY_REQ_S, left))))
+            if not isinstance(s, dict):
+                raise ValueError("stats isn't an object")
             stored = s.get("stored_torrents")
             if stored is not None and stored == s.get("searchable_torrents") \
                     and s.get("index_lag_s") == 0:
@@ -681,8 +690,10 @@ def error_code(e):
 def cold_search(ls, q):
     """One search, timed from the request to its answer: (status, ms, the
     error label or None, the body or None). A refusal (a 503, any HTTP
-    error), or no answer from a server still running, is recorded, not a
-    stop."""
+    error), a 200 whose body isn't a JSON object (`other`), or no answer
+    from a server still running, is recorded, not a stop. A server that
+    has gone is a stop, checked before the search and on no answer."""
+    check_server(ls)
     t = now()
     try:
         _, body = ls.search(q)
@@ -693,24 +704,37 @@ def cold_search(ls, q):
         ms = round((now() - t) * 1000, 1)
         check_server(ls)  # a server that has gone is a stop, not a finding
         return None, ms, "no_answer", None
-    return 200, round((now() - t) * 1000, 1), None, body
+    except ValueError:  # a 200 whose body isn't JSON
+        return 200, round((now() - t) * 1000, 1), "other", None
+    ms = round((now() - t) * 1000, 1)
+    if not isinstance(body, dict):
+        return 200, ms, "other", None
+    return 200, ms, None, body
 
 
 def cold_start(ls):
     """Step 7 (README): the server started on a dropped page cache, timed
-    to `/healthz`; the wait for search readiness (`ready_wait`, under the
-    `/healthz` limit); then the first file search and the same search
-    again, each with its status and time. A 503 there is a finding of the
-    run, not its end."""
+    to `/healthz`; one search straight after login, as at 10M (while the
+    start-up count runs: the figure comparable with 10M's
+    `first_file_search_ms`); the wait for search readiness (`ready_wait`,
+    cut so the start and the wait together stay within the `/healthz`
+    limit, and to the run's time left); then the first file search and
+    the same search again, each with its status and time. A 503 anywhere
+    here is a finding of the run, not its end."""
     st = ls.start()
+    t = now()
     ls.login()
-    ready, waited, failed = ready_wait(ls, pilot.capped(pilot.LIMITS["healthz"]))
-    c = {"start_s": round(st, 3), "ready": ready, "ready_wait_s": round(waited, 3),
-         "ready_polls_failed": failed}
+    c = {"start_s": round(st, 3)}
+    code, ms, err, _ = cold_search(ls, COLD_QUERY)
+    c |= {"immediate_code": code, "immediate_ms": ms, "immediate_error": err}
+    limit = pilot.capped(max(0.0, pilot.LIMITS["healthz"] - st - (now() - t)))
+    ready, waited, failed = ready_wait(ls, limit)
+    c |= {"ready": ready, "ready_wait_s": round(waited, 3), "ready_polls_failed": failed}
     code, ms, err, body = cold_search(ls, COLD_QUERY)
     c |= {"first_file_search_code": code, "first_file_search_ms": ms,
           "first_file_search_error": err,
-          "first_file_search_hits": None if body is None else len(body.get("hits", []))}
+          "first_file_search_hits": len(body.get("hits", [])) if body is not None
+          and isinstance(body.get("hits", []), list) else None}
     code, ms, err, _ = cold_search(ls, COLD_QUERY)
     c |= {"second_same_code": code, "second_same_ms": ms, "second_same_error": err}
     return c

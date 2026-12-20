@@ -746,11 +746,13 @@ BUSY = {"error": {"code": "search_timeout", "message": "The search took too long
 
 class ColdFake:
     """A server for the cold step: `stats` answers `/api/v1/stats` in turn
-    (the last one repeats), `searches` answers the searches in turn; an
-    exception in either is raised."""
+    (the last one repeats; bytes are a raw body), `searches` answers the
+    searches in turn; an exception in either is raised. `timeouts` keeps
+    each stats poll's request timeout."""
 
     def __init__(self, stats, searches):
         self.stats, self.searches, self.calls = list(stats), list(searches), []
+        self.timeouts = []
 
     def start(self):
         self.calls.append("start")
@@ -759,12 +761,13 @@ class ColdFake:
     def login(self):
         self.calls.append("login")
 
-    def get(self, path):
+    def req(self, path, body=None, timeout=60):
         self.calls.append(path)
+        self.timeouts.append(timeout)
         v = self.stats.pop(0) if len(self.stats) > 1 else self.stats[0]
         if isinstance(v, BaseException):
             raise v
-        return v
+        return io.BytesIO(v if isinstance(v, bytes) else json.dumps(v).encode())
 
     def search(self, q):
         self.calls.append(("search", q))
@@ -787,12 +790,14 @@ class Cold(Saved):
                  {"stored_torrents": 1300, "searchable_torrents": 1200, "index_lag_s": 0},
                  {"stored_torrents": 1300, "searchable_torrents": 1300, "index_lag_s": None},
                  READY]
-        ls = ColdFake(stats, [{"hits": [1, 2, 3]}, {"hits": [1, 2, 3]}])
+        ls = ColdFake(stats, [{"hits": []}, {"hits": [1, 2, 3]}, {"hits": [1, 2, 3]}])
         c = pilot50m.cold_start(ls)
         q = ("search", pilot50m.COLD_QUERY)
-        self.assertEqual(ls.calls, ["start", "login"] + ["/api/v1/stats"] * 4 + [q, q])
+        self.assertEqual(ls.calls, ["start", "login", q] + ["/api/v1/stats"] * 4 + [q, q])
         self.assertEqual({k: c[k] for k in ("start_s", "ready", "ready_polls_failed")},
                          {"start_s": 2.5, "ready": True, "ready_polls_failed": 0})
+        self.assertEqual((c["immediate_code"], c["immediate_error"]), (200, None))
+        self.assertIsInstance(c["immediate_ms"], float)
         self.assertGreaterEqual(c["ready_wait_s"], 0)
         self.assertEqual((c["first_file_search_code"], c["first_file_search_error"],
                           c["first_file_search_hits"]), (200, None, 3))
@@ -802,7 +807,7 @@ class Cold(Saved):
             self.assertGreaterEqual(c[k], 0)
 
     def test_a_503_is_recorded_and_the_step_carries_on(self):
-        ls = ColdFake([READY], [http_error(503, BUSY), {"hits": [1]}])
+        ls = ColdFake([READY], [{"hits": []}, http_error(503, BUSY), {"hits": [1]}])
         c = pilot50m.cold_start(ls)
         self.assertEqual((c["first_file_search_code"], c["first_file_search_error"],
                           c["first_file_search_hits"]), (503, "search_timeout", None))
@@ -812,7 +817,7 @@ class Cold(Saved):
 
     def test_both_searches_refused_are_both_recorded(self):
         busy = {"error": {"code": "search_busy", "message": "Try again in a moment."}}
-        ls = ColdFake([READY], [http_error(503, BUSY), http_error(503, busy)])
+        ls = ColdFake([READY], [{"hits": []}, http_error(503, BUSY), http_error(503, busy)])
         c = pilot50m.cold_start(ls)
         self.assertEqual((c["first_file_search_code"], c["first_file_search_error"]),
                          (503, "search_timeout"))
@@ -822,7 +827,7 @@ class Cold(Saved):
     def test_a_server_never_ready_is_recorded_not_a_stop(self):
         pilot.LIMITS["healthz"] = 0
         not_yet = {"stored_torrents": None, "searchable_torrents": 1300, "index_lag_s": None}
-        ls = ColdFake([not_yet], [{"hits": []}, {"hits": []}])
+        ls = ColdFake([not_yet], [{"hits": []}, {"hits": []}, {"hits": []}])
         c = pilot50m.cold_start(ls)
         self.assertFalse(c["ready"])
         self.assertEqual(ls.calls.count("/api/v1/stats"), 1)
@@ -831,26 +836,29 @@ class Cold(Saved):
 
     def test_failed_polls_are_counted_and_the_wait_goes_on(self):
         ls = ColdFake([urllib.error.URLError("reset"), http_error(500, b"x"),
-                       ValueError("not json"), READY], [{"hits": []}, {"hits": []}])
+                       b"not json", b"[1]", READY], [{"hits": []}] * 3)
         c = pilot50m.cold_start(ls)
-        self.assertEqual((c["ready"], c["ready_polls_failed"]), (True, 3))
+        self.assertEqual((c["ready"], c["ready_polls_failed"]), (True, 4))
 
     def test_the_wait_is_capped_by_the_runs_time_left(self):
         pilot.DEADLINE[0] = pilot.now() - 1
         with self.assertRaisesRegex(pilot.Stop, "time ran out"):
-            pilot50m.cold_start(ColdFake([READY], []))
+            pilot50m.cold_start(ColdFake([READY], [{"hits": []}]))
 
     def test_no_answer_is_recorded_too(self):
-        ls = ColdFake([READY], [urllib.error.URLError("timed out"), TimeoutError()])
+        ls = ColdFake([READY], [TimeoutError(), urllib.error.URLError("timed out"),
+                                TimeoutError()])
         c = pilot50m.cold_start(ls)
+        self.assertEqual((c["immediate_code"], c["immediate_error"]), (None, "no_answer"))
         self.assertEqual((c["first_file_search_code"], c["first_file_search_error"]),
                          (None, "no_answer"))
         self.assertEqual((c["second_same_code"], c["second_same_error"]), (None, "no_answer"))
 
     def test_a_server_that_exited_is_a_stop_not_a_finding(self):
         class Exits(ColdFake):
-            """The server's process exits at `when`: at login (so in the
-            readiness wait) or at the first search (no answer)."""
+            """The server's process exits at `when`: at login (so before
+            the immediate search), at the immediate search (no answer), or
+            at a readiness poll (so in the wait)."""
 
             def __init__(self, when, stats, searches):
                 super().__init__(stats, searches)
@@ -858,15 +866,20 @@ class Cold(Saved):
                 self.proc = mock.Mock(poll=lambda: 1 if self.exited else None)
 
             def login(self):
-                self.exited = self.when == "login"
+                self.exited = self.exited or self.when == "login"
 
             def search(self, q):
-                self.exited = self.when == "search"
+                self.exited = self.exited or self.when == "search"
                 return super().search(q)
+
+            def req(self, path, body=None, timeout=60):
+                self.exited = self.exited or self.when == "stats"
+                return super().req(path, body, timeout)
 
         for when, stats, searches in (
                 ("login", [{"stored_torrents": None}], []),
-                ("search", [READY], [urllib.error.URLError("refused")])):
+                ("search", [READY], [urllib.error.URLError("refused")]),
+                ("stats", [{"stored_torrents": None}], [{"hits": []}])):
             with self.assertRaisesRegex(pilot.Stop, r"server exited in the cold step \(log 04\)"):
                 pilot50m.cold_start(Exits(when, stats, searches))
 
@@ -875,6 +888,60 @@ class Cold(Saved):
         with mock.patch.object(pilot50m, "WATCH", [w]), \
                 self.assertRaisesRegex(pilot.Stop, "under 75 GiB during cold"):
             pilot50m.cold_start(ColdFake([{"stored_torrents": None}], []))
+
+    def test_the_immediate_search_runs_before_the_wait_and_a_503_there_carries_on(self):
+        not_yet = {"stored_torrents": None, "searchable_torrents": 0, "index_lag_s": None}
+        ls = ColdFake([not_yet, READY], [http_error(503, BUSY), {"hits": [1]}, {"hits": [1]}])
+        c = pilot50m.cold_start(ls)
+        q = ("search", pilot50m.COLD_QUERY)
+        self.assertEqual(ls.calls, ["start", "login", q] + ["/api/v1/stats"] * 2 + [q, q])
+        self.assertEqual((c["immediate_code"], c["immediate_error"]), (503, "search_timeout"))
+        self.assertIsInstance(c["immediate_ms"], float)
+        self.assertGreaterEqual(c["immediate_ms"], 0)
+        self.assertEqual((c["ready"], c["first_file_search_code"], c["first_file_search_hits"],
+                          c["second_same_code"]), (True, 200, 1, 200))
+
+    def test_the_immediate_search_scrubs_its_error_body(self):
+        ls = ColdFake([READY], [http_error(503, b"<html>busy at /var/x</html>"),
+                                {"hits": []}, {"hits": []}])
+        c = pilot50m.cold_start(ls)
+        self.assertEqual((c["immediate_code"], c["immediate_error"]), (503, "other"))
+
+    def test_a_malformed_200_body_is_other_not_a_crash(self):
+        class Bad(ColdFake):
+            def search(self, q):
+                self.calls.append(("search", q))
+                v = self.searches.pop(0)
+                if v == "bad":
+                    raise json.JSONDecodeError("bad", "x", 0)
+                return 0.004, v
+
+        c = pilot50m.cold_start(Bad([READY], ["bad", ["not", "an", "object"], {"hits": 7}]))
+        self.assertEqual((c["immediate_code"], c["immediate_error"]), (200, "other"))
+        self.assertEqual((c["first_file_search_code"], c["first_file_search_error"],
+                          c["first_file_search_hits"]), (200, "other", None))
+        self.assertEqual((c["second_same_code"], c["second_same_error"]), (200, None))
+
+    def test_the_wait_shares_the_healthz_limit_with_the_start(self):
+        pilot.LIMITS["healthz"] = 2  # the fake start took 2.5 s: no wait left, one poll
+        not_yet = {"stored_torrents": None, "searchable_torrents": 1300, "index_lag_s": None}
+        ls = ColdFake([not_yet], [{"hits": []}] * 3)
+        c = pilot50m.cold_start(ls)
+        self.assertFalse(c["ready"])
+        self.assertEqual(ls.calls.count("/api/v1/stats"), 1)
+        self.assertEqual(ls.timeouts, [pilot50m.READY_REQ_MIN_S])
+
+    def test_a_poll_is_timed_out_within_the_wait(self):
+        pilot.LIMITS["healthz"] = 900
+        ls = ColdFake([READY], [{"hits": []}] * 3)
+        pilot50m.cold_start(ls)
+        self.assertEqual(ls.timeouts, [pilot50m.READY_REQ_S])
+        pilot.LIMITS["healthz"] = 32.5  # 30 s left after the fake's 2.5 s start
+        ls = ColdFake([READY], [{"hits": []}] * 3)
+        pilot50m.cold_start(ls)
+        self.assertEqual(len(ls.timeouts), 1)
+        self.assertLessEqual(ls.timeouts[0], 30)
+        self.assertGreater(ls.timeouts[0], 29)
 
     def test_only_a_label_of_the_error_body_is_kept(self):
         for body, want in ((BUSY, "search_timeout"), (b"<html>busy</html>", "other"),
@@ -885,7 +952,7 @@ class Cold(Saved):
             self.assertEqual(pilot50m.error_code(http_error(503, body)), want, body)
 
     def test_the_block_passes_the_reports_hygiene(self):
-        ls = ColdFake([READY], [http_error(503, BUSY), {"hits": [1]}])
+        ls = ColdFake([READY], [http_error(503, BUSY), http_error(503, BUSY), {"hits": [1]}])
         c = pilot50m.gib_bigs(pilot50m.cold_start(ls))
         self.assertFalse([v for v in c.values() if pilot50m.big(v)])
         json.dumps(c)  # serialises as it stands
