@@ -10,6 +10,7 @@ import {
 	formatPercent,
 	formatSpan
 } from '$lib/format';
+import { setLocale } from '$lib/paraglide/runtime.js';
 import Exceptions from './Exceptions.svelte';
 import Funnel from './Funnel.svelte';
 import {
@@ -396,7 +397,9 @@ describe('Exceptions', () => {
 		const row = screen.getByTestId('insights-exception-filter_core_gate');
 		expect(row.dataset.severity).toBe('warning');
 		expect(row.textContent).toContain('the likeliest first');
-		expect(row.textContent).toContain('show only the torrents already checked');
+		expect(row.textContent).toContain(
+			"Until it's done, search and browse show only the torrents already checked. No action needed."
+		);
 		expect(row.textContent).not.toContain('%');
 		expect(screen.queryByTestId('insights-exception-filter_core_gate-stuck')).toBeNull();
 		expect(screen.getByTestId('insights-exception-filter_core_gate-fix').getAttribute('href')).toBe(
@@ -404,17 +407,39 @@ describe('Exceptions', () => {
 		);
 	});
 
-	it("shows phase 2's share as sent, and a dash when it's absent", () => {
+	it("shows phase 2's share as sent, and phase 1's words when there's none", () => {
 		coreGate({ phase: 2, after: 117, progress: 0.29 });
 		expect(text('insights-exception-filter_core_gate')).toContain(
-			'checking every stored torrent again after a rules change: 29% done'
+			"checking every stored torrent again after a rules change: 29% done. Until it's done, search and browse show only the torrents already checked. No action needed."
 		);
 		cleanup();
 		coreGate({ phase: 2, after: 399, progress: 0.99 });
 		expect(text('insights-exception-filter_core_gate')).toContain(': 99% done');
 		cleanup();
 		coreGate({ phase: 2 });
-		expect(text('insights-exception-filter_core_gate')).toContain(': — done');
+		const row = text('insights-exception-filter_core_gate');
+		expect(row).toContain('the likeliest first');
+		expect(row).toContain('No action needed.');
+		expect(row).not.toContain('%');
+		expect(row).not.toContain('—');
+	});
+
+	it('says no "No action needed." for a re-judge stuck in phase 1 either', () => {
+		coreGate({ phase: 1, stalled_since: 100, failed_attempts: 3 });
+		const row = text('insights-exception-filter_core_gate');
+		expect(row).toContain('the likeliest first');
+		expect(row).not.toContain('No action needed.');
+		expect(row).toContain('Copy diagnostics (Settings → About)');
+	});
+
+	it('joins "No action needed." with no space in zh', () => {
+		setLocale('zh', { reload: false });
+		try {
+			coreGate({ phase: 1 });
+			expect(text('insights-exception-filter_core_gate')).toContain('种子。无需操作。');
+		} finally {
+			setLocale('en', { reload: false });
+		}
 	});
 
 	it('says how long the re-judge has been stuck and how many tries failed', () => {
@@ -429,6 +454,8 @@ describe('Exceptions', () => {
 			new Date(100_000).toISOString()
 		);
 		expect(row.textContent).toContain('Copy diagnostics (Settings → About)');
+		expect(row.textContent).not.toContain('No action needed.');
+		expect(row.textContent).toContain('50% done.');
 	});
 
 	it('says so when nothing needs attention', () => {
