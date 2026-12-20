@@ -31,10 +31,16 @@ Owns:
 - **A heavy job replaced while pending reads `cancelled`.**
   - On a push to main, `ci-ok` passes a `cancelled` need only when all three hold:
     - it's one of the heavy jobs;
-    - it never started: the Actions API shows no runner for any cancelled job in the run, which rules out a timed-out or hand-stopped job;
+    - it never started: the Actions API shows no runner for any cancelled job in the run, and at least one cancelled job without one. That rules out a job that timed out, or was stopped by hand after it started;
     - a newer main push run of this workflow exists: the newest run's `run_number` is higher than this run's.
   - A cancelled drift job always fails.
-  - It reads that through the Actions API, with `actions: read` on the `ci-ok` job only. The token and values reach the script through `env`.
+  - **A whole run cancelled by hand while its heavy jobs were still queued** passes when a newer run exists, which tests a superset of it.
+  - It reads all this through the Actions API. The `actions: read` scope on `ci-ok`'s token is the runner's ruling (2026-12-20): a read-only token, scoped to the job, not an account or repository permission. The token and values reach the script through `env`.
+- **The ordering race:** a heavy job joins its group when `changes` ends, not in run order.
+  - When two merges land seconds apart, the older run's job can replace the newer one's.
+  - The newer run's `ci-ok` then finds a replaced job and no newer run. It fails with `ci-ok: a heavy job was replaced by an older main run's job; re-run failed jobs`.
+  - That fails closed: no run reads green that shouldn't. A re-run puts the job back in its group.
+  - The runner's sweep re-runs a newest main run that fails with that message, without flagging it.
   - A `failure` still fails.
 - **On pull requests and every other event,** `ci-ok`'s check is the same step as before, byte for byte.
 - **A superseded main run** then ends `cancelled`, which the blocker sweep doesn't count as red. That relies on the runner's sweep (`tools/blockers.py`, kept outside this repository): it skips `cancelled` runs when it picks main's latest result, so a superseded run never hides a failed one. Nothing in this repository tests it.
@@ -47,4 +53,11 @@ Owns:
 - the heavy jobs' groups: shared only by main pushes, never cancelling, with each matrix leg's keys;
 - no shared group on any other job;
 - `ci-ok`'s permissions (`actions: read` only) and its check off main, byte for byte;
-- the main-push check, run against a stand-in `gh` in each case: a failure, a replaced heavy job, no newer run, an unreadable answer, a job that had started, and a cancelled drift job.
+- the main-push check, run against a stand-in `gh` that applies the real `--jq` filters to fixture JSON and records the queries. The cases:
+  - a failure;
+  - a replaced heavy job, with the API filters asserted;
+  - the ordering race and its message;
+  - no newest run;
+  - a job that had started;
+  - no replaced job;
+  - a cancelled drift job.

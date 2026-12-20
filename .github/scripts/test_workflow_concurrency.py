@@ -10,7 +10,7 @@ merge replaces only a pending one (docs/decisions/2026-12-20-X-ci-main-concurren
 Run: python3 .github/scripts/test_workflow_concurrency.py
 """
 
-import os
+import json
 import re
 import subprocess
 import tempfile
@@ -193,43 +193,68 @@ class CiOkTest(unittest.TestCase):
         heavy = next(line for line in step if line.strip().startswith("HEAVY:"))
         self.assertEqual(set(heavy.split(":", 1)[1].split()), HEAVY)
         code = script(step)
+        replaced = {"conclusion": "cancelled", "runner_name": None}
+        blank = {"conclusion": "cancelled", "runner_name": ""}
+        started = {"conclusion": "cancelled", "runner_name": "GitHub Actions 7"}
+        done = {"conclusion": "success", "runner_name": "GitHub Actions 2"}
 
-        def run(needs, newest="12", started="0"):
-            results = "[" + ", ".join(f'"{r}"' for r in needs.values()) + "]"
+        def run(needs, newest=12, jobs=(replaced, blank, done)):
+            """Runs the check with a stand-in `gh api PATH --jq FILTER` that applies the
+            real filter to fixture JSON. Returns (exit code, output, gh's arguments)."""
+            runs = {"workflow_runs": [] if newest is None else [{"run_number": newest}]}
             with tempfile.TemporaryDirectory() as tmp:
-                gh = Path(tmp) / "gh"
-                # A stand-in for `gh api … --jq …`: the value the query would give.
+                tmp = Path(tmp)
+                (tmp / "runs.json").write_text(json.dumps(runs))
+                (tmp / "jobs.json").write_text(json.dumps({"jobs": list(jobs)}))
+                gh = tmp / "gh"
                 gh.write_text(
                     "#!/bin/bash\n"
-                    f'case "$2" in */jobs*) echo "{started}" ;; *) echo "{newest}" ;; esac\n'
+                    f'printf "%s\\n" "$*" >> {tmp}/calls\n'
+                    f'case "$2" in */jobs*) f={tmp}/jobs.json ;; *) f={tmp}/runs.json ;; esac\n'
+                    '[ "$3" = --jq ] || exit 9\n'
+                    'jq -r "$4" "$f"\n'
                 )
                 gh.chmod(0o755)
                 env = {
                     "PATH": f"{tmp}:/usr/bin:/bin",
-                    "RESULTS": results,
-                    "NEEDS": "{" + ", ".join(f'"{k}": {{"result": "{r}"}}' for k, r in needs.items()) + "}",
+                    "RESULTS": json.dumps(list(needs.values())),
+                    "NEEDS": json.dumps({k: {"result": r} for k, r in needs.items()}),
                     "HEAVY": " ".join(sorted(HEAVY)),
                     "REPO": "o/r",
                     "RUN_ID": "99",
                     "RUN_NUMBER": "10",
                 }
-                return subprocess.run(["bash", "-e", "-c", code], env=env, capture_output=True).returncode
+                r = subprocess.run(["bash", "-e", "-c", code], env=env, capture_output=True, text=True)
+                calls = (tmp / "calls").read_text() if (tmp / "calls").exists() else ""
+                return r.returncode, r.stdout, calls
 
         ok = {"changes": "success", "openapi": "success"}
-        self.assertEqual(run({**ok, "test": "skipped"}), 0)
-        self.assertNotEqual(run({**ok, "test": "failure"}), 0)
-        # A heavy job a newer merge replaced while pending passes.
-        self.assertEqual(run({**ok, "test": "cancelled", "fuzz": "cancelled"}), 0)
-        # Not with no newer run, or an unreadable answer.
-        self.assertNotEqual(run({**ok, "test": "cancelled"}, newest="10"), 0)
-        self.assertNotEqual(run({**ok, "test": "cancelled"}, newest=""), 0)
-        self.assertNotEqual(run({**ok, "test": "cancelled"}, newest="null"), 0)
-        # Not a job that had started: it timed out or was stopped by hand.
-        self.assertNotEqual(run({**ok, "test": "cancelled"}, started="1"), 0)
-        self.assertNotEqual(run({**ok, "test": "cancelled"}, started=""), 0)
+        self.assertEqual(run({**ok, "test": "skipped"})[0], 0)
+        self.assertNotEqual(run({**ok, "test": "failure"})[0], 0)
+        # A heavy job a newer merge replaced while pending passes, and the queries
+        # ask for this workflow's newest main push run and this run's jobs.
+        code_, out, calls = run({**ok, "test": "cancelled", "fuzz": "cancelled"})
+        self.assertEqual(code_, 0, out)
+        self.assertIn("api repos/o/r/actions/runs/99/jobs?per_page=100 --jq ", calls)
+        self.assertIn(
+            "api repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=1 --jq ",
+            calls,
+        )
+        # An older run's job replaced this run's: it fails with the message the
+        # runner's sweep re-runs on.
+        code_, out, _ = run({**ok, "test": "cancelled"}, newest=10)
+        self.assertNotEqual(code_, 0)
+        self.assertIn("ci-ok: a heavy job was replaced by an older main run's job; re-run failed jobs\n", out)
+        # No newest run to read.
+        self.assertNotEqual(run({**ok, "test": "cancelled"}, newest=None)[0], 0)
+        # A job that had started: it timed out, or was stopped by hand after it started.
+        self.assertNotEqual(run({**ok, "test": "cancelled"}, jobs=(replaced, started))[0], 0)
+        # No replaced job in the listing.
+        self.assertNotEqual(run({**ok, "test": "cancelled"}, jobs=())[0], 0)
+        self.assertNotEqual(run({**ok, "test": "cancelled"}, jobs=(done,))[0], 0)
         # Never a drift job.
-        self.assertNotEqual(run({**ok, "windows-service-smoke": "cancelled"}), 0)
-        self.assertNotEqual(run({**ok, "openapi": "cancelled"}), 0)
+        self.assertNotEqual(run({**ok, "windows-service-smoke": "cancelled"})[0], 0)
+        self.assertNotEqual(run({**ok, "openapi": "cancelled"})[0], 0)
 
 
 if __name__ == "__main__":
