@@ -1211,17 +1211,22 @@ fn spawn_sweeper(shared: &Arc<Shared>, every: Duration) -> Result<JoinHandle<()>
 /// [`WARM_AT_MOST`], when the handle stops, or when a swap retires the
 /// index it's warming (the new one was just written). What it read is
 /// [`Serving::warmed`].
-fn spawn_warmer(shared: &Arc<Shared>) -> Result<JoinHandle<()>> {
+fn spawn_warmer(shared: &Arc<Shared>) -> std::io::Result<JoinHandle<()>> {
     let sh = shared.clone();
     std::thread::Builder::new()
         .name("index-warm".into())
         .spawn(move || {
             let index = lock(&sh.current).clone();
-            let stop = || sh.stopping() || !Arc::ptr_eq(&*lock(&sh.current), &index);
-            let warmed = index.warm(WARM_AT_MOST, &stop);
+            let warmed = index.warm(WARM_AT_MOST, &|| warm_should_stop(&sh, &index));
             *lock(&sh.warmed) = Some(warmed);
         })
-        .map_err(Error::Io)
+}
+
+/// Whether the start's warm-up of `index` should end before its next
+/// chunk: the handle is stopping, or a swap retired `index` (the one
+/// swapped in was just written). Takes `current`'s mutex only to compare.
+fn warm_should_stop(shared: &Shared, index: &Arc<SearchIndex>) -> bool {
+    shared.stopping() || !Arc::ptr_eq(&lock(&shared.current), index)
 }
 
 /// Tries to open an older index this many times before failing the
@@ -2932,7 +2937,7 @@ mod tests {
     }
 
     #[test]
-    fn a_start_warms_the_serving_index_once() {
+    fn a_start_warms_every_planned_column_of_the_serving_index() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("index");
         let db = tmp.path().join("s.db");
@@ -2950,6 +2955,33 @@ mod tests {
         );
         assert_eq!(warmed, serving.index().warm(WARM_AT_MOST, &|| false));
         serving.shutdown().unwrap();
+    }
+
+    /// The warm-up's stop turns true when a swap retires its index or the
+    /// handle stops, and a stop joins its thread.
+    #[test]
+    fn the_warm_up_stops_at_a_swap_or_a_stop_and_halt_joins_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("index");
+        let db = tmp.path().join("s.db");
+        let mut writer = Store::open(&db, StoreConfig::default()).unwrap();
+        add(&mut writer, "Old.Show.mkv");
+        let (current, _) = exact_old(&root, &mut writer);
+        let serving = Serving::open_or_rebuild(&root, &db, quick(current)).unwrap();
+        let shared = &serving.shared;
+        let index = lock(&shared.current).clone();
+        assert!(!warm_should_stop(shared, &index));
+        // Another index swapped in retires this one.
+        let (other, _) = crate::testing::index_with(2, 1);
+        let kept = std::mem::replace(&mut *lock(&shared.current), Arc::new(other));
+        assert!(warm_should_stop(shared, &index));
+        *lock(&shared.current) = kept;
+        assert!(!warm_should_stop(shared, &index));
+        // A stop ends it, and joins the thread: what it read is recorded.
+        serving.stop().unwrap();
+        assert!(warm_should_stop(shared, &index));
+        assert!(lock(&serving.warmer).is_none(), "joined");
+        assert!(serving.warmed().is_some(), "{:?}", serving.warmed());
     }
 
     fn wait_for(what: &str, mut done: impl FnMut() -> bool) {

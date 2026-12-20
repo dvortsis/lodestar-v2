@@ -16,7 +16,9 @@
 //! fields, two thirds of everything the search read (the decisions
 //! file has the measurement). A clause the file index selects by
 //! itself also scans the torrent index's `id` column ([`crate::files`],
-//! `IdsQuery`), which is small (ids grow with the documents).
+//! `IdsQuery`), which is small (ids grow with the documents), so it goes
+//! second, before the `torrent` column, where the cap can't starve it
+//! once the `size` column fits.
 //!
 //! **What it does.** One thread reads those columns front to back, in
 //! [`WARM`]'s order, a [`CHUNK`] at a time, touching every page of each
@@ -27,9 +29,10 @@
 //! **Bounds.** At most [`WARM_AT_MOST`] bytes per index. It checks its
 //! stop before each chunk (the serving index's stop, or the index no
 //! longer serving after a swap) and ends within a chunk's read. It
-//! changes nothing on disk and holds no lock a search or the indexer
-//! takes: a search that needs a page the warm-up hasn't reached yet
-//! reads it itself, as it always did.
+//! changes nothing on disk. Its reads take no lock; the serving index's
+//! stop check takes only `current`'s mutex, briefly, once per chunk, to
+//! see whether a swap retired the index. A search that needs a page the
+//! warm-up hasn't reached yet reads it itself, as it always did.
 
 use std::hint::black_box;
 
@@ -38,10 +41,12 @@ use tantivy::columnar::DynamicColumnHandle;
 
 use crate::index::SearchIndex;
 
-/// The most bytes one warm-up reads (the runner's call, X-cold-search-503):
-/// the file index's `size` column at about the corpus the 10M import
-/// ran, with room. It's page cache, not the process's own memory: the
-/// kernel drops it first under pressure.
+/// The most bytes one warm-up reads (the runner's call, X-cold-search-503).
+/// The file index's `size` column was about 23 B a torrent on the
+/// 800,000-torrent sample, so about 230 MB at 10M: the cap covers it
+/// with room until about 45M, and at 47M (about 1.07 GB) it binds in or
+/// just after that column, leaving the others unwarmed. It's page cache, not the process's own memory:
+/// the kernel drops it first under pressure.
 pub const WARM_AT_MOST: u64 = 1 << 30;
 
 /// Bytes read between two checks of the stop.
@@ -58,14 +63,23 @@ pub enum Side {
     Files,
 }
 
-/// The columns warmed, in order: the file index's `size` first (read
-/// whole by an off-floor size bound), then its `torrent` (read for
-/// every matching file), then the torrent index's `id` (a file clause's
-/// join).
-pub const WARM: [(Side, &str); 3] = [
-    (Side::Files, "size"),
-    (Side::Files, "torrent"),
-    (Side::Torrents, "id"),
+/// The columns warmed, in order, as (index, column, name in the logs):
+/// the file index's `size` first (read whole by an off-floor size
+/// bound), then the torrent index's `id` (a file clause's join, small),
+/// then the file index's `torrent` (read for every matching file).
+pub const WARM: [(Side, &str, &str); 3] = [
+    (Side::Files, "size", "files.size"),
+    (Side::Torrents, "id", "torrents.id"),
+    (Side::Files, "torrent", "files.torrent"),
+];
+
+/// [`Warmed::whole`]'s columns as the logs name them: always a prefix of
+/// [`WARM`], since it reads them in order.
+const WHOLE: [&str; 4] = [
+    "none",
+    "files.size",
+    "files.size,torrents.id",
+    "files.size,torrents.id,files.torrent",
 ];
 
 /// What a warm-up read.
@@ -75,11 +89,20 @@ pub struct Warmed {
     pub bytes: u64,
     /// Per-segment columns read whole.
     pub columns: u32,
+    /// [`WARM`]'s columns read whole in every segment: its first `whole`.
+    pub whole: u32,
     /// It stopped at [`WARM_AT_MOST`] (or the budget given) before the
     /// last column.
     pub capped: bool,
     /// It was stopped before the end.
     pub stopped: bool,
+}
+
+impl Warmed {
+    /// The columns read whole in every segment, as the logs name them.
+    pub fn whole_columns(&self) -> &'static str {
+        WHOLE[(self.whole as usize).min(WHOLE.len() - 1)]
+    }
 }
 
 impl SearchIndex {
@@ -88,13 +111,13 @@ impl SearchIndex {
     /// The serving index runs it on a thread of its own after a start
     /// ([`crate::Serving`]); a tool can run it before a first search.
     /// A column the index doesn't have (an older schema) is skipped, and
-    /// a column that can't be opened ends the warm-up: it's only a head
-    /// start, and the search that needs it reports the error.
+    /// a column that can't be opened or read ends the warm-up: it's only
+    /// a head start, and the search that needs it reports the error.
     pub fn warm(&self, budget: u64, stop: &dyn Fn() -> bool) -> Warmed {
         let snapshots = [self.searcher(), self.files_searcher()];
         let mut warmed = Warmed::default();
         let mut left = budget;
-        for (side, name) in WARM {
+        for (side, name, _) in WARM {
             let searcher = match side {
                 Side::Torrents => &snapshots[0],
                 Side::Files => &snapshots[1],
@@ -129,6 +152,7 @@ impl SearchIndex {
                     return warmed;
                 }
             }
+            warmed.whole += 1;
         }
         warmed
     }
@@ -220,7 +244,7 @@ mod tests {
         let (t, f) = (index.searcher(), index.files_searcher());
         let mut bytes = 0;
         let mut columns = 0;
-        for (side, name) in WARM {
+        for (side, name, _) in WARM {
             let s = match side {
                 Side::Torrents => &t,
                 Side::Files => &f,
@@ -244,10 +268,29 @@ mod tests {
             Warmed {
                 bytes,
                 columns,
+                whole: 3,
                 capped: false,
                 stopped: false,
             }
         );
+        assert_eq!(warmed.whole_columns(), WHOLE[3]);
+    }
+
+    #[test]
+    fn the_logged_names_follow_the_order() {
+        for (n, whole) in WHOLE.iter().enumerate() {
+            let names: Vec<_> = WARM[..n].iter().map(|w| w.2).collect();
+            let want = if n == 0 {
+                "none".into()
+            } else {
+                names.join(",")
+            };
+            assert_eq!(*whole, want);
+        }
+        let mut w = Warmed::default();
+        assert_eq!(w.whole_columns(), "none");
+        w.whole = 1;
+        assert_eq!(w.whole_columns(), "files.size");
     }
 
     #[test]
@@ -273,6 +316,7 @@ mod tests {
             Warmed {
                 bytes: 0,
                 columns: 0,
+                whole: 0,
                 capped: false,
                 stopped: true,
             }
