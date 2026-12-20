@@ -397,7 +397,7 @@ pub(crate) struct Plan {
 impl Plan {
     /// The newest schema version this table knows. A new migration must
     /// say here what its schema means for the purge.
-    pub(crate) const KNOWN_THROUGH: i64 = 25;
+    pub(crate) const KNOWN_THROUGH: i64 = 26;
 
     /// Per schema version (see the PR's table and `docs/decisions`):
     ///
@@ -517,6 +517,9 @@ impl Plan {
             // V25 (X-cluster-reconcile-keys) adds a saved key's remote
             // holder id and lease token, fencing numbers beside a row
             // already there: nothing more to purge.
+            // V26 (X-pair-keys) keeps the pairs in a keyed format
+            // (`swarm_pair_keys`), read with the install's key: a snapshot
+            // loses what's under a held hash's partner.
             15..=Self::KNOWN_THROUGH => Some(Plan {
                 torrents: true,
                 filter: true,
@@ -773,11 +776,20 @@ impl Live {
             held.extend(hash(h).map(|h| (h, at)));
         }
         // What's under a held hash's partner goes as what's under the hash.
-        if has_table(conn, "swarm_pairs")? {
-            let mut stmt = conn.prepare_cached(
+        // V26 keeps the pairs keyed (`swarm_pair_keys`, the install's key);
+        // V19 to V25, `swarm_pairs`.
+        let sql = if has_table(conn, "swarm_pair_keys")? {
+            Some("SELECT pair_open(?1, sealed) FROM swarm_pair_keys WHERE k = pair_k(?1)")
+        } else if has_table(conn, "swarm_pairs")? {
+            Some(
                 "SELECT v2 FROM swarm_pairs WHERE v1 = ?1
                  UNION SELECT v1 FROM swarm_pairs WHERE v2 = ?1",
-            )?;
+            )
+        } else {
+            None
+        };
+        if let Some(sql) = sql {
+            let mut stmt = conn.prepare_cached(sql)?;
             let mut partners = |h: &[u8; 20]| -> rusqlite::Result<Vec<[u8; 20]>> {
                 let rows = stmt.query_map([&h[..]], |r| r.get::<_, Vec<u8>>(0))?;
                 let mut out = Vec::new();
@@ -1758,7 +1770,7 @@ fn purge_one(
             // the lists' put-aside reaches what's under a listed hash's
             // partner; an older one has them applied after, to the holds
             // the lists left too.
-            let paired = has_table(&tx, "swarm_pairs")?;
+            let paired = has_table(&tx, "swarm_pairs")? || has_table(&tx, "swarm_pair_keys")?;
             if paired {
                 crate::pairs::carry_to_copy(&tx, live, now)?;
             }
@@ -2626,6 +2638,9 @@ mod tests {
     /// holds.
     fn fixture(path: &Path, version: i64) -> Connection {
         let conn = Connection::open(path).unwrap();
+        // V26's statements call the pair functions, as on every store
+        // connection.
+        crate::pair_key::ensure_registered(&conn).unwrap();
         conn.execute_batch(
             "CREATE TABLE schema_migrations (
                  version    INTEGER PRIMARY KEY,
@@ -3523,6 +3538,33 @@ mod tests {
     /// An older copy has them applied: the partner of a hash held there
     /// gets a copy of the hold's tombstone or quarantine row (a floor
     /// hash's, a tombstone under the floor's rule), never a floor entry.
+    /// A copy at V24 takes, in `swarm_pairs`, the
+    /// pairs of the hashes it holds or lists, and no other.
+    #[test]
+    fn a_plain_copy_takes_only_the_pairs_it_holds_or_lists() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _db) = live(dir.path());
+        let (held, held_p, other, other_p) =
+            ([0xd1u8; 20], [0xd2u8; 20], [0xd3u8; 20], [0xd4u8; 20]);
+        let c = store.connection();
+        crate::pairs::record(c, &[held, held_p]).unwrap();
+        crate::pairs::record(c, &[other, other_p]).unwrap();
+        c.execute(
+            "INSERT INTO tombstones (hash, rule, at) VALUES (?1, 'P-1', 5)",
+            [&held[..]],
+        )
+        .unwrap();
+        let copy = dir.path().join("plain.tmp");
+        drop(fixture(&copy, 24));
+        purge_for_restore(store.connection(), &copy, T).unwrap();
+        let hex = |h: [u8; 20]| h.iter().map(|b| format!("{b:02X}")).collect::<String>();
+        assert_eq!(
+            rows(&copy, "SELECT hex(v1) || ' ' || hex(v2) FROM swarm_pairs"),
+            [format!("{} {}", hex(held), hex(held_p))],
+            "only the held hash's pair"
+        );
+    }
+
     #[test]
     fn a_rollback_copy_takes_the_live_stores_pairs() {
         for version in [Plan::KNOWN_THROUGH, 18] {
@@ -3538,11 +3580,7 @@ mod tests {
             );
             let c = store.connection();
             for (a, b) in [(t1, t2), (q1, q2), (f1, f2)] {
-                c.execute(
-                    "INSERT INTO swarm_pairs (v1, v2) VALUES (?1, ?2)",
-                    params![&a[..], &b[..]],
-                )
-                .unwrap();
+                crate::pairs::record(c, &[a, b]).unwrap();
             }
             c.execute(
                 "INSERT INTO tombstones (hash, rule, at) VALUES (?1, 'P-1', 5)",
@@ -3589,8 +3627,8 @@ mod tests {
             let hex = |h: [u8; 20]| h.iter().map(|b| format!("{b:02X}")).collect::<String>();
             if version == Plan::KNOWN_THROUGH {
                 assert_eq!(
-                    one("SELECT count(*) FROM swarm_pairs"),
-                    ["3"],
+                    one("SELECT count(*) FROM swarm_pair_keys"),
+                    ["6"],
                     "the live store's pairs"
                 );
             }
@@ -3636,17 +3674,11 @@ mod tests {
     /// (a copy that knows the put-aside) or held as the list holds.
     #[test]
     fn a_rollback_copy_follows_a_list_through_the_pairs() {
-        for version in [Plan::KNOWN_THROUGH, 18, 17] {
+        for version in [Plan::KNOWN_THROUGH, 25, 24, 18, 17] {
             let dir = tempfile::tempdir().unwrap();
             let (mut store, _db) = live(dir.path());
             let (listed, partner) = ([0xf1u8; 20], [0xf2u8; 20]);
-            store
-                .connection()
-                .execute(
-                    "INSERT INTO swarm_pairs (v1, v2) VALUES (?1, ?2)",
-                    params![&listed[..], &partner[..]],
-                )
-                .unwrap();
+            crate::pairs::record(store.connection(), &[listed, partner]).unwrap();
             let id = store
                 .add_subscription(&crate::NewSubscription {
                     url: "https://lists.invalid/d",
@@ -3686,8 +3718,11 @@ mod tests {
             }
             purge_for_restore(store.connection(), &copy, T).unwrap();
             let one = |sql: &str| rows(&copy, sql);
-            if version == Plan::KNOWN_THROUGH {
+            if version >= 24 {
+                // Through the copy's own pairs: a V24 copy gets the
+                // listed hash's pair in `swarm_pairs`.
                 assert_eq!(one("SELECT id FROM list_pending"), ["1"], "v{version}");
+                assert_eq!(one("SELECT id FROM torrents"), ["1", "2"], "v{version}");
             } else {
                 // A build that doesn't read the pairs: held as the list
                 // holds, whether or not it knows the put-aside.

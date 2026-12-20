@@ -2072,7 +2072,7 @@ fn prepare(
     lodestar_filter::packs::upgrade::ensure_seeded(&mut store, &packs, now)?;
     let mut filter = StoreFilter::read(&store)?;
     // A hash paired with a held one is refused as the held one is
-    // (`swarm_pairs`): intake never fetches it.
+    // (the pair records): intake never fetches it.
     filter.state.held.extend(
         store
             .held_partners()?

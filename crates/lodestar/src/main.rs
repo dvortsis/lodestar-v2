@@ -59,6 +59,9 @@ use crate::services::{BoxError, Services};
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> ExitCode {
+    // Every store this process opens holds its pair records under its
+    // data folder's key, never the development key (X-pair-keys).
+    lodestar_store::pair_key::require_install();
     // A copy started by Restart now that fails waits for Enter on its
     // console, so its window doesn't close unread (X-win-restart-followups-2).
     // Read first, before anything runs: a bad config fails early.
@@ -111,6 +114,7 @@ fn run() -> ExitCode {
         | Command::Rollback(_)
         | Command::Vacuum
         | Command::Reindex
+        | Command::ResetPairRecords { .. }
         | Command::Rollup(_)
         | Command::Worker(_)
         | Command::Companion(_)
@@ -241,6 +245,14 @@ fn run() -> ExitCode {
             {
                 return serve_folder_stopped(e);
             }
+            // Before any store opens: the folder's pair key, which `serve`
+            // makes if missing (its update rollbacks open snapshots
+            // writable). On Unix, once the folder check above has passed;
+            // on Windows, once the folder is made private (below).
+            #[cfg(unix)]
+            if let Err(e) = config.install_pair_key() {
+                return cli::report(&cli::LoadError::Folder(cli::util::Failure::Failed(e)));
+            }
             // On Unix, `serve` is the supervisor (§12.2), still
             // single-threaded here; the work runs in its `--child`.
             #[cfg(unix)]
@@ -277,6 +289,10 @@ fn run() -> ExitCode {
                 }
                 _ => windows::data_folder::secure(&config.data_dir),
             };
+            #[cfg(windows)]
+            if let Err(e) = config.install_pair_key() {
+                return cli::report(&cli::LoadError::Folder(cli::util::Failure::Failed(e)));
+            }
             // Logging first, so the child's update events are kept.
             init_logging(&config.log);
             dropped.log(&config.data_dir);

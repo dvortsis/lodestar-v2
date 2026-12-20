@@ -37,6 +37,7 @@ pub mod memstats;
 pub mod notify_log;
 pub mod open;
 mod pack_scan;
+pub mod pair_key;
 #[cfg(test)]
 mod pair_tests;
 mod pairs;
@@ -369,6 +370,9 @@ pub struct StoreConfig {
     pub compression_level: i32,
     /// Keep the info dictionary minus `pieces` (off by default, §3).
     pub archive_raw: bool,
+    /// The key of this store's pair records ([`pair_key`]): `None` takes
+    /// the one the process installed ([`pair_key::install`]).
+    pub pair_key: Option<pair_key::PairKey>,
 }
 
 impl Default for StoreConfig {
@@ -377,6 +381,7 @@ impl Default for StoreConfig {
             mmap_size: 256 << 20,
             compression_level: 19,
             archive_raw: false,
+            pair_key: None,
         }
     }
 }
@@ -893,6 +898,10 @@ impl Store {
         let conn = open::open_file(path.as_ref(), open::Access::ReadOnly, schema::BUSY_TIMEOUT)?;
         conn.pragma_update(None, "mmap_size", config.mmap_size as i64)?;
         schema::check_current(&conn)?;
+        if let Some(key) = &config.pair_key {
+            pair_key::register(&conn, Some(key.clone()))?;
+            pair_key::verify(&conn, open::Access::ReadOnly, Some(key))?;
+        }
         Store::load(conn, config)
     }
 
@@ -902,9 +911,16 @@ impl Store {
     fn init(conn: Connection, path: Option<&Path>, config: StoreConfig) -> Result<Store> {
         conn.busy_timeout(schema::BUSY_TIMEOUT)?;
         let mut conn = open::checked(conn, open::Access::ReadWrite)?;
+        let key = pair_key::resolve(config.pair_key.as_ref(), path);
+        pair_key::register(&conn, key.clone())?;
+        // No key: refused before a migration could write anything.
+        if key.is_none() {
+            pair_key::verify(&conn, open::Access::ReadWrite, None)?;
+        }
         schema::configure(&conn, config.mmap_size)?;
         schema::migrate(&mut conn, path)?;
         schema_check::check(&conn)?;
+        pair_key::verify(&conn, open::Access::ReadWrite, key.as_ref())?;
         let mut store = Store::load(conn, config)?;
         store.copies_dropped = blob_check::run(&mut store.conn, &mut store.codec)?;
         store.path = path.map(Path::to_path_buf);

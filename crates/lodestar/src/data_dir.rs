@@ -48,7 +48,7 @@ pub fn ensure(dir: &Path) -> io::Result<bool> {
 
 /// What Lodestar leaves in a data folder; one is enough.
 #[cfg(unix)]
-pub const MARKERS: [&std::ffi::CStr; 3] = [c"lodestar.db", c"config.toml", c"index"];
+pub const MARKERS: [&std::ffi::CStr; 4] = [c"lodestar.db", c"config.toml", c"index", c"seal.key"];
 
 /// Whether the folder open as `dir` is plainly Lodestar's: it holds one of
 /// the [`MARKERS`] or nothing at all. A mis-pointed folder (`/srv`, a home
@@ -61,10 +61,11 @@ pub fn looks_like_data(dir: rustix::fd::BorrowedFd<'_>) -> io::Result<bool> {
 /// A worker's folder: [`MARKERS`], and what the worker itself leaves
 /// there (`secrets.key`, `cluster`).
 #[cfg(unix)]
-pub const WORKER_MARKERS: [&std::ffi::CStr; 5] = [
+pub const WORKER_MARKERS: [&std::ffi::CStr; 6] = [
     c"lodestar.db",
     c"config.toml",
     c"index",
+    c"seal.key",
     c"secrets.key",
     c"cluster",
 ];
@@ -423,6 +424,20 @@ mod tests {
         set_mode(&dir, 0o755);
         assert_eq!(tighten(&dir), Action::Warn);
         assert_eq!(mode_of(&dir), 0o755);
+    }
+
+    /// A folder holding only the `seal.key` a command made in it is
+    /// Lodestar's, and is tightened.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_holding_only_the_seal_key_is_tightened() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("data");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("seal.key"), [7u8; 32]).unwrap();
+        set_mode(&dir, 0o755);
+        assert_eq!(tighten(&dir), Action::Tighten);
+        assert_eq!(mode_of(&dir), 0o700);
     }
 
     #[cfg(unix)]

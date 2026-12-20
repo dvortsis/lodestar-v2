@@ -1322,6 +1322,24 @@ impl Config {
         lodestar_search::index_dir(&self.data_dir.join("index"))
     }
 
+    /// Installs the data folder's pair key ([`lodestar_store::pair_key`])
+    /// for every store this process opens under it, from `seal.key`,
+    /// which it creates if missing (only once the folder exists). Every
+    /// entry point that may open a store calls this first: the CLI's
+    /// config load, `serve`'s start and the Windows service's.
+    pub fn install_pair_key(&self) -> Result<(), String> {
+        self.install_pair_key_with(true)
+    }
+
+    /// [`install_pair_key`](Self::install_pair_key), but with `create`
+    /// false a missing `seal.key` is left missing and nothing installed:
+    /// for the verbs that only read the store, which never write a pair
+    /// record and mustn't make the key (a healthcheck run before the
+    /// server's first start would make it with the wrong owner).
+    pub fn install_pair_key_with(&self, create: bool) -> Result<(), String> {
+        install_folder_pair_key(&self.data_dir, create)
+    }
+
     pub fn store_config(&self) -> StoreConfig {
         StoreConfig {
             mmap_size: self.store.mmap_mib << 20,
@@ -1575,9 +1593,166 @@ fn parse_hex20(s: &str) -> Option<[u8; 20]> {
     Some(out)
 }
 
+/// Installs the pair key of the data folder `dir` from its `seal.key`
+/// ([`Config::install_pair_key_with`]); with `create` false a missing key
+/// is left missing and nothing is installed. A missing folder installs
+/// nothing.
+pub(crate) fn install_folder_pair_key(dir: &Path, create: bool) -> Result<(), String> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    let path = dir.join("seal.key");
+    let seal = if create {
+        seal_key(&path)?
+    } else {
+        match crate::filter_load::read_seal_key(&path)? {
+            Some(seal) => seal,
+            None => return Ok(()),
+        }
+    };
+    lodestar_store::pair_key::install(dir, lodestar_store::pair_key::PairKey::from_seal_key(&seal))
+        .map_err(|e| format!("{}: {e}", dir.display()))
+}
+
+/// The install's seal key at `path` (`seal.key`): read if it exists, else
+/// made and written owner-only. It seals quarantined names, and the pair
+/// records' key derives from it ([`Config::install_pair_key`]). Errors name
+/// the file, never the key.
+pub(crate) fn seal_key(path: &Path) -> Result<[u8; 32], String> {
+    if let Some(key) = crate::filter_load::read_seal_key(path)? {
+        return Ok(key);
+    }
+    let key = lodestar_filter::Sealer::generate_key().map_err(|e| e.to_string())?;
+    write_seal_key(path, key)
+}
+
+/// Writes `key` as a new `seal.key` at `path` (owner-only); if another
+/// process made one first, that one's key.
+pub(crate) fn write_seal_key(path: &Path, key: [u8; 32]) -> Result<[u8; 32], String> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = match options.open(path) {
+        Ok(f) => f,
+        // Another process made it first: use its key.
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            return crate::filter_load::read_seal_key(path)?
+                .ok_or_else(|| format!("reading {}: gone", path.display()));
+        }
+        Err(e) => return Err(format!("creating {}: {e}", path.display())),
+    };
+    file.write_all(&key)
+        .and_then(|()| file.sync_all())
+        .map_err(|e| format!("writing {}: {e}", path.display()))?;
+    Ok(key)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// X-pair-keys, every entry that may open a store: the CLI's config
+    /// load (every verb, `serve` and `worker` go through it) installs the
+    /// data folder's pair key from `seal.key`, made there if missing,
+    /// before anything opens a store; a store opened as the binary opens
+    /// it then records under that key. (`serve`'s own start is
+    /// `services`' `a_taken_http_port_fails_the_start_before_anything_runs`;
+    /// the Windows service's load calls [`Config::install_pair_key`] too.)
+    #[test]
+    fn a_verb_that_only_reads_never_makes_the_seal_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let d = data.to_string_lossy().into_owned();
+        let env = move |k: &str| (k == "LODESTAR_DATA_DIR").then(|| d.clone());
+        crate::cli::load_config(
+            &crate::cli::Command::Healthcheck,
+            None,
+            &crate::cli::Install::here(),
+            env.clone(),
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert!(!data.join("seal.key").exists(), "a fresh folder keeps none");
+        let stats = crate::cli::Command::Stats(crate::cli::StatsArgs { json: false });
+        crate::cli::load_config(
+            &stats,
+            None,
+            &crate::cli::Install::here(),
+            env.clone(),
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert!(!data.join("seal.key").exists(), "a read makes none");
+        // A malformed one fails a verb that reads the store, naming the
+        // file; a verb that opens no store never reads it.
+        std::fs::write(data.join("seal.key"), b"short").unwrap();
+        let err = crate::cli::load_config(
+            &stats,
+            None,
+            &crate::cli::Install::here(),
+            env.clone(),
+            |_| Ok(()),
+        )
+        .expect_err("refused");
+        assert!(format!("{err:?}").contains("seal.key"), "{err:?}");
+        for verb in [crate::cli::Command::Healthcheck, crate::cli::Command::Lists] {
+            crate::cli::load_config(
+                &verb,
+                None,
+                &crate::cli::Install::here(),
+                env.clone(),
+                |_| Ok(()),
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn every_entry_installs_the_pair_key_before_a_store_opens() {
+        use lodestar_store::Store;
+        use lodestar_store::pair_key::{CHECK_SETTING, PairKey, install};
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let d = data.to_string_lossy().into_owned();
+        let env = move |k: &str| (k == "LODESTAR_DATA_DIR").then(|| d.clone());
+        let (config, _) = crate::cli::load_config(
+            &crate::cli::Command::Vacuum,
+            None,
+            &crate::cli::Install::here(),
+            env,
+            |_| Ok(()),
+        )
+        .unwrap();
+        let seal = crate::filter_load::read_seal_key(&data.join("seal.key"))
+            .unwrap()
+            .expect("made at the load");
+        let key = PairKey::from_seal_key(&seal);
+        // Installed for the folder: another key for it is refused.
+        assert!(install(&data, PairKey::development()).is_err());
+        install(&data, key.clone()).unwrap();
+        let store = Store::open(config.db_path(), config.store_config()).unwrap();
+        store
+            .connection()
+            .execute(
+                "INSERT INTO settings (key, value) VALUES (?1, pair_check())",
+                [CHECK_SETTING],
+            )
+            .unwrap();
+        let check: String = store
+            .connection()
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                [CHECK_SETTING],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(check, key.check());
+        assert_ne!(check, PairKey::development().check());
+    }
 
     #[test]
     fn the_config_is_read_within_its_cap() {

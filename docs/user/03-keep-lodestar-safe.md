@@ -635,7 +635,7 @@ API keys, which let other apps such as [Torznab](glossary.md#torznab) clients ta
 |---|---|
 | `lodestar.db` | The database. It is the source of truth. |
 | `auth.json` | The admin password hash and the key that signs sessions. |
-| `seal.key` | The key that unseals the names Lodestar holds back for review. |
+| `seal.key` | The key that unseals the names Lodestar holds back for review, and that reads the database's records of hybrid torrents (torrents with two hashes). Without it, the database won't open until you run `lodestar reset-pair-records` (see [the command line](../operations.md#10-the-command-line)). |
 | `config.toml` | Your settings file, if you made one. |
 
 The search index isn't in the backup. Lodestar rebuilds it from the database. `secrets.key` isn't in it either. That file protects the secrets you entered for integrations, proxies and notification channels. After a restore to a new server, enter them again.

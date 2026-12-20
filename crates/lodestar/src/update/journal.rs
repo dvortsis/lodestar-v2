@@ -295,6 +295,16 @@ fn marked_plan(ctx: &Ctx, failed: &str, previous: &str) -> Result<Option<Snapsho
             ));
         }
     };
+    // Without the data folder's pair key no snapshot opens writable: said
+    // as such, not as a snapshot that doesn't verify.
+    if lodestar_store::pair_key::install_required()
+        && !lodestar_store::pair_key::key_installed_for(&ctx.db)
+    {
+        return Err(format!(
+            "{failed} upgraded the store, and the data folder's seal.key isn't loaded, so the \
+             snapshot from before the upgrade can't be opened. Nothing was changed"
+        ));
+    }
     if let Some(snap) = choose_snapshot(&ctx.db, m.from, &m.before) {
         return Ok(Some(snap));
     }
