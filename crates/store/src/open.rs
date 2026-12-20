@@ -56,6 +56,18 @@ pub enum Access {
 /// `busy` is the connection's busy timeout, set before anything is read;
 /// locking and journal modes are the caller's.
 pub fn open_file(path: &Path, access: Access, busy: Duration) -> Result<Connection> {
+    open_file_with(path, access, busy, None)
+}
+
+/// [`open_file`] with the pair key given (`key`), rather than the one
+/// installed for the file's folder: for a backup purged with its own
+/// folder's key.
+pub(crate) fn open_file_with(
+    path: &Path,
+    access: Access,
+    busy: Duration,
+    key: Option<&crate::pair_key::PairKey>,
+) -> Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_NO_MUTEX
         | match access {
             Access::ReadOnly => OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -64,16 +76,32 @@ pub fn open_file(path: &Path, access: Access, busy: Duration) -> Result<Connecti
     let conn = Connection::open_with_flags(path, flags)?;
     conn.busy_timeout(busy)?;
     harden(&conn)?;
+    // The given key's functions, for everything that runs from here.
+    if let Some(key) = key {
+        crate::pair_key::register(&conn, Some(key.clone()))?;
+    }
     if schema_check::recorded_version(&conn)? > crate::schema::latest_schema_version() {
         let conn = inert(conn)?;
-        held_to_key(&conn, path)?;
+        crate::pair_key::verify(
+            &conn,
+            Access::ReadOnly,
+            crate::pair_key::resolve(key, Some(path)).as_ref(),
+        )?;
         return Ok(conn);
     }
-    let conn = checked(conn, access)?;
+    let conn = match key {
+        None => checked(conn, access)?,
+        // Hardened above; `checked` would put the folder's key back.
+        Some(_) => {
+            let mut conn = conn;
+            schema_check::verify(&mut conn, access == Access::ReadWrite)?;
+            conn
+        }
+    };
     crate::pair_key::verify(
         &conn,
         access,
-        crate::pair_key::resolve(None, Some(path)).as_ref(),
+        crate::pair_key::resolve(key, Some(path)).as_ref(),
     )?;
     Ok(conn)
 }

@@ -631,6 +631,13 @@ API keys, which let other apps such as [Torznab](glossary.md#torznab) clients ta
 
 `lodestar backup` makes a consistent copy of everything that can't be rebuilt, and it is safe while Lodestar runs. It writes a new folder `lodestar-backup-<time>` under `backups/` in the data folder, with a `README.txt` that repeats the restore steps.
 
+**(Newer than v0.5.1)** Lodestar keeps the backups in `backups/` in step with the database:
+
+- Each hour it applies to them the deletions, holds and lists it applies to the database.
+- It deletes a backup 90 days after it was made, as it does the copies it takes for an update. Copy a backup off the server to keep it longer.
+- Copy a backup off while Lodestar is stopped, or right after `lodestar backup` finishes.
+- A backup you write elsewhere with `--to` is yours. Lodestar never changes or deletes it, and it keeps everything the database held when you made it.
+
 | File in the backup | What it holds |
 |---|---|
 | `lodestar.db` | The database. It is the source of truth. |
@@ -775,7 +782,7 @@ On Windows, `lodestar backup` finds the data folder by itself, so you don't need
 - **Installed (the MSI):** the service's folder, `C:\ProgramData\Lodestar`. If that folder isn't private, the command refuses, as the service does, and says how to fix it.
 - **Portable:** the `data` folder beside `lodestar.exe`, when you run it from that folder.
 
-**(Newer than v0.5.1)** If you choose where the backup goes with `--to`, choose a folder on an NTFS drive. A FAT32 or exFAT drive, such as many USB sticks, can't keep the backup private, so the backup stops there.
+**(Newer than v0.5.1)** If you choose where the backup goes with `--to`, choose a folder on an NTFS drive. A FAT32 or exFAT drive, such as many USB sticks, can't keep the backup private, so the backup stops there. Lodestar never changes or deletes a backup written with `--to`. Keep it private, and delete it once you're done with it.
 
 If the command says `no store at`, it names the folder it looked in. Point it at the folder that holds `lodestar.db`, for example `D:\Lodestar`, then run it again in the same window:
 
