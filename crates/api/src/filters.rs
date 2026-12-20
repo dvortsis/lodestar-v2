@@ -274,6 +274,22 @@ fn action(name: &str) -> ApiResult<Action> {
     })
 }
 
+/// Stored query text as `GET /filters` lists it. Stored text reads with
+/// [`Units::Stored`] (`KB`…`TB` in 1,024s) and what the editor sends back
+/// reads as typed, so a row stored before typed units whose two readings
+/// differ is listed as that stored reading written out, in bytes or IEC
+/// units, which reads the same both ways: sending the listed text back
+/// (the pack override editor resends its `unless`) keeps the row's match
+/// set. Every other row, and one that doesn't read, is listed as stored.
+fn listed(text: &str) -> String {
+    match lodestar_filter::load::rule_query(text) {
+        Some(stored) if parse_with(text, Units::Typed).ok().as_ref() != Some(&stored) => {
+            stored.to_query()
+        }
+        _ => text.to_owned(),
+    }
+}
+
 /// A query the user typed in the Filters editor: a rule or its `unless`,
 /// an *Always allow* entry, an override's query or scope, an exception's
 /// query, a classification rule, or the live test's draft. It reads sizes
@@ -3143,7 +3159,7 @@ impl FiltersApi {
                 .iter()
                 .map(|(id, q)| AllowEntry {
                     id: *id,
-                    query: q.clone(),
+                    query: listed(q),
                 })
                 .collect(),
             core: CoreRule::ALL
@@ -3167,7 +3183,7 @@ impl FiltersApi {
                         keyword: m.keyword,
                         never_applies: never_applies.contains(&e.id),
                         payload: m.payload,
-                        query: m.query,
+                        query: m.query.as_deref().map(listed),
                         rule: e.rule.clone(),
                     }
                 })
@@ -3184,8 +3200,8 @@ impl FiltersApi {
                         id: o.id,
                         keyword: m.keyword,
                         payload: m.payload,
-                        query: m.query,
-                        scope: o.scope.clone(),
+                        query: m.query.as_deref().map(listed),
+                        scope: o.scope.as_deref().map(listed),
                         shadow_until: o.shadow_until,
                         strength: if o.strength == 1 {
                             "neutralize"
@@ -3260,7 +3276,7 @@ impl FiltersApi {
                                 base: o.decoded.base,
                                 changed: o.changed,
                                 paused: o.paused,
-                                unless: o.unless_text().map(str::to_owned),
+                                unless: o.unless_text().map(listed),
                                 unreadable: o.unreadable(),
                             }),
                         })
@@ -3277,9 +3293,9 @@ impl FiltersApi {
                     action: action_name(r.action),
                     enabled: r.enabled,
                     id: r.id,
-                    query: r.query.clone(),
+                    query: listed(&r.query),
                     shadow_until: r.shadow_until,
-                    unless: r.unless_query.clone(),
+                    unless: r.unless_query.as_deref().map(listed),
                 })
                 .collect(),
             subscriptions: subs.iter().map(subscriptions::entry).collect(),
@@ -8222,6 +8238,77 @@ mod tests {
         assert_eq!(r.draft, Some(false), "typed: under 1,000,000,000 bytes");
         let d = r.decision.as_ref().expect("the stored rule still holds it");
         assert_eq!((d.rule.as_str(), d.action.as_str()), ("U-1", "hide"));
+    }
+
+    /// A row stored before typed units is listed as it reads, in bytes or
+    /// IEC units, so sending the listed text back (an API client's
+    /// `update_rule`, the pack override editor's `unless`) keeps its match
+    /// set. A row both readings agree on is listed as stored.
+    #[test]
+    fn a_stored_row_is_listed_as_it_reads_so_resending_it_keeps_its_set() {
+        let (_dir, api, _ids) = sized_library(&[1]);
+        {
+            let mut store = api.store();
+            store
+                .add_rule("size:<1GB", Action::Hide.code(), None, Some("size:<=2MB"))
+                .unwrap();
+            store
+                .add_rule("ext:exe size:<1GiB", Action::Hide.code(), None, None)
+                .unwrap();
+            store.add_allow("size:>4TB").unwrap();
+            store
+                .set_pack_override("MW-2", Some("1\n0\nhide\nsize:<1GB"))
+                .unwrap();
+        }
+        let ov = api.overview().unwrap();
+        let rules: Vec<(&str, Option<&str>)> = ov
+            .rules
+            .iter()
+            .map(|r| (r.query.as_str(), r.unless.as_deref()))
+            .collect();
+        assert_eq!(
+            rules,
+            [
+                ("size:<1GiB", Some("size:<=2MiB")),
+                ("ext:exe size:<1GiB", None)
+            ]
+        );
+        assert_eq!(ov.allow[0].query, "size:>4TiB");
+        let mw2 = ov
+            .packs
+            .iter()
+            .flat_map(|p| &p.rules)
+            .find(|r| r.id == "MW-2")
+            .unwrap();
+        let unless = mw2.pack_override.as_ref().unwrap().unless.as_deref();
+        assert_eq!(unless, Some("size:<1GiB"));
+        // What the editor reads from the listed text is what the stored
+        // text reads as.
+        let stored = |t: &str| lodestar_filter::load::rule_query(t).unwrap();
+        assert_eq!(query(unless.unwrap()).unwrap(), stored("size:<1GB"));
+        assert_eq!(query("size:>4TiB").unwrap(), stored("size:>4TB"));
+        // Resending the listed rule to change only its action keeps it.
+        let id = ov.rules[0].id;
+        api.apply(
+            &Change::UpdateRule {
+                id,
+                enabled: None,
+                query: Some(rules[0].0.into()),
+                action: Some("flag".into()),
+                unless: rules[0].1.map(str::to_owned),
+                shadow_days: None,
+            },
+            Assessment::default(),
+            1_000,
+        )
+        .unwrap();
+        let set = api.store().rule_set().unwrap();
+        let row = set.rules.iter().find(|r| r.id == id).unwrap();
+        assert_eq!(stored(&row.query), stored("size:<1GB"));
+        assert_eq!(
+            stored(row.unless_query.as_deref().unwrap()),
+            stored("size:<=2MB")
+        );
     }
 
     /// Confirming a pack override again keeps its stored `unless` as it
