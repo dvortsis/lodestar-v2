@@ -308,8 +308,8 @@ pub(crate) fn carry_to_copy(
         }
         // What the copy stores ([`plain_stored`]): a hybrid's record pairs
         // the two hashes of one stored row, so the copy's hybrid torrents
-        // and import candidates are probed, one live lookup each.
-        let mut hybrids = Vec::new();
+        // and import candidates are probed, one live lookup each, as the
+        // rows are read (`swarm_pairs` is another table).
         for sql in [
             "SELECT info_hash FROM torrents WHERE info_hash_v2 IS NOT NULL",
             "SELECT hash FROM import_candidates WHERE hash_v2 IS NOT NULL",
@@ -323,13 +323,17 @@ pub(crate) fn carry_to_copy(
                 continue;
             }
             let mut stmt = tx.prepare(sql)?;
-            for h in stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))? {
-                hybrids.extend(<[u8; 20]>::try_from(h?).ok());
-            }
-        }
-        for h in hybrids.iter().filter(|h| !reach.contains(*h)) {
-            for p in partners(live, h).map_err(sqlite)? {
-                add.execute(params![&h[..], &p[..]])?;
+            let mut rows = stmt.query([])?;
+            while let Some(r) = rows.next()? {
+                let Ok(h) = <[u8; 20]>::try_from(r.get::<_, Vec<u8>>(0)?) else {
+                    continue;
+                };
+                if reach.contains(&h) {
+                    continue;
+                }
+                for p in partners(live, &h).map_err(sqlite)? {
+                    add.execute(params![&h[..], &p[..]])?;
+                }
             }
         }
         return Ok(0);
@@ -579,8 +583,8 @@ const PLAIN_PAGE: usize = 10_000;
 
 /// Pages through `c`'s `swarm_pairs` rows in key order, `PLAIN_PAGE` at a
 /// time, and gives `page` each page's rows that [`trim_plain`] drops:
-/// those with neither hash in `reach` whose pair `live` records too (one
-/// probe of its keyed records a row). A row `live` doesn't record stays:
+/// those with neither hash in `reach` or stored ([`plain_stored`]) whose
+/// pair `live` records too (one probe of its keyed records a row). A row `live` doesn't record stays:
 /// a rollback to `c` reaches the partner through it. Stops when `page`
 /// returns `false`. Nothing for a store without the table.
 fn plain_outside(
@@ -648,8 +652,8 @@ pub(crate) fn any_plain_outside(
 }
 
 /// Drops, in `c`'s transaction, `c`'s `swarm_pairs` rows with neither
-/// hash in `reach` whose pair the live store `live` records, a page at a
-/// time; how many went.
+/// hash in `reach` or stored ([`plain_stored`]) whose pair the live store
+/// `live` records, a page at a time; how many went.
 pub(crate) fn trim_plain(
     c: &Connection,
     reach: &HashSet<[u8; 20]>,

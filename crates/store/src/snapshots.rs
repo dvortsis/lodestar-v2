@@ -4014,7 +4014,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let (mut store, db) = live(dir.path());
             let snap = crate::schema::snapshot_path(&db, version + 1);
-            let pairs: [([u8; 20], [u8; 20]); 10] = [
+            let pairs: [([u8; 20], [u8; 20]); 12] = [
                 ([0xa1; 20], [0xb1; 20]), // tombstone
                 ([0xa2; 20], [0xb2; 20]), // quarantine, under the partner
                 ([0xa3; 20], [0xb3; 20]), // floor entry
@@ -4025,6 +4025,8 @@ mod tests {
                 ([0xa8; 20], [0xb8; 20]), // a torrent, under the v1 hash
                 ([0xa9; 20], [0xb9; 20]), // an unverified item, under the partner
                 ([0xaa; 20], [0xba; 20]), // an import candidate
+                ([0xab; 20], [0xbb; 20]), // a candidate's truncated v2 hash
+                ([0xac; 20], [0xbc; 20]), // a torrent's truncated v2 hash
             ];
             // The live store records each pair.
             for (a, b) in &pairs {
@@ -4097,6 +4099,27 @@ mod tests {
                     [&pairs[9].0[..]],
                 )
                 .unwrap();
+                // Stored under another v1 hash, the pair's hash their
+                // truncated v2 hash only.
+                let v2 = |h: [u8; 20]| {
+                    let mut v = [0x5au8; 32];
+                    v[..20].copy_from_slice(&h);
+                    v
+                };
+                c.execute(
+                    "INSERT INTO import_candidates (hash, hash_v2, job, name, missing, privacy, at)
+                         VALUES (?1, ?2, 1, CAST('a' AS BLOB), 6, 0, 0)",
+                    params![&[0xdbu8; 20][..], &v2(pairs[10].1)[..]],
+                )
+                .unwrap();
+                c.execute(
+                    "INSERT INTO torrents (info_hash, info_hash_v2, name, size, piece_len,
+                         piece_count, file_count, info_size, flags, discovered_at, metadata_at,
+                         last_seen_at)
+                     VALUES (?1, ?2, 'x', 1, 1, 1, 1, 1, 0, 1, 1, 1)",
+                    params![&[0xdcu8; 20][..], &v2(pairs[11].1)[..]],
+                )
+                .unwrap();
             }
             set_modified(&snap, T).unwrap();
             let r = store.purge_snapshots(T + DAY, 0);
@@ -4104,7 +4127,8 @@ mod tests {
             assert_eq!(
                 rows(&snap, "SELECT v1 FROM swarm_pairs ORDER BY v1"),
                 [
-                    "h161", "h162", "h163", "h164", "h165", "h166", "h168", "h169", "h170"
+                    "h161", "h162", "h163", "h164", "h165", "h166", "h168", "h169", "h170", "h171",
+                    "h172"
                 ],
                 "v{version}"
             );
@@ -4398,9 +4422,9 @@ mod tests {
                 // Values past the kinds hold or list nothing, so a hash is
                 // often outside everything.
                 prop::collection::vec(0u8..8, 8),
-                prop::collection::vec(0u8..6, 8),
+                prop::collection::vec(0u8..12, 8),
                 prop::collection::vec(0u8..8, 8),
-                prop::collection::vec(0u8..8, 8),
+                prop::collection::vec(0u8..12, 8),
                 prop::collection::vec(any::<bool>(), 8),
                 prop::collection::vec(any::<bool>(), 8),
             )
@@ -4533,14 +4557,27 @@ mod tests {
                 .unwrap();
             }
             lists(&s, &k.snap_listed);
+            // An odd hash is stored as the truncated v2 hash of a row under
+            // another v1 hash only.
+            let v2 = |i: usize| {
+                let mut v = [0x5au8; 32];
+                v[..20].copy_from_slice(&hash(i));
+                v
+            };
+            let other = |i: usize| [0x90 + i as u8; 20];
             for (i, on) in k.stored.iter().enumerate() {
                 if *on {
+                    let (v1, v2) = if i % 2 == 1 {
+                        (other(i), Some(v2(i)))
+                    } else {
+                        (hash(i), None)
+                    };
                     s.execute(
-                        "INSERT INTO torrents (info_hash, name, size, piece_len, piece_count,
-                             file_count, info_size, flags, discovered_at, metadata_at,
-                             last_seen_at)
-                         VALUES (?1, 'x', 1, 1, 1, 1, 1, 0, 1, 1, 1)",
-                        [&hash(i)[..]],
+                        "INSERT INTO torrents (info_hash, info_hash_v2, name, size, piece_len,
+                             piece_count, file_count, info_size, flags, discovered_at,
+                             metadata_at, last_seen_at)
+                         VALUES (?1, ?2, 'x', 1, 1, 1, 1, 1, 0, 1, 1, 1)",
+                        params![&v1[..], v2.as_ref().map(|v| &v[..])],
                     )
                     .unwrap();
                 }
@@ -4555,20 +4592,30 @@ mod tests {
             )
             .unwrap();
             for (i, on) in k.unstored.iter().enumerate() {
-                if *on {
-                    s.execute(
-                        "INSERT INTO unverified_items (network, key, source_id, sources, flags,
-                             claims, first_at, last_at) VALUES (0, ?1, 0, 1, 0, NULL, 0, 0)",
-                        [&hash(i)[..]],
-                    )
-                    .unwrap();
-                    s.execute(
-                        "INSERT INTO import_candidates (hash, job, name, missing, privacy, at)
-                             VALUES (?1, 1, CAST('a' AS BLOB), 6, 0, 0)",
-                        [&hash(i)[..]],
-                    )
-                    .unwrap();
+                if !*on {
+                    continue;
                 }
+                if i % 2 == 1 {
+                    s.execute(
+                        "INSERT INTO import_candidates (hash, hash_v2, job, name, missing,
+                             privacy, at) VALUES (?1, ?2, 1, CAST('a' AS BLOB), 6, 0, 0)",
+                        params![&[0xa0 + i as u8; 20][..], &v2(i)[..]],
+                    )
+                    .unwrap();
+                    continue;
+                }
+                s.execute(
+                    "INSERT INTO unverified_items (network, key, source_id, sources, flags,
+                         claims, first_at, last_at) VALUES (0, ?1, 0, 1, 0, NULL, 0, 0)",
+                    [&hash(i)[..]],
+                )
+                .unwrap();
+                s.execute(
+                    "INSERT INTO import_candidates (hash, job, name, missing, privacy, at)
+                         VALUES (?1, 1, CAST('a' AS BLOB), 6, 0, 0)",
+                    [&hash(i)[..]],
+                )
+                .unwrap();
             }
             drop(s);
             set_modified(&snap, T).unwrap();
@@ -4598,8 +4645,12 @@ mod tests {
                 .prepare(
                     "SELECT hash FROM tombstones UNION SELECT hash FROM quarantine
                      UNION SELECT hash FROM cs_hashes UNION SELECT info_hash FROM torrents
+                     UNION SELECT substr(info_hash_v2, 1, 20) FROM torrents
+                         WHERE info_hash_v2 IS NOT NULL
                      UNION SELECT key FROM unverified_items WHERE network = 0
-                     UNION SELECT hash FROM import_candidates",
+                     UNION SELECT hash FROM import_candidates
+                     UNION SELECT substr(hash_v2, 1, 20) FROM import_candidates
+                         WHERE hash_v2 IS NOT NULL",
                 )
                 .unwrap();
             for h in stmt.query_map([], |r| r.get::<_, Vec<u8>>(0)).unwrap() {
