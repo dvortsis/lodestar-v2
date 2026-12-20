@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-20T00:40:03Z",
+  "updated_at": "2026-12-20T00:53:37Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-20T00:40:03Z",
+    "updated": "2026-12-20T00:53:37Z",
     "items": [
       {
         "slot": 1,
@@ -11947,16 +11947,16 @@
         "slice": "X-digest-core-gate-line",
         "role": "build",
         "agent": "claude",
-        "doing": "PR #1591 checks",
+        "doing": "PR #1591 small fix round",
         "since": "2026-12-19T23:51:02Z"
       },
       {
         "slot": 3,
-        "slice": "X-dra-companions-nav",
+        "slice": "X-core-gate-stuck-copy",
         "role": "build",
         "agent": "claude",
-        "doing": "PR #1590 checks",
-        "since": "2026-12-19T23:16:24Z"
+        "doing": "Step 0 for the Insights exception wording",
+        "since": "2026-12-20T00:53:37Z"
       },
       {
         "slot": 4,
