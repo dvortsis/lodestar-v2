@@ -662,3 +662,70 @@ fn generated_layouts_judged() {
         );
     }
 }
+
+/// The filter's tables are seeded afresh as each is built: two engines
+/// built alike, and one engine judging again, give the same verdicts,
+/// shadow decisions included, over names and paths that meet the core,
+/// the packs and your rules.
+#[test]
+fn verdicts_are_the_same_under_any_table_seed() {
+    let build = || {
+        let mut e = engine();
+        for (id, q) in [
+            (1, "cam | telesync"),
+            (2, "\"alpha beta\""),
+            (3, "gamma NEAR/3 delta"),
+            (4, "kalo*"),
+        ] {
+            e.rules.push(UserRule {
+                id,
+                query: parse(q).unwrap(),
+                action: Action::Hide,
+                enabled: true,
+                shadow_until: (id == 4).then_some(5000),
+                unless: None,
+            });
+        }
+        e.overrides = vec![keyword("omega", Strength::Override)].into();
+        e
+    };
+    let (a, b) = (build(), build());
+    let words = [
+        "Movie",
+        "2023",
+        "CAM",
+        "alpha",
+        "beta",
+        "gamma",
+        "x",
+        "delta",
+        "kalos",
+        "lexa",
+        "rolea",
+        "codex",
+        "omega",
+        "XXX",
+        "1080p",
+        "日本語",
+    ];
+    let mut judged = 0;
+    for i in 0..words.len() {
+        for j in 0..words.len() {
+            for k in [0, 3, 7] {
+                let name = format!(
+                    "{} {} {}",
+                    words[i],
+                    words[j],
+                    words[(i + j + k) % words.len()]
+                );
+                let path = format!("{} {}/{}.mkv", words[j], words[k], words[i]);
+                let paths = [(&path[..], 2u64 << 30), ("extra.txt", 10)];
+                let first = judge(&a, &name, &paths, 1000);
+                assert_eq!(first, judge(&b, &name, &paths, 1000), "{name} / {path}");
+                assert_eq!(first, judge(&a, &name, &paths, 1000), "{name} / {path}");
+                judged += 1;
+            }
+        }
+    }
+    assert_eq!(judged, words.len() * words.len() * 3);
+}

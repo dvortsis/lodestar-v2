@@ -373,18 +373,60 @@ fn has_keyword(words: &[Token], text: &str) -> bool {
     in_a_row(words, &tokens)
 }
 
-/// Whether the keyword's words appear in a row in these tokens.
+/// Whether the keyword's words appear in a row in these tokens, in any
+/// order of the tokens: the starts (word 0's positions), narrowed by each
+/// later word in one pass over the tokens, a binary search of the starts
+/// for each token that is that word.
 pub(crate) fn in_a_row(words: &[Token], tokens: &[Token]) -> bool {
     let Some(first) = words.first() else {
         return false;
     };
-    tokens.iter().filter(|t| t.hash == first.hash).any(|start| {
-        words.iter().enumerate().skip(1).all(|(i, w)| {
-            tokens
-                .iter()
-                .any(|t| t.pos == start.pos + i as u32 && t.hash == w.hash)
-        })
-    })
+    let mut starts: Vec<u32> = tokens
+        .iter()
+        .filter(|t| t.hash == first.hash)
+        .map(|t| t.pos)
+        .collect();
+    steps(tokens.len());
+    if starts.is_empty() || words.len() == 1 {
+        return !starts.is_empty();
+    }
+    starts.sort_unstable();
+    starts.dedup();
+    let mut found = vec![false; starts.len()];
+    for (i, w) in words.iter().enumerate().skip(1) {
+        found.truncate(starts.len());
+        found.fill(false);
+        for t in tokens.iter().filter(|t| t.hash == w.hash) {
+            steps(usize::BITS as usize - starts.len().leading_zeros() as usize);
+            if let Some(s) = t.pos.checked_sub(i as u32)
+                && let Ok(k) = starts.binary_search(&s)
+            {
+                found[k] = true;
+            }
+        }
+        steps(tokens.len());
+        let mut k = 0;
+        starts.retain(|_| {
+            k += 1;
+            found[k - 1]
+        });
+        if starts.is_empty() {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tokens [`in_a_row`] has passed over on this thread.
+    static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[inline]
+fn steps(_n: usize) {
+    #[cfg(test)]
+    STEPS.with(|s| s.set(s.get() + _n));
 }
 
 /// Whether a [`Match`] covers the torrent in one [`Reading`].
@@ -553,5 +595,68 @@ mod tests {
                 proptest::prop_assert_eq!(joined.first().map(|t| t.hash), Some(split[0].hash), "{:?}", k);
             }
         }
+    }
+
+    /// Whether the keyword's words appear in a row: each start, then each
+    /// later word looked for over every token.
+    fn in_a_row_reference(words: &[Token], tokens: &[Token]) -> bool {
+        let Some(first) = words.first() else {
+            return false;
+        };
+        tokens.iter().filter(|t| t.hash == first.hash).any(|start| {
+            words.iter().enumerate().skip(1).all(|(i, w)| {
+                tokens
+                    .iter()
+                    .any(|t| t.pos == start.pos + i as u32 && t.hash == w.hash)
+            })
+        })
+    }
+
+    fn tok(pos: u32, hash: u64) -> Token {
+        Token {
+            pos,
+            hash,
+            num: None,
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(2000))]
+
+        /// Over tokens in any order, several at a position, from a small
+        /// alphabet so keywords meet often.
+        #[test]
+        fn keywords_in_a_row_match_the_reference(
+            tokens in proptest::collection::vec((0u32..12, 0u64..4), 0..40),
+            words in proptest::collection::vec((0u32..3, 0u64..4), 0..4),
+        ) {
+            let tokens: Vec<Token> = tokens.into_iter().map(|(p, h)| tok(p, h)).collect();
+            let words: Vec<Token> = words.into_iter().map(|(p, h)| tok(p, h)).collect();
+            proptest::prop_assert_eq!(
+                in_a_row(&words, &tokens),
+                in_a_row_reference(&words, &tokens)
+            );
+        }
+    }
+
+    /// A text of one word repeated, and a keyword of that word several
+    /// times then another: each word of the keyword passes over the text
+    /// once, with a binary search per match, so twenty times the text
+    /// costs about twenty times the steps, not four hundred.
+    #[test]
+    fn keyword_matching_grows_with_the_text() {
+        let steps_for = |n: u32| {
+            let tokens: Vec<Token> = (0..n).map(|p| tok(p, 1)).collect();
+            let mut words = vec![tok(0, 1); 7];
+            words.push(tok(7, 2));
+            STEPS.with(|s| s.set(0));
+            assert!(!in_a_row(&words, &tokens));
+            let steps = STEPS.with(|s| s.get());
+            words.pop();
+            assert!(in_a_row(&words, &tokens));
+            steps
+        };
+        let (small, large) = (steps_for(1_000), steps_for(20_000));
+        assert!(large <= 30 * small, "{small} steps, then {large}");
     }
 }

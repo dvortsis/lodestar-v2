@@ -1330,8 +1330,65 @@ impl Engine {
                 seen,
                 rec,
             );
+        } else {
+            // An entry releases what the core judged; CS-0a's budget
+            // outcome stands whatever the entries.
+            let paired = rec.as_deref_mut().and_then(|r| r.paired.as_mut());
+            let hits = self.core_hits(item, doc, &neutral_set, reading, seen, paired);
+            if let Some(hit) = hits.into_iter().find(|h| h.rule == CoreRule::Cs0a) {
+                v.decision = Some(hit.into());
+                if let Some(r) = rec.filter(|r| r.trail) {
+                    r.above = Above::Settled(v.decision.clone());
+                }
+            }
         }
         (v, shadow_overrides)
+    }
+
+    /// The core's hits in one reading, CS-0a's budget outcome among
+    /// them: from the reading as found's signals where `seen` kept them,
+    /// keeping this reading's in `paired`.
+    fn core_hits(
+        &self,
+        item: &Item,
+        doc: &Doc,
+        neutral: &TermSet,
+        reading: Reading,
+        seen: Option<&Paired>,
+        paired: Option<&mut Paired>,
+    ) -> Vec<crate::core::Hit> {
+        // A core rule an exception releases in this reading doesn't hold
+        // the torrent: the Adult reading is looked up past it.
+        doc.adult_lookup()
+            .excepting(self.exceptions.iter().filter_map(|e| match e.rule {
+                RuleRef::Core(r) if self.excepted(e.rule, item, doc, reading) => Some(r),
+                _ => None,
+            }));
+        let hits = match reading {
+            Reading::Before => self.core.pattern_hits_split_in(
+                item,
+                neutral,
+                doc.reads_twice(),
+                doc.adult_lookup(),
+            ),
+            Reading::Joined => None,
+        };
+        hits.unwrap_or_else(|| match seen.and_then(|s| s.signals.as_ref()) {
+            Some(s) => {
+                doc.adult_lookup().joined(s);
+                self.core.judge_signals(s, item.content_type)
+            }
+            None => {
+                let s = self
+                    .core
+                    .pattern_signals_in(item, neutral, doc.read(), doc.adult_lookup());
+                let hits = self.core.judge_signals(&s, item.content_type);
+                if let Some(p) = paired {
+                    p.signals = Some(s);
+                }
+                hits
+            }
+        })
     }
 
     /// The layers below CSX-5 in one reading. `seen`: what the reading as
@@ -1364,38 +1421,7 @@ impl Engine {
             d
         };
         let mut paired = rec.as_deref_mut().and_then(|r| r.paired.as_mut());
-        // A core rule an exception releases in this reading doesn't hold
-        // the torrent: the Adult reading is looked up past it.
-        doc.adult_lookup()
-            .excepting(self.exceptions.iter().filter_map(|e| match e.rule {
-                RuleRef::Core(r) if self.excepted(e.rule, item, doc, reading) => Some(r),
-                _ => None,
-            }));
-        let hits = match reading {
-            Reading::Before => self.core.pattern_hits_split_in(
-                item,
-                neutral,
-                doc.reads_twice(),
-                doc.adult_lookup(),
-            ),
-            Reading::Joined => None,
-        };
-        let hits = hits.unwrap_or_else(|| match seen.and_then(|s| s.signals.as_ref()) {
-            Some(s) => {
-                doc.adult_lookup().joined(s);
-                self.core.judge_signals(s, item.content_type)
-            }
-            None => {
-                let s = self
-                    .core
-                    .pattern_signals_in(item, neutral, doc.read(), doc.adult_lookup());
-                let hits = self.core.judge_signals(&s, item.content_type);
-                if let Some(p) = paired.as_deref_mut() {
-                    p.signals = Some(s);
-                }
-                hits
-            }
-        });
+        let hits = self.core_hits(item, doc, neutral, reading, seen, paired.as_deref_mut());
         for hit in hits {
             if hit.on && !self.excepted(RuleRef::Core(hit.rule), item, doc, reading) {
                 return settle(rec, Some(hit.into()), shadow);
@@ -2001,7 +2027,7 @@ mod tests {
         );
         assert_eq!(
             crate::CORE_VERSION,
-            8,
+            9,
             "the core version the classifier check above was decided with"
         );
     }

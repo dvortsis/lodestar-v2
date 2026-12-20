@@ -9,7 +9,8 @@
 //! reading, not from a dictionary attack, which no unsalted hash can.
 
 use std::collections::{HashMap, HashSet};
-use std::hash::{BuildHasherDefault, Hasher};
+use std::hash::{BuildHasher, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const DOMAIN: &[u8] = b"lodestar/term/v1\0";
 
@@ -52,28 +53,99 @@ pub(crate) fn fmix64(mut h: u64) -> u64 {
     h ^ (h >> 33)
 }
 
-/// Passes an already-mixed term hash through as the table hash.
-#[derive(Debug, Default, Clone, Copy)]
-pub(crate) struct IdHasher(u64);
+/// The filter's tables keyed by term hashes. Each table is keyed per
+/// process: two 64-bit keys, from keys drawn once per process and a count
+/// of tables built on the thread, mix each hash with a folded 128-bit
+/// multiply. Nothing the filter decides reads a table's order.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Seeded {
+    k0: u64,
+    k1: u64,
+}
 
-impl Hasher for IdHasher {
+/// The process's keys: from the system's randomness, or where that can't
+/// answer, from the clock and an address, so judging goes on either way.
+fn process_keys() -> (u64, u64) {
+    static KEYS: std::sync::LazyLock<(u64, u64)> = std::sync::LazyLock::new(|| {
+        let mut key = [0u8; 16];
+        if getrandom::fill(&mut key).is_err() {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos() as u64);
+            let here = &key as *const _ as u64;
+            key[..8].copy_from_slice(&fmix64(nanos).to_le_bytes());
+            key[8..].copy_from_slice(&fmix64(here ^ nanos.rotate_left(32)).to_le_bytes());
+        }
+        let half = |b: &[u8]| u64::from_le_bytes(b.try_into().unwrap_or_default());
+        (half(&key[..8]), half(&key[8..]))
+    });
+    *KEYS
+}
+
+impl Default for Seeded {
+    fn default() -> Seeded {
+        // Counted per thread, each thread starting at its own place.
+        static THREADS: AtomicU64 = AtomicU64::new(0);
+        thread_local! {
+            static BUILT: std::cell::Cell<u64> = std::cell::Cell::new(
+                THREADS.fetch_add(1, Ordering::Relaxed) << 40,
+            );
+        }
+        let n = BUILT.with(|b| {
+            let n = b.get();
+            b.set(n.wrapping_add(1));
+            n
+        });
+        let (a, b) = process_keys();
+        Seeded {
+            k0: a ^ fmix64(n),
+            // Odd, so the multiply loses no bits.
+            k1: (b ^ fmix64(!n)) | 1,
+        }
+    }
+}
+
+impl BuildHasher for Seeded {
+    type Hasher = SeededHasher;
+
+    fn build_hasher(&self) -> SeededHasher {
+        SeededHasher { keys: *self, h: 0 }
+    }
+}
+
+/// [`Seeded`]'s hasher: a term hash in, mixed with the table's keys.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SeededHasher {
+    keys: Seeded,
+    h: u64,
+}
+
+fn fold(a: u64, b: u64) -> u64 {
+    let p = u128::from(a) * u128::from(b);
+    (p as u64) ^ ((p >> 64) as u64)
+}
+
+impl Hasher for SeededHasher {
     fn finish(&self) -> u64 {
-        self.0
+        self.h
     }
 
     fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 = self.0.rotate_left(8) ^ u64::from(b);
+        self.write_u64(bytes.len() as u64);
+        for chunk in bytes.chunks(8) {
+            let mut word = [0u8; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.write_u64(u64::from_le_bytes(word));
         }
     }
 
     fn write_u64(&mut self, n: u64) {
-        self.0 = n;
+        self.h = fold(self.h ^ n ^ self.keys.k0, self.keys.k1);
     }
 }
 
-pub(crate) type IdMap<V> = HashMap<u64, V, BuildHasherDefault<IdHasher>>;
-pub(crate) type IdSet = HashSet<u64, BuildHasherDefault<IdHasher>>;
+pub(crate) type IdMap<V> = HashMap<u64, V, Seeded>;
+pub(crate) type IdSet = HashSet<u64, Seeded>;
 
 /// A set of hashed terms.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -156,6 +228,16 @@ mod tests {
         assert_eq!(term_hash("hello"), 0xa321_5c23_e27c_fd68);
         assert_ne!(term_hash("hello"), term_hash("hellp"));
         assert_ne!(term_hash(""), term_hash("\0"));
+    }
+
+    #[test]
+    fn table_seeds_differ_per_hasher_build() {
+        let (a, b) = (Seeded::default(), Seeded::default());
+        assert_ne!(
+            a.hash_one(term_hash("hello")),
+            b.hash_one(term_hash("hello"))
+        );
+        assert_eq!(a.hash_one(7u64), a.clone().hash_one(7u64));
     }
 
     #[test]

@@ -806,3 +806,110 @@ fn varied_collections_in_each_script_are_judged() {
         );
     }
 }
+
+/// Each way the engine judges a torrent, with facts and a trail: the
+/// rule each decides by.
+fn every_way(e: &Engine, it: &Item, facts: &Facts) -> Vec<Option<RuleRef>> {
+    use lodestar_filter::Trail;
+    use lodestar_filter::packs::sp4::AtCommit;
+    let rule = |v: lodestar_filter::Verdict| v.decision.map(|d| d.rule);
+    let mut out = vec![
+        rule(e.judge(it, Some(facts), 1000)),
+        rule(e.judge(it, None, 1000)),
+        rule(e.judge_classified(it, Some(facts), 1000).0),
+    ];
+    for adult in [false, true] {
+        let mut trail = Trail::default();
+        let at = AtCommit::default();
+        out.push(rule(
+            e.judge_classified_with(it, Some(facts), 1000, adult, Some(&mut trail))
+                .0,
+        ));
+        out.push(rule(e.judge_at_commit(it, facts, 1000, at, adult)));
+        out.push(rule(
+            e.judge_at_commit_reusing(&trail, it, facts, 1000, at, adult),
+        ));
+    }
+    out
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(12))]
+
+    /// Override and Neutralize entries, active or in shadow mode, act on
+    /// the core's complete judgment: a torrent whose read fits the budget
+    /// but whose judgment doesn't is held as too large to judge (CS-0a)
+    /// with the entries as without them, by every way the engine judges,
+    /// in one reading or both. A torrent within the budget is released by
+    /// an active Override entry that matches it.
+    #[test]
+    fn budget_outcomes_hold_under_every_entry_kind(
+        files in prop_oneof![880usize..1000, 1usize..4],
+        // A line separator the earlier reading reads as a word break, so
+        // the torrent is judged in both readings.
+        twice in any::<bool>(),
+        entries in proptest::collection::vec(
+            (any::<bool>(), 0usize..5, any::<bool>()),
+            1..4,
+        ),
+    ) {
+        const WORDS: [&str; 5] = ["title", "kalo", "rolea", "lexa", "x264"];
+        let path: String = (0..256)
+            .map(|i| if i % 2 == 0 { "rolea" } else { "lexa" })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let files: Vec<FileInfo> = (0..files)
+            .map(|i| {
+                let tail = if twice { "rolea\u{2028}lexa" } else { "kalo" };
+                file(&format!("{i} x264/{path} {tail}"))
+            })
+            .collect();
+        let it = item("Title", &files);
+        let class = classify("Title", &files);
+        let facts = Facts {
+            class: &class,
+            size: 1 << 30,
+            piece_len: 1 << 20,
+            flags: 0,
+            discovered_at: 1000,
+            now: 1000,
+        };
+        let plain = Engine::new(core());
+        let mut e = Engine::new(core());
+        let mut releases = false;
+        e.overrides = entries
+            .iter()
+            .enumerate()
+            .map(|(id, &(neutral, word, shadow))| {
+                // Neutralize entries take words no core list holds, so
+                // the core reads the same evidence.
+                let word = if neutral { WORDS[word % 2] } else { WORDS[word] };
+                releases |= !neutral && !shadow && ["title", "x264"].contains(&word);
+                Override {
+                    id: id as u32 + 1,
+                    what: Match::Keyword(word.into()),
+                    strength: if neutral { Strength::Neutralize } else { Strength::Override },
+                    scope: None,
+                    expires_at: None,
+                    shadow_until: shadow.then_some(2000),
+                }
+            })
+            .collect::<Vec<_>>()
+            .into();
+        let cs0a = Some(RuleRef::Core(CoreRule::Cs0a));
+        let alone = every_way(&plain, &it, &facts);
+        let with = every_way(&e, &it, &facts);
+        for (way, (b, w)) in alone.iter().zip(&with).enumerate() {
+            if *b == cs0a {
+                prop_assert_eq!(*w, cs0a, "way {}", way);
+            } else if releases {
+                prop_assert_eq!(*w, None, "way {}", way);
+            }
+        }
+        if files.len() >= 880 {
+            // Read in both readings, the read alone passes the budget.
+            prop_assert_eq!(too_large(&it), twice, "the read fits the budget");
+            prop_assert!(alone.iter().all(|b| *b == cs0a), "{:?}", alone);
+        }
+    }
+}
