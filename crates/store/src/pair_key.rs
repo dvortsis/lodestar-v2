@@ -162,9 +162,14 @@ impl std::error::Error for AlreadyInstalled {}
 /// Makes `key` the key of every store file under `data_dir` that this
 /// process opens without a key of its own (the binary, from the folder's
 /// `seal.key`). The same key twice is fine; another for the same folder
-/// is refused, never swapped in.
+/// is refused, never swapped in. A folder named through a `..` under a
+/// folder that doesn't exist yet names no folder ([`folder_key`]): nothing
+/// is installed, so a writable open there is refused once
+/// [`require_install`] ran.
 pub fn install(data_dir: &Path, key: PairKey) -> std::result::Result<(), AlreadyInstalled> {
-    let dir = folder_key(data_dir);
+    let Some(dir) = folder_key(data_dir) else {
+        return Ok(());
+    };
     let mut keys = installed_keys();
     match keys.iter().find(|(d, _)| *d == dir) {
         Some((_, k)) if *k == key => Ok(()),
@@ -188,16 +193,41 @@ pub fn key_installed_for(db: &Path) -> bool {
 }
 
 /// How a folder is named in the registry, the same way when installing
-/// and when looking up: its canonical path, or the path as given when it
-/// can't be resolved.
-fn folder_key(dir: &Path) -> PathBuf {
-    std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
+/// and when looking up, and the same before and after the folder exists:
+/// the canonical path of its deepest ancestor that resolves, with the
+/// rest of the path (folders not made yet) after it. So a folder named
+/// through a link (macOS's `/var`, a link to `/private/var`) has one name
+/// whether its key was installed before the folder was made, as the
+/// fixture's is, or after.
+///
+/// `None` when that rest holds a `..`: such a path names no folder yet,
+/// and taking it as written could reach a folder outside the one it
+/// appears to be under, so it matches nothing. When no ancestor resolves
+/// at all, the absolute path as given (with no `..`), as before.
+fn folder_key(dir: &Path) -> Option<PathBuf> {
+    let abs = std::path::absolute(dir).ok()?;
+    let found = abs
+        .ancestors()
+        .find_map(|a| std::fs::canonicalize(a).ok().map(|c| (a, c)));
+    let (base, rest) = match found {
+        Some((a, c)) => (c, abs.strip_prefix(a).ok()?),
+        None => (PathBuf::new(), abs.as_path()),
+    };
+    let mut key = base;
+    for part in rest.components() {
+        match part {
+            std::path::Component::ParentDir => return None,
+            std::path::Component::CurDir => {}
+            other => key.push(other),
+        }
+    }
+    Some(key)
 }
 
 /// The key installed for the folder holding `db`, the deepest one if
 /// folders nest.
 fn installed_for(db: &Path) -> Option<PairKey> {
-    let dir = folder_key(db.parent()?);
+    let dir = folder_key(db.parent()?)?;
     installed_keys()
         .iter()
         .filter(|(d, _)| dir.starts_with(d))
@@ -445,6 +475,101 @@ mod tests {
         let key = PairKey::from_seal_key(&[9; 32]);
         assert_eq!(format!("{key:?}"), "PairKey(***)");
         assert_eq!(key.check().len(), 16);
+    }
+
+    /// X-pair-key-folder: a key installed through a linked folder before
+    /// the folder exists (as `serve --fixture` installs its own) keys a
+    /// store opened later in a subfolder that didn't exist either, through
+    /// the link or not. macOS's temporary folders are under `/var`, a link
+    /// to `/private/var`, which is where this first failed.
+    #[cfg(unix)]
+    #[test]
+    fn a_key_installed_through_a_link_keys_a_folder_made_later() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        let dir = link.join("fx");
+        let before = folder_key(&dir).unwrap();
+        let key = PairKey::from_seal_key(&[0x61; 32]);
+        install(&dir, key.clone()).unwrap();
+
+        // Made after the install; the store goes in a subfolder of it
+        // that didn't exist then either.
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let db = dir.join("sub").join("lodestar.db");
+        assert_eq!(resolve(None, Some(&db)), Some(key.clone()));
+        let s = crate::Store::open(&db, crate::StoreConfig::default()).unwrap();
+        let check: String = s
+            .connection()
+            .query_row("SELECT pair_check()", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(check, key.check());
+        drop(s);
+        // Its name is the one it had before it was made.
+        assert_eq!(folder_key(&dir).unwrap(), before);
+        // The same folder, named without the link.
+        assert!(key_installed_for(
+            &real.join("fx").join("sub").join("other.db")
+        ));
+        // The same key again for the folder, now made, is the same entry;
+        // another is refused.
+        install(&dir, key.clone()).unwrap();
+        assert!(install(&real.join("fx"), PairKey::from_seal_key(&[0x62; 32])).is_err());
+    }
+
+    /// The name a missing folder gets never reaches past it: a key's
+    /// folder matches only whole components, and on Unix a `..` after a
+    /// folder that doesn't exist matches nothing. (Windows itself reads a
+    /// `..` by the text alone, as `std::path::absolute` does there.)
+    #[test]
+    fn a_folder_not_made_yet_matches_only_itself() {
+        let root = tempfile::tempdir().unwrap();
+        let base = folder_key(root.path()).unwrap();
+        assert_eq!(
+            folder_key(&root.path().join("a").join(".").join("b")).unwrap(),
+            base.join("a").join("b")
+        );
+
+        // Installed for `a` before it's made.
+        let key = PairKey::from_seal_key(&[0x63; 32]);
+        install(&root.path().join("a"), key.clone()).unwrap();
+        for d in ["a", "ab", "b"] {
+            std::fs::create_dir(root.path().join(d)).unwrap();
+        }
+        assert!(key_installed_for(
+            &root.path().join("a").join("lodestar.db")
+        ));
+        assert!(!key_installed_for(
+            &root.path().join("ab").join("lodestar.db")
+        ));
+        // `a/missing/../../b` is `b`, outside `a`.
+        let escape = root
+            .path()
+            .join("a")
+            .join("missing")
+            .join("..")
+            .join("..")
+            .join("b")
+            .join("lodestar.db");
+        assert!(!key_installed_for(&escape));
+
+        #[cfg(unix)]
+        {
+            assert_eq!(folder_key(escape.parent().unwrap()), None);
+            assert_eq!(
+                folder_key(&root.path().join("x").join("..").join("b")),
+                None
+            );
+            // Through a `..` after a missing folder: nothing installed.
+            install(&root.path().join("x").join("..").join("c"), key).unwrap();
+            std::fs::create_dir(root.path().join("c")).unwrap();
+            assert!(!key_installed_for(
+                &root.path().join("c").join("lodestar.db")
+            ));
+        }
     }
 
     #[test]

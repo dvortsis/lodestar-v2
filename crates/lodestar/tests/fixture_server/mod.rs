@@ -109,11 +109,34 @@ impl Server {
                 return;
             }
             if let Some(exit) = self.child.try_wait().unwrap() {
-                panic!("exited {exit:?}");
+                self.reaped = true;
+                panic!(
+                    "exited {exit:?} before it was healthy; its log:\n{}",
+                    self.exited_log()
+                );
             }
             assert!(start.elapsed() < Duration::from_secs(180), "didn't come up");
             std::thread::sleep(Duration::from_millis(200));
         }
+    }
+
+    /// The log of a child that has exited: its stderr closes with it, so
+    /// the reader ends. Waited for with a deadline, in case anything it
+    /// started still holds that stderr open.
+    fn exited_log(&mut self) -> String {
+        let Some(reader) = self.log.take() else {
+            return String::new();
+        };
+        let start = Instant::now();
+        while !reader.is_finished() {
+            if start.elapsed() > Duration::from_secs(10) {
+                return "(its stderr is still open)".into();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        reader
+            .join()
+            .unwrap_or_else(|_| "(the log reader panicked)".into())
     }
 
     pub fn login(&self) -> String {
