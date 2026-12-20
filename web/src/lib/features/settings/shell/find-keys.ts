@@ -4,6 +4,7 @@
 import { keys } from '$lib/keys';
 import { m } from '$lib/paraglide/messages.js';
 export { NAV_ICONS } from './nav-icons';
+export { checkAvailable } from './availability';
 
 export const SETTINGS_SCOPE = 'settings';
 

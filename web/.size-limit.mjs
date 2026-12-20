@@ -1671,7 +1671,9 @@ export default [
 	// X-vpn-companions part 2 (runner §2.26): 33.23 → 33.57 KB, measured 33.56 KB (+330 B): the VPN interface's
 	// set note now says which companions follow it and states qBittorrent's limits (en and zh).
 	// X-crfix-web (runner §2.26, 2026-12-05): +135 B measured, the slow retry of a rejected /events stream (WEBCORE-03) in the shared events chunk.
-	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '33.71 KB'),
+	// runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
+	// 33.71 KB → 33,792 B, measured 33,722 B.
+	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '33792 B'),
 	// The engine's on-demand code on a Settings screen, still gated: 34.34 KB with S-settings-1's
 	// screen (limit = measured + 10%). The production screen now uses it: missing chunks fail.
 	entry('Settings controls (on demand)', settingsLazy, '38 KB'),
@@ -1863,7 +1865,9 @@ export default [
 			name === 'FiltersScreen'
 				? // X-sec-cr-filter-ui (runner §2.26): 31.87 → 32.0 KB, measured 31.98 kB, for the pack
 					// conditions notice's on-demand load at the top of the screen, where a user lands.
-					'32.0 KB'
+					// runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B: 32.0 KB → 32,192 B,
+					// measured 32,080 B.
+					'32192 B'
 				: name === 'JobsScreen'
 					? '28.5 KB'
 					: name === 'BlocklistsScreen'
@@ -1878,21 +1882,33 @@ export default [
 								: name === 'NotificationsScreen'
 									? // X-notify-dispatch-b (runner §2.26, 2026-12-19): 46.51 KB → 46,548 B, measured
 										// 46,548 B (+38 B): the form engine's own control for a server-made secret.
-										'46548 B'
+										// runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
+										// 46,548 → 46,720 B, measured 46,643 B.
+										'46720 B'
 									: name === 'InsightsScreen'
 										? // X-notify-dispatch-b (runner §2.26, 2026-12-19): 46.24 KB → 46,252 B, measured
 											// 46,252 B (+12 B), the same.
-											'46252 B'
+											// runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
+											// 46,252 → 46,464 B, measured 46,346 B.
+											'46464 B'
 										: name === 'LanguageScreen'
-											? '45.79 KB'
+											? // runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
+												// 45.79 KB → 45,952 B, measured 45,856 B.
+												'45952 B'
 											: name === 'LoggingScreen'
-												? '45.42 KB'
+												? // runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
+													// 45.42 KB → 45,568 B, measured 45,480 B.
+													'45568 B'
 												: name === 'IntegrationsScreen'
 													? // X-notify-dispatch-b (runner §2.26, 2026-12-19): 45.4 KB → 45,449 B,
 														// measured 45,449 B (+49 B), the same.
-														'45449 B'
+														// runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
+														// 45,449 → 45,632 B, measured 45,539 B.
+														'45632 B'
 													: name === 'UploadScreen'
-														? '27.84 KB'
+														? // runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
+															// 27.84 KB → 28,032 B, measured 27,906 B.
+															'28032 B'
 														: '45 KB'
 		)
 	),
@@ -1973,7 +1989,9 @@ export default [
 		'29.4 KB'
 	),
 	entry('Settings screen icons (on demand)', settingsIconsLazy, '1.66 KB'),
-	entry('Settings find (on demand)', settingsFindLazy, '6 KB'),
+	// runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
+	// 6 KB → 6,400 B, measured 6,292 B (with the command palette's own `/system` check).
+	entry('Settings find (on demand)', settingsFindLazy, '6400 B'),
 	// The dialogs' on-demand code (Bits UI overlays, Dialog, both dialogs), still gated.
 	entry(
 		'Alert dialogs (on demand)',

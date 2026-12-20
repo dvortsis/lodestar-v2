@@ -24,8 +24,10 @@
 		query: string;
 		/** Clears the box. */
 		clear: () => void;
+		/** The screens left out in this run (screens.ts): results follow when `/system` answers. */
+		hidden?: readonly string[];
 	}
-	let { input, query = $bindable(), clear }: Props = $props();
+	let { input, query = $bindable(), clear, hidden = [] }: Props = $props();
 
 	let index = $state.raw<FindEntry[]>();
 	let failed = $state(false);
@@ -56,7 +58,10 @@
 		};
 	});
 
-	const results = $derived(index ? search(index, query) : []);
+	const results = $derived.by(() => {
+		void hidden; // search reads screens.ts' copy; this one makes the list follow it
+		return index ? search(index, query) : [];
+	});
 	const active = $derived(Math.min(selected, results.length - 1));
 	const id = (i: number) => `find-option-${i}`;
 

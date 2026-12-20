@@ -7,16 +7,24 @@
 	import { m } from '$lib/paraglide/messages.js';
 	import { withDensity, type Route } from '$lib/shell/nav';
 	import NavIcon from './NavIcon.svelte';
-	import { groups, screens } from './screens';
+	import { groups, hiddenNow, screens } from './screens';
 	import type { Component } from 'svelte';
 	let { children }: { children: Snippet } = $props();
 	let query = $state('');
 	let input = $state<HTMLInputElement>();
 	let icons = $state.raw<Record<string, Component>>();
+	// Screens that can't act in this run (screens.ts `isHidden`), once find-keys has read `/system`.
+	let hidden = $state.raw<readonly string[]>(hiddenNow());
 	// Settings search (find.ts, FindPanel.svelte) loads the first time the box is focused, and with
 	// it the `/` key; until then, and if it fails to load, the screen list stays as it is.
-	let Panel =
-		$state.raw<Component<{ input: HTMLInputElement; query: string; clear: () => void }>>();
+	let Panel = $state.raw<
+		Component<{
+			input: HTMLInputElement;
+			query: string;
+			clear: () => void;
+			hidden: readonly string[];
+		}>
+	>();
 	let lazy: Promise<typeof import('./find-keys')> | undefined;
 	function ask() {
 		void lazy?.then((mod) => mod.loadPanel()).then((mod) => (Panel = mod.default));
@@ -27,6 +35,9 @@
 		void (lazy = import('./find-keys')).then((mod) => {
 			if (!live) return;
 			icons = mod.NAV_ICONS;
+			void mod.checkAvailable().then((ids) => {
+				if (live) hidden = ids;
+			});
 			off = mod.registerFindKey(() => input);
 		});
 		return () => {
@@ -46,7 +57,7 @@
 	{#if !finding}
 		<nav class="flex flex-col gap-6" aria-label={m.settings_shell_navigation()}>
 			{#each groups as group (group.id)}
-				{@const members = screens.filter((screen) => screen.group === group.id)}
+				{@const members = screens.filter((s) => s.group === group.id && !hidden.includes(s.id))}
 				{#if members.length}
 					<div class="flex flex-col gap-2">
 						<h2 class="text-small text-muted-text">{group.label()}</h2>
@@ -90,7 +101,7 @@
 					/>
 				</label>
 				{#if Panel && input}
-					<Panel {input} bind:query clear={() => (query = '')} />
+					<Panel {input} bind:query clear={() => (query = '')} {hidden} />
 				{/if}
 				<div class="hidden flex-col x-large:flex">{@render nav()}</div>
 			</aside>

@@ -39,6 +39,18 @@ export const SCREEN_ORDER: Record<ScreenGroup, readonly string[]> = {
 	system: ['general', 'updates', 'logging', 'security', 'about']
 };
 
+// Screens that can't act in this run (§10.10.2): the navigation and find leave them out, and a
+// direct link still opens the screen, which explains itself. `availability.ts` reads `/system`
+// and sets it (the shell through find-keys.ts, once the navigation shows, and the command palette); the shell keeps its own reactive copy.
+// Record: docs/decisions/2026-12-19-X-dra-companions-nav.md.
+let hiddenIds: readonly string[] = [];
+/** Whether the navigation and find leave this screen out. */
+export const isHidden = (id: string): boolean => hiddenIds.includes(id);
+/** The screens known to be left out so far: none until `/system` has answered. */
+export const hiddenNow = (): readonly string[] => hiddenIds;
+/** What `/system` said (availability.ts); tests reset it. */
+export const setHidden = (ids: readonly string[]): void => void (hiddenIds = ids);
+
 /** A screen's longer strings, loaded off the first view (`Screen.about`). */
 export interface About {
 	/** The one-sentence purpose under a generated screen's heading, also matched by the filter. */
