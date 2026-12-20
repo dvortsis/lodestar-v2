@@ -12798,6 +12798,17 @@ export interface operations {
                     "application/json": components["schemas"]["ClassRuleAdded"];
                 };
             };
+            /** @description `search_busy` (too many searches are running; with `Retry-After`): nothing was added. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait, on `search_busy`. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             default: components["responses"]["Error"];
         };
     };
@@ -12820,6 +12831,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ClassRuleRemoved"];
+                };
+            };
+            /** @description `search_busy` (too many searches are running; with `Retry-After`): nothing was removed. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait, on `search_busy`. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             default: components["responses"]["Error"];
@@ -14702,6 +14724,17 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description `search_disabled`, `search_busy` (too many searches are running; with `Retry-After`), `search_timeout` or `search_cancelled`. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait, on `search_busy`. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             default: components["responses"]["Error"];
         };
     };
@@ -14994,6 +15027,17 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description `search_disabled`, `facets_timeout` (counting ran past its 5 s budget: narrow the search), `search_busy` (too many searches are running; with `Retry-After`) or `search_cancelled`. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait, on `search_busy`. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             default: components["responses"]["Error"];
         };
     };
@@ -15021,6 +15065,17 @@ export interface operations {
             /** @description `bad_json` (not JSON), `bad_body` (the body couldn't be read), `query_syntax`, `q_and_ast`, `invalid_ast`, `unknown_facet`, `bad_limit`, `unknown_sort`, `bad_tz` or `bad_cursor` (`lease`). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off). */
             400: {
                 headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `search_disabled`, `facets_timeout` (counting ran past its 5 s budget: narrow the search), `search_busy` (too many searches are running; with `Retry-After`) or `search_cancelled`. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait, on `search_busy`. */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {
@@ -17122,6 +17177,17 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description `search_disabled`, `search_busy` (too many searches are running; with `Retry-After`) or `search_cancelled`. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait, on `search_busy`. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             default: components["responses"]["Error"];
         };
     };
@@ -18266,6 +18332,17 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description `search_disabled`, `suggest_timeout`, `search_busy` (too many searches are running; with `Retry-After`) or `search_cancelled`. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait, on `search_busy`. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             default: components["responses"]["Error"];
         };
     };
@@ -18570,6 +18647,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SiblingsResponse"];
+                };
+            };
+            /** @description `search_busy` (too many searches are running; with `Retry-After`), `search_timeout` or `search_cancelled`. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait, on `search_busy`. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             default: components["responses"]["Error"];

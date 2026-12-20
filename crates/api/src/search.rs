@@ -92,6 +92,15 @@ impl SearchGate {
         }
     }
 
+    /// The same slots, waited for at most `wait` (never longer than this
+    /// gate's own wait): a request the user is typing gives up sooner.
+    pub fn waiting_at_most(&self, wait: Duration) -> SearchGate {
+        SearchGate {
+            wait: self.wait.min(wait),
+            ..self.clone()
+        }
+    }
+
     /// The slots free now.
     pub fn free(&self) -> usize {
         self.slots.available_permits()
@@ -792,11 +801,12 @@ pub(crate) async fn search_route(
 /// hits are the plain summary every other list embeds: no `source` or
 /// `verified`.
 pub(crate) async fn search_get(
-    State(s): State<ApiState>,
+    s: ApiState,
+    gate: SearchGate,
     client: LeaseClient,
-    Query(p): Query<SearchRequest>,
+    p: SearchRequest,
 ) -> ApiResult<axum::Json<SearchResponse>> {
-    get_search(s, None, SearchGate::default(), client, p).await
+    get_search(s, None, gate, client, p).await
 }
 
 async fn get_search(
@@ -1317,16 +1327,29 @@ impl Default for HiddenCountBudget {
     responses(
         (status = 200, body = SearchHiddenCount),
         (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`bad_json` (not JSON), `bad_body` (the body couldn't be read), `query_syntax`, `q_and_ast`, `invalid_ast` or `bad_tz`. Each names the parameter at fault in `field`; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off)."),
+        (status = 503, body = crate::dto::error::ErrorEnvelope, description = "`search_disabled`, `search_busy` (too many searches are running; with `Retry-After`) or `search_cancelled`.", headers(("Retry-After" = u32, description = "Seconds to wait, on `search_busy`."))),
     )
 )]
 pub(crate) async fn hidden_count(
     State(s): State<ApiState>,
     budget: Option<Extension<HiddenCountBudget>>,
+    gate: Option<Extension<SearchGate>>,
     headers: HeaderMap,
     Json(p): Json<SearchRequest>,
+) -> Result<axum::Json<SearchHiddenCount>, SearchFailure> {
+    Ok(count_hidden_route(s, budget, gate, &headers, p).await?)
+}
+
+async fn count_hidden_route(
+    s: ApiState,
+    budget: Option<Extension<HiddenCountBudget>>,
+    gate: Option<Extension<SearchGate>>,
+    headers: &HeaderMap,
+    p: SearchRequest,
 ) -> ApiResult<axum::Json<SearchHiddenCount>> {
     let HiddenCountBudget(budget) = budget.map(|Extension(b)| b).unwrap_or_default();
-    same_origin_json(&headers)?;
+    let gate = gate.map(|Extension(g)| g).unwrap_or_default();
+    same_origin_json(headers)?;
     let Some(search) = s.index.clone() else {
         return Err(search_disabled());
     };
@@ -1336,7 +1359,7 @@ pub(crate) async fn hidden_count(
     let visibility = core_gate(&s, visibility).await?;
     let cancel = CancelToken::new();
     let _guard = cancel.cancel_on_drop();
-    tokio::task::spawn_blocking(move || {
+    guarded(&gate, &cancel, move |cancel| {
         let hidden_total = count_hidden(
             search.index(),
             &ast,
@@ -1348,8 +1371,7 @@ pub(crate) async fn hidden_count(
         .map_err(search_error)?;
         Ok(axum::Json(SearchHiddenCount { hidden_total }))
     })
-    .await
-    .map_err(internal)?
+    .await?
 }
 
 /// The matches of `ast` a filter rule hid, as `hidden=true` would add
