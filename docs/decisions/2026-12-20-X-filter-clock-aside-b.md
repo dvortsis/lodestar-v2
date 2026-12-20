@@ -18,11 +18,11 @@ Filter rules with relative dates follow the clock: the filter clock tick of X-fi
 - **One search per tick:** the ages' bands, joined: the index's matches, and those stored past its watermark, read from the store. A correction or a re-index doesn't change a discovery time, so neither is read again. They're put aside in the tick's transaction, the window's time moves on, and they wait for today's filter, which judges them with the whole engine, the core included.
 - **An override's scope or query is put aside the same way.** Its torrents are withheld until today's filter judges them, so the put-aside holds what the core holds. #1584 gates the core when an override ends, because then the override itself is gone and nothing bounds what it let through; here the crossed torrents are bounded by the band, and a relative scope crosses on almost every tick, so a gate would keep the library hidden.
 - **More than `MAX_ASIDE` crossed:** a re-judge of every stored torrent starts afresh (with the core gated, for a date in an override), and the window's time moves on. A pass judges each torrent by a clock past the pass's start, so it covers every crossing up to it; and a band this large is rare, so it doesn't start again each minute.
-- **No search can be made** (no index, an index catching up with the store, more torrents stored past the index than a search reads, a read that failed): the window's time stays, so the next tick covers the same window. Meanwhile a re-judge of every stored torrent runs: one starts when none is under way (with the core gated, for a date in an override), and one under way is never started again. The core gate, and the re-judge's progress and stalls, show in Insights' core-gate exception (#1588). The log notes `filters.clock_dates_waiting` when the reason changes, and when the search works again.
+- **No search can be made** (no index, an index catching up with the store, more torrents stored past the index than a search reads, a read that failed): the window's time stays, so the next tick covers the same window. Meanwhile a re-judge of every stored torrent runs: one starts when none is under way (with the core gated, for a date in an override), and one under way is never started again. The core gate, and the re-judge's progress and stalls, show in Insights' core-gate exception (#1588). The log notes `filters.clock_dates_waiting` when the reason changes, and when two ticks in a row searched again, so a reason that comes and goes logs once.
 - **An override with a relative age, and no search index,** keeps the core gated for long stretches: each pass gates it, since without an index nothing bounds which torrents crossed, and a crossing left unjudged would show a torrent the filter holds.
 - **The first tick that applies relative dates** puts the re-judge of every stored torrent due once, when a date can hold more, since what crossed earlier is unknown, and sets the `settings` row `filter.clock.dates` in the same transaction. The re-judge runs in the background, as for a rule change.
 - **A restart** is #1584's: the first tick after it covers the whole gap.
-- **A clock set back** behind the window's time: what crossed which way is unknown, so, when any query has a relative date, a re-judge of every stored torrent starts afresh (with the core gated, for a date in an override), and the window's time moves back with the clock. It's rare.
+- **A clock set back** behind the window's time, or behind the latest tick's (judgments since may have read that clock while the window waited): what crossed which way is unknown, so, when any query has a relative date, a re-judge of every stored torrent starts afresh (with the core gated, for a date in an override), and the window's time moves back with the clock. It's rare.
 - **With no date that can hold more,** the window's time moves on once an hour, so a date added later gets a short window. A new entry's own change puts aside what it matches when it's made.
 
 ## Cost
@@ -39,7 +39,7 @@ Filter rules with relative dates follow the clock: the filter clock tick of X-fi
 - `crates/filter/src/clock_terms.rs`: `each_role_tightens_one_way`, `a_negated_term_counts_the_other_way`, `terms_under_both_polarities_and_repeats`, `other_terms_read_no_clock`.
 - `crates/api/src/filters/clock.rs`: `each_entry_counts_its_relative_dates_by_role` (a pack rule's override `unless`, a Neutralize scope and classification rules both ways, among them), `the_band_covers_the_window_each_age_back`, `the_ids_past_the_watermark_are_read_in_full`.
 - `crates/filter/src/packs/mod.rs`: `pack_rules_read_no_clock`.
-- `crates/lodestar/src/filter_clock.rs`: the tick's cadence and its failures.
+- `crates/lodestar/src/filter_clock.rs`: the tick's cadence and its failures, and `the_waiting_reason_is_logged_when_it_changes`.
 - `crates/store/src/rules.rs`: `each_dates_outcome_takes_its_path`, `dates_over_the_cap_fall_back`.
 - `crates/api/tests/clock_dates.rs`:
   - `an_older_than_rule_holds_a_torrent_at_the_tick_it_crosses` (the second on either side of the date);
@@ -55,6 +55,7 @@ Filter rules with relative dates follow the clock: the filter clock tick of X-fi
   - `an_adult_reading_that_ends_can_hold_a_torrent`;
   - `an_index_far_behind_the_store_waits_and_rejudges_once`;
   - `the_dates_time_moves_on_while_no_date_can_hold_more`;
+  - `a_clock_set_back_while_the_dates_wait_starts_a_rejudge`;
   - `cost_of_a_ticks_search` (ignored: the measurement above).
 - **Each rule was undone once to show its test fails:**
   - a `-` read without flipping fails `a_negated_date_holds_as_its_torrent_crosses`;
@@ -67,5 +68,5 @@ Filter rules with relative dates follow the clock: the filter clock tick of X-fi
   - a Neutralize entry counted one way, or a pack rule's override `unless` left out, fails `each_entry_counts_its_relative_dates_by_role`;
   - an index far behind read as a band too large fails `an_index_far_behind_the_store_waits_and_rejudges_once`;
   - a window that stays while no date can hold more fails `the_dates_time_moves_on_while_no_date_can_hold_more`;
-  - a clock set back that starts no re-judge fails `a_clock_set_back_covers_the_crossings_again`;
+  - a clock set back that starts no re-judge fails `a_clock_set_back_covers_the_crossings_again`; one read against the window's time alone fails `a_clock_set_back_while_the_dates_wait_starts_a_rejudge`;
   - classification rules counted one way fail `an_adult_reading_that_ends_can_hold_a_torrent`.

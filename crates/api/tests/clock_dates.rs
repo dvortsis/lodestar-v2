@@ -680,3 +680,27 @@ fn an_adult_reading_that_ends_can_hold_a_torrent() {
     judge_waiting(&api);
     assert!(hidden(&api, ids[0]));
 }
+
+/// A clock set back to a time between the dates' time (left waiting while
+/// no search could be made) and the latest tick's: judgments since read
+/// the later clock, so what crossed which way is unknown, and a re-judge
+/// of every stored torrent starts afresh.
+#[test]
+fn a_clock_set_back_while_the_dates_wait_starts_a_rejudge() {
+    let t1 = clock();
+    let (mut api, _ids, _dir) = setup(&[("Crossed Item", t1 - 30 * DAY - 60)]);
+    hide(&api, "discovered:>30d", None);
+    first_tick(&api, t1 - 120);
+    let index = api.index.take();
+    let t = api.clock_tick(t1 + 3600).unwrap();
+    assert_eq!(t.dates_retry, Some(DatesRetry::NoIndex));
+    assert_eq!(
+        setting(&api, FILTER_CLOCK_DATES_THROUGH_KEY),
+        Some(t1 - 120)
+    );
+    api.index = index;
+    let back = api.clock_tick(t1).unwrap();
+    assert!(back.behind_from.is_some());
+    assert_eq!(back.dates, DatesDone::Rejudged);
+    assert_eq!(setting(&api, FILTER_CLOCK_DATES_THROUGH_KEY), Some(t1));
+}

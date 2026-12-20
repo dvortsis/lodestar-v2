@@ -215,9 +215,11 @@ impl FiltersApi {
             let set = store.rule_set().map_err(internal)?;
             let class = store.class_rules().map_err(internal)?;
             let (ages, via_override) = clock_ages(&set, &class, now, false);
-            // A clock set back behind the dates' time: any relative date
-            // may have crossed either way.
-            let back = due.dates_through.is_some_and(|t| t > now);
+            // A clock set back behind the dates' time, or behind the
+            // latest tick's (which judgments since may have read while the
+            // dates' time waited): any relative date may have crossed
+            // either way.
+            let back = due.behind || due.dates_through.is_some_and(|t| t > now);
             let any = back.then(|| clock_ages(&set, &class, now, true));
             (due, ages, via_override, any)
         };
