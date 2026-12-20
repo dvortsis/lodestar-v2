@@ -86,4 +86,22 @@ describe('Search home', () => {
 		await waitFor(() => expect(line.textContent).toContain('ready'));
 		expect(line.querySelector('a')).toBeNull();
 	});
+
+	// DR-a-12: the health line is empty until the status arrives (and in states with no sentence),
+	// at a reserved two-line height on a phone. Between the lead and the examples that was a blank
+	// band; after the static text it is none, and it still sits above the recent list it protects.
+	it('lets the examples follow the lead, with the health line after the static text', () => {
+		addRecent('one');
+		render(Home, props);
+		const home = screen.getByTestId('results-empty');
+		const kids = [...home.children];
+		const lead = kids.findIndex((el) => el.textContent?.includes('try one of these'));
+		expect(lead).toBeGreaterThan(-1);
+		expect(kids[lead + 1]!.classList.contains('rp-examples')).toBe(true);
+		const help = kids.findIndex((el) => el.querySelector('a[href="/help"]'));
+		const health = kids.indexOf(screen.getByTestId('home-health'));
+		const recent = kids.indexOf(screen.getByTestId('home-recent'));
+		expect(health).toBe(help + 1);
+		expect(health).toBeLessThan(recent);
+	});
 });
