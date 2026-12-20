@@ -8,6 +8,7 @@ subcommand talks to a Lodestar on `--url` (default http://127.0.0.1:8090).
   flow.py setup    --log FILE --state DIR    complete first-run setup with the logged token
   flow.py crawler  --state DIR [--dht]       wait until the crawler has left the setup hold
   flow.py search   --state DIR               wait until the fixture is searchable
+  flow.py zone     --state DIR --expect ZONE wait until the update window's zone reads ZONE
 
 Nothing here fetches anything outside the Lodestar under test (the Lodestar itself may reach the public DHT when DHT is on). The setup token is
 read from the server's own log and is only ever printed redacted. The password is random,
@@ -236,17 +237,26 @@ def cmd_zone(args):
 
     def zone():
         u = get_json(args.url, API + "/updates", cookie)
-        if u.get("unavailable") is not None:
-            fail(f"/updates is unavailable ({u['unavailable']}): window_zone proves nothing")
-        got = u["policy"]["window_zone"]
+        try:
+            unavailable = u.get("unavailable")
+            got = u["policy"]["window_zone"]
+        except (KeyError, TypeError, AttributeError) as e:
+            # Kept as the last reading: a body of another shape fails at the deadline.
+            raise ValueError(f"/updates has no policy.window_zone ({e!r})") from e
+        if unavailable is not None:
+            fail(f"/updates is unavailable ({unavailable}): window_zone proves nothing")
         if got not in args.expect:
             # Kept as the last reading, so a timeout says what it read.
             raise ValueError(f"policy.window_zone = {got!r}")
         return got
 
     got = wait_for(f"policy.window_zone to read one of {args.expect!r}", ZONE_WAIT, zone)
-    host = get_json(args.url, API + "/system", cookie).get("host", {}).get("time_zone")
-    print(f"zone: policy.window_zone = {got!r}, host.time_zone = {host!r}")
+    # Shown only: it echoes TZ, so it proves nothing about the image.
+    try:
+        host = repr(get_json(args.url, API + "/system", cookie)["host"]["time_zone"])
+    except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError) as e:
+        host = f"(unreadable: {e})"
+    print(f"zone: policy.window_zone = {got!r}, host.time_zone = {host}")
 
 
 def main():

@@ -216,9 +216,9 @@ jobs:
             --log "$state/log.txt" --state "$state"
           python3 -I packaging/smoke/flow.py crawler --url http://127.0.0.1:8090 \
             --state "$state" --dht
-          # No TZ: the update window's zone is UTC (by either of its names).
+          # No TZ: the update window's zone is UTC.
           python3 -I packaging/smoke/flow.py zone --url http://127.0.0.1:8090 \
-            --state "$state" --expect UTC --expect Etc/UTC
+            --state "$state" --expect UTC
 
       - name: Compose file is valid
         run: docker compose -f docker-compose.yml config --quiet
@@ -275,9 +275,11 @@ jobs:
             lodestar:smoke
           health=
           for i in $(seq 1 60); do
+            state=$(docker inspect --format '{{.State.Status}}' lodestar-tz)
             health=$(docker inspect --format '{{.State.Health.Status}}' lodestar-tz)
-            echo "lodestar-tz [$i] health=$health"
+            echo "lodestar-tz [$i] state=$state health=$health"
             if [ "$health" = healthy ]; then break; fi
+            if [ "$state" != running ] || [ "$health" = unhealthy ]; then break; fi
             sleep 2
           done
           [ "$health" = healthy ] || { echo "::error::lodestar-tz did not become healthy"; exit 1; }
