@@ -623,8 +623,8 @@ pub fn with_budget_scale<T>(scale: u64, f: impl FnOnce() -> T) -> T {
 /// words by the Adult rules ([`lodestar_classify::counters_lowered`]).
 /// 6: X-filter12-fix part 1. 7: X-filter12-fix part 2. 8: X-sec-S1-46b,
 /// which judges each torrent's other readings as well (the pipeline's
-/// `readings`).
-pub const CORE_VERSION: i64 = 8;
+/// `readings`). 9: X-sec-S4-05-06-14 (detail held, docs/security/v1 §5).
+pub const CORE_VERSION: i64 = 9;
 
 /// Version 1 of the core's limits (detail held, docs/security/v1 §5).
 const V1_TOKENS: usize = 128;
