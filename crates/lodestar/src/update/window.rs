@@ -3,7 +3,8 @@
 //! security fixes included (§2.13); Install now skips it.
 //!
 //! Local time is the host's: `TZ`, else `/etc/localtime` (jiff's system
-//! zone, with the zoneinfo database for a `TZ` name). With no zone found
+//! zone, with the zoneinfo database for a `TZ` name); on Windows, the PC's
+//! zone, looked up in the database bundled with the build. With no zone found
 //! the window is in UTC, and `/updates` says so (`window_zone`). A
 //! boundary in a DST gap is the transition itself (the first moment the
 //! clock reads past it). A repeated hour counts on both passes: the
@@ -423,7 +424,11 @@ mod tests {
         assert_eq!(offset, 3_600, "CET in January");
         let (zone, name, found) = local_zone();
         assert!(found, "the PC's zone resolves");
-        assert_eq!(zone.iana_name(), Some(name.as_str()));
+        // A `TZ` set to a POSIX rule has no IANA name ("local"): only a
+        // named zone is checked against its name.
+        if let Some(iana) = zone.iana_name() {
+            assert_eq!(iana, name);
+        }
         let utc = zone
             .to_offset(Timestamp::from_second(winter).unwrap())
             .seconds()

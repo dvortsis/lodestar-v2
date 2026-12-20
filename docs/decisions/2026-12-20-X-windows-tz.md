@@ -33,7 +33,7 @@ Windows ran the digest hour and the update install window in UTC. jiff was built
   - Windows uses the PC's time zone, newer than v0.5.1, and v0.5.1 is UTC on Windows.
 - **Packaging:**
   - the `TZ` description in `packaging/unraid/lodestar.xml` and `lodestar-gluetun.xml` now reads "Time zone for the digest hour and the update install window. Log times stay UTC.";
-  - the worker template says only "Time zone … Log times stay UTC.", since a worker doesn't send the digest;
+  - the worker template says "Not used by a worker today. Log times stay UTC.": a worker runs neither the digest nor the update engine (`cli/worker.rs` doesn't use `update::` or `local_zone`), so `TZ` changes nothing there (fresh review);
   - the `docker-compose.yml` comment and `packaging/docker/README.md` say the same.
   - `packaging/docker/compose.worker.yml` has no `TZ` comment, so it's unchanged.
 - **`docs/setup.facts.md`:** its three template `TZ` rows are updated to the new descriptions, so the guide's facts table matches the templates.
