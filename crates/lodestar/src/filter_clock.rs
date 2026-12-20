@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use lodestar_api::filters::{ClockTick, FiltersApi};
+use lodestar_api::filters::{ClockTick, DatesRetry, FiltersApi};
 use lodestar_log::{Count, Error, log_event};
 use tokio::sync::watch;
 
@@ -39,6 +39,8 @@ where
     Fut: std::future::Future<Output = Result<ClockTick, Box<dyn std::error::Error + Send + Sync>>>,
 {
     let mut every = tokio::time::interval(period);
+    // Why relative dates couldn't be searched for, as last logged.
+    let mut waiting: Option<DatesRetry> = None;
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
@@ -48,6 +50,14 @@ where
         }
         match tick().await {
             Ok(t) => {
+                // Logged when it changes, not every minute.
+                if t.dates_retry != waiting {
+                    waiting = t.dates_retry;
+                    log_event!(
+                        events::FILTERS_CLOCK_DATES_WAITING,
+                        reason = waiting.map_or("none", DatesRetry::as_str)
+                    );
+                }
                 if let Some(from) = t.behind_from {
                     let seconds = (from - crate::unix_now()).max(0) as u64;
                     log_event!(events::FILTERS_CLOCK_BEHIND, seconds = Count(seconds));

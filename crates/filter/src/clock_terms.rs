@@ -2,18 +2,18 @@
 //! `discovered:>30d`): what a torrent's match of them does as time passes,
 //! for the filter clock tick (docs/decisions/2026-12-20-X-filter-clock-aside-b.md).
 //!
-//! - A lower bound, `discovered:<7d` (discovered at or after `now − 7d`),
+//! - A lower bound, `discovered:<7d` (discovered at `now − 7d` or later),
 //!   is left: a torrent that matches it stops matching once it's older.
-//! - An upper bound, `discovered:>30d` (discovered at or before
-//!   `now − 30d`), is entered: a torrent that doesn't match it starts to.
+//! - An upper bound, `discovered:>30d` (discovered at `now − 30d` or
+//!   earlier), is entered: a torrent that doesn't match it starts to.
 //!
-//! An entry that holds (a rule that hides or holds back, an Is adult
-//! classification rule) holds more once a torrent starts matching it. One
-//! that releases (an `unless`, an exception, *Always allow*, an override,
-//! a Not adult classification rule) releases less once a torrent stops
-//! matching it. Those crossings are the ones that can hold a torrent the
-//! filter let through; the others only release, and the re-judge of every
-//! stored torrent finds them.
+//! An entry that holds (a rule that hides or holds back) holds more once
+//! a torrent starts matching it. One that releases (an `unless`, an
+//! exception, *Always allow*, an override) releases less once a torrent
+//! stops matching it. Some entries count both ways (a Neutralize entry, a
+//! classification rule). Those crossings are the ones that can hold a
+//! torrent the filter let through; the others only release, and the
+//! re-judge of every stored torrent finds them.
 
 use lodestar_search::Node;
 use lodestar_search::query::{DateField, When};

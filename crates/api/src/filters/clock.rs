@@ -51,24 +51,53 @@ pub enum DatesRetry {
     Resync,
     /// A read failed.
     Read,
+    /// More torrents are stored past the index than a search reads.
+    Lag,
 }
+
+impl DatesRetry {
+    /// Its name, as logged.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DatesRetry::NoIndex => "no_index",
+            DatesRetry::Resync => "resync",
+            DatesRetry::Read => "read",
+            DatesRetry::Lag => "lag",
+        }
+    }
+}
+
+/// How often the dates' time moves on while no query has a relative
+/// date that can hold more: a date added later gets a short window.
+const QUIET_DATES_EVERY: i64 = 3_600;
 
 /// The ages whose crossing can make an entry of the filter, as stored,
 /// hold more ([`tightening_ages`]), and whether one is an override's:
 /// your rules that hide or hold back and act at `now` (their queries, and
 /// their `unless` releasing), query exceptions, *Always allow*, overrides
 /// in force at `now` (their queries and scopes), and classification rules
-/// (Is adult holding, Not adult releasing). A query that won't read is
-/// left out: the filter holds every torrent with it.
+/// (both ways: whether a torrent is Adult feeds every other entry's
+/// `type:adult`). A query that won't read is left out: the filter holds
+/// every torrent with it. With `every`, each entry counts both ways: the
+/// ages of every relative date, whichever way it crosses.
 pub(super) fn clock_ages(
     set: &RuleSet,
     class: &[(i64, String, bool)],
     now: i64,
+    every: bool,
 ) -> (Vec<i64>, bool) {
     let mut ages = Vec::new();
     let mut add = |text: &str, role: Role| {
         let n = rule_query(text)
-            .map(|n| tightening_ages(&n, role))
+            .map(|n| {
+                if every {
+                    let mut a = tightening_ages(&n, Role::Holds);
+                    a.extend(tightening_ages(&n, Role::Releases));
+                    a
+                } else {
+                    tightening_ages(&n, role)
+                }
+            })
             .unwrap_or_default();
         let any = !n.is_empty();
         ages.extend(n);
@@ -120,12 +149,33 @@ pub(super) fn clock_ages(
             }
         }
     }
-    for (_, q, adult) in class {
-        add(q, if *adult { Role::Holds } else { Role::Releases });
+    for (_, q, _) in class {
+        add(q, Role::Holds);
+        add(q, Role::Releases);
     }
     ages.sort_unstable();
     ages.dedup();
     (ages, via_override)
+}
+
+/// Of the ids stored past the index's watermark (`tail`, read up to one
+/// more than `cap`), those up to `through` that the index's matches
+/// (`hits`, sorted) don't hold already, to read from the store. More
+/// than `cap` past the watermark, whatever the index matched, is an index
+/// lagging the store: [`DatesRetry::Lag`].
+pub(super) fn past_watermark(
+    hits: &[i64],
+    tail: Vec<i64>,
+    through: i64,
+    cap: usize,
+) -> Result<Vec<i64>, DatesRetry> {
+    if tail.len() > cap {
+        return Err(DatesRetry::Lag);
+    }
+    Ok(tail
+        .into_iter()
+        .filter(|id| *id <= through && hits.binary_search(id).is_err())
+        .collect())
 }
 
 /// The torrents whose discovery time crossed one of `ages` in the window
@@ -146,7 +196,8 @@ pub(super) fn crossed(ages: &[i64], after: i64, now: i64) -> Node {
 
 impl FiltersApi {
     /// Applies the filter changes that came with time up to `now`. A tick
-    /// with nothing due reads two small tables and writes nothing.
+    /// with nothing due reads the core epoch, the clock's `settings` rows,
+    /// the rule set and the classification rules, and writes nothing.
     ///
     /// Each rule leaving shadow mode is searched for before the store
     /// lock, as a change in Settings is ([`FiltersApi::run_plan`]); one
@@ -158,23 +209,33 @@ impl FiltersApi {
     /// re-judge waits for it.
     pub fn clock_tick(&self, now: i64) -> ApiResult<ClockTick> {
         self.catch_up_engine()?;
-        let (due, ages, via_override) = {
+        let (due, ages, via_override, back) = {
             let store = self.store();
             let due = store.clock_due(now).map_err(internal)?;
             let set = store.rule_set().map_err(internal)?;
             let class = store.class_rules().map_err(internal)?;
-            let (ages, via_override) = clock_ages(&set, &class, now);
-            (due, ages, via_override)
+            let (ages, via_override) = clock_ages(&set, &class, now, false);
+            // A clock set back behind the dates' time: any relative date
+            // may have crossed either way.
+            let back = due.dates_through.is_some_and(|t| t > now);
+            let any = back.then(|| clock_ages(&set, &class, now, true));
+            (due, ages, via_override, any)
         };
         // The dates' window: after the time they're applied up to (none
         // when it's after `now`).
         let dates_after = due.dates_through.or(due.through).map(|t| t.min(now));
         let crossing = !ages.is_empty() && dates_after.is_some_and(|a| a < now);
-        if due.idle() && due.dates_applied && !crossing {
+        // With no date that can hold more, the dates' time moves on once
+        // an hour, so a date added later gets a short window.
+        let quiet = due.dates_applied
+            && ages.is_empty()
+            && dates_after.is_some_and(|a| a <= now - QUIET_DATES_EVERY);
+        let back = back.filter(|(any, _)| !any.is_empty());
+        if due.idle() && due.dates_applied && !crossing && !quiet && back.is_none() {
             return Ok(ClockTick::default());
         }
         let found = match dates_after {
-            Some(after) if due.dates_applied && crossing => {
+            Some(after) if due.dates_applied && crossing && back.is_none() => {
                 Some(self.search_crossed(&crossed(&ages, after, now), now))
             }
             _ => None,
@@ -201,6 +262,10 @@ impl FiltersApi {
             ClockDates::First {
                 rejudge: !ages.is_empty(),
             }
+        } else if let Some((_, any_override)) = back {
+            // A clock set back: what crossed which way is unknown, so a
+            // re-judge of every stored torrent starts afresh. It's rare.
+            ClockDates::Fresh { gate: any_override }
         } else {
             match &found {
                 None => ClockDates::None,
@@ -267,20 +332,18 @@ impl FiltersApi {
             return Ok(None);
         }
         let mut ids: Vec<i64> = hits.into_iter().map(|id| id as i64).collect();
+        ids.sort_unstable();
+        // Those stored past the index's watermark, all of them: more than
+        // a search reads is an index lagging the store, which the next
+        // tick tries again, not a band too large.
         let (through, past) = {
             let store = self.store();
             let through = store.max_id().map_err(|_| DatesRetry::Read)?;
-            let past: Vec<i64> = store
-                .ids_after(watermark, cap.saturating_sub(ids.len()).saturating_add(1))
-                .map_err(|_| DatesRetry::Read)?
-                .into_iter()
-                .filter(|id| *id <= through && ids.binary_search(id).is_err())
-                .collect();
-            (through, past)
+            let tail = store
+                .ids_after(watermark, cap.saturating_add(1))
+                .map_err(|_| DatesRetry::Read)?;
+            (through, past_watermark(&ids, tail, through, cap)?)
         };
-        if ids.len() + past.len() > cap {
-            return Ok(None);
-        }
         let engine = self.engine.current();
         let matched = self
             .pre_scan(&engine, std::slice::from_ref(node), &past, now)
@@ -288,6 +351,9 @@ impl FiltersApi {
         ids.extend(matched);
         ids.sort_unstable();
         ids.dedup();
+        if ids.len() > cap {
+            return Ok(None);
+        }
         Ok(Some((ids, through)))
     }
 
@@ -443,13 +509,19 @@ mod tests {
             (2, "discovered:<11d".to_owned(), false),
             (3, "discovered:<12d".to_owned(), true),
         ];
-        let (ages, via_override) = clock_ages(&set, &class, 100);
+        let (ages, via_override) = clock_ages(&set, &class, 100, false);
         let days: Vec<i64> = ages.iter().map(|a| a / D).collect();
         // Not a rule that flags (3), one in shadow mode (4), a release
-        // crossing (5, 12), nor an override past its end (9); a pack
-        // override's `unless` (13), and a Neutralize scope both ways (14).
-        assert_eq!(days, [1, 2, 6, 7, 8, 10, 11, 13, 14]);
+        // crossing (5), nor an override past its end (9); classification
+        // rules both ways (10, 11, 12), a pack rule's override `unless`
+        // (13), and a Neutralize scope both ways (14).
+        assert_eq!(days, [1, 2, 6, 7, 8, 10, 11, 12, 13, 14]);
         assert!(via_override);
+        // Every relative date, whichever way it crosses: the release
+        // crossing (5) too.
+        let (every, _) = clock_ages(&set, &class, 100, true);
+        let every: Vec<i64> = every.iter().map(|a| a / D).collect();
+        assert_eq!(every, [1, 2, 5, 6, 7, 8, 10, 11, 12, 13, 14]);
         let (_, via_override) = clock_ages(
             &RuleSet {
                 overrides: vec![over("movie", Some("discovered:<8d"), Some(50))],
@@ -457,6 +529,7 @@ mod tests {
             },
             &[],
             100,
+            false,
         );
         assert!(!via_override, "an override past its end releases nothing");
     }
@@ -474,6 +547,24 @@ mod tests {
                 from: Some(When::At(90)),
                 to: Some(When::At(150)),
             }]
+        );
+    }
+
+    /// The ids past the watermark are read in full, whatever the index
+    /// matched past it: one more than the cap is a lagging index, and the
+    /// index's own matches there aren't read again.
+    #[test]
+    fn the_ids_past_the_watermark_are_read_in_full() {
+        // Index matches past the watermark (it caught up after it was
+        // read), and a tail at the cap.
+        let hits = [3, 11, 12];
+        let tail: Vec<i64> = (11..=15).collect();
+        assert_eq!(past_watermark(&hits, tail, 14, 5), Ok(vec![13, 14]));
+        let tail: Vec<i64> = (11..=16).collect();
+        assert_eq!(
+            past_watermark(&hits, tail, 16, 5),
+            Err(DatesRetry::Lag),
+            "one past the cap"
         );
     }
 }

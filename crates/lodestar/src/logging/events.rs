@@ -511,6 +511,17 @@ lodestar_log::catalogue! {
         message: "Applying the filter changes that come with time failed",
         fields: { error: Error },
     }
+    /// Rules with relative dates couldn't be searched for (`reason`: no
+    /// index, the index catching up or lagging, a read that failed), or
+    /// can be again (`none`). Meanwhile a re-judge of every stored torrent
+    /// runs. Logged when the reason changes.
+    FILTERS_CLOCK_DATES_WAITING {
+        id: "filters.clock_dates_waiting",
+        component: Filters,
+        level: Info,
+        message: "Rules with relative dates: the search for torrents whose age crossed a date is waiting (reason) or works again (none); a re-judge runs meanwhile",
+        fields: { reason: Label },
+    }
     /// The system clock was behind the time the filter changes that come
     /// with time were applied up to: that time was set back to the
     /// clock's, so each change is applied as it falls due.

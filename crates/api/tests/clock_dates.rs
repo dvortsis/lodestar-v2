@@ -4,8 +4,8 @@
 //! serves each one the filter doesn't hold.
 //!
 //! The judgments read the system clock, so each torrent here crossed its
-//! date before it; the entries are written to the store directly, as if
-//! the torrents were judged before they crossed.
+//! date earlier than the clock; the entries are written to the store
+//! directly, as if the torrents were judged ahead of their crossing.
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -49,7 +49,7 @@ fn raw(name: &str) -> Vec<u8> {
 }
 
 /// The search one tick runs: the torrents discovered in a 60 s band, `s`
-/// before the tick, for each of three bounds, as one query.
+/// back from the tick, for each of three bounds, as one query.
 fn band(now: i64) -> Node {
     Node::Or {
         of: [7, 30, 365]
@@ -265,7 +265,7 @@ fn judge_waiting(api: &FiltersApi) {
 }
 
 /// The tick that first applies relative dates, at `at`: what crossed
-/// before it is judged by the re-judge of every stored torrent.
+/// earlier is judged by the re-judge of every stored torrent.
 fn first_tick(api: &FiltersApi, at: i64) {
     let t = api.clock_tick(at).unwrap();
     assert_eq!(t.dates, DatesDone::Rejudged);
@@ -273,7 +273,7 @@ fn first_tick(api: &FiltersApi, at: i64) {
 }
 
 /// A hide rule on torrents older than 30 days holds one at the tick in
-/// whose window it crossed, not before; the second on either side of the
+/// whose window it crossed, not earlier; the second on either side of the
 /// date counts as the filter reads it.
 #[test]
 fn an_older_than_rule_holds_a_torrent_at_the_tick_it_crosses() {
@@ -385,8 +385,9 @@ fn a_restart_applies_the_crossings_meanwhile() {
     assert!(!served(&api, ids[0]));
 }
 
-/// A clock set back moves the window back with it: the next tick covers
-/// the crossings after it again.
+/// A clock set back: what crossed which way is unknown, so a re-judge of
+/// every stored torrent starts afresh, and the window moves back with the
+/// clock, so the next tick covers the crossings after it again.
 #[test]
 fn a_clock_set_back_covers_the_crossings_again() {
     let t1 = clock();
@@ -401,7 +402,11 @@ fn a_clock_set_back_covers_the_crossings_again() {
     assert!(hidden(&api, ids[0]));
     let back = api.clock_tick(t1 - 120).unwrap();
     assert!(back.behind_from.is_some());
-    assert_eq!(back.dates, DatesDone::Nothing);
+    assert_eq!(back.dates, DatesDone::Rejudged);
+    assert_eq!(
+        setting(&api, FILTER_CLOCK_DATES_THROUGH_KEY),
+        Some(t1 - 120)
+    );
     assert_eq!(
         api.clock_tick(t1).unwrap().dates,
         DatesDone::Aside(1),
@@ -553,4 +558,125 @@ fn classification_rules_put_aside_a_torrent_that_crosses() {
         );
         assert!(!served(&api, ids[0]), "{query}");
     }
+}
+
+/// Stores `n` more torrents straight into the database, past the index.
+fn store_past_the_index(dir: &tempfile::TempDir, n: usize) {
+    let db = lodestar_store::rusqlite::Connection::open(dir.path().join("t.db")).unwrap();
+    db.execute(
+        "WITH RECURSIVE k(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM k WHERE x < ?1)
+         INSERT INTO torrents (info_hash, name, size, piece_len, piece_count, file_count,
+             info_size, flags, discovered_at, metadata_at, last_seen_at)
+         SELECT randomblob(20), 'x', 1, 1, 1, 1, 1, 0, 1, 1, 1 FROM k",
+        [n as i64],
+    )
+    .unwrap();
+}
+
+/// An index more torrents behind the store than a search reads isn't a
+/// band too large: the window stays, and a re-judge of every stored
+/// torrent starts once (with the core gated, for a date in an override),
+/// never again while it runs.
+#[test]
+fn an_index_far_behind_the_store_waits_and_rejudges_once() {
+    let t1 = clock();
+    for overridden in [false, true] {
+        let (api, _ids, dir) = setup(&[("Garden Item", t1 - DAY)]);
+        hide(&api, "garden", None);
+        if overridden {
+            api.store
+                .lock()
+                .unwrap()
+                .add_override(
+                    lodestar_filter::load::KIND_QUERY,
+                    b"garden",
+                    0,
+                    Some("discovered:<7d"),
+                    t1 - DAY,
+                    None,
+                    None,
+                )
+                .unwrap();
+        } else {
+            hide(&api, "discovered:>30d", None);
+        }
+        first_tick(&api, t1 - 300);
+        rejudge_all(&api);
+        store_past_the_index(&dir, lodestar_store::MAX_ASIDE + 1);
+        let t = api.clock_tick(t1 - 240).unwrap();
+        assert_eq!(t.dates_retry, Some(DatesRetry::Lag));
+        let started = if overridden {
+            DatesDone::Gated
+        } else {
+            DatesDone::Rejudged
+        };
+        assert_eq!(t.dates, started);
+        let epoch = setting(&api, CORE_EPOCH_KEY);
+        let gate = setting(&api, CORE_GATE_AFTER_KEY);
+        let t = api.clock_tick(t1).unwrap();
+        assert_eq!(t.dates, DatesDone::Running);
+        assert_eq!(setting(&api, CORE_EPOCH_KEY), epoch, "started once");
+        assert_eq!(setting(&api, CORE_GATE_AFTER_KEY), gate, "gated once");
+        assert_eq!(
+            setting(&api, FILTER_CLOCK_DATES_THROUGH_KEY),
+            Some(t1 - 300)
+        );
+    }
+}
+
+/// With no relative date that can hold more, the dates' time moves on
+/// once an hour, so a date added later gets a short window; a tick in
+/// between writes nothing.
+#[test]
+fn the_dates_time_moves_on_while_no_date_can_hold_more() {
+    let t1 = clock();
+    let (api, ids, _dir) = setup(&[("Crossed Item", t1 - 30 * DAY - 60)]);
+    hide(&api, "garden", None);
+    let t = api.clock_tick(t1 - 10 * DAY).unwrap();
+    assert_eq!(t.dates, DatesDone::Nothing);
+    assert_eq!(
+        setting(&api, FILTER_CLOCK_DATES_THROUGH_KEY),
+        Some(t1 - 10 * DAY)
+    );
+    api.clock_tick(t1 - 120).unwrap();
+    assert_eq!(
+        setting(&api, FILTER_CLOCK_DATES_THROUGH_KEY),
+        Some(t1 - 120)
+    );
+    api.clock_tick(t1 - 60).unwrap();
+    assert_eq!(
+        setting(&api, FILTER_CLOCK_DATES_THROUGH_KEY),
+        Some(t1 - 120),
+        "within the hour, nothing written"
+    );
+    // A date added at this point gets the window since then, and finds the torrent
+    // that crossed in it.
+    hide(&api, "discovered:>30d", None);
+    assert_eq!(api.clock_tick(t1).unwrap().dates, DatesDone::Aside(1));
+    assert!(!served(&api, ids[0]));
+}
+
+/// Whether a torrent is Adult feeds every other entry's `type:adult`: an
+/// Is adult rule for torrents newer than 7 days stops reading one as Adult
+/// once it's older, so an exception for Adult torrents stops releasing it.
+#[test]
+fn an_adult_reading_that_ends_can_hold_a_torrent() {
+    let t1 = clock();
+    let (api, ids, _dir) = setup(&[("Garden Item", t1 - 7 * DAY - 60)]);
+    let rule = hide(&api, "garden", None);
+    {
+        let mut store = api.store.lock().unwrap();
+        store
+            .add_exception(
+                &format!("U-{rule}"),
+                lodestar_filter::load::KIND_QUERY,
+                b"type:adult",
+            )
+            .unwrap();
+        store.add_class_rule("discovered:<7d", true).unwrap();
+    }
+    first_tick(&api, t1 - 120);
+    assert_eq!(api.clock_tick(t1).unwrap().dates, DatesDone::Aside(1));
+    judge_waiting(&api);
+    assert!(hidden(&api, ids[0]));
 }

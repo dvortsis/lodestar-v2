@@ -1274,7 +1274,7 @@ pub enum ClockDates<'a> {
     /// with `gate`, and one under way is left to run.
     Retry { gate: bool },
     /// The first tick that applies relative dates
-    /// ([`FILTER_CLOCK_DATES_KEY`] isn't set): what crossed before it is
+    /// ([`FILTER_CLOCK_DATES_KEY`] isn't set): what crossed earlier is
     /// unknown, so, when `rejudge`, the re-judge of every stored torrent is
     /// put due. The row is set, and the dates' time starts at the tick's.
     First { rejudge: bool },
