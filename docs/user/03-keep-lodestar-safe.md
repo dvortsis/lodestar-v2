@@ -697,7 +697,11 @@ To restore on Unraid:
     docker run --rm -v /mnt/cache/appdata/lodestar:/data -e PUID=99 -e PGID=100 ghcr.io/dvortsis/lodestar-v2:0.5.1 reindex
     ```
 
-   Use the same image as your container's **Repository** field. If you changed **PUID** and **PGID**, use your numbers. **Result:** After a few log lines, it prints `The search index is marked for rebuild.` If it says `refused` and asks you to stop Lodestar, stop it on the Docker tab. Then run the command again.
+   Use the same image as your container's **Repository** field. If you changed **PUID** and **PGID**, use your numbers.
+
+   **Result:** After a few log lines, it prints `The search index is marked for rebuild.` If it says `refused` and asks you to stop Lodestar, stop it on the Docker tab. Then run the command again.
+
+   If the data folder has no index for this version, the command prints `There's no search index yet.` instead. A folder Lodestar never started on is one example. That's fine: the start builds one. Until it's finished, searches use any index an older version left in the folder, so results can be incomplete or out of date.
 5. On the Docker tab, select the **Lodestar** icon, then **Start**.
    **Result:** Lodestar rebuilds the search index from the database. Results fill in while it runs.
 6. Sign out the other sessions and replace your API keys. A restored `auth.json` brings back the sessions and keys that existed when the backup was taken, including any you revoked since. **(Newer than v0.5.1)** Open the web UI, go to **Settings**, then **Security**, and select **Sign out other sessions…**. Revoke every API key listed there, including any you had revoked before, because the restore brings those back live. Then create new keys and paste them into the apps that use them. Changing the admin password on the same page also signs out every other browser.
@@ -759,6 +763,8 @@ To restore, with the backup folder in the current folder:
     ```
 
    **Result:** It prints `The search index is marked for rebuild.` If it says `refused` and that the store is open in another process, Lodestar is still running: repeat step 1.
+
+   If the data folder has no index for this version, the command prints `There's no search index yet.` instead. A folder Lodestar never started on is one example. That's fine: the start builds one. Until it's finished, searches use any index an older version left in the folder, so results can be incomplete or out of date.
 5. Start Lodestar:
 
     ```bash
@@ -834,6 +840,8 @@ To restore an installed Lodestar:
     ```
 
    **Result:** It prints `The search index is marked for rebuild.` If it says `refused` and that the store is open in another process, the service is still running: repeat step 1.
+
+   If the data folder has no index for this version, the command prints `There's no search index yet.` instead. A folder Lodestar never started on is one example. That's fine: the start builds one. Until it's finished, searches use any index an older version left in the folder, so results can be incomplete or out of date.
 5. Start the service:
 
     ```powershell
@@ -855,7 +863,9 @@ The search index is built from the database, so it can always be rebuilt. Do it 
 | Unraid | Stop **Lodestar** on the Docker tab. In the terminal, run `docker run --rm -v /mnt/cache/appdata/lodestar:/data -e PUID=99 -e PGID=100 ghcr.io/dvortsis/lodestar-v2:0.5.1 reindex`, with your **PUID** and **PGID** if you changed them, then start **Lodestar** again. |
 | Windows (the MSI) | In PowerShell opened with **Run as administrator**: `Stop-Service Lodestar`, then `& 'C:\Program Files\Lodestar\lodestar.exe' reindex`, then `Start-Service Lodestar` |
 
-**Result:** The command prints `The search index is marked for rebuild.` At the next start, Lodestar builds a new index from the database. Results fill in while it runs.
+**Result:** The command prints `The search index is marked for rebuild.` If there's no index for this version yet, it prints `There's no search index yet.` instead. At the next start, Lodestar builds a new index from the database. Results fill in while it runs.
+
+Until the new index is finished, searches use any index an older version left in the data folder. Results can be incomplete or out of date until then.
 
 ### Keep the data folder owner-only
 <!-- index: data folder permissions; chmod; folder mode -->
