@@ -83,9 +83,10 @@
 				available: formatCount(p.available, locale),
 				needed: formatCount(p.needed, locale)
 			});
+			// One message per locale joins the two sentences, as each language spaces them.
 			return netsh(e)
-				? `${left} ${m.insights_overview_exc_ports_fix()}`
-				: `${left} ${m.insights_overview_exc_ports_lower()}`;
+				? m.insights_overview_exc_ports_left_fix({ left })
+				: m.insights_overview_exc_ports_left_lower({ left });
 		}
 		return m.insights_overview_exc_unknown({ kind: e.kind });
 	}
