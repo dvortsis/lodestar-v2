@@ -911,3 +911,64 @@ async fn searches_answer_within_their_budget_and_slots() {
     assert_eq!(body["total"], json!(1));
     assert_eq!(gate.free(), 1);
 }
+
+/// Facets, suggestions, the hidden count and Discover's Newest share the
+/// search slots: with every slot taken each waits the gate's wait, then
+/// is `503 search_busy` with `Retry-After`; a freed slot serves it, and
+/// gives the slot back.
+#[tokio::test]
+async fn facets_suggest_and_hidden_count_share_the_search_slots() {
+    use std::time::Duration;
+    let f = fixture();
+    let c = logged_in(&f).await;
+    let c = Some(c.as_str());
+    let gate = SearchGate::new(Duration::from_secs(10), Duration::from_millis(50), 1);
+    let app = f.app.clone().layer(axum::Extension(gate.clone()));
+    let requests = || {
+        [
+            get("/api/v1/facets?q=dark", c),
+            post("/api/v1/facets", c, json!({ "q": "dark" })),
+            get("/api/v1/suggest?q=dark&pos=4", c),
+            post("/api/v1/search/hidden", c, json!({ "q": "dark" })),
+            get("/api/v1/discover", c),
+        ]
+    };
+    let held = gate.hold().await;
+    for req in requests() {
+        let what = format!("{} {}", req.method(), req.uri());
+        let (status, retry, body) = call_with_retry(&app, req).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{what}: {body}");
+        assert_eq!(body["error"]["code"], json!("search_busy"), "{what}");
+        assert_eq!(retry.as_deref(), Some("2"), "{what}");
+        assert_eq!(gate.free(), 0, "{what}");
+    }
+    drop(held);
+    for req in requests() {
+        let what = format!("{} {}", req.method(), req.uri());
+        let (status, _, body) = call_with_retry(&app, req).await;
+        assert_eq!(status, StatusCode::OK, "{what}: {body}");
+        assert_eq!(gate.free(), 1, "{what}");
+    }
+}
+
+/// A suggestion gives up on a slot sooner than a search does: with the
+/// gate's wait far longer, it is still `search_busy` well within it.
+#[tokio::test]
+async fn a_suggestion_waits_less_for_a_search_slot() {
+    use std::time::{Duration, Instant};
+    let f = fixture();
+    let c = logged_in(&f).await;
+    let gate = SearchGate::new(Duration::from_secs(10), Duration::from_secs(60), 1);
+    let app = f.app.clone().layer(axum::Extension(gate.clone()));
+    let _held = gate.hold().await;
+    let start = Instant::now();
+    let (status, _, body) =
+        call_with_retry(&app, get("/api/v1/suggest?q=dark&pos=4", Some(c.as_str()))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["error"]["code"], json!("search_busy"));
+    assert!(
+        start.elapsed() < Duration::from_secs(30),
+        "it waited {:?}, not its own shorter wait",
+        start.elapsed()
+    );
+}

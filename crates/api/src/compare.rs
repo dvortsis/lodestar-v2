@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Mutex;
 
-use axum::extract::State;
+use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -27,6 +27,7 @@ use crate::dto::discover::{HitGroup, Unavailable};
 use crate::dto::search::SearchHit;
 use crate::error::{ApiError, ApiResult, internal};
 use crate::extract::{self, Path, same_origin_json};
+use crate::search::{SearchFailure, SearchGate};
 use crate::swarm::{self, Summary};
 use crate::{ApiState, auth, search, torrents, unix_now};
 
@@ -188,12 +189,22 @@ fn candidates_query(id: &TitleIdentity) -> Node {
     path = "/torrents/{hash}/siblings",
     tag = "torrents",
     params(("hash" = String, Path, description = "A 40-character hex info hash.")),
-    responses((status = 200, body = SiblingsResponse))
+    responses(
+        (status = 200, body = SiblingsResponse),
+        (status = 503, body = crate::dto::error::ErrorEnvelope, description = "`search_busy` (too many searches are running; with `Retry-After`), `search_timeout` or `search_cancelled`.", headers(("Retry-After" = u32, description = "Seconds to wait, on `search_busy`."))),
+    )
 )]
 pub(crate) async fn siblings(
     State(s): State<ApiState>,
+    gate: Option<Extension<SearchGate>>,
     Path(hash): Path<String>,
-) -> ApiResult<Json<SiblingsResponse>> {
+) -> Result<Json<SiblingsResponse>, SearchFailure> {
+    let gate = gate.map(|Extension(g)| g).unwrap_or_default();
+    Ok(related(s, gate, hash).await?)
+}
+
+/// The siblings of `hash`, found in one of the search slots.
+async fn related(s: ApiState, gate: SearchGate, hash: String) -> ApiResult<Json<SiblingsResponse>> {
     let hash = torrents::parse_hash(&hash)?;
     // "Show adult content", read once for the whole request.
     let adult = s.adult.shown();
@@ -202,7 +213,8 @@ pub(crate) async fn siblings(
     // candidate search and its lookups on the blocking pool.
     let cancel = CancelToken::new();
     let _guard = cancel.cancel_on_drop();
-    tokio::task::spawn_blocking(move || {
+    // The search gate gives it a slot, shared with every search.
+    crate::search::guarded(&gate, &cancel, move |cancel| {
         #[cfg(test)]
         tests::hook(&s, tests::At::Started);
         let (row, enrichment) = {
@@ -315,8 +327,7 @@ pub(crate) async fn siblings(
             similar_payload_partial,
         }))
     })
-    .await
-    .map_err(internal)?
+    .await?
 }
 
 /// The other versions of `identity`, under the request's `cancel`: it's
@@ -1376,7 +1387,7 @@ mod tests {
         });
         let baseline = Arc::strong_count(&s.reader);
         let held = s.reader.lock().unwrap();
-        let request = tokio::spawn(siblings(State(s.clone()), Path(hash)));
+        let request = tokio::spawn(siblings(State(s.clone()), None, Path(hash)));
         // The handler is past its guard and its work is on the blocking
         // pool, waiting for the reader.
         tokio::time::timeout(Duration::from_secs(30), started.recv())

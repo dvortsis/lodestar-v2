@@ -785,3 +785,33 @@ async fn compare_and_siblings_show_swarm_health() {
     assert_eq!(knight["seeders"], 12);
     assert_eq!(knight["trackers_reporting"], 1);
 }
+
+/// Related shares the search slots: with every slot taken it waits the
+/// gate's wait, then is `503 search_busy` with `Retry-After`; a freed slot
+/// serves it, and gives the slot back.
+#[tokio::test]
+async fn related_shares_the_search_slots() {
+    use std::time::Duration;
+    let f = fixture(&works(), true);
+    let c = session(&f).await;
+    let gate = lodestar_api::SearchGate::new(Duration::from_secs(10), Duration::from_millis(50), 1);
+    let app = f.app.clone().layer(axum::Extension(gate.clone()));
+    let uri = format!("/api/v1/torrents/{}/siblings", f.hashes[KNIGHT_1080]);
+    let held = gate.hold().await;
+    let resp = app.clone().oneshot(get(&uri, Some(&c))).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        resp.headers()
+            .get(header::RETRY_AFTER)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "2"
+    );
+    let (_, body) = json_of(&app, get(&uri, Some(&c))).await;
+    assert_eq!(body["error"]["code"], "search_busy");
+    drop(held);
+    let (status, body) = json_of(&app, get(&uri, Some(&c))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(gate.free(), 1);
+}

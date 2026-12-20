@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::State;
+use axum::extract::{Extension, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use lodestar_search::query::MAX_QUERY_BYTES;
@@ -26,9 +26,9 @@ use utoipa::OpenApi;
 use crate::dto::suggest::{
     CharRange, SearchField, SearchFieldsResponse, SuggestItem, SuggestQuery, SuggestResponse,
 };
-use crate::error::{ApiError, ApiResult, internal};
+use crate::error::{ApiError, ApiResult};
 use crate::extract::Query;
-use crate::search::{Visibility, base_query, search_error, unix_now};
+use crate::search::{SearchFailure, SearchGate, Visibility, base_query, search_error, unix_now};
 use crate::{ApiState, auth};
 
 /// This module's half of `/openapi.json`.
@@ -39,6 +39,10 @@ pub(crate) struct ApiDoc;
 /// How long a suggestion may take before the request gives up: far past
 /// the 15 ms it takes (§3), so only a runaway query meets it.
 pub const BUDGET: Duration = Duration::from_secs(2);
+/// How long a suggestion waits for a search slot before it answers
+/// `503 search_busy`: shorter than a search's wait, since the next
+/// keystroke asks again.
+pub const SLOT_WAIT: Duration = Duration::from_millis(250);
 
 pub fn routes() -> Router<ApiState> {
     auth::protected(
@@ -60,11 +64,22 @@ pub fn routes() -> Router<ApiState> {
     responses(
         (status = 200, body = SuggestResponse),
         (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (a value of the wrong type: `pos`, `limit` or `hidden`), `query_too_long` (`q`) or `bad_pos` (`pos` is past the end of `q`). Each names the parameter at fault in `field` where there is one."),
+        (status = 503, body = crate::dto::error::ErrorEnvelope, description = "`search_disabled`, `suggest_timeout`, `search_busy` (too many searches are running; with `Retry-After`) or `search_cancelled`.", headers(("Retry-After" = u32, description = "Seconds to wait, on `search_busy`."))),
     )
 )]
 pub(crate) async fn suggest_get(
     State(s): State<ApiState>,
+    gate: Option<Extension<SearchGate>>,
     Query(p): Query<SuggestQuery>,
+) -> Result<axum::Json<SuggestResponse>, SearchFailure> {
+    let gate = gate.map(|Extension(g)| g).unwrap_or_default();
+    Ok(run_suggest(s, gate.waiting_at_most(SLOT_WAIT), p).await?)
+}
+
+async fn run_suggest(
+    s: ApiState,
+    gate: SearchGate,
+    p: SuggestQuery,
 ) -> ApiResult<axum::Json<SuggestResponse>> {
     let Some(search) = s.index.clone() else {
         return Err(ApiError::new(
@@ -93,8 +108,9 @@ pub(crate) async fn suggest_get(
     // cancels the work on the blocking pool.
     let cancel = CancelToken::new();
     let _guard = cancel.cancel_on_drop();
-    let work = cancel.with_budget(BUDGET);
-    tokio::task::spawn_blocking(move || {
+    // The search gate gives it a slot, shared with every search.
+    crate::search::guarded(&gate, &cancel, move |cancel| {
+        let work = cancel.with_budget(BUDGET);
         let restrict = move |n: Node| base_query(&n, visibility).query();
         let req = Request {
             q: &p.q,
@@ -132,8 +148,7 @@ pub(crate) async fn suggest_get(
                 .collect(),
         }))
     })
-    .await
-    .map_err(internal)?
+    .await?
 }
 
 /// The fields the query language accepts: name, aliases, value type,

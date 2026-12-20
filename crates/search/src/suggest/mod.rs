@@ -847,7 +847,7 @@ fn correction(cx: &Cx<'_>, field: Field, word: &str, d: u8) -> Result<Option<Str
         );
         let mut s = inv
             .terms()
-            .search(fuzzy::Lev::new(word, d))
+            .search(fuzzy::Lev::new(word, d).until(cx.cancel))
             .into_stream()
             .map_err(Error::Io)?;
         let mut read = 0;
@@ -862,6 +862,9 @@ fn correction(cx: &Cx<'_>, field: Field, word: &str, d: u8) -> Result<Option<Str
                 *by.entry(t.to_owned()).or_default() += u64::from(info.doc_freq);
             }
         }
+        // The walk ends early once the token stops: never read that as
+        // the terms there are.
+        cx.cancel.check()?;
     }
     if own >= FEW as u64 {
         return Ok(None);

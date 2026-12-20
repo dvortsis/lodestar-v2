@@ -6,7 +6,7 @@
 //! Also the visibility rules [`crate::compare`] shares for siblings and
 //! Compare.
 
-use axum::extract::State;
+use axum::extract::{Extension, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
@@ -19,7 +19,7 @@ use crate::dto::discover::{DiscoverQuery, DiscoverResponse, HitGroup, NewestSect
 use crate::dto::search::SearchRequest;
 use crate::error::{ApiError, ApiResult};
 use crate::extract::Query;
-use crate::search::Visibility;
+use crate::search::{SearchFailure, SearchGate, Visibility};
 use crate::{ApiState, auth, search};
 
 /// This module's half of `/openapi.json`.
@@ -85,12 +85,25 @@ fn tab(kind: Option<&str>) -> ApiResult<Option<&'static str>> {
     responses(
         (status = 200, body = DiscoverResponse),
         (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (`limit` isn't a whole number), `unknown_type` (`type`) or `bad_cursor` (a cursor this server didn't give out for Newest). Each names the parameter at fault in `field` where there is one."),
+        (status = 503, body = crate::dto::error::ErrorEnvelope, description = "`search_disabled`, `search_busy` (too many searches are running; with `Retry-After`), `search_timeout` or `search_cancelled`.", headers(("Retry-After" = u32, description = "Seconds to wait, on `search_busy`."))),
     )
 )]
 pub(crate) async fn discover(
     State(s): State<ApiState>,
+    gate: Option<Extension<SearchGate>>,
     client: search::LeaseClient,
     Query(p): Query<DiscoverQuery>,
+) -> Result<Json<DiscoverResponse>, SearchFailure> {
+    let gate = gate.map(|Extension(g)| g).unwrap_or_default();
+    Ok(newest(s, gate, client, p).await?)
+}
+
+/// Discover's sections, Newest from a search in one of the search slots.
+async fn newest(
+    s: ApiState,
+    gate: SearchGate,
+    client: search::LeaseClient,
+    p: DiscoverQuery,
 ) -> ApiResult<Json<DiscoverResponse>> {
     let kind = tab(p.kind.as_deref())?;
     if s.index.is_none() {
@@ -111,9 +124,7 @@ pub(crate) async fn discover(
         cursor: p.cursor,
         ..SearchRequest::default()
     };
-    let page = search::search_get(State(s), client, Query(request))
-        .await?
-        .0;
+    let page = search::search_get(s, gate, client, request).await?.0;
     Ok(Json(DiscoverResponse {
         newest: NewestSection {
             hits: page.hits,
@@ -190,7 +201,7 @@ mod tests {
                 kind,
                 ..DiscoverQuery::default()
             };
-            let _newest = discover(State(s.clone()), search::LeaseClient(0), Query(p))
+            let _newest = discover(State(s.clone()), None, search::LeaseClient(0), Query(p))
                 .await
                 .unwrap();
         }

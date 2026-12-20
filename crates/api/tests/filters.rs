@@ -3201,3 +3201,45 @@ async fn enabling_an_unreadable_rule_makes_its_stand_in() {
     );
     assert!(f.api.engine.current().unreadable[0].fails_closed);
 }
+
+/// Adding a classification rule takes a search slot for its re-queue
+/// before the rule is stored: with every slot taken it waits the gate's
+/// wait, then is `503 search_busy` with `Retry-After` and adds nothing; a
+/// freed slot adds it, and gives the slot back.
+#[tokio::test]
+async fn a_class_rule_takes_a_search_slot_before_it_is_stored() {
+    use std::time::Duration;
+    let f = fixture_with(Some(SearchIndex::in_memory().unwrap()));
+    let c = logged_in(&f).await;
+    let gate = lodestar_api::SearchGate::new(Duration::from_secs(10), Duration::from_millis(50), 1);
+    let app = f.app.clone().layer(axum::Extension(gate.clone()));
+    let rule = || {
+        post(
+            "/api/v1/classify/rules",
+            Some(&c),
+            json!({ "query": "lexb", "adult": true }),
+        )
+    };
+    let held = gate.hold().await;
+    let resp = app.clone().oneshot(rule()).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        resp.headers()
+            .get(header::RETRY_AFTER)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "2"
+    );
+    let (_, _, body) = call(&app, rule()).await;
+    assert_eq!(body["error"]["code"], json!("search_busy"));
+    assert!(
+        f.api.engine.current().class_rules.is_empty(),
+        "nothing added"
+    );
+    drop(held);
+    let (status, _, body) = call(&app, rule()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(f.api.engine.current().class_rules.len(), 1);
+    assert_eq!(gate.free(), 1);
+}

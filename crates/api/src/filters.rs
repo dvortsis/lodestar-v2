@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use axum::extract::State;
+use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -62,6 +62,7 @@ pub use crate::dto::filters::{
 };
 use crate::error::{ApiError, ApiResult, internal};
 use crate::extract::{ClientIp, Json as JsonBody, Path, Query, same_origin_json};
+use crate::search::{SearchFailure, SearchGate};
 
 mod clock;
 mod packs;
@@ -5174,22 +5175,32 @@ pub(crate) async fn classes(State(s): State<ApiState>) -> ApiResult<Json<Classes
     path = "/classify/rules",
     tag = "classify",
     request_body = ClassRuleBody,
-    responses((status = 200, body = ClassRuleAdded))
+    responses(
+        (status = 200, body = ClassRuleAdded),
+        (status = 503, body = crate::dto::error::ErrorEnvelope, description = "`search_busy` (too many searches are running; with `Retry-After`): nothing was added.", headers(("Retry-After" = u32, description = "Seconds to wait, on `search_busy`."))),
+    )
 )]
 pub(crate) async fn add_class_rule(
     State(s): State<ApiState>,
+    gate: Option<Extension<SearchGate>>,
     headers: HeaderMap,
     JsonBody(body): JsonBody<ClassRuleBody>,
-) -> ApiResult<Json<ClassRuleAdded>> {
+) -> Result<Json<ClassRuleAdded>, SearchFailure> {
     same_origin_json(&headers)?;
+    let gate = gate.map(|Extension(g)| g).unwrap_or_default();
     let f = filters(&s)?;
     let sweep = f.clone();
-    let added =
-        tokio::task::spawn_blocking(move || f.add_class_rule(&body, crate::unix_now()).map(Json))
-            .await
-            .map_err(internal)?;
+    // The re-queue's search runs in a search slot, taken before the rule
+    // is stored: a busy answer adds nothing. Only the server's shutdown
+    // stops the re-queue.
+    let cancel = lodestar_search::CancelToken::new();
+    let added = crate::search::guarded(&gate, &cancel, move |_| {
+        f.add_class_rule(&body, crate::unix_now()).map(Json)
+    })
+    .await
+    .map_err(ApiError::from)?;
     spawn_sweep(sweep);
-    added
+    Ok(added?)
 }
 
 /// Runs the pending sweep of torrents with another reading in the

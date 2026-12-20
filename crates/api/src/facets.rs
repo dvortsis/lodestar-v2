@@ -27,8 +27,8 @@ use crate::dto::facets::{
 use crate::error::{ApiError, ApiResult, internal};
 use crate::extract::{Json, Query, repeated_param, repeated_parameter, same_origin_json};
 use crate::search::{
-    LeaseClient, Opened, Visibility, base_query, echo, open_cursor, request_ast, scope_of,
-    search_error, shown, sort_param, tz_param, unix_now,
+    LeaseClient, Opened, SearchFailure, SearchGate, Visibility, base_query, echo, open_cursor,
+    request_ast, scope_of, search_error, shown, sort_param, tz_param, unix_now,
 };
 use crate::torrents::{Catalogue, Viewer, plugin_names};
 use crate::{ApiState, auth};
@@ -75,16 +75,19 @@ pub fn routes() -> Router<ApiState> {
     responses(
         (status = 200, body = FacetsResponse),
         (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (`tz`, `hidden` or a `limit.<facet>` that isn't a number), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_facet`, `bad_limit`, `unknown_sort`, `bad_tz` or `bad_cursor` (`lease`); `key_source` (an API key's `source:` naming no public source). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off)."),
+        (status = 503, body = crate::dto::error::ErrorEnvelope, description = "`search_disabled`, `facets_timeout` (counting ran past its 5 s budget: narrow the search), `search_busy` (too many searches are running; with `Retry-After`) or `search_cancelled`.", headers(("Retry-After" = u32, description = "Seconds to wait, on `search_busy`."))),
     )
 )]
 pub(crate) async fn facets_get(
     State(s): State<ApiState>,
     access: Option<Extension<Access>>,
+    gate: Option<Extension<SearchGate>>,
     client: LeaseClient,
     Query(p): Query<BTreeMap<String, String>>,
-) -> ApiResult<axum::Json<FacetsResponse>> {
+) -> Result<axum::Json<FacetsResponse>, SearchFailure> {
     let viewer = Viewer::of(access.as_ref().map(|a| &a.0));
-    run_facets(s, viewer, client, from_params(p)?).await
+    let gate = gate.map(|Extension(g)| g).unwrap_or_default();
+    Ok(run_facets(s, viewer, gate, client, from_params(p)?).await?)
 }
 
 /// Facets for query text or a query AST.
@@ -97,18 +100,21 @@ pub(crate) async fn facets_get(
     responses(
         (status = 200, body = FacetsResponse),
         (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`bad_json` (not JSON), `bad_body` (the body couldn't be read), `query_syntax`, `q_and_ast`, `invalid_ast`, `unknown_facet`, `bad_limit`, `unknown_sort`, `bad_tz` or `bad_cursor` (`lease`). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off)."),
+        (status = 503, body = crate::dto::error::ErrorEnvelope, description = "`search_disabled`, `facets_timeout` (counting ran past its 5 s budget: narrow the search), `search_busy` (too many searches are running; with `Retry-After`) or `search_cancelled`.", headers(("Retry-After" = u32, description = "Seconds to wait, on `search_busy`."))),
     )
 )]
 pub(crate) async fn facets_post(
     State(s): State<ApiState>,
     access: Option<Extension<Access>>,
+    gate: Option<Extension<SearchGate>>,
     client: LeaseClient,
     headers: HeaderMap,
     Json(p): Json<FacetsRequest>,
-) -> ApiResult<axum::Json<FacetsResponse>> {
+) -> Result<axum::Json<FacetsResponse>, SearchFailure> {
     same_origin_json(&headers)?;
     let viewer = Viewer::of(access.as_ref().map(|a| &a.0));
-    run_facets(s, viewer, client, p).await
+    let gate = gate.map(|Extension(g)| g).unwrap_or_default();
+    Ok(run_facets(s, viewer, gate, client, p).await?)
 }
 
 /// `field` is the parameter's name as sent, so it's shown capped and
@@ -216,6 +222,7 @@ fn limits(given: &BTreeMap<String, usize>) -> ApiResult<BTreeMap<Facet, usize>> 
 async fn run_facets(
     s: ApiState,
     viewer: Viewer,
+    gate: SearchGate,
     LeaseClient(client): LeaseClient,
     p: FacetsRequest,
 ) -> ApiResult<axum::Json<FacetsResponse>> {
@@ -258,7 +265,8 @@ async fn run_facets(
     // cancels the work on the blocking pool.
     let cancel = CancelToken::new();
     let _guard = cancel.cancel_on_drop();
-    tokio::task::spawn_blocking(move || {
+    // The search gate gives it a slot, shared with every search.
+    crate::search::guarded(&gate, &cancel, move |cancel| {
         let started = Instant::now();
         // The budget covers taking the lease (its count) too.
         let budget = cancel.with_budget(BUDGET);
@@ -327,8 +335,7 @@ async fn run_facets(
             started.elapsed().as_secs_f64() * 1000.0,
         )))
     })
-    .await
-    .map_err(internal)?
+    .await?
 }
 
 /// `who` is the store's sources and the caller, for the `source` facet.
