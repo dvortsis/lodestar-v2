@@ -741,6 +741,11 @@ describe('Notifications', () => {
 		expect(alerts.getByRole('checkbox', { name: 'Webhook' })).toHaveProperty('disabled', true);
 		expect(alerts.getByRole('checkbox', { name: 'Discord' })).toHaveProperty('disabled', false);
 		expect(screen.getAllByText(/need a signing secret first/).length).toBeGreaterThan(0);
+		// Said once per route, by the notice: the routes' help doesn't repeat it (X-ui-copy-joins).
+		for (const el of screen.getAllByText(/need a signing secret/))
+			expect(el.textContent).toBe('Webhooks need a signing secret first.');
+		expect(document.body.textContent).toContain('New results for your alerts.');
+		expect(document.body.textContent).not.toContain('Webhooks need a signing secret.');
 		expect(screen.queryByText(/not active yet/)).toBeNull();
 		// No address saved yet: no secret to make for it.
 		expect(screen.getByRole('button', { name: 'Generate secret' })).toHaveProperty(
@@ -749,6 +754,29 @@ describe('Notifications', () => {
 		);
 		expect(screen.getByText(/Save the webhook.s address first/)).toBeTruthy();
 		expect(screen.getByRole('button', { name: 'Send test to Webhook' })).toBeTruthy();
+	});
+
+	it('with a signing secret, says nothing about needing one', async () => {
+		server = fakeServer([
+			values('notifications', 1, {
+				ntfy_url: sv(null),
+				ntfy_priority: sv(0),
+				discord_url: sv(null),
+				webhook_url: sv(null, 'db'),
+				webhook_secret: sv(null, 'db'),
+				email_host: sv(''),
+				email_from: sv(''),
+				email_to: sv([]),
+				route_alerts: sv([]),
+				route_health: sv([])
+			})
+		]);
+		vi.stubGlobal('fetch', server.fetch);
+		await open('notifications');
+		const alerts = within(await screen.findByRole('group', { name: 'Alerts go to' }));
+		expect(alerts.getByRole('checkbox', { name: 'Webhook' })).toHaveProperty('disabled', false);
+		expect(document.body.textContent).toContain('New results for your alerts.');
+		expect(screen.queryAllByText(/need a signing secret/)).toHaveLength(0);
 	});
 
 	it('shows a new signing secret once, and asks before replacing it', async () => {

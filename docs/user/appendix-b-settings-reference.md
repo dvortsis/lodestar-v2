@@ -54,7 +54,7 @@ These are in **Settings → Notifications** and **Settings → Insights & digest
 
 | Setting (key) | Label | Default | Recommended | Notes |
 |---|---|---|---|---|
-| `notifications.route_alerts` | Alerts go to | None | A channel only you can read | New results for your alerts. Webhooks need a signing secret. |
+| `notifications.route_alerts` | Alerts go to | None | A channel only you can read | New results for your alerts. |
 | `notifications.route_updates` | Updates go to | None | The same channel | New versions, as **Notify me** in **Settings → Updates** chooses. |
 | `notifications.route_health` | Health goes to | None | The same channel | When saving stops or search falls behind, and when it recovers. |
 | `insights.digest` | Digest | Off | Weekly, if you want a summary | Daily or weekly. It holds numbers and content types, never a torrent's name. |

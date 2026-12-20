@@ -327,6 +327,28 @@ describe('Exceptions', () => {
 		);
 	});
 
+	it('joins the ports sentences as each language spaces them', () => {
+		render(Exceptions, { exceptions: [portsException({ start: 10000, count: 55000 }, 'ipv4')] });
+		expect(screen.getByTestId('insights-exception-ephemeral_ports').textContent).toMatch(
+			/need about 4,500\. To fix it, run this/
+		);
+		cleanup();
+		setLocale('zh', { reload: false });
+		try {
+			render(Exceptions, { exceptions: [portsException({ start: 10000, count: 55000 }, 'ipv4')] });
+			expect(screen.getByTestId('insights-exception-ephemeral_ports').textContent).toMatch(
+				/个。要修复此问题/
+			);
+			cleanup();
+			render(Exceptions, { exceptions: [portsException(null)] });
+			expect(screen.getByTestId('insights-exception-ephemeral_ports').textContent).toMatch(
+				/个。没有足够大的端口范围/
+			);
+		} finally {
+			setLocale('en', { reload: false });
+		}
+	});
+
 	it('says to lower the intensity when no port range is large enough', () => {
 		render(Exceptions, { exceptions: [portsException(null)] });
 		const row = screen.getByTestId('insights-exception-ephemeral_ports');
