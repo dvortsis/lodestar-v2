@@ -136,16 +136,18 @@ pub fn backup(
     let dir = parent.join(&partial);
     // A new folder every time: an existing one is never written into.
     // Held until the rename below.
-    let held = create_private_dir(&parent, &partial).map_err(|e| match e.kind() {
-        std::io::ErrorKind::AlreadyExists => {
-            Failure::Refused(format!("{} exists already", dir.display()))
-        }
-        _ => Failure::Failed(format!(
-            "creating {}: {}",
-            dir.display(),
-            super::util::explain_denied(&e)
-        )),
-    })?;
+    let server = if outside { None } else { server_account(data) };
+    let held =
+        create_private_dir(&parent, &partial, server.as_deref()).map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                Failure::Refused(format!("{} exists already", dir.display()))
+            }
+            _ => Failure::Failed(format!(
+                "creating {}: {}",
+                dir.display(),
+                super::util::explain_denied(&e)
+            )),
+        })?;
 
     let mut files = Vec::new();
     let [db_name, config_name, seal_name, auth_name] = BACKUP_FILES;
@@ -223,6 +225,28 @@ fn without_verbatim(p: &Path) -> PathBuf {
             None => p.to_path_buf(),
         },
         None => p.to_path_buf(),
+    }
+}
+
+/// The account the server runs as, when it isn't this process's: on
+/// Windows, the service's (`NT SERVICE\Lodestar`), for the service's own
+/// data folder. Its hourly purge keeps the default folder's backups in
+/// step with the store, so it must be able to open and delete them.
+fn server_account(data: &Path) -> Option<String> {
+    #[cfg(windows)]
+    {
+        use crate::windows::{acl, service};
+        let service_dir = super::Install::here().service_dir?;
+        let same = |p: &Path| std::fs::canonicalize(p).ok();
+        if same(data)? != same(&service_dir)? {
+            return None;
+        }
+        acl::service_sid(service::NAME).ok()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = data;
+        None
     }
 }
 
@@ -374,30 +398,48 @@ fn movable(owner: u32, mode: u32, euid: u32) -> bool {
 
 /// Creates the backup folder, private to this account before anything is
 /// written into it: 0700 on Unix. On Windows it's created with full
-/// control for its owner, `SYSTEM` and `Administrators` alone, inherited by
-/// every file made in it, in one call; it's then held open, and must read
-/// back as private and empty. Otherwise the backup fails, and an empty
-/// folder is removed.
-fn create_private_dir(parent: &Path, name: &str) -> std::io::Result<Held> {
+/// control for its owner, `SYSTEM`, `Administrators` and `server` (the
+/// account the server runs as, for a backup in the default folder, which
+/// the server keeps in step with the store) alone, inherited by every file
+/// made in it, in one call; it's then held open, and must read back as
+/// private and empty. Otherwise the backup fails, and an empty folder is
+/// removed.
+fn create_private_dir(parent: &Path, name: &str, server: Option<&str>) -> std::io::Result<Held> {
     let dir = parent.join(name);
     #[cfg(unix)]
     {
-        let mut builder = std::fs::DirBuilder::new();
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&dir)?;
-        hold_own(parent, &dir).inspect_err(|_| {
-            // Only an empty folder goes; anything in it stays to be
-            // looked at.
-            let _ = std::fs::remove_dir(&dir);
-        })
+        let _ = server;
+        let make = || {
+            let mut builder = std::fs::DirBuilder::new();
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            builder.create(&dir)?;
+            hold_own(parent, &dir).inspect_err(|_| {
+                // Only an empty folder goes; anything in it stays to be
+                // looked at.
+                let _ = std::fs::remove_dir(&dir);
+            })
+        };
+        // The server's hourly pass may take a `.partial` folder in the
+        // moment before it's locked, as one a backup left: made once more.
+        match make() {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::WouldBlock
+                ) =>
+            {
+                make()
+            }
+            r => r,
+        }
     }
     #[cfg(windows)]
     {
         if std::fs::symlink_metadata(&dir).is_ok() {
             return Err(std::io::ErrorKind::AlreadyExists.into());
         }
-        let made = crate::windows::acl::create_owner_only(&dir).and_then(|()| {
-            hold_private(parent, name).inspect_err(|_| {
+        let made = crate::windows::acl::create_backup_folder(&dir, server).and_then(|()| {
+            hold_private(parent, name, server).inspect_err(|_| {
                 // Only an empty folder goes; anything in it stays to be
                 // looked at.
                 let _ = std::fs::remove_dir(&dir);
@@ -407,7 +449,7 @@ fn create_private_dir(parent: &Path, name: &str) -> std::io::Result<Held> {
     }
     #[cfg(not(any(unix, windows)))]
     {
-        let _ = name;
+        let _ = (name, server);
         std::fs::create_dir(&dir)?;
         Ok(Held {
             parent: parent.to_path_buf(),
@@ -437,7 +479,10 @@ fn hold_own(parent: &Path, dir: &Path) -> std::io::Result<Held> {
     match held.try_lock() {
         Ok(()) => {}
         Err(std::fs::TryLockError::WouldBlock) => {
-            return Err(Error::other("another process holds the new folder"));
+            return Err(Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "another process holds the new folder",
+            ));
         }
         Err(std::fs::TryLockError::Error(e)) => return Err(e),
     }
@@ -451,7 +496,10 @@ fn hold_own(parent: &Path, dir: &Path) -> std::io::Result<Held> {
     }
     let named = std::fs::symlink_metadata(dir)?;
     if (named.dev(), named.ino()) != (meta.dev(), meta.ino()) {
-        return Err(Error::other("the new folder was replaced"));
+        return Err(Error::new(
+            std::io::ErrorKind::NotFound,
+            "the new folder was replaced",
+        ));
     }
     if std::fs::read_dir(dir)?.next().is_some() {
         return Err(Error::other("something appeared in the new folder"));
@@ -470,7 +518,7 @@ const NTFS_STEP: &str = "Choose a folder on an NTFS drive with --to (not a FAT32
 /// then checks that it's a real folder that reads back as private for this
 /// account and is empty.
 #[cfg(windows)]
-fn hold_private(parent: &Path, name: &str) -> std::io::Result<Held> {
+fn hold_private(parent: &Path, name: &str, server: Option<&str>) -> std::io::Result<Held> {
     use std::io::{Error, ErrorKind};
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
@@ -500,7 +548,7 @@ fn hold_private(parent: &Path, name: &str) -> std::io::Result<Held> {
     if !meta.is_dir() || meta.file_attributes() & REPARSE_POINT != 0 {
         return Err(Error::other("the new folder isn't a real folder"));
     }
-    crate::windows::acl::log_folder(&dir).map_err(|why| {
+    crate::windows::acl::backup_folder(&dir, server).map_err(|why| {
         Error::new(
             ErrorKind::PermissionDenied,
             format!("the new folder isn't private: {why}"),
@@ -553,6 +601,26 @@ mod path_tests {
     /// The hourly purge deletes a backup folder by the names it knows:
     /// every file a backup writes is one of them, the copy of the store
     /// first.
+    /// A default-folder backup also lets in the account the server runs
+    /// as; a `--to` one only its owner, `SYSTEM` and `Administrators`.
+    #[test]
+    fn a_default_folder_backup_lets_the_server_in() {
+        use crate::windows::acl::{OWNER_ONLY_SDDL, backup_folder_private, backup_sddl};
+        const SERVER: &str = "S-1-5-80-1111-2222-3333-4444-5555";
+        const OTHER: &str = "S-1-5-21-1-2-3-1001";
+        assert_eq!(backup_sddl(None), OWNER_ONLY_SDDL);
+        let dacl = backup_sddl(Some(SERVER));
+        assert_eq!(dacl, format!("{OWNER_ONLY_SDDL}(A;OICI;FA;;;{SERVER})"));
+        let sddl = |dacl: &str| format!("O:BAG:SY{dacl}");
+        assert_eq!(
+            backup_folder_private(&sddl(&dacl), Some(OTHER), Some(SERVER)),
+            Ok(())
+        );
+        assert!(backup_folder_private(&sddl(&dacl), Some(OTHER), None).is_err());
+        let foreign = format!("{OWNER_ONLY_SDDL}(A;OICI;FA;;;S-1-5-21-9-9-9-1002)");
+        assert!(backup_folder_private(&sddl(&foreign), Some(OTHER), Some(SERVER)).is_err());
+    }
+
     #[test]
     fn every_backup_file_is_one_the_purge_knows() {
         assert_eq!(BACKUP_FILES[0], backups::DB);
@@ -597,8 +665,43 @@ mod tests {
         );
     }
 
-    /// A backup folder, and every file made in it, lets in only its owner,
-    /// `SYSTEM` and `Administrators`, whatever its parent folder allows.
+    /// A default-folder backup's folder, and every file made in it, also
+    /// lets in the server's account, so its hourly purge can open and
+    /// delete it.
+    #[test]
+    fn a_default_folder_backup_grants_the_servers_account() {
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = without_verbatim(&std::fs::canonicalize(tmp.path()).unwrap());
+        let server = crate::windows::acl::service_sid("EventLog").unwrap();
+        let held = create_private_dir(&parent, "lodestar-backup-server", Some(&server)).unwrap();
+        let dir = parent.join("lodestar-backup-server");
+        let source = tmp.path().join("seal.key");
+        std::fs::write(&source, "k").unwrap();
+        copy_new_private(&source, &dir.join("seal.key")).unwrap();
+        for path in [dir.clone(), dir.join("seal.key")] {
+            let sddl = crate::windows::acl::folder_sddl(&path).unwrap();
+            assert!(
+                sddl.contains(&format!(";;;{server})")),
+                "{} {sddl}",
+                path.display()
+            );
+            assert_eq!(
+                crate::windows::acl::backup_folder_private(
+                    &sddl,
+                    crate::windows::acl::process_sid(),
+                    Some(&server)
+                ),
+                Ok(()),
+                "{} {sddl}",
+                path.display()
+            );
+        }
+        drop(held);
+    }
+
+    /// A backup folder written with `--to`, and every file made in it, lets
+    /// in only its owner, `SYSTEM` and `Administrators`, whatever its parent
+    /// folder allows.
     #[test]
     fn a_backup_folder_grants_only_the_trusted_accounts() {
         let tmp = tempfile::tempdir().unwrap();
@@ -611,7 +714,7 @@ mod tests {
         // As the backup names it: canonical, then written plainly.
         let parent = without_verbatim(&std::fs::canonicalize(&parent).unwrap());
         let dir = parent.join("lodestar-backup-test");
-        let held = create_private_dir(&parent, "lodestar-backup-test").unwrap();
+        let held = create_private_dir(&parent, "lodestar-backup-test", None).unwrap();
         // Held: it can't be renamed away while the backup writes.
         assert!(std::fs::rename(&dir, parent.join("moved")).is_err());
         let source = tmp.path().join("seal.key");
@@ -638,7 +741,7 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         // A new folder every time: an existing one is refused.
         assert_eq!(
-            create_private_dir(&parent, "lodestar-backup-test")
+            create_private_dir(&parent, "lodestar-backup-test", None)
                 .unwrap_err()
                 .kind(),
             std::io::ErrorKind::AlreadyExists
@@ -835,7 +938,7 @@ mod unix_tests {
         let parent = data.path().join(backups::DIR);
         std::fs::create_dir(&parent).unwrap();
         let partial = format!("{STAMPED}{}", backups::PARTIAL);
-        let held = create_private_dir(&parent, &partial).unwrap();
+        let held = create_private_dir(&parent, &partial, None).unwrap();
         std::fs::write(parent.join(&partial).join("seal.key"), "k").unwrap();
         let mut store =
             lodestar_store::Store::open(config.db_path(), lodestar_store::StoreConfig::default())
@@ -854,7 +957,7 @@ mod unix_tests {
         let parent = data.path().join(backups::DIR);
         std::fs::create_dir(&parent).unwrap();
         let partial = format!("{STAMPED}{}", backups::PARTIAL);
-        let held = create_private_dir(&parent, &partial).unwrap();
+        let held = create_private_dir(&parent, &partial, None).unwrap();
         std::fs::write(parent.join(&partial).join("seal.key"), "k").unwrap();
         drop(held);
         let mut store =
@@ -867,7 +970,7 @@ mod unix_tests {
     #[test]
     fn a_finished_backup_never_replaces_a_folder() {
         let parent = tempfile::tempdir().unwrap();
-        let held = create_private_dir(parent.path(), "a.partial").unwrap();
+        let held = create_private_dir(parent.path(), "a.partial", None).unwrap();
         std::fs::create_dir(parent.path().join("a")).unwrap();
         let e = held.finish("a.partial", "a").unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);

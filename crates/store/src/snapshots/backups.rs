@@ -98,18 +98,23 @@ pub fn is_partial(name: &str) -> bool {
         .is_some_and(|s| stamp_secs(s).is_some())
 }
 
-/// The real folders directly in `dir` whose names `keep` accepts. Links,
-/// junctions and files are never followed or listed. A missing or linked
-/// `dir` has none; one another account could change is refused
-/// ([`guarded`]).
-fn entries(dir: &Path, keep: impl Fn(&str) -> bool) -> io::Result<Vec<(String, PathBuf)>> {
+/// The real folders directly in `dir` whose names `keep` accepts, and
+/// the entries that couldn't be looked at. Links, junctions and files are
+/// never followed or listed. A missing or linked `dir` has none; one
+/// another account could change is refused ([`guarded`]).
+type Listed = (Vec<(String, PathBuf)>, Unread);
+
+/// The entries that couldn't be looked at, and why.
+type Unread = Vec<(PathBuf, io::Error)>;
+
+fn entries(dir: &Path, keep: impl Fn(&str) -> bool) -> io::Result<Listed> {
     match std::fs::symlink_metadata(dir) {
         Ok(m) if m.is_dir() && !is_link(&m) => guarded(dir, &m)?,
-        Ok(_) => return Ok(Vec::new()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Ok(_) => return Ok(Default::default()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
         Err(e) => return Err(e),
     }
-    let mut out = Vec::new();
+    let (mut out, mut unread) = (Vec::new(), Vec::new());
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let Some(name) = entry.file_name().to_str().map(str::to_string) else {
@@ -121,17 +126,19 @@ fn entries(dir: &Path, keep: impl Fn(&str) -> bool) -> io::Result<Vec<(String, P
         let path = entry.path();
         match std::fs::symlink_metadata(&path) {
             Ok(m) if m.is_dir() && !is_link(&m) => out.push((name, path)),
-            _ => continue,
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => unread.push((path, e)),
         }
     }
-    Ok(out)
+    Ok((out, unread))
 }
 
 /// Refuses the backup folder `dir` (`meta`, its own metadata) when an
 /// account other than the data folder's owner and root owns it, or its
 /// group or others can write to it without the sticky bit: they could put
 /// a link in place of a backup between its check and its deletion. On
-/// Windows the data folder's privacy covers it.
+/// Windows the folders are held open as themselves instead ([`pin`]).
 #[cfg(unix)]
 fn guarded(dir: &Path, meta: &std::fs::Metadata) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
@@ -170,17 +177,59 @@ fn is_link(meta: &std::fs::Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
+/// On Windows, holds the folder `dir` open as itself (never through a
+/// link or junction) without sharing delete, so while it's held nothing
+/// can rename, replace or delete it, and a path through it leads where it
+/// did when it was checked. `None` on Unix, where [`guarded`] covers it,
+/// and for a folder that's gone.
+#[cfg(windows)]
+pub(super) fn pin(dir: &Path) -> io::Result<Option<File>> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    const SHARE_READ_WRITE: u32 = 0x1 | 0x2;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const REPARSE_POINT: u32 = 0x400;
+    let opened = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(SHARE_READ_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(dir);
+    let held = match opened {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let meta = held.metadata()?;
+    if !meta.is_dir() || meta.file_attributes() & REPARSE_POINT != 0 {
+        return Err(io::Error::other("not a real folder"));
+    }
+    Ok(Some(held))
+}
+
+#[cfg(not(windows))]
+pub(super) fn pin(_dir: &Path) -> io::Result<Option<File>> {
+    Ok(None)
+}
+
 /// The finished backups in the default folder of the store at `db`, oldest
-/// first, each as the snapshot its `lodestar.db` is. Taken at the earlier
-/// of its name's stamp (taken as the backup starts, ahead of the copy) and the copy's
-/// modification time, so a deletion made while the copy was written is
-/// looked up in it.
-pub fn list(db: &Path) -> io::Result<Vec<Snapshot>> {
+/// first, each as the snapshot its `lodestar.db` is, and the backups that
+/// couldn't be looked at. Taken at the earlier of its name's stamp (taken
+/// as the backup starts, ahead of the copy) and the copy's modification
+/// time, so a deletion made while the copy was written is looked up in it.
+pub(super) fn list_all(db: &Path) -> io::Result<(Vec<Snapshot>, Unread)> {
+    let (dirs, mut unread) = entries(&folder(db), |n| parse_name(n).is_some())?;
     let mut out = Vec::new();
-    for (name, dir) in entries(&folder(db), |n| parse_name(n).is_some())? {
+    for (name, dir) in dirs {
         let path = dir.join(DB);
-        if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
-            continue;
+        match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.is_file() => {}
+            Ok(_) => continue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                unread.push((dir, e));
+                continue;
+            }
         }
         let stamp = parse_name(&name);
         let taken_at = match (stamp, modified(&path)) {
@@ -195,7 +244,17 @@ pub fn list(db: &Path) -> io::Result<Vec<Snapshot>> {
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(out)
+    Ok((out, unread))
+}
+
+/// [`list_all`]'s backups; a backup that couldn't be looked at is an
+/// error.
+pub fn list(db: &Path) -> io::Result<Vec<Snapshot>> {
+    let (out, mut unread) = list_all(db)?;
+    match unread.pop() {
+        None => Ok(out),
+        Some((_, e)) => Err(e),
+    }
 }
 
 /// The pair key of the `seal.key` beside a backup's copy of the store
@@ -228,10 +287,15 @@ pub(super) fn remove(db: &Path) -> (bool, Vec<(PathBuf, io::Error)>) {
             vec![(db.to_path_buf(), io::ErrorKind::InvalidInput.into())],
         );
     };
-    remove_dir(dir)
+    match pin(dir) {
+        Ok(held) => remove_dir(dir, held),
+        Err(e) => (false, vec![(dir.to_path_buf(), e)]),
+    }
 }
 
-fn remove_dir(dir: &Path) -> (bool, Vec<(PathBuf, io::Error)>) {
+/// [`remove`]'s work on the folder `dir`, held (`held`) while its files
+/// go, and let go for the folder itself.
+fn remove_dir(dir: &Path, held: Option<File>) -> (bool, Vec<(PathBuf, io::Error)>) {
     let mut failed = Vec::new();
     let mut remove = |p: PathBuf| match std::fs::remove_file(&p) {
         Ok(()) => true,
@@ -248,6 +312,7 @@ fn remove_dir(dir: &Path) -> (bool, Vec<(PathBuf, io::Error)>) {
     for name in &FILES[1..] {
         remove(dir.join(name));
     }
+    drop(held);
     match std::fs::remove_dir(dir) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -271,8 +336,11 @@ pub(super) enum Partial {
 /// store at `db` that no backup holds, and leaves the held ones alone.
 /// Fails when the default folder can't be looked at.
 pub(super) fn clear_partials(db: &Path) -> io::Result<Vec<Partial>> {
-    let dirs = entries(&folder(db), is_partial)?;
-    let mut out = Vec::new();
+    let (dirs, unread) = entries(&folder(db), is_partial)?;
+    let mut out: Vec<Partial> = unread
+        .into_iter()
+        .map(|(path, e)| Partial::Failed(path, e))
+        .collect();
     for (_, dir) in dirs {
         let claimed = match claim(&dir) {
             Ok(Some(c)) => c,
@@ -286,8 +354,7 @@ pub(super) fn clear_partials(db: &Path) -> io::Result<Vec<Partial>> {
                 continue;
             }
         };
-        let (_, mut failed) = remove_dir(&dir);
-        drop(claimed);
+        let (_, mut failed) = remove_dir(&dir, Some(claimed));
         out.push(match failed.pop() {
             None => Partial::Removed(dir),
             Some((path, e)) => Partial::Failed(path, e),
@@ -296,9 +363,9 @@ pub(super) fn clear_partials(db: &Path) -> io::Result<Vec<Partial>> {
     Ok(out)
 }
 
-/// Takes a `.partial` folder that no backup holds, or
-/// `None` while one does. Held until the folder is deleted, so a backup
-/// can't take it meanwhile.
+/// Takes a `.partial` folder that no backup holds, or `None` while one
+/// does. Held while its files are deleted, so a backup can't take it
+/// meanwhile.
 #[cfg(unix)]
 fn claim(dir: &Path) -> io::Result<Option<File>> {
     use std::os::unix::fs::MetadataExt;
@@ -321,20 +388,21 @@ fn claim(dir: &Path) -> io::Result<Option<File>> {
 
 /// On Windows the backup holds its folder without sharing delete, so an
 /// open asking for delete access fails with a sharing violation while it
-/// does.
+/// does. The claim doesn't share delete either, so nothing else can
+/// rename, replace or delete the folder while it's held.
 #[cfg(windows)]
 fn claim(dir: &Path) -> io::Result<Option<File>> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     const DELETE: u32 = 0x0001_0000;
     const FILE_READ_ATTRIBUTES: u32 = 0x80;
-    const SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
+    const SHARE_READ_WRITE: u32 = 0x1 | 0x2;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const ERROR_SHARING_VIOLATION: i32 = 32;
     const REPARSE_POINT: u32 = 0x400;
     let opened = std::fs::OpenOptions::new()
         .access_mode(DELETE | FILE_READ_ATTRIBUTES)
-        .share_mode(SHARE_ALL)
+        .share_mode(SHARE_READ_WRITE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(dir);
     let held = match opened {

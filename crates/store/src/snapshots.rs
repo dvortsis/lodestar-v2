@@ -878,7 +878,14 @@ impl Store {
         // and is purged once finished: the journal stays meanwhile. One a
         // backup left part-way is deleted. Scanned before the listing, so
         // one finished meanwhile is listed.
-        let backups_listed = match backups::clear_partials(&db) {
+        // Held for the pass on Windows, so the folder the backups are
+        // listed in stays the one they're purged and deleted in.
+        let pinned = backups::pin(&backups::folder(&db));
+        let backups_listed = match pinned
+            .as_ref()
+            .map_err(io_copy)
+            .and_then(|_| backups::clear_partials(&db))
+        {
             Ok(partials) => {
                 for partial in partials {
                     match partial {
@@ -917,8 +924,17 @@ impl Store {
                 // The backups in the default folder go with them; one that
                 // can't be listed may hold a deletion, so the journal stays.
                 if backups_listed {
-                    match backups::list(&db) {
-                        Ok(b) => all.extend(b),
+                    match backups::list_all(&db) {
+                        Ok((b, unread)) => {
+                            all.extend(b);
+                            for (path, e) in unread {
+                                blocked = true;
+                                report.warnings.push(format!(
+                                    "reading the backup {} failed: {e}",
+                                    path.display()
+                                ));
+                            }
+                        }
                         Err(e) => {
                             blocked = true;
                             report.warnings.push(format!(
@@ -1090,6 +1106,21 @@ impl Store {
             // outcome now resets it.
             let lasting = self.snapshot_marks.2.remove(&snap.path);
             let failed = Some(&restore_failed);
+            // On Windows, a backup's folder is held while it's purged.
+            let _held = match snap.kind {
+                Kind::Backup => match backups::pin(snap.path.parent().unwrap_or(&snap.path)) {
+                    Ok(held) => held,
+                    Err(e) => {
+                        blocked = true;
+                        report.warnings.push(format!(
+                            "reading the backup {} failed: {e}",
+                            snap.path.display()
+                        ));
+                        continue;
+                    }
+                },
+                Kind::PreMigration { .. } | Kind::BeforeRollback => None,
+            };
             let outcome = purge_one(
                 &snap,
                 &live,
@@ -1143,7 +1174,7 @@ impl Store {
                                 let why = e.to_string();
                                 let marks = &mut self.snapshot_marks;
                                 let at = (lasting, now, mono);
-                                let why = (why.as_str(), Lasting::Claims);
+                                let why = (why.as_str(), Lasting::of(&snap));
                                 blocked |= unchecked(marks, &snap, at, why, false, &mut report);
                             }
                             Err(e) => {
@@ -1171,7 +1202,7 @@ impl Store {
                     self.snapshot_marks.0.remove(&snap.path);
                     let marks = &mut self.snapshot_marks;
                     let at = (lasting, now, mono);
-                    let why = (why.as_str(), Lasting::Claims);
+                    let why = (why.as_str(), Lasting::of(&snap));
                     blocked |= unchecked(marks, &snap, at, why, true, &mut report);
                     continue;
                 }
@@ -1325,6 +1356,10 @@ fn unchecked(
             "the backup {path} can't be opened with any key it holds ({why}); it's kept for \
              now, and deleted if a pass an hour or more on finds the same"
         ),
+        Lasting::Backup => format!(
+            "the backup {path} can't be purged ({why}); it's kept for now, and deleted if a \
+             pass an hour or more on finds the same"
+        ),
     });
     stuck(&mut marks.1, &snap.path, UNCHECKED, now, report);
     holds_journal
@@ -1337,6 +1372,18 @@ enum Lasting {
     Claims,
     /// A backup that no key it can reach opens ([`open_rw`]).
     Key,
+    /// A backup that can't be purged for any other lasting reason.
+    Backup,
+}
+
+impl Lasting {
+    /// The reason a snapshot's claims can't be checked gives, for its kind.
+    fn of(snap: &Snapshot) -> Lasting {
+        match snap.kind {
+            Kind::Backup => Lasting::Backup,
+            Kind::PreMigration { .. } | Kind::BeforeRollback => Lasting::Claims,
+        }
+    }
 }
 
 /// The kind [`PurgeReport::stuck`] names for claims that couldn't be
@@ -1400,6 +1447,10 @@ fn drop_unchecked(snap: &Snapshot, (why, what): (&str, Lasting), report: &mut Pu
         Lasting::Key => format!(
             "the backup {path} can't be opened with any key it holds ({why}); it's deleted, so \
              it can't keep what it holds past the store's purges"
+        ),
+        Lasting::Backup => format!(
+            "the backup {path} can't be purged ({why}); it's deleted, so it can't keep what it \
+             holds past the store's purges"
         ),
     });
     let (gone, failed) = remove_any(snap);
@@ -1467,6 +1518,11 @@ fn remove_snapshot(path: &Path) -> (bool, Vec<(PathBuf, std::io::Error)>) {
         remove(PathBuf::from(side));
     }
     (gone, failed)
+}
+
+/// The same error again, for a second report of it.
+fn io_copy(e: &std::io::Error) -> std::io::Error {
+    std::io::Error::new(e.kind(), e.to_string())
 }
 
 /// Deletes a snapshot as [`remove_snapshot`] does, or a backup's whole
@@ -6901,11 +6957,19 @@ mod tests {
         let mut report = PurgeReport::default();
         assert!(!drop_unchecked(
             &snap,
-            ("test", Lasting::Claims),
+            ("test", Lasting::of(&snap)),
             &mut report
         ));
         assert_eq!(report.unchecked, vec![copy.clone()]);
         assert!(!copy.parent().unwrap().exists());
+        assert_eq!(
+            report.warnings,
+            [format!(
+                "the backup {} can't be purged (test); it's deleted, so it can't keep what it \
+                 holds past the store's purges",
+                copy.display()
+            )]
+        );
     }
 
     #[test]
@@ -7226,5 +7290,62 @@ mod tests {
     /// What the folder's own key alone gives a rekeyed backup.
     fn open_rw_folder_key(path: &Path) -> crate::Error {
         crate::open::open_file(path, crate::open::Access::ReadWrite, SNAPSHOT_BUSY).unwrap_err()
+    }
+
+    /// A backup the server can't read holds the journal and is named.
+    #[cfg(unix)]
+    #[test]
+    fn a_backup_that_cannot_be_read_holds_the_journal() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, db) = live(dir.path());
+        let hash = [71; 20];
+        insert_torrent(store.connection(), 1, hash, "unreadable-backup-marker-2c8d");
+        let copy = backup(&store, &db, STAMP, T);
+        let folder = copy.parent().unwrap().to_path_buf();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::symlink_metadata(&copy).is_ok() {
+            // Root reads it all the same: nothing to test.
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+            return;
+        }
+        store.delete_torrents(&[hash]).unwrap();
+        stamp(&store, T + 60);
+        let r = store.purge_snapshots(T + DAY, 0);
+        assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
+        let unread = format!("reading the backup {} failed: ", folder.display());
+        assert!(r.warnings[0].starts_with(&unread), "{:?}", r.warnings);
+        assert_eq!(journal(&store).len(), 1, "the journal stays");
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let r = store.purge_snapshots(T + DAY + 3_600, 0);
+        assert_eq!(r.purged, vec![copy.clone()], "{:?}", r.warnings);
+        assert!(journal(&store).is_empty());
+    }
+
+    /// A junction in a backup's place is never followed: what it points
+    /// to is never purged or deleted.
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_in_a_backups_place_is_never_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, db) = live(dir.path());
+        let elsewhere = dir.path().join("elsewhere");
+        let target = backup(&store, &elsewhere.join("lodestar.db"), STAMP, T);
+        let folder = backups::folder(&db);
+        std::fs::create_dir_all(&folder).unwrap();
+        let link = folder.join(format!("{}{STAMP}", backups::PREFIX));
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(target.parent().unwrap())
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        assert!(backups::list(&db).unwrap().is_empty());
+        let r = store.purge_snapshots(T + RETAIN_SECS, 0);
+        assert!(r.expired.is_empty() && r.purged.is_empty(), "{r:?}");
+        for name in backups::FILES {
+            assert!(target.parent().unwrap().join(name).exists(), "{name}");
+        }
     }
 }
