@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-20T02:32:06Z",
+  "updated_at": "2026-12-20T02:55:04Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,22 +11932,22 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-20T02:32:06Z",
+    "updated": "2026-12-20T02:55:04Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-sec-S8-39",
+        "slice": "X-tz-image-check",
         "role": "build",
         "agent": "claude",
-        "doing": "PR #1593 fix round",
-        "since": "2026-12-19T22:18:59Z"
+        "doing": "Step 0 for the image time zone check",
+        "since": "2026-12-20T02:55:04Z"
       },
       {
         "slot": 2,
         "slice": "X-windows-tz",
         "role": "build",
         "agent": "claude",
-        "doing": "PR #1596 checks",
+        "doing": "PR #1596 fix round",
         "since": "2026-12-20T02:05:37Z"
       },
       {
@@ -11955,7 +11955,7 @@
         "slice": "X-ui-copy-joins",
         "role": "build",
         "agent": "claude",
-        "doing": "Step 0 for UI copy polish",
+        "doing": "PR #1598 checks",
         "since": "2026-12-20T02:32:06Z"
       },
       {
@@ -11963,7 +11963,7 @@
         "slice": "X-sec-S4-09-c",
         "role": "build",
         "agent": "claude",
-        "doing": "Step 0 for a held fix",
+        "doing": "Opening a held fix PR",
         "since": "2026-12-20T02:25:08Z"
       },
       {
@@ -11971,7 +11971,7 @@
         "slice": "X-filter-clock-aside-b",
         "role": "build",
         "agent": "claude",
-        "doing": "Opening the PR for the relative-date half",
+        "doing": "PR #1595 fix round",
         "since": "2026-12-19T23:59:28Z"
       },
       {
@@ -11979,7 +11979,7 @@
         "slice": "X-pair-keys-b",
         "role": "build",
         "agent": "claude",
-        "doing": "Waiting to branch for the snapshot pass",
+        "doing": "Building the snapshot pass",
         "since": "2026-12-20T00:17:10Z"
       }
     ]
