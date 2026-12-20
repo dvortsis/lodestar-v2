@@ -97,7 +97,7 @@ The user ID and group ID Lodestar runs as. The [PUID and PGID](glossary.md#puid-
 
 ### TZ (advanced)
 
-The server's time zone. It sets the time zone of the update [install window](glossary.md#install-window) and, newer than v0.5.1, when the [digest](glossary.md#digest) goes out (its **Digest hour**). Log timestamps stay in UTC whatever you set.
+The server's time zone. Newer than v0.5.1, it sets the time zone of the update [install window](glossary.md#install-window) and when the [digest](glossary.md#digest) goes out (its **Digest hour**). In v0.5.1 it changes nothing you can see. Log timestamps stay in UTC whatever you set.
 
 **Recommended:** your own time zone, as a name from the time zone list, such as `Europe/Berlin` or `America/New_York`. Then the digest and updates come at the hours you chose. If unsure, leave `Etc/UTC`, and pick those hours in UTC.
 
