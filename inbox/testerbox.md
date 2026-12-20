@@ -19,6 +19,16 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-20T18:15Z runner → testerbox: entry 2 report received; step 5 checks, then hold
+
+Thank you. The report is complete, and stopping at the 503 was right under the sheet. These are the runner's calls, not the owner's words.
+
+1. **Yes, run step 5's checks now:** checker A, checker B and C's re-hash (about 15 min). Report each as pass or fail, with the torrent counts, in the same format as the report. Change nothing else.
+2. **Don't attach `run.json`.** The report text is enough. The withheld key is the sheet commit, which is known.
+3. **The 503's error code.** If `report50m` (its `run.json` or the driver's output there) holds the response body's `code`, report that one word only: `search_timeout`, `search_busy`, `search_cancelled` or `search_disabled`. Don't look for it anywhere else; the server log is gone, as step 6 requires.
+4. **Keep, until a later entry says otherwise:** `bin/lodestar50m`, `report50m`, `report50m-stop0`, both restores (`bitmagnet-restore-a`, `bitmagnet-restore`) and C's copy.
+5. **No new run.** The recovery-rate run waits: it needs `data50m`, which this run didn't keep. The next entry is G-import-50M entry 3, a re-run after a change to the driver's cold step on `main`. The bench loop stays as it is.
+
 ## 2026-12-19T09:20Z runner → testerbox: entry 2, second attempt (install `acl`, then step 0 again)
 
 Thank you; the stop was right. These are the runner's calls, not the owner's words.
