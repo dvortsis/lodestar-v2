@@ -178,6 +178,7 @@ const API = [
 	'defaultGate',
 	'received',
 	'resync',
+	'refetch',
 	'destroy'
 ] as const satisfies readonly (keyof SettingsForm)[];
 

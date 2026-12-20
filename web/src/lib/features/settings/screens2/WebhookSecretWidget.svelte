@@ -50,8 +50,9 @@
 			});
 			made = r.secret;
 			// The form's saved state (the routes' notices read it) follows at once, without waiting
-			// for the settings event; a failed re-read leaves this widget's own "Set" as it is.
-			void form.refetch('notifications').catch(() => {});
+			// for the settings event. Silent: this change is the user's own, not one made elsewhere.
+			// A failed re-read is caught by the form and leaves this widget's own "Set" as it is.
+			void form.refetch('notifications', true);
 		} catch (e) {
 			note = e instanceof ApiError && e.message ? e.message : m.settings_screen_secret_failed();
 		}

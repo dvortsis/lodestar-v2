@@ -815,6 +815,8 @@ describe('Notifications', () => {
 		await fireEvent.click(await screen.findByRole('button', { name: 'Generate secret' }));
 		await until(() => expect(screen.queryAllByText(/need a signing secret first/)).toHaveLength(0));
 		expect(alerts.getByRole('checkbox', { name: 'Webhook' })).toHaveProperty('disabled', false);
+		// The user's own change: nothing announces it as made elsewhere.
+		expect(document.body.textContent).not.toContain('Updated elsewhere.');
 	});
 
 	it('a failed Generate leaves the notices, and re-reads nothing', async () => {
