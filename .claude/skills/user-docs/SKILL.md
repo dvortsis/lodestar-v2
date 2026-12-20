@@ -24,7 +24,7 @@ python3 "$GD/scripts/preflight.py"
 - Run the scripts from the repository root, by their full path (`python3 "$GD/scripts/lint_docs.py" docs/user`), so `docs/user` resolves.
 - Don't copy the scripts into this repository.
 - The runner attaches `dvortsis/skills` to docs slices and their reviewers.
-- The collection was checked on 2026-10-22 at `dvortsis/skills` commit `6556c8b`: preflight READY and self-test 45/45 for github-docs.
+- The collection was checked on 2026-12-20 at `dvortsis/skills` commit `e485bf3`: preflight READY and self-test 54/54 for github-docs. (The earlier pin, `6556c8b`, can't be fetched.)
 
 | Material | Skill |
 |---|---|

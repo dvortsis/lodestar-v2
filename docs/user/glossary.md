@@ -84,7 +84,7 @@ A service that apps such as Sonarr and Radarr search for torrents. Lodestar acts
 
 ## Install window
 
-A daily time range, in the PC's local time, when automatic updates may install. In a container, the time zone is **TZ**; in v0.5.1 on Windows, UTC. On Windows this covers the MSI service and the portable ZIP. **Install now** ignores it.
+**(Newer than v0.5.1)** A daily time range, in the PC's local time, when automatic updates may install. In a container, the time zone is **TZ**. On Windows this covers the MSI service and the portable ZIP. **Install now** ignores it.
 
 ## Join token
 
