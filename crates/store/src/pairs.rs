@@ -248,10 +248,7 @@ pub(crate) fn carry_to_copy(
     if !has(live, "swarm_pair_keys")? {
         return Ok(0);
     }
-    let sqlite = |e: crate::Error| match e {
-        crate::Error::Sqlite(e) => e,
-        other => rusqlite::Error::ToSqlConversionFailure(Box::new(other)),
-    };
+    let sqlite = as_sqlite;
     if has(tx, "swarm_pair_keys")? {
         let rows: Vec<(Vec<u8>, Vec<u8>)> = live
             .prepare("SELECT k, sealed FROM swarm_pair_keys")?
@@ -295,26 +292,10 @@ pub(crate) fn carry_to_copy(
         );
     }
     if has(tx, "swarm_pairs")? {
-        // The copy's other lists are followed through its own pairs
-        // (`list_pending::hide_under_lists`), so their hashes' pairs come
-        // too.
-        let mut reach = held.clone();
-        if has(tx, "subscriptions")? {
-            let data: Vec<Vec<u8>> = tx
-                .prepare(
-                    "SELECT d.data FROM subscriptions s
-                     JOIN subscription_data d ON d.sub_id = s.id AND d.pending = 0
-                     WHERE s.enabled AND NOT s.floor AND s.kind = 0",
-                )?
-                .query_map([], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
-            for d in &data {
-                reach.extend(
-                    d.chunks_exact(20)
-                        .filter_map(|h| <[u8; 20]>::try_from(h).ok()),
-                );
-            }
-        }
+        // What the copy holds and lists ([`plain_reach`]), with the live
+        // store's floor-marked lists: the same set [`trim_plain`] keeps.
+        let mut reach = plain_reach(tx)?;
+        reach.extend(held.iter().copied());
         let mut add = tx.prepare(
             "INSERT INTO swarm_pairs (v1, v2) SELECT ?1, ?2
              WHERE NOT EXISTS (SELECT 1 FROM swarm_pairs
@@ -323,6 +304,36 @@ pub(crate) fn carry_to_copy(
         for h in &reach {
             for p in partners(live, h).map_err(sqlite)? {
                 add.execute(params![&h[..], &p[..]])?;
+            }
+        }
+        // What the copy stores ([`plain_stored`]): a hybrid's record pairs
+        // the two hashes of one stored row, so the copy's hybrid torrents
+        // and import candidates are probed, one live lookup each, as the
+        // rows are read (`swarm_pairs` is another table).
+        for sql in [
+            "SELECT info_hash FROM torrents WHERE info_hash_v2 IS NOT NULL",
+            "SELECT hash FROM import_candidates WHERE hash_v2 IS NOT NULL",
+        ] {
+            let table = if sql.contains("torrents") {
+                "torrents"
+            } else {
+                "import_candidates"
+            };
+            if !has(tx, table)? {
+                continue;
+            }
+            let mut stmt = tx.prepare(sql)?;
+            let mut rows = stmt.query([])?;
+            while let Some(r) = rows.next()? {
+                let Ok(h) = <[u8; 20]>::try_from(r.get::<_, Vec<u8>>(0)?) else {
+                    continue;
+                };
+                if reach.contains(&h) {
+                    continue;
+                }
+                for p in partners(live, &h).map_err(sqlite)? {
+                    add.execute(params![&h[..], &p[..]])?;
+                }
             }
         }
         return Ok(0);
@@ -459,5 +470,222 @@ impl crate::Store {
         crate::floor::sync_lists(&tx)?;
         tx.commit()?;
         Ok(())
+    }
+}
+
+/// A store error as the SQLite error it carries, for code that returns
+/// `rusqlite::Result` (the only kind the callers here can meet).
+pub(crate) fn as_sqlite(e: crate::Error) -> rusqlite::Error {
+    match e {
+        crate::Error::Sqlite(e) => e,
+        other => rusqlite::Error::ToSqlConversionFailure(Box::new(other)),
+    }
+}
+
+/// The hashes a store with `swarm_pairs` (V19 to V25) uses its pairs for,
+/// or can come to use with one action in its build:
+/// - what its hold tables hold (`cs_hashes`, `tombstones`, `quarantine`);
+/// - what any of its lists names, floor-marked or not, enabled or not, in
+///   force or a version held back, and the floor-marked lists' held-back
+///   removals (`floor::list_hashes` reads the floor-marked ones;
+///   `list_pending::hide_under_lists` follows the other enabled ones
+///   through its pairs; enabling a list or taking a held version puts the
+///   rest in force).
+///
+/// A pair with neither hash here reaches no hold or list in it. What the
+/// store stores is probed in SQL instead ([`plain_stored`]).
+pub(crate) fn plain_reach(c: &Connection) -> rusqlite::Result<HashSet<[u8; 20]>> {
+    let has = |name: &str| -> rusqlite::Result<bool> {
+        c.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
+            [name],
+            |r| r.get(0),
+        )
+    };
+    let mut out = HashSet::new();
+    for table in ["cs_hashes", "tombstones", "quarantine"] {
+        if !has(table)? {
+            continue;
+        }
+        let mut stmt = c.prepare(&format!("SELECT hash FROM {table}"))?;
+        for h in stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))? {
+            out.extend(<[u8; 20]>::try_from(h?).ok());
+        }
+    }
+    if has("subscriptions")? {
+        // Every list's data, floor-marked or not, enabled or not, in force
+        // or held back, and the floor-marked lists' held-back removals
+        // (`floor.pending:<source>`): each is packed 20-byte hashes.
+        let mut stmt = c.prepare(
+            "SELECT data FROM subscription_data
+             UNION ALL SELECT value FROM settings
+             WHERE key LIKE 'floor.pending:%' AND typeof(value) = 'blob'",
+        )?;
+        for d in stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))? {
+            out.extend(
+                d?.chunks_exact(20)
+                    .filter_map(|h| <[u8; 20]>::try_from(h).ok()),
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// Whether `c` stores something under a hash: a torrent under its v1 or
+/// truncated v2 hash, an unverified BitTorrent item, or an import
+/// candidate under either hash. One indexed probe a table, in SQL, so the
+/// stored hashes are never all read into memory. A store keeps the pair
+/// records of what it stores ([`trim_plain`]).
+fn plain_stored(
+    c: &Connection,
+) -> rusqlite::Result<impl FnMut(&[u8; 20]) -> rusqlite::Result<bool> + '_> {
+    let has = |name: &str| -> rusqlite::Result<bool> {
+        c.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
+            [name],
+            |r| r.get(0),
+        )
+    };
+    let mut probes = Vec::new();
+    if has("torrents")? {
+        probes.push("EXISTS (SELECT 1 FROM torrents WHERE info_hash = ?1)");
+        probes.push(
+            "EXISTS (SELECT 1 FROM torrents
+                     WHERE info_hash_v2 IS NOT NULL AND substr(info_hash_v2, 1, 20) = ?1)",
+        );
+    }
+    if has("unverified_items")? {
+        probes.push("EXISTS (SELECT 1 FROM unverified_items WHERE network = 0 AND key = ?1)");
+    }
+    if has("import_candidates")? {
+        probes.push("EXISTS (SELECT 1 FROM import_candidates WHERE hash = ?1)");
+        probes.push(
+            "EXISTS (SELECT 1 FROM import_candidates
+                     WHERE hash_v2 IS NOT NULL AND substr(hash_v2, 1, 20) = ?1)",
+        );
+    }
+    let sql = if probes.is_empty() {
+        "SELECT 0 WHERE ?1 IS NOT NULL".to_owned()
+    } else {
+        format!("SELECT {}", probes.join(" OR "))
+    };
+    let mut stmt = c.prepare(&sql)?;
+    Ok(move |h: &[u8; 20]| {
+        Ok(stmt
+            .query_row([&h[..]], |r| r.get::<_, bool>(0))
+            .optional()?
+            .unwrap_or(false))
+    })
+}
+
+/// How many `swarm_pairs` rows one page of [`trim_plain`] reads.
+const PLAIN_PAGE: usize = 10_000;
+
+/// Pages through `c`'s `swarm_pairs` rows in key order, `PLAIN_PAGE` at a
+/// time, and gives `page` each page's rows that [`trim_plain`] drops:
+/// those with neither hash in `reach` or stored ([`plain_stored`]) whose
+/// pair `live` records too (one probe of its keyed records a row). A row `live` doesn't record stays:
+/// a rollback to `c` reaches the partner through it. Stops when `page`
+/// returns `false`. Nothing for a store without the table.
+fn plain_outside(
+    c: &Connection,
+    reach: &HashSet<[u8; 20]>,
+    live: &Connection,
+    mut page: impl FnMut(&[([u8; 20], [u8; 20])]) -> rusqlite::Result<bool>,
+) -> rusqlite::Result<()> {
+    let table: bool = c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'swarm_pairs')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !table {
+        return Ok(());
+    }
+    let mut stored = plain_stored(c)?;
+    let mut stmt = c.prepare(
+        "SELECT v1, v2 FROM swarm_pairs
+         WHERE v1 > ?1 OR (v1 = ?1 AND v2 > ?2)
+         ORDER BY v1, v2 LIMIT ?3",
+    )?;
+    let mut after: (Vec<u8>, Vec<u8>) = (Vec::new(), Vec::new());
+    loop {
+        let mut read = 0;
+        let mut outside = Vec::new();
+        let mut rows = stmt.query(params![after.0, after.1, PLAIN_PAGE as i64])?;
+        while let Some(r) = rows.next()? {
+            read += 1;
+            let (a, b): (Vec<u8>, Vec<u8>) = (r.get(0)?, r.get(1)?);
+            if let (Ok(x), Ok(y)) = (<[u8; 20]>::try_from(&a[..]), <[u8; 20]>::try_from(&b[..]))
+                && !reach.contains(&x)
+                && !reach.contains(&y)
+                && !stored(&x)?
+                && !stored(&y)?
+                && partners(live, &x).map_err(as_sqlite)?.contains(&y)
+            {
+                outside.push((x, y));
+            }
+            after = (a, b);
+        }
+        drop(rows);
+        if !outside.is_empty() && !page(&outside)? {
+            return Ok(());
+        }
+        if read < PLAIN_PAGE {
+            return Ok(());
+        }
+    }
+}
+
+/// Whether `c` holds any `swarm_pairs` row [`trim_plain`] drops: it stops
+/// at the first.
+pub(crate) fn any_plain_outside(
+    c: &Connection,
+    reach: &HashSet<[u8; 20]>,
+    live: &Connection,
+) -> rusqlite::Result<bool> {
+    let mut found = false;
+    plain_outside(c, reach, live, |_| {
+        found = true;
+        Ok(false)
+    })?;
+    Ok(found)
+}
+
+/// Drops, in `c`'s transaction, `c`'s `swarm_pairs` rows with neither
+/// hash in `reach` or stored ([`plain_stored`]) whose pair the live store
+/// `live` records, a page at a time; how many went.
+pub(crate) fn trim_plain(
+    c: &Connection,
+    reach: &HashSet<[u8; 20]>,
+    live: &Connection,
+) -> rusqlite::Result<usize> {
+    let mut delete = c.prepare_cached("DELETE FROM swarm_pairs WHERE v1 = ?1 AND v2 = ?2")?;
+    let mut gone = 0;
+    plain_outside(c, reach, live, |rows| {
+        for (a, b) in rows {
+            gone += delete.execute(params![&a[..], &b[..]])?;
+        }
+        Ok(true)
+    })?;
+    Ok(gone)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: the snapshot pass leaves plain pair records as they are,
+    /// for comparing a rollback with and without [`trim_plain`].
+    pub(crate) static KEEP_PLAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the snapshot pass trims plain pair records (always, but in a
+/// test that turns it off).
+pub(crate) fn trims_plain() -> bool {
+    #[cfg(test)]
+    {
+        !KEEP_PLAIN.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        true
     }
 }
