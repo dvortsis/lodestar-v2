@@ -8,6 +8,7 @@ Once you create the admin password, Lodestar opens to **Search** while the [DHT]
 > - Inspect a torrent's file tree and copy its magnet link in the detail drawer.
 > - Browse newest discoveries on **Discover** and check pipeline health on **Insights**.
 > - Choose whether to keep pattern searches, or save disk on a small server.
+> - (Newer than v0.5.1) Get alerts, update and health messages on your phone or by email, and turn on the [digest](glossary.md#digest).
 
 ## 5.1 Search and filter
 <!-- index: Search; facets; query syntax; composition bar -->
@@ -117,12 +118,116 @@ When the pill says **Stalled**, open **Insights**. A banner there says the crawl
 >
 > **(Newer than v0.5.1)** There is no wait. Counts begin to move once Lodestar has found its first DHT nodes. The index still grows over days and weeks, so don't expect it to fill in the first hour.
 
+## 5.4 Get alerts and the digest (newer than v0.5.1)
+<!-- index: alerts; notifications; ntfy; Discord; email; webhook; digest; health messages -->
+
+Lodestar can tell you when new torrents match a search, when an update is ready, and when it stops working well. It can also send a [digest](glossary.md#digest): a short daily or weekly summary of what it found.
+
+Messages go to the [notification channels](glossary.md#notification-channel) you set up: ntfy, Discord, email or a webhook. Without a channel, alerts show only in the app.
+
+### Set up a notification channel
+<!-- index: Send test; ntfy topic; Discord webhook; mail server; allow private -->
+
+1. Open **Settings → Notifications**.
+2. Fill in one channel's group. For a secret field, select **Add** and paste the value.
+   - **ntfy:** add your **ntfy topic address**. Add an **ntfy token**, under **Advanced**, only if your ntfy server needs one.
+   - **Discord:** add the **Discord webhook** from your Discord channel's settings.
+   - **Email:** enter the **Mail server**, **Send from** and **Send to**. If your mail server needs a login, enter **Mail user** and add the **Mail password** (for Gmail and similar, an app password). Choose **TLS (recommended)** under **Encryption** if your mail server offers it. The default is **STARTTLS**.
+   - **Webhook:** add the **Webhook address**, then follow [Sign webhook messages](#sign-webhook-messages).
+3. Select **Send test** for that channel.
+   **Result:** **Test message sent.**, and the message arrives. If the test fails, the screen says so.
+4. Select **Save changes**.
+
+The topic address, token, Discord webhook, mail password and webhook address are kept secret and never shown again. A saved one shows **Set**. To change it, select **Replace**.
+
+**Recommended:** ntfy on your own server, or your own email account. A public ntfy topic is readable by anyone who guesses its name, so give it a long random one.
+
+**Allow private ntfy**, **Allow private mail server** and **Allow private webhook**, under each channel's **Advanced**, are for a server on your own network. Leave them off for a public service.
+
+![Settings, Notifications screen with the ntfy, Discord, Email and Webhook groups and the Where events go routes, outlined](images/settings-notifications.png)
+
+*Figure 5.6: Settings → Notifications. Each channel has its own Send test. The routes are at the bottom.*
+
+### Sign webhook messages
+<!-- index: webhook signing secret; Generate secret -->
+
+A webhook gets nothing until it has a [webhook signing secret](glossary.md#webhook-signing-secret). Lodestar signs every request with it, so your receiver can check that a message came from Lodestar.
+
+1. Add the **Webhook address** and select **Save changes**.
+2. Under **Signing secret**, select **Generate secret**.
+   **Result:** The **New signing secret** appears once.
+3. Select **Copy**, and paste it into your receiver's settings.
+
+A new webhook address clears the secret: generate a new one after you change the address. **Regenerate** makes a new secret, and requests signed with the old one stop verifying at once.
+
+Your receiver checks the `X-Lodestar-Signature` header. The [integrations README](../../crates/integrations/README.md#webhook-signatures-receivers) shows how.
+
+### Choose what goes where
+<!-- index: routes; Alerts go to; Updates go to; Health goes to -->
+
+Under **Where events go**, tick the channels for each kind of message, then select **Save changes**.
+
+| Route | What it sends |
+|---|---|
+| **Alerts go to** | New results for your alerts. |
+| **Updates go to** | New versions, as the **Notify me** switches in **Settings → Updates** choose. |
+| **Health goes to** | "Lodestar has stopped saving" (nothing saved for over two minutes), "Lodestar's search is behind" (new torrents take over 30 seconds to show), and the message when each recovers. |
+
+Health messages wait for two readings a minute apart, and a recovery waits for five quiet minutes. Each problem sends at most one message every 30 minutes. A paused crawler sends none. For 3 minutes after a start or a resume, Lodestar doesn't count the saving gap as a stall.
+
+A webhook box stays greyed out until the webhook has a signing secret.
+
+### Create an alert from a search
+<!-- index: Create alert; saved search; pause an alert -->
+
+1. On **Search**, type the search you want to follow.
+2. In the toolbar above the results, select **Create alert**.
+   **Result:** The **Create alert** dialog opens with your query.
+3. Give it a **Name**, then select **Create alert**.
+   **Result:** **Alert created**. It covers torrents indexed from now on.
+
+New matches show on **Alerts** and go to the channels in **Alerts go to**. To stop them for a while, turn the alert's **Active** switch off. Resuming skips torrents indexed while it was paused.
+
+### Know what leaves your server
+<!-- index: privacy; private sources -->
+
+- **An alert message** names the alert and the matching torrents, with their sizes. A webhook also gets each torrent's info hash.
+- **Torrents found only through a private source** are never named. The message only says how many were left out, and you see them in the app.
+- **The digest** holds numbers and content types. It never names a torrent.
+- **Health and update messages** hold no torrent details.
+
+**Recommended:** send alerts to a channel only you can read, such as your own ntfy server or email.
+
+### Turn on the digest
+<!-- index: digest; Digest hour; Digest day; Preview digest -->
+
+1. Set up at least one channel ([Set up a notification channel](#set-up-a-notification-channel)).
+2. Open **Settings → Insights & digest**.
+3. Under **Digest**, choose **Daily** or **Weekly**.
+4. Set **Digest hour** (0–23). For a weekly digest, set **Digest day**.
+5. Under **Digest goes to**, tick **Email**, **ntfy** or **Discord**.
+6. Select **Save changes**.
+7. Under **Preview**, select **Preview digest**.
+   **Result:** The digest shows as it would be sent now.
+
+The digest goes out at the start of **Digest hour**, in the server's time zone. In a [container](glossary.md#container), that's UTC unless you set [TZ](02-install-lodestar-on-unraid-and-docker.md#tz-advanced). On Windows it's always UTC: pick the hour in UTC. Each period goes out once. If Lodestar was stopped at that hour, the latest missed digest goes out once at the next start.
+
+It holds the key numbers from **Insights** and how they changed, the funnel, the content types that changed most, and anything that needs attention. Email also gets a formatted copy. The digest is in English.
+
+**RSS feed** isn't active for the digest yet: the app says **Not active yet: the RSS feed**.
+
+![Settings, Insights and digest screen with the Digest group and its preview open, outlined](images/settings-insights-digest.png)
+
+*Figure 5.7: The Digest group in Settings → Insights & digest, with its preview.*
+
 > [!TIP]
 > **Key takeaways**
 > - Combine text queries with facet checkboxes or `field:value` tokens on **Search**.
 > - Select any row to inspect its file list and copy a magnet link.
 > - Open **Insights** to check whether the DHT crawler and index are healthy.
 > - Leave **Trigram index** on unless disk is short and nobody uses pattern searches.
+> - (Newer than v0.5.1) Send alerts to a channel only you can read, and test each channel with **Send test**.
+> - (Newer than v0.5.1) The digest goes out at **Digest hour** in the server's time zone (UTC on Windows), and never names a torrent.
 
 <!-- nav:start -->
 ---

@@ -417,3 +417,106 @@ test.describe('workers', () => {
 		});
 	});
 });
+
+// Section 5.4 (X-notify-docs): Settings → Notifications with ntfy set up and every route on it,
+// and the digest group in Settings → Insights & digest with its preview open. The values are the
+// server's own (its goldens), with ntfy saved and the digest on; the preview text has the
+// digest's shape and names no torrent, as the real one never does.
+test.describe('notifications', () => {
+	test.use({ themeId: 'riverstone-light', colorMode: 'light' });
+	test.beforeEach(({ page }) => freeze(page));
+
+	const golden = (name: string) => {
+		const raw = readFileSync(
+			new URL(`../../../crates/lodestar/src/settings/golden/${name}.txt`, import.meta.url),
+			'utf8'
+		);
+		return JSON.parse(raw.slice(raw.indexOf('\n') + 1));
+	};
+	const saved = (value: unknown) => ({
+		value,
+		source: 'db' as const,
+		read_only: false,
+		restart_required: false,
+		env: null
+	});
+	const backend = () => {
+		const notifications = golden('settings_notifications');
+		Object.assign(notifications.fields, {
+			ntfy_url: saved(null),
+			route_alerts: saved(['ntfy']),
+			route_updates: saved(['ntfy']),
+			route_health: saved(['ntfy'])
+		});
+		const insights = golden('settings_insights');
+		Object.assign(insights.fields, {
+			digest: saved('weekly'),
+			digest_channels: saved(['ntfy'])
+		});
+		return new SettingsBackend(golden('settings_index'), [notifications, insights]);
+	};
+
+	test('settings-notifications', async ({ page, go, mock }) => {
+		backend().attach(mock as unknown as MockLike);
+		await liveEvents(page, crawlerEvent());
+		await go('/settings/notifications');
+		await engage(page);
+		// The clock is frozen: let the top bar's own timers run so its status shows.
+		await page.clock.runFor(31_000);
+		await expect(page.getByRole('heading', { name: 'Where events go', exact: true })).toBeVisible();
+		await ready(page);
+		const routes = page.getByRole('region', { name: 'Where events go', exact: true });
+		await capture(page, 'settings-notifications', routes, { fullPage: true });
+	});
+
+	test('settings-insights-digest', async ({ page, go, mock }) => {
+		backend().attach(mock as unknown as MockLike);
+		mock.on('getDigestPreview', {
+			generated_at: NOW,
+			html: '<!DOCTYPE html><html><body><h1>Lodestar weekly digest</h1></body></html>',
+			period: 'weekly',
+			range: { bucket: 'hour', from: NOW - 7 * DAY, to: NOW, tz: 'UTC' },
+			subject: 'Lodestar weekly digest: Jan 8, 2026 – Jan 15, 2026',
+			text: [
+				'Lodestar weekly digest: Jan 8, 2026 – Jan 15, 2026',
+				'',
+				'Period: Jan 8, 2026, 12:00 – Jan 15, 2026, 12:00 UTC; generated Jan 15, 2026, 12:00 UTC',
+				'',
+				'Key numbers (changes vs previous 7 days)',
+				'- Searchable torrents: 1,200,000; change ▲ +84,210',
+				'- New searchable: 84,210; change ▲ +3,120',
+				'- Yield: 38.9%',
+				'- Time to searchable: ≈ 11 min (p50), ≈ 15 min (p95)',
+				'- Health: Running',
+				'',
+				'Funnel (168 cohorts, 160 final)',
+				'- Harvested: ≈ 412,000',
+				'- Peer found: 260,410 (63.2% of harvested)',
+				'- Metadata fetched: 151,040 (58.0% of peer found)',
+				'- Stored: 98,180 (65.0% of metadata fetched)',
+				'- Searchable: 84,210 (85.8% of stored)',
+				'Biggest losses: Timed out 45%, No peers 27%, Blocked 9%',
+				'',
+				'Top movers (vs previous 7 days)',
+				'- video, by group: ▲ +1,410',
+				'- movie, by content type: ▲ +920',
+				'- audio, by group: ▼ −210',
+				'',
+				'Needs attention',
+				'Nothing needs attention.',
+				'',
+				'Open Insights: /insights?range=7d&compare=1'
+			].join('\n')
+		});
+		await liveEvents(page, crawlerEvent());
+		await go('/settings/insights');
+		await engage(page);
+		await page.clock.runFor(31_000);
+		await page.getByRole('button', { name: 'Preview digest' }).click();
+		await expect(page.getByTestId('digest-preview-text')).toBeVisible();
+		await page.setViewportSize({ width: 1366, height: 1800 });
+		const region = page.getByRole('region', { name: 'Digest', exact: true });
+		await ready(page);
+		await capture(page, 'settings-insights-digest', region, { fullPage: false });
+	});
+});

@@ -580,8 +580,8 @@ The crawler opens hundreds of short outbound connections at once: about 400 at `
 By default Lodestar's logs contain no torrent details. They record what Lodestar did, not what it found.
 
 - Leave torrent details off. Turning them on is a time-limited choice in the app **(planned)**.
-- Share logs only through **Download diagnostics**, which removes torrent details **(planned)**.
-- Until then, read a log before you post it. Remove IP addresses, tokens and names.
+- **(Newer than v0.5.1)** When you report a problem, open **Settings → About** and select **Show diagnostics**. Read the text, then select **Copy diagnostics**. It holds facts such as versions, the platform, memory, uptime, the number of recent errors and the names of settings you changed. It holds no setting values, paths, torrent details or logs.
+- Read any log before you post it, in every version. Remove IP addresses, tokens and names.
 
 The setup token is the one secret that appears in the log. It stops working once the admin password exists.
 
