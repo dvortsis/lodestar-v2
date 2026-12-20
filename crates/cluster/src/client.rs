@@ -213,6 +213,14 @@ pub enum WorkerEvent {
     /// The session ended: stopped by the coordinator (with its reason) or
     /// the connection closed.
     Ended(Option<StopReason>),
+    /// Leases this worker listed that the coordinator no longer holds for
+    /// it (they expired or went back while it was away; minor 4,
+    /// X-cluster-reconcile-keys-b), passed on once the round's answer is
+    /// in, in parts of at most [`MAX_HOLDING_BATCH`]. The session holds
+    /// them no more: stop fetching each still held under that token, and
+    /// send nothing under it. One held under another token, or not held,
+    /// is left alone.
+    LeasesEnded(Vec<HeldLease>),
 }
 
 impl WorkerEvent {
@@ -225,6 +233,7 @@ impl WorkerEvent {
             WorkerEvent::Snapshot(c) => c.bytes.len(),
             WorkerEvent::HaveSnapshot(b) | WorkerEvent::HaveDelta(b) => b.len(),
             WorkerEvent::Reverify(r) => r.keys.len() * 20,
+            WorkerEvent::LeasesEnded(l) => l.len() * 32,
             WorkerEvent::Accepted { .. }
             | WorkerEvent::Drain
             | WorkerEvent::ClockSkewed { .. }
@@ -267,6 +276,7 @@ impl std::fmt::Debug for WorkerEvent {
             WorkerEvent::HaveSnapshot(b) => len("HaveSnapshot", b.len(), f),
             WorkerEvent::HaveDelta(b) => len("HaveDelta", b.len(), f),
             WorkerEvent::Reverify(r) => f.debug_tuple("Reverify").field(r).finish(),
+            WorkerEvent::LeasesEnded(l) => f.debug_tuple("LeasesEnded").field(&l.len()).finish(),
             WorkerEvent::ClockSkewed { offset_ms } => f
                 .debug_struct("ClockSkewed")
                 .field("offset_ms", offset_ms)
@@ -418,6 +428,9 @@ impl WorkerSession {
             claims: HashMap::new(),
             heartbeats: HashMap::new(),
             reconciling: None,
+            minor: welcome.minor,
+            ended: Vec::new(),
+            listed: 0,
             renewal: None,
             next_batch: 1,
             seq: 0,
@@ -739,6 +752,17 @@ struct Driver {
     ttl_ms: i64,
     /// The reconcile round awaiting its answer (one at a time).
     reconciling: Option<(u64, oneshot::Sender<ReconcileAnswer>)>,
+    /// The coordinator's minor (`Welcome`): [`ToWorker::Ended`] from one
+    /// below [`MINOR_ENDED`] is a protocol error.
+    minor: u16,
+    /// The reconciling round's ended leases, already dropped from `held`:
+    /// passed on as [`WorkerEvent::LeasesEnded`] once its answer is in, so
+    /// a long list can't fill the event queue while `holding` waits for
+    /// the answer. At most what the round listed (`listed`): more is a
+    /// protocol error.
+    ended: Vec<HeldLease>,
+    /// How many leases the reconciling round listed.
+    listed: usize,
     /// Claims awaiting their reply, with the keys each asked for.
     claims: HashMap<u64, (ClaimReply, Vec<[u8; 20]>)>,
     heartbeats: HashMap<u64, oneshot::Sender<HeartbeatAck>>,
@@ -1017,6 +1041,8 @@ impl Driver {
                 let round = self.next_batch;
                 self.next_batch += 1;
                 self.reconciling = Some((round, reply));
+                self.ended.clear();
+                self.listed = leases.len();
                 let parts = leases.len().div_ceil(MAX_HOLDING_BATCH).max(1);
                 let mut chunks = leases.chunks(MAX_HOLDING_BATCH);
                 for part in 0..parts {
@@ -1201,6 +1227,34 @@ impl Driver {
             ToWorker::HaveDelta(b) => self.event(WorkerEvent::HaveDelta(b)).await,
             // Update offers are out of v1 (plan Q13).
             ToWorker::Update(_) => Step::Continue,
+            ToWorker::Ended(e) => {
+                if self.minor < MINOR_ENDED {
+                    return Step::End(Some(StopReason::Protocol));
+                }
+                // Only for the round this session is reconciling: another's
+                // is stale.
+                if self
+                    .reconciling
+                    .as_ref()
+                    .is_none_or(|(round, _)| *round != e.round)
+                {
+                    return Step::Continue;
+                }
+                // Never more than the round listed: a coordinator that says
+                // otherwise isn't one to trust with this session's leases.
+                if self.ended.len() + e.leases.0.len() > self.listed {
+                    return Step::End(Some(StopReason::Protocol));
+                }
+                for l in &e.leases.0 {
+                    if self.held.get(&l.key) == Some(&l.token) {
+                        self.held.remove(&l.key);
+                        self.fetched.remove(&l.key);
+                    }
+                }
+                self.sync_leases();
+                self.ended.extend(e.leases.0);
+                Step::Continue
+            }
             ToWorker::Reconciled(r) => {
                 if self
                     .reconciling
@@ -1209,6 +1263,14 @@ impl Driver {
                     && let Some((_, reply)) = self.reconciling.take()
                 {
                     let _ = reply.send(r.answer);
+                    // The round's ended leases, after its answer, in parts.
+                    let ended = std::mem::take(&mut self.ended);
+                    for part in ended.chunks(MAX_HOLDING_BATCH) {
+                        let step = self.event(WorkerEvent::LeasesEnded(part.to_vec())).await;
+                        if !matches!(step, Step::Continue) {
+                            return step;
+                        }
+                    }
                 }
                 Step::Continue
             }
@@ -1844,5 +1906,165 @@ mod held_cap {
             ]
         );
         assert_eq!(s.leases(), 2);
+    }
+}
+
+#[cfg(test)]
+mod ended {
+    use super::*;
+    use crate::{CoordinatorLink, ManualClock, local_pair};
+
+    /// A session on a local pair whose coordinator says `minor`.
+    async fn session(minor: u16) -> (CoordinatorLink, WorkerSession) {
+        let (mut coord, worker) = local_pair(16);
+        let clock = Arc::new(ManualClock::new(1_000_000));
+        let config = WorkerConfig {
+            auto_heartbeat: false,
+            ..WorkerConfig::default()
+        };
+        let (session, ()) = tokio::join!(
+            WorkerSession::start(
+                worker,
+                Hello::new(0, Capabilities::default()),
+                clock,
+                config
+            ),
+            async {
+                assert!(matches!(
+                    coord.recv().await,
+                    Ok(Some(ToCoordinator::Hello(_)))
+                ));
+                coord
+                    .send(ToWorker::Welcome(Welcome {
+                        major: PROTOCOL_MAJOR,
+                        minor,
+                        worker: 0,
+                        heartbeat_ms: 5_000,
+                        lease_ttl_secs: 600,
+                        renew_now: false,
+                    }))
+                    .await
+                    .unwrap();
+            }
+        );
+        (coord, session.unwrap())
+    }
+
+    fn lease(n: u8) -> HeldLease {
+        HeldLease {
+            key: [n; 20],
+            token: u64::from(n) + 10,
+        }
+    }
+
+    fn ended(round: u64, leases: Vec<HeldLease>) -> ToWorker {
+        ToWorker::Ended(Ended {
+            round,
+            leases: HeldList(leases),
+        })
+    }
+
+    /// Waits for `cond`, polling, with a deadline of 15 s.
+    async fn until(what: &str, mut cond: impl FnMut() -> bool) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        while !cond() {
+            assert!(tokio::time::Instant::now() < deadline, "{what}");
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// `Ended` for the round being reconciled drops the leases held under
+    /// the named tokens, and passes the list on; one held under another
+    /// token stays. One for another round is ignored.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ended_drops_only_the_named_leases_of_the_current_round() {
+        let (mut coord, mut s) = session(MINOR_ENDED).await;
+        let grant = |n: u8, token: u64| GrantItem::Granted {
+            key: [n; 20],
+            token,
+            ttl_secs: 600,
+        };
+        coord
+            .send(ToWorker::Grants(GrantBatch {
+                batch: 0,
+                items: vec![grant(1, 11), grant(2, 99), grant(3, 13)],
+            }))
+            .await
+            .unwrap();
+        let first = s.next_event().await;
+        assert!(
+            matches!(first, Some(WorkerEvent::Regranted(_))),
+            "{first:?}"
+        );
+        until("grants held", || s.leases() == 3).await;
+        // A round this session isn't reconciling (none yet, or one it
+        // starts later under another number): ignored.
+        coord.send(ended(7, vec![lease(1)])).await.unwrap();
+        let (listing, ()) = tokio::join!(s.holding(vec![lease(1), lease(2), lease(3)]), async {
+            let Ok(Some(ToCoordinator::Holding(part))) = coord.recv().await else {
+                panic!("no list")
+            };
+            // Key 2 is held under token 99, not 12: it stays.
+            coord
+                .send(ended(part.round, vec![lease(1), lease(2)]))
+                .await
+                .unwrap();
+            coord
+                .send(ToWorker::Reconciled(Reconciled {
+                    round: part.round,
+                    answer: ReconcileAnswer::Done {
+                        returned: 0,
+                        unknown: 2,
+                        leases: 1,
+                    },
+                }))
+                .await
+                .unwrap();
+        });
+        assert!(matches!(
+            listing,
+            Ok(Some(ReconcileAnswer::Done { unknown: 2, .. }))
+        ));
+        let Some(WorkerEvent::LeasesEnded(named)) = s.next_event().await else {
+            panic!("no LeasesEnded")
+        };
+        assert_eq!(named, vec![lease(1), lease(2)]);
+        assert_eq!(s.leases(), 2, "keys 2 (another token) and 3 stay");
+    }
+
+    /// More ended leases in a round than it listed is a protocol error.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn more_ended_than_listed_ends_the_session() {
+        let (mut coord, mut s) = session(MINOR_ENDED).await;
+        let (listing, ()) = tokio::join!(s.holding(vec![lease(1)]), async {
+            let Ok(Some(ToCoordinator::Holding(part))) = coord.recv().await else {
+                panic!("no list")
+            };
+            coord.send(ended(part.round, vec![lease(1)])).await.unwrap();
+            coord.send(ended(part.round, vec![lease(2)])).await.unwrap();
+        });
+        assert!(listing.is_err(), "{listing:?}");
+        loop {
+            match s.next_event().await {
+                Some(WorkerEvent::Ended(reason)) => {
+                    assert_eq!(reason, Some(StopReason::Protocol));
+                    return;
+                }
+                Some(WorkerEvent::LeasesEnded(_)) => {}
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    /// An `Ended` from a coordinator below minor 4 is a protocol error:
+    /// such a coordinator can't have sent it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ended_from_an_older_coordinator_ends_the_session() {
+        let (mut coord, mut s) = session(MINOR_ENDED - 1).await;
+        coord.send(ended(1, vec![lease(1)])).await.unwrap();
+        match s.next_event().await {
+            Some(WorkerEvent::Ended(reason)) => assert_eq!(reason, Some(StopReason::Protocol)),
+            other => panic!("{other:?}"),
+        }
     }
 }

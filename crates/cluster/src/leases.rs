@@ -1883,18 +1883,19 @@ impl LeaseAuthority {
         }
     }
 
-    /// Of `leases`, the tokens `worker` holds under their key now, under
-    /// one lock (a reconcile's list, WK-11b).
-    pub fn held_tokens(&self, worker: WorkerId, leases: &[(InfoHash, Token)]) -> Vec<Token> {
+    /// For each pair of a reconcile's list (WK-11b), whether `worker` holds
+    /// that key under that token now, all under one lock. The pairs it
+    /// holds stay its own; the others are counted `unknown`, and named
+    /// back to it in `Ended` (X-cluster-reconcile-keys-b).
+    pub fn held_mask(&self, worker: WorkerId, leases: &[(InfoHash, Token)]) -> Vec<bool> {
         let s = self.lock();
         leases
             .iter()
-            .filter(|(k, t)| {
+            .map(|(k, t)| {
                 s.table
                     .get(k)
                     .is_some_and(|l| l.holder == worker && l.token == *t)
             })
-            .map(|&(_, t)| t)
             .collect()
     }
 
@@ -3577,7 +3578,7 @@ mod tests {
         let (a, local) = restart(&old, &ev, 200, 50);
         let key = InfoHash([1; 20]);
         assert_eq!(a.held(A, &key, t).map(|l| l.cohort), Some(2));
-        assert_eq!(a.held_tokens(A, &[(key, t)]), [t], "nothing unknown");
+        assert_eq!(a.held_mask(A, &[(key, t)]), [true], "nothing unknown");
         assert_eq!(a.reconcile(A, 1, &[t].into_iter().collect()), 0);
         assert_eq!(
             local.len(),
@@ -3728,6 +3729,7 @@ mod tests {
         Lose(u8, u8),
         Fetched(u8, u8),
         Silence(u8),
+        Reconnect(u8),
         Tick(i64),
         Regrant,
         Restart(i8),
@@ -3741,6 +3743,7 @@ mod tests {
             1 => (0..4u8, 0..6u8).prop_map(|(w, k)| Op::Lose(w, k)),
             1 => (0..4u8, 0..6u8).prop_map(|(w, k)| Op::Fetched(w, k)),
             1 => (1..4u8).prop_map(Op::Silence),
+            1 => (1..4u8).prop_map(Op::Reconnect),
             2 => (1..900i64).prop_map(Op::Tick),
             1 => Just(Op::Regrant),
             1 => (-1..=1i8).prop_map(Op::Restart),
@@ -3755,6 +3758,12 @@ mod tests {
         /// its lease (the only takeover §19.8 allows); every such lease is
         /// the coordinator's current one for that worker. And the funnel
         /// balances: harvested = committed + lost + in flight.
+        ///
+        /// Part b: a silent (cut-off) worker keeps its leases through an
+        /// expiry, as a real one does, until it reconnects, lists them, and
+        /// drops what the reconcile names ended (`Ended`: listed and not
+        /// held). From then on it counts again, and its every lease must be
+        /// current.
         #[test]
         fn no_key_has_two_live_holders_across_restarts(
             ops in proptest::collection::vec(op(), 1..80)
@@ -3766,6 +3775,7 @@ mod tests {
             let mut silent = HashSet::new();
             let mut held: HashMap<(WorkerId, InfoHash), Token> = HashMap::new();
             let mut committed = 0usize;
+            let mut session = 0u64;
             let worker = |w: u8| if w == 0 { WorkerId::LOCAL } else { WorkerId(u32::from(w)) };
             for op in ops {
                 match op {
@@ -3780,6 +3790,10 @@ mod tests {
                     }
                     Op::Commit(w, k) | Op::Lose(w, k) | Op::Fetched(w, k) => {
                         let (w, key) = (worker(w), InfoHash([k + 1; 20]));
+                        // A cut-off worker's reports don't reach anyone.
+                        if silent.contains(&w) {
+                            continue;
+                        }
                         let Some(&t) = held.get(&(w, key)) else { continue };
                         match op {
                             Op::Commit(..) => {
@@ -3805,6 +3819,30 @@ mod tests {
                     Op::Silence(w) => {
                         silent.insert(worker(w));
                     }
+                    Op::Reconnect(w) => {
+                        let w = worker(w);
+                        if !silent.remove(&w) {
+                            continue;
+                        }
+                        a.heartbeat(w, now);
+                        session += 1;
+                        let listed: Vec<(InfoHash, Token)> = held
+                            .iter()
+                            .filter(|((h, _), _)| *h == w)
+                            .map(|(&(_, k), &t)| (k, t))
+                            .collect();
+                        let mask = a.held_mask(w, &listed);
+                        let mut current = HashSet::new();
+                        // `Ended`: listed, not held. The worker drops them.
+                        for ((k, t), &kept) in listed.iter().zip(&mask) {
+                            if kept {
+                                current.insert(*t);
+                            } else {
+                                held.remove(&(w, *k));
+                            }
+                        }
+                        a.reconcile(w, session, &current);
+                    }
                     Op::Tick(dt) => {
                         now += dt;
                         for w in 1..4 {
@@ -3813,8 +3851,12 @@ mod tests {
                             }
                         }
                         a.expire(now);
-                        // Ended by an expiry: the holder no longer counts.
-                        held.retain(|&(w, k), t| a.held(w, &k, *t).is_some());
+                        // Ended by an expiry: a connected holder learns at
+                        // once and no longer counts; a cut-off one keeps
+                        // fetching until its reconnect's `Ended`.
+                        held.retain(|&(w, k), t| {
+                            silent.contains(&w) || a.held(w, &k, *t).is_some()
+                        });
                     }
                     Op::Regrant => {
                         let targets: Vec<WorkerId> =
@@ -3848,7 +3890,7 @@ mod tests {
                     }
                 }
                 let mut keys = HashSet::new();
-                for (&(w, k), &t) in &held {
+                for (&(w, k), &t) in held.iter().filter(|((w, _), _)| !silent.contains(w)) {
                     proptest::prop_assert!(keys.insert(k), "two live holders of {k:?}");
                     proptest::prop_assert!(a.held(w, &k, t).is_some(), "{w:?} lost {k:?}");
                 }
@@ -4133,9 +4175,10 @@ mod tests {
         assert_eq!(a.fetched_marks_for_test(), 0);
     }
 
-    /// `held_tokens` answers only for the worker's own current leases.
+    /// `held_mask` answers only for the worker's own current leases, by
+    /// key and token together.
     #[test]
-    fn held_tokens_are_the_workers_own_current_ones() {
+    fn held_mask_is_the_workers_own_current_leases() {
         let (a, _) = counted();
         let (k1, k2) = (InfoHash([1; 20]), InfoHash([2; 20]));
         let t1 = granted(&a, A, 1);
@@ -4146,8 +4189,8 @@ mod tests {
             (k1, Token(t1.0 + 9)),
             (InfoHash([3; 20]), t1),
         ];
-        assert_eq!(a.held_tokens(A, &asked), [t1]);
-        assert_eq!(a.held_tokens(B, &asked), [t2]);
+        assert_eq!(a.held_mask(A, &asked), [true, false, false, false]);
+        assert_eq!(a.held_mask(B, &asked), [false, true, false, false]);
     }
 
     /// The table's per-worker key index (CLUSTER-02, X-worker-839-followups)

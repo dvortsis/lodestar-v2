@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc aba10e609a697cfcc3f34e9a900e1dd645ae71c48f3c6e59a012ec55f24a3e01 # shrinks to ops = [Claim(1, 0), Restart(0)]
+cc efd55b8d75ae9fa26936a58891eb37055bba1427ca0ef8aac42685bc3a56dfa5 # shrinks to ops = [Claim(1, 0), Silence(1), Tick(601), Reconnect(1)]

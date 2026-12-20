@@ -239,11 +239,12 @@ async fn a_stopped_workers_leases_go_back_at_once_within_the_takers_cap() {
 
 /// A worker cut off both ways while it holds leases: they expire and go
 /// to the other workers under new tokens. While those new leases are live
-/// (their holders' fetches are held), the link heals and the cut-off
-/// worker's results arrive under its old tokens: each is dropped as stale
-/// because a newer token holds the key (fencing), and nothing is stored.
-/// Then the new holders finish, each key is stored once, and the funnel
-/// reconciles.
+/// (their holders' fetches are held), the link heals: the reconnecting
+/// worker's reconcile names its three leases ended (`Ended`, minor 4,
+/// X-cluster-reconcile-keys-b), and it drops them. Its fetches under way
+/// then finish with nothing sent under the old tokens, so nothing is
+/// stale and nothing stored. Then the new holders finish, each key is
+/// stored once, and the funnel reconciles.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_partitioned_workers_stale_results_are_fenced_off() {
     let h = Harness::start(Options::workers(3)).await;
@@ -290,18 +291,30 @@ async fn a_partitioned_workers_stale_results_are_fenced_off() {
     .await;
     assert_eq!(h.fetch_violations(), Vec::<String>::new());
 
-    // The cut-off worker's fetches finish and the link heals, in either
-    // order: its results come in under tokens a newer lease replaced.
+    // The link heals: the cut-off worker learns its leases ended and drops
+    // them, then its fetches finish with nothing to send them under.
     let stats = h.remote_stats();
     let before = stats.stale.load(Ordering::Relaxed);
-    h.swarm.release(0);
     h.heal(0);
-    wait_until("the stale results ignored", DEADLINE, || {
-        let n = stats.stale.load(Ordering::Relaxed) - before;
+    let counts = h.counts(0).expect("worker 0 runs");
+    wait_until("the ended leases dropped", DEADLINE, || {
+        let n = counts.leases_ended.load(Ordering::Relaxed);
         (n >= 3, (n, h.lines(0)))
     })
     .await;
-    assert_eq!(h.stored(&keys), 0, "a stale result was stored");
+    let leases = h.leases(0).expect("worker 0 runs");
+    h.swarm.release(0);
+    wait_until("the cut-off worker's fetches finished", DEADLINE, || {
+        let left = leases.ended_len();
+        (left == 0, left)
+    })
+    .await;
+    assert_eq!(
+        stats.stale.load(Ordering::Relaxed) - before,
+        0,
+        "nothing sent under an ended lease"
+    );
+    assert_eq!(h.stored(&keys), 0, "nothing stored from them");
     let authority = h.coord().pipeline.monitor().lease_authority().clone();
     let live: Vec<_> = keys
         .iter()
@@ -312,6 +325,81 @@ async fn a_partitioned_workers_stale_results_are_fenced_off() {
             .all(|w| *w == Some(h.worker_id(1)) || *w == Some(h.worker_id(2))),
         "the new leases were live: {live:?}"
     );
+
+    h.swarm.release(1);
+    h.swarm.release(2);
+    h.wait_stored(&keys).await;
+    h.wait_connected(0).await;
+    let f = h.wait_reconciled(|f| f.in_flight == 0).await;
+    assert_eq!(
+        (f.harvested, f.stored, f.lost, f.late),
+        (3, 3, 0, 0),
+        "stored once each: {f:?}"
+    );
+    assert_eq!(h.fetch_violations(), Vec::<String>::new());
+    h.shutdown().await;
+}
+
+/// Fencing, with a worker at protocol minor 3 (X-cluster-reconcile-keys-b's
+/// compatibility: it never gets `Ended`). Cut off both ways while it holds
+/// leases, they expire and go to the other workers under new tokens.
+/// While those new leases are live (their holders' fetches are held), its
+/// fetches finish and the link heals: its results arrive under its old
+/// tokens, each dropped as stale because a newer token holds the key, and
+/// nothing is stored. Then the new holders finish, each key is stored
+/// once, and the funnel reconciles.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_older_partitioned_workers_stale_results_are_fenced_off() {
+    let h = Harness::start(Options {
+        minor_3: Some(0),
+        ..Options::workers(3)
+    })
+    .await;
+    let keys = torrents(&h, "Partitioned old", 3);
+    h.swarm.hold(0);
+    for &k in &keys {
+        h.find(0, k);
+    }
+    h.wait_fetched(0, &keys).await;
+    h.partition(0, Cut::Both);
+    h.wait_reconciled(|f| f.harvested == 3 && f.in_flight == 3)
+        .await;
+    h.swarm.hold(1);
+    h.swarm.hold(2);
+    h.advance(h.lease_ttl() + Duration::from_secs(1));
+    h.wait_leased(3).await;
+    let new_holders_fetching = || {
+        let by: HashSet<InfoHash> = h
+            .swarm
+            .fetched_by(1)
+            .union(&h.swarm.fetched_by(2))
+            .copied()
+            .collect();
+        keys.iter().all(|k| by.contains(k))
+    };
+    h.wait_sighting(
+        "the new holders fetching",
+        &keys,
+        DEADLINE,
+        new_holders_fetching,
+    )
+    .await;
+
+    // Its fetches finish and the link heals, in either order: its results
+    // come in under tokens a newer lease replaced.
+    let stats = h.remote_stats();
+    let before = stats.stale.load(Ordering::Relaxed);
+    h.swarm.release(0);
+    h.heal(0);
+    wait_until("the stale results ignored", DEADLINE, || {
+        let n = stats.stale.load(Ordering::Relaxed) - before;
+        (n >= 3, (n, h.lines(0)))
+    })
+    .await;
+    assert_eq!(h.stored(&keys), 0, "a stale result was stored");
+    assert_eq!(h.fleet().reconcile_ended, 0, "never told");
+    let counts = h.counts(0).expect("worker 0 runs");
+    assert_eq!(counts.leases_ended.load(Ordering::Relaxed), 0);
 
     h.swarm.release(1);
     h.swarm.release(2);

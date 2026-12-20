@@ -457,6 +457,12 @@ struct Gathering {
     next: Option<u32>,
     listed: HashSet<Token>,
     unknown: u64,
+    /// The listed leases the coordinator doesn't hold for the worker, for
+    /// [`ToWorker::Ended`] (minor 4): kept only for a worker that takes it,
+    /// at most [`MAX_ENDED`]; past it the round's are only counted
+    /// (`ended_over`), as for an older worker.
+    ended: Vec<HeldLease>,
+    ended_over: bool,
 }
 
 struct Fleet {
@@ -664,6 +670,7 @@ struct Counters {
     denied_excluded: AtomicU64,
     reconcile_returned: AtomicU64,
     reconcile_unknown: AtomicU64,
+    reconcile_ended: AtomicU64,
     reconcile_refused: AtomicU64,
 }
 
@@ -763,8 +770,11 @@ pub struct FleetSnapshot {
     /// Leases a worker's reconcile list left out, given back for re-grant
     /// (WK-11b).
     pub reconcile_returned: u64,
-    /// Leases a worker listed that weren't on record for it (counted only).
+    /// Leases a worker listed that weren't on record for it.
     pub reconcile_unknown: u64,
+    /// Of those, the ones named back to the worker in [`ToWorker::Ended`]
+    /// (minor 4); the rest went to older workers, counted only.
+    pub reconcile_ended: u64,
     /// Reconcile rounds refused: a paused or replaced worker, the built-in
     /// worker, parts out of order, or a second round within one heartbeat
     /// interval.
@@ -1322,6 +1332,7 @@ impl ClusterServer {
             denied_excluded: get(&c.denied_excluded),
             reconcile_returned: get(&c.reconcile_returned),
             reconcile_unknown: get(&c.reconcile_unknown),
+            reconcile_ended: get(&c.reconcile_ended),
             reconcile_refused: get(&c.reconcile_refused),
         }
     }
@@ -2108,13 +2119,25 @@ impl ClusterServer {
                 Flow::Continue
             }
             ToCoordinator::Holding(part) => {
-                let Some(answer) = self.holding(peer, part) else {
+                let Some((answer, ended)) = self.holding(peer, part) else {
                     return Flow::Continue;
                 };
                 if let ReconcileAnswer::Done { returned, .. } = answer.answer
                     && returned > 0
                 {
                     self.regrant().await;
+                }
+                // The leases it listed that ended while it was away
+                // (X-cluster-reconcile-keys-b), before the answer, so the
+                // worker stops fetching them before it acts on the answer.
+                for chunk in ended.chunks(MAX_HOLDING_BATCH) {
+                    let msg = ToWorker::Ended(Ended {
+                        round: answer.round,
+                        leases: HeldList(chunk.to_vec()),
+                    });
+                    if let Flow::Stop(why) = self.reply(peer, link, msg).await {
+                        return Flow::Stop(why);
+                    }
                 }
                 self.reply(peer, link, ToWorker::Reconciled(answer)).await
             }
@@ -2169,15 +2192,20 @@ impl ClusterServer {
     }
 
     /// One part of a worker's reconcile list (module docs). The answer
-    /// once the last part is in; `None` before.
-    fn holding(&self, peer: &Peer, part: Holding) -> Option<Reconciled> {
+    /// once the last part is in, with the listed leases the coordinator no
+    /// longer holds for the worker (for [`ToWorker::Ended`]; empty for a
+    /// worker below minor 4 or a refused round); `None` before.
+    fn holding(&self, peer: &Peer, part: Holding) -> Option<(Reconciled, Vec<HeldLease>)> {
         let w = peer.worker;
         let refused = || {
             bump(&self.counters.reconcile_refused);
-            Some(Reconciled {
-                round: part.round,
-                answer: ReconcileAnswer::Refused,
-            })
+            Some((
+                Reconciled {
+                    round: part.round,
+                    answer: ReconcileAnswer::Refused,
+                },
+                Vec::new(),
+            ))
         };
         let mut fleet = lock(&self.fleet);
         // A replaced or revoked session's list touches nothing, not even
@@ -2195,6 +2223,8 @@ impl ClusterServer {
                 next: Some(0),
                 listed: HashSet::new(),
                 unknown: 0,
+                ended: Vec::new(),
+                ended_over: false,
             },
             Some(g) if g.session == peer.session && g.round == part.round => g,
             // A part of a round this session didn't start: refused.
@@ -2204,6 +2234,8 @@ impl ClusterServer {
                 next: None,
                 listed: HashSet::new(),
                 unknown: 0,
+                ended: Vec::new(),
+                ended_over: false,
             },
         };
         if !stands || g.next != Some(part.part) {
@@ -2216,8 +2248,31 @@ impl ClusterServer {
                 .iter()
                 .map(|l| (InfoHash(l.key), Token(l.token)))
                 .collect();
-            let held = self.leases.held_tokens(w, &leases);
+            // By pair, under one lock: a token held for one key says
+            // nothing of another key listed under it.
+            let mask = self.leases.held_mask(w, &leases);
+            let held: Vec<Token> = leases
+                .iter()
+                .zip(&mask)
+                .filter(|&(_, &h)| h)
+                .map(|(&(_, t), _)| t)
+                .collect();
             g.unknown += (leases.len() - held.len()) as u64;
+            let not_held = mask.iter().filter(|&&h| !h).count();
+            if g.ended.len() + not_held > MAX_ENDED {
+                g.ended_over = true;
+                g.ended = Vec::new();
+            }
+            if peer.minor >= MINOR_ENDED && !g.ended_over {
+                g.ended.extend(
+                    part.leases
+                        .0
+                        .iter()
+                        .zip(&mask)
+                        .filter(|&(_, &h)| !h)
+                        .map(|(l, _)| *l),
+                );
+            }
             g.listed.extend(held);
             g.next = Some(part.part + 1);
         }
@@ -2245,15 +2300,21 @@ impl ClusterServer {
         self.counters
             .reconcile_unknown
             .fetch_add(g.unknown, Ordering::Relaxed);
+        self.counters
+            .reconcile_ended
+            .fetch_add(g.ended.len() as u64, Ordering::Relaxed);
         let n = |v: usize| u32::try_from(v).unwrap_or(u32::MAX);
-        Some(Reconciled {
-            round: part.round,
-            answer: ReconcileAnswer::Done {
-                returned: n(returned),
-                unknown: u32::try_from(g.unknown).unwrap_or(u32::MAX),
-                leases: n(leases),
+        Some((
+            Reconciled {
+                round: part.round,
+                answer: ReconcileAnswer::Done {
+                    returned: n(returned),
+                    unknown: u32::try_from(g.unknown).unwrap_or(u32::MAX),
+                    leases: n(leases),
+                },
             },
-        })
+            g.ended,
+        ))
     }
 
     async fn accepted(

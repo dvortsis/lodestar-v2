@@ -611,6 +611,7 @@ fn kind(e: &WorkerEvent) -> &'static str {
         WorkerEvent::Reverify(_) => "reverify",
         WorkerEvent::ClockSkewed { .. } => "clock_skewed",
         WorkerEvent::Ended(_) => "ended",
+        WorkerEvent::LeasesEnded(_) => "leases_ended",
     }
 }
 
@@ -816,6 +817,9 @@ pub(crate) struct Options {
     pub workers: usize,
     /// `[cluster] max_skew_ms`.
     pub max_skew_ms: i64,
+    /// A worker that says protocol minor 3 (`Hello`): it never gets
+    /// `Ended` (X-cluster-reconcile-keys-b), as a worker of an older build.
+    pub minor_3: Option<usize>,
 }
 
 impl Options {
@@ -823,6 +827,7 @@ impl Options {
         Options {
             workers: n,
             max_skew_ms: crate::config::Cluster::default().max_skew_ms,
+            minor_3: None,
         }
     }
 }
@@ -975,6 +980,11 @@ impl Harness {
                 backoff_base: Duration::from_millis(10),
                 backoff_cap: Duration::from_millis(200),
                 connect_timeout: DEADLINE,
+                minor: if self.options.minor_3 == Some(i) {
+                    3
+                } else {
+                    lodestar_cluster::proto::PROTOCOL_MINOR
+                },
                 ..Settings::default()
             },
             report: Arc::new(move |l: &str| lock(&lines).push(l.to_owned())),

@@ -70,12 +70,29 @@ pub struct FetchRecord {
     pub generation: u32,
     /// Base time.
     pub at_ms: i64,
-    /// Finding F1: a fault the harness injected ended this lease while
-    /// its worker was cut off or before it reconnected, the worker listed
-    /// the token on that reconnect, and fetched after it.
-    pub f1: bool,
     /// This attempt ended in a loss (the worker reported `Lost`).
     pub lost: bool,
+}
+
+/// Whether a held lease the coordinator no longer has current was ended by
+/// the late commit of an earlier accepted batch of its key
+/// (X-cluster-funnel-commit): a batch of `key` under an older token was
+/// accepted, and the lease was granted (`granted_ms`, base time) at least a
+/// TTL after that, so the older fetched lease had expired before the key
+/// was granted again. The caller also checks the key is stored. A re-grant
+/// inside the TTL is a double grant (§19.8), never this.
+pub fn ended_by_late_commit(
+    accepted: &[([u8; 20], u64, i64)],
+    key: [u8; 20],
+    token: u64,
+    granted_ms: Option<i64>,
+    ttl_ms: i64,
+) -> bool {
+    granted_ms.is_some_and(|g| {
+        accepted
+            .iter()
+            .any(|&(k, t, at)| k == key && t < token && g >= at + ttl_ms)
+    })
 }
 
 /// What the exactly-once rule found.
@@ -83,13 +100,6 @@ pub struct FetchRecord {
 pub struct Fetches {
     /// Each key fetched by two nodes with no lease expiry between them.
     pub violations: Vec<String>,
-    /// Finding F1's allowance, counted on its own and never folded into
-    /// `violations` (the runner's rulings, 2026-12-19Z): after a coordinator
-    /// restart or a lease expiry, a worker still fetches under a lease the
-    /// coordinator ended, because the reconcile answer names no keys. Only
-    /// a fetch the harness marked [`FetchRecord::f1`] from its own fault
-    /// log qualifies. The fix slice removes this allowance.
-    pub f1_ended_lease: Vec<String>,
     /// A retry after a loss (the runner's ruling): a node's attempt ended
     /// in a loss, and another node then fetched under a newer token. The
     /// first attempt produced no result, so it isn't a §19.8 double fetch.
@@ -102,16 +112,14 @@ pub struct Fetches {
 /// violation at any gap. The coordinator's own lease records never excuse
 /// a fetch, so a bug there can't hide behind them.
 ///
-/// Two buckets take a pair out of the violations, each only in token
-/// order (tokens are `epoch << 32 | seq`, so the order holds across
-/// restarts), so a fetch under an older, still-live lease can't hide in
-/// either:
-/// - [`Fetches::f1_ended_lease`]: one fetch is marked [`FetchRecord::f1`]
-///   and the other's token is newer than the marked one's;
-/// - [`Fetches::retry_after_loss`]: one attempt ended in a loss and the
-///   other's token is newer than the lost one's.
-///
-/// Two fetches under one lease are never bucketed.
+/// One bucket takes a pair out of the violations, only in token order
+/// (tokens are `epoch << 32 | seq`, so the order holds across restarts),
+/// so a fetch under an older, still-live lease can't hide in it:
+/// [`Fetches::retry_after_loss`], one attempt ended in a loss and the
+/// other's token is newer than the lost one's. Two fetches under one
+/// lease are never bucketed. Finding F1's allowance is gone
+/// (X-cluster-reconcile-keys-b): a worker fetching a lease a fault ended
+/// fails the seed where it fetches.
 pub fn violations(log: &[FetchRecord], ttl_ms: i64) -> Fetches {
     let mut by_key: HashMap<InfoHash, Vec<FetchRecord>> = HashMap::new();
     for r in log {
@@ -134,11 +142,7 @@ pub fn violations(log: &[FetchRecord], ttl_ms: i64) -> Fetches {
                     a.node, a.token, a.at_ms, b.node, b.token, b.at_ms
                 );
                 let newer_than = |x: &FetchRecord, y: &FetchRecord| y.token > x.token;
-                if !same_lease && ((a.f1 && newer_than(a, b)) || (b.f1 && newer_than(b, a))) {
-                    out.f1_ended_lease.push(line);
-                } else if !same_lease
-                    && ((a.lost && newer_than(a, b)) || (b.lost && newer_than(b, a)))
-                {
+                if !same_lease && ((a.lost && newer_than(a, b)) || (b.lost && newer_than(b, a))) {
                     out.retry_after_loss.push(line);
                 } else {
                     out.violations.push(line);
@@ -160,7 +164,6 @@ mod tests {
             token,
             generation,
             at_ms,
-            f1: false,
             lost: false,
         }
     }
@@ -201,38 +204,44 @@ mod tests {
         );
     }
 
+    /// A lease ended by an earlier batch's late commit only when it was
+    /// granted a TTL or more after that batch was accepted: one granted
+    /// inside the TTL is a double grant and stays a failure.
     #[test]
-    fn only_a_fetch_marked_f1_is_counted_apart() {
-        let ttl = 600_000;
-        let marked = FetchRecord {
-            f1: true,
-            ..at(0, 3, 1, 0)
-        };
-        // Another node under a newer token: F1.
-        let f = violations(&[marked, at(1, 4, 1, 5)], ttl);
-        assert_eq!((f.violations.len(), f.f1_ended_lease.len()), (0, 1));
-        // The same pair unmarked stays a violation.
-        let f = violations(&[at(0, 3, 1, 0), at(1, 4, 1, 5)], ttl);
-        assert_eq!((f.violations.len(), f.f1_ended_lease.len()), (1, 0));
-        // One lease fetched twice is never F1.
-        let f = violations(&[marked, at(1, 3, 1, 5)], ttl);
-        assert_eq!((f.violations.len(), f.f1_ended_lease.len()), (1, 0));
-        // A marked fetch under token 4 and another node's under the older
-        // token 3: the older lease may be live (a double grant), so it's a
-        // violation (the runner's review, B1).
-        let marked4 = FetchRecord {
-            f1: true,
-            ..at(0, 4, 1, 0)
-        };
-        let f = violations(&[marked4, at(1, 3, 1, 5)], ttl);
-        assert_eq!((f.violations.len(), f.f1_ended_lease.len()), (1, 0));
-        // Across a restart the epoch orders the tokens.
-        let old_epoch = FetchRecord {
-            f1: true,
-            ..at(0, 7 << 32 | 9, 1, 0)
-        };
-        let f = violations(&[old_epoch, at(usize::MAX, 8 << 32 | 1, 1, 5)], ttl);
-        assert_eq!((f.violations.len(), f.f1_ended_lease.len()), (0, 1));
+    fn a_late_commit_excuses_only_a_grant_past_the_ttl() {
+        let (k, ttl) = ([1; 20], 600_000);
+        let accepted = [(k, 3, 1_000)];
+        assert!(ended_by_late_commit(
+            &accepted,
+            k,
+            4,
+            Some(1_000 + ttl),
+            ttl
+        ));
+        assert!(
+            !ended_by_late_commit(&accepted, k, 4, Some(1_000 + ttl - 1), ttl),
+            "a re-grant inside the TTL"
+        );
+        assert!(
+            !ended_by_late_commit(&accepted, k, 3, Some(1_000 + ttl), ttl),
+            "same token"
+        );
+        assert!(
+            !ended_by_late_commit(&accepted, k, 2, Some(1_000 + ttl), ttl),
+            "older token"
+        );
+        assert!(
+            !ended_by_late_commit(&accepted, [2; 20], 4, Some(1_000 + ttl), ttl),
+            "another key"
+        );
+        assert!(
+            !ended_by_late_commit(&accepted, k, 4, None, ttl),
+            "no grant recorded"
+        );
+        assert!(
+            !ended_by_late_commit(&[], k, 4, Some(1_000 + ttl), ttl),
+            "nothing accepted"
+        );
     }
 
     #[test]

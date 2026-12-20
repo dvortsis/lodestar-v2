@@ -264,6 +264,9 @@ pub struct Counts {
     /// (its own claim answered with it): not counted in `granted`, and
     /// never a new sighting (X-wk-own-lease-lost).
     pub held_again: AtomicU64,
+    /// Leases the coordinator said ended while this worker was away
+    /// (`Ended`, X-cluster-reconcile-keys-b), dropped here.
+    pub leases_ended: AtomicU64,
     /// Results sent, and accepted by the coordinator.
     pub sent: AtomicU64,
     pub committed: AtomicU64,
@@ -800,6 +803,7 @@ impl Runtime {
                 }
                 forget(s, &unanswered);
             }
+            WorkerEvent::LeasesEnded(leases) => leases_ended(s, &leases),
             WorkerEvent::Hints(items) => hints(s, items),
             WorkerEvent::Accepted { batch, accepted } => {
                 let _ = s.accepted.try_send((batch, accepted));
@@ -1072,6 +1076,37 @@ fn regranted(s: &Shared, key: InfoHash, token: Token) -> bool {
         return true;
     }
     s.losses.refuse(&key, token)
+}
+
+/// The coordinator ended these listed leases while this worker was away
+/// (X-cluster-reconcile-keys-b): each still held under that token leaves
+/// the worker's leases, and the pool forgets it unless it's being fetched.
+/// A fetch under way finishes and finds no lease, so nothing is sent under
+/// the ended token. A lease held under another token, or not held, stays.
+fn leases_ended(s: &Shared, leases: &[lodestar_cluster::proto::HeldLease]) {
+    let keys: Vec<InfoHash> = leases
+        .iter()
+        .filter(|l| s.leases.drop_if(&InfoHash(l.key), Token(l.token)))
+        .map(|l| InfoHash(l.key))
+        .collect();
+    if keys.is_empty() {
+        return;
+    }
+    s.counts
+        .leases_ended
+        .fetch_add(keys.len() as u64, Ordering::Relaxed);
+    if let Some(pool) = lock(&s.pool).clone() {
+        // Judged when the pool gets to it, not now: a key granted to this
+        // worker again in between (the re-grant can overtake this) is held
+        // by then, and its entry is the new lease's (the fresh review).
+        let leases = s.leases.clone();
+        tokio::spawn(async move {
+            let held = leases.clone();
+            let gone = pool.withdraw(keys, Box::new(move |k| held.holds(k))).await;
+            // Never fetched now: nothing will end them in `deliver`.
+            leases.forget_ended(&gone);
+        });
+    }
 }
 
 /// Marks leases left unanswered for release from the session's held set,

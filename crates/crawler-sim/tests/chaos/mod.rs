@@ -152,8 +152,13 @@ pub struct Report {
     pub funnel: Funnel,
     pub granted: i64,
     pub fetches: usize,
-    /// Finding F1's allowance ([`check::Fetches`]): reported, not failed.
-    pub f1_ended_lease: usize,
+    /// Held leases the workers dropped because an `Ended` named them
+    /// (X-cluster-reconcile-keys-b).
+    pub leases_ended: u64,
+    /// Held leases the coordinator ended because their key was stored
+    /// meanwhile, by an earlier accepted batch's late commit
+    /// (X-cluster-funnel-commit).
+    pub ended_by_commit: u64,
     /// Retries after a loss ([`check::Fetches::retry_after_loss`]).
     pub retry_after_loss: usize,
     pub stale_sent: u64,
@@ -182,6 +187,8 @@ pub struct Harness {
     /// with the worker's session count then.
     orphans: Vec<HashMap<([u8; 20], u64), u64>>,
     generation: u32,
+    /// Held leases ended because their key was stored meanwhile ([`Report::ended_by_commit`]).
+    ended_by_commit: u64,
     /// The token epoch of grants since the last coordinator start.
     epoch: Option<u64>,
     stale_sent: u64,
@@ -285,6 +292,7 @@ impl Harness {
             log,
             orphans: vec![HashMap::new(); n_workers],
             generation: 0,
+            ended_by_commit: 0,
             epoch: None,
             stale_sent: 0,
             replays: 0,
@@ -463,7 +471,9 @@ impl Harness {
         for (key, token) in held {
             // F1, from the harness's own fault log: an injected fault ended
             // this lease, the worker listed it on a later reconnect, and is
-            // fetching after it. The coordinator must agree it's ended.
+            // fetching after it. Since X-cluster-reconcile-keys-b the
+            // reconcile names such a lease (`Ended`) and the worker drops
+            // it, so any such fetch fails the seed: no allowance.
             let f1 = self.orphans[w].get(&(key, token)).is_some_and(|&at| {
                 self.workers[w]
                     .state()
@@ -478,10 +488,47 @@ impl Harness {
                      yet the coordinator still has it current"
                 ));
             }
+            if f1 {
+                return Err(format!(
+                    "F1: worker {w} fetches under lease {token:#x}, which a fault ended \
+                     and its reconcile should have named in `Ended`"
+                ));
+            }
+            // Its key was stored meanwhile by an earlier accepted batch's
+            // commit, which came after that batch's fetched lease expired
+            // and the key was granted again, and ended the re-grant
+            // (X-cluster-funnel-commit; time no longer waits for commits).
+            // The worker isn't told: a real one fetches it and is refused
+            // as stale. Dropped here unfetched, and counted. Only that
+            // exact case (`check::ended_by_late_commit`): any other lease
+            // ended under a connected worker still fails below.
+            let accepted: Vec<([u8; 20], u64, i64)> = self
+                .workers
+                .iter()
+                .flat_map(|x| x.state().accepted_at.clone())
+                .collect();
+            let granted = self.workers[w]
+                .state()
+                .granted_at
+                .get(&(key, token))
+                .copied();
+            let stored = || {
+                coord::reader(&self.db())
+                    .find(&InfoHash(key))
+                    .expect("a lookup")
+                    .is_some()
+            };
+            if !current
+                && check::ended_by_late_commit(&accepted, key, token, granted, TTL_SECS * 1000)
+                && stored()
+            {
+                self.ended_by_commit += 1;
+                continue;
+            }
             // No fault of the harness's ended it, so the coordinator must
             // still have it: one it ended under a connected worker is a
             // coordinator bug, not F1 (the runner's review, I2).
-            if !f1 && !current {
+            if !current {
                 return Err(format!(
                     "worker {w} holds lease {token:#x} of key {:02x}{:02x}.., which the \
                      coordinator ended with no injected fault to end it",
@@ -497,7 +544,6 @@ impl Harness {
                 token,
                 generation: self.generation,
                 at_ms: now,
-                f1,
                 lost: self.keys[k].fate == Fate::Lost,
             });
             match self.keys[k].fate {
@@ -587,15 +633,12 @@ impl Harness {
             }
         }
         // Guessed tokens in this coordinator's epoch: never issued. Before
-        // any grant since a restart, the epoch is read from a lease the
-        // coordinator restored.
+        // any grant since a restart, the epoch is the authority's own. Not
+        // a restored lease's: a remote worker's keeps its earlier run's
+        // token (X-cluster-reconcile-keys), so a guess in that epoch reads
+        // as a late result, not a stale one.
         let authority = self.coord().authority();
-        let epoch = self.epoch.or_else(|| {
-            self.keys
-                .iter()
-                .find_map(|k| authority.get(&k.hash))
-                .map(|l| l.token.0 >> 32)
-        });
+        let epoch = self.epoch.or(Some(u64::from(authority.epoch())));
         if let Some(epoch) = epoch {
             // Keys this worker held, newest first, then any key granted so
             // far: three distinct ones.
@@ -686,24 +729,10 @@ impl Harness {
     /// Moves base time; workers that can heartbeat do, then the server
     /// ticks (twice: expiry, then re-grants to the sessions left).
     async fn advance(&mut self, by: Duration) -> Result<(), String> {
-        // Results the coordinator took are committed before time moves:
-        // a commit delayed by a whole TTL is a stalled writer, which this
-        // harness doesn't inject (the decisions file names the finding it
-        // hides).
-        let authority = self.coord().authority();
-        let accepted: Vec<([u8; 20], u64)> = self
-            .workers
-            .iter()
-            .flat_map(|w| w.state().accepted_leases.clone())
-            .collect();
-        wait_until("accepted results to commit", DEADLINE, || {
-            let open = accepted
-                .iter()
-                .filter(|&&(k, t)| authority.current(&InfoHash(k), Token(t)).is_some())
-                .count();
-            (open == 0, open)
-        })
-        .await?;
+        // No wait for accepted results to commit first: a commit whose
+        // fetched lease expired meanwhile still counts once
+        // (X-cluster-funnel-commit, F2), so time may move while the writer
+        // is behind.
         // An expiry ends the leases of workers that can't heartbeat now:
         // cut off, or between sessions.
         if by >= Duration::from_secs(TTL_SECS as u64) {
@@ -957,9 +986,6 @@ impl Harness {
         if !unleased.is_empty() {
             return Err(format!("exactly-once: {}", unleased.join("\n  ")));
         }
-        for line in &fetches.f1_ended_lease {
-            println!("F1_ENDED_LEASE {line}");
-        }
         let store = coord::reader(&self.db());
         for (i, k) in self.keys.iter().enumerate() {
             if k.fate == Fate::Lost && store.find(&k.hash).expect("a lookup").is_some() {
@@ -970,7 +996,8 @@ impl Harness {
             funnel: f,
             granted,
             fetches: lock(&self.log).len(),
-            f1_ended_lease: fetches.f1_ended_lease.len(),
+            leases_ended: self.workers.iter().map(|w| w.state().leases_ended).sum(),
+            ended_by_commit: self.ended_by_commit,
             retry_after_loss: fetches.retry_after_loss.len(),
             stale_sent: self.stale_sent,
             replays: self.replays,

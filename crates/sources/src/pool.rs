@@ -1275,6 +1275,9 @@ pub struct FetchedKey {
 /// Counters for metrics and the status page.
 #[derive(Debug, Default)]
 pub struct PoolStats {
+    /// Keys forgotten unfetched because their lease ended elsewhere
+    /// ([`PoolHandle::withdraw`]).
+    pub withdrawn: AtomicU64,
     pub pending: AtomicU64,
     pub active: AtomicU64,
     pub waiting: AtomicU64,
@@ -1431,6 +1434,11 @@ enum Cmd {
     Queued(oneshot::Sender<Vec<(SourceId, usize)>>),
     SetPaused(bool),
     DropSource(SourceId, oneshot::Sender<usize>),
+    Withdraw(
+        Vec<InfoHash>,
+        Box<dyn Fn(&InfoHash) -> bool + Send>,
+        oneshot::Sender<Vec<InfoHash>>,
+    ),
 }
 
 /// Talks to a running pool.
@@ -1489,6 +1497,27 @@ impl PoolHandle {
         let (tx, rx) = oneshot::channel();
         let _ = self.cmds.send(Cmd::DropSource(source, tx)).await;
         rx.await.unwrap_or(0)
+    }
+
+    /// Forgets `keys` the pool holds but isn't fetching (queued, looking
+    /// for peers, or waiting to retry), with no loss reported: the caller
+    /// no longer holds their leases (X-cluster-reconcile-keys-b). A key
+    /// for which `kept` says yes when the pool gets to it stays: the caller
+    /// was granted it again meanwhile, and the entry is that grant's now.
+    /// `kept` runs on the pool's task, so it must be quick and not block.
+    /// A key being fetched finishes; its result is the caller's to drop.
+    /// Returns the keys forgotten (none when the pool has stopped).
+    pub async fn withdraw(
+        &self,
+        keys: Vec<InfoHash>,
+        kept: Box<dyn Fn(&InfoHash) -> bool + Send>,
+    ) -> Vec<InfoHash> {
+        if keys.is_empty() {
+            return Vec::new();
+        }
+        let (tx, rx) = oneshot::channel();
+        let _ = self.cmds.send(Cmd::Withdraw(keys, kept, tx)).await;
+        rx.await.unwrap_or_default()
     }
 
     /// Keys ready to fetch, per source.
@@ -2712,6 +2741,9 @@ impl Pool {
             }
             Cmd::DropSource(source, reply) => {
                 let _ = reply.send(self.drop_source(source));
+            }
+            Cmd::Withdraw(keys, kept, reply) => {
+                let _ = reply.send(self.withdraw(&keys, &*kept));
             }
             Cmd::Queued(reply) => {
                 let mut q: Vec<(SourceId, usize)> = self
@@ -4592,6 +4624,38 @@ impl Pool {
             self.recent_order.retain(|k| !dropped.contains(k));
         }
         only.len() + dropped.len()
+    }
+
+    /// [`PoolHandle::withdraw`]: each key held and not being fetched
+    /// leaves, as [`lose`](Self::lose) takes it out but with no loss
+    /// counted or reported (its lease ended elsewhere, so there's nothing
+    /// to report it under).
+    fn withdraw(&mut self, keys: &[InfoHash], kept: &dyn Fn(&InfoHash) -> bool) -> Vec<InfoHash> {
+        let mut gone = Vec::new();
+        for key in keys {
+            if !self
+                .entries
+                .get(key)
+                .is_some_and(|e| e.state != State::Fetching)
+                || kept(key)
+            {
+                continue;
+            }
+            let e = self.entries.remove(key).expect("present");
+            self.unvouch(key, &e);
+            if self.requests.remove(key).is_some() {
+                self.lookup_ended(key);
+            }
+            self.first_batch.remove(key);
+            if e.state == State::LookupQueued {
+                self.waiting -= 1;
+            }
+            gone.push(*key);
+        }
+        self.stats
+            .withdrawn
+            .fetch_add(gone.len() as u64, Ordering::Relaxed);
+        gone
     }
 
     /// Gives a removed entry's places back to the addresses its peers in

@@ -271,15 +271,24 @@ async fn exactly_once_through_a_kill_a_partition_and_a_coordinator_restart() {
     let ab: Vec<InfoHash> = a.iter().chain(&b).copied().collect();
     h.wait_stored_sighting(&ab, DEADLINE).await;
 
-    // The cut-off worker finishes and its link heals: its results come in
-    // under tokens the re-grants replaced, and are ignored.
+    // The cut-off worker's link heals: its reconcile names both leases
+    // ended (`Ended`, minor 4, X-cluster-reconcile-keys-b) and it drops
+    // them, so its fetches then finish with nothing sent under the tokens
+    // the re-grants replaced.
     let before = stale(&h);
-    h.swarm.release(1);
     h.heal(1);
-    h.wait("worker 1's results ignored", DEADLINE, || {
-        stale(&h) >= before + 2
+    let counts = h.counts(1).expect("worker 1 runs");
+    h.wait("worker 1's ended leases dropped", DEADLINE, || {
+        counts.leases_ended.load(Ordering::Relaxed) >= 2
     })
     .await;
+    let leases = h.leases(1).expect("worker 1 runs");
+    h.swarm.release(1);
+    h.wait("worker 1's fetches finished", DEADLINE, || {
+        leases.ended_len() == 0
+    })
+    .await;
+    assert_eq!(stale(&h), before, "nothing sent under an ended lease");
     h.wait_reconciled(|f| f.stored == 4 && f.in_flight == 0)
         .await;
 
@@ -1424,6 +1433,11 @@ fn every_message() -> (Vec<ToCoordinator>, Vec<ToWorker>) {
         ToWorker::Stop(StopReason::HeartbeatTimeout),
         ToWorker::Stop(StopReason::Replaced),
         ToWorker::Stop(StopReason::Shutdown),
+        // Minor 4 (X-cluster-reconcile-keys-b).
+        ToWorker::Ended(proto::Ended {
+            round: 1,
+            leases: proto::HeldList(vec![proto::HeldLease { key, token: 11 }]),
+        }),
     ];
     (to_c, to_w)
 }
@@ -1517,6 +1531,7 @@ fn variant_w(m: &ToWorker) -> Vec<String> {
             proto::ReconcileAnswer::Done { .. } => "Reconciled/Done",
             proto::ReconcileAnswer::Refused => "Reconciled/Refused",
         }),
+        ToWorker::Ended(_) => one("Ended"),
     }
 }
 
@@ -1568,15 +1583,18 @@ const VARIANTS: &[&str] = &[
     "Reverify",
     "Reconciled/Done",
     "Reconciled/Refused",
+    "Ended",
 ];
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// Plan Q11: WK-G freezes protocol 2 at minor 3 (results payload version
-/// 2). The version and the bytes of every variant of every message, and of
-/// every enum inside one, are pinned, with `Assign` and the have-filter
+/// Plan Q11: WK-G froze protocol 2 at minor 3 (results payload version
+/// 2); minor 4 (X-cluster-reconcile-keys-b) adds `ToWorker::Ended` last,
+/// and only the minor in `Hello` and `Welcome` changed with it. The
+/// version and the bytes of every variant of every message, and of every
+/// enum inside one, are pinned, with `Assign` and the have-filter
 /// header carrying real payloads (the `Results` and `Counters` payloads are
 /// pinned by `pipeline/tests/wire.rs`). A change shows here and must go out
 /// as a compatible minor bump (new variants last, old ones byte for byte as
@@ -1585,7 +1603,7 @@ fn hex(b: &[u8]) -> String {
 #[test]
 fn protocol_2_is_frozen() {
     assert_eq!(proto::PROTOCOL_MAJOR, 2);
-    assert_eq!(proto::PROTOCOL_MINOR, 3);
+    assert_eq!(proto::PROTOCOL_MINOR, 4);
     let (to_c, to_w) = every_message();
     // Every variant has a frame below.
     let covered: std::collections::BTreeSet<String> = to_c
@@ -1621,10 +1639,10 @@ fn protocol_2_is_frozen() {
     }
 }
 
-/// Protocol 2.3's frames, in `every_message`'s order: ToCoordinator, then
+/// Protocol 2.4's frames, in `every_message`'s order: ToCoordinator, then
 /// ToWorker.
-const FROZEN: [&str; 43] = [
-    "00000203030480020100c63364040102",
+const FROZEN: [&str; 44] = [
+    "00000204030480020100c63364040102",
     "00010980a0abfef9620108c8a1abfef962050102039003788020",
     "000201010707070707070707070707070707070707070707010280a0abfef9620100cb007109e135",
     "00030307070707070707070707070707070707070707070b0007070707070707070707070707070707070707070c010107070707070707070707070707070707070707070d0202",
@@ -1639,7 +1657,7 @@ const FROZEN: [&str; 43] = [
     "000c01",
     "0008000401",
     "0008010401",
-    "00000103038827d80400",
+    "00000104038827d80400",
     "0001023801020000000000000007000080000f01e80300000000000000000000000050c3000003000000000000000900000000000000010000000201",
     "000209e4a0abfef962270005",
     "000301020007070707070707070707070707070707070707070bd80401070707070707070707070707070707070707070701",
@@ -1667,4 +1685,5 @@ const FROZEN: [&str; 43] = [
     "000704",
     "000706",
     "000707",
+    "0010010107070707070707070707070707070707070707070b",
 ];

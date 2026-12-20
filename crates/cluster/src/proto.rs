@@ -21,6 +21,7 @@
 //! | W → C | [`ToCoordinator::Holding`] / C → W [`ToWorker::Reconciled`] | the leases a worker still holds, in parts, after a replay with drift (minor 1, WK-11b) |
 //! | W → C | [`ToCoordinator::About`] | the worker's app version, once, right after `Welcome` (minor 2, X-worker-facts) |
 //! | W → C | [`ToCoordinator::CrawlInterface`] | the worker's crawl interface (VPN) went down or came back (minor 3, X-vpn-worker-status) |
+//! | C → W | [`ToWorker::Ended`] | the listed leases the coordinator no longer holds for the worker, before a `Reconciled` (minor 4, X-cluster-reconcile-keys-b) |
 //!
 //! Every v1 message exists (WK-0). The payloads other slices define stay
 //! opaque bytes here: `Assign`'s (WK-5), `Results` and `Counters` (WK-6),
@@ -43,9 +44,10 @@ pub const PROTOCOL_MAJOR: u16 = 2;
 /// Minor 1 (WK-11b): the coordinator takes [`ToCoordinator::Holding`].
 /// Minor 2 (X-worker-facts): it takes [`ToCoordinator::About`].
 /// Minor 3 (X-vpn-worker-status): it takes [`ToCoordinator::CrawlInterface`].
+/// Minor 4 (X-cluster-reconcile-keys-b): a worker takes [`ToWorker::Ended`].
 /// A minor version only adds messages a peer sends when the other side's
 /// minor says it knows them, so peers of any minor work together.
-pub const PROTOCOL_MINOR: u16 = 3;
+pub const PROTOCOL_MINOR: u16 = 4;
 /// The first minor whose coordinator takes [`ToCoordinator::Holding`]: a
 /// worker sends it only when `Welcome.minor` is at least this.
 pub const MINOR_HOLDING: u16 = 1;
@@ -57,6 +59,19 @@ pub const MINOR_ABOUT: u16 = 2;
 /// a worker sends it only when `Welcome.minor` is at least this, and a
 /// coordinator takes it only from a worker whose `Hello.minor` is.
 pub const MINOR_CRAWL_INTERFACE: u16 = 3;
+/// The most leases one reconcile round names back in [`ToWorker::Ended`]:
+/// what a real worker can list, its held leases (the client's `MAX_HELD`,
+/// 131,072) and its results out (the runtime keeps at most 50,000), with
+/// room. A list with more listed leases the coordinator doesn't hold is
+/// only counted, as for a worker below minor 4 (X-cluster-reconcile-keys-b),
+/// so a junk list can't make the coordinator buffer it.
+pub const MAX_ENDED: usize = 131_072 + 65_536;
+
+/// The first minor whose worker takes [`ToWorker::Ended`]: a coordinator
+/// sends it only to a worker whose `Hello.minor` is at least this, and a
+/// worker takes it only from a coordinator whose `Welcome.minor` is (one
+/// from an older coordinator is a protocol error).
+pub const MINOR_ENDED: u16 = 4;
 /// Bytes in an [`ToCoordinator::About`] version: the most a build stamps
 /// (`LODESTAR_BUILD_VERSION`, strict semver of at most 64).
 pub const MAX_VERSION: usize = 64;
@@ -406,6 +421,19 @@ impl<'de> Deserialize<'de> for HeldList {
     }
 }
 
+/// Listed leases of a [`Holding`] round that the coordinator doesn't hold
+/// for the worker any more (expired, returned or ended while it was away):
+/// the worker stops fetching each it still holds under that token. Sent
+/// after the round's last part and before its [`Reconciled`], in as many
+/// messages as it takes, each of at most [`MAX_HOLDING_BATCH`] leases;
+/// never more in all than the round listed. Minor 4
+/// (X-cluster-reconcile-keys-b).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ended {
+    pub round: u64,
+    pub leases: HeldList,
+}
+
 /// The coordinator's answer to the last part of a [`Holding`] round.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reconciled {
@@ -567,6 +595,9 @@ pub enum ToWorker {
     /// Minor 1: only ever an answer to [`ToCoordinator::Holding`], so an
     /// older worker never gets one.
     Reconciled(Reconciled),
+    /// Minor 4: only to a worker whose `Hello.minor` is [`MINOR_ENDED`] or
+    /// later, before the [`Reconciled`] of the same round.
+    Ended(Ended),
 }
 
 impl std::fmt::Debug for ToWorker {
@@ -606,6 +637,11 @@ impl std::fmt::Debug for ToWorker {
                 .finish(),
             ToWorker::Reverify(r) => f.debug_tuple("Reverify").field(r).finish(),
             ToWorker::Reconciled(r) => f.debug_tuple("Reconciled").field(r).finish(),
+            ToWorker::Ended(e) => f
+                .debug_struct("Ended")
+                .field("round", &e.round)
+                .field("leases", &e.leases.0.len())
+                .finish(),
         }
     }
 }
@@ -710,6 +746,9 @@ impl ToWorker {
             ToWorker::HaveSnapshot(p) | ToWorker::HaveDelta(p) | ToWorker::Update(p) => {
                 p.len() <= MAX_OPAQUE
             }
+            ToWorker::Ended(e) => {
+                e.round != 0 && !e.leases.0.is_empty() && e.leases.0.len() <= MAX_HOLDING_BATCH
+            }
             ToWorker::Welcome(_)
             | ToWorker::HeartbeatAck(_)
             | ToWorker::RenewRefused(_)
@@ -733,6 +772,7 @@ impl ToWorker {
             ToWorker::Hints(h) => h.iter().map(|i| 40 + i.hints.len() * 32).sum::<usize>(),
             ToWorker::Snapshot(c) => c.bytes.len(),
             ToWorker::Reverify(r) => r.keys.len() * 20,
+            ToWorker::Ended(e) => e.leases.0.len() * 32,
             ToWorker::Welcome(_)
             | ToWorker::HeartbeatAck(_)
             | ToWorker::RenewRefused(_)
@@ -898,6 +938,14 @@ mod tests {
             answer: ReconcileAnswer::Refused,
         });
         assert_eq!(postcard::to_allocvec(&reply).unwrap()[0], 15);
+        let ended = ToWorker::Ended(Ended {
+            round: 1,
+            leases: HeldList(vec![HeldLease {
+                key: [1; 20],
+                token: 2,
+            }]),
+        });
+        assert_eq!(postcard::to_allocvec(&ended).unwrap()[0], 16);
         assert_eq!(
             postcard::to_allocvec(&ToWorker::Reverify(ReverifyRequest {
                 id: 1,
@@ -906,6 +954,36 @@ mod tests {
             .unwrap()[0],
             14
         );
+    }
+
+    /// An `Ended` names at least one lease and at most a `Holding` part's
+    /// worth, for a round (never 0); past the cap it doesn't even decode.
+    #[test]
+    fn an_ended_is_bounded_like_a_holding_part() {
+        let ended = |round, n: usize| {
+            ToWorker::Ended(Ended {
+                round,
+                leases: HeldList(
+                    (0..n)
+                        .map(|i| HeldLease {
+                            key: [1; 20],
+                            token: i as u64,
+                        })
+                        .collect(),
+                ),
+            })
+        };
+        assert!(ended(1, 1).validate());
+        assert!(ended(1, MAX_HOLDING_BATCH).validate());
+        assert!(!ended(1, MAX_HOLDING_BATCH + 1).validate());
+        assert!(!ended(1, 0).validate(), "empty");
+        assert!(!ended(0, 1).validate(), "round 0");
+        let m = ended(9, 3);
+        let bytes = postcard::to_allocvec(&m).unwrap();
+        assert_eq!(postcard::from_bytes::<ToWorker>(&bytes).unwrap(), m);
+        assert!(m.approx_size() >= bytes.len());
+        let over = postcard::to_allocvec(&ended(1, MAX_HOLDING_BATCH + 1)).unwrap();
+        assert!(postcard::from_bytes::<ToWorker>(&over).is_err());
     }
 
     /// A version is semver's alphabet, 1 to 64 bytes; anything else (a
