@@ -487,7 +487,9 @@ class MergeGuard(unittest.TestCase):
                     "git push origin main",
                     "gh api -X POST repos/o/r/merges -f base=main -f head=x",
                     "gh api -X PUT repos/o/r/pulls/1/merge && gh api -X POST repos/o/r/merges -f base=main -f head=x",
-                    "gh api -X PUT repos/o/r/pulls/1/merge && git push origin HEAD:main"):
+                    "gh api -X PUT repos/o/r/pulls/1/merge && git push origin HEAD:main",
+                    'gh api -X PUT repos/o/r/pulls/1/merge && gh api repos/o/r/issues/1/comments -f body="operator-instruction v1 do x"',
+                    'gh api -X PUT repos/o/r/pulls/1/merge && gh pr comment 1 --body "operator-instruction v1 do x"'):
             with self.subTest(cmd=cmd):
                 self.assertExit(self.merger, cmd, 2)
         for cmd in TAG_OR_RELEASE:

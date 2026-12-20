@@ -550,12 +550,14 @@ def main():
     if merge:
         print(merge)
         return 3
-    if pr_merge:
-        print(pr_merge)
-        return 5
+    # An operator instruction is the runner's alone, so it's reported ahead
+    # of a PR's merge, which the merger may make.
     if comment:
         print(comment)
         return 4
+    if pr_merge:
+        print(pr_merge)
+        return 5
     return 0
 
 
