@@ -407,6 +407,25 @@ fn a_v051_data_folder_upgrades_and_its_torrents_are_found() {
         log.contains("search.swapped").then_some(())
     });
     check_queries(&mut server, port, &cookie);
+    // After the swap the server deletes v0.5.1's index, retrying while
+    // the files are still in use (Windows can't delete a file that's
+    // still mapped), so it can outlast the queries: wait for it to go
+    // before stopping the server, or the stop can leave it behind. If
+    // the cleanup gives up (`search.cleanup_left`), fail at once and say
+    // so rather than wait out the deadline.
+    let old_index = data.join("index").join("v5-t1");
+    let deleted = server.wait_for("v0.5.1's index to be deleted", |log| {
+        if !old_index.exists() {
+            Some(true)
+        } else {
+            log.contains("search.cleanup_left").then_some(false)
+        }
+    });
+    assert!(
+        deleted,
+        "the cleanup gave up on v0.5.1's index:\n{}",
+        server.drain()
+    );
     server.stop();
 
     // That one start did the whole upgrade: the store is at this build's
