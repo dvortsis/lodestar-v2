@@ -26,7 +26,7 @@ These are in **Settings → Updates**. Each can also be set in `config.toml` or 
 | `updates.security_fixes` (`LODESTAR_UPDATES_SECURITY_FIXES`) | Always install security fixes | On under Install automatically, off under Check and notify | On | Installs a security release at the next install window, whatever the level, without the days to wait. Under Check and notify it is the one thing that installs without you. | `auto`, `on` or `off` |
 | `updates.channel` (`LODESTAR_UPDATES_CHANNEL`) | Channel | Stable | Stable | Beta gets pre-releases, which are tested less than Stable. Newer than v0.5.1: an older `nightly` value still lets Lodestar start, but Lodestar follows Beta and says so in the log and on the Updates screen. If `config.toml` or the variable says `nightly`, change it to `stable` or `beta` and restart Lodestar to clear the notice. A value saved in the app is changed to `beta` for you, and the notice ends at the next restart. | `stable` or `beta` |
 | `updates.wait_days` (`LODESTAR_UPDATES_WAIT_DAYS`) | Days to wait after a release | 3 | 3 | 0 to 14. **Install now** ignores it. | A whole number, `0` to `14` |
-| `updates.window` (`LODESTAR_UPDATES_WINDOW`) | Install window | `03:00-05:00` | Leave as it is | Local time: in a container, the zone in **TZ**. Automatic installs only; **Install now** ignores it. | A range like `03:00-05:00` |
+| `updates.window` (`LODESTAR_UPDATES_WINDOW`) | Install window | `03:00-05:00` | Leave as it is | In UTC on Windows. Automatic installs only; **Install now** ignores it. | A range like `03:00-05:00` |
 | `updates.allow_reindex` (`LODESTAR_UPDATES_ALLOW_REINDEX`) | Allow search index rebuilds | On | On | Applies to automatic installs. | `true` or `false` |
 | `updates.notify_before` (`LODESTAR_UPDATES_NOTIFY_BEFORE`) | Notify me: Before an automatic install | Off | Leave as it is | Sends a message when a release is ready to install, to the channels in **Updates go to** (**Settings → Notifications**). | `true` or `false` |
 | `updates.notify_after` (`LODESTAR_UPDATES_NOTIFY_AFTER`) | Notify me: After an update | On | Leave as it is | Sends a message once an update is installed. | `true` or `false` |
@@ -50,7 +50,7 @@ This is in **Settings → Search & ranking**, behind **Advanced** below **Enable
 
 ## Notification and digest settings (newer than v0.5.1)
 
-These are in **Settings → Notifications** and **Settings → Insights & digest**. They're saved in the app only: no `config.toml` key or variable sets them. [Section 5.4](05-use-lodestar.md#54-get-alerts-and-the-digest) shows how to set them up.
+These are in **Settings → Notifications** and **Settings → Insights & digest**. They're saved in the app only: no `config.toml` key or variable sets them. [Section 5.4](05-use-lodestar.md#54-get-alerts-and-the-digest-newer-than-v051) shows how to set them up.
 
 | Setting (key) | Label | Default | Recommended | Notes |
 |---|---|---|---|---|
@@ -59,7 +59,7 @@ These are in **Settings → Notifications** and **Settings → Insights & digest
 | `notifications.route_health` | Health goes to | None | The same channel | When saving stops or search falls behind, and when it recovers. |
 | `insights.digest` | Digest | Off | Weekly, if you want a summary | Daily or weekly. It holds numbers and content types, never a torrent's name. |
 | `insights.digest_day` | Digest day | Monday | Leave as it is | Weekly only. |
-| `insights.digest_hour` | Digest hour | 3 (03:00) | A quiet hour | 0 to 23, in the server's time zone. In a container, UTC unless **TZ** is set. |
+| `insights.digest_hour` | Digest hour | 3 (03:00) | A quiet hour | 0 to 23, in the server's time zone: UTC on Windows, and in a container UTC unless **TZ** is set. |
 | `insights.digest_channels` | Digest goes to | None | A channel only you can read | Email, ntfy or Discord. The RSS feed isn't active yet. |
 
 ## Release scope

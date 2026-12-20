@@ -8,7 +8,7 @@ Once you create the admin password, Lodestar opens to **Search** while the [DHT]
 > - Inspect a torrent's file tree and copy its magnet link in the detail drawer.
 > - Browse newest discoveries on **Discover** and check pipeline health on **Insights**.
 > - Choose whether to keep pattern searches, or save disk on a small server.
-> - Get alerts, update and health messages on your phone or by email, and turn on the [digest](glossary.md#digest).
+> - (Newer than v0.5.1) Get alerts, update and health messages on your phone or by email, and turn on the [digest](glossary.md#digest).
 
 ## 5.1 Search and filter
 <!-- index: Search; facets; query syntax; composition bar -->
@@ -118,7 +118,7 @@ When the pill says **Stalled**, open **Insights**. A banner there says the crawl
 >
 > **(Newer than v0.5.1)** There is no wait. Counts begin to move once Lodestar has found its first DHT nodes. The index still grows over days and weeks, so don't expect it to fill in the first hour.
 
-## 5.4 Get alerts and the digest
+## 5.4 Get alerts and the digest (newer than v0.5.1)
 <!-- index: alerts; notifications; ntfy; Discord; email; webhook; digest; health messages -->
 
 Lodestar can tell you when new torrents match a search, when an update is ready, and when it stops working well. It can also send a [digest](glossary.md#digest): a short daily or weekly summary of what it found.
@@ -132,7 +132,7 @@ Messages go to the [notification channels](glossary.md#notification-channel) you
 2. Fill in one channel's group. For a secret field, select **Add** and paste the value.
    - **ntfy:** add your **ntfy topic address**. Add an **ntfy token**, under **Advanced**, only if your ntfy server needs one.
    - **Discord:** add the **Discord webhook** from your Discord channel's settings.
-   - **Email:** enter the **Mail server**, **Send from** and **Send to**. Choose **TLS (recommended)** under **Encryption** if your mail server offers it. The default is **STARTTLS**.
+   - **Email:** enter the **Mail server**, **Send from** and **Send to**. If your mail server needs a login, enter **Mail user** and add the **Mail password** (for Gmail and similar, an app password). Choose **TLS (recommended)** under **Encryption** if your mail server offers it. The default is **STARTTLS**.
    - **Webhook:** add the **Webhook address**, then follow [Sign webhook messages](#sign-webhook-messages).
 3. Select **Send test** for that channel.
    **Result:** **Test message sent.**, and the message arrives. If the test fails, the screen says so.
@@ -210,7 +210,7 @@ New matches show on **Alerts** and go to the channels in **Alerts go to**. To st
 7. Under **Preview**, select **Preview digest**.
    **Result:** The digest shows as it would be sent now.
 
-The digest goes out at the start of **Digest hour**, in the server's time zone. In a [container](glossary.md#container), that's UTC unless you set [TZ](02-install-lodestar-on-unraid-and-docker.md#tz-advanced). Each period goes out once. If Lodestar was stopped at that hour, the latest missed digest goes out once at the next start.
+The digest goes out at the start of **Digest hour**, in the server's time zone. In a [container](glossary.md#container), that's UTC unless you set [TZ](02-install-lodestar-on-unraid-and-docker.md#tz-advanced). On Windows it's always UTC: pick the hour in UTC. Each period goes out once. If Lodestar was stopped at that hour, the latest missed digest goes out once at the next start.
 
 It holds the key numbers from **Insights** and how they changed, the funnel, the content types that changed most, and anything that needs attention. Email also gets a formatted copy. The digest is in English.
 
@@ -226,8 +226,8 @@ It holds the key numbers from **Insights** and how they changed, the funnel, the
 > - Select any row to inspect its file list and copy a magnet link.
 > - Open **Insights** to check whether the DHT crawler and index are healthy.
 > - Leave **Trigram index** on unless disk is short and nobody uses pattern searches.
-> - Send alerts to a channel only you can read, and test each channel with **Send test**.
-> - The digest goes out at **Digest hour** in the server's time zone, and never names a torrent.
+> - (Newer than v0.5.1) Send alerts to a channel only you can read, and test each channel with **Send test**.
+> - (Newer than v0.5.1) The digest goes out at **Digest hour** in the server's time zone (UTC on Windows), and never names a torrent.
 
 <!-- nav:start -->
 ---

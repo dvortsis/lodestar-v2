@@ -36,6 +36,13 @@ The user guide covers notifications and the digest (X-notify-dispatch parts 1–
   - `sync --check` passes, and sync's numbering is kept.
 - `docs/setup.facts.md` isn't regenerated. The current `discover.py` rewrites most of it, and nothing in it changed for this slice.
 
+## The runner's review of #1592
+- **Newer than v0.5.1:** section 5.4, its learning-objective and takeaway bullets, and the Copy diagnostics bullet are marked. The `TZ` text says the digest hour is newer, while the install window applies to v0.5.1 too. Advice to read any log before posting it stays, for every version.
+- **Windows uses UTC:** said plainly in 5.4, its takeaway and appendix B.
+- **Email login:** **Mail user** and **Mail password**, with an app password for Gmail and similar.
+- **Preview shot:** the mock now has the real digest's shape (`crates/api/src/digest.rs`): its Period line, Funnel and Top movers, with numbers consistent with the top bar.
+- **Glossary:** the Digest entry says it isn't the image digest in chapter 8, which explains the remaining `GLOSSARY_LINK` warning in place.
+
 ## Fresh review (before the PR)
 It found no blockers. Fixed:
 - the digest "holds numbers and content types", not "counts only";
@@ -51,4 +58,5 @@ It found no blockers. Fixed:
   - `docker-compose.yml` and `packaging/docker/README.md` say log timestamps are UTC as if `TZ` did nothing else.
 - **Windows time zone, to check.** jiff is built with `tz-system` and `tzdb-zoneinfo` only, with no bundled database (`crates/lodestar/Cargo.toml`). Windows has no zoneinfo directory, so `local_zone()` may always give UTC there. That would put the digest hour and the install window in UTC.
   - The guide says only "in a container, UTC unless you set `TZ`", and makes no claim about Windows.
-  - The glossary's "Install window" entry already says "in the PC's local time". It predates this slice and is worth checking with X-tz-image-check or a Windows test.
+  - **Runner, 2026-12-20:** Windows does use UTC, and the code fix is its own slice. The guide now says plainly that the digest hour and the install window are in UTC on Windows (section 5.4, its takeaway, appendix B).
+  - Left for that slice, because they predate this one: `04-install-on-windows-and-linux.md` (the settings table's and the bullet's "PC's local time"), and the glossary's "Install window" entry.
