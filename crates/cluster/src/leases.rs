@@ -1883,11 +1883,10 @@ impl LeaseAuthority {
         }
     }
 
-    /// Of `leases`, the tokens `worker` holds under their key now, under
-    /// one lock (a reconcile's list, WK-11b).
-    /// For each listed pair, whether `worker` holds that key under that
-    /// token now, read under one lock (X-cluster-reconcile-keys-b: the
-    /// pairs it doesn't hold are named back to it in `Ended`).
+    /// For each pair of a reconcile's list (WK-11b), whether `worker` holds
+    /// that key under that token now, all under one lock. The pairs it
+    /// holds stay its own; the others are counted `unknown`, and named
+    /// back to it in `Ended` (X-cluster-reconcile-keys-b).
     pub fn held_mask(&self, worker: WorkerId, leases: &[(InfoHash, Token)]) -> Vec<bool> {
         let s = self.lock();
         leases
@@ -1897,19 +1896,6 @@ impl LeaseAuthority {
                     .get(k)
                     .is_some_and(|l| l.holder == worker && l.token == *t)
             })
-            .collect()
-    }
-
-    pub fn held_tokens(&self, worker: WorkerId, leases: &[(InfoHash, Token)]) -> Vec<Token> {
-        let s = self.lock();
-        leases
-            .iter()
-            .filter(|(k, t)| {
-                s.table
-                    .get(k)
-                    .is_some_and(|l| l.holder == worker && l.token == *t)
-            })
-            .map(|&(_, t)| t)
             .collect()
     }
 
@@ -3592,7 +3578,7 @@ mod tests {
         let (a, local) = restart(&old, &ev, 200, 50);
         let key = InfoHash([1; 20]);
         assert_eq!(a.held(A, &key, t).map(|l| l.cohort), Some(2));
-        assert_eq!(a.held_tokens(A, &[(key, t)]), [t], "nothing unknown");
+        assert_eq!(a.held_mask(A, &[(key, t)]), [true], "nothing unknown");
         assert_eq!(a.reconcile(A, 1, &[t].into_iter().collect()), 0);
         assert_eq!(
             local.len(),
@@ -3845,11 +3831,13 @@ mod tests {
                             .filter(|((h, _), _)| *h == w)
                             .map(|(&(_, k), &t)| (k, t))
                             .collect();
-                        let current: HashSet<Token> =
-                            a.held_tokens(w, &listed).into_iter().collect();
+                        let mask = a.held_mask(w, &listed);
+                        let mut current = HashSet::new();
                         // `Ended`: listed, not held. The worker drops them.
-                        for (k, t) in &listed {
-                            if !current.contains(t) {
+                        for ((k, t), &kept) in listed.iter().zip(&mask) {
+                            if kept {
+                                current.insert(*t);
+                            } else {
                                 held.remove(&(w, *k));
                             }
                         }
@@ -3866,7 +3854,9 @@ mod tests {
                         // Ended by an expiry: a connected holder learns at
                         // once and no longer counts; a cut-off one keeps
                         // fetching until its reconnect's `Ended`.
-                        held.retain(|&(w, k), t| silent.contains(&w) || a.held(w, &k, *t).is_some());
+                        held.retain(|&(w, k), t| {
+                            silent.contains(&w) || a.held(w, &k, *t).is_some()
+                        });
                     }
                     Op::Regrant => {
                         let targets: Vec<WorkerId> =
@@ -4185,9 +4175,10 @@ mod tests {
         assert_eq!(a.fetched_marks_for_test(), 0);
     }
 
-    /// `held_tokens` answers only for the worker's own current leases.
+    /// `held_mask` answers only for the worker's own current leases, by
+    /// key and token together.
     #[test]
-    fn held_tokens_are_the_workers_own_current_ones() {
+    fn held_mask_is_the_workers_own_current_leases() {
         let (a, _) = counted();
         let (k1, k2) = (InfoHash([1; 20]), InfoHash([2; 20]));
         let t1 = granted(&a, A, 1);
@@ -4198,8 +4189,8 @@ mod tests {
             (k1, Token(t1.0 + 9)),
             (InfoHash([3; 20]), t1),
         ];
-        assert_eq!(a.held_tokens(A, &asked), [t1]);
-        assert_eq!(a.held_tokens(B, &asked), [t2]);
+        assert_eq!(a.held_mask(A, &asked), [true, false, false, false]);
+        assert_eq!(a.held_mask(B, &asked), [false, true, false, false]);
     }
 
     /// The table's per-worker key index (CLUSTER-02, X-worker-839-followups)

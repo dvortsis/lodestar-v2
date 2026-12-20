@@ -59,6 +59,14 @@ pub const MINOR_ABOUT: u16 = 2;
 /// a worker sends it only when `Welcome.minor` is at least this, and a
 /// coordinator takes it only from a worker whose `Hello.minor` is.
 pub const MINOR_CRAWL_INTERFACE: u16 = 3;
+/// The most leases one reconcile round names back in [`ToWorker::Ended`]:
+/// what a real worker can list, its held leases (the client's `MAX_HELD`,
+/// 131,072) and its results out (the runtime keeps at most 50,000), with
+/// room. A list with more listed leases the coordinator doesn't hold is
+/// only counted, as for a worker below minor 4 (X-cluster-reconcile-keys-b),
+/// so a junk list can't make the coordinator buffer it.
+pub const MAX_ENDED: usize = 131_072 + 65_536;
+
 /// The first minor whose worker takes [`ToWorker::Ended`]: a coordinator
 /// sends it only to a worker whose `Hello.minor` is at least this, and a
 /// worker takes it only from a coordinator whose `Welcome.minor` is (one

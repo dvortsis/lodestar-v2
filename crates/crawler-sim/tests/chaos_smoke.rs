@@ -22,7 +22,9 @@ use chaos::plan::{Plan, Shape, Step};
 /// 0x8 is F2's regression seed (X-cluster-funnel-commit): a lease
 /// expiry racing the writer's commit, which it showed about one run in
 /// four while the harness still waited for commits before moving time.
-const SMOKE_SEEDS: [u64; 7] = [0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x8];
+/// 0x48 has workers reconnect after their leases expired, so `Ended`
+/// names some (X-cluster-reconcile-keys-b).
+const SMOKE_SEEDS: [u64; 8] = [0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x8, 0x48];
 
 /// CI's budget for the whole smoke set (the brief: under 60 s).
 const SMOKE_BUDGET: Duration = Duration::from_secs(60);
@@ -51,6 +53,7 @@ async fn smoke_seeds_reconcile_and_stay_exactly_once() {
     }
     assert!(replays > 0, "no smoke seed repeated a message");
     println!("LEASES_ENDED total across the smoke set: {ended}");
+    assert!(ended > 0, "no smoke seed exercised `Ended`");
     let took = start.elapsed();
     assert!(
         took < SMOKE_BUDGET,

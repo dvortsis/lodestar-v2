@@ -1592,8 +1592,9 @@ fn hex(b: &[u8]) -> String {
 
 /// Plan Q11: WK-G froze protocol 2 at minor 3 (results payload version
 /// 2); minor 4 (X-cluster-reconcile-keys-b) adds `ToWorker::Ended` last,
-/// and only the minor in `Hello` and `Welcome` changed with it. The version and the bytes of every variant of every message, and of
-/// every enum inside one, are pinned, with `Assign` and the have-filter
+/// and only the minor in `Hello` and `Welcome` changed with it. The
+/// version and the bytes of every variant of every message, and of every
+/// enum inside one, are pinned, with `Assign` and the have-filter
 /// header carrying real payloads (the `Results` and `Counters` payloads are
 /// pinned by `pipeline/tests/wire.rs`). A change shows here and must go out
 /// as a compatible minor bump (new variants last, old ones byte for byte as

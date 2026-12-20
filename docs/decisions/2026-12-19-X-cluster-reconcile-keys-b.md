@@ -1,4 +1,4 @@
-# X-cluster-reconcile-keys-b decisions
+# X-cluster-reconcile-keys-b decisions (#1589)
 
 The expiry half of finding F1 from M8-CHAOS-1 (#1571). Part a (#1577) fixed the restart half. Here, a worker whose leases expired while it was cut off is told which of them ended when it reconnects, and stops fetching them before it acts on the reconcile answer. The runner approved the plan at step 0 (2026-12-19Z), with the rulings named below.
 
@@ -17,7 +17,8 @@ The expiry half of finding F1 from M8-CHAOS-1 (#1571). Part a (#1577) fixed the 
   - **The cap:** each message carries 1 to `MAX_HOLDING_BATCH` leases (8,192), the same bound as a `Holding` part, with the same refusing deserializer. A round sends as many messages as it needs, never more in all than the round listed (`MAX_HOLDING`). A worker listing more than that sends no list at all (today's rule), so it gets no `Ended` either. A message over the cap doesn't decode, which ends the session as a protocol error, as with the other bounded frames.
   - **Versions:** `PROTOCOL_MINOR` is 4 and `MINOR_ENDED` is 4. The minors are documented in the doc comments on those constants and in the module's message table (the runner's ruling: no `docs/` file lists them).
 - **The coordinator (`server.rs`).**
-  - `Gathering` keeps the listed pairs the worker doesn't hold, matched by (key, token) under one lock (`LeaseAuthority::held_mask`), only for a session whose `Hello.minor` is 4 or later. They're bounded by the list itself: up to `MAX_HOLDING` (about 2M) leases per worker while a round gathers, beside the tokens it already keeps.
+  - `Gathering` keeps the listed pairs the worker doesn't hold, matched by (key, token) under one lock (`LeaseAuthority::held_mask`), only for a session whose `Hello.minor` is 4 or later.
+  - **The coordinator's cap, `MAX_ENDED` (196,608):** what a real worker can list, its held leases (the client's `MAX_HELD`, 131,072) and its results out (the runtime keeps at most 50,000), with room. A round with more listed leases it doesn't hold keeps none of them and only counts them, as for a worker below minor 4. So a junk list, even one whose last part never comes, can't make the coordinator buffer up to `MAX_HOLDING` (about 2M) pairs per worker (the runner's review). Tested.
   - At the round's last part, if it stands (not refused, not too soon), they go out in `Ended` frames before `Reconciled`.
   - `unknown` stays the same count. A new `reconcile_ended` counter counts the pairs named.
 - **A worker below minor 4** gets today's behaviour: the count only, and no `Ended`.
@@ -26,20 +27,21 @@ The expiry half of finding F1 from M8-CHAOS-1 (#1571). Part a (#1577) fixed the 
 - **The worker client (`client.rs`).**
   - An `Ended` for the round being reconciled drops each named lease the session holds under that token at once. The leases are passed on as `WorkerEvent::LeasesEnded` once the round's answer is in, in parts of at most `MAX_HOLDING_BATCH`. Before then, a long list could fill the event queue while `holding` waited for its answer, and the round timed out (the fresh review).
   - One for another round is ignored.
+  - **The client's cap:** more ended leases in a round than it listed is a protocol error, so `Driver.ended` stays within the session's own list (the runner's review). Tested.
   - One from a coordinator whose `Welcome.minor` is below 4 is a protocol error: such a coordinator can't have sent it.
 - **The worker runtime (`lodestar/src/worker/runtime.rs`).** `LeasesEnded` drops each key from `WorkerLeases` only if it's held under the named token (`WorkerLeases::drop_if`, in `pipeline/src/worker.rs`). A key held under another token, or not held, is ignored, as is a result already sent out (it's late, and takes the Q7 path).
 - **The pool withdraw (`sources/src/pool.rs`, the runner's ruling: in this slice).**
   - The dropped keys go to `PoolHandle::withdraw`, which forgets each key the pool holds and isn't fetching (ready, waiting for a lookup slot, looking for peers, backing off).
   - **Unless the worker holds it again when the pool gets to it** (the fresh review, blocking). The withdraw runs later, on the pool's task, and the same key can be re-granted to this worker in between: the re-grant isn't ordered with the reconcile's answer. The pool entry is then the new lease's, and forgetting it would leave a lease nothing fetches or ends. So the withdraw takes a check (`WorkerLeases::holds`), run when the pool reaches each key. It counts and reports no loss, because the lease ended elsewhere and there's nothing to report it under. It's counted in `PoolStats::withdrawn`.
-  - **A key already being fetched finishes** (the runner's ruling). `deliver` then finds no lease, so it sends no result and reports no loss. `WorkerLeases` remembers the keys `Ended` dropped (at most 65,536), so such a fetch is dropped quietly, not logged as `LEASE_MISSING`, the log for a lease that should never be missing. This is the only window left: a fetch that started before the reconnect.
+  - **A key already being fetched finishes** (the runner's ruling). `deliver` then finds no lease, so it sends no result and reports no loss. `WorkerLeases` remembers the keys `Ended` dropped (at most 65,536), so such a fetch is dropped quietly, not logged as `LEASE_MISSING`, the log for a lease that should never be missing. The withdraw returns the keys it forgot, and the runtime forgets them as ended too (`WorkerLeases::forget_ended`): no fetch of theirs will come, so the set holds only keys whose fetch is still under way (the runner's review: it used to keep withdrawn keys for good). This is the only window left: a fetch that started before the reconnect.
   - **Also left:** a grant still in the worker's own channel into the pool, not yet admitted, when the `Ended` arrives. It's fetched once and its result dropped the same way. That needs a backlog older than a lease TTL.
 - **The chaos harness (`crawler-sim/tests/chaos/**`).**
-  - **The allowance is gone:** the harness's worker handles `LeasesEnded` as the runtime does, dropping the leases from its queue. It applies any `Ended` already received before its reconnect returns, so a step can't fetch in between.
+  - **The allowance is gone:** the harness's worker handles `LeasesEnded` as the runtime does, dropping the leases from its queue. After its reconcile's answer it reads events until it has seen as many ended leases as the answer counted `unknown`, before its reconnect returns, so a step can't fetch in between.
   - **A fetch under a lease a fault ended now fails the seed where it fetches.** The F1 bucket (`f1_ended_lease`) and `FetchRecord::f1` are removed, and the report shows `LEASES_ENDED` instead.
   - **The "accepted results to commit" wait is removed** (#1575's follow-up). A commit whose fetched lease expired meanwhile counts once since X-cluster-funnel-commit, so time may move while the writer is behind.
     - **What that uncovered:** with time free to move, an `Expire` can end a fetched lease before its batch commits, and the key is granted again. The late commit then settles the key and ends the re-grant (X-cluster-funnel-commit's design). The harness used to fail the seed for a lease "the coordinator ended with no injected fault" (seed 0x8, about 1 run in 10).
-    - **The harness now accepts that one case:** a held lease that isn't current, while its key is stored and some worker's batch of that key under an older token was accepted, was ended by such a commit. The worker isn't told; a real one would fetch it and be refused as stale. It's dropped unfetched and counted in the report (`ended_by_commit`). Any other lease the coordinator ends under a connected worker still fails the seed.
-  - **Seed 0x8,** F2's regression seed, joins the smoke set.
+    - **The harness now accepts that one case** (`check::ended_by_late_commit`): a held lease that isn't current, whose key is stored, where some worker's batch of that key under an older token was accepted at least a lease TTL before this lease was granted. So the older fetched lease had expired before the key was granted again. A re-grant inside the TTL is a double grant and still fails the seed (the runner's review: the time check was missing). The harness's workers record each grant's and each acceptance's base time for it. The worker isn't told; a real one would fetch it and be refused as stale. It's dropped unfetched and counted in the report (`ended_by_commit`). Any other lease the coordinator ends under a connected worker still fails the seed.
+  - **Seeds 0x8 and 0x48 join the smoke set.** 0x8 is F2's regression seed. 0x48 has workers reconnect after their leases expired, so `Ended` is exercised there, and the smoke test asserts it fired.
   - **A harness bug from part a, found by long seed 0x58** (about 1 run in 2):
     - **The cause:** the `Stale` step guesses tokens in the coordinator's current epoch. Before any grant since a restart, it read that epoch from a lease the coordinator restored. Since part a, a remote worker's restored lease keeps its earlier run's token, so the guesses fell in the earlier epoch. They read as late results, not stale ones, and the fencing check's count came up short.
     - **The fix:** it now takes the authority's own epoch (`LeaseAuthority::epoch`, above every restored token since part a).
@@ -47,18 +49,20 @@ The expiry half of finding F1 from M8-CHAOS-1 (#1571). Part a (#1577) fixed the 
 
 ## Tests
 - **`proto.rs`:** `Ended` is bounded like a `Holding` part (empty and round 0 refused, over the cap doesn't decode), round-trips, and has the next tag (16).
-- **`client.rs`:** a stale round's `Ended` is ignored. The current round's drops only the leases held under the named tokens (one held under another token stays) and arrives as `LeasesEnded`. One from a minor-3 coordinator ends the session as a protocol error.
+- **`client.rs`:** a stale round's `Ended` is ignored. The current round's drops only the leases held under the named tokens (one held under another token stays) and arrives as `LeasesEnded`. One from a minor-3 coordinator, or more ended than listed, ends the session as a protocol error.
 - **`cluster/tests/transport.rs`:** two workers' leases expire while they're away.
   - The minor-4 worker's reconcile names both in `Ended` before the answer, and `reconcile_ended` counts them.
   - The minor-3 worker gets the count only and no `Ended`, and its report under the ended token counts nothing (a stale report, no outcome).
+  - A list past `MAX_ENDED` is only counted: no `Ended`, and `reconcile_ended` stays 0.
+- **`crawler-sim/tests/chaos/check.rs`:** the late-commit exception holds only for a grant at least a TTL after the older batch's acceptance. One a millisecond inside the TTL, the same or an older token, another key, or no recorded grant doesn't qualify.
 - **`leases.rs`:** the property test from part a, extended.
   - A silent worker keeps its leases through an expiry until it reconnects. It then lists them and drops what isn't held (the `Ended` set).
   - Connected workers never share a key, and each of their leases is current. The funnel identity holds throughout.
   - With the drop removed, it fails at once.
-- **`pipeline/src/worker.rs`:** `drop_if` drops only under the named token. After it, a finished fetch finds no lease (no result, no loss) and is known as ended, once. A new grant of the key clears that, and a result already out is left alone.
+- **`pipeline/src/worker.rs`:** `drop_if` drops only under the named token. After it, a finished fetch finds no lease (no result, no loss) and is known as ended, once. A key the pool withdrew instead is forgotten as ended (`ended_len` back to 0). A new grant of the key clears it, and a result already out is left alone.
 - **`sources/tests/pool.rs`:**
   - A withdraw forgets a key looking for peers, with no loss counted or reported. A key being fetched finishes and comes out, an unknown key is skipped, and new keys are taken as usual.
-  - It forgets a key in each waiting state: ready, waiting for a lookup slot, looking, and backing off. The pool's own checks hold after each.
+  - It forgets a key in each waiting state: ready, waiting for a lookup slot, looking, and backing off (checked before the withdraw: no lookup out, still queued). The pool's own checks hold after each, and it returns the keys it forgot.
   - A key the check says is held again stays.
   - Nothing withdrawn is looked up or fetched later.
 - **`lodestar/tests/cluster_gate/gate.rs`:** the protocol freeze test takes minor 4.
@@ -80,8 +84,7 @@ Approved at step 0 (`cluster/src/{proto.rs,server.rs,client.rs}`, `pipeline/src/
 - `sources/src/pool.rs` for the withdraw, with its test (the runner's ruling);
 - `lodestar/tests/cluster_gate/gate.rs`, the protocol freeze test's compatible minor bump;
 - `lodestar/src/cluster/testing.rs`, one match arm naming the new event;
-- `cluster/src/leases.rs`, the property test;
-- `crawler-sim/tests/chaos_smoke.rs`, seed 0x8 and the report lines;
+- `cluster/src/leases.rs`, the property test and `held_mask`, which replaced `held_tokens`;
+- `crawler-sim/tests/chaos_smoke.rs`, seeds 0x8 and 0x48, and the report lines;
 - the binary's two cluster scenarios above (`cluster_gate/gate.rs`, `cluster_chaos/scenarios.rs`), whose assertions described F1's behaviour, and the minor-3 variant;
-- `lodestar/src/worker/session.rs`: `Settings::minor`, the minor a worker says in `Hello` (this build's unless a test sets another).
-- **Worker session:** `lodestar/src/worker/session.rs` passes every event to the runtime unchanged.
+- `lodestar/src/worker/session.rs`: `Settings::minor`, test-only, the minor a worker says in `Hello` (a build always says its own). The session passes `LeasesEnded` to the runtime unchanged, as every event it doesn't handle itself.

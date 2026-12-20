@@ -2254,7 +2254,7 @@ async fn withdraw_forgets_unfetched_keys_and_lets_a_fetch_finish() {
         .handle
         .withdraw(vec![key(1), key(2), key(9)], Box::new(|_: &InfoHash| false))
         .await;
-    assert_eq!(withdrawn, 1, "key 2 only");
+    assert_eq!(withdrawn, [key(2)], "key 2 only");
     assert_eq!(stats.withdrawn.load(Ordering::Relaxed), 1);
     let queue = h.handle.snapshot().await;
     assert_eq!(
@@ -2279,11 +2279,11 @@ async fn withdraw_forgets_unfetched_keys_and_lets_a_fetch_finish() {
     // A new key after the withdraw is taken as usual.
     h.send(found(1, 3, vec![peer(3, 1)]));
     until("key 3 fetching", || started_at(&h, peer(3, 1)) == [key(3)]).await;
-    assert_eq!(
+    assert!(
         h.handle
             .withdraw(vec![], Box::new(|_: &InfoHash| false))
-            .await,
-        0
+            .await
+            .is_empty()
     );
     h.stop().await;
 }
@@ -2313,14 +2313,29 @@ async fn withdraw_forgets_a_key_in_every_waiting_state() {
     let stats = h.handle.stats();
     let none = || Box::new(|_: &InfoHash| false) as Box<dyn Fn(&InfoHash) -> bool + Send>;
     // Ready and waiting for a lookup slot.
-    assert_eq!(h.handle.withdraw(vec![key(2), key(8)], none()).await, 2);
+    assert_eq!(
+        h.handle.withdraw(vec![key(2), key(8)], none()).await,
+        [key(2), key(8)]
+    );
     assert_eq!(h.handle.snapshot().await.len(), 2, "keys 1 and 7");
-    // Key 7's lookup finds nothing: it backs off.
+    // Key 7's lookup finds nothing: it backs off (no lookup out, still
+    // queued).
     sleep(Duration::from_secs(15)).await;
+    until("key 7 backing off", || {
+        stats.lookups.load(Ordering::Relaxed) == 0
+    })
+    .await;
+    assert!(
+        h.handle
+            .snapshot()
+            .await
+            .iter()
+            .any(|q| q.info_hash == key(7))
+    );
     // Kept: the caller holds it again.
     let kept = Box::new(|k: &InfoHash| *k == key(7)) as Box<dyn Fn(&InfoHash) -> bool + Send>;
-    assert_eq!(h.handle.withdraw(vec![key(7)], kept).await, 0);
-    assert_eq!(h.handle.withdraw(vec![key(7)], none()).await, 1);
+    assert!(h.handle.withdraw(vec![key(7)], kept).await.is_empty());
+    assert_eq!(h.handle.withdraw(vec![key(7)], none()).await, [key(7)]);
     let left: Vec<InfoHash> = h
         .handle
         .snapshot()

@@ -258,8 +258,9 @@ pub struct Settings {
     /// A session that lasts this long resets the back-off.
     pub stable_after: Duration,
     pub session: WorkerConfig,
-    /// The protocol minor this worker says it speaks (`Hello`): this
-    /// build's. Tests set an older one to play an older worker.
+    /// The protocol minor this worker says it speaks (`Hello`), for tests
+    /// that play an older worker; a build always says its own.
+    #[cfg(test)]
     pub minor: u16,
 }
 
@@ -278,6 +279,7 @@ impl Default for Settings {
                 version: Some(env!("LODESTAR_BUILD_VERSION").to_string()),
                 ..WorkerConfig::default()
             },
+            #[cfg(test)]
             minor: lodestar_cluster::proto::PROTOCOL_MINOR,
         }
     }
@@ -329,8 +331,12 @@ impl<C: Connect> Worker<C> {
     fn hello(&self, mut caps: Capabilities) -> Hello {
         caps.cores = std::thread::available_parallelism()
             .map_or(1, |n| u16::try_from(n.get()).unwrap_or(u16::MAX));
+        #[cfg_attr(not(test), allow(unused_mut))]
         let mut hello = Hello::new(self.creds.worker().0, caps);
-        hello.minor = self.settings.minor;
+        #[cfg(test)]
+        {
+            hello.minor = self.settings.minor;
+        }
         hello
     }
 

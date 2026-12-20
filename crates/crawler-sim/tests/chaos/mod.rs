@@ -494,27 +494,33 @@ impl Harness {
                      and its reconcile should have named in `Ended`"
                 ));
             }
-            // Its key was stored meanwhile: an earlier accepted batch
-            // committed after its fetched lease expired and the key was
-            // granted again, and that commit ended the re-grant
+            // Its key was stored meanwhile by an earlier accepted batch's
+            // commit, which came after that batch's fetched lease expired
+            // and the key was granted again, and ended the re-grant
             // (X-cluster-funnel-commit; time no longer waits for commits).
             // The worker isn't told: a real one fetches it and is refused
-            // as stale. Dropped here unfetched, and counted.
-            // Only with an earlier accepted batch of the key, under an
-            // older token, to have committed it: any other lease ended
-            // under a connected worker still fails below.
-            let earlier_accepted = self.workers.iter().any(|x| {
-                x.state()
-                    .accepted_leases
-                    .iter()
-                    .any(|&(k, t)| k == key && t < token)
-            });
-            if !current
-                && earlier_accepted
-                && coord::reader(&self.db())
+            // as stale. Dropped here unfetched, and counted. Only that
+            // exact case (`check::ended_by_late_commit`): any other lease
+            // ended under a connected worker still fails below.
+            let accepted: Vec<([u8; 20], u64, i64)> = self
+                .workers
+                .iter()
+                .flat_map(|x| x.state().accepted_at.clone())
+                .collect();
+            let granted = self.workers[w]
+                .state()
+                .granted_at
+                .get(&(key, token))
+                .copied();
+            let stored = || {
+                coord::reader(&self.db())
                     .find(&InfoHash(key))
                     .expect("a lookup")
                     .is_some()
+            };
+            if !current
+                && check::ended_by_late_commit(&accepted, key, token, granted, TTL_SECS * 1000)
+                && stored()
             {
                 self.ended_by_commit += 1;
                 continue;

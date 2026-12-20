@@ -459,8 +459,10 @@ struct Gathering {
     unknown: u64,
     /// The listed leases the coordinator doesn't hold for the worker, for
     /// [`ToWorker::Ended`] (minor 4): kept only for a worker that takes it,
-    /// never more than the round lists ([`MAX_HOLDING`]).
+    /// at most [`MAX_ENDED`]; past it the round's are only counted
+    /// (`ended_over`), as for an older worker.
     ended: Vec<HeldLease>,
+    ended_over: bool,
 }
 
 struct Fleet {
@@ -2222,6 +2224,7 @@ impl ClusterServer {
                 listed: HashSet::new(),
                 unknown: 0,
                 ended: Vec::new(),
+                ended_over: false,
             },
             Some(g) if g.session == peer.session && g.round == part.round => g,
             // A part of a round this session didn't start: refused.
@@ -2232,6 +2235,7 @@ impl ClusterServer {
                 listed: HashSet::new(),
                 unknown: 0,
                 ended: Vec::new(),
+                ended_over: false,
             },
         };
         if !stands || g.next != Some(part.part) {
@@ -2254,7 +2258,12 @@ impl ClusterServer {
                 .map(|(&(_, t), _)| t)
                 .collect();
             g.unknown += (leases.len() - held.len()) as u64;
-            if peer.minor >= MINOR_ENDED {
+            let not_held = mask.iter().filter(|&&h| !h).count();
+            if g.ended.len() + not_held > MAX_ENDED {
+                g.ended_over = true;
+                g.ended = Vec::new();
+            }
+            if peer.minor >= MINOR_ENDED && !g.ended_over {
                 g.ended.extend(
                     part.leases
                         .0

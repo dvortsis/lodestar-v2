@@ -1437,7 +1437,7 @@ enum Cmd {
     Withdraw(
         Vec<InfoHash>,
         Box<dyn Fn(&InfoHash) -> bool + Send>,
-        oneshot::Sender<usize>,
+        oneshot::Sender<Vec<InfoHash>>,
     ),
 }
 
@@ -1506,18 +1506,18 @@ impl PoolHandle {
     /// was granted it again meanwhile, and the entry is that grant's now.
     /// `kept` runs on the pool's task, so it must be quick and not block.
     /// A key being fetched finishes; its result is the caller's to drop.
-    /// Returns the keys forgotten; 0 when the pool has stopped.
+    /// Returns the keys forgotten (none when the pool has stopped).
     pub async fn withdraw(
         &self,
         keys: Vec<InfoHash>,
         kept: Box<dyn Fn(&InfoHash) -> bool + Send>,
-    ) -> usize {
+    ) -> Vec<InfoHash> {
         if keys.is_empty() {
-            return 0;
+            return Vec::new();
         }
         let (tx, rx) = oneshot::channel();
         let _ = self.cmds.send(Cmd::Withdraw(keys, kept, tx)).await;
-        rx.await.unwrap_or(0)
+        rx.await.unwrap_or_default()
     }
 
     /// Keys ready to fetch, per source.
@@ -4630,8 +4630,8 @@ impl Pool {
     /// leaves, as [`lose`](Self::lose) takes it out but with no loss
     /// counted or reported (its lease ended elsewhere, so there's nothing
     /// to report it under).
-    fn withdraw(&mut self, keys: &[InfoHash], kept: &dyn Fn(&InfoHash) -> bool) -> usize {
-        let mut n = 0;
+    fn withdraw(&mut self, keys: &[InfoHash], kept: &dyn Fn(&InfoHash) -> bool) -> Vec<InfoHash> {
+        let mut gone = Vec::new();
         for key in keys {
             if !self
                 .entries
@@ -4650,10 +4650,12 @@ impl Pool {
             if e.state == State::LookupQueued {
                 self.waiting -= 1;
             }
-            n += 1;
+            gone.push(*key);
         }
-        self.stats.withdrawn.fetch_add(n as u64, Ordering::Relaxed);
-        n
+        self.stats
+            .withdrawn
+            .fetch_add(gone.len() as u64, Ordering::Relaxed);
+        gone
     }
 
     /// Gives a removed entry's places back to the addresses its peers in

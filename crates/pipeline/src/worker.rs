@@ -260,6 +260,15 @@ impl WorkerLeases {
         }
     }
 
+    /// Forgets `keys` as ended: the pool withdrew them, so no fetch of
+    /// theirs will end here.
+    pub fn forget_ended(&self, keys: &[InfoHash]) {
+        let mut l = self.lock();
+        for k in keys {
+            l.ended.remove(k);
+        }
+    }
+
     /// Keys an `Ended` dropped whose fetch hasn't ended here yet (for
     /// tests and stats).
     pub fn ended_len(&self) -> usize {
@@ -877,6 +886,13 @@ mod tests {
         assert_eq!(l.send_out(&K), None, "a finished fetch sends nothing");
         assert_eq!(l.take(&K), None, "nor reports a loss");
         assert!(l.ended(&K), "known as ended, so dropped quietly");
+        // One the pool withdrew instead: no fetch will end it, so it's
+        // forgotten, and the set doesn't keep it for good.
+        assert_eq!(l.insert(InfoHash([3; 20]), Token(5)), Insert::New);
+        assert!(l.drop_if(&InfoHash([3; 20]), Token(5)));
+        assert_eq!(l.ended_len(), 1);
+        l.forget_ended(&[InfoHash([3; 20])]);
+        assert_eq!(l.ended_len(), 0);
         assert!(!l.ended(&K), "once");
         assert!(l.tokens().is_empty());
         // Granted again: held, and no longer known as ended.

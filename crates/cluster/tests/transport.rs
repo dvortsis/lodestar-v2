@@ -2253,6 +2253,41 @@ async fn a_reconnected_worker_is_told_which_listed_leases_ended() {
     .await;
 }
 
+/// A list naming more leases the coordinator doesn't hold than a real
+/// worker could list (`MAX_ENDED`) is only counted, as for a worker below
+/// minor 4: nothing is buffered to name back, and no `Ended` is sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_past_the_ended_cap_is_only_counted() {
+    guard(async {
+        let c = coordinator(config()).await;
+        let nas = c.join("nas").await;
+        let mut a = c.session(&nas).await;
+        let n = MAX_ENDED + 1;
+        let junk: Vec<HeldLease> = (0..n)
+            .map(|i| HeldLease {
+                key: [7; 20],
+                token: i as u64 + 1,
+            })
+            .collect();
+        let answer = a.holding(junk).await.unwrap();
+        let unknown = u32::try_from(n).unwrap();
+        assert!(
+            matches!(answer, Some(ReconcileAnswer::Done { unknown: u, .. }) if u == unknown),
+            "{answer:?}"
+        );
+        let events = quiet_events(&mut a).await;
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, WorkerEvent::LeasesEnded(_))),
+            "{events:?}"
+        );
+        let s = c.server.snapshot();
+        assert_eq!((s.reconcile_unknown, s.reconcile_ended), (n as u64, 0));
+    })
+    .await;
+}
+
 /// A worker that reconnected lists what it still holds. The coordinator
 /// gives back the leases from earlier sessions the list leaves out, as an
 /// expiry would (granted again under new tokens, harvested once), keeps

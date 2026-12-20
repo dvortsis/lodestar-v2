@@ -430,6 +430,7 @@ impl WorkerSession {
             reconciling: None,
             minor: welcome.minor,
             ended: Vec::new(),
+            listed: 0,
             renewal: None,
             next_batch: 1,
             seq: 0,
@@ -757,8 +758,11 @@ struct Driver {
     /// The reconciling round's ended leases, already dropped from `held`:
     /// passed on as [`WorkerEvent::LeasesEnded`] once its answer is in, so
     /// a long list can't fill the event queue while `holding` waits for
-    /// the answer. At most what the round listed.
+    /// the answer. At most what the round listed (`listed`): more is a
+    /// protocol error.
     ended: Vec<HeldLease>,
+    /// How many leases the reconciling round listed.
+    listed: usize,
     /// Claims awaiting their reply, with the keys each asked for.
     claims: HashMap<u64, (ClaimReply, Vec<[u8; 20]>)>,
     heartbeats: HashMap<u64, oneshot::Sender<HeartbeatAck>>,
@@ -1038,6 +1042,7 @@ impl Driver {
                 self.next_batch += 1;
                 self.reconciling = Some((round, reply));
                 self.ended.clear();
+                self.listed = leases.len();
                 let parts = leases.len().div_ceil(MAX_HOLDING_BATCH).max(1);
                 let mut chunks = leases.chunks(MAX_HOLDING_BATCH);
                 for part in 0..parts {
@@ -1234,6 +1239,11 @@ impl Driver {
                     .is_none_or(|(round, _)| *round != e.round)
                 {
                     return Step::Continue;
+                }
+                // Never more than the round listed: a coordinator that says
+                // otherwise isn't one to trust with this session's leases.
+                if self.ended.len() + e.leases.0.len() > self.listed {
+                    return Step::End(Some(StopReason::Protocol));
                 }
                 for l in &e.leases.0 {
                     if self.held.get(&l.key) == Some(&l.token) {
@@ -2020,6 +2030,30 @@ mod ended {
         };
         assert_eq!(named, vec![lease(1), lease(2)]);
         assert_eq!(s.leases(), 2, "keys 2 (another token) and 3 stay");
+    }
+
+    /// More ended leases in a round than it listed is a protocol error.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn more_ended_than_listed_ends_the_session() {
+        let (mut coord, mut s) = session(MINOR_ENDED).await;
+        let (listing, ()) = tokio::join!(s.holding(vec![lease(1)]), async {
+            let Ok(Some(ToCoordinator::Holding(part))) = coord.recv().await else {
+                panic!("no list")
+            };
+            coord.send(ended(part.round, vec![lease(1)])).await.unwrap();
+            coord.send(ended(part.round, vec![lease(2)])).await.unwrap();
+        });
+        assert!(listing.is_err(), "{listing:?}");
+        loop {
+            match s.next_event().await {
+                Some(WorkerEvent::Ended(reason)) => {
+                    assert_eq!(reason, Some(StopReason::Protocol));
+                    return;
+                }
+                Some(WorkerEvent::LeasesEnded(_)) => {}
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     /// An `Ended` from a coordinator below minor 4 is a protocol error:

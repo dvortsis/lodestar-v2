@@ -1101,8 +1101,10 @@ fn leases_ended(s: &Shared, leases: &[lodestar_cluster::proto::HeldLease]) {
         // by then, and its entry is the new lease's (the fresh review).
         let leases = s.leases.clone();
         tokio::spawn(async move {
-            pool.withdraw(keys, Box::new(move |k| leases.holds(k)))
-                .await;
+            let held = leases.clone();
+            let gone = pool.withdraw(keys, Box::new(move |k| held.holds(k))).await;
+            // Never fetched now: nothing will end them in `deliver`.
+            leases.forget_ended(&gone);
         });
     }
 }

@@ -73,6 +73,10 @@ pub struct State {
     pub accepted: BTreeSet<u64>,
     /// The leases those batches carried.
     pub accepted_leases: Vec<([u8; 20], u64)>,
+    /// Each accepted lease, with the base time it was accepted at.
+    pub accepted_at: Vec<([u8; 20], u64, i64)>,
+    /// Each lease granted to this worker, with the base time of the grant.
+    pub granted_at: std::collections::HashMap<([u8; 20], u64), i64>,
     /// Each accepted lease with the base time of its acceptance: listed on
     /// a reconnect for [`FINISHED_GRACE`], as the runtime keeps its out
     /// entries.
@@ -354,6 +358,7 @@ impl Worker {
             if let GrantItem::Granted { key, token, .. } = *g {
                 s.held.insert(key, token);
                 s.history.push((key, token));
+                s.granted_at.insert((key, token), now);
             }
         }
         Ok(grants)
@@ -534,6 +539,7 @@ async fn on_event(state: &Mutex<State>, handle: &SessionHandle, now_ms: i64, eve
                 if let GrantItem::Granted { key, token, .. } = g {
                     s.held.insert(key, token);
                     s.history.push((key, token));
+                    s.granted_at.insert((key, token), now_ms);
                 }
             }
         }
@@ -551,6 +557,8 @@ async fn on_event(state: &Mutex<State>, handle: &SessionHandle, now_ms: i64, eve
                 match s.outbox.remove(&batch) {
                     Some(p) => {
                         s.accepted_leases.extend(p.leases.iter().copied());
+                        s.accepted_at
+                            .extend(p.leases.iter().map(|&(k, t)| (k, t, now_ms)));
                         s.finished
                             .extend(p.leases.iter().map(|&(k, t)| (k, t, now_ms)));
                         s.reporting += 1;

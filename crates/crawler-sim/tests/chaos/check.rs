@@ -74,6 +74,27 @@ pub struct FetchRecord {
     pub lost: bool,
 }
 
+/// Whether a held lease the coordinator no longer has current was ended by
+/// the late commit of an earlier accepted batch of its key
+/// (X-cluster-funnel-commit): a batch of `key` under an older token was
+/// accepted, and the lease was granted (`granted_ms`, base time) at least a
+/// TTL after that, so the older fetched lease had expired before the key
+/// was granted again. The caller also checks the key is stored. A re-grant
+/// inside the TTL is a double grant (§19.8), never this.
+pub fn ended_by_late_commit(
+    accepted: &[([u8; 20], u64, i64)],
+    key: [u8; 20],
+    token: u64,
+    granted_ms: Option<i64>,
+    ttl_ms: i64,
+) -> bool {
+    granted_ms.is_some_and(|g| {
+        accepted
+            .iter()
+            .any(|&(k, t, at)| k == key && t < token && g >= at + ttl_ms)
+    })
+}
+
 /// What the exactly-once rule found.
 #[derive(Debug, Default)]
 pub struct Fetches {
@@ -180,6 +201,46 @@ mod tests {
             violations(&[at(0, 1, 0, 0), at(0, 2, 0, 5)], ttl)
                 .violations
                 .is_empty()
+        );
+    }
+
+    /// A lease ended by an earlier batch's late commit only when it was
+    /// granted a TTL or more after that batch was accepted: one granted
+    /// inside the TTL is a double grant and stays a failure.
+    #[test]
+    fn a_late_commit_excuses_only_a_grant_past_the_ttl() {
+        let (k, ttl) = ([1; 20], 600_000);
+        let accepted = [(k, 3, 1_000)];
+        assert!(ended_by_late_commit(
+            &accepted,
+            k,
+            4,
+            Some(1_000 + ttl),
+            ttl
+        ));
+        assert!(
+            !ended_by_late_commit(&accepted, k, 4, Some(1_000 + ttl - 1), ttl),
+            "a re-grant inside the TTL"
+        );
+        assert!(
+            !ended_by_late_commit(&accepted, k, 3, Some(1_000 + ttl), ttl),
+            "same token"
+        );
+        assert!(
+            !ended_by_late_commit(&accepted, k, 2, Some(1_000 + ttl), ttl),
+            "older token"
+        );
+        assert!(
+            !ended_by_late_commit(&accepted, [2; 20], 4, Some(1_000 + ttl), ttl),
+            "another key"
+        );
+        assert!(
+            !ended_by_late_commit(&accepted, k, 4, None, ttl),
+            "no grant recorded"
+        );
+        assert!(
+            !ended_by_late_commit(&[], k, 4, Some(1_000 + ttl), ttl),
+            "nothing accepted"
         );
     }
 
