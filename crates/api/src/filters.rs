@@ -40,7 +40,7 @@ use lodestar_filter::{
     Action, CoreRule, Doc, Engine, Exception, Facts, Fixture, Handle, HeldSet, Item,
     MAX_CLASS_RULES, Match, Origin, Override, Pack, PackRule, RuleRef, Sealer, Strength,
 };
-use lodestar_search::{Node, parse};
+use lodestar_search::{Node, Units, parse_with};
 use lodestar_store::{ExceptionRow, FloorSource, OverrideRow, RuleRow, RuleSet, Store};
 use serde_json::{Value, json};
 use utoipa::OpenApi;
@@ -274,8 +274,17 @@ fn action(name: &str) -> ApiResult<Action> {
     })
 }
 
+/// A query the user typed in the Filters editor: a rule or its `unless`,
+/// an *Always allow* entry, an override's query or scope, an exception's
+/// query, a classification rule, or the live test's draft. It reads sizes
+/// as the search bar does ([`Units::Typed`], architecture §10.12), so a
+/// rule typed as `size:>10GB` matches what the same search finds. Every
+/// caller that stores it writes its `to_query()`, in bytes or IEC units,
+/// which both readings and every release read the same way; stored text
+/// is read back with `lodestar_filter::load::rule_query`
+/// ([`Units::Stored`]), so existing rules keep their match set.
 fn query(text: &str) -> ApiResult<Node> {
-    let node = parse(text).map_err(|e| {
+    let node = parse_with(text, Units::Typed).map_err(|e| {
         bad(
             "query_syntax",
             format!("The query doesn't parse: {}", e.message),
@@ -292,6 +301,16 @@ fn query(text: &str) -> ApiResult<Node> {
             "Rules can't test verified:, source:, network:, sig:, a catalogue ID (imdb:, tmdb:, …) or \
              a /regex/. Filters judge what a torrent says it is, before search knows where it came \
              from or what it's a copy of.",
+        ));
+    }
+    // What's stored must read back: a typed size can write out longer
+    // than it was typed (`size:>10GB` is `size:>9765625KiB`), and stored
+    // text past the parser's limit wouldn't load.
+    let max = lodestar_search::query::MAX_QUERY_BYTES;
+    if node.to_query().len() > max {
+        return Err(bad(
+            "query_syntax",
+            format!("The query is over {max} bytes once written out in full."),
         ));
     }
     Ok(node)
@@ -1171,10 +1190,17 @@ fn confirm_as_set(store: &Store, manifest: &Manifest, change: &Change) -> ApiRes
             format!("Your override of {rule} is already bound to the version that applies."),
         ));
     }
+    // The stored `unless` as its AST reads (`Units::Stored`), written out
+    // in bytes or IEC units: the set reads it with `Units::Typed`, which
+    // must not move a stored `KB`…`TB` bound (architecture §10.12).
+    let unless = match &o.decoded.unless {
+        Some(Some((_, node))) => Some(node.to_query()),
+        _ => None,
+    };
     Ok(Change::SetPackOverride {
         rule: rule.clone(),
         action: action.as_str().to_owned(),
-        unless: o.unless_text().map(str::to_owned),
+        unless,
         base: *base,
     })
 }
@@ -8018,5 +8044,286 @@ mod tests {
         let api = memory_api();
         seed_holds(&api, "quarantine", "MW-4");
         assert_eq!(api.overview().unwrap().quarantine, MANY);
+    }
+
+    /// A stored single-file torrent of each of `sizes` bytes, indexed, and
+    /// the API over them with that index.
+    fn sized_library(sizes: &[i64]) -> (tempfile::TempDir, FiltersApi, Vec<i64>) {
+        use lodestar_bencode::{OwnedValue, to_vec};
+        let piece = 1i64 << 22;
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().join("t.db"), Default::default()).unwrap();
+        let ids: Vec<i64> = sizes
+            .iter()
+            .enumerate()
+            .map(|(i, len)| {
+                let pieces = usize::try_from((len + piece - 1) / piece).unwrap();
+                let raw = to_vec(&OwnedValue::Dict(
+                    [
+                        (b"length".to_vec(), OwnedValue::Int(*len)),
+                        (
+                            b"name".to_vec(),
+                            OwnedValue::Bytes(format!("Garden Tour {i}.mkv").into_bytes()),
+                        ),
+                        (b"piece length".to_vec(), OwnedValue::Int(piece)),
+                        (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 20 * pieces])),
+                    ]
+                    .into_iter()
+                    .collect(),
+                ));
+                let info = lodestar_metainfo::Info::parse(&raw).unwrap();
+                store
+                    .insert(&[lodestar_store::NewTorrent {
+                        info: &info,
+                        raw_info: Some(&raw),
+                        discovered_at: 1,
+                        metadata_at: 1,
+                        extra_flags: 0,
+                        source: lodestar_store::SourceId::new(0).unwrap(),
+                    }])
+                    .unwrap()[0]
+                    .id()
+            })
+            .collect();
+        let index = lodestar_search::SearchIndex::in_memory().unwrap();
+        let mut w = index.writer(15 << 20).unwrap();
+        w.catch_up(&mut store, 100).unwrap();
+        w.commit().unwrap();
+        let api = FiltersApi {
+            index: Some(index.into()),
+            ..test_api(store)
+        };
+        (dir, api, ids)
+    }
+
+    /// What the search bar finds for `typed` in `api`'s index.
+    fn searched(api: &FiltersApi, typed: &str) -> Vec<i64> {
+        let ast = crate::search::request_ast(None, Some(typed.into())).unwrap();
+        let index = api.index.as_ref().unwrap().index();
+        let compiled = index.query(&ast, 1_000);
+        let (mut ids, truncated) = index.matching_ids(&compiled, 1_000).unwrap();
+        assert!(!truncated);
+        ids.sort_unstable();
+        ids.into_iter().map(|id| id as i64).collect()
+    }
+
+    /// A rule typed in the editor as `size:>10MB` hides what the search
+    /// bar's `size:>10MB` finds: over 10,000,000 bytes, not over 10 MiB
+    /// (X-aud-filters-gb, architecture §10.12). It's stored in bytes or
+    /// IEC units, which the stored reading the engine loads with reads
+    /// the same way.
+    #[test]
+    fn a_typed_size_rule_hides_what_the_same_search_finds() {
+        let sizes = [10_000_000, 10_000_001, 10_485_760, 10_485_761];
+        let (_dir, api, ids) = sized_library(&sizes);
+        let found = searched(&api, "size:>10MB");
+        assert_eq!(found, ids[1..].to_vec(), "the search bar's set");
+        api.apply(
+            &Change::AddRule {
+                query: "size:>10MB".into(),
+                action: "hide".into(),
+                unless: Some("size:>=10MiB".into()),
+                shadow_days: None,
+            },
+            Assessment::default(),
+            1_000,
+        )
+        .unwrap();
+        let set = api.store().rule_set().unwrap();
+        assert_eq!(set.rules[0].query, "size:>=10000001");
+        assert_eq!(set.rules[0].unless_query.as_deref(), Some("size:>=10MiB"));
+        let rule = lodestar_filter::load::rule_query(&set.rules[0].query).unwrap();
+        assert_eq!(rule, parse_with("size:>10MB", Units::Typed).unwrap());
+        // The rule's own set, put aside to be judged at once, is the
+        // search's; its `unless` leaves out the two of 10 MiB or more.
+        let store = api.store();
+        let aside: Vec<i64> = ids
+            .iter()
+            .copied()
+            .filter(|id| store.torrent(*id).unwrap().is_none())
+            .collect();
+        assert_eq!(aside, found);
+        drop(store);
+        // The engine judges as the search reads.
+        let sample = |size: u64| Sample {
+            name: "Garden Tour".into(),
+            files: vec![SampleFile::Sized {
+                path: "Garden Tour.mkv".into(),
+                size,
+            }],
+            content_type: None,
+        };
+        let out = api
+            .test(
+                &TestBody {
+                    query: Some("size:>10MB".into()),
+                    unless: None,
+                    samples: sizes.iter().map(|s| sample(*s as u64)).collect(),
+                },
+                1_000,
+            )
+            .unwrap();
+        let drafts: Vec<Option<bool>> = out.results.iter().map(|r| r.draft).collect();
+        assert_eq!(
+            drafts,
+            [Some(false), Some(true), Some(true), Some(true)],
+            "the editor's live test reads as typed"
+        );
+        let rules: Vec<Option<&str>> = out
+            .results
+            .iter()
+            .map(|r| r.decision.as_ref().map(|d| d.rule.as_str()))
+            .collect();
+        assert_eq!(rules, [None, Some("U-1"), None, None], "with its unless");
+    }
+
+    /// A rule stored before typed units keeps its match set: `size:<1GB`
+    /// stays under 1 GiB, as stored text always reads, and another change
+    /// in the editor neither rewrites it nor reads it again as typed.
+    #[test]
+    fn a_stored_rule_keeps_its_reading_when_the_editor_changes_another() {
+        let (_dir, api, _ids) = sized_library(&[1]);
+        api.store()
+            .add_rule("size:<1GB", Action::Hide.code(), None, None)
+            .unwrap();
+        api.apply(
+            &Change::AddRule {
+                query: "size:<1GB".into(),
+                action: "flag".into(),
+                unless: None,
+                shadow_days: None,
+            },
+            Assessment::default(),
+            1_000,
+        )
+        .unwrap();
+        let set = api.store().rule_set().unwrap();
+        let texts: Vec<&str> = set.rules.iter().map(|r| r.query.as_str()).collect();
+        assert_eq!(texts, ["size:<1GB", "size:<=999999999"]);
+        let sample = Sample {
+            name: "Garden Tour".into(),
+            files: vec![SampleFile::Sized {
+                path: "Garden Tour.mkv".into(),
+                size: 1_000_000_500,
+            }],
+            content_type: None,
+        };
+        let out = api
+            .test(
+                &TestBody {
+                    query: Some("size:<1GB".into()),
+                    unless: None,
+                    samples: vec![sample],
+                },
+                1_000,
+            )
+            .unwrap();
+        let r = &out.results[0];
+        assert_eq!(r.draft, Some(false), "typed: under 1,000,000,000 bytes");
+        let d = r.decision.as_ref().expect("the stored rule still holds it");
+        assert_eq!((d.rule.as_str(), d.action.as_str()), ("U-1", "hide"));
+    }
+
+    /// Confirming a pack override again keeps its stored `unless` as it
+    /// reads: a `KB`…`TB` bound written before typed units goes back
+    /// through the editor's typed reading as the same AST.
+    #[test]
+    fn confirming_an_override_keeps_its_stored_unless_reading() {
+        let mut store = Store::open_in_memory(Default::default()).unwrap();
+        store
+            .set_pack_override("MW-2", Some("1\n0\nhide\nsize:<1GB"))
+            .unwrap();
+        let change = Change::ConfirmPackOverride {
+            rule: "MW-2".into(),
+            base: None,
+        };
+        let set = confirm_as_set(&store, &Manifest::builtin(), &change).unwrap();
+        let Change::SetPackOverride {
+            unless: Some(u), ..
+        } = set
+        else {
+            panic!("{set:?}");
+        };
+        let stored = lodestar_filter::load::rule_query("size:<1GB").unwrap();
+        assert_eq!(query(&u).unwrap(), stored, "{u}");
+    }
+
+    /// A query whose stored form is past the parser's limit is refused,
+    /// though it fits as typed: stored, it wouldn't load.
+    #[test]
+    fn a_query_too_long_once_written_out_is_refused() {
+        let max = lodestar_search::query::MAX_QUERY_BYTES;
+        // 64 clauses, the most a query may hold, about half as long
+        // typed as written out (`size:1074218750KiB..1269531250KiB`).
+        let typed = "size:1.1TB..1.3TB ".repeat(lodestar_search::query::MAX_CLAUSES);
+        assert!(typed.len() <= max);
+        let ast = parse_with(&typed, Units::Typed).unwrap();
+        assert!(ast.to_query().len() > max);
+        let e = query(&typed).unwrap_err();
+        assert_eq!(e.code(), "query_syntax");
+        assert!(e.to_string().contains("written out in full"), "{e}");
+    }
+
+    /// One size clause as it can be typed (X-aud-filters-gb).
+    fn typed_size() -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::prelude::*;
+        const UNITS: &[&str] = &[
+            "", "b", "k", "kb", "KB", "kib", "m", "MB", "MiB", "G", "GB", "gB", "GiB", "t", "TB",
+            "TiB",
+        ];
+        let amount = (
+            0u64..100_000,
+            prop::option::of(0u32..100),
+            prop::sample::select(UNITS),
+        )
+            .prop_map(|(n, frac, u)| match frac {
+                Some(f) => format!("{n}.{f}{u}"),
+                None => format!("{n}{u}"),
+            });
+        (
+            prop::sample::select(&["size", "largest", "piece"][..]),
+            prop::sample::select(&["", ">", ">=", "<", "<=", "range", "open"][..]),
+            amount.clone(),
+            amount,
+            any::<bool>(),
+        )
+            .prop_map(|(field, cmp, a, b, in_file)| {
+                let clause = match cmp {
+                    "range" => format!("{field}:{a}..{b}"),
+                    "open" => format!("{field}:{a}..<{b}"),
+                    _ => format!("{field}:{cmp}{a}"),
+                };
+                if in_file && field == "size" {
+                    format!("garden file:({clause})")
+                } else {
+                    format!("garden {clause}")
+                }
+            })
+    }
+
+    proptest::proptest! {
+        /// A typed rule and the same search read the same set: the editor
+        /// reads the text as `/search` does, and what it stores loads as
+        /// that AST under the stored reading (the engine's) and under the
+        /// typed one, so neither a re-edit nor an older release moves it.
+        #[test]
+        fn a_typed_rule_reads_the_set_the_same_search_reads(typed in typed_size()) {
+            let searched = crate::search::request_ast(None, Some(typed.clone())).ok();
+            let ruled = query(&typed).ok();
+            proptest::prop_assert_eq!(&ruled, &searched, "{}", typed);
+            if let Some(ast) = searched {
+                let stored = ast.to_query();
+                proptest::prop_assert_eq!(
+                    lodestar_filter::load::rule_query(&stored),
+                    Some(ast.clone()),
+                    "{} → {}", typed, stored
+                );
+                proptest::prop_assert_eq!(
+                    parse_with(&stored, Units::Typed).ok(),
+                    Some(ast),
+                    "{} → {}", typed, stored
+                );
+            }
+        }
     }
 }
