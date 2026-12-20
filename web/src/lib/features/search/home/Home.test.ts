@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { m } from '$lib/paraglide/messages.js';
 import { addRecent, loadRecent } from '../assist/recent';
 
 vi.mock('$app/state', async () => ({
@@ -85,5 +86,26 @@ describe('Search home', () => {
 		setPill('idle');
 		await waitFor(() => expect(line.textContent).toContain('ready'));
 		expect(line.querySelector('a')).toBeNull();
+	});
+
+	// DR-a-12: the health line is empty until the status arrives (and in states with no sentence),
+	// at a reserved two-line height on a phone. Between the lead and the examples that was a blank
+	// band; after the static text it is none, and it still sits above the recent list it protects.
+	it('lets the examples follow the lead, with the health line after the static text', () => {
+		addRecent('one');
+		render(Home, props);
+		const home = screen.getByTestId('results-empty');
+		const kids = [...home.children];
+		const lead = kids.findIndex((el) => el.textContent === m.search_home_lead());
+		expect(lead).toBeGreaterThan(-1);
+		expect(kids[lead + 1]!.classList.contains('rp-examples')).toBe(true);
+		const help = kids.indexOf(
+			screen.getByRole('link', { name: m.search_home_help() }).closest('p')!
+		);
+		expect(help).toBeGreaterThan(-1);
+		const health = kids.indexOf(screen.getByTestId('home-health'));
+		const recent = kids.indexOf(screen.getByTestId('home-recent'));
+		expect(health).toBe(help + 1);
+		expect(health).toBeLessThan(recent);
 	});
 });

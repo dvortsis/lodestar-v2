@@ -2,7 +2,8 @@
 	// The Search empty state, the home screen (§10.3, §10.4; UI review P6, D11): what Lodestar is,
 	// what to type, whether it is working, and the person's recent searches (kept in this browser
 	// only). Its own chunk, loaded with the results panel, so it is there in the first frame.
-	// Everything that arrives late (saved searches) is last, so nothing moves.
+	// Everything that arrives late (the health sentence, saved searches) comes after the static
+	// text, so nothing moves.
 	import { resolve } from '$app/paths';
 	import { formatCount } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
@@ -54,13 +55,6 @@
 			: m.search_home_title_unknown()}
 	</p>
 	<p>{m.search_home_lead()}</p>
-	<!-- Always there, at its own height: the status arrives after the first frame. -->
-	<p class="rp-health" data-testid="home-health">
-		{#if health && healthLinks}<a
-				class="rp-link"
-				href={resolve(kind === 'restart' ? '/settings' : '/insights')}>{health}</a
-			>{:else}{health}{/if}
-	</p>
 	<ul class="rp-examples">
 		{#each EXAMPLES.slice(0, 3) as ex (ex.query)}
 			<li>
@@ -78,6 +72,16 @@
 	     lists, so nothing moves. `target`: a standalone link, 44 px under a coarse pointer. -->
 	<p>
 		<a class="rp-link target" href={resolve('/help')}>{m.search_home_help()}</a>
+	</p>
+	<!-- The health sentence: always there, at its own height, because the status arrives after the
+	     first frame. After the static text, so the examples follow the lead's "try one of these:" at
+	     the paragraph step and an empty line is no band inside it (DR-a-12); its reserved height
+	     still keeps the recent and saved lists below it from moving. -->
+	<p class="rp-health" data-testid="home-health">
+		{#if health && healthLinks}<a
+				class="rp-link"
+				href={resolve(kind === 'restart' ? '/settings' : '/insights')}>{health}</a
+			>{:else}{health}{/if}
 	</p>
 	{#if recent.length}
 		<h3 class="rp-empty-sub">{m.search_home_recent()}</h3>
