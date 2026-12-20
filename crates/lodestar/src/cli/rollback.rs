@@ -681,8 +681,43 @@ mod tests {
         assert_eq!(hashes(&db, "torrents"), [vec![2; 20]]);
     }
 
-    /// Only a rollback's restore opens a store to replace it: no other
-    /// non-test code in the workspace calls either replace-only open.
+    /// Whether a sibling file declares `path`'s module only under
+    /// `#[cfg(test)]`.
+    fn test_only_module(path: &Path) -> bool {
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            return false;
+        };
+        let decl = format!("mod {stem};");
+        let Ok(entries) = std::fs::read_dir(path.parent().unwrap()) else {
+            return false;
+        };
+        entries.flatten().any(|e| {
+            let text = std::fs::read_to_string(e.path()).unwrap_or_default();
+            let lines: Vec<&str> = text.lines().map(str::trim).collect();
+            lines.iter().enumerate().any(|(i, l)| {
+                (*l == decl || *l == format!("pub(crate) {decl}"))
+                    && i > 0
+                    && lines[i - 1] == "#[cfg(test)]"
+            })
+        })
+    }
+
+    /// A module declared only under `#[cfg(test)]` is skipped; a
+    /// production one, and an inline test module's file, are not.
+    #[test]
+    fn only_test_only_module_files_are_skipped() {
+        let store = Path::new(env!("CARGO_MANIFEST_DIR")).join("../store/src");
+        assert!(test_only_module(&store.join("pair_tests.rs")));
+        for production in ["pairs.rs", "pair_key.rs", "open.rs"] {
+            assert!(!test_only_module(&store.join(production)), "{production}");
+        }
+        let cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli");
+        assert!(!test_only_module(&cli.join("pair_records.rs")));
+    }
+
+    /// Only a rollback's restore, and the pair-record reset for a store
+    /// or snapshot the key check refuses, open a store to replace it: no
+    /// other non-test code in the workspace calls either replace-only open.
     #[test]
     fn only_restore_opens_a_store_to_replace_it() {
         let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -707,6 +742,11 @@ mod tests {
                     continue;
                 }
                 let text = std::fs::read_to_string(&path).unwrap();
+                // A module file its parent declares only under
+                // `#[cfg(test)]` (`mod pair_tests;`) is test code.
+                if test_only_module(&path) {
+                    continue;
+                }
                 let mut function = String::new();
                 for line in text.lines() {
                     let item = line.trim_start();
@@ -732,6 +772,8 @@ mod tests {
             found,
             [
                 "lodestar/src/cli/lock.rs acquire_with",
+                "lodestar/src/cli/pair_records.rs reset",
+                "lodestar/src/cli/pair_records.rs reset_snapshot",
                 "lodestar/src/cli/rollback.rs restore",
             ]
         );

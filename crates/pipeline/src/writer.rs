@@ -9406,7 +9406,8 @@ mod tests {
             let partner = [0x7e; 20];
             let conn = w.store.as_ref().unwrap().connection();
             conn.execute(
-                "INSERT INTO swarm_pairs (v1, v2) VALUES (?1, ?2)",
+                "INSERT INTO swarm_pair_keys (k, sealed)
+                 VALUES (pair_k(?1), pair_open(?1, ?2)), (pair_k(?2), pair_open(?2, ?1))",
                 [&key.0[..], &partner[..]],
             )
             .unwrap();

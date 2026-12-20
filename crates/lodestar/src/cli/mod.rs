@@ -24,6 +24,7 @@ mod backup;
 pub(crate) mod companion;
 mod import;
 mod lock;
+mod pair_records;
 mod reindex;
 mod rollback;
 mod rollup;
@@ -115,6 +116,14 @@ pub enum Command {
     /// Rebuild the search index from the store at the next start (server
     /// stopped)
     Reindex,
+    /// After seal.key was lost or replaced: drop the store's hybrid-torrent
+    /// pair records, which it can't read, so the store opens (server
+    /// stopped); asks first unless --yes
+    ResetPairRecords {
+        /// Reset without asking
+        #[arg(long)]
+        yes: bool,
+    },
     /// Show counts, sizes and the index's state; safe while the server
     /// runs
     Stats(StatsArgs),
@@ -675,6 +684,18 @@ fn load_config_on(
         config.local_only_by_default();
     }
     guard.after(&config.data_dir)?;
+    // Before any store opens: the folder's pair key (X-pair-keys). A verb
+    // that opens no store leaves it alone; one that only reads the store
+    // uses it if it's there and never makes it; the others make it.
+    match command {
+        Command::Healthcheck | Command::Lists => {}
+        Command::Stats(_) | Command::Backup(_) => config
+            .install_pair_key_with(false)
+            .map_err(|e| LoadError::Folder(Failure::Failed(e)))?,
+        _ => config
+            .install_pair_key_with(true)
+            .map_err(|e| LoadError::Folder(Failure::Failed(e)))?,
+    }
     Ok((config, file))
 }
 
@@ -777,6 +798,9 @@ pub fn run(command: Command, config_path: Option<&Path>, dropped: &privdrop::Rep
         ),
         Command::Vacuum => ("vacuum", vacuum::run(&config)),
         Command::Reindex => ("reindex", reindex::run(&config)),
+        Command::ResetPairRecords { yes } => {
+            ("reset-pair-records", pair_records::run(&config, yes))
+        }
         Command::Stats(a) => ("stats", stats::run(&config, a.json)),
         Command::Rollup(a) => ("rollup", rollup::run(&config, a.since)),
         Command::Import(a) => ("import", import::run(&config, a)),

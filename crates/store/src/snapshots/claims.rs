@@ -667,6 +667,7 @@ mod tests {
     /// given record) and 2 (`b`, no record).
     fn memory(record_a: &[u8]) -> Connection {
         let conn = Connection::open_in_memory().unwrap();
+        crate::pair_key::ensure_registered(&conn).unwrap();
         conn.execute_batch(
             "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY,
                  applied_at INTEGER NOT NULL) STRICT;",

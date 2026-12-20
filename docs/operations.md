@@ -316,7 +316,7 @@ Today, under `LODESTAR_DATA_DIR`:
 | `index/` | Search index; rebuilt from the database if lost |
 | `dht-state.bin` | DHT routing table and node IDs |
 | `auth.json` | Admin password hash and session key (mode 0600) |
-| `seal.key` | Key for sealed values; **back it up with the database** |
+| `seal.key` | Key for sealed values and for the store's hybrid-torrent pair records; **back it up with the database**. If it's lost or replaced, see `reset-pair-records` (§10) |
 | `config.toml` | Optional settings |
 | `import-bitmagnet.cursor` | Resume point of the old `import-bitmagnet` command; the next import from the same database picks it up once and renames it `….bound-to-job-<N>` |
 
@@ -747,6 +747,7 @@ Some trackers inflate their counts. Lodestar checks swarms against each other:
 | `vacuum` | Compacts the store and prints its size before and after. | Server stopped. Back up first. |
 | `reindex` | Rebuilds the search index from the store at the next start. | Server stopped. Search is slow while it rebuilds. |
 | `rollup --repair` | Recounts the Insights totals from the stored torrents. `--since <N>d` sets how far back (default 30 days). | Server stopped. It only raises totals. |
+| `reset-pair-records` **(newer than v0.5.1)** | Use it only when `seal.key` was lost or replaced and the store then refuses to open, naming `seal.key`. It drops the hybrid-torrent pair records the current key can't read, from the store and from its snapshots, so they open. After it, a hold under one hash of a hybrid torrent covers its other hash once that torrent is fetched. Asks first; `--yes` skips the question. | Server stopped. Back up first. Restoring the original `seal.key` is better, if you still have it. |
 | `lists` | Shows the blocklist catalog. | Safe any time. |
 | `import …` **(newer than v0.5.1)** | Imports a Magnetico or Bitmagnet database: `inspect`, `start`, `status`, `pause`, `resume`, `cancel`, `remove`. | Back up first. See §7. |
 | `import-bitmagnet` | The old name for `import start --source bitmagnet`. | Prefer `import`. |

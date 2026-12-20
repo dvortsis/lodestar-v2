@@ -1711,6 +1711,7 @@ name = "lodestar-store"
 version = "0.5.0"
 dependencies = [
  "fs4",
+ "hmac",
  "lodestar-classify",
  "lodestar-metainfo",
  "rusqlite",

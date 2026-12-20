@@ -434,7 +434,17 @@ mod imp {
                 path = lodestar_log::Path::new(dir),
                 anchor = lodestar_log::Count(anchor as u64)
             );
+            // Its stores take the folder's pair key, which is written as
+            // its seal.key once built (the build wants an empty folder).
+            let seal =
+                lodestar_filter::Sealer::generate_key().map_err(|e| format!("a seal key: {e}"))?;
+            lodestar_store::pair_key::install(
+                dir,
+                lodestar_store::pair_key::PairKey::from_seal_key(&seal),
+            )
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
             let m = data::build(dir, anchor).map_err(|e| format!("building the fixture: {e}"))?;
+            crate::config::write_seal_key(&dir.join("seal.key"), seal)?;
             let manifest = dir.join(data::MANIFEST);
             record(&manifest, variant).map_err(|e| format!("recording the variant: {e}"))?;
             lodestar_log::log_event!(

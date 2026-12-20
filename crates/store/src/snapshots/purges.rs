@@ -794,6 +794,8 @@ mod tests {
     /// A database at schema `version`, from this build's migrations.
     fn at_version(path: &std::path::Path, version: i64) -> Connection {
         let conn = Connection::open(path).unwrap();
+        // The keyed pair records' migration calls the pair functions.
+        crate::pair_key::ensure_registered(&conn).unwrap();
         conn.execute_batch(
             "CREATE TABLE schema_migrations (
                  version    INTEGER PRIMARY KEY,
