@@ -1702,8 +1702,6 @@ fn purge_one(
     let purges_due = purges::due(&conn, &live.purged_sources, &live.records, snap.taken_at)?;
     let carry_records =
         carry.is_some() && (live.records.next_floor.is_some() || !live.records.begun.is_empty());
-    // Pair records in the plain form (V19 to V25) that no hold or list in
-    // the snapshot uses ([`crate::pairs::plain_reach`]).
     // Pair records in the plain form (V19 to V25): trimmed only against
     // the live store's own records, so with no live store, not at all.
     let plain = match store {
@@ -3769,22 +3767,23 @@ mod tests {
         }
     }
 
-    /// A rollback's copy and the live store's pairs. The purge deletes
-    /// what's stored under a held hash's partner, logged and counted. A
-    /// copy that knows the pairs takes them, for its build's own checks.
-    /// An older copy has them applied: the partner of a hash held there
-    /// gets a copy of the hold's tombstone or quarantine row (a floor
-    /// hash's, a tombstone under the floor's rule), never a floor entry.
-    /// A copy at V24 takes, in `swarm_pairs`, the
-    /// pairs of the hashes it holds or lists, and no other.
+    /// A copy at V24 takes, in `swarm_pairs`, the pairs of the hashes it
+    /// holds, lists or stores (a hybrid torrent), and no other.
     #[test]
-    fn a_plain_copy_takes_only_the_pairs_it_holds_or_lists() {
+    fn a_plain_copy_takes_only_the_pairs_it_holds_lists_or_stores() {
         let dir = tempfile::tempdir().unwrap();
         let (store, _db) = live(dir.path());
-        let (held, held_p, other, other_p) =
-            ([0xd1u8; 20], [0xd2u8; 20], [0xd3u8; 20], [0xd4u8; 20]);
+        let (held, held_p, stored, stored_p, other, other_p) = (
+            [0xd1u8; 20],
+            [0xd2u8; 20],
+            [0xd5u8; 20],
+            [0xd6u8; 20],
+            [0xd3u8; 20],
+            [0xd4u8; 20],
+        );
         let c = store.connection();
         crate::pairs::record(c, &[held, held_p]).unwrap();
+        crate::pairs::record(c, &[stored, stored_p]).unwrap();
         crate::pairs::record(c, &[other, other_p]).unwrap();
         c.execute(
             "INSERT INTO tombstones (hash, rule, at) VALUES (?1, 'P-1', 5)",
@@ -3792,16 +3791,40 @@ mod tests {
         )
         .unwrap();
         let copy = dir.path().join("plain.tmp");
-        drop(fixture(&copy, 24));
+        {
+            let s = fixture(&copy, 24);
+            let mut v2 = [0x55u8; 32];
+            v2[..20].copy_from_slice(&stored_p);
+            s.execute(
+                "INSERT INTO torrents (info_hash, info_hash_v2, name, size, piece_len,
+                     piece_count, file_count, info_size, flags, discovered_at, metadata_at,
+                     last_seen_at)
+                 VALUES (?1, ?2, 'x', 1, 1, 1, 1, 1, 0, 1, 1, 1)",
+                params![&stored[..], &v2[..]],
+            )
+            .unwrap();
+        }
         purge_for_restore(store.connection(), &copy, T).unwrap();
         let hex = |h: [u8; 20]| h.iter().map(|b| format!("{b:02X}")).collect::<String>();
         assert_eq!(
-            rows(&copy, "SELECT hex(v1) || ' ' || hex(v2) FROM swarm_pairs"),
-            [format!("{} {}", hex(held), hex(held_p))],
-            "only the held hash's pair"
+            rows(
+                &copy,
+                "SELECT hex(v1) || ' ' || hex(v2) FROM swarm_pairs ORDER BY 1"
+            ),
+            [
+                format!("{} {}", hex(held), hex(held_p)),
+                format!("{} {}", hex(stored), hex(stored_p))
+            ],
+            "the held hash's pair and the stored hybrid's"
         );
     }
 
+    /// A rollback's copy and the live store's pairs. The purge deletes
+    /// what's stored under a held hash's partner, logged and counted. A
+    /// copy that knows the pairs takes them, for its build's own checks.
+    /// An older copy has them applied: the partner of a hash held there
+    /// gets a copy of the hold's tombstone or quarantine row (a floor
+    /// hash's, a tombstone under the floor's rule), never a floor entry.
     #[test]
     fn a_rollback_copy_takes_the_live_stores_pairs() {
         for version in [Plan::KNOWN_THROUGH, 18] {
@@ -3979,18 +4002,19 @@ mod tests {
     }
 
     /// A snapshot with pair records in the plain form keeps those whose
-    /// hashes it holds (a tombstone, a quarantine row, a floor entry) or
-    /// lists (a floor-marked list, another list, enabled or not), and none
+    /// hashes it holds (a tombstone, a quarantine row, a floor entry),
+    /// lists (a floor-marked list, another list, enabled or not) or stores
+    /// (a torrent, an unverified item, an import candidate), and none
     /// other.
     /// The pass writes it once: a second pass finds nothing to change, and
     /// its modification time stays the time it was taken.
     #[test]
-    fn a_snapshot_keeps_the_pair_records_its_holds_and_lists_use() {
+    fn a_snapshot_keeps_the_pair_records_it_holds_lists_or_stores() {
         for version in [19, 24, 25] {
             let dir = tempfile::tempdir().unwrap();
             let (mut store, db) = live(dir.path());
             let snap = crate::schema::snapshot_path(&db, version + 1);
-            let pairs: [([u8; 20], [u8; 20]); 7] = [
+            let pairs: [([u8; 20], [u8; 20]); 10] = [
                 ([0xa1; 20], [0xb1; 20]), // tombstone
                 ([0xa2; 20], [0xb2; 20]), // quarantine, under the partner
                 ([0xa3; 20], [0xb3; 20]), // floor entry
@@ -3998,6 +4022,9 @@ mod tests {
                 ([0xa5; 20], [0xb5; 20]), // other enabled list
                 ([0xa6; 20], [0xb6; 20]), // a disabled list only
                 ([0xa7; 20], [0xb7; 20]), // nothing
+                ([0xa8; 20], [0xb8; 20]), // a torrent, under the v1 hash
+                ([0xa9; 20], [0xb9; 20]), // an unverified item, under the partner
+                ([0xaa; 20], [0xba; 20]), // an import candidate
             ];
             // The live store records each pair.
             for (a, b) in &pairs {
@@ -4041,13 +4068,44 @@ mod tests {
                 list("https://floor.invalid/l", 1, 1, pairs[3].0);
                 list("https://plain.invalid/l", 0, 1, pairs[4].1);
                 list("https://off.invalid/l", 0, 0, pairs[5].0);
+                c.execute(
+                    "INSERT INTO torrents (info_hash, name, size, piece_len, piece_count,
+                         file_count, info_size, flags, discovered_at, metadata_at, last_seen_at)
+                     VALUES (?1, 'x', 1, 1, 1, 1, 1, 0, 1, 1, 1)",
+                    [&pairs[7].0[..]],
+                )
+                .unwrap();
+                c.execute_batch(
+                    "INSERT INTO sources (id, plugin, version, state, added_at)
+                         VALUES (0, 'dht', '1', 0, 0);
+                     INSERT INTO import_sources (id, adapter, dataset, schema_sig)
+                         VALUES (1, 'magnetico', x'01', x'02');
+                     INSERT INTO import_jobs (id, source, adapter_ver, contract_ver, phase,
+                         control, options, created_at, updated_at)
+                         VALUES (1, 1, 1, 1, 2, 0, x'', 0, 0);",
+                )
+                .unwrap();
+                c.execute(
+                    "INSERT INTO unverified_items (network, key, source_id, sources, flags,
+                         claims, first_at, last_at) VALUES (0, ?1, 0, 1, 0, NULL, 0, 0)",
+                    [&pairs[8].1[..]],
+                )
+                .unwrap();
+                c.execute(
+                    "INSERT INTO import_candidates (hash, job, name, missing, privacy, at)
+                         VALUES (?1, 1, CAST('a' AS BLOB), 6, 0, 0)",
+                    [&pairs[9].0[..]],
+                )
+                .unwrap();
             }
             set_modified(&snap, T).unwrap();
             let r = store.purge_snapshots(T + DAY, 0);
             assert!(r.warnings.is_empty(), "v{version}: {:?}", r.warnings);
             assert_eq!(
                 rows(&snap, "SELECT v1 FROM swarm_pairs ORDER BY v1"),
-                ["h161", "h162", "h163", "h164", "h165", "h166"],
+                [
+                    "h161", "h162", "h163", "h164", "h165", "h166", "h168", "h169", "h170"
+                ],
                 "v{version}"
             );
             // The dropped pair's hashes are gone from the file.
@@ -4061,9 +4119,10 @@ mod tests {
     }
 
     /// The pass's cost on a V25 snapshot with 1,000,000 plain pair records,
-    /// 50,000 holds (half under a pair's hash) and a floor-marked list of
-    /// 1,000,000 other hashes: the first pass, which trims, and the next,
-    /// which finds nothing to change. Run by hand:
+    /// 50,000 holds (half under a pair's hash), a floor-marked list of
+    /// 1,000,000 other hashes and 1,000,000 stored torrents under other
+    /// hashes: the first pass, which trims, and the next, which finds
+    /// nothing to change. Run by hand:
     /// `cargo test -p lodestar-store --release plain_trim_cost -- --ignored --nocapture`.
     #[test]
     #[ignore = "measurement"]
@@ -4071,6 +4130,7 @@ mod tests {
         const PAIRS: u32 = 1_000_000;
         const HOLDS: u32 = 50_000;
         const LISTED: u32 = 1_000_000;
+        const STORED: u32 = 1_000_000;
         let dir = tempfile::tempdir().unwrap();
         let (mut store, db) = live(dir.path());
         let snap = crate::schema::snapshot_path(&db, 26);
@@ -4105,6 +4165,17 @@ mod tests {
                     let held = if i % 2 == 0 { h(1, i * 7) } else { h(3, i) };
                     hold.execute([&held[..]]).unwrap();
                 }
+                let mut torrent = tx
+                    .prepare(
+                        "INSERT INTO torrents (info_hash, name, size, piece_len, piece_count,
+                             file_count, info_size, flags, discovered_at, metadata_at,
+                             last_seen_at)
+                         VALUES (?1, 'x', 1, 1, 1, 1, 1, 0, 1, 1, 1)",
+                    )
+                    .unwrap();
+                for i in 0..STORED {
+                    torrent.execute([&h(5, i)[..]]).unwrap();
+                }
                 let data: Vec<u8> = (0..LISTED).flat_map(|i| h(4, i)).collect();
                 tx.execute(
                     "INSERT INTO subscriptions (url, name, kind, action, floor, interval_secs,
@@ -4136,23 +4207,22 @@ mod tests {
         let steady = start.elapsed();
         assert!(r.purged.is_empty());
         println!(
-            "{PAIRS} plain pairs, {HOLDS} holds, {LISTED} listed: first pass {first:.2?}, \
-             next pass {steady:.2?}"
+            "{PAIRS} plain pairs, {HOLDS} holds, {LISTED} listed, {STORED} stored: \
+             first pass {first:.2?}, next pass {steady:.2?}"
         );
     }
 
     /// A snapshot with pair records in the plain form keeps a record the
-    /// live store doesn't hold, whatever the snapshot holds or lists, and a
-    /// rollback to it reaches the partner through it: the live store's hold
-    /// under one hash clears what the copy has under the other. Both ways a
-    /// live store can lack it: its records dropped, or never made.
+    /// live store doesn't record, though nothing in it holds, lists or
+    /// stores either hash, and a rollback to it reaches the partner through
+    /// it. With the live store's records dropped, and with them never made.
     #[test]
-    fn a_snapshot_keeps_a_pair_record_the_live_store_lacks() {
-        for reset in [true, false] {
+    fn a_snapshot_keeps_a_pair_record_the_live_store_doesnt_record() {
+        for dropped in [true, false] {
             let dir = tempfile::tempdir().unwrap();
             let (mut store, db) = live(dir.path());
             let (a, b) = ([0xc1u8; 20], [0xc2u8; 20]);
-            if reset {
+            if dropped {
                 crate::pairs::record(store.connection(), &[a, b]).unwrap();
                 crate::pair_key::reset(
                     store.connection(),
@@ -4166,34 +4236,22 @@ mod tests {
                     .is_empty()
             );
             let snap = crate::schema::snapshot_path(&db, 25);
-            {
-                let s = fixture(&snap, 24);
-                s.execute(
+            fixture(&snap, 24)
+                .execute(
                     "INSERT INTO swarm_pairs (v1, v2) VALUES (?1, ?2)",
                     params![&a[..], &b[..]],
                 )
                 .unwrap();
-                s.execute_batch(
-                    "INSERT INTO sources (id, plugin, version, state, added_at)
-                         VALUES (0, 'dht', '1', 0, 0);",
-                )
-                .unwrap();
-                s.execute(
-                    "INSERT INTO unverified_items (network, key, source_id, sources, flags,
-                         claims, first_at, last_at) VALUES (0, ?1, 0, 1, 0, NULL, 0, 0)",
-                    [&b[..]],
-                )
-                .unwrap();
-            }
             set_modified(&snap, T).unwrap();
             let r = store.purge_snapshots(T + DAY, 0);
             assert!(r.warnings.is_empty(), "{:?}", r.warnings);
             assert_eq!(
                 rows(&snap, "SELECT count(*) FROM swarm_pairs"),
                 ["1"],
-                "reset {reset}"
+                "dropped {dropped}"
             );
-            // The live store holds a.
+            // The live store holds a: the copy takes the hold, and its row
+            // reaches b.
             store
                 .connection()
                 .execute(
@@ -4205,16 +4263,65 @@ mod tests {
             std::fs::copy(&snap, &staged).unwrap();
             purge_for_restore(store.connection(), &staged, T + DAY).unwrap();
             assert_eq!(
-                rows(&staged, "SELECT count(*) FROM swarm_pairs"),
-                ["1"],
-                "reset {reset}"
-            );
-            assert_eq!(
-                rows(&staged, "SELECT count(*) FROM unverified_items"),
-                ["0"],
-                "reset {reset}: the hold under a reached b"
+                rows(
+                    &staged,
+                    "SELECT hex(v2) FROM swarm_pairs WHERE v1 = x'c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1'"
+                ),
+                ["C2".repeat(20)],
+                "dropped {dropped}"
             );
         }
+    }
+
+    /// A hold taken in the restored build, after a rollback, under one hash
+    /// of a pair whose other hash the snapshot stores reaches that stored
+    /// hash: the snapshot keeps the pair record of what it stores, though
+    /// nothing in it holds or lists either hash and the live store records
+    /// the pair.
+    #[test]
+    fn a_later_hold_reaches_the_stored_partner_after_a_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, db) = live(dir.path());
+        let (a, b) = ([0xe1u8; 20], [0xe2u8; 20]);
+        crate::pairs::record(store.connection(), &[a, b]).unwrap();
+        let snap = crate::schema::snapshot_path(&db, 25);
+        {
+            let s = fixture(&snap, 24);
+            s.execute(
+                "INSERT INTO swarm_pairs (v1, v2) VALUES (?1, ?2)",
+                params![&a[..], &b[..]],
+            )
+            .unwrap();
+            s.execute(
+                "INSERT INTO torrents (info_hash, name, size, piece_len, piece_count, file_count,
+                     info_size, flags, discovered_at, metadata_at, last_seen_at)
+                 VALUES (?1, 'x', 1, 1, 1, 1, 1, 0, 1, 1, 1)",
+                [&b[..]],
+            )
+            .unwrap();
+        }
+        set_modified(&snap, T).unwrap();
+        let r = store.purge_snapshots(T + DAY, 0);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        assert_eq!(rows(&snap, "SELECT count(*) FROM swarm_pairs"), ["1"]);
+        let staged = dir.path().join("restore.tmp");
+        std::fs::copy(&snap, &staged).unwrap();
+        purge_for_restore(store.connection(), &staged, T + DAY).unwrap();
+        // The restored build holds a later: its own lookup (V19's) finds b.
+        let c = Connection::open(&staged).unwrap();
+        c.execute(
+            "INSERT INTO tombstones (hash, rule, at) VALUES (?1, 'R-1', 1)",
+            [&a[..]],
+        )
+        .unwrap();
+        let partner: Vec<u8> = c
+            .query_row(
+                "SELECT v2 FROM swarm_pairs WHERE v1 = ?1 UNION SELECT v1 FROM swarm_pairs WHERE v2 = ?1",
+                [&a[..]],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(partner, b.to_vec());
     }
 
     /// With no live store to check its pair records against, the pass
@@ -4470,8 +4577,8 @@ mod tests {
 
         /// Everything a rollback to the copy restores that a hold or list
         /// reaches: the copy's rows and holds, and each hash's partners in
-        /// it, for the hashes it holds or any of its lists names. Read
-        /// here with SQL of its own, not through the code under test.
+        /// it, for the hashes it holds, stores or any of its lists names.
+        /// Read here with SQL of its own, not through the code under test.
         fn reach(copy: &Path) -> Vec<String> {
             let mut out = Vec::new();
             for sql in [
@@ -4490,7 +4597,9 @@ mod tests {
             let mut stmt = c
                 .prepare(
                     "SELECT hash FROM tombstones UNION SELECT hash FROM quarantine
-                     UNION SELECT hash FROM cs_hashes",
+                     UNION SELECT hash FROM cs_hashes UNION SELECT info_hash FROM torrents
+                     UNION SELECT key FROM unverified_items WHERE network = 0
+                     UNION SELECT hash FROM import_candidates",
                 )
                 .unwrap();
             for h in stmt.query_map([], |r| r.get::<_, Vec<u8>>(0)).unwrap() {

@@ -306,6 +306,32 @@ pub(crate) fn carry_to_copy(
                 add.execute(params![&h[..], &p[..]])?;
             }
         }
+        // What the copy stores ([`plain_stored`]): a hybrid's record pairs
+        // the two hashes of one stored row, so the copy's hybrid torrents
+        // and import candidates are probed, one live lookup each.
+        let mut hybrids = Vec::new();
+        for sql in [
+            "SELECT info_hash FROM torrents WHERE info_hash_v2 IS NOT NULL",
+            "SELECT hash FROM import_candidates WHERE hash_v2 IS NOT NULL",
+        ] {
+            let table = if sql.contains("torrents") {
+                "torrents"
+            } else {
+                "import_candidates"
+            };
+            if !has(tx, table)? {
+                continue;
+            }
+            let mut stmt = tx.prepare(sql)?;
+            for h in stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))? {
+                hybrids.extend(<[u8; 20]>::try_from(h?).ok());
+            }
+        }
+        for h in hybrids.iter().filter(|h| !reach.contains(*h)) {
+            for p in partners(live, h).map_err(sqlite)? {
+                add.execute(params![&h[..], &p[..]])?;
+            }
+        }
         return Ok(0);
     }
     let log = has(tx, "reindex_log")?;
@@ -462,7 +488,8 @@ pub(crate) fn as_sqlite(e: crate::Error) -> rusqlite::Error {
 ///   through its pairs; enabling a list or taking a held version puts the
 ///   rest in force).
 ///
-/// A pair with neither hash here reaches no hold or list in it.
+/// A pair with neither hash here reaches no hold or list in it. What the
+/// store stores is probed in SQL instead ([`plain_stored`]).
 pub(crate) fn plain_reach(c: &Connection) -> rusqlite::Result<HashSet<[u8; 20]>> {
     let has = |name: &str| -> rusqlite::Result<bool> {
         c.query_row(
@@ -500,6 +527,53 @@ pub(crate) fn plain_reach(c: &Connection) -> rusqlite::Result<HashSet<[u8; 20]>>
     Ok(out)
 }
 
+/// Whether `c` stores something under a hash: a torrent under its v1 or
+/// truncated v2 hash, an unverified BitTorrent item, or an import
+/// candidate under either hash. One indexed probe a table, in SQL, so the
+/// stored hashes are never all read into memory. A store keeps the pair
+/// records of what it stores ([`trim_plain`]).
+fn plain_stored(
+    c: &Connection,
+) -> rusqlite::Result<impl FnMut(&[u8; 20]) -> rusqlite::Result<bool> + '_> {
+    let has = |name: &str| -> rusqlite::Result<bool> {
+        c.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
+            [name],
+            |r| r.get(0),
+        )
+    };
+    let mut probes = Vec::new();
+    if has("torrents")? {
+        probes.push("EXISTS (SELECT 1 FROM torrents WHERE info_hash = ?1)");
+        probes.push(
+            "EXISTS (SELECT 1 FROM torrents
+                     WHERE info_hash_v2 IS NOT NULL AND substr(info_hash_v2, 1, 20) = ?1)",
+        );
+    }
+    if has("unverified_items")? {
+        probes.push("EXISTS (SELECT 1 FROM unverified_items WHERE network = 0 AND key = ?1)");
+    }
+    if has("import_candidates")? {
+        probes.push("EXISTS (SELECT 1 FROM import_candidates WHERE hash = ?1)");
+        probes.push(
+            "EXISTS (SELECT 1 FROM import_candidates
+                     WHERE hash_v2 IS NOT NULL AND substr(hash_v2, 1, 20) = ?1)",
+        );
+    }
+    let sql = if probes.is_empty() {
+        "SELECT 0 WHERE ?1 IS NOT NULL".to_owned()
+    } else {
+        format!("SELECT {}", probes.join(" OR "))
+    };
+    let mut stmt = c.prepare(&sql)?;
+    Ok(move |h: &[u8; 20]| {
+        Ok(stmt
+            .query_row([&h[..]], |r| r.get::<_, bool>(0))
+            .optional()?
+            .unwrap_or(false))
+    })
+}
+
 /// How many `swarm_pairs` rows one page of [`trim_plain`] reads.
 const PLAIN_PAGE: usize = 10_000;
 
@@ -523,6 +597,7 @@ fn plain_outside(
     if !table {
         return Ok(());
     }
+    let mut stored = plain_stored(c)?;
     let mut stmt = c.prepare(
         "SELECT v1, v2 FROM swarm_pairs
          WHERE v1 > ?1 OR (v1 = ?1 AND v2 > ?2)
@@ -539,6 +614,8 @@ fn plain_outside(
             if let (Ok(x), Ok(y)) = (<[u8; 20]>::try_from(&a[..]), <[u8; 20]>::try_from(&b[..]))
                 && !reach.contains(&x)
                 && !reach.contains(&y)
+                && !stored(&x)?
+                && !stored(&y)?
                 && partners(live, &x).map_err(as_sqlite)?.contains(&y)
             {
                 outside.push((x, y));
