@@ -33,6 +33,7 @@ use crate::lease::{LeaseConfig, Leases};
 use crate::live::{CommitHook, Committed, IndexStats, LiveConfig, LiveIndexer};
 use crate::schema::{SCHEMA_VERSION, TOKENIZER_VERSION};
 use crate::space::{self, FreeSpace};
+use crate::warm::{WARM_AT_MOST, Warmed};
 
 const BUILDING: &str = ".building";
 const TRASH: &str = ".trash";
@@ -651,6 +652,9 @@ struct Shared {
     stop: AtomicBool,
     /// The most bytes the index root held when a rebuild measured it.
     disk_high_water: AtomicU64,
+    /// What the start's warm-up read, once it has ended
+    /// (X-cold-search-503).
+    warmed: Mutex<Option<Warmed>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -704,6 +708,8 @@ pub struct Serving {
     shared: Arc<Shared>,
     background: Mutex<Option<JoinHandle<()>>>,
     sweeper: Mutex<Option<JoinHandle<()>>>,
+    /// The start's warm-up ([`spawn_warmer`]), if its thread started.
+    warmer: Mutex<Option<JoinHandle<()>>>,
     root: PathBuf,
     /// Released last, after the threads have stopped.
     _lock: DirectoryLock,
@@ -987,6 +993,7 @@ impl Serving {
             cache: Arc::new(ResultCache::new(config.cache.clone())),
             stop: AtomicBool::new(false),
             disk_high_water: AtomicU64::new(0),
+            warmed: Mutex::new(None),
         });
         if let Some(p) = refused {
             *lock(&shared.progress) = Some(p);
@@ -1059,10 +1066,14 @@ impl Serving {
                 return Err(e);
             }
         };
+        // Only a head start for the first searches: a start goes on
+        // without it.
+        let warmer = spawn_warmer(&shared).ok();
         Ok(Serving {
             shared,
             background: Mutex::new(Some(background)),
             sweeper: Mutex::new(Some(sweeper)),
+            warmer: Mutex::new(warmer),
             root: root.to_path_buf(),
             _lock: dir_lock,
         })
@@ -1084,6 +1095,12 @@ impl Serving {
     /// reports it). 0 when no rebuild ran; kept after the swap.
     pub fn disk_high_water(&self) -> u64 {
         self.shared.disk_high_water.load(Ordering::Relaxed)
+    }
+
+    /// What the start's warm-up of the serving index read, once it has
+    /// ended; `None` while it runs (or if its thread couldn't start).
+    pub fn warmed(&self) -> Option<Warmed> {
+        *lock(&self.shared.warmed)
     }
 
     /// Whether an older index is serving while the new one is built.
@@ -1129,6 +1146,10 @@ impl Serving {
         self.shared.stop.store(true, Ordering::Relaxed);
         if let Some(t) = lock(&self.sweeper).take() {
             t.thread().unpark();
+            let _ = t.join();
+        }
+        // It sees the stop before its next chunk.
+        if let Some(t) = lock(&self.warmer).take() {
             let _ = t.join();
         }
         if let Some(t) = lock(&self.background).take() {
@@ -1180,6 +1201,25 @@ fn spawn_sweeper(shared: &Arc<Shared>, every: Duration) -> Result<JoinHandle<()>
                     sh.cache.sweep(&serving);
                 }
             }
+        })
+        .map_err(Error::Io)
+}
+
+/// Reads the serving index's [`crate::warm::WARM`] columns into the page
+/// cache once, on a thread of its own, so the first searches after a
+/// start don't fault them in at random (X-cold-search-503). It ends at
+/// [`WARM_AT_MOST`], when the handle stops, or when a swap retires the
+/// index it's warming (the new one was just written). What it read is
+/// [`Serving::warmed`].
+fn spawn_warmer(shared: &Arc<Shared>) -> Result<JoinHandle<()>> {
+    let sh = shared.clone();
+    std::thread::Builder::new()
+        .name("index-warm".into())
+        .spawn(move || {
+            let index = lock(&sh.current).clone();
+            let stop = || sh.stopping() || !Arc::ptr_eq(&*lock(&sh.current), &index);
+            let warmed = index.warm(WARM_AT_MOST, &stop);
+            *lock(&sh.warmed) = Some(warmed);
         })
         .map_err(Error::Io)
 }
@@ -2889,6 +2929,27 @@ mod tests {
             "{:?}",
             start.elapsed()
         );
+    }
+
+    #[test]
+    fn a_start_warms_the_serving_index_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("index");
+        let db = tmp.path().join("s.db");
+        let mut writer = Store::open(&db, StoreConfig::default()).unwrap();
+        add(&mut writer, "Old.Show.mkv");
+        let (current, _) = exact_old(&root, &mut writer);
+        let serving = Serving::open_or_rebuild(&root, &db, quick(current)).unwrap();
+        wait_for("the warm-up", || serving.warmed().is_some());
+        let warmed = serving.warmed().unwrap();
+        // Every planned column of the serving index, whole: what a
+        // warm-up run by hand on the same snapshot reads.
+        assert!(
+            warmed.bytes > 0 && warmed.columns > 0 && !warmed.capped && !warmed.stopped,
+            "{warmed:?}"
+        );
+        assert_eq!(warmed, serving.index().warm(WARM_AT_MOST, &|| false));
+        serving.shutdown().unwrap();
     }
 
     fn wait_for(what: &str, mut done: impl FnMut() -> bool) {

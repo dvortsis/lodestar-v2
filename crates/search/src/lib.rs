@@ -44,6 +44,7 @@ pub mod suggest;
 mod testing;
 pub mod tokenizer;
 mod unfinished;
+pub mod warm;
 
 pub use cache::{
     CacheConfig, CacheStats, CachedFacets, CachedSearch, FacetSpec, Generation, KindStats, Outcome,
@@ -80,3 +81,4 @@ pub use rebuild::{
     repair_store_behind_index,
 };
 pub use space::FreeSpace;
+pub use warm::{WARM_AT_MOST, Warmed};
