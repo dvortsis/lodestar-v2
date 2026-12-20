@@ -1704,7 +1704,9 @@ export default [
 	// X-notify-dispatch-b (runner §2.26, 2026-12-19): 16.23 KB → 18,438 B, measured 18,438 B (+2,208 B):
 	// the webhook signing secret's widget (shown once, Copy, an inline confirm, the address warning,
 	// waiting for a saved address).
-	entry('Settings connection screens (on demand)', settingsConnectionsLazy, '18438 B'),
+	// X-secret-set-refresh (runner §2.26, 2026-12-20): 18,438 → 18,560 B, measured 18,453 B (+15 B):
+	// the section re-read after Generate, so the routes see the secret as set at once.
+	entry('Settings connection screens (on demand)', settingsConnectionsLazy, '18560 B'),
 	// The listener approval step (X-sec-S6-18b), beyond a section's first view and the connection
 	// screens' parts.
 	entry(

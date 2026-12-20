@@ -333,6 +333,11 @@ describe('Exceptions', () => {
 			/need about 4,500\. To fix it, run this/
 		);
 		cleanup();
+		render(Exceptions, { exceptions: [portsException(null)] });
+		expect(screen.getByTestId('insights-exception-ephemeral_ports').textContent).toMatch(
+			/need about [\d,]+\. No port range/
+		);
+		cleanup();
 		setLocale('zh', { reload: false });
 		try {
 			render(Exceptions, { exceptions: [portsException({ start: 10000, count: 55000 }, 'ipv4')] });

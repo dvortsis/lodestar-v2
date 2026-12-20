@@ -779,6 +779,93 @@ describe('Notifications', () => {
 		expect(screen.queryAllByText(/need a signing secret/)).toHaveLength(0);
 	});
 
+	/** The webhook's address saved, no secret yet: Generate is ready. */
+	function addressSaved() {
+		server = fakeServer([
+			values('notifications', 1, {
+				ntfy_url: sv(null),
+				ntfy_priority: sv(0),
+				discord_url: sv(null),
+				webhook_url: sv(null, 'db'),
+				webhook_secret: sv(null),
+				email_host: sv(''),
+				email_from: sv(''),
+				email_to: sv([]),
+				route_alerts: sv([]),
+				route_health: sv([])
+			})
+		]);
+		vi.stubGlobal('fetch', server.fetch);
+	}
+	/** Generate answers as the server does: the secret, and the section's new revision. */
+	function generates() {
+		server.next('POST /settings/notifications/webhook-secret', () => {
+			server.change('notifications', { webhook_secret: { source: 'db' } });
+			return { status: 200, body: { secret: `lsw_${'ab'.repeat(32)}` } };
+		});
+	}
+
+	it("a generated secret clears the routes' notices at once, with no reload", async () => {
+		addressSaved();
+		generates();
+		await open('notifications');
+		const alerts = within(await screen.findByRole('group', { name: 'Alerts go to' }));
+		expect(alerts.getByRole('checkbox', { name: 'Webhook' })).toHaveProperty('disabled', true);
+		expect(screen.getAllByText(/need a signing secret first/).length).toBeGreaterThan(0);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Generate secret' }));
+		await until(() => expect(screen.queryAllByText(/need a signing secret first/)).toHaveLength(0));
+		expect(alerts.getByRole('checkbox', { name: 'Webhook' })).toHaveProperty('disabled', false);
+		// The user's own change: nothing announces it as made elsewhere.
+		expect(document.body.textContent).not.toContain('Updated elsewhere.');
+	});
+
+	it('a failed Generate leaves the notices, and re-reads nothing', async () => {
+		addressSaved();
+		server.next('POST /settings/notifications/webhook-secret', { status: 500, body: {} });
+		await open('notifications');
+		const alerts = within(await screen.findByRole('group', { name: 'Alerts go to' }));
+		const reads = server.requests('GET', '/settings/notifications').length;
+		await fireEvent.click(await screen.findByRole('button', { name: 'Generate secret' }));
+		await until(() => expect(posted('/settings/notifications/webhook-secret')).toHaveLength(1));
+		const webhook = within(screen.getByRole('region', { name: 'Webhook' }));
+		await until(() =>
+			expect(webhook.getAllByTestId('secret-status').at(-1)!.textContent).toContain('Not set')
+		);
+		expect(screen.getAllByText(/need a signing secret first/).length).toBeGreaterThan(0);
+		expect(alerts.getByRole('checkbox', { name: 'Webhook' })).toHaveProperty('disabled', true);
+		expect(server.requests('GET', '/settings/notifications')).toHaveLength(reads);
+	});
+
+	it('the re-read keeps an unsaved edit elsewhere on the screen', async () => {
+		addressSaved();
+		generates();
+		await open('notifications');
+		const host = await screen.findByLabelText('Mail server');
+		await type(host, 'smtp.example.org');
+		await fireEvent.click(await screen.findByRole('button', { name: 'Generate secret' }));
+		await until(() => expect(screen.queryAllByText(/need a signing secret first/)).toHaveLength(0));
+		expect((screen.getByLabelText('Mail server') as HTMLInputElement).value).toBe(
+			'smtp.example.org'
+		);
+	});
+
+	it("a failed re-read after Generate keeps the widget's own Set, and throws nothing", async () => {
+		addressSaved();
+		generates();
+		await open('notifications');
+		await screen.findByRole('group', { name: 'Alerts go to' });
+		// The screen is up: the next read of the section, the one after Generate, fails.
+		server.next('GET /settings/notifications', { status: 500, body: {} });
+		const reads = server.requests('GET', '/settings/notifications').length;
+		await fireEvent.click(await screen.findByRole('button', { name: 'Generate secret' }));
+		await until(() =>
+			expect(server.requests('GET', '/settings/notifications').length).toBeGreaterThan(reads)
+		);
+		const webhook = within(screen.getByRole('region', { name: 'Webhook' }));
+		expect(webhook.getAllByTestId('secret-status').at(-1)!.textContent!.trim()).toBe('Set');
+		expect(screen.getByLabelText('New signing secret')).toBeTruthy();
+	});
+
 	it('shows a new signing secret once, and asks before replacing it', async () => {
 		// The address is saved: the secret belongs to it.
 		server = fakeServer([
