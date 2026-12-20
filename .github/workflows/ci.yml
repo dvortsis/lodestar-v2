@@ -30,8 +30,10 @@ permissions:
 
 concurrency:
   # Scheduled runs get their own group, so a push to main can't cancel
-  # the nightly (G-m5a).
-  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
+  # the nightly (G-m5a). Each push to main gets a group of its own, so every
+  # merge's run starts and its drift checks run; the heavy jobs share a group
+  # per job across main pushes instead (HEAVY below, X-ci-main-concurrency).
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'nightly' || (github.event_name == 'push' && github.ref == 'refs/heads/main') && format('main-{0}', github.run_id) || github.ref }}
   # Only pull requests cancel superseded runs; main runs finish in order.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -180,6 +182,12 @@ jobs:
 
   lint:
     name: fmt + clippy
+    # HEAVY: on a push to main, one group per job across runs. A newer merge
+    # replaces only the pending one; a running one finishes. Any other event
+    # gets a group of its own (X-ci-main-concurrency).
+    concurrency:
+      group: ${{ github.workflow }}-heavy-lint-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.run_id }}
+      cancel-in-progress: false
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
@@ -258,6 +266,12 @@ jobs:
   # repository code (M8-PERF-3's runner guard).
   test:
     name: test (${{ matrix.os }}, ${{ matrix.shard }})
+    # HEAVY: on a push to main, one group per job across runs. A newer merge
+    # replaces only the pending one; a running one finishes. Any other event
+    # gets a group of its own (X-ci-main-concurrency).
+    concurrency:
+      group: ${{ github.workflow }}-heavy-test-${{ matrix.os }}-${{ matrix.shard }}-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.run_id }}
+      cancel-in-progress: false
     needs: changes
     if: needs.changes.outputs.test_os != '[]'
     strategy:
@@ -494,6 +508,12 @@ jobs:
 
   search-latency:
     name: search latency (§3)
+    # HEAVY: on a push to main, one group per job across runs. A newer merge
+    # replaces only the pending one; a running one finishes. Any other event
+    # gets a group of its own (X-ci-main-concurrency).
+    concurrency:
+      group: ${{ github.workflow }}-heavy-search-latency-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.run_id }}
+      cancel-in-progress: false
     needs: changes
     if: needs.changes.outputs.bench == 'true'
     runs-on: ubuntu-latest
@@ -546,6 +566,12 @@ jobs:
 
   relevance:
     name: relevance (§8)
+    # HEAVY: on a push to main, one group per job across runs. A newer merge
+    # replaces only the pending one; a running one finishes. Any other event
+    # gets a group of its own (X-ci-main-concurrency).
+    concurrency:
+      group: ${{ github.workflow }}-heavy-relevance-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.run_id }}
+      cancel-in-progress: false
     needs: changes
     if: needs.changes.outputs.bench == 'true'
     runs-on: ubuntu-latest
@@ -563,6 +589,12 @@ jobs:
 
   filter-budget:
     name: filter budget (§20.8)
+    # HEAVY: on a push to main, one group per job across runs. A newer merge
+    # replaces only the pending one; a running one finishes. Any other event
+    # gets a group of its own (X-ci-main-concurrency).
+    concurrency:
+      group: ${{ github.workflow }}-heavy-filter-budget-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.run_id }}
+      cancel-in-progress: false
     needs: changes
     if: needs.changes.outputs.filter == 'true'
     runs-on: ubuntu-latest
@@ -579,6 +611,12 @@ jobs:
 
   log-bench:
     name: logging hot path (B-log1b)
+    # HEAVY: on a push to main, one group per job across runs. A newer merge
+    # replaces only the pending one; a running one finishes. Any other event
+    # gets a group of its own (X-ci-main-concurrency).
+    concurrency:
+      group: ${{ github.workflow }}-heavy-log-bench-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.run_id }}
+      cancel-in-progress: false
     needs: changes
     if: needs.changes.outputs.log_bench == 'true'
     runs-on: ubuntu-latest
@@ -597,6 +635,12 @@ jobs:
 
   mmap-retention:
     name: mmap cache retention (X-mmap-cache-prune)
+    # HEAVY: on a push to main, one group per job across runs. A newer merge
+    # replaces only the pending one; a running one finishes. Any other event
+    # gets a group of its own (X-ci-main-concurrency).
+    concurrency:
+      group: ${{ github.workflow }}-heavy-mmap-retention-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.run_id }}
+      cancel-in-progress: false
     needs: changes
     if: needs.changes.outputs.mmap_retention == 'true'
     runs-on: ubuntu-latest
@@ -622,6 +666,12 @@ jobs:
   # or anything it builds), docs/decisions/2026-11-11-PK-win-soak-ci.md.
   windows-gc-stress:
     name: windows GC stress (PK-win-soak-ci)
+    # HEAVY: on a push to main, one group per job across runs. A newer merge
+    # replaces only the pending one; a running one finishes. Any other event
+    # gets a group of its own (X-ci-main-concurrency).
+    concurrency:
+      group: ${{ github.workflow }}-heavy-windows-gc-stress-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.run_id }}
+      cancel-in-progress: false
     needs: changes
     if: needs.changes.outputs.mmap_retention == 'true'
     runs-on: windows-latest
@@ -772,6 +822,12 @@ jobs:
 
   importer:
     name: bitmagnet importer (PostgreSQL)
+    # HEAVY: on a push to main, one group per job across runs. A newer merge
+    # replaces only the pending one; a running one finishes. Any other event
+    # gets a group of its own (X-ci-main-concurrency).
+    concurrency:
+      group: ${{ github.workflow }}-heavy-importer-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.run_id }}
+      cancel-in-progress: false
     needs: changes
     if: needs.changes.outputs.importer == 'true'
     runs-on: ubuntu-latest
@@ -803,6 +859,12 @@ jobs:
   # and the job summary names them.
   fuzz:
     name: fuzz (shard ${{ matrix.shard }})
+    # HEAVY: on a push to main, one group per job across runs. A newer merge
+    # replaces only the pending one; a running one finishes. Any other event
+    # gets a group of its own (X-ci-main-concurrency).
+    concurrency:
+      group: ${{ github.workflow }}-heavy-fuzz-${{ matrix.shard }}-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.run_id }}
+      cancel-in-progress: false
     needs: changes
     # The scheduled nightly skips it: fuzz-nightly.yml runs every target for
     # ten minutes then (TEST-04).
@@ -954,6 +1016,12 @@ jobs:
   # on the owner's PC.
   soak-collector-windows:
     name: soak collector (Windows)
+    # HEAVY: on a push to main, one group per job across runs. A newer merge
+    # replaces only the pending one; a running one finishes. Any other event
+    # gets a group of its own (X-ci-main-concurrency).
+    concurrency:
+      group: ${{ github.workflow }}-heavy-soak-collector-windows-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.run_id }}
+      cancel-in-progress: false
     needs: changes
     if: needs.changes.outputs.soak_tools == 'true'
     runs-on: windows-latest
@@ -1167,14 +1235,70 @@ jobs:
 
   ci-ok:
     name: ci-ok
+    # Reads whether a newer main push run exists (below).
+    permissions:
+      actions: read
     needs: [changes, lint, openapi, test, size-budget, search-latency, relevance, importer, fuzz, log-bench, mmap-retention, windows-gc-stress, windows-service-smoke, soak-tools, soak-collector-windows, unraid-templates, companion-pins, update-manifest, infra, advisories, rust-docs]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - env:
+      - if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+        env:
           RESULTS: ${{ toJSON(needs.*.result) }}
         run: |
           echo "$RESULTS"
           if echo "$RESULTS" | grep -Eq '"(failure|cancelled)"'; then
             echo "A required job failed or was cancelled."; exit 1
           fi
+      # A push to main: a heavy job a newer merge replaced while pending reads
+      # `cancelled`. That passes only for a HEAVY job that never started (no
+      # runner: a job that timed out or was stopped by hand after it started had
+      # one), and only when a newer main push run exists. A failure, or any other
+      # cancelled job, fails.
+      - if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+          NEEDS: ${{ toJSON(needs) }}
+          HEAVY: lint test fuzz importer search-latency relevance filter-budget log-bench mmap-retention windows-gc-stress soak-collector-windows
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          echo "$RESULTS"
+          if echo "$RESULTS" | grep -q '"failure"'; then
+            echo "A required job failed."; exit 1
+          fi
+          cancelled=$(jq -r 'to_entries[] | select(.value.result == "cancelled") | .key' <<<"$NEEDS")
+          [ -n "$cancelled" ] || exit 0
+          for job in $cancelled; do
+            case " $HEAVY " in
+              *" $job "*) ;;
+              *) echo "$job was cancelled: only a heavy job a newer merge replaced may be."; exit 1 ;;
+            esac
+          done
+          # Cancelled jobs that had a runner (timed out, or stopped by hand after
+          # they started), then those that never had one (replaced while pending).
+          read -r started replaced < <(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.conclusion == "cancelled")]
+                  | [(map(select((.runner_name // "") != "")) | length),
+                     (map(select((.runner_name // "") == "")) | length)] | map(tostring) | join(" ")')
+          echo "cancelled jobs: ${started:-?} started, ${replaced:-?} replaced while pending"
+          if [ "$started" != 0 ]; then
+            echo "A cancelled job had started (timed out or stopped by hand)."; exit 1
+          fi
+          if ! [ "$replaced" -gt 0 ] 2>/dev/null; then
+            echo "No replaced job found for the cancelled need."; exit 1
+          fi
+          newest=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=1" \
+            --jq '.workflow_runs[0].run_number')
+          echo "this run: $RUN_NUMBER; newest main push run: ${newest:-none}"
+          if ! [ "$newest" -ge 0 ] 2>/dev/null; then
+            echo "The newest main run couldn't be read."; exit 1
+          fi
+          if ! [ "$newest" -gt "$RUN_NUMBER" ]; then
+            # A heavy job joins its group when `changes` ends, not in run order, so
+            # an older run's job can replace a newer one's (X-ci-main-concurrency).
+            echo "ci-ok: a heavy job was replaced by an older main run's job; re-run failed jobs"; exit 1
+          fi
+          echo "Superseded by main run $newest: its replaced heavy jobs pass."

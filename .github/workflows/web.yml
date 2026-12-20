@@ -12,7 +12,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Each push to main gets a group of its own, so every merge's run (its size
+  # check included) starts (X-ci-main-concurrency).
+  group: ${{ github.workflow }}-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && format('main-{0}', github.run_id) || github.ref }}
   # Only pull requests cancel superseded runs; main runs finish in order.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 

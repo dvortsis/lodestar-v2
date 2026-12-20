@@ -42,11 +42,10 @@ request gets:
   the Windows update or service code, what builds and dispatches it, the
   update crate, the store's snapshots, `packaging/windows/`, the smoke's own
   files or this workflow (WINDOWS_SMOKE below). Unlike the other jobs, a push
-  to main is filtered the same way, from the push's `before` to its head. When
-  a newer push's run replaces a pending one (main's runs share one concurrency
-  group), the replaced push's changes aren't in the newer push's diff: the
-  nightly, which always runs it, covers them. A manual run and the `full-ci`
-  label always run it too;
+  to main is filtered the same way, from the push's `before` to its head. Each
+  push to main gets a run of its own, which runs the smoke on its own diff
+  (X-ci-main-concurrency); the nightly always runs it too. A manual run and the
+  `full-ci` label always run it too;
 - `web` and `e2e` for web.yml / e2e.yml (see WEB_INPUTS below). Those two
   workflows always run on a pull request and use these outputs to skip their
   heavy jobs, so their `web-ok` / `e2e-ok` aggregates can be required.

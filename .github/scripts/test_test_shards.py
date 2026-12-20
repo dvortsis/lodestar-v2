@@ -251,7 +251,8 @@ class Workflow(unittest.TestCase):
         body = self.job("ci-ok")
         needs = re.search(r"needs: \[(.*?)\]", body).group(1).split(", ")
         self.assertIn("test", needs)
-        script = re.search(r"run: \|\n(.*)", body, re.S).group(1)
+        # The first step's script: up to the next step (X-ci-main-concurrency).
+        script = re.search(r"run: \|\n(.*?)(?=\n      \S|\Z)", body, re.S).group(1)
         script = "\n".join(line[10:] for line in script.splitlines())
 
         def run(results):
