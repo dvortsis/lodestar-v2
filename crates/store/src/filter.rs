@@ -96,7 +96,9 @@ pub const FLOOR_RULES: [&str; 3] = ["CS-1a", "CS-1b", "CS-8a"];
 
 /// Rules whose quarantine never expires (the filter's CS-0a; a filter
 /// test keeps it equal): the core couldn't judge the torrent, so only a
-/// release lifts the hold, never the passing of time.
+/// release lifts the hold, never the passing of time. Its sealed name
+/// goes at its expiry ([`Store::purge_filter`]): the hold keeps its hash,
+/// rule and payload signature.
 pub const KEPT_RULES: [&str; 1] = ["CS-0a"];
 
 /// A quarantine row under one of [`KEPT_RULES`], with or without a
@@ -106,6 +108,17 @@ pub(crate) fn kept_hold_sql(col: &str) -> String {
     format!(
         "({col} = '{a}' OR substr({col}, 1, {n}) = '{a}+')",
         n = a.len() + 1
+    )
+}
+
+/// Clears the sealed name of every kept hold ([`KEPT_RULES`]) whose
+/// expiry has passed, `?1` the time: the hold and its payload signature
+/// stay. Shared by the live purge and the snapshots'.
+pub(crate) fn expire_kept_names_sql() -> String {
+    format!(
+        "UPDATE quarantine SET sealed = NULL
+         WHERE expires_at <= ?1 AND sealed IS NOT NULL AND {}",
+        kept_hold_sql("rule")
     )
 }
 
@@ -1733,7 +1746,9 @@ impl Store {
     /// `hits_before`. An expired quarantine is released (its hash becomes
     /// fetchable again), except an adult hold, which becomes a tombstone:
     /// its sealed name goes, its hash stays refused (§20.9). A hash that's
-    /// also tombstoned isn't released: the tombstone still refuses it.
+    /// also tombstoned isn't released: the tombstone refuses it. A
+    /// kept hold ([`KEPT_RULES`]) stays held, and only its sealed name goes
+    /// (§2.16): it keeps its hash, rule, times and payload signature.
     /// Returns the released hashes and how many hits were removed.
     pub fn purge_filter(&mut self, now: i64, hits_before: i64) -> Result<(Vec<[u8; 20]>, usize)> {
         let tx = crate::begin_write(&mut self.conn)?;
@@ -1774,6 +1789,7 @@ impl Store {
             ),
             [now],
         )?;
+        tx.execute(&expire_kept_names_sql(), [now])?;
         let hits = tx.execute("DELETE FROM filter_hits WHERE at < ?1", [hits_before])?;
         tx.commit()?;
         // Every purge scrubs (hourly on the writer), not only one that
@@ -3227,6 +3243,103 @@ mod tests {
         // A release still lifts it.
         assert!(s.release(&[1; 20]).unwrap());
         assert!(s.quarantine_rule(&[1; 20]).unwrap().is_none());
+    }
+
+    /// A kept hold keeps its sealed name for its hold time and stays held
+    /// after it: its hash, rule, times and payload
+    /// signature stay, it's refused and listed, no purge or release by
+    /// rule or batch lifts it, and its signature gives a CS-8a key.
+    #[test]
+    fn a_kept_hold_keeps_its_name_for_its_hold_time() {
+        let mut s = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let [kept] = KEPT_RULES;
+        let adult = format!("{kept}+adult");
+        for (h, rule, expires) in [(1u8, kept, 20), (2, adult.as_str(), 20), (3, kept, 200)] {
+            s.conn
+                .execute(
+                    "INSERT INTO quarantine (hash, rule, sealed, at, expires_at, sig)
+                     VALUES (?1, ?2, x'6e616d65', 10, ?3, ?4)",
+                    params![&[h; 20][..], rule, expires, 40 + i64::from(h)],
+                )
+                .unwrap();
+        }
+        type Row = (String, Option<Vec<u8>>, i64, i64, Option<i64>);
+        let row = |s: &Store, h: u8| -> Row {
+            s.conn
+                .query_row(
+                    "SELECT rule, sealed, at, expires_at, sig FROM quarantine WHERE hash = ?1",
+                    [&[h; 20][..]],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+                .unwrap()
+        };
+        let (released, _) = s.purge_filter(100, 0).unwrap();
+        assert!(released.is_empty());
+        assert_eq!(row(&s, 1), (kept.to_owned(), None, 10, 20, Some(41)));
+        assert_eq!(row(&s, 2), (adult.clone(), None, 10, 20, Some(42)));
+        let name = Some(b"name".to_vec());
+        assert_eq!(row(&s, 3), (kept.to_owned(), name, 10, 200, Some(43)));
+        assert_eq!(s.held_among(&[[1; 20], [2; 20]]).unwrap(), [true, true]);
+        assert_eq!(s.quarantine_row(&[1; 20]).unwrap().unwrap().sealed, None);
+        assert_eq!(s.quarantined(10).unwrap().len(), 3);
+        assert!(s.tombstones(10).unwrap().is_empty());
+        assert_eq!(s.release_many(&[[1; 20], [2; 20]]).unwrap(), [false, false]);
+        let rules = [kept.to_owned(), adult.clone()];
+        assert_eq!(s.release_rules(&rules, |_| {}).unwrap(), 0);
+        assert_eq!(s.cs_sigs_for(&[[1; 20]]).unwrap(), [41]);
+        s.purge_filter(1_000, 0).unwrap();
+        assert_eq!(row(&s, 1), (kept.to_owned(), None, 10, 20, Some(41)));
+        assert_eq!(row(&s, 3).1, None, "at its own expiry");
+        // Its own release lifts it.
+        assert!(s.release(&[1; 20]).unwrap());
+        assert_eq!(s.held_among(&[[1; 20]]).unwrap(), [false]);
+    }
+
+    /// A kept hold's sealed name, once its hold time is over, is in
+    /// neither the database file nor the WAL; the hold stays.
+    #[test]
+    fn a_kept_hold_past_its_hold_time_has_no_name() {
+        let marker = b"kept-name-marker-3f9a61";
+        let mut sealed: Vec<u8> = (0..20_000u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+            .collect();
+        sealed.extend_from_slice(marker);
+        let contains = |hay: &[u8]| hay.windows(marker.len()).any(|w| w == marker);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let mut s = Store::open(&path, StoreConfig::default()).unwrap();
+        let h = [9u8; 20];
+        let [kept] = KEPT_RULES;
+        let tx = s.conn.transaction().unwrap();
+        write(
+            &tx,
+            &[Filtered {
+                hashes: &[h],
+                rule: kept,
+                action: 4,
+                held: Some(Held::Quarantine),
+                sealed: Some(&sealed),
+                evidence: &[],
+                at: 10,
+                expires_at: 20,
+                adult_hold: false,
+            }],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let wal = dir.path().join("t.db-wal");
+        let on_disk = || {
+            let mut all = std::fs::read(&path).unwrap();
+            all.extend(std::fs::read(&wal).unwrap_or_default());
+            all
+        };
+        assert!(contains(&on_disk()), "the name was written");
+        s.purge_filter(100, 0).unwrap();
+        assert!(
+            !contains(&on_disk()),
+            "the name is gone after its hold time"
+        );
+        assert_eq!(s.held_among(&[h]).unwrap(), [true]);
     }
 
     /// Deleting a held hash through any of the store's paths leaves its
