@@ -1,0 +1,59 @@
+audit_id,title,owner,applicability,maturity,disposition,evidence_ids,finding_ids,limitations
+01,Product requirements and functionality,A,Applicable,Requirements thorough; most implemented,"Reviewed, findings recorded",E-030;E-031,F-007;F-008;F-009;F-022,Owner first-run walkthrough not done (queue 26)
+02,Feature necessity and scope optimization,A,Applicable,Wide scope; owner already moved v0.8 and v0.7 tails to 1.1 (§2.93),"Reviewed, findings recorded",E-002,F-028,No usage data pre-release
+03,Competitive analysis and industry best practices,A,Applicable,bitmagnet comparator measured 316.65/min on host of record,"Reviewed, findings recorded",E-010;E-011,F-001;F-005,Better-than-bitmagnet scorecard not yet run
+04,"Overall architecture, topology and design simplicity",B,Applicable,Built; v0.5.1 shipped,"Reviewed, findings recorded",E-040;E-041,F-010;F-014;F-027,Runtime topology under load not observed
+05,Technology stack and open-source reuse,B,Applicable,Built; 466 locked packages,"Reviewed, findings recorded",E-042,F-026;F-029,None
+06,Data architecture and integrity,B,Applicable,Built,"Reviewed, no material findings",E-043,,Positive: forward-only snapshot migrations; v1/v2 dedup; watermarked index
+07,Security and privacy,D,Applicable,Strong design; 4 of 8 M8 surface reviews done; 13 held fix slices open,"Reviewed, findings recorded",E-050;E-051;E-012,F-002;F-003;F-006,"Sampled, not a certification. F-002, F-003 and F-026 are held: Detail is held until a release with the fix is published (docs/security/v1/README.md §5)."
+08,"Protocol, standards and ecosystem compatibility",B,Applicable,Built,"Reviewed, no material findings",E-044,,No interop run against live clients
+09,Algorithmic efficiency and computational complexity,B,Applicable,Built,Partially reviewed,E-045,F-030,No crawler profile at 100/min
+10,Testing and quality assurance strategy,C,Applicable,"Mature: 9,310 tests, 268 proptest blocks, 59 fuzz targets, 126 Playwright specs","Reviewed, findings recorded",E-060;E-001,F-016;F-011,Parent ran core-crate tests only (disk budget)
+11,Human-centric UX/UI design,A,Applicable,Mature; two review rounds; DR-a blockers fixed,"Reviewed, findings recorded",E-031,F-008;F-025,M8-DR second half pending
+12,Accessibility and inclusive design,A,Applicable,axe in CI across widths and themes; keyboard e2e; reduced motion,"Reviewed, no material findings",E-032,,Screen reader by emulation only (owner D7)
+13,Feature interoperability and behavioral consistency,A,Applicable,Mostly consistent; several split settings,"Reviewed, findings recorded",E-033,F-008;F-022;F-023;F-024,None
+14,Business logic and functional accuracy,A,Applicable,Doc-example tests and golden corpora,Partially reviewed,E-034,F-022;F-023,Ranking/classify sampled only
+15,Automation and intelligent defaults,A,Applicable,Safe defaults; CR-COMB will change crawler defaults,"Reviewed, findings recorded",E-035,F-009;F-024,None
+16,User control and error prevention,A,Applicable,"Purge previews, Cancel-first dialogs, password on filter weakening","Reviewed, findings recorded",E-036,F-007,None
+17,Internationalization and localization,A,Applicable (en + zh; RTL not in scope),"en/zh parity 4,829 keys; CJK bigrams; NFKC","Reviewed, findings recorded",E-037,F-023;F-031,zh text quality not judged
+18,"Performance, throughput and responsiveness",C,Applicable,200k gates pass with headroom; crawl gate unmet,"Reviewed, findings recorded",E-010;E-061,F-001;F-005,No 10M or 100/min measurement exists
+19,Scalability and capacity planning,C,Applicable,Unmeasured above 100k,Partially reviewed,E-062,F-005,10M import and search unmeasured
+20,Resource management and scheduling,C,Applicable,Bounded queues throughout,"Reviewed, no material findings",E-063,,Behaviour at 100/min crawl unobserved
+21,"Search, query and data-access optimization",B,Applicable,Built,"Reviewed, findings recorded",E-041,F-010;F-005,10M latency rows unmeasured
+22,"Data retrieval, processing and caching",C,Applicable,Generation-keyed bounded cache,"Reviewed, no material findings",E-064,,None
+23,Storage and resource lifecycle,C,Applicable,Retention and purge implemented,"Reviewed, findings recorded",E-065,F-018;F-019,Snapshot sizes at 10M
+24,Edge cases and failure modes,C,Applicable,"Disk full, clock skew, power loss handled","Reviewed, findings recorded",E-066,F-018,Full-disk test of a live install not run
+25,"Fault tolerance, resilience and recovery",C,Applicable,"Mature: retained failed batch, store-behind-index repair","Reviewed, no material findings",E-067,,None
+26,Backup and disaster recovery,C,Applicable,CLI backup only; manual restore,"Reviewed, findings recorded",E-068,F-007,No restore drill exists
+27,Code quality and engineering standards,B,Applicable,unsafe_code forbid; near-zero prod unwrap,"Reviewed, no material findings",E-046,,Clippy not run by parent
+28,Maintainability and extensibility,B,Applicable,Built,"Reviewed, findings recorded",E-047,F-012;F-014;F-027,None
+29,Dependency and software supply-chain management,D,Applicable,0 RustSec matches (advisory-db 2026-12-11); cargo-deny in ci-ok; actions SHA-pinned,"Reviewed, findings recorded",E-052,F-021,"npm advisories reasoned only, no audit run"
+30,Configuration and state management,B,Applicable,Clear precedence; validated settings,"Reviewed, findings recorded",E-048,F-029,None
+31,Development workflow and quality governance,D,Applicable,Mature process,"Reviewed, findings recorded",E-053;E-012,F-003;F-013;F-017,Environment protection rules returned 403
+32,Documentation and knowledge management,D,Applicable,User docs accurate on 12-claim sample; plan docs stale,"Reviewed, findings recorded",E-054,F-014,None
+33,Cross-platform compatibility and portability,D,Applicable,Linux/Windows/macOS in CI; arm64 built,"Reviewed, no material findings",E-055,,arm64 runtime depth; Windows VPN bind proof open (PR 1409)
+34,"Deployment, installation and packaging",D,Applicable,Digest-pinned distroless image; compose binds 127.0.0.1,"Reviewed, findings recorded",E-056,F-020,Clean installs not executed
+35,"Observability, logging and diagnostics",C,Applicable,Mature logs and metrics; alert delivery unbuilt,"Reviewed, findings recorded",E-069,F-019;F-008,None
+36,"Updates, migrations and backward compatibility",D,Applicable,Signed manifest and key chain; store refuses newer schema,"Reviewed, findings recorded",E-057,F-011;F-002,No upgrade run from a real v0.5.1 folder
+37,Operational management and supportability,D,Applicable,"HEALTHCHECK, /healthz, /metrics, backup/reindex/vacuum CLI","Reviewed, no material findings",E-058,,None
+38,Cost and operational efficiency,D,Partially applicable (dev-time cloud only; product is self-hosted),"Caps recorded (§2.85, §2.87); expiration guard",Partially reviewed,E-059,,Actual AWS spend not checked (no AWS calls made)
+39,"Legal, regulatory and licensing compliance",D,Applicable,AGPL-3.0-or-later; licence allowlist enforced,"Reviewed, no material findings",E-070,,Not legal advice; jurisdictional review not done
+40,Production readiness and release qualification,C,Applicable,1.0 gates defined; 0 of 14 RC gates green,"Reviewed, findings recorded",E-011;E-071,F-001;F-004;F-005,None
+41,End-to-end integration and system consistency,C,Applicable,In-process DHT-to-search e2e; real UI-API nightly only,"Reviewed, findings recorded",E-072,F-004,None
+42,Architectural complexity and technical debt reassessment,B,Applicable,~361k production lines; core engine ~109k,"Reviewed, findings recorded",E-040,F-012;F-026;F-028,Scope value is owner-approved
+43,Requirements reconciliation and traceability,A,Applicable,Excellent decision trail; stale plan text,"Reviewed, findings recorded",E-038,F-014,None
+44,Independent comprehensive final review,Parent,Applicable,Parent synthesis plus one reciprocal specialist round,"Reviewed, findings recorded",E-000;E-090,F-001;F-002;F-003,Specialists share one model family; independence is procedural only
+45,Implementation and architecture drift,B,Applicable,Built,"Reviewed, findings recorded",E-049,F-010;F-014,None
+46,Dead code and redundancy elimination,B,Applicable,Built,"Reviewed, findings recorded",E-049,F-026;F-028,Release-binary symbol check not run
+47,Legacy modernization,B,"Limited (greenfield 2026, edition 2024)",Current dependencies,"Reviewed, no material findings",E-042,,None
+48,Historical defect and regression analysis,C,Applicable,40 flake and 54 fix records; flakes root-caused,"Reviewed, findings recorded",E-073,F-017,Shallow clone (237 commits)
+49,Refactoring and consolidation opportunities,B,Applicable,Built,"Reviewed, findings recorded",E-047,F-012;F-026;F-027,None
+50,Feature utilization and effectiveness,A,Applicable (pre-release),No telemetry by design,Partially reviewed,E-039,F-025,Production utilization unverified (E5)
+51,Implementation completeness and gap analysis,A,Applicable,"Tracked slices mostly done; 39 of 134 R-v1-cut deps open (connector, 2026-12-12)","Reviewed, findings recorded",E-002;E-011,F-007;F-008;F-009,Connector derives state from PR titles
+52,Development sequencing and dependency analysis,B,Applicable,1.0 path in progress,"Reviewed, findings recorded",E-002;E-010,F-001;F-005;F-006,None
+53,Architectural feasibility and proof of concept,B,Applicable,Crawler gate unproven,"Reviewed, findings recorded",E-010,F-001,Round-1 outcome pending
+54,Rework prevention and development efficiency,B,Applicable,—,"Reviewed, findings recorded",E-047,F-005;F-012;F-014,None
+55,Temporary implementation and workaround review,C,Applicable,Few tagged markers; inactive features labelled,"Reviewed, findings recorded",E-074,F-032;F-008,None
+56,Requirement-to-implementation alignment,A,Applicable,Inactive settings labelled honestly; some CTAs/help still claim behaviour,"Reviewed, findings recorded",E-033,F-008;F-009;F-024,None
+57,Premature optimization and abstraction,B,Applicable,—,"Reviewed, findings recorded",E-049,F-028,None
+58,Remaining development roadmap optimization,A,Applicable,Critical path = crawler gate then R-v1-cut then RC gates,"Reviewed, findings recorded",E-002;E-011,F-001,Round-1 outcome unknown
