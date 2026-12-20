@@ -1,4 +1,4 @@
-# X-windows-tz decisions (PR pending)
+# X-windows-tz decisions (#1596)
 
 Windows ran the digest hour and the update install window in UTC. jiff was built with only `tzdb-zoneinfo`, and Windows has no zoneinfo, so `update::window::local_zone()` couldn't look up the PC's zone and fell back to UTC. The runner approved step 0 on 2026-12-20.
 
@@ -28,11 +28,13 @@ Windows ran the digest hour and the update install window in UTC. jiff was built
 - It runs in CI's `test (windows-latest, …)` matrix, which runs `cargo test --workspace` (sharded) on Windows whenever Rust changes. CI needed no change.
 
 ## Text
+- **The in-app help** for **Digest hour** (en and zh, `settings_insights_digest_hour_help`, granted by the runner) now reads "The hour it is sent (0–23), in the server's time zone. In a container, that's UTC unless TZ is set." The old help's "UTC unless TZ is set" was wrong on Windows.
+- **Size (runner, §2.26, 2026-12-20):** `Settings connection messages (on demand)` goes from 4,583 B to **4,672 B**: the measured 4,608 B plus 64 B, rounded up to a multiple of 64. Main measured 4,582 B, and the new help adds 26 B. The runner chose this shorter of two measured wordings; the longer one, naming Windows, measured 4,637 B.
 - **The guide:**
   - chapter 4 (the settings table and the install-window bullet), section 5.4 and its takeaway, appendix B (`updates.window`, `insights.digest_hour`) and the glossary's "Install window";
   - Windows uses the PC's time zone, newer than v0.5.1, and v0.5.1 is UTC on Windows.
 - **Packaging:**
-  - the `TZ` description in `packaging/unraid/lodestar.xml` and `lodestar-gluetun.xml` now reads "Time zone for the digest hour and the update install window. Log times stay UTC.";
+  - the `TZ` description in `packaging/unraid/lodestar.xml` and `lodestar-gluetun.xml` now reads "Time zone for the update install window and, newer than v0.5.1, the digest hour. Log times stay UTC." (runner review);
   - the worker template says "Not used by a worker today. Log times stay UTC.": a worker runs neither the digest nor the update engine (`cli/worker.rs` doesn't use `update::` or `local_zone`), so `TZ` changes nothing there (fresh review);
   - the `docker-compose.yml` comment and `packaging/docker/README.md` say the same.
   - `packaging/docker/compose.worker.yml` has no `TZ` comment, so it's unchanged.

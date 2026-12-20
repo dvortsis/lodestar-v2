@@ -3,8 +3,9 @@
 //! security fixes included (§2.13); Install now skips it.
 //!
 //! Local time is the host's: `TZ`, else `/etc/localtime` (jiff's system
-//! zone, with the zoneinfo database for a `TZ` name); on Windows, the PC's
-//! zone, looked up in the database bundled with the build. With no zone found
+//! zone, with the zoneinfo database for a `TZ` name); on Windows, `TZ` if
+//! set, else the PC's zone, looked up in the database bundled with the
+//! build. With no zone found
 //! the window is in UTC, and `/updates` says so (`window_zone`). A
 //! boundary in a DST gap is the transition itself (the first moment the
 //! clock reads past it). A repeated hour counts on both passes: the
@@ -123,9 +124,9 @@ fn first(now: i64, tz: &TimeZone, hit: impl Fn(i64) -> bool) -> Option<i64> {
 
 /// The host's time zone and its name; UTC (`found` false) when none can
 /// be found. On Unix, from `TZ` or `/etc/localtime` with the system's
-/// zoneinfo; on Windows, the PC's zone, looked up in the database bundled
-/// with the build (jiff's `tzdb-bundle-platform`, X-windows-tz), which
-/// changes with that crate, not with Windows Update.
+/// zoneinfo; on Windows, `TZ` if set, else the PC's zone, looked up in the
+/// database bundled with the build (jiff's `tzdb-bundle-platform`,
+/// X-windows-tz), which changes with that crate, not with Windows Update.
 pub fn local_zone() -> (TimeZone, String, bool) {
     match TimeZone::try_system() {
         Ok(tz) => {
@@ -410,8 +411,8 @@ mod tests {
     }
 
     /// Windows has no zoneinfo: the bundled database resolves a named zone,
-    /// and the PC's own zone (X-windows-tz). A runner set to UTC checks the
-    /// lookup only.
+    /// and the PC's own zone (X-windows-tz). A runner set to UTC still checks
+    /// the lookup and that its zone is found, but not its name.
     #[cfg(windows)]
     #[test]
     fn windows_resolves_named_zones_and_the_pcs_own() {
