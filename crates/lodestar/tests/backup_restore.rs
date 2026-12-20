@@ -9,8 +9,8 @@
 //!   accepted.
 //! - **The backup:** `lodestar backup --to <folder>` while that server
 //!   runs, into a folder of its own outside the data folder, as the guide
-//!   has the user copy it off the machine (`docs/user/03-keep-lodestar-safe.md`
-//!   §3.7, `docs/operations.md` §7). The source data folder is then
+//!   has the user copy it off the machine (the user guide's §3.7 and
+//!   `docs/operations.md` §7). The source data folder is then
 //!   stopped and, where the OS lets the test delete it at once, deleted:
 //!   nothing after that can come from it.
 //! - **The restore:** the steps of the backup's own `README.txt`, which
