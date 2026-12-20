@@ -564,6 +564,52 @@ fn ephemeral_ports_alert(e: &InsightsException) -> String {
     }
 }
 
+/// `filter_core_gate`: the core re-judge's phase and progress, in the
+/// Insights screen's words (#1583/#1588), and how long it's been stuck if
+/// it is. Only the exception's own numbers: no torrent is named.
+fn core_gate_alert(e: &InsightsException) -> String {
+    let gate = e.core_gate.as_ref();
+    let done = gate
+        .filter(|g| g.phase == 2)
+        .and_then(|g| g.progress)
+        .map(|p| format_percent(p, 0));
+    let mut out = match done {
+        Some(done) => format!(
+            "Filtering is checking every stored torrent again after a rules change: {done} \
+             done."
+        ),
+        None => "Filtering is checking stored torrents again after a rules change, the \
+                 likeliest first."
+            .into(),
+    };
+    out.push_str(" Until it's done, search and browse show only the torrents already checked.");
+    match gate.and_then(|g| g.stalled_since.map(|at| (at, g.failed_attempts))) {
+        // Stuck: no "No action needed." beside "report the problem".
+        Some((at, tries)) => {
+            let at = format_date_time(at);
+            match tries {
+                Some(n) => {
+                    let _ = write!(
+                        out,
+                        " Stuck after {} {} in a row; the first failed try was {at} UTC.",
+                        format_count(n),
+                        if n == 1 { "try" } else { "tries" }
+                    );
+                }
+                None => {
+                    let _ = write!(out, " Stuck since {at} UTC.");
+                }
+            }
+            out.push_str(
+                " If this doesn't clear, use Copy diagnostics (Settings \u{2192} About) and \
+                 report the problem.",
+            );
+        }
+        None => out.push_str(" No action needed."),
+    }
+    out
+}
+
 fn alert(e: &InsightsException) -> Alert {
     let value = exception_value(e);
     let message = match (e.kind.as_str(), value) {
@@ -605,6 +651,7 @@ fn alert(e: &InsightsException) -> Alert {
         }
         ("data_filesystem", _) => data_filesystem_alert(e),
         ("ephemeral_ports", _) => ephemeral_ports_alert(e),
+        ("filter_core_gate", _) => core_gate_alert(e),
         (kind, value) => {
             let kind = clean(kind);
             match value {
@@ -1304,6 +1351,93 @@ mod tests {
             since: T - 600,
             unit: unit.map(Into::into),
             value,
+        }
+    }
+
+    fn core_gate(
+        phase: u8,
+        progress: Option<f64>,
+        stuck: Option<(i64, Option<u64>)>,
+    ) -> InsightsException {
+        let mut e = exception("filter_core_gate", None, None, fix("settings", "filters"));
+        e.severity = if stuck.is_some() {
+            Severity::Error
+        } else {
+            Severity::Warning
+        };
+        e.core_gate = Some(crate::dto::insights::CoreGateProgress {
+            phase,
+            after: 420,
+            max_id: 1_000,
+            progress,
+            stalled_since: stuck.map(|(at, _)| at),
+            failed_attempts: stuck.and_then(|(_, n)| n),
+        });
+        e
+    }
+
+    /// The core re-judge in the Insights screen's words: moving in either
+    /// phase, or stuck; never the generic line.
+    #[test]
+    fn a_held_back_core_rejudge_is_worded() {
+        const UNTIL: &str =
+            "Until it's done, search and browse show only the torrents already checked.";
+        const REPORT: &str = "If this doesn't clear, use Copy diagnostics (Settings \u{2192} About) and report the problem.";
+        let phase1 = "Filtering is checking stored torrents again after a rules change, the likeliest first.";
+        let cases = [
+            (
+                core_gate(1, None, None),
+                format!("{phase1} {UNTIL} No action needed."),
+                "Warning",
+            ),
+            (
+                core_gate(2, Some(0.42), None),
+                format!(
+                    "Filtering is checking every stored torrent again after a rules change: 42% done. \
+                     {UNTIL} No action needed."
+                ),
+                "Warning",
+            ),
+            // Phase 2 with nothing stored yet: no percent to give.
+            (
+                core_gate(2, None, None),
+                format!("{phase1} {UNTIL} No action needed."),
+                "Warning",
+            ),
+            (
+                core_gate(2, Some(0.99), Some((T - 7_200, Some(3)))),
+                format!(
+                    "Filtering is checking every stored torrent again after a rules change: 99% done. \
+                     {UNTIL} Stuck after 3 tries in a row; the first failed try was Oct 22, 2026, \
+                     12:05 UTC. {REPORT}"
+                ),
+                "Error",
+            ),
+            (
+                core_gate(1, None, Some((T - 7_200, None))),
+                format!("{phase1} {UNTIL} Stuck since Oct 22, 2026, 12:05 UTC. {REPORT}"),
+                "Error",
+            ),
+        ];
+        for (e, want, severity) in cases {
+            let a = alert(&e);
+            assert_eq!(a.message, want);
+            assert_eq!(a.severity, severity);
+            assert_eq!(a.link.as_deref(), Some("/settings/filters"));
+            let mut o = week();
+            o.exceptions = vec![e];
+            let d = render(&o, DigestPeriod::Weekly, T);
+            assert_inert(&d);
+            // One sentence for every copy: the text, the HTML and email's
+            // (escaped there: the HTML escapes the apostrophe).
+            let escaped = want.replace('\'', "&#39;");
+            assert!(d.text.contains(&want), "{}", d.text);
+            assert!(d.html.contains(&escaped), "{}", d.html);
+            assert!(d.mail_html.contains(&escaped), "{}", d.mail_html);
+            for part in [&d.text, &d.html, &d.mail_html] {
+                assert!(!part.contains("Needs attention: filter_core_gate"));
+                assert!(!(part.contains("Stuck") && part.contains("No action needed")));
+            }
         }
     }
 

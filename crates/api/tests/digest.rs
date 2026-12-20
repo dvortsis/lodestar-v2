@@ -744,9 +744,33 @@ async fn a_private_source_result_is_counted_and_never_named() {
             .record_searchable(last, (NOW_H - 2) * 3600 + 440, CODES)
             .unwrap();
     };
+    // A stuck core re-judge in both, so the digest's sentence for it is
+    // checked too: it names nothing either.
+    let stuck_core_gate = |f: &Fixture| {
+        let mut s = f.store();
+        s.set_core_switch("CS-3a", false).unwrap();
+        s.set_core_switch("CS-3a", true).unwrap();
+        for (key, value) in [
+            (lodestar_store::CORE_PHASE_KEY, 2),
+            (lodestar_store::CORE_GATE_AFTER_KEY, 5),
+            (
+                lodestar_store::CORE_GATE_FAILED_KEY,
+                lodestar_store::CORE_GATE_STALL_AFTER,
+            ),
+            (lodestar_store::CORE_GATE_FAILED_SINCE_KEY, NOW - 60),
+        ] {
+            s.connection()
+                .execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+                    params![key, value],
+                )
+                .unwrap();
+        }
+    };
     let with = fixture();
     story(&with);
     searchable_to_now(&with);
+    stuck_core_gate(&with);
     {
         let c = with.sql();
         torrent(
@@ -769,6 +793,7 @@ async fn a_private_source_result_is_counted_and_never_named() {
     let without = fixture();
     story(&without);
     searchable_to_now(&without);
+    stuck_core_gate(&without);
     let (with_cookie, without_cookie) = (session(&with).await, session(&without).await);
     let hash = ID.to_be_bytes().repeat(3)[..20].to_vec();
     let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
@@ -794,6 +819,15 @@ async fn a_private_source_result_is_counted_and_never_named() {
         .await
         .unwrap();
         assert_eq!((&sent.subject, &sent.text), (&subject, &text));
+        assert!(
+            text.contains("Error: Filtering is checking every stored torrent again")
+                && text.contains(&format!(
+                    "Stuck after {} tries in a row",
+                    lodestar_store::CORE_GATE_STALL_AFTER
+                )),
+            "{text}"
+        );
+        assert!(!text.contains("Needs attention: filter_core_gate"));
         for (part, body) in [
             ("subject", &subject),
             ("text", &text),
