@@ -1,7 +1,8 @@
 //! Keys held back from fetching (§20.3).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{RwLock, RwLockWriteGuard};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{RwLock, RwLockWriteGuard, TryLockError};
 
 /// Hashes checked against the store per hold of the write lock.
 pub const CHECK_CHUNK: usize = 1_024;
@@ -11,7 +12,11 @@ pub const CHECK_CHUNK: usize = 1_024;
 /// to hold are refused too, from before its commit until its reconcile
 /// (`2026-10-31-B-held-precommit.md`).
 #[derive(Debug, Default)]
-pub struct HeldSet(RwLock<Inner>);
+pub struct HeldSet {
+    inner: RwLock<Inner>,
+    /// Serving checks answered held because the set was being written.
+    busy: AtomicU64,
+}
 
 #[derive(Debug, Default)]
 struct Inner {
@@ -72,12 +77,27 @@ impl Drop for Pending<'_> {
 
 impl HeldSet {
     fn write(&self) -> RwLockWriteGuard<'_, Inner> {
-        self.0.write().unwrap_or_else(|e| e.into_inner())
+        self.inner.write().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Held, or marked by a batch that hasn't reconciled yet.
     pub fn contains(&self, hash: &[u8; 20]) -> bool {
-        let set = self.0.read().unwrap_or_else(|e| e.into_inner());
+        let set = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        set.held.contains(hash) || set.pending.contains_key(hash)
+    }
+
+    /// For a node deciding what it serves: [`contains`](Self::contains)
+    /// when the set is free to read, and held while a batch writes it.
+    /// Intake uses `contains`.
+    pub fn serves_held(&self, hash: &[u8; 20]) -> bool {
+        let set = match self.inner.try_read() {
+            Ok(set) => set,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                self.busy.fetch_add(1, Ordering::Relaxed);
+                return true;
+            }
+        };
         set.held.contains(hash) || set.pending.contains_key(hash)
     }
 
@@ -102,7 +122,7 @@ impl HeldSet {
 
     /// Hashes marked pending and not yet settled, for the tests.
     pub fn pending_len(&self) -> usize {
-        self.0
+        self.inner
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .pending
@@ -195,7 +215,7 @@ impl HeldSet {
     /// Every held key (not the pending marks), for comparing with the
     /// store's holds.
     pub fn snapshot(&self) -> HashSet<[u8; 20]> {
-        self.0
+        self.inner
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .held
@@ -203,7 +223,11 @@ impl HeldSet {
     }
 
     pub fn len(&self) -> usize {
-        self.0.read().unwrap_or_else(|e| e.into_inner()).held.len()
+        self.inner
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .held
+            .len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -265,6 +289,90 @@ mod tests {
             .unwrap();
         assert!(s.contains(&[1; 20]));
         assert!(!s.contains(&[2; 20]));
+    }
+
+    #[test]
+    fn serving_check_matches_contains_when_free() {
+        let s = HeldSet::default();
+        s.insert([1; 20]);
+        let _p = s.pend(&[[2; 20]]);
+        for h in [[1; 20], [2; 20], [3; 20]] {
+            assert_eq!(s.serves_held(&h), s.contains(&h));
+        }
+        assert!(!s.serves_held(&[3; 20]));
+        assert_eq!(s.busy.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn serving_check_reads_through_a_poisoned_set() {
+        let s = HeldSet::default();
+        s.insert([1; 20]);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = s.insert_held::<()>(&[[2; 20]], |_| panic!("store"));
+        }));
+        assert!(r.is_err() && s.inner.is_poisoned());
+        for h in [[1; 20], [2; 20], [3; 20]] {
+            assert_eq!(s.serves_held(&h), s.contains(&h));
+        }
+        assert_eq!(s.busy.load(Ordering::Relaxed), 0);
+    }
+
+    /// Lets the writer go and joins it however the test ends.
+    struct Writer {
+        go: Option<std::sync::mpsc::Sender<()>>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Drop for Writer {
+        fn drop(&mut self) {
+            drop(self.go.take());
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
+        }
+    }
+
+    #[test]
+    fn serving_check_answers_held_while_written() {
+        use std::sync::{Arc, mpsc};
+        use std::time::Duration;
+
+        let s = Arc::new(HeldSet::default());
+        let (entered_tx, entered) = mpsc::channel();
+        let (go, wait) = mpsc::channel::<()>();
+        let writing = Arc::clone(&s);
+        let thread = std::thread::spawn(move || {
+            writing
+                .insert_held::<()>(&[[1; 20]], |c| {
+                    entered_tx.send(()).unwrap();
+                    // Until the test lets it go, or drops the sender.
+                    let _ = wait.recv();
+                    Ok(vec![false; c.len()])
+                })
+                .unwrap();
+        });
+        let writer = Writer {
+            go: Some(go),
+            thread: Some(thread),
+        };
+        entered
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the writer holds the set");
+
+        let (answer_tx, answer) = mpsc::channel();
+        let checking = Arc::clone(&s);
+        let checker = std::thread::spawn(move || {
+            let _ = answer_tx.send(checking.serves_held(&[9; 20]));
+        });
+        let got = answer.recv_timeout(Duration::from_secs(10));
+        drop(writer);
+        checker.join().unwrap();
+        assert_eq!(got, Ok(true), "answered held while the set was written");
+        assert_eq!(s.busy.load(Ordering::Relaxed), 1);
+        assert!(
+            !s.serves_held(&[9; 20]),
+            "the exact answer once the set is free"
+        );
     }
 
     /// Pre-mark, a release's M, the commit, the reconcile: refused at
