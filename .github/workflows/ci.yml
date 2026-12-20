@@ -1251,26 +1251,40 @@ jobs:
             echo "A required job failed or was cancelled."; exit 1
           fi
       # A push to main: a heavy job a newer merge replaced while pending reads
-      # `cancelled`. That passes only when a newer main push run exists; a
-      # failure fails as above.
+      # `cancelled`. That passes only for a HEAVY job that never started (no
+      # runner: a timed-out or hand-stopped job had one), and only when a newer
+      # main push run exists. A failure, or any other cancelled job, fails.
       - if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
+          NEEDS: ${{ toJSON(needs) }}
+          HEAVY: lint test fuzz importer search-latency relevance filter-budget log-bench mmap-retention windows-gc-stress soak-collector-windows
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
           RUN_NUMBER: ${{ github.run_number }}
         run: |
           echo "$RESULTS"
           if echo "$RESULTS" | grep -q '"failure"'; then
             echo "A required job failed."; exit 1
           fi
-          if echo "$RESULTS" | grep -q '"cancelled"'; then
-            newest=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=1" \
-              --jq '.workflow_runs[0].run_number')
-            echo "this run: $RUN_NUMBER; newest main push run: ${newest:-none}"
-            if [ -n "$newest" ] && [ "$newest" -gt "$RUN_NUMBER" ]; then
-              echo "Superseded by a newer main run: its cancelled jobs pass."
-            else
-              echo "A required job was cancelled."; exit 1
-            fi
+          cancelled=$(jq -r 'to_entries[] | select(.value.result == "cancelled") | .key' <<<"$NEEDS")
+          [ -n "$cancelled" ] || exit 0
+          for job in $cancelled; do
+            case " $HEAVY " in
+              *" $job "*) ;;
+              *) echo "$job was cancelled: only a heavy job a newer merge replaced may be."; exit 1 ;;
+            esac
+          done
+          newest=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=1" \
+            --jq '.workflow_runs[0].run_number')
+          echo "this run: $RUN_NUMBER; newest main push run: ${newest:-none}"
+          if [ -z "$newest" ] || ! [ "$newest" -gt "$RUN_NUMBER" ]; then
+            echo "A required job was cancelled, and no newer main run replaced it."; exit 1
           fi
+          started=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.conclusion == "cancelled" and (.runner_name // "") != "")] | length')
+          if [ "$started" != 0 ]; then
+            echo "$started cancelled job(s) had started (timed out or stopped by hand)."; exit 1
+          fi
+          echo "Superseded by main run $newest: its replaced heavy jobs pass."

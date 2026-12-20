@@ -10,7 +10,10 @@ merge replaces only a pending one (docs/decisions/2026-12-20-X-ci-main-concurren
 Run: python3 .github/scripts/test_workflow_concurrency.py
 """
 
+import os
 import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -128,10 +131,105 @@ class MainPushTest(unittest.TestCase):
             with self.subTest(job=job):
                 self.assertIsNone(job_concurrency(all_jobs[job]))
 
+    def test_each_matrix_leg_has_a_group_of_its_own(self):
+        all_jobs = jobs((WORKFLOWS / "ci.yml").read_text())
+        for job, keys in (("test", ("matrix.os", "matrix.shard")), ("fuzz", ("matrix.shard",))):
+            group, _ = job_concurrency(all_jobs[job])
+            for key in keys:
+                with self.subTest(job=job, key=key):
+                    self.assertIn("${{ " + key + " }}", group)
+
     def test_web_has_no_shared_job_groups(self):
         for job, lines in jobs((WORKFLOWS / "web.yml").read_text()).items():
             with self.subTest(job=job):
                 self.assertIsNone(job_concurrency(lines))
+
+
+
+# ci-ok's check on every event but a push to main, as it has been since before
+# X-ci-main-concurrency.
+PR_CHECK = """echo "$RESULTS"
+if echo "$RESULTS" | grep -Eq '"(failure|cancelled)"'; then
+  echo "A required job failed or was cancelled."; exit 1
+fi"""
+
+
+def steps(lines):
+    """A job's steps, each as its lines (the `- ` item and what's under it)."""
+    out = []
+    for line in lines:
+        if line.startswith("      - "):
+            out.append([line])
+        elif out and (line.startswith("        ") or not line.strip()):
+            out[-1].append(line)
+    return out
+
+
+def script(step):
+    """A step's `run: |` script, dedented."""
+    i = next(i for i, line in enumerate(step) if line.strip() == "run: |")
+    return "\n".join(line[10:] for line in step[i + 1 :]).strip("\n")
+
+
+class CiOkTest(unittest.TestCase):
+    def setUp(self):
+        self.body = jobs((WORKFLOWS / "ci.yml").read_text())["ci-ok"]
+        self.steps = steps(self.body)
+
+    def step(self, when):
+        return next(s for s in self.steps if s[0].strip() == "- if: " + when)
+
+    def test_it_reads_the_actions_api_only(self):
+        text = "\n".join(self.body)
+        self.assertIn("    permissions:\n      actions: read\n    needs:", text)
+
+    def test_the_check_off_main_is_the_one_before(self):
+        self.assertEqual(len(self.steps), 2)
+        step = self.step("${{ !" + MAIN_PUSH + " }}")
+        self.assertEqual(script(step), PR_CHECK)
+
+    def test_the_main_push_check(self):
+        step = self.step("${{ " + MAIN_PUSH[1:-1] + " }}")
+        heavy = next(line for line in step if line.strip().startswith("HEAVY:"))
+        self.assertEqual(set(heavy.split(":", 1)[1].split()), HEAVY)
+        code = script(step)
+
+        def run(needs, newest="12", started="0"):
+            results = "[" + ", ".join(f'"{r}"' for r in needs.values()) + "]"
+            with tempfile.TemporaryDirectory() as tmp:
+                gh = Path(tmp) / "gh"
+                # A stand-in for `gh api … --jq …`: the value the query would give.
+                gh.write_text(
+                    "#!/bin/bash\n"
+                    f'case "$2" in */jobs*) echo "{started}" ;; *) echo "{newest}" ;; esac\n'
+                )
+                gh.chmod(0o755)
+                env = {
+                    "PATH": f"{tmp}:/usr/bin:/bin",
+                    "RESULTS": results,
+                    "NEEDS": "{" + ", ".join(f'"{k}": {{"result": "{r}"}}' for k, r in needs.items()) + "}",
+                    "HEAVY": " ".join(sorted(HEAVY)),
+                    "REPO": "o/r",
+                    "RUN_ID": "99",
+                    "RUN_NUMBER": "10",
+                }
+                return subprocess.run(["bash", "-e", "-c", code], env=env, capture_output=True).returncode
+
+        ok = {"changes": "success", "openapi": "success"}
+        self.assertEqual(run({**ok, "test": "skipped"}), 0)
+        self.assertNotEqual(run({**ok, "test": "failure"}), 0)
+        # A heavy job a newer merge replaced while pending passes.
+        self.assertEqual(run({**ok, "test": "cancelled", "fuzz": "cancelled"}), 0)
+        # Not with no newer run, or an unreadable answer.
+        self.assertNotEqual(run({**ok, "test": "cancelled"}, newest="10"), 0)
+        self.assertNotEqual(run({**ok, "test": "cancelled"}, newest=""), 0)
+        self.assertNotEqual(run({**ok, "test": "cancelled"}, newest="null"), 0)
+        # Not a job that had started: it timed out or was stopped by hand.
+        self.assertNotEqual(run({**ok, "test": "cancelled"}, started="1"), 0)
+        self.assertNotEqual(run({**ok, "test": "cancelled"}, started=""), 0)
+        # Never a drift job.
+        self.assertNotEqual(run({**ok, "windows-service-smoke": "cancelled"}), 0)
+        self.assertNotEqual(run({**ok, "openapi": "cancelled"}), 0)
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ Blocker register B-12: at dozens of merges a day, main's push runs queued behind
 Owns:
 - `.github/workflows/ci.yml`, `.github/workflows/web.yml`;
 - `.github/scripts/test_workflow_concurrency.py`, by the runner's grant;
+- the `ci-ok` script extraction in `.github/scripts/test_test_shards.py` and `test_ci_changes.py`, and a comment in `ci_changes.py`, by the runner's grant;
 - this file.
 
 ## Every merge's run starts
@@ -23,19 +24,27 @@ Owns:
   - A scheduled run's ref is `refs/heads/main` too, so a group keyed on the ref alone would let a merge replace the nightly's pending Windows and macOS legs.
   - A dispatch on main is kept apart in the same way.
 - **`windows-service-smoke` is drift, never replaced.** It checks a push's changes from `before` to its head, so a replaced run would leave that push's changes unchecked.
+- **`reporting-overhead` and `insights-budget` have no group.** They run only on the nightly and a manual run, never on a push, so no merge can queue behind them.
+- **The cost:** every merge starts its own run, so the drift jobs, and `windows-service-smoke` when its paths change (about 35 minutes cold), run once per merge. That adds load on the Windows runners. A replaced pending run used to drop them.
 
 ## `ci-ok` on main
 - **A heavy job replaced while pending reads `cancelled`.**
-  - On a push to main, `ci-ok` passes a `cancelled` need only when a newer main push run of this workflow exists: the newest run's `run_number` is higher than this run's.
+  - On a push to main, `ci-ok` passes a `cancelled` need only when all three hold:
+    - it's one of the heavy jobs;
+    - it never started: the Actions API shows no runner for any cancelled job in the run, which rules out a timed-out or hand-stopped job;
+    - a newer main push run of this workflow exists: the newest run's `run_number` is higher than this run's.
+  - A cancelled drift job always fails.
   - It reads that through the Actions API, with `actions: read` on the `ci-ok` job only. The token and values reach the script through `env`.
   - A `failure` still fails.
 - **On pull requests and every other event,** `ci-ok`'s check is the same step as before, byte for byte.
-- **A superseded main run** then ends `cancelled`, which the blocker sweep doesn't count as red. The sweep skips `cancelled` runs when it picks main's latest result, so a superseded run never hides a failed one (the runner's `tools/blockers.py`).
+- **A superseded main run** then ends `cancelled`, which the blocker sweep doesn't count as red. That relies on the runner's sweep (`tools/blockers.py`, kept outside this repository): it skips `cancelled` runs when it picks main's latest result, so a superseded run never hides a failed one. Nothing in this repository tests it.
 
 ## The test
 `.github/scripts/test_workflow_concurrency.py` pins all of the following:
 - pull-request-only cancellation at workflow level;
 - the per-run main group in both files;
 - the nightly's own group;
-- the heavy jobs' groups: shared only by main pushes, never cancelling;
-- no shared group on any other job.
+- the heavy jobs' groups: shared only by main pushes, never cancelling, with each matrix leg's keys;
+- no shared group on any other job;
+- `ci-ok`'s permissions (`actions: read` only) and its check off main, byte for byte;
+- the main-push check, run against a stand-in `gh` in each case: a failure, a replaced heavy job, no newer run, an unreadable answer, a job that had started, and a cancelled drift job.
