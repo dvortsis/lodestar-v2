@@ -67,6 +67,41 @@ test.describe('the story', () => {
 		);
 	});
 
+	test('a stuck core re-judge asks for a report and says no "No action needed."', async ({
+		page,
+		mock,
+		go
+	}) => {
+		serve(mock, {
+			exceptions: [
+				{
+					kind: 'filter_core_gate',
+					severity: 'error',
+					since: NOW - 3600,
+					unit: null,
+					value: null,
+					core_gate: {
+						phase: 2,
+						after: 117,
+						max_id: 400,
+						progress: 0.29,
+						stalled_since: NOW - 600,
+						failed_attempts: 3
+					},
+					fix: { kind: 'settings', target: 'filters' }
+				}
+			]
+		});
+		await go('/insights');
+		const card = page.getByTestId('insights-exception-filter_core_gate');
+		await expect(card).toContainText('29% done');
+		await expect(page.getByTestId('insights-exception-filter_core_gate-stuck')).toContainText(
+			'Stuck after 3 tries in a row.'
+		);
+		await expect(card).toContainText('Copy diagnostics (Settings → About)');
+		await expect(card).not.toContainText('No action needed.');
+	});
+
 	test('annotations are listed, gaps are not zeros, an incomplete cohort is labelled', async ({
 		page,
 		mock,

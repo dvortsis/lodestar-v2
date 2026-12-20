@@ -55,12 +55,20 @@
 				dropped: formatCount(e.counts?.dropped ?? null, locale),
 				hidden: formatCount(e.counts?.hidden ?? null, locale)
 			});
-		if (e.kind === 'filter_core_gate')
-			return e.core_gate?.phase === 2
-				? m.insights_overview_exc_filter_core_gate_2({
-						percent: formatPercent(e.core_gate.progress ?? null, locale, 0)
-					})
-				: m.insights_overview_exc_filter_core_gate_1();
+		if (e.kind === 'filter_core_gate') {
+			// Phase 2 with no share reads as phase 1, as the digest does (X-digest-core-gate-line).
+			const g = e.core_gate;
+			const line =
+				g?.phase === 2 && g.progress != null
+					? m.insights_overview_exc_filter_core_gate_2({
+							percent: formatPercent(g.progress, locale, 0)
+						})
+					: m.insights_overview_exc_filter_core_gate_1();
+			// Stuck, the card asks for a report (below): no "No action needed." then.
+			return g?.stalled_since == null
+				? `${line} ${m.insights_overview_exc_core_gate_no_action()}`
+				: line;
+		}
 		if (e.kind === 'data_filesystem') {
 			const k = e.filesystem?.kind;
 			if (k === 'unraid_user_share') return m.insights_overview_exc_fs_unraid_user_share();
