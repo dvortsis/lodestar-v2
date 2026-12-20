@@ -956,6 +956,64 @@ mod tests {
         ids
     }
 
+    /// No bundled pack rule reads the clock: each matches the same
+    /// torrents whatever the time and their discovery time, so the filter
+    /// clock tick never needs to look at packs (only at a pack rule's
+    /// override `unless`, which you write).
+    #[test]
+    fn pack_rules_read_no_clock() {
+        let samples: [(&str, &[(&str, u64)]); 5] = [
+            (
+                "Movie.2022.1080p.mkv.exe",
+                &[("Movie.2022.1080p.mkv.exe", 900_000)],
+            ),
+            (
+                "Show.S01.1080p",
+                &[
+                    ("e1.mkv", 1 << 30),
+                    ("e2.mkv", 1 << 30),
+                    ("password.txt", 40),
+                ],
+            ),
+            ("Album", &[("a.rar", 1 << 20), ("readme.url", 100)]),
+            ("Free Download Here", &[("setup.exe", 1 << 20)]),
+            ("Plain", &[("x.iso", 1 << 30)]),
+        ];
+        for (name, paths) in samples {
+            let f = files(paths);
+            let class = classify(name, &f);
+            let item = Item {
+                hashes: &[[0; 20]],
+                name,
+                files: &f,
+                content_type: class.content_type,
+            };
+            let hits = |discovered_at: i64, now: i64| {
+                let facts = Facts {
+                    class: &class,
+                    size: 0,
+                    piece_len: 0,
+                    flags: 0,
+                    discovered_at,
+                    now,
+                };
+                let ctx = Ctx::new(&item, &facts, &[]);
+                PackRule::ALL
+                    .into_iter()
+                    .filter(|r| ctx.matches(*r))
+                    .collect::<Vec<_>>()
+            };
+            let base = hits(0, 0);
+            for (at, now) in [
+                (1_700_000_000, 1_700_000_100),
+                (0, 1_900_000_000),
+                (1_000, 1_000),
+            ] {
+                assert_eq!(hits(at, now), base, "{name}");
+            }
+        }
+    }
+
     /// The keys a Neutralize entry for each word supplies, as
     /// `rules::neutral_sets` keeps them.
     fn keys(words: &[&str]) -> Vec<String> {

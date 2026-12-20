@@ -563,7 +563,9 @@ const eventNamesLimits = {
 	dht: '1408 B',
 	// runner §2.26, X-filter-clock-aside: measured 1801 B with the two filter-clock events, + 10%,
 	// rounded up to 64 B.
-	filters: '1984 B',
+	// runner §2.26, X-filter-clock-aside-b: measured 2077 B with the relative-date waiting event,
+	// + 10%, rounded up to 64 B.
+	filters: '2304 B',
 	// runner §2.26, X-sec-S8-29-31: measured 2303 B with the file-list event, + 10%, rounded up to 64 B.
 	// runner's grant, X-crfix-search-index-b: measured 2759 B with the store-behind-index event, + 32 B.
 	// runner's grant, X-index-watermark-guard: measured 2924 B with the index-behind-log event, + 32 B.

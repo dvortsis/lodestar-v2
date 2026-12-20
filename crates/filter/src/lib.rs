@@ -14,6 +14,7 @@
 //! It's pure and CPU-only. Rules run in prepare on the worker and again,
 //! authoritatively, at commit (§19.4).
 
+pub mod clock_terms;
 mod core;
 pub mod corpus;
 mod engine;

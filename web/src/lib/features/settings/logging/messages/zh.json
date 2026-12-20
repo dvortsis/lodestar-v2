@@ -263,6 +263,8 @@
 	"settings_logging_ev_filters_subscriptions_apply_failed_h": "无法应用已订阅的筛选。",
 	"settings_logging_ev_filters_clock_failed_n": "定时筛选更改未应用",
 	"settings_logging_ev_filters_clock_failed_h": "无法应用在设定时间生效的筛选更改（例如覆盖到期）。Lodestar 会在一分钟内重试。",
+	"settings_logging_ev_filters_clock_dates_waiting_n": "相对日期规则等待中",
+	"settings_logging_ev_filters_clock_dates_waiting_h": "使用相对日期的规则（例如 7 天内）需要搜索索引来找出年龄越过日期的种子。无法搜索时，Lodestar 会在后台重新检查所有种子。原因为 none 表示已恢复。",
 	"settings_logging_ev_filters_clock_behind_n": "系统时钟回退",
 	"settings_logging_ev_filters_clock_behind_h": "计算机的时钟早于 Lodestar 上次应用定时筛选更改的时间。每项更改会在时钟到达时应用。请检查时钟和时区设置。",
 	"settings_logging_ev_alerts_search_unreadable_n": "提醒搜索无法读取",

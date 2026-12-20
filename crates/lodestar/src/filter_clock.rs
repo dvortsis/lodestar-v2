@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use lodestar_api::filters::{ClockTick, FiltersApi};
+use lodestar_api::filters::{ClockTick, DatesRetry, FiltersApi};
 use lodestar_log::{Count, Error, log_event};
 use tokio::sync::watch;
 
@@ -39,6 +39,7 @@ where
     Fut: std::future::Future<Output = Result<ClockTick, Box<dyn std::error::Error + Send + Sync>>>,
 {
     let mut every = tokio::time::interval(period);
+    let mut waiting = Waiting::default();
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
@@ -48,12 +49,53 @@ where
         }
         match tick().await {
             Ok(t) => {
+                if let Some(reason) = waiting.note(t.dates_retry) {
+                    log_event!(
+                        events::FILTERS_CLOCK_DATES_WAITING,
+                        reason = reason.map_or("none", DatesRetry::as_str)
+                    );
+                }
                 if let Some(from) = t.behind_from {
                     let seconds = (from - crate::unix_now()).max(0) as u64;
                     log_event!(events::FILTERS_CLOCK_BEHIND, seconds = Count(seconds));
                 }
             }
             Err(e) => log_event!(events::FILTERS_CLOCK_FAILED, error = Error::new(&*e)),
+        }
+    }
+}
+
+/// Why relative dates couldn't be searched for, as last logged: a reason
+/// is logged when it changes, and its end once two ticks in a row searched,
+/// so a reason that comes and goes doesn't log every minute.
+#[derive(Debug, Default)]
+struct Waiting {
+    logged: Option<DatesRetry>,
+    /// Ticks in a row that searched since `logged` was.
+    calm: u8,
+}
+
+impl Waiting {
+    /// Notes a tick's reason (`None`: it searched); what to log, if
+    /// anything (`Some(None)`: the search works again).
+    fn note(&mut self, reason: Option<DatesRetry>) -> Option<Option<DatesRetry>> {
+        match reason {
+            Some(r) => {
+                self.calm = 0;
+                (self.logged != Some(r)).then(|| {
+                    self.logged = Some(r);
+                    Some(r)
+                })
+            }
+            None if self.logged.is_none() => None,
+            None => {
+                self.calm += 1;
+                (self.calm >= 2).then(|| {
+                    self.logged = None;
+                    self.calm = 0;
+                    None
+                })
+            }
         }
     }
 }
@@ -138,5 +180,23 @@ mod tests {
         reaches(&count, 2).await;
         drop(tx);
         task.await.unwrap();
+    }
+
+    /// A reason is logged when it changes, and its end after two ticks in
+    /// a row searched: a reason that comes and goes logs once.
+    #[test]
+    fn the_waiting_reason_is_logged_when_it_changes() {
+        let notes = |ticks: &[Option<DatesRetry>]| {
+            let mut w = Waiting::default();
+            ticks.iter().filter_map(|r| w.note(*r)).collect::<Vec<_>>()
+        };
+        let lag = Some(DatesRetry::Lag);
+        assert_eq!(notes(&[lag, lag, None, None]), [lag, None]);
+        assert_eq!(notes(&[lag, None, lag, None, lag]), [lag], "flapping");
+        assert_eq!(notes(&[None, None]), [], "calm from the start");
+        assert_eq!(
+            notes(&[lag, Some(DatesRetry::NoIndex)]),
+            [lag, Some(DatesRetry::NoIndex)]
+        );
     }
 }

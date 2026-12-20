@@ -102,7 +102,8 @@ pub use pack_scan::{
 };
 pub use reporting::{QueryCount, QueryLogEntry, QueryLogging, Resolved};
 pub use rules::{
-    ClassCorrection, ClockDue, ExceptionRow, FILTER_CLOCK_KEY, MARK_CHUNK, MAX_ASIDE, OverrideRow,
+    ClassCorrection, ClockDates, ClockDue, DatesDone, ExceptionRow, FILTER_CLOCK_DATES_KEY,
+    FILTER_CLOCK_DATES_THROUGH_KEY, FILTER_CLOCK_KEY, MARK_CHUNK, MAX_ASIDE, OverrideRow,
     PACKS_APPLIED_KEYS, PACKS_SEEDED_KEY, PackSeed, PackVersionRows, RuleRow, RuleSet, ShadowEnded,
     StoredText,
 };
