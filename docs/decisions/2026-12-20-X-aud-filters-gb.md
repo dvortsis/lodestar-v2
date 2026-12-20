@@ -16,6 +16,10 @@ Audit finding F-022 (runner records r50): a size typed in the Filters editor rea
 - The overview still lists each rule's stored text, so a typed `size:>10MB` shows as `size:>=10000001`. Showing the typed echo (`to_query_typed()`) there, as saved searches do, is left to a later slice: it changes `GET /filters` for every client.
 - No web change: the editor already sends the text as typed, and nothing in it describes size units.
 
+## Files outside the brief's list (runner's grants)
+- `crates/api/tests/golden/filters_overview_full.txt`: regenerated with `LODESTAR_BLESS=1`. The one change is the override query the golden adds as `size:>1GB`, now stored as `size:>=1000000001` (typed: more than 1,000,000,000 bytes) instead of `size:>1GiB`.
+- `docs/query-language.md`: the "Saved filter rules keep their meaning" paragraph. A rule typed in **Filters** now reads its units as typed, like the search bar, and is stored in bytes or `KiB`…`TiB`; rules saved before keep their stored reading.
+
 ## Tests
 - `a_typed_rule_reads_the_set_the_same_search_reads` (property test): for any typed `size:`, `largest:` or `piece:` clause, in every unit spelling, with comparisons, ranges and `file:(…)`, the editor's AST is the one `/search` runs (`search::request_ast`), and its stored text loads as that AST under both readings.
 - `a_typed_size_rule_hides_what_the_same_search_finds`: on an indexed library at 10 MB and 10 MiB, the rule typed `size:>10MB` puts aside exactly what the search bar finds, is stored canonical, and judges as typed, with its `unless`.
