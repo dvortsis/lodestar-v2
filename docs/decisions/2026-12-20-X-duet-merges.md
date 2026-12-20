@@ -1,0 +1,6 @@
+# X-duet-merges decisions (#PR)
+
+- **Duet's builder merges its own build PRs** (owner, 2026-12-20, in the Duet coordinator's chat: "Switch to Duet merging"). A PR it opened merges once a fresh Opus reviewer says merge and CI is green. When another merge touched the same code since the PR's base, the builder reruns the affected tests on the merge with current `main` first, and runs the unsafe-code check on that merge.
+- **The runner keeps** PRs that carry held security detail, PRs with a red required check, and PRs that change the guard, CI rules or workflows (`.claude/hooks/`, `.github/`, `runner/`). It also keeps the records, runner-state and testerbox (`runner/README.md`).
+- **The hook lets the builder merge and nothing else.** `.claude/hooks/merge-guard.sh` lets a session holding `~/.lodestar-merger` merge a pull request or turn on its auto-merge. Pushing to `main`, merging branches through the API (`repos/…/merges`), tags, releases, workflow approvals and operator instructions stay refused for it, as for any session but the runner. `.github/scripts/test_merge_guard.py` covers both sides.
+- **This loosens §2.22 at the owner's request.** Branch protection on `main` (a PR and `ci-ok`, no bypass) is unchanged.

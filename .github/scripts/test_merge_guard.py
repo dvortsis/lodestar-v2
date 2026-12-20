@@ -357,6 +357,9 @@ class MergeGuard(unittest.TestCase):
         self.session.mkdir()
         self.runner.mkdir()
         (self.runner / ".lodestar-runner").touch()
+        self.merger = Path(self.tmp.name) / "merger"
+        self.merger.mkdir()
+        (self.merger / ".lodestar-merger").touch()
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -466,6 +469,34 @@ class MergeGuard(unittest.TestCase):
         settings = json.loads((ROOT / ".claude" / "settings.json").read_text())
         matchers = [h["matcher"] for h in settings["hooks"]["PreToolUse"]]
         self.assertTrue(any("mcp__github__add_issue_comment" in m.split("|") for m in matchers), matchers)
+
+    def test_the_merger_may_merge_pull_requests_and_nothing_else(self):
+        pr_merges = [
+            "gh api -X PUT repos/o/r/pulls/12/merge -f merge_method=merge -f sha=abc",
+            'gh api -X PUT "repos/o/r/pulls/$PR/merge"',
+            "gh api -X PUT repos/o/r/pulls/12/ccr/auto_merge -f merge_method=squash",
+            "git commit -m $'Don\\'t refuse #12' && gh api -X PUT repos/o/r/pulls/12/merge",
+        ]
+        for cmd in pr_merges:
+            with self.subTest(cmd=cmd):
+                self.assertExit(self.merger, cmd, 0)
+                self.assertExit(self.session, cmd, 2)
+        # Main, a branch merge through the API, and either one beside a PR's
+        # merge stay the runner's.
+        for cmd in ("git push origin HEAD:main",
+                    "git push origin main",
+                    "gh api -X POST repos/o/r/merges -f base=main -f head=x",
+                    "gh api -X PUT repos/o/r/pulls/1/merge && gh api -X POST repos/o/r/merges -f base=main -f head=x",
+                    "gh api -X PUT repos/o/r/pulls/1/merge && git push origin HEAD:main"):
+            with self.subTest(cmd=cmd):
+                self.assertExit(self.merger, cmd, 2)
+        for cmd in TAG_OR_RELEASE:
+            with self.subTest(cmd=cmd):
+                self.assertExit(self.merger, cmd, 2)
+        call = {"tool_name": "mcp__github__merge_pull_request", "tool_input": {}}
+        self.assertEqual(run_hook(self.merger, call).returncode, 0)
+        push = {"tool_name": "mcp__github__push_files", "tool_input": {"branch": "main"}}
+        self.assertEqual(run_hook(self.merger, push).returncode, 2)
 
     def test_mcp_merge_refused_except_for_the_runner(self):
         call = {"tool_name": "mcp__github__merge_pull_request", "tool_input": {}}
