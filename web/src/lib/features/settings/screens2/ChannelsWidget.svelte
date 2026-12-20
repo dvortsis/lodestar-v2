@@ -17,7 +17,7 @@
 	const signed = $derived(form.field('notifications.webhook_secret').secretSet);
 	const waiting = $derived(route && !signed);
 	// The digest's RSS feed isn't sent yet (the dispatcher has no RSS channel): its box is off and
-	// says so (X-aud-inactive-cta). One already chosen stays so it can be cleared.
+	// says so (X-aud-inactive-cta). One already saved stays, so it can be cleared and ticked again.
 	const inactive = (option: string) => f.spec.name === 'digest_channels' && option === 'rss';
 	function toggle(option: string, on: boolean) {
 		const next = options.filter((o) => (o === option ? on : chosen.includes(o)));
@@ -37,7 +37,7 @@
 			checked={chosen.includes(option)}
 			disabled={f.locked ||
 				(waiting && option === 'webhook' && !chosen.includes(option)) ||
-				(inactive(option) && !chosen.includes(option))}
+				(inactive(option) && ![f.saved, chosen].flat().includes(option))}
 			onchange={(e) => toggle(option, e.currentTarget.checked)}
 		/>
 	{:else}

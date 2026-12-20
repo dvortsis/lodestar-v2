@@ -17,7 +17,7 @@ Owns, by the runner's grants:
 - With no search log, the top-queries and zero-result tables say "Lodestar doesn't record searches yet, so there is nothing to list." (zh "Lodestar 目前还不记录搜索，因此没有可列出的内容。"). They point to no setting, since turning one on would record nothing.
 
 ## The digest's RSS box (runner, 2026-12-20)
-- **Off unless chosen:** in "Digest goes to", the RSS box is labelled "RSS feed (not active yet)" (`settings_screen_channel_rss_inactive`, zh "RSS 订阅（尚未启用）") and is disabled, since the dispatcher has no RSS channel for the digest. A saved RSS choice keeps the box enabled and ticked, so it can be cleared.
+- **Off unless chosen:** in "Digest goes to", the RSS box is labelled "RSS feed (not active yet)" (`settings_screen_channel_rss_inactive`, zh "RSS 订阅（尚未生效）") and is disabled, since the dispatcher has no RSS channel for the digest. A saved RSS choice keeps the box enabled, so it can be cleared and ticked again before saving; the zh label uses 尚未生效, as the file's other "(not active yet)" labels do.
 - The field's help ("Not active yet: the RSS feed.") and the guide's quotes of it stay accurate. The Insights & digest screenshot in section 5 is taken again.
 
 ## Appearance's illustrations help (runner, 2026-12-20)
@@ -25,7 +25,7 @@ Owns, by the runner's grants:
 
 ## Tests
 - `model.test.ts`: null query lists give each table the "doesn't record searches yet" text, with no "turn it on" or "Settings".
-- `Connections.test.ts`: the RSS box is disabled and labelled not active while Email is enabled; a saved RSS choice is enabled and ticked.
+- `Connections.test.ts`: the RSS box is disabled and labelled not active while Email is enabled; a saved RSS choice is enabled and ticked, and can be unticked and ticked again before saving.
 - `AppearanceScreen.test.ts`: the illustrations help names the data saver and not low-resource mode.
 - `find.test.ts`: find offers no uTP switch.
 - Playwright: `insights-stages.routes` (core, 33) and `settings-screens2b` (keyboard-only, 4); the `settings-insights-digest` docs shot.
