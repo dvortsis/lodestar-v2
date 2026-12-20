@@ -458,7 +458,11 @@ test.describe('notifications', () => {
 
 	test('settings-notifications', async ({ page, go, mock }) => {
 		backend().attach(mock as unknown as MockLike);
+		await liveEvents(page, crawlerEvent());
 		await go('/settings/notifications');
+		await engage(page);
+		// The clock is frozen: let the top bar's own timers run so its status shows.
+		await page.clock.runFor(31_000);
 		await expect(page.getByRole('heading', { name: 'Where events go', exact: true })).toBeVisible();
 		await ready(page);
 		const routes = page.getByRole('region', { name: 'Where events go', exact: true });
@@ -488,7 +492,10 @@ test.describe('notifications', () => {
 				'Open Insights: /insights?range=7d&compare=1'
 			].join('\n')
 		});
+		await liveEvents(page, crawlerEvent());
 		await go('/settings/insights');
+		await engage(page);
+		await page.clock.runFor(31_000);
 		await page.getByRole('button', { name: 'Preview digest' }).click();
 		await expect(page.getByTestId('digest-preview-text')).toBeVisible();
 		await page.setViewportSize({ width: 1366, height: 1800 });

@@ -36,5 +36,19 @@ The user guide covers notifications and the digest (X-notify-dispatch parts 1–
   - `sync --check` passes, and sync's numbering is kept.
 - `docs/setup.facts.md` isn't regenerated. The current `discover.py` rewrites most of it, and nothing in it changed for this slice.
 
+## Fresh review (before the PR)
+It found no blockers. Fixed:
+- the digest "holds numbers and content types", not "counts only";
+- the private-network switches (webhook too) are named, and said to sit under **Advanced**;
+- the 3-minute stall grace after a start or resume is mentioned;
+- the rolled-back case is in appendix B's failure row;
+- the diagnostics list says "such as";
+- both shots wait for the live status pill, so they no longer show "Connecting…".
+
 ## Follow-ups for the runner
-- The Unraid templates' `TZ` description still says "Time zone for log timestamps" (`packaging/unraid/*.xml`). That's packaging, outside this slice.
+- **Stale packaging text** contradicts section 2.2. It's outside this slice:
+  - the Unraid templates' `TZ` description says "Time zone for log timestamps" (`packaging/unraid/*.xml`);
+  - `docker-compose.yml` and `packaging/docker/README.md` say log timestamps are UTC as if `TZ` did nothing else.
+- **Windows time zone, to check.** jiff is built with `tz-system` and `tzdb-zoneinfo` only, with no bundled database (`crates/lodestar/Cargo.toml`). Windows has no zoneinfo directory, so `local_zone()` may always give UTC there. That would put the digest hour and the install window in UTC.
+  - The guide says only "in a container, UTC unless you set `TZ`", and makes no claim about Windows.
+  - The glossary's "Install window" entry already says "in the PC's local time". It predates this slice and is worth checking with X-tz-image-check or a Windows test.

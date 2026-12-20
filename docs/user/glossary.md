@@ -48,7 +48,7 @@ Distributed hash table: the way BitTorrent nodes find torrents and each other wi
 
 ## Digest
 
-A short summary Lodestar sends every day or every week: its key numbers, how they changed, and anything that needs attention. It holds counts only, never a torrent's name. See [section 5.4](05-use-lodestar.md#turn-on-the-digest).
+A short summary Lodestar sends every day or every week: its key numbers, how they changed, and anything that needs attention. It holds numbers and content types, never a torrent's name. See [section 5.4](05-use-lodestar.md#turn-on-the-digest).
 
 ## DMZ
 

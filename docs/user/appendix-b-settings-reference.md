@@ -30,7 +30,7 @@ These are in **Settings → Updates**. Each can also be set in `config.toml` or 
 | `updates.allow_reindex` (`LODESTAR_UPDATES_ALLOW_REINDEX`) | Allow search index rebuilds | On | On | Applies to automatic installs. | `true` or `false` |
 | `updates.notify_before` (`LODESTAR_UPDATES_NOTIFY_BEFORE`) | Notify me: Before an automatic install | Off | Leave as it is | Sends a message when a release is ready to install, to the channels in **Updates go to** (**Settings → Notifications**). | `true` or `false` |
 | `updates.notify_after` (`LODESTAR_UPDATES_NOTIFY_AFTER`) | Notify me: After an update | On | Leave as it is | Sends a message once an update is installed. | `true` or `false` |
-| `updates.notify_failure` (`LODESTAR_UPDATES_NOTIFY_FAILURE`) | Notify me: When an update fails or is rolled back | On | Leave as it is | Sends a message when an update fails, and Lodestar keeps the version it had. | `true` or `false` |
+| `updates.notify_failure` (`LODESTAR_UPDATES_NOTIFY_FAILURE`) | Notify me: When an update fails or is rolled back | On | Leave as it is | Sends a message when an update fails or is rolled back, and Lodestar keeps the version it had. | `true` or `false` |
 
 ## Crawler settings (newer than v0.5.1)
 
@@ -57,9 +57,9 @@ These are in **Settings → Notifications** and **Settings → Insights & digest
 | `notifications.route_alerts` | Alerts go to | None | A channel only you can read | New results for your alerts. Webhooks need a signing secret. |
 | `notifications.route_updates` | Updates go to | None | The same channel | New versions, as **Notify me** in **Settings → Updates** chooses. |
 | `notifications.route_health` | Health goes to | None | The same channel | When saving stops or search falls behind, and when it recovers. |
-| `insights.digest` | Digest | Off | Weekly, if you want a summary | Daily or weekly. It holds counts only, never a torrent's name. |
+| `insights.digest` | Digest | Off | Weekly, if you want a summary | Daily or weekly. It holds numbers and content types, never a torrent's name. |
 | `insights.digest_day` | Digest day | Monday | Leave as it is | Weekly only. |
-| `insights.digest_hour` | Digest hour | 3 (03:00) | A quiet hour | 0 to 23, in the server's time zone: UTC unless **TZ** is set. |
+| `insights.digest_hour` | Digest hour | 3 (03:00) | A quiet hour | 0 to 23, in the server's time zone. In a container, UTC unless **TZ** is set. |
 | `insights.digest_channels` | Digest goes to | None | A channel only you can read | Email, ntfy or Discord. The RSS feed isn't active yet. |
 
 ## Release scope

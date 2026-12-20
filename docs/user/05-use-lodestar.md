@@ -142,7 +142,7 @@ The topic address, token, Discord webhook, mail password and webhook address are
 
 **Recommended:** ntfy on your own server, or your own email account. A public ntfy topic is readable by anyone who guesses its name, so give it a long random one.
 
-**Allow private ntfy** and **Allow private mail server** are for a server on your own network. Leave them off for a public service.
+**Allow private ntfy**, **Allow private mail server** and **Allow private webhook**, under each channel's **Advanced**, are for a server on your own network. Leave them off for a public service.
 
 ![Settings, Notifications screen with the ntfy, Discord, Email and Webhook groups and the Where events go routes, outlined](images/settings-notifications.png)
 
@@ -173,7 +173,7 @@ Under **Where events go**, tick the channels for each kind of message, then sele
 | **Updates go to** | New versions, as the **Notify me** switches in **Settings → Updates** choose. |
 | **Health goes to** | "Lodestar has stopped saving" (nothing saved for over two minutes), "Lodestar's search is behind" (new torrents take over 30 seconds to show), and the message when each recovers. |
 
-Health messages wait for two readings a minute apart, and a recovery waits for five quiet minutes. Each problem sends at most one message every 30 minutes. A paused crawler sends none.
+Health messages wait for two readings a minute apart, and a recovery waits for five quiet minutes. Each problem sends at most one message every 30 minutes. A paused crawler sends none. For 3 minutes after a start or a resume, Lodestar doesn't count the saving gap as a stall.
 
 A webhook box stays greyed out until the webhook has a signing secret.
 
@@ -193,7 +193,7 @@ New matches show on **Alerts** and go to the channels in **Alerts go to**. To st
 
 - **An alert message** names the alert and the matching torrents, with their sizes. A webhook also gets each torrent's info hash.
 - **Torrents found only through a private source** are never named. The message only says how many were left out, and you see them in the app.
-- **The digest** holds counts and percentages only. It never names a torrent.
+- **The digest** holds numbers and content types. It never names a torrent.
 - **Health and update messages** hold no torrent details.
 
 **Recommended:** send alerts to a channel only you can read, such as your own ntfy server or email.
@@ -210,7 +210,7 @@ New matches show on **Alerts** and go to the channels in **Alerts go to**. To st
 7. Under **Preview**, select **Preview digest**.
    **Result:** The digest shows as it would be sent now.
 
-The digest goes out at the start of **Digest hour**, in the server's time zone: UTC unless you set [TZ](02-install-lodestar-on-unraid-and-docker.md#tz-advanced). Each period goes out once. If Lodestar was stopped at that hour, the latest missed digest goes out once at the next start.
+The digest goes out at the start of **Digest hour**, in the server's time zone. In a [container](glossary.md#container), that's UTC unless you set [TZ](02-install-lodestar-on-unraid-and-docker.md#tz-advanced). Each period goes out once. If Lodestar was stopped at that hour, the latest missed digest goes out once at the next start.
 
 It holds the key numbers from **Insights** and how they changed, the funnel, the content types that changed most, and anything that needs attention. Email also gets a formatted copy. The digest is in English.
 
