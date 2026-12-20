@@ -38,6 +38,7 @@ NAMES = [
 SETUP_WAIT = 60
 CRAWLER_WAIT = 60
 SEARCH_WAIT = 90
+ZONE_WAIT = 30
 TOKEN = re.compile(r"setup token\s+([0-9A-Fa-f]{4}(?:-[0-9A-Fa-f]{4}){3})")
 
 
@@ -227,6 +228,23 @@ def cmd_search(args):
     print(f"search: {len(hits)} hits for {WORD!r}")
 
 
+def cmd_zone(args):
+    """The update window's zone: what jiff read from the system (`TZ` and the image's
+    zoneinfo), so it proves the image honours `TZ`. The engine must be there: one that
+    couldn't be built reads "UTC" whatever the zone."""
+    cookie = read_cookie(args.state)
+
+    def zone():
+        u = get_json(args.url, API + "/updates", cookie)
+        if u.get("unavailable") is not None:
+            fail(f"/updates is unavailable ({u['unavailable']}): window_zone proves nothing")
+        return u.get("window_zone") in args.expect and u
+
+    u = wait_for(f"window_zone to read one of {args.expect!r}", ZONE_WAIT, zone)
+    host = get_json(args.url, API + "/system", cookie).get("host", {}).get("time_zone")
+    print(f"zone: window_zone = {u['window_zone']!r}, host.time_zone = {host!r}")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -251,6 +269,15 @@ def main():
     s = sub.add_parser("search")
     common(s)
     s.set_defaults(fn=cmd_search)
+    s = sub.add_parser("zone")
+    common(s)
+    s.add_argument(
+        "--expect",
+        required=True,
+        action="append",
+        help="an IANA zone window_zone may read (repeat for its aliases, e.g. UTC and Etc/UTC)",
+    )
+    s.set_defaults(fn=cmd_zone)
     args = p.parse_args()
     args.fn(args)
 
