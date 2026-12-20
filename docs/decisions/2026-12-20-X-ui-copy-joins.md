@@ -1,4 +1,4 @@
-# X-ui-copy-joins decisions (PR #TBD)
+# X-ui-copy-joins decisions (#1598)
 
 Two UI-copy fixes from the #1592 and #1594 reviews: the Insights ports exception joins its two sentences as each language spaces them, and Settings → Notifications says that a webhook needs a signing secret once. Calls were made by message with the runner and are flagged to the owner under §2.19.
 
