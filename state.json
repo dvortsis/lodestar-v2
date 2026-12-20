@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-20T07:32:02Z",
+  "updated_at": "2026-12-20T07:50:56Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-20T07:32:02Z",
+    "updated": "2026-12-20T07:50:56Z",
     "items": [
       {
         "slot": 1,
@@ -11952,11 +11952,12 @@
       },
       {
         "slot": 3,
-        "slice": "X-aud-inactive-cta",
+        "slice": "",
         "role": "build",
         "agent": "claude",
-        "doing": "PR #1604, in review",
-        "since": "2026-12-20T05:24:34Z"
+        "doing": "Handed to Duet",
+        "since": "2026-12-20T07:50:56Z",
+        "status": "idle"
       },
       {
         "slot": 4,
