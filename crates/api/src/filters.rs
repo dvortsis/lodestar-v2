@@ -5190,17 +5190,32 @@ pub(crate) async fn add_class_rule(
     let gate = gate.map(|Extension(g)| g).unwrap_or_default();
     let f = filters(&s)?;
     let sweep = f.clone();
-    // The re-queue's search runs in a search slot, taken before the rule
-    // is stored: a busy answer adds nothing. Only the server's shutdown
-    // stops the re-queue.
-    let cancel = lodestar_search::CancelToken::new();
-    let added = crate::search::guarded(&gate, &cancel, move |_| {
+    let added = in_requeue_slot(&gate, &f.clone(), move || {
         f.add_class_rule(&body, crate::unix_now()).map(Json)
     })
-    .await
-    .map_err(ApiError::from)?;
+    .await?;
     spawn_sweep(sweep);
     Ok(added?)
+}
+
+/// Runs a classification rule's change on the blocking pool. Its re-queue
+/// searches the index, so with one it takes a search slot first, before
+/// anything is stored: a busy answer (`search_busy`) changes nothing.
+/// Only the server's shutdown stops the re-queue; the slot is held across
+/// the filters' store lock. Without an index there's no search, and no
+/// slot.
+async fn in_requeue_slot<T: Send + 'static>(
+    gate: &SearchGate,
+    f: &FiltersApi,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> ApiResult<T> {
+    if f.index.is_none() {
+        return tokio::task::spawn_blocking(work).await.map_err(internal);
+    }
+    let cancel = lodestar_search::CancelToken::new();
+    crate::search::guarded(gate, &cancel, move |_| work())
+        .await
+        .map_err(ApiError::from)
 }
 
 /// Runs the pending sweep of torrents with another reading in the
@@ -5220,17 +5235,30 @@ fn spawn_sweep(f: Arc<FiltersApi>) {
     path = "/classify/rules/remove",
     tag = "classify",
     request_body = IdBody,
-    responses((status = 200, body = ClassRuleRemoved))
+    responses(
+        (status = 200, body = ClassRuleRemoved),
+        (status = 503, body = crate::dto::error::ErrorEnvelope, description = "`search_busy` (too many searches are running; with `Retry-After`): nothing was removed.", headers(("Retry-After" = u32, description = "Seconds to wait, on `search_busy`."))),
+    )
 )]
 pub(crate) async fn remove_class_rule(
     State(s): State<ApiState>,
+    gate: Option<Extension<SearchGate>>,
     headers: HeaderMap,
     JsonBody(body): JsonBody<IdBody>,
-) -> ApiResult<Json<ClassRuleRemoved>> {
+) -> Result<Json<ClassRuleRemoved>, SearchFailure> {
     same_origin_json(&headers)?;
+    let gate = gate.map(|Extension(g)| g).unwrap_or_default();
+    Ok(remove_rule(s, gate, body).await?)
+}
+
+async fn remove_rule(
+    s: ApiState,
+    gate: SearchGate,
+    body: IdBody,
+) -> ApiResult<Json<ClassRuleRemoved>> {
     let f = filters(&s)?;
     let api = f.clone();
-    let removed = tokio::task::spawn_blocking(move || {
+    let removed = in_requeue_slot(&gate, &f.clone(), move || {
         // An unreadable rule's removal re-queues every stored torrent.
         let unreadable = f
             .store()
@@ -5241,8 +5269,7 @@ pub(crate) async fn remove_class_rule(
         f.remove_class_rule(body.id, crate::unix_now())
             .map(|r| (r, unreadable))
     })
-    .await
-    .map_err(internal)?;
+    .await?;
     spawn_sweep(api.clone());
     let (removed, requeued_all) = removed?;
     // The engine is reloaded: what stand-ins of rows that read again did

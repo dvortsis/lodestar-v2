@@ -12833,6 +12833,17 @@ export interface operations {
                     "application/json": components["schemas"]["ClassRuleRemoved"];
                 };
             };
+            /** @description `search_busy` (too many searches are running; with `Retry-After`): nothing was removed. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait, on `search_busy`. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             default: components["responses"]["Error"];
         };
     };

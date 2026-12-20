@@ -3243,3 +3243,56 @@ async fn a_class_rule_takes_a_search_slot_before_it_is_stored() {
     assert_eq!(f.api.engine.current().class_rules.len(), 1);
     assert_eq!(gate.free(), 1);
 }
+
+/// Removing a classification rule takes a search slot for its re-queue
+/// first, like adding one: with every slot taken it is `503 search_busy`
+/// with `Retry-After` and removes nothing; a freed slot removes it.
+#[tokio::test]
+async fn a_class_rule_removal_takes_a_search_slot_first() {
+    use std::time::Duration;
+    let f = fixture_with(Some(SearchIndex::in_memory().unwrap()));
+    let c = logged_in(&f).await;
+    let (status, _, body) = call(
+        &f.app,
+        post(
+            "/api/v1/classify/rules",
+            Some(&c),
+            json!({ "query": "lexb", "adult": true }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = body["id"].clone();
+    let gate = lodestar_api::SearchGate::new(Duration::from_secs(10), Duration::from_millis(50), 1);
+    let app = f.app.clone().layer(axum::Extension(gate.clone()));
+    let remove = || {
+        post(
+            "/api/v1/classify/rules/remove",
+            Some(&c),
+            json!({ "id": id }),
+        )
+    };
+    let held = gate.hold().await;
+    let resp = app.clone().oneshot(remove()).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        resp.headers()
+            .get(header::RETRY_AFTER)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "2"
+    );
+    let (_, _, body) = call(&app, remove()).await;
+    assert_eq!(body["error"]["code"], json!("search_busy"));
+    assert_eq!(
+        f.api.engine.current().class_rules.len(),
+        1,
+        "nothing removed"
+    );
+    drop(held);
+    let (status, _, body) = call(&app, remove()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(f.api.engine.current().class_rules.is_empty());
+    assert_eq!(gate.free(), 1);
+}

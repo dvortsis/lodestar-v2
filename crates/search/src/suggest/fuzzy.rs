@@ -13,14 +13,17 @@ use crate::cancel::CancelToken;
 const CHECK_EVERY: u32 = 1024;
 
 /// Matches terms within `distance` edits of `word`. With a token, the walk
-/// over the term dictionary stops once it stops: no continuation matches
-/// after that, so the stream ends early and its caller checks the token.
+/// over the term dictionary stops once it stops: from the first look that
+/// finds it stopped, no state matches or continues, so the stream ends and
+/// its caller checks the token.
 #[derive(Debug, Clone)]
 pub(crate) struct Lev<'a> {
     word: &'a [u8],
     distance: u8,
     cancel: Option<&'a CancelToken>,
     steps: Cell<u32>,
+    /// Set by the first look that finds the token stopped; it stays set.
+    halted: Cell<bool>,
 }
 
 impl<'a> Lev<'a> {
@@ -30,6 +33,7 @@ impl<'a> Lev<'a> {
             distance,
             cancel: None,
             steps: Cell::new(0),
+            halted: Cell::new(false),
         }
     }
 
@@ -41,11 +45,19 @@ impl<'a> Lev<'a> {
         }
     }
 
-    /// Whether the token stopped, looked at every [`CHECK_EVERY`] steps.
+    /// Whether the walk is halted: the token is looked at every
+    /// [`CHECK_EVERY`] steps, and once it's found stopped every later step
+    /// is halted too.
     fn stopped(&self) -> bool {
+        if self.halted.get() {
+            return true;
+        }
         let n = self.steps.get().wrapping_add(1);
         self.steps.set(n);
-        n.is_multiple_of(CHECK_EVERY) && self.cancel.is_some_and(CancelToken::is_stopped)
+        let halt =
+            n.is_multiple_of(CHECK_EVERY) && self.cancel.is_some_and(CancelToken::is_stopped);
+        self.halted.set(halt);
+        halt
     }
 }
 
@@ -63,14 +75,15 @@ impl Automaton for Lev<'_> {
     }
 
     fn is_match(&self, state: &Self::State) -> bool {
-        state
-            .as_ref()
-            .and_then(|row| row.last())
-            .is_some_and(|d| *d <= self.distance)
+        !self.halted.get()
+            && state
+                .as_ref()
+                .and_then(|row| row.last())
+                .is_some_and(|d| *d <= self.distance)
     }
 
     fn can_match(&self, state: &Self::State) -> bool {
-        state.is_some()
+        !self.halted.get() && state.is_some()
     }
 
     fn accept(&self, state: &Self::State, byte: u8) -> Self::State {
@@ -139,8 +152,8 @@ mod tests {
         }
     }
 
-    /// A stopped token ends every continuation within [`CHECK_EVERY`]
-    /// steps; a live one changes nothing.
+    /// A stopped token halts the walk at its first look, and every step
+    /// after it is dead; a live one changes nothing.
     #[test]
     fn a_stopped_token_ends_the_walk() {
         let live = CancelToken::new();
@@ -151,14 +164,46 @@ mod tests {
         let stopped = CancelToken::new();
         stopped.cancel();
         let a = Lev::new("knight", 2).until(&stopped);
-        let mut dead = None;
-        for i in 0..CHECK_EVERY {
-            if !a.can_match(&a.accept(&a.start(), b'k')) {
-                dead = Some(i);
-                break;
-            }
+        for _ in 1..CHECK_EVERY {
+            assert!(a.can_match(&a.accept(&a.start(), b'k')));
         }
-        assert_eq!(dead, Some(CHECK_EVERY - 1), "it stops at its first look");
+        // The first look: halted, and so is every state after it, fresh
+        // or already on the walk's stack.
+        let before = a.start();
+        assert!(!a.can_match(&a.accept(&a.start(), b'k')));
+        for b in *b"knx" {
+            let s = a.accept(&a.start(), b);
+            assert!(!a.can_match(&s) && !a.is_match(&s));
+        }
+        assert!(!a.can_match(&before), "a state from before the stop");
+    }
+
+    /// Over a real term dictionary: a live walk yields every term; a
+    /// stopped one yields nothing once it's halted.
+    #[test]
+    fn a_stopped_walk_over_a_dictionary_yields_nothing_more() {
+        use tantivy_fst::{IntoStreamer, Map, Streamer};
+        let terms: Vec<String> = (0..20_000u32).map(|i| format!("{i:06}")).collect();
+        let map = Map::from_iter(terms.iter().map(|t| (t.as_str(), 0u64))).unwrap();
+        // Distance 6 matches every 6-digit term, so the walk visits them all.
+        let count = |a: &Lev<'_>| {
+            let mut s = map.search(a).into_stream();
+            let mut n = 0usize;
+            while s.next().is_some() {
+                n += 1;
+            }
+            n
+        };
+        let live = CancelToken::new();
+        assert_eq!(count(&Lev::new("000000", 6).until(&live)), terms.len());
+        let stopped = CancelToken::new();
+        stopped.cancel();
+        let a = Lev::new("000000", 6).until(&stopped);
+        let yielded = count(&a);
+        // Each term costs at least one step, so only terms reached before
+        // the first look yield; after it, the walk yields nothing.
+        assert!(a.halted.get());
+        assert!(yielded < CHECK_EVERY as usize, "{yielded} terms");
     }
 
     #[test]
