@@ -1,4 +1,4 @@
-# X-digest-core-gate-line decisions
+# X-digest-core-gate-line decisions (#1591)
 
 The Insights digest gives the `filter_core_gate` exception its own sentence. Before this, it fell back to "Needs attention: filter_core_gate." The runner approved the sentences at step 0 (2026-12-19).
 

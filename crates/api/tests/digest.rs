@@ -821,7 +821,10 @@ async fn a_private_source_result_is_counted_and_never_named() {
         assert_eq!((&sent.subject, &sent.text), (&subject, &text));
         assert!(
             text.contains("Error: Filtering is checking every stored torrent again")
-                && text.contains("Stuck after 3 tries in a row"),
+                && text.contains(&format!(
+                    "Stuck after {} tries in a row",
+                    lodestar_store::CORE_GATE_STALL_AFTER
+                )),
             "{text}"
         );
         assert!(!text.contains("Needs attention: filter_core_gate"));
