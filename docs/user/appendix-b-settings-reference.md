@@ -10,7 +10,7 @@ Every field in the Lodestar Unraid template in one table. The recommended value 
 | Data | Index, database and settings (`/data`) | `/mnt/cache/appdata/lodestar` | Use a pool path, not `/mnt/user`. |
 | PUID | User ID Lodestar runs as; it makes Data this user's on start | `99` | Recommended: a number only Lodestar uses, such as `1500` (section 2.3). Never `0` (root). |
 | PGID | Group ID Lodestar runs as | `100` | Recommended: leave `100` (`users`). Never `0` (root group). |
-| TZ | Newer than v0.5.1: time zone for the digest hour and the install window. In v0.5.1 it changes nothing you can see | Your own zone, such as `Europe/Berlin`; `Etc/UTC` if unsure | Log timestamps stay UTC. A misspelled name means UTC ([section 2.2](02-install-lodestar-on-unraid-and-docker.md#tz-advanced)). |
+| TZ | Newer than v0.5.1: time zone for the digest hour and the install window. In v0.5.1 it has no effect: nothing installs automatically | Your own zone, such as `Europe/Berlin`; `Etc/UTC` if unsure | Log timestamps stay UTC. A misspelled name means UTC ([section 2.2](02-install-lodestar-on-unraid-and-docker.md#tz-advanced)). |
 | Intensity | Crawler effort (`LODESTAR_INTENSITY`) | `balanced` | `aggressive` can overload home routers. |
 | Allowed host names | Extra names Lodestar answers to (`LODESTAR_HTTP_ALLOWED_HOSTS`, newer than v0.5.1) | Empty | Only the names you use; no wildcards. Restart to apply ([section 3.1](03-keep-lodestar-safe.md#open-lodestar-by-a-name-newer-than-v051)). |
 | DHT port | Gluetun template only (`LODESTAR_DHT_PORT`) | `6881` | Match the port your VPN provider forwards. |
