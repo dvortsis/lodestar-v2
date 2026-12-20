@@ -111,7 +111,8 @@ test('the overflow menu leaves the page scrollable, and closes with Esc or a cli
 
 // The health line arrives with the stream and changes with the crawler. The stream is silent at
 // first (the line is empty), then says "working", then "paused" (which wraps on a phone): none of it
-// may move anything below the line, however late it arrives.
+// may move anything below the line, however late it arrives. The line sits above the recent
+// searches, so the test seeds some and measures that list.
 for (const width of [1440, 390]) {
 	test(`the health line arriving and changing does not shift the page at ${width} px`, async ({
 		page,
@@ -120,7 +121,8 @@ for (const width of [1440, 390]) {
 	}) => {
 		await page.setViewportSize({ width, height: 900 });
 		bare(mock);
-		await page.addInitScript(() => {
+		await page.addInitScript((key) => {
+			localStorage.setItem(key, JSON.stringify(['big buck bunny', 'night sky']));
 			const w = window as unknown as { __cls: number };
 			w.__cls = 0;
 			new PerformanceObserver((list) => {
@@ -131,15 +133,16 @@ for (const width of [1440, 390]) {
 					if (!e.hadRecentInput) w.__cls += e.value;
 				}
 			}).observe({ type: 'layout-shift', buffered: true });
-		});
+		}, RECENT_KEY);
 		const events = await liveEvents(page, null);
 		await go('/search');
 		await interact(page);
 		await expect(page.getByTestId('results-empty-title')).toBeVisible();
 		const health = page.getByTestId('home-health');
 		await expect(health).toHaveText('');
-		const examples = page.locator('.rp-examples').first();
-		const y = async () => (await examples.boundingBox())!.y;
+		const recent = page.getByTestId('home-recent');
+		await expect(recent.getByRole('link')).toHaveCount(2);
+		const y = async () => (await recent.boundingBox())!.y;
 		const before = await y();
 		await events.send('crawler', crawlerEvent());
 		await expect(health).toContainText('Lodestar is working');
