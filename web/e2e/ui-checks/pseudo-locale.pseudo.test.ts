@@ -7,11 +7,15 @@
 //     plain Latin letters. Every letter of every catalogue message is accented, so a plain run did
 //     not come from the catalogue.
 // Runs only in the `pseudo` project, against its own build, nightly and on manual dispatch.
-// Waits are conditions with a 10 s deadline; no fixed sleeps.
+// The page is read once settled (support/settle.ts: no busy region or skeleton left), so a level
+// that loads late, such as Insights' Segments, is checked on every run, not only when it happens to
+// arrive first. Waits are conditions with a 10 s deadline; no fixed sleeps.
 import type { Page } from '@playwright/test';
 import { plainEnglish } from '../../scripts/pseudo-locale.mjs';
+import { overviewFixture } from '../../src/lib/features/insights/overview/fixtures';
 import { freezeClock } from '../snapshot';
 import { ROUTES } from '../support/routes';
+import { settle } from '../support/settle';
 import { expect as baseExpect, test } from '../support/test';
 
 const expect = baseExpect.configure({ timeout: 10_000 });
@@ -20,6 +24,21 @@ const WIDTHS = [
 	{ name: 'phone', width: 390, height: 800 },
 	{ name: 'desktop', width: 1366, height: 900 }
 ];
+
+/**
+ * Names the server sends, which the page shows as they are: data, like a torrent's name, not
+ * catalogue messages. Insights' by-source rows name each source by the name its plugin reports
+ * (the route's mock: `overviewFixture`), except the DHT, which the app itself calls "DHT". Only a
+ * text that is exactly one of these, on that route, is let through.
+ */
+const SERVER_NAMES: Record<string, ReadonlySet<string>> = {
+	insights: new Set(
+		overviewFixture()
+			.segments.by_source.filter((s) => s.key !== 'dht' && s.name && s.name !== s.key)
+			.map((s) => s.name!)
+	)
+};
+const serverName = (route: string, text: string) => SERVER_NAMES[route]?.has(text) ?? false;
 
 interface Finding {
 	kind: 'english' | 'clipped' | 'overflow';
@@ -136,8 +155,12 @@ for (const size of WIDTHS) {
 				await go(route.path);
 				// The page shows pseudo text: proves this is the pseudo build, and the page has rendered.
 				await expect(page.locator('main').first()).toContainText('⟦');
+				// Then settled: the route's own ready condition and no loading placeholder left. Not its
+				// heading, which this build writes in pseudo text.
+				await settle(page, { ready: route.ready });
 				const { texts, found } = await collect(page);
 				const english: Finding[] = texts
+					.filter((t) => !serverName(route.name, t.text))
 					.filter((t) =>
 						plainEnglish(t.text, { route: route.name, tag: t.tag, testid: t.testid, time: t.time })
 					)
