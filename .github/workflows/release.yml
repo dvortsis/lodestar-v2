@@ -801,7 +801,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-sbom-web
-          path: sbom/*
+          path: sbom/*.cdx.json*
           if-no-files-found: error
           retention-days: 14
 
@@ -896,10 +896,12 @@ jobs:
           EOF
           (cd dist && for f in *.cdx.json; do sha256sum "$f" >"$f.sha256"; cat "$f.sha256"; done)
 
+      # Only the SBOMs and their checksums: this job runs a tool and its
+      # dependencies' build scripts, so nothing else it leaves in dist ships.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-sbom-rust
-          path: dist/*
+          path: dist/*.cdx.json*
           if-no-files-found: error
           retention-days: 14
 
@@ -1292,7 +1294,8 @@ jobs:
     name: attest packages
     needs: [package-gate, package-web, package-sbom, package-linux, package-windows]
     if: >-
-      needs.package-gate.outputs.run == 'true' && github.event_name != 'pull_request' &&
+      needs.package-gate.outputs.run == 'true' &&
+      (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
       (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -1301,16 +1304,17 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      # Each artifact into its own folder (no merge-multiple), so one job's
+      # artifact can't add or replace a file another job built.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: package-{linux-*,windows,sbom-*}
-          merge-multiple: true
           path: dist
 
       # The subjects: every file the draft release attaches but the checksum
-      # files, by name, each matching the checksum its job wrote. A file
-      # that's missing, or downloaded but not named here, fails the job, so
-      # no package or SBOM ships unattested.
+      # files, by name. Each artifact must hold exactly its own files and
+      # their checksum files, each file matching its checksum, or the job
+      # fails before anything is attested.
       - name: The files to attest
         working-directory: dist
         env:
@@ -1319,21 +1323,27 @@ jobs:
         run: |
           set -euo pipefail
           # The MSI's name has only MAJOR.MINOR.PATCH (build-msi.ps1).
-          names=("lodestar-$VERSION-x86_64-linux-musl.tar.gz" "lodestar-$VERSION-aarch64-linux-musl.tar.gz"
-                 "lodestar-$VERSION-x86_64-linux-musl" "lodestar-$VERSION-aarch64-linux-musl"
-                 "lodestar-$MSI_VERSION-x86_64.msi" "lodestar-$VERSION-x86_64-windows-portable.zip"
-                 "lodestar-$VERSION-x86_64-linux-musl.cdx.json" "lodestar-$VERSION-aarch64-linux-musl.cdx.json"
-                 "lodestar-$VERSION-x86_64-windows.cdx.json" "lodestar-$VERSION-web-ui.cdx.json")
-          for f in "${names[@]}"; do
-            [ -f "$f" ] && [ -f "$f.sha256" ] || { echo "::error::$f or its checksum file is missing"; exit 1; }
+          v=lodestar-$VERSION
+          subjects=("package-linux-x86_64/$v-x86_64-linux-musl.tar.gz" "package-linux-x86_64/$v-x86_64-linux-musl"
+                    "package-linux-aarch64/$v-aarch64-linux-musl.tar.gz" "package-linux-aarch64/$v-aarch64-linux-musl"
+                    "package-windows/lodestar-$MSI_VERSION-x86_64.msi" "package-windows/$v-x86_64-windows-portable.zip"
+                    "package-sbom-rust/$v-x86_64-linux-musl.cdx.json" "package-sbom-rust/$v-aarch64-linux-musl.cdx.json"
+                    "package-sbom-rust/$v-x86_64-windows.cdx.json" "package-sbom-web/$v-web-ui.cdx.json")
+          want=$(for s in "${subjects[@]}"; do printf '%s/\n%s\n%s.sha256\n' "${s%/*}" "$s" "$s"; done | LC_ALL=C sort -u)
+          got=$(find . -mindepth 1 \( -type d -printf '%P/\n' -o -printf '%P\n' \) | LC_ALL=C sort)
+          if [ "$got" != "$want" ] || [ "$(find . -mindepth 1 -printf x | wc -c)" -ne "$(printf '%s\n' "$want" | wc -l)" ]; then
+            # Names come from the artifacts: printed filtered, never in a workflow command.
+            echo "::error::The artifacts don't hold exactly the release's files; the differences follow"
+            diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | tr -cd '[:alnum:]._/<> \n-' || true
+            exit 1
+          fi
+          : >"$RUNNER_TEMP/subjects.sha256"
+          for s in "${subjects[@]}"; do
+            sum=$(cd "${s%/*}" && sha256sum -- "${s##*/}")
+            [ "$(tr -d '\r' <"$s.sha256")" = "$sum" ] ||
+              { echo "::error::A file doesn't match its checksum file; its name follows"; printf '%s\n' "$s" | tr -cd '[:alnum:]._/-'; echo; exit 1; }
+            printf '%s\n' "$sum" >>"$RUNNER_TEMP/subjects.sha256"
           done
-          for f in *; do
-            case "$f" in *.sha256) continue ;; esac
-            printf '%s\n' "${names[@]}" | grep -qxF -- "$f" ||
-              { echo "::error::$f was built but isn't a file the release attests"; exit 1; }
-          done
-          sha256sum --check --quiet -- *.sha256
-          sha256sum -- "${names[@]}" >"$RUNNER_TEMP/subjects.sha256"
           cat "$RUNNER_TEMP/subjects.sha256"
 
       - name: Attest the packages and SBOMs
@@ -1345,10 +1355,13 @@ jobs:
   package-release:
     name: draft GitHub release
     needs: [package-gate, package-linux, package-windows, package-sbom, package-attest]
+    # Only once every file is attested: the attestation's own success, not
+    # only the implicit one, so the condition can't drift away from it.
     if: >-
       github.event_name != 'pull_request' &&
       startsWith(github.ref, 'refs/tags/v') &&
-      needs.package-gate.outputs.run == 'true'
+      needs.package-gate.outputs.run == 'true' &&
+      needs.package-attest.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Tags only: waits for the owner's approval, then creates the draft release.
@@ -1361,11 +1374,27 @@ jobs:
           sparse-checkout: packaging/keys
           persist-credentials: false
 
+      # Each artifact into its own folder, then one folder of files, refusing
+      # two files of the same name (package-attest checked each artifact).
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: package-{linux-*,windows,sbom-*}
-          merge-multiple: true
-          path: dist
+          path: artifacts
+
+      - name: The release's files in one folder
+        run: |
+          set -euo pipefail
+          mkdir dist
+          for f in artifacts/*/*; do
+            b=${f##*/}
+            if [ ! -f "$f" ] || [ -e "dist/$b" ]; then
+              # Names come from the artifacts: printed filtered, never in a workflow command.
+              echo "::error::An artifact holds a folder, or a file another artifact holds too; its name follows"
+              printf '%s\n' "$b" | tr -cd '[:alnum:]._-'; echo
+              exit 1
+            fi
+            mv -- "$f" "dist/$b"
+          done
 
       - name: One checksum file for the release
         working-directory: dist
@@ -1435,13 +1464,15 @@ jobs:
   # ===========================================================================
   update-manifest:
     name: update manifest
-    needs: [package-gate, package-linux, package-windows, package-release]
+    needs: [package-gate, package-linux, package-windows, package-attest, package-release]
     # Tags after the draft release; the nightly from main (no draft release).
+    # Both only once every file is attested.
     if: >-
       !cancelled() &&
       github.event_name != 'pull_request' &&
       needs.package-gate.outputs.run == 'true' &&
       needs.package-linux.result == 'success' && needs.package-windows.result == 'success' &&
+      needs.package-attest.result == 'success' &&
       ((startsWith(github.ref, 'refs/tags/v') && needs.package-release.result == 'success') ||
        (github.ref == 'refs/heads/main' && needs.package-release.result == 'skipped'))
     runs-on: ubuntu-latest
