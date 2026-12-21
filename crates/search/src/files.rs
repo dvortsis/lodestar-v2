@@ -342,6 +342,11 @@ pub fn covered_buckets(tree: &FileTree) -> (Vec<u64>, Vec<String>) {
 /// on one as well (X-files-si-floors). 1 and 2 of a binary unit are
 /// powers of two already.
 fn code_floors() -> &'static [u64] {
+    #[cfg(test)]
+    if si_floor_tests::GENERATION_2_FLOORS.get() {
+        static OLD: OnceLock<Vec<u64>> = OnceLock::new();
+        return OLD.get_or_init(|| floors(false));
+    }
     static FLOORS: OnceLock<Vec<u64>> = OnceLock::new();
     FLOORS.get_or_init(|| floors(true))
 }
@@ -5071,7 +5076,180 @@ mod negated_props {
 mod si_floor_tests {
     use super::*;
     use crate::query::{Units, parse_with};
+    use crate::{Availability, Generations, SearchIndex};
     use proptest::prelude::*;
+
+    thread_local! {
+        /// While set, [`code_floors`] on this thread is X-search-files-6's
+        /// list, so an index written here holds the generation-2 codes an
+        /// index built before X-files-si-floors holds.
+        pub(super) static GENERATION_2_FLOORS: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
+    }
+
+    /// One torrent per size, `f{i}.flac` or `f{i}.mkv` in turn; ids from 1.
+    fn store_of(sizes: &[u64]) -> lodestar_store::Store {
+        use lodestar_bencode::{OwnedValue, to_vec};
+        let d = |e: Vec<(&str, OwnedValue)>| {
+            OwnedValue::Dict(
+                e.into_iter()
+                    .map(|(k, v)| (k.as_bytes().to_vec(), v))
+                    .collect(),
+            )
+        };
+        let b = |s: &str| OwnedValue::Bytes(s.as_bytes().to_vec());
+        let raws: Vec<Vec<u8>> = sizes
+            .iter()
+            .enumerate()
+            .map(|(i, &size)| {
+                let ext = if i % 2 == 0 { "flac" } else { "mkv" };
+                let file = d(vec![
+                    ("length", OwnedValue::Int(size as i64)),
+                    ("path", OwnedValue::List(vec![b(&format!("f{i}.{ext}"))])),
+                ]);
+                to_vec(&d(vec![
+                    ("files", OwnedValue::List(vec![file])),
+                    ("name", b(&format!("torrent {i}"))),
+                    ("piece length", OwnedValue::Int(1 << 16)),
+                    ("pieces", OwnedValue::Bytes(vec![0; 20])),
+                ]))
+            })
+            .collect();
+        let infos: Vec<lodestar_metainfo::Info> = raws
+            .iter()
+            .map(|r| lodestar_metainfo::Info::parse(r).unwrap())
+            .collect();
+        let batch: Vec<lodestar_store::NewTorrent<'_>> = infos
+            .iter()
+            .zip(&raws)
+            .map(|(info, raw)| lodestar_store::NewTorrent {
+                info,
+                raw_info: Some(raw),
+                discovered_at: 1_700_000_000,
+                metadata_at: 1_700_000_001,
+                extra_flags: 0,
+                source: lodestar_store::SourceId::new(0).unwrap(),
+            })
+            .collect();
+        let mut store =
+            lodestar_store::Store::open_in_memory(lodestar_store::StoreConfig::default()).unwrap();
+        store.insert(&batch).unwrap();
+        store
+    }
+
+    /// The torrent ids `q` finds, sorted.
+    fn found_ids(index: &SearchIndex, q: &Node) -> Vec<u64> {
+        let mut ids: Vec<u64> = index
+            .search(&index.query(q, 0), 10_000)
+            .unwrap()
+            .hits
+            .into_iter()
+            .map(|h| h.id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// Writes everything `store` holds into `index`, with the
+    /// generation-2 codes when `old`.
+    fn write_all(index: &SearchIndex, store: &mut lodestar_store::Store, old: bool) {
+        GENERATION_2_FLOORS.set(old);
+        let mut w = index.writer(30 << 20).unwrap();
+        while w.catch_up(store, 100_000).unwrap() > 0 {}
+        w.commit().unwrap();
+        GENERATION_2_FLOORS.set(false);
+    }
+
+    /// An index that really holds the generation-2 codes, opened by this
+    /// build: the old terms read with the new codes would give wrong
+    /// answers (an index made to record this build's generation over
+    /// them shows it), so until the walk has rewritten every torrent the
+    /// file index answers; after it, the rewritten terms do. Typed bounds
+    /// find a scan's torrents before, during and after.
+    #[test]
+    fn a_backfill_rewrites_real_generation_2_codes() {
+        let sizes: Vec<u64> = SI_MULTIPLES
+            .iter()
+            .flat_map(|m| [1_000, 1_000_000, 1_000_000_000, 1_000_000_000_000].map(|u| m * u))
+            .flat_map(|f| [f - 1, f, f + 1])
+            .collect();
+        let queries: Vec<(Node, Vec<u64>)> = ["KB", "MB", "GB"]
+            .iter()
+            .flat_map(|unit| {
+                SI_MULTIPLES.iter().flat_map(move |m| {
+                    [
+                        format!("file:(size:>{m}{unit})"),
+                        format!("file:(ext:flac size:<{m}{unit})"),
+                    ]
+                })
+            })
+            .map(|q| {
+                let node = parse_with(&q, Units::Typed).unwrap();
+                let Node::File { of } = &node else {
+                    panic!("{q}")
+                };
+                let b = crate::compile::bucket_clause(of).unwrap();
+                let want = sizes
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, s)| (b.lo..=b.hi).contains(*s) && (b.exts.is_none() || i % 2 == 0))
+                    .map(|(i, _)| i as u64 + 1)
+                    .collect();
+                (node, want)
+            })
+            .collect();
+        let check = |index: &SearchIndex, when: &str| {
+            for (q, want) in &queries {
+                assert_eq!(&found_ids(index, q), want, "{when}: {q:?}");
+            }
+        };
+        let current = Generations::current();
+        let old = ["file_bucket", "file_ext_bucket"]
+            .iter()
+            .fold(current.clone(), |g, f| g.with(f, 2));
+
+        // The old codes under this build's generation: terms read wrongly.
+        let mut store = store_of(&sizes);
+        let stale = SearchIndex::in_memory().unwrap();
+        write_all(&stale, &mut store, true);
+        assert!(stale.bucket_terms_ready(None));
+        let wrong = queries
+            .iter()
+            .filter(|(q, want)| &found_ids(&stale, q) != want)
+            .count();
+        assert!(wrong > 0, "the old codes read as new ones answered right");
+
+        // An index built before this change, opened by this build.
+        let index = SearchIndex::in_memory()
+            .unwrap()
+            .with_generations(old)
+            .unwrap();
+        write_all(&index, &mut store, true);
+        let index = index.with_generations(current).unwrap();
+        assert!(!index.bucket_terms_ready(None));
+        check(&index, "before the walk");
+        let mut w = index.writer(30 << 20).unwrap();
+        w.catch_up(&mut store, sizes.len() / 3).unwrap();
+        w.commit().unwrap();
+        assert!(matches!(
+            index.availability("file_bucket"),
+            Availability::Backfilling { .. }
+        ));
+        check(&index, "mid-walk");
+        while w.catch_up(&mut store, 100_000).unwrap() > 0 {}
+        w.commit().unwrap();
+        assert!(index.bucket_terms_ready(None));
+        check(&index, "after the walk");
+        let cancel = crate::CancelToken::new();
+        let key = index
+            .compile_at(&queries[0].0, 0, 0, false, &cancel, None)
+            .unwrap()
+            .key;
+        assert!(
+            key.contains("@buckets"),
+            "the rewritten terms answer: {key}"
+        );
+    }
 
     /// The inner clause of a typed `file:(…)` query.
     fn inner(q: &str) -> Node {

@@ -8,7 +8,9 @@
 //! - An index built before the SI floors (both fields at generation 2,
 //!   as every index built since X-search-files-6 records them) is
 //!   backfilled by the next start, without a rebuild, and answers the
-//!   same throughout; the start after that walks nothing.
+//!   same once started and once complete; the start after that keeps
+//!   both fields complete. (Its documents already hold this build's
+//!   codes; `lodestar-search`'s tests cover an index of real old ones.)
 //!
 //! Every wait is for a condition, with a deadline.
 
@@ -407,7 +409,7 @@ fn typed_decimal_bounds_find_the_files_after_a_v051_upgrade_and_a_backfill() {
     );
     server.stop();
 
-    // Complete for good: the start after that walks nothing.
+    // Complete for good: the start after that keeps both complete.
     let mut server = Server::start(data);
     let port = server.wait_for("app.serving", common::serving_port);
     let cookie = login(port);
