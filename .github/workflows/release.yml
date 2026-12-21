@@ -796,7 +796,20 @@ jobs:
           assert {"svelte", "bits-ui"} <= names, sorted(names)[:20]
           print(f"{sys.argv[1]}: {len(names)} packages")
           EOF
-          (cd sbom && sha256sum "$name" >"$name.sha256" && cat "$name.sha256")
+
+      # The SBOMs name the release VERSION, not the crate's or the web
+      # package's own (X-sbom-version): .github/scripts/sbom_version.py sets
+      # the SBOM's own component and its references, then fails unless each
+      # file names VERSION, before the checksums of the files as they ship.
+      - name: The SBOMs name the release version
+        working-directory: sbom
+        env:
+          VERSION: ${{ needs.package-gate.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 -I ../.github/scripts/sbom_version.py set "$VERSION" *.cdx.json
+          python3 -I ../.github/scripts/sbom_version.py check "$VERSION" *.cdx.json
+          for f in *.cdx.json; do sha256sum "$f" >"$f.sha256"; cat "$f.sha256"; done
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -894,7 +907,20 @@ jobs:
               assert ("lodestar-winfs" in names) == path.endswith("-windows.cdx.json"), path
               print(f"{path}: {len(names)} crates")
           EOF
-          (cd dist && for f in *.cdx.json; do sha256sum "$f" >"$f.sha256"; cat "$f.sha256"; done)
+
+      # The SBOMs name the release VERSION, not the crate's or the web
+      # package's own (X-sbom-version): .github/scripts/sbom_version.py sets
+      # the SBOM's own component and its references, then fails unless each
+      # file names VERSION, before the checksums of the files as they ship.
+      - name: The SBOMs name the release version
+        working-directory: dist
+        env:
+          VERSION: ${{ needs.package-gate.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 -I ../.github/scripts/sbom_version.py set "$VERSION" *.cdx.json
+          python3 -I ../.github/scripts/sbom_version.py check "$VERSION" *.cdx.json
+          for f in *.cdx.json; do sha256sum "$f" >"$f.sha256"; cat "$f.sha256"; done
 
       # Only the SBOMs and their checksums: this job runs a tool and its
       # dependencies' build scripts, so nothing else it leaves in dist ships.

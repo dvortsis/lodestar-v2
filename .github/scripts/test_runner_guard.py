@@ -6,6 +6,7 @@ Run: python3 .github/scripts/test_runner_guard.py
 
 import contextlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -868,6 +869,38 @@ class PackageAttest(unittest.TestCase):
                 self.assertTrue(any("update-manifest needs package-attest" in p for p in self.problems(
                     swap(text, old, new))))
 
+    def test_the_update_manifest_if_is_pinned_whole(self):
+        import yaml
+        text = real("release.yml")
+        cond = text[text.index("  update-manifest:\n"):]
+        cond = cond[cond.index("    if: >-\n"):cond.index("    runs-on: ")]
+
+        def edit(*pairs):
+            new = cond
+            for old, repl in pairs:
+                new = swap(new, old, repl)
+            return swap(text, cond, new)
+
+        self.assertEqual(g.MANIFEST_IF, " ".join(yaml.safe_load(text)["jobs"]["update-manifest"]["if"].split()))
+        attest = "      needs.package-attest.result == 'success' &&\n"
+        tail = "       (github.ref == 'refs/heads/main' && needs.package-release.result == 'skipped'))\n"
+        # X-sbom-version: the attestation's success, still written as before,
+        # nested in an `(false || ...) || true` group that is always true.
+        nested = edit(("      needs.package-gate.outputs.run == 'true' &&\n",
+                       "      ((false || needs.package-gate.outputs.run == 'true' &&\n"),
+                      (tail, tail.rstrip("\n") + ") || true)\n"))
+        self.assertIn(attest, nested)
+        for label, bad in [("nested", nested),
+                           ("or-true", edit((tail, tail.rstrip("\n") + " ||\n      true\n"))),
+                           ("always", edit(("      !cancelled() &&\n", "      always() &&\n"))),
+                           ("pull requests", edit(("      github.event_name != 'pull_request' &&\n", "")))]:
+            with self.subTest(label):
+                self.assertTrue(any("update-manifest needs package-attest to succeed, with if:" in p
+                                    for p in self.problems(bad)))
+        # Folding the same condition onto other lines changes nothing.
+        self.assertEqual(self.problems(edit((attest, "      needs.package-attest.result ==\n        'success' &&\n"))),
+                         [])
+
     def test_the_sbom_jobs_upload_only_sboms(self):
         text = real("release.yml")
         for old, new in [("          path: dist/*.cdx.json*\n", "          path: dist/*\n"),
@@ -1139,6 +1172,235 @@ class AttestSubjects(unittest.TestCase):
         done = self.bash(self.merge, self.tmp)
         self.assertNotEqual(done.returncode, 0)
         self.assertEqual([ln for ln in done.stdout.splitlines() if "::" in ln][1:], [], done.stdout)
+
+
+class SbomVersion(unittest.TestCase):
+    """Runs release.yml's own SBOM version step, with sbom_version.py, on
+    sample SBOMs shaped like cargo-cyclonedx's and `npm sbom`'s
+    (X-sbom-version)."""
+
+    STEP = "The SBOMs name the release version"
+    ROOT_REF = "path+file:///src/crates/lodestar#0.5.0"
+    # cargo-cyclonedx 0.5.10: the crate at its Cargo.toml version, its binary
+    # targets nested in it, and a third-party crate at that same version.
+    RUST = {
+        "bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
+        "metadata": {
+            "timestamp": "2026-12-20T00:00:00.000000000Z",
+            "tools": [{"vendor": "CycloneDX", "name": "cargo-cyclonedx", "version": "0.5.10"}],
+            "component": {
+                "type": "application", "bom-ref": ROOT_REF, "name": "lodestar", "version": "0.5.0",
+                "purl": "pkg:cargo/lodestar@0.5.0?download_url=file://.",
+                "components": [
+                    {"type": "application", "bom-ref": ROOT_REF + " bin-target-0", "name": "lodestar",
+                     "version": "0.5.0", "purl": "pkg:cargo/lodestar@0.5.0?download_url=file://.#src/main.rs"},
+                    {"type": "application", "bom-ref": ROOT_REF + " bin-target-1", "name": "openapi",
+                     "version": "0.5.0", "purl": "pkg:cargo/lodestar@0.5.0?download_url=file://.#src/bin/openapi.rs"},
+                ],
+            },
+            "properties": [{"name": "cdx:rustc:sbom:target:triple", "value": "x86_64-unknown-linux-musl"}],
+        },
+        "components": [
+            {"type": "library", "bom-ref": "path+file:///src/crates/store#0.5.0", "name": "lodestar-store",
+             "version": "0.5.0", "purl": "pkg:cargo/lodestar-store@0.5.0?download_url=file://../store"},
+            {"type": "library", "bom-ref": "registry+https://github.com/rust-lang/crates.io-index#oddity@0.5.0",
+             "name": "oddity", "version": "0.5.0", "purl": "pkg:cargo/oddity@0.5.0"},
+        ],
+        "dependencies": [
+            {"ref": ROOT_REF, "dependsOn": ["path+file:///src/crates/store#0.5.0",
+                                            "registry+https://github.com/rust-lang/crates.io-index#oddity@0.5.0"]},
+            {"ref": "path+file:///src/crates/store#0.5.0",
+             "dependsOn": ["registry+https://github.com/rust-lang/crates.io-index#oddity@0.5.0"]},
+            {"ref": "registry+https://github.com/rust-lang/crates.io-index#oddity@0.5.0", "dependsOn": []},
+        ],
+    }
+    # npm sbom: the package's `0.0.0`, and another package at 0.0.0 and one
+    # whose version ends in it (130.0.0).
+    WEB = {
+        "$schema": "http://cyclonedx.org/schema/bom-1.5.schema.json", "bomFormat": "CycloneDX",
+        "specVersion": "1.5", "serialNumber": "urn:uuid:00000000-0000-4000-8000-000000000000", "version": 1,
+        "metadata": {
+            "timestamp": "2026-12-20T00:00:00.000Z",
+            "component": {"bom-ref": "lodestar-web@0.0.0", "type": "application", "name": "web",
+                          "version": "0.0.0", "purl": "pkg:npm/lodestar-web@0.0.0"},
+        },
+        "components": [
+            {"bom-ref": "binaryen@130.0.0", "type": "library", "name": "binaryen", "version": "130.0.0",
+             "purl": "pkg:npm/binaryen@130.0.0"},
+            {"bom-ref": "zero@0.0.0", "type": "library", "name": "zero", "version": "0.0.0",
+             "purl": "pkg:npm/zero@0.0.0"},
+        ],
+        "dependencies": [
+            {"ref": "lodestar-web@0.0.0", "dependsOn": ["binaryen@130.0.0", "zero@0.0.0"]},
+            {"ref": "binaryen@130.0.0", "dependsOn": ["zero@0.0.0"]},
+            {"ref": "zero@0.0.0", "dependsOn": []},
+        ],
+    }
+
+    def setUp(self):
+        import shutil
+        import yaml
+        for tool in ("sha256sum", "bash"):
+            if not shutil.which(tool):
+                self.skipTest(f"needs {tool}")
+        self.jobs = yaml.safe_load(real("release.yml"))["jobs"]
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.tmp = Path(d.name)
+        (self.tmp / ".github/scripts").mkdir(parents=True)
+        shutil.copy(Path(__file__).resolve().parent / "sbom_version.py", self.tmp / ".github/scripts")
+
+    def step(self, job_id):
+        steps = self.jobs[job_id]["steps"]
+        i = next(i for i, s in enumerate(steps) if s.get("name") == self.STEP)
+        return i, steps
+
+    def put(self, folder, files):
+        (self.tmp / folder).mkdir()
+        for name, bom in files.items():
+            # Each tool's own layout: two-space JSON; npm ends in a newline.
+            text = json.dumps(bom, indent=2, ensure_ascii=False) + ("\n" if name.endswith("web-ui.cdx.json") else "")
+            (self.tmp / folder / name).write_text(text, encoding="utf-8")
+
+    def run_step(self, job_id, version):
+        i, steps = self.step(job_id)
+        st = steps[i]
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(self.tmp), "VERSION": version}
+        return subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", st["run"]],
+                              cwd=self.tmp / st["working-directory"], env=env, capture_output=True, text=True)
+
+    def load(self, folder, name):
+        return json.loads((self.tmp / folder / name).read_text(encoding="utf-8"))
+
+    def test_both_sbom_jobs_run_the_same_step_before_their_upload(self):
+        texts = set()
+        for job_id, folder in [("package-sbom", "dist"), ("package-web", "sbom")]:
+            with self.subTest(job_id):
+                i, steps = self.step(job_id)
+                st = steps[i]
+                self.assertEqual(st["working-directory"], folder)
+                self.assertEqual(st["env"], {"VERSION": "${{ needs.package-gate.outputs.version }}"})
+                self.assertEqual(set(st), {"name", "working-directory", "env", "run"})
+                self.assertIn("sbom_version.py check", st["run"])
+                texts.add(st["run"])
+                # Generated before it, uploaded after it, checksummed only by it.
+                self.assertTrue(any("cyclonedx" in str(s.get("run", "")) or "npm sbom" in str(s.get("run", ""))
+                                    for s in steps[:i]))
+                up = [j for j, s in enumerate(steps) if str(s.get("uses", "")).startswith("actions/upload-artifact@")
+                      and "sbom" in str((s.get("with") or {}).get("name", ""))]
+                self.assertEqual(len(up), 1)
+                self.assertGreater(up[0], i)
+                self.assertEqual([s.get("name") for s in steps if "sha256sum" in str(s.get("run", ""))], [self.STEP])
+        self.assertEqual(len(texts), 1)
+
+    def test_the_rust_sboms_name_a_pre_release(self):
+        names = [f"lodestar-0.5.0-rc.1-{p}.cdx.json" for p in ("x86_64-linux-musl", "x86_64-windows")]
+        self.put("dist", {n: self.RUST for n in names})
+        done = self.run_step("package-sbom", "0.5.0-rc.1")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        for name in names:
+            bom = self.load("dist", name)
+            top = bom["metadata"]["component"]
+            new_ref = "path+file:///src/crates/lodestar#0.5.0-rc.1"
+            self.assertEqual((top["version"], top["bom-ref"], top["purl"]),
+                             ("0.5.0-rc.1", new_ref, "pkg:cargo/lodestar@0.5.0-rc.1?download_url=file://."))
+            self.assertEqual([(c["version"], c["bom-ref"], c["purl"]) for c in top["components"]],
+                             [("0.5.0-rc.1", new_ref + " bin-target-0",
+                               "pkg:cargo/lodestar@0.5.0-rc.1?download_url=file://.#src/main.rs"),
+                              ("0.5.0-rc.1", new_ref + " bin-target-1",
+                               "pkg:cargo/lodestar@0.5.0-rc.1?download_url=file://.#src/bin/openapi.rs")])
+            # The packages and the dependency graph are the same, but the
+            # crate's own reference; the other crates at 0.5.0 stay at 0.5.0.
+            self.assertEqual(bom["components"], self.RUST["components"])
+            want = json.loads(json.dumps(self.RUST["dependencies"]).replace(f'"{self.ROOT_REF}"', f'"{new_ref}"'))
+            self.assertEqual(bom["dependencies"], want)
+            self.assertEqual({k: v for k, v in bom.items() if k not in ("metadata", "dependencies")},
+                             {k: v for k, v in self.RUST.items() if k not in ("metadata", "dependencies")})
+            self.assertEqual({k: v for k, v in bom["metadata"].items() if k != "component"},
+                             {k: v for k, v in self.RUST["metadata"].items() if k != "component"})
+            # Its checksum file is of the file as it ships.
+            sp = subprocess.run(["sha256sum", "-c", name + ".sha256"], cwd=self.tmp / "dist",
+                                capture_output=True, text=True)
+            self.assertEqual(sp.returncode, 0, sp.stdout + sp.stderr)
+            self.assertFalse((self.tmp / "dist" / name).read_text().endswith("\n"))
+
+    def test_the_web_sbom_names_a_nightly(self):
+        name = "lodestar-0.5.0-nightly.20261221.7-web-ui.cdx.json"
+        self.put("sbom", {name: self.WEB})
+        done = self.run_step("package-web", "0.5.0-nightly.20261221.7")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        bom = self.load("sbom", name)
+        v = "0.5.0-nightly.20261221.7"
+        top = bom["metadata"]["component"]
+        self.assertEqual((top["version"], top["bom-ref"], top["purl"], top["name"]),
+                         (v, f"lodestar-web@{v}", f"pkg:npm/lodestar-web@{v}", "web"))
+        self.assertEqual(bom["components"], self.WEB["components"])
+        self.assertEqual(bom["dependencies"], [{"ref": f"lodestar-web@{v}", "dependsOn": ["binaryen@130.0.0", "zero@0.0.0"]}]
+                         + self.WEB["dependencies"][1:])
+        self.assertEqual(bom["serialNumber"], self.WEB["serialNumber"])
+        self.assertTrue((self.tmp / "sbom" / name).read_text().endswith("}\n"))
+        self.assertTrue((self.tmp / "sbom" / (name + ".sha256")).exists())
+
+    def test_the_same_input_gives_the_same_bytes_and_a_release_is_unchanged(self):
+        self.put("dist", {"a.cdx.json": self.RUST})
+        first = (self.tmp / "dist/a.cdx.json").read_bytes()
+        # A release: the Cargo.toml version is the release version.
+        self.assertEqual(self.run_step("package-sbom", "0.5.0").returncode, 0)
+        self.assertEqual((self.tmp / "dist/a.cdx.json").read_bytes(), first)
+        outs = []
+        for _ in range(2):
+            (self.tmp / "dist/a.cdx.json").write_bytes(first)
+            self.assertEqual(self.run_step("package-sbom", "0.5.0-dev.3.g0abc123").returncode, 0)
+            outs.append((self.tmp / "dist/a.cdx.json").read_bytes())
+        self.assertEqual(outs[0], outs[1])
+        # Only the version's own lines changed.
+        changed = [b for a, b in zip(first.decode().splitlines(), outs[0].decode().splitlines(), strict=True) if a != b]
+        self.assertEqual(len(first.decode().splitlines()), len(outs[0].decode().splitlines()))
+        self.assertEqual(len(changed), 10, changed)
+        self.assertTrue(all("0.5.0-dev.3.g0abc123" in ln for ln in changed), changed)
+
+    def test_the_step_fails_unless_the_sbom_names_the_version(self):
+        import shutil
+        import sbom_version as sv
+        for label, version in [("build metadata", "0.5.0+abc"), ("leading zero", "0.5.0-rc.01"),
+                               ("not semver", "nightly"), ("empty", "")]:
+            with self.subTest(label):
+                self.put("dist", {"a.cdx.json": self.RUST})
+                done = self.run_step("package-sbom", version)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertFalse((self.tmp / "dist/a.cdx.json.sha256").exists())
+                shutil.rmtree(self.tmp / "dist")
+        # A tool output this doesn't recognise is refused, never half rewritten.
+        top = self.RUST["metadata"]["component"]
+        for label, change in [("purl without the version", {"purl": "pkg:cargo/lodestar?download_url=file://."}),
+                              ("purl at another version", {"purl": "pkg:cargo/lodestar@0.4.0"}),
+                              ("bom-ref without the version", {"bom-ref": "lodestar"}),
+                              ("no version", {"version": None})]:
+            with self.subTest(label):
+                bom = json.loads(json.dumps(self.RUST))
+                bom["metadata"]["component"].update(change)
+                with self.assertRaises(sv.Problem):
+                    sv.set_version(bom, "0.5.0-rc.1")
+        # The check, on its own: a file left at another version fails it.
+        bom = json.loads(json.dumps(self.RUST))
+        self.assertEqual(len(sv.version_problems(bom, "0.5.0-rc.1")), 5)
+        good = sv.set_version(bom, "0.5.0-rc.1")
+        self.assertEqual(sv.version_problems(good, "0.5.0-rc.1"), [])
+        self.assertEqual(top["version"], "0.5.0")  # the sample itself is untouched
+        for label, edit in [("version", lambda b: b["metadata"]["component"].update(version="0.5.0")),
+                            ("purl", lambda b: b["metadata"]["component"].update(purl="pkg:cargo/lodestar@0.5.0")),
+                            ("bom-ref", lambda b: b["metadata"]["component"].update(
+                                {"bom-ref": "path+file:///src/crates/lodestar#0.5.0"})),
+                            ("binary target", lambda b: b["metadata"]["component"]["components"][0].update(
+                                version="0.5.0")),
+                            ("dangling reference", lambda b: b["dependencies"][0].update(ref=self.ROOT_REF))]:
+            with self.subTest(label):
+                b = json.loads(json.dumps(good))
+                edit(b)
+                self.assertTrue(sv.version_problems(b, "0.5.0-rc.1"))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(sv.main(["x", "check", "0.5.0-rc.1", str(self.tmp / "missing.cdx.json")]), 1)
+        self.assertIn("missing.cdx.json", out.getvalue())
 
 
 class TagOnAReviewedLine(unittest.TestCase):
