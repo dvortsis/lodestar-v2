@@ -1,4 +1,4 @@
-# X-warm-log-events decisions
+# X-warm-log-events decisions (#1627)
 
 The start's index warm-up (`2026-12-20-X-cold-search-503.md`) was written without its log lines, because their UI labels needed a size budget the runner hadn't granted. This file supersedes that file's "Not logged yet" bullet. These are the runner's calls, flagged to the owner under `docs/owner-decisions.md` §2.19.
 
@@ -16,7 +16,7 @@ The start's index warm-up (`2026-12-20-X-cold-search-503.md`) was written withou
   - `error`: the error's kind only, never its message, which can name a path. An I/O error logs its `ErrorKind` (`io:PermissionDenied`), including one Tantivy wraps when it opens a column. Any other Tantivy error logs `tantivy`, because its text isn't logged (`log_events::error`).
   - A failed `open` or `read` is followed by `search.index_warmed` with what was read before it. A failed `start` has no `search.index_warmed`.
 - **A thread that can't start still doesn't fail the start.** Its error was dropped before; now it's logged.
-- **The message and the Settings labels say "read-ahead", not "warm-up".** `docs/ui-glossary.md` gives "Warming up" (预热中) to the status pill's first phase after a start, so these events use "Search index read-ahead ended" and "Search index read-ahead failed" (预读) instead. Both messages are neutral about the outcome, because the fields carry it: an ended line can follow a failure or a stop with `bytes=0`. The event ids and the code keep "warm".
+- **The message and the Settings labels say "read-ahead", not "warm-up".** `docs/ui-glossary.md` gives "Warming up" (预热中) to the status pill's first phase after a start, so the Settings labels are "Search index read-ahead ended" and "Search index read-ahead failed" (预读), and the events' messages say "read-ahead" too. Both messages are neutral about the outcome, because the fields carry it: an ended line can follow a failure or a stop with `bytes=0`. The event ids and the code keep "warm".
 - **The 50M gate rerun reads `search.index_warmed`** for the acceptance test that `2026-12-20-X-cold-search-503.md` describes: `bytes`, `columns`, `capped` and `elapsed_ms`, against the time of the first search.
 
 ## Tests
