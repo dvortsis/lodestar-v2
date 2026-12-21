@@ -245,9 +245,11 @@ fn rule_and_override(days: Option<u32>) -> (FiltersApi, Vec<i64>, tempfile::Temp
 #[test]
 fn an_override_reaching_its_end_gates_the_core_and_its_rule_holds_once_judged() {
     let (api, ids, _dir) = rule_and_override(Some(1));
-    // Before its end: nothing to do but record the time.
-    assert_eq!(tick(&api, then()), ClockTick::default());
-    assert_eq!(recorded(&api), Some(then()));
+    // Before its end: nothing to do but record the time. The time the
+    // tick is given is what it records, so it's read once.
+    let before = then();
+    assert_eq!(tick(&api, before), ClockTick::default());
+    assert_eq!(recorded(&api), Some(before));
     assert!(!gated(&api));
     let now = clock();
     assert_eq!(
@@ -427,8 +429,12 @@ fn a_clock_set_back_applies_each_change_when_it_falls_due() {
 #[test]
 fn a_failed_tick_is_applied_by_the_next() {
     let (api, ids, dir) = setup(&["Garden Tour 2022", "Lake Walk 2021"]);
-    apply(&api, rule("garden", Some(1)), then());
-    tick(&api, then());
+    // The time the first tick is given is what it records, and the failed
+    // tick must leave it: read once, so a second boundary passed between
+    // the tick and the check doesn't move it.
+    let before = then();
+    apply(&api, rule("garden", Some(1)), before);
+    tick(&api, before);
     let db = lodestar_store::rusqlite::Connection::open(dir.path().join("t.db")).unwrap();
     db.execute_batch(
         "CREATE TRIGGER clock_fails BEFORE UPDATE ON settings
@@ -437,7 +443,7 @@ fn a_failed_tick_is_applied_by_the_next() {
     )
     .unwrap();
     assert!(api.clock_tick(clock()).is_err());
-    assert_eq!(recorded(&api), Some(then()));
+    assert_eq!(recorded(&api), Some(before));
     assert!(served(&api, ids[0]), "nothing put aside");
     db.execute_batch("DROP TRIGGER clock_fails;").unwrap();
     assert_eq!(tick(&api, clock()).shadow_ended, 1);

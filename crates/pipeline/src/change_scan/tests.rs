@@ -1149,6 +1149,38 @@ fn readers_that_wont_open_stop_the_scan() {
     );
 }
 
+/// Readers that won't open and are gone before they're counted stop the
+/// scan at once, not at [`OPEN_DEADLINE`]: one that ended is never
+/// counted back in.
+#[test]
+fn readers_gone_before_the_count_stop_the_scan_at_once() {
+    let (dir, mut store) = on_disk();
+    store.set_pack_switch("malware", false).unwrap();
+    malware_library(&mut store);
+    judged_and_covered(&mut store);
+    store.set_pack_switch("malware", true).unwrap();
+    let filter = loaded(&store);
+    let setup = Setup {
+        no_open: true,
+        count_after_exit: true,
+        ..setup(&dir, &filter)
+    };
+    let mut scan = ChangeScan::new();
+    let started = Instant::now();
+    let turn = run(&mut scan, &mut store, &filter, &setup);
+    assert!(turn.stopped);
+    assert!(
+        started.elapsed() < OPEN_DEADLINE,
+        "stopped by the open deadline, not by the readers being gone"
+    );
+    assert!(
+        store
+            .core_rejudge_due(lodestar_filter::CORE_VERSION)
+            .unwrap()
+            .is_some()
+    );
+}
+
 #[test]
 fn a_check_that_panics_counts_as_a_match() {
     let mut store = memory();
