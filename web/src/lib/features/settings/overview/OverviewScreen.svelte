@@ -125,7 +125,7 @@
 			case 'password':
 				return m.settings_find_start_password();
 			default:
-				return titleOf(r.screen);
+				return titleOf(r.screen ?? '');
 		}
 	};
 	const startState = (r: StartRow) => {
@@ -269,10 +269,21 @@
 				>
 					<span class="font-medium">{startTitle(r)}</span>
 					<span class="min-w-0 break-words">
-						{#if state}<span class="text-muted-text">{state} · </span>{/if}<a
-							class="ls-focus text-primary underline"
-							href={href(`/settings/${r.screen}`)}>{startAction(r)}</a
-						>
+						{#if state}<span class="text-muted-text">{state} · </span>{/if}{#if r.guide}
+							<!-- eslint-disable svelte/no-navigation-without-resolve -- external https URL to the user guide, the fixed BACKUP_GUIDE -->
+							<a
+								class="ls-focus text-primary underline"
+								href={r.guide}
+								target="_blank"
+								rel="noopener noreferrer"
+								>{startAction(r)}<span class="sr-only"
+									>&nbsp;{m.settings_find_start_backups_new_tab()}</span
+								></a
+							>
+							<!-- eslint-enable svelte/no-navigation-without-resolve -->
+						{:else}<a class="ls-focus text-primary underline" href={href(`/settings/${r.screen}`)}
+								>{startAction(r)}</a
+							>{/if}
 					</span>
 				</li>
 			{/each}

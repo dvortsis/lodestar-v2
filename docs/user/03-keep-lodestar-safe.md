@@ -8,7 +8,7 @@ This chapter sets up Lodestar so the web page, your password and your logs stay 
 > - Protect the [setup token](glossary.md#setup-token) and the admin password.
 > - Choose a VPN route, or none, and check it for leaks: a VPN [container](glossary.md#container), a system-wide VPN with **VPN interface**, or no VPN.
 > - Keep torrent details out of logs you share.
-> - Back up the data folder and restore it.
+> - Back up the data folder to another disk or share, and restore it.
 > - **(Newer than v0.5.1)** Keep [safe restart](glossary.md#safe-restart) on and its [restart record](glossary.md#restart-record) out of backups.
 
 ## 3.1 Keep the web UI off the internet
@@ -631,6 +631,14 @@ API keys, which let other apps such as [Torznab](glossary.md#torznab) clients ta
 
 `lodestar backup` makes a consistent copy of everything that can't be rebuilt, and it is safe while Lodestar runs. It writes a new folder `lodestar-backup-<time>` under `backups/` in the data folder, with a `README.txt` that repeats the restore steps.
 
+**Keep each backup on another disk or share.** The `backups/` folder is on the same disk as the database. If that disk fails, or the data folder is deleted or damaged, the backups are lost with it. So copy each backup to another disk or share right after you make it. **(Newer than v0.5.1)** Or write it there with `--to` ([Write backups straight to another disk or share](#write-backups-straight-to-another-disk-or-share-newer-than-v051)).
+
+- **Unraid:** a private share on the array. The [cache pool](glossary.md#cache-pool) keeps the database fast, and the array keeps the backup safe if the pool fails. A share whose **Primary storage** is a pool writes there too. So on the **Shares** tab, select the share and set **Primary storage** to **Array**. On Unraid before 6.12, set **Use cache pool** to **No**.
+- **Docker Compose:** a folder on another disk of the Docker host.
+- **Windows:** another drive, such as a USB drive.
+
+Lodestar has no backup schedule yet: make a backup from the command line, as below, before each update and on a routine of your own.
+
 **(Newer than v0.5.1)** Lodestar keeps the backups in `backups/` in step with the database:
 
 - Each hour it applies to them the deletions, holds and lists it applies to the database.
@@ -673,7 +681,7 @@ To back up on Unraid:
 
    `/data` inside the container is your **Data** folder, `/mnt/cache/appdata/lodestar`.
 
-2. Copy that folder off the [cache pool](glossary.md#cache-pool). Replace `<backup-folder>` with the name printed and `<share>` with a private share you already have:
+2. Copy that folder off the [cache pool](glossary.md#cache-pool), to a private share whose **Primary storage** is **Array** (see above). Replace `<backup-folder>` with the name printed and `<share>` with a private share you already have:
 
     ```bash
     cp -a /mnt/cache/appdata/lodestar/backups/<backup-folder> /mnt/user/<share>/
@@ -715,6 +723,64 @@ To restore on Unraid:
 
 You can also copy the whole data folder while Lodestar is stopped. That copy includes a matching index, so step 4 doesn't apply when you restore it.
 
+### Write backups straight to another disk or share (newer than v0.5.1)
+
+`lodestar backup --to <folder>` writes the backup into a folder you choose, instead of `backups/` in the data folder. In a container, you first map that folder into the container.
+
+- **The folder must belong to Lodestar's user.** Lodestar refuses a folder that other accounts can change, with a message that says `refused: other accounts can change` and names the folder. This keeps other apps from moving or swapping the backup's files, as long as they don't run as the same user. With a [PUID](glossary.md#puid-and-pgid) that only Lodestar uses, such as `1500`, no other container does ([section 2.3](02-install-lodestar-on-unraid-and-docker.md#23-check-the-user-the-container-runs-as)).
+- **The backup is yours to manage.** Lodestar never deletes a backup written with `--to`, even after 90 days. It also keeps the torrents and data you deleted after you made it. Delete old backups yourself.
+
+On Unraid:
+
+1. Open the Unraid terminal. Make a folder on a private share whose **Primary storage** is **Array**, give it to Lodestar's user, and close it to other accounts. Replace `<share>` with the share's name. If you changed **PUID** and **PGID**, use your numbers in place of `99:100`:
+
+    ```bash
+    mkdir -p /mnt/user/<share>/lodestar-backups
+    chown 99:100 /mnt/user/<share>/lodestar-backups
+    chmod 700 /mnt/user/<share>/lodestar-backups
+    ```
+
+   **Result:** The commands print nothing.
+
+   > [!WARNING]
+   > Don't run **Tools → New Permissions** on that share afterwards. It opens the folder to every account, and Lodestar then refuses it. If that happens, run the `chown` and `chmod` lines again to keep the folder Lodestar's alone.
+
+2. On the Docker tab, select the **Lodestar** icon, then **Edit**. Select **Add another Path, Port, Variable, Label or Device** and choose **Path**. Set **Name** to `Backups`, **Container Path** to `/backups` and **Host Path** to `/mnt/user/<share>/lodestar-backups`. Select **Add**, then **Apply**.
+   **Result:** Unraid recreates the container and starts it.
+3. Make the backup:
+
+    ```bash
+    docker exec Lodestar /lodestar backup --to /backups
+    ```
+
+   **Result:** It first warns that the backup is outside Lodestar's data folder. Then it prints `Backup written to /backups/lodestar-backup-<time>` and the files, as above. On the share, that folder is `/mnt/user/<share>/lodestar-backups/lodestar-backup-<time>`.
+
+To restore it, follow the Unraid restore steps above, with `<share>/lodestar-backups` in place of `<share>`.
+
+With Docker Compose, use a folder on another disk of the Docker host. Replace `/srv/backup-disk` with a folder on that disk. `65532` is the image's default user. If you set `PUID` and `PGID`, use your numbers:
+
+1. Make the folder, owned by Lodestar's user and closed to other accounts:
+
+    ```bash
+    sudo install -d -o 65532 -g 65532 -m 700 /srv/backup-disk/lodestar-backups
+    ```
+
+2. In `docker-compose.yml`, add this line under `volumes:`, below the `/data` line and lined up with it. Then run `docker compose up -d`:
+
+    ```yaml
+          - /srv/backup-disk/lodestar-backups:/backups
+    ```
+
+3. Make the backup:
+
+    ```bash
+    docker exec lodestar /lodestar backup --to /backups
+    ```
+
+   **Result:** It warns that the backup is outside Lodestar's data folder, then prints `Backup written to /backups/lodestar-backup-<time>`. On the host, it's in `/srv/backup-disk/lodestar-backups`.
+
+To restore it, follow the Compose restore steps below. In step 3, replace `$PWD/<backup-folder>` with `/srv/backup-disk/lodestar-backups/<backup-folder>`.
+
 ### Back up and restore with Docker Compose
 <!-- index: backup Docker; named volume backup; docker cp; restore Docker -->
 
@@ -723,7 +789,7 @@ With Compose and the recommended [named volume](glossary.md#named-volume-and-bin
 - **The volume's name:** the commands assume that folder is named `lodestar`, so the volume is `lodestar_lodestar-data`. Run `docker volume ls` to see yours, and use its name if it differs.
 - **A bind mount** (`./data:/data`): the data is already in `./data`. Follow the Unraid steps above with that folder, your `PUID` and `PGID` (`65532` unless you set them) in place of `99:100`, and the Compose `reindex` command below.
 
-To back up:
+To back up, follow the two steps below. **(Newer than v0.5.1)** Or write the backup straight to another disk of the Docker host instead ([Write backups straight to another disk or share](#write-backups-straight-to-another-disk-or-share-newer-than-v051)).
 
 1. Make the backup. Lodestar must be running:
 
@@ -732,13 +798,14 @@ To back up:
     ```
 
    **Result:** It prints `Backup written to /data/backups/lodestar-backup-<time>`, the files and the restore hint, as on Unraid.
+
 2. Copy the folder out of the volume, into the current folder. Replace `<backup-folder>` with the name printed, such as `lodestar-backup-20261115-121546`:
 
     ```bash
     docker cp lodestar:/data/backups/<backup-folder> .
     ```
 
-   **Result:** The command ends without an error, and `ls <backup-folder>` shows `README.txt`, `auth.json`, `lodestar.db` and `seal.key`. Move that folder somewhere private: it holds the secrets in `seal.key` and `auth.json`.
+   **Result:** The command ends without an error, and `ls <backup-folder>` shows `README.txt`, `auth.json`, `lodestar.db` and `seal.key`. Move that folder somewhere private on another disk: it holds the secrets in `seal.key` and `auth.json`.
 
 To restore, with the backup folder in the current folder:
 
@@ -819,6 +886,14 @@ To back up an installed Lodestar (the MSI):
     ```powershell
     Remove-Item -Recurse 'C:\ProgramData\Lodestar\backups\<backup-folder>'
     ```
+
+**(Newer than v0.5.1)** You can skip steps 3 and 4 and write the backup straight to the other drive with `--to`. Replace `E:\` with your drive, which must be NTFS. In the same PowerShell, paste:
+
+```powershell
+& 'C:\Program Files\Lodestar\lodestar.exe' backup --to 'E:\Lodestar backups'
+```
+
+**Result:** It warns that the backup is outside Lodestar's data folder, then prints `Backup written to E:\Lodestar backups\lodestar-backup-<time>`. Only you, `SYSTEM` and Administrators can open it. Lodestar never deletes it: delete old backups yourself.
 
 To restore an installed Lodestar:
 
