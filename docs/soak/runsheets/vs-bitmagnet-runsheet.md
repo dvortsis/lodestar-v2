@@ -36,7 +36,8 @@ These are testerbox's standing rules (`docs/operations/imports/pilots/1m/README.
 - **Input B:** the owner's Bitmagnet PostgreSQL data directory, the input the import pilots used (`docs/operations/imports/bitmagnet-restore.md`, input B). **The copy** is the restored copy of it that both systems load.
 - **Turn:** one system started fresh, warmed up and measured. The day has four turns in the order Lodestar, bitmagnet, bitmagnet, Lodestar.
 - **Query set:** a fixed list of 3,500 searches made once from input B's own torrent names, in three parts: a warm-up of 500, a 1-client set of 1,000 and a 4-client set of 2,000. No query repeats anywhere in it. It's private (§9).
-- **Held memory:** a system's `anon` plus `shmem` (cgroup v2 `memory.stat`): memory it can't hand back without swapping. PostgreSQL's shared buffers are `shmem`. The page cache isn't in it; it's reported beside it.
+- **Resident memory:** the sum of every process's PSS (`/proc/<pid>/smaps_rollup`) in the system's cgroups: §4.8's "process RSS", with a page that processes share counted once (PostgreSQL's backends share its buffers). It includes the files a process maps, such as Lodestar's index; page cache that no process maps isn't in it.
+- **Held memory:** a system's `anon` plus `shmem` (cgroup v2 `memory.stat`): what it can't hand back without swapping. Reported beside resident memory, with the page cache and the working set.
 - **The client:** `cmp.py`, at the end of this sheet. Python's standard library only.
 
 ## 1. What this sheet measures
@@ -46,7 +47,7 @@ These are testerbox's standing rules (`docs/operations/imports/pilots/1m/README.
 | Measure | How | Same for both |
 |---|---|---|
 | **Search latency**, p50, p95 and p99 | The client's time from sending a search to reading the whole answer, for every query in the 1-client set, then the 4-client set | The same query file, client, page (50 results, relevance order, with the total count), loopback, fresh process, dropped page cache and warm-up |
-| **Memory** | Held memory every second through the turn: its peak and mean. The working set (`memory.current` minus `inactive_file`) and the page cache are reported beside it | Summed over each system's own cgroups, read from the host |
+| **Memory** | Resident memory every second through the turn: its peak and mean. Held memory, the working set (`memory.current` minus `inactive_file`) and the page cache are reported beside it | Summed over each system's own processes and cgroups, read from the host |
 | **Storage on disk** | `du -sB1` of each system's whole data folder, stopped, after each system's own compaction; bytes per torrent | Lodestar's `/data` volume; bitmagnet's whole PostgreSQL cluster |
 | CPU per query (reported, not gated) | cgroup `cpu.stat` `usage_usec` across each phase, divided by the queries sent | As memory |
 | Cold first search (reported, not gated) | The first query of each turn, before the warm-up | As latency |
@@ -101,13 +102,14 @@ Send the runner `nproc`, the CPU model and `MemTotal` with the results. They're 
 
 ```bash
 REPO=<this repository's clone, at the commit the runner names>
-CMP=<a new folder on the host's data disk>
+CMP=<a new folder on the host's data disk, the same disk as §6's work folder>
 install -d -m 0700 "$CMP" "$CMP/private" "$CMP/results" "$CMP/secret"
-install -d -m 0700 -o 65532 -g 65532 "$CMP/secret/reader"   # Lodestar's user (the image's default PUID)
+install -d -m 0700 -o 65532 -g 65532 "$CMP/secret/reader" "$CMP/lodestar-data"   # Lodestar's user (the image's default PUID)
 install -d -m 0700 "$CMP/secret/bitmagnet"
 ( umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$CMP/secret/lodestar_pw" )
 ```
 
+- `lodestar-data/` is Lodestar's `/data`: on the data disk beside bitmagnet's cluster, not in Docker's own storage.
 - `private/` holds what never leaves the host: the query file, import and vacuum outputs, the checker's JSON.
 - `results/` holds what you send the runner: aggregates only.
 - `secret/` holds the passwords. They're files, never on a command line.
@@ -123,13 +125,13 @@ awk '/^```python cmp\.py$/{f=1;next} f&&/^```$/{exit} f' \
 sha256sum "$CMP/cmp.py"
 ```
 
-The hash must be `7995d1b5f924c1891344be54aa8eabe855234549e724a0cb45cd6f2e266d2bbe`. If it isn't, stop and tell the runner. Write it in the run record.
+The hash must be `9bae2903e4701c9463ce1dc722afdd64b546824a4b46ce073e0312ed04dbc0e1`. If it isn't, stop and tell the runner. Write it in the run record.
 
 ### 4.3 What the client writes
 
 - `queries`: the private query file (mode 600, never overwritten), and one line of counts and its SHA-256.
 - `setup`, `ready`, `probe`: a word, or one line of counts, a version or one search's figures.
-- `measure`: one JSON file per turn (never overwritten), holding each phase's count, errors by fixed label, latency percentiles overall and by query class, CPU, the share of queries with any hit and the median total; and the turn's memory. No query, name or hash.
+- `measure`: one JSON file per turn (never overwritten), holding each phase's count, errors by fixed label, latency percentiles overall and by query class, CPU, the share of queries with any hit, the partial answers and the median total; and the turn's memory, whose `sum_of_cgroup_peaks_since_start` adds each cgroup's own peak since its start (not the peak of the sum). No query, name or hash.
 
 Run it inside a system's network namespace, as the commands below do (`nsenter -t <pid> -n`). Both servers listen only on their own loopback, and the client reads the cgroup files from the host.
 
@@ -155,13 +157,13 @@ From then on everything runs by `$LI`, never the tag. Write it in the run record
 
 ### 5.2 bitmagnet: the release
 
-**Which release:** the one the runner names in the run entry. Unless the run entry says otherwise, it's the newest stable bitmagnet release (no `-rc`, `-beta` or `-alpha`) on the day the run entry is written: bitmagnet as its users get it. Never `latest`. List the tags:
+**Which release:** the one the runner names in the run entry. Unless it says otherwise, it's **v0.10.1**, the release both crawl comparators pinned (`docs/decisions/2026-11-08-cr-ab-comp-1-accepted.md`), so both halves of the gate compare the same bitmagnet. The runner may name a newer stable release (no `-rc`, `-beta` or `-alpha`) for both halves instead. Never `latest`. To see what exists:
 
 ```bash
 git ls-remote --tags --refs https://github.com/bitmagnet-io/bitmagnet | awk -F/ '{print $3}' | sort -V | tail -10
 ```
 
-Then pull that tag once and record its digest:
+Then pull that tag once and record its digest. If the pull answers `manifest unknown`, try the tag without its leading `v`, and write down which spelling worked:
 
 ```bash
 BT=<the tag the runner names>
@@ -170,7 +172,7 @@ docker inspect --format '{{index .RepoDigests 0}}' "ghcr.io/bitmagnet-io/bitmagn
 BI=<that line: ghcr.io/bitmagnet-io/bitmagnet@sha256:<64 hex>>
 ```
 
-From then on bitmagnet runs by `$BI`, never the tag. Write the tag and the digest in the run record. §7.3 also records the version the server itself reports.
+From then on bitmagnet runs by `$BI`, never the tag. Write the tag and the digest in the run record; if the runner has the comparators' digest on record, it must be the same. §7.3 also records the version the server itself reports.
 
 **Its newest migration** (for §7.2's schema check):
 
@@ -197,7 +199,7 @@ jq -c '{ok, tables: [.tables[] | {name, rows_exact}]}' "$W/logs/check.json" | te
 
 ### 7.1 Its database role and its logins
 
-bitmagnet runs its own schema migrations at start, so it connects as a member of the role that owns its tables, as it did with input B. Its password is a third file in the secrets volume, which only PostgreSQL's user can read:
+bitmagnet runs its own schema migrations at start, so it connects as a member of the role that owns its tables, as it did with input B. It inherits that role's rights on the tables, but it can't become that role (`SET FALSE`), so a superuser owner gives it no superuser powers. Its password is a third file in the secrets volume, which only PostgreSQL's user can read:
 
 ```bash
 docker run --rm --network none -v bitmagnet-secrets:/secrets postgres:16-alpine sh -c \
@@ -216,7 +218,7 @@ SELECT NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'bitmagnet_server') AS r
 ALTER ROLE bitmagnet_server NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
   INHERIT LOGIN PASSWORD :'pw';
 \unset pw
-GRANT :"owner" TO bitmagnet_server;
+GRANT :"owner" TO bitmagnet_server WITH INHERIT TRUE, SET FALSE;
 GRANT CONNECT ON DATABASE bitmagnet TO bitmagnet_server;
 \echo 'bitmagnet_server is ready'
 SQL
@@ -306,10 +308,9 @@ It must print `the copy is unchanged`. Anything else: stop and tell the runner. 
 The server must be stopped for the import; the container is created once and reused by every turn.
 
 ```bash
-docker volume create cmp-lodestar-data
 docker create --name cmp-lodestar --network none \
   -e LODESTAR_DHT_ENABLED=false -e LODESTAR_SCRAPE_ENABLED=false \
-  -v cmp-lodestar-data:/data "$LI"
+  -v "$CMP/lodestar-data:/data" "$LI"
 ```
 
 1. **Claim it.** Start it, give the client the setup token from its log (the pipe keeps the token off your screen), and stop it:
@@ -330,10 +331,12 @@ docker create --name cmp-lodestar --network none \
      'cp /s/reader_pw /o/reader_pw && chown 65532:65532 /o/reader_pw && chmod 600 /o/reader_pw'
    ```
 
-3. **Inspect, then import all of it.** With `bitmagnet-restore` running:
+3. **Inspect, then import all of it.** Start bitmagnet's PostgreSQL first if it's stopped (`docker start` on a running container changes nothing):
 
    ```bash
-   IMP="docker run --rm --network none -v cmp-lodestar-data:/data -v bitmagnet-socket:/pgsock:ro -v $CMP/secret/reader:/run/cmp:ro $LI import"
+   docker start bitmagnet-restore
+   timeout 600 sh -c 'until docker exec -u postgres bitmagnet-restore pg_isready -q -d bitmagnet; do sleep 2; done' && echo "postgres up"
+   IMP="docker run --rm --network none -v $CMP/lodestar-data:/data -v bitmagnet-socket:/pgsock:ro -v $CMP/secret/reader:/run/cmp:ro $LI import"
    SRC="--source bitmagnet --host /pgsock --password-file /run/cmp/reader_pw --allow-plaintext-loopback"
    $IMP inspect $SRC --json > "$CMP/private/inspect.json"; echo "inspect exit $?"     # 0
    date -u +%FT%TZ
@@ -358,7 +361,7 @@ docker create --name cmp-lodestar --network none \
 5. **Compaction:** Lodestar's own, with the server stopped. It prints the store's size before and after:
 
    ```bash
-   docker run --rm --network none -v cmp-lodestar-data:/data "$LI" vacuum > "$CMP/private/vacuum.txt"; echo "vacuum exit $?"
+   docker run --rm --network none -v "$CMP/lodestar-data:/data" "$LI" vacuum > "$CMP/private/vacuum.txt"; echo "vacuum exit $?"
    ```
 
 ## 9. The query set (once)
@@ -366,6 +369,8 @@ docker create --name cmp-lodestar --network none \
 Made once, from a fixed 2 % sample of input B's torrent names, with a fixed seed. Every turn, and the rehearsal's, uses the same file. The names go straight from PostgreSQL into the client and are never written down; the file the client writes holds only the queries.
 
 ```bash
+docker start bitmagnet-restore
+timeout 600 sh -c 'until docker exec -u postgres bitmagnet-restore pg_isready -q -d bitmagnet; do sleep 2; done' && echo "postgres up"
 docker exec -u postgres bitmagnet-restore psql -X -At -v ON_ERROR_STOP=1 -d bitmagnet \
   -c "SELECT name FROM torrents TABLESAMPLE BERNOULLI (2) REPEATABLE (20261221)" \
   | python3 -I "$CMP/cmp.py" queries --seed 20261221 --out "$CMP/private/queries.json" \
@@ -388,6 +393,8 @@ docker exec -u postgres bitmagnet-restore psql -X -At -v ON_ERROR_STOP=1 -d bitm
 Both systems compacted (§7.4, §8 step 5), Lodestar and bitmagnet's server stopped. First the counts, with bitmagnet's PostgreSQL (`bitmagnet-restore`) running:
 
 ```bash
+docker start bitmagnet-restore
+timeout 600 sh -c 'until docker exec -u postgres bitmagnet-restore pg_isready -q -d bitmagnet; do sleep 2; done' && echo "postgres up"
 docker exec -u postgres bitmagnet-restore psql -X -At -v ON_ERROR_STOP=1 -d bitmagnet \
   -c "SELECT 'bitmagnet_torrents ' || count(*) FROM torrents" \
   -c "SELECT 'bitmagnet_searchable ' || count(DISTINCT info_hash) FROM torrent_contents" \
@@ -398,12 +405,11 @@ docker stop -t 120 bitmagnet-restore
 Then the sizes, with everything stopped (`docker ps` lists neither system):
 
 ```bash
-LV=$(docker volume inspect -f '{{.Mountpoint}}' cmp-lodestar-data)
-echo "lodestar_data_bytes $(du -sB1 "$LV" | cut -f1)" | tee -a "$CMP/results/disk.txt"
+echo "lodestar_data_bytes $(du -sB1 "$CMP/lodestar-data" | cut -f1)" | tee -a "$CMP/results/disk.txt"
 echo "bitmagnet_cluster_bytes $(du -sB1 "$DATA" | cut -f1)" | tee -a "$CMP/results/disk.txt"
 ```
 
-- `$DATA` is the runbook's cluster folder (its step 1). `$LV` and `$DATA` stay on this host.
+- `$DATA` is the runbook's cluster folder (its step 1). Both folders are on the same disk (§4.1), so the two sizes count space the same way.
 - **Bytes per torrent** (the runner works them out): Lodestar's `lodestar_data_bytes` over `searchable` from `lodestar-ready.txt`; bitmagnet's `bitmagnet_cluster_bytes` over `bitmagnet_torrents`. `bitmagnet_searchable` is how many of them its search can find (the torrents its classifier has processed).
 
 ## 11. The four turns (RC day)
@@ -449,13 +455,14 @@ docker stop -t 120 cmp-bitmagnet bitmagnet-restore
 **What a turn does** (the client, `measure`):
 1. waits until the system answers (Lodestar: searchable equals stored, lag 0; 30 min at most), and logs in to Lodestar;
 2. starts sampling memory and CPU every second;
-3. sends the warm-up's first query alone and keeps its time as the cold first search;
+3. sends the warm-up's first query alone and keeps its time as the cold first search. (Before it, Lodestar has answered the client's login and stats reads, and bitmagnet one version query, so the two cold figures are reported, not compared);
 4. sends the rest of the warm-up, one at a time (not counted);
 5. sends the 1-client set, one at a time;
 6. sends the 4-client set from 4 clients at once;
-7. writes the turn's JSON and prints one line: both p95s, the errors and the held peak.
+7. writes the turn's JSON and prints one line: both p95s, the errors and the resident peak.
 
-- **Limits:** 30 min for the warm-up and 60 min for each measured set. A set that runs out of time is written with `complete: false`. Each request has 60 s.
+- **Limits:** 30 min for the warm-up and 60 min for each measured set; each request has 60 s. A set that runs out of time is written with `complete: false`, and the queries it didn't send count as errors (`not_sent`). That isn't a stop: a system too slow to finish loses on latency, it doesn't void the day.
+- **Partial answers** are counted too (`answers_partial`): Lodestar's `total_approx` or `stopped`, bitmagnet's `totalCountIsEstimate`. They're shown beside latency for the runner.
 - **An error** (a refused, timed-out or malformed answer) is counted by label and ranks above every time in the percentiles, so it can only make its system look worse. A percentile that lands on one reads `"error"`.
 - **Write each turn's start and end times** in the run record.
 
@@ -471,9 +478,9 @@ docker stop -t 120 cmp-bitmagnet bitmagnet-restore
 They hold counts, times, sizes, versions and hashes of files, and nothing from the data. Keep `private/` and `secret/` on the host. **Don't read a verdict into the numbers.** The verdict is the runner's, in the gate's own PR (`docs/gates/v1/vs-bitmagnet/`).
 
 **How the runner reads it** (the sheet's proposal; the runner decides):
-- **Valid:** all four turns ran in order on one day with no stop, every set is `complete`, and the query SHA-256 is the same in all four. Each system's `share_with_hits` is shown beside its latency. If one system found anything for a much smaller share of queries, it did less work per search, and the runner judges whether its latency compares.
+- **Valid:** all four turns ran in order on one day with no stop, and the query SHA-256 is the same in all four. A set that isn't `complete` still counts, with its `not_sent` as errors. Each system's `share_with_hits` and `answers_partial` are shown beside its latency. If one system found anything for a much smaller share of queries, it did less work per search, and the runner judges whether its latency compares.
 - **Latency:** for the 1-client set and the 4-client set alike, Lodestar's p95 in its worse turn (1 or 4) against bitmagnet's p95 in its better turn (2 or 3). p50 and p99 are read the same way and reported.
-- **Memory:** Lodestar's held peak in its higher turn against bitmagnet's (server plus PostgreSQL) in its lower turn.
+- **Memory:** Lodestar's resident peak in its higher turn against bitmagnet's (server plus PostgreSQL) in its lower turn. Held memory is read the same way and reported.
 - **Storage:** bytes per torrent, as §10 says.
 - Holding Lodestar's worse turn against bitmagnet's better one means drift on the day can only work against Lodestar.
 
@@ -484,15 +491,15 @@ A rehearsal runs §8 and two turns on a build of `main` the runner names (by dig
 1. §8 with the rehearsal image as `$LI`, and with `--limit 100000` added to the `import start` line (the runner may name another limit). Expect `ended` to be `"paused"`, at the limit.
 2. One Lodestar turn and one bitmagnet turn (§11), with `--out "$CMP/private/rehearsal-<system>.json"`.
 3. Send the runner only whether each step worked, and at which step and with which message label anything stopped.
-4. Clear Lodestar's side for the RC: `docker rm cmp-lodestar && docker volume rm cmp-lodestar-data`. bitmagnet's side, the copy and the query file stay.
+4. Clear Lodestar's side for the RC: `docker rm cmp-lodestar && rm -rf "$CMP/lodestar-data"`, then make the folder again as §4.1 does. bitmagnet's side, the copy and the query file stay.
 
 ## 14. Stop rules and failures
 
-Any of these is a stop: a non-zero exit, a `STOP:` line from the client, a checker that fails or changes (§7.4), a step past its deadline, or free space under the runbook's 50 GiB reserve on the work folder's disk. **On a stop,** don't retry and don't change a permission. Stop both systems (`docker stop -t 120 cmp-lodestar cmp-bitmagnet bitmagnet-restore`), restore the host (§3), and tell the runner the step, the exit code or the `STOP:` line, and the time.
+Any of these is a stop: a non-zero exit, a `STOP:` line from the client, a checker that fails or changes (§7.4), a step past its deadline, or free space under the runbook's 50 GiB reserve on the data disk (`df -h "$W" "$CMP"`). **On a stop,** don't retry and don't change a permission. Stop both systems (`docker stop -t 120 cmp-lodestar cmp-bitmagnet bitmagnet-restore`), restore the host (§3), and tell the runner the step, the exit code or the `STOP:` line, and the time.
 
 | What happened | What you do |
 |---|---|
-| A turn stopped or a set is `complete: false` | The day's turns are void. Tell the runner. A repeat runs all four turns again, on another day, in the same order, with `-r2` added to each `--out` name. Never repeat one turn alone |
+| A turn stopped (a non-zero exit or a `STOP:` line; a set that's `complete: false` isn't one) | The day's turns are void. Tell the runner. A repeat runs all four turns again, on another day, in the same order, with `-r2` added to each `--out` name. Never repeat one turn alone |
 | A parity check, mover run, backup or any other heavy job ran during a turn | As above: the turns are void. Note what ran and when |
 | The host rebooted or lost power | Stop. Restore (§3). The turns are void. If it was during §7.4's compaction, the copy may be damaged: tell the runner before anything else |
 | The client's hash differs (§4.2) | Stop before any step that uses it |
@@ -507,10 +514,9 @@ Only once the runner confirms it has everything (§12):
 
    ```bash
    docker rm cmp-bitmagnet cmp-lodestar
-   docker volume rm cmp-lodestar-data
    ```
 
-3. The comparison folder, the query file and the passwords with it: `rm -rf "$CMP"`.
+3. The comparison folder, with Lodestar's data, the query file and the passwords: `rm -rf "$CMP"`.
 4. The images may stay. Restore the host (§3) if you haven't.
 
 ## 16. Run record
@@ -551,6 +557,7 @@ numbers and fixed labels only, never a query, a name or a hash.
 """
 import argparse
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -573,13 +580,16 @@ STOP = set("the and for with from this that are was not you all www com net org 
            "html part disc complete edition version".split())
 GQL = ("query($q: String!) { torrentContent { search(input: {queryString: $q, limit: %d, "
        "totalCount: true, orderBy: [{field: relevance, descending: true}]}) { totalCount "
+       "totalCountIsEstimate "
        "items { infoHash title seeders leechers publishedAt torrent { name size filesCount } } "
        "} } }" % PAGE)
 CLASSES = ("mid", "two_words", "rare", "common_pair", "common")
 COMMON = 40       # the most frequent words, each also asked alone once
 PAIRS = 200       # pairs of words are drawn from this many of the most frequent
-MEM = ("anon", "shmem", "file", "inactive_file")
+MEM = ("anon", "shmem", "file", "file_mapped", "inactive_file")
 now = time.perf_counter
+# Straight to loopback, whatever proxy the shell's environment names.
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 class Failed(Exception):
@@ -594,7 +604,7 @@ def fetch(req):
     """Sends a request and reads the whole body; returns (seconds, body)."""
     t = now()
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+        with OPENER.open(req, timeout=TIMEOUT) as r:
             body = r.read()
     except urllib.error.HTTPError as e:
         raise Failed("http_%d" % e.code) from None
@@ -604,6 +614,8 @@ def fetch(req):
         raise Failed("timeout") from None
     except OSError:
         raise Failed("connection") from None
+    except http.client.HTTPException:
+        raise Failed("bad_http") from None
     return now() - t, body
 
 
@@ -632,9 +644,12 @@ class Lodestar:
         return parse(fetch(self.req(path))[1])
 
     def post_session(self, path, body):
-        with urllib.request.urlopen(self.req(path, body), timeout=TIMEOUT) as r:
-            self.cookie = r.headers["Set-Cookie"].split(";")[0]
+        with OPENER.open(self.req(path, body), timeout=TIMEOUT) as r:
+            cookie = r.headers.get("Set-Cookie")
             r.read()
+        if not cookie:
+            raise SystemExit("STOP: %s answered without a session" % path)
+        self.cookie = cookie.split(";")[0]
 
     def setup(self, token, password):
         end = now() + 120
@@ -662,7 +677,7 @@ class Lodestar:
         dt, body = fetch(self.req(path))
         d = parse(body)
         try:
-            return dt, len(d["hits"]), d["total"]
+            return dt, len(d["hits"]), d["total"], bool(d["total_approx"] or d.get("stopped"))
         except (KeyError, TypeError):
             raise Failed("bad_shape") from None
 
@@ -699,7 +714,7 @@ class Bitmagnet:
         dt, d = self.gql(GQL, {"q": q})
         try:
             s = d["torrentContent"]["search"]
-            return dt, len(s["items"]), s["totalCount"]
+            return dt, len(s["items"]), s["totalCount"], bool(s["totalCountIsEstimate"])
         except (KeyError, TypeError):
             raise Failed("bad_shape") from None
 
@@ -821,7 +836,7 @@ def cmd_probe(a):
     system = SYSTEMS[a.system]()
     system.ready(600, pw)
     try:
-        dt, n, total = system.search(PROBE)
+        dt, n, total, _ = system.search(PROBE)
     except Failed as e:
         raise SystemExit("STOP: the probe failed: %s" % e.kind)
     print("%s answers: %d hits on the page, total %s, %.0f ms" % (a.system, n, total, dt * 1000))
@@ -836,9 +851,20 @@ class Sampler(threading.Thread):
         self.peak, self.total, self.n = {}, {}, 0
 
     def read(self):
-        m = dict.fromkeys(MEM + ("current",), 0)
+        m = dict.fromkeys(MEM + ("current", "pss"), 0)
         cpu = 0
         for p in self.paths:
+            with open(os.path.join(p, "cgroup.procs")) as f:
+                pids = f.read().split()
+            for pid in pids:
+                try:
+                    with open("/proc/%s/smaps_rollup" % pid) as f:
+                        for line in f:
+                            if line.startswith("Pss:"):
+                                m["pss"] += int(line.split()[1]) * 1024
+                                break
+                except (FileNotFoundError, ProcessLookupError):
+                    pass  # the process ended between the two reads
             with open(os.path.join(p, "memory.stat")) as f:
                 for line in f:
                     k, v = line.split()
@@ -875,7 +901,7 @@ class Sampler(threading.Thread):
             except OSError:
                 since = None
                 break
-        out["peak_since_start"] = since
+        out["sum_of_cgroup_peaks_since_start"] = since
         return out
 
 
@@ -899,7 +925,7 @@ def run_phase(system, qs, clients, deadline, sampler):
     it = iter(qs)
     end = now() + deadline
     lat, by_cls, errors = [], {}, {}
-    hits = {"with_hits": 0, "totals": []}
+    hits = {"with_hits": 0, "totals": [], "partial": 0}
 
     def worker():
         while True:
@@ -911,7 +937,7 @@ def run_phase(system, qs, clients, deadline, sampler):
                 return
             cls, q = item
             try:
-                dt, n, total = system.search(q)
+                dt, n, total, partial = system.search(q)
             except Failed as e:
                 with lock:
                     errors[e.kind] = errors.get(e.kind, 0) + 1
@@ -922,6 +948,7 @@ def run_phase(system, qs, clients, deadline, sampler):
                 lat.append(dt)
                 by_cls.setdefault(cls, []).append(dt)
                 hits["with_hits"] += n > 0
+                hits["partial"] += partial
                 hits["totals"].append(total)
 
     _, cpu0 = sampler.read()
@@ -931,14 +958,21 @@ def run_phase(system, qs, clients, deadline, sampler):
             f.result()
     wall = now() - t0
     _, cpu1 = sampler.read()
+    sent = len(lat)
+    if sent < len(qs):
+        # Out of time: what wasn't sent counts as errors, so a slow system
+        # loses the comparison instead of voiding the day.
+        errors["not_sent"] = len(qs) - sent
+        lat.extend([math.inf] * (len(qs) - sent))
     totals = sorted(hits["totals"])
     out = summary(lat)
-    out.update(planned=len(qs), clients=clients, complete=len(lat) == len(qs),
+    out.update(planned=len(qs), sent=sent, clients=clients, complete=sent == len(qs),
                errors=errors, wall_s=round(wall, 1),
-               per_s=round(len(lat) / wall, 1) if wall else None,
+               per_s=round(sent / wall, 1) if wall else None,
                cpu_s=round(cpu1 - cpu0, 1),
-               cpu_ms_per_query=round((cpu1 - cpu0) / len(lat) * 1000, 2) if lat else None,
-               share_with_hits=round(hits["with_hits"] / len(lat), 4) if lat else None,
+               cpu_ms_per_query=round((cpu1 - cpu0) / sent * 1000, 2) if sent else None,
+               answers_partial=hits["partial"],
+               share_with_hits=round(hits["with_hits"] / sent, 4) if sent else None,
                median_total=totals[len(totals) // 2] if totals else None,
                by_class={c: summary(v) for c, v in sorted(by_cls.items())})
     return out
@@ -960,7 +994,7 @@ def cmd_measure(a):
            "queries_sha256": hashlib.sha256(blob).hexdigest(), "ready": ready, "phases": {}}
     _, q = sets["warm"][0]
     try:
-        dt, _, _ = system.search(q)
+        dt, _, _, _ = system.search(q)
         out["cold_first_ms"] = round(dt * 1000, 1)
     except Failed as e:
         out["cold_first_ms"] = e.kind
@@ -975,10 +1009,10 @@ def cmd_measure(a):
     with os.fdopen(fd, "wb") as f:
         f.write(blob)
     m1, m4 = out["phases"]["m1"], out["phases"]["m4"]
-    print("%s turn %s: 1 client p95 %s ms, 4 clients p95 %s ms, errors %d, held peak %d MiB"
+    print("%s turn %s: 1 client p95 %s ms, 4 clients p95 %s ms, errors %d, resident peak %d MiB"
           % (a.system, a.turn, m1.get("p95_ms"), m4.get("p95_ms"),
              sum(m1["errors"].values()) + sum(m4["errors"].values()),
-             out["memory"]["peak"]["held"] // 2**20))
+             out["memory"]["peak"]["pss"] // 2**20))
 
 
 def main(argv=None):
