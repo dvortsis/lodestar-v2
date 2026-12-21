@@ -126,7 +126,7 @@ test.describe('keyboard: Settings search', () => {
 		await expect(rows.nth(0)).toContainText('Download client');
 		await expect(rows.nth(1)).toContainText('In the app only');
 		await expect(rows.nth(2)).toContainText(/Off\s*·\s*Choose/);
-		await expect(rows.nth(3)).toContainText('Set a schedule');
+		await expect(rows.nth(3)).toContainText('Back up from the command line');
 		await expect(rows.nth(4)).toContainText('Admin password');
 		await expect(rows.nth(4).getByRole('link', { name: 'Change' })).toBeVisible();
 	});

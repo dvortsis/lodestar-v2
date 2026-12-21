@@ -276,14 +276,13 @@
 								href={r.guide}
 								target="_blank"
 								rel="noopener noreferrer"
-								>{startAction(r)}<span class="sr-only">
-									{m.settings_find_start_backups_new_tab()}</span
+								>{startAction(r)}<span class="sr-only"
+									>&nbsp;{m.settings_find_start_backups_new_tab()}</span
 								></a
 							>
 							<!-- eslint-enable svelte/no-navigation-without-resolve -->
-						{:else}<a
-								class="ls-focus text-primary underline"
-								href={href(`/settings/${r.screen}`)}>{startAction(r)}</a
+						{:else}<a class="ls-focus text-primary underline" href={href(`/settings/${r.screen}`)}
+								>{startAction(r)}</a
 							>{/if}
 					</span>
 				</li>
