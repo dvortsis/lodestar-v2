@@ -563,6 +563,29 @@ fn failing_readers_leave_the_pass_to_the_writer() {
     assert_eq!(written(&fx), want);
 }
 
+/// Readers that won't open and are gone before they're counted leave the
+/// pool off at once: one that ended is never counted back in, so the
+/// writer doesn't wait out [`Setup::lost`] on chunk after chunk, and the
+/// serial pass judges on, to the same end.
+#[test]
+fn readers_gone_before_the_count_leave_the_pool_off_at_once() {
+    let want = expected(200, 0..0, false);
+    let mut fx = fixture(200, 0..0, false);
+    let (f, s) = (filter(), Arc::new(Sealer::new(&[9; 32])));
+    let mut pool = Prefetch::start(Setup {
+        path: fx.path.with_file_name("missing.db"),
+        count_after_exit: true,
+        ..setup(&fx, &f, &s, 2)
+    });
+    assert!(pool.is_off(), "every reader ended before the count");
+    // No batch waits for a chunk: the writer judges each itself.
+    let b = pooled_batch(&mut fx, &f, &s, &mut pool, DEADLINE);
+    assert!(!b.waited, "the batch was judged on the writer");
+    assert!(b.after.after > b.before.after, "the pass moved");
+    assert_eq!(pooled(&mut fx, &f, &s, pool), 0);
+    assert_eq!(written(&fx), want);
+}
+
 /// A stop part way drops the readers' record; readers started again go
 /// on from where the pass stands, to the serial pass's end.
 #[test]
