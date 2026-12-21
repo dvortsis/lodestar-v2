@@ -7,11 +7,15 @@
 //     plain Latin letters. Every letter of every catalogue message is accented, so a plain run did
 //     not come from the catalogue.
 // Runs only in the `pseudo` project, against its own build, nightly and on manual dispatch.
-// Waits are conditions with a 10 s deadline; no fixed sleeps.
+// The page is read once settled (support/settle.ts: no busy region or skeleton left), so a level
+// that loads late, such as Insights' Segments, is checked on every run, not only when it happens to
+// arrive first. Waits are conditions with a 10 s deadline; no fixed sleeps.
 import type { Page } from '@playwright/test';
 import { plainEnglish } from '../../scripts/pseudo-locale.mjs';
+import { overviewFixture } from '../../src/lib/features/insights/overview/fixtures';
 import { freezeClock } from '../snapshot';
 import { ROUTES } from '../support/routes';
+import { settle } from '../support/settle';
 import { expect as baseExpect, test } from '../support/test';
 
 const expect = baseExpect.configure({ timeout: 10_000 });
@@ -20,6 +24,26 @@ const WIDTHS = [
 	{ name: 'phone', width: 390, height: 800 },
 	{ name: 'desktop', width: 1366, height: 900 }
 ];
+
+/**
+ * Names the server sends, which the page shows as they are: data, like a torrent's name, not
+ * catalogue messages. Insights' by-source panel names each source by the name its plugin reports
+ * (`sourceLabel`; the route's mock is `overviewFixture`), except the DHT, which the app names "DHT"
+ * itself (by key, or by the name "Mainline DHT"), so those are left out here as they are there.
+ * Keyed by the panel's test id: only a text node inside that panel that is exactly one of these
+ * names is let through, never an attribute and never the same word elsewhere on the page.
+ */
+const SERVER_NAMES: Record<string, ReadonlySet<string>> = {
+	'insights-by-source-panel': new Set(
+		overviewFixture()
+			.segments.by_source.filter(
+				(s) => s.key !== 'dht' && s.name && s.name !== s.key && s.name !== 'Mainline DHT'
+			)
+			.map((s) => s.name!)
+	)
+};
+const serverName = (t: Text) =>
+	!t.attr && !!t.panel && (SERVER_NAMES[t.panel]?.has(t.text) ?? false);
 
 interface Finding {
 	kind: 'english' | 'clipped' | 'overflow';
@@ -33,6 +57,10 @@ interface Text {
 	tag: string;
 	testid: string | null;
 	time: boolean;
+	/** The attribute the text came from, or null for a text node. */
+	attr: string | null;
+	/** The test id of the nearest panel (`[data-testid$="-panel"]`) around it, if any. */
+	panel: string | null;
 }
 
 /**
@@ -48,13 +76,15 @@ async function collect(page: Page): Promise<{ texts: Text[]; found: Finding[] }>
 			el.tagName.toLowerCase() +
 			(el.getAttribute('data-testid') ? `[data-testid=${el.getAttribute('data-testid')}]` : '') +
 			(el.getAttribute('role') ? `[role=${el.getAttribute('role')}]` : '');
-		const add = (el: Element, value: string, suffix = '') =>
+		const add = (el: Element, value: string, attr: string | null = null) =>
 			texts.push({
-				where: where(el) + suffix,
+				where: where(el) + (attr ? `@${attr}` : ''),
 				text: value,
 				tag: el.tagName.toLowerCase(),
 				testid: el.getAttribute('data-testid'),
-				time: !!el.closest('time')
+				time: !!el.closest('time'),
+				attr,
+				panel: el.closest('[data-testid$="-panel"]')?.getAttribute('data-testid') ?? null
 			});
 		// The boot shell (src/app.html) is static English by design: it paints before the app loads and
 		// the app drops it for any other locale. Its copy is checked by boot-shell.routes.test.ts.
@@ -85,7 +115,7 @@ async function collect(page: Page): Promise<{ texts: Text[]; found: Finding[] }>
 			if (!visible(el)) continue;
 			for (const attr of ['aria-label', 'title', 'placeholder', 'alt']) {
 				const value = el.getAttribute(attr)?.trim();
-				if (value) add(el, value, `@${attr}`);
+				if (value) add(el, value, attr);
 			}
 		}
 		// Clipped text: cut off at its own edge with no ellipsis or line clamp to say so, sideways or
@@ -136,8 +166,12 @@ for (const size of WIDTHS) {
 				await go(route.path);
 				// The page shows pseudo text: proves this is the pseudo build, and the page has rendered.
 				await expect(page.locator('main').first()).toContainText('⟦');
+				// Then settled: the route's own ready condition and no loading placeholder left. Not its
+				// heading, which this build writes in pseudo text.
+				await settle(page, { ready: route.ready });
 				const { texts, found } = await collect(page);
 				const english: Finding[] = texts
+					.filter((t) => !serverName(t))
 					.filter((t) =>
 						plainEnglish(t.text, { route: route.name, tag: t.tag, testid: t.testid, time: t.time })
 					)
