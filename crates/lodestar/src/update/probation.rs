@@ -14,8 +14,16 @@
 //! - **Lost torrents:** `stored_since` (torrents stored after the
 //!   baseline) is updated every 60 s and at shutdown, so a rollback can
 //!   report what a restore loses; the supervisor never opens the store.
+//! - **It stops with its supervisor.** Linux sends it SIGTERM when the
+//!   supervisor dies (a parent-death signal). Other Unix systems have no
+//!   such signal, so there the supervisor hands it a lifeline: a pipe on
+//!   its standard input whose only writer the supervisor holds. When the
+//!   supervisor dies, however it dies, the pipe ends and the child sends
+//!   itself SIGTERM, the stop a forwarded SIGTERM makes
+//!   (X-serve-orphan-child).
 
 use std::net::SocketAddr;
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -32,6 +40,19 @@ use super::pending::{self, Migration, Phase, Probation};
 use crate::cli::util;
 
 const COUNT_EVERY: Duration = Duration::from_secs(60);
+
+/// Whether the supervisor hands its child a lifeline: everywhere but
+/// Linux, which has the parent-death signal instead. A constant rather
+/// than a `cfg`, so Linux builds compile and lint the lifeline too.
+pub const LIFELINE: bool = !cfg!(target_os = "linux");
+
+/// Set by the supervisor on the child it gives a lifeline to, naming
+/// where the lifeline is: [`LIFELINE_ON_STDIN`]. A child started any
+/// other way (by an older supervisor, or by hand) watches nothing.
+pub const LIFELINE_ENV: &str = "LODESTAR_SUPERVISOR_LIFELINE";
+
+/// The lifeline is the child's standard input.
+pub const LIFELINE_ON_STDIN: &str = "stdin";
 
 /// What the child knows of its supervisor, for the updater (parts 4 and 5).
 #[derive(Debug, Clone)]
@@ -105,6 +126,15 @@ pub fn before_start(data_dir: &Path, db: &Path) -> Result<&'static Child, String
             return Err("the supervisor is gone".into());
         }
     }
+    // Elsewhere, through the lifeline. Whether or not the parent is still
+    // the supervisor: one that died before this check has already ended
+    // the pipe, so the child stops at once rather than serve on unwatched.
+    if LIFELINE
+        && std::env::var_os(LIFELINE_ENV).is_some_and(|v| v == LIFELINE_ON_STDIN)
+        && let Err(e) = watch_lifeline(std::io::stdin(), stop_self)
+    {
+        return Err(format!("watching the supervisor: {e}"));
+    }
     // A release child is its own build's version; debug builds take the
     // supervisor's word, so the tests can run copies of one binary as
     // several versions.
@@ -146,6 +176,43 @@ pub fn before_start(data_dir: &Path, db: &Path) -> Result<&'static Child, String
         return Err(format!("recording the store upgrade (migration.json): {e}"));
     }
     Ok(CHILD.get_or_init(|| child))
+}
+
+/// Watches `lifeline`, the read end of a pipe whose writer only the
+/// supervisor holds, on a thread of its own, and calls `gone` once the
+/// pipe ends: every writer has closed, which happens when the supervisor
+/// exits or is killed, SIGKILL included. The supervisor never writes, and
+/// anything read is ignored. A read that fails for another reason than a
+/// signal stops the watch without calling `gone` (said on stderr): the
+/// supervisor's forwarded signals still stop the child.
+fn watch_lifeline<F>(
+    lifeline: F,
+    gone: impl FnOnce() + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<()>>
+where
+    F: AsFd + Send + 'static,
+{
+    std::thread::Builder::new()
+        .name("lifeline".into())
+        .spawn(move || {
+            let mut buf = [0u8; 64];
+            loop {
+                match rustix::io::read(&lifeline, &mut buf) {
+                    Ok(0) => return gone(),
+                    Ok(_) | Err(rustix::io::Errno::INTR) => {}
+                    Err(e) => {
+                        eprintln!("lodestar serve: watching the supervisor stopped: {e}");
+                        return;
+                    }
+                }
+            }
+        })
+}
+
+/// The supervisor is gone: stop the way its forwarded SIGTERM stops this
+/// process (and the way Linux's parent-death signal does).
+fn stop_self() {
+    let _ = rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::TERM);
 }
 
 /// Catches SIGTERM and never acts on it, then hangs: the supervisor has
@@ -471,4 +538,75 @@ fn max_id(db: &Path) -> Option<i64> {
         r.get(0)
     })
     .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::sync::mpsc;
+
+    /// How long a test waits for the watch to answer.
+    const WAIT: Duration = Duration::from_secs(10);
+
+    /// A watch over a fresh pipe: its writer, a second handle on its read
+    /// end (to see what's left unread; read ends don't keep a pipe open),
+    /// what `gone` reports, and the watch.
+    fn watched() -> (
+        std::io::PipeWriter,
+        std::io::PipeReader,
+        mpsc::Receiver<()>,
+        std::thread::JoinHandle<()>,
+    ) {
+        let (reader, writer) = std::io::pipe().unwrap();
+        let unread = reader.try_clone().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let watch = watch_lifeline(reader, move || {
+            let _ = tx.send(());
+        })
+        .unwrap();
+        (writer, unread, rx, watch)
+    }
+
+    /// The lifeline ending (the supervisor's writer closed, as its death
+    /// closes it) calls `gone`, once, and ends the watch.
+    #[test]
+    fn the_lifeline_ending_says_the_supervisor_is_gone() {
+        let (writer, _unread, rx, watch) = watched();
+        drop(writer);
+        rx.recv_timeout(WAIT)
+            .expect("gone wasn't called 10 s after the lifeline ended");
+        let deadline = Instant::now() + WAIT;
+        while !watch.is_finished() {
+            assert!(Instant::now() < deadline, "the watch outlived the lifeline");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        watch.join().unwrap();
+        assert!(rx.try_recv().is_err(), "gone was called more than once");
+    }
+
+    /// Bytes on the lifeline aren't its end: the watch reads them and goes
+    /// on until the writer closes.
+    #[test]
+    fn bytes_on_the_lifeline_are_ignored() {
+        let (mut writer, unread, rx, watch) = watched();
+        // Twice: the watch reading the second batch shows it went on after
+        // the first.
+        for _ in 0..2 {
+            writer.write_all(&[0u8; 200]).unwrap();
+            let deadline = Instant::now() + WAIT;
+            while rustix::io::ioctl_fionread(&unread).unwrap() > 0 {
+                assert!(
+                    Instant::now() < deadline,
+                    "the watch left bytes unread for 10 s"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        assert!(rx.try_recv().is_err(), "bytes counted as the end");
+        drop(writer);
+        rx.recv_timeout(WAIT)
+            .expect("gone wasn't called 10 s after the lifeline ended");
+        watch.join().unwrap();
+    }
 }

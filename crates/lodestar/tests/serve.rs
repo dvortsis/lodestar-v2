@@ -4,10 +4,39 @@
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::process::{Command, Stdio};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 mod common;
+
+/// Ends `serve` and everything it started: the test starts it as the
+/// leader of a process group of its own (`process_group(0)`), which its
+/// `--child` joins. A SIGKILL to the supervisor alone would leave the
+/// child serving, with nothing to stop it if the lifeline failed.
+fn kill_group(serve: &mut Child) {
+    if let Some(group) = rustix::process::Pid::from_raw(serve.id() as i32) {
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+    }
+    let _ = serve.wait();
+}
+
+/// The live children of `pid`: from `/proc` on Linux, from `pgrep -P`
+/// elsewhere (macOS has no `/proc`).
+fn children(pid: u32) -> Vec<u32> {
+    #[cfg(target_os = "linux")]
+    let list =
+        std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap_or_default();
+    #[cfg(not(target_os = "linux"))]
+    let list = Command::new("pgrep")
+        .args(["-P", &pid.to_string()])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    list.split_whitespace()
+        .filter_map(|p| p.parse().ok())
+        .collect()
+}
 
 fn request(port: u16, head: &str, body: &str) -> Option<String> {
     let mut s = TcpStream::connect(("127.0.0.1", port)).ok()?;
@@ -312,6 +341,7 @@ fn served_router_checks_the_host() {
         .env("LODESTAR_HTTP_ALLOWED_HOSTS", "lodestar.example.com")
         .env("LODESTAR_DHT_PORT", "0")
         .env("LODESTAR_LOG", "info")
+        .process_group(0)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -368,8 +398,9 @@ fn served_router_checks_the_host() {
             break exit;
         }
         if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
+            // The whole group: a SIGKILL to the supervisor alone could
+            // leave its child running, holding the pipe and the port.
+            kill_group(&mut child);
             panic!("serve was still running 30 s after SIGTERM");
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -379,11 +410,111 @@ fn served_router_checks_the_host() {
     // pipe any more and the reader sees its end.
     let deadline = Instant::now() + Duration::from_secs(10);
     while !log.is_finished() {
-        assert!(
-            Instant::now() < deadline,
-            "the server's stderr was still open 10 s after it exited"
-        );
+        if Instant::now() >= deadline {
+            kill_group(&mut child);
+            panic!("the server's stderr was still open 10 s after it exited");
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
     log.join().unwrap();
+}
+
+/// A supervisor killed outright (SIGKILL: no signal to forward, no chance
+/// to stop its child) takes its `--child` with it on every Unix. Linux
+/// stops the child through its parent-death signal; elsewhere the
+/// supervisor's lifeline ends and the child stops itself. Either way it
+/// stops as a forwarded SIGTERM stops it: its state saved, its port and
+/// the stderr pipe it shared closed. Before, macOS left the child serving
+/// as an orphan (X-macos-tests-b-hang, X-serve-orphan-child).
+#[test]
+fn a_killed_supervisor_takes_its_child_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[scrape]\ntrackers = [\"udp://127.0.0.1:9\"]\n",
+    )
+    .unwrap();
+    let mut serve = Command::new(env!("CARGO_BIN_EXE_lodestar"))
+        .env("LODESTAR_DATA_DIR", dir.path())
+        .env("LODESTAR_HTTP_BIND", common::ANY_PORT)
+        .env("LODESTAR_DHT_PORT", "0")
+        .env("LODESTAR_LOG", "info")
+        .process_group(0)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stderr = serve.stderr.take().unwrap();
+    let (port_tx, port_rx) = std::sync::mpsc::channel();
+    // Ends when every holder of the pipe has: the supervisor and its child.
+    let log = std::thread::spawn(move || {
+        use std::io::BufRead;
+        let mut all = String::new();
+        for line in std::io::BufReader::new(stderr)
+            .lines()
+            .map_while(Result::ok)
+        {
+            if let Some(port) = common::serving_port(&line) {
+                let _ = port_tx.send(port);
+            }
+            all.push_str(&line);
+            all.push('\n');
+        }
+        all
+    });
+    let Ok(port) = port_rx.recv_timeout(Duration::from_secs(30)) else {
+        kill_group(&mut serve);
+        panic!("no port 30 s after the start: {}", log.join().unwrap());
+    };
+    let start = Instant::now();
+    while get(port, "/healthz").is_none_or(|r| !r.starts_with("HTTP/1.0 200")) {
+        if start.elapsed() > Duration::from_secs(20) {
+            kill_group(&mut serve);
+            panic!("server didn't come up: {}", log.join().unwrap());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // The child serving is the supervisor's one child.
+    let start = Instant::now();
+    let child = loop {
+        if let [one] = children(serve.id())[..] {
+            break one;
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            kill_group(&mut serve);
+            panic!("no single `serve --child` under the supervisor");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+
+    // SIGKILL to the supervisor alone.
+    serve.kill().unwrap();
+    let killed = serve.wait().unwrap();
+    assert!(!killed.success(), "the supervisor was killed: {killed:?}");
+
+    // The child stops on its own: nothing else holds the stderr pipe.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !log.is_finished() {
+        if Instant::now() >= deadline {
+            kill_group(&mut serve);
+            panic!(
+                "serve --child (pid {child}) was still running 30 s after its supervisor was killed: {}",
+                log.join().unwrap()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let stderr = log.join().unwrap();
+    // It stopped the way a forwarded SIGTERM stops it: nothing serves on
+    // its port any more, its shutdown saved the hot columns (written only
+    // then) and it said it stopped cleanly.
+    assert!(get(port, "/healthz").is_none(), "still serving: {stderr}");
+    assert!(
+        dir.path().join("hot").join("seeders.col").exists(),
+        "the child didn't save its state: {stderr}"
+    );
+    assert!(
+        stderr.contains("app.stopped_cleanly"),
+        "the child didn't stop cleanly: {stderr}"
+    );
 }
