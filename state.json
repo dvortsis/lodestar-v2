@@ -11936,11 +11936,12 @@
     "items": [
       {
         "slot": 1,
-        "slice": "X-cold-search-warmup-budget",
+        "slice": "",
         "role": "build",
         "agent": "claude",
-        "doing": "Duet build: a size budget for the warm-up's log events",
-        "since": "2026-12-21T00:38:52Z"
+        "doing": "Handed to Duet",
+        "since": "2026-12-21T00:38:52Z",
+        "status": "idle"
       },
       {
         "slot": 2,
