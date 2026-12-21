@@ -22,7 +22,7 @@ It's written before the 1.0 release candidate (RC) exists and runs on the RC. No
 
 These are testerbox's standing rules (`docs/operations/imports/pilots/1m/README.md`, "Rules for this run"), applied to this host.
 
-- **Reports: counts, times, sizes and versions only.** Never a torrent name, an info hash, a query, a file path, a raw log, a database or a binary. The client writes only aggregates and fixed labels (§4.3).
+- **Reports: counts, times, sizes and versions only.** Never a torrent name, an info hash, a query, a file path, a raw log, a database or a binary. The client writes only aggregates, fixed labels and sorted times with no query beside them (§4.3).
 - **Never write down, send or commit** a host path, an address, a server or share name, a user name or a password. The sheet uses `<cmp>`, `<originals>` and similar for them.
 - **Times are UTC:** `date -u +%FT%TZ`. Never a local time, a place or an offset.
 - **No network beyond what this sheet names.** Before the turns: pulling the images this sheet and the restore runbook name, cloning bitmagnet's source at one tag (§5.2), and the checker's build (the runbook's step 7). During the turns: none. Both systems run with `--network none`, PostgreSQL included. Nothing crawls: Lodestar's DHT is off, and bitmagnet runs only its HTTP server.
@@ -36,7 +36,7 @@ These are testerbox's standing rules (`docs/operations/imports/pilots/1m/README.
 - **Input B:** the owner's Bitmagnet PostgreSQL data directory, the input the import pilots used (`docs/operations/imports/bitmagnet-restore.md`, input B). **The copy** is the restored copy of it that both systems load.
 - **Turn:** one system started fresh, warmed up and measured. The day has four turns in the order Lodestar, bitmagnet, bitmagnet, Lodestar.
 - **Query set:** a fixed list of 3,500 searches made once from input B's own torrent names, in three parts: a warm-up of 500, a 1-client set of 1,000 and a 4-client set of 2,000. No query repeats anywhere in it. It's private (§9).
-- **Resident memory:** the sum of every process's PSS (`/proc/<pid>/smaps_rollup`) in the system's cgroups: §4.8's "process RSS", with a page that processes share counted once (PostgreSQL's backends share its buffers). It includes the files a process maps, such as Lodestar's index; page cache that no process maps isn't in it.
+- **Resident memory:** the sum of every process's PSS (`/proc/<pid>/smaps_rollup`) in the system's cgroups: §4.8's "process RSS", with a page that processes share counted once (PostgreSQL's backends share its buffers). It includes the files a process maps, such as Lodestar's index, and PostgreSQL's shared buffers. It doesn't include page cache that no process maps, such as the pages PostgreSQL reads with `read()` rather than mapping. So the figure counts Lodestar's index pages but not PostgreSQL's page-cache reads: it leans against Lodestar (§1, "Memory").
 - **Held memory:** a system's `anon` plus `shmem` (cgroup v2 `memory.stat`): what it can't hand back without swapping. Reported beside resident memory, with the page cache and the working set.
 - **The client:** `cmp.py`, at the end of this sheet. Python's standard library only.
 
@@ -47,16 +47,18 @@ These are testerbox's standing rules (`docs/operations/imports/pilots/1m/README.
 | Measure | How | Same for both |
 |---|---|---|
 | **Search latency**, p50, p95 and p99 | The client's time from sending a search to reading the whole answer, for every query in the 1-client set, then the 4-client set | The same query file, client, page (50 results, relevance order, with the total count), loopback, fresh process, dropped page cache and warm-up |
-| **Memory** | Resident memory every second through the turn: its peak and mean. Held memory, the working set (`memory.current` minus `inactive_file`) and the page cache are reported beside it | Summed over each system's own processes and cgroups, read from the host |
-| **Storage on disk** | `du -sB1` of each system's whole data folder, stopped, after each system's own compaction; bytes per torrent | Lodestar's `/data` volume; bitmagnet's whole PostgreSQL cluster |
+| **Memory under search load** | Resident memory every second through the turn: its peak (gated) and mean. Held memory, the working set (`memory.current` minus `inactive_file`) and the page cache are reported beside it, not gated | Summed over each system's own processes and cgroups, read from the VM |
+| **Storage on disk** | `du -sB1` of each system's whole data folder, stopped, after each system's own compaction, over the torrents it stores; bitmagnet's `pg_wal` reported beside it | Lodestar's `/data` volume; bitmagnet's whole PostgreSQL cluster |
 | CPU per query (reported, not gated) | cgroup `cpu.stat` `usage_usec` across each phase, divided by the queries sent | As memory |
 | Cold first search (reported, not gated) | The first query of each turn, before the warm-up | As latency |
 
 **What differs, on purpose (§4.8: "defaults except where named"):**
 - Each system answers through its own search API, the one its web page uses: Lodestar's `GET /api/v1/search`, bitmagnet's GraphQL `torrentContent.search`. Neither is asked for facets or aggregations.
-- Each uses its own defaults for what a search shows. Lodestar's default leaves out Adult rows and rows a filter rule hid; bitmagnet's doesn't. The client records the share of queries that found anything, so the runner can see it.
+- Each uses its own defaults for what a search shows, and its own matching. Lodestar's default leaves out Adult rows and rows a filter rule hid; bitmagnet's doesn't. So the client records, for each query class, the share of queries that found anything and the median total, and §12's comparability rule, set before the run, decides which classes the latency row uses.
 - Lodestar's DHT and scrape are off (`LODESTAR_DHT_ENABLED=false`, `LODESTAR_SCRAPE_ENABLED=false`); bitmagnet runs `worker run --keys=http_server` with TMDB off. Neither crawls, so neither spends CPU on it.
 - bitmagnet reads its PostgreSQL through a Unix socket, as Lodestar's importer does. Its PostgreSQL keeps input B's own settings, the ones bitmagnet ran with.
+
+**Memory: which figure is gated, fixed before the run.** §4.8's memory row is "process RSS and CPU seconds per stored torrent" at the crawl rate, which the paired crawl window measures (below). Memory under search load, this sheet's row, goes beyond §4.8: it's an added row, and the runner flags it to the owner (`docs/owner-decisions.md` §2.19). The gated figure is the **resident peak** (summed PSS) in each turn, read as §12 says. It counts Lodestar's mapped index pages but not PostgreSQL's page-cache reads (§0, "Resident memory"): what it leaves out is on bitmagnet's side, so any lean counts against Lodestar. Held memory, the working set and the page cache are reported, not gated.
 
 **Not in this sheet:** the rows that need a live crawl. They are the worst hour, discovery to searchable, and memory and CPU per stored torrent at the crawl rate. They need the paired crawl window on the RC (plan `docs/plan/2026-11-27-revised-path-to-100.md` §6.5, item 7), on its own VPN exits, which this sheet doesn't cover. Crawl-rate parity is the 1.1 target.
 
@@ -81,9 +83,9 @@ Steps 6 to 8 run within one booking, on the same day. Steps 2, 3 and 6 write a l
 - **The host is the gate's host of record, `lodestar-host`** (plan §4.8; `runner/slices.yaml`, G-v1-vs-bitmagnet). Another host needs the runner's word first: §4.8 names this one.
 - **The booking:** the runner books it. This run overlaps no other run on the host (`runner/README.md`): no crawler run, soak, import or benchmark.
 - **Host safety:** the stage-1 sheet's §4 (`host-stage1-ab-runsheet.md`) applies, for the booking. Pause the backup and the scheduled parity check as its §4.1 says, write down each one's setting and next run (UTC) before you pause it, and restore both at the booking's end, or at once on any stop. Its §4.2 start gates apply to the RC day: no parity check, sync, rebuild, recovery or mover run in progress or due.
-- **Every step runs as root** on the host, in `bash`.
+- **Where each command runs.** `lodestar-host` is a VM on the Unraid server. Every command runs as root in `bash` **on the VM**, unless its block says **On the Unraid server** (its web terminal, as root). Only three things run there: the host-safety pauses above, the disk check below (once), and the cache drop before each turn (§11). The Unraid server has no `python3`: the client runs only on the VM.
 
-Check the tools and the host once (nothing here is heavy):
+Check the tools and the VM once (nothing here is heavy):
 
 ```bash
 set -o pipefail
@@ -95,6 +97,16 @@ docker ps --format '{{.Names}}'               # nothing that crawls, imports or 
 ```
 
 Send the runner `nproc`, the CPU model and `MemTotal` with the results. They're no address or name.
+
+**The VM's disks and the hypervisor's cache.** Dropping the page cache inside the VM (§11) leaves the Unraid server's own page cache warm, so a later turn could read warm data through it. So each turn also drops the Unraid server's cache (§11), and the run record says how the VM's disks are cached. **On the Unraid server,** once (before the rehearsal, and again on the RC day):
+
+```bash
+virsh list --name                         # the VM's name: use it as <vm> below; never write it down
+virsh dumpxml <vm> | grep -o "<driver name='qemu'[^>]*>"     # one line per disk: its cache= mode
+```
+
+- Write each disk's `cache=` mode in the run record (`none`, `directsync`, `writeback`, `writethrough` or `unsafe`; no `cache=` means the default, `writeback`). With `none` or `directsync` the Unraid server doesn't cache that disk's reads; with any other it does, and the cache drop before each turn is what clears it. The drop runs before every turn either way.
+- Write in the run record the filesystem of the Unraid pool that holds the VM's data disk (the Unraid UI, **Main**, the pool's file system). If it's `zfs`, the pool's ARC keeps a read cache that `drop_caches` doesn't clear: tell the runner before the RC day; the runner decides how the turns stay cold.
 
 ## 4. The comparison folder and the client
 
@@ -125,15 +137,16 @@ awk '/^```python cmp\.py$/{f=1;next} f&&/^```$/{exit} f' \
 sha256sum "$CMP/cmp.py"
 ```
 
-The hash must be `9bae2903e4701c9463ce1dc722afdd64b546824a4b46ce073e0312ed04dbc0e1`. If it isn't, stop and tell the runner. Write it in the run record.
+The hash must be `39086fdca532c3d60411d33243677e526b70a5b01f995056e385c778007e0ea8`. If it isn't, stop and tell the runner. Write it in the run record.
 
 ### 4.3 What the client writes
 
 - `queries`: the private query file (mode 600, never overwritten), and one line of counts and its SHA-256.
 - `setup`, `ready`, `probe`: a word, or one line of counts, a version or one search's figures.
-- `measure`: one JSON file per turn (never overwritten), holding each phase's count, errors by fixed label, latency percentiles overall and by query class, CPU, the share of queries with any hit, the partial answers and the median total; and the turn's memory, whose `sum_of_cgroup_peaks_since_start` adds each cgroup's own peak since its start (not the peak of the sum). No query, name or hash.
+- `measure`: one JSON file per turn (never overwritten), holding each phase's count, errors by fixed label, latency percentiles, CPU and the partial answers; and for each query class, its percentiles, the share of answered queries with any hit (`share_with_hits`), the median total (`median_total`) and each query's time, sorted (`lat_ms`, numbers only, for `compare`); and the turn's memory, whose `sum_of_cgroup_peaks_since_start` adds each cgroup's own peak since its start (not the peak of the sum). No query, name or hash. If a cgroup can't be read mid-turn (the system stopped), it writes what it has with `stopped` and ends with a `STOP:` line.
+- `compare`: reads the turns' files and applies §12's comparability rule; writes one JSON file and prints one line per set.
 
-Run it inside a system's network namespace, as the commands below do (`nsenter -t <pid> -n`). Both servers listen only on their own loopback, and the client reads the cgroup files from the host.
+Run it on the VM, inside a system's network namespace, as the commands below do (`nsenter -t <pid> -n`). Both servers listen only on their own loopback, and the client reads the cgroup files from the VM. `queries` and `compare` need no namespace.
 
 ## 5. Pin both versions
 
@@ -183,7 +196,7 @@ ls "$CMP/private/bm-src/migrations" | sort | tail -1     # the number at the fro
 
 ## 6. The shared data: input B's copy
 
-Follow the restore runbook, `docs/operations/imports/bitmagnet-restore.md`, for **input B** (the data directory), with its Unraid (bash) commands, on this host:
+Follow the restore runbook, `docs/operations/imports/bitmagnet-restore.md`, for **input B** (the data directory), with its Unraid (bash) commands, run on the VM. The copy this makes is this run's own: §7.1 changes who owns its tables, and nothing here touches input B's originals or testerbox's standing copy (`bitmagnet-restore` there, and its volumes):
 
 1. **First check that its names are free here:** `docker ps -a --format '{{.Names}}' | grep -x bitmagnet-restore` and `docker volume ls --format '{{.Name}}' | grep -E '^bitmagnet-(socket|secrets)$'` both print nothing. If either prints a name, stop and tell the runner: something else uses them.
 2. Runbook steps 0 to 3: set `O` to input B's originals (`<originals>`, from the run entry), `W` to a new work folder on the data disk outside `$CMP`, and `REPO` as above. Create the socket and secrets volumes and the passwords. **Size the disk:** before the copy, free space must be at least twice the size of `postgres-data`, plus 150 GiB. That's the runbook's own total (the copy and 60 GiB), plus room for §7.4's compaction and for Lodestar (§8).
@@ -199,7 +212,13 @@ jq -c '{ok, tables: [.tables[] | {name, rows_exact}]}' "$W/logs/check.json" | te
 
 ### 7.1 Its database role and its logins
 
-bitmagnet runs its own schema migrations at start, so it connects as a member of the role that owns its tables, as it did with input B. It inherits that role's rights on the tables, but it can't become that role (`SET FALSE`), so a superuser owner gives it no superuser powers. Its password is a third file in the secrets volume, which only PostgreSQL's user can read:
+bitmagnet runs its own schema migrations at start, so it needs its tables' owner's rights, as it had with input B. **Those tables are usually owned by the bootstrap superuser, `postgres`,** and a role that inherits a superuser's rights isn't bounded: it gets what that role's grants and ownerships allow, such as the large-object and server-file functions, reloading the configuration and owning the database. `SET FALSE` only stops it switching to that role; it still inherits. So in this run's copy, and only there, the tables change owner first:
+
+- **`bitmagnet_owner`**, a new role that can't log in and isn't a superuser, takes over every object in the `public` schema that no extension owns: tables (with their indexes and sequences), views, functions and types. It gets the schema's `USAGE` and `CREATE`, so migrations can add to it, and `EXECUTE` on the schema's functions, because the importer's role script revoked that from everyone.
+- **`bitmagnet_server`**, the role bitmagnet logs in as, is a member of `bitmagnet_owner` only, inheriting its rights (`INHERIT TRUE`) without being able to switch to it (`SET FALSE`). It isn't a member of any superuser, of any `pg_` role, or of the database's owner, and the script stops if it would be.
+- Grants others hold keep working: PostgreSQL moves a grant from the old owner to the new one, so the importer's read-only role still reads its three tables, and the checker still runs (§7.4).
+
+Its password is a third file in the secrets volume, which only PostgreSQL's user can read:
 
 ```bash
 docker run --rm --network none -v bitmagnet-secrets:/secrets postgres:16-alpine sh -c \
@@ -210,7 +229,47 @@ docker exec -i -u postgres bitmagnet-restore psql -X -d bitmagnet <<'SQL'
 SET log_min_error_statement = panic;
 SET log_statement = 'none';
 \set pw `cat /run/secrets/server_pw`
-SELECT tableowner AS owner FROM pg_tables WHERE schemaname = 'public' AND tablename = 'torrents' \gset
+SELECT NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'bitmagnet_owner') AS owner_new \gset
+\if :owner_new
+  CREATE ROLE bitmagnet_owner NOLOGIN;
+\endif
+ALTER ROLE bitmagnet_owner NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOLOGIN;
+BEGIN;
+DO $$
+DECLARE o record;
+BEGIN
+  FOR o IN
+    SELECT format('ALTER %s %s OWNER TO bitmagnet_owner',
+             CASE c.relkind WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED VIEW'
+               WHEN 'S' THEN 'SEQUENCE' WHEN 'f' THEN 'FOREIGN TABLE' ELSE 'TABLE' END,
+             c.oid::regclass) AS stmt
+      FROM pg_class c
+     WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+       AND c.relowner <> 'bitmagnet_owner'::regrole
+       AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid
+             AND (d.deptype = 'e' OR (c.relkind = 'S' AND d.deptype IN ('a', 'i'))))  -- a column's sequence moves with its table
+    UNION ALL
+    SELECT format('ALTER %s %s OWNER TO bitmagnet_owner',
+             CASE p.prokind WHEN 'a' THEN 'AGGREGATE' WHEN 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END,
+             p.oid::regprocedure)
+      FROM pg_proc p
+     WHERE p.pronamespace = 'public'::regnamespace AND p.proowner <> 'bitmagnet_owner'::regrole
+       AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
+    UNION ALL
+    SELECT format('ALTER %s %s OWNER TO bitmagnet_owner',
+             CASE t.typtype WHEN 'd' THEN 'DOMAIN' ELSE 'TYPE' END, t.oid::regtype)
+      FROM pg_type t
+     WHERE t.typnamespace = 'public'::regnamespace AND t.typowner <> 'bitmagnet_owner'::regrole
+       AND t.typtype IN ('e', 'd', 'r', 'c')
+       AND (t.typrelid = 0 OR (SELECT relkind FROM pg_class WHERE oid = t.typrelid) = 'c')  -- a table's row type moves with it
+       AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e')
+  LOOP
+    EXECUTE o.stmt;
+  END LOOP;
+END $$;
+GRANT USAGE, CREATE ON SCHEMA public TO bitmagnet_owner;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO bitmagnet_owner;
+COMMIT;
 SELECT NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'bitmagnet_server') AS role_new \gset
 \if :role_new
   CREATE ROLE bitmagnet_server LOGIN;
@@ -218,13 +277,37 @@ SELECT NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'bitmagnet_server') AS r
 ALTER ROLE bitmagnet_server NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
   INHERIT LOGIN PASSWORD :'pw';
 \unset pw
-GRANT :"owner" TO bitmagnet_server WITH INHERIT TRUE, SET FALSE;
-GRANT CONNECT ON DATABASE bitmagnet TO bitmagnet_server;
+SELECT format('REVOKE %I FROM bitmagnet_server', r.rolname)
+  FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid
+  WHERE m.member = 'bitmagnet_server'::regrole AND r.rolname <> 'bitmagnet_owner' \gexec
+GRANT bitmagnet_owner TO bitmagnet_server WITH INHERIT TRUE, SET FALSE;
+GRANT CONNECT, TEMPORARY ON DATABASE bitmagnet TO bitmagnet_server;
+SELECT coalesce(string_agg(r.rolname, ',' ORDER BY r.rolname), '') = 'bitmagnet_owner' AS member_ok
+  FROM pg_roles r
+  WHERE r.rolname <> 'bitmagnet_server' AND pg_has_role('bitmagnet_server', r.oid, 'MEMBER') \gset
+SELECT (SELECT count(*) FROM pg_class c
+         WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+           AND c.relowner <> 'bitmagnet_owner'::regrole
+           AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e'))
+     + (SELECT count(*) FROM pg_proc p
+         WHERE p.pronamespace = 'public'::regnamespace AND p.proowner <> 'bitmagnet_owner'::regrole
+           AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e'))
+     = 0 AS moved_ok \gset
+\if :member_ok
+\else
+  \echo 'STOP: bitmagnet_server is a member of a role other than bitmagnet_owner'
+  \quit
+\endif
+\if :moved_ok
+\else
+  \echo 'STOP: something in the public schema is still owned by another role'
+  \quit
+\endif
 \echo 'bitmagnet_server is ready'
 SQL
 ```
 
-It ends with `bitmagnet_server is ready`. Then let it log in over the socket, beside the importer's role, and nothing else:
+It ends with `bitmagnet_server is ready`. A `STOP:` line or any error: stop and tell the runner the line; don't grant anything more. Then let it log in over the socket, beside the importer's role, and nothing else:
 
 ```bash
 docker exec -i -u postgres bitmagnet-restore sh -c 'cat > "$PGDATA/pg_hba.conf"' <<'EOF'
@@ -269,7 +352,7 @@ nsenter -t "$B" -n python3 -I "$CMP/cmp.py" ready --system bitmagnet --deadline 
 ```
 
 - It prints the version the server reports and how long it took to answer. A migration (§7.2) can take hours on a copy this size: the deadline is 4 h. If it stops at the deadline, read `docker logs cmp-bitmagnet` here (never send it) and tell the runner what the last lines say, without names or paths.
-- If the container has exited (`docker ps -a`), read its log the same way: usually the login (§7.1) or the settings file.
+- If the container has exited (`docker ps -a`), read its log the same way: usually the login (§7.1) or the settings file. If a migration failed on a permission (it needs more than its tables' owner may do, such as a new extension), stop and tell the runner. Never give `bitmagnet_server` or `bitmagnet_owner` more rights to get past it.
 
 Then one search for a fixed word (`linux`, not from the data), to check that the API answers in the shape the client expects:
 
@@ -366,18 +449,18 @@ docker create --name cmp-lodestar --network none \
 
 ## 9. The query set (once)
 
-Made once, from a fixed 2 % sample of input B's torrent names, with a fixed seed. Every turn, and the rehearsal's, uses the same file. The names go straight from PostgreSQL into the client and are never written down; the file the client writes holds only the queries.
+Made once, from about 2 % of input B's torrent names, with a fixed seed. The sample is chosen by a hash of each torrent's info hash (its MD5 below a fixed bound), not by where rows sit on disk, so the same torrents give the same sample and the same file after any restore or compaction; the client counts words regardless of row order. Every turn, and the rehearsal's, uses the same file. The names go straight from PostgreSQL into the client and are never written down; the file the client writes holds only the queries.
 
 ```bash
 docker start bitmagnet-restore
 timeout 600 sh -c 'until docker exec -u postgres bitmagnet-restore pg_isready -q -d bitmagnet; do sleep 2; done' && echo "postgres up"
 docker exec -u postgres bitmagnet-restore psql -X -At -v ON_ERROR_STOP=1 -d bitmagnet \
-  -c "SELECT name FROM torrents TABLESAMPLE BERNOULLI (2) REPEATABLE (20261221)" \
+  -c "SELECT name FROM torrents WHERE md5(info_hash) COLLATE \"C\" < '051eb852'" \
   | python3 -I "$CMP/cmp.py" queries --seed 20261221 --out "$CMP/private/queries.json" \
   | tee "$CMP/results/queries.txt"
 ```
 
-- The line lists how many names were read, each part's queries by class, and the file's SHA-256. Write the SHA-256 in the run record. Each turn's JSON repeats it.
+- The line lists how many names were read, each part's queries by class, and the file's SHA-256. Write the SHA-256 in the run record. Each turn's JSON repeats it. Made again from the same copy, it gives the same SHA-256.
 - **The words:** ASCII letters and digits only, at least 3 characters with at least one letter. Common English words and anything that looks like a hash are left out. Counted once per name.
 - **The classes:**
   - `mid`, one word that 4 to 100 sampled names share;
@@ -407,21 +490,35 @@ Then the sizes, with everything stopped (`docker ps` lists neither system):
 ```bash
 echo "lodestar_data_bytes $(du -sB1 "$CMP/lodestar-data" | cut -f1)" | tee -a "$CMP/results/disk.txt"
 echo "bitmagnet_cluster_bytes $(du -sB1 "$DATA" | cut -f1)" | tee -a "$CMP/results/disk.txt"
+echo "bitmagnet_pg_wal_bytes $(du -sB1 "$DATA/pg_wal" | cut -f1)" | tee -a "$CMP/results/disk.txt"
 ```
 
 - `$DATA` is the runbook's cluster folder (its step 1). Both folders are on the same disk (§4.1), so the two sizes count space the same way.
-- **Bytes per torrent** (the runner works them out): Lodestar's `lodestar_data_bytes` over `searchable` from `lodestar-ready.txt`; bitmagnet's `bitmagnet_cluster_bytes` over `bitmagnet_torrents`. `bitmagnet_searchable` is how many of them its search can find (the torrents its classifier has processed).
+- **Bytes per torrent** (the runner works them out), each system's whole folder over the torrents it **stores**: Lodestar's `lodestar_data_bytes` over `stored` from `lodestar-ready.txt`; bitmagnet's `bitmagnet_cluster_bytes` over `bitmagnet_torrents`. `pg_wal` is inside the cluster's figure and also reported on its own (`bitmagnet_pg_wal_bytes`), so the runner sees how much of it is write-ahead log. `searchable` and `bitmagnet_searchable` (the torrents bitmagnet's classifier has processed) are reported beside them.
 
 ## 11. The four turns (RC day)
 
-Straight after §10, in this order: **1 Lodestar, 2 bitmagnet, 3 bitmagnet, 4 Lodestar.** Do nothing else on the host meanwhile. Each turn starts its system from cold: a fresh process, after every container of both systems is stopped and the page cache is dropped.
+Straight after §10, in this order: **1 Lodestar, 2 bitmagnet, 3 bitmagnet, 4 Lodestar.** Do nothing else on the VM or the Unraid server meanwhile. Each turn starts its system from cold: a fresh process, after every container of both systems is stopped and both page caches are dropped, the VM's and then the Unraid server's (§3).
 
-**A Lodestar turn** (`N` is 1 or 4):
+**Every turn starts the same way.** On the VM, stop everything and drop its cache:
+
+```bash
+docker stop -t 120 cmp-lodestar cmp-bitmagnet bitmagnet-restore
+sync; echo 3 > /proc/sys/vm/drop_caches
+```
+
+Then **on the Unraid server**, after the VM's `sync`, so nothing the VM wrote is still on its way:
+
+```bash
+sync; echo 3 > /proc/sys/vm/drop_caches; date -u +%FT%TZ
+```
+
+Write that time in the run record as the turn's Unraid cache drop. Then, on the VM, the turn's own block.
+
+**A Lodestar turn** (`N` is 1 or 4), on the VM:
 
 ```bash
 N=<1 or 4>
-docker stop -t 120 cmp-lodestar cmp-bitmagnet bitmagnet-restore
-sync; echo 3 > /proc/sys/vm/drop_caches
 date -u +%FT%TZ
 docker start cmp-lodestar
 L=$(docker inspect -f '{{.State.Pid}}' cmp-lodestar)
@@ -433,12 +530,10 @@ date -u +%FT%TZ
 docker stop -t 120 cmp-lodestar
 ```
 
-**A bitmagnet turn** (`N` is 2 or 3). PostgreSQL first; bitmagnet only once it accepts connections:
+**A bitmagnet turn** (`N` is 2 or 3), on the VM. PostgreSQL first; bitmagnet only once it accepts connections:
 
 ```bash
 N=<2 or 3>
-docker stop -t 120 cmp-lodestar cmp-bitmagnet bitmagnet-restore
-sync; echo 3 > /proc/sys/vm/drop_caches
 date -u +%FT%TZ
 docker start bitmagnet-restore
 timeout 600 sh -c 'until docker exec -u postgres bitmagnet-restore pg_isready -q -d bitmagnet; do sleep 2; done' && echo "postgres up"
@@ -461,10 +556,19 @@ docker stop -t 120 cmp-bitmagnet bitmagnet-restore
 6. sends the 4-client set from 4 clients at once;
 7. writes the turn's JSON and prints one line: both p95s, the errors and the resident peak.
 
+If a cgroup vanishes mid-turn (a container stopped), the sampler can't read it: the client writes what it has, marked `stopped`, and ends with `STOP: a cgroup could no longer be read`. That's a stop (§14).
+
 - **Limits:** 30 min for the warm-up and 60 min for each measured set; each request has 60 s. A set that runs out of time is written with `complete: false`, and the queries it didn't send count as errors (`not_sent`). That isn't a stop: a system too slow to finish loses on latency, it doesn't void the day.
 - **Partial answers** are counted too (`answers_partial`): Lodestar's `total_approx` or `stopped`, bitmagnet's `totalCountIsEstimate`. They're shown beside latency for the runner.
 - **An error** (a refused, timed-out or malformed answer) is counted by label and ranks above every time in the percentiles, so it can only make its system look worse. A percentile that lands on one reads `"error"`.
 - **Write each turn's start and end times** in the run record.
+
+After turn 4, on the VM, apply §12's rule to the four files:
+
+```bash
+python3 -I "$CMP/cmp.py" compare "$CMP"/results/turn1-lodestar.json "$CMP"/results/turn2-bitmagnet.json \
+  "$CMP"/results/turn3-bitmagnet.json "$CMP"/results/turn4-lodestar.json --out "$CMP/results/compare.json"
+```
 
 ## 12. What to send the runner, and how it reads it
 
@@ -473,25 +577,36 @@ docker stop -t 120 cmp-bitmagnet bitmagnet-restore
 - `bitmagnet-ready.txt`, `lodestar-ready.txt`, `lodestar-import.txt`;
 - `queries.txt`;
 - `disk.txt`;
-- `turn1-lodestar.json`, `turn2-bitmagnet.json`, `turn3-bitmagnet.json`, `turn4-lodestar.json`.
+- `turn1-lodestar.json`, `turn2-bitmagnet.json`, `turn3-bitmagnet.json`, `turn4-lodestar.json`;
+- `compare.json`.
 
 They hold counts, times, sizes, versions and hashes of files, and nothing from the data. Keep `private/` and `secret/` on the host. **Don't read a verdict into the numbers.** The verdict is the runner's, in the gate's own PR (`docs/gates/v1/vs-bitmagnet/`).
 
-**How the runner reads it** (the sheet's proposal; the runner decides):
-- **Valid:** all four turns ran in order on one day with no stop, and the query SHA-256 is the same in all four. A set that isn't `complete` still counts, with its `not_sent` as errors. Each system's `share_with_hits` and `answers_partial` are shown beside its latency. If one system found anything for a much smaller share of queries, it did less work per search, and the runner judges whether its latency compares.
-- **Latency:** for the 1-client set and the 4-client set alike, Lodestar's p95 in its worse turn (1 or 4) against bitmagnet's p95 in its better turn (2 or 3). p50 and p99 are read the same way and reported.
-- **Memory:** Lodestar's resident peak in its higher turn against bitmagnet's (server plus PostgreSQL) in its lower turn. Held memory is read the same way and reported.
-- **Storage:** bytes per torrent, as §10 says.
+**How the runner reads it.** The rule is fixed here, before the run; `compare` applies it, and the runner checks it in the gate's PR. A change to it is made in a PR before the RC day, never after the RC's numbers exist.
+- **Valid:** all four turns ran in order on one day with no stop, both page caches were dropped before each (§11), and the query SHA-256 is the same in all four. A set that isn't `complete` still counts, with its `not_sent` as errors.
+- **Comparable classes** (`compare`'s `classes`): for each measured set and query class, each system's `share_with_hits` is pooled over its two turns. **A class counts toward latency only if the two systems' shares are within 10 percentage points** (`max_share_gap` 0.10). A class one system answered nothing for (all errors) still counts, so errors can only count against that system. Each class's `median_total` for each turn is shown beside it. If fewer than 3 of the 5 classes count in a set (`enough_classes: false`), that set's latency row isn't decided by this sheet: the runner takes it to the owner.
+- **Latency:** for the 1-client set and the 4-client set alike, p95 over the comparable classes' queries: Lodestar's p95 in its worse turn (1 or 4) against bitmagnet's p95 in its better turn (2 or 3) (`p95_ms`). p50 and p99 are read the same way and reported, and each turn's p95 over all classes is reported beside them.
+- **Memory:** the resident peak (summed PSS, §1): Lodestar's higher turn against bitmagnet's (server plus PostgreSQL) lower turn (`memory_peak_pss`). Held memory is read the same way and reported, not gated (`memory_peak_held`).
+- **Storage:** bytes per stored torrent, as §10 says.
 - Holding Lodestar's worse turn against bitmagnet's better one means drift on the day can only work against Lodestar.
 
 ## 13. Rehearsal (before the RC; recommended)
 
-A rehearsal runs §8 and two turns on a build of `main` the runner names (by digest, as §5.1). It checks every command, the API shapes and the timings before the RC day. **Nothing from it is a result:** its numbers are never sent as evidence, and its Lodestar volume is deleted afterwards.
+A rehearsal runs §8 and two turns on a build of `main` the runner names (by digest, as §5.1). It checks every command, the API shapes, the timings and **whether the two systems match alike** (§12's comparable classes) before the RC day. **Nothing from it is a result:** its latency and memory are never sent as evidence, and its Lodestar volume is deleted afterwards.
 
-1. §8 with the rehearsal image as `$LI`, and with `--limit 100000` added to the `import start` line (the runner may name another limit). Expect `ended` to be `"paused"`, at the limit.
-2. One Lodestar turn and one bitmagnet turn (§11), with `--out "$CMP/private/rehearsal-<system>.json"`.
-3. Send the runner only whether each step worked, and at which step and with which message label anything stopped.
-4. Clear Lodestar's side for the RC: `docker rm cmp-lodestar && rm -rf "$CMP/lodestar-data"`, then make the folder again as §4.1 does. bitmagnet's side, the copy and the query file stay.
+1. §8 with the rehearsal image as `$LI`. Import all of it, as on the RC day: the class check needs both systems to hold the same torrents. Expect `ended` to be `"done"`.
+2. One Lodestar turn and one bitmagnet turn (§11, both cache drops included), with `--out "$CMP/private/rehearsal-<system>.json"`.
+3. Compare them:
+
+   ```bash
+   python3 -I "$CMP/cmp.py" compare "$CMP/private/rehearsal-lodestar.json" "$CMP/private/rehearsal-bitmagnet.json" \
+     --out "$CMP/private/rehearsal-compare.json"
+   jq -c '.sets | map_values({comparable_classes, enough_classes, classes: (.classes | map_values({gap, comparable, l: .lodestar, b: .bitmagnet}))})' \
+     "$CMP/private/rehearsal-compare.json" | tee "$CMP/results/rehearsal-classes.txt"
+   ```
+
+4. Send the runner whether each step worked, at which step and with which message label anything stopped, and `rehearsal-classes.txt`: each class's shares with hits, median totals and whether it's comparable. If a class isn't comparable, or a set has too few, the runner decides before the RC day, in a PR, whether the rule or the classes change.
+5. Clear Lodestar's side for the RC: `docker rm cmp-lodestar && rm -rf "${CMP:?}/lodestar-data"`, then make the folder again as §4.1 does. bitmagnet's side, the copy and the query file stay.
 
 ## 14. Stop rules and failures
 
@@ -504,6 +619,8 @@ Any of these is a stop: a non-zero exit, a `STOP:` line from the client, a check
 | The host rebooted or lost power | Stop. Restore (§3). The turns are void. If it was during §7.4's compaction, the copy may be damaged: tell the runner before anything else |
 | The client's hash differs (§4.2) | Stop before any step that uses it |
 | bitmagnet won't start or won't answer (§7.3) | Stop. Tell the runner the last log lines' meaning, never the lines |
+| A turn started without both cache drops (§11), or the Unraid drop's time isn't recorded | The day's turns are void, as for a stopped turn |
+| `compare` prints `STOP:` | Tell the runner the line; send the four turn files as they are |
 
 ## 15. Teardown
 
@@ -516,14 +633,15 @@ Only once the runner confirms it has everything (§12):
    docker rm cmp-bitmagnet cmp-lodestar
    ```
 
-3. The comparison folder, with Lodestar's data, the query file and the passwords: `rm -rf "$CMP"`.
+3. The comparison folder, with Lodestar's data, the query file and the passwords: `rm -rf "${CMP:?}"`.
 4. The images may stay. Restore the host (§3) if you haven't.
 
 ## 16. Run record
 
 | Item | Value |
 |---|---|
-| Host's `nproc`, CPU model, `MemTotal` | |
+| VM's `nproc`, CPU model, `MemTotal` | |
+| VM disks' `cache=` modes; the data disk's Unraid pool file system (§3) | |
 | Pause time, restore due, restore done (UTC) | |
 | This repository's commit; `cmp.py` SHA-256 | |
 | Lodestar: image tag, source commit, digest (`$LI`) | |
@@ -533,7 +651,7 @@ Only once the runner confirms it has everything (§12):
 | Compaction: bitmagnet's start and end, Lodestar's (UTC) | |
 | Import start and end (UTC) | |
 | Query file SHA-256 | |
-| Turns 1 to 4: start and end (UTC) | |
+| Turns 1 to 4: Unraid cache drop, start and end (UTC) | |
 | Stops, notes, anything that ran on the host | |
 | Results sent (UTC) | |
 
@@ -550,6 +668,7 @@ Only once the runner confirms it has everything (§12):
   ready    waits until the system answers searches; prints its counts
   probe    one search for a fixed word, to check the answer's shape
   measure  one turn: a cold query, the warm-up, 1 client, then 4 clients
+  compare  reads the turns' files: the comparability rule and the verdict's figures
 
 Run `setup`, `ready` and `measure` inside the system's network namespace
 (nsenter -n): both servers listen only on their own loopback. Output holds
@@ -587,6 +706,9 @@ CLASSES = ("mid", "two_words", "rare", "common_pair", "common")
 COMMON = 40       # the most frequent words, each also asked alone once
 PAIRS = 200       # pairs of words are drawn from this many of the most frequent
 MEM = ("anon", "shmem", "file", "file_mapped", "inactive_file")
+GAP = 0.10        # a class counts only if both systems' shares with hits are within 10 points
+MIN_CLASSES = 3   # fewer comparable classes in a set: that set's latency row goes to the owner
+REFUSED = ("http_401", "http_403")
 now = time.perf_counter
 # Straight to loopback, whatever proxy the shell's environment names.
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -644,9 +766,12 @@ class Lodestar:
         return parse(fetch(self.req(path))[1])
 
     def post_session(self, path, body):
-        with OPENER.open(self.req(path, body), timeout=TIMEOUT) as r:
-            cookie = r.headers.get("Set-Cookie")
-            r.read()
+        try:
+            with OPENER.open(self.req(path, body), timeout=TIMEOUT) as r:
+                cookie = r.headers.get("Set-Cookie")
+                r.read()
+        except urllib.error.HTTPError as e:
+            raise Failed("http_%d" % e.code) from None
         if not cookie:
             raise SystemExit("STOP: %s answered without a session" % path)
         self.cookie = cookie.split(";")[0]
@@ -691,7 +816,11 @@ class Lodestar:
                 s = self.get("/api/v1/stats")
                 if s["stored_torrents"] == s["searchable_torrents"] and s["index_lag_s"] == 0:
                     return {"stored": s["stored_torrents"], "searchable": s["searchable_torrents"]}
-            except (Failed, OSError, KeyError):
+            except Failed as e:
+                if e.kind in REFUSED:
+                    # Waiting can't fix a refused login or read: the password or the claim is wrong.
+                    raise SystemExit("STOP: lodestar refused the client (%s)" % e.kind) from None
+            except (OSError, KeyError):
                 pass
             if now() > end:
                 raise SystemExit("STOP: not ready within %d s" % deadline)
@@ -812,7 +941,10 @@ def cmd_setup(a):
     token = sys.stdin.read().strip()
     if not re.fullmatch(r"[0-9A-F-]{19}", token):
         raise SystemExit("STOP: no setup token on stdin")
-    Lodestar().setup(token, read_secret(a.password_file))
+    try:
+        Lodestar().setup(token, read_secret(a.password_file))
+    except Failed as e:
+        raise SystemExit("STOP: the claim failed: %s" % e.kind) from None
     print("claimed")
 
 
@@ -849,6 +981,7 @@ class Sampler(threading.Thread):
         super().__init__(daemon=True)
         self.paths, self.halt = paths, threading.Event()
         self.peak, self.total, self.n = {}, {}, 0
+        self.error = None  # set when a cgroup can't be read: the system stopped mid-turn
 
     def read(self):
         m = dict.fromkeys(MEM + ("current", "pss"), 0)
@@ -880,9 +1013,20 @@ class Sampler(threading.Thread):
         m["working_set"] = m["current"] - m["inactive_file"]
         return m, cpu / 1e6
 
+    def cpu(self):
+        try:
+            return self.read()[1]
+        except OSError:
+            self.error = "cgroup_gone"
+            return None
+
     def run(self):
         while not self.halt.is_set():
-            m, _ = self.read()
+            try:
+                m, _ = self.read()
+            except OSError:
+                self.error = "cgroup_gone"
+                return
             self.n += 1
             for k, v in m.items():
                 self.peak[k] = max(self.peak.get(k, 0), v)
@@ -892,7 +1036,7 @@ class Sampler(threading.Thread):
     def result(self):
         keys = sorted(self.peak)
         out = {"samples": self.n, "peak": {k: self.peak[k] for k in keys},
-               "mean": {k: round(self.total[k] / self.n) for k in keys}}
+               "mean": {k: round(self.total[k] / self.n) for k in keys} if self.n else {}}
         since = 0
         for p in self.paths:
             try:
@@ -920,12 +1064,23 @@ def summary(lat):
             "mean_ok_ms": round(sum(ok) / len(ok) * 1000, 1) if ok else None}
 
 
+def class_stats(c):
+    out = summary(c["lat"])
+    t = sorted(c["totals"])
+    out.update(answered=c["answered"], with_hits=c["with_hits"],
+               share_with_hits=round(c["with_hits"] / c["answered"], 4) if c["answered"] else None,
+               median_total=t[len(t) // 2] if t else None,
+               # Each query's time, sorted, for `compare`: numbers only, null for an error.
+               lat_ms=[None if x == math.inf else round(x * 1000, 2) for x in sorted(c["lat"])])
+    return out
+
+
 def run_phase(system, qs, clients, deadline, sampler):
     lock = threading.Lock()
     it = iter(qs)
     end = now() + deadline
-    lat, by_cls, errors = [], {}, {}
-    hits = {"with_hits": 0, "totals": [], "partial": 0}
+    lat, errors, partial = [], {}, [0]
+    by_cls = {c: {"lat": [], "answered": 0, "with_hits": 0, "totals": []} for c in CLASSES}
 
     def worker():
         while True:
@@ -937,44 +1092,51 @@ def run_phase(system, qs, clients, deadline, sampler):
                 return
             cls, q = item
             try:
-                dt, n, total, partial = system.search(q)
+                dt, n, total, part = system.search(q)
             except Failed as e:
                 with lock:
                     errors[e.kind] = errors.get(e.kind, 0) + 1
                     lat.append(math.inf)
-                    by_cls.setdefault(cls, []).append(math.inf)
+                    by_cls[cls]["lat"].append(math.inf)
                 continue
             with lock:
+                c = by_cls[cls]
                 lat.append(dt)
-                by_cls.setdefault(cls, []).append(dt)
-                hits["with_hits"] += n > 0
-                hits["partial"] += partial
-                hits["totals"].append(total)
+                c["lat"].append(dt)
+                c["answered"] += 1
+                c["with_hits"] += n > 0
+                c["totals"].append(total)
+                partial[0] += part
 
-    _, cpu0 = sampler.read()
+    cpu0 = sampler.cpu()
     t0 = now()
     with ThreadPoolExecutor(clients) as ex:
         for f in [ex.submit(worker) for _ in range(clients)]:
             f.result()
     wall = now() - t0
-    _, cpu1 = sampler.read()
+    cpu1 = sampler.cpu()
     sent = len(lat)
-    if sent < len(qs):
+    for cls, _ in it:
         # Out of time: what wasn't sent counts as errors, so a slow system
         # loses the comparison instead of voiding the day.
-        errors["not_sent"] = len(qs) - sent
-        lat.extend([math.inf] * (len(qs) - sent))
-    totals = sorted(hits["totals"])
+        lat.append(math.inf)
+        by_cls[cls]["lat"].append(math.inf)
+    if len(lat) > sent:
+        errors["not_sent"] = len(lat) - sent
+    answered = sum(c["answered"] for c in by_cls.values())
+    with_hits = sum(c["with_hits"] for c in by_cls.values())
+    totals = sorted(t for c in by_cls.values() for t in c["totals"])
+    cpu = cpu1 - cpu0 if cpu0 is not None and cpu1 is not None else None
     out = summary(lat)
     out.update(planned=len(qs), sent=sent, clients=clients, complete=sent == len(qs),
                errors=errors, wall_s=round(wall, 1),
                per_s=round(sent / wall, 1) if wall else None,
-               cpu_s=round(cpu1 - cpu0, 1),
-               cpu_ms_per_query=round((cpu1 - cpu0) / sent * 1000, 2) if sent else None,
-               answers_partial=hits["partial"],
-               share_with_hits=round(hits["with_hits"] / sent, 4) if sent else None,
+               cpu_s=round(cpu, 1) if cpu is not None else None,
+               cpu_ms_per_query=round(cpu / sent * 1000, 2) if sent and cpu is not None else None,
+               answers_partial=partial[0], answered=answered,
+               share_with_hits=round(with_hits / answered, 4) if answered else None,
                median_total=totals[len(totals) // 2] if totals else None,
-               by_class={c: summary(v) for c, v in sorted(by_cls.items())})
+               by_class={c: class_stats(v) for c, v in by_cls.items() if v["lat"]})
     return out
 
 
@@ -1001,18 +1163,93 @@ def cmd_measure(a):
     for name, clients, deadline in PHASES:
         qs = sets[name][1:] if name == "warm" else sets[name]
         out["phases"][name] = run_phase(system, qs, clients, deadline, sampler)
+        if sampler.error:
+            out["stopped"] = "%s in %s" % (sampler.error, name)
+            break
     sampler.halt.set()
     sampler.join()
+    if sampler.error and "stopped" not in out:
+        out["stopped"] = "%s at the end" % sampler.error
     out["memory"] = sampler.result()
     blob = (json.dumps(out, indent=1, sort_keys=True) + "\n").encode()
     fd = os.open(a.out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
     with os.fdopen(fd, "wb") as f:
         f.write(blob)
+    if "stopped" in out:
+        raise SystemExit("STOP: a cgroup could no longer be read (%s); the turn is void"
+                         % out["stopped"])
     m1, m4 = out["phases"]["m1"], out["phases"]["m4"]
     print("%s turn %s: 1 client p95 %s ms, 4 clients p95 %s ms, errors %d, resident peak %d MiB"
           % (a.system, a.turn, m1.get("p95_ms"), m4.get("p95_ms"),
              sum(m1["errors"].values()) + sum(m4["errors"].values()),
              out["memory"]["peak"]["pss"] // 2**20))
+
+
+def worst(values):
+    return max(values, key=lambda v: math.inf if v in (None, "error") else v)
+
+
+def best(values):
+    return min(values, key=lambda v: math.inf if v in (None, "error") else v)
+
+
+def cmd_compare(a):
+    turns = []
+    for path in a.turns:
+        with open(path) as f:
+            turns.append(json.load(f))
+    if len({t["queries_sha256"] for t in turns}) != 1:
+        raise SystemExit("STOP: the turns used different query files")
+    if any("stopped" in t for t in turns):
+        raise SystemExit("STOP: a turn stopped; the day is void")
+    by_sys = {s: [t for t in turns if t["system"] == s] for s in SYSTEMS}
+    if not all(by_sys.values()):
+        raise SystemExit("STOP: compare needs at least one turn of each system")
+    label = {id(t): "turn%s-%s" % (t["turn"], t["system"]) for t in turns}
+    out = {"schema": 1, "max_share_gap": GAP, "min_classes": MIN_CLASSES,
+           "turns": sorted(label.values()), "sets": {}}
+    for name in ("m1", "m4"):
+        classes, keep = {}, []
+        for c in CLASSES:
+            row = {}
+            for s, ts in by_sys.items():
+                bc = [t["phases"][name]["by_class"].get(c, {}) for t in ts]
+                ans = sum(x.get("answered", 0) for x in bc)
+                hit = sum(x.get("with_hits", 0) for x in bc)
+                row[s] = {"share_with_hits": round(hit / ans, 4) if ans else None,
+                          "median_total": [x.get("median_total") for x in bc]}
+            sh = [row[s]["share_with_hits"] for s in SYSTEMS]
+            row["gap"] = round(abs(sh[0] - sh[1]), 4) if None not in sh else None
+            # A class leaves the latency row only when both systems answered it and
+            # their shares with hits differ by more than GAP. Errors never remove one.
+            row["comparable"] = row["gap"] is None or row["gap"] <= GAP
+            classes[c] = row
+            if row["comparable"]:
+                keep.append(c)
+        per_turn = {}
+        for t in turns:
+            lat = [math.inf if v is None else v / 1000
+                   for c in keep for v in t["phases"][name]["by_class"].get(c, {}).get("lat_ms", [])]
+            per_turn[label[id(t)]] = summary(lat)
+        row = {"classes": classes, "comparable_classes": keep,
+               "enough_classes": len(keep) >= MIN_CLASSES, "per_turn": per_turn}
+        for p in ("p50_ms", "p95_ms", "p99_ms"):
+            row[p] = {"lodestar_worse": worst([per_turn[label[id(t)]].get(p) for t in by_sys["lodestar"]]),
+                      "bitmagnet_better": best([per_turn[label[id(t)]].get(p) for t in by_sys["bitmagnet"]])}
+        out["sets"][name] = row
+    for k in ("pss", "held"):
+        out["memory_peak_" + k] = {
+            "lodestar_higher": max(t["memory"]["peak"][k] for t in by_sys["lodestar"]),
+            "bitmagnet_lower": min(t["memory"]["peak"][k] for t in by_sys["bitmagnet"])}
+    blob = (json.dumps(out, indent=1, sort_keys=True) + "\n").encode()
+    fd = os.open(a.out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    with os.fdopen(fd, "wb") as f:
+        f.write(blob)
+    for name, row in out["sets"].items():
+        print("%s: %d of %d classes comparable%s; p95 lodestar worse %s ms, bitmagnet better %s ms"
+              % (name, len(row["comparable_classes"]), len(CLASSES),
+                 "" if row["enough_classes"] else " (too few: the owner decides)",
+                 row["p95_ms"]["lodestar_worse"], row["p95_ms"]["bitmagnet_better"]))
 
 
 def main(argv=None):
@@ -1037,11 +1274,14 @@ def main(argv=None):
     p.add_argument("--cgroup", action="append", required=True)
     p.add_argument("--password-file")
     p.add_argument("--out", required=True)
+    p = sub.add_parser("compare")
+    p.add_argument("turns", nargs="+")
+    p.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     if a.cmd in ("measure",) and a.system == "lodestar" and not a.password_file:
         ap.error("lodestar needs --password-file")
     {"queries": cmd_queries, "setup": cmd_setup, "ready": cmd_ready, "probe": cmd_probe,
-     "measure": cmd_measure}[a.cmd](a)
+     "measure": cmd_measure, "compare": cmd_compare}[a.cmd](a)
 
 
 if __name__ == "__main__":
