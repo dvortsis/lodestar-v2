@@ -32,7 +32,11 @@ What this file adds (README "What the driver does"):
 - removal of the last leg's job, whose torrents mostly another job also
   holds: the snapshot and its checks by any other job, not one;
 - the restore copy and the backup it came from are deleted, as the pilot
-  user, straight after the restore is measured.
+  user, straight after the restore is measured;
+- the cold start searches once straight after login, as at 10M, then waits
+  for search readiness before its first and second searches, and records
+  each cold search's status: a refused one (a 503) is a finding, not the
+  run's end.
 
 Run it as root inside new network and mount namespaces (README step 4):
 
@@ -51,6 +55,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "10m"))
@@ -620,6 +625,121 @@ def leg_summary(out, status, write_s, drain):
     return s
 
 
+# --------------------------------------------------------------- cold start
+
+COLD_QUERY = "file:(ext:flac size:>50MB)"  # 10M's first cold file search
+READY_POLL_S = 0.25
+READY_REQ_S = 60  # one readiness poll's request timeout, cut to the wait's time left
+READY_REQ_MIN_S = 0.1  # urllib reads a timeout of 0 as "don't block"
+ERROR_CODE_MAX = 40
+
+
+def check_server(ls):
+    """A stop, not a finding, when the server is gone: the disk watch
+    tripped (its stop is the cause), or the server's process exited."""
+    if tripped():
+        raise Stop(tripped())
+    proc = getattr(ls, "proc", None)
+    if proc is not None and proc.poll() is not None:
+        raise Stop("STOP: the server exited in the cold step (log %02d)" % getattr(ls, "n", 0))
+
+
+def ready_wait(ls, limit):
+    """After the immediate search: `/api/v1/stats` polled until the
+    server reads search-ready the way the drain reads searchable (the
+    start-up count has landed, searchable equals stored, index lag 0), for
+    at most `limit` seconds, each poll's request timed out at
+    min(`READY_REQ_S`, the wait's time left) so one hung poll can't
+    overrun it. Returns (ready, seconds waited, polls that failed). A
+    server not ready in time is recorded, not a stop, and the searches go
+    ahead; a server that has gone is a stop (`check_server`)."""
+    t = now()
+    failed = 0
+    while True:
+        check_server(ls)
+        left = limit - (now() - t)
+        try:
+            s = json.load(ls.req("/api/v1/stats",
+                                 timeout=max(READY_REQ_MIN_S, min(READY_REQ_S, left))))
+            if not isinstance(s, dict):
+                raise ValueError("stats isn't an object")
+            stored = s.get("stored_torrents")
+            if stored is not None and stored == s.get("searchable_torrents") \
+                    and s.get("index_lag_s") == 0:
+                return True, now() - t, failed
+        except (OSError, ValueError):  # urllib's errors are OSErrors
+            failed += 1
+        if now() - t >= limit:
+            return False, now() - t, failed
+        time.sleep(READY_POLL_S)
+
+
+def error_code(e):
+    """The API's error code from an HTTP error's body (`error.code`, a
+    snake_case label such as `search_timeout`), "other" for any other
+    body, so no message or query reaches the report."""
+    try:
+        code = json.loads(e.read())["error"]["code"]
+    except Exception:
+        return "other"
+    ok = isinstance(code, str) and 0 < len(code) <= ERROR_CODE_MAX and code[0].isalpha() \
+        and all(ch.islower() or ch.isdigit() or ch == "_" for ch in code) and code.isascii()
+    return code if ok else "other"
+
+
+def cold_search(ls, q):
+    """One search, timed from the request to its answer: (status, ms, the
+    error label or None, the body or None). A refusal (a 503, any HTTP
+    error), a 200 whose body isn't a JSON object (`other`), or no answer
+    from a server still running, is recorded, not a stop. A server that
+    has gone is a stop, checked before the search and on no answer."""
+    check_server(ls)
+    t = now()
+    try:
+        _, body = ls.search(q)
+    except urllib.error.HTTPError as e:
+        ms = round((now() - t) * 1000, 1)
+        return e.code, ms, error_code(e), None
+    except OSError:  # no answer: refused, reset or the client's timeout
+        ms = round((now() - t) * 1000, 1)
+        check_server(ls)  # a server that has gone is a stop, not a finding
+        return None, ms, "no_answer", None
+    except ValueError:  # a 200 whose body isn't JSON
+        return 200, round((now() - t) * 1000, 1), "other", None
+    ms = round((now() - t) * 1000, 1)
+    if not isinstance(body, dict):
+        return 200, ms, "other", None
+    return 200, ms, None, body
+
+
+def cold_start(ls):
+    """Step 7 (README): the server started on a dropped page cache, timed
+    to `/healthz`; one search straight after login, as at 10M (while the
+    start-up count runs: the figure comparable with 10M's
+    `first_file_search_ms`); the wait for search readiness (`ready_wait`,
+    cut so the start and the wait together stay within the `/healthz`
+    limit, and to the run's time left); then the first file search and
+    the same search again, each with its status and time. A 503 anywhere
+    here is a finding of the run, not its end."""
+    st = ls.start()
+    t = now()
+    ls.login()
+    c = {"start_s": round(st, 3)}
+    code, ms, err, _ = cold_search(ls, COLD_QUERY)
+    c |= {"immediate_code": code, "immediate_ms": ms, "immediate_error": err}
+    limit = pilot.capped(max(0.0, pilot.LIMITS["healthz"] - st - (now() - t)))
+    ready, waited, failed = ready_wait(ls, limit)
+    c |= {"ready": ready, "ready_wait_s": round(waited, 3), "ready_polls_failed": failed}
+    code, ms, err, body = cold_search(ls, COLD_QUERY)
+    c |= {"first_file_search_code": code, "first_file_search_ms": ms,
+          "first_file_search_error": err,
+          "first_file_search_hits": len(body.get("hits", [])) if body is not None
+          and isinstance(body.get("hits", []), list) else None}
+    code, ms, err, _ = cold_search(ls, COLD_QUERY)
+    c |= {"second_same_code": code, "second_same_ms": ms, "second_same_error": err}
+    return c
+
+
 # ---------------------------------------------------------------------- run
 
 def args(argv=None):
@@ -819,16 +939,10 @@ def main(argv=None):
     R["file_list_mix"]["no_info"] = {leg: R["legs"][leg]["findings"].get("no_info", 0)
                                      for leg in R["legs"]}
 
-    # cold start, as at 10M
+    # cold start, as at 10M, with a readiness wait; a refused search is recorded
     pilot.check_deadline("cold")
     R["page_cache_dropped"] = smoke.drop_caches()
-    st = ls.start()
-    ls.login()
-    dt, body = ls.search("file:(ext:flac size:>50MB)")
-    R["cold"] = {"start_s": round(st, 3), "first_file_search_ms": round(dt * 1000, 1),
-                 "first_file_search_hits": len(body.get("hits", []))}
-    dt, _ = ls.search("file:(ext:flac size:>50MB)")
-    R["cold"]["second_same_ms"] = round(dt * 1000, 1)
+    R["cold"] = cold_start(ls)
     R["rss_after_cold_start"] = pilot10m.rss_split(ls)
 
     # the query mix, then the load phases cold, warm-up and warm (diag10m)
