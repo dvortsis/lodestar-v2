@@ -769,13 +769,15 @@ fn changes_between_batches_stop_the_run_truthfully() {
     assert_eq!(job(&store, id).seq, 1);
     assert_eq!(store.count().unwrap(), 500);
 
-    // The source is written after batch 1 commits: blocked, not fed a
-    // moving source.
+    // The source is written once this run's first batch is judged, before
+    // it commits and before the next batch is read (ahead of the commit):
+    // that batch commits, read before the change, and the next read is
+    // refused. Blocked, not fed a moving source.
     resume(&mut store, id, &a);
     let src = path.clone();
     HOOK.with(|h| {
         *h.borrow_mut() = Some(Box::new(move |at, n| {
-            if (at, n) == (Fault::AfterCommit, 1) {
+            if (at, n) == (Fault::BeforeCommit, 1) {
                 let mut conn = rusqlite::Connection::open(&src).unwrap();
                 crate::magnetico::fixtures::insert(&mut conn, &rows(ROWS + 1..=ROWS + 1));
                 conn.close().unwrap();
@@ -903,18 +905,21 @@ fn a_job_stopped_elsewhere_at_the_end_is_reported_not_running() {
         let id = create(&mut store, &a);
         let (other, src) = (db.clone(), path.clone());
         // After the last batch (no more rows), or after the first one with
-        // the source then written to (refused at the next read).
+        // the source written to before that batch commits, so before the
+        // next is read ahead of the commit (refused at the next read).
         let at = if refused { 1 } else { 2 };
         HOOK.with(|h| {
             *h.borrow_mut() = Some(Box::new(move |f, n| {
+                if refused && (f, n) == (Fault::BeforeCommit, 1) {
+                    let mut conn = rusqlite::Connection::open(&src).unwrap();
+                    crate::magnetico::fixtures::insert(&mut conn, &rows_n(601)[600..]);
+                    conn.close().unwrap();
+                }
                 if (f, n) == (Fault::AfterCommit, at) {
                     let mut s = Store::open(&other, StoreConfig::default()).unwrap();
                     let j = s.import_job(id).unwrap().unwrap();
                     if refused {
                         s.pause_import_job(id, j.revision, NOW).unwrap();
-                        let mut conn = rusqlite::Connection::open(&src).unwrap();
-                        crate::magnetico::fixtures::insert(&mut conn, &rows_n(601)[600..]);
-                        conn.close().unwrap();
                     } else {
                         s.cancel_import_job(id, j.revision, NOW).unwrap();
                     }
@@ -1220,4 +1225,151 @@ fn a_batch_must_move_the_cursor() {
     );
     assert!(advances(b"", Some(batch(b"\x01"))).unwrap().is_some());
     assert!(advances(b"\x01ab", None).unwrap().is_none());
+}
+
+/// X-import-throughput: each batch is read, prepared and judged while the
+/// one before it commits. Two legs, the second merging into the first,
+/// through your drop, quarantine and flag rules (with a sealer), a floor
+/// hash, candidates and invalid records, leave the same rows, file trees,
+/// enrichment, filter hits, tombstones, quarantine (less the sealed bytes,
+/// whose nonces are random), provenance, counters and cursors whether
+/// batches are read ahead or one at a time.
+#[test]
+fn reading_ahead_imports_the_same_as_one_batch_at_a_time() {
+    use lodestar_filter::{Action, Sealer};
+    let dir = tempfile::tempdir().unwrap();
+    let row = |i: u32, leg: u32| match i % 50 {
+        7 => named(i, &format!("alpha dropme {i}")),
+        13 => named(i, &format!("beta quarantineme {i}")),
+        21 => named(i, &format!("gamma flagme {i}")),
+        // A held name over a row the first leg stored.
+        27 if leg == 2 => named(i, &format!("delta dropme {i}")),
+        // A candidate (no name) and an invalid record (a bad hash).
+        31 => TorrentRow {
+            name: Value::Text(String::new()),
+            ..TorrentRow::good(i, &[("d/a", 3)])
+        },
+        43 => TorrentRow {
+            info_hash: Value::Blob(i.to_be_bytes().to_vec()),
+            ..TorrentRow::good(i, &[("d/a", 3)])
+        },
+        _ => TorrentRow::good(i, &[("d/a", i64::from(i)), ("d/b", i64::from(leg))]),
+    };
+    let first = fixture(
+        dir.path(),
+        "a.sqlite3",
+        &(1..=ROWS).map(|i| row(i, 1)).collect::<Vec<_>>(),
+    );
+    let second = fixture(
+        dir.path(),
+        "b.sqlite3",
+        &(ROWS / 2..=ROWS * 3 / 2)
+            .map(|i| row(i, 2))
+            .collect::<Vec<_>>(),
+    );
+    let sealer = Sealer::new(&[7; 32]);
+    let import = |ahead: bool, adult: bool| {
+        READ_AHEAD.with(|r| r.set(ahead));
+        STAGED_AHEAD.with(|c| c.set(0));
+        let (mut store, source) = mem();
+        if adult {
+            // Set, though it claims nothing: judging reads the store.
+            adult_source(&mut store);
+        }
+        for (word, action) in [
+            ("dropme", Action::Drop),
+            ("quarantineme", Action::Quarantine),
+            ("flagme", Action::Flag),
+        ] {
+            store.add_rule(word, action.code(), None, None).unwrap();
+        }
+        let mut engine = stand_in();
+        assert!(engine.load_rules(&store.rule_set().unwrap()).is_empty());
+        engine.core.cs.add_hash(hash(400), Origin::Confirmed);
+        let stop = AtomicBool::new(false);
+        let mut out = Vec::new();
+        for path in [&first, &second] {
+            let mut a = adapter(path);
+            let id = create(&mut store, &a);
+            let mut o = opts(source, &engine, &stop);
+            o.filter.sealer = Some(&sealer);
+            let r = block_on(run(&mut store, id, &mut a, &o)).unwrap();
+            assert_eq!(r.ended, Ended::Exhausted);
+            let j = job(&store, id);
+            out.push((r.batches, r.findings, j.counters, j.seq, j.position));
+        }
+        READ_AHEAD.with(|r| r.set(true));
+        (out, dump(&store), STAGED_AHEAD.with(std::cell::Cell::get))
+    };
+    let (one, rows_one, staged_one) = import(false, false);
+    let (ahead, rows_ahead, staged_ahead) = import(true, false);
+    let (adult, rows_adult, staged_adult) = import(true, true);
+    // Three batches a leg: the second and third of each are read ahead.
+    assert_eq!((staged_one, staged_ahead, staged_adult), (0, 4, 0));
+    let c = &one[1].2;
+    assert!(
+        one[0].2.filtered > 0
+            && one[0].2.quarantined > 0
+            && c.new > 0
+            && c.merged > 0
+            && c.filtered > 0
+            && c.candidates > 0
+            && c.invalid > 0,
+        "the fixture exercises the filter and the merge: {one:?}"
+    );
+    assert_eq!(one, ahead);
+    assert_eq!(one, adult);
+    assert_eq!(rows_one.len(), rows_ahead.len());
+    for (a, b) in rows_one.iter().zip(&rows_ahead) {
+        assert_eq!(a, b);
+    }
+    assert_eq!(rows_one, rows_adult);
+}
+
+/// X-import-throughput: a batch is read before the one ahead of it
+/// commits, so a source written while a batch commits is refused one read
+/// later: the batch read before the change commits too, and no batch read
+/// after it does. One batch at a time, the batch after the change isn't
+/// committed.
+#[test]
+fn a_source_written_mid_commit_is_refused_at_the_read_after_the_batch_ahead() {
+    let dir = tempfile::tempdir().unwrap();
+    for ahead in [true, false] {
+        let path = fixture(dir.path(), &format!("s{ahead}.sqlite3"), &rows(1..=ROWS));
+        let (mut store, source) = mem();
+        let engine = engine();
+        let stop = AtomicBool::new(false);
+        let mut a = adapter(&path);
+        let id = create(&mut store, &a);
+        let src = path.clone();
+        HOOK.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move |at, n| {
+                if (at, n) == (Fault::AfterCommit, 1) {
+                    let mut conn = rusqlite::Connection::open(&src).unwrap();
+                    crate::magnetico::fixtures::insert(&mut conn, &rows(ROWS + 1..=ROWS + 1));
+                    conn.close().unwrap();
+                }
+            }))
+        });
+        READ_AHEAD.with(|r| r.set(ahead));
+        let r = block_on(run(&mut store, id, &mut a, &opts(source, &engine, &stop)));
+        READ_AHEAD.with(|r| r.set(true));
+        HOOK.with(|h| *h.borrow_mut() = None);
+        let r = r.unwrap();
+        assert!(matches!(r.ended, Ended::Blocked(_)), "{:?}", r.ended);
+        assert!(r.refusal.is_some());
+        let committed = if ahead { 2 } else { 1 };
+        let j = job(&store, id);
+        assert_eq!(
+            (j.control, j.seq, j.counters.read, store.count().unwrap()),
+            (
+                Control::Blocked,
+                committed,
+                committed * 500,
+                committed * 500
+            ),
+            "read ahead: {ahead}"
+        );
+        assert!(j.counters.conserved());
+    }
 }
