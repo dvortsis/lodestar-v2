@@ -27,8 +27,18 @@ check fails when:
 - a step in any workflow uses an action that isn't pinned to a full commit
   SHA (a local `./` action and a `docker://` image pinned by digest are
   fine), or a workflow has no top-level `permissions:` mapping;
-- a job other than release.yml's `publish` can hold `packages: write` or
+- a job other than release.yml's `publish` can hold `packages: write`, or a
+  job other than release.yml's `publish` and `package-attest` can hold
   `attestations: write`, or another release.yml job `id-token: write`;
+- release.yml's `package-attest` holds more than it needs, runs anything but
+  the per-artifact download, check and attestation of the packages, can pass
+  without attesting, or the draft release doesn't run only on its success
+  (attest_problems, draft_problems);
+- release.yml runs on an event it doesn't name, sets a workflow env other
+  than its own or workflow defaults, merges the SBOM artifacts with others, or
+  uploads more than the SBOMs from an SBOM job, lets another job download the
+  SBOMs, or publishes an update manifest before the attestation succeeded
+  (release_settings_problems);
 - release.yml's `publish` doesn't push by digest, check, attest and only
   then tag, in that order (publish_order_problems);
 - release.yml or status-connector-deploy.yml loses one of the settings that
@@ -108,6 +118,97 @@ PUBLISH_ENV = "${{ startsWith(github.ref, 'refs/tags/v') && 'release' || 'nightl
 PUBLISH_IF = ("!cancelled() && needs.smoke.result == 'success' && needs.build-arm64.result == 'success' && "
               "needs.package-gate.result == 'success' && github.event_name != 'pull_request' && "
               "(startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main')")
+# The packages' provenance (X-aud-release-provenance): the one other release.yml
+# job that may hold id-token and attestations write. It runs no repository
+# code, only these actions and its own shell steps, for tags and main only.
+ATTEST_JOB = "package-attest"
+OIDC_JOBS = (PUBLISH_JOB, ATTEST_JOB)
+ATTEST_PERMISSIONS = {"contents": "read", "id-token": "write", "attestations": "write"}
+# The events release.yml runs on (RELEASE_TRIGGERS), named one by one: a new
+# trigger such as pull_request_target or workflow_run is never let in by a
+# `!= 'pull_request'` test.
+RELEASE_TRIGGERS = {"push", "schedule", "workflow_dispatch", "pull_request"}
+RELEASE_PUSH = {"tags": ["v*.*.*"]}
+ATTEST_IF = ("needs.package-gate.outputs.run == 'true' && "
+             "(github.event_name == 'push' || github.event_name == 'schedule' || "
+             "github.event_name == 'workflow_dispatch') && "
+             "(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))")
+# The job's keys: no continue-on-error, env, defaults, strategy, outputs,
+# container, services or reusable workflow; a fixed runner and timeout.
+ATTEST_JOB_KEYS = {"name", "needs", "if", "runs-on", "timeout-minutes", "permissions", "steps"}
+ATTEST_TIMEOUT = 15
+ATTEST_USES = ("actions/download-artifact@", "actions/attest-build-provenance@")
+# One download-artifact commit for the jobs that attest and release the
+# packages; the attestation action's commit is publish's own.
+DOWNLOAD_ARTIFACT = "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
+# Each artifact in its own folder: no merge-multiple, so one job's artifact
+# can't add or replace a file another job built.
+DOWNLOAD_WITH = {"pattern": "package-{linux-*,windows,sbom-*}", "path": "dist"}
+# Its one shell step, pinned whole like the bench gate's: it checks each
+# artifact holds exactly its own files, each matching its checksum, and
+# writes the list the attestation reads. Nothing it runs comes from the
+# repository or an artifact, and no artifact's file name reaches a workflow
+# command unfiltered.
+ATTEST_RUN_ENV = {"VERSION": "${{ needs.package-gate.outputs.version }}",
+                  "MSI_VERSION": "${{ needs.package-gate.outputs.msi_version }}"}
+ATTEST_RUN = """\
+set -euo pipefail
+# The MSI's name has only MAJOR.MINOR.PATCH (build-msi.ps1).
+v=lodestar-$VERSION
+subjects=("package-linux-x86_64/$v-x86_64-linux-musl.tar.gz" "package-linux-x86_64/$v-x86_64-linux-musl"
+          "package-linux-aarch64/$v-aarch64-linux-musl.tar.gz" "package-linux-aarch64/$v-aarch64-linux-musl"
+          "package-windows/lodestar-$MSI_VERSION-x86_64.msi" "package-windows/$v-x86_64-windows-portable.zip"
+          "package-sbom-rust/$v-x86_64-linux-musl.cdx.json" "package-sbom-rust/$v-aarch64-linux-musl.cdx.json"
+          "package-sbom-rust/$v-x86_64-windows.cdx.json" "package-sbom-web/$v-web-ui.cdx.json")
+want=$(for s in "${subjects[@]}"; do printf '%s/\\n%s\\n%s.sha256\\n' "${s%/*}" "$s" "$s"; done | LC_ALL=C sort -u)
+got=$(find . -mindepth 1 \\( -type d -printf '%P/\\n' -o -printf '%P\\n' \\) | LC_ALL=C sort)
+if [ "$got" != "$want" ] || [ "$(find . -mindepth 1 -printf x | wc -c)" -ne "$(printf '%s\\n' "$want" | wc -l)" ]; then
+  # Names come from the artifacts: printed filtered, never in a workflow command.
+  echo "::error::The artifacts don't hold exactly the release's files; the differences follow"
+  diff <(printf '%s\\n' "$want") <(printf '%s\\n' "$got") | tr -cd '[:alnum:]._/<> \\n-' || true
+  exit 1
+fi
+: >"$RUNNER_TEMP/subjects.sha256"
+for s in "${subjects[@]}"; do
+  sum=$(cd "${s%/*}" && sha256sum -- "${s##*/}")
+  [ "$(tr -d '\\r' <"$s.sha256")" = "$sum" ] ||
+    { echo "::error::A file doesn't match its checksum file; its name follows"; printf '%s\\n' "$s" | tr -cd '[:alnum:]._/-'; echo; exit 1; }
+  printf '%s\\n' "$sum" >>"$RUNNER_TEMP/subjects.sha256"
+done
+cat "$RUNNER_TEMP/subjects.sha256"
+"""
+ATTEST_WITH = {"subject-checksums": "${{ runner.temp }}/subjects.sha256"}
+# What it attests: every package job's files and the SBOMs.
+ATTEST_NEEDS = {"package-gate", "package-web", "package-sbom", "package-linux", "package-windows"}
+# The draft release: only once the attestation succeeded, from per-artifact
+# folders merged by DRAFT_MERGE_RUN, which refuses two files of one name.
+DRAFT_JOB = "package-release"
+DRAFT_IF = ("github.event_name != 'pull_request' && startsWith(github.ref, 'refs/tags/v') && "
+            "needs.package-gate.outputs.run == 'true' && needs.package-attest.result == 'success'")
+DRAFT_DOWNLOAD_WITH = {"pattern": "package-{linux-*,windows,sbom-*}", "path": "artifacts"}
+DRAFT_MERGE_RUN = """\
+set -euo pipefail
+mkdir dist
+for f in artifacts/*/*; do
+  b=${f##*/}
+  if [ ! -f "$f" ] || [ -e "dist/$b" ]; then
+    # Names come from the artifacts: printed filtered, never in a workflow command.
+    echo "::error::An artifact holds a folder, or a file another artifact holds too; its name follows"
+    printf '%s\\n' "$b" | tr -cd '[:alnum:]._-'; echo
+    exit 1
+  fi
+  mv -- "$f" "dist/$b"
+done
+"""
+# The one download in release.yml that may merge artifacts into one folder:
+# the update manifest's, of the build jobs' own packages, never the SBOMs.
+MERGE_PATTERNS = {"package-{linux-*,windows}"}
+# The SBOM jobs upload only the SBOMs and their checksums.
+SBOM_UPLOADS = {"package-sbom": {"name": "package-sbom-rust", "path": "dist/*.cdx.json*"},
+                "package-web": {"name": "package-sbom-web", "path": "sbom/*.cdx.json*"}}
+# release.yml's own env and no workflow defaults: a job's effective shell and
+# environment (BASH_ENV, INPUT_*) can't be set from the top of the file.
+RELEASE_ENV = {"IMAGE": "ghcr.io/dvortsis/lodestar-v2"}
 # The two guards that may let a pull request reuse its cached copy of a tool.
 TOOL_SHORTCUT_GUARDS = ('[ "$EVENT" = pull_request ] && ', "$env:EVENT -eq 'pull_request' -and ")
 # Reading every secret at once, or one by a computed name.
@@ -391,26 +492,135 @@ def grants_packages_write(perms):
 
 def permission_problems(name, wf):
     """A top-level permissions mapping (so the repository default never
-    applies), and `packages: write` only in release.yml's publish job."""
+    applies), `packages: write` only in release.yml's publish job, and
+    `attestations: write` (and in release.yml `id-token: write`) only in its
+    publish and package-attest jobs."""
     out = []
+    oidc = f"{PUBLISH_JOB} and {ATTEST_JOB}"
     top = wf.get("permissions")
     if not isinstance(top, dict):
         out.append(f"{name}: needs a top-level permissions mapping, not {top!r}")
     elif grants_packages_write(top):
         out.append(f"{name}: packages: write at the top level; only {RELEASE} job {PUBLISH_JOB} may hold it")
     elif grants_write(top, "attestations"):
-        out.append(f"{name}: attestations: write at the top level; only {RELEASE} job {PUBLISH_JOB} may hold it")
+        out.append(f"{name}: attestations: write at the top level; only {RELEASE} jobs {oidc} may hold it")
     elif name == RELEASE and grants_write(top, "id-token"):
-        out.append(f"{name}: id-token: write at the top level; only job {PUBLISH_JOB} may hold it")
+        out.append(f"{name}: id-token: write at the top level; only jobs {oidc} may hold it")
     for job_id, job in jobs_of(wf).items():
         perms = job.get("permissions")
         publish = (name, job_id) == (RELEASE, PUBLISH_JOB)
+        attests = name == RELEASE and job_id in OIDC_JOBS
         if grants_packages_write(perms) and not publish:
             out.append(f"{name}: job {job_id}: packages: write; only {RELEASE} job {PUBLISH_JOB} may hold it")
-        if grants_write(perms, "attestations") and not publish:
-            out.append(f"{name}: job {job_id}: attestations: write; only {RELEASE} job {PUBLISH_JOB} may hold it")
-        if name == RELEASE and grants_write(perms, "id-token") and not publish:
-            out.append(f"{name}: job {job_id}: id-token: write; only job {PUBLISH_JOB} may hold it")
+        if grants_write(perms, "attestations") and not attests:
+            out.append(f"{name}: job {job_id}: attestations: write; only {RELEASE} jobs {oidc} may hold it")
+        if name == RELEASE and grants_write(perms, "id-token") and not attests:
+            out.append(f"{name}: job {job_id}: id-token: write; only jobs {oidc} may hold it")
+    return out
+
+
+def attest_problems(jobs):
+    """release.yml's package-attest holds exactly contents read, id-token and
+    attestations write; runs for tags and main only, on the events release.yml
+    names; attests after every package job; can't be skipped or made to pass
+    (only ATTEST_JOB_KEYS, a fixed runner and timeout); and runs no repository
+    or artifact code: exactly three steps, the per-artifact download, the
+    pinned subject list (ATTEST_RUN) and the attestation of that list by
+    publish's own action commit, none skippable, with no step env but the
+    list's. The draft release needs its success (draft_problems)."""
+    name, job = RELEASE, jobs.get(ATTEST_JOB)
+    where = f"{name}: job {ATTEST_JOB}"
+    if job is None:
+        return [f"{name}: needs the {ATTEST_JOB} job (the packages' build provenance)"] + draft_problems(jobs)
+    out = []
+    perms = job.get("permissions")
+    norm = ({str(k).strip().lower(): str(v).strip().lower() for k, v in perms.items()}
+            if isinstance(perms, dict) else perms)
+    if norm != ATTEST_PERMISSIONS:
+        out.append(f"{where}: permissions must be exactly {ATTEST_PERMISSIONS}, not {perms!r}")
+    if " ".join(str(job.get("if", "")).split()) != ATTEST_IF:
+        out.append(f"{where} needs if: {ATTEST_IF}")
+    missing = ATTEST_NEEDS - set(needs_of(job))
+    if missing:
+        out.append(f"{where} needs {sorted(missing)}, so it attests every package and SBOM")
+    for key in ("container", "services", "uses"):
+        if key in job:
+            out.append(f"{where}: no {key}: it runs only its own steps on a hosted runner")
+    if "secrets." in str(job) or "env" in job or "defaults" in job:
+        out.append(f"{where}: no secret, job env or defaults: its three steps say all it runs")
+    extra = set(job) - ATTEST_JOB_KEYS - {"container", "services", "uses", "env", "defaults"}
+    if extra:
+        out.append(f"{where}: no {sorted(extra)}: it holds only {sorted(ATTEST_JOB_KEYS)}, so nothing "
+                   "lets it pass without attesting (continue-on-error) or changes how it runs")
+    if job.get("runs-on") != "ubuntu-latest":
+        out.append(f"{where}: runs-on must be ubuntu-latest")
+    timeout = job.get("timeout-minutes")
+    if type(timeout) is not int or timeout != ATTEST_TIMEOUT:
+        out.append(f"{where}: timeout-minutes must be {ATTEST_TIMEOUT}, not {timeout!r}")
+    steps = steps_of(job)
+    for i, step in enumerate(steps):
+        uses = str(step.get("uses", "")).strip()
+        if "uses" in step and not uses.startswith(ATTEST_USES):
+            out.append(f"{where}: step {i} uses {uses}; only {' and '.join(ATTEST_USES)} may run here")
+        if "if" in step or "continue-on-error" in step:
+            out.append(f"{where}: step {i} has an if or continue-on-error; every step always runs")
+    # Exactly: download the artifacts, the pinned subject list, the attestation.
+    kinds = ["download" if str(st.get("uses", "")).startswith(ATTEST_USES[0]) else
+             "attest" if str(st.get("uses", "")).startswith(ATTEST_USES[1]) else
+             "run" if "run" in st else "other" for st in steps]
+    if kinds != ["download", "run", "attest"]:
+        out.append(f"{where}: needs exactly three steps, download-artifact, the subject list and "
+                   f"attest-build-provenance, in that order, not {kinds}")
+        return out + draft_problems(jobs)
+    download, listing, attest = steps
+    if set(download) - {"name", "uses", "with"} or set(attest) - {"name", "uses", "with"}:
+        out.append(f"{where}: the download and the attestation hold only name, uses and with (no env, id "
+                   "or timeout)")
+    if str(download.get("uses", "")).strip() != DOWNLOAD_ARTIFACT:
+        out.append(f"{where}: the download must use {DOWNLOAD_ARTIFACT}")
+    publish_attest = next((str(st.get("uses", "")).strip() for st in steps_of(jobs.get(PUBLISH_JOB) or {})
+                           if str(st.get("uses", "")).startswith(ATTEST_USES[1])), None)
+    if publish_attest is None or str(attest.get("uses", "")).strip() != publish_attest:
+        out.append(f"{where}: the attestation must use the same commit as {PUBLISH_JOB}'s ({publish_attest})")
+    if (download.get("with") or {}) != DOWNLOAD_WITH:
+        out.append(f"{where}: the download needs with: {DOWNLOAD_WITH} (each artifact in its own folder)")
+    if (str(listing.get("run", "")).rstrip() != ATTEST_RUN.rstrip()
+            or listing.get("working-directory") != "dist" or (listing.get("env") or {}) != ATTEST_RUN_ENV
+            or set(listing) - {"name", "run", "working-directory", "env"}):
+        out.append(f"{where}: the subject list step must be runner_guard.ATTEST_RUN exactly, in dist, "
+                   f"with env {ATTEST_RUN_ENV} and no shell")
+    if (attest.get("with") or {}) != ATTEST_WITH:
+        out.append(f"{where}: the attestation needs with: {ATTEST_WITH} (the checked subject list) and nothing else")
+    return out + draft_problems(jobs)
+
+
+def draft_problems(jobs):
+    """A draft release holds only attested files: package-release needs
+    package-attest and runs only on its success (DRAFT_IF), and takes each
+    artifact into its own folder before DRAFT_MERGE_RUN puts them in one,
+    refusing two files of one name."""
+    where = f"{RELEASE}: job {DRAFT_JOB}"
+    job = jobs.get(DRAFT_JOB)
+    if job is None:
+        return [f"{RELEASE}: needs the {DRAFT_JOB} job"]
+    out = []
+    if ATTEST_JOB not in needs_of(job):
+        out.append(f"{RELEASE}: job {DRAFT_JOB} needs {ATTEST_JOB}: a draft release holds only attested files")
+    if " ".join(str(job.get("if", "")).split()) != DRAFT_IF:
+        out.append(f"{where} needs if: {DRAFT_IF}")
+    steps = steps_of(job)
+    downloads = [i for i, st in enumerate(steps) if str(st.get("uses", "")).startswith(ATTEST_USES[0])]
+    if len(downloads) != 1:
+        return out + [f"{where}: needs exactly one download-artifact step"]
+    i = downloads[0]
+    download, merge = steps[i], steps[i + 1] if i + 1 < len(steps) else {}
+    if str(download.get("uses", "")).strip() != DOWNLOAD_ARTIFACT or (download.get("with") or {}) != DRAFT_DOWNLOAD_WITH:
+        out.append(f"{where}: the download must use {DOWNLOAD_ARTIFACT} with: {DRAFT_DOWNLOAD_WITH} "
+                   "(each artifact in its own folder)")
+    if (str(merge.get("run", "")).rstrip() != DRAFT_MERGE_RUN.rstrip() or set(merge) - {"name", "run"}
+            or set(download) - {"uses", "with", "name"}):
+        out.append(f"{where}: the step after the download must be runner_guard.DRAFT_MERGE_RUN exactly "
+                   "(one folder, no two files of one name)")
     return out
 
 
@@ -478,6 +688,8 @@ def release_problems(wf):
             if "cache-from" in w or "cache-to" in w or w.get("no-cache") is not True:
                 out.append(f"{name}: job {PUBLISH_JOB} builds with no-cache: true and no cache-from or cache-to")
     out += publish_order_problems(publish)
+    out += attest_problems(jobs)
+    out += release_settings_problems(wf, jobs)
     # Shared caches on pull requests only, everywhere else in the file.
     for job_id, job in jobs.items():
         for step in steps_of(job):
@@ -504,6 +716,47 @@ def release_problems(wf):
                         or not all(any(g in ln for g in TOOL_SHORTCUT_GUARDS) for ln in shortcuts)):
                     out.append(f"{name}: job {job_id}: a tool install must use cargo install --locked --force, "
                                "and may reuse a cached copy only on pull requests (EVENT)")
+    return out
+
+
+def release_settings_problems(wf, jobs):
+    """release.yml's triggers (RELEASE_TRIGGERS, push for tags only), its
+    workflow env (RELEASE_ENV) and no workflow defaults, downloads that merge
+    artifacts only for MERGE_PATTERNS, and SBOM uploads of the SBOMs only."""
+    name, out = RELEASE, []
+    on = triggers(wf)
+    if set(on) != RELEASE_TRIGGERS:
+        out.append(f"{name}: triggers must be exactly {sorted(RELEASE_TRIGGERS)}, not {sorted(map(str, on))}")
+    if on.get("push") != RELEASE_PUSH:
+        out.append(f"{name}: push must be exactly {RELEASE_PUSH}")
+    if wf.get("env") != RELEASE_ENV:
+        out.append(f"{name}: the workflow env must be exactly {RELEASE_ENV}")
+    if "defaults" in wf:
+        out.append(f"{name}: no workflow defaults (a job's shell is its own)")
+    for job_id, job in jobs.items():
+        for step in steps_of(job):
+            w = step.get("with") or {}
+            if not str(step.get("uses", "")).startswith(ATTEST_USES[0]):
+                continue
+            if "merge-multiple" in w and w.get("pattern") not in MERGE_PATTERNS:
+                out.append(f"{name}: job {job_id}: a download that merges artifacts takes only "
+                           f"{sorted(MERGE_PATTERNS)} (never the SBOMs)")
+            # A download by name unpacks straight into its path, beside
+            # whatever else is there: only the two pinned jobs take the SBOMs.
+            if job_id not in (ATTEST_JOB, DRAFT_JOB) and "sbom" in (str(w.get("name", "")) + str(w.get("pattern", ""))).lower():
+                out.append(f"{name}: job {job_id}: only {ATTEST_JOB} and {DRAFT_JOB} download the SBOM artifacts")
+    # The update manifest publishes the packages only once they're attested.
+    manifest = jobs.get("update-manifest") or {}
+    if (ATTEST_JOB not in needs_of(manifest)
+            or "needs.package-attest.result == 'success' &&" not in " ".join(str(manifest.get("if", "")).split())):
+        out.append(f"{name}: job update-manifest needs {ATTEST_JOB} and its if names "
+                   "needs.package-attest.result == 'success' (a manifest lists only attested files)")
+    for job_id, want in SBOM_UPLOADS.items():
+        ups = [st.get("with") or {} for st in steps_of(jobs.get(job_id) or {})
+               if str(st.get("uses", "")).startswith("actions/upload-artifact@")
+               and str((st.get("with") or {}).get("name", "")) == want["name"]]
+        if len(ups) != 1 or str(ups[0].get("path", "")).strip() != want["path"]:
+            out.append(f"{name}: job {job_id} uploads {want['name']} once, with path: {want['path']} only")
     return out
 
 

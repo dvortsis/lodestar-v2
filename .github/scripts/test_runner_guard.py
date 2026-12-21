@@ -517,7 +517,7 @@ class Permissions(unittest.TestCase):
         self.assertIn("      packages: write\n", real("release.yml"))
         self.assertEqual(g.check_workflow("release.yml", real("release.yml")), [])
 
-    def test_attestations_and_id_token_write_only_in_the_publish_job(self):
+    def test_attestations_and_id_token_write_only_in_publish_and_package_attest(self):
         for scope in ("attestations", "id-token"):
             grant = f"    permissions:\n      contents: read\n      {scope}: write\n"
             with self.subTest(scope=scope):
@@ -525,8 +525,13 @@ class Permissions(unittest.TestCase):
                 self.assertTrue(any(f"{scope}: write" in p for p in g.check_workflow("release.yml", text)))
                 self.assertTrue(any(f"{scope}: write" in p for p in g.check_workflow(
                     "release.yml", self.wf(f"permissions:\n  {scope}: write\n"))))
-                publish = text.replace("  a:\n", "  publish:\n")
-                self.assertFalse(any(f"{scope}: write" in p for p in g.check_workflow("release.yml", publish)))
+                for job_id in ("publish", "package-attest"):
+                    holder = text.replace("  a:\n", f"  {job_id}:\n")
+                    self.assertFalse(any(f"{scope}: write" in p for p in g.check_workflow("release.yml", holder)))
+                # A job of that name in another workflow holds nothing.
+                other = text.replace("  a:\n", "  package-attest:\n")
+                if scope == "attestations":
+                    self.assertTrue(any(f"{scope}: write" in p for p in g.check_workflow("x.yml", other)))
         # attestations anywhere else; id-token only within release.yml.
         att = "    permissions:\n      attestations: write\n"
         self.assertTrue(any("attestations: write" in p for p in g.check_workflow("x.yml", self.wf(job=att))))
@@ -660,11 +665,12 @@ class Release(unittest.TestCase):
 
     def test_a_job_after_package_gate_needs_its_success(self):
         text = real("release.yml")
-        old = "    if: >-\n      github.event_name != 'pull_request' &&\n      startsWith(github.ref, 'refs/tags/v') &&\n"
+        old = "    name: packages (Rust SBOM)\n    needs: package-gate\n    if: needs.package-gate.outputs.run == 'true'\n"
         for fn in ["always() && ", "!cancelled() && ", "failure() || "]:
             with self.subTest(fn=fn):
                 self.assertTrue(any("status function" in p for p in self.problems(
-                    swap(text, old, old.replace("      github.event_name", f"      {fn}github.event_name")))))
+                    swap(text, old, old.replace("    if: needs.package-gate.outputs.run == 'true'",
+                                                f"    if: \"{fn}needs.package-gate.outputs.run == 'true'\"")))))
         # publish keeps !cancelled() because it names the success of gated jobs it needs.
         old = ("      needs.smoke.result == 'success' && needs.build-arm64.result == 'success' &&\n"
                "      needs.package-gate.result == 'success' &&\n")
@@ -685,11 +691,16 @@ class Release(unittest.TestCase):
 
     def test_tool_installs_rebuild_outside_pull_requests(self):
         text = real("release.yml")
-        self.assertTrue(self.problems(swap(text, "cargo install --locked --force cargo-zigbuild@0.24.0",
-                                           "cargo install --locked cargo-zigbuild@0.24.0")))
+        for tool in ("cargo-zigbuild@0.24.0", "cargo-cyclonedx@0.5.10"):
+            with self.subTest(tool=tool):
+                self.assertTrue(self.problems(swap(text, f"cargo install --locked --force {tool}",
+                                                   f"cargo install --locked {tool}")))
         self.assertTrue(self.problems(swap(text, "if ($env:EVENT -eq 'pull_request' -and ", "if (")))
         # The guard's sense matters, not only that it names pull_request.
-        self.assertTrue(self.problems(swap(text, '[ "$EVENT" = pull_request ] && ', '[ "$EVENT" != pull_request ] && ')))
+        for tool in ("zigbuild", "cyclonedx"):
+            line = f'[ "$EVENT" = pull_request ] && cargo {tool} --version'
+            with self.subTest(tool=tool):
+                self.assertTrue(self.problems(swap(text, line, line.replace(" = ", " != ", 1))))
         self.assertTrue(self.problems(swap(text, "$env:EVENT -eq 'pull_request' -and ", "$env:EVENT -ne 'pull_request' -and ")))
 
     def test_the_tag_check_stays_in_package_gate(self):
@@ -697,6 +708,437 @@ class Release(unittest.TestCase):
         self.assertTrue(self.problems(swap(text, "git merge-base --is-ancestor HEAD", "true ||")))
         self.assertTrue(self.problems(swap(text, "  smoke:\n    name: smoke (linux/amd64)\n    needs: package-gate\n",
                                            "  smoke:\n    name: smoke (linux/amd64)\n")))
+
+
+class PackageAttest(unittest.TestCase):
+    """release.yml's package-attest: the packages' build provenance
+    (X-aud-release-provenance)."""
+
+    def problems(self, text):
+        return g.check_workflow("release.yml", text)
+
+    def job(self, text):
+        return text[text.index("  package-attest:\n"):text.index("  # Tags only: attach everything")]
+
+    def edit(self, old, new):
+        text = real("release.yml")
+        job = self.job(text)
+        return swap(text, job, swap(job, old, new))
+
+    def test_the_real_job_passes_and_the_draft_needs_it(self):
+        text = real("release.yml")
+        self.assertEqual(self.problems(text), [])
+        needs = "    needs: [package-gate, package-linux, package-windows, package-sbom, package-attest]\n"
+        self.assertTrue(any("package-release needs package-attest" in p for p in self.problems(
+            swap(text, needs, needs.replace(", package-attest", "")))))
+        self.assertTrue(any("needs the package-attest job" in p for p in self.problems(
+            swap(text, self.job(text), ""))))
+
+    def test_exactly_its_three_permissions(self):
+        perms = "    permissions:\n      contents: read\n      id-token: write\n      attestations: write\n"
+        for new in ["    permissions:\n      contents: write\n      id-token: write\n      attestations: write\n",
+                    perms + "      packages: read\n",
+                    "    permissions:\n      id-token: write\n      attestations: write\n",
+                    "    permissions: write-all\n", ""]:
+            with self.subTest(new=new):
+                self.assertTrue(any("permissions must be exactly" in p for p in self.problems(self.edit(perms, new))))
+        # Case and order don't matter.
+        self.assertEqual(self.problems(self.edit(perms, "    permissions:\n      Attestations: Write\n"
+                                                        "      contents: read\n      ID-Token: write\n")), [])
+
+    def test_tags_and_main_only(self):
+        cond = "      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))\n"
+        for new in ["      true\n", "      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/'))\n"]:
+            with self.subTest(new=new):
+                self.assertTrue(any("needs if" in p for p in self.problems(self.edit(cond, new))))
+        # The events by name: a test that only leaves out pull requests lets
+        # pull_request_target and workflow_run in.
+        events = ("      (github.event_name == 'push' || github.event_name == 'schedule' || "
+                  "github.event_name == 'workflow_dispatch') &&\n")
+        for new in ["      github.event_name != 'pull_request' &&\n",
+                    events.replace("'schedule'", "'workflow_run'")]:
+            with self.subTest(new=new):
+                self.assertTrue(any("needs if" in p for p in self.problems(self.edit(events, new))))
+
+    def test_release_runs_only_on_its_own_events(self):
+        text = real("release.yml")
+        anchor = "  workflow_dispatch:\n  pull_request:\n"
+        for extra in ["  pull_request_target:\n", "  workflow_run:\n    workflows: [CI]\n", "  release:\n"]:
+            with self.subTest(extra=extra):
+                self.assertTrue(any("triggers must be exactly" in p for p in self.problems(
+                    swap(text, anchor, extra + anchor))))
+        self.assertTrue(any("triggers must be exactly" in p for p in self.problems(
+            swap(text, anchor, "  pull_request:\n"))))
+        tags = '  push:\n    tags: ["v*.*.*"]\n'
+        for new in ['  push:\n    tags: ["v*.*.*"]\n    branches: [main]\n', '  push:\n    tags: ["*"]\n', "  push:\n"]:
+            with self.subTest(new=new):
+                self.assertTrue(any("push must be exactly" in p for p in self.problems(swap(text, tags, new))))
+
+    def test_no_workflow_env_or_defaults_reach_it(self):
+        text = real("release.yml")
+        env = "env:\n  IMAGE: ghcr.io/dvortsis/lodestar-v2\n"
+        for new in [env + "  BASH_ENV: ./x.sh\n", env + "  INPUT_PUSH-TO-REGISTRY: 'true'\n", "",
+                    "env:\n  IMAGE: ghcr.io/someone/else\n"]:
+            with self.subTest(new=new):
+                self.assertTrue(any("workflow env must be exactly" in p for p in self.problems(swap(text, env, new))))
+        self.assertTrue(any("no workflow defaults" in p for p in self.problems(
+            swap(text, env, env + "defaults:\n  run:\n    shell: bash --rcfile ./x {0}\n"))))
+
+    def test_it_cannot_pass_without_attesting(self):
+        timeout = "    timeout-minutes: 15\n"
+        for extra in ["    continue-on-error: true\n", "    continue-on-error: ${{ true }}\n",
+                      "    strategy:\n      fail-fast: false\n      matrix:\n        x: [1]\n",
+                      "    outputs:\n      x: y\n", "    environment: release\n"]:
+            with self.subTest(extra=extra):
+                self.assertTrue(any("holds only" in p for p in self.problems(self.edit(timeout, timeout + extra))))
+        for new in ["    timeout-minutes: 0\n", "    timeout-minutes: ${{ 1 }}\n", "    timeout-minutes: 360\n", ""]:
+            with self.subTest(new=new):
+                self.assertTrue(any("timeout-minutes must be" in p for p in self.problems(self.edit(timeout, new))))
+        self.assertTrue(any("runs-on must be ubuntu-latest" in p for p in self.problems(self.edit(
+            "    runs-on: ubuntu-latest\n    timeout-minutes: 15\n    permissions:\n      contents: read\n      id-token",
+            "    runs-on: ubuntu-24.04\n    timeout-minutes: 15\n    permissions:\n      contents: read\n      id-token"))))
+
+    def test_the_draft_runs_only_once_the_attestation_succeeded(self):
+        text = real("release.yml")
+        cond = "      needs.package-gate.outputs.run == 'true' &&\n      needs.package-attest.result == 'success'\n"
+        for new in ["      needs.package-gate.outputs.run == 'true'\n",
+                    "      needs.package-gate.outputs.run == 'true' &&\n      needs.package-attest.result != 'failure'\n",
+                    "      needs.package-gate.outputs.run == 'true' &&\n      needs.package-attest.result == 'success' || "
+                    "!cancelled()\n"]:
+            with self.subTest(new=new):
+                self.assertTrue(any("package-release needs if" in p for p in self.problems(swap(text, cond, new))))
+        head = "    if: >-\n      github.event_name != 'pull_request' &&\n      startsWith(github.ref, 'refs/tags/v') &&\n"
+        self.assertTrue(any("package-release needs if" in p for p in self.problems(
+            swap(text, head, head.replace("      github.event_name", "      !cancelled() && github.event_name")))))
+
+    def test_no_step_env_or_other_actions_commit(self):
+        dl = "          pattern: package-{linux-*,windows,sbom-*}\n          path: dist\n"
+        att = "          subject-checksums: ${{ runner.temp }}/subjects.sha256\n"
+        for old, extra in [(dl, "        env:\n          INPUT_PATH: /\n"),
+                           (att, "        env:\n          INPUT_PUSH-TO-REGISTRY: 'true'\n"),
+                           (att, "        env:\n          INPUT_SUBJECT-PATH: dist/*\n"),
+                           (att, "        timeout-minutes: 1\n"), (att, "        id: x\n")]:
+            with self.subTest(old=old, extra=extra):
+                self.assertTrue(any("hold only name, uses and with" in p for p in self.problems(
+                    self.edit(old, old + extra))))
+        dl_uses = "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
+        at_uses = "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8"
+        self.assertTrue(any("the download must use" in p for p in self.problems(
+            self.edit(dl_uses, "actions/download-artifact@" + "b" * 40))))
+        self.assertTrue(any("same commit as publish" in p for p in self.problems(
+            self.edit(at_uses, "actions/attest-build-provenance@" + "c" * 40))))
+
+    def test_each_artifact_in_its_own_folder(self):
+        dl = "          pattern: package-{linux-*,windows,sbom-*}\n          path: dist\n"
+        self.assertTrue(any("each artifact in its own folder" in p for p in self.problems(
+            self.edit(dl, dl.replace("          path:", "          merge-multiple: true\n          path:")))))
+        text = real("release.yml")
+        draft = text[text.index("  package-release:\n"):text.index("  # ======", text.index("  package-release:\n"))]
+        art = "          pattern: package-{linux-*,windows,sbom-*}\n          path: artifacts\n"
+        merged = "          pattern: package-{linux-*,windows,sbom-*}\n          merge-multiple: true\n          path: dist\n"
+        found = self.problems(swap(text, draft, swap(draft, art, merged)))
+        self.assertTrue(any("package-release: the download must use" in p for p in found), found)
+        self.assertTrue(any("merges artifacts" in p for p in found), found)
+        # The merge into one folder is pinned whole: it refuses two files of one name.
+        check = '            if [ ! -f "$f" ] || [ -e "dist/$b" ]; then\n'
+        for new in ['            if [ ! -f "$f" ]; then\n', '            if false; then\n']:
+            with self.subTest(new=new):
+                self.assertTrue(any("DRAFT_MERGE_RUN exactly" in p for p in self.problems(
+                    swap(text, draft, swap(draft, check, new)))))
+        # The update manifest's download may merge only the build jobs' packages.
+        manifest = "          pattern: package-{linux-*,windows}\n          merge-multiple: true\n"
+        self.assertTrue(any("merges artifacts" in p for p in self.problems(
+            swap(text, manifest, manifest.replace("windows}", "windows,sbom-*}")))))
+
+    def test_only_the_attesting_and_draft_jobs_take_the_sboms(self):
+        text = real("release.yml")
+        manifest = "          pattern: package-{linux-*,windows}\n          merge-multiple: true\n          path: built\n"
+        extra = ("      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n"
+                 "        with:\n          name: package-sbom-rust\n          path: built\n\n")
+        self.assertIn(manifest, text)
+        self.assertTrue(any("only package-attest and package-release download the SBOM" in p for p in self.problems(
+            swap(text, manifest, manifest + "\n" + extra))))
+
+    def test_the_update_manifest_waits_for_the_attestation(self):
+        text = real("release.yml")
+        cond = "      needs.package-attest.result == 'success' &&\n"
+        needs = "    needs: [package-gate, package-linux, package-windows, package-attest, package-release]\n"
+        for old, new in [(cond, ""), (needs, needs.replace(" package-attest,", ""))]:
+            with self.subTest(old=old):
+                self.assertTrue(any("update-manifest needs package-attest" in p for p in self.problems(
+                    swap(text, old, new))))
+
+    def test_the_sbom_jobs_upload_only_sboms(self):
+        text = real("release.yml")
+        for old, new in [("          path: dist/*.cdx.json*\n", "          path: dist/*\n"),
+                         ("          path: sbom/*.cdx.json*\n", "          path: sbom/*\n"),
+                         ("          path: dist/*.cdx.json*\n", "          path: |\n            dist/*.cdx.json*\n"
+                                                                "            dist/*.msi\n")]:
+            with self.subTest(new=new):
+                self.assertTrue(any("path: " in p and "only" in p for p in self.problems(swap(text, old, new))))
+
+    def test_it_attests_after_every_package_job(self):
+        needs = "    needs: [package-gate, package-web, package-sbom, package-linux, package-windows]\n"
+        for gone in ("package-web, ", "package-sbom, ", "package-linux, ", ", package-windows"):
+            with self.subTest(gone=gone):
+                self.assertTrue(any("attests every package" in p for p in self.problems(
+                    self.edit(needs, needs.replace(gone, "")))))
+
+    def test_it_runs_no_repository_code(self):
+        anchor = "      - uses: actions/download-artifact@"
+        for step in ["      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n",
+                     "      - uses: actions/github-script@" + "a" * 40 + "\n",
+                     "      - uses: ./.github/actions/x\n"]:
+            with self.subTest(step=step):
+                found = self.problems(self.edit(anchor, step + anchor))
+                self.assertTrue(any("may run here" in p for p in found), found)
+                self.assertTrue(any("exactly three steps" in p for p in found), found)
+        timeout = "    timeout-minutes: 15\n"
+        for extra in ["    container: node:22\n", "    services:\n      x:\n        image: y\n"]:
+            with self.subTest(extra=extra):
+                self.assertTrue(any("runs only its own steps" in p for p in self.problems(
+                    self.edit(timeout, timeout + extra))))
+        for extra in ["    env:\n      X: y\n", "    defaults:\n      run:\n        shell: sh\n"]:
+            with self.subTest(extra=extra):
+                self.assertTrue(any("job env or defaults" in p for p in self.problems(
+                    self.edit(timeout, timeout + extra))))
+        msi = "          MSI_VERSION: ${{ needs.package-gate.outputs.msi_version }}\n"
+        self.assertTrue(any("no secret" in p for p in self.problems(self.edit(
+            msi, msi + "          T: ${{ secrets.X }}\n"))))
+        # A second shell step (one that runs a downloaded binary, say) is refused.
+        name = "      - name: Attest the packages and SBOMs\n"
+        run = "      - run: ./lodestar-$VERSION-x86_64-linux-musl --version\n        working-directory: dist\n"
+        self.assertTrue(any("exactly three steps" in p for p in self.problems(self.edit(name, run + name))))
+
+    def test_the_subject_list_step_is_pinned_whole(self):
+        text = real("release.yml")
+        self.assertIn("".join("          " + ln + "\n" if ln else "\n" for ln in g.ATTEST_RUN.splitlines()), text)
+        last = '          cat "$RUNNER_TEMP/subjects.sha256"\n'
+        for new in [last + "          ./lodestar-$VERSION-x86_64-linux-musl --version\n",
+                    '          sha256sum -- * >"$RUNNER_TEMP/subjects.sha256"\n' + last,
+                    ""]:
+            with self.subTest(new=new):
+                self.assertTrue(any("ATTEST_RUN exactly" in p for p in self.problems(self.edit(last, new))))
+        for old, new in [("        working-directory: dist\n", ""),
+                         ("        working-directory: dist\n", "        working-directory: dist\n        shell: sh\n"),
+                         ("          VERSION: ${{ needs.package-gate.outputs.version }}\n",
+                          "          VERSION: ${{ github.ref_name }}\n")]:
+            with self.subTest(old=old, new=new):
+                self.assertTrue(any("ATTEST_RUN exactly" in p for p in self.problems(self.edit(old, new))))
+        self.assertTrue(any("download needs" in p for p in self.problems(self.edit(
+            "          pattern: package-{linux-*,windows,sbom-*}\n", "          pattern: '*'\n"))))
+
+    def test_one_attestation_of_the_checked_list_that_always_runs(self):
+        attest = "          subject-checksums: ${{ runner.temp }}/subjects.sha256\n"
+        for new in ["          subject-path: dist/*\n", attest + "          push-to-registry: true\n",
+                    "          subject-checksums: dist/lodestar-1.2.3.sha256\n"]:
+            with self.subTest(new=new):
+                self.assertTrue(any("the checked subject list" in p for p in self.problems(self.edit(attest, new))))
+        name = "      - name: Attest the packages and SBOMs\n"
+        for extra in ["        continue-on-error: true\n", "        if: false\n"]:
+            with self.subTest(extra=extra):
+                self.assertTrue(any("always runs" in p for p in self.problems(self.edit(name, name + extra))))
+        text = real("release.yml")
+        job = self.job(text)
+        step = job[job.index(name):]
+        for new_job in (job.replace(step, ""), job + step.replace(name, "      - name: again\n")):
+            with self.subTest(attestations=new_job.count("attest-build-provenance@")):
+                self.assertTrue(any("exactly three steps" in p for p in self.problems(swap(text, job, new_job))))
+
+
+class AttestSubjects(unittest.TestCase):
+    """Runs package-attest's own subject-list step, and package-release's
+    merge into one folder, against throwaway artifacts."""
+
+    # A pre-release: the MSI's name has only MAJOR.MINOR.PATCH.
+    ARTIFACTS = {
+        "package-linux-x86_64": ["lodestar-1.2.3-rc.1-x86_64-linux-musl.tar.gz", "lodestar-1.2.3-rc.1-x86_64-linux-musl"],
+        "package-linux-aarch64": ["lodestar-1.2.3-rc.1-aarch64-linux-musl.tar.gz",
+                                  "lodestar-1.2.3-rc.1-aarch64-linux-musl"],
+        "package-windows": ["lodestar-1.2.3-x86_64.msi", "lodestar-1.2.3-rc.1-x86_64-windows-portable.zip"],
+        "package-sbom-rust": ["lodestar-1.2.3-rc.1-x86_64-linux-musl.cdx.json",
+                              "lodestar-1.2.3-rc.1-aarch64-linux-musl.cdx.json",
+                              "lodestar-1.2.3-rc.1-x86_64-windows.cdx.json"],
+        "package-sbom-web": ["lodestar-1.2.3-rc.1-web-ui.cdx.json"],
+    }
+    KINDS = [f for files in ARTIFACTS.values() for f in files]
+
+    def setUp(self):
+        import shutil
+        import yaml
+        for tool in ("sha256sum", "find", "diff"):
+            if not shutil.which(tool):
+                self.skipTest(f"needs {tool}")
+        jobs = yaml.safe_load(real("release.yml"))["jobs"]
+        self.script = next(s["run"] for s in jobs["package-attest"]["steps"] if s.get("name") == "The files to attest")
+        self.assertEqual(self.script.rstrip(), g.ATTEST_RUN.rstrip())
+        self.merge = next(s["run"] for s in jobs["package-release"]["steps"]
+                          if s.get("name") == "The release's files in one folder")
+        self.assertEqual(self.merge.rstrip(), g.DRAFT_MERGE_RUN.rstrip())
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.tmp = Path(d.name)
+        self.dist = self.tmp / "dist"
+        self.dist.mkdir()
+
+    def put(self, artifact, name, checksum=True, crlf=False):
+        folder = self.dist / artifact
+        folder.mkdir(exist_ok=True)
+        (folder / name).write_text(name)
+        if checksum:
+            sp = subprocess.run(["sha256sum", "--", name], cwd=folder, check=True, capture_output=True, text=True)
+            line = sp.stdout.replace("\n", "\r\n") if crlf else sp.stdout
+            (folder / (name + ".sha256")).write_bytes(line.encode())
+
+    def put_all(self, skip=None):
+        for artifact, files in self.ARTIFACTS.items():
+            for name in files:
+                if name != skip:
+                    # The Windows job writes its checksum files with CRLF.
+                    self.put(artifact, name, crlf=artifact == "package-windows")
+
+    def bash(self, script, cwd):
+        env = {"RUNNER_TEMP": str(self.tmp), "PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(self.tmp),
+               "VERSION": "1.2.3-rc.1", "MSI_VERSION": "1.2.3"}
+        return subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+                              cwd=cwd, env=env, capture_output=True, text=True)
+
+    def run_step(self):
+        return self.bash(self.script, self.dist)
+
+    def subjects(self):
+        return sorted(line.split("  ", 1)[1] for line in (self.tmp / "subjects.sha256").read_text().splitlines())
+
+    def test_every_package_and_sbom_is_a_subject(self):
+        self.put_all()
+        done = self.run_step()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.subjects(), sorted(self.KINDS))
+
+    def test_a_file_that_is_not_a_known_package_fails(self):
+        for artifact, extra in [("package-windows", "lodestar-1.2.3-x86_64.wixpdb"),
+                                ("package-windows", "lodestar-1.2.3-rc.1-x86_64.msi"),
+                                ("package-linux-x86_64", "lodestar-1.2.3-x86_64-linux-musl.tar.gz"),
+                                ("package-sbom-rust", ".hidden")]:
+            with self.subTest(extra=extra):
+                import shutil
+                shutil.rmtree(self.dist)
+                self.dist.mkdir()
+                self.put_all()
+                self.put(artifact, extra)
+                self.assertNotEqual(self.run_step().returncode, 0)
+
+    def test_one_artifact_cannot_hold_another_artifacts_file(self):
+        # The SBOM job leaving a file named like a release binary, with its
+        # own checksum: it would replace the real one if the artifacts were
+        # merged. In its own folder it's a file the SBOM artifact can't hold.
+        import shutil
+        for artifact, name in [("package-sbom-rust", "lodestar-1.2.3-rc.1-x86_64-linux-musl"),
+                               ("package-sbom-web", "lodestar-1.2.3-x86_64.msi"),
+                               ("package-linux-x86_64", "lodestar-1.2.3-rc.1-aarch64-linux-musl")]:
+            with self.subTest(artifact=artifact, name=name):
+                shutil.rmtree(self.dist)
+                self.dist.mkdir()
+                self.put_all()
+                self.put(artifact, name)
+                self.assertNotEqual(self.run_step().returncode, 0)
+        # The file in the wrong artifact and missing from its own.
+        shutil.rmtree(self.dist)
+        self.dist.mkdir()
+        self.put_all(skip="lodestar-1.2.3-rc.1-x86_64-linux-musl")
+        self.put("package-sbom-rust", "lodestar-1.2.3-rc.1-x86_64-linux-musl")
+        self.assertNotEqual(self.run_step().returncode, 0)
+
+    def test_an_extra_artifact_or_folder_fails(self):
+        import shutil
+        for artifact, name in [("package-linux-riscv64", "x"), ("package-sbom-rust/sub", "x"),
+                               ("package-windows/lodestar-1.2.3-x86_64.msi.d", "x")]:
+            with self.subTest(artifact=artifact):
+                shutil.rmtree(self.dist)
+                self.dist.mkdir()
+                self.put_all()
+                (self.dist / artifact).mkdir(parents=True)
+                (self.dist / artifact / name).write_text("x")
+                self.assertNotEqual(self.run_step().returncode, 0)
+        # A name with a line break can't make the listing look right.
+        shutil.rmtree(self.dist)
+        self.dist.mkdir()
+        self.put_all(skip="lodestar-1.2.3-rc.1-web-ui.cdx.json")
+        web = self.dist / "package-sbom-web"
+        web.mkdir()
+        (web / "lodestar-1.2.3-rc.1-web-ui.cdx.json\nlodestar-1.2.3-rc.1-web-ui.cdx.json.sha256").write_text("x")
+        self.assertNotEqual(self.run_step().returncode, 0)
+
+    def test_each_missing_file_fails(self):
+        import shutil
+        for gone in self.KINDS + [k + ".sha256" for k in self.KINDS]:
+            with self.subTest(gone=gone):
+                shutil.rmtree(self.dist)
+                self.dist.mkdir()
+                self.put_all()
+                next(self.dist.glob("*/" + gone)).unlink()
+                self.assertNotEqual(self.run_step().returncode, 0)
+
+    def test_a_wrong_checksum_fails(self):
+        self.put_all()
+        target = self.dist / "package-linux-x86_64" / self.KINDS[0]
+        target.write_text("changed")
+        self.assertNotEqual(self.run_step().returncode, 0)
+        target.write_text(self.KINDS[0])
+        # A checksum file that checks a different file of the same artifact.
+        other = self.dist / "package-linux-x86_64" / (self.KINDS[1] + ".sha256")
+        (self.dist / "package-linux-x86_64" / (self.KINDS[0] + ".sha256")).write_bytes(other.read_bytes())
+        self.assertNotEqual(self.run_step().returncode, 0)
+
+    def test_an_artifacts_file_name_never_reaches_a_workflow_command(self):
+        # Issue a workflow command through a file's name: it's printed with
+        # everything but letters, digits and ._/<>- dropped.
+        for evil in ["::warning::x", "%0A::add-mask::y", "a\n::error::b"]:
+            with self.subTest(evil=evil):
+                import shutil
+                shutil.rmtree(self.dist)
+                self.dist.mkdir()
+                self.put_all()
+                (self.dist / "package-sbom-web" / evil.replace("/", "")).write_text("x")
+                done = self.run_step()
+                self.assertNotEqual(done.returncode, 0)
+                lines = (done.stdout + done.stderr).splitlines()
+                self.assertEqual([ln for ln in lines if "::" in ln],
+                                 ["::error::The artifacts don't hold exactly the release's files; "
+                                  "the differences follow"], lines)
+
+    def test_the_draft_merges_into_one_folder_refusing_two_files_of_one_name(self):
+        (self.tmp / "dist").rmdir()
+        art = self.tmp / "artifacts"
+        self.dist = art
+        art.mkdir()
+        self.put_all()
+        done = self.bash(self.merge, self.tmp)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        merged = sorted(f.name for f in (self.tmp / "dist").iterdir())
+        self.assertEqual(merged, sorted(self.KINDS + [k + ".sha256" for k in self.KINDS]))
+        # The same name in two artifacts, or a folder in one, fails, and the name is printed filtered.
+        import shutil
+        for artifact, name in [("package-sbom-rust", "lodestar-1.2.3-rc.1-x86_64-linux-musl"),
+                               ("package-sbom-web", "lodestar-1.2.3-x86_64.msi.sha256")]:
+            with self.subTest(name=name):
+                shutil.rmtree(art)
+                shutil.rmtree(self.tmp / "dist")
+                art.mkdir()
+                self.put_all()
+                (art / artifact / name).write_text("x")
+                done = self.bash(self.merge, self.tmp)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn("another artifact holds too", done.stdout)
+                self.assertIn("\n" + name + "\n", done.stdout)
+        shutil.rmtree(art)
+        shutil.rmtree(self.tmp / "dist")
+        art.mkdir()
+        self.put_all()
+        (art / "package-windows" / "::warning::sub").mkdir()
+        done = self.bash(self.merge, self.tmp)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual([ln for ln in done.stdout.splitlines() if "::" in ln][1:], [], done.stdout)
 
 
 class TagOnAReviewedLine(unittest.TestCase):
