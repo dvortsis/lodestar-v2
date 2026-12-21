@@ -1393,14 +1393,28 @@ class SbomVersion(unittest.TestCase):
                                 {"bom-ref": "path+file:///src/crates/lodestar#0.5.0"})),
                             ("binary target", lambda b: b["metadata"]["component"]["components"][0].update(
                                 version="0.5.0")),
-                            ("dangling reference", lambda b: b["dependencies"][0].update(ref=self.ROOT_REF))]:
+                            ("binary target's bom-ref", lambda b: b["metadata"]["component"]["components"][1].update(
+                                {"bom-ref": self.ROOT_REF + " bin-target-1"})),
+                            ("dangling reference", lambda b: b["dependencies"][0].update(ref=self.ROOT_REF)),
+                            ("dangling composition", lambda b: b.update(
+                                compositions=[{"aggregate": "complete", "assemblies": [self.ROOT_REF]}]))]:
             with self.subTest(label):
                 b = json.loads(json.dumps(good))
                 edit(b)
                 self.assertTrue(sv.version_problems(b, "0.5.0-rc.1"))
+        # A version the regex substitution would read as a group reference.
+        self.assertEqual(len(sv.version_problems(good, "0.5.0-rc.1\\1")), 1)
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(sv.main(["x", "check", "0.5.0-rc.1", str(self.tmp / "missing.cdx.json")]), 1)
         self.assertIn("missing.cdx.json", out.getvalue())
+        # A file it can't write back is left exactly as it was.
+        bad = self.tmp / "bad.cdx.json"
+        bad.write_bytes(json.dumps(self.WEB).replace('"name": "zero"', '"name": "\\ud83d"').encode())
+        before = bad.read_bytes()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(sv.main(["x", "set", "0.5.0-rc.1", str(bad)]), 1)
+        self.assertEqual(bad.read_bytes(), before)
+        self.assertEqual(sorted(f.name for f in self.tmp.iterdir() if f.is_file()), ["bad.cdx.json"])
 
 
 class TagOnAReviewedLine(unittest.TestCase):

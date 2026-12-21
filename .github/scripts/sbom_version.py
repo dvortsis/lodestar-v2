@@ -21,8 +21,11 @@ done, 1 with one line per problem. Standard library only.
 
 import copy
 import json
+import os
 import re
+import shutil
 import sys
+import tempfile
 
 # Strict semver without build metadata, as package-gate's versions are: none
 # needs percent-encoding in a purl.
@@ -49,7 +52,7 @@ def ref_with(ref, old, new):
     pattern = re.compile(r"(?<=[#@])" + re.escape(old) + r"(?=$| )")
     if not isinstance(ref, str) or len(pattern.findall(ref)) != 1:
         return None
-    return pattern.sub(new, ref)
+    return pattern.sub(lambda _: new, ref)
 
 
 def own_components(top):
@@ -69,6 +72,18 @@ def renamed_refs(node, refs, key=None):
     if isinstance(node, str) and key in REF_KEYS:
         return refs.get(node, node)
     return node
+
+
+def references(node, key=None):
+    """Every reference renamed_refs would visit."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield from references(v, k)
+    elif isinstance(node, list):
+        for v in node:
+            yield from references(v, key)
+    elif isinstance(node, str) and key in REF_KEYS:
+        yield node
 
 
 def set_version(bom, version):
@@ -119,6 +134,8 @@ def iter_components(bom):
 
 def version_problems(bom, version):
     """Why the BOM doesn't name version, independently of set_version."""
+    if not VERSION.fullmatch(version):
+        return [f"{version!r} is not MAJOR.MINOR.PATCH[-prerelease]"]
     out = []
     top = (bom.get("metadata") or {}).get("component") or {}
     if top.get("version") != version:
@@ -131,16 +148,14 @@ def version_problems(bom, version):
     base = PURL.fullmatch(top.get("purl") or "")
     for c in list(own_components(top))[1:]:
         p = PURL.fullmatch(c.get("purl") or "")
-        if base and p and p[1] == base[1] and (c.get("version"), p[2]) != (version, version):
-            out.append(f"a part of metadata.component names {c.get('version')!r}, not {version!r}")
-    # Every reference names a component the SBOM defines.
+        if base and p and p[1] == base[1] and (
+                (c.get("version"), p[2]) != (version, version) or ref_with(c.get("bom-ref"), version, version) is None):
+            out.append(f"a part of metadata.component names {c.get('version')!r} or another bom-ref, not {version!r}")
+    # Every reference outside the components names a component the SBOM defines.
     defined = {c.get("bom-ref") for c in iter_components(bom)}
-    used = set()
-    for d in bom.get("dependencies") or []:
-        used.add(d.get("ref"))
-        used.update(d.get("dependsOn") or [])
+    used = {r for k, v in bom.items() if k not in ("metadata", "components") for r in references(v)}
     if used - defined:
-        out.append(f"{len(used - defined)} dependency reference(s) name no component")
+        out.append(f"{len(used - defined)} reference(s) name no component")
     return out
 
 
@@ -160,9 +175,17 @@ def main(argv):
                 text = f.read()
             bom = json.loads(text)
             if mode == "set":
-                new = set_version(bom, version)
-                with open(path, "w", encoding="utf-8", newline="\n") as f:
-                    f.write(dump(new, text.endswith("\n")))
+                out = dump(set_version(bom, version), text.endswith("\n")).encode("utf-8")
+                # Written beside it and moved over it, so a failure leaves the file as it was.
+                fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".sbom-version-")
+                try:
+                    with os.fdopen(fd, "wb") as f:
+                        f.write(out)
+                    shutil.copymode(path, tmp)
+                    os.replace(tmp, path)
+                except BaseException:
+                    os.unlink(tmp)
+                    raise
                 print(f"{path}: {bom['metadata']['component']['version']} -> {version}")
             else:
                 found = version_problems(bom, version)
