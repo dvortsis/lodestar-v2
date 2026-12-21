@@ -27,18 +27,23 @@ const WIDTHS = [
 
 /**
  * Names the server sends, which the page shows as they are: data, like a torrent's name, not
- * catalogue messages. Insights' by-source rows name each source by the name its plugin reports
- * (the route's mock: `overviewFixture`), except the DHT, which the app itself calls "DHT". Only a
- * text that is exactly one of these, on that route, is let through.
+ * catalogue messages. Insights' by-source panel names each source by the name its plugin reports
+ * (`sourceLabel`; the route's mock is `overviewFixture`), except the DHT, which the app names "DHT"
+ * itself (by key, or by the name "Mainline DHT"), so those are left out here as they are there.
+ * Keyed by the panel's test id: only a text node inside that panel that is exactly one of these
+ * names is let through, never an attribute and never the same word elsewhere on the page.
  */
 const SERVER_NAMES: Record<string, ReadonlySet<string>> = {
-	insights: new Set(
+	'insights-by-source-panel': new Set(
 		overviewFixture()
-			.segments.by_source.filter((s) => s.key !== 'dht' && s.name && s.name !== s.key)
+			.segments.by_source.filter(
+				(s) => s.key !== 'dht' && s.name && s.name !== s.key && s.name !== 'Mainline DHT'
+			)
 			.map((s) => s.name!)
 	)
 };
-const serverName = (route: string, text: string) => SERVER_NAMES[route]?.has(text) ?? false;
+const serverName = (t: Text) =>
+	!t.attr && !!t.panel && (SERVER_NAMES[t.panel]?.has(t.text) ?? false);
 
 interface Finding {
 	kind: 'english' | 'clipped' | 'overflow';
@@ -52,6 +57,10 @@ interface Text {
 	tag: string;
 	testid: string | null;
 	time: boolean;
+	/** The attribute the text came from, or null for a text node. */
+	attr: string | null;
+	/** The test id of the nearest panel (`[data-testid$="-panel"]`) around it, if any. */
+	panel: string | null;
 }
 
 /**
@@ -67,13 +76,15 @@ async function collect(page: Page): Promise<{ texts: Text[]; found: Finding[] }>
 			el.tagName.toLowerCase() +
 			(el.getAttribute('data-testid') ? `[data-testid=${el.getAttribute('data-testid')}]` : '') +
 			(el.getAttribute('role') ? `[role=${el.getAttribute('role')}]` : '');
-		const add = (el: Element, value: string, suffix = '') =>
+		const add = (el: Element, value: string, attr: string | null = null) =>
 			texts.push({
-				where: where(el) + suffix,
+				where: where(el) + (attr ? `@${attr}` : ''),
 				text: value,
 				tag: el.tagName.toLowerCase(),
 				testid: el.getAttribute('data-testid'),
-				time: !!el.closest('time')
+				time: !!el.closest('time'),
+				attr,
+				panel: el.closest('[data-testid$="-panel"]')?.getAttribute('data-testid') ?? null
 			});
 		// The boot shell (src/app.html) is static English by design: it paints before the app loads and
 		// the app drops it for any other locale. Its copy is checked by boot-shell.routes.test.ts.
@@ -104,7 +115,7 @@ async function collect(page: Page): Promise<{ texts: Text[]; found: Finding[] }>
 			if (!visible(el)) continue;
 			for (const attr of ['aria-label', 'title', 'placeholder', 'alt']) {
 				const value = el.getAttribute(attr)?.trim();
-				if (value) add(el, value, `@${attr}`);
+				if (value) add(el, value, attr);
 			}
 		}
 		// Clipped text: cut off at its own edge with no ellipsis or line clamp to say so, sideways or
@@ -160,7 +171,7 @@ for (const size of WIDTHS) {
 				await settle(page, { ready: route.ready });
 				const { texts, found } = await collect(page);
 				const english: Finding[] = texts
-					.filter((t) => !serverName(route.name, t.text))
+					.filter((t) => !serverName(t))
 					.filter((t) =>
 						plainEnglish(t.text, { route: route.name, tag: t.tag, testid: t.testid, time: t.time })
 					)
