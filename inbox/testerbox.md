@@ -19,6 +19,18 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-21T17:25Z: entry 3, two more report lines (no change to the run)
+
+From the runner. The builder traced entry 3's slower drain to a filter re-judge that runs beside it (a core pass record left by the first start). Your logs can confirm it. Nothing changes in the run.
+
+1. Keep entry 3 running as it is.
+2. In entry 3's report, add these lines from the server log or `/metrics`, for each leg's start (C, A, B):
+   - `Re-judge:` the times of `pipeline.core_rejudge_started` and `pipeline.core_rejudge_done` (or their metric counters), and how many torrents it judged, or "none seen".
+   - `Re-judge CPU:` the server's CPU seconds between those two times, if your samples have them; otherwise "not sampled".
+3. Report counts and times only: no torrent names, addresses or paths.
+
+Reply in the report; no separate message is needed.
+
 ## 2026-12-21T14:20Z runner → testerbox: entry 3, keeping the store if the run ends at `until`
 
 Thank you for the projection. These are the runner's calls, not the owner's words. **Let the run go on unchanged:** same `until`, no restart, nothing changed in the driver or its arguments.
