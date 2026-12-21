@@ -1,0 +1,18 @@
+# X-aud-backup-truthful decisions
+
+The 2026-12-12 audit (F-007, items 1 and 3; runner records r50) found that Start here's Backups row offered "Set a schedule" on General, where no schedule exists, and that the guide left the default backup on the same disk as the database. Scheduled backups move to 1.1 (`docs/owner-decisions.md` §2.107, item 69), so 1.0 documents the command-line backup instead.
+
+## The Overview's Backups row (a §10.10.3 deviation)
+- **Start here's Backups row reads "Backups · Back up from the command line",** and the link opens the guide's section 3.7 ("Back up and restore") in a new tab. Architecture §10.10.3 has "No backup yet · Set a schedule", or "Last backup 3 days ago", going to General's backup schedule. 1.0 has no schedule to set, and the Overview reads nothing that says when the last backup was made, so neither wording would be true: a backup made from the command line would still read "No backup yet". The row shows no state, as the Admin password row doesn't when the reads say nothing about it. This is the runner's refinement under §2.19, flagged to the owner. When scheduled backups land (1.1), the row returns to §10.10.3's wording and screen.
+- **The link is a fixed address on the project's repository** (`BACKUP_GUIDE` in `overview/logic.ts`), as the wizard's and Insights' guide links are. It isn't built from `/system`'s repository, as Help's links are: the row then never waits on, or disappears with, that read. `backup-guide.test.ts` checks that the address names chapter 3 and a heading in it, so renaming the section fails a test before it breaks the link.
+- **The row has no screen,** so it never stands in for a skipped first-run step's screen. No first-run step leads to General, so the skipped-step rows are unchanged.
+- **Unchanged:** the other four rows, Needs attention (its "no backup in 14 days" row was never built and isn't added), and General's Backup & portability screen.
+- **The strings** are `settings_find_start_backups_action` (reworded in en and zh) and `settings_find_start_backups_new_tab`, the screen-reader text for the new tab, in `settings/find/messages`, where the other Start here strings are.
+
+## The guide (section 3.7 and chapter 6)
+- **Section 3.7 recommends keeping each backup on another disk or share, and says why:** `backups/` is on the same disk as the database, so a failed disk or a deleted data folder takes the backups with it. On Unraid, a private share on the array; with Compose, a folder on another disk; on Windows, another drive. It also says plainly that there's no backup schedule yet.
+- **Copying the backup off stays the main way on Unraid and Compose,** because it works on every version, v0.5.1 included, and changes nothing in the container. The Unraid step now names a share on the array.
+- **A new part, "Write backups straight to another disk or share" (newer than v0.5.1),** shows `lodestar backup --to` with a folder mapped into the container (`/backups`), on Unraid and with Compose. The folder must be owned by Lodestar's user with mode 700, because `cli/backup.rs` refuses a folder that other accounts can change (`refuse_movable`). It warns that Unraid's **Tools → New Permissions** opens the folder again, and that Lodestar never deletes a backup written with `--to`.
+- **On Windows, `--to` to an NTFS drive replaces the copy and delete steps** for newer versions; the copy steps stay for v0.5.1 and for FAT32 or exFAT drives.
+- **The restore steps are unchanged,** including #1607's wording; only where the backup folder is changes.
+- **Chapter 6 gains one row** for `refused: other accounts can change`, the failure the new `--to` steps can meet, with the fix.

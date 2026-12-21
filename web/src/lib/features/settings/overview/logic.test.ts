@@ -8,6 +8,7 @@ import {
 	retryIn,
 	skippedSteps,
 	startHere,
+	BACKUP_GUIDE,
 	STEP_SCREEN,
 	startReason,
 	type StartFailure
@@ -278,9 +279,15 @@ describe('startHere', () => {
 			'integrations',
 			'notifications',
 			'updates',
-			'general',
+			undefined,
 			'security'
 		]);
+	});
+
+	it('sends Backups to the guide, not to a screen: there is no backup schedule to set', () => {
+		const backups = startHere(none, []).find((r) => r.id === 'backups')!;
+		expect(backups).toEqual({ id: 'backups', guide: BACKUP_GUIDE, configured: false });
+		expect(startHere(none, []).filter((r) => r.guide)).toEqual([backups]);
 	});
 
 	it('reads the state from the values already loaded', () => {

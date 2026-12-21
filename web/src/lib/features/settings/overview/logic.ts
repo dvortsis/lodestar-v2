@@ -213,8 +213,10 @@ export function retryIn(
 /** One row of Start here (§10.10.3): a thing most people set, with where it stands and one action. */
 export interface StartRow {
 	id: 'client' | 'notifications' | 'updates' | 'backups' | 'password' | `skipped-${string}`;
-	/** The screen that holds it (`/settings/<screen>`). */
-	screen: string;
+	/** The screen that holds it (`/settings/<screen>`). Absent for a row that opens the guide. */
+	screen?: string;
+	/** The user guide's section, opened in a new tab, for a row with no screen yet (backups). */
+	guide?: string;
 	/** Absent when the settings already read say nothing about it (backups, the password). */
 	state?: 'none' | 'set' | 'off' | 'skipped';
 	count?: number;
@@ -223,6 +225,13 @@ export interface StartRow {
 	/** Something is already chosen, so the action reads "Open" and not the first-time wording. */
 	configured: boolean;
 }
+
+/**
+ * The guide's backup section: `lodestar backup`, a target on another disk or share, and the
+ * restore steps. A fixed address, as the wizard's and Insights' guide links are.
+ */
+export const BACKUP_GUIDE =
+	'https://github.com/dvortsis/lodestar-v2/blob/main/docs/user/03-keep-lodestar-safe.md#37-back-up-and-restore';
 
 const CHANNEL_FIELDS = new Set(['webhook_url', 'discord_url', 'ntfy_url', 'email_host']);
 
@@ -260,10 +269,12 @@ export function startHere(
 			configured: !updatesOff,
 			...(!updatesOff && typeof updates?.value === 'string' ? { mode: updates.value } : {})
 		},
-		{ id: 'backups', screen: 'general', configured: false },
+		// No backup schedule in 1.0 (owner-decisions §2.107, item 69): the row opens the guide's
+		// command-line backup instead of a screen.
+		{ id: 'backups', guide: BACKUP_GUIDE, configured: false },
 		{ id: 'password', screen: 'security', configured: true }
 	];
-	const covered = new Set(rows.map((r) => r.screen));
+	const covered = new Set(rows.flatMap((r) => (r.screen ? [r.screen] : [])));
 	for (const s of skipped) {
 		if (covered.has(s.screen)) continue;
 		covered.add(s.screen);
