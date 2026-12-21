@@ -99,8 +99,10 @@ pub const GENERATIONS: [(&str, u32); 14] = [
     // change to `files::size_code` or `covered_buckets` must bump the two
     // bucket fields, so an index answers from them only once rewritten.
     // Generation 2 (X-search-files-6): finer codes, with decimal floors.
-    ("file_bucket", 2),
-    ("file_ext_bucket", 2),
+    // Generation 3 (X-files-si-floors): floors at 1, 2 and 5 of each power
+    // of ten, so a bound typed in 1,000s (`size:>50MB`) is whole codes.
+    ("file_bucket", 3),
+    ("file_ext_bucket", 3),
     // B13b: `doc::title_identity`. A change to its hash bumps this and
     // `group_key`, which holds the same value (GS-2b).
     ("title_identity", 1),
