@@ -13,6 +13,13 @@
 //!   hits and the cursor advance commit together
 //!   ([`Store::commit_import_batch`]). A crash anywhere replays from the
 //!   last committed cursor and counts nothing twice.
+//! - **One batch is read ahead** (X-import-throughput): the next batch is
+//!   read before a batch commits, then prepared and judged on other threads
+//!   while it commits on this one. Batches still commit one at a time and
+//!   in order, and each was read from the job's unchanged source; a change
+//!   is refused at the read after the batch read ahead. With an
+//!   always-adult source set, judging reads the store, so each batch is
+//!   read after the one before it commits.
 //! - **Stopping is truthful:** the stop flag is checked between batches,
 //!   and the job is paused with exactly what was committed. A batch in
 //!   flight is either committed whole or not at all.
@@ -326,9 +333,10 @@ impl From<Error> for DriverError {
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
-    /// A batch was read; nothing judged.
+    /// A batch is in hand; nothing of it committed. Read just now, nothing
+    /// is judged yet; read ahead, it's judged already.
     AfterRead,
-    /// Half the batch's records are judged.
+    /// Half the batch's records are judged (read ahead: all of them).
     MidBatch,
     /// Everything judged, just before the commit.
     BeforeCommit,
@@ -345,6 +353,25 @@ thread_local! {
     #[allow(clippy::type_complexity)]
     pub(crate) static HOOK: std::cell::RefCell<Option<Box<dyn FnMut(Fault, u64)>>> =
         const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Off: every batch is read after the one before it commits, as with an
+    /// always-adult source set (the read-ahead's parity test).
+    pub(crate) static READ_AHEAD: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// Batches read ahead and judged while the one before them committed.
+    pub(crate) static STAGED_AHEAD: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether a run reads each batch ahead, while the one before it commits:
+/// only when judging reads nothing from the store.
+fn reads_ahead(store: &Store) -> bool {
+    #[cfg(test)]
+    if !READ_AHEAD.with(std::cell::Cell::get) {
+        return false;
+    }
+    !store.adult_finders_read()
 }
 
 fn crash(at: Fault, batch: u64) -> Result<(), DriverError> {
@@ -431,6 +458,12 @@ pub async fn run(
         n => n.min(MAX_PREPARE_THREADS),
     };
     let mut preparers: Vec<Preparer> = (0..threads).map(|_| store.preparer()).collect();
+    // The next batch is read before this one commits, then prepared and
+    // judged while it commits (X-import-throughput), unless judging needs
+    // the store: with an always-adult source set, a batch's claims are read
+    // after the batch before it commits, as before.
+    let read_ahead = reads_ahead(store);
+    let mut ahead: Option<Ahead> = None;
     let mut seq = job.seq;
     let mut position = job.position.clone();
     loop {
@@ -453,10 +486,18 @@ pub async fn run(
                 Err(c) => not_running(store, job.id, report, c),
             };
         }
-        let read = adapter
-            .read(&position, now)
-            .await
-            .and_then(|b| advances(&position, b));
+        // A batch read ahead was read from this position, and is judged
+        // already when the source gave one.
+        let (now, read, staged) = match ahead.take() {
+            Some(a) => (a.now, a.read, a.staged),
+            None => {
+                let read = adapter
+                    .read(&position, now)
+                    .await
+                    .and_then(|b| advances(&position, b));
+                (now, read, None)
+            }
+        };
         let batch = match read {
             Ok(Some(b)) => b,
             Ok(None) => {
@@ -503,51 +544,28 @@ pub async fn run(
         };
         let n = report.batches + 1;
         crash(Fault::AfterRead, n)?;
-        // Preparing (the file tree's encoding and compression) and judging
-        // are most of a record's cost and need no store: they run on
-        // several threads, each record on its own. The store's reads (the
-        // always-adult claims) and the commit stay on this thread, and
-        // every result keeps the batch's order.
-        let ready = prepare_all(&mut preparers, &batch.records);
-        let mut work = Vec::with_capacity(ready.len());
-        let mut prepare_rejected = 0;
-        for (i, ready) in ready.into_iter().enumerate() {
-            if i == batch.records.len() / 2 {
+        let Staged {
+            prepared,
+            judged,
+            prepare_rejected,
+        } = match staged {
+            Some(staged) => {
                 crash(Fault::MidBatch, n)?;
+                staged
             }
-            let job = match ready {
-                Some((info, Ok(p))) => {
-                    // Claimed by an always-adult source (an unverified item
-                    // under its hash): judged and stored as adult
-                    // (X-source-adult-2). A read error counts as adult; the
-                    // commit's own reads fail the same way.
-                    let hashes: Vec<_> = p.swarm_hashes().collect();
-                    let adult = store.adult_finders(&hashes).map_or(true, |b| b != 0);
-                    Judge::Torrent(Box::new((p, info, adult)))
-                }
-                // A record the store can't prepare is committed as invalid
-                // (IMP-2).
-                Some((_, Err(_))) => {
-                    prepare_rejected += 1;
-                    Judge::Invalid
-                }
-                None => Judge::Candidate,
-            };
-            work.push((&batch.records[i], job));
-        }
-        let filter = &opts.filter;
-        let (prepared, judged): (Vec<Option<Prepared>>, Vec<Judged>) =
-            par_map(work, preparers.len(), |(rec, job)| match job {
-                Judge::Torrent(t) => {
-                    let (mut p, info, adult) = *t;
-                    let j = judge_torrent(filter, &mut p, &info, rec, adult, now);
-                    (Some(p), j)
-                }
-                Judge::Invalid => (None, Judged::default()),
-                Judge::Candidate => (None, judge_candidate(filter, rec, now)),
-            })
-            .into_iter()
-            .unzip();
+            None => stage(
+                &mut preparers,
+                &batch.records,
+                &opts.filter,
+                now,
+                // Claimed by an always-adult source (an unverified item
+                // under its hash): judged and stored as adult
+                // (X-source-adult-2). A read error counts as adult; the
+                // commit's own reads fail the same way.
+                |hashes| store.adult_finders(hashes).map_or(true, |b| b != 0),
+                || crash(Fault::MidBatch, n),
+            )?,
+        };
         let quarantine_until = now.saturating_add(opts.filter.quarantine_secs);
         let filtered: Vec<Vec<Filtered<'_>>> = judged
             .iter()
@@ -587,7 +605,7 @@ pub async fn run(
             })
             .collect();
         crash(Fault::BeforeCommit, n)?;
-        let committed = store.commit_import_batch(&ImportBatch {
+        let commit = ImportBatch {
             job: job.id,
             seq: seq + 1,
             position: &batch.position,
@@ -597,7 +615,65 @@ pub async fn run(
             class_gen: Some(opts.filter.class_gen),
             lists_epoch: Some(opts.filter.engine.lists_epoch),
             records: &records,
-        });
+        };
+        // Not ahead of a stop, or of the batch that reaches the limit.
+        let committed = if read_ahead
+            && !opts.stop.load(Ordering::Relaxed)
+            && !opts
+                .limit
+                .is_some_and(|l| report.records + records.len() as u64 >= l)
+        {
+            let next_now = (opts.now)();
+            let next = adapter
+                .read(&batch.position, next_now)
+                .await
+                .and_then(|b| advances(&batch.position, b));
+            match next {
+                Ok(Some(next)) => {
+                    // The one writer commits on this thread; the next batch
+                    // is prepared and judged on the others meanwhile. Its
+                    // claims are none: no always-adult source is set.
+                    let filter = &opts.filter;
+                    let (committed, staged) = std::thread::scope(|s| {
+                        let staging = s.spawn(|| {
+                            stage(
+                                &mut preparers,
+                                &next.records,
+                                filter,
+                                next_now,
+                                |_| false,
+                                || Ok(()),
+                            )
+                        });
+                        let committed = store.commit_import_batch(&commit);
+                        let staged = staging
+                            .join()
+                            .unwrap_or_else(|e| std::panic::resume_unwind(e));
+                        (committed, staged)
+                    });
+                    ahead = Some(Ahead {
+                        now: next_now,
+                        read: Ok(Some(next)),
+                        staged: Some(staged?),
+                    });
+                    #[cfg(test)]
+                    STAGED_AHEAD.with(|c| c.set(c.get() + 1));
+                    committed
+                }
+                // The source's end, or a refusal: it ends the run once
+                // this batch is committed, as if read after it.
+                next => {
+                    ahead = Some(Ahead {
+                        now: next_now,
+                        read: next,
+                        staged: None,
+                    });
+                    store.commit_import_batch(&commit)
+                }
+            }
+        } else {
+            store.commit_import_batch(&commit)
+        };
         match committed {
             Ok(BatchCommitted::Committed { counters, .. }) => {
                 crash(Fault::AfterCommit, n)?;
@@ -616,8 +692,10 @@ pub async fn run(
                     *report.findings.entry("prepare_rejected").or_default() += prepare_rejected;
                 }
             }
-            // Already committed: carry on from what the store holds.
+            // Already committed: carry on from what the store holds, and
+            // read again from there.
             Ok(BatchCommitted::Replayed { .. }) => {
+                ahead = None;
                 let j = load(store, job.id)?;
                 (seq, position) = (j.seq, j.position);
             }
@@ -642,8 +720,82 @@ pub async fn run(
     Ok(report)
 }
 
+/// A batch read ahead of the one committing: what its read gave, and,
+/// when that was records, the records prepared and judged.
+struct Ahead {
+    now: i64,
+    read: Result<Option<SourceBatch>, SourceRefusal>,
+    staged: Option<Staged>,
+}
+
+/// A batch's records prepared and judged, in the batch's order.
+struct Staged {
+    prepared: Vec<Option<Prepared>>,
+    judged: Vec<Judged>,
+    /// Torrents the store couldn't prepare: committed as invalid.
+    prepare_rejected: u64,
+}
+
+/// Prepares and judges a batch's records. Preparing (the file tree's
+/// encoding and compression) and judging are most of a record's cost and
+/// need no store: they run on several threads, each record on its own,
+/// and every result keeps the batch's order.
+///
+/// `adult` says whether an always-adult source claims a prepared torrent
+/// (from the store, on the writer's thread); `mid` runs halfway through
+/// the records, before they're judged (the crash tests' `MidBatch`).
+fn stage(
+    preparers: &mut [Preparer],
+    records: &[Rec],
+    filter: &Filter<'_>,
+    now: i64,
+    adult: impl Fn(&[lodestar_metainfo::InfoHash]) -> bool,
+    mid: impl Fn() -> Result<(), DriverError>,
+) -> Result<Staged, DriverError> {
+    let ready = prepare_all(preparers, records);
+    let mut work = Vec::with_capacity(ready.len());
+    let mut prepare_rejected = 0;
+    for (i, ready) in ready.into_iter().enumerate() {
+        if i == records.len() / 2 {
+            mid()?;
+        }
+        let job = match ready {
+            Some((info, Ok(p))) => {
+                let hashes: Vec<_> = p.swarm_hashes().collect();
+                let adult = adult(&hashes);
+                Judge::Torrent(Box::new((p, info, adult)))
+            }
+            // A record the store can't prepare is committed as invalid
+            // (IMP-2).
+            Some((_, Err(_))) => {
+                prepare_rejected += 1;
+                Judge::Invalid
+            }
+            None => Judge::Candidate,
+        };
+        work.push((&records[i], job));
+    }
+    let (prepared, judged) = par_map(work, preparers.len(), |(rec, job)| match job {
+        Judge::Torrent(t) => {
+            let (mut p, info, adult) = *t;
+            let j = judge_torrent(filter, &mut p, &info, rec, adult, now);
+            (Some(p), j)
+        }
+        Judge::Invalid => (None, Judged::default()),
+        Judge::Candidate => (None, judge_candidate(filter, rec, now)),
+    })
+    .into_iter()
+    .unzip();
+    Ok(Staged {
+        prepared,
+        judged,
+        prepare_rejected,
+    })
+}
+
 /// Threads that prepare a batch's records: the machine's cores, at most
-/// [`MAX_PREPARE_THREADS`]. The writer (this thread) judges and commits.
+/// [`MAX_PREPARE_THREADS`]. The writer (this thread) reads the store and
+/// commits.
 fn prepare_threads() -> usize {
     std::thread::available_parallelism()
         .map_or(1, usize::from)

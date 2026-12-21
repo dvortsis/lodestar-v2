@@ -1089,6 +1089,15 @@ impl Store {
         adult_finders(&self.conn, self.adult_mark, hashes)
     }
 
+    /// Whether an always-adult source is set on this connection
+    /// ([`Store::set_adult_mark`]): only then does
+    /// [`Store::adult_finders`] read the store. Otherwise it answers `0`
+    /// for any hashes, so the import driver can judge a batch without the
+    /// store, while the batch before it commits (X-import-throughput).
+    pub fn adult_finders_read(&self) -> bool {
+        self.adult_mark.sources != 0
+    }
+
     /// A stored torrent's [`Quality`], by the rule [`Quality`] states;
     /// `None` when it isn't stored.
     pub fn import_quality(&self, id: i64) -> Result<Option<Quality>> {
