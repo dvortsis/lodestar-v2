@@ -1082,6 +1082,10 @@ async fn run_job(
     // the next start rebuilds the columns, even after a crash part-way
     // (X-import-hot-stamp).
     invalidate_hot(store)?;
+    // First, as it may seed the packs, which on a fresh store puts a
+    // re-judge due that the marker's seed below then drops: nothing is
+    // stored for it to judge (X-drain-slowdown).
+    let (engine, class_gen) = filter(config, store)?;
     // An empty store is marked as judged by this build's core, which
     // judges what the import stores, so the server doesn't judge it again.
     lodestar_pipeline::core_rejudge::seed_if_empty(store)
@@ -1090,7 +1094,6 @@ async fn run_job(
     // marked as judged after it: the server judges the rest.
     let current = lodestar_pipeline::core_rejudge::is_current(store)
         .map_err(failed("reading the store's core version"))?;
-    let (engine, class_gen) = filter(config, store)?;
     let sealer = sealer(config);
     let quarantine_secs = config
         .pipeline_config()

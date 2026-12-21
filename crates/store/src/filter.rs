@@ -441,7 +441,8 @@ impl Store {
         }
         let epoch = get(CORE_EPOCH_KEY)?.unwrap_or(0);
         let gated = get(CORE_GATE_KEY)?.is_some();
-        let due = if get(CORE_PASS_KEY)? == Some(version) {
+        let pass = get(CORE_PASS_KEY)?;
+        let due = if pass == Some(version) {
             // A pass under way: on from its place.
             Some(CorePass {
                 phase: get(CORE_PHASE_KEY)?.unwrap_or(1),
@@ -458,7 +459,21 @@ impl Store {
             Some(CorePass::starting(0))
         } else {
             let seen = get(CORE_SEEN_KEY)?.unwrap_or(0);
-            (max_id(&tx)? > seen).then_some(CorePass::starting(seen))
+            let due = (max_id(&tx)? > seen).then_some(CorePass::starting(seen));
+            if due.is_none() && pass.is_some_and(|p| p < version) {
+                // A pass recorded for an older core, with the store judged
+                // by this one, no gate and nothing stored past the mark: a
+                // filter change records the core the store was judged by
+                // (`core_due_from_start`), so this one was recorded before
+                // the marker reached this core and nothing finished it. It
+                // judges nothing this core needs, and kept, it would stop
+                // the mark from moving (`advance_core_seen`), so it goes. A
+                // newer core's pass (a downgrade) is kept, as before.
+                for key in CORE_PASS_KEYS {
+                    tx.execute("DELETE FROM settings WHERE key = ?1", [key])?;
+                }
+            }
+            due
         };
         tx.commit()?;
         Ok(due.map(|p| CorePass { epoch, ..p }))
@@ -655,17 +670,35 @@ impl Store {
 
     /// Marks an empty store as judged by `version` when it records no
     /// core version yet: whatever this build stores next, it judges.
+    ///
+    /// On a store with no torrents, marked or not, a pass recorded on it
+    /// goes too (a filter change before anything was stored, the packs'
+    /// first seeding at a fresh start among them, `core_due_from_start`,
+    /// or a pass a start began over the empty store and didn't finish):
+    /// the re-judge reads only stored torrents, so it has nothing to
+    /// judge, and kept, it would stop [`Store::advance_core_seen`] until a
+    /// full re-judge, so every torrent stored meanwhile would be judged
+    /// again at the next start. [`CORE_EPOCH_KEY`] is left as the change
+    /// moved it: a batch judged before the change is put aside when it's
+    /// stored (`WriteBatch::core_epoch`). The core gate, when set, stays,
+    /// and puts the re-judge due again from the first stored torrent. A
+    /// store with torrents is left as it is.
     pub fn seed_core_marker(&mut self, version: i64) -> Result<()> {
         let tx = crate::begin_write(&mut self.conn)?;
-        let marked: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM settings WHERE key = ?1)
-                 OR EXISTS (SELECT 1 FROM torrents)",
+        let (marked, stored): (bool, bool) = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM settings WHERE key = ?1),
+                    EXISTS (SELECT 1 FROM torrents)",
             [CORE_JUDGED_KEY],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        if !marked {
-            put_setting(&tx, CORE_JUDGED_KEY, version)?;
-            put_setting(&tx, CORE_SEEN_KEY, 0)?;
+        if !stored {
+            if !marked {
+                put_setting(&tx, CORE_JUDGED_KEY, version)?;
+                put_setting(&tx, CORE_SEEN_KEY, 0)?;
+            }
+            for key in CORE_PASS_KEYS {
+                tx.execute("DELETE FROM settings WHERE key = ?1", [key])?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -3943,5 +3976,289 @@ mod tests {
             s.quarantine_count().unwrap(),
             s.quarantined(10).unwrap().len()
         );
+    }
+
+    /// The core version the build in these tests judges by (the filter's
+    /// `CORE_VERSION` in a real one).
+    const CORE: i64 = 9;
+
+    /// Stores a torrent under hash `[n; 20]` as a write would; its id.
+    fn store_row(s: &Store, n: u8) -> i64 {
+        s.conn
+            .execute(
+                "INSERT INTO torrents (info_hash, name, size, piece_len, piece_count,
+                     file_count, info_size, flags, discovered_at, metadata_at, last_seen_at)
+                 VALUES (?1, 'x', 1, 1, 1, 1, 1, 0, 1, 1, 1)",
+                params![&[n; 20][..]],
+            )
+            .unwrap();
+        s.conn.last_insert_rowid()
+    }
+
+    fn setting(s: &Store, key: &str) -> Option<i64> {
+        s.conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()
+            .unwrap()
+    }
+
+    fn pass_keys(s: &Store) -> Vec<&'static str> {
+        CORE_PASS_KEYS
+            .into_iter()
+            .filter(|k| setting(s, k).is_some())
+            .collect()
+    }
+
+    /// The packs' first seeding, as a fresh start or import does it, by
+    /// either path: the fresh store's defaults, or the versions' seed.
+    fn seed_packs(s: &mut Store, fresh: bool) {
+        if fresh {
+            s.conn
+                .execute(
+                    "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, '1')",
+                    [crate::PACKS_FRESH_KEY],
+                )
+                .unwrap();
+            assert!(
+                s.apply_pack_defaults(true, &["spam"], Some(["a", "a"]))
+                    .unwrap()
+            );
+        } else {
+            assert!(
+                s.seed_pack_versions("MW-1@1", "SC-1", "SC-2", "rules")
+                    .unwrap()
+                    .is_some()
+            );
+        }
+    }
+
+    /// A fresh store whose packs are seeded before its first core marker,
+    /// then filled as an import fills it: what it stores, this build
+    /// judged, so the mark moves past it and nothing is judged again at
+    /// the next start. The seeding's pass had nothing to judge.
+    #[test]
+    fn a_fresh_store_seeded_before_its_marker_owes_no_re_judge() {
+        for fresh in [true, false] {
+            let mut s = Store::open_in_memory(StoreConfig::default()).unwrap();
+            let epoch = setting(&s, CORE_EPOCH_KEY).unwrap_or(0);
+            seed_packs(&mut s, fresh);
+            assert!(!pass_keys(&s).is_empty(), "{fresh}: the seeding's pass");
+            s.seed_core_marker(CORE).unwrap();
+            assert_eq!(pass_keys(&s), Vec::<&str>::new(), "{fresh}");
+            // The change still moved the epoch: a batch judged before it is
+            // put aside when it's stored.
+            assert_eq!(setting(&s, CORE_EPOCH_KEY), Some(epoch + 1), "{fresh}");
+            let ids: Vec<i64> = (1..=3).map(|n| store_row(&s, n)).collect();
+            s.advance_core_seen(CORE).unwrap();
+            assert_eq!(setting(&s, CORE_SEEN_KEY), Some(ids[2]), "{fresh}");
+            assert_eq!(s.core_rejudge_due(CORE).unwrap(), None, "{fresh}");
+        }
+    }
+
+    /// A store with no torrents keeps no pass, whatever core it records:
+    /// one put due over it and not finished (a start stopped before its
+    /// re-judge ended, then a filter change) goes when the marker is
+    /// seeded, as an import does first, so what the import stores moves
+    /// the mark. Once a torrent is stored, the pass stays and runs.
+    #[test]
+    fn seeding_drops_a_pass_only_while_nothing_is_stored() {
+        let mut s = Store::open_in_memory(StoreConfig::default()).unwrap();
+        s.seed_core_marker(CORE).unwrap();
+        s.set_pack_switch("malware", false).unwrap();
+        assert_eq!(setting(&s, CORE_PASS_KEY), Some(CORE));
+        s.seed_core_marker(CORE).unwrap();
+        assert_eq!(pass_keys(&s), Vec::<&str>::new());
+        assert_eq!(setting(&s, CORE_JUDGED_KEY), Some(CORE));
+        assert_eq!(s.core_rejudge_due(CORE).unwrap(), None);
+        let id = store_row(&s, 1);
+        s.advance_core_seen(CORE).unwrap();
+        assert_eq!(setting(&s, CORE_SEEN_KEY), Some(id));
+
+        // With a torrent stored, seeding changes nothing: the change's
+        // pass runs from the first stored torrent.
+        s.set_pack_switch("malware", true).unwrap();
+        let before = pass_keys(&s);
+        assert!(!before.is_empty());
+        s.seed_core_marker(CORE).unwrap();
+        assert_eq!(pass_keys(&s), before);
+        assert_eq!(setting(&s, CORE_SEEN_KEY), Some(id));
+        let pass = s.core_rejudge_due(CORE).unwrap().unwrap();
+        assert_eq!((pass.phase, pass.start, pass.after), (1, 0, 0));
+    }
+
+    /// Seeding the marker leaves the core gate as it is: the re-judge it
+    /// puts due still runs from the first stored torrent.
+    #[test]
+    fn seeding_the_marker_keeps_the_core_gate() {
+        let mut s = Store::open_in_memory(StoreConfig::default()).unwrap();
+        s.set_core_switch("CS-3a", false).unwrap();
+        s.set_core_switch("CS-3a", true).unwrap();
+        s.seed_core_marker(CORE).unwrap();
+        assert!(s.core_gate_progress().unwrap().is_some());
+        let pass = s.core_rejudge_due(CORE).unwrap().unwrap();
+        assert_eq!((pass.phase, pass.start, pass.after), (1, 0, 0));
+    }
+
+    /// The state a store seeded since the packs' first seeding moved
+    /// ahead of its core marker is left in: a pass under no version this
+    /// build judges by, the marker at today's core, the mark at 0.
+    fn stale(s: &Store) {
+        for (key, value) in [
+            (CORE_PASS_KEY, 1),
+            (CORE_PHASE_KEY, 1),
+            (CORE_START_KEY, 0),
+            (CORE_AFTER_KEY, 0),
+            (CORE_FOUND_KEY, 0),
+            (CORE_HELD_KEY, 0),
+            (CORE_UNREADABLE_KEY, 0),
+            (CORE_JUDGED_KEY, CORE),
+            (CORE_SEEN_KEY, 0),
+        ] {
+            s.conn
+                .execute(
+                    "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                     ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                    params![key, value],
+                )
+                .unwrap();
+        }
+    }
+
+    /// Such a store heals at its next start while nothing is stored past
+    /// the mark: the pass goes, and what's stored next moves the mark.
+    /// One that stored torrents meanwhile can't be told from one an older
+    /// build filled, so those are judged again once, which clears it.
+    #[test]
+    fn a_pass_for_another_core_goes_when_nothing_is_due() {
+        let mut s = Store::open_in_memory(StoreConfig::default()).unwrap();
+        stale(&s);
+        assert_eq!(s.core_rejudge_due(CORE).unwrap(), None);
+        assert_eq!(pass_keys(&s), Vec::<&str>::new());
+        let id = store_row(&s, 1);
+        s.advance_core_seen(CORE).unwrap();
+        assert_eq!(setting(&s, CORE_SEEN_KEY), Some(id));
+        assert_eq!(s.core_rejudge_due(CORE).unwrap(), None);
+
+        // Filled meanwhile: judged again from the mark, and the pass is
+        // kept until that one replaces it.
+        let mut s = Store::open_in_memory(StoreConfig::default()).unwrap();
+        stale(&s);
+        store_row(&s, 1);
+        let pass = s.core_rejudge_due(CORE).unwrap().unwrap();
+        assert_eq!((pass.phase, pass.start, pass.after), (1, 0, 0));
+        assert_eq!(setting(&s, CORE_PASS_KEY), Some(1));
+        s.set_core_rejudge(CORE, &pass).unwrap();
+        assert!(s.finish_core_rejudge_from(CORE, pass.epoch).unwrap());
+        assert_eq!(pass_keys(&s), Vec::<&str>::new());
+        assert_eq!(s.core_rejudge_due(CORE).unwrap(), None);
+
+        // Under the core gate it stays, and the re-judge runs.
+        let mut s = Store::open_in_memory(StoreConfig::default()).unwrap();
+        stale(&s);
+        s.set_core_switch("CS-3a", false).unwrap();
+        s.set_core_switch("CS-3a", true).unwrap();
+        assert!(s.core_rejudge_due(CORE).unwrap().is_some());
+        assert!(!pass_keys(&s).is_empty());
+    }
+
+    /// A rules change's pass is never dropped by the healing. On a store
+    /// judged by this build's core, a change records this core, so the
+    /// pass runs. A change on a store last judged by a newer core, made
+    /// before this older build first lowers its marker, records the newer
+    /// core: this build returns no pass there, as before, and keeps it, so
+    /// the next upgrade resumes it.
+    #[test]
+    fn a_rules_change_pass_is_never_dropped() {
+        for judged in [CORE, CORE + 1] {
+            let mut s = Store::open_in_memory(StoreConfig::default()).unwrap();
+            s.seed_core_marker(judged).unwrap();
+            let ids: Vec<i64> = (1..=3).map(|n| store_row(&s, n)).collect();
+            s.advance_core_seen(judged).unwrap();
+            assert_eq!(setting(&s, CORE_SEEN_KEY), Some(ids[2]));
+            s.set_pack_switch("malware", false).unwrap();
+            assert_eq!(setting(&s, CORE_PASS_KEY), Some(judged), "{judged}");
+            let due = s.core_rejudge_due(CORE).unwrap();
+            assert_eq!(setting(&s, CORE_PASS_KEY), Some(judged), "{judged}");
+            if judged == CORE {
+                let pass = due.unwrap();
+                assert_eq!((pass.phase, pass.start, pass.after), (1, 0, 0));
+            } else {
+                // The downgrade: marker lowered, pass kept, none run.
+                assert_eq!(due, None);
+                assert_eq!(setting(&s, CORE_JUDGED_KEY), Some(CORE));
+                let pass = s.core_rejudge_due(judged).unwrap().unwrap();
+                assert_eq!((pass.phase, pass.start, pass.after), (1, 0, 0));
+                assert_eq!(setting(&s, CORE_PASS_KEY), Some(judged));
+            }
+        }
+    }
+
+    /// A real re-judge (a newer core than the store was judged by, then a
+    /// filter change part way) runs, and resumes where it was after a
+    /// restart: neither the marker's seed nor the healing touches it.
+    #[test]
+    fn a_core_change_re_judges_and_resumes_across_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let ids: Vec<i64> = {
+            let mut s = Store::open(&path, StoreConfig::default()).unwrap();
+            s.seed_core_marker(CORE - 1).unwrap();
+            let ids: Vec<i64> = (1..=4).map(|n| store_row(&s, n)).collect();
+            s.advance_core_seen(CORE - 1).unwrap();
+            assert_eq!(s.core_rejudge_due(CORE - 1).unwrap(), None);
+            ids
+        };
+        // A build with a newer core starts: every torrent is due.
+        {
+            let mut s = Store::open(&path, StoreConfig::default()).unwrap();
+            s.seed_core_marker(CORE).unwrap();
+            let pass = s.core_rejudge_due(CORE).unwrap().unwrap();
+            assert_eq!((pass.phase, pass.start, pass.after), (1, 0, 0));
+            s.set_core_rejudge(
+                CORE,
+                &CorePass {
+                    after: ids[1],
+                    found: 2,
+                    ..pass
+                },
+            )
+            .unwrap();
+            // Nothing this build stores moves the mark while it runs.
+            s.advance_core_seen(CORE).unwrap();
+            assert_eq!(setting(&s, CORE_SEEN_KEY), Some(ids[3]));
+            assert_eq!(setting(&s, CORE_JUDGED_KEY), Some(CORE - 1));
+        }
+        // Restarted: on from its place.
+        let epoch = {
+            let mut s = Store::open(&path, StoreConfig::default()).unwrap();
+            s.seed_core_marker(CORE).unwrap();
+            let pass = s.core_rejudge_due(CORE).unwrap().unwrap();
+            assert_eq!((pass.phase, pass.after, pass.found), (1, ids[1], 2));
+            assert_eq!(setting(&s, CORE_PASS_KEY), Some(CORE));
+            // A filter change part way starts it again, totals kept.
+            s.set_pack_switch("malware", false).unwrap();
+            let again = s.core_rejudge_due(CORE).unwrap().unwrap();
+            assert_eq!((again.phase, again.after, again.found), (1, 0, 2));
+            assert!(again.epoch > pass.epoch);
+            s.set_core_rejudge(
+                CORE,
+                &CorePass {
+                    after: ids[2],
+                    ..again
+                },
+            )
+            .unwrap();
+            again.epoch
+        };
+        // Restarted again: on from the new place, then finished.
+        let mut s = Store::open(&path, StoreConfig::default()).unwrap();
+        s.seed_core_marker(CORE).unwrap();
+        let pass = s.core_rejudge_due(CORE).unwrap().unwrap();
+        assert_eq!((pass.phase, pass.after, pass.epoch), (1, ids[2], epoch));
+        assert!(s.finish_core_rejudge_from(CORE, pass.epoch).unwrap());
+        assert_eq!(setting(&s, CORE_JUDGED_KEY), Some(CORE));
+        assert_eq!(s.core_rejudge_due(CORE).unwrap(), None);
     }
 }
