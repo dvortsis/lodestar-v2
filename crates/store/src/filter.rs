@@ -673,7 +673,7 @@ impl Store {
     ///
     /// On a store with no torrents, marked or not, a pass recorded on it
     /// goes too (a filter change before anything was stored, the packs'
-    /// first seeding at a fresh start among them, [`core_due_from_start`],
+    /// first seeding at a fresh start among them, `core_due_from_start`,
     /// or a pass a start began over the empty store and didn't finish):
     /// the re-judge reads only stored torrents, so it has nothing to
     /// judge, and kept, it would stop [`Store::advance_core_seen`] until a
