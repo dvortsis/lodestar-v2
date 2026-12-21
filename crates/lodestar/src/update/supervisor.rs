@@ -40,7 +40,7 @@ use super::overlay::{self, Refusal};
 use super::pending::{
     self, ATTEMPTS, Active, Clock, Halted, Kind, Limits, Pending, Probation, Verdict,
 };
-use super::{build_version, testing};
+use super::{build_version, probation, testing};
 
 /// "another Lodestar is using this data folder".
 const EXIT_REFUSED: u8 = 3;
@@ -268,7 +268,8 @@ impl Supervisor {
             };
             let run_id = control::new_run_id();
             let ended = match self.spawn(&plan, &run_id) {
-                Ok(pid) => {
+                // The lifeline is held until the child has been reaped.
+                Ok((pid, _lifeline)) => {
                     drop(plan._file);
                     self.watch(pid, &run_id, pending.as_ref(), &mut signals)
                         .await
@@ -773,7 +774,13 @@ impl Supervisor {
         Some(self.give_up(&p))
     }
 
-    fn spawn(&self, plan: &Plan, run_id: &str) -> std::io::Result<Pid> {
+    /// Starts the child: its pid, and the lifeline's writer where there's
+    /// one (`probation::LIFELINE`), to hold while the child runs.
+    fn spawn(
+        &self,
+        plan: &Plan,
+        run_id: &str,
+    ) -> std::io::Result<(Pid, Option<std::io::PipeWriter>)> {
         let hint = Hint {
             pid: std::process::id(),
             run_id: run_id.to_string(),
@@ -795,12 +802,26 @@ impl Supervisor {
         if let Some((key, value)) = crate::thp::child_env(crate::thp::from_env()) {
             command.env(key, value);
         }
+        // No parent-death signal outside Linux: the child's standard input
+        // is a pipe whose only writer is this process's (close-on-exec, so
+        // the child never holds it). It ends when this process dies,
+        // however it dies, and the child then stops (`probation.rs`).
+        let lifeline = if probation::LIFELINE {
+            let (reader, writer) = std::io::pipe()?;
+            command
+                .stdin(reader)
+                .env(probation::LIFELINE_ENV, probation::LIFELINE_ON_STDIN);
+            Some(writer)
+        } else {
+            None
+        };
         let child = command.spawn()?;
         // Never `Child::wait`: the reaper collects it. Dropping the handle
         // leaves the process running.
         let raw = child.id() as i32;
         drop(child);
-        Pid::from_raw(raw).ok_or_else(|| std::io::Error::other("no child process id"))
+        let pid = Pid::from_raw(raw).ok_or_else(|| std::io::Error::other("no child process id"))?;
+        Ok((pid, lifeline))
     }
 
     /// Waits for the child to exit, forwarding signals, reaping, and
