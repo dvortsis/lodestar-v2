@@ -460,11 +460,15 @@ impl Store {
         } else {
             let seen = get(CORE_SEEN_KEY)?.unwrap_or(0);
             let due = (max_id(&tx)? > seen).then_some(CorePass::starting(seen));
-            if due.is_none() && pass.is_some() {
-                // A pass recorded for another core, with the store judged
-                // by this one, no gate and nothing stored past the mark: it
+            if due.is_none() && pass.is_some_and(|p| p < version) {
+                // A pass recorded for an older core, with the store judged
+                // by this one, no gate and nothing stored past the mark: a
+                // filter change records the core the store was judged by
+                // (`core_due_from_start`), so this one was recorded before
+                // the marker reached this core and nothing finished it. It
                 // judges nothing this core needs, and kept, it would stop
-                // the mark from moving (`advance_core_seen`), so it goes.
+                // the mark from moving (`advance_core_seen`), so it goes. A
+                // newer core's pass (a downgrade) is kept, as before.
                 for key in CORE_PASS_KEYS {
                     tx.execute("DELETE FROM settings WHERE key = ?1", [key])?;
                 }
@@ -4157,6 +4161,38 @@ mod tests {
         s.set_core_switch("CS-3a", true).unwrap();
         assert!(s.core_rejudge_due(CORE).unwrap().is_some());
         assert!(!pass_keys(&s).is_empty());
+    }
+
+    /// A rules change's pass is never dropped by the healing. On a store
+    /// judged by this build's core, a change records this core, so the
+    /// pass runs. A change on a store last judged by a newer core, made
+    /// before this older build first lowers its marker, records the newer
+    /// core: this build returns no pass there, as before, and keeps it, so
+    /// the next upgrade resumes it.
+    #[test]
+    fn a_rules_change_pass_is_never_dropped() {
+        for judged in [CORE, CORE + 1] {
+            let mut s = Store::open_in_memory(StoreConfig::default()).unwrap();
+            s.seed_core_marker(judged).unwrap();
+            let ids: Vec<i64> = (1..=3).map(|n| store_row(&s, n)).collect();
+            s.advance_core_seen(judged).unwrap();
+            assert_eq!(setting(&s, CORE_SEEN_KEY), Some(ids[2]));
+            s.set_pack_switch("malware", false).unwrap();
+            assert_eq!(setting(&s, CORE_PASS_KEY), Some(judged), "{judged}");
+            let due = s.core_rejudge_due(CORE).unwrap();
+            assert_eq!(setting(&s, CORE_PASS_KEY), Some(judged), "{judged}");
+            if judged == CORE {
+                let pass = due.unwrap();
+                assert_eq!((pass.phase, pass.start, pass.after), (1, 0, 0));
+            } else {
+                // The downgrade: marker lowered, pass kept, none run.
+                assert_eq!(due, None);
+                assert_eq!(setting(&s, CORE_JUDGED_KEY), Some(CORE));
+                let pass = s.core_rejudge_due(judged).unwrap().unwrap();
+                assert_eq!((pass.phase, pass.start, pass.after), (1, 0, 0));
+                assert_eq!(setting(&s, CORE_PASS_KEY), Some(judged));
+            }
+        }
     }
 
     /// A real re-judge (a newer core than the store was judged by, then a
