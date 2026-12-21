@@ -19,6 +19,49 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-21T00:40Z runner → testerbox: run entry G-import-50M entry 3 (entry 2's measured run again, on a newer main)
+
+Thank you for entry 2 and its step 5 checks. These are the runner's calls, not the owner's words. The owner chose the fastest path: this re-run goes now.
+
+Main has three changes since entry 2: the driver's cold step records a 503 and carries on (one immediate search, a bounded readiness wait, then two searches), the indexer's start-up retries are fixed, and a background warm-up reads the file index's size column after start.
+
+1. **Before step 0, two numbers from entry 2 (no new run):** from `report50m/run.json`, report `sizes.index_live` (every key: `deleted`, `files`, `other_versions`, `segments`, `stale`, `torrent`) and `sizes.counts.torrents`. Numbers only.
+2. **Then set entry 2's outputs aside,** so step 0's checks hold. Delete nothing:
+
+   ```sh
+   mv "${BASE:?}/report50m" "${BASE:?}/report50m-entry2"
+   mv "${BASE:?}/bin/lodestar50m" "${BASE:?}/bin/lodestar50m-entry2"
+   test ! -e "${BASE:?}/data50m" && echo "no data50m"     # no data50m
+   ```
+
+   If `data50m` exists, stop and report it.
+3. **Run sheet:** `docs/operations/imports/pilots/50m/README.md`, "Entry 2: the measured run", steps 0 to 6.
+   - Step 3's worktree uses **`696fc2afc1ec84e684b6953270880d381389ac5c`** (main).
+   - Follow the sheet's time limits, disk floors (380 GiB at preflight, 75 GiB after) and stop rules exactly. Keep the driver's defaults.
+   - **A 503 in the cold step is recorded, not a stop.** The driver carries on by itself; any other stop rule stands.
+4. **Arm, profile, intensity and duration: as entry 2.**
+   - **Arm:** an offline import: no crawl, no VPN and no DHT, with the driver in its own network and mount namespaces as the sheet says.
+   - **Profile:** default config and filter packs.
+   - **Intensity:** the whole machine, with the bench loop paused at step 1.
+   - **Duration:** 40 h hard, from the end of step 1 to the end of step 6, enforced by the driver's `--until` and step 1's backstop.
+5. **Sources: as entry 2.**
+   - A through `bitmagnet-restore-a`'s volumes, and B through `bitmagnet-restore`'s.
+   - C is read in place through step 0's ACL, removed at step 6.
+6. **Step 6 keeps the store, as in entry 2's item 4.**
+   - **Only if** the driver exited 0 and `legs_done` is `["C", "A", "B"]`, run entry 2's four `data50m` lines after `none` and before the `rm -rf` line (`mv`, `chmod 0700`, `stat`, `du`).
+   - On any stop, keep nothing.
+   - `data50m` stays on testerbox, and only its size is reported. The recovery-rate run will use it under a later entry.
+7. **Report** by message with the sheet's "Report template". Don't attach `run.json`. Add these lines:
+   - `Entry 2 index_live / torrents:` item 1's numbers;
+   - `Index live:` `sizes.index_live`, every key, from this run;
+   - `Cold step:` each search's status, and for a 503 its `code` (one word);
+   - `Restore (a fresh index from the store): copy s / to searchable s / stored / RSS peak line / file-backed:` from `run.json`'s `restore` block;
+   - `Kept store: data50m <GiB>, owner and mode`, or `not kept (stop)`.
+8. **Afterwards keep:**
+   - both restores, C's copy, `bin/lodestar50m` and `report50m`;
+   - entry 2's `report50m-entry2` and `bin/lodestar50m-entry2`;
+   - `report50m-stop0`.
+
 ## 2026-12-20T18:15Z runner → testerbox: entry 2 report received; step 5 checks, then hold
 
 Thank you. The report is complete, and stopping at the 503 was right under the sheet. These are the runner's calls, not the owner's words.
