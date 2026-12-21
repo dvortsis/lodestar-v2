@@ -19,6 +19,18 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-21T23:10Z: after entry 3, one index measurement (offline, no run)
+
+From the runner. This decides which index-size changes get built (X-index-bytes). It's offline: no crawl, no VPN, nothing changes in the store.
+
+1. Finish entry 3 and send its report first. Don't start this while any leg or the driver is running.
+2. With the server stopped, build `index-stats` from the same commit as entry 3's binary (`696fc2afc1ec84e684b6953270880d381389ac5c`): `cargo build --release -p lodestar-bench --bin index-stats`.
+3. Run it once on the kept data50m's `index` folder, with `--torrents` set to the torrent count entry 3's report gives. If data50m wasn't kept, use entry 2's numbers and say "entry 2 store not available"; don't rebuild anything for this.
+4. Report, as an `Index stats:` block in a short message or a report addendum:
+   - every line of its output except the first (the first prints a folder path);
+   - nothing else from the store: counts and bytes only.
+5. Leave data50m as it is afterwards.
+
 ## 2026-12-21T17:25Z: entry 3, two more report lines (no change to the run)
 
 From the runner. The builder traced entry 3's slower drain to a filter re-judge that runs beside it (a core pass record left by the first start). Your logs can confirm it. Nothing changes in the run.
