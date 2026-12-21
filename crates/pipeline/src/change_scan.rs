@@ -303,6 +303,10 @@ pub struct Setup {
     /// Readers don't open their connection.
     #[cfg(test)]
     pub(crate) no_open: bool,
+    /// The readers are counted only once each has ended: the order where
+    /// a reader that won't open is gone before the count.
+    #[cfg(test)]
+    pub(crate) count_after_exit: bool,
     /// Asked before each chunk is read: `true` fails it.
     #[cfg(test)]
     pub(crate) fail_chunk: Option<TestHook>,
@@ -342,6 +346,8 @@ impl Setup {
             #[cfg(test)]
             no_open: false,
             #[cfg(test)]
+            count_after_exit: false,
+            #[cfg(test)]
             fail_chunk: None,
             #[cfg(test)]
             fail_listing: None,
@@ -375,6 +381,8 @@ struct State {
     posted: Vec<Posted>,
     /// Readers that opened their connection.
     opened: usize,
+    /// Readers not yet ended: all of them at the start, each counting
+    /// itself out as it ends.
     alive: usize,
 }
 
@@ -425,7 +433,24 @@ impl Readers {
                     .ok()
             })
             .collect();
-        shared.lock().alive = threads.len();
+        #[cfg(test)]
+        if setup.count_after_exit {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !threads.iter().all(JoinHandle::is_finished) && Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+        }
+        // Each reader counts itself out as it ends (`Alive`), and may have
+        // ended already: only the ones that never started are taken off
+        // here. Setting the count to the threads started would count a
+        // reader that ended back in, and a scan whose readers won't open
+        // would then wait out OPEN_DEADLINE instead of stopping.
+        let unstarted = n - threads.len();
+        if unstarted > 0 {
+            let mut st = shared.lock();
+            st.alive = st.alive.saturating_sub(unstarted);
+            shared.wake.notify_one();
+        }
         Readers {
             shared,
             threads,
