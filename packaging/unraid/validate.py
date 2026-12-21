@@ -5,12 +5,13 @@ Run: python3 packaging/unraid/validate.py [--release vX.Y.Z]
 Each template must be well-formed XML and carry the fields CA requires.
 
 Image tag and links (X-aud-unraid-pin, docs/decisions/2026-12-21-X-aud-unraid-pin.md): on main
-every template pulls :latest and links main. A release branch pins them with pin.py to the
+every template pulls :latest and links main. A release pins them with pin.py to the
 workspace version in Cargo.toml: the image's version tag, and this repository's links at that
-version's tag. --release vX.Y.Z (the tag being published) also refuses a template that isn't
-pinned to that release.
+version's tag; pin.py --unpin puts them back. --release vX.Y.Z (the tag being published) also
+refuses a template that isn't pinned to that release.
 """
 import argparse
+import importlib.util
 import re
 import shlex
 import sys
@@ -26,15 +27,58 @@ TEMPLATES = {
     # restarts (X-gluetun-restart-recover).
     "lodestar-gluetun.xml": {"webui": True, "extra": "--network=container:gluetun", "paths": {"/data"},
                              "vars": {"LODESTAR_EXIT_ON_NETWORK_LOSS"}},
+    # "requires" is the oldest Lodestar the template works with, as vMAJOR.MINOR. Unraid's template
+    # format has no field for it (<Requires> is free text shown on the install page), so this table
+    # is the machine-readable source: check() makes the Overview and <Requires> name it, and refuses
+    # a pin to an older release.
     "lodestar-worker.xml": {"webui": False, "vars": {"LODESTAR_JOIN", "LODESTAR_TOKEN"}, "requires": "v0.6"},
 }
 IMAGE = "ghcr.io/dvortsis/lodestar-v2"
-# MAJOR.MINOR.PATCH with an optional pre-release part, as release.yml tags it.
-VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z][0-9A-Za-z.-]*)?")
+ROOT = Path(__file__).resolve().parents[2]
+ROOT_CARGO = ROOT / "Cargo.toml"
+
+
+def _load_update_manifest():
+    """release.yml's own version check (update_manifest.py check-version), so a template can pin
+    exactly the versions a release can be tagged with."""
+    spec = importlib.util.spec_from_file_location(
+        "update_manifest", ROOT / ".github" / "scripts" / "update_manifest.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_UPDATE_MANIFEST = _load_update_manifest()
+REQUIRES = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+
+
+def is_version(v: str) -> bool:
+    """Strict semantic version MAJOR.MINOR.PATCH[-prerelease], no build metadata, as release.yml's
+    check-version step accepts it."""
+    try:
+        _UPDATE_MANIFEST.check_version(v)
+    except _UPDATE_MANIFEST.Refused:
+        return False
+    return True
+
+
+def base_version(v: str) -> tuple[int, int, int]:
+    """MAJOR.MINOR.PATCH of a version that is_version accepts, its pre-release part aside."""
+    major, minor, patch = v.split("-", 1)[0].split(".")
+    return int(major), int(minor), int(patch)
+
+
+def minimum(rules: dict) -> tuple[int, int, int] | None:
+    """The oldest release a template works with, from its "requires" entry, or None."""
+    if "requires" not in rules:
+        return None
+    m = REQUIRES.fullmatch(rules["requires"])
+    if not m:
+        raise ValueError(f"TEMPLATES 'requires' {rules['requires']!r} is not vMAJOR.MINOR")
+    return int(m.group(1)), int(m.group(2)), 0
 # A link into this repository's files at a ref (a branch or a tag); group 2 is the ref.
 REPO_LINK = re.compile(r"(https://(?:github\.com/dvortsis/lodestar-v2/(?:raw|blob|tree)"
                        r"|raw\.githubusercontent\.com/dvortsis/lodestar-v2)/)([^/\s<>\"']+)(?=/)")
-ROOT_CARGO = Path(__file__).resolve().parents[2] / "Cargo.toml"
 PIN_HOWTO = "run python3 packaging/unraid/pin.py on the release branch (it pins to Cargo.toml's version)"
 NETWORK_CONTAINER = re.compile(r"--net(?:work)?[= ]container:(\S+)")
 # Only `lodestar worker` reads it. The main Lodestar (serve) refuses to start while it is set,
@@ -120,7 +164,7 @@ def pin_errors(path: Path, root: ET.Element, text: str) -> list[str]:
     """The image tag and the repository links agree: :latest with links to main (main), or a
     version tag X.Y.Z with links to its git tag vX.Y.Z (a release). TemplateURL is this file."""
     tag = image_tag(root)
-    if tag is None or (tag != "latest" and not VERSION.fullmatch(tag)):
+    if tag is None or (tag != "latest" and not is_version(tag)):
         return [f"<Repository> must be {IMAGE}:latest on main or {IMAGE}:X.Y.Z on a release; {PIN_HOWTO}"]
     ref = "main" if tag == "latest" else f"v{tag}"
     errors = [f"links {m.group(2)!r}, but the image tag is {tag!r}: every link into the repository "
@@ -161,7 +205,7 @@ def release_errors(pins: dict[str, str | None], cargo: Path, release: str | None
                 errors.append(f"the templates pin {t}, but {cargo.name}'s version is {base}; {PIN_HOWTO}")
     if release is not None:
         version = release[1:] if release.startswith("v") else ""
-        if not VERSION.fullmatch(version):
+        if not is_version(version):
             return errors + [f"--release {release!r} is not vMAJOR.MINOR.PATCH[-prerelease]"]
         # A pre-release tag may ship the template pinned to its final version, so the final tag
         # can go on the same commit as the last release candidate.
@@ -215,6 +259,13 @@ def check(path: Path, rules: dict) -> list[str]:
     # Docker's default stop timeout (10 s) would kill it first.
     if "--stop-timeout=60" not in extra.split():
         errors.append("ExtraParams must contain --stop-timeout=60")
+    # A pinned template pulls exactly that release; one older than the template needs can't run it
+    # (a pre-release of the minimum counts as it).
+    tag = image_tag(root)
+    floor = minimum(rules)
+    if floor is not None and tag is not None and is_version(tag) and base_version(tag) < floor:
+        errors.append(f"pins {tag}, but this template needs Lodestar {rules['requires']} or newer "
+                      f"(TEMPLATES 'requires'); pin a release that has it, or change the template")
     if "requires" in rules and rules["requires"] not in (root.findtext("Overview") or ""):
         errors.append(f"Overview must say it requires Lodestar {rules['requires']}+")
     # <Requires> is shown on the install page. Every template carries the element; one that
