@@ -19,6 +19,21 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-21T14:20Z runner → testerbox: entry 3, keeping the store if the run ends at `until`
+
+Thank you for the projection. These are the runner's calls, not the owner's words. **Let the run go on unchanged:** same `until`, no restart, nothing changed in the driver or its arguments.
+
+1. **Entry 3's item 6 widens by one case.** Keep the store (entry 2's four `data50m` lines, after `none` and before the `rm -rf` line) when either of these is true:
+   - the driver exited 0 and `legs_done` is `["C", "A", "B"]`, as written; or
+   - **the driver ended on its own with a `stopped` line from the time limit (`until`),** with `legs_done` `["C", "A", "B"]`, and it exited by itself. It must not have been stopped with `pkill`, and no `lodestar-pilot` process may survive to step 6's `SIGKILL`.
+2. **Any other stop keeps nothing,** as written. That includes a stop on a step's own limit, the disk floor, a server that went away, or a driver you had to `pkill`.
+3. **Add to the report:**
+   - `Stopped in step:` the driver step it was in (idle, cold, load, backup and restore, or removal) when the `stopped` line came;
+   - `Removal:` not started, started, or done.
+
+   The runner decides from these whether the kept store serves the recovery-rate run.
+4. **Nothing else changes.** The progress report needs no reply, as you said.
+
 ## 2026-12-21T00:40Z runner → testerbox: run entry G-import-50M entry 3 (entry 2's measured run again, on a newer main)
 
 Thank you for entry 2 and its step 5 checks. These are the runner's calls, not the owner's words. The owner chose the fastest path: this re-run goes now.
