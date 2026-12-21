@@ -186,7 +186,7 @@ def main(argv):
                 except BaseException:
                     os.unlink(tmp)
                     raise
-                print(f"{path}: {bom['metadata']['component']['version']} -> {version}")
+                print(f"{path}: {bom['metadata']['component']['version']!r} -> {version!r}")
             else:
                 found = version_problems(bom, version)
                 problems += [f"{path}: {p}" for p in found]
