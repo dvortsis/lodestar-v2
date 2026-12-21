@@ -253,6 +253,30 @@ lodestar_log::catalogue! {
         message: "Alerts made with Show unverified now include imports",
         fields: { rewritten: Size, unparseable: Size, too_long: Size },
     }
+    /// The start's warm-up of the serving index ended (X-cold-search-503):
+    /// `bytes` of fast-field columns read into the page cache in
+    /// `elapsed_ms`, `columns` the ones read whole (`none`, or a prefix of
+    /// `files.size,torrents.id,files.torrent`), `capped` if it stopped at
+    /// its byte cap, `stopped` if the handle stopped or a swap retired the
+    /// index first. Once per start.
+    INDEX_WARMED {
+        id: "search.index_warmed",
+        component: Search,
+        level: Info,
+        message: "Index: read-ahead of the first searches' columns ended",
+        fields: { bytes: Label, columns: Label, capped: Label, stopped: Label, elapsed_ms: Label },
+    }
+    /// A step of the start's warm-up failed, so it ended there
+    /// (X-cold-search-503): `step` `open` or `read` (of `column`) or
+    /// `start` (its thread didn't start; `column` `none`). Searches read
+    /// what it didn't from disk themselves, as without it.
+    INDEX_WARM_FAILED {
+        id: "search.index_warm_failed",
+        component: Search,
+        level: Warn,
+        message: "Index: read-ahead stopped early; the first searches read from disk",
+        fields: { step: Label, column: Label, error: Error },
+    }
 }
 
 /// The search crate's error by its kind: Tantivy's text can carry query

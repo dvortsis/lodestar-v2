@@ -150,5 +150,13 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 	'search.saved_verified_rewritten': [
 		m.settings_logging_ev_search_saved_verified_rewritten_n,
 		m.settings_logging_ev_search_saved_verified_rewritten_h
+	],
+	'search.index_warmed': [
+		m.settings_logging_ev_search_index_warmed_n,
+		m.settings_logging_ev_search_index_warmed_h
+	],
+	'search.index_warm_failed': [
+		m.settings_logging_ev_search_index_warm_failed_n,
+		m.settings_logging_ev_search_index_warm_failed_h
 	]
 };

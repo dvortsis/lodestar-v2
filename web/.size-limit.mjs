@@ -569,7 +569,8 @@ const eventNamesLimits = {
 	// runner §2.26, X-sec-S8-29-31: measured 2303 B with the file-list event, + 10%, rounded up to 64 B.
 	// runner's grant, X-crfix-search-index-b: measured 2759 B with the store-behind-index event, + 32 B.
 	// runner's grant, X-index-watermark-guard: measured 2924 B with the index-behind-log event, + 32 B.
-	search: '2956 B',
+	// runner's grant, X-warm-log-events: measured 3146 B with the two index read-ahead events, + 32 B.
+	search: '3178 B',
 	// runner §2.26, UP-1: measured 704 B, the watch labels.
 	// runner §2.26, X-filter03-leftovers-3: measured 926 B with the two watch-folder events, + 300 B,
 	// rounded up to 64 B.
