@@ -667,26 +667,31 @@ impl Store {
     /// Marks an empty store as judged by `version` when it records no
     /// core version yet: whatever this build stores next, it judges.
     ///
-    /// A pass recorded on it goes too (a filter change on the store
-    /// before its first marker, the packs' first seeding at a fresh start
-    /// among them, [`core_due_from_start`]): it has nothing to judge, and
-    /// kept, it would outlive the marker under no version this build
-    /// judges by and stop [`Store::advance_core_seen`] until a full
-    /// re-judge, so every torrent stored meanwhile would be judged again
-    /// at the next start. [`CORE_EPOCH_KEY`] is left as the change moved
-    /// it: a batch judged before the change is put aside when it's stored
-    /// (`WriteBatch::core_epoch`). The core gate, when set, stays.
+    /// On a store with no torrents, marked or not, a pass recorded on it
+    /// goes too (a filter change before anything was stored, the packs'
+    /// first seeding at a fresh start among them, [`core_due_from_start`],
+    /// or a pass a start began over the empty store and didn't finish):
+    /// the re-judge reads only stored torrents, so it has nothing to
+    /// judge, and kept, it would stop [`Store::advance_core_seen`] until a
+    /// full re-judge, so every torrent stored meanwhile would be judged
+    /// again at the next start. [`CORE_EPOCH_KEY`] is left as the change
+    /// moved it: a batch judged before the change is put aside when it's
+    /// stored (`WriteBatch::core_epoch`). The core gate, when set, stays,
+    /// and puts the re-judge due again from the first stored torrent. A
+    /// store with torrents is left as it is.
     pub fn seed_core_marker(&mut self, version: i64) -> Result<()> {
         let tx = crate::begin_write(&mut self.conn)?;
-        let marked: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM settings WHERE key = ?1)
-                 OR EXISTS (SELECT 1 FROM torrents)",
+        let (marked, stored): (bool, bool) = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM settings WHERE key = ?1),
+                    EXISTS (SELECT 1 FROM torrents)",
             [CORE_JUDGED_KEY],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        if !marked {
-            put_setting(&tx, CORE_JUDGED_KEY, version)?;
-            put_setting(&tx, CORE_SEEN_KEY, 0)?;
+        if !stored {
+            if !marked {
+                put_setting(&tx, CORE_JUDGED_KEY, version)?;
+                put_setting(&tx, CORE_SEEN_KEY, 0)?;
+            }
             for key in CORE_PASS_KEYS {
                 tx.execute("DELETE FROM settings WHERE key = ?1", [key])?;
             }
@@ -3969,7 +3974,8 @@ mod tests {
         );
     }
 
-    /// Today's core version, as the filter's `CORE_VERSION` would give it.
+    /// The core version the build in these tests judges by (the filter's
+    /// `CORE_VERSION` in a real one).
     const CORE: i64 = 9;
 
     /// Stores a torrent under hash `[n; 20]` as a write would; its id.
@@ -4045,6 +4051,37 @@ mod tests {
             assert_eq!(setting(&s, CORE_SEEN_KEY), Some(ids[2]), "{fresh}");
             assert_eq!(s.core_rejudge_due(CORE).unwrap(), None, "{fresh}");
         }
+    }
+
+    /// A store with no torrents keeps no pass, whatever core it records:
+    /// one put due over it and not finished (a start stopped before its
+    /// re-judge ended, then a filter change) goes when the marker is
+    /// seeded, as an import does first, so what the import stores moves
+    /// the mark. Once a torrent is stored, the pass stays and runs.
+    #[test]
+    fn seeding_drops_a_pass_only_while_nothing_is_stored() {
+        let mut s = Store::open_in_memory(StoreConfig::default()).unwrap();
+        s.seed_core_marker(CORE).unwrap();
+        s.set_pack_switch("malware", false).unwrap();
+        assert_eq!(setting(&s, CORE_PASS_KEY), Some(CORE));
+        s.seed_core_marker(CORE).unwrap();
+        assert_eq!(pass_keys(&s), Vec::<&str>::new());
+        assert_eq!(setting(&s, CORE_JUDGED_KEY), Some(CORE));
+        assert_eq!(s.core_rejudge_due(CORE).unwrap(), None);
+        let id = store_row(&s, 1);
+        s.advance_core_seen(CORE).unwrap();
+        assert_eq!(setting(&s, CORE_SEEN_KEY), Some(id));
+
+        // With a torrent stored, seeding changes nothing: the change's
+        // pass runs from the first stored torrent.
+        s.set_pack_switch("malware", true).unwrap();
+        let before = pass_keys(&s);
+        assert!(!before.is_empty());
+        s.seed_core_marker(CORE).unwrap();
+        assert_eq!(pass_keys(&s), before);
+        assert_eq!(setting(&s, CORE_SEEN_KEY), Some(id));
+        let pass = s.core_rejudge_due(CORE).unwrap().unwrap();
+        assert_eq!((pass.phase, pass.start, pass.after), (1, 0, 0));
     }
 
     /// Seeding the marker leaves the core gate as it is: the re-judge it
