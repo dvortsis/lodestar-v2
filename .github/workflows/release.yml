@@ -15,6 +15,10 @@ name: Release
 #   daily/manual run -> the same files as workflow artifacts only
 #   pull request     -> only when packaging, this workflow, the Cargo manifests or
 #                       lockfile or the toolchain change, or the PR has `full-ci`
+# Every package run also writes CycloneDX SBOMs (package-sbom, and the web UI's
+# in package-web), shipped beside the packages. Tags and the nightly attest the
+# build provenance of every package and SBOM (package-attest) before a draft
+# release can exist; pull requests build the SBOMs but attest nothing.
 # Code signing is skipped until the owner adds the WINDOWS_CERT_* secrets.
 
 on:
@@ -771,6 +775,134 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      # The UI's SBOM (audit F-021): every package in the lockfile that `npm ci`
+      # just installed. The build tools are in it too, marked as development
+      # dependencies, because the UI embedded in every binary is made with them.
+      - name: Web UI SBOM
+        env:
+          VERSION: ${{ needs.package-gate.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir sbom
+          name=lodestar-$VERSION-web-ui.cdx.json
+          (cd web && npm sbom --package-lock-only --sbom-format cyclonedx --sbom-type application) >"sbom/$name"
+          python3 -I - "sbom/$name" <<'EOF'
+          import json, sys
+          bom = json.load(open(sys.argv[1], encoding="utf-8"))
+          names = {c.get("name") for c in bom.get("components", [])}
+          assert bom.get("bomFormat") == "CycloneDX", bom.get("bomFormat")
+          assert bom["metadata"]["component"]["purl"].startswith("pkg:npm/lodestar-web@"), bom["metadata"]["component"]
+          # Packages the bundle is made from (svelte) and ships (bits-ui).
+          assert {"svelte", "bits-ui"} <= names, sorted(names)[:20]
+          print(f"{sys.argv[1]}: {len(names)} packages")
+          EOF
+          (cd sbom && sha256sum "$name" >"$name.sha256" && cat "$name.sha256")
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-sbom-web
+          path: sbom/*
+          if-no-files-found: error
+          retention-days: 14
+
+  # The release binaries' SBOMs (audit F-021): one CycloneDX file per shipped
+  # platform, listing every crate the binary is built from (the release
+  # features, the target's own dependencies, build dependencies included),
+  # read from the committed Cargo.lock.
+  package-sbom:
+    name: packages (Rust SBOM)
+    needs: package-gate
+    if: needs.package-gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.package-gate.outputs.version }}
+      # The SBOMs' timestamp: the build date every artifact carries.
+      SOURCE_DATE_EPOCH: ${{ needs.package-gate.outputs.source_date_epoch }}
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: "1.100.1"
+      # The same compiler as the release binaries (INFRA-08): it builds the
+      # tool and resolves the dependencies the SBOMs list.
+      - name: rustc is the pinned version
+        run: |
+          want=$(tr -d '\r' < rust-toolchain.toml | sed -n 's/^channel = "\([0-9][0-9.]*\)"$/\1/p')
+          [ -n "$want" ] || { echo "::error::rust-toolchain.toml names no exact channel"; exit 1; }
+          got=$(rustc -V | tr -d '\r')
+          echo "$got"
+          case "$got" in "rustc $want "*) ;; *) echo "::error::release builds use rust-toolchain.toml's $want, but rustc is: $got"; exit 1 ;; esac
+
+      # The shared build cache only on pull requests, like the package jobs.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: github.event_name == 'pull_request'
+        with:
+          key: package-sbom
+
+      # Built from source with its own lockfile, like the other release tools.
+      - name: Install cargo-cyclonedx
+        # A pull request's build cache can bring back an earlier copy, so there it installs only when the
+        # pinned version is missing. Every other run has no cache and always builds it.
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = pull_request ] && cargo cyclonedx --version 2>/dev/null | grep -q ' 0\.5\.10$'; then
+            echo "cargo-cyclonedx 0.5.10 from the pull request's cache"
+          else
+            cargo install --locked --force cargo-cyclonedx@0.5.10
+          fi
+
+      # The release builds' settings: `-p lodestar`, no default features, `web`
+      # (package-linux, package-windows, the Dockerfile). The tool writes a file
+      # beside every workspace member's Cargo.toml; only the binary's is kept.
+      - name: Rust SBOMs, one per platform
+        run: |
+          set -euo pipefail
+          mkdir dist
+          for pair in x86_64-unknown-linux-musl:x86_64-linux-musl aarch64-unknown-linux-musl:aarch64-linux-musl \
+                      x86_64-pc-windows-msvc:x86_64-windows; do
+            target=${pair%%:*}
+            name=lodestar-$VERSION-${pair#*:}.cdx
+            cargo cyclonedx --manifest-path crates/lodestar/Cargo.toml --no-default-features --features web \
+              --target "$target" --format json --spec-version 1.5 --override-filename "$name"
+            mv "crates/lodestar/$name.json" dist/
+          done
+          # The SBOMs describe the committed lockfile, not one the tool resolved afresh.
+          git diff --exit-code -- Cargo.lock
+          base=$(awk -F'"' '/^version *=/ { print $2; exit }' Cargo.toml)
+          python3 -I - "$base" dist/*.cdx.json <<'EOF'
+          import json, sys
+          base, paths = sys.argv[1], sys.argv[2:]
+          assert len(paths) == 3, paths
+          for path in paths:
+              bom = json.load(open(path, encoding="utf-8"))
+              top = bom["metadata"]["component"]
+              names = {c.get("name") for c in bom.get("components", [])}
+              assert bom.get("bomFormat") == "CycloneDX" and bom.get("specVersion") == "1.5", path
+              assert (top.get("name"), top.get("version")) == ("lodestar", base), (path, top.get("name"), top.get("version"))
+              assert all(c.get("purl", "").startswith("pkg:cargo/") for c in bom["components"]), path
+              # The workspace crates and a third-party crate are listed; the
+              # `fixture` feature's test data crate (not in releases) is not.
+              assert {"lodestar-store", "lodestar-search", "tokio"} <= names, (path, sorted(names)[:20])
+              assert "lodestar-bench" not in names, path
+              # Each platform's own dependencies only.
+              assert ("lodestar-winfs" in names) == path.endswith("-windows.cdx.json"), path
+              print(f"{path}: {len(names)} crates")
+          EOF
+          (cd dist && for f in *.cdx.json; do sha256sum "$f" >"$f.sha256"; cat "$f.sha256"; done)
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-sbom-rust
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
   package-linux:
     name: tarball (${{ matrix.arch }})
     needs: [package-gate, package-web]
@@ -1150,10 +1282,69 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # Build provenance for every package and SBOM (audit F-021), in the
+  # repository's attestations: `gh attestation verify <file> --repo
+  # dvortsis/lodestar-v2`. Tags and the nightly only, never a pull request.
+  # The only release.yml job besides publish that holds id-token and
+  # attestations write, so it runs no repository code: it downloads, checks
+  # and attests (.github/scripts/runner_guard.py). The draft release needs it.
+  package-attest:
+    name: attest packages
+    needs: [package-gate, package-web, package-sbom, package-linux, package-windows]
+    if: >-
+      needs.package-gate.outputs.run == 'true' && github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-{linux-*,windows,sbom-*}
+          merge-multiple: true
+          path: dist
+
+      # The subjects: every file the draft release attaches but the checksum
+      # files, by name, each matching the checksum its job wrote. A file
+      # that's missing, or downloaded but not named here, fails the job, so
+      # no package or SBOM ships unattested.
+      - name: The files to attest
+        working-directory: dist
+        env:
+          VERSION: ${{ needs.package-gate.outputs.version }}
+          MSI_VERSION: ${{ needs.package-gate.outputs.msi_version }}
+        run: |
+          set -euo pipefail
+          # The MSI's name has only MAJOR.MINOR.PATCH (build-msi.ps1).
+          names=("lodestar-$VERSION-x86_64-linux-musl.tar.gz" "lodestar-$VERSION-aarch64-linux-musl.tar.gz"
+                 "lodestar-$VERSION-x86_64-linux-musl" "lodestar-$VERSION-aarch64-linux-musl"
+                 "lodestar-$MSI_VERSION-x86_64.msi" "lodestar-$VERSION-x86_64-windows-portable.zip"
+                 "lodestar-$VERSION-x86_64-linux-musl.cdx.json" "lodestar-$VERSION-aarch64-linux-musl.cdx.json"
+                 "lodestar-$VERSION-x86_64-windows.cdx.json" "lodestar-$VERSION-web-ui.cdx.json")
+          for f in "${names[@]}"; do
+            [ -f "$f" ] && [ -f "$f.sha256" ] || { echo "::error::$f or its checksum file is missing"; exit 1; }
+          done
+          for f in *; do
+            case "$f" in *.sha256) continue ;; esac
+            printf '%s\n' "${names[@]}" | grep -qxF -- "$f" ||
+              { echo "::error::$f was built but isn't a file the release attests"; exit 1; }
+          done
+          sha256sum --check --quiet -- *.sha256
+          sha256sum -- "${names[@]}" >"$RUNNER_TEMP/subjects.sha256"
+          cat "$RUNNER_TEMP/subjects.sha256"
+
+      - name: Attest the packages and SBOMs
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/subjects.sha256
+
   # Tags only: attach everything to a DRAFT release. The owner publishes it.
   package-release:
     name: draft GitHub release
-    needs: [package-gate, package-linux, package-windows]
+    needs: [package-gate, package-linux, package-windows, package-sbom, package-attest]
     if: >-
       github.event_name != 'pull_request' &&
       startsWith(github.ref, 'refs/tags/v') &&
@@ -1172,7 +1363,7 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: package-{linux-*,windows}
+          pattern: package-{linux-*,windows,sbom-*}
           merge-multiple: true
           path: dist
 
@@ -1217,7 +1408,7 @@ jobs:
           case "$TAG" in *-*) prerelease=--prerelease ;; esac
           # An array, not `ls`: the .minisig only exists when the signing key does, and a missing
           # file must not stop the step (bash -e).
-          files=(dist/*.tar.gz dist/*-linux-musl dist/*.msi dist/*.zip dist/*.sha256 dist/SHA256SUMS)
+          files=(dist/*.tar.gz dist/*-linux-musl dist/*.msi dist/*.zip dist/*.cdx.json dist/*.sha256 dist/SHA256SUMS)
           [ -f dist/SHA256SUMS.minisig ] && files+=(dist/SHA256SUMS.minisig)
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             # A re-run must never overwrite files on a release the owner has published.
@@ -1229,7 +1420,7 @@ jobs:
           else
             gh release create "$TAG" --repo "$REPO" --draft $prerelease \
               --title "Lodestar ${TAG#v}" \
-              --notes "Draft. Windows files are not code-signed (SmartScreen will warn): check each download against SHA256SUMS, and SHA256SUMS against SHA256SUMS.minisig when that file is attached." \
+              --notes "Draft. Windows files are not code-signed (SmartScreen will warn): check each download against SHA256SUMS, and SHA256SUMS against SHA256SUMS.minisig when that file is attached. Each package and SBOM (the .cdx.json files) also has a build provenance attestation: gh attestation verify <file> --repo $REPO --source-ref refs/tags/$TAG" \
               "${files[@]}"
           fi
 

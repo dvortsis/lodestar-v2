@@ -517,7 +517,7 @@ class Permissions(unittest.TestCase):
         self.assertIn("      packages: write\n", real("release.yml"))
         self.assertEqual(g.check_workflow("release.yml", real("release.yml")), [])
 
-    def test_attestations_and_id_token_write_only_in_the_publish_job(self):
+    def test_attestations_and_id_token_write_only_in_publish_and_package_attest(self):
         for scope in ("attestations", "id-token"):
             grant = f"    permissions:\n      contents: read\n      {scope}: write\n"
             with self.subTest(scope=scope):
@@ -525,8 +525,13 @@ class Permissions(unittest.TestCase):
                 self.assertTrue(any(f"{scope}: write" in p for p in g.check_workflow("release.yml", text)))
                 self.assertTrue(any(f"{scope}: write" in p for p in g.check_workflow(
                     "release.yml", self.wf(f"permissions:\n  {scope}: write\n"))))
-                publish = text.replace("  a:\n", "  publish:\n")
-                self.assertFalse(any(f"{scope}: write" in p for p in g.check_workflow("release.yml", publish)))
+                for job_id in ("publish", "package-attest"):
+                    holder = text.replace("  a:\n", f"  {job_id}:\n")
+                    self.assertFalse(any(f"{scope}: write" in p for p in g.check_workflow("release.yml", holder)))
+                # A job of that name in another workflow holds nothing.
+                other = text.replace("  a:\n", "  package-attest:\n")
+                if scope == "attestations":
+                    self.assertTrue(any(f"{scope}: write" in p for p in g.check_workflow("x.yml", other)))
         # attestations anywhere else; id-token only within release.yml.
         att = "    permissions:\n      attestations: write\n"
         self.assertTrue(any("attestations: write" in p for p in g.check_workflow("x.yml", self.wf(job=att))))
@@ -685,11 +690,16 @@ class Release(unittest.TestCase):
 
     def test_tool_installs_rebuild_outside_pull_requests(self):
         text = real("release.yml")
-        self.assertTrue(self.problems(swap(text, "cargo install --locked --force cargo-zigbuild@0.24.0",
-                                           "cargo install --locked cargo-zigbuild@0.24.0")))
+        for tool in ("cargo-zigbuild@0.24.0", "cargo-cyclonedx@0.5.10"):
+            with self.subTest(tool=tool):
+                self.assertTrue(self.problems(swap(text, f"cargo install --locked --force {tool}",
+                                                   f"cargo install --locked {tool}")))
         self.assertTrue(self.problems(swap(text, "if ($env:EVENT -eq 'pull_request' -and ", "if (")))
         # The guard's sense matters, not only that it names pull_request.
-        self.assertTrue(self.problems(swap(text, '[ "$EVENT" = pull_request ] && ', '[ "$EVENT" != pull_request ] && ')))
+        for tool in ("zigbuild", "cyclonedx"):
+            line = f'[ "$EVENT" = pull_request ] && cargo {tool} --version'
+            with self.subTest(tool=tool):
+                self.assertTrue(self.problems(swap(text, line, line.replace(" = ", " != ", 1))))
         self.assertTrue(self.problems(swap(text, "$env:EVENT -eq 'pull_request' -and ", "$env:EVENT -ne 'pull_request' -and ")))
 
     def test_the_tag_check_stays_in_package_gate(self):
@@ -697,6 +707,195 @@ class Release(unittest.TestCase):
         self.assertTrue(self.problems(swap(text, "git merge-base --is-ancestor HEAD", "true ||")))
         self.assertTrue(self.problems(swap(text, "  smoke:\n    name: smoke (linux/amd64)\n    needs: package-gate\n",
                                            "  smoke:\n    name: smoke (linux/amd64)\n")))
+
+
+class PackageAttest(unittest.TestCase):
+    """release.yml's package-attest: the packages' build provenance
+    (X-aud-release-provenance)."""
+
+    def problems(self, text):
+        return g.check_workflow("release.yml", text)
+
+    def job(self, text):
+        return text[text.index("  package-attest:\n"):text.index("  # Tags only: attach everything")]
+
+    def edit(self, old, new):
+        text = real("release.yml")
+        job = self.job(text)
+        return swap(text, job, swap(job, old, new))
+
+    def test_the_real_job_passes_and_the_draft_needs_it(self):
+        text = real("release.yml")
+        self.assertEqual(self.problems(text), [])
+        needs = "    needs: [package-gate, package-linux, package-windows, package-sbom, package-attest]\n"
+        self.assertTrue(any("package-release needs package-attest" in p for p in self.problems(
+            swap(text, needs, needs.replace(", package-attest", "")))))
+        self.assertTrue(any("needs the package-attest job" in p for p in self.problems(
+            swap(text, self.job(text), ""))))
+
+    def test_exactly_its_three_permissions(self):
+        perms = "    permissions:\n      contents: read\n      id-token: write\n      attestations: write\n"
+        for new in ["    permissions:\n      contents: write\n      id-token: write\n      attestations: write\n",
+                    perms + "      packages: read\n",
+                    "    permissions:\n      id-token: write\n      attestations: write\n",
+                    "    permissions: write-all\n", ""]:
+            with self.subTest(new=new):
+                self.assertTrue(any("permissions must be exactly" in p for p in self.problems(self.edit(perms, new))))
+        # Case and order don't matter.
+        self.assertEqual(self.problems(self.edit(perms, "    permissions:\n      Attestations: Write\n"
+                                                        "      contents: read\n      ID-Token: write\n")), [])
+
+    def test_tags_and_main_only(self):
+        cond = "      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))\n"
+        for new in ["      true\n", "      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/'))\n"]:
+            with self.subTest(new=new):
+                self.assertTrue(any("needs if" in p for p in self.problems(self.edit(cond, new))))
+        self.assertTrue(any("needs if" in p for p in self.problems(self.edit(
+            "github.event_name != 'pull_request' &&", "github.event_name != 'push' &&"))))
+
+    def test_it_attests_after_every_package_job(self):
+        needs = "    needs: [package-gate, package-web, package-sbom, package-linux, package-windows]\n"
+        for gone in ("package-web, ", "package-sbom, ", "package-linux, ", ", package-windows"):
+            with self.subTest(gone=gone):
+                self.assertTrue(any("attests every package" in p for p in self.problems(
+                    self.edit(needs, needs.replace(gone, "")))))
+
+    def test_it_runs_no_repository_code(self):
+        anchor = "      - uses: actions/download-artifact@"
+        for step in ["      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n",
+                     "      - uses: actions/github-script@" + "a" * 40 + "\n",
+                     "      - uses: ./.github/actions/x\n"]:
+            with self.subTest(step=step):
+                found = self.problems(self.edit(anchor, step + anchor))
+                self.assertTrue(any("may run here" in p for p in found), found)
+                self.assertTrue(any("exactly three steps" in p for p in found), found)
+        timeout = "    timeout-minutes: 15\n"
+        for extra in ["    container: node:22\n", "    services:\n      x:\n        image: y\n"]:
+            with self.subTest(extra=extra):
+                self.assertTrue(any("runs only its own steps" in p for p in self.problems(
+                    self.edit(timeout, timeout + extra))))
+        for extra in ["    env:\n      X: y\n", "    defaults:\n      run:\n        shell: sh\n"]:
+            with self.subTest(extra=extra):
+                self.assertTrue(any("job env or defaults" in p for p in self.problems(
+                    self.edit(timeout, timeout + extra))))
+        msi = "          MSI_VERSION: ${{ needs.package-gate.outputs.msi_version }}\n"
+        self.assertTrue(any("no secret" in p for p in self.problems(self.edit(
+            msi, msi + "          T: ${{ secrets.X }}\n"))))
+        # A second shell step (one that runs a downloaded binary, say) is refused.
+        name = "      - name: Attest the packages and SBOMs\n"
+        run = "      - run: ./lodestar-$VERSION-x86_64-linux-musl --version\n        working-directory: dist\n"
+        self.assertTrue(any("exactly three steps" in p for p in self.problems(self.edit(name, run + name))))
+
+    def test_the_subject_list_step_is_pinned_whole(self):
+        text = real("release.yml")
+        self.assertIn("".join("          " + ln + "\n" if ln else "\n" for ln in g.ATTEST_RUN.splitlines()), text)
+        last = '          cat "$RUNNER_TEMP/subjects.sha256"\n'
+        for new in [last + "          ./lodestar-$VERSION-x86_64-linux-musl --version\n",
+                    '          sha256sum -- * >"$RUNNER_TEMP/subjects.sha256"\n' + last,
+                    ""]:
+            with self.subTest(new=new):
+                self.assertTrue(any("ATTEST_RUN exactly" in p for p in self.problems(self.edit(last, new))))
+        for old, new in [("        working-directory: dist\n", ""),
+                         ("        working-directory: dist\n", "        working-directory: dist\n        shell: sh\n"),
+                         ("          VERSION: ${{ needs.package-gate.outputs.version }}\n",
+                          "          VERSION: ${{ github.ref_name }}\n")]:
+            with self.subTest(old=old, new=new):
+                self.assertTrue(any("ATTEST_RUN exactly" in p for p in self.problems(self.edit(old, new))))
+        self.assertTrue(any("download needs" in p for p in self.problems(self.edit(
+            "          pattern: package-{linux-*,windows,sbom-*}\n", "          pattern: '*'\n"))))
+
+    def test_one_attestation_of_the_checked_list_that_always_runs(self):
+        attest = "          subject-checksums: ${{ runner.temp }}/subjects.sha256\n"
+        for new in ["          subject-path: dist/*\n", attest + "          push-to-registry: true\n",
+                    "          subject-checksums: dist/lodestar-1.2.3.sha256\n"]:
+            with self.subTest(new=new):
+                self.assertTrue(any("the checked subject list" in p for p in self.problems(self.edit(attest, new))))
+        name = "      - name: Attest the packages and SBOMs\n"
+        for extra in ["        continue-on-error: true\n", "        if: false\n"]:
+            with self.subTest(extra=extra):
+                self.assertTrue(any("always runs" in p for p in self.problems(self.edit(name, name + extra))))
+        text = real("release.yml")
+        job = self.job(text)
+        step = job[job.index(name):]
+        for new_job in (job.replace(step, ""), job + step.replace(name, "      - name: again\n")):
+            with self.subTest(attestations=new_job.count("attest-build-provenance@")):
+                self.assertTrue(any("exactly three steps" in p for p in self.problems(swap(text, job, new_job))))
+
+
+class AttestSubjects(unittest.TestCase):
+    """Runs package-attest's own subject-list step against throwaway files."""
+
+    # A pre-release: the MSI's name has only MAJOR.MINOR.PATCH.
+    KINDS = ["lodestar-1.2.3-rc.1-x86_64-linux-musl.tar.gz", "lodestar-1.2.3-rc.1-aarch64-linux-musl.tar.gz",
+             "lodestar-1.2.3-rc.1-x86_64-linux-musl", "lodestar-1.2.3-rc.1-aarch64-linux-musl",
+             "lodestar-1.2.3-x86_64.msi", "lodestar-1.2.3-rc.1-x86_64-windows-portable.zip",
+             "lodestar-1.2.3-rc.1-x86_64-linux-musl.cdx.json", "lodestar-1.2.3-rc.1-aarch64-linux-musl.cdx.json",
+             "lodestar-1.2.3-rc.1-x86_64-windows.cdx.json", "lodestar-1.2.3-rc.1-web-ui.cdx.json"]
+
+    def setUp(self):
+        import shutil
+        import yaml
+        if not shutil.which("sha256sum"):
+            self.skipTest("needs sha256sum")
+        job = yaml.safe_load(real("release.yml"))["jobs"]["package-attest"]
+        self.script = next(s["run"] for s in job["steps"] if s.get("name") == "The files to attest")
+        self.assertEqual(self.script.rstrip(), g.ATTEST_RUN.rstrip())
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.tmp = Path(d.name)
+        self.dist = self.tmp / "dist"
+        self.dist.mkdir()
+
+    def put(self, name, checksum=True):
+        (self.dist / name).write_text(name)
+        if checksum:
+            sp = subprocess.run(["sha256sum", name], cwd=self.dist, check=True, capture_output=True, text=True)
+            (self.dist / (name + ".sha256")).write_text(sp.stdout)
+
+    def run_step(self):
+        env = {"RUNNER_TEMP": str(self.tmp), "PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(self.tmp),
+               "VERSION": "1.2.3-rc.1", "MSI_VERSION": "1.2.3"}
+        return subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", self.script],
+                              cwd=self.dist, env=env, capture_output=True, text=True)
+
+    def subjects(self):
+        return sorted(line.split("  ", 1)[1] for line in (self.tmp / "subjects.sha256").read_text().splitlines())
+
+    def test_every_package_and_sbom_is_a_subject(self):
+        for name in self.KINDS:
+            self.put(name)
+        done = self.run_step()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.subjects(), sorted(self.KINDS))
+
+    def test_a_file_that_is_not_a_known_package_fails(self):
+        for extra in ["lodestar-1.2.3-x86_64.wixpdb", "lodestar-1.2.3-rc.1-x86_64.msi",
+                      "lodestar-1.2.3-x86_64-linux-musl.tar.gz"]:
+            with self.subTest(extra=extra):
+                for f in self.dist.iterdir():
+                    f.unlink()
+                for name in self.KINDS + [extra]:
+                    self.put(name)
+                self.assertNotEqual(self.run_step().returncode, 0)
+
+    def test_each_missing_file_fails(self):
+        for gone in self.KINDS:
+            with self.subTest(gone=gone):
+                for f in self.dist.iterdir():
+                    f.unlink()
+                for name in self.KINDS:
+                    if name != gone:
+                        self.put(name)
+                self.assertNotEqual(self.run_step().returncode, 0)
+
+    def test_a_wrong_or_missing_checksum_fails(self):
+        for name in self.KINDS:
+            self.put(name)
+        (self.dist / self.KINDS[0]).write_text("changed")
+        self.assertNotEqual(self.run_step().returncode, 0)
+        self.put(self.KINDS[0])
+        (self.dist / (self.KINDS[4] + ".sha256")).unlink()
+        self.assertNotEqual(self.run_step().returncode, 0)
 
 
 class TagOnAReviewedLine(unittest.TestCase):
