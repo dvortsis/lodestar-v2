@@ -1,9 +1,16 @@
 #!/usr/bin/env python3
 """Checks the Unraid Community Applications templates in this directory.
 
-Run: python3 packaging/unraid/validate.py
+Run: python3 packaging/unraid/validate.py [--release vX.Y.Z]
 Each template must be well-formed XML and carry the fields CA requires.
+
+Image tag and links (X-aud-unraid-pin, docs/decisions/2026-12-21-X-aud-unraid-pin.md): on main
+every template pulls :latest and links main. A release branch pins them with pin.py to the
+workspace version in Cargo.toml: the image's version tag, and this repository's links at that
+version's tag. --release vX.Y.Z (the tag being published) also refuses a template that isn't
+pinned to that release.
 """
+import argparse
 import re
 import shlex
 import sys
@@ -21,6 +28,14 @@ TEMPLATES = {
                              "vars": {"LODESTAR_EXIT_ON_NETWORK_LOSS"}},
     "lodestar-worker.xml": {"webui": False, "vars": {"LODESTAR_JOIN", "LODESTAR_TOKEN"}, "requires": "v0.6"},
 }
+IMAGE = "ghcr.io/dvortsis/lodestar-v2"
+# MAJOR.MINOR.PATCH with an optional pre-release part, as release.yml tags it.
+VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z][0-9A-Za-z.-]*)?")
+# A link into this repository's files at a ref (a branch or a tag); group 2 is the ref.
+REPO_LINK = re.compile(r"(https://(?:github\.com/dvortsis/lodestar-v2/(?:raw|blob|tree)"
+                       r"|raw\.githubusercontent\.com/dvortsis/lodestar-v2)/)([^/\s<>\"']+)(?=/)")
+ROOT_CARGO = Path(__file__).resolve().parents[2] / "Cargo.toml"
+PIN_HOWTO = "run python3 packaging/unraid/pin.py on the release branch (it pins to Cargo.toml's version)"
 NETWORK_CONTAINER = re.compile(r"--net(?:work)?[= ]container:(\S+)")
 # Only `lodestar worker` reads it. The main Lodestar (serve) refuses to start while it is set,
 # even empty (docs/decisions/2026-12-11-X-vpn-serve-env.md), and Unraid passes every declared
@@ -91,6 +106,74 @@ def runs_worker(post_args: str) -> bool:
     return False
 
 
+def image_tag(root: ET.Element) -> str | None:
+    """The tag of Lodestar's image that <Repository> pulls, or None when it pulls another image
+    or names no tag."""
+    repo = (root.findtext("Repository") or "").strip()
+    image, sep, tag = repo.rpartition(":")
+    if not sep or image != IMAGE:
+        return None
+    return tag
+
+
+def pin_errors(path: Path, root: ET.Element, text: str) -> list[str]:
+    """The image tag and the repository links agree: :latest with links to main (main), or a
+    version tag X.Y.Z with links to its git tag vX.Y.Z (a release). TemplateURL is this file."""
+    tag = image_tag(root)
+    if tag is None or (tag != "latest" and not VERSION.fullmatch(tag)):
+        return [f"<Repository> must be {IMAGE}:latest on main or {IMAGE}:X.Y.Z on a release; {PIN_HOWTO}"]
+    ref = "main" if tag == "latest" else f"v{tag}"
+    errors = [f"links {m.group(2)!r}, but the image tag is {tag!r}: every link into the repository "
+              f"must use {ref!r}; {PIN_HOWTO}"
+              for m in REPO_LINK.finditer(text) if m.group(2) != ref]
+    want = f"https://github.com/dvortsis/lodestar-v2/raw/{ref}/packaging/unraid/{path.name}"
+    if (root.findtext("TemplateURL") or "").strip() != want:
+        errors.append(f"<TemplateURL> must be {want}")
+    return errors
+
+
+def workspace_version(cargo: Path) -> str | None:
+    """The first `version = "..."` line of Cargo.toml, as release.yml reads it."""
+    try:
+        text = cargo.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    m = re.search(r'^version\s*=\s*"([^"]*)"', text, re.MULTILINE)
+    return m.group(1) if m else None
+
+
+def release_errors(pins: dict[str, str | None], cargo: Path, release: str | None) -> list[str]:
+    """Checks across the templates: one image tag for all; a version tag is the workspace version
+    (its pre-release part aside, as release.yml compares a tag with it); and with --release, every
+    template pins that release."""
+    errors = []
+    tags = {t for t in pins.values() if t is not None}
+    if len(tags) > 1:
+        errors.append("the templates pull different image tags: "
+                      + ", ".join(f"{n} {t}" for n, t in pins.items()) + f"; {PIN_HOWTO}")
+    pinned = sorted(t for t in tags if t != "latest")
+    if pinned:
+        base = workspace_version(cargo)
+        for t in pinned:
+            if base is None:
+                errors.append(f"the templates pin {t}, but no version was found in {cargo.name}")
+            elif t.split("-", 1)[0] != base:
+                errors.append(f"the templates pin {t}, but {cargo.name}'s version is {base}; {PIN_HOWTO}")
+    if release is not None:
+        version = release[1:] if release.startswith("v") else ""
+        if not VERSION.fullmatch(version):
+            return errors + [f"--release {release!r} is not vMAJOR.MINOR.PATCH[-prerelease]"]
+        # A pre-release tag may ship the template pinned to its final version, so the final tag
+        # can go on the same commit as the last release candidate.
+        allowed = {version, version.split("-", 1)[0]}
+        for name, t in pins.items():
+            # None: check() has already refused that template's <Repository>.
+            if t is not None and t not in allowed:
+                errors.append(f"{name}: pulls {IMAGE}:{t}, but release {release} must pin "
+                              + " or ".join(sorted(allowed)) + f"; {PIN_HOWTO}")
+    return errors
+
+
 def blank_parts(config: ET.Element) -> str:
     """Which of a Config's Default and value are blank, for a message: "" when neither is."""
     default = not (config.get("Default") or "").strip()
@@ -116,6 +199,7 @@ def check(path: Path, rules: dict) -> list[str]:
         el = root.find(tag)
         if el is None or not (el.text or "").strip():
             errors.append(f"<{tag}> missing or empty")
+    errors += pin_errors(path, root, path.read_text(encoding="utf-8"))
     icon = (root.findtext("Icon") or "")
     if not icon.endswith("packaging/icons/lodestar-256.png"):
         errors.append("Icon must point at packaging/icons/lodestar-256.png")
@@ -218,19 +302,33 @@ def unlisted(folder: Path) -> list[str]:
             for p in sorted(folder.iterdir()) if p.suffix.lower() == ".xml" and p.name not in TEMPLATES]
 
 
-def main(here: Path = Path(__file__).parent) -> int:
+def main(here: Path = Path(__file__).parent, release: str | None = None,
+         cargo: Path = ROOT_CARGO) -> int:
     failed = False
     for e in unlisted(here):
         print(e)
         failed = True
+    pins = {}
     for name, rules in TEMPLATES.items():
         errors = check(here / name, rules)
         for e in errors:
             print(f"{name}: {e}")
         print(f"{name}: {'FAIL' if errors else 'ok'}")
         failed |= bool(errors)
-    return 1 if failed else 0
+        try:
+            pins[name] = image_tag(ET.parse(here / name).getroot())
+        except (ET.ParseError, OSError):
+            pins[name] = None
+    errors = release_errors(pins, cargo, release)
+    for e in errors:
+        print(e)
+    if release is not None:
+        print(f"release {release}: {'FAIL' if failed or errors else 'ok'}")
+    return 1 if failed or errors else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    parser = argparse.ArgumentParser(description="Check the Unraid templates.")
+    parser.add_argument("--release", metavar="vX.Y.Z",
+                        help="the tag being published: every template must be pinned to it")
+    sys.exit(main(release=parser.parse_args().release))
