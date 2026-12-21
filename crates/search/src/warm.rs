@@ -33,6 +33,10 @@
 //! stop check takes only `current`'s mutex, briefly, once per chunk, to
 //! see whether a swap retired the index. A search that needs a page the
 //! warm-up hasn't reached yet reads it itself, as it always did.
+//!
+//! **Logs.** A column that can't be opened or read ends the warm-up with
+//! `search.index_warm_failed`; the serving index logs what a warm-up
+//! read as `search.index_warmed` when it ends.
 
 use std::hint::black_box;
 
@@ -111,19 +115,24 @@ impl SearchIndex {
     /// The serving index runs it on a thread of its own after a start
     /// ([`crate::Serving`]); a tool can run it before a first search.
     /// A column the index doesn't have (an older schema) is skipped, and
-    /// a column that can't be opened or read ends the warm-up: it's only
-    /// a head start, and the search that needs it reports the error.
+    /// a column that can't be opened or read ends the warm-up, logged as
+    /// `search.index_warm_failed`: it's only a head start, and the
+    /// search that needs it reports the error.
     pub fn warm(&self, budget: u64, stop: &dyn Fn() -> bool) -> Warmed {
         let snapshots = [self.searcher(), self.files_searcher()];
         let mut warmed = Warmed::default();
         let mut left = budget;
-        for (side, name, _) in WARM {
+        for (side, name, label) in WARM {
             let searcher = match side {
                 Side::Torrents => &snapshots[0],
                 Side::Files => &snapshots[1],
             };
-            let Ok(handles) = column_handles(searcher, name) else {
-                return warmed;
+            let handles = match column_handles(searcher, name) {
+                Ok(handles) => handles,
+                Err(e) => {
+                    failed("open", label, open_error(&e));
+                    return warmed;
+                }
             };
             for handle in handles {
                 if stop() {
@@ -134,8 +143,12 @@ impl SearchIndex {
                     warmed.capped = true;
                     return warmed;
                 }
-                let Ok(bytes) = handle.file_slice().read_bytes() else {
-                    return warmed;
+                let bytes = match handle.file_slice().read_bytes() {
+                    Ok(bytes) => bytes,
+                    Err(e) => {
+                        failed("read", label, lodestar_log::Error::io(&e));
+                        return warmed;
+                    }
                 };
                 let take = bytes.len().min(usize::try_from(left).unwrap_or(usize::MAX));
                 let (read, stopped) = touch(&bytes[..take], stop);
@@ -155,6 +168,44 @@ impl SearchIndex {
             warmed.whole += 1;
         }
         warmed
+    }
+}
+
+/// Logs a warm-up step that failed: `step` `open`, `read` or `start`.
+pub(crate) fn failed(step: &'static str, column: &'static str, error: lodestar_log::Error<'_>) {
+    lodestar_log::log_event!(
+        crate::log_events::INDEX_WARM_FAILED,
+        step = step,
+        column = column,
+        error = error
+    );
+}
+
+/// Logs how a warm-up ended, `elapsed` after it started:
+/// `search.index_warmed`.
+pub(crate) fn ended(warmed: &Warmed, elapsed: std::time::Duration) {
+    let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+    lodestar_log::log_event!(
+        crate::log_events::INDEX_WARMED,
+        bytes = lodestar_log::Count(warmed.bytes),
+        columns = warmed.whole_columns(),
+        capped = warmed.capped,
+        stopped = warmed.stopped,
+        elapsed_ms = lodestar_log::Count(elapsed_ms)
+    );
+}
+
+/// A column that couldn't be opened, by its kind: an I/O error's
+/// `ErrorKind`, else `tantivy`, whose text isn't logged
+/// (`log_events::error`).
+fn open_error(e: &tantivy::TantivyError) -> lodestar_log::Error<'static> {
+    use tantivy::TantivyError as T;
+    use tantivy::directory::error::OpenReadError as R;
+    match e {
+        T::IoError(io) | T::OpenReadError(R::IoError { io_error: io, .. }) => {
+            lodestar_log::Error::io(io)
+        }
+        _ => lodestar_log::Error::kind("tantivy"),
     }
 }
 
@@ -355,5 +406,100 @@ mod tests {
         let n = AtomicUsize::new(0);
         let stop = || n.fetch_add(1, Ordering::SeqCst) >= 1;
         assert_eq!(touch(&bytes, &stop), (CHUNK, true));
+    }
+
+    /// The warm-up's two events, as their text lines. This test binary's
+    /// only log sink: it keeps nothing else, and every other event goes
+    /// nowhere, as without a subscriber.
+    fn logged() -> &'static std::sync::Mutex<Vec<String>> {
+        struct Capture(std::sync::Mutex<Vec<String>>);
+        impl lodestar_log::Sink for Capture {
+            fn record(&self, r: &lodestar_log::Record<'_>) {
+                if r.event.id.starts_with("search.index_warm") {
+                    let line = r.text(lodestar_log::Mask::PRIVATE, None);
+                    self.0
+                        .lock()
+                        .unwrap()
+                        .push(format!("{} {line}", r.event.id));
+                }
+            }
+        }
+        static CAPTURE: std::sync::OnceLock<Capture> = std::sync::OnceLock::new();
+        static SET: std::sync::Once = std::sync::Once::new();
+        let capture = CAPTURE.get_or_init(|| Capture(std::sync::Mutex::new(Vec::new())));
+        SET.call_once(|| lodestar_log::set_sink(capture).expect("this binary's only sink"));
+        &capture.0
+    }
+
+    /// The lines logged so far that contain `needle`. Other tests' starts
+    /// log too, so a test looks for values only it logs.
+    fn lines_with(needle: &str) -> Vec<String> {
+        let lines = logged().lock().unwrap();
+        lines
+            .iter()
+            .filter(|l| l.contains(needle))
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn the_end_is_logged_with_what_it_read() {
+        logged();
+        let warmed = Warmed {
+            bytes: 987_654_321_001,
+            columns: 4,
+            whole: 1,
+            capped: true,
+            stopped: false,
+        };
+        ended(&warmed, std::time::Duration::from_micros(4_321_987));
+        let found = lines_with("987654321001");
+        assert_eq!(
+            found,
+            [format!(
+                "search.index_warmed {} bytes=987654321001 columns=files.size \
+                 capped=true stopped=false elapsed_ms=4321",
+                crate::log_events::INDEX_WARMED::EVENT.message
+            )]
+        );
+    }
+
+    #[test]
+    fn a_failed_step_is_logged_with_its_column_and_kind() {
+        logged();
+        failed(
+            "read",
+            "files.torrent",
+            lodestar_log::Error::kind("test:warm_read"),
+        );
+        let found = lines_with("test:warm_read");
+        assert_eq!(
+            found,
+            [format!(
+                "search.index_warm_failed {} step=read column=files.torrent error=test:warm_read",
+                crate::log_events::INDEX_WARM_FAILED::EVENT.message
+            )]
+        );
+    }
+
+    /// An open that fails on I/O logs the I/O error's kind; any other
+    /// Tantivy error logs only `tantivy`, never its text.
+    #[test]
+    fn an_open_error_logs_its_kind_without_its_text() {
+        use std::io::{Error as IoError, ErrorKind};
+        use std::sync::Arc;
+        use tantivy::TantivyError as T;
+        use tantivy::directory::error::OpenReadError as R;
+        let denied = || Arc::new(IoError::from(ErrorKind::PermissionDenied));
+        let kind = |e: T| open_error(&e).to_string();
+        assert_eq!(kind(T::IoError(denied())), "io:PermissionDenied");
+        let read = R::IoError {
+            io_error: denied(),
+            filepath: "secret/path".into(),
+        };
+        assert_eq!(kind(T::OpenReadError(read)), "io:PermissionDenied");
+        let missing = R::FileDoesNotExist("secret/path".into());
+        assert_eq!(kind(T::OpenReadError(missing)), "tantivy");
+        assert_eq!(kind(T::InvalidArgument("secret".into())), "tantivy");
     }
 }
