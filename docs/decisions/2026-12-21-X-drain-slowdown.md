@@ -1,4 +1,4 @@
-# X-drain-slowdown decisions
+# X-drain-slowdown decisions (#1631)
 
 G-import-50M entry 3 (696fc2af) drained leg C's import in about 5.3 h on about 3.9 cores, against 3.5 h on about 2.4 cores in entry 2 (ba70dc92). This slice finds what ran beside the drain and stops it.
 
@@ -8,7 +8,8 @@ G-import-50M entry 3 (696fc2af) drained leg C's import in about 5.3 h on about 3
 - **Why it ran: the packs' first seeding left a pass that nothing clears.** Since X-pack-switch-scan-d (#1578, between the two commits), seeding the packs on a fresh store puts the core re-judge due (`filter::core_due_from_start`). The store has no core marker yet, so the pass records version 1. The start then marks the empty store as judged by today's core (`Store::seed_core_marker`), which left the pass in place. With the marker at today's core and nothing stored, no re-judge is due, so none runs to finish the pass and clear it. While a pass record exists, `Store::advance_core_seen` doesn't move the mark, so every torrent the offline import stores stays above it. The next start judges all of them again, beside the drain.
 
 ## Call: a store with nothing stored keeps no pass
-- **Seeding the marker on a store with no torrents drops any pass recorded on it** (`Store::seed_core_marker`), marked or not. The re-judge reads only stored torrents (§20.5, `core_rejudge.rs`: a quarantine row is never judged again), so on an empty store a pass has nothing to judge. This covers the packs' first seeding, any other filter change before anything is stored, and a pass a start began over the empty store and stopped before it finished. Seeding runs at the start of every import and when the server's re-judge is about to start on an empty store, so the store is clean before anything is written.
+- **Seeding the marker on a store with no torrents drops any pass recorded on it** (`Store::seed_core_marker`), marked or not. The re-judge reads only stored torrents (§20.5, `core_rejudge.rs`: a quarantine row is never judged again), so on an empty store a pass has nothing to judge. This covers the packs' first seeding, any other filter change before anything is stored, and a pass a start began over the empty store and stopped before it finished. Seeding runs when the server's re-judge is about to start on an empty store, and in every import before its first write, so the store is clean before anything is written.
+- **The import seeds the marker after the packs** (`cli/import.rs`, `run_job`): it read the filter, which seeds the packs on a fresh store, after the marker's seed, so an import into a data folder no server had started left the packs' pass under today's core and the next start judged everything imported again. It now reads the filter first (`an_import_into_a_fresh_store_owes_no_core_re_judge`).
 - **The epoch stays where the change moved it,** so a batch judged before the change is still put aside when it's stored (`WriteBatch::core_epoch`). **The core gate stays** and puts the re-judge due again from the first stored torrent, so only a pass over every stored torrent lifts it, as before.
 - **A store with torrents is left as it is:** seeding changes nothing there, and every pass on it runs as before.
 
@@ -37,10 +38,12 @@ The fix (400,000 torrents; the fix against ba70dc92 and against main without it,
 |---|---|---|---|---|
 | ba70dc92 | 79.6 s | 160.8 s | 2.02 | 0 |
 | main | 81.0 s | 218.8 s | 2.70 | 61.9 s |
-| fix | 81.8 s | 163.8 s | 2.00 | 0 |
+| fix (this PR's head, a later series) | 92.8 s | 190.5 s | 2.05 | 0 |
 | fix, fresh start by main (the pass left behind) | 92.7 s | 145.2 s | 1.57 | 0 |
 
-- **With the fix, the drain's CPU is back to ba70dc92's** (163.8 against 160.8 CPU s) and no re-judge runs. A store a build without the fix started fresh is cleaned by the fixed import's seeding (last row).
+The head's row is the mean of two runs of the release build of this PR's head (the import's reordering aside, which doesn't touch this path: the start before the import has already seeded the packs), run in turn with ba70dc92 on the same data, on an otherwise idle sandbox (no other session was building; the load average, the bench's own, was 0.8 to 2.3 at each run's start). In that series ba70dc92 drained in 96.2 and 99.2 s on 196.7 and 200.9 CPU s (mean 97.7 s, 198.8 CPU s, 2.03 cores), and the head in 92.0 and 93.5 s on 188.9 and 192.0 CPU s. Neither ran a re-judge.
+
+- **With the fix, the drain's CPU is back to ba70dc92's** (190.5 against 198.8 CPU s in the head's series) and no re-judge runs. A store a build without the fix started fresh is cleaned by the fixed import's seeding (last row).
 - **Drain time follows the spare cores.** With few other sessions running, the re-judge's three threads found idle cores and the drain's time barely moved (81.0 against 79.6 s); under load it was 40% longer (196.8 against 139.7 s). testerbox's drain was 50% longer on 3.9 cores against 2.4, which fits the re-judge taking cores the indexer's merges wanted.
 
 ## What to expect on testerbox
