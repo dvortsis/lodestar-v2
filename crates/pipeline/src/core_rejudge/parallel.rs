@@ -141,6 +141,10 @@ pub struct Setup {
     pub chunk: usize,
     /// [`LOST`] outside tests.
     pub lost: Duration,
+    /// The readers are counted only once each has ended: the order where
+    /// a reader that won't open is gone before the count.
+    #[cfg(test)]
+    pub(crate) count_after_exit: bool,
 }
 
 impl std::fmt::Debug for Setup {
@@ -170,6 +174,8 @@ impl Setup {
             readers: cores.saturating_sub(1).clamp(1, MAX_READERS),
             chunk: CHUNK,
             lost: LOST,
+            #[cfg(test)]
+            count_after_exit: false,
         }
     }
 }
@@ -229,6 +235,8 @@ struct State {
     end: Option<i64>,
     /// A claim failed: none until the restart.
     blocked: bool,
+    /// Readers not yet ended: all of them at the start, each counting
+    /// itself out as it ends ([`Alive`]).
     alive: usize,
     errors: u32,
     off: bool,
@@ -323,9 +331,31 @@ impl Prefetch {
                     .ok()
             })
             .collect::<Vec<_>>();
-        {
+        #[cfg(test)]
+        if setup.count_after_exit {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !threads.iter().all(JoinHandle::is_finished) {
+                let running = threads.iter().filter(|t| !t.is_finished()).count();
+                assert!(
+                    Instant::now() < deadline,
+                    "{running} of {} readers still running before the count",
+                    threads.len()
+                );
+                std::thread::yield_now();
+            }
+        }
+        // Each reader counts itself out as it ends ([`Alive`]), and may
+        // have ended already: only the ones that never started are taken
+        // off here. Setting the count to the threads started would count a
+        // reader that ended back in: a pool whose readers won't open
+        // wouldn't be off, and the writer would wait out [`LOST`] on each
+        // of the [`ERRORS_OFF`] chunks that turn it off, judging none of
+        // them meanwhile.
+        let unstarted = readers - threads.len();
+        if unstarted > 0 {
             let mut st = shared.lock();
-            st.alive = threads.len();
+            st.alive = st.alive.saturating_sub(unstarted);
+            shared.changed.notify_all();
         }
         Prefetch {
             shared,
