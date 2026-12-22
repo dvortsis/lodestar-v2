@@ -1114,10 +1114,13 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
          - testerbox is a physical machine, so round 1's CPU steal limit doesn't apply. CPU contention is recorded instead.
      - **2. The 50M import doesn't gate 1.0.** Its full-size goals stay in 1.0.x. Problems users would notice are still fixed before the cut. This settles the condition in §2.85 D5 ("unless the host has spare time in weeks 2–4").
      - **3. Prowlarr and Jackett are in 1.0.** X-consent-gate-lift-account, which lets them through, joins the cut's dependencies. The runner approved the notice wording on the owner's delegation (§2.69), on condition that the slice adds the dialog's password field.
-       - **Not covered: the torrent cache.** The runner's question called this "two small pieces of work" and named only Prowlarr and Jackett, but the second piece, X-consent-gate-lift-external, opens the torrent cache instead. It stays off the cut until the owner answers that question on its own.
+       - **Not covered: the torrent cache.** The runner's question called this "two small pieces of work" and named only Prowlarr and Jackett, but the second piece, X-consent-gate-lift-external, opens the torrent cache instead. The runner asked about it on its own, together with the source and identification add-ons that are built but not connected to the server.
+       - **The torrent cache and those add-ons wait for 1.1** (owner, 2026-12-22, about 03:20Z, in the runner session). The first answer was "Add some to 1.0". Asked which, the owner said: "I changed my mind. Let's save them for 1.1".
+         - **What it changes:** X-consent-gate-lift-external leaves 1.0's plan, and X-plugins-connect connects the add-ons in 1.1. The Sonarr and Radarr webhooks, already connected, and Prowlarr and Jackett stay in 1.0.
+         - **The runner's correction:** it had told the owner that AnimeTosho was one of the built add-ons. It isn't: the runner dropped that slice (SRC-10b) on 2026-11-04, under §2.33, because the site had stopped. The built ones are listed in X-plugins-connect's notes (`runner/slices.yaml`).
      - **4. The bitmagnet comparison:** the three measures that depend on crawl speed are published but don't gate 1.0. The runner's question didn't name them. They are the worst hour, discovery to searchable, and memory and CPU per stored torrent at the crawl rate. This refines §2.85 D13 B.
        - **Runner's reading:** search, storage, memory and latency must still beat bitmagnet, as §2.85 D13 B says. Memory gates on the run sheet's own figure, the resident peak under search load (`docs/soak/runsheets/vs-bitmagnet-runsheet.md` §1), which doesn't depend on crawl speed. G-v1-crawler still gates discovery to searchable on its own lines (§2.115).
-     - Runner records r63.
+     - Runner records r63 and r64.
 
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.

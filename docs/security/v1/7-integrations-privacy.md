@@ -90,13 +90,13 @@ The Surface column names the part of this review's surface a finding is in.
 
 | Id | Severity | Status | Surface | Summary |
 |---|---|---|---|---|
-| S7-01 | important | held | integrations, notifications | held until a release with the fix (§5) |
-| S7-02 | important | held | integrations, download clients | held until a release with the fix (§5) |
-| S7-03 | important | held | integrations, download clients | held until a release with the fix (§5) |
-| S7-04 | important | held | integrations, download clients | held until a release with the fix (§5) |
-| S7-05 | important | held | companions, logs | held until a release with the fix (§5) |
-| S7-06 | important | held | logging | held until a release with the fix (§5) |
-| S7-15 | important | held | integrations, download clients | held until a release with the fix (§5); found on 2026-12-14 (runner records r54) |
+| S7-01 | important | fixed on main, held | integrations, notifications | held until a release with the fix (§5) |
+| S7-02 | important | fixed on main, held | integrations, download clients | held until a release with the fix (§5) |
+| S7-03 | important | fixed on main, held | integrations, download clients | held until a release with the fix (§5) |
+| S7-04 | important | fixed on main, held | integrations, download clients | held until a release with the fix (§5) |
+| S7-05 | important | fixed on main, held | companions, logs | held until a release with the fix (§5) |
+| S7-06 | important | fixed on main, held | logging | held until a release with the fix (§5) |
+| S7-15 | important | fixed on main, held | integrations, download clients | held until a release with the fix (§5); found on 2026-12-14 (runner records r54) |
 | S7-07 | polish | backlog | metrics | **`/metrics` shows which sources are on.** `/metrics` is open without a login by design (architecture §16, the M2 API and auth decisions: "`/healthz` and `/metrics` (no torrent names) stay open"), and the default bind is `0.0.0.0:8090`. Any LAN client can read which source and enrichment plugins are enabled (`source_up{source=…}`, `source_egress_*{plugin=…}`), the crawl interface's up state and drop count, cluster state and torrent counts. No label carries a name, hash, path, URL, address or secret, so no guarantee is broken. **Fix:** an owner decision on an optional setting that puts `/metrics` behind a session or API key, or a note in the user guide's security page. |
 | S7-08 | polish | backlog | notifications | **The channels' privacy mask is narrower than the feed's.** `NotificationItem` carries only `private_source` (`notify/mod.rs`, `shareable_items` and `withheld`), while the RSS feed leaves out every `flags::PRIVACY` bit (`alerts.rs`, per `docs/decisions/2026-11-12-UP-0.md`). Nothing sends alerts on a channel yet (`route_alerts` has no reader), and §18.7 names only `private_source`. **Fix:** whoever wires alert delivery sets `private_source` from `flags::PRIVACY`, or records a decision that channels follow the export rule. |
 | S7-09 | polish | backlog | logging | **About a second of lines after a data kind's deadline.** `Sink::record` (`logging/mod.rs`) renders the file and console copies with the applied masks. The deadline follower re-applies at whole seconds plus 50 ms (`settings/log.rs`). A line written in that window keeps the expired kind in the file, and in the console when it is set to "same as the file". The live log and history apply the mask at read time, so they hide it. **Fix:** check the deadline against the clock in `record`, or round the follower's wake-up down. |

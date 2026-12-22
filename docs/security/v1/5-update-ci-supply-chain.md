@@ -66,18 +66,18 @@ The Surface column names the part of this review's surface a finding is in.
 
 | Id | Severity | Status | Surface | Summary |
 |---|---|---|---|---|
-| S5-01 | important | held | update, API | held until a release with the fix (§5) |
-| S5-02 | important | held | update | held until a release with the fix (§5) |
-| S5-03 | important | held | update, key chain | held until a release with the fix (§5) |
-| S5-04 | important | held | update | held until a release with the fix (§5) |
+| S5-01 | important | fixed on main, held | update, API | held until a release with the fix (§5) |
+| S5-02 | important | fixed on main, held | update | held until a release with the fix (§5) |
+| S5-03 | important | fixed on main, held | update, key chain | held until a release with the fix (§5) |
+| S5-04 | important | fixed on main, held | update | held until a release with the fix (§5) |
 | S5-05 | important | held | CI, release | held until a release with the fix (§5) |
 | S5-06 | important | held | CI, supply chain | held until a release with the fix (§5) |
 | S5-07 | important | held | CI, status connector | held until a release with the fix (§5) |
 | S5-08 | important | held | CI, operator | held until a release with the fix (§5) |
 | S5-09 | important | held | CI, self-hosted runner | held until a release with the fix (§5) |
-| S5-10 | important | held | key chain | held until a release with the fix (§5) |
-| S5-11 | important | held | Windows host | held until a release with the fix (§5) |
-| S5-12 | important | held | Windows host | held until a release with the fix (§5) |
+| S5-10 | important | fixed on main, held | key chain | held until a release with the fix (§5) |
+| S5-11 | important | fixed on main, held | Windows host | held until a release with the fix (§5) |
+| S5-12 | important | fixed on main, held | Windows host | held until a release with the fix (§5) |
 | S5-13 | polish | backlog | update | **Working-folder names can be versions.** Staging (`<v>.tmp`, `install.rs`), downloads (`<v>.part`, `download.rs`) and failed overlays (`<v>.bad`, `supervisor.rs`) add a suffix to the version. A semver pre-release such as `1.0.0-a.tmp` is a valid version, so staging `1.0.0-a` removes the folder of release `1.0.0-a.tmp`. Only a signed manifest can name such versions. **Fix:** use a suffix that no version can contain, such as a leading `.`. |
 | S5-14 | polish | backlog | update | **Overlay verification hashes before checking the signature.** `overlay::verify` makes a sealed copy of up to 256 MiB and hashes it before checking the manifest's signature. The engine does this for every overlay on every check. Someone who can write `<data>` can plant many large fake overlays and cost repeated copies. **Fix:** check the signature, the release and the artifact size first, then copy and hash. |
 | S5-15 | polish | backlog | update | **The skip list's cap can drop supervisor entries.** Past 64 entries, `pending.rs` trims from the front after the user's own entries are gone, so `failed` and `manual` entries can go. That would weaken "once per failed version". Needs 64 failed versions. **Fix:** never trim supervisor entries; leave them to `prune_skipped`. |
