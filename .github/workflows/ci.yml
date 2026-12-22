@@ -1470,6 +1470,7 @@ jobs:
       # workflow's own; .github/scripts/test_ci_ok.py extracts and runs it.
       - env:
           MAIN_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          EVENT: ${{ github.event_name }}
           NEEDS: ${{ toJSON(needs) }}
           # The one list of heavy jobs (a test holds it to the jobs above). The runner's sweep reads these jobs' conclusions on main.
           HEAVY: lint test importer search-latency relevance filter-budget log-bench mmap-retention windows-gc-stress soak-collector-windows
@@ -1513,6 +1514,31 @@ jobs:
               "ci-ok": "ci-ok",
           }
           PASS = ("success", "skipped")
+          # The output of `changes` that selects each job, as in its `if:` (a test holds
+          # them together). A job it selected must not read `skipped`: that would be
+          # green without the tests, whatever skipped it (X-ci-trim).
+          SELECTS = {
+              "lint": "rust",
+              "openapi": "rust",
+              "test": "test_os",
+              "size-budget": "bench",
+              "search-latency": "bench",
+              "relevance": "bench",
+              "importer": "importer",
+              "fuzz": "fuzz",
+              "log-bench": "log_bench",
+              "mmap-retention": "mmap_retention",
+              "windows-gc-stress": "mmap_retention",
+              "windows-service-smoke": "windows_smoke",
+              "soak-tools": "soak_tools",
+              "soak-collector-windows": "soak_tools",
+              "unraid-templates": "unraid",
+              "companion-pins": "companion_pins",
+              "update-manifest": "update_manifest",
+              "infra": "infra",
+              "advisories": "advisories",
+              "rust-docs": "rust_docs",
+          }
 
           def fail(message):
               print(f"ci-ok: {message}")
@@ -1594,9 +1620,19 @@ jobs:
 
           if heavy and skips:
               print("ci-ok: heavy jobs skipped, nothing they test changed; this run says nothing about them")
-          for need in needs:
-              if need in heavy and needs[need] == "skipped" and not skips:
-                  fail(f"{need} was skipped, but this push to main has to run it")
+          chosen = given.get("changes", {}).get("outputs", {})
+          for need, output in SELECTS.items():
+              if needs.get(need) != "skipped":
+                  continue
+              if need in heavy:
+                  if not skips:
+                      fail(f"{need} was skipped, but this push to main has to run it")
+              elif need == "fuzz" and os.environ["EVENT"] in ("push", "schedule"):
+                  pass  # fuzz-nightly.yml fuzzes main
+              elif need == "windows-service-smoke" and os.environ["EVENT"] not in ("pull_request", "push"):
+                  pass  # a manual run on a release branch or a tag refuses it
+              elif chosen.get(output) not in ("false", "[]"):
+                  fail(f"{need} was skipped, but the changes job selected it ({output})")
 
           jobs = retried(lambda: read_jobs(needs), "this run's jobs")
           print(f"{len(jobs)} jobs read")

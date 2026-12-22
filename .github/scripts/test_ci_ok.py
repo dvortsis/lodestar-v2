@@ -44,13 +44,14 @@ def bash(code, env, path="/usr/bin:/bin"):
 
 
 def run_check(code, needs, jobs, *, main_push=True, newest=12, per_page=100, broken=(), hidden=0, late=0,
-              newer=None, heavy_output=None):
+              newer=None, heavy_output=None, event=None, outputs=()):
     """Runs ci-ok's jobs check. `jobs` are (name, conclusion, started). `per_page` is how
     many jobs the stand-in puts on a page; `broken` maps `jobs` or `runs` to what gh
     prints instead (None: gh fails); `hidden` jobs are counted but never listed; the
     first `late` listings show every job without a conclusion. `newer` maps main run
     numbers to (status, jobs as (name, conclusion, status, started)); by default run
-    `newest` ran every one of `jobs`. `heavy_output` is what `untested` said. Returns (exit code,
+    `newest` ran every one of `jobs`. `outputs` are what `changes` said, over a default
+    that selected each job but the skipped ones. `heavy_output` is what `untested` said. Returns (exit code,
     output, the paths gh was asked for)."""
     broken = dict(broken)
     listed = [{"id": i, "name": n, "conclusion": c, "runner_name": "GitHub Actions 7" if s else ("", None)[i % 2]}
@@ -83,9 +84,14 @@ def run_check(code, needs, jobs, *, main_push=True, newest=12, per_page=100, bro
             'case "$2" in */runs/1???/jobs\\?*) id=${2#*/runs/}; cat "newer-${id%%/*}" ;; */jobs\\?*) cat "$kind-${2##*&page=}" ;; *) cat runs ;; esac\n'
         )
         gh.chmod(0o755)
+        idle = {out for n, out in selects(code).items() if needs.get(n) == "skipped"}
+        chosen = {out: "true" if out not in idle else "[]" if out in ("test_os", "fuzz") else "false"
+                  for out in selects(code).values()}
+        said = {"changes": {**chosen, **dict(outputs)}, "untested": {"heavy": heavy_output} if heavy_output else {}}
         env = {
+            "EVENT": event or ("push" if main_push else "pull_request"),
             "MAIN_PUSH": "true" if main_push else "false",
-            "NEEDS": json.dumps({k: {"result": r, "outputs": {"heavy": heavy_output} if k == "untested" and heavy_output else {}}
+            "NEEDS": json.dumps({k: {"result": r, "outputs": said.get(k, {})}
                                  for k, r in needs.items()}),
             "RESULTS": json.dumps(list(needs.values())),
             "HEAVY": heavy(),
@@ -97,6 +103,12 @@ def run_check(code, needs, jobs, *, main_push=True, newest=12, per_page=100, bro
         rc, out = bash(code, env, f"{tmp}:/usr/bin:/bin")
         calls = (tmp / "calls").read_text().splitlines() if (tmp / "calls").exists() else []
         return rc, out, calls
+
+
+def selects(code):
+    """ci-ok's SELECTS, or nothing for the recorded old check."""
+    block = re.search(r"^SELECTS = (\{.*?^\})", code, re.M | re.S)
+    return json.loads(re.sub(r",\n\}", "\n}", block.group(1))) if block else {}
 
 
 def heavy():
@@ -272,6 +284,50 @@ class CiOkScriptTest(unittest.TestCase):
             self.fails(self.check(needs={name: "skipped"}), f"{name} was skipped, but")
         # Off main, a pull request skips what it doesn't need.
         self.assertNotIn(line, self.passes(run_check(self.code, needs, jobs, main_push=False, heavy_output="true"))[1])
+
+    def skipped(self, *needs, **kw):
+        """The check when these needs, and their jobs, were skipped."""
+        block = json.loads(re.sub(r",\n\}", "\n}", re.search(r"^NAMES = (\{.*?^\})", self.code, re.M | re.S).group(1)))
+        shown = tuple(block[n].rstrip("*") for n in needs)
+        jobs = [(n, "skipped", False) if n.startswith(shown) else (n, c, s) for n, c, s in self.jobs]
+        return run_check(self.code, {**self.needs, **dict.fromkeys(needs, "skipped")}, jobs, main_push=False, **kw)
+
+    def test_a_pull_request_with_rust_changes_fails_when_a_heavy_job_was_skipped(self):
+        rust = {"rust": "true", "test_os": '["ubuntu-latest", "windows-latest"]'}
+        everything = {**{out: "true" for out in selects(self.code).values()}, **rust}
+        names = [n for n in heavy().split() if n in self.needs]
+        for name in names:
+            output = selects(self.code)[name]
+            self.fails(self.skipped(name, outputs={output: everything[output]}), f"{name} was skipped, but the changes job selected it")
+        # The trap itself: every job after `changes` skipped, and each need reads green.
+        self.fails(self.skipped(*selects(self.code), outputs=everything), "lint was skipped, but the changes job selected it (rust)")
+        self.fails(self.skipped("test", outputs=rust), "test was skipped, but the changes job selected it (test_os)")
+
+    def test_any_job_changes_selected_fails_when_skipped(self):
+        for name, output in selects(self.code).items():
+            for said in ("true", None, "", "nonsense"):
+                with self.subTest(job=name, said=said):
+                    self.fails(self.skipped(name, outputs={output: said}), f"{name} was skipped, but the changes job selected it ({output})")
+
+    def test_jobs_changes_didnt_select_may_be_skipped(self):
+        self.passes(self.skipped(*selects(self.code)))
+        yes = {out: "true" for out in selects(self.code).values()}
+        for event in ("schedule", "workflow_dispatch"):
+            self.passes(self.skipped("windows-service-smoke", event=event, outputs=yes))
+        self.passes(self.skipped("fuzz", event="schedule", outputs=yes))
+        self.fails(self.skipped("fuzz", event="workflow_dispatch", outputs=yes), "fuzz was skipped")
+
+    def test_the_selecting_outputs_match_each_jobs_condition(self):
+        text = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+        ids = re.findall(r"^  ([a-z][\w-]*):\n    name:", text, re.M)
+        want = {}
+        for i in ids:
+            when = re.search(r"^    if: (.*\n(?:      .*\n)*)", job("ci.yml", i), re.M)
+            if found := re.search(r"needs\.changes\.outputs\.(\w+)", when.group(1) if when else ""):
+                want[i] = found.group(1)
+        needs = re.search(r"needs: \[(.*?)\]", self.body).group(1).split(", ")
+        self.assertEqual(selects(self.code), {i: out for i, out in want.items() if i in needs})
+        self.assertIn("          EVENT: ${{ github.event_name }}\n", self.body)
 
     def test_a_failed_changes_job_fails_the_check(self):
         self.fails(self.check(needs={"changes": "failure"}), "changes ended as failure")
