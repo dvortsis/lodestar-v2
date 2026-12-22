@@ -533,7 +533,7 @@ impl Services {
         };
         plugins.push(Arc::new(prowlarr));
         // Companion recovery runs before anything could start one (CMP-5).
-        let companions = if crate::fixture::active() {
+        let companions = if crate::fixture::active() || !crate::later::LATER {
             None
         } else {
             crate::companions::start(
@@ -1127,8 +1127,13 @@ impl Services {
             .layer(Extension(torznab_adult))
             .layer(Extension(system))
             .layer(Extension(updates))
-            .layer(Extension(workers))
             .layer(webhooks.layer());
+        // Without it, `/workers` lists none and every action is refused.
+        let app = if crate::later::LATER {
+            app.layer(Extension(workers))
+        } else {
+            app
+        };
         let app = match companions_api {
             Some(c) => app.layer(Extension(c)),
             None => app,

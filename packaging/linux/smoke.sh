@@ -55,6 +55,19 @@ if [ "$fixture_status" -ne 2 ] || ! printf '%s\n' "$fixture_out" | grep -qxF "$f
   exit 1
 fi
 
+# Releases leave out workers and companions (crates/lodestar/src/later.rs).
+later_refusal="come with a later version, Lodestar 1.0. This version doesn't have them"
+for later in "worker --join 127.0.0.1:8091" "companion list"; do
+  later_status=0
+  # shellcheck disable=SC2086
+  later_out=$("$dir/lodestar" $later 2>&1) || later_status=$?
+  if [ "$later_status" -ne 3 ] || ! printf '%s\n' "$later_out" | grep -qF "$later_refusal"; then
+    printf '%s\n' "$later_out" >&2
+    echo "::error::lodestar $later didn't refuse with exit status 3 (got $later_status); release builds must leave out the later feature" >&2
+    exit 1
+  fi
+done
+
 mkdir "$work/data"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 flow="$here/../smoke/flow.py"
@@ -109,6 +122,7 @@ py=python3
 command -v "$py" >/dev/null 2>&1 || py=python
 "$py" -I "$flow" setup --url "$url" --log "$work/log.txt" --state "$work/state"
 "$py" -I "$flow" crawler --url "$url" --state "$work/state" --dht
+"$py" -I "$flow" later --url "$url" --state "$work/state"
 stop_server
 
 # Import a tiny Magnetico database. `lodestar import` needs the server stopped.

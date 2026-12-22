@@ -207,7 +207,13 @@ impl System {
                 )
             },
             companions_row(self.companions.as_ref()),
-            row(ConnectionKind::Workers, "workers", None, None, None),
+            row(
+                ConnectionKind::Workers,
+                "workers",
+                (!crate::later::LATER).then_some(ConnectionState::Off),
+                None,
+                None,
+            ),
         ]
     }
 }

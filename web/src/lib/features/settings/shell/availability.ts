@@ -9,13 +9,15 @@ import { setHidden } from './screens';
 type System = Partial<Pick<components['schemas']['SystemInfo'], 'connections'>>;
 
 /**
- * The screens `/system` says can't act: Companions when its row reads `off` with no count, which is
- * how the server says companions are off for this run (`off` with a count of 0 is on, with none
- * installed).
+ * The screens `/system` says can't act: Companions and Workers, each when its row reads `off` with no
+ * count, which is how the server says it's off for this run (`off` with a count of 0 is on, with none
+ * installed) or left out of this release.
  */
 export function hiddenBy(system: System): string[] {
-	const row = system.connections?.find((c) => c.kind === 'companions');
-	return row?.state === 'off' && row.count === null ? ['companions'] : [];
+	return ['companions', 'workers'].filter((id) => {
+		const row = system.connections?.find((c) => c.kind === id);
+		return row?.state === 'off' && row.count === null;
+	});
 }
 
 let asked: Promise<readonly string[]> | undefined;

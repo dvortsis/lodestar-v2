@@ -145,9 +145,11 @@ pub enum Command {
     Rollup(RollupArgs),
     /// Run as a remote worker: join a coordinator with a one-time token
     /// (--join, --token-file), then run from the saved credentials
+    #[command(hide = !crate::later::LATER)]
     Worker(worker::WorkerArgs),
     /// Companions: list, install, remove (server stopped), or print a
     /// compose service (see `lodestar companion --help`)
+    #[command(hide = !crate::later::LATER)]
     Companion(companion::CompanionArgs),
     /// The settings saved in the app: get, set or reset them with the
     /// server stopped, checked as the app checks them (see `lodestar
@@ -713,6 +715,16 @@ pub fn run(command: Command, config_path: Option<&Path>, dropped: &privdrop::Rep
     // Reads no config: nothing from the data folder decides where it looks.
     if let Command::UpdateHelper(a) = command {
         return update_helper::run(&a, config_path);
+    }
+    if !crate::later::LATER {
+        let left_out = match command {
+            Command::Worker(_) => Some(crate::later::WORKERS),
+            Command::Companion(_) => Some(crate::later::COMPANIONS),
+            _ => None,
+        };
+        if let Some(why) = left_out {
+            return report(&LoadError::Folder(Failure::Refused(why.into())));
+        }
     }
     let install = Install::here();
     // A worker's folder is made owner-only where it can be, as `serve`'s

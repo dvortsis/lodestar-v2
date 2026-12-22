@@ -320,9 +320,7 @@
 
         <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
         <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="&amp;Back">
-          <Publish Event="NewDialog" Value="LicenseAgreementDlg">WIX_UPGRADE_DETECTED</Publish>
-          <Publish Event="NewDialog" Value="ModeDlg">NOT WIX_UPGRADE_DETECTED AND NOT (LODESTAR_MODE = "worker")</Publish>
-          <Publish Event="NewDialog" Value="JoinDlg">NOT WIX_UPGRADE_DETECTED AND LODESTAR_MODE = "worker"</Publish>
+          <Publish Event="NewDialog" Value="LicenseAgreementDlg">1</Publish>
         </Control>
         <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="&amp;Next">
           <Publish Event="NewDialog" Value="VerifyReadyDlg">1</Publish>
@@ -332,12 +330,11 @@
         </Control>
       </Dialog>
 
-      <!-- Licence -> Mode -> [worker: Join ->] Options -> Ready (and back the same way; an upgrade
-           keeps its mode and skips Mode and Join): no install-folder page, because the
-           program and the scripts SYSTEM runs must stay in Program Files. -->
+      <!-- Licence -> Options -> Ready (and back the same way): no install-folder page, because
+           the program and the scripts SYSTEM runs must stay in Program Files. The Mode and Join
+           pages (join.wxs) aren't reachable: workers come with 1.0 (crates/lodestar/src/later.rs). -->
       <UIRef Id="JoinWorkerUI" />
-      <Publish Dialog="LicenseAgreementDlg" Control="Next" Event="NewDialog" Value="ModeDlg" Order="3">LicenseAccepted = "1" AND NOT WIX_UPGRADE_DETECTED</Publish>
-      <Publish Dialog="LicenseAgreementDlg" Control="Next" Event="NewDialog" Value="OptionsDlg" Order="4">LicenseAccepted = "1" AND WIX_UPGRADE_DETECTED</Publish>
+      <Publish Dialog="LicenseAgreementDlg" Control="Next" Event="NewDialog" Value="OptionsDlg" Order="3">LicenseAccepted = "1"</Publish>
       <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="OptionsDlg" Order="3">NOT Installed</Publish>
     </UI>
   </Product>

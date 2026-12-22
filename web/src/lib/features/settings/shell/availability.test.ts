@@ -39,6 +39,17 @@ describe('which screens /system hides', () => {
 		expect(hiddenBy(system(row('off', null)))).toEqual(['companions']);
 	});
 
+	it('hides Workers the same way, and both together', () => {
+		const workers = { ...row('off', null), kind: 'workers' as const, settings: 'workers' };
+		expect(hiddenBy(system(workers))).toEqual(['workers']);
+		expect(hiddenBy(system(workers, row('off', null)))).toEqual(['companions', 'workers']);
+	});
+
+	it('keeps Workers when the server says nothing of them', () => {
+		const workers = { ...row('off', null), kind: 'workers' as const, state: null };
+		expect(hiddenBy(system(workers))).toEqual([]);
+	});
+
 	it('keeps Companions when they are on with none installed, on, or not said', () => {
 		expect(hiddenBy(system(row('off', 0)))).toEqual([]);
 		expect(hiddenBy(system(row('on', 2)))).toEqual([]);

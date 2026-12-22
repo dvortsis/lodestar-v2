@@ -53,6 +53,11 @@ function Test-Serve([string]$exe, [string]$dataDir) {
   $fxStatus = $LASTEXITCODE
   if ($fxStatus -ne 2 -or $fxLines -cnotcontains $refusal) { $fxLines | ForEach-Object { Write-Host $_ } }
   Assert ($fxStatus -eq 2 -and $fxLines -ccontains $refusal) "serve --fixture didn't refuse with the no-fixture line and exit status 2 (got $fxStatus); release builds must leave out the fixture feature"
+  # Releases leave out workers and companions (crates/lodestar/src/later.rs).
+  foreach ($later in @(@('worker', '--join', '127.0.0.1:8091'), @('companion', 'list'))) {
+    $laterText = (@(& $exe @later 2>&1 | ForEach-Object { "$_" }) -join "`n")
+    Assert ($LASTEXITCODE -eq 3 -and $laterText.Contains("come with a later version, Lodestar 1.0. This version doesn't have them")) "lodestar $later didn't refuse with exit status 3 (got $LASTEXITCODE): $laterText"
+  }
   New-Item -ItemType Directory -Force $dataDir | Out-Null
   $env:LODESTAR_DATA_DIR = $dataDir
   $env:LODESTAR_HTTP_BIND = "127.0.0.1:$Port"
@@ -117,6 +122,8 @@ function Test-Flow([string]$exe, [string]$dataDir) {
         Assert ($LASTEXITCODE -eq 0) 'setup by token failed'
         & $py.Source -I $flow crawler --url $url --state $state --dht
         Assert ($LASTEXITCODE -eq 0) 'the crawler did not leave the setup hold'
+        & $py.Source -I $flow later --url $url --state $state
+        Assert ($LASTEXITCODE -eq 0) 'the release did not leave out workers and companions'
         # The import needs the store to itself, so the server stops first.
         Stop-Process -Id $p.Id -Force
         $p.WaitForExit(30000) | Out-Null

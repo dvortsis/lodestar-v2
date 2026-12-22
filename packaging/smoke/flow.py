@@ -8,6 +8,8 @@ subcommand talks to a Lodestar on `--url` (default http://127.0.0.1:8090).
   flow.py setup    --log FILE --state DIR    complete first-run setup with the logged token
   flow.py crawler  --state DIR [--dht]       wait until the crawler has left the setup hold
   flow.py search   --state DIR               wait until the fixture is searchable
+  flow.py later    --state DIR               check this release leaves out workers and companions
+  flow.py v051                               sign in to the v0.5.1 fixture's library and find it all
   flow.py zone     --state DIR --expect ZONE wait until the update window's zone reads ZONE
 
 Nothing here fetches anything outside the Lodestar under test (the Lodestar itself may reach the public DHT when DHT is on). The setup token is
@@ -28,6 +30,11 @@ import urllib.error
 import urllib.request
 
 API = "/api/v1"
+OPENAPI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../web/src/lib/api/openapi.json")
+LATER_ANSWERS = {
+    "workers": [(409, "workers_off"), (404, "unknown_worker")],  # none exists, and none can be added
+    "companions": [(503, "companions_unavailable")],
+}
 # The fixture's names, and the word the search looks for. One word the three share.
 WORD = "smokefixture"
 NAMES = [
@@ -259,6 +266,102 @@ def cmd_zone(args):
     print(f"zone: policy.window_zone = {got!r}, host.time_zone = {host}")
 
 
+def cmd_v051(args):
+    """The library of crates/lodestar/tests/fixtures/v051, served by v0.5.1 or by this release:
+    its password signs in, the notice is accepted if it's asked for, and a search finds all six
+    torrents."""
+
+    def signed_in():
+        # The server may still be starting: a refused connection is tried again.
+        with request(args.url, API + "/login", body={"password": "v051 fixture password"}) as r:
+            return re.match(r"([^=;\s]+=[^;\s]+)", r.headers.get("Set-Cookie", ""))
+
+    cookie = wait_for("the fixture's password to sign in", SEARCH_WAIT, signed_in).group(1)
+    if get_json(args.url, API + "/auth", cookie).get("notice_required"):
+        notice = get_json(args.url, API + "/legal/notice")["version"]
+        request(args.url, API + "/legal/accept", body={"version": notice}, cookie=cookie).close()
+        print(f"accepted Legal Notice version {notice}")
+
+    def found():
+        hits = get_json(args.url, API + "/search?q=fixture&limit=20", cookie)["hits"]
+        return hits if len(hits) == 6 else None
+
+    wait_for("a search to find the fixture's six torrents", SEARCH_WAIT, found)
+    print(f"v051: signed in and found 6 torrents at {args.url}")
+
+
+def cmd_later(args):
+    """Workers and companions are left out of this release (crates/lodestar/src/later.rs).
+    Every route this build has for them, read from its OpenAPI document so none is missed,
+    refuses, and the server says it has neither in the way the web page hides their screens by."""
+    cookie = read_cookie(args.state)
+    with open(OPENAPI, encoding="utf-8") as f:
+        doc = json.load(f)
+    paths = doc["paths"]
+    refused = 0
+    for path, methods in paths.items():
+        part = path.split("/")[1]
+        if part not in ("workers", "companions"):
+            continue
+        for method in methods:
+            if (method, path) == ("get", "/workers"):
+                continue  # the list, checked below
+            url = API + path.replace("{id}", "1" if part == "workers" else "qbittorrent").replace("{field}", "password")
+            content = methods[method].get("requestBody", {}).get("content", {})
+            schema = content.get("application/json", {}).get("schema")
+            body = None if method == "get" else example(doc, schema)
+            got = answer(args.url, url, method.upper(), body, cookie)
+            if got not in LATER_ANSWERS[part]:
+                fail(f"{method.upper()} {path} answered {got}, not one of {LATER_ANSWERS[part]}")
+            refused += 1
+    if refused < 20:
+        fail(f"only {refused} worker and companion routes found in {OPENAPI}")
+    workers = get_json(args.url, API + "/workers", cookie)
+    if workers.get("allowed") is not False or workers.get("workers") != []:
+        fail(f"/workers should allow and list none: {workers!r}")
+    rows = {c["kind"]: (c["state"], c["count"]) for c in get_json(args.url, API + "/system", cookie)["connections"]}
+    for kind in ("workers", "companions"):
+        if rows.get(kind) != ("off", None):
+            fail(f"/system should report {kind} off with no count, not {rows.get(kind)!r}")
+    print(f"later: workers and companions are left out ({refused} routes refuse)")
+
+
+def example(doc, schema):
+    """A body with every required field, so it gets past the route's own parsing and the refusal
+    is what answers."""
+    schema = schema or {}
+    while "$ref" in schema or "oneOf" in schema or "allOf" in schema:
+        if "$ref" in schema:
+            schema = doc["components"]["schemas"][schema["$ref"].rsplit("/", 1)[1]]
+        else:
+            schema = [x for x in schema.get("oneOf") or schema["allOf"] if x.get("type") != "null"][0]
+    if "enum" in schema:
+        return schema["enum"][0]
+    kind = schema.get("type", "object")
+    kind = kind if isinstance(kind, str) else next(k for k in kind if k != "null")
+    if kind == "object":
+        return {k: example(doc, v) for k, v in schema.get("properties", {}).items() if k in schema.get("required", [])}
+    return {"string": "x", "integer": 1, "number": 1, "boolean": True, "array": []}[kind]
+
+
+def answer(url, path, method, body, cookie):
+    """The status and the error code a request gets."""
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(url.rstrip("/") + path, data=data, method=method)
+    req.add_header("Cookie", cookie)
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=15) as r:
+            return r.status, None
+    except urllib.error.HTTPError as e:
+        text = e.read().decode("utf-8", "replace")
+        try:
+            return e.code, json.loads(text).get("error", {}).get("code")
+        except ValueError:
+            return e.code, text[:200]
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -283,6 +386,12 @@ def main():
     s = sub.add_parser("search")
     common(s)
     s.set_defaults(fn=cmd_search)
+    s = sub.add_parser("v051")
+    s.add_argument("--url", default="http://127.0.0.1:8090")
+    s.set_defaults(fn=cmd_v051)
+    s = sub.add_parser("later")
+    common(s)
+    s.set_defaults(fn=cmd_later)
     s = sub.add_parser("zone")
     common(s)
     s.add_argument(

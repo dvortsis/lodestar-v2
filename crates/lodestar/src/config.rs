@@ -825,6 +825,12 @@ impl Cluster {
     /// Every number in range, so nothing out of range reaches the server
     /// (whose skew check takes `max_skew_ms.abs()`).
     pub fn check(&self) -> Result<(), ConfigError> {
+        if self.enabled && !crate::later::LATER {
+            return Err(ConfigError(format!(
+                "cluster.enabled: {}. Take the line out of config.toml",
+                crate::later::WORKERS
+            )));
+        }
         let range = |name: &str, v: i128, low: i128, high: i128| {
             if (low..=high).contains(&v) {
                 Ok(())

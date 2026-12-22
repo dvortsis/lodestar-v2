@@ -58,10 +58,6 @@ services:
       - "${LODESTAR_WEB_IP:-127.0.0.1}:8090:8090/tcp"
       - "6881:6881/udp"
       - "6881:6881/tcp"
-      # Cluster port, for workers (Settings, Workers, Allow workers). Uncomment
-      # only if you add workers, with your server's home-network or private-link
-      # address in front, and don't forward it on your router.
-      # - "192.168.1.20:8091:8091/tcp"
 
     # For better DHT reachability on Linux, host networking skips Docker's
     # UDP NAT, so remote nodes see the real address and port. To use it,
