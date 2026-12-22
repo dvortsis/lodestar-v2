@@ -110,8 +110,14 @@ pub fn sync_config(store: &mut Store, c: &Subscriptions) -> Result<(), String> {
             return Err(format!("subscriptions: at most {MAX_SUBSCRIPTIONS} lists"));
         }
     }
-    for key in &c.catalog {
-        let e = catalog(key).ok_or_else(|| format!("subscriptions: no catalog list {key:?}"))?;
+    // A refused entry is named by its place.
+    for (i, key) in c.catalog.iter().enumerate() {
+        let e = catalog(key).ok_or_else(|| {
+            format!(
+                "subscriptions: catalog entry {} isn't a key that `lodestar lists` shows",
+                i + 1
+            )
+        })?;
         store
             .add_subscription(&NewSubscription {
                 url: e.url,
@@ -124,10 +130,11 @@ pub fn sync_config(store: &mut Store, c: &Subscriptions) -> Result<(), String> {
             })
             .map_err(|e| e.to_string())?;
     }
-    for l in &c.lists {
+    for (i, l) in c.lists.iter().enumerate() {
         if let Some(f) = &l.format {
-            let format = Format::from_name(f)
-                .ok_or_else(|| format!("subscriptions: unknown format {f:?}"))?;
+            let format = Format::from_name(f).ok_or_else(|| {
+                format!("subscriptions: list {}'s format isn't a known one", i + 1)
+            })?;
             if format.is_ip() != (l.kind == ListKind::Ip) {
                 return Err(format!(
                     "subscriptions: {f} doesn't fit a {:?} list",
@@ -1107,6 +1114,27 @@ mod tests {
         };
         sync_config(&mut store, &catalog).unwrap();
         assert_eq!(store.subscriptions().unwrap().len(), 1);
+    }
+
+    /// A refused entry is named by its place, not by what was typed.
+    #[test]
+    fn a_refused_entry_is_named_by_its_place() {
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let typed = "no-such-word";
+        let catalog = Subscriptions {
+            catalog: vec!["firehol-level1".into(), typed.into()],
+            ..Subscriptions::default()
+        };
+        let e = sync_config(&mut store, &catalog).unwrap_err();
+        assert!(e.contains("catalog entry 2") && !e.contains(typed), "{e}");
+        let mut l = list("https://x.example/y", ListKind::Ip, false);
+        l.format = Some(typed.into());
+        let format = Subscriptions {
+            lists: vec![l],
+            ..Subscriptions::default()
+        };
+        let e = sync_config(&mut store, &format).unwrap_err();
+        assert!(e.contains("list 1's format") && !e.contains(typed), "{e}");
     }
 
     #[test]
