@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-22T06:05:03Z",
+  "updated_at": "2026-12-22T06:40:08Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 34,
-  "last_heartbeat": "2026-12-22T06:05:03Z",
+  "last_heartbeat": "2026-12-22T06:40:08Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-22T06:05:03Z",
+    "updated": "2026-12-22T06:40:08Z",
     "items": [
       {
         "slot": 1,
@@ -11961,7 +11961,7 @@
         "slice": "R-sec-cut",
         "role": "build",
         "agent": "claude",
-        "doing": "Preparing the security release for v0.5.1 users: checks, plan and steps first",
+        "doing": "Security release 0.6.0 for v0.5.1 users: built, in testing, last fixes ready",
         "since": "2026-12-22T04:15:32Z",
         "status": "active",
         "owner": "runner",
@@ -11983,7 +11983,7 @@
         "slice": "M8-CHAOS-2",
         "role": "build",
         "agent": "claude",
-        "doing": "Designing crash and network-failure tests that prove workers never lose or double-count a torrent",
+        "doing": "Crash and network-failure tests are done; waiting to go through testing after the security release",
         "since": "2026-12-22T02:39:22Z",
         "status": "active",
         "owner": "runner",
@@ -11994,7 +11994,7 @@
         "slice": "X-ci-ok-allowlist",
         "role": "build",
         "agent": "claude",
-        "doing": "Fixing the merge check so that a failed test always blocks a merge",
+        "doing": "The merge-check fix is reviewed and has one test job left",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnCe6xmPs4VpbdiS8Zp",
@@ -12133,7 +12133,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-12-22T06:05:03Z",
+  "heartbeat": "2026-12-22T06:40:08Z",
   "updated": "2026-12-11T01:29Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
