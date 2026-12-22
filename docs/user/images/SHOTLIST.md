@@ -1,6 +1,6 @@
 # Release screenshots and pending captures
 
-This guide targets v0.5.1. Existing Search, detail, Discover and Insights images were generated from mock fixtures by `npm run docs:shots`. They are examples, not captures of the published binary. Refresh them against v0.5.1 before treating them as exact release evidence.
+This guide targets v0.6.0. Existing Search, detail, Discover and Insights images were generated from mock fixtures by `npm run docs:shots`. They are examples, not captures of the published binary. Refresh them against v0.6.0 before treating them as exact release evidence.
 
 The setup illustration uses labels from `web/src/lib/features/auth/messages/en.json` and step order from `SetupForm.svelte` at tag v0.5.1. The Windows illustration uses `packaging/windows/main.wxs` at that tag. Both are stamped illustrations. Unraid illustrations use the template fields.
 
@@ -40,4 +40,4 @@ The setup illustration uses labels from `web/src/lib/features/auth/messages/en.j
 | 9.7 | A worker's details with its actions and budget | Fixture capture | Present (`workers/workers-drawer.png`, from `npm run docs:shots`); newer than v0.5.1 |
 | 9.7 | Status pill with the fleet ("· 3 workers · 4.2k/h") and Insights By worker with Marginal gain | Fixture capture | Pending; needs a fleet and a per-worker stage fixture in `web/e2e/docs/shots.docs.ts` |
 
-`setup-notice.png`, `setup-screen.png` and `sources-{light,dark}.png` remain development assets. They are not used as v0.5.1 setup or Sources instructions. Sources, webhook setup and safe restart are outside this release guide.
+`setup-notice.png` and `sources-{light,dark}.png` remain development assets. The guide does not use them.
