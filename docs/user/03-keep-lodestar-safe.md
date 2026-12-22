@@ -4,12 +4,12 @@ This chapter sets up Lodestar so the web page, your password and your logs stay 
 
 > [!NOTE]
 > **What you will learn**
-> - Keep the web UI off the internet and reach it remotely through a [VPN](glossary.md#vpn). **(Newer than v0.5.1)** Add the names you open it by.
+> - Keep the web UI off the internet and reach it remotely through a [VPN](glossary.md#vpn). Add the names you open it by.
 > - Protect the [setup token](glossary.md#setup-token) and the admin password.
 > - Choose a VPN route, or none, and check it for leaks: a VPN [container](glossary.md#container), a system-wide VPN with **VPN interface**, or no VPN.
 > - Keep torrent details out of logs you share.
 > - Back up the data folder to another disk or share, and restore it.
-> - **(Newer than v0.5.1)** Keep [safe restart](glossary.md#safe-restart) on and its [restart record](glossary.md#restart-record) out of backups.
+> - Keep [safe restart](glossary.md#safe-restart) on and its [restart record](glossary.md#restart-record) out of backups.
 
 ## 3.1 Keep the web UI off the internet
 <!-- index: port forwarding; web UI; remote access; VPN -->
@@ -62,7 +62,7 @@ A VPS has no home router in front of it. Keep `LODESTAR_WEB_IP` unset, so the we
 > [!WARNING]
 > Behind a [TLS reverse proxy](glossary.md#tls-reverse-proxy), set the environment variable `LODESTAR_SECURE_COOKIES=true`. The proxy must still be reachable only over your VPN or your LAN.
 
-### Open Lodestar by a name (newer than v0.5.1)
+### Open Lodestar by a name
 <!-- index: allowed host names; LODESTAR_HTTP_ALLOWED_HOSTS; http.allowed_hosts; 421; reverse proxy; Host header; Tailscale name; dynamic DNS -->
 
 **Recommended:** keep the web UI on your home network and reach it from outside through a [VPN](glossary.md#vpn). Then you can open Lodestar by its IP address, or by a one-word name such as Tailscale's `http://mybox:8090`, with no setup. You need this section only for the dotted names below.
@@ -187,7 +187,7 @@ To use it:
 4. Install the **Lodestar-gluetun** template. If your VPN container has another name, replace `gluetun` in `--network=container:gluetun` in **Extra Parameters**.
    **Result:** Lodestar starts on gluetun's network.
 5. Open the web UI at your server address and the port you published on gluetun.
-6. Restart Lodestar whenever gluetun restarts. A container that shares a network stays attached to the old one. **(Newer than v0.5.1)** Lodestar notices it has lost gluetun's network within about half a minute and restarts itself. The web UI comes back as soon as Lodestar has started again. If Lodestar shows as stopped after gluetun was down for a while, start it again. On v0.5.1, restart Lodestar by hand.
+6. Restart Lodestar whenever gluetun restarts. A container that shares a network stays attached to the old one. Lodestar notices it has lost gluetun's network within about half a minute and restarts itself. The web UI comes back as soon as Lodestar has started again. If Lodestar shows as stopped after gluetun was down for a while, start it again.
 
 #### Run Lodestar through gluetun with Docker Compose
 <!-- index: gluetun Compose; network_mode service; WireGuard -->
@@ -242,7 +242,7 @@ To run it:
           - "${LODESTAR_WEB_IP:-127.0.0.1}:8090:8090/tcp"
 
       lodestar:
-        image: ghcr.io/dvortsis/lodestar-v2:0.5.1
+        image: ghcr.io/dvortsis/lodestar-v2:0.6.0
         container_name: lodestar
         restart: unless-stopped
         stop_grace_period: 60s
@@ -294,13 +294,13 @@ To run it:
    **Result:** Docker starts Lodestar once gluetun reports healthy. If gluetun can't connect, Lodestar doesn't start.
 8. Create the admin password as in [section 2.5](02-install-lodestar-on-unraid-and-docker.md#25-create-the-admin-password). Run `docker compose port gluetun 8090` and open the address it prints, such as `http://192.168.1.20:8090`.
 
-**(Newer than v0.5.1)** When gluetun restarts, Lodestar notices it has lost its network within about half a minute and restarts itself. The web UI comes back as soon as Lodestar has started again. If Lodestar shows as stopped after gluetun was down for a while, start Lodestar again. Docker doesn't retry a start that fails because gluetun isn't running.
+When gluetun restarts, Lodestar notices it has lost its network within about half a minute and restarts itself. The web UI comes back as soon as Lodestar has started again. If Lodestar shows as stopped after gluetun was down for a while, start Lodestar again. Docker doesn't retry a start that fails because gluetun isn't running.
 
-In v0.5.1, Lodestar ignores `LODESTAR_EXIT_ON_NETWORK_LOSS`. Compose still restarts Lodestar when Compose restarts gluetun. After any other gluetun restart, run `docker compose restart lodestar`. On v0.5.1 that restart costs the six-hour sampling wait; search keeps working meanwhile. **(Newer than v0.5.1)** There is no wait: sampling starts as soon as Lodestar has found its first DHT nodes.
+There is no wait after that restart: sampling starts as soon as Lodestar has found its first DHT nodes.
 
 An automatic updater or any other tool that updates gluetun outside Compose makes a new gluetun container. Lodestar can't rejoin that one by itself, in any version.
 
-You see it this way: the web UI doesn't load, and `docker compose ps` shows Lodestar stopped or restarting again and again. **(Newer than v0.5.1)** Its log, from `docker compose logs lodestar`, ends with a line that starts `Network lost:`. To fix it, run `docker compose up -d --force-recreate lodestar`. Updating with `docker compose pull && docker compose up -d` avoids this.
+You see it this way: the web UI doesn't load, and `docker compose ps` shows Lodestar stopped or restarting again and again. Its log, from `docker compose logs lodestar`, ends with a line that starts `Network lost:`. To fix it, run `docker compose up -d --force-recreate lodestar`. Updating with `docker compose pull && docker compose up -d` avoids this.
 
 To back up, restore or rebuild the index, use the Compose commands in [section 3.7](#37-back-up-and-restore). They work the same with this file.
 
@@ -311,7 +311,7 @@ gluetun's firewall is its kill switch. When the VPN drops, it blocks every new c
 > [!IMPORTANT]
 > Add the post-rules file to gluetun before you start Lodestar. Without it, a few packets can leave outside the VPN each time the tunnel drops.
 
-The Compose file above already has the post-rules, and its step 6 is the check. **(Newer than v0.5.1)** Lodestar can generate gluetun from its [companion](glossary.md#companion) templates ([chapter 8](08-add-companions.md)). In v0.5.1 there are no companion templates, so use the Compose file above or the steps below. If Lodestar generated your gluetun, most of this is done:
+The Compose file above already has the post-rules, and its step 6 is the check. From 1.0, Lodestar can also generate gluetun from its [companion](glossary.md#companion) templates ([chapter 8](08-add-companions.md)). Until then, use the Compose file above or the steps below. If Lodestar generated your gluetun, most of this is done:
 
 | Template | What it already has | What you do |
 |---|---|---|
@@ -393,7 +393,7 @@ With the file, a connection that used the VPN never leaves any other way. Nothin
 
 **Inbound DHT reach through the VPN** needs a port your VPN provider forwards. Allow it in gluetun with `FIREWALL_VPN_INPUT_PORTS` and set **DHT port** in the template to the same number. Without it, Lodestar still crawls, with fewer nodes.
 
-#### Add Lodestar's own VPN check inside gluetun (optional, newer than v0.5.1)
+#### Add Lodestar's own VPN check inside gluetun (optional)
 <!-- index: VPN interface with gluetun; wg0; tun0 -->
 
 gluetun's kill switch already keeps Lodestar inside the VPN. You can add a second layer: tell Lodestar to send its crawl traffic only through gluetun's tunnel, with the [VPN interface](glossary.md#vpn-interface) setting. If the tunnel goes, Lodestar stops crawling by itself ([VPN down](glossary.md#vpn-down)).
@@ -414,14 +414,13 @@ Route A's leak check is the post-rules check in [Close gluetun's gap when the VP
 
 If you also set **VPN interface**, watch for the brief **VPN down** when gluetun restarts its tunnel. It shows that Lodestar's own check works too.
 
-### Route B: Use a system-wide VPN (newer than v0.5.1)
+### Route B: Use a system-wide VPN
 <!-- index: system-wide VPN; VPN interface; WireGuard; Unraid WireGuard; host networking -->
 
 Use this route on Windows. Here the VPN runs on the computer itself, such as the WireGuard app or your VPN provider's app. You tell Lodestar the VPN's network interface, and Lodestar sends its crawl traffic only through it.
 
-If the VPN drops, Lodestar stops crawling instead of using your normal connection, and starts again by itself when the VPN is back. Its crawl never falls back to your home IP address. On Windows, in this release, that holds only while weak-host send and forwarding are off: [check them first](#on-windows-check-weak-host-send-and-forwarding-first-newer-than-v051).
+If the VPN drops, Lodestar stops crawling instead of using your normal connection, and starts again by itself when the VPN is back. Its crawl never falls back to your home IP address. On Windows, in this release, that holds only while weak-host send and forwarding are off: [check them first](#on-windows-check-weak-host-send-and-forwarding-first).
 
-v0.5.1 doesn't have **VPN interface**. There, only the VPN app's own kill switch protects you. Turn it on in the app, or use route A.
 
 > [!IMPORTANT]
 > **On Docker and Unraid, this route works only with Lodestar's container on host networking**. A container on Docker's usual bridge network can't see the computer's VPN. Otherwise, use route A. On host networking, the web UI answers on every address the computer has, the VPN's included, so limit it with `LODESTAR_HTTP_BIND` as [section 2.4](02-install-lodestar-on-unraid-and-docker.md#24-install-with-docker-compose) shows.
@@ -441,7 +440,7 @@ Lodestar can limit crawling to one interface on Windows and on Linux 5.7 or late
 >
 > If you changed your copy of the service file, put those changes in `sudo systemctl edit lodestar` instead, because the new file replaces it. Without **VPN interface**, only the VPN's own kill switch keeps crawling on the VPN. Turn that on in the VPN app, or use route A.
 
-#### On Windows, check weak-host send and forwarding first (newer than v0.5.1)
+#### On Windows, check weak-host send and forwarding first
 <!-- index: weak-host send; IP forwarding (Windows); Internet Connection Sharing; Get-NetIPInterface -->
 
 On Windows, **VPN interface** keeps crawl traffic on the VPN only while two Windows network settings stay off on every network connection:
@@ -527,7 +526,7 @@ When the interface is back, crawling resumes by itself. If you paused Lodestar y
 2. Connect the VPN again.
 
    **Result:** **VPN down** goes away, and crawling resumes on its own.
-3. On Windows, run the check in [On Windows, check weak-host send and forwarding first](#on-windows-check-weak-host-send-and-forwarding-first-newer-than-v051) again.
+3. On Windows, run the check in [On Windows, check weak-host send and forwarding first](#on-windows-check-weak-host-send-and-forwarding-first) again.
 
    **Result:** Every row says `Disabled` under both **WeakHostSend** and **Forwarding**.
 
@@ -550,8 +549,8 @@ This check uses `tcpdump`, a packet capture tool, and needs root. Skip it if you
 - **Starting the DHT:** with the default bootstrap list, Lodestar joins the DHT through built-in addresses of the usual routers. With a list of your own, it uses only its entries written as an address. If it never connects, add bootstrap nodes written as an IP address and port to `dht.bootstrap` in `config.toml`.
 - **Windows:** trackers reached over HTTP are off while **VPN interface** is set.
 - **Sources and the torrent cache:** each has its own network setting in **Sources**.
-- **Remote workers:** a [worker](glossary.md#worker) with this setting refuses to start, in this release. A worker without it uses its normal connection, so its traffic isn't held to the VPN.
-- **Companions:** on Linux, a qBittorrent that Lodestar runs on its direct route follows it, and a SOCKS5 route you chose is kept. Its name lookups and its own requests ([GeoIP](glossary.md#geoip), RSS, search plugins) don't follow it. Prowlarr and FlareSolverr that Lodestar runs aren't started; give Prowlarr its own SOCKS5 route through the VPN to run it. Companions you run yourself, or in their own container, don't follow it. See [section 8.6](08-add-companions.md#86-see-what-lodestar-finds-and-sets-up).
+- **Remote workers (from 1.0):** a [worker](glossary.md#worker) with this setting refuses to start, in this release. A worker without it uses its normal connection, so its traffic isn't held to the VPN.
+- **Companions (from 1.0):** on Linux, a qBittorrent that Lodestar runs on its direct route follows it, and a SOCKS5 route you chose is kept. Its name lookups and its own requests ([GeoIP](glossary.md#geoip), RSS, search plugins) don't follow it. Prowlarr and FlareSolverr that Lodestar runs aren't started; give Prowlarr its own SOCKS5 route through the VPN to run it. Companions you run yourself, or in their own container, don't follow it. See [section 8.6](08-add-companions.md#86-see-what-lodestar-finds-and-sets-up).
 
 To undo route B, clear **VPN interface**, select **Save changes** and restart Lodestar.
 
@@ -580,7 +579,7 @@ The crawler opens hundreds of short outbound connections at once: about 400 at `
 By default Lodestar's logs contain no torrent details. They record what Lodestar did, not what it found.
 
 - Leave torrent details off. Turning them on is a time-limited choice in the app **(planned)**.
-- **(Newer than v0.5.1)** When you report a problem, open **Settings → About** and select **Show diagnostics**. Read the text, then select **Copy diagnostics**. It holds facts such as versions, the platform, memory, uptime, the number of recent errors and the names of settings you changed. It holds no setting values, paths, torrent details or logs.
+- When you report a problem, open **Settings → About** and select **Show diagnostics**. Read the text, then select **Copy diagnostics**. It holds facts such as versions, the platform, memory, uptime, the number of recent errors and the names of settings you changed. It holds no setting values, paths, torrent details or logs.
 - Read any log before you post it, in every version. Remove IP addresses, tokens and names.
 
 The setup token is the one secret that appears in the log. It stops working once the admin password exists.
@@ -588,9 +587,9 @@ The setup token is the one secret that appears in the log. It stops working once
 ## 3.5 Choose how updates work
 <!-- index: updates -->
 
-Updates are off until you choose them, because checking contacts GitHub. Automatic updates are not available in this release.
+Updates are off until you choose them, because checking contacts GitHub. On Docker and Unraid you update by hand. The Windows installs can also update from inside the app ([section 4.8](04-install-on-windows-and-linux.md#48-keep-lodestar-up-to-date-on-windows)).
 
-**Recommended:** update manually after making a backup. In-app update controls are unavailable in v0.5.1.
+**Recommended:** back up before every update.
 
 To update by hand:
 
@@ -605,33 +604,31 @@ To update by hand:
     docker compose up -d
     ```
 
-   **Result:** Compose starts the selected image with the existing data volume. A pinned `0.5.1` tag stays on v0.5.1 until you change it.
+   **Result:** Compose starts the selected image with the existing data volume. A pinned `0.6.0` tag stays on v0.6.0 until you change it.
 
 > [!NOTE]
-> **v0.5.1:** after every start, sampling waits 6 hours before it resumes, so new discoveries slow down after an update or restart. Full speed starts after those 6 hours. Search still works. The index grows over days.
->
-> **(Newer than v0.5.1)** There is no wait after any start, an update included. Sampling begins as soon as Lodestar has found its first DHT nodes. See [section 3.8](#38-keep-the-safe-restart-check-on-newer-than-v051).
+> There is no wait after any start, an update included. Sampling begins as soon as Lodestar has found its first DHT nodes. See [section 3.8](#38-keep-the-safe-restart-check-on).
 
 > [!WARNING]
-> v0.5.1 uses schema V12 and can upgrade older compatible data. Back up first. A newer nightly can create a store v0.5.1 cannot read. Restore a compatible backup or choose a fresh data folder when returning from newer development builds.
+> An update can change your library's format, and an older version can't open the new one. v0.6.0 does this to a v0.5.1 library. Back up first, and see [Go back to v0.5.1](#go-back-to-v051).
 
-The safe-restart switch is not available in v0.5.1. **(Newer than v0.5.1)** Safe restart is on by default: [section 3.8](#38-keep-the-safe-restart-check-on-newer-than-v051). Native installations also need manual updates: stop the service, install the verified release package, then restart.
+Safe restart is on by default: [section 3.8](#38-keep-the-safe-restart-check-on). On Linux without Docker, update by hand: stop the service, install the verified release package, then start it again.
 
 ## 3.6 Know what protects the content filters and API keys
 <!-- index: API keys; content filters; child-safety core -->
 
 The child-safety core of the content filters is always on. A change that would weaken protection asks for your password and shows a plain-language warning first.
 
-The five optional packs cover malware, lures, fakes, spam and scams. They are off by default in v0.5.1. Default-on packs, unauthorised-copy rules and pack-version controls belong to later releases.
+The five optional packs cover malware, lures, fakes, spam and scams. They are on by default in a new install, with the unauthorised-copy pack. An install updated from v0.5.1 keeps its packs as they were.
 
-API keys, which let other apps such as [Torznab](glossary.md#torznab) clients talk to Lodestar, are **(newer than v0.5.1)**: see [section 7.2](07-connect-other-apps.md#72-create-a-torznab-key). Create one key per app and regenerate any key that leaks. Never use the admin password as a key.
+API keys, which let other apps such as [Torznab](glossary.md#torznab) clients talk to Lodestar, are : see [section 7.2](07-connect-other-apps.md#72-create-a-torznab-key). Create one key per app and regenerate any key that leaks. Never use the admin password as a key.
 
 ## 3.7 Back up and restore
 <!-- index: backup; restore; seal.key; data folder -->
 
 `lodestar backup` makes a consistent copy of everything that can't be rebuilt, and it is safe while Lodestar runs. It writes a new folder `lodestar-backup-<time>` under `backups/` in the data folder, with a `README.txt` that repeats the restore steps.
 
-**Keep each backup on another disk or share.** The `backups/` folder is on the same disk as the database. If that disk fails, or the data folder is deleted or damaged, the backups are lost with it. So copy each backup to another disk or share right after you make it. **(Newer than v0.5.1)** Or write it there with `--to` ([Write backups straight to another disk or share](#write-backups-straight-to-another-disk-or-share-newer-than-v051)).
+**Keep each backup on another disk or share.** The `backups/` folder is on the same disk as the database. If that disk fails, or the data folder is deleted or damaged, the backups are lost with it. So copy each backup to another disk or share right after you make it. Or write it there with `--to` ([Write backups straight to another disk or share](#write-backups-straight-to-another-disk-or-share)).
 
 - **Unraid:** a private share on the array. The [cache pool](glossary.md#cache-pool) keeps the database fast, and the array keeps the backup safe if the pool fails. A share whose **Primary storage** is a pool writes there too. So on the **Shares** tab, select the share and set **Primary storage** to **Array**. On Unraid before 6.12, set **Use cache pool** to **No**.
 - **Docker Compose:** a folder on another disk of the Docker host.
@@ -639,7 +636,7 @@ API keys, which let other apps such as [Torznab](glossary.md#torznab) clients ta
 
 Lodestar has no backup schedule yet: make a backup from the command line, as below, before each update and on a routine of your own.
 
-**(Newer than v0.5.1)** Lodestar keeps the backups in `backups/` in step with the database:
+Lodestar keeps the backups in `backups/` in step with the database:
 
 - Each hour it applies to them the deletions, holds and lists it applies to the database.
 - It deletes a backup 90 days after it was made, as it does the copies it takes for an update. Copy a backup off the server to keep it longer.
@@ -709,7 +706,7 @@ To restore on Unraid:
 4. Mark the search index for rebuild. The old index doesn't match the restored database and would show the wrong torrents. In the same terminal, run:
 
     ```bash
-    docker run --rm -v /mnt/cache/appdata/lodestar:/data -e PUID=99 -e PGID=100 ghcr.io/dvortsis/lodestar-v2:0.5.1 reindex
+    docker run --rm -v /mnt/cache/appdata/lodestar:/data -e PUID=99 -e PGID=100 ghcr.io/dvortsis/lodestar-v2:0.6.0 reindex
     ```
 
    Use the same image as your container's **Repository** field. If you changed **PUID** and **PGID**, use your numbers.
@@ -719,11 +716,11 @@ To restore on Unraid:
    If the data folder has no index for this version, the command prints `There's no search index yet.` instead. A folder Lodestar never started on is one example. That's fine: the start builds one. Until it's finished, searches use any index an older version left in the folder, so results can be incomplete or out of date.
 5. On the Docker tab, select the **Lodestar** icon, then **Start**.
    **Result:** Lodestar rebuilds the search index from the database. Results fill in while it runs.
-6. Sign out the other sessions and replace your API keys. A restored `auth.json` brings back the sessions and keys that existed when the backup was taken, including any you revoked since. **(Newer than v0.5.1)** Open the web UI, go to **Settings**, then **Security**, and select **Sign out other sessions…**. Revoke every API key listed there, including any you had revoked before, because the restore brings those back live. Then create new keys and paste them into the apps that use them. Changing the admin password on the same page also signs out every other browser.
+6. Sign out the other sessions and replace your API keys. A restored `auth.json` brings back the sessions and keys that existed when the backup was taken, including any you revoked since. Open the web UI, go to **Settings**, then **Security**, and select **Sign out other sessions…**. Revoke every API key listed there, including any you had revoked before, because the restore brings those back live. Then create new keys and paste them into the apps that use them. Changing the admin password on the same page also signs out every other browser.
 
 You can also copy the whole data folder while Lodestar is stopped. That copy includes a matching index, so step 4 doesn't apply when you restore it.
 
-### Write backups straight to another disk or share (newer than v0.5.1)
+### Write backups straight to another disk or share
 
 `lodestar backup --to <folder>` writes the backup into a folder you choose, instead of `backups/` in the data folder. In a container, you first map that folder into the container.
 
@@ -789,7 +786,7 @@ With Compose and the recommended [named volume](glossary.md#named-volume-and-bin
 - **The volume's name:** the commands assume that folder is named `lodestar`, so the volume is `lodestar_lodestar-data`. Run `docker volume ls` to see yours, and use its name if it differs.
 - **A bind mount** (`./data:/data`): the data is already in `./data`. Follow the Unraid steps above with that folder, your `PUID` and `PGID` (`65532` unless you set them) in place of `99:100`, and the Compose `reindex` command below.
 
-To back up, follow the two steps below. **(Newer than v0.5.1)** Or write the backup straight to another disk of the Docker host instead ([Write backups straight to another disk or share](#write-backups-straight-to-another-disk-or-share-newer-than-v051)).
+To back up, follow the two steps below. Or write the backup straight to another disk of the Docker host instead ([Write backups straight to another disk or share](#write-backups-straight-to-another-disk-or-share)).
 
 1. Make the backup. Lodestar must be running:
 
@@ -855,7 +852,7 @@ On Windows, `lodestar backup` finds the data folder by itself, so you don't need
 - **Installed (the MSI):** the service's folder, `C:\ProgramData\Lodestar`. If that folder isn't private, the command refuses, as the service does, and says how to fix it.
 - **Portable:** the `data` folder beside `lodestar.exe`, when you run it from that folder.
 
-**(Newer than v0.5.1)** If you choose where the backup goes with `--to`, choose a folder on an NTFS drive. A FAT32 or exFAT drive, such as many USB sticks, can't keep the backup private, so the backup stops there. Lodestar never changes or deletes a backup written with `--to`. Keep it private, and delete it once you're done with it.
+If you choose where the backup goes with `--to`, choose a folder on an NTFS drive. A FAT32 or exFAT drive, such as many USB sticks, can't keep the backup private, so the backup stops there. Lodestar never changes or deletes a backup written with `--to`. Keep it private, and delete it once you're done with it.
 
 If the command says `no store at`, it names the folder it looked in. Point it at the folder that holds `lodestar.db`, for example `D:\Lodestar`, then run it again in the same window:
 
@@ -887,7 +884,7 @@ To back up an installed Lodestar (the MSI):
     Remove-Item -Recurse 'C:\ProgramData\Lodestar\backups\<backup-folder>'
     ```
 
-**(Newer than v0.5.1)** You can skip steps 3 and 4 and write the backup straight to the other drive with `--to`. Replace `E:\` with your drive, which must be NTFS. In the same PowerShell, paste:
+You can skip steps 3 and 4 and write the backup straight to the other drive with `--to`. Replace `E:\` with your drive, which must be NTFS. In the same PowerShell, paste:
 
 ```powershell
 & 'C:\Program Files\Lodestar\lodestar.exe' backup --to 'E:\Lodestar backups'
@@ -934,6 +931,41 @@ To restore an installed Lodestar:
 
 A portable copy works the same way from its own folder. Open PowerShell in the folder that holds `lodestar.exe` and run `.\lodestar.exe backup`; the backup goes under `data\backups`. To restore, stop Lodestar (**Ctrl+C** in its window) and delete `data\lodestar.db-wal` and `data\lodestar.db-shm`. Copy the files from the backup into `data`, run `.\lodestar.exe reindex`, then run **Start Lodestar.cmd** again.
 
+### Go back to v0.5.1
+<!-- index: go back to an older version; rollback; pre-v13 -->
+
+v0.6.0 changes your library's format, so v0.5.1 can't open it. Before the change, Lodestar saves a copy of the old library in the data folder, as `lodestar.pre-v13.db`. It keeps that copy for 90 days.
+
+> [!WARNING]
+> v0.5.1 has known security problems. Go back only if v0.6.0 doesn't work for you, and tell us why at <https://github.com/dvortsis/lodestar-v2/issues>. Torrents found since the update are lost. Torrents you deleted since then stay deleted.
+
+Do step 2 with v0.6.0, not v0.5.1: only the newer version carries over what you deleted or blocked since the update.
+
+1. Stop Lodestar.
+2. Put the old library back:
+   - **Unraid,** in the terminal. If you changed **PUID** and **PGID**, use your numbers:
+
+     ```bash
+     docker run --rm -v /mnt/cache/appdata/lodestar:/data -e PUID=99 -e PGID=100 ghcr.io/dvortsis/lodestar-v2:0.6.0 rollback lodestar.pre-v13.db --yes
+     ```
+
+   - **Docker Compose,** in the folder that holds `docker-compose.yml`:
+
+     ```bash
+     docker compose run --rm lodestar rollback lodestar.pre-v13.db --yes
+     ```
+
+   - **Windows (the MSI),** in PowerShell opened with **Run as administrator**:
+
+     ```powershell
+     & 'C:\Program Files\Lodestar\lodestar.exe' rollback lodestar.pre-v13.db --yes
+     ```
+
+   **Result:** It prints `Restored lodestar.pre-v13.db.` and the name of the copy it keeps of the newer library.
+3. Choose v0.5.1 again. On Unraid, set **Repository** to `ghcr.io/dvortsis/lodestar-v2:0.5.1`. With Compose, set `image:` to the same. On Windows, install the v0.5.1 MSI over the newer one.
+4. Start Lodestar.
+   **Result:** Your old password works. Lodestar rebuilds the search index, so results fill in while it runs.
+
 ### Rebuild the search index
 <!-- index: reindex; rebuild index; lodestar reindex -->
 
@@ -942,7 +974,7 @@ The search index is built from the database, so it can always be rebuilt. Do it 
 | Where | Commands |
 |---|---|
 | Docker Compose | `docker compose stop lodestar`, then `docker compose run --rm lodestar reindex`, then `docker compose start lodestar` |
-| Unraid | Stop **Lodestar** on the Docker tab. In the terminal, run `docker run --rm -v /mnt/cache/appdata/lodestar:/data -e PUID=99 -e PGID=100 ghcr.io/dvortsis/lodestar-v2:0.5.1 reindex`, with your **PUID** and **PGID** if you changed them, then start **Lodestar** again. |
+| Unraid | Stop **Lodestar** on the Docker tab. In the terminal, run `docker run --rm -v /mnt/cache/appdata/lodestar:/data -e PUID=99 -e PGID=100 ghcr.io/dvortsis/lodestar-v2:0.6.0 reindex`, with your **PUID** and **PGID** if you changed them, then start **Lodestar** again. |
 | Windows (the MSI) | In PowerShell opened with **Run as administrator**: `Stop-Service Lodestar`, then `& 'C:\Program Files\Lodestar\lodestar.exe' reindex`, then `Start-Service Lodestar` |
 
 **Result:** The command prints `The search index is marked for rebuild.` If there's no index for this version yet, it prints `There's no search index yet.` instead. At the next start, Lodestar builds a new index from the database. Results fill in while it runs.
@@ -973,10 +1005,8 @@ If you see that warning, give the folder to Lodestar's user. Don't run `chmod 70
 
 Unraid's appdata backup runs as root, so it can still copy the folder. On Windows, the installed service's folder `C:\ProgramData\Lodestar` is already limited to SYSTEM, Administrators and the service ([chapter 4](04-install-on-windows-and-linux.md)). A portable copy's `data` folder, or a folder you chose yourself, keeps the permissions of the folder it's in.
 
-## 3.8 Keep the safe restart check on (newer than v0.5.1)
+## 3.8 Keep the safe restart check on
 <!-- index: safe restart; restart record; witness folder -->
-
-**(Newer than v0.5.1)** Everything in this section is for builds after v0.5.1. v0.5.1 has no safe-restart switch and waits six hours after every start ([section 3.5](#35-choose-how-updates-work)).
 
 Lodestar asks each DHT node for a list of torrents, and a node tells Lodestar how long to wait before asking it again. [**Safe restart**](glossary.md#safe-restart) keeps those waiting times across a restart, so Lodestar doesn't spend its first hours re-asking nodes it already has samples from.
 
@@ -1020,11 +1050,11 @@ If you restore an old data folder together with its old record, the two agree ag
 > [!TIP]
 > **Key takeaways**
 > - Never forward port `8090`. Use a VPN for remote access.
-> - **(Newer than v0.5.1)** Lodestar answers only to names it knows. Add the names you use, no wildcards, and restart.
+> - Lodestar answers only to names it knows. Add the names you use, no wildcards, and restart.
 > - Forwarding `6881` over UDP is optional and shows your IP to DHT peers.
-> - A VPN is optional. Use a VPN container on Docker and Unraid, or **VPN interface** with a system-wide VPN on Windows and Linux (newer than v0.5.1). **VPN down** means Lodestar stopped crawling to keep your traffic on the VPN.
+> - A VPN is optional. Use a VPN container on Docker and Unraid, or **VPN interface** with a system-wide VPN on Windows and Linux. **VPN down** means Lodestar stopped crawling to keep your traffic on the VPN.
 > - Run `lodestar backup`, keep the result private and copy it off the cache pool.
-> - **(Newer than v0.5.1)** Safe restart is on by default. A failed check only means sampling starts at once. Keep its folder out of data-folder backups.
+> - Safe restart is on by default. A failed check only means sampling starts at once. Keep its folder out of data-folder backups.
 
 <!-- nav:start -->
 ---

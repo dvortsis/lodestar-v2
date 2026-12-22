@@ -8,7 +8,7 @@ Once you create the admin password, Lodestar opens to **Search** while the [DHT]
 > - Inspect a torrent's file tree and copy its magnet link in the detail drawer.
 > - Browse newest discoveries on **Discover** and check pipeline health on **Insights**.
 > - Choose whether to keep pattern searches, or save disk on a small server.
-> - (Newer than v0.5.1) Get alerts, update and health messages on your phone or by email, and turn on the [digest](glossary.md#digest).
+> - Get alerts, update and health messages on your phone or by email, and turn on the [digest](glossary.md#digest).
 
 ## 5.1 Search and filter
 <!-- index: Search; facets; query syntax; composition bar -->
@@ -22,9 +22,9 @@ The **Search** screen pairs a query bar with a left-hand facet rail for type, di
 
 Select any value in the facet rail to include it, or select the minus button beside a count to exclude it. Select **Syntax** beside the search box to view operators such as `res:1080p`, `type:movie` or `ext:mkv`.
 
-`verified:imported` finds torrents that came from another [indexer](glossary.md#indexer)'s database, such as a Magnetico or [bitmagnet](glossary.md#bitmagnet) import. Lodestar shows them by default, but hasn't checked their file lists against the torrent's hash, so `verified:yes` leaves them out (newer than v0.5.1). An alert made with **Show unverified** before this version leaves imports out until you turn **Show unverified** off and on again.
+`verified:imported` finds torrents that came from another [indexer](glossary.md#indexer)'s database, such as a Magnetico or [bitmagnet](glossary.md#bitmagnet) import. Lodestar shows them by default, but hasn't checked their file lists against the torrent's hash, so `verified:yes` leaves them out. An alert made with **Show unverified** before this version leaves imports out until you turn **Show unverified** off and on again.
 
-### Keep pattern search on, or turn it off to save disk (newer than v0.5.1)
+### Keep pattern search on, or turn it off to save disk
 
 A pattern search matches part of a name: you put a pattern between slashes, such as `/S0[1-9]E\d+/` for episodes of seasons 1 to 9. **Syntax** lists it as **Names matching a pattern**.
 
@@ -53,7 +53,7 @@ Lodestar reads the search text from an app that uses [Torznab](glossary.md#torzn
 4. Restart Lodestar. On Unraid, select the **Lodestar** icon on the Docker tab, then **Restart**. With Compose, run `docker compose restart lodestar`. On Windows, see [Restart Lodestar yourself](04-install-on-windows-and-linux.md#restart-lodestar-yourself); on Linux, the service commands in [section 4.5](04-install-on-windows-and-linux.md#45-install-on-linux).
 
    **Result:** other searches work as before. A pattern search on **Search** shows **Couldn't load torrents**: "Pattern searches are turned off in Settings → Search & ranking (Advanced → Trigram index). Other searches still work." An app that uses Lodestar's API gets a message that names the setting.
-5. Optional: to free the space the index already uses, [rebuild the search index](03-keep-lodestar-safe.md#rebuild-the-search-index). On Unraid, use the image tag you run in place of `0.5.1`. Lodestar must be stopped for it, and search results fill in again while the new index builds.
+5. Optional: to free the space the index already uses, [rebuild the search index](03-keep-lodestar-safe.md#rebuild-the-search-index). On Unraid, use the image tag you run in place of `0.6.0`. Lodestar must be stopped for it, and search results fill in again while the new index builds.
 
 Your alerts keep their text while the index is off. An alert with a pattern mostly waits until you turn the index back on. Then it catches up on the torrents found in the meantime. You can still create an alert with a pattern while the index is off: Lodestar accepts it, and it waits like the others.
 
@@ -102,7 +102,7 @@ Select **Copy magnet** to copy the magnet URI to your clipboard, or **Open full 
 | State | What it means |
 |---|---|
 | **Crawling** | Lodestar is fetching torrent descriptions. |
-| **Starting** | **v0.5.1:** Lodestar started less than 6 hours ago and nothing is flowing yet. Sampling waits up to 6 hours after every start. **(Newer than v0.5.1)** There is no six-hour wait. Sampling starts once Lodestar has found its first DHT nodes, so the pill shows **Starting** for only a few seconds (up to a minute after repeated crashes). |
+| **Starting** | Lodestar has just started and nothing is flowing yet. Sampling starts once Lodestar has found its first DHT nodes, so the pill shows **Starting** for only a few seconds (up to a minute after repeated crashes). |
 | **Idle** | The crawler has nothing to do right now. |
 | **Paused** | You paused the crawler. Search still works. |
 | **Rebuilding index** | Lodestar is rebuilding the search index and shows its progress. |
@@ -114,11 +114,9 @@ When the pill says **Stalled**, open **Insights**. A banner there says the crawl
 *Figure 5.5: The status pill in its normal and stalled states. (Screenshot pending; see [`images/SHOTLIST.md`](images/SHOTLIST.md).)*
 
 > [!NOTE]
-> **v0.5.1:** after a start, sampling waits 6 hours, so the pill and the counts move slowly at first. Full speed starts after those 6 hours. The index grows over days.
->
-> **(Newer than v0.5.1)** There is no wait. Counts begin to move once Lodestar has found its first DHT nodes. The index still grows over days and weeks, so don't expect it to fill in the first hour.
+> Counts begin to move once Lodestar has found its first DHT nodes. The index still grows over days and weeks, so don't expect it to fill in the first hour.
 
-## 5.4 Get alerts and the digest (newer than v0.5.1)
+## 5.4 Get alerts and the digest
 <!-- index: alerts; notifications; ntfy; Discord; email; webhook; digest; health messages -->
 
 Lodestar can tell you when new torrents match a search, when an update is ready, and when it stops working well. It can also send a [digest](glossary.md#digest): a short daily or weekly summary of what it found.
@@ -226,8 +224,8 @@ It holds the key numbers from **Insights** and how they changed, the funnel, the
 > - Select any row to inspect its file list and copy a magnet link.
 > - Open **Insights** to check whether the DHT crawler and index are healthy.
 > - Leave **Trigram index** on unless disk is short and nobody uses pattern searches.
-> - (Newer than v0.5.1) Send alerts to a channel only you can read, and test each channel with **Send test**.
-> - (Newer than v0.5.1) The digest goes out at **Digest hour** in the server's time zone, and never names a torrent.
+> - Send alerts to a channel only you can read, and test each channel with **Send test**.
+> - The digest goes out at **Digest hour** in the server's time zone, and never names a torrent.
 
 <!-- nav:start -->
 ---
