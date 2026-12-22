@@ -130,7 +130,7 @@ const REPLAY_SECS: i64 = 30 * 86_400;
 /// partial or unreadable list.
 const PAYLOAD_CANDIDATES: usize = 16;
 /// Distinct payloads the overview looks up per request, at most
-/// ([`FiltersApi::payload_exceptions_never_applying`]).
+/// ([`FiltersApi::exceptions_never_applying`]).
 const MAX_PAYLOAD_LOOKUPS: usize = 256;
 /// Rows read for a preview.
 const PREVIEW_ROWS: usize = 100_000;
@@ -1260,8 +1260,8 @@ fn exception_entry(rule: &str, what: &MatchInput) -> ApiResult<Exception> {
     if e.names_core_payload() && !matches!(e.rule, RuleRef::Core(r) if r.locked()) {
         return Err(bad(
             "exception_needs_hash",
-            "An exception to a child-safety rule names the exact torrent. Allow the torrent by its \
-             hash instead.",
+            "An exception to a child-safety rule names the exact torrent or is a query. Allow the \
+             torrent by its hash instead.",
         )
         .field("payload"));
     }
@@ -3102,26 +3102,32 @@ impl FiltersApi {
         n.map_err(internal)
     }
 
-    /// The saved payload exceptions that never apply: those to a
-    /// child-safety rule, and those whose payload a stored torrent shows
-    /// isn't specific. One whose payload no stored torrent has isn't
+    /// The saved exceptions that never apply: any to a locked rule, those
+    /// by payload to a child-safety rule, and those whose payload a stored
+    /// torrent shows isn't specific. One whose payload no stored torrent has isn't
     /// listed. Best effort: a lookup that fails leaves its exception
     /// unmarked, so the overview never depends on the search index. At
     /// most [`MAX_PAYLOAD_LOOKUPS`] distinct payloads are looked up.
-    fn payload_exceptions_never_applying(&self) -> HashSet<i64> {
+    fn exceptions_never_applying(&self) -> HashSet<i64> {
         let Ok(set) = self.store().rule_set() else {
             return HashSet::new();
         };
         let mut known: HashMap<u64, Option<bool>> = HashMap::new();
         let mut out = HashSet::new();
         for e in &set.exceptions {
-            let Some(Match::Payload(sig)) = decode_match(e.kind, &e.value) else {
-                continue;
+            let payload = match decode_match(e.kind, &e.value) {
+                Some(Match::Payload(sig)) => Some(sig),
+                _ => None,
             };
-            if RuleRef::from_id(&e.rule).is_some_and(|r| matches!(r, RuleRef::Core(_))) {
+            if let Some(RuleRef::Core(r)) = RuleRef::from_id(&e.rule)
+                && (r.locked() || payload.is_some())
+            {
                 out.insert(e.id);
                 continue;
             }
+            let Some(sig) = payload else {
+                continue;
+            };
             let specific = match known.get(&sig) {
                 Some(&s) => s,
                 None if known.len() >= MAX_PAYLOAD_LOOKUPS => None,
@@ -3141,11 +3147,16 @@ impl FiltersApi {
     /// The rule set, switches and lists, as the Filters & Safety screens
     /// show them.
     pub fn overview(&self) -> ApiResult<Overview> {
-        let never_applies = self.payload_exceptions_never_applying();
+        let never_applies = self.exceptions_never_applying();
         let engine = self.engine.current();
         let store = self.store();
         let set = store.rule_set().map_err(internal)?;
         let subs = store.subscriptions().map_err(internal)?;
+        let mut list_entries = Vec::with_capacity(subs.len());
+        for s in &subs {
+            let read = store.list_counts(s.id, false).map_err(internal)?;
+            list_entries.push(subscriptions::entry(s, read));
+        }
         let pending = store.pending_floor().map_err(internal)?;
         let quarantine = store.quarantine_count().map_err(internal)?;
         let action_name = |code: u8| Action::from_code(code).map(|a| a.as_str().to_string());
@@ -3314,7 +3325,7 @@ impl FiltersApi {
                     unless: r.unless_query.as_deref().map(listed),
                 })
                 .collect(),
-            subscriptions: subs.iter().map(subscriptions::entry).collect(),
+            subscriptions: list_entries,
             version: engine.version,
         })
     }
@@ -6601,6 +6612,9 @@ mod tests {
                 ),
                 ("CS-4a", KIND_HASHES, vec![9; 20]),
                 ("CS-4a", KIND_PAYLOAD, sigs[1].sig.to_be_bytes().to_vec()),
+                ("CS-8a", KIND_HASHES, vec![9; 20]),
+                ("CS-8a", KIND_QUERY, b"alpha".to_vec()),
+                ("CS-4a", KIND_QUERY, b"alpha".to_vec()),
             ]
             .iter()
             .map(|(rule, k, v)| store.add_exception(rule, *k, v).unwrap())
@@ -6615,7 +6629,7 @@ mod tests {
         };
         let want: Vec<(i64, bool)> = ids
             .iter()
-            .map(|&id| (id, id == ids[0] || id == ids[4]))
+            .map(|&id| (id, [0, 4, 5, 6].iter().any(|&i| id == ids[i])))
             .collect();
         assert_eq!(marked(&api), want);
         let o = api.overview().unwrap();
@@ -6626,10 +6640,16 @@ mod tests {
             .iter()
             .map(|e| e.get("never_applies").is_some())
             .collect();
-        assert_eq!(fields, vec![true, false, false, false, true]);
-        assert_eq!(api.store().rule_set().unwrap().exceptions.len(), 5, "kept");
+        assert_eq!(
+            fields,
+            vec![true, false, false, false, true, true, true, false]
+        );
+        assert_eq!(api.store().rule_set().unwrap().exceptions.len(), 8, "kept");
         api.index = None;
-        let none: Vec<(i64, bool)> = ids.iter().map(|&id| (id, id == ids[4])).collect();
+        let none: Vec<(i64, bool)> = ids
+            .iter()
+            .map(|&id| (id, [4, 5, 6].iter().any(|&i| id == ids[i])))
+            .collect();
         assert_eq!(marked(&api), none);
     }
 

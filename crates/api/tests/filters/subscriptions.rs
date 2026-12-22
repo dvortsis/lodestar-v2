@@ -1144,3 +1144,62 @@ async fn accepting_a_version_keeps_the_list_samples() {
     );
     assert_eq!(v.hold, Some(Hold::Drift { pct: 100 }), "{v:?}");
 }
+
+/// The listing gives how the version in use read, and the held one's
+/// figures apart from it; nothing for a version without counts.
+#[tokio::test]
+async fn the_listing_tells_how_each_version_read() {
+    use lodestar_store::{ListCounts, Refresh};
+    let f = fixture();
+    let c = logged_in(&f).await;
+    let change = json!({ "op": "subscribe", "url": "https://lists.example/r", "kind": "content" });
+    let (status, body) = apply(&f, &c, change, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = body["id"].as_i64().unwrap();
+    let figures = |e: &Value| {
+        [
+            e["subscription"]["cut_entries"].clone(),
+            e["subscription"]["skipped_lines"].clone(),
+            e["held_cut_entries"].clone(),
+            e["held_skipped_lines"].clone(),
+        ]
+    };
+    let none = Value::Null;
+    let l = listing(&f, &c).await;
+    assert_eq!(
+        figures(&l["connected"][0]),
+        [none.clone(), none.clone(), none.clone(), none]
+    );
+    let counts = |invalid, truncated| {
+        Some(ListCounts {
+            lines: 100,
+            invalid,
+            truncated,
+        })
+    };
+    {
+        let mut s = f.api.store.lock().unwrap();
+        let applied = Refresh::Updated {
+            data: &[1; 20],
+            entries: 1,
+            etag: None,
+            last_modified: None,
+        };
+        s.record_refresh_counted(id, 1, &applied, None, counts(2, 3))
+            .unwrap();
+        let held = Refresh::Held {
+            data: &[2; 20],
+            entries: 1,
+            etag: None,
+            last_modified: None,
+            why: "held",
+        };
+        s.record_refresh_counted(id, 2, &held, None, counts(4, 5))
+            .unwrap();
+    }
+    let l = listing(&f, &c).await;
+    assert_eq!(
+        figures(&l["connected"][0]),
+        [json!(3), json!(2), json!(5), json!(4)]
+    );
+}

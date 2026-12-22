@@ -774,6 +774,10 @@ const settingsHandBuilt = bodyKeys.map((key) => ({
 					...appearanceLater,
 					// Filters' own dialogs and queue stop only Filters' first view.
 					...(/FiltersScreen\.svelte$/.test(key) ? [...filtersDialogs, ...filtersLater] : []),
+					// How a list's versions read, loaded only when a list has it to show.
+					...(/BlocklistsScreen\.svelte$/.test(key)
+						? [/features\/blocklists\/ListReading\.svelte$/]
+						: []),
 					// Sources' dialogs stop only Sources' first view.
 					...(/SourcesScreen\.svelte$/.test(key) ? sourcesAllLater : []),
 					// And Workers' drawer and dialogs only Workers' first view.

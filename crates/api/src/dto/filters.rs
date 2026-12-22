@@ -790,6 +790,13 @@ pub struct ConnectedList {
     /// A version the sanity gates held back waits for *Accept anyway*
     /// or *Keep previous* (`resolve_held`).
     pub held: bool,
+    /// The held version's `cut_entries`. Null without one, or when it
+    /// isn't known.
+    #[schema(required = true)]
+    pub held_cut_entries: Option<i64>,
+    /// The held version's `skipped_lines`, likewise.
+    #[schema(required = true)]
+    pub held_skipped_lines: Option<i64>,
     pub subscription: SubscriptionEntry,
 }
 
@@ -800,6 +807,10 @@ pub struct SubscriptionEntry {
     pub action: Option<String>,
     #[schema(required = true)]
     pub checked_at: Option<i64>,
+    /// Entries of the version in use that are past the most a list keeps,
+    /// repeats included, so aren't in use. Null when it isn't known.
+    #[schema(required = true)]
+    pub cut_entries: Option<i64>,
     pub enabled: bool,
     pub entries: i64,
     #[schema(required = true)]
@@ -811,6 +822,10 @@ pub struct SubscriptionEntry {
     /// `content` or `ip`.
     pub kind: String,
     pub name: String,
+    /// Lines of the version in use that couldn't be read. Null when it
+    /// isn't known.
+    #[schema(required = true)]
+    pub skipped_lines: Option<i64>,
     /// `new`, `ok`, `unchanged`, `held` or `error`.
     pub status: String,
     #[schema(required = true)]

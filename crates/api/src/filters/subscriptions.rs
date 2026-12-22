@@ -14,7 +14,7 @@ use axum::extract::State;
 use lodestar_filter::lists::{Format, IpSet, KIND_IP, MAX_SUBSCRIPTIONS, MAX_TOTAL_ENTRIES, gate};
 use lodestar_filter::strictness::{self, Candidate, Category, Facts, ListFigures};
 use lodestar_filter::{Action, Engine};
-use lodestar_store::{FloorSource, Store, Subscription};
+use lodestar_store::{FloorSource, ListCounts, Store, Subscription};
 
 use super::{FiltersApi, action, bad, conflict, filters, not_found};
 use crate::ApiState;
@@ -582,10 +582,11 @@ pub(super) fn to_dto(a: &strictness::Strictness) -> Strictness {
     }
 }
 
-pub(super) fn entry(s: &Subscription) -> SubscriptionEntry {
+pub(super) fn entry(s: &Subscription, read: Option<ListCounts>) -> SubscriptionEntry {
     SubscriptionEntry {
         action: Action::from_code(s.action).map(|a| a.as_str().to_string()),
         checked_at: s.checked_at,
+        cut_entries: read.map(|c| c.truncated),
         enabled: s.enabled,
         entries: s.entries,
         error: s.error.clone(),
@@ -594,6 +595,7 @@ pub(super) fn entry(s: &Subscription) -> SubscriptionEntry {
         id: s.id,
         kind: kind_name(s.kind == KIND_IP).to_string(),
         name: s.name.clone(),
+        skipped_lines: read.map(|c| c.invalid),
         status: s.status.clone(),
         updated_at: s.updated_at,
         url: s.url.clone(),
@@ -653,6 +655,7 @@ impl FiltersApi {
             if s.enabled {
                 enabled.push(c.clone());
             }
+            let waiting = store.list_counts(s.id, true).map_err(internal)?;
             connected.push(ConnectedList {
                 figures: one(c),
                 // Not the status: a failed fetch after a held one keeps
@@ -661,7 +664,9 @@ impl FiltersApi {
                     .subscription_data(s.id, true)
                     .map_err(internal)?
                     .is_some(),
-                subscription: entry(s),
+                held_cut_entries: waiting.map(|c| c.truncated),
+                held_skipped_lines: waiting.map(|c| c.invalid),
+                subscription: entry(s, store.list_counts(s.id, false).map_err(internal)?),
             });
         }
         let mut catalog = Vec::new();
