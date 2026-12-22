@@ -206,6 +206,11 @@ if states and HEAVY - seen_names and any(s[1] in ("passed", "partial", "failed")
 if states and not tested:
     sig("P2", "main-untested", "main:untested", f"none of the last {len(states)} main runs passed every heavy job")
 
+# 1a-3. The macOS nightly reports through an issue (X-ci-trim). A hung shard can leave its
+# run "cancelled", which 1a skips, so the open issue is the signal that never gets lost.
+for i in (get("/issues?state=open&labels=nightly-macos&per_page=5") or []):
+    sig("P2", "macos-nightly", "macos:nightly", f"open issue #{i['number']} since {i['created_at']}")
+
 # 1b. A workflow failing on several branches: systemic, not one PR's bug.
 fails = defaultdict(set)
 for (name, event, sha), r in newest.items():
