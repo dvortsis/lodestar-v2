@@ -18,7 +18,9 @@
 //!   query string; the HTTP client adds only `accept: */*` and the
 //!   connection's own headers (`host`). A redirect's own URL (GitHub's signed asset URLs carry
 //!   one) is never logged.
-//! - **A 404** is "nothing published for this channel yet", not an error.
+//! - **A 404** is "nothing published for this channel yet", not an error,
+//!   unless a manifest for the channel was accepted before: the engine and
+//!   the Windows notifier then report a failed check.
 
 use std::future::Future;
 use std::pin::Pin;
