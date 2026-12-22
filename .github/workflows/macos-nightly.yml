@@ -203,9 +203,10 @@ jobs:
     permissions:
       actions: read
       issues: write
-    # One at a time, so two runs can't both open the issue.
+    # Main's reports go one at a time, so two can't both open the issue. Any
+    # other run gets its own group: it can't replace a waiting one of main's.
     concurrency:
-      group: macos-nightly-issue
+      group: macos-nightly-issue-${{ github.ref == 'refs/heads/main' && 'main' || github.run_id }}
       cancel-in-progress: false
     steps:
       - env:
@@ -233,6 +234,10 @@ jobs:
                                    stdout=subprocess.PIPE, timeout=60, check=True).stdout
               return json.loads(out) if out.strip() else None
 
+          def passed(job):
+              return (job["conclusion"] == "success" and bool(job["steps"])
+                      and all(s["conclusion"] in ("success", "skipped") for s in job["steps"]))
+
           def shards_of(run):
               """Each shard's result in a run: passed, failed or not run."""
               answer = api(f"actions/runs/{run}/jobs?per_page=100")
@@ -248,9 +253,10 @@ jobs:
                       raise ValueError(f"a job of {shard} has no conclusion yet")
                   # Only a job with a machine says anything about the tests. A
                   # failure outweighs a pass, and any word but success fails.
-                  ran = [j["conclusion"] for j in mine if j["runner_name"]]
-                  results[shard] = ("not run" if not ran else
-                                    "passed" if all(c == "success" for c in ran) else "failed")
+                  # The steps count too: the shards have continue-on-error, which
+                  # must not turn a failed one into a pass here.
+                  ran = [j for j in mine if j["runner_name"]]
+                  results[shard] = "not run" if not ran else "passed" if all(map(passed, ran)) else "failed"
               return results
 
           def retried(read, what):
@@ -283,21 +289,35 @@ jobs:
           failed = [s for s, r in results.items() if r == "failed"]
           idle = [s for s, r in results.items() if r == "not run"]
           green = not failed and not idle
+          # Said first, whatever happens to the issue below.
+          if failed:
+              print(f"::error::macOS tests failed: {', '.join(failed)}")
+          if idle:
+              print(f"::error::macOS tests not run, no machine: {', '.join(idle)}")
 
           # A manual run on a branch says nothing about main, so it leaves the issue alone.
           if os.environ["ON_MAIN"] == "true":
-              twice = []
-              if idle and os.environ["EVENT"] == "schedule":
-                  before = retried(night_before, "the night before")
-                  # If it can't be read, say so rather than stay quiet.
-                  twice = [s for s in idle if before is None or before[s] == "not run"]
               lines = []
               if failed:
                   lines.append(f"Failed: {', '.join(failed)}.")
-              if twice:
-                  lines.append(f"No result two nights running, because GitHub had no macOS machine: {', '.join(twice)}.")
-              if lines or green:
-                  issues = api(f"issues?labels={LABEL}&state=open&per_page=100")
+              if idle and os.environ["EVENT"] == "schedule":
+                  before = retried(night_before, "the night before")
+                  twice = [s for s in idle if before and before[s] == "not run"]
+                  if twice:
+                      lines.append(f"No result two nights running, because GitHub had no macOS machine: {', '.join(twice)}.")
+                  if before is None:
+                      lines.append(f"No macOS machine tonight for {', '.join(idle)}; the night before couldn't be read.")
+              # A re-run of an old night, or one that ends late, doesn't close the
+              # issue a newer run opened.
+              if green:
+                  newest = retried(lambda: max(r["run_number"] for r in api(
+                      "actions/workflows/macos-nightly.yml/runs?branch=main&per_page=20")["workflow_runs"]), "the newest run")
+                  if newest is None:
+                      sys.exit(1)
+              if lines or (green and newest <= int(os.environ["RUN_NUMBER"])):
+                  issues = retried(lambda: api(f"issues?labels={LABEL}&state=open&per_page=100"), "the open issues")
+                  if issues is None:
+                      sys.exit(1)
                   numbers = sorted(i["number"] for i in issues if "pull_request" not in i)
                   where = f"Run: {os.environ['RUN_URL']}\nCommit: {os.environ['SHA']}\n\n{table}\n"
                   if lines:
@@ -305,15 +325,16 @@ jobs:
                       if numbers:
                           api(f"issues/{numbers[0]}/comments", body={"body": text})
                       else:
+                          try:
+                              api("labels", body={"name": LABEL, "color": "D93F0B",
+                                                  "description": "The macOS nightly failed or didn't run"})
+                          except subprocess.CalledProcessError:
+                              pass  # it's there already
                           api("issues", body={"title": "The macOS nightly needs a look", "labels": [LABEL], "body": text})
                   elif numbers:
                       api(f"issues/{numbers[0]}/comments", body={"body": "All four macOS shards passed.\n\n" + where})
                       api(f"issues/{numbers[0]}", "--method", "PATCH",
                           body={"state": "closed", "state_reason": "completed"})
 
-          if failed:
-              print(f"::error::macOS tests failed: {', '.join(failed)}")
-          if idle:
-              print(f"::error::macOS tests not run, no machine: {', '.join(idle)}")
           sys.exit(0 if green else 1)
           EOF

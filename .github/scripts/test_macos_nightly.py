@@ -32,7 +32,8 @@ def last_script(body):
 def listing(first, second=None, **changes):
     """The API's answer for a run: `first` and `second` map a shard to (conclusion, started)."""
     jobs = [("test", s, r) for s, r in first.items()] + [("second try", s, r) for s, r in (second or {}).items()]
-    jobs = [{"name": f"{t} (macos-latest, {s})", "conclusion": c, "runner_name": "GitHub Actions 7" if ran else ""}
+    jobs = [{"name": f"{t} (macos-latest, {s})", "conclusion": c, "runner_name": "GitHub Actions 7" if ran else "",
+             "steps": [{"conclusion": "success"}, {"conclusion": "skipped"}] if ran else []}
             for t, s, (c, ran) in jobs]
     jobs.append({"name": "macOS result", "conclusion": None, "runner_name": "GitHub Actions 8"})
     return {"total_count": len(jobs), "jobs": jobs, **changes}
@@ -43,8 +44,8 @@ def night(**results):
 
 
 def run(code, answers, **env):
-    """Runs `code` with a `gh` that answers from `answers` (path prefix: JSON) and logs
-    each call and its body. Returns (exit code, output, calls, step output, summary)."""
+    """Runs `code` with a `gh` that answers from `answers` (the exact path: JSON; anything
+    else fails) and logs each call's path, method and body. Returns (exit code, output, calls, step output, summary)."""
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         (tmp / "answers.json").write_text(json.dumps(answers))
@@ -54,12 +55,12 @@ import json, sys
 args = sys.argv[1:]
 body = json.load(sys.stdin) if "--input" in args else None
 with open({str(tmp / "calls")!r}, "a") as f:
-    f.write(json.dumps([args[1], "--method" in args and args[args.index("--method") + 1], body]) + "\\n")
-if body is None:
-    found = [v for k, v in json.load(open({str(tmp / "answers.json")!r})).items() if args[1].startswith("repos/o/r/" + k)]
-    if not found or found[0] is None:
+    f.write(json.dumps([args[1], args[args.index("--method") + 1] if "--method" in args else "POST" if body else "GET", body]) + "\\n")
+if body is None or args[1] == "repos/o/r/labels":
+    answer = json.load(open({str(tmp / "answers.json")!r})).get(args[1].removeprefix("repos/o/r/"))
+    if answer is None:
         sys.exit(1)
-    print(json.dumps(found[0]))
+    print(json.dumps(answer))
 ''')
         gh.chmod(0o755)
         for f in ("out", "summary", "calls"):
@@ -73,15 +74,23 @@ if body is None:
         return r.returncode, r.stdout + r.stderr, calls, (tmp / "out").read_text(), (tmp / "summary").read_text()
 
 
+JOBS = "actions/runs/{}/jobs?per_page=100"
+RUNS = "actions/workflows/macos-nightly.yml/runs?{}branch=main&per_page=20"
+ISSUES = "issues?labels=nightly-macos&state=open&per_page=100"
+
+
 class Report(unittest.TestCase):
-    def report(self, now, before=None, issues=(), **env):
-        answers = {"actions/runs/99/": now, "actions/runs/98/": before,
-                   "actions/workflows/": {"workflow_runs": [{"id": 99, "run_number": 10}, {"id": 97, "run_number": 8},
-                                                            {"id": 98, "run_number": 9}] if before else
-                                          [{"id": 99, "run_number": 10}]},
-                   "issues?": list(issues)}
+    def report(self, now, before=None, issues=(), newest=10, label=None, **env):
+        nights = [{"id": 99, "run_number": 10}, {"id": 97, "run_number": 7}, {"id": 98, "run_number": 8}]
+        manual = {"id": 96, "run_number": 9}  # on main since the night before
+        answers = {JOBS.format(99): now, JOBS.format(98): before, "labels": label,
+                   RUNS.format("event=schedule&"): {"workflow_runs": nights if before else nights[:1]},
+                   RUNS.format(""): {"workflow_runs": [*nights, manual, {"id": 1, "run_number": newest}]},
+                   ISSUES: None if issues is None else list(issues)}
         rc, out, calls, _, summary = run(last_script(job("report")), answers, **env)
-        return rc, out, [(path.split("repos/o/r/")[1], body) for path, _, body in calls if body], summary
+        writes = [(method, path.removeprefix("repos/o/r/"), body) for path, method, body in calls if method != "GET"]
+        self.assertEqual([w[1] for w in writes if w[1] == "labels"], ["labels"] * any(w[1] == "issues" for w in writes))
+        return rc, out, [w for w in writes if w[1] != "labels"], summary
 
     def test_four_passes_are_green_and_leave_no_issue(self):
         rc, out, writes, summary = self.report(listing(night()))
@@ -106,34 +115,58 @@ class Report(unittest.TestCase):
             with self.subTest(word):
                 rc, _, writes, _ = self.report(listing(night(tests_a=(word, True))))
                 self.assertEqual(rc, 1)
-                self.assertEqual([w[0] for w in writes], ["issues"])
-                self.assertEqual(writes[0][1]["labels"], ["nightly-macos"])
-                self.assertIn("Failed: tests-a.", writes[0][1]["body"])
+                self.assertEqual([w[:2] for w in writes], [("POST", "issues")])
+                self.assertEqual(writes[0][2]["labels"], ["nightly-macos"])
+                self.assertIn("Failed: tests-a.", writes[0][2]["body"])
 
     def test_one_open_issue_is_updated_and_a_pull_request_is_not_one(self):
         rc, _, writes, _ = self.report(listing(night(bins=FAILED)),
                                        issues=[{"number": 9}, {"number": 7}, {"number": 3, "pull_request": {}}])
-        self.assertEqual((rc, [w[0] for w in writes]), (1, ["issues/7/comments"]))
+        self.assertEqual((rc, [w[:2] for w in writes]), (1, [("POST", "issues/7/comments")]))
 
     def test_two_nights_without_a_result_open_the_issue(self):
         idle = listing(night(lib=IDLE), {"lib": IDLE})
         rc, _, writes, _ = self.report(idle, idle)
-        self.assertEqual((rc, [w[0] for w in writes]), (1, ["issues"]))
-        self.assertIn("two nights running", writes[0][1]["body"])
-        self.assertNotIn("Failed:", writes[0][1]["body"])
+        self.assertEqual((rc, [w[:2] for w in writes]), (1, [("POST", "issues")]))
+        self.assertIn("two nights running", writes[0][2]["body"])
+        self.assertNotIn("Failed:", writes[0][2]["body"])
         # Another shard the night before, or its second try passing, isn't two nights.
         for before in (listing(night(bins=IDLE)), listing(night(lib=IDLE), {"lib": OK})):
             self.assertEqual(self.report(idle, before)[2], [])
 
-    def test_a_night_before_that_cant_be_read_is_reported(self):
+    def test_a_night_before_that_cant_be_read_is_reported_as_that(self):
         idle = listing(night(lib=IDLE), {"lib": IDLE})
         rc, _, writes, _ = self.report(idle, listing(night(), total_count=99))
         self.assertEqual((rc, len(writes)), (1, 1))
+        self.assertIn("the night before couldn't be read", writes[0][2]["body"])
+        self.assertNotIn("two nights", writes[0][2]["body"])
+
+    def test_a_manual_run_on_main_isnt_a_night(self):
+        idle = listing(night(lib=IDLE), {"lib": IDLE})
+        rc, _, writes, _ = self.report(idle, idle, EVENT="workflow_dispatch")
+        self.assertEqual((rc, writes), (1, []))
+
+    def test_a_failed_step_fails_a_job_that_says_success(self):
+        for steps in ([{"conclusion": "success"}, {"conclusion": "failure"}], [{"conclusion": None}], []):
+            now = listing(night())
+            now["jobs"][0]["steps"] = steps
+            rc, _, writes, summary = self.report(now)
+            self.assertEqual((rc, len(writes)), (1, 1))
+            self.assertIn("| lib | failed |", summary)
+
+    def test_the_failure_is_said_even_when_the_issue_cant_be_reached(self):
+        rc, out, writes, _ = self.report(listing(night(lib=FAILED)), issues=None)
+        self.assertEqual((rc, writes), (1, []))
+        self.assertIn("::error::macOS tests failed: lib", out)
+
+    def test_an_older_run_doesnt_close_a_newer_ones_issue(self):
+        rc, _, writes, _ = self.report(listing(night()), issues=[{"number": 7}], newest=11)
+        self.assertEqual((rc, writes), (0, []))
 
     def test_the_issue_closes_only_when_all_four_pass(self):
         rc, _, writes, _ = self.report(listing(night()), issues=[{"number": 7}])
-        self.assertEqual((rc, [w[0] for w in writes]), (0, ["issues/7/comments", "issues/7"]))
-        self.assertEqual(writes[1][1]["state"], "closed")
+        self.assertEqual((rc, [w[:2] for w in writes]), (0, [("POST", "issues/7/comments"), ("PATCH", "issues/7")]))
+        self.assertEqual(writes[1][2]["state"], "closed")
         self.assertEqual(self.report(listing(night(lib=IDLE)), listing(night()), issues=[{"number": 7}])[2], [])
 
     def test_a_run_off_main_leaves_the_issue_alone(self):
@@ -149,7 +182,7 @@ class Report(unittest.TestCase):
 
 class SecondTry(unittest.TestCase):
     def shards(self, now):
-        rc, _, _, out, _ = run(last_script(job("unstarted")), {"actions/runs/99/": now})
+        rc, _, _, out, _ = run(last_script(job("unstarted")), {JOBS.format(99): now})
         return rc, out
 
     def test_only_shards_without_a_machine_are_tried_again(self):
@@ -174,6 +207,34 @@ class Workflow(unittest.TestCase):
         steps = [job(name).split("    steps:\n", 1)[1].rstrip() for name in ("test", "again")]
         self.assertEqual(steps[0], steps[1])
         self.assertIn(want, steps[0])
+        ci = job("test", (WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
+        examples = re.search(r"      - name: examples build\n.*\n.*\n", ci).group(0)
+        profile = re.findall(r"^      CARGO_PROFILE_\w+: .*$", ci, re.M)
+        self.assertEqual(len(profile), 2)
+        for name in ("test", "again"):
+            self.assertIn(examples, job(name) + "\n")
+            self.assertEqual(re.findall(r"^      CARGO_PROFILE_\w+: .*$", job(name), re.M), profile)
+
+    def test_the_jobs_are_wired_as_the_scripts_expect(self):
+        def has(where, *lines):
+            for line in lines:
+                self.assertEqual(len(re.findall(rf"^ *{re.escape(line)}$", where, re.M)), 1, line)
+
+        has(TEXT.split("\njobs:")[0], '- cron: "23 5 * * *"', "workflow_dispatch:",
+            "group: macos-nightly-${{ github.event_name == 'schedule' && 'schedule' || github.ref }}",
+            "cancel-in-progress: false")
+        has(job("test"), "name: test (macos-latest, ${{ matrix.shard }})", "runs-on: macos-latest",
+            "fail-fast: false", "timeout-minutes: 80")
+        has(job("unstarted"), "needs: test", "if: always()", "shards: ${{ steps.s.outputs.shards }}", "- id: s",
+            "JOBS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?per_page=100")
+        has(job("again"), "name: second try (macos-latest, ${{ matrix.shard }})", "needs: unstarted",
+            "if: always() && needs.unstarted.result == 'success' && needs.unstarted.outputs.shards != '[]'",
+            "include: ${{ fromJSON(needs.unstarted.outputs.shards) }}", "runs-on: macos-latest",
+            "fail-fast: false", "timeout-minutes: 80")
+        has(job("report"), "group: macos-nightly-issue-${{ github.ref == 'refs/heads/main' && 'main' || github.run_id }}",
+            "cancel-in-progress: false", "REPO: ${{ github.repository }}", "RUN_ID: ${{ github.run_id }}",
+            "RUN_NUMBER: ${{ github.run_number }}", "EVENT: ${{ github.event_name }}",
+            "ON_MAIN: ${{ github.ref == 'refs/heads/main' }}", "SHA: ${{ github.sha }}")
 
     def test_only_the_report_job_can_write_and_it_checks_nothing_out(self):
         self.assertRegex(TEXT, r"\npermissions:\n  contents: read\n\n")
@@ -187,7 +248,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("    needs: [test, unstarted, again]\n    if: always()\n", job("report"))
         for name in ("test", "again"):
             self.assertIn("    continue-on-error: true\n", job(name))
-        self.assertNotIn("continue-on-error", job("report"))
+        self.assertNotIn("continue-on-error:", job("report"))
 
     def test_ci_yml_runs_no_macos_job(self):
         self.assertNotIn("macos-latest", (WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
