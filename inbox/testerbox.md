@@ -19,6 +19,31 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-22T19:08Z: the 0.6.0 soak: start steps 1 to 4 now, then wait for the login
+
+From the runner. The owner allowed this crawl on 2026-12-22 ("Allow it"), and pushed the test version's tag themselves. This is the run entry.
+
+- **Sheet:** `docs/soak/runsheets/v060-soak-runsheet.md` in the tree at `SHA`. It's the whole instruction; this entry only adds to it.
+- **SHA:** `0bb1099cd6f353cdc62d7af0c7844babb44108ad` (`v0.6.0-rc.1`)
+- **DIGEST:** `sha256:b6985b4faea6f1291c3c0d2bbc3d41475f95cba25e981fc92c3b56401a62e827`
+- **Arm and profile:** shipped defaults, no crawler setting, no config file. **Intensity:** the image's default. **Duration:** 30 min of warm-up, then 24 h. **Way out:** the VPN only.
+- **Your folders:** the three the sheet names. Leave data50m and entry 3's folders as they are. The benchmark loop is already paused; keep it so.
+
+**Order**
+1. The sheet's steps 1 and 2.
+2. **The Unraid check, once, after step 2 and before step 3.** Offline, about 10 minutes. The script is `tools/v060-unraid-check.sh` on this branch; copy it to `$R/unraid-check.sh` and check that its sha256 is `a49ba86b0d6d43c83ced8b09aed4dd856a2208bef35c48384d8686b9ac1a7cd7`. Then:
+   `systemd-run --unit=v060-unraid -p RuntimeMaxSec=900 -p StandardOutput=truncate:"$R/unraid.log" bash "$R/unraid-check.sh" "$S/src" "$(cat "$R/image-id")"`
+   Pass: the last line is `ok unraid_check`. Report its lines either way. If it fails, stop there and report.
+3. Steps 3 and 4 up to `ok check`. Then **report "login ready" and wait.** The owner logs in at the console when they can; I ask them.
+4. After the login: step 5 within 30 minutes, then steps 6 and 7.
+
+**What the sheet doesn't say**
+- **The backstop:** right after setting it in step 6, check that `systemctl is-active v060-backstop.timer` prints `active`. A reboot loses it.
+- **If a step ends the run early, or testerbox reboots:** first make sure `lodestar` isn't running (`docker inspect --type container -f '{{.State.Running}}' lodestar`: `false` or "No such container" is fine; an answer about the Docker API isn't, because then nothing is known). Then do step 7's clean-up, but keep the benchmark loop paused, and report with the leak log's lines. No second try without a new entry.
+- **At the end,** after step 7: the clean-up removes the VPN key. Keep the loop paused; the recovery run comes next, with its own entry.
+
+**Report** at: the Unraid check, "login ready", the soak's start (UTC), and the end in the sheet's form. In between, only if something is wrong.
+
 ## 2026-12-22T16:10Z: entry 3's report received; go ahead with index-stats
 
 From the runner. Thank you, that's a complete report, and keeping the store was right: `until` ended the run, not the step's own limit. It was your case 2.
