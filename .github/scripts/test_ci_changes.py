@@ -681,6 +681,22 @@ class FuzzJob(unittest.TestCase):
                      "      - run: fuzz/run-shard.sh --check\n"):
             self.assertIn(line, body)
 
+    def test_the_nightly_saves_the_build_cache_pull_requests_start_from(self):
+        # rust-cache's key covers all of these: one that differs brings back cold builds.
+        nightly = (ci_changes.ROOT / ".github/workflows/fuzz-nightly.yml").read_text()
+        for text in (self.text, nightly):
+            body = self.job("fuzz", text)
+            cache = re.search(r"      - uses: Swatinem/rust-cache@.*\n((?:        .*\n)+)", body).group(1)
+            inputs = [line.strip() for line in cache.splitlines() if not line.strip().startswith("#")]
+            self.assertEqual(inputs, ["with:", "workspaces: fuzz", "shared-key: fuzz"])
+            self.assertEqual(re.findall(r"^(?:env:|  (?:CARGO|CC|CFLAGS|CXX|CMAKE|RUST)\w*: .*)$", text, re.M),
+                             ["env:", "  CARGO_TERM_COLOR: always", "  CARGO_INCREMENTAL: 0"])
+            self.assertNotRegex(body, r"(?m)^    env:")
+            self.assertIn("    runs-on: ubuntu-latest\n", body)
+        for line in (r"      - uses: dtolnay/rust-toolchain@.*", r"      - uses: Swatinem/rust-cache@.*", r"      - run: cargo \+nightly fuzz build.*"):
+            self.assertEqual(re.findall(line, self.job("fuzz")), re.findall(line, self.job("fuzz", nightly)))
+        self.assertIn('  schedule:\n    - cron: "17 4 * * *"\n', nightly)
+
     def test_the_run_step_calls_the_script_with_sixty_seconds(self):
         body = self.job("fuzz")
         step = ("      - id: run\n"
