@@ -411,6 +411,161 @@ async fn provenance_comes_from_the_lease_and_counts_from_the_blob() {
     rig.pipeline.shutdown().await.unwrap();
 }
 
+/// A source that finds nothing itself: `run` waits for the stop.
+struct Idle(Manifest);
+
+impl Idle {
+    fn plugin(id: &'static str, always_adult: bool, finds_private: bool) -> Arc<dyn SourcePlugin> {
+        Arc::new(Idle(Manifest {
+            id,
+            name: id,
+            version: "1",
+            kinds: &[Kind::Discovery],
+            networks: &[Network::Bt],
+            endpoints: &[],
+            risk: Risk::Low,
+            consent: Consent::None,
+            default_priority: Priority::Normal,
+            enabled_by_default: true,
+            always_adult,
+            finds_private,
+        }))
+    }
+}
+
+impl SourcePlugin for Idle {
+    fn manifest(&self) -> &Manifest {
+        &self.0
+    }
+
+    fn run(&self, mut ctx: SourceCtx) -> BoxFuture<'_, Result<(), PluginError>> {
+        Box::pin(async move {
+            ctx.shutdown.requested().await;
+            Ok(())
+        })
+    }
+}
+
+/// A remote worker's counters by source count under the coordinator's own
+/// source for remote finds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_remote_counter_counts_as_dht() {
+    use lodestar_pipeline::wire::CountersBatch;
+    use lodestar_store::Counter;
+    let rig = Rig::new(&[], 0).await;
+    rig.authority().set_remote_source(src(3));
+    let hour = now().div_euclid(3600);
+    let counters = [metric::REDISCOVERED, metric::DROPPED]
+        .into_iter()
+        .flat_map(|metric| {
+            (0..u32::from(lodestar_store::MAX_SOURCES)).map(move |dim| Counter {
+                hour,
+                metric,
+                dim,
+                key: 0,
+                value: 1,
+            })
+        })
+        .collect::<Vec<_>>();
+    let n = counters.len() as u64;
+    let bytes = CountersBatch { batch: 1, counters }.encode().unwrap();
+    assert!(rig.remote().counters(W, &bytes, 0, now()));
+    assert_eq!(stat(&rig.remote(), |s| &s.counters), n);
+    let db = rig.db.clone();
+    rig.pipeline.shutdown().await.unwrap();
+    let store = reader(&db);
+    let rows = |sql: &str| -> Vec<(u32, i64)> {
+        let mut stmt = store.connection().prepare(sql).unwrap();
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    };
+    let (seen, dropped) = (metric::REDISCOVERED, metric::DROPPED);
+    let mut want = vec![(seen, 3), (dropped, 3)];
+    want.sort_unstable();
+    assert_eq!(
+        rows(&format!(
+            "SELECT DISTINCT metric, dim FROM rollup_hour
+             WHERE metric IN ({seen}, {dropped}) ORDER BY 1, 2"
+        )),
+        want
+    );
+    // And the worker's own rows.
+    let mut own: Vec<(u32, i64)> = [seen, dropped]
+        .map(|m| (W.0, metric::by_worker_key(m, 3, 0)))
+        .to_vec();
+    own.sort_unstable();
+    assert_eq!(
+        rows(&format!(
+            "SELECT DISTINCT dim, key FROM rollup_hour WHERE metric = {} ORDER BY 1, 2",
+            metric::BY_WORKER
+        )),
+        own
+    );
+}
+
+/// Every remote find's lease, stored row and class have the coordinator's
+/// own source for remote finds, for a new key and for one already leased.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_remote_find_counts_as_dht() {
+    let plugins = vec![
+        Idle::plugin("plain", false, false),
+        Idle::plugin("grown", true, false),
+        Idle::plugin("tracker", false, true),
+        Idle::plugin("dht", false, false),
+    ];
+    let rig = Rig::start(&[], 0, config(), plugins).await;
+    let authority = rig.authority();
+    let dht = src(3);
+    authority.set_remote_source(dht);
+    const OTHER: WorkerId = WorkerId(8);
+    let mut seen = Vec::new();
+    let mut records = Vec::new();
+    for id in 0..lodestar_store::MAX_SOURCES {
+        // Claimed by the worker alone, and by another one as well.
+        for shared in [false, true] {
+            let name = format!("Lantern.Bay.S01E{id:02}.{}.1080p.WEB", u8::from(shared));
+            let t = prepared(&rig.worker_store, &info(&name, GIB));
+            let token = rig.lease(W, t.info_hash, id);
+            if shared {
+                let c = Claim {
+                    key: t.info_hash,
+                    source: src(id),
+                    strategy: 3,
+                    at: now(),
+                };
+                authority.claim(OTHER, c, now());
+            }
+            let lease = authority.get(&t.info_hash).unwrap();
+            assert_eq!((lease.source, lease.sources), (dht, 1 << 3), "id {id}");
+            seen.push((id, t.info_hash));
+            records.push(record(t, token));
+        }
+    }
+    for (batch, part) in (1..).zip(records.chunks(32)) {
+        until("the intake has room", || {
+            rig.sink.results(W, payload(batch, part.to_vec()))
+        })
+        .await;
+    }
+    let mut rows = Vec::new();
+    for (id, key) in seen {
+        let row_id = rig.wait_stored(&key).await;
+        let r = reader(&rig.db);
+        let row = r.torrent(row_id).unwrap().unwrap();
+        let class = r.enrichment(row_id).unwrap().unwrap().content_type;
+        assert_eq!(row.sources, 1 << 3, "id {id}");
+        assert_eq!(row.flags & lodestar_store::flags::PRIVATE_SOURCE, 0);
+        rows.push((id, row.flags, class));
+    }
+    let (_, flags, class) = rows[0];
+    assert_ne!(class, ContentType::Adult.code());
+    assert!(
+        rows.iter().all(|r| (r.1, r.2) == (flags, class)),
+        "{rows:?}"
+    );
+    rig.pipeline.shutdown().await.unwrap();
+}
+
 /// A two-file info dict, the second file flagged as padding.
 fn flagged_info(name: &str, sizes: (u64, u64)) -> Vec<u8> {
     format!(

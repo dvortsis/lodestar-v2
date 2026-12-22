@@ -731,6 +731,10 @@ struct AuthorityState {
     /// no cap. The built-in worker is never capped.
     cap: Option<usize>,
     caps: HashMap<WorkerId, usize>,
+    /// The source every remote worker's claim counts under
+    /// ([`LeaseAuthority::set_remote_source`]). `None` until the
+    /// coordinator sets it: a claim's own id is kept.
+    remote_source: Option<SourceId>,
     /// How many of `pending`'s keys each remote worker held last (its
     /// `Lease::holder` there). They count against its cap until they're
     /// granted again, so handing keys back never frees room. A worker with
@@ -1006,6 +1010,12 @@ impl AuthorityState {
         } else {
             c
         };
+        // The coordinator says what a remote find's source is, not the
+        // worker, for a new lease and for one it only adds itself to.
+        let c = match self.remote_source {
+            Some(source) if worker != WorkerId::LOCAL => Claim { source, ..c },
+            _ => c,
+        };
         // A waiting key only the built-in worker may fetch stays waiting:
         // a remote claimer hears it's held, as for a key leased here.
         if worker != WorkerId::LOCAL
@@ -1082,6 +1092,7 @@ impl LeaseAuthority {
                 commits: 0,
                 cap: None,
                 caps: HashMap::new(),
+                remote_source: None,
                 parked: HashMap::new(),
                 returns: HashMap::new(),
                 latest: 0,
@@ -1102,6 +1113,20 @@ impl LeaseAuthority {
     /// already held are kept. The built-in worker is never capped.
     pub fn set_lease_cap(&self, cap: Option<usize>) {
         self.lock().cap = cap;
+    }
+
+    /// Counts every remote worker's claim under `source`. A remote worker
+    /// finds keys through the DHT only, and source ids are the
+    /// coordinator's own, so this is its DHT source. Set before the cluster
+    /// port is served. Once source plugins may run on workers, a claim has
+    /// to name its plugin, and this has to change.
+    pub fn set_remote_source(&self, source: SourceId) {
+        self.lock().remote_source = Some(source);
+    }
+
+    /// What [`set_remote_source`](Self::set_remote_source) set.
+    pub fn remote_source(&self) -> Option<SourceId> {
+        self.lock().remote_source
     }
 
     /// Sets `worker`'s own lease cap (from its assignment); `None` goes
