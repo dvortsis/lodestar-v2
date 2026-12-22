@@ -122,13 +122,36 @@ def check_free(path, step, minimum=None):
     return free
 
 
+CHECK_DEADLINE1, CAPPED1 = pilot.check_deadline, pilot.capped
+
+
+def check_deadline(step):
+    """The 1M driver's time check, and a stop once the disk watch has
+    tripped. `configure` puts it in `pilot`'s place, so every check in the
+    imported drivers (before each phase, each prelude query, a query with
+    no answer, the warm-up) reads the trip too."""
+    if tripped():
+        raise Stop(tripped())
+    CHECK_DEADLINE1(step)
+
+
+def capped(limit):
+    """The 1M driver's `capped`, and a stop once the disk watch has tripped:
+    no command, read or drain begins after that."""
+    if tripped():
+        raise Stop(tripped())
+    return CAPPED1(limit)
+
+
 def configure():
-    """The 10M driver's settings, then the 50M limits, floor and split."""
+    """The 10M driver's settings, then the 50M limits, floor, split and
+    stop checks."""
     pilot10m.configure()
     pilot.LIMITS.clear()
     pilot.LIMITS.update(LIMITS)
     pilot.MIN_FREE = pilot10m.MIN_FREE = MIN_FREE
     pilot.check_free = pilot10m.check_free = check_free
+    pilot.check_deadline, pilot.capped = check_deadline, capped
     pilot10m.split = split  # SplitSampler and rss_split look it up at call time
     pilot.DEADLINE[0] = pilot.STARTED + LIMITS["run"]
 
@@ -503,6 +526,7 @@ def merged_source(ls, sample, want=None):
     for h, plugins in sample:
         if out["shown"] == want:
             break
+        pilot.check_deadline("merged source")  # errors here are only counted
         try:
             if not ls.search("hash:" + h)[1]["hits"]:
                 continue
@@ -557,7 +581,12 @@ OPS = dict(pilot10m.OPS, c_access=op_c_access, file_mix=op_file_mix, snapshot=op
 
 
 class Pilot50(pilot10m.Pilot10):
-    """The 10M driver's Pilot, with `--as-user` reads run through this file."""
+    """The 10M driver's Pilot, with `--as-user` reads run through this file,
+    and no server started once the run must end."""
+
+    def start(self):
+        pilot.check_deadline("server start")
+        return super().start()
 
     def as_user(self, op, *args, limit=None):
         lim = pilot.capped(limit or pilot.LIMITS["cli"])

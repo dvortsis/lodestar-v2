@@ -337,6 +337,46 @@ class Prelude(unittest.TestCase):
         with self.assertRaisesRegex(pilot.Stop, "server exited during a prelude"):
             diag10m.prelude(self.silent(ConnectionResetError(), 1), QS)
 
+    def test_no_answer_once_the_run_must_end_is_a_stop(self):
+        ls = self.silent(ConnectionResetError(), None)
+        diag10m.check_server(ls)  # time left, the server running: no stop
+        with mock.patch.object(pilot, "remaining", lambda: 0), \
+                self.assertRaisesRegex(pilot.Stop, "time ran out"):
+            diag10m.check_server(ls)
+
+    def run_one_phase(self, ls, left, quiet_wait, phase):
+        """run_phases over one warm phase, with `left[0]` s of the run left."""
+        plan = [p for p in diag10m.PLAN if p[0] == "warm_phases"][:1]
+        with mock.patch.object(diag10m, "PLAN", plan), \
+                mock.patch.object(diag10m, "phase", phase), \
+                mock.patch.object(diag10m, "quiet_wait", quiet_wait), \
+                mock.patch.object(diag10m.pilot10m, "child_of", lambda pid: 9), \
+                mock.patch.object(pilot, "remaining", lambda: left[0]), \
+                self.assertRaisesRegex(pilot.Stop, "time ran out"):
+            diag10m.run_phases(ls, QS, {}, load_secs=20, interval=1.0)
+
+    def test_time_running_out_in_the_stop_starts_no_server(self):
+        left, started = [100], []
+
+        class Ls(Failing):
+            def stop(self):
+                left[0] = 0
+
+            def start(self):
+                started.append(1)
+                return 0.5
+        self.run_one_phase(Ls([]), left, None, None)
+        self.assertEqual(started, [])
+
+    def test_time_running_out_in_the_quiet_wait_starts_no_load(self):
+        left, loads = [100], []
+
+        def quiet_wait(pid):
+            left[0] = 0
+            return {"quiet": False}
+        self.run_one_phase(Failing([]), left, quiet_wait, lambda *a, **k: loads.append(1) or {})
+        self.assertEqual(loads, [])
+
     def test_a_401_or_403_stops_at_once_and_keeps_what_was_recorded(self):
         for status in (401, 403):
             pilot.PARTIAL.clear()
@@ -513,6 +553,21 @@ class Warmup(unittest.TestCase):
             with self.assertRaisesRegex(pilot.Stop, "warm-up"):
                 diag10m.warmup(Ls(), 42, [("keyword", "q")] * 250, 1.0)
         self.assertEqual((len(seen), stops), (100, [0]))
+
+    def test_a_failed_query_past_the_deadline_stops_it_at_once(self):
+        stops, seen, left = [], [], [100]
+
+        class Ls:
+            def search(self, q):
+                seen.append(q)
+                if len(seen) == 3:
+                    left[0] = 0
+                    raise OSError("refused")
+        with mock.patch.object(diag10m, "Diag", self.fake_diag(stops)), \
+                mock.patch.object(pilot, "remaining", lambda: left[0]):
+            with self.assertRaisesRegex(pilot.Stop, "warm-up"):
+                diag10m.warmup(Ls(), 42, [("keyword", "q")] * 50, 1.0)
+        self.assertEqual((len(seen), stops), (3, [0]))
 
 
 def ph(p95s, diag, quiet=True):

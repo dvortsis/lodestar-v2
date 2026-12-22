@@ -67,7 +67,8 @@ class Saved(unittest.TestCase):
 
     def setUp(self):
         saved = (dict(pilot.LIMITS), pilot.MIN_FREE, pilot.check_free, pilot.DEADLINE[0],
-                 pilot10m.MIN_FREE, pilot10m.check_free, pilot10m.split, list(pilot50m.FREE_SEEN))
+                 pilot10m.MIN_FREE, pilot10m.check_free, pilot10m.split, list(pilot50m.FREE_SEEN),
+                 pilot.check_deadline, pilot.capped)
 
         def restore():
             pilot.LIMITS.clear()
@@ -75,6 +76,7 @@ class Saved(unittest.TestCase):
             pilot.MIN_FREE, pilot.check_free, pilot.DEADLINE[0] = saved[1:4]
             pilot10m.MIN_FREE, pilot10m.check_free, pilot10m.split = saved[4:7]
             pilot50m.FREE_SEEN[:] = saved[7]
+            pilot.check_deadline, pilot.capped = saved[8:]
         self.addCleanup(restore)
 
 
@@ -427,6 +429,7 @@ class Legs(Tmp):
         p = mock.patch.object(pilot50m.time, "sleep", lambda s: None)
         p.start()
         self.addCleanup(p.stop)
+        self.addCleanup(pilot.DEADLINE.__setitem__, 0, pilot.DEADLINE[0])
         pilot.DEADLINE[0] = pilot.now() + 3600
 
     def test_a_leg_writes_forgets_the_password_drains_and_stops(self):
@@ -814,45 +817,49 @@ class Stopped(Exception):
     pass
 
 
+class WiredLs:
+    """A Pilot50 whose every call succeeds; stops the run after the restore."""
+
+    def __init__(self, *a):
+        self.proc = mock.Mock()
+
+    def start(self):
+        return 0.1
+
+    def login(self):
+        pass
+
+    def stop(self):
+        if "restore" in pilot.PARTIAL:
+            raise Stopped()
+
+    def cli(self, *args, **kw):
+        return mock.Mock(returncode=0, stdout="{}", stderr=""), 0.1
+
+    def get(self, path):
+        return {}
+
+    def metrics(self, prefix):
+        return {}
+
+    def as_user(self, op, *args, **kw):
+        if op == "sizes":
+            return {"data": {}, "store": {}, "counts": {"torrents": 10}, "top_objects": []}
+        return {"reindex_log": {"bytes": 1}, "file_mix": {},
+                "names_sample": []}.get(op, 0)
+
+
 class Wiring(Saved):
     """main() with every heavy step faked, up to the end of the restore."""
 
-    def test_the_interval_reaches_the_legs_and_the_restore_is_sampled(self):
+    def fakes(self, ls_class, qs=(), more=()):
+        """Fakes main()'s heavy steps; returns its arguments."""
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
         os.mkdir(os.path.join(d, "logs"))
         pilot.DEADLINE[0] = pilot.now() + 3600
-        seen, sampled = {}, []
-        counts = {"torrents": 10}
-
-        class Ls:
-            def __init__(self, *a):
-                self.proc = mock.Mock()
-
-            def start(self):
-                return 0.1
-
-            def login(self):
-                pass
-
-            def stop(self):
-                if "restore" in pilot.PARTIAL:
-                    raise Stopped()
-
-            def cli(self, *args, **kw):
-                return mock.Mock(returncode=0, stdout="{}", stderr=""), 0.1
-
-            def get(self, path):
-                return {}
-
-            def metrics(self, prefix):
-                return {}
-
-            def as_user(self, op, *args, **kw):
-                if op == "sizes":
-                    return {"data": {}, "store": {}, "counts": counts, "top_objects": []}
-                return {"reindex_log": {"bytes": 1}, "file_mix": {},
-                        "names_sample": []}.get(op, 0)
+        self.watch = mock.Mock(tripped=None)
+        self.seen, self.sampled = seen, sampled = {}, []
 
         def run_legs(ls, legs, srcs, work, R, interval=None):
             seen["legs"] = interval
@@ -867,9 +874,9 @@ class Wiring(Saved):
         for obj, name, value in (
                 (pilot50m.os, "geteuid", fake(1000)),
                 (pilot50m, "preflight", fake((1, 1, d, d, {"C": []}, {}))),
-                (pilot50m, "DiskWatch", fake(mock.Mock(tripped=None))),
+                (pilot50m, "DiskWatch", fake(self.watch)),
                 (pilot50m, "WATCH", []),
-                (pilot50m, "Pilot50", Ls),
+                (pilot50m, "Pilot50", ls_class),
                 (pilot50m, "check_free", fake(None)),
                 (pilot50m, "own_commit", fake(None)),
                 (pilot50m, "run_legs", run_legs),
@@ -887,20 +894,126 @@ class Wiring(Saved):
                 (pilot10m, "bytes_per_record", fake({})),
                 (pilot10m, "SplitSampler", fake(mock.Mock(stop=lambda: {}))),
                 (pilot50m.smoke, "drop_caches", fake(True)),
-                (pilot50m.smoke, "queries", fake([])),
-                (pilot50m.diag10m, "run_phases", fake([]))):
+                (pilot50m.smoke, "queries", fake(qs)),
+                *more):
             p = mock.patch.object(obj, name, value)
             p.start()
             self.addCleanup(p.stop)
         pilot.PARTIAL.clear()
         self.addCleanup(pilot.PARTIAL.clear)
-        argv = ["--bin", "b", "--work", d, "--user", "u", "--until", str(2**40),
+        return ["--bin", "b", "--work", d, "--user", "u", "--until", str(2**40),
                 "--c-source", "c", "--legs", "C", "--idle-at", "600", "--interval", "7"]
+
+    def test_the_interval_reaches_the_legs_and_the_restore_is_sampled(self):
+        argv = self.fakes(WiredLs, more=[
+            (pilot50m.diag10m, "run_phases", lambda *a, **k: [])])
         with self.assertRaises(Stopped):
             pilot50m.main(argv)
-        self.assertEqual(seen["legs"], 7.0)
-        self.assertEqual(sampled, [("restore", 7.0)])
+        self.assertEqual(self.seen["legs"], 7.0)
+        self.assertEqual(self.sampled, [("restore", 7.0)])
         self.assertEqual(pilot.PARTIAL["restore"]["samples"], {"samples": 1})
+
+    def stopped_run(self, nth, stop, answer):
+        """run() with the real load phases, where `stop()` happens during
+        the nth search and every search from then on raises `answer()`,
+        while the server's process still runs. Returns the report, what
+        run() raised, the searches made and the servers started after."""
+        n = {"searches": 0, "late": 0}
+
+        class Ls(WiredLs):
+            def __init__(self, *a):
+                self.proc = mock.Mock(pid=7, poll=lambda: None)
+
+            def start(self):
+                n["late"] += n["searches"] >= nth
+                return super().start()
+
+            def search(self, q):
+                n["searches"] += 1
+                if n["searches"] == nth:
+                    stop()
+                if n["searches"] >= nth:
+                    raise answer()
+                return 0.01, {}
+        diag = pilot50m.diag10m
+        fake = lambda value: lambda *a, **k: value  # noqa: E731
+        argv = self.fakes(Ls, qs=[("keyword", "q%d" % i) for i in range(80)], more=[
+            (diag, "Diag", fake(mock.Mock(stop=lambda queries: {}))),
+            (diag, "quiet_wait", fake({"quiet": True})),
+            (diag, "phase", lambda *a, **k: {}),
+            (pilot10m, "child_of", fake(9)),
+            (pilot, "cleanup", fake(None))])
+        out = io.StringIO()
+        with self.assertRaises(BaseException) as caught:
+            pilot50m.run(argv, out)
+        return json.loads(out.getvalue()), caught.exception, n["searches"], n["late"]
+
+    # The cold phases' three preludes are 150 searches; the warm-up follows.
+    PLACES = (("a prelude", 3), ("a prelude's last query", 50), ("the warm-up", 153),
+              ("the warm-up's last query", 230))
+
+    def test_no_server_starts_after_the_disk_watch_trips(self):
+        line = "STOP: free space under 75 GiB during cold"
+
+        def trip():
+            self.watch.tripped = line
+        for answer in (lambda: urllib.error.URLError("refused"),
+                       lambda: http_error(503, b"{}")):
+            for where, nth in self.PLACES:
+                with self.subTest(where=where, answer=repr(answer())):
+                    report, e, searches, late = self.stopped_run(nth, trip, answer)
+                    self.assertEqual((searches, late), (nth, 0))
+                    self.assertEqual((report["stopped"], str(e)), (line, line))
+
+    def test_no_server_starts_after_the_runs_time_is_up(self):
+        def expire():
+            pilot.DEADLINE[0] = pilot.now() - 1
+        for where, nth in self.PLACES:
+            with self.subTest(where=where):
+                report, e, searches, late = self.stopped_run(
+                    nth, expire, lambda: urllib.error.URLError("refused"))
+                self.assertIn("time ran out", report["stopped"])
+                self.assertEqual((searches, late), (nth, 0))
+
+    def test_no_server_starts_after_a_stop_signal(self):
+        for where, nth in self.PLACES:  # SIGINT, as the sheet's backstop sends
+            with self.subTest(where=where):
+                report, e, searches, late = self.stopped_run(nth, lambda: None, KeyboardInterrupt)
+                self.assertIsInstance(e, KeyboardInterrupt)
+                self.assertEqual(report["stopped"], "KeyboardInterrupt")
+                self.assertEqual((searches, late), (nth, 0))
+
+
+class AfterATrip(Saved, Tmp):
+    """Each way the driver begins work, once the disk watch has tripped."""
+
+    def setUp(self):
+        Tmp.setUp(self)
+        Saved.setUp(self)
+        pilot50m.configure()
+        pilot.DEADLINE[0] = pilot.now() + 3600
+        self.ls = pilot50m.Pilot50("b", self.d, self.d, 1, 1, self.d)
+        begun = AssertionError("a process was started")
+        for obj, name, value in (
+                (pilot50m, "WATCH", [mock.Mock(tripped="STOP: free space under 75 GiB")]),
+                (pilot.subprocess, "Popen", mock.Mock(side_effect=begun)),
+                (pilot.subprocess, "run", mock.Mock(side_effect=begun))):
+            p = mock.patch.object(obj, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_no_server_command_or_read_begins(self):
+        for begin in (self.ls.start, lambda: self.ls.cli("backup"),
+                      lambda: self.ls.as_user("du", "x")):
+            with self.assertRaisesRegex(pilot.Stop, "under 75 GiB"):
+                begin()
+
+    def test_the_merged_source_searches_stop(self):
+        ls = mock.Mock()
+        ls.search.side_effect = urllib.error.URLError("refused")
+        with self.assertRaisesRegex(pilot.Stop, "under 75 GiB"):
+            pilot50m.merged_source(ls, [[h(i).hex(), []] for i in range(5)])
+        ls.search.assert_not_called()
 
 
 class Exit(Saved):

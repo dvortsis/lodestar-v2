@@ -303,7 +303,13 @@ def error_label(e):
 
 
 def check_server(ls):
-    """A server that has exited (or that the disk watch stopped) ends the run."""
+    """After a query with no answer: a stop if the run must end or the
+    server's process has exited. `pilot.check_deadline` says whether the run
+    must end: past `--until` here, and in the 50M driver also once its disk
+    watch has tripped (`pilot50m.check_deadline`), since the server it
+    signalled can refuse queries for a while before it exits. Otherwise it
+    returns, and the query is a finding."""
+    pilot.check_deadline("prelude")
     proc = getattr(ls, "proc", None)
     poll = getattr(proc, "poll", None)
     if poll is not None and poll() is not None:
@@ -366,6 +372,7 @@ def restart(ls, qs, drop):
     t = now()
     ls.stop()
     dropped = smoke.drop_caches() if drop else None
+    pilot.check_deadline("server start")  # the stop above can take minutes
     start_s = ls.start()
     ls.login()
     server = pilot10m.child_of(ls.proc.pid)
@@ -397,21 +404,24 @@ def phase(ls, server_pid, qs, secs, interval, nice=0, **kw):
 
 
 def warmup(ls, server_pid, qs, interval):
-    """One pass over the whole query mix, in order, one client."""
+    """One pass over the whole query mix, in order, one client. A failed
+    query is counted, not raised, so whether the run must end is checked
+    after each one, and every 100 queries."""
     d = Diag(server_pid, interval)
     t = now()
     errors = 0
-    for i, (_, q) in enumerate(qs):
-        if i % 100 == 0:
-            try:
+    try:
+        for i, (_, q) in enumerate(qs):
+            if i % 100 == 0:
                 pilot.check_deadline("warm-up")
-            except BaseException:
-                d.stop(0)
-                raise
-        try:
-            ls.search(q)
-        except Exception:
-            errors += 1
+            try:
+                ls.search(q)
+            except Exception:
+                errors += 1
+                pilot.check_deadline("warm-up")
+    except BaseException:
+        d.stop(0)
+        raise
     return {"queries": len(qs), "errors": errors, "s": round(now() - t, 1),
             "diag": d.stop(len(qs))}
 
@@ -528,6 +538,7 @@ def run_phases(ls, qs, R, load_secs, interval):
             R.setdefault("failed_phases", []).append("%s %s" % (block, name))
             continue
         q = quiet_wait(server)
+        pilot.check_deadline("%s %s" % (block, name))  # the wait can use up the time
         res = phase(ls, server, qs, load_secs, interval, nice, **kw)
         res["restart"], res["quiet"], res["prelude"] = re_, q, pre
         R.setdefault(block, {})[name] = res
