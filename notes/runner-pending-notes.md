@@ -218,3 +218,8 @@ Answering the runner's four questions from the audit, each with its recommendati
 - 2026-12-22T21:18Z: M8-CHAOS-2b is PR #1657 at 56ca9ed4.
 - 2026-12-22T21:19Z: main's first lookup (80cc8f75): base 6a7a9064 found, heavy=true because ci.yml changed: right. #1656 (premerge ok) and #1655 merge once that run is green, so their runs can skip.
 - 2026-12-22T21:20Z: X-sec-SD-02 launched (Opus, slot 4, held; owns crates/pipeline/src/writer.rs, crates/api/src/filters.rs, their tests, perhaps crates/store/src/lib.rs).
+- 2026-12-22T21:25Z: v0.6.0-rc.1's draft release made (owner approved); update manifest waits for the owner's rejection.
+- 2026-12-22T21:28Z: X-filter06-07-09-fix at a8442e78, nits read by me; told to open its PR. The other held filter fix's push was refused by its session's permission check (public repository, before a release has the fix); the owner is asked to allow it in that session.
+- 2026-12-22T21:29Z: v0.6.0-rc.1's release run is complete: draft made, update manifest rejected by the owner, run red on that job alone, as expected. v0.5.1 is still the published release.
+- 2026-12-22T21:31Z: X-filter06-07-09-fix is PR #1658 at a8442e78. The owner allowed the other held filter fix's push in its own session; pushed, in review.
+- 2026-12-22T21:39Z: heartbeat: unsafe-code guard ok on main 80cc8f75, no new blockers; main last fully green at 6a7a9064, 80cc8f75 still running.
