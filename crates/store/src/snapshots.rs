@@ -2967,6 +2967,16 @@ mod tests {
             .unwrap();
     }
 
+    /// Now, from the clock the trigger and the V12 repair write with. On
+    /// Windows SQLite reads a coarser clock than `SystemTime::now`, which
+    /// can still be in the previous second.
+    fn db_clock() -> i64 {
+        Connection::open_in_memory()
+            .unwrap()
+            .query_row("SELECT unixepoch()", [], |r| r.get(0))
+            .unwrap()
+    }
+
     fn journal_row(store: &Store, hash: [u8; 20], at: i64) {
         store
             .connection()
@@ -5600,14 +5610,10 @@ mod tests {
         )
         .unwrap();
         drop(conn);
-        let clock = || {
-            let t = std::time::SystemTime::now().duration_since(UNIX_EPOCH);
-            i64::try_from(t.unwrap().as_secs()).unwrap()
-        };
 
-        let before = clock();
+        let before = db_clock();
         let mut store = Store::open(&db, StoreConfig::default()).unwrap();
-        let after = clock();
+        let after = db_clock();
         let rows = journal(&store);
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0].0, [82; 20]);
@@ -5625,7 +5631,9 @@ mod tests {
         store.delete_torrents(&[[81; 20]]).unwrap();
         let rows = journal(&store);
         assert_eq!(rows[0].0, [81; 20]);
-        assert!(rows[0].1 >= before, "{rows:?}");
+        // Read back, not taken from `after`: the second can tick in between.
+        let deleted = rows[0].1;
+        assert!((before..=db_clock()).contains(&deleted), "{rows:?}");
 
         // The purge reads the column; a snapshot from before the deletion
         // loses the torrent. So does V13's pre-migration snapshot, taken
@@ -5636,7 +5644,7 @@ mod tests {
         drop(conn);
         set_modified(&snap, before - DAY).unwrap();
         // Past the margin rows recorded during a pass wait out.
-        let r = store.purge_snapshots(after + RECHECK_MARGIN + 1, 0);
+        let r = store.purge_snapshots(deleted + RECHECK_MARGIN + 1, 0);
         assert!(r.warnings.is_empty(), "{:?}", r.warnings);
         assert_eq!(r.torrents, 2);
         assert!(!contains(&snap, b"deleted-marker-0c5f"));
@@ -5657,13 +5665,9 @@ mod tests {
         v2[20..].fill(23);
         insert_torrent(store.connection(), 1, v1, "hybrid");
         set_v2(store.connection(), 1, v2);
-        let clock = || {
-            let t = std::time::SystemTime::now().duration_since(UNIX_EPOCH);
-            i64::try_from(t.unwrap().as_secs()).unwrap()
-        };
-        let before = clock();
+        let before = db_clock();
         store.delete_torrents(&[v1]).unwrap();
-        let after = clock();
+        let after = db_clock();
         let rows = journal(&store);
         assert_eq!(
             rows.iter().map(|(h, _)| *h).collect::<Vec<_>>(),
