@@ -10,7 +10,7 @@ Covers the owner's answer on the add-ons (`docs/owner-decisions.md` §2.123, ite
   - **AnimeTosho isn't one of them.** The runner dropped it on 2026-11-04, and had told the owner otherwise.
 
 ## The audit's report
-- **It is in [`docs/reviews/2026-12-22-comprehensive-audit/`](../reviews/2026-12-22-comprehensive-audit/FINAL_AUDIT_REPORT.md),** unchanged from the audit's branch: the report, the findings (F-101 to F-137), the 58-area coverage, the evidence index and the roadmap. Like [the first audit's](../reviews/2026-12-12-comprehensive-audit/FINAL_AUDIT_REPORT.md), it is a review record, not a plan.
+- **It is in [`docs/reviews/2026-12-22-comprehensive-audit/`](../reviews/2026-12-22-comprehensive-audit/FINAL_AUDIT_REPORT.md),** from the audit's branch, with one change: the runner took the exact cloud spend out of the coverage table. It holds the report, the findings (F-101 to F-137), the 58-area coverage, the evidence index and the roadmap. Like [the first audit's](../reviews/2026-12-12-comprehensive-audit/FINAL_AUDIT_REPORT.md), it is a review record, not a plan.
 - **Accepted:** every finding but the part of F-105 below. r63 has the plan changes.
   - **F-102 with one change:** the 24 h run goes on testerbox, a physical machine, so its step 1 (the CPU steal screen) isn't needed.
   - **F-131 and F-132 (both P3, held)** are named by id, severity and surface only.
@@ -29,7 +29,7 @@ Covers the owner's answer on the add-ons (`docs/owner-decisions.md` §2.123, ite
 - **F-116:**
   - **`ext:e2e-green-nights`** is new, on R-v1-cut: seven green nights in a row. The first was 2026-12-21.
   - **X-aud-fuzz-corpus is closed.** #1534 delivered it: ten minutes a target every night, with corpora only `main`'s scheduled run can save.
-  - **Owner queue items 75 to 77 are new:** the Windows test machine, the Linux test machine, and the release branch with its first candidate tag.
+  - **Owner queue items 75 to 77 are new:** the Windows test machine, the Linux test machine, and the release branch with its first candidate tag. Items 78 and 79 carry the two open questions below.
   - **`ext:import-host` waits on the runner, not the owner:** the runner posts each run to testerbox.
 - **F-117:** 95 rows in the eight tables of `docs/security/v1/` go from `held` to `fixed on main, held`, the README's own wording. Each fix is a merged PR that names the finding, or, for S8-33, a merged record that says it is closed on `main`.
   - **Twelve rows stay `held`:**
@@ -177,6 +177,6 @@ Held findings are named by id only. Their detail is held until a release with th
 - **The size budgets #1534 left to a records PR** (the detail drawer and Insights, in `docs/architecture.md` §10.1 and `runner/standards.md`) aren't changed here.
 
 ## Open questions
-- **F-122, for the owner:** does §2.38 (no qualified legal review) still hold for 1.0?
-- **F-135, for the owner:** turn on automatic deletion of merged branches, and decide #632, #920 and #1231.
+- **F-122, for the owner** (owner queue item 78): does §2.38 (no qualified legal review) still hold for 1.0?
+- **F-135, for the owner** (owner queue item 79): turn on automatic deletion of merged branches, and decide #632, #920 and #1231.
 - **G-v1-crawler's host:** §2.85 D2 names lodestar-host, but round 1's setup there was torn down (§2.112), and the qualifying run is on testerbox. It stays open until G-cr-qual's result.

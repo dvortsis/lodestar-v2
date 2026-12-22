@@ -515,7 +515,7 @@ flowchart LR
 As of 2026-12-22 (runner records r63 and r64). No two with overlapping `owns`; fill work waits behind these.
 1. **A check that tells the truth, and a green `main`:** X-ci-ok-allowlist, X-flake-snapshot-clock, X-flake-pacer-clock. Each cut takes a commit whose CI is fully green.
 2. **The security release** (R-sec-cut), in the next free slot. It starts with a private check of which findings reach v0.5.1. The owner's steps are gathered into one sitting.
-3. **The held important fixes,** one slot until they're done: the four filter fixes one at a time, then X-store02-pipe02-fix. X-cluster06-fix is first checked against `main`.
+3. **The held important fixes,** one slot until they're done: the four filter fixes one at a time, then X-store02-pipe02-fix and X-cluster06-fix.
 4. **The 1.0 cut's other dependencies:** M8-DR first, because it can add new ones; M8-CI and X-aud-soak-screen-main early, because each needs time to run; then M8-CHAOS-2 to -4, M8-PERF-2, M8-DOC-3a and -3b, and X-consent-gate-lift-account.
 5. **testerbox, one run at a time:** G-import-50M's second full run, then the import recovery run and G-cr-qual (one VPN login each, or one for both), then one full 10M bench as a rehearsal. CR-COMB follows G-cr-qual.
 6. **Seven green real-backend E2E nights in a row** (`ext:e2e-green-nights`).

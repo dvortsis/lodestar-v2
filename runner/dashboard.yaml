@@ -2415,6 +2415,16 @@ owner_queue:
   action: 'Cut the release/v1.0 branch and tag v1.0.0-rc.1, the first 1.0 release candidate. Only you can: no Claude session may push a release branch or a tag. The runner gives you the exact commit and the steps'
   unblocks: Every 1.0 test on the release candidate
   when: When the runner says everything the cut waits for has merged
+- n: 78
+  type: question
+  action: Whether 1.0 still ships without a review by a qualified lawyer, as you decided in November (§2.38). The audit asks because companions, notifications and the Unraid app-store listing came after that answer
+  unblocks: The 1.0 legal record (audit F-122)
+  when: Before you tag v1.0.0
+- n: 79
+  type: action
+  action: In the repository's Settings, under General, turn on "Automatically delete head branches", so merged branches no longer need deleting by hand. Then say what to do with three old pull requests, #632, #920 and #1231
+  unblocks: A tidy repository (audit F-135)
+  when: When convenient
 gates:
 - id: G-v05
   name: v0.5 MVP exit
