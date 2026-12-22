@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-22T16:12:20Z",
+  "updated_at": "2026-12-22T18:38:20Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -3979,7 +3979,7 @@
     "48": "00:36 owner asked to speed M4. Head 2960a2b green exc filter budget; session re-merging main (B13). Plan: on next head, 2 parallel reviewers (scrape/scheduler; search/hot/API); MERGE FREEZE on other crates/api|search|lodestar PRs until #48 lands.",
     "52": "MERGED by the filter session (self-merge again), conflicts with B0"
   },
-  "heartbeats": 9,
+  "heartbeats": 10,
   "reviews_in_flight": [],
   "carry_forward": {
     "next-bans-touch": [
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 34,
-  "last_heartbeat": "2026-12-22T15:38:29Z",
+  "last_heartbeat": "2026-12-22T18:38:20Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11932,14 +11932,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-22T16:07:28Z",
+    "updated": "2026-12-22T18:38:20Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-filter06-07-09-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "Private content-filter fixes: the second is being reviewed, the third is in its final checks",
+        "doing": "Private content-filter fixes: the second is in its final checks, the third is being tested",
         "since": "2026-12-22T09:40:21Z",
         "status": "active",
         "owner": "runner",
@@ -11950,7 +11950,7 @@
         "slice": "X-ci-trim",
         "role": "build",
         "agent": "claude",
-        "doing": "Working out how to make GitHub's tests faster without missing anything",
+        "doing": "Making GitHub's tests faster: the last part waits for the release to finish using the test machines",
         "since": "2026-12-22T12:42:18Z",
         "status": "active",
         "owner": "runner",
@@ -11961,7 +11961,7 @@
         "slice": "R-sec-cut",
         "role": "build",
         "agent": "claude",
-        "doing": "Security release 0.6.0: the release branch is up; the test version waits for the owner's tag",
+        "doing": "Security release 0.6.0: GitHub is building the test version",
         "since": "2026-12-22T04:15:32Z",
         "status": "active",
         "owner": "runner",
@@ -11972,7 +11972,7 @@
         "slice": "X-cr-qual-sheet",
         "role": "build",
         "agent": "claude",
-        "doing": "Writing the plan for the 24-hour test that decides 1.0's default crawl settings",
+        "doing": "The 24-hour test that decides 1.0's crawl settings: finished, waiting for its tests on GitHub",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnCz5zd7cyPEizYNZEC",
@@ -11983,7 +11983,7 @@
         "slice": "M8-CHAOS-2b",
         "role": "build",
         "agent": "claude",
-        "doing": "Crash and network-failure tests: the second set is finished and being reviewed",
+        "doing": "Crash and network-failure tests: the second set is in its last review",
         "since": "2026-12-22T16:07:28Z",
         "status": "active",
         "owner": "runner",
@@ -11994,7 +11994,7 @@
         "slice": "X-sec-S6-01-09",
         "role": "build",
         "agent": "claude",
-        "doing": "Checking which private fixes for remote workers and helper apps are still needed",
+        "doing": "Private fixes for remote workers and helper apps: two in review, two being finished",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn9967votNowqnLYsCH",
@@ -12133,8 +12133,8 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-12-22T15:38:29Z",
-  "updated": "2026-12-11T01:29Z",
+  "heartbeat": "2026-12-22T18:38:20Z",
+  "updated": "2026-12-22T18:38:20Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
     "partial": true,
