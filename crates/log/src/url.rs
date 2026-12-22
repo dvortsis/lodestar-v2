@@ -50,6 +50,8 @@ pub const CREDENTIAL_NAMES: &[&str] = &[
     "username",
     "info_hash",
     "peer_id",
+    "pin",
+    "otp",
 ];
 
 /// Parts of a query name that make it a credential (`x-api-key`,
