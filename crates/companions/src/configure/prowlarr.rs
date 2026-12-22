@@ -39,6 +39,7 @@ use crate::adapter::{
 use crate::credentials::Field;
 use crate::inputs::CompanionId;
 use crate::log_events::CONFIG_APPLIED;
+use lodestar_integrations::secret::Secret;
 
 use super::{
     CONTENT_TYPE, Origin, PLAN_MISMATCH, ROUTE_UNSUPPORTED, Route, UNKNOWN_SETTING, WOULD_LOOSEN,
@@ -56,7 +57,15 @@ fn yours(input: &ConfigureInput<'_>) -> bool {
 /// Its catalogue id.
 pub const ID: &str = "prowlarr";
 
+/// The user Lodestar makes in a Prowlarr it manages that has none.
+pub const LOGIN_USER: &str = "lodestar";
+/// The refusal when Prowlarr answers its web page without a login.
+pub const LOGIN_NOT_ASKED: &str = "login_not_asked";
+
 const HOST: &str = "/api/v1/config/host";
+/// Its web page, served only to someone signed in once a login is asked
+/// (`StaticResourceController`, the `UI` policy).
+const PAGE: &str = "/";
 const HOST_PUT: &str = "/api/v1/config/host/1";
 const API_KEY: HeaderName = header("X-Api-Key");
 
@@ -276,6 +285,131 @@ fn key_header(input: &ConfigureInput<'_>) -> Result<HeaderValue, AdapterError> {
         .map_err(|_| AdapterError::Protocol("API key"))
 }
 
+/// Whose login a managed Prowlarr has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginUser {
+    /// None yet: nobody can sign in.
+    Nobody,
+    /// The one Lodestar made ([`LOGIN_USER`]).
+    Lodestar,
+    /// One you made in Prowlarr.
+    Yours,
+}
+
+/// A managed Prowlarr's login, as its host settings say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoginState {
+    pub user: LoginUser,
+    /// A login is asked of everyone.
+    pub asked: bool,
+}
+
+fn installed(input: &ConfigureInput<'_>, target: &Target) -> Result<(), AdapterError> {
+    consent(input, target)?;
+    if yours(input) {
+        // Your own Prowlarr's login is never Lodestar's to change.
+        return Err(AdapterError::Refused(WOULD_LOOSEN));
+    }
+    Ok(())
+}
+
+fn host_object(
+    answer: &ProbeResponse,
+) -> Result<serde_json::Map<String, serde_json::Value>, AdapterError> {
+    serde_json::from_slice(answer.body()).map_err(|_| AdapterError::Protocol("host settings"))
+}
+
+/// The login of a Prowlarr Lodestar installed.
+pub async fn login(
+    http: &dyn GuardedHttp,
+    target: &Target,
+    input: &ConfigureInput<'_>,
+) -> Result<LoginState, AdapterError> {
+    installed(input, target)?;
+    let (answer, _) = read_host(http, target, input).await?;
+    let host = host_object(&answer)?;
+    let text = |k: &str| match host.get(k) {
+        Some(serde_json::Value::String(s)) => Ok(s.to_ascii_lowercase()),
+        Some(serde_json::Value::Null) => Ok(String::new()),
+        _ => Err(AdapterError::Protocol("host settings")),
+    };
+    Ok(LoginState {
+        user: match text("username")?.as_str() {
+            "" => LoginUser::Nobody,
+            LOGIN_USER => LoginUser::Lodestar,
+            _ => LoginUser::Yours,
+        },
+        asked: matches!(text("authenticationMethod")?.as_str(), "forms" | "basic")
+            && text("authenticationRequired")? == "enabled",
+    })
+}
+
+/// Asks everyone for a login in a Prowlarr Lodestar installed, and with
+/// `password` makes [`LOGIN_USER`]'s login that.
+pub async fn set_login(
+    http: &dyn GuardedHttp,
+    target: &Target,
+    input: &ConfigureInput<'_>,
+    password: Option<&Secret>,
+) -> Result<(), AdapterError> {
+    installed(input, target)?;
+    let (answer, _) = read_host(http, target, input).await?;
+    let mut host = host_object(&answer)?;
+    let basic = host
+        .get("authenticationMethod")
+        .and_then(|m| m.as_str())
+        .is_some_and(|m| m.eq_ignore_ascii_case("basic"));
+    if !basic {
+        host.insert("authenticationMethod".to_owned(), "forms".into());
+    }
+    host.insert("authenticationRequired".to_owned(), "enabled".into());
+    if let Some(p) = password {
+        host.insert("username".to_owned(), LOGIN_USER.into());
+        host.insert("password".to_owned(), p.expose().into());
+        host.insert("passwordConfirmation".to_owned(), p.expose().into());
+    }
+    put_host(http, target, input, host, "login").await
+}
+
+/// Whether its web page asks for a login: a request with none is turned
+/// away. Only the status is looked at.
+pub async fn asks_for_login(http: &dyn GuardedHttp, target: &Target) -> Result<bool, AdapterError> {
+    let r = http
+        .send(ProbeRequest::new(target, path(PAGE)?, limits()))
+        .await?;
+    match r.status() {
+        200..=299 => Ok(false),
+        301 | 302 | 303 | 307 | 308 | 401 | 403 => Ok(true),
+        _ => Err(AdapterError::Protocol("HTTP status")),
+    }
+}
+
+/// Sends the whole host settings back.
+async fn put_host(
+    http: &dyn GuardedHttp,
+    target: &Target,
+    input: &ConfigureInput<'_>,
+    host: serde_json::Map<String, serde_json::Value>,
+    step: &'static str,
+) -> Result<(), AdapterError> {
+    let body = serde_json::Value::Object(host).to_string().into_bytes();
+    let req = ProbeRequest::new(target, path(HOST_PUT)?, limits())
+        .put(body)
+        .header(API_KEY, key_header(input)?)
+        .header(CONTENT_TYPE, plain("application/json")?);
+    let r = http.send(req).await.map_err(|e| failed(ID, step, e))?;
+    match r.status() {
+        200 | 202 => Ok(()),
+        401 => Err(failed(ID, step, AdapterError::Unauthorized)),
+        400 => Err(failed(
+            ID,
+            step,
+            AdapterError::Refused(HOST_SETTINGS_REFUSED),
+        )),
+        _ => Err(failed(ID, step, AdapterError::Protocol("HTTP status"))),
+    }
+}
+
 /// The host settings: the whole answer and its parsed proxy fields.
 async fn read_host(
     http: &dyn GuardedHttp,
@@ -336,9 +470,7 @@ impl Prowlarr {
         // own `apiKey`, password hash, bind address and port are among
         // them; `SaveHostConfig` skips `ApiKey`, and leaves the password
         // alone when the hash it gets equals the stored one.
-        let mut host: serde_json::Map<String, serde_json::Value> =
-            serde_json::from_slice(answer.body())
-                .map_err(|_| AdapterError::Protocol("host settings"))?;
+        let mut host = host_object(&answer)?;
         for k in plan.changes() {
             let (name, value): (&str, serde_json::Value) = match (k, &want) {
                 (k, w) if *k == PROXY_ENABLED => ("proxyEnabled", w.is_some().into()),
@@ -358,25 +490,8 @@ impl Prowlarr {
             host.insert("proxyUsername".to_owned(), "".into());
             host.insert("proxyPassword".to_owned(), "".into());
         }
-        let body = serde_json::Value::Object(host).to_string().into_bytes();
-        let req = ProbeRequest::new(target, path(HOST_PUT)?, limits())
-            .put(body)
-            .header(API_KEY, key_header(input)?)
-            .header(CONTENT_TYPE, plain("application/json")?);
         let step = plan.changes().first().map_or("proxy", SettingKey::as_str);
-        let r = http.send(req).await.map_err(|e| failed(ID, step, e))?;
-        match r.status() {
-            200 | 202 => {}
-            401 => return Err(failed(ID, step, AdapterError::Unauthorized)),
-            400 => {
-                return Err(failed(
-                    ID,
-                    step,
-                    AdapterError::Refused(HOST_SETTINGS_REFUSED),
-                ));
-            }
-            _ => return Err(failed(ID, step, AdapterError::Protocol("HTTP status"))),
-        }
+        put_host(http, target, input, host, step).await?;
         for k in plan.changes() {
             lodestar_log::log_event!(CONFIG_APPLIED, companion = ID, setting = k.as_str());
         }

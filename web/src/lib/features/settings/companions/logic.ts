@@ -50,7 +50,9 @@ const CODES: Record<string, () => string> = {
 	managed_client_in_use: m.settings_companions_code_managed_client_in_use,
 	managed_source_in_use: m.settings_companions_code_managed_source_in_use,
 	sink_refused: m.settings_companions_code_sink_refused,
-	timed_out: m.settings_companions_code_timed_out
+	timed_out: m.settings_companions_code_timed_out,
+	login_yours: m.settings_companions_code_login_yours,
+	login_not_set: m.settings_companions_code_login_not_set
 };
 
 /** A plain sentence for a refusal code; a code nobody here knows gets the generic one. */

@@ -45,7 +45,8 @@ use crate::adapter::CredentialError;
 use crate::adapter::{AdapterError, BoxFuture, Credentials, GuardedHttp, HealthStatus, Target};
 use crate::catalogue::{Arch, ArchiveKind, Artifact, Catalogue, Entry, NotAvailable, Pin};
 use crate::catalogue::{Platform, RelPath, Sha256};
-use crate::config_files::{self, Username};
+use crate::config_files::{self, ConfigError, OpenLogin, Username};
+use crate::configure::prowlarr::{LoginState, LoginUser};
 use crate::configure::{self, InstallReceipt};
 use crate::credentials::{self, CredentialKey, Field, SealedRow};
 use crate::fetch::{self, FetchError, Guarded, Verified};
@@ -60,7 +61,8 @@ use crate::supervise::bind::Bindings;
 use crate::supervise::egress::{self, Follows, Gated, Route};
 use crate::supervise::limits::{Level, Sandboxed, host_sandbox};
 use crate::supervise::{
-    Companion, Confinement, EnvName, LogRing, Probe, Sandbox, SpawnSpec, State, Status, Supervisor,
+    Companion, Confinement, EnvName, LogRing, Prepare, Probe, Sandbox, SpawnSpec, State, Status,
+    Supervisor,
 };
 use crate::verify;
 
@@ -300,6 +302,11 @@ pub trait Rows: Send + Sync {
     /// Stores a row durably (committed) before returning.
     fn put(&self, row: &SealedRow) -> Result<(), RowError>;
     fn get(&self, key: &str) -> Result<Option<SealedSecret>, RowError>;
+    /// Stores (or, with `None`, deletes) a plain, non-secret row about a
+    /// companion. Nothing by default.
+    fn note(&self, _key: &str, _value: Option<&str>) -> Result<(), RowError> {
+        Ok(())
+    }
     /// Deletes the companion's credential rows: one per
     /// [`Field`], exactly what [`Removal::rows`] lists.
     fn forget(&self, id: &CompanionId) -> Result<(), RowError>;
@@ -319,6 +326,8 @@ pub struct Launch {
     pub target: Target,
     /// Redacted from its output.
     pub secrets: Vec<Secret>,
+    /// Run ahead of every start of its process ([`Companion::prepare`]).
+    pub prepare: Option<Prepare>,
 }
 
 /// Starting, health and stopping (CMP-4a, CMP-4b); [`Supervised`] in
@@ -366,6 +375,42 @@ pub trait ApiConfigure: Send + Sync {
         receipt: InstallReceipt,
         credentials: &'a dyn Credentials,
     ) -> BoxFuture<'a, Result<(), AdapterError>>;
+
+    /// A managed companion's web login, for one that has its own
+    /// (Prowlarr). `None`: it has none for Lodestar to look after.
+    fn login<'a>(
+        &'a self,
+        _id: &'a CompanionId,
+        _target: &'a Target,
+        _receipt: InstallReceipt,
+        _credentials: &'a dyn Credentials,
+    ) -> BoxFuture<'a, Result<Option<LoginState>, AdapterError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Asks everyone for a login, and with `password` makes that the login
+    /// Lodestar looks after. Called only where [`login`](Self::login) has
+    /// one.
+    fn set_login<'a>(
+        &'a self,
+        _id: &'a CompanionId,
+        _target: &'a Target,
+        _receipt: InstallReceipt,
+        _credentials: &'a dyn Credentials,
+        _password: Option<&'a Secret>,
+    ) -> BoxFuture<'a, Result<(), AdapterError>> {
+        Box::pin(async { Err(AdapterError::Refused("not_wired")) })
+    }
+
+    /// Whether its web page turns away a request with no login. Called
+    /// only where [`login`](Self::login) has one.
+    fn asks_for_login<'a>(
+        &'a self,
+        _id: &'a CompanionId,
+        _target: &'a Target,
+    ) -> BoxFuture<'a, Result<bool, AdapterError>> {
+        Box::pin(async { Err(AdapterError::Refused("not_wired")) })
+    }
 
     /// Hands a companion Lodestar installed to Lodestar's own settings
     /// (CMP-8b's `hand_over`: qBittorrent as the managed download client)
@@ -566,8 +611,18 @@ fn profile(id: &CompanionId, home: &Path, port: u16) -> Option<Profile> {
     }
 }
 
-/// The one credential each companion has: qBittorrent's WebUI password,
-/// Prowlarr's `ApiKey`. `None` for a companion with none.
+/// The credentials a companion Lodestar installed may have: qBittorrent's
+/// WebUI password; Prowlarr's API key, and its web login's password when
+/// Lodestar made that login.
+pub fn fields_of(id: &CompanionId) -> &'static [Field] {
+    match id.as_str() {
+        configure::qbittorrent::ID => &[Field::WebUiPassword],
+        configure::prowlarr::ID => &[Field::ApiKey, Field::WebUiPassword],
+        _ => &[],
+    }
+}
+
+/// The credential Lodestar signs in with.
 pub fn field_of(id: &CompanionId) -> Option<Field> {
     match id.as_str() {
         configure::qbittorrent::ID => Some(Field::WebUiPassword),
@@ -915,6 +970,8 @@ impl Inner {
                 .chain([
                     crate::guided::folders_key(id),
                     crate::guided::downloads_key(id),
+                    login_key(id),
+                    login_changed_key(id),
                 ])
                 .collect(),
         })
@@ -1116,7 +1173,20 @@ impl Inner {
             Field::WebUiPassword => {
                 config_files::write_qbittorrent(&dir, name, &Username::default(), secret)
             }
-            Field::ApiKey => config_files::write_prowlarr(&dir, name, secret),
+            Field::ApiKey => config_files::prowlarr_open(&dir, name).and_then(|open| {
+                // Said on its row; stored before the file says otherwise.
+                if let Some(open) = open {
+                    let said = login_changed(open, unix_now());
+                    self.p
+                        .rows
+                        .note(&login_changed_key(id), Some(&said))
+                        .map_err(|_| ConfigError::Io {
+                            op: "note",
+                            kind: std::io::ErrorKind::Other,
+                        })?;
+                }
+                config_files::write_prowlarr(&dir, name, secret)
+            }),
         };
         written.map_err(|_| failed("files")("write"))
     }
@@ -1158,6 +1228,43 @@ impl Inner {
             );
         }
         Err(e)
+    }
+
+    /// The stored credential, written into the companion's own file again.
+    /// One with a web login never starts without that: with no credential
+    /// stored (an older backup restored, say), a new one has to be made.
+    fn write_settings(&self, id: &'static CompanionId) -> Result<Option<Secret>, ManagerError> {
+        let secret = self.secret(id)?;
+        if secret.is_none() && has_login(id) {
+            return Err(failed("credentials")("open"));
+        }
+        if let (Some(s), Some(f)) = (&secret, field_of(id)) {
+            self.write_credential(id, f, s)?;
+        }
+        Ok(secret)
+    }
+
+    /// The stored password of the login Lodestar looks after.
+    fn stored_login(&self, id: &CompanionId) -> Result<Option<Secret>, ManagerError> {
+        (Stored { m: self, id })
+            .get(Field::WebUiPassword.as_str())
+            .map_err(|_| failed("credentials")("open"))
+    }
+
+    /// The password for the login Lodestar looks after: the stored one, or
+    /// a new one, stored before it's used.
+    fn login_password(&self, id: &CompanionId) -> Result<Secret, ManagerError> {
+        if let Some(s) = self.stored_login(id)? {
+            return Ok(s);
+        }
+        let key = CredentialKey::new(id.clone(), Field::WebUiPassword);
+        let issued = credentials::generate(&self.p.secrets, &key)
+            .map_err(|_| failed("credentials")("generate"))?;
+        self.p
+            .rows
+            .put(&issued.row)
+            .map_err(|_| failed("credentials")("store"))?;
+        Ok(issued.secret)
     }
 
     /// Points `current` at the staged version, keeping the old one.
@@ -1620,6 +1727,11 @@ impl Manager {
             })
             .await?;
 
+        // An update's file too, now that it's stopped, as every start's.
+        if !fresh {
+            self.off(move |m| m.write_settings(id)).await?;
+        }
+
         // Start and health.
         fault!(m, Before(Step::Healthy));
         self.launch(entry, v, &exe, &target, secrets.into_iter().collect())
@@ -1635,6 +1747,9 @@ impl Manager {
             field: field_name(id),
             secret,
         };
+        // The login before anything else is set: Prowlarr takes no settings
+        // while it asks for a login nobody has.
+        self.settle_login(id, &target, &opened).await?;
         m.p.api
             .configure(id, &target, InstallReceipt::new(target.clone()), &opened)
             .await
@@ -1712,6 +1827,19 @@ impl Manager {
         self.off(move |m| m.sandbox_gate(id)).await?;
         let (v, x) = (version.clone(), exe.clone());
         let (executable, install) = self.off(move |m| m.paths(id, &v, &x)).await?;
+        let mut secrets = secrets;
+        let mut prepare: Option<Prepare> = None;
+        if has_login(id) {
+            // The web login it has now is kept out of its log too. (One
+            // made while it runs joins at the next start.)
+            secrets.extend(self.off(move |m| m.stored_login(id)).await?);
+            // Every start, the supervisor's own restarts included, finds its
+            // login asked of everyone.
+            let weak = Arc::downgrade(m);
+            prepare = Some(Arc::new(move || {
+                weak.upgrade().is_some_and(|m| m.write_settings(id).is_ok())
+            }));
+        }
         m.p.run
             .start(Launch {
                 id: id.clone(),
@@ -1720,6 +1848,7 @@ impl Manager {
                 args: prof.args,
                 target: target.clone(),
                 secrets,
+                prepare,
             })
             .await
             .map_err(failed("start"))?;
@@ -1809,15 +1938,7 @@ impl Manager {
         // The stored credential goes into its own file again first, so a
         // crash between a regenerate's row and its file heals at the next
         // start (the writers keep every other line). It's stopped.
-        let secrets = self
-            .off(move |m| {
-                let secret = m.secret(id)?;
-                if let (Some(s), Some(f)) = (&secret, field_of(id)) {
-                    m.write_credential(id, f, s)?;
-                }
-                Ok(secret)
-            })
-            .await?;
+        let secrets = self.off(move |m| m.write_settings(id)).await?;
         self.launch(entry, version, &exe, &target, secrets.into_iter().collect())
             .await?;
         self.configure_now(id, &target).await
@@ -1835,16 +1956,138 @@ impl Manager {
             field: field_name(id),
             secret,
         };
-        let configured =
+        let configured = async {
+            self.settle_login(id, target, &opened).await?;
             self.0
                 .p
                 .api
-                .configure(id, target, InstallReceipt::new(target.clone()), &opened);
+                .configure(id, target, InstallReceipt::new(target.clone()), &opened)
+                .await
+                .map_err(|e| failed("configure")(configure::code(&e)))
+        };
         tokio::time::timeout(self.0.deadline(), configured)
             .await
-            .map_err(|_| failed("configure")("timed_out"))?
-            .map_err(|e| failed("configure")(configure::code(&e)))?;
+            .map_err(|_| failed("configure")("timed_out"))??;
         self.recheck(id, target).await
+    }
+
+    /// A managed companion with a web login of its own asks everyone for
+    /// it, and there's one to sign in with: yours if you made one, or else
+    /// one Lodestar makes, stores sealed and shows you when asked. That one
+    /// gets its stored password each time, so what you're shown signs in
+    /// whatever was restored or changed since. Its page is then asked
+    /// without a login, and must turn that away.
+    async fn settle_login(
+        &self,
+        id: &'static CompanionId,
+        target: &Target,
+        opened: &Opened,
+    ) -> Result<(), ManagerError> {
+        let api = &self.0.p.api;
+        let bad = |e: AdapterError| failed("configure")(configure::code(&e));
+        let receipt = || InstallReceipt::new(target.clone());
+        let Some(state) = api
+            .login(id, target, receipt(), opened)
+            .await
+            .map_err(bad)?
+        else {
+            return Ok(());
+        };
+        let password = match state.user {
+            LoginUser::Nobody | LoginUser::Lodestar => {
+                Some(self.off(move |m| m.login_password(id)).await?)
+            }
+            LoginUser::Yours => None,
+        };
+        if password.is_some() || !state.asked {
+            api.set_login(id, target, receipt(), opened, password.as_ref())
+                .await
+                .map_err(bad)?;
+        }
+        let whose = match state.user {
+            LoginUser::Yours => "yours",
+            _ => "lodestar",
+        };
+        self.off(move |m| {
+            // A password Lodestar made before yours stays stored: if you
+            // changed only the user name, it's still the one that signs in.
+            m.p.rows
+                .note(&login_key(id), Some(whose))
+                .map_err(|_| failed("configure")("store"))
+        })
+        .await?;
+        match api.asks_for_login(id, target).await.map_err(bad)? {
+            true => Ok(()),
+            false => Err(failed("configure")(configure::prowlarr::LOGIN_NOT_ASKED)),
+        }
+    }
+
+    /// Replaces the login Lodestar looks after in a running companion. The
+    /// new password is stored first, so it's never lost. If the companion
+    /// refuses it, the old one is stored again. If there's no answer, it may
+    /// have taken it: it's sent once more, and otherwise stays stored,
+    /// whatever the second answer is, and the next start sets it.
+    async fn renew_login(
+        &self,
+        id: &'static CompanionId,
+        target: &Target,
+    ) -> Result<(), ManagerError> {
+        let api = &self.0.p.api;
+        let bad = |e: AdapterError| failed("regenerate")(configure::code(&e));
+        let secret = self.off(move |m| m.secret(id)).await?;
+        let opened = Opened {
+            field: field_name(id),
+            secret,
+        };
+        let receipt = || InstallReceipt::new(target.clone());
+        let state = api
+            .login(id, target, receipt(), &opened)
+            .await
+            .map_err(bad)?;
+        if state.is_none_or(|s| s.user == LoginUser::Yours) {
+            // Yours is yours to change, in the companion.
+            return Err(failed("regenerate")("login_yours"));
+        }
+        let store = failed("credentials");
+        let (old, issued) = self
+            .off(move |m| {
+                let store = failed("credentials");
+                let key = CredentialKey::new(id.clone(), Field::WebUiPassword);
+                let old = m.p.rows.get(&key.row_key()).map_err(|_| store("store"))?;
+                let issued =
+                    credentials::generate(&m.p.secrets, &key).map_err(|_| store("generate"))?;
+                m.p.rows.put(&issued.row).map_err(|_| store("store"))?;
+                Ok((old, issued))
+            })
+            .await?;
+        let mut set = Ok(());
+        let mut unanswered = false;
+        for _ in 0..2 {
+            set = api
+                .set_login(id, target, receipt(), &opened, Some(&issued.secret))
+                .await;
+            if set.is_ok() || set.as_ref().is_err_and(refused_it) {
+                break;
+            }
+            unanswered = true;
+        }
+        let Err(e) = set else {
+            return Ok(());
+        };
+        if let Some(value) = old.filter(|_| !unanswered) {
+            let row = SealedRow {
+                key: CredentialKey::new(id.clone(), Field::WebUiPassword).row_key(),
+                value,
+            };
+            self.off(move |m| {
+                m.p.rows
+                    .put(&row)
+                    .map_err(|_| failed("credentials")("store"))
+            })
+            .await
+            .map_err(|_| store("rollback_failed"))?;
+        }
+        Err(bad(e))
     }
 
     /// After a configuration (which may have moved the companion's
@@ -2023,6 +2266,8 @@ enum LiveOp {
     Restart,
     /// Stop, rotate its credential, start and configure again.
     Regenerate,
+    /// Give its web login a new password, running as it is.
+    RenewLogin,
 }
 
 impl LiveOp {
@@ -2030,7 +2275,7 @@ impl LiveOp {
         match self {
             LiveOp::Start => "start",
             LiveOp::Restart => "restart",
-            LiveOp::Regenerate => "regenerate",
+            LiveOp::Regenerate | LiveOp::RenewLogin => "regenerate",
         }
     }
 }
@@ -2147,6 +2392,12 @@ impl Manager {
         self.begin(id, LiveOp::Regenerate).await
     }
 
+    /// Replaces the password of the web login Lodestar looks after, without
+    /// restarting the companion; the credential Lodestar uses stays.
+    pub async fn regenerate_login(&self, id: &CompanionId) -> Result<Pending, ManagerError> {
+        self.begin(id, LiveOp::RenewLogin).await
+    }
+
     /// Claims the slot and checks the journal, then runs `op` in a task
     /// of its own that keeps the slot.
     async fn begin(&self, id: &CompanionId, op: LiveOp) -> Result<Pending, ManagerError> {
@@ -2190,6 +2441,25 @@ impl Manager {
     ) -> Result<(), ManagerError> {
         let m = &self.0;
         let id = &entry.id;
+        if op == LiveOp::RenewLogin {
+            let done = async {
+                let target = Inner::target(entry)?;
+                self.renew_login(id, &target).await
+            };
+            let result = tokio::time::timeout(self.0.deadline(), done)
+                .await
+                .unwrap_or_else(|_| Err(failed(op.step())("timed_out")));
+            if let Err(e) = &result {
+                lodestar_log::log_event!(
+                    INSTALL_FAILED,
+                    companion = m.label(id),
+                    version = "",
+                    step = op.step(),
+                    reason = e.code()
+                );
+            }
+            return result;
+        }
         match op {
             // Already running (an operation started it meanwhile): left
             // as it is, with its follower.
@@ -2349,6 +2619,7 @@ impl Manager {
             // A start that passed health was configured; one that didn't
             // (held for its route, say) is configured once it runs.
             let mut configured = now == Health::Healthy;
+            let login = has_login(id);
             // The run last checked, from the one the start's check found
             // ready: a new run of the process is checked again even when
             // no other state was seen between (a restart with no back-off,
@@ -2360,6 +2631,9 @@ impl Manager {
                 let state = s.state;
                 let next = match state {
                     State::Running if last != Health::Healthy || checked != Some(s.run) => {
+                        // Its login is settled again in every run: its own
+                        // backup may have been restored in between.
+                        configured &= !login || checked == Some(s.run);
                         checked = Some(s.run);
                         if !check.healthy(id, &target).await {
                             Some(Health::Unhealthy)
@@ -2389,7 +2663,11 @@ impl Manager {
                                 Err(e) => Some(Err(e)),
                             };
                             match outcome {
-                                None => None,
+                                None => {
+                                    // This run isn't settled yet.
+                                    checked = None;
+                                    None
+                                }
                                 Some(Ok(())) => {
                                     configured = true;
                                     Some(Health::Healthy)
@@ -2473,6 +2751,46 @@ async fn slot_for(
     }
 }
 
+/// `companions.<id>.login`: whose web login a managed companion has,
+/// `lodestar` or `yours`.
+pub fn login_key(id: &CompanionId) -> String {
+    format!("{}{id}.login", credentials::ROW_PREFIX)
+}
+
+/// `companions.<id>.login_changed`: the login setting Lodestar last
+/// replaced and when, [`login_changed`]'s text.
+pub fn login_changed_key(id: &CompanionId) -> String {
+    format!("{}{id}.login_changed", credentials::ROW_PREFIX)
+}
+
+/// `<setting> <Unix seconds>`.
+pub fn login_changed(was: OpenLogin, at: i64) -> String {
+    format!("{} {at}", was.as_str())
+}
+
+/// What [`login_changed`] wrote.
+pub fn login_changed_parse(s: &str) -> Option<(OpenLogin, i64)> {
+    let (was, at) = s.split_once(' ')?;
+    Some((OpenLogin::parse(was)?, at.parse().ok()?))
+}
+
+/// Whether a companion has a web login beside the credential Lodestar
+/// signs in with.
+fn has_login(id: &CompanionId) -> bool {
+    field_of(id) != Some(Field::WebUiPassword) && fields_of(id).contains(&Field::WebUiPassword)
+}
+
+/// Whether the companion answered, and took nothing.
+fn refused_it(e: &AdapterError) -> bool {
+    matches!(e, AdapterError::Refused(_) | AdapterError::Unauthorized)
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
 fn field_name(id: &CompanionId) -> &'static str {
     field_of(id).map_or("", Field::as_str)
 }
@@ -2514,6 +2832,46 @@ impl ApiConfigure for Api {
             let plan = c.plan(&*self.http, target, &input).await?;
             c.apply(&*self.http, target, &input, &plan).await
         })
+    }
+
+    fn login<'a>(
+        &'a self,
+        id: &'a CompanionId,
+        target: &'a Target,
+        receipt: InstallReceipt,
+        credentials: &'a dyn Credentials,
+    ) -> BoxFuture<'a, Result<Option<LoginState>, AdapterError>> {
+        Box::pin(async move {
+            if id.as_str() != configure::prowlarr::ID {
+                return Ok(None);
+            }
+            let input = crate::adapter::ConfigureInput::new(credentials).installed(receipt);
+            configure::prowlarr::login(&*self.http, target, &input)
+                .await
+                .map(Some)
+        })
+    }
+
+    fn set_login<'a>(
+        &'a self,
+        _id: &'a CompanionId,
+        target: &'a Target,
+        receipt: InstallReceipt,
+        credentials: &'a dyn Credentials,
+        password: Option<&'a Secret>,
+    ) -> BoxFuture<'a, Result<(), AdapterError>> {
+        Box::pin(async move {
+            let input = crate::adapter::ConfigureInput::new(credentials).installed(receipt);
+            configure::prowlarr::set_login(&*self.http, target, &input, password).await
+        })
+    }
+
+    fn asks_for_login<'a>(
+        &'a self,
+        _id: &'a CompanionId,
+        target: &'a Target,
+    ) -> BoxFuture<'a, Result<bool, AdapterError>> {
+        Box::pin(configure::prowlarr::asks_for_login(&*self.http, target))
     }
 }
 
@@ -2941,6 +3299,7 @@ impl Run for Supervised {
                 }),
                 secrets: l.secrets,
                 stop: None,
+                prepare: l.prepare,
             };
             let mut sup = self.supervisor.lock().await;
             // Under the lock shutdown holds.

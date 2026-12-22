@@ -205,6 +205,12 @@
 			})}
 		</p>
 	{/if}
+	{#if c.login}
+		{@const login = c.login}
+		{#await import('./Login.svelte') then { default: Login }}
+			<Login name={c.name} {login} />
+		{/await}
+	{/if}
 
 	{#if held && c.sandbox}
 		<!-- Held below its confirmed sandbox level: loads only for such a row. -->

@@ -159,6 +159,7 @@ fn companion_in(data: &Path, mode: &str, pids: &Path) -> Companion {
         probe: None,
         secrets: Vec::new(),
         stop: None,
+        prepare: None,
     }
 }
 

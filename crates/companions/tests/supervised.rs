@@ -118,6 +118,7 @@ impl World {
             args: Vec::new(),
             target: Target::Loopback(PortNumber::new(port).unwrap()),
             secrets: Vec::new(),
+            prepare: None,
         }
     }
 }

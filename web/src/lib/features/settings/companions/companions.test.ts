@@ -7,6 +7,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { initLocale } from '$lib/i18n/locale.svelte';
 import CompanionsScreen from './CompanionsScreen.svelte';
 import { interfaceWords, wordsFor } from './logic';
+import { CompanionsStore } from './store.svelte';
 
 const clip = vi.hoisted(() => ({
 	result: 'copied' as 'copied' | 'manual',
@@ -412,6 +413,59 @@ describe('the sandbox (owner cq3)', () => {
 		});
 		await open();
 		expect(screen.queryByTestId('row-sandbox')).toBeNull();
+	});
+});
+
+describe('the web login', () => {
+	const prowlarr = (login: unknown) =>
+		row({ id: 'prowlarr', name: 'Prowlarr', installed: '1.28.2', health: 'healthy', login });
+	const text = () => document.body.textContent ?? '';
+
+	it('says who signs in and where the password is', async () => {
+		companions[1] = prowlarr({ user: 'lodestar', changed: null });
+		await open();
+		await until(() => expect(text()).toContain("Sign in to Prowlarr's web page as lodestar."));
+		expect(text()).toContain('Passwords and keys');
+		expect(text()).not.toContain('Lodestar turned on');
+	});
+	it('names your own login when you made it', async () => {
+		companions[1] = prowlarr({ user: null, changed: null });
+		await open();
+		await until(() => expect(text()).toContain('with the login you made there'));
+	});
+	it.each([
+		['none', 'had no login set'],
+		['external', 'left its login to another program'],
+		['local', "login didn't cover local addresses"]
+	])('says what changed from %s, and that Lodestar looks after it', async (changed, words) => {
+		companions[1] = prowlarr({ user: 'lodestar', changed });
+		await open();
+		await until(() => expect(text()).toContain("Lodestar turned on Prowlarr's login"));
+		expect(text()).toContain(words);
+		expect(text()).toContain('it goes back at the next start');
+		expect(text()).toContain('as lodestar');
+	});
+	it('says why a new password was not set', () => {
+		expect(wordsFor('login_yours')).toContain('change its password there');
+		expect(wordsFor('login_not_set')).toContain("didn't confirm the new password");
+	});
+	it('drops the notice once the password is shown', async () => {
+		companions[1] = prowlarr({ user: 'lodestar', changed: 'none' });
+		answers['POST /companions/prowlarr/credentials/webui_password/reveal'] = () => {
+			companions[1] = prowlarr({ user: 'lodestar', changed: null });
+			return reply(200, { field: 'webui_password', id: 'prowlarr', value: 'made-up' });
+		};
+		answers['GET /companions/prowlarr'] = () => reply(200, companions[1]);
+		const store = new CompanionsStore();
+		await store.load();
+		expect(store.items[1]?.login?.changed).toBe('none');
+		expect(await store.reveal('prowlarr', 'webui_password', 'x')).toBe('made-up');
+		await until(() => expect(store.items[1]?.login?.changed).toBeNull());
+	});
+	it('shows nothing without one', async () => {
+		companions[0] = row({ installed: '5.0.0', login: null });
+		await open();
+		expect(text()).not.toContain('Sign in to');
 	});
 });
 

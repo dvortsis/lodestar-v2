@@ -179,6 +179,8 @@ export class CompanionsStore {
 			path: { id, field },
 			body: { password }
 		});
+		// Its row stops saying what Lodestar changed about the login.
+		if (this.items.find((x) => x.id === id)?.login?.changed) void this.refresh(id);
 		return r.value;
 	}
 

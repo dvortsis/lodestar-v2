@@ -225,7 +225,13 @@ pub struct Companion {
     /// from its output.
     pub secrets: Vec<Secret>,
     pub stop: Option<Arc<dyn Stop>>,
+    /// Run ahead of every start of the process, a restart after a crash
+    /// included; `false` counts as a failed start. Blocking.
+    pub prepare: Option<Prepare>,
 }
+
+/// [`Companion::prepare`].
+pub type Prepare = Arc<dyn Fn() -> bool + Send + Sync>;
 
 impl std::fmt::Debug for Companion {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -619,10 +625,15 @@ async fn supervise(
         } else if port_busy {
             Err(SpawnError::Start(std::io::ErrorKind::AddrInUse))
         } else {
-            let (spec, h) = (c.spawn.clone(), hook.clone());
-            tokio::task::spawn_blocking(move || process::spawn(&spec, h.as_ref()))
-                .await
-                .unwrap_or(Err(SpawnError::Start(std::io::ErrorKind::Other)))
+            let (spec, h, prepare) = (c.spawn.clone(), hook.clone(), c.prepare.clone());
+            tokio::task::spawn_blocking(move || {
+                if prepare.is_some_and(|p| !p()) {
+                    return Err(SpawnError::Start(std::io::ErrorKind::Other));
+                }
+                process::spawn(&spec, h.as_ref())
+            })
+            .await
+            .unwrap_or(Err(SpawnError::Start(std::io::ErrorKind::Other)))
         };
         let ended = match spawned {
             Ok(started) => {

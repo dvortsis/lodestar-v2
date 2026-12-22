@@ -92,6 +92,33 @@ pub enum TemplateKind {
     Unraid,
 }
 
+/// The login setting Lodestar replaced in a companion it installed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginWas {
+    /// No login.
+    None,
+    /// Left to another program.
+    External,
+    /// Not asked of local addresses.
+    Local,
+}
+
+/// The web login of a companion Lodestar installed and keeps asking
+/// everyone for one (Prowlarr).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CompanionLogin {
+    /// The setting Lodestar replaced so that everyone is asked, until
+    /// you've shown the password or, for a login of your own, for 30 days;
+    /// null when it replaced none.
+    #[schema(required = true, inline)]
+    pub changed: Option<LoginWas>,
+    /// The user name of the login Lodestar made; its password is the
+    /// credential `webui_password`. Null when you made the login yourself.
+    #[schema(required = true)]
+    pub user: Option<String>,
+}
+
 /// One companion: the list's row and the detail.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Companion {
@@ -123,6 +150,10 @@ pub struct Companion {
     pub installed: Option<String>,
     /// The SPDX licence id, e.g. `GPL-2.0-or-later`.
     pub licence: String,
+    /// Its web login. Null for a companion with none of its own, one
+    /// Lodestar didn't install, and before its first start.
+    #[schema(required = true)]
+    pub login: Option<CompanionLogin>,
     /// Its display name, e.g. `qBittorrent`.
     pub name: String,
     /// Off and never installed unless you switch it on (FlareSolverr).

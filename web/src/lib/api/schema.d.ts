@@ -4347,6 +4347,7 @@ export interface components {
             interface: null | ("follows" | "cant_follow" | "not_run_by_lodestar");
             /** @description The SPDX licence id, e.g. `GPL-2.0-or-later`. */
             licence: string;
+            login: null | components["schemas"]["CompanionLogin"];
             /** @description Its display name, e.g. `qBittorrent`. */
             name: string;
             /** @description Off and never installed unless you switch it on (FlareSolverr). */
@@ -4509,6 +4510,23 @@ export interface components {
              * @example 2026-12-16T09:45:38Z
              */
             started?: string;
+        };
+        /**
+         * @description The web login of a companion Lodestar installed and keeps asking
+         *     everyone for one (Prowlarr).
+         */
+        CompanionLogin: {
+            /**
+             * @description The setting Lodestar replaced so that everyone is asked, until
+             *     you've shown the password or, for a login of your own, for 30 days;
+             *     null when it replaced none.
+             */
+            changed: null | ("none" | "external" | "local");
+            /**
+             * @description The user name of the login Lodestar made; its password is the
+             *     credential `webui_password`. Null when you made the login yourself.
+             */
+            user: string | null;
         };
         /** @description A companion's recent output, redacted again on the way out. */
         CompanionLogs: {
@@ -13449,7 +13467,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `not_installed`, `not_wired`, `busy`, `sandbox_level_dropped` (held below the sandbox level its install was confirmed at: accept it through `POST /companions/{id}/restart` first). */
+            /** @description `not_installed`, `not_wired`, `busy`, `login_yours` (the web login is one you made in the companion: change it there), `login_not_set` (the companion didn't confirm the new password), `sandbox_level_dropped` (held below the sandbox level its install was confirmed at: accept it through `POST /companions/{id}/restart` first). */
             409: {
                 headers: {
                     [name: string]: unknown;

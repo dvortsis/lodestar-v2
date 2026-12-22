@@ -196,6 +196,7 @@ fn companion(data: &Path, name: &str, mode: &str, extra: &[(&str, &str)]) -> Com
         probe: None,
         secrets: vec![Secret::new(SECRET)],
         stop: None,
+        prepare: None,
     }
 }
 

@@ -557,14 +557,124 @@ fn refuse_pending_rewrite(dir: &ConfigDir, name: &str) -> Result<(), ConfigError
 
 /// Prowlarr's elements, children of `<Config>`, in the order they're
 /// added when missing.
-const PROWLARR_KEYS: [&str; 2] = ["BindAddress", "ApiKey"];
+const PROWLARR_KEYS: [&str; 5] = [
+    "BindAddress",
+    "ApiKey",
+    "AuthenticationMethod",
+    "AuthenticationRequired",
+    // Its older switch, which overrides the method while it's on.
+    "AuthenticationEnabled",
+];
 
-/// `config.xml` with `BindAddress` and `ApiKey` set, from the existing
-/// file's text if there is one. The result holds the key, so it's a
+/// The login setting a `config.xml` had, where it wasn't asked of everyone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenLogin {
+    /// No login set.
+    None,
+    /// Left to something in front of it (`External`).
+    External,
+    /// Local addresses (`DisabledForLocalAddresses`).
+    Local,
+}
+
+impl OpenLogin {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OpenLogin::None => "none",
+            OpenLogin::External => "external",
+            OpenLogin::Local => "local",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<OpenLogin> {
+        [OpenLogin::None, OpenLogin::External, OpenLogin::Local]
+            .into_iter()
+            .find(|o| o.as_str() == s)
+    }
+}
+
+/// The login settings of an existing file, as Prowlarr reads them: an
+/// element anywhere under the root, its default unless there's exactly
+/// one, names in any case, and numbers for names (`Enum.Parse`).
+struct LoginWas {
+    basic: bool,
+    open: Option<OpenLogin>,
+}
+
+fn login_was(text: &str) -> Result<LoginWas, ConfigError> {
+    let mut reader = Reader::from_str(text);
+    let mut found: [Vec<String>; 3] = Default::default();
+    let mut inside: Option<usize> = None;
+    let slot = |e: &BytesStart<'_>| {
+        PROWLARR_KEYS[2..]
+            .iter()
+            .position(|k| e.name().into_inner() == *k)
+    };
+    loop {
+        match reader
+            .read_event()
+            .map_err(|_| malformed("not well-formed XML", None))?
+        {
+            Event::Eof => break,
+            Event::Start(e) => {
+                inside = slot(&e);
+                if let Some(i) = inside {
+                    found[i].push(String::new());
+                }
+            }
+            Event::Empty(e) => {
+                if let Some(i) = slot(&e) {
+                    found[i].push(String::new());
+                }
+            }
+            Event::End(_) => inside = None,
+            Event::Text(t) => {
+                if let Some(v) = inside.and_then(|i| found[i].last_mut()) {
+                    v.push_str(&t);
+                }
+            }
+            Event::CData(t) => {
+                if let Some(v) = inside.and_then(|i| found[i].last_mut()) {
+                    v.push_str(&t);
+                }
+            }
+            _ => {}
+        }
+    }
+    let [method, required, enabled] = found.map(|v| match v.as_slice() {
+        [one] => one.trim().to_ascii_lowercase(),
+        _ => String::new(),
+    });
+    let basic = enabled == "true" || matches!(method.as_str(), "basic" | "1");
+    let open = match method.as_str() {
+        _ if basic => None,
+        "forms" | "2" => None,
+        "external" | "3" => Some(OpenLogin::External),
+        _ => Some(OpenLogin::None),
+    };
+    let local = matches!(required.as_str(), "disabledforlocaladdresses" | "1");
+    Ok(LoginWas {
+        basic,
+        open: open.or(local.then_some(OpenLogin::Local)),
+    })
+}
+
+/// `config.xml` with `BindAddress` and `ApiKey` set and a login asked of
+/// everyone, from the existing file's text if there is one, and who that
+/// file let in without a login. The text holds the key, so it's a
 /// [`Secret`].
-pub fn prowlarr_config(existing: Option<&str>, api_key: &Secret) -> Result<Secret, ConfigError> {
+pub fn prowlarr_config(
+    existing: Option<&str>,
+    api_key: &Secret,
+) -> Result<(Secret, Option<OpenLogin>), ConfigError> {
     validate_api_key(api_key.expose()).map_err(ConfigError::Rejected)?;
-    let values = [BIND_ADDRESS, api_key.expose()];
+    let was = existing.map(login_was).transpose()?;
+    // A browser's own login prompt asks everyone too, so it's kept.
+    let method = match &was {
+        Some(w) if w.basic => "Basic",
+        _ => "Forms",
+    };
+    let values = [BIND_ADDRESS, api_key.expose(), method, "Enabled", "False"];
     // A new file is an empty `<Config>` with our elements added.
     let (bom, text) = split_bom(existing.unwrap_or("<Config>\n</Config>\n"));
     let mut reader = Reader::from_str(text);
@@ -574,7 +684,7 @@ pub fn prowlarr_config(existing: Option<&str>, api_key: &Secret) -> Result<Secre
 
     let mut depth = 0usize;
     let mut root_done = false;
-    let mut written = [false; 2];
+    let mut written = [false; PROWLARR_KEYS.len()];
     // Inside one of our elements: its contents are replaced.
     let mut skipping = false;
     let mut ends_in_newline = true;
@@ -593,7 +703,7 @@ pub fn prowlarr_config(existing: Option<&str>, api_key: &Secret) -> Result<Secre
                     continue;
                 }
                 Event::Eof => return Err(malformed("an unclosed element", None)),
-                _ => return Err(malformed("markup inside ApiKey or BindAddress", None)),
+                _ => return Err(malformed("markup inside one of our elements", None)),
             }
         }
         match event {
@@ -627,7 +737,7 @@ pub fn prowlarr_config(existing: Option<&str>, api_key: &Secret) -> Result<Secre
                 // Prowlarr reads each key from `Descendants(key)` and resets
                 // it unless there's exactly one, so ours may appear only as
                 // children of the root.
-                return Err(malformed("a nested Config, ApiKey or BindAddress", None));
+                return Err(malformed("a nested Config or one of our elements", None));
             }
             Event::Start(e) => {
                 depth += 1;
@@ -666,7 +776,8 @@ pub fn prowlarr_config(existing: Option<&str>, api_key: &Secret) -> Result<Secre
     if !root_done || depth != 0 {
         return Err(malformed("no complete <Config> element", None));
     }
-    into_secret(Zeroizing::new(w.into_inner()))
+    let text = into_secret(Zeroizing::new(w.into_inner()))?;
+    Ok((text, was.and_then(|w| w.open)))
 }
 
 fn is_ours_or_root(e: &BytesStart<'_>) -> bool {
@@ -694,8 +805,8 @@ fn our_key(e: &BytesStart<'_>) -> Option<usize> {
 fn replace(
     w: &mut XmlWriter,
     e: &BytesStart<'_>,
-    written: &mut [bool; 2],
-    values: &[&str; 2],
+    written: &mut [bool; PROWLARR_KEYS.len()],
+    values: &[&str; PROWLARR_KEYS.len()],
 ) -> Result<(), ConfigError> {
     if let Some(i) = our_key(e)
         && !written[i]
@@ -709,12 +820,12 @@ fn replace(
 /// Adds whichever of our elements are missing, then `</Config>`.
 fn close_root(
     w: &mut XmlWriter,
-    written: &[bool; 2],
-    values: &[&str; 2],
+    written: &[bool; PROWLARR_KEYS.len()],
+    values: &[&str; PROWLARR_KEYS.len()],
     ends_in_newline: bool,
 ) -> Result<(), ConfigError> {
     let mut first = true;
-    for i in (0..2).filter(|&i| !written[i]) {
+    for i in (0..PROWLARR_KEYS.len()).filter(|&i| !written[i]) {
         let lead = if first && ends_in_newline {
             "  "
         } else {
@@ -754,11 +865,20 @@ fn into_secret(mut bytes: Zeroizing<Vec<u8>>) -> Result<Secret, ConfigError> {
     }
 }
 
+/// The login setting [`write_prowlarr`] would replace in Prowlarr's
+/// `config.xml`, if it isn't a login asked of everyone.
+pub fn prowlarr_open(dir: &ConfigDir, name: &str) -> Result<Option<OpenLogin>, ConfigError> {
+    let was = read_existing(dir, name)?
+        .map(|t| login_was(&t))
+        .transpose()?;
+    Ok(was.and_then(|w| w.open))
+}
+
 /// Writes Prowlarr's `config.xml`, named `name`, in `dir`: an existing
-/// file is updated, a missing one created.
+/// file is updated, a missing one created. A login is asked of everyone.
 pub fn write_prowlarr(dir: &ConfigDir, name: &str, api_key: &Secret) -> Result<(), ConfigError> {
     let existing = read_existing(dir, name)?;
-    let text = prowlarr_config(existing.as_deref().map(String::as_str), api_key)?;
+    let (text, _) = prowlarr_config(existing.as_deref().map(String::as_str), api_key)?;
     write_atomic(dir, name, text.expose().as_bytes())
 }
 
