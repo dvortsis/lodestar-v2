@@ -1132,11 +1132,11 @@ fn a_claim_landing_before_the_commit_is_marked_and_the_backfill_makes_it_adult()
 /// An exception by payload on complete and partial records.
 #[test]
 fn exception_scope_on_import() {
-    use lodestar_filter::{CoreRule, Exception, Match, RuleRef};
+    use lodestar_filter::{Action, Exception, Match, RuleRef};
     let dir = tempfile::tempdir().unwrap();
     let files: &[(&str, i64)] = &[("d/f0", 100_001), ("d/f1", 200_003)];
     let name = |r: TorrentRow| TorrentRow {
-        name: Value::Text("Series rolea lexa".to_owned()),
+        name: Value::Text("alpha beta".to_owned()),
         ..r
     };
     let complete = name(TorrentRow::good(1, files));
@@ -1152,9 +1152,20 @@ fn exception_scope_on_import() {
     let sig = lodestar_filter::payload_sig(&infos).unwrap();
     assert!(sig.specific);
     let mut engine = stand_in();
+    engine.load_rules(&lodestar_store::RuleSet {
+        rules: vec![lodestar_store::RuleRow {
+            id: 1,
+            query: "alpha".into(),
+            action: Action::Quarantine.code(),
+            enabled: true,
+            shadow_until: None,
+            unless_query: None,
+        }],
+        ..Default::default()
+    });
     engine.exceptions.push(Exception {
         id: 1,
-        rule: RuleRef::Core(CoreRule::Cs4a),
+        rule: RuleRef::User(1),
         what: Match::Payload(sig.sig),
     });
     let (mut store, source) = mem();
