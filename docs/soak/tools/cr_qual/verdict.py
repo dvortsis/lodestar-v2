@@ -122,6 +122,12 @@ FAILURES = {**LODESTAR_STOPS,
             "memory_over_1gib": "Lodestar held over 1 GiB for five readings"}
 # Exit codes that say something outside asked the process to stop, or killed it.
 KILLED_FROM_OUTSIDE = {0, 137, 143}
+# Lodestar's own code for "my network was taken away" (crates/lodestar/src/net_watch.rs): gluetun
+# stopped or was replaced, whatever anything else recorded.
+NETWORK_TAKEN = 75
+# Notes of these on the machine, near the end, leave the cause of a failure open.
+OUTAGES = {"link_outage", "router_outage", "public_ip_change", "power_event", "host_reboot"}
+FIRST_TORRENTS_MAX = 1000  # stored before the first reading, which comes within 3 minutes of the start
 
 # leak-test.sh's failures when the handshake never completed and nothing leaked.
 HANDSHAKE = "wireguard_handshake_never_completed"
@@ -345,11 +351,12 @@ def exit_code(result, end):
     return seen.pop() if len(seen) == 1 else None
 
 
-def lodestar_failure(result, watch, last_anon, vpn_trouble=False, end=None):
+def lodestar_failure(result, watch, last_anon, vpn_trouble=False, end=None, outage=False):
     """(failure code, cause) when Lodestar itself failed, else (None, None). The cause is
     `lodestar`, `outside` or `unclear`: Lodestar's only when the evidence says so by itself (an
     exit code of its own, a hang, a broken bound) and the VPN and the host are both known to have
-    been healthy. `vpn_trouble`: the evidence itself shows the VPN wasn't."""
+    been healthy. `vpn_trouble`: the evidence itself shows the VPN wasn't. `outage`: someone noted
+    one on the machine near the end."""
     reason = str((result or {}).get("reason") or "")
     word = (watch or {}).get("stop")
     code, oom = exit_code(result, end), True in ((result or {}).get("oom_killed"), (end or {}).get("oom_killed"))
@@ -371,11 +378,13 @@ def lodestar_failure(result, watch, last_anon, vpn_trouble=False, end=None):
         clear = failure == "lodestar_hung"
     if failure is None:
         return None, None
-    if finished and code == 0:
-        clear = False  # a whole window and a clean end contradict it
+    if finished and not own and not oom:
+        clear = False  # a whole window of good readings contradicts it
+    if outage:
+        clear = False
     healthy = [False if vpn_trouble else None if watch is None else watch["vpn_ok"],
                None if watch is None else watch["host_ok"]]
-    if word in CAUSE_STOPS or False in healthy:  # that came first, or was there too
+    if code == NETWORK_TAKEN or word in CAUSE_STOPS or False in healthy:  # that came first, or was there too
         return failure, "outside"
     return failure, "lodestar" if clear and None not in healthy else "unclear"
 
@@ -387,6 +396,26 @@ def vpn_container_ok(run, result, rows):
     return ((run.get("network") or {}).get("gluetun_network_parent") is True and type(changes) is int and changes == 0
             and len(seen) == 1 and all(isinstance(x, str) and x for x in seen)
             and all(r["row"].get("network_parent_running") is True for r in rows))
+
+
+def received_nothing(rows):
+    """Whether two readings in a row show no byte received. The count adds the container's own
+    network to the tunnel's, and the readings themselves raise it, so a rise proves nothing."""
+    seen = [n.get("rx_bytes") for n in (r["row"].get("net") for r in rows) if isinstance(n, dict)]
+    return any(number(a) and number(b) and b <= a for a, b in zip(seen, seen[1:]))
+
+
+def outage_noted(run_dir, rows):
+    """An outage someone noted in the last 10 minutes of the readings, or after them."""
+    since = rows[-1]["e"] - 600 if rows else 0
+    return any(a.get("category") in OUTAGES and a["elapsed_seconds"] >= since for a in analyze_cr.load_activity(run_dir))
+
+
+def settings_as_declared(run, preset):
+    """What the collector was told and saw beside the switches: the preset it took its own limits
+    from, and no crawler variable it doesn't know."""
+    return ((run.get("settings") or {}).get("intensity") == preset
+            and not (run.get("config") or {}).get("unknown_switch_env"))
 
 
 def mismatched(evidence, rows):
@@ -411,7 +440,8 @@ def mismatched(evidence, rows):
                               or watch["stop"] is None and watch["to"] < last):
         return True
     if end is not None:
-        if end["entry_id"] != qual["entry_id"] or end["stopped"] < last - near or watch is not None and end["stopped"] < watch["from"]:
+        whole = (result or {}).get("reason") == "baseline_window_complete"
+        if end["entry_id"] != qual["entry_id"] or end["stopped"] < last - (timedelta(0) if whole else near) or watch is not None and end["stopped"] < watch["from"]:
             return True
         found = {LEAK_LOGS[k]: hashlib.sha256(evidence[k].encode()).hexdigest() for k in LEAK_LOGS if evidence[k] is not None}
         if found != end["leak_logs"]:
@@ -631,9 +661,13 @@ def judge(evidence, diagnosed=None):
         invalid.add("records_dont_match")
     if end is None:
         invalid.add("end_record_unusable")
-    trouble = bool(watch and pause_stop(watch["pauses"])) or evidence["vpn_container"] is False or bool(
+    if evidence["received_nothing"]:
+        invalid.add("vpn_silent")
+    if evidence["settings_as_declared"] is False:
+        invalid.add("settings_not_confirmed")
+    trouble = evidence["received_nothing"] or bool(watch and pause_stop(watch["pauses"])) or evidence["vpn_container"] is False or bool(
         {"exit_changed", "exit_is_the_uplink"} & set(evidence["exit"]))
-    failure, cause = lodestar_failure(result, watch, evidence["last_anon"], trouble, end)
+    failure, cause = lodestar_failure(result, watch, evidence["last_anon"], trouble, end, evidence["outage_noted"])
     settled = cause
     if diagnosed is not None:
         if cause == "unclear":
@@ -643,7 +677,7 @@ def judge(evidence, diagnosed=None):
     if failure and settled != "lodestar":
         invalid.add("cause_unclear" if settled == "unclear" else "cause_outside")
 
-    if (result or {}).get("finalization_complete") is False:
+    if result is not None and result.get("finalization_complete") is not True:
         invalid.add("evidence_unreadable")  # the collector couldn't write all of its end
     if result is None:
         invalid.add("collector_lost")
@@ -674,7 +708,8 @@ def judge(evidence, diagnosed=None):
             invalid.add("settings_not_confirmed")
         if any(not c["ok"] and c["effect"] == "not_measured" for c in segment.get("checks") or []):
             notes.add("first_reading_late")
-        if failed_checks == ["fresh_store_at_start"] and qual is not None and qual["fresh_folder"] is True:
+        if failed_checks == ["fresh_store_at_start"] and qual is not None and qual["fresh_folder"] is True \
+                and number(evidence["first_torrents"]) and evidence["first_torrents"] <= FIRST_TORRENTS_MAX:
             # qual.sh saw the folder empty before the start, which is the stronger evidence. The
             # check only says the first torrents beat the first reading.
             notes.add("first_reading_after_first_torrents")
@@ -780,7 +815,8 @@ LEAK_LOGS = {"leak1": "leak1.log", "leak2": "leak2.log", "leak2_retest": "leak2-
 def nothing():
     """The evidence of a run nothing can be read of."""
     return {**dict.fromkeys(("qual", "run", "result", "watch", "leak1", "leak2", "leak2_retest", "segment", "last_anon",
-                             "host", "end", "vpn_container", "health")), "unforeseen": False, "mismatched": False, "zero_memory": False, "exit": ["exit_not_checked"]}
+                             "host", "end", "vpn_container", "health", "settings_as_declared", "first_torrents")), "unforeseen": False,
+            "received_nothing": False, "outage_noted": False, "mismatched": False, "zero_memory": False, "exit": ["exit_not_checked"]}
 
 
 def load(root):
@@ -800,6 +836,9 @@ def load(root):
         out["last_anon"] = anon[-1] if anon else None
         out["zero_memory"] = any(a == 0 for a in anon)  # no process holds nothing: the reading failed
         out["vpn_container"] = vpn_container_ok(run, result, rows)
+        out["received_nothing"], out["outage_noted"] = received_nothing(rows), outage_noted(run_dir, rows)
+        out["settings_as_declared"] = settings_as_declared(run, qual["preset"])
+        out["first_torrents"] = next((r["values"]["torrents"] for r in rows if number(r["values"].get("torrents"))), None)
         out["mismatched"] = not rows or mismatched(out, rows)
         failed = sum(r["row"].get("health") != 200 for r in rows)
         out["health"] = {"readings": len(rows), "failed": failed, "share": failed / len(rows)} if rows else None
