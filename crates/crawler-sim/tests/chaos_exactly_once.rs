@@ -133,7 +133,8 @@ fn a_seed_always_gives_the_same_plan() {
 }
 
 /// Every fault a plan can hold is in some smoke plan, so changing the seeds
-/// can't quietly drop one.
+/// can't quietly drop one. All but a clean coordinator restart, which is
+/// left to the long seeds.
 #[test]
 fn the_smoke_seeds_hold_every_kind_of_fault() {
     let mut seen = HashSet::new();
@@ -158,11 +159,31 @@ fn the_smoke_seeds_hold_every_kind_of_fault() {
                 Step::ReplaySegment { .. } => {
                     seen.insert("replay".into());
                 }
+                Step::Base(BaseStep::Kill { .. }) => {
+                    seen.insert("kill between steps".into());
+                }
+                Step::Base(BaseStep::Sever { .. }) => {
+                    seen.insert("sever".into());
+                }
+                Step::Base(BaseStep::Expire) => {
+                    seen.insert("expiry".into());
+                }
+                Step::Base(BaseStep::Stale { .. }) => {
+                    seen.insert("stale send".into());
+                }
                 Step::Base(_) => {}
             }
         }
     }
-    let mut want = vec!["replay".to_string()];
+    let mut want = [
+        "replay",
+        "kill between steps",
+        "sever",
+        "expiry",
+        "stale send",
+    ]
+    .map(String::from)
+    .to_vec();
     want.extend([Cut::Up, Cut::Down, Cut::Both].map(|c| format!("cut {c:?}")));
     want.extend(
         [
