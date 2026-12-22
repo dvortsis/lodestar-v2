@@ -54,14 +54,14 @@ Values are compared unrounded. A near miss is shown rounded away from passing, s
 - **The machine:** a restart, Docker restarting, or the disk running short.
 - **The build:** another image or commit, a switch or preset not in effect, or a data folder that wasn't empty.
 - **Contradictory or unreadable records.** A watch record that says nothing stopped the run, yet doesn't say the VPN and the machine were healthy, is unusable. Evidence of a shape the tool doesn't expect is NO VERDICT too, never a crash of the tool.
-- **The analyzer's fresh-store check can fail on a fresh store,** when the first torrents land before the first reading. If the script saw the folder empty before the start, that alone doesn't void the run, and the report notes it. A first count that came too late to check is noted the same way.
+- **The analyzer's fresh-store check can fail on a fresh store,** when the first torrents land before the first reading. If the script saw the folder empty before the start and the first count is at most 1,000, that alone doesn't void the run, and the report notes it. A first count that came too late to check is noted the same way.
 
 ## Lodestar's own failures
 - **A crash, a restart, a hang, a broken design bound, or over 1 GiB held for five readings is a FAIL** when the VPN and the machine are both known to have been healthy.
 - **If either was unhealthy,** the run is invalid instead. A VPN pause over the limit or a changed exit in the evidence counts as unhealthy, whatever the watch recorded.
 - **A symptom isn't a cause.** A failed reading, a gap or a lost collector is also what a crash looks like from the watch. When the collector shows Lodestar failed, that decides, not the symptom. After a stop on purpose (by hand, or by the time limit), only an exit code of Lodestar's own does: taking the stack down can look like a hang, so a hang is unclear, unless the watch had already recorded it before the stop.
-- **The exit code is read whatever stopped the run.** Any code but 0, 137 and 143 is Lodestar's own, even after a complete window. No code, or two that differ, after a complete window is NO VERDICT.
-- **The watch's word alone is no clear cause,** except for a hang, which it tested for 3 minutes. And no word of the watch outweighs a complete window with a clean end.
+- **The exit code is read whatever stopped the run.** Any code but 0, 75, 137 and 143 is Lodestar's own, even after a complete window. 75 is its word for a network that was taken away, so the VPN container went: always an outside cause. No code, or two that differ, after a complete window is NO VERDICT.
+- **The watch's word alone is no clear cause,** except for a hang, which it tested for 3 minutes. And no word of the watch outweighs a complete window, unless Lodestar's own exit code or a memory kill backs it. An outage someone noted in the last 10 minutes leaves the cause open too.
 - **Killed after a complete window** (137) isn't a FAIL. The verdict's first line says "didn't stop in time, was killed", and the runner looks at it before the result counts.
 - **A failure beside a VPN or machine cause** is still named in the report, with the cause "outside".
 - **A crash and a leak** together are a FAIL, with the leak on the first line.
@@ -127,29 +127,33 @@ The runner asked for every field (2026-12-22), after its review found some that 
 | | `network` | Judged: gluetun is the network parent. The rest of it (host class, port, proxy) isn't used |
 | | `network_identity` | Judged: the machine's own exit, as a salted hash |
 | | `settings`, `config`, `round1`, `clock`, `checklist` | Judged by the analyzer: window, preset, switches, witness, clock, updates and backups |
-| | `effective_switches`, `switches`, `switch_sources`, `effective_switches_read_at_elapsed`, `settings_api` | Judged by the analyzer: the settings in effect |
+| | `settings.intensity`, `config.unknown_switch_env` | Judged: the preset the collector took its own limits from, and no crawler variable it doesn't know |
+| | `effective_switches`, `switches`, `switch_sources`, `settings_api`, `config.config_file` | Judged by the analyzer: the settings in effect |
+| | `effective_switches_read_at_elapsed`, `settings.round1`, `settings_api.restart_pending` | Not used: the hourly readings check the settings again, and the limits follow from the preset |
 | | `logical_cpus` | Reported |
 | | `run_id`, `host_identity`, `container_id`, `image_id`, `restart_count`, `process_id`, `collector_process_id`, `collector_sha256`, `build_target`, `cgroup_version`, `schema_version`, `screen_thresholds_sha256`, `comparator`, `process_started_utc` | Not used: they repeat a field above, or belong to another kind of run |
 | | `timezone`, `utc_offset_seconds`, `user_timezone`, `os`, `kernel`, `python` | Not used: they describe the machine |
 | each row | `sequence`, `time`, `elapsed_seconds`, `metrics_ok`, `values`, `process_identity`, `series_capped` | Judged by the analyzer: gaps, clock drift, resets, one process |
-| | `network_parent_identity`, `network_parent_running` | Judged: one VPN container |
+| | `network_parent_identity`, `network_parent_running` | Judged: one VPN container. The collector repeats its last good reading when Docker can't answer, so a removed gluetun can still read as running; the watch, the hourly exit and exit code 75 cover that |
 | | `egress`, `egress_retries`, `boundary` | Judged: the exit at every hour |
 | | `api`, `public_ip` | Judged by the analyzer: settings and imports at every hour, and the machine's own address |
 | | `private_bytes`, `cpu_seconds`, `working_set_bytes` | Judged: the memory line, and that they were read. CPU is reported |
 | | `health` | Noted, with the share that failed. Three in a row end the run |
-| | `phase`, `suppression_reason`, `schema_version`, `process_id`, `threads`, `net`, `volumes`, `ip_family_counters`, `container_health` | Not used: progress and resources. The collector itself stops on low disk |
+| | `net` | Judged one way: no byte received between two readings is a silent VPN. A rise proves nothing, because the readings raise it too |
+| | `phase`, `suppression_reason`, `schema_version`, `process_id`, `threads`, `volumes`, `ip_family_counters`, `container_health` | Not used: progress and resources. The collector itself stops on low disk |
 | `result.json` | `reason`, `shutdown`, `oom_killed`, `network_parent_changes` | Judged: how the run and Lodestar ended |
 | | `process_identity`, `samples`, `ended` | Judged: one run |
 | | `identity_change` | Judged by the analyzer |
-| | `finalization_complete` | Judged: false means the collector couldn't write its end |
+| | `finalization_complete` | Judged: anything but true means the collector couldn't write its end |
 | | `publication_failures` | Not used: it names which write failed |
 | | `state`, `stop_mode`, `stop_signal`, `elapsed_seconds`, `suppression_ended`, `baseline_started`, `opened_by`, `waiting_for`, `assessment`, `schema_version`, `observed` | Not used: they repeat the reason or the rows |
+| | `working_set_over_1GiB_samples` | Not used: it counts page cache |
 | | `ntp_end` | Not used. The analyzer judges the clock at the start and its drift through the run |
 | `run/metrics/` | the series §2.115, CR-SPEC and the switch evidence name | Judged by the analyzer |
 | | every other series, store write errors among them | Not judged: no line covers them. They stay in the evidence |
-| `run/activity.jsonl` | what someone noted on the machine | Judged by the analyzer |
+| `run/activity.jsonl` | what someone noted on the machine | Judged by the analyzer, and for the cause of a failure |
 | `run/events.log`, `disk.jsonl`, `status.json`, `baseline-start.prom`, `collector.py` | | Not used: a log and copies |
 | `screen.json` | `status`, `counters`, `min_samples`, `min_stored_spread`, `checkpoint_tolerance_seconds`, `thresholds_changed` | Not used: the release soaks' early screen, which this kind of run doesn't write |
 | `qual.json`, `watch.json`, `end.json` | every field | Judged, or reported |
-| the leak-test logs | every `ok`, `fail` and `skip` line, and the counts that must be zero | Judged. The other counts aren't used |
+| the leak-test logs | every `fail` and `skip` line, the last line, the five `ok` lines that say nothing escaped, and their counts | Judged. The rest isn't used |
 | `host.jsonl` | CPU, steal and disk | Reported. The uplink's dropped frames aren't used |

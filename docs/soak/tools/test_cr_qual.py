@@ -68,10 +68,11 @@ class Sim(rounds.Round1Sim, regimes.RegimeSim):
         if (root / "result.json").exists():
             result = json.loads((root / "result.json").read_text())
             ended = datetime.fromisoformat(rows[-1]["time"].replace("Z", "+00:00")) + timedelta(seconds=30)
-            result.update(process_identity=rows[0]["process_identity"], ended=ended.isoformat())
+            result.update(process_identity=rows[0]["process_identity"], ended=ended.isoformat(), finalization_complete=True)
             (root / "result.json").write_text(json.dumps({**result, **self.result_extra}))
         run = json.loads((root / "run.json").read_text())
         run.update(process_identity=rows[0]["process_identity"], started=START, network={"gluetun_network_parent": True})
+        run["settings"]["intensity"] = self.preset
         run.update(sha256=IMAGE, sha256_kind="image_id", logical_cpus=4, round1={**verdict.PLACEMENT, "arm": self.arm},
                    network_identity={"uplink_hash": UPLINK, "provider": "pia", "protocol": "wireguard"}, **self.run_extra)
         if not self.with_digest:
@@ -338,6 +339,7 @@ class OneRunTests(RunBase):
                 ("run/result.json", lambda d: d.update(samples=5)),
                 ("run/result.json", lambda d: d.update(process_identity="other")),
                 ("run/run.json", lambda d: d.update(process_identity="other")),
+                ("end.json", lambda d: d.update(stopped_utc="2026-11-04T07:00:00Z")),  # before the last reading
                 ("run/run.json", lambda d: d.update(started="2026-11-01T06:00:00Z")),
                 ("qual.json", lambda d: d.update(written_utc="2026-11-03T03:00:00Z")),
                 ("qual.json", lambda d: d.update(entry_id="G-cr-qual-2")),
@@ -352,6 +354,29 @@ class OneRunTests(RunBase):
             with self.subTest(name=name):
                 report = self.changed(name, change)
                 self.assertEqual((report["verdict"], report["invalid"]), ("NO VERDICT", ["records_dont_match"]))
+
+    def test_the_collectors_own_limits_and_unknown_settings_are_checked(self):
+        for change in (lambda d: d["settings"].update(intensity="aggressive"), lambda d: d["settings"].pop("intensity"),
+                       lambda d: d["config"].update(unknown_switch_env=["LODESTAR_DHT_NEW"])):
+            report = self.changed("run/run.json", change)
+            self.assertEqual((report["verdict"], report["invalid"]), ("NO VERDICT", ["settings_not_confirmed"]))
+
+    def test_readings_that_received_nothing_are_a_silent_vpn(self):
+        def freeze(rows):
+            for x in rows[700:702]:
+                x["net"]["rx_bytes"] = rows[699]["net"]["rx_bytes"]
+        self.assertEqual(self.changed("run/samples.jsonl", freeze)["invalid"], ["vpn_silent"])
+
+    def test_only_a_handful_of_torrents_may_beat_the_first_reading(self):
+        for torrents, want in ((1000, "PASS"), (1001, "NO VERDICT")):
+            report = self.changed("run/samples.jsonl", lambda rows, n=torrents: rows[0]["values"].update(torrents=n))
+            self.assertEqual(report["verdict"], want)
+
+    def test_an_outage_note_is_read_with_its_time(self):
+        rows = verdict.analyze_cr.load_rows(self.clean / "run", "comb")
+        for ago, category, want in ((300, "link_outage", True), (900, "link_outage", False), (300, "import", False)):
+            (self.tmp / "activity.jsonl").write_text(json.dumps({"category": category, "elapsed_seconds": rows[-1]["e"] - ago}))
+            self.assertEqual(verdict.outage_noted(self.tmp, rows), want)
 
     def test_a_malformed_end_record_is_unusable(self):
         for change in ({"schema": 2}, {"exit_code": "0"}, {"exit_code": True}, {"oom_killed": None}, {"leak_logs": []},
@@ -703,6 +728,25 @@ class LodestarFailureTests(RuleBase):
         self.end("operator_stop", shutdown={"stop_mode": "already_exited_101", "exit_code": 101})
         self.watch(stop="scrape_failed")
         self.assertEqual(self.judge()["verdict"], "FAIL")
+
+    def test_a_network_taken_away_is_never_lodestars_own_end(self):
+        """gluetun stopped or was replaced: Lodestar then leaves with 75, before the next reading."""
+        source = (HERE.parents[2] / "crates/lodestar/src/net_watch.rs").read_text()
+        self.assertRegex(source, rf"EXIT_CODE: u8 = {verdict.NETWORK_TAKEN};")
+        self.end("process_exited_75", shutdown={"exit_code": 75})
+        self.watch(stop="lodestar_exited")
+        self.assertEqual((self.judge()["verdict"], self.judge()["lodestar_failure"]["cause"]), ("NO VERDICT", "outside"))
+        self.assertEqual(self.whole(75)["verdict"], "NO VERDICT")
+
+    def test_an_outage_noted_near_the_end_leaves_the_cause_open(self):
+        self.end("process_exited_101", shutdown={"exit_code": 101})
+        self.ev["outage_noted"] = True
+        self.assertEqual((self.judge()["verdict"], self.judge()["lodestar_failure"]["cause"]), ("NO VERDICT", "unclear"))
+
+    def test_a_hang_told_beside_a_whole_window_is_unclear_whatever_the_code(self):
+        for code in (0, 137, 143):
+            for watch in ({"stop": "lodestar_hung"}, {"stop": "stopped_by_hand", "hung_before_stop": True}):
+                self.assertEqual(self.whole(code, **watch)["lodestar_failure"]["cause"], "unclear")
 
     def test_killed_after_a_whole_window_keeps_its_verdict_and_goes_to_the_runner(self):
         report = self.whole(137)
