@@ -614,6 +614,48 @@ To update by hand:
 
 Safe restart is on by default: [section 3.8](#38-keep-the-safe-restart-check-on). On Linux without Docker, update by hand: stop the service, install the verified release package, then start it again.
 
+### Update from v0.5.1 to v0.6.0
+<!-- index: update from v0.5.1; one-way update; confirm the version -->
+
+This update is one-way: v0.5.1 can't open your library afterwards. It also rebuilds the search index once.
+
+1. Back up first.
+   - **Unraid, Docker Compose and the Windows MSI:** follow [section 3.7](#37-back-up-and-restore) while Lodestar runs, and copy the backup to another disk. On v0.5.1, the Windows command needs one line before it, in the same PowerShell window:
+
+     ```powershell
+     $env:LODESTAR_DATA_DIR = 'C:\ProgramData\Lodestar'
+     ```
+
+   - **Windows portable ZIP:** stop Lodestar with **Ctrl+C**. Copy the whole `data` folder to another disk.
+   - **Linux service:** stop Lodestar and copy its folder. Replace `/mnt/backup` with a private folder on another disk:
+
+     ```bash
+     sudo systemctl stop lodestar
+     sudo cp -a /var/lib/private/lodestar /mnt/backup/lodestar-v0.5.1
+     ```
+
+2. Check the free space where Lodestar keeps its data. Allow twice the figure for your library.
+
+   | Torrents | Time | Extra space at the peak |
+   |---|---|---|
+   | 100,000 | About 1 minute | About 0.2 GB |
+   | 1 million | About 8 minutes | About 2 GB |
+   | 10 million | About 75 minutes | About 17 GB |
+
+   Only the last row was measured, on a desktop PC with a slightly earlier build. The others are worked out from it. A small server takes longer.
+3. Do you open Lodestar by a name with a dot, such as `lodestar.example.com`, or through a proxy? With Unraid or Docker Compose, add the name now ([section 3.1](#open-lodestar-by-a-name)). On Windows and Linux, wait until after step 4: v0.5.1 won't start with that setting in `config.toml`.
+4. Install v0.6.0.
+   - **Unraid:** on the **Docker** tab, select the **Lodestar** icon, then **Edit**. Set **Repository** to `ghcr.io/dvortsis/lodestar-v2:0.6.0`, then select **Apply**. Changing the tag makes Unraid download the new version. If you want to keep `:latest`, don't use **Apply**: select **Check for Updates** on the **Docker** tab, then **apply update** beside Lodestar.
+   - **Docker Compose:** set `image:` to `ghcr.io/dvortsis/lodestar-v2:0.6.0`. Then run `docker compose pull`, and after it `docker compose up -d`.
+   - **Windows MSI:** install the new MSI over the old one ([section 4.4](04-install-on-windows-and-linux.md#44-install-on-windows)).
+   - **Windows portable ZIP:** replace everything in its folder except `data`, then start it.
+   - **Linux service:** repeat steps 1 to 3 of [section 4.5](04-install-on-windows-and-linux.md#45-install-on-linux) with the new download, then run `sudo systemctl restart lodestar`.
+5. Sign in and accept the updated Legal Notice. Until you've added the name from step 3, open Lodestar by its IP address, or at `http://localhost:8090` on the machine itself.
+6. Confirm the version: open **Settings**, then **About**.
+   **Result:** It reads **Lodestar 0.6.0**. If the page has no **Settings → About**, or shows another number, you're still on the old version: repeat step 4.
+
+Search works while the index is rebuilt, more slowly and with some filters missing.
+
 ## 3.6 Know what protects the content filters and API keys
 <!-- index: API keys; content filters; child-safety core -->
 
@@ -934,37 +976,52 @@ A portable copy works the same way from its own folder. Open PowerShell in the f
 ### Go back to v0.5.1
 <!-- index: go back to an older version; rollback; pre-v13 -->
 
-v0.6.0 changes your library's format, so v0.5.1 can't open it. Before the change, Lodestar saves a copy of the old library in the data folder, as `lodestar.pre-v13.db`. It keeps that copy for 90 days.
-
 > [!WARNING]
-> v0.5.1 has known security problems. Go back only if v0.6.0 doesn't work for you, and tell us why at <https://github.com/dvortsis/lodestar-v2/issues>. Torrents found since the update are lost. Torrents you deleted since then stay deleted.
+> v0.5.1 has known security problems. Go back only if v0.6.0 doesn't work for you, and tell us why at <https://github.com/dvortsis/lodestar-v2/issues>. Torrents found since the update are lost.
 
-Do step 2 with v0.6.0, not v0.5.1: only the newer version carries over what you deleted or blocked since the update.
+#### With Unraid, Compose or the MSI installer
 
-1. Stop Lodestar.
-2. Put the old library back:
+Before it changed your library, v0.6.0 saved a copy in the data folder, as `lodestar.pre-v13.db`. It keeps that copy for 90 days. Restore it with v0.6.0, not v0.5.1: only the newer version carries over what you deleted or blocked since the update.
+
+1. Stop Lodestar. On Unraid, select its icon on the **Docker** tab, then **Stop**. With Compose, run `docker compose stop lodestar`. On Windows, run `Stop-Service Lodestar` in PowerShell opened with **Run as administrator**.
+2. Put the old library back. `--yes` answers the question it would ask, so it works in any terminal.
    - **Unraid,** in the terminal. If you changed **PUID** and **PGID**, use your numbers:
 
      ```bash
      docker run --rm -v /mnt/cache/appdata/lodestar:/data -e PUID=99 -e PGID=100 ghcr.io/dvortsis/lodestar-v2:0.6.0 rollback lodestar.pre-v13.db --yes
      ```
 
-   - **Docker Compose,** in the folder that holds `docker-compose.yml`:
+   - **Docker Compose,** in the folder that holds `docker-compose.yml`, with `image:` still on v0.6.0:
 
      ```bash
      docker compose run --rm lodestar rollback lodestar.pre-v13.db --yes
      ```
 
-   - **Windows (the MSI),** in PowerShell opened with **Run as administrator**:
+   - **Windows,** in the same PowerShell:
 
      ```powershell
      & 'C:\Program Files\Lodestar\lodestar.exe' rollback lodestar.pre-v13.db --yes
      ```
 
    **Result:** It prints `Restored lodestar.pre-v13.db.` and the name of the copy it keeps of the newer library.
-3. Choose v0.5.1 again. On Unraid, set **Repository** to `ghcr.io/dvortsis/lodestar-v2:0.5.1`. With Compose, set `image:` to the same. On Windows, install the v0.5.1 MSI over the newer one.
-4. Start Lodestar.
+3. Take the name you added in `config.toml` out again, if you added one there: v0.5.1 won't start with it.
+4. Install v0.5.1 again. On Unraid, set **Repository** to `ghcr.io/dvortsis/lodestar-v2:0.5.1`, then **Apply**. With Compose, set `image:` to the same, then run `docker compose up -d`. On Windows, install the [v0.5.1 MSI](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.5.1) over the newer one.
    **Result:** Your old password works. Lodestar rebuilds the search index, so results fill in while it runs.
+
+#### On the Windows portable ZIP or the Linux service
+
+Use the copy you made before the update. What you deleted or blocked since then comes back, so block it again.
+
+1. Stop Lodestar.
+2. Replace the data folder with your copy. On the portable ZIP, that's the `data` folder. On Linux, with your own folder in place of `/mnt/backup`:
+
+    ```bash
+    sudo mv /var/lib/private/lodestar /var/lib/private/lodestar-v0.6.0
+    sudo cp -a /mnt/backup/lodestar-v0.5.1 /var/lib/private/lodestar
+    ```
+
+3. Install the [v0.5.1 download](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.5.1) the way you installed v0.6.0, and start it.
+   **Result:** Lodestar runs v0.5.1 with your library from before the update.
 
 ### Rebuild the search index
 <!-- index: reindex; rebuild index; lodestar reindex -->
