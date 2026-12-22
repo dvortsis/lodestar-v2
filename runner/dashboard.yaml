@@ -2564,7 +2564,7 @@ gates:
   where: docs/plan/2026-11-06-m8-hardening.md
 - id: G-v1-vs-bitmagnet
   name: '1.0: better than bitmagnet'
-  plain: 'Search and storage beat bitmagnet, measured side by side on lodestar-host in the same hours (your D13 B, §2.85). The three measures that depend on crawl speed (worst hour, discovery to searchable, memory and CPU per stored torrent) are published but don''t gate 1.0 (§2.123). Crawl-rate parity is the 1.1 target.'
+  plain: 'Search speed, storage and memory while searching beat bitmagnet, measured side by side on lodestar-host in the same hours (your D13 B, §2.85). The three measures that depend on crawl speed (worst hour, discovery to searchable, memory and CPU per stored torrent while crawling) are published but don''t gate 1.0 (§2.123). Crawl-rate parity is the 1.1 target.'
   slice: G-v1-vs-bitmagnet
   measure: ''
   target: Every row of the §4.8 scorecard better than bitmagnet's, except crawl rate and the three published rows (§2.123)

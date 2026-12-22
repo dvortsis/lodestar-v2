@@ -826,7 +826,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
       - 100/min stays the 1.0 crawl gate;
       - search, storage, memory and latency must beat bitmagnet at 1.0, measured side by side (a new 1.0 gate, G-v1-vs-bitmagnet, on the RC);
       - crawl-rate parity with bitmagnet is the 1.1 target.
-      - *Refined by §2.123 (2026-12-22): the worst hour, discovery to searchable, and memory and CPU per stored torrent are published but don't gate 1.0.*
+      - *Refined by §2.123 (2026-12-22): the worst hour, discovery to searchable, and memory and CPU per stored torrent at the crawl rate are published but don't gate 1.0. Memory under search load still does.*
     - **Every other recommendation** (21:42:45Z): "yes to all recommendations", for D1 to D12 of the plan, each as its Recommendation column says. The plan is build-plan r6. Its §4 crawler sequence is replaced by §2.86.
       - *D5's condition is settled by §2.123 (2026-12-22): the 50M import doesn't gate 1.0.*
       - **D2 and D10:** `lodestar-host`, the VM on the owner's new Unraid server, is the experiment host of record for G-v06-crawler, G-v1-crawler and G-v1-soak-linux. It was resized to 8 vCPU (cores 4–7) and 32 GiB, as the owner's root agent reported. That report gave the CPU package as capped at 45 W until a new cooler is fitted; §2.84 records "no longer throttled at 45w".
@@ -1115,8 +1115,8 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
      - **2. The 50M import doesn't gate 1.0.** Its full-size goals stay in 1.0.x. Problems users would notice are still fixed before the cut. This settles the condition in §2.85 D5 ("unless the host has spare time in weeks 2–4").
      - **3. Prowlarr and Jackett are in 1.0.** X-consent-gate-lift-account, which lets them through, joins the cut's dependencies. The runner approved the notice wording on the owner's delegation (§2.69), on condition that the slice adds the dialog's password field.
        - **Not covered: the torrent cache.** The runner's question called this "two small pieces of work" and named only Prowlarr and Jackett, but the second piece, X-consent-gate-lift-external, opens the torrent cache instead. It stays off the cut until the owner answers that question on its own.
-     - **4. The bitmagnet comparison:** the three measures that depend on crawl speed are published but don't gate 1.0. They are the worst hour, discovery to searchable, and memory and CPU per stored torrent. This refines §2.85 D13 B.
-       - **Runner's reading:** the scorecard's other rows still gate 1.0. Those are disk per torrent and search latency; memory against bitmagnet is only measured at crawl rate, so it no longer gates. The question didn't name memory, so the runner tells the owner. G-v1-crawler still gates discovery to searchable on its own lines (§2.115).
+     - **4. The bitmagnet comparison:** the three measures that depend on crawl speed are published but don't gate 1.0. The runner's question didn't name them. They are the worst hour, discovery to searchable, and memory and CPU per stored torrent at the crawl rate. This refines §2.85 D13 B.
+       - **Runner's reading:** search, storage, memory and latency must still beat bitmagnet, as §2.85 D13 B says. Memory gates on the run sheet's own figure, the resident peak under search load (`docs/soak/runsheets/vs-bitmagnet-runsheet.md` §1), which doesn't depend on crawl speed. G-v1-crawler still gates discovery to searchable on its own lines (§2.115).
      - Runner records r63.
 
 ## 3. Points still open (not decided by the owner)
