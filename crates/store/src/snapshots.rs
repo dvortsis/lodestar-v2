@@ -2707,7 +2707,18 @@ fn carry_lists(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
                     rusqlite::params_from_iter(cols),
                 )?;
                 let id = tx.last_insert_rowid();
+                // Both stores have V27: the counts, and the mark of a
+                // refresh that was cut off.
                 if reads {
+                    let unfinished: i64 = live.query_row(
+                        "SELECT unfinished FROM subscriptions WHERE id = ?1",
+                        [live_id],
+                        |r| r.get(0),
+                    )?;
+                    tx.execute(
+                        "UPDATE subscriptions SET unfinished = ?2 WHERE id = ?1",
+                        params![id, unfinished],
+                    )?;
                     let mut stmt = live.prepare(
                         "SELECT pending, lines, invalid, truncated FROM subscription_reads
                          WHERE sub_id = ?1",
@@ -5391,6 +5402,11 @@ mod tests {
             [new],
         )
         .unwrap();
+        c.execute(
+            "UPDATE subscriptions SET unfinished = 1 WHERE id = ?1",
+            [new],
+        )
+        .unwrap();
         assert_eq!((both, new), (1, 2));
         // Refreshed since the snapshot: [23] is new.
         c.execute(
@@ -5446,6 +5462,8 @@ mod tests {
                 let sql = "SELECT sub_id, pending, lines, invalid, truncated
                            FROM subscription_reads";
                 assert_eq!(rows(&copy, sql), ["3 0 5 3 1"], "v{version}");
+                let sql = "SELECT id FROM subscriptions WHERE unfinished = 1";
+                assert_eq!(rows(&copy, sql), ["3"], "v{version}");
             }
             // What the store's version of the shared floor list holds and
             // the copy's doesn't waits as a pending removal: blocked.
