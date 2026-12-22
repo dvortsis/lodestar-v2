@@ -1113,8 +1113,8 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
          - If the mean is 85 to 100, Aggressive runs alone for 24 h. If both are under 85, the choice to ship or hold comes to the owner before the cut.
          - testerbox is a physical machine, so round 1's CPU steal limit doesn't apply. CPU contention is recorded instead.
      - **2. The 50M import doesn't gate 1.0.** Its full-size goals stay in 1.0.x. Problems users would notice are still fixed before the cut. This settles the condition in §2.85 D5 ("unless the host has spare time in weeks 2–4").
-     - **3. Prowlarr and Jackett are in 1.0.** X-consent-gate-lift-account and X-consent-gate-lift-external join the cut's dependencies. The notice wording was already approved (§2.69).
-       - **Runner's reading:** X-consent-gate-lift-account is the slice that lets Prowlarr and Jackett through. X-consent-gate-lift-external opens the External class, which is the torrent cache, so having it in 1.0 is the runner's reading of this answer.
+     - **3. Prowlarr and Jackett are in 1.0.** X-consent-gate-lift-account, which lets them through, joins the cut's dependencies. The notice wording was already approved (§2.69).
+       - **Not covered: the torrent cache.** The runner's question called this "two small pieces of work" and named only Prowlarr and Jackett, but the second piece, X-consent-gate-lift-external, opens the torrent cache instead. It stays off the cut until the owner answers that question on its own.
      - **4. The bitmagnet comparison:** the three measures that depend on crawl speed are published but don't gate 1.0. They are the worst hour, discovery to searchable, and memory and CPU per stored torrent. This refines §2.85 D13 B.
        - **Runner's reading:** the scorecard's other rows still gate 1.0, and G-v1-crawler still gates discovery to searchable on its own lines (§2.115).
      - Runner records r63.

@@ -1,4 +1,4 @@
-# Runner records r63 decisions (#TBD)
+# Runner records r63 decisions
 
 Covers the owner's decisions from 2026-12-19 to 2026-12-22 (`docs/owner-decisions.md` §2.120 to §2.123) and the plan they change. The slice-by-slice history since r62 and the stale-doc corrections come in r64.
 
@@ -15,7 +15,7 @@ Covers the owner's decisions from 2026-12-19 to 2026-12-22 (`docs/owner-decision
   - **CR-COMB** depends on G-cr-qual in place of CR-R1 and the experiment host, and promotes the preset that run qualifies. Its note about a second round, and about merging after the cut, is dropped.
   - **R-v1-cut** waits for CR-COMB, so the release candidate carries the defaults that were qualified.
 - **R-v1-cut also gains:**
-  - X-consent-gate-lift-account and X-consent-gate-lift-external (§2.123, item 3);
+  - X-consent-gate-lift-account (§2.123, item 3);
   - M8-CHAOS-2b and X-funnel-crash-reconcile (below).
 - **G-import-50M doesn't gate 1.0,** whenever it runs (§2.123, item 2). Its notes and G-v1's say so.
 - **G-v1-vs-bitmagnet** publishes three measures without gating on them (§2.123, item 4).
@@ -40,7 +40,7 @@ Covers the owner's decisions from 2026-12-19 to 2026-12-22 (`docs/owner-decision
   - at a mean of 85 to 100, Aggressive runs alone for 24 h;
   - if both are under 85, the owner chooses between shipping and holding before the cut.
 - **No CPU steal limit on testerbox,** because it's a physical machine. CPU contention is recorded.
-- **The torrent cache in 1.0.** The owner's answer names Prowlarr and Jackett, which X-consent-gate-lift-account lets through. X-consent-gate-lift-external opens the External class, the torrent cache. The runner reads the answer as covering both.
+- **The torrent cache isn't part of the answer on Prowlarr and Jackett.** The runner's question said "two small pieces of work", but the second, X-consent-gate-lift-external, opens the External class, the torrent cache. It stays off R-v1-cut, and the owner is asked separately.
 - **The scorecard's other rows still gate 1.0** (§2.123, item 4).
 
 ## §2.26 calls (performance and UX; the runner's)
