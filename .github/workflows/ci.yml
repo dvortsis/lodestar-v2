@@ -3,8 +3,8 @@ name: CI
 # A pull request runs only the jobs its files need (.github/scripts/ci_changes.py):
 # docs or web-only changes skip the Rust jobs, the benchmark and importer gates
 # run when a crate they build changes, and each fuzz target runs when a crate it
-# builds changes. macOS tests run on main and nightly, or on a PR labelled
-# `full-ci`, which also runs everything else. Main and nightly always run it all.
+# builds changes. Main, the nightly and a PR labelled `full-ci` run it all.
+# macOS tests have a workflow of their own (macos-nightly.yml, X-ci-trim).
 # Labels are read on the next push; `labeled` isn't a trigger, because a run
 # whose jobs all skip would replace the head's failed checks with skipped ones.
 # To run everything now, add `full-ci` and start CI (and Release) by hand on
@@ -82,6 +82,7 @@ jobs:
       # behind the rust filter: a PR that changes only web.yml or e2e.yml still
       # checks them (X-workflow-tests-filter).
       - run: python3 .github/scripts/test_workflow_concurrency.py
+      - run: python3 -I .github/scripts/test_macos_nightly.py
       # One compiler for CI, the release packages and the image (INFRA-08):
       # rust-toolchain.toml names an exact version; the Dockerfile's build
       # image tag and every stable toolchain step in the workflows name the
@@ -279,17 +280,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
         shard: [lib, bins, tests-a, tests-b]
         exclude:
           - os: ${{ !contains(fromJSON(needs.changes.outputs.test_os), 'ubuntu-latest') && 'ubuntu-latest' || 'none' }}
           - os: ${{ !contains(fromJSON(needs.changes.outputs.test_os), 'windows-latest') && 'windows-latest' || 'none' }}
-          - os: ${{ !contains(fromJSON(needs.changes.outputs.test_os), 'macos-latest') && 'macos-latest' || 'none' }}
     runs-on: ${{ matrix.os }}
     # A hang fails here, not after six hours. At least twice the slowest green
-    # shard per OS over 2026-12-12 to 2026-12-22: Windows 57 min, macOS 38, Linux 28
+    # shard per OS over 2026-12-12 to 2026-12-22: Windows 57 min, Linux 28
     # (one Linux outlier of 91 min left out: X-ci-ok-allowlist).
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 120 || matrix.os == 'macos-latest' && 80 || 60 }}
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 120 || 60 }}
     env:
       # Debug info is most of target/ (the Linux job filled 41 GB free on
       # 2026-11-05). Line tables keep backtraces with file:line. Also part of

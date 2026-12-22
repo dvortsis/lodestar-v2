@@ -1,0 +1,340 @@
+name: macOS nightly
+
+# The workspace's tests on macOS, once a night on main (X-ci-trim). macOS isn't
+# a shipped platform, and GitHub often has no machine for it, which turned
+# ci.yml red on main with nothing wrong. So its shards run here, outside the
+# required `ci-ok`. To test a branch on macOS, run this workflow on it by hand.
+#
+# A shard that gets no machine is tried once more, after the others. If it gets
+# none again it reads "not run": never a pass. The report job alone decides the
+# run: it's green only when all four shards passed. A failure on main opens or
+# updates one tracking issue, and so does a shard without a result two nights
+# running; the issue closes when all four pass.
+
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # The schedule has its own group, so a manual run can't replace a pending
+  # scheduled one.
+  group: macos-nightly-${{ github.event_name == 'schedule' && 'schedule' || github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  test:
+    name: test (macos-latest, ${{ matrix.shard }})
+    # `report` judges the shards. Without this, one that got no machine would
+    # leave the run red even when its second try passed.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [lib, bins, tests-a, tests-b]
+    runs-on: macos-latest
+    # Twice the slowest green shard (38 min, X-ci-ok-allowlist).
+    timeout-minutes: 80
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: "1.100.1"
+      # One cache for both tries; `lib` builds every library's dependencies.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: macos-nightly
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 'lib' }}
+      # The same script as ci.yml's test job (test_macos_nightly.py holds the
+      # copies to it).
+      - name: cargo test --workspace (${{ matrix.shard }})
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then py=python; else py=python3; fi
+          # Not a process substitution: a failing script must fail the step.
+          out=$("$py" .github/scripts/test_shards.py "$SHARD")
+          # No mapfile: macOS may run bash 3.2.
+          plan=()
+          while IFS= read -r line; do plan+=("$line"); done <<< "$out"
+          rc=0
+          for filters in "${plan[@]}"; do
+            filters=${filters%$'\r'}  # in case Windows' Python wrote \r\n
+            # An empty line would run the whole workspace on this shard.
+            if [ -z "$filters" ]; then echo "::error::empty filters for $SHARD"; exit 1; fi
+            echo "cargo test --workspace --no-fail-fast $filters"
+            # $filters is unquoted on purpose: one word per target filter
+            # (test_shards.py allows only [A-Za-z0-9_-] names). The job's bash
+            # sets pipefail, so cargo's status survives the tee.
+            cargo test --workspace --no-fail-fast $filters 2>&1 | tee -a shard-test.log || rc=$?
+          done
+          # Per-shard counts, so the OS totals can be added up and compared.
+          # CARGO_TERM_COLOR=always colours the result lines; awk strips it
+          # (BSD sed on macOS has no \x1b).
+          awk -v shard="$SHARD" -v os="$RUNNER_OS" '
+            { gsub(/\033\[[0-9;]*m/, "") }
+            /^test result: / { b++; p += $4; f += $6; i += $8 }
+            END { printf "%s %s: %d passed, %d failed, %d ignored in %d test binaries\n", os, shard, p, f, i, b }' \
+            shard-test.log | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - name: examples build
+        if: ${{ !cancelled() && matrix.shard == 'bins' }}
+        run: cargo build --workspace --examples --profile test
+
+  # Which shards got no machine: those jobs ended without a runner's name. A
+  # shard that ran and failed isn't tried again.
+  unstarted:
+    name: shards without a machine
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+    outputs:
+      shards: ${{ steps.s.outputs.shards }}
+    steps:
+      - id: s
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOBS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?per_page=100
+          RETRY_SECONDS: "10"
+        run: |
+          set -euo pipefail
+          # The listing can trail a job that has just ended.
+          for attempt in 1 2 3 4 5 6; do
+            if [ "$attempt" -gt 1 ]; then sleep "$RETRY_SECONDS"; fi
+            shards=$(gh api "$JOBS" | jq -ce '
+              if .total_count != (.jobs | length) then error("not every job is listed") else . end
+              | [.jobs[] | select(.name | test("^test \\(macos-latest, (lib|bins|tests-a|tests-b)\\)$"))]
+              | if length != 4 or any(.[]; .conclusion == null) then error("a shard has no conclusion yet") else . end
+              | map(select(.conclusion != "success" and (.runner_name // "") == "")
+                    | {shard: (.name | capture(", (?<s>[a-z-]+)\\)$").s)})') || continue
+            echo "shards=$shards" | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          done
+          echo "::error::this run's jobs couldn't be read"; exit 1
+
+  again:
+    name: second try (macos-latest, ${{ matrix.shard }})
+    needs: unstarted
+    if: always() && needs.unstarted.result == 'success' && needs.unstarted.outputs.shards != '[]'
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.unstarted.outputs.shards) }}
+    runs-on: macos-latest
+    timeout-minutes: 80
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: "1.100.1"
+      # One cache for both tries; `lib` builds every library's dependencies.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: macos-nightly
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 'lib' }}
+      # The same script as ci.yml's test job (test_macos_nightly.py holds the
+      # copies to it).
+      - name: cargo test --workspace (${{ matrix.shard }})
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then py=python; else py=python3; fi
+          # Not a process substitution: a failing script must fail the step.
+          out=$("$py" .github/scripts/test_shards.py "$SHARD")
+          # No mapfile: macOS may run bash 3.2.
+          plan=()
+          while IFS= read -r line; do plan+=("$line"); done <<< "$out"
+          rc=0
+          for filters in "${plan[@]}"; do
+            filters=${filters%$'\r'}  # in case Windows' Python wrote \r\n
+            # An empty line would run the whole workspace on this shard.
+            if [ -z "$filters" ]; then echo "::error::empty filters for $SHARD"; exit 1; fi
+            echo "cargo test --workspace --no-fail-fast $filters"
+            # $filters is unquoted on purpose: one word per target filter
+            # (test_shards.py allows only [A-Za-z0-9_-] names). The job's bash
+            # sets pipefail, so cargo's status survives the tee.
+            cargo test --workspace --no-fail-fast $filters 2>&1 | tee -a shard-test.log || rc=$?
+          done
+          # Per-shard counts, so the OS totals can be added up and compared.
+          # CARGO_TERM_COLOR=always colours the result lines; awk strips it
+          # (BSD sed on macOS has no \x1b).
+          awk -v shard="$SHARD" -v os="$RUNNER_OS" '
+            { gsub(/\033\[[0-9;]*m/, "") }
+            /^test result: / { b++; p += $4; f += $6; i += $8 }
+            END { printf "%s %s: %d passed, %d failed, %d ignored in %d test binaries\n", os, shard, p, f, i, b }' \
+            shard-test.log | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - name: examples build
+        if: ${{ !cancelled() && matrix.shard == 'bins' }}
+        run: cargo build --workspace --examples --profile test
+
+  # It checks nothing out and runs nothing the tests produced, as it holds the
+  # one write permission here (as e2e.yml's all-themes issue job).
+  report:
+    name: macOS result
+    needs: [test, unstarted, again]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      issues: write
+    # Main's reports go one at a time, so two can't both open the issue. Any
+    # other run gets its own group: it can't replace a waiting one of main's.
+    concurrency:
+      group: macos-nightly-issue-${{ github.ref == 'refs/heads/main' && 'main' || github.run_id }}
+      cancel-in-progress: false
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_NUMBER: ${{ github.run_number }}
+          EVENT: ${{ github.event_name }}
+          ON_MAIN: ${{ github.ref == 'refs/heads/main' }}
+          SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RETRY_SECONDS: "10"
+        run: |
+          python3 -I - <<'EOF'
+          import json, os, subprocess, sys, time
+
+          SHARDS = ("lib", "bins", "tests-a", "tests-b")
+          TRIES = ("test", "second try")
+          LABEL = "nightly-macos"
+
+          def api(path, *args, body=None):
+              out = subprocess.run(["gh", "api", f"repos/{os.environ['REPO']}/{path}", *args,
+                                    *(["--input", "-"] if body is not None else [])],
+                                   input=None if body is None else json.dumps(body).encode(),
+                                   stdout=subprocess.PIPE, timeout=60, check=True).stdout
+              return json.loads(out) if out.strip() else None
+
+          def passed(job):
+              return (job["conclusion"] == "success" and bool(job["steps"])
+                      and all(s["conclusion"] in ("success", "skipped") for s in job["steps"]))
+
+          def shards_of(run):
+              """Each shard's result in a run: passed, failed or not run."""
+              answer = api(f"actions/runs/{run}/jobs?per_page=100")
+              if answer["total_count"] != len(answer["jobs"]):
+                  raise ValueError("not every job is listed")
+              results = {}
+              for shard in SHARDS:
+                  names = [f"{t} (macos-latest, {shard})" for t in TRIES]
+                  mine = [j for j in answer["jobs"] if j["name"] in names]
+                  if not any(j["name"] == names[0] for j in mine):
+                      raise ValueError(f"no job listed for {shard}")
+                  if any(j["conclusion"] is None for j in mine):
+                      raise ValueError(f"a job of {shard} has no conclusion yet")
+                  # Only a job with a machine says anything about the tests. A
+                  # failure outweighs a pass, and any word but success fails.
+                  # The steps count too: the shards have continue-on-error, which
+                  # must not turn a failed one into a pass here.
+                  ran = [j for j in mine if j["runner_name"]]
+                  results[shard] = "not run" if not ran else "passed" if all(map(passed, ran)) else "failed"
+              return results
+
+          def retried(read, what):
+              for attempt in range(6):
+                  if attempt:
+                      time.sleep(float(os.environ["RETRY_SECONDS"]))
+                  try:
+                      return read()
+                  except (subprocess.SubprocessError, OSError, ValueError, LookupError, TypeError) as e:
+                      print(f"{what}: {type(e).__name__}: {e}")
+              print(f"::error::{what} couldn't be read")
+              return None
+
+          def night_before():
+              """The results of the scheduled run before this one."""
+              runs = api("actions/workflows/macos-nightly.yml/runs?event=schedule&branch=main&per_page=20")["workflow_runs"]
+              older = [r for r in runs if r["run_number"] < int(os.environ["RUN_NUMBER"])]
+              if not older:
+                  return dict.fromkeys(SHARDS, "no earlier night")
+              return shards_of(max(older, key=lambda r: r["run_number"])["id"])
+
+          results = retried(lambda: shards_of(os.environ["RUN_ID"]), "this run's jobs")
+          if results is None:
+              sys.exit(1)
+          table = "\n".join(["| Shard | Result |", "|---|---|", *(f"| {s} | {r} |" for s, r in results.items())])
+          print(table)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              f.write(f"### macOS tests\n\n{table}\n")
+
+          failed = [s for s, r in results.items() if r == "failed"]
+          idle = [s for s, r in results.items() if r == "not run"]
+          green = not failed and not idle
+          # Said first, whatever happens to the issue below.
+          if failed:
+              print(f"::error::macOS tests failed: {', '.join(failed)}")
+          if idle:
+              print(f"::error::macOS tests not run, no machine: {', '.join(idle)}")
+
+          # A manual run on a branch says nothing about main, so it leaves the issue alone.
+          if os.environ["ON_MAIN"] == "true":
+              lines = []
+              if failed:
+                  lines.append(f"Failed: {', '.join(failed)}.")
+              if idle and os.environ["EVENT"] == "schedule":
+                  before = retried(night_before, "the night before")
+                  twice = [s for s in idle if before and before[s] == "not run"]
+                  if twice:
+                      lines.append(f"No result two nights running, because GitHub had no macOS machine: {', '.join(twice)}.")
+                  if before is None:
+                      lines.append(f"No macOS machine tonight for {', '.join(idle)}; the night before couldn't be read.")
+              # A re-run of an old night, or one that ends late, doesn't close the
+              # issue a newer run opened.
+              if green:
+                  newest = retried(lambda: max(r["run_number"] for r in api(
+                      "actions/workflows/macos-nightly.yml/runs?branch=main&per_page=20")["workflow_runs"]), "the newest run")
+                  if newest is None:
+                      sys.exit(1)
+              if lines or (green and newest <= int(os.environ["RUN_NUMBER"])):
+                  issues = retried(lambda: api(f"issues?labels={LABEL}&state=open&per_page=100"), "the open issues")
+                  if issues is None:
+                      sys.exit(1)
+                  numbers = sorted(i["number"] for i in issues if "pull_request" not in i)
+                  where = f"Run: {os.environ['RUN_URL']}\nCommit: {os.environ['SHA']}\n\n{table}\n"
+                  if lines:
+                      text = "\n".join(lines) + "\n\n" + where
+                      if numbers:
+                          api(f"issues/{numbers[0]}/comments", body={"body": text})
+                      else:
+                          try:
+                              api("labels", body={"name": LABEL, "color": "D93F0B",
+                                                  "description": "The macOS nightly failed or didn't run"})
+                          except subprocess.CalledProcessError:
+                              pass  # it's there already
+                          api("issues", body={"title": "The macOS nightly needs a look", "labels": [LABEL], "body": text})
+                  elif numbers:
+                      api(f"issues/{numbers[0]}/comments", body={"body": "All four macOS shards passed.\n\n" + where})
+                      api(f"issues/{numbers[0]}", "--method", "PATCH",
+                          body={"state": "closed", "state_reason": "completed"})
+
+          sys.exit(0 if green else 1)
+          EOF
