@@ -223,3 +223,9 @@ Answering the runner's four questions from the audit, each with its recommendati
 - 2026-12-22T21:29Z: v0.6.0-rc.1's release run is complete: draft made, update manifest rejected by the owner, run red on that job alone, as expected. v0.5.1 is still the published release.
 - 2026-12-22T21:31Z: X-filter06-07-09-fix is PR #1658 at a8442e78. The owner allowed the other held filter fix's push in its own session; pushed, in review.
 - 2026-12-22T21:39Z: heartbeat: unsafe-code guard ok on main 80cc8f75, no new blockers; main last fully green at 6a7a9064, 80cc8f75 still running.
+- 2026-12-22T21:42Z: S6-07 at 41f17a907 and S6-01 at a4b06feec: added tests read by me, both ready; PRs when I say (S6-07 first).
+- 2026-12-22T22:29Z: #1658's filter budget job red: the CPU (Intel Xeon 6973P-C) has no ENGINE_SPEED entry, so it read about 14% high; not from the PR. I re-run it once. Small slice X-filter-cpu-6973P: its entry, from several jobs (mine).
+- 2026-12-22T22:38Z: main 80cc8f75 fully green. Merged #1656 (677dbca3) and #1655. Slice X-filter-budget-cpus (mine): ENGINE_SPEED entries for the Xeon 6973P-C and 6975P-C, owns crates/filter/tests/props.rs and its decisions file; follow-up X-filter-budget-rederive.
+- 2026-12-22T22:44Z: S6-05 part 1 ready-local at 5e3df6765, hygiene ok, pushed once without a PR; review next (after the filter reviewer).
+- 2026-12-22T22:52Z: merged #1657 M8-CHAOS-2b (Windows smoke 5.70 s). #1659 X-filter-budget-cpus open, in review. Slot 5 free: X-index-bytes next.
+- 2026-12-22T22:53Z: slot 5: X-sec-SD-09 launched (Opus, held; owns crates/lodestar/src/{config,subscriptions}.rs, crates/log/src/url.rs, crates/lodestar/src/update/{check,engine}.rs, update/windows/check.rs, crates/companions/src/compose.rs and tests). X-index-bytes takes slot 2 when X-ci-trim ends.

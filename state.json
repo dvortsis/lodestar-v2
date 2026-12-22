@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-22T21:39:37Z",
+  "updated_at": "2026-12-22T22:53:27Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4261,7 +4261,7 @@
     "fixture-specs-ratelimit": "Running all *.fixture.test.ts against one server trips the password rate limit (detail logs in per test); shortcuts.fixture needs a dev build (/dev/shortcuts). S-e2e fixture job must use one server per spec file or a shared storageState login."
   },
   "blocked_on_owner": [],
-  "launches_today": 35,
+  "launches_today": 36,
   "last_heartbeat": "2026-12-22T21:39:37Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-22T21:39:37Z",
+    "updated": "2026-12-22T22:53:27Z",
     "items": [
       {
         "slot": 1,
@@ -11980,14 +11980,14 @@
       },
       {
         "slot": 5,
-        "slice": "M8-CHAOS-2b",
+        "slice": "X-sec-SD-09",
         "role": "build",
         "agent": "claude",
-        "doing": "Crash and network-failure tests: reviewed, being tested on GitHub",
-        "since": "2026-12-22T16:07:28Z",
+        "doing": "Small private fixes for release 0.6.1",
+        "since": "2026-12-22T22:53:27Z",
         "status": "active",
         "owner": "runner",
-        "session": "session_01MMjhn94KP7RndJVWyRNsJ8"
+        "session": "session_01MMjhnAUYRtDGSa1h77KTLN"
       },
       {
         "slot": 6,
@@ -12134,7 +12134,7 @@
     }
   ],
   "heartbeat": "2026-12-22T21:39:37Z",
-  "updated": "2026-12-22T21:39:37Z",
+  "updated": "2026-12-22T22:53:27Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
     "partial": true,
