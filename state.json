@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-22T02:06:40Z",
+  "updated_at": "2026-12-22T02:39:22Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-22T02:06:40Z",
+    "updated": "2026-12-22T02:39:22Z",
     "items": [
       {
         "slot": 1,
@@ -11980,14 +11980,14 @@
       },
       {
         "slot": 5,
-        "slice": "X-pilot-diag",
+        "slice": "M8-CHAOS-2",
         "role": "build",
         "agent": "claude",
-        "doing": "Fixing one last safety gap in the import test drivers: a low-disk stop must always end the run",
-        "since": "2026-12-22T02:06:40Z",
+        "doing": "Designing crash and network-failure tests that prove workers never lose or double-count a torrent",
+        "since": "2026-12-22T02:39:22Z",
         "status": "active",
         "owner": "runner",
-        "session": "session_01MMjhnCtpyp3egy72y1hypv"
+        "session": "session_01MMjhn94KP7RndJVWyRNsJ8"
       },
       {
         "slot": 6,
