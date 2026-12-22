@@ -88,7 +88,7 @@ Set the names in one place, then restart Lodestar. It reads them only at start.
 
 - **Unraid:** set the names in the template field. Open the container, select **Edit**, set **Allowed host names** (advanced view), then select **Apply**. No such field? Select **Add another Path, Port, Variable, Label or Device** and choose **Variable**. Set **Key** to `LODESTAR_HTTP_ALLOWED_HOSTS` and **Value** to your names.
 - **Docker Compose:** under `environment:` in `docker-compose.yml`, remove the `#` from the `LODESTAR_HTTP_ALLOWED_HOSTS` line and write your names, then run `docker compose up -d`.
-- **Windows and Linux:** add the lines below to `config.toml` in the data folder, then restart Lodestar. Where the file is, and how to create it, is in [section 9.3](09-add-workers.md#93-turn-on-workers-and-publish-the-cluster-port) (Step 1). Open your editor as an administrator on Windows, or use `sudo` on Linux. Restart with `Restart-Service Lodestar` in an [elevated PowerShell](glossary.md#elevated-powershell) on Windows, or `sudo systemctl restart lodestar` on Linux. A service variable on Windows is lost at every update ([section 4.8](04-install-on-windows-and-linux.md#48-keep-lodestar-up-to-date-on-windows)), so use the file. The portable ZIP keeps `config.toml` in its `data` folder. To restart it, press **Ctrl+C** in its console, then open **Start Lodestar.cmd** again ([section 4.3](04-install-on-windows-and-linux.md#43-run-it-or-stop)).
+- **Windows and Linux:** add the lines below to `config.toml` in the data folder, then restart Lodestar. The file is `C:\ProgramData\Lodestar\config.toml` on Windows and `/var/lib/lodestar/config.toml` on Linux. It may not exist yet: then create it. Open your editor as an administrator on Windows, or use `sudo` on Linux. On Linux, run `sudo chmod 644 /var/lib/lodestar/config.toml` afterwards, so Lodestar can read it. Notepad adds `.txt` to the name unless you set **Save as type** to **All files**. Restart with `Restart-Service Lodestar` in an [elevated PowerShell](glossary.md#elevated-powershell) on Windows, or `sudo systemctl restart lodestar` on Linux. A service variable on Windows is lost at every update ([section 4.8](04-install-on-windows-and-linux.md#48-keep-lodestar-up-to-date-on-windows)), so use the file. The portable ZIP keeps `config.toml` in its `data` folder. To restart it, press **Ctrl+C** in its console, then open **Start Lodestar.cmd** again ([section 4.3](04-install-on-windows-and-linux.md#43-run-it-or-stop)).
 
   ```toml
   [http]
@@ -977,7 +977,7 @@ A portable copy works the same way from its own folder. Open PowerShell in the f
 <!-- index: go back to an older version; rollback; pre-v13 -->
 
 > [!WARNING]
-> v0.5.1 has known security problems. Go back only if v0.6.0 doesn't work for you, and tell us why at <https://github.com/dvortsis/lodestar-v2/issues>. Torrents found since the update are lost.
+> Going back brings back security problems that v0.6.0 fixes. Go back only if v0.6.0 doesn't work for you, and tell us why at <https://github.com/dvortsis/lodestar-v2/issues>. Torrents found since the update are lost.
 
 #### With Unraid, Compose or the MSI installer
 
