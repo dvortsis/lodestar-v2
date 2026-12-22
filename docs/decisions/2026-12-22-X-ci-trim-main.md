@@ -6,10 +6,12 @@ CI only; the runner approved the plan and the rulings below on 2026-12-22. This 
 - **The rule is the pull request's own.** `ci_changes.py` looks at what changed; if no file would select a heavy job on a pull request, all of them skip. It's all or none.
 - **"Since" is the newest older push run whose heavy jobs all passed, or are running now,** not the push's `before` (runner). A merge whose run was cancelled is covered by the next one. On 2026-12-22 seven push runs were cancelled before their tests were chosen, one of them for a Rust change.
   - A waiting job doesn't count, because it can still be replaced or cancelled. Nor does a failed one: a docs merge must not go green over a red Rust merge. A run that skipped its heavy jobs doesn't count either.
-  - **One gap is left:** a run whose heavy jobs were running can still be stopped by hand after a docs merge relied on it. The docs merge stays green, and the stopped run reads `cancelled`. The next push covers it. Until then only the runner's sweep shows it, by treating a cancelled run as untested unless a newer one tested everything.
+  - **One gap is left:** a run whose heavy jobs were running can still fail, or be stopped by hand, after a docs merge relied on it. The docs merge stays green while the older run reads `failure` or `cancelled`. The next push covers it. Until then only the runner's sweep shows it, by reading the newest run whose heavy jobs all ran, and treating a cancelled one as untested.
   - `filter budget (§20.8)` has to have passed too, although it's outside `ci-ok`. When it fails on a noisy runner, the next merge runs everything.
 - **When it can't tell, they run:** no such run among the last 20, an API error or a short listing, a commit missing from the clone or not in the head's history, or a lookup job that failed or said nothing.
 - **Three files that Rust tests read join the Rust path rules:** `release.yml`, the Dockerfile and the portable README. Pull requests missed them too, and `main` was the backstop. A test now finds any file in the main folders outside the crates (`docs/`, `packaging/`, `.github/` and so on) that Rust code names in full and the rules miss.
+- **`.gitattributes` and the clippy and rustfmt settings join them too** (runner): the first decides line endings on Windows for files Rust tests read.
+- **The unsafe-code check gets a job of its own on every run** (runner). It reads workflows, scripts and Dockerfiles that no Rust path rule selects, so its static part (`--static-only`) has no path rule and needs no other job. The full check stays in `fmt + clippy`.
 - **The drift jobs still run on every merge,** and the nightly and manual runs still run everything.
 
 ## The lookup is a job of its own, `untested`
@@ -36,7 +38,7 @@ CI only; the runner approved the plan and the rulings below on 2026-12-22. This 
 
 ## No 60-second fuzz on pushes to `main`
 - `fuzz-nightly.yml` gives every target 600 s a night, and pull requests keep their 60 s.
-- **What could slip through:** a crash that only two merges together cause shows up the next morning, not within hours.
+- **What could slip through:** a crash that only two merges together cause, or a fuzz build they break together, shows up the next morning, not within hours.
 - **The nightly now saves the build cache those pull requests start from.** Pushes to `main` used to. Both jobs share one cache key, and the nightly sets the same two `CARGO_` variables, which are part of it. A cache saved by the scheduled run on `main` is visible to pull requests.
 - **A missing cache only costs time:** about 4.6 minutes a shard, by the reviewer's measurement (455 s against 180 s). The key includes the compiler, so pull requests pay it from the first new toolchain of the day until the nightly has saved. The nightly often starts hours late, so that can be half the day.
 - A test holds the two jobs' key, workspace, toolchain, build command and variables together.

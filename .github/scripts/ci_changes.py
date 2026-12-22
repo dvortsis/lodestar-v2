@@ -91,6 +91,8 @@ RUST_ALSO = re.compile(
     r"^web/src/lib/api/openapi\.json$|^web/licenses/"
     r"|^\.github/scripts/(test_)?licenses\.py$|^\.github/scripts/fixtures/licenses/"
     r"|^\.github/scripts/(test_)?log_lint\.py$"
+    # Line endings on Windows, for files Rust tests read, and the lint job's own settings.
+    r"|^(.*/)?\.gitattributes$|^\.?(clippy|rustfmt)\.toml$"
     # The unsafe-code check, also in the lint job: it reads every .rs file, so a
     # .rs file outside the crates (a new crate, loose evidence) runs it too.
     r"|^\.github/scripts/(test_)?unsafe_policy\.py$|^.*\.rs$"

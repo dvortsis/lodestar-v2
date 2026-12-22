@@ -547,7 +547,29 @@ class TestSystems(unittest.TestCase):
         self.assertEqual(EndToEnd.run_pr(self, {"docs/x.md": "x"})["test_os"], "[]")
 
 
+class DiffListsOldPaths(unittest.TestCase):
+    def test_a_file_moved_out_of_a_crate_lists_its_old_path_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=tmp, check=True,  # noqa: E731
+                                            capture_output=True, text=True).stdout.strip()
+            git("init", "-q")
+            (Path(tmp) / "crates/a").mkdir(parents=True)
+            (Path(tmp) / "docs").mkdir()
+            (Path(tmp) / "crates/a/data.txt").write_text("a line\n" * 50)
+            git("add", "."), git("commit", "-q", "-m", "base")
+            base = git("rev-parse", "HEAD")
+            git("mv", "crates/a/data.txt", "docs/data.txt"), git("commit", "-q", "-m", "move")
+            with unittest.mock.patch.object(ci_changes, "ROOT", Path(tmp)):
+                self.assertEqual(ci_changes.diff(base, git("rev-parse", "HEAD")), ["crates/a/data.txt", "docs/data.txt"])
+
+
 class OutsideReaders(unittest.TestCase):
+    def test_line_endings_and_lint_settings_select_the_rust_jobs(self):
+        for f in (".gitattributes", "docs/x/.gitattributes", "clippy.toml", ".clippy.toml", "rustfmt.toml", ".rustfmt.toml"):
+            self.assertEqual(ci_changes.select([f])["rust"], "true", f)
+        for f in ("docs/gitattributes", ".gitattributes.md", "docs/clippy.toml"):
+            self.assertEqual(ci_changes.select([f])["rust"], "false", f)
+
     """A file outside the crates that Rust names by its path must run the Rust jobs."""
 
     def test_every_file_rust_code_names_selects_the_rust_jobs(self):

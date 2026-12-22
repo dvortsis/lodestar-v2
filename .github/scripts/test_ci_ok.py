@@ -374,6 +374,14 @@ class CiOkScriptTest(unittest.TestCase):
         self.assertEqual(selects(self.code), {i: out for i, out in want.items() if i in needs})
         self.assertIn("          EVENT: ${{ github.event_name }}\n", self.body)
 
+    def test_a_job_that_always_runs_must_not_be_skipped(self):
+        for name in ("changes", "unsafe-policy"):
+            for main_push in (False, True):
+                jobs = [*self.jobs, ("unsafe-code check", "success", True)]
+                needs = {**self.needs, "unsafe-policy": "success"}
+                self.passes(run_check(self.code, needs, jobs, main_push=main_push))
+                self.fails(run_check(self.code, {**needs, name: "skipped"}, jobs, main_push=main_push), f"{name} was skipped, but it always runs")
+
     def test_a_failed_changes_job_fails_the_check(self):
         self.fails(self.check(needs={"changes": "failure"}), "changes ended as failure")
         self.fails(self.check(needs={"untested": "failure"}), "untested ended as failure")
@@ -568,7 +576,7 @@ class OtherAggregatesTest(unittest.TestCase):
 
 class PinTest(unittest.TestCase):
     # ci-ok's needs, and each time limit (docs/decisions/2026-12-22-X-ci-ok-allowlist.md).
-    NEEDS = ("changes, untested, lint, openapi, test, size-budget, search-latency, relevance, importer, fuzz, log-bench, "
+    NEEDS = ("changes, untested, unsafe-policy, lint, openapi, test, size-budget, search-latency, relevance, importer, fuzz, log-bench, "
              "mmap-retention, windows-gc-stress, windows-service-smoke, soak-tools, soak-collector-windows, "
              "unraid-templates, companion-pins, update-manifest, infra, advisories, rust-docs")
     LIMITS = {"test": "${{ matrix.os == 'windows-latest' && 120 || 60 }}",
@@ -579,6 +587,13 @@ class PinTest(unittest.TestCase):
         body = job("ci.yml", "ci-ok")
         self.assertIn(f"    needs: [{self.NEEDS}]\n", body)
         self.assertIn('          RETRY_SECONDS: "10"\n', body)
+
+    def test_the_unsafe_code_check_runs_on_everything(self):
+        body = job("ci.yml", "unsafe-policy")
+        self.assertNotRegex(body, r"(?m)^    (if|needs|continue-on-error):")
+        self.assertIn("      - run: python3 -I .github/scripts/unsafe_policy.py --static-only\n", body)
+        self.assertNotRegex(body, r"(?m)^        (if|continue-on-error):")
+        self.assertIn("unsafe_policy.py --record", job("ci.yml", "lint"))  # the full one stays
 
     def test_the_time_limits(self):
         for name, limit in self.LIMITS.items():

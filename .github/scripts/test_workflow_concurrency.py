@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 
 import test_ci_ok
-from test_ci_ok import CiOkScriptTest, OtherAggregatesTest, PinTest  # noqa: F401 (run here, in every changes job)
+from test_ci_ok import CiOkScriptTest, OtherAggregatesTest, PinTest, UntestedTest  # noqa: F401 (run here, in every changes job)
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / "workflows"
 PR_ONLY = "${{ github.event_name == 'pull_request' }}"
@@ -36,7 +36,7 @@ HEAVY_IF = re.compile(
 HEAVY = set(re.search(r"^          HEAVY: (.*)$", (WORKFLOWS / "ci.yml").read_text(), re.M).group(1).split())
 # Drift and other checks, and the fuzz job (never on a push): never in a shared group.
 ALWAYS = {
-    "changes", "untested", "openapi", "size-budget", "soak-tools", "unraid-templates", "companion-pins",
+    "changes", "untested", "unsafe-policy", "openapi", "size-budget", "soak-tools", "unraid-templates", "companion-pins",
     "advisories", "infra", "update-manifest", "rust-docs", "windows-service-smoke", "ci-ok", "fuzz",
 }
 
@@ -53,6 +53,14 @@ def top_level_concurrency(text):
                 block.append(nxt)
             return block
     return None
+
+
+class LoadedTests(unittest.TestCase):
+    def test_every_test_of_test_ci_ok_runs_here(self):
+        # No workflow runs that file itself, so a class left out of the import never runs in CI.
+        cases = {n for n, c in vars(test_ci_ok).items() if isinstance(c, type) and issubclass(c, unittest.TestCase)}
+        self.assertTrue(cases)
+        self.assertEqual({n for n in cases if globals().get(n) is not getattr(test_ci_ok, n)}, set())
 
 
 class ConcurrencyTest(unittest.TestCase):
