@@ -9,6 +9,7 @@ network (`ScriptTests`), so nothing here crawls, sleeps for long or needs root.
 
 import contextlib
 import copy
+import hashlib
 import io
 import http.server
 import json
@@ -42,11 +43,12 @@ import watch as watching  # noqa: E402
 
 IMAGE = "f" * 64
 UPLINK, EXIT, OTHER = "1" * 64, "2" * 64, "3" * 64
-LEAK_OK = "ok endpoint_blocked\nok no_egress_captured_down\ncount captured_packets_down 0\nok leak_test\n"
+LEAK_OK = "".join(f"ok {n}\n" for n in sorted(verdict.LEAK_SHOWN)) + "".join(
+    f"count {n} 0\n" for n in sorted(verdict.LEAK_ZERO)) + "count stop_window_endpoint_packets 9\nok leak_test\n"
 NO_HANDSHAKE = f"fail {verdict.HANDSHAKE}\nskip dns_up\nok no_egress_captured_down\nfail leak_test\n"
 LEAKED = "ok endpoint_blocked\nfail no_egress_captured_down\ncount captured_packets_down 4\nfail leak_test\n"
-WATCH = {"schema": 1, "stop": None, "vpn_ok": True, "host_ok": True, "hung_before_stop": False,
-         "pauses": []}
+START, END = "2026-11-03T06:00:00Z", "2026-11-04T07:10:00Z"  # test_analyze_cr's clock, and past its last reading
+WATCH = {"schema": 1, "entry_id": "G-cr-qual-1", "watched_from": "2026-11-03T06:00:10Z", "watched_to": END, "stop": None, "vpn_ok": True, "host_ok": True, "hung_before_stop": False, "pauses": []}
 
 
 class Sim(rounds.Round1Sim, regimes.RegimeSim):
@@ -57,12 +59,19 @@ class Sim(rounds.Round1Sim, regimes.RegimeSim):
                          **{**dict(hours=24, hour_s=3600, warm_min=60, rehearsal=False, reason="first_start",
                                    backlog_share=0.3), **kw})
         self.egress = lambda k: {"read": "ok", "hash": EXIT}
-        self.run_extra, self.with_digest = {}, False
+        self.run_extra, self.result_extra, self.with_digest = {}, {}, False
 
     def write(self, root, extra_seconds=120):
         self.edits.append((lambda e, i: True, self.add_egress))
         root = super().write(root, extra_seconds)
+        rows = [json.loads(l) for l in (root / "samples.jsonl").read_text().splitlines()]
+        if (root / "result.json").exists():
+            result = json.loads((root / "result.json").read_text())
+            ended = datetime.fromisoformat(rows[-1]["time"].replace("Z", "+00:00")) + timedelta(seconds=30)
+            result.update(process_identity=rows[0]["process_identity"], ended=ended.isoformat())
+            (root / "result.json").write_text(json.dumps({**result, **self.result_extra}))
         run = json.loads((root / "run.json").read_text())
+        run.update(process_identity=rows[0]["process_identity"], started=START, network={"gluetun_network_parent": True})
         run.update(sha256=IMAGE, sha256_kind="image_id", logical_cpus=4, round1={**verdict.PLACEMENT, "arm": self.arm},
                    network_identity={"uplink_hash": UPLINK, "provider": "pia", "protocol": "wireguard"}, **self.run_extra)
         if not self.with_digest:
@@ -71,23 +80,29 @@ class Sim(rounds.Round1Sim, regimes.RegimeSim):
         return root
 
     def add_egress(self, row, lines):
+        row.setdefault("health", 200)
+        row.setdefault("network_parent_identity", "gluetun:1")
+        row.setdefault("network_parent_running", True)
         for k in row.get("boundary") or []:
             row["egress"] = self.egress(k)
 
 
-def write_run(root, sim=None, watch=None, qual=None, leak1=LEAK_OK, leak2=LEAK_OK, retest=None, host=True):
+def write_run(root, sim=None, watch=None, qual=None, leak1=LEAK_OK, leak2=LEAK_OK, retest=None, host=True, end=None):
     root = Path(root)
     root.mkdir(parents=True)
     sim = sim or Sim()
     sim.write(root / "run")
     doc = {"schema": 1, "kind": "cr_qual_run", "preset": sim.preset, "commit": cr.COMMIT,
            "image_id": "sha256:" + IMAGE, "fresh_folder": True, "entry_id": "G-cr-qual-1", "tools_commit": "c" * 40,
-           "notice_version": 3, **(qual or {})}
+           "notice_version": 3, "written_utc": "2026-11-03T05:50:00Z", **(qual or {})}
     (root / "qual.json").write_text(json.dumps(doc))
     (root / "watch.json").write_text(json.dumps({**WATCH, **(watch or {})}))
-    for name, text in (("leak1.log", leak1), ("leak2.log", leak2), ("leak2-retest.log", retest)):
-        if text is not None:
-            (root / name).write_text(text)
+    logs = {n: t for n, t in (("leak1.log", leak1), ("leak2.log", leak2), ("leak2-retest.log", retest)) if t is not None}
+    for name, text in logs.items():
+        (root / name).write_text(text)
+    (root / "end.json").write_text(json.dumps({
+        "schema": 1, "entry_id": "G-cr-qual-1", "stopped_utc": END, "exit_code": 0, "oom_killed": False,
+        "leak_logs": {n: hashlib.sha256(t.encode()).hexdigest() for n, t in logs.items()}, **(end or {})}))
     if host:
         t0, lines = cr.T0 + timedelta(minutes=50), [{"kind": "header", "vcpus": 4}]
         lines += [{"utc": (t0 + timedelta(seconds=10 * i)).isoformat().replace("+00:00", "Z"), "cpu": 0.9 if i % 10 == 0 else 0.4,
@@ -141,7 +156,7 @@ class WholeRunTests(RunBase):
         report = self.judged(Sim("aggressive"))
         self.assertEqual((report["verdict"], report["next"]), ("PASS", "promote_aggressive"))
         mixed = self.judged(Sim("aggressive"), qual={"preset": "balanced"})
-        self.assertEqual((mixed["verdict"], mixed["invalid"]), ("NO VERDICT", ["segment_invalid"]))
+        self.assertEqual((mixed["verdict"], mixed["invalid"]), ("NO VERDICT", ["segment_invalid", "settings_not_confirmed"]))
 
     def test_a_slow_run_fails(self):
         report = self.judged(Sim(rate=90.0))
@@ -167,7 +182,7 @@ class WholeRunTests(RunBase):
         sim.effective["utp"] = False
         report = self.judged(sim)
         self.assertEqual((report["verdict"], report["invalid"], report["failed_checks"]),
-                         ("NO VERDICT", ["segment_void"], ["declared_switches"]))
+                         ("NO VERDICT", ["segment_void", "settings_not_confirmed"], ["declared_switches"]))
 
     def test_the_wrong_preset_in_effect_gives_no_verdict(self):
         sim = Sim()
@@ -243,9 +258,9 @@ class WholeRunTests(RunBase):
         for name, text, want in (
                 ("run/result.json", json.dumps({**result, "reason": "process_exited_1", "shutdown": [1]}), 4),
                 ("run/result.json", json.dumps({**result, "reason": [1]}), 4),
-                ("watch.json", json.dumps({**WATCH, "pauses": [{"utc": "2026-01-01T00:00:00Z", "seconds": 0}]})
+                ("watch.json", json.dumps({**WATCH, "pauses": [{"utc": "2026-11-03T08:00:00Z", "seconds": 0}]})
                  .replace('"seconds": 0', '"seconds": ' + "9" * 400), 4),
-                ("watch.json", json.dumps({**WATCH, "pauses": [{"utc": "2026-01-01T00:00:00Z", "seconds": 1e308}]}), 4),
+                ("watch.json", json.dumps({**WATCH, "pauses": [{"utc": "2026-11-03T08:00:00Z", "seconds": 1e308}]}), 4),
                 ("run/run.json", json.dumps({**json.loads((root / "run/run.json").read_text()), "network_identity": [1]}), 4),
                 ("host.jsonl", deep + "\n", 0)):
             with self.subTest(name=name, text=text[:80]):
@@ -283,6 +298,93 @@ class WholeRunTests(RunBase):
                     self.assertEqual(json.loads((out / "verdict.json").read_text())["verdict"], "NO VERDICT")
 
 
+class OneRunTests(RunBase):
+    """The records have to be of one run, and of one VPN container, whatever watch.json says."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.temp.cleanup)
+        cls.clean = write_run(Path(cls.temp.name) / "run", host=False)
+
+    def changed(self, name, change):
+        self.n += 1
+        root = Path(shutil.copytree(self.clean, self.tmp / f"copy{self.n}"))
+        path = root / name
+        if name.endswith(".jsonl"):
+            rows = [json.loads(l) for l in path.read_text().splitlines()]
+            change(rows)
+            path.write_text("".join(json.dumps(x) + "\n" for x in rows))
+        else:
+            doc = json.loads(path.read_text())
+            change(doc)
+            path.write_text(json.dumps(doc))
+        return verdict.judge_folder(root)
+
+    def test_the_vpn_container_must_be_one_and_running_in_every_row(self):
+        for name, change in (
+                ("run/result.json", lambda d: d.update(network_parent_changes=1)),
+                ("run/samples.jsonl", lambda rows: [x.update(network_parent_identity="gluetun:2") for x in rows[700:]]),
+                ("run/samples.jsonl", lambda rows: rows[700].update(network_parent_running=False)),
+                ("run/samples.jsonl", lambda rows: rows[700].pop("network_parent_identity")),
+                ("run/run.json", lambda d: d.update(network={"gluetun_network_parent": False}))):
+            with self.subTest(name=name):
+                report = self.changed(name, change)
+                self.assertEqual((report["verdict"], report["invalid"]), ("NO VERDICT", ["vpn_container_changed"]))
+
+    def test_a_record_of_another_run_gives_no_verdict(self):
+        for name, change in (
+                ("run/result.json", lambda d: d.update(ended="2020-01-01T00:00:00Z")),
+                ("run/result.json", lambda d: d.update(samples=5)),
+                ("run/result.json", lambda d: d.update(process_identity="other")),
+                ("run/run.json", lambda d: d.update(process_identity="other")),
+                ("run/run.json", lambda d: d.update(started="2026-11-01T06:00:00Z")),
+                ("qual.json", lambda d: d.update(written_utc="2026-11-03T03:00:00Z")),
+                ("qual.json", lambda d: d.update(entry_id="G-cr-qual-2")),
+                ("watch.json", lambda d: d.update(entry_id="G-cr-qual-2")),
+                ("watch.json", lambda d: d.update(watched_from="2026-11-03T09:00:00Z")),
+                ("watch.json", lambda d: d.update(watched_to="2026-11-03T20:00:00Z")),
+                ("end.json", lambda d: d.update(entry_id="G-cr-qual-2")),
+                ("end.json", lambda d: d.update(stopped_utc="2026-11-03T20:00:00Z")),
+                ("end.json", lambda d: d["leak_logs"].update({"leak2.log": "0" * 64})),
+                ("end.json", lambda d: d["leak_logs"].pop("leak1.log")),
+                ("end.json", lambda d: d["leak_logs"].update({"leak2-retest.log": "0" * 64}))):
+            with self.subTest(name=name):
+                report = self.changed(name, change)
+                self.assertEqual((report["verdict"], report["invalid"]), ("NO VERDICT", ["records_dont_match"]))
+
+    def test_a_malformed_end_record_is_unusable(self):
+        for change in ({"schema": 2}, {"exit_code": "0"}, {"exit_code": True}, {"oom_killed": None}, {"leak_logs": []},
+                       {"leak_logs": {"other.log": "0"}}, {"stopped_utc": "now"}):
+            with self.subTest(change=change):
+                self.assertIn("end_record_unusable", self.changed("end.json", lambda d, c=change: d.update(c))["invalid"])
+
+    def test_failed_health_checks_are_noted_with_their_share(self):
+        report = self.changed("run/samples.jsonl", lambda rows: [x.update(health=503) for x in rows[700:702]])
+        self.assertEqual((report["verdict"], report["notes"][0], report["health_checks"]["failed"]),
+                         ("PASS", "health_checks_failed", 2))
+        self.assertIn(f"Health checks failed: 2 of {report['health_checks']['readings']} (0.1", verdict.markdown(report))
+
+    def test_memory_that_reads_zero_is_seen(self):
+        report = self.changed("run/samples.jsonl", lambda rows: [x.update(private_bytes=0) for x in rows])
+        self.assertEqual((report["verdict"], report["lines"]["memory_slope"]["status"]), ("NO VERDICT", "not_measured"))
+
+    def test_a_missing_result_is_a_lost_collector(self):
+        root = self.run_of(host=False)
+        (root / "run/result.json").unlink()
+        self.assertIn("collector_lost", verdict.judge_folder(root)["invalid"])
+
+    def test_every_field_the_collector_writes_is_accounted_for(self):
+        """The table in the decisions file names each one, so a new field has to be thought about."""
+        source = Path(verdict.analyze_cr.collect.__file__).read_text()
+        fields = set(re.findall(r'\b(?:row|run|result|extra)\["([a-z0-9_]+)"\]', source))
+        for block in (r"\n        run = \{(.*?)\n        \}", r"\n                row = \{(.*?)\}\n", r"\n        result = \{(.*?)\n        \}"):
+            fields |= set(re.findall(r'"([a-z0-9_]+)":', re.search(block, source, re.S)[1]))
+        self.assertGreater(len(fields), 50)
+        table = (HERE.parents[2] / "docs/decisions/2026-12-22-X-cr-qual-sheet.md").read_text()
+        self.assertEqual({f for f in fields if f"`{f}`" not in table}, set())
+
+
 class ExitTests(RunBase):
     def test_a_changed_exit_gives_no_verdict(self):
         sim = Sim()
@@ -306,6 +408,8 @@ class ExitTests(RunBase):
         self.assertEqual(verdict.exit_problems([row(0, boundary=[0], egress=bad), row(90, egress=good)], UPLINK), [])
         self.assertEqual(verdict.exit_problems([row(0, boundary=[0], egress=bad), row(91, egress=good)], UPLINK),
                          ["exit_not_checked"])
+        self.assertEqual(verdict.exit_problems([row(0, egress=good), row(60, boundary=[0], egress=bad)], UPLINK),
+                         ["exit_not_checked"])  # a reading before the hour doesn't cover it
         self.assertEqual(verdict.exit_problems([row(0, boundary=[0], egress=good)], None), ["exit_not_checked"])
         retries = [dict(good, utc="2026-01-01T00:00:40Z")]
         self.assertEqual(verdict.exit_problems([row(0, boundary=[24], egress=bad, egress_retries=retries)], UPLINK), [])
@@ -336,6 +440,9 @@ class RuleBase(unittest.TestCase):
     def watch(self, **kw):
         self.ev["watch"] = verdict.check_watch({**WATCH, **kw})
 
+    def exits(self, code, oom=False):
+        self.ev["end"] = {**self.ev["end"], "exit_code": code, "oom_killed": oom}
+
     def judge(self, diagnosed=None):
         report = verdict.judge(self.ev, diagnosed)
         self.assertEqual(verdict.problems(report), [])
@@ -365,6 +472,7 @@ class OrderOfJudgementTests(RuleBase):
         report = self.judge()
         self.assertEqual((report["verdict"], report["judged_at_step"], report["lines_judged"]), ("NO VERDICT", 2, False))
         self.assertEqual(report["next"], "new_entry")
+        self.assertEqual({l["status"] for l in report["lines"].values()}, {"not_judged"})
         table = [l for l in verdict.markdown(report).splitlines() if l.startswith("| ")][1:]
         self.assertEqual(len(table), 5)
         self.assertTrue(all(l.endswith("| not judged |") for l in table), table)
@@ -412,6 +520,15 @@ class LineTests(RuleBase):
         report = self.judge()
         self.assertEqual((report["verdict"], report["lines"]["worst_hour"]["hours_under"]), ("FAIL", 1))
         self.assertEqual(report["lines"]["mean"]["status"], "met")  # no hour is excused by the rest
+
+    def test_the_report_gives_each_latency_line_its_own_limit(self):
+        text = verdict.markdown(self.judge())
+        self.assertRegex(text, r"p50 discovery to searchable, in a backlog \| [^|]* \| at most 120 s \|")
+        self.assertRegex(text, r"p95 discovery to searchable, without a backlog \| [^|]* \| at most 600 s \|")
+
+    def test_a_memory_reading_of_zero_is_no_measurement(self):
+        self.ev["zero_memory"] = True
+        self.assertEqual((self.status("memory_slope"), self.judge()["verdict"]), ("not_measured", "NO VERDICT"))
 
     def test_a_missing_hour_is_not_measured(self):
         self.ev["segment"]["numerator"]["hourly"].pop()
@@ -499,7 +616,9 @@ class LineTests(RuleBase):
 
 class LodestarFailureTests(RuleBase):
     def end(self, reason, **result):
-        self.ev["result"].update(reason=reason, **result)
+        self.ev["result"].update(reason=reason, **{"shutdown": {}, **result})
+        code = self.ev["result"]["shutdown"].get("exit_code")
+        self.exits(code)
         self.ev["segment"].pop("numerator", None)
 
     def test_a_crash_with_a_healthy_vpn_and_host_is_a_fail(self):
@@ -516,6 +635,10 @@ class LodestarFailureTests(RuleBase):
                 self.end(reason)
                 want = ("NO VERDICT", 2) if reason in verdict.UNCLEAR_REASONS else ("FAIL", 1)
                 self.assertEqual((self.judge()["verdict"], self.judge()["judged_at_step"]), want)
+
+    def test_a_result_the_collector_couldnt_finish_writing_gives_no_verdict(self):
+        self.ev["result"].update(finalization_complete=False, publication_failures=["status"])
+        self.assertEqual(self.judge()["invalid"], ["evidence_unreadable"])
 
     def test_a_whole_window_that_ended_badly_gives_no_verdict(self):
         self.ev["result"]["reason"] = "collector_error"
@@ -553,7 +676,7 @@ class LodestarFailureTests(RuleBase):
 
     def test_vpn_trouble_in_the_evidence_outranks_the_watchs_word(self):
         self.end("three_consecutive_health_failures")
-        self.watch(stop="lodestar_hung", pauses=[{"utc": "2026-01-01T00:00:00Z", "seconds": 45}])
+        self.watch(stop="lodestar_hung", pauses=[{"utc": "2026-11-03T12:00:00Z", "seconds": 45}])
         self.assertEqual((self.judge()["verdict"], self.judge()["lodestar_failure"]["cause"]), ("NO VERDICT", "outside"))
         self.watch(stop="lodestar_hung")
         for problem in ("exit_changed", "exit_is_the_uplink"):
@@ -564,8 +687,69 @@ class LodestarFailureTests(RuleBase):
         for reason, what in (("process_exited_identity_changed", "lodestar_restarted"),
                              ("process_exited_container_removed", "lodestar_exited")):
             self.end(reason, shutdown={"exit_code": None})
-            self.watch(stop="lodestar_restarted")
+            self.watch(stop=what)
             self.assertEqual(self.judge()["lodestar_failure"], {"what": what, "cause": "unclear", "diagnosed": None})
+
+    def whole(self, code, oom=False, **watch):
+        self.ev = copy.deepcopy(self.clean)
+        self.ev["result"]["shutdown"] = {}  # in a round run the collector leaves it running, and end.json has the code
+        self.exits(code, oom)
+        self.watch(**watch)
+        return self.judge()
+
+    def test_the_exit_code_is_read_whatever_the_reason(self):
+        report = self.whole(101)
+        self.assertEqual((report["verdict"], report["judged_at_step"], report["exit_code"]), ("FAIL", 1, 101))
+        self.end("operator_stop", shutdown={"stop_mode": "already_exited_101", "exit_code": 101})
+        self.watch(stop="scrape_failed")
+        self.assertEqual(self.judge()["verdict"], "FAIL")
+
+    def test_killed_after_a_whole_window_keeps_its_verdict_and_goes_to_the_runner(self):
+        report = self.whole(137)
+        self.assertEqual((report["headline"], report["next"]), ("PASS, didn't stop in time, was killed", "runner_confirms"))
+        self.mean(90.0)
+        self.assertEqual(self.judge()["headline"], "FAIL, didn't stop in time, was killed")
+        report = self.whole(143)
+        self.assertEqual((report["headline"], report["notes"]), ("PASS", ["ended_by_the_signal"]))
+        self.ev["last_anon"] = 300 << 20
+        self.assertEqual(self.whole(137, oom=True)["lodestar_failure"]["cause"], "unclear")
+
+    def test_an_unknown_or_contradicted_exit_code_after_a_whole_window_gives_no_verdict(self):
+        self.assertEqual(self.whole(None)["invalid"], ["exit_code_unknown"])
+        self.ev["result"]["shutdown"] = {"exit_code": 0}
+        self.exits(101)
+        self.assertEqual(self.judge()["invalid"], ["exit_code_unknown"])
+
+    def test_the_watchs_word_alone_is_no_clear_cause(self):
+        for code in (0, 137, 143, None):
+            self.end("operator_stop", shutdown={"exit_code": code})
+            for stop in ("lodestar_exited", "lodestar_restarted"):
+                self.watch(stop=stop)
+                self.assertEqual((self.judge()["verdict"], self.judge()["lodestar_failure"]["cause"]), ("NO VERDICT", "unclear"))
+        self.end("operator_stop", shutdown={"exit_code": 1})
+        self.watch(stop="lodestar_exited")
+        self.assertEqual(self.judge()["verdict"], "FAIL")
+        for word in verdict.LODESTAR_STOPS:  # a whole window and a clean end say otherwise
+            self.assertEqual(self.whole(0, stop=word)["lodestar_failure"]["cause"], "unclear")
+
+    def test_a_crash_before_the_settings_were_seen_isnt_the_candidates(self):
+        for name in sorted(verdict.SETTINGS_SHOWN):
+            self.end("process_exited_101", shutdown={"exit_code": 101})
+            self.ev["segment"] = copy.deepcopy(self.clean["segment"])
+            self.assertEqual(self.judge()["verdict"], "FAIL")
+            self.ev["segment"]["checks"] = [c for c in self.ev["segment"]["checks"] if c["check"] != name]
+            report = self.judge()
+            self.assertEqual((report["verdict"], "settings_not_confirmed" in report["invalid"]), ("NO VERDICT", True))
+            self.assertEqual(report["lodestar_failure"]["what"], "lodestar_exited")
+        self.ev["segment"] = None
+        self.assertEqual(self.judge()["verdict"], "NO VERDICT")
+
+    def test_a_crash_and_a_leak_is_a_fail_with_the_leak_on_the_first_line(self):
+        self.end("process_exited_101", shutdown={"exit_code": 101})
+        self.ev["leak2"] = LEAKED
+        report = self.judge()
+        self.assertEqual((report["headline"], report["security_findings"]),
+                         ("FAIL, the second leak test found a leak", ["leak_check_failed_second"]))
 
     def test_a_hang_only_the_watch_saw_is_a_fail(self):
         self.end("operator_stop")
@@ -580,7 +764,13 @@ class LodestarFailureTests(RuleBase):
                 self.assertIn("cause_outside", self.judge()["invalid"])
                 self.assertEqual(self.judge()["verdict"], "NO VERDICT")
         self.watch(stop="gluetun_restarted", vpn_ok=False)  # the VPN went first
-        self.assertEqual((self.judge()["verdict"], self.judge()["lodestar_failure"]), ("NO VERDICT", None))
+        self.assertEqual((self.judge()["verdict"], self.judge()["lodestar_failure"]),
+                         ("NO VERDICT", {"what": "lodestar_exited", "cause": "outside", "diagnosed": None}))
+        for reason, code in (("process_exited_0", 0), ("operator_stop", 0)):  # qual.sh stopped it for the VPN: no failure at all
+            self.end(reason, shutdown={"exit_code": code})
+            self.assertIsNone(self.judge()["lodestar_failure"])
+        self.end("three_consecutive_health_failures")  # a hang beside a VPN stop is still named
+        self.assertEqual(self.judge()["lodestar_failure"]["what"], "lodestar_hung")
 
     def test_an_unclear_cause_gives_no_verdict_until_it_is_diagnosed(self):
         def killed(code):
@@ -639,6 +829,10 @@ class LeakTestTests(RuleBase):
     def test_the_states_of_a_leak_test_log(self):
         for text, want in ((LEAK_OK, "pass"), (NO_HANDSHAKE, "handshake"), (LEAKED, "leak"), (None, "missing"), ("", "missing"),
                            ("ok endpoint_blocked\n", "missing"),  # cut short
+                           *((LEAK_OK.replace(f"ok {n}\n", ""), "not_run") for n in verdict.LEAK_SHOWN),
+                           *((LEAK_OK.replace(f"count {n} 0\n", ""), "not_run") for n in verdict.LEAK_ZERO),
+                           *((LEAK_OK.replace(f"count {n} 0\n", f"count {n} 1\n"), "leak") for n in verdict.LEAK_ZERO),
+                           ("skip dns_up\n" + LEAK_OK, "not_run"), ("ok leak_test\n", "not_run"),
                            (NO_HANDSHAKE + "fail no_host_egress_down\n", "leak"),
                            (NO_HANDSHAKE + "fail a_check_added_later\n", "leak"), ("fail leak_test\n", "leak"),
                            ("ok leak_test\nok endpoint_blocked\n", "missing"),
@@ -684,6 +878,8 @@ class LeakTestTests(RuleBase):
     def test_every_failure_name_the_leak_test_has_is_placed(self):
         """A new name in leak-test.sh reads as a leak until someone places it here."""
         source = (HERE.parents[2] / "infra/fleet/steps/vm/leak-test.sh").read_text()
+        for shown in (*verdict.LEAK_SHOWN, *verdict.LEAK_ZERO):
+            self.assertIn(re.sub("_(down|ifdown)$", "_", shown), source)
         names = set(re.findall(r'\b(?:bad|check|refute) "?([a-z0-9_]+)(?=[";\s])', source))
         for name in ("no_egress_captured_down", "no_host_egress_down", "ipv6_blocked_up", "namespace_no_global_ipv6",
                      "post_rules_after_restart_ipv4", "guards_released", "no_host_icmp_to_endpoint", "ipv4_through_tunnel",
@@ -714,7 +910,7 @@ class WatchTests(RuleBase):
                 self.assertEqual((self.judge()["verdict"], self.judge()["invalid"]), ("NO VERDICT", [stop]))
 
     def pauses(self, *at):
-        t = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        t = datetime(2026, 11, 3, 8, tzinfo=timezone.utc)
         self.watch(pauses=[{"utc": (t + timedelta(seconds=s)).isoformat(), "seconds": n} for s, n in at])
         return self.judge()
 
@@ -732,8 +928,8 @@ class WatchTests(RuleBase):
     def test_a_record_with_anything_unknown_in_it_is_unusable(self):
         for change in ({"stop": "something_new"}, {"stop": 1}, {"schema": 2}, {"schema": True}, {"vpn_ok": 1},
                        {"hung_before_stop": None}, {"hung_before_stop": True}, {"host_ok": "yes"},
-                       {"pauses": None}, {"pauses": [{"utc": "2026-01-01T00:00:00", "seconds": 1}]},
-                       {"pauses": [{"utc": "2026-01-01T00:00:00Z", "seconds": -1}]}, {"pauses": ["x"]}):
+                       {"pauses": None}, {"pauses": [{"utc": "2026-11-03T08:00:00", "seconds": 1}]},
+                       {"pauses": [{"utc": "2026-11-03T08:00:00Z", "seconds": -1}]}, {"pauses": ["x"]}):
             with self.subTest(change=change):
                 self.assertIsNone(verdict.check_watch({**WATCH, **change}))
         for key in ("vpn_ok", "host_ok"):  # nothing stopped the run, yet not known healthy
@@ -741,7 +937,10 @@ class WatchTests(RuleBase):
                 self.assertIsNone(verdict.check_watch({**WATCH, key: value}))
         self.ev["watch"] = verdict.check_watch({**WATCH, "vpn_ok": False})
         self.assertEqual((self.judge()["verdict"], self.judge()["invalid"]), ("NO VERDICT", ["watch_record_unusable"]))
-        for key in ("schema", "stop", "vpn_ok", "host_ok", "hung_before_stop", "pauses"):
+        for change in ({"entry_id": "x"}, {"watched_from": "2027-01-01T00:00:00Z"}, {"watched_to": "soon"},
+                       {"pauses": [{"utc": "2025-11-03T08:00:00Z", "seconds": 5}]}):  # a pause nobody was watching
+            self.assertIsNone(verdict.check_watch({**WATCH, **change}))
+        for key in ("schema", "entry_id", "watched_from", "watched_to", "stop", "vpn_ok", "host_ok", "hung_before_stop", "pauses"):
             self.assertIsNone(verdict.check_watch({k: v for k, v in WATCH.items() if k != key}))
 
 
@@ -760,6 +959,12 @@ class NextStepTests(RuleBase):
         self.ev = copy.deepcopy(self.clean)
         self.ev["segment"]["latency_regimes"] = regimes.judge(clear=[900] * 200)
         self.assertEqual(self.next(), "fix_then_qualify")
+        self.mean(90.0)  # more crawling wouldn't fix the latency
+        self.assertEqual(self.next(), "fix_then_qualify")
+        self.ev["segment"]["latency_regimes"] = regimes.judge(clear=[900] * 99, backlog=[30] * 200)  # not exercised is fine
+        self.assertEqual(self.next(), "aggressive_24h")
+        self.ev["segment"]["memory"]["refused"] = "anon_missing"
+        self.assertEqual((self.judge()["verdict"], self.next()), ("FAIL", "runner_decides"))
 
     def test_an_aggressive_fail_goes_to_the_owner(self):
         self.ev["qual"]["preset"] = "aggressive"
@@ -840,7 +1045,7 @@ class Machine:
         self.reason, self.sampled = "baseline_window_complete", 0.0
 
     def now(self):
-        return self.t
+        return self.t + cr.T0.timestamp()
 
     def sleep(self, seconds):
         self.t += seconds
@@ -893,7 +1098,7 @@ class RealWatchTests(unittest.TestCase):
         machine = Machine(end, at)
         for k, v in state.items():
             setattr(machine, k, v)
-        w = watching.Watch(machine)
+        w = watching.Watch(machine, "G-cr-qual-1")
         doc = w.record(w.loop())
         self.machine = machine
         self.assertIsNotNone(verdict.check_watch(doc), doc)  # the verdict can read every record it makes
@@ -913,7 +1118,9 @@ class RealWatchTests(unittest.TestCase):
 
     def test_a_clean_run_to_the_collectors_end(self):
         doc = self.watch()
-        self.assertEqual(doc, WATCH)
+        self.assertEqual({**doc, "watched_from": 0, "watched_to": 0}, {**WATCH, "watched_from": 0, "watched_to": 0})
+        self.assertEqual(verdict.utc(doc["watched_from"]), cr.T0)
+        self.assertEqual((verdict.utc(doc["watched_to"]) - cr.T0).total_seconds(), self.machine.t)
         self.assertGreaterEqual(self.machine.t, 600)
 
     def stops(self, at, want, vpn, host, **kw):
@@ -958,7 +1165,7 @@ class RealWatchTests(unittest.TestCase):
         self.assertEqual(len(doc["pauses"]), 1)
         self.assertTrue(20 <= doc["pauses"][0]["seconds"] <= 30, doc)
         doc = self.stops(self.set(receiving=False), "vpn_silent", False, True)
-        self.assertTrue(100 + 30 < self.machine.t <= 100 + 36, self.machine.t)
+        self.assertTrue(100 + 28 < self.machine.t <= 100 + 36, self.machine.t)
         self.assertGreater(doc["pauses"][0]["seconds"], 30)
         self.assertEqual(self.watch(at={100: self.set(receiving=False), 106: self.set(receiving=True)})["pauses"], [])
 
@@ -984,6 +1191,16 @@ class RealWatchTests(unittest.TestCase):
         doc = self.watch(at={100: self.set(receiving=False), 116: self.set(sending=0)})
         self.assertIsNone(doc["stop"])
         self.assertTrue(10 <= doc["pauses"][0]["seconds"] <= 18, doc)
+
+    def test_sending_that_stops_and_starts_cant_split_one_silence(self):
+        at = {100: self.set(receiving=False), 124: self.set(sending=0), 132: self.set(sending=20_000)}
+        self.assertEqual(self.watch(at=at)["stop"], "vpn_silent")
+        self.assertLess(self.machine.t, 140)
+
+    def test_an_open_pause_at_the_end_lasts_until_the_last_sending(self):
+        doc = self.watch(end=132, at={100: self.set(receiving=False), 126: self.set(sending=0)})
+        self.assertIsNone(doc["stop"])
+        self.assertLessEqual(doc["pauses"][0]["seconds"], 28)
 
     def test_a_pause_within_the_limit_or_one_unread_docker_at_the_very_end_costs_nothing(self):
         doc = self.watch(end=600, at={586: self.set(receiving=False)})
@@ -1061,7 +1278,7 @@ class RealWatchTests(unittest.TestCase):
     def test_a_hang_already_seen_is_recorded_when_the_run_is_stopped_on_purpose(self):
         for after, hung in ((60, False), (130, True)):
             machine = Machine(at={100: self.set(row={"metrics_ok": False, "health": 0}, healthy=False)})
-            w = watching.Watch(machine)
+            w = watching.Watch(machine, "G-cr-qual-1")
             machine.at.append((120 + after, lambda m, w=w: setattr(w, "stopped_by", "stopped_by_hand")))
             doc = w.record(w.loop())
             self.assertEqual((doc["stop"], doc["hung_before_stop"]), ("stopped_by_hand", hung))
@@ -1089,7 +1306,7 @@ class RealWatchTests(unittest.TestCase):
     def test_a_vpn_that_isnt_healthy_at_the_start_stops_it_at_once(self):
         machine = Machine()
         machine.boxes["gluetun"]["health"] = "starting"
-        w = watching.Watch(machine)
+        w = watching.Watch(machine, "G-cr-qual-1")
         self.assertEqual((w.loop(), machine.t), ("gluetun_unhealthy", 0.0))
 
     def test_every_setting_is_explicit_and_the_presets_differ_only_in_the_preset(self):
@@ -1138,7 +1355,8 @@ class RealWatchTests(unittest.TestCase):
                 old = {n: signal.getsignal(n) for n in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
                 try:
                     with mock.patch.object(watching, "System", return_value=machine), contextlib.redirect_stdout(io.StringIO()):
-                        code = watching.main(["run", "--run", temp, "--out", temp, "--data", temp, "--collector-pid", "1"])
+                        code = watching.main(["run", "--run", temp, "--out", temp, "--data", temp, "--collector-pid", "1",
+                                              "--entry", "G-cr-qual-1"])
                 finally:
                     for number, handler in old.items():
                         signal.signal(number, handler)
@@ -1196,12 +1414,13 @@ SHA = "a" * 40
 STUBS = {
     "docker": r"""
 echo "docker $*" >>"$S/log"
-if [ -e "$S/collect-args" ] && [ -n "$DOCKER_DEAD" ]; then echo "Cannot connect to the Docker daemon" >&2; exit 1; fi
+if [ -e "$S/collect-args" ] && [ -n "$DOCKER_DEAD" ]; then echo "failed to connect to the docker API at unix:///var/run/docker.sock: connect: no such file or directory" >&2; exit 1; fi
 case "$*" in
   "image inspect"*) echo "${LABEL:-$SHA}" ;;
   *"{{.Id}} {{.State.Health.Status}}"*) [ -e "$S/up" ] && echo "${GLUETUN_AFTER:-gid} healthy" || echo "gid ${GLUETUN:-healthy}" ;;
   "run -d"*) echo "$*" | grep -o 'LODESTAR_[A-Z_]*=[a-z:0-9]*' | sort >"$S/env"; : >"$S/up" ;;
   *IPAddress*) echo 192.0.2.77 ;;
+  *ExitCode*OOMKilled*) echo "${ENDED:-0|false|2026-11-04T07:05:00.123456789Z}" ;;
   *ExitCode*) echo 0 ;;
   *"{{.State.Running}}"*) [ -e "$S/up" ] && echo true || echo false ;;
   *"{{.State.Pid}}"*) echo 7 ;;
@@ -1279,6 +1498,8 @@ open(os.environ["S"] + "/log", "a").write("verdict\\n")
 if os.path.basename(sys.argv[1]) != "check":
     os.mkdir(sys.argv[3])
     open(sys.argv[3] + "/verdict.md", "w").close()
+    said = os.environ.get("SAID") or {"0": "PASS", "3": "FAIL", "4": "NO VERDICT"}.get(os.environ.get("VERDICT", "0"))
+    json.dump({"verdict": said}, open(sys.argv[3] + "/verdict.json", "w"))
 print("PASS")
 sys.exit(int(os.environ.get("VERDICT", "0")))
 """
@@ -1453,7 +1674,31 @@ class ScriptTests(unittest.TestCase):
                 code, _ = self.run_it("--end", VERDICT="4")
                 self.assertEqual((code, sum("leak test" in l for l in self.log)), (4, again))
                 self.assertEqual(len(list(self.report.glob("leak2.log.cut-*"))), again)
-        self.assertEqual(self.run_it("--end")[1], ["fail end_fresh"])  # there's a verdict already
+        self.assertEqual(self.run_it("--end")[1][-1], "fail end_fresh")  # there's a verdict already
+
+    def test_the_end_record_says_how_lodestar_ended_and_which_logs_are_this_runs(self):
+        self.run_it(LEAK2="handshake")
+        end = json.loads((self.report / "end.json").read_text())
+        self.assertIsNotNone(verdict.check_end(end))
+        self.assertEqual((end["exit_code"], end["oom_killed"], end["entry_id"]), (0, False, "G-cr-qual-1"))
+        self.assertEqual(end["leak_logs"], {n: hashlib.sha256((self.report / n).read_bytes()).hexdigest()
+                                            for n in ("leak1.log", "leak2.log", "leak2-retest.log")})
+        for said, want in (("137|true|2026-11-04T07:05:00Z", (137, True)), ("nonsense", (None, False))):
+            self.setUp()
+            _, out = self.run_it(ENDED=said)
+            end = verdict.check_end(json.loads((self.report / "end.json").read_text()))
+            self.assertEqual((end["exit_code"], end["oom_killed"], "fail exit_code_read" in out), (*want, want[0] is None))
+
+    def test_an_exit_code_counts_only_with_a_verdict_that_says_the_same(self):
+        for code, said in (("0", "NO VERDICT"), ("3", "PASS"), ("1", "PASS"), ("2", "PASS")):
+            self.setUp()
+            self.assertEqual(self.run_it(VERDICT=code, SAID=said)[0], 1)
+
+    def test_the_end_alone_takes_off_a_guard_that_was_left_on(self):
+        (self.report / "qual.json").write_text("{}")
+        (self.s / "ipt-filter-INPUT").write_text("-p udp -m comment --comment lodestar-leak-host -j DROP\n")
+        self.assertIn("ok guard_released", self.run_it("--end")[1])
+        self.assertCleanedUp()
 
     def test_the_end_alone_refuses_while_lodestar_runs_and_stops_nothing(self):
         (self.report / "qual.json").write_text("{}")
@@ -1555,7 +1800,7 @@ class ScriptTests(unittest.TestCase):
         self.assertCleanedUp()
         self.assertFalse((self.report / "verdict").exists())
         code, out = self.run_it("--end", VERDICT="4")
-        self.assertEqual((code, out), (4, ["ok leak2", "PASS"]))
+        self.assertEqual((code, out), (4, ["ok guard_released", "ok leak2", "PASS"]))
 
 
 if __name__ == "__main__":

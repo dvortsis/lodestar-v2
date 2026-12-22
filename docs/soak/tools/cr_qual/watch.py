@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The crawler qualification run's watch: stops the run at the first gap, and says why.
 
-  python3 -I watch.py run --run DIR --out DIR --data DIR --collector-pid PID
+  python3 -I watch.py run --entry ID --run DIR --out DIR --data DIR --collector-pid PID
   python3 -I watch.py env balanced|aggressive     Lodestar's settings, one VAR=value a line
   python3 -I watch.py probe CONTAINER --data DIR  the dry run's check that it can read this machine
 
@@ -40,7 +40,7 @@ collect = verdict.analyze_cr.collect
 
 TICK, CHECK_EVERY = 2, 10
 PAUSE_RECORDED = 10             # seconds of silence before it's a pause at all
-SENDING, QUIET_TICKS = 1000, 3  # bytes sent in a tick that only a crawl sends; ticks under it that end a pause
+SENDING = 1000                  # bytes sent in a tick that only a crawl sends
 HUNG_AFTER, HANG_STOP = 120, 180  # no answer for this long is a hang; and then the run ends
 GAP = verdict.analyze_cr.MAX_GAP
 DOCKER_TRIES = 3                # unreadable checks in a row before the run ends
@@ -50,6 +50,14 @@ FORMAT = ("{{.Id}}|{{.State.StartedAt}}|{{.State.Running}}|{{.RestartCount}}|"
           "{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{.State.Pid}}")
 FIXED = ("id", "started", "running", "restarts", "pid")  # none may change
 EVENTS = ("health_status", "die", "kill", "oom", "stop", "restart", "start")
+
+
+def stamp(seconds):
+    return datetime.fromtimestamp(seconds, timezone.utc)
+
+
+def iso(t):
+    return t.isoformat().replace("+00:00", "Z")
 
 
 class Stop(Exception):
@@ -168,11 +176,11 @@ class System:
 
 
 class Watch:
-    def __init__(self, system):
-        self.sys = system
+    def __init__(self, system, entry):
+        self.sys, self.entry, self.since = system, entry, system.now()
         self.stopped_by = None      # set by a signal
         self.pauses = []
-        self.quiet, self.sent_at, self.uplink = 0, None, None
+        self.sent_at = self.uplink = None
         self.silent_since = self.traffic = self.last_tick = None
         self.good_row = self.last_row = self.failing_since = self.exit = None
         self.unreadable = 0
@@ -187,14 +195,11 @@ class Watch:
         if self.traffic is not None:
             crawling = seen[1] - self.traffic[1] >= SENDING
             if seen[0] > self.traffic[0]:
-                self.end_pause(now)
-            elif crawling:
+                # Until now if it was still sending; else until it last did, since nothing was missing after.
+                self.end_pause(now if self.sent_at == self.last_tick else self.sent_at)
+            elif crawling:  # sending that stops and starts again stays one pause: nothing came back
                 self.silent_since = self.last_tick if self.silent_since is None else self.silent_since
-                self.quiet, self.sent_at = 0, now
-            elif self.silent_since is not None:
-                self.quiet += 1
-                if self.quiet >= QUIET_TICKS:  # nothing is being sent, so nothing can be missing
-                    self.end_pause(self.sent_at)
+                self.sent_at = now
         self.traffic, self.last_tick = seen, now
         if self.silent_since is not None and self.sent_at - self.silent_since > verdict.PAUSE_MAX_SECONDS:
             raise Stop("vpn_silent")
@@ -202,13 +207,13 @@ class Watch:
     def end_pause(self, now):
         since, self.silent_since = self.silent_since, None
         if since is not None and now - since >= PAUSE_RECORDED:
-            self.pauses.append((datetime.fromtimestamp(since, timezone.utc), round(now - since, 1)))
+            self.pauses.append((stamp(since), round(now - since, 1)))
             stop = verdict.pause_stop(sorted(self.pauses))
             if stop:
                 raise Stop(stop)
 
-    def pausing(self, now):
-        return self.silent_since is not None and now - self.silent_since >= PAUSE_RECORDED
+    def pausing(self):
+        return self.silent_since is not None and self.sent_at - self.silent_since >= PAUSE_RECORDED
 
     # -- the containers and the machine: the VPN and the machine are read before Lodestar, so
     # what caused a crash is what gets recorded
@@ -341,14 +346,14 @@ class Watch:
         if stop in verdict.CAUSE_STOPS:
             on_host = stop in ("host_rebooted", "docker_restarted", "disk_low")
             self.vpn_ok, self.host_ok = (self.vpn_ok if on_host else False), (False if on_host else self.host_ok)
-        elif stop is not None and self.pausing(now):  # within the limit, it's only a pause
+        elif stop is not None and self.pausing():  # within the limit, it's only a pause
             self.vpn_ok = False
         pauses = list(self.pauses)
-        if self.silent_since is not None and now - self.silent_since >= PAUSE_RECORDED:
-            pauses.append((datetime.fromtimestamp(self.silent_since, timezone.utc), round(now - self.silent_since, 1)))
-        return {"schema": 1, "stop": stop, "vpn_ok": self.vpn_ok, "host_ok": self.host_ok,
+        if self.pausing():
+            pauses.append((stamp(self.silent_since), round(self.sent_at - self.silent_since, 1)))
+        return {"schema": 1, "entry_id": self.entry, "watched_from": iso(stamp(self.since)), "watched_to": iso(stamp(now)), "stop": stop, "vpn_ok": self.vpn_ok, "host_ok": self.host_ok,
                 "hung_before_stop": self.hung if stop is not None else False,
-                "pauses": [{"utc": t.isoformat().replace("+00:00", "Z"), "seconds": s} for t, s in pauses]}
+                "pauses": [{"utc": iso(t), "seconds": s} for t, s in pauses]}
 
 
 def write_whole(path, doc):
@@ -391,6 +396,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     r = sub.add_parser("run")
+    r.add_argument("--entry", required=True)
     r.add_argument("--run", required=True)
     r.add_argument("--out", required=True, type=Path)
     r.add_argument("--data", required=True)
@@ -409,7 +415,7 @@ def main(argv=None):
     if args.command == "env":
         print("\n".join(settings(args.preset)))
         return 0
-    watch = Watch(System(args.run, args.data, args.collector_pid))
+    watch = Watch(System(args.run, args.data, args.collector_pid), args.entry)
 
     def on_signal(_number, _frame):
         # The backstop leaves its mark before it stops the unit.

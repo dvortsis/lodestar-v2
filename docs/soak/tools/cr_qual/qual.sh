@@ -102,8 +102,8 @@ first_setup() {  # container url password-file
 }
 
 write_qual() {  # path; written before Lodestar starts, once the folder was seen empty
-  printf '{"schema":1,"kind":"cr_qual_run","entry_id":"%s","preset":"%s","commit":"%s","image_id":"%s","tools_commit":"%s","notice_version":%s,"fresh_folder":true}\n' \
-    "$ENTRY" "$PRESET" "$COMMIT" "$IMAGE_ID" "$tools_commit" "$NOTICE" >"$1.part" && mv -- "$1.part" "$1"
+  printf '{"schema":1,"kind":"cr_qual_run","entry_id":"%s","preset":"%s","commit":"%s","image_id":"%s","tools_commit":"%s","notice_version":%s,"fresh_folder":true,"written_utc":"%s"}\n' \
+    "$ENTRY" "$PRESET" "$COMMIT" "$IMAGE_ID" "$tools_commit" "$NOTICE" "$(date -u +%FT%TZ)" >"$1.part" && mv -- "$1.part" "$1"
 }
 
 collect_args() {  # root url password-file salt-file
@@ -118,7 +118,7 @@ collect_args() {  # root url password-file salt-file
 
 # ---------------------------------------------------------------- the dry run
 CHECK_VERDICT='(.invalid | index("rehearsal")) and .lines != null and (.invalid - ["run_record_unusable", "wrong_image",
-  "wrong_commit", "evidence_unreadable", "evidence_unforeseen"] == .invalid) and (.failed_checks - ["declared_preset",
+  "wrong_commit", "records_dont_match", "settings_not_confirmed", "evidence_unreadable", "evidence_unforeseen"] == .invalid) and (.failed_checks - ["declared_preset",
   "declared_switches", "safe_restart_on", "preset_stayed_declared", "switches_stayed_declared", "effective_switches_recorded",
   "configuration_identity_recorded", "declaration_entry_found", "witness_host_mounted_outside_data_dir", "host_checklist_complete",
   "ntp_synchronized", "required_series_present"] == .failed_checks)'
@@ -199,7 +199,7 @@ lodestar_down() {
   while :; do
     if said=$(timeout 30 docker inspect --type container -f '{{.State.Running}}' lodestar 2>&1); then
       [[ $said == false ]] && return 0
-    elif [[ ${said,,} == *"no such"* ]]; then
+    elif [[ ${said,,} == *"no such container"* ]]; then  # a missing socket says "no such file"
       return 0
     fi
     ((SECONDS < until)) || return 1
@@ -211,6 +211,19 @@ lodestar_down() {
 # failed a check, stands.
 leak_log_stands() { [[ -e $1 ]] && grep -qE '^fail |^ok leak_test$' "$1"; }
 set_aside() { [[ ! -e $1 ]] || mv -- "$1" "$1.cut-$(date +%s)"; }
+
+# How Lodestar's process ended, in Docker's own words, and which leak-test logs are this run's.
+write_end() {
+  local code="" oom="" at="" logs="" f
+  IFS='|' read -r code oom at < <(docker inspect --type container -f '{{.State.ExitCode}}|{{.State.OOMKilled}}|{{.State.FinishedAt}}' lodestar)
+  [[ $code =~ ^[0-9]{1,3}$ && $oom =~ ^(true|false)$ && $at =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]{8,18}Z$ ]] ||
+    { code=null oom=false at=$(date -u +%FT%TZ); echo "fail exit_code_read"; }
+  for f in leak1.log leak2.log leak2-retest.log; do
+    [[ ! -e $REPORT/$f ]] || logs+=${logs:+,}\"$f\":\"$(sha256sum <"$REPORT/$f" | cut -d' ' -f1)\"
+  done
+  printf '{"schema":1,"entry_id":"%s","stopped_utc":"%s","exit_code":%s,"oom_killed":%s,"leak_logs":{%s}}\n' \
+    "$ENTRY" "$at" "$code" "$oom" "$logs" >"$REPORT/end.json.part" && mv -- "$REPORT/end.json.part" "$REPORT/end.json"
+}
 
 the_end() {  # the second leak test, straight after the stop, then the verdict
   local rc
@@ -228,15 +241,21 @@ the_end() {  # the second leak test, straight after the stop, then the verdict
       if [[ $(tail -n 1 "$REPORT/leak2-retest.log") == "ok leak_test" ]]; then echo "ok leak2_retest"; else echo "fail leak2_retest"; fi
     fi
   fi
+  write_end || echo "fail end_record"
   "${PY[@]}" "$HERE/verdict.py" "$REPORT" --out "$REPORT/verdict"
   rc=$?
-  [[ $rc =~ ^[0345]$ ]] || { echo "fail verdict"; rc=1; }
+  # A code counts only with a new verdict.json that says the same (the folder is always new).
+  case $rc:$(jq -r .verdict "$REPORT/verdict/verdict.json") in
+    0:PASS|3:FAIL|"4:NO VERDICT"|5:*) ;;
+    *) echo "fail verdict"; rc=1 ;;
+  esac
   exit "$rc"
 }
 
 if [[ $mode == end ]]; then
   QUAL_STOP_WAIT=0 lodestar_down || die lodestar_stopped  # asked once: --end stops nothing
   [[ -e $REPORT/qual.json ]] || die run_started
+  release_guard  # a run that was killed, or couldn't tell that Lodestar was down, left it on
   the_end
 fi
 
@@ -302,7 +321,7 @@ collect_args "$REPORT/run" "$API_URL" "$STACK/secrets/password" "$STACK/secrets/
 collector=$!
 "${PY[@]}" "$TOOLS/linux/host_samples.py" run --out "$REPORT/host.jsonl" --device "$DEVICE" --uplink "$uplink" &
 sampler=$!
-"${PY[@]}" "$HERE/watch.py" run --run "$REPORT/run" --out "$REPORT" --data "$STACK/data" --collector-pid "$collector" &
+"${PY[@]}" "$HERE/watch.py" run --entry "$ENTRY" --run "$REPORT/run" --out "$REPORT" --data "$STACK/data" --collector-pid "$collector" &
 watch=$!
 echo "ok crawling"
 wait "$watch"

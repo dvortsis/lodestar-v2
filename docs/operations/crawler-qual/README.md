@@ -44,7 +44,7 @@
 
 Everything runs in a root shell (`sudo -i`). The run entry gives the first four values.
 
-**Steps 2, 3, 5 and 6 start with a line that loads these values again,** so a new shell works. If that line fails, stop: nothing else in the step is safe to run.
+**Every later step starts with a line that loads these values again,** so a new shell works. In a new shell, run it before any other command too. If that line fails, stop: nothing else in the step is safe to run.
 
 ```sh
 ENTRY=<G-cr-qual-n>
@@ -143,6 +143,7 @@ It asks for the PIA username and password and shows neither. `OK: WireGuard conf
 The session checks only this:
 
 ```sh
+. /opt/lodestar-qual-report/names && echo loaded                                  # loaded
 stat -c '%U %a %s' "$S/secrets/wg0.conf"                                           # root 600 <over 0>
 ```
 
@@ -158,7 +159,7 @@ Q="$S/src/docs/soak/tools/cr_qual/qual.sh"
 systemctl stop cr-qual-backstop.timer
 test ! -e "$R/backstop-fired" && echo "not fired"                                  # not fired
 systemd-run --collect --on-active=30h --unit=cr-qual-backstop2 /bin/sh "$R/backstop.sh"
-systemd-run --collect --unit=cr-qual -p TimeoutStopSec=600 -p ExecStopPost="-$(command -v docker) stop -t 60 lodestar" -p StandardOutput=truncate:"$R/qual.log" \
+systemd-run --collect --unit=cr-qual -p TimeoutStopSec=600 -p ExecStopPost="-/bin/sh -c '$(command -v docker) stop -t 60 lodestar >/dev/null 2>&1'" -p StandardOutput=append:"$R/qual.log" \
   bash "$Q" "$S" "$R" "$ENTRY" "$PRESET" "$(cat "$R/image-id")" "$SHA" "$NOTICE"
 ```
 
@@ -184,7 +185,7 @@ systemd-run --collect --unit=cr-qual-end -p StandardOutput=truncate:"$R/end.log"
 ```
 
 - **`fail guard_released` is a finding.** Report it, then run `bash -c 'BLOCK=/nonexistent; . "$1/block-lib.sh"; host_guard_release' _ "$S"`, and check that `iptables -S INPUT | grep -c lodestar-leak-host` and `iptables -t mangle -S POSTROUTING | grep -c lodestar-leak-host` both print 0.
-- **`fail lodestar_stopped` means it may still be crawling,** inside the tunnel, with the guard left on. Tell the runner at once. Try `docker stop -t 60 lodestar`, then `docker kill lodestar`. Don't start step 6 until the check above reads `false`.
+- **`fail lodestar_stopped` means it may still be crawling,** inside the tunnel, with the guard left on. Tell the runner at once. Try `docker stop -t 60 lodestar`, then `docker kill lodestar`. Once the check above reads `false`, run the end alone: it also takes the guard off. Don't start step 6 before that.
 - **`{"withheld": <n>}` in place of a verdict:** the report held something it may not carry. Send only the number.
 - **A cause that isn't clear** (the verdict says so) is the runner's to diagnose. The runner then gives the command that records it: `verdict.py "$R" --out "$R/verdict-diagnosed" --diagnosed lodestar` or `outside`.
 
@@ -196,7 +197,8 @@ systemd-run --collect --unit=cr-qual-end -p StandardOutput=truncate:"$R/end.log"
 
 ```sh
 . /opt/lodestar-qual-report/names && echo loaded                                  # loaded
-docker ps -q --filter name='^lodestar$' | wc -l                                    # 0. Stop here on anything else
+docker inspect -f '{{.State.Running}}' lodestar                                    # false. Stop here on anything else, an error included
+iptables -S INPUT | grep -c lodestar-leak-host; iptables -t mangle -S POSTROUTING | grep -c lodestar-leak-host   # 0 and 0
 systemctl stop cr-qual-backstop.timer cr-qual-backstop2.timer 2>/dev/null
 systemctl start $(cat "$R/timers")
 rm -f /etc/lodestar-bench/paused
