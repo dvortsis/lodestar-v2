@@ -812,11 +812,36 @@ fn release_tombstone_sql() -> String {
 /// strip it, so callers see plain rule ids.
 const ADULT_HOLD: &str = "+adult";
 
+/// How firmly a quarantine row's stored rule holds, against another's: a
+/// floor hold, a kept hold ([`KEPT_RULES`]), an adult hold (it becomes a
+/// tombstone), then any other, which ends. The filter's own order for its
+/// decisions, which a test there compares.
+pub fn hold_rank(rule: &str) -> u8 {
+    if is_floor_hold(rule) {
+        3
+    } else if is_kept_hold(rule) {
+        2
+    } else {
+        u8::from(rule.ends_with(ADULT_HOLD))
+    }
+}
+
+/// [`hold_rank`] over `col`.
+fn hold_rank_sql(col: &str) -> String {
+    format!(
+        "(CASE WHEN {} THEN 3 WHEN {} THEN 2
+               ELSE substr({col}, -{}) = '{ADULT_HOLD}' END)",
+        floor_hold_sql(col),
+        kept_hold_sql(col),
+        ADULT_HOLD.len()
+    )
+}
+
 /// The hashes one rule holds: quarantined, then tombstoned.
 pub type RuleHolds = (Vec<[u8; 20]>, Vec<[u8; 20]>);
 
 /// The stored rule id of a held hash.
-fn held_rule(rule: &str, adult_hold: bool) -> String {
+pub fn held_rule(rule: &str, adult_hold: bool) -> String {
     if adult_hold {
         format!("{rule}{ADULT_HOLD}")
     } else {
@@ -891,30 +916,33 @@ pub(crate) fn write_with_sigs(
         "INSERT INTO filter_hits (hash, rule, action, at, evidence) VALUES (?1, ?2, ?3, ?4, ?5)",
     )?;
     // A later hold replaces an earlier one (and the insert triggers
-    // fire). A worker's floor report gives way to any rule here: it lasts
-    // only its hold time, so the key stays held under a rule that doesn't
-    // expire (X-sec-S6-02-03 part 2b).
-    let mut tomb = tx
-        .prepare_cached("INSERT OR REPLACE INTO tombstones (hash, rule, at) VALUES (?1, ?2, ?3)")?;
-    // A later quarantine replaces an earlier one, except over a floor
-    // hold, which only another floor hold takes over, or a kept hold
-    // (`KEPT_RULES`), which only a floor or kept hold does: otherwise a
-    // weaker rule there could later be released by rule and free the hash.
+    // fire), but keeps the rule of one that held more firmly
+    // ([`hold_rank`]): a weaker one could be released by rule. A worker's
+    // floor report gives way to any rule here: it lasts only its hold
+    // time, so the key stays held under a rule that doesn't expire
+    // (X-sec-S6-02-03 part 2b).
+    let mut tomb = tx.prepare_cached(&format!(
+        "INSERT OR REPLACE INTO tombstones (hash, rule, at)
+         SELECT ?1, coalesce((
+             SELECT rule FROM tombstones
+             WHERE hash = ?1 AND {} > {} AND NOT {}
+         ), ?2), ?3",
+        hold_rank_sql("rule"),
+        hold_rank_sql("?2"),
+        worker_floor_sql("rule"),
+    ))?;
+    // A later quarantine replaces an earlier one that holds no more firmly
+    // ([`hold_rank`]): a weaker one there could be released by rule, or
+    // end, and free the hash.
     let mut quarantine = tx.prepare_cached(&format!(
         "INSERT OR REPLACE INTO quarantine (hash, rule, sealed, at, expires_at, sig)
          SELECT ?1, ?2, ?3, ?4, ?5,
                 coalesce(?6, (SELECT sig FROM quarantine WHERE hash = ?1))
-         WHERE {floor_new}
-             OR ({kept_new} AND NOT EXISTS (
-                 SELECT 1 FROM quarantine WHERE hash = ?1 AND {floor_old}
-             ))
-             OR NOT EXISTS (
-                 SELECT 1 FROM quarantine WHERE hash = ?1 AND ({kept_old} OR {floor_old})
-             )",
-        floor_new = floor_hold_sql("?2"),
-        kept_new = kept_hold_sql("?2"),
-        floor_old = floor_hold_sql("rule"),
-        kept_old = kept_hold_sql("rule"),
+         WHERE NOT EXISTS (
+             SELECT 1 FROM quarantine WHERE hash = ?1 AND {} > {}
+         )",
+        hold_rank_sql("rule"),
+        hold_rank_sql("?2"),
     ))?;
     for f in filtered {
         let Some(first) = f.hashes.first() else {
@@ -2993,26 +3021,54 @@ mod tests {
         assert_eq!(rule(&s), (floor.to_owned(), 60), "the floor stays");
     }
 
-    /// A later quarantine that ends never replaces an adult hold.
+    /// A later quarantine never replaces one that holds more firmly, and
+    /// replaces any other, for every pair of kinds. The rank in SQL is
+    /// [`hold_rank`]'s.
     #[test]
-    fn a_later_quarantine_leaves_an_adult_hold() {
-        let mut s = Store::open_in_memory(StoreConfig::default()).unwrap();
-        for (rule, adult_hold) in [("CS-5a", true), ("U-1", false)] {
-            let row = Filtered {
-                hashes: &[[1; 20]],
-                rule,
-                action: 4,
-                held: Some(Held::Quarantine),
-                sealed: None,
-                evidence: &[],
-                at: 10,
-                expires_at: 20,
-                adult_hold,
-            };
-            let tx = s.conn.transaction().unwrap();
-            write(&tx, &[row]).unwrap();
-            tx.commit().unwrap();
-            assert!(s.adult_hold(&[1; 20]).unwrap(), "{rule}");
+    fn a_later_quarantine_never_loosens_a_hold() {
+        let kinds = [
+            ("U-1", false),
+            ("CS-4a", false),
+            ("CS-5a", true),
+            ("CS-5b", true),
+            (KEPT_RULES[0], false),
+            (KEPT_RULES[0], true),
+            (FLOOR_RULES[0], false),
+            ("worker-floor:7", false),
+        ];
+        for (before, was_adult) in kinds {
+            for (after, adult) in kinds {
+                let mut s = Store::open_in_memory(StoreConfig::default()).unwrap();
+                let row = |rule: &'static str, at, adult_hold| Filtered {
+                    hashes: &[[1; 20]],
+                    rule,
+                    action: 4,
+                    held: Some(Held::Quarantine),
+                    sealed: None,
+                    evidence: &[],
+                    at,
+                    expires_at: at + 10,
+                    adult_hold,
+                };
+                for r in [row(before, 10, was_adult), row(after, 20, adult)] {
+                    let tx = s.conn.transaction().unwrap();
+                    write(&tx, &[r]).unwrap();
+                    tx.commit().unwrap();
+                }
+                let (first, second) = (held_rule(before, was_adult), held_rule(after, adult));
+                let looser = hold_rank(&second) < hold_rank(&first);
+                let sql = format!("SELECT rule, {} FROM quarantine", hold_rank_sql("rule"));
+                let (rule, rank): (String, u8) = s
+                    .conn
+                    .query_row(&sql, [], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .unwrap();
+                assert_eq!(
+                    &rule,
+                    if looser { &first } else { &second },
+                    "{first} {second}"
+                );
+                assert_eq!(rank, hold_rank(&rule), "{rule}");
+            }
         }
     }
 

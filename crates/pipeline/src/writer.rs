@@ -3168,20 +3168,20 @@ fn judge(
         let sig_of = |r: &Results| {
             lodestar_filter::spam_sigs::usable(lodestar_filter::payload_sig(&r.files))
         };
-        let clone_of = if sp4_on && !sigs.is_empty() {
-            payload
-                .get_or_insert_with(|| sig_of(&c.results))
-                .and_then(|s| sigs.get(s))
+        let [clone_of, also_clone_of] = if sp4_on && !sigs.is_empty() {
+            let own = *payload.get_or_insert_with(|| sig_of(&c.results));
+            sigs.clone_of(own, &c.results.files)
         } else {
-            None
+            [None; 2]
         };
         let at = AtCommit {
             flood: flood_level,
             clone_of,
+            also_clone_of,
         };
         if at.any() {
             let again = judge_at_commit(engine, &c.results, c.lease.discovered_at, at, now);
-            verdict = crate::source_adult::stricter(verdict, again);
+            verdict = lodestar_filter::stricter(verdict, again);
             // A shadow entry the two judgments both logged with their
             // own decision's action (a CSX-5 entry in shadow mode) is
             // logged once, with the decision that stands.
@@ -3297,9 +3297,17 @@ fn judge_again(engine: &Engine, sealer: Option<&Sealer>, committing: &mut [Commi
             decision: c.verdict.take(),
             shadow: std::mem::take(&mut c.shadow),
         };
+        let fix = c.results.fix;
         let now = rejudge(engine, &mut c.results, c.lease.discovered_at, unix_now());
-        let v = crate::source_adult::stricter(then, now);
+        let v = lodestar_filter::stricter(then, now);
         c.verdict = v.decision;
+        // Still an adult hold when the rule that made it adult is gone.
+        if c.verdict
+            .as_ref()
+            .is_some_and(lodestar_filter::reclassify::adult_hold)
+        {
+            c.results.fix = c.results.fix.or(fix);
+        }
         c.shadow = v.shadow;
         if c.sealed.is_none()
             && c.verdict
@@ -8859,6 +8867,28 @@ mod tests {
         assert_ne!(after, before);
     }
 
+    /// The writer looks a torrent up by both of its payload signatures.
+    #[tokio::test]
+    async fn sp4_finds_a_clone_by_the_flags_signature() {
+        let (mut w, coordinator) = sp4_writer();
+        let (retry, _rx) = mpsc::channel(4);
+        let mut later = results_named("Holiday Video 2024");
+        let mut more = lodestar_classify::FileInfo::new(vec!["more.mp4".into()], 70 << 20);
+        more.claims_padding = true;
+        later.files.push(more);
+        assert_ne!(
+            lodestar_filter::payload_sig(&later.files),
+            lodestar_filter::payload_sig_by_flags(&later.files)
+        );
+        let batch = vec![
+            leased(&coordinator, results_named(&stuffed())),
+            leased(&coordinator, later),
+        ];
+        w.commit(batch, vec![], vec![], vec![], &retry).await;
+        let (flags, hits) = stored_as(&w, "Holiday Video 2024");
+        assert!(flags & flags::HIDDEN != 0 && hits == ["SP-4"], "{hits:?}");
+    }
+
     /// Only stored torrents' hides feed the set: claims (unverified items,
     /// the torrent cache's lookups and enrichment's matches among them)
     /// are judged apart from the commit and never add a signature.
@@ -8939,9 +8969,8 @@ mod tests {
         // The writer's step, as `judge` runs it.
         let step = |r: &Results| {
             if !sigs.is_empty() {
-                std::hint::black_box(
-                    usable(lodestar_filter::payload_sig(&r.files)).and_then(|s| sigs.get(s)),
-                );
+                let own = usable(lodestar_filter::payload_sig(&r.files));
+                std::hint::black_box(sigs.clone_of(own, &r.files));
             }
         };
         let time = |f: &dyn Fn(&Results)| {
@@ -9170,6 +9199,7 @@ mod tests {
                 AtCommit {
                     flood: Some(lodestar_filter::flood::Level::Flag),
                     clone_of: None,
+                    also_clone_of: None,
                 },
                 10_000,
             ));
@@ -9198,6 +9228,7 @@ mod tests {
                     AtCommit {
                         flood: Some(lodestar_filter::flood::Level::Flag),
                         clone_of: None,
+                        also_clone_of: None,
                     },
                     10_000,
                 ));
