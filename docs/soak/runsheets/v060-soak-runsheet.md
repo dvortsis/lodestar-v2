@@ -53,12 +53,11 @@ swapon --show; free -m | sed -n 2,3p                                            
 
 **Stop if** a line differs or is missing. Don't remove a container you find.
 
-**testerbox only:** pause the bench loop first, as in the recovery sheet's step 1 (`docs/operations/imports/pilots/recovery/README.md`), and set its backstop to 30 h so the loop comes back if this run hangs:
+**testerbox only:** pause the bench loop first, as in the recovery sheet's step 1 (`docs/operations/imports/pilots/recovery/README.md`):
 
 ```sh
 install -m 600 /dev/null /etc/lodestar-bench/paused
 docker ps -q --filter ancestor=lodestar-bench-runner                               # nothing, or wait for the job to end
-systemd-run --on-active=30h --unit=v060-backstop /bin/sh -c 'systemctl stop v060-soak.service; docker stop -t 60 lodestar; rm -f /etc/lodestar-bench/paused'
 ```
 
 ## Step 2: the root-only clone and the image
@@ -70,6 +69,7 @@ git clone --quiet https://github.com/dvortsis/lodestar-v2.git "$S/src"
 git -C "$S/src" checkout --quiet --detach "$SHA"
 test "$(git -C "$S/src" rev-parse HEAD)" = "$SHA" && echo "at the commit"          # at the commit
 chown -R root:root "$S/src" && chmod -R go-w "$S/src"
+# By digest, never by tag: a tag can move.
 docker pull --quiet "ghcr.io/dvortsis/lodestar-v2@$DIGEST"
 docker image inspect -f '{{.Id}}' "ghcr.io/dvortsis/lodestar-v2@$DIGEST" | tee "$R/image-id"          # sha256:<64 hex>
 docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$(cat "$R/image-id")"   # the same as $SHA
@@ -90,9 +90,21 @@ install -d -m 0755 "$LT"; install -m 0644 "$S/compose.yaml" "$S/block-lib.sh" "$
 for f in compose.yaml block-lib.sh leak-test.sh; do cmp -s "$S/$f" "$V/$f" && echo "same $f"; done    # three times
 ```
 
-## Step 4: the owner's VPN login
+## Step 4: the dry run, then the owner's VPN login
 
-**Message the runner that step 4 is ready, and wait.** The first leak test has to follow within 30 minutes of the login.
+**First, the script's own checks, about 10 minutes.** Nothing crawls and no VPN is needed: it runs the same image on a scratch copy of the folder, on a Docker network with no way out, with crawling and tracker scraping off. It then tries the collector and the analyzer for a few minutes.
+
+```sh
+systemd-run --unit=v060-check -p StandardOutput=truncate:"$R/check.log" -p StandardError=append:"$R/check.log" \
+  bash "$S/src/docs/soak/runsheets/v060-soak.sh" --check "$S" "$R" "$(cat "$R/image-id")" "$SHA" "$S/src/docs/soak/tools"
+systemctl is-active v060-check                                                     # poll until inactive or failed
+grep -c '^ok ' "$R/check.log"; grep '^fail ' "$R/check.log" || echo "no fails"      # no fails
+tail -n 1 "$R/check.log"                                                           # ok check
+```
+
+**Stop on any `fail` line,** and report its name. The owner isn't asked to log in until this ends in `ok check`.
+
+**Then message the runner that the login is ready, and wait.** The first leak test has to follow within 30 minutes of the login.
 
 At the machine's console, the owner runs:
 
@@ -121,6 +133,14 @@ docker inspect -f '{{.State.Health.Status}}' gluetun                            
 **Stop if** the last line isn't `ok leak_test` or gluetun isn't healthy. Nothing crawls before this passes.
 
 ## Step 6: the soak
+
+**testerbox only:** set the backstop now, not earlier, so a wait for the login can't use up its time. It brings the bench loop back if this run hangs. The soak needs about 24 h 35 min of its 30 h.
+
+```sh
+systemd-run --on-active=30h --unit=v060-backstop /bin/sh -c 'systemctl stop v060-soak.service; docker stop -t 60 lodestar; rm -f /etc/lodestar-bench/paused'
+```
+
+Then start the soak:
 
 ```sh
 systemd-run --unit=v060-soak -p TimeoutStopSec=180 -p StandardOutput=truncate:"$R/soak.log" -p StandardError=append:"$R/soak.log" \

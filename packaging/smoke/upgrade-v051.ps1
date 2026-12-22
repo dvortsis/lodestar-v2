@@ -69,6 +69,19 @@ Write-Host '--- and forward again'
 Install $Msi 'again'
 Test-Library 'this release, after going back'
 
+Write-Host '--- the service refuses to run as a worker'
+$path = (Get-CimInstance Win32_Service -Filter "Name='Lodestar'").PathName
+Assert ($path -match ' serve$') "the service's command line is not the one expected"
+$reasons = Join-Path $env:SystemRoot 'Temp\lodestar-service.log'
+function Get-Refusals { @(Select-String -LiteralPath $reasons -SimpleMatch 'workers come with a later version' -ErrorAction SilentlyContinue).Count }
+$before = Get-Refusals
+Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\Lodestar' ImagePath ($path -replace ' serve$', ' worker')
+Start-Service Lodestar -ErrorAction SilentlyContinue
+$until = (Get-Date).AddSeconds(60)
+while ((Get-Refusals) -le $before -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 500 }
+Assert ((Get-Refusals) -gt $before) 'the service did not refuse to run as a worker'
+Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\Lodestar' ImagePath $path
+
 $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @('/x', "`"$Msi`"", '/qn', '/norestart', 'REMOVE_DATA=1', '/l*v', "`"$logs\msi-v051-remove.log`"")
 Assert ($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010) "uninstall failed (msiexec exit $($p.ExitCode))"
 Write-Host 'upgrade from v0.5.1 ok'

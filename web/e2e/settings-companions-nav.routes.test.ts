@@ -88,7 +88,7 @@ test.describe('Settings: Companions while they are off for this run', () => {
 		serve(mock, null);
 		await go('/settings/companions');
 		await expect(
-			page.getByText('Companions are switched off in this copy of Lodestar.')
+			page.getByText('Companions come with a later version, Lodestar 1.0.')
 		).toBeVisible();
 		await expect(page.getByRole('heading', { level: 1, name: 'Companions' })).toBeVisible();
 	});

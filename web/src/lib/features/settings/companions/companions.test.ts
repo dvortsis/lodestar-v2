@@ -794,7 +794,7 @@ describe('states', () => {
 	it('says companions are off when the server says so', async () => {
 		answers['GET /companions'] = () => fail(503, 'companions_unavailable');
 		render(CompanionsScreen);
-		await until(() => expect(screen.getByText(/switched off in this copy/)).toBeTruthy());
+		await until(() => expect(screen.getByText(/come with a later version, Lodestar 1.0/)).toBeTruthy());
 	});
 	it('a failed load offers Try again; a later answer shows the list', async () => {
 		let n = 0;

@@ -3,6 +3,12 @@
 # systemd-run, after the leak test has left gluetun up and healthy:
 #
 #   v060-soak.sh STACK REPORT IMAGE_ID COMMIT TOOLS
+#   v060-soak.sh --check STACK REPORT IMAGE_ID COMMIT TOOLS
+#
+# --check is the dry run (step 4), before the VPN login: it checks everything below that needs no
+# tunnel, then runs the same image on a scratch copy of the folder with crawling and tracker
+# scraping off, and the collector and analyzer on it for a few minutes. It touches neither the
+# guard nor the stack's own data.
 #
 # It holds the host guard (block-lib.sh, the fleet's reviewed functions), starts Lodestar in
 # gluetun's network namespace from the image already on the machine, waits for /healthz, and runs
@@ -12,6 +18,8 @@
 #
 # Output is fixed names only (`ok|fail <name>`, `count <name> <n>`): no address, port or path.
 set -uo pipefail
+check=""
+[[ ${1:-} == --check ]] && { check=1; shift; }
 STACK=${1:?stack} REPORT=${2:?report} IMAGE_ID=${3:?image id} COMMIT=${4:?commit} TOOLS=${5:?tools}
 [[ $IMAGE_ID =~ ^sha256:[0-9a-f]{64}$ && $COMMIT =~ ^[0-9a-f]{40}$ ]] || { echo "fail args_valid"; exit 2; }
 # No crawler setting from this shell reaches Lodestar: the soak is of the shipped defaults.
@@ -19,6 +27,56 @@ while IFS= read -r name; do unset "$name"; done < <(compgen -e LODESTAR_)
 BLOCK=$REPORT/block # block-lib.sh's folder; nothing called here uses it
 # shellcheck source=/dev/null
 . "$STACK/block-lib.sh"
+
+if [[ -n $check ]]; then
+  bad=0
+  ok() { if "${@:2}" >/dev/null 2>&1; then echo "ok $1"; else echo "fail $1"; bad=1; fi; }
+  scratch=$REPORT/check
+  # shellcheck disable=SC2329 # run by the trap
+  clean() {
+    docker rm -f lodestar-check >/dev/null 2>&1
+    docker network rm lodestar-check >/dev/null 2>&1
+    rm -rf "$scratch/data"
+  }
+  [[ ! -e $scratch ]] || { echo "fail check_fresh"; exit 2; }
+  trap clean EXIT
+  trap 'exit 143' HUP INT TERM
+  for f in endpoint_read host_guard_rule host_guard_hold host_guard_held host_guard_release \
+    data_dirs_ready stop_lodestar running network_parent_ok same_netns; do
+    ok "function_$f" declare -F "$f"
+  done
+  ok guard_names test -n "${HOST_TAG:-}" -a -n "${ICMP_TABLE:-}" -a -n "${ICMP_CHAIN:-}" -a -n "${LODESTAR_UID:-}"
+  ok iptables_input iptables -S INPUT
+  ok iptables_icmp iptables -t "${ICMP_TABLE:-none}" -S "${ICMP_CHAIN:-none}"
+  ok compose env LODESTAR_IMAGE="$IMAGE_ID" DOCKER_GID=unused docker compose -f "$STACK/compose.yaml" \
+    --project-directory "$STACK" --profile block config --quiet
+  label=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE_ID" 2>/dev/null)
+  ok image_commit test "$label" = "$COMMIT"
+  ok stack_data test -s "$STACK/data/lodestar.db"
+  ok port_free bash -c '! (exec 3<>/dev/tcp/127.0.0.1/8090) 2>/dev/null'
+  # The same image on a copy of the folder. An internal network has no way out of the machine.
+  mkdir -p "$scratch" && cp -a "$STACK/data" "$scratch/data" &&
+    docker network create --internal lodestar-check >/dev/null &&
+    docker run -d --name lodestar-check --pull never --network lodestar-check \
+      -e LODESTAR_DHT_ENABLED=false -e LODESTAR_SCRAPE_ENABLED=false \
+      -v "$scratch/data:/data" "$IMAGE_ID" >/dev/null
+  address=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' lodestar-check 2>/dev/null)
+  until [[ $(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://$address:8090/healthz" 2>/dev/null) == 200 ]]; do
+    if ! running lodestar-check || ((SECONDS > 180)); then echo "fail check_healthy"; exit 1; fi
+    sleep 2
+  done
+  echo "ok check_healthy"
+  # A few minutes of the collector itself, marked as a rehearsal, then the analyzer on it.
+  ok check_collector timeout 540 python3 -I "$TOOLS/linux/collect.py" --mode docker --container lodestar-check \
+    --url "http://$address:8090" --root "$scratch/run" --commit "$COMMIT" --intensity balanced --leg main \
+    --rehearsal --warmup-minutes 1 --baseline-hours 0.05 --storage-path "$STACK" \
+    --screen-thresholds "$TOOLS/../screen-thresholds.json" --stop
+  ok check_clean_stop test "$(docker inspect -f '{{.State.ExitCode}}' lodestar-check 2>/dev/null)" = 0
+  ok check_analyzer python3 -I "$TOOLS/analyze_cr0.py" "$scratch/run" --format json --c-allocator mimalloc \
+    --output "$scratch/report.json"
+  if ((bad)); then echo "fail check"; else echo "ok check"; fi
+  exit "$bad"
+fi
 
 held="" started=""
 release() {

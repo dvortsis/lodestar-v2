@@ -88,7 +88,7 @@ describe('Workers screen: the list', () => {
 	it('says workers are off and how to turn them on, with no Add button', async () => {
 		setup(list([], { allowed: false }));
 		const off = await screen.findByTestId('workers-off');
-		expect(text(off)).toContain('set enabled = true under [cluster] in config.toml');
+		expect(text(off)).toContain('Workers come with a later version, Lodestar 1.0.');
 		expect(screen.queryByTestId('workers-add')).toBeNull();
 		expect(screen.queryByRole('button', { name: 'Add worker' })).toBeNull();
 	});

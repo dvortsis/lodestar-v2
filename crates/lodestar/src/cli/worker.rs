@@ -576,6 +576,11 @@ fn run_with(
     report: Report,
     exits: Exits,
 ) -> Outcome {
+    // Here too, for the callers that don't come through `cli::run`: the
+    // Windows service runs a worker itself.
+    if !crate::later::LATER {
+        return Err(Failure::Refused(crate::later::WORKERS.into()));
+    }
     let layout = Layout::new(args.data.clone().unwrap_or_else(|| config.data_dir.clone()));
     if layout.is_coordinators() {
         return Err(Failure::Refused(format!(

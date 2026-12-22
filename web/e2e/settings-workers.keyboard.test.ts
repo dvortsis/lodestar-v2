@@ -130,7 +130,7 @@ test.describe('keyboard: Settings → Workers', () => {
 		current = list([], { allowed: false });
 		await go('/settings/workers');
 		await expect(page.getByTestId('workers-off')).toContainText(
-			'set enabled = true under [cluster] in config.toml'
+			'Workers come with a later version, Lodestar 1.0.'
 		);
 		await expect(page.getByTestId('workers-add')).toHaveCount(0);
 		await expectNoA11yViolations(page);

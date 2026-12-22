@@ -44,6 +44,10 @@
     <MajorUpgrade AllowDowngrades="yes" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
+    <!-- Workers come with 1.0 (crates/lodestar/src/later.rs): neither a new install as one nor
+         this version over a worker's install. Removing Lodestar is always allowed. -->
+    <Condition Message="Workers come with a later version, Lodestar 1.0. This version can't join another Lodestar or replace a worker."><![CDATA[Installed OR NOT (LODESTAR_MODE = "worker" OR LODESTAR_MODE_PREV = "worker")]]></Condition>
+
     <Icon Id="LodestarIcon" SourceFile="$(env.LODESTAR_PACKAGING)\icons\lodestar.ico" />
     <Property Id="ARPPRODUCTICON" Value="LodestarIcon" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/dvortsis/lodestar-v2" />

@@ -18,6 +18,7 @@
 	import Mono from '$lib/ui/labels/Mono.svelte';
 	import RelativeTime from '$lib/ui/labels/RelativeTime.svelte';
 	import { screens } from '../shell/screens';
+	import { hiddenBy } from '../shell/availability';
 	import {
 		httpsUrl,
 		isStale,
@@ -397,7 +398,7 @@
 		<h2 id="about-privacy" class="text-body-lg font-semibold">{m.settings_about_privacy()}</h2>
 		<p class="text-muted-text">{m.settings_about_privacy_lead()}</p>
 		<ul class="flex flex-col gap-1">
-			{#each info.connections as c (c.kind)}
+			{#each info.connections.filter((c) => !hiddenBy(info!).includes(c.kind)) as c (c.kind)}
 				<li>
 					{#if known.has(c.settings)}<a
 							class="underline"

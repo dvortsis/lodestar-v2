@@ -112,7 +112,7 @@
 	"settings_companions_code_not_wired": "此 Lodestar 无法启动配套组件。",
 	"settings_companions_code_busy": "另一项操作正在更改此配套组件。请稍后再试。",
 	"settings_companions_code_not_installed": "尚未安装。",
-	"settings_companions_code_unavailable": "此 Lodestar 已关闭配套组件。",
+	"settings_companions_code_unavailable": "配套组件将随后续版本 Lodestar 1.0 推出。此版本不包含该功能。",
 	"settings_companions_code_unknown_companion": "Lodestar 不认识这个配套组件。",
 	"settings_companions_code_bad_password": "密码不正确。",
 	"settings_companions_code_confirm_required": "请先输入密码。",

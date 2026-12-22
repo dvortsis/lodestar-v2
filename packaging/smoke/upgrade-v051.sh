@@ -16,7 +16,7 @@ name=lodestar-upgrade-v051
 volume=lodestar-upgrade-v051-$$
 seed=$(mktemp -d)
 cleanup() {
-  docker rm -f "$name" >/dev/null 2>&1 || true
+  docker rm -f "$name" "$name-seed" >/dev/null 2>&1 || true
   docker volume rm -f "$volume" >/dev/null 2>&1 || true
   rm -rf "$seed"
 }
@@ -27,9 +27,9 @@ gunzip "$seed/lodestar.db.gz"
 docker volume create "$volume" >/dev/null
 # A stopped container is only a way into the volume; both images start as root and hand /data
 # to their own user.
-id=$(docker create -v "$volume:/data" "$old")
-docker cp "$seed/." "$id:/data/"
-docker rm "$id" >/dev/null
+docker create --name "$name-seed" -v "$volume:/data" "$old" >/dev/null
+docker cp "$seed/." "$name-seed:/data/"
+docker rm "$name-seed" >/dev/null
 
 serve() { # IMAGE: start it on the volume, sign in and find the library, stop it cleanly
   docker run -d --name "$name" -p "127.0.0.1:$port:8090" -v "$volume:/data" \
@@ -50,7 +50,8 @@ echo "--- this release"
 serve "$new"
 echo "--- v0.5.1 refuses the upgraded library"
 code=0
-out=$(timeout 60 docker run --rm --name "$name" -v "$volume:/data" "$old" 2>&1) || code=$?
+out=$(timeout 60 docker run --rm --name "$name" -v "$volume:/data" \
+  -e LODESTAR_DHT_ENABLED=false -e LODESTAR_SCRAPE_ENABLED=false "$old" 2>&1) || code=$?
 if [ "$code" != 1 ] || ! grep -q 'is newer than this build supports' <<<"$out"; then
   printf '%s\n' "$out"
   echo "::error::v0.5.1 didn't refuse the upgraded library (exit $code)"
