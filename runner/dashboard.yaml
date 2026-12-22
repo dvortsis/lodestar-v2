@@ -875,7 +875,6 @@ placement:
   - X-facetshost-resubmit
   - X-facets-live-stale-count
   - X-regex-lazy-verify
-  - X-regex-tie-order
   - X-regex-percolate-scope
   - X-regex-permit
   - X-ast-regex-roundtrip
