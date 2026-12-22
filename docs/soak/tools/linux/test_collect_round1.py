@@ -349,6 +349,81 @@ class PlacementAndIdentityTests(Round1Base):
         self.assertEqual((final["public_ip"], final["public_ip_tries"], final["uplink"]["read"]), ("unchanged", 3, "ok"))
         self.assertEqual(self.judge()["verdict"], "valid")
 
+    def test_a_check_that_missed_the_machines_address_reads_both_again(self):
+        """At an hour the next scrape does it; at the last one the collector does, in place."""
+        down = OSError("echo service down")
+        good = [PUBLIC_IP] * 2
+        for at, before in ((0, good), (2, good + [PUBLIC_IP] * 2)):
+            with self.subTest(at=at):
+                self.setUp()
+                self.round1_run(own=self.own_address(*before, *[down] * 3, PUBLIC_IP))
+                rows = self.rows()
+                i = next(i for i, r in enumerate(rows) if at in (r.get("boundary") or []))
+                self.assertEqual((rows[i]["uplink"], rows[i]["egress"]["read"]), ({"read": "failed"}, "ok"))
+                again = rows[i]["egress_retries"][-1] if at == 2 else rows[i + 1]["egress"]
+                own = again["uplink"] if at == 2 else rows[i + 1]["uplink"]
+                self.assertEqual((again["read"], own["read"]), ("ok", "ok"))
+                report = self.judge()
+                self.assertEqual((report["verdict"], report["verdict_reasons"]), ("valid", []))
+
+    def test_a_final_retry_reads_the_machines_address_again(self):
+        exits = [EXIT_IP["B"]] * 3 + [OSError("tunnel busy"), "198.51.100.77"]
+        own = self.own_address(*[PUBLIC_IP] * 5, "198.51.100.77")
+        self.round1_run(own=own, egress=self.answers(exits))
+        final = [r for r in self.rows() if 2 in (r.get("boundary") or [])][0]
+        retry = final["egress_retries"][-1]
+        self.assertEqual(retry["hash"], retry["uplink"]["hash"])
+        self.assertEqual(self.checks("exit_never_the_uplink", self.judge()), [False])
+
+    def answers(self, values):
+        left = list(values)
+
+        def lookup():
+            answer = left.pop(0) if len(left) > 1 else left[0]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return lookup
+
+    def test_a_new_address_with_a_new_exit_voids_the_window(self):
+        self.round1_run(own=self.own_address(*[PUBLIC_IP] * 3, "198.51.100.77"),
+                        egress=self.answers([EXIT_IP["B"]] * 2 + [EXIT_IP["A"]]))
+        self.assertIn("public_ip_unchanged", self.judge()["verdict_reasons"])
+
+    def test_every_change_of_the_machines_address_is_counted(self):
+        self.round1_run(own=self.own_address(PUBLIC_IP, PUBLIC_IP, "198.51.100.77", PUBLIC_IP))
+        self.assertEqual(self.judge()["uplink_changes"], 2)
+
+    def test_a_partly_recorded_run_is_judged_by_the_older_rule(self):
+        self.round1_run(own=self.own_address(PUBLIC_IP, PUBLIC_IP, PUBLIC_IP, "198.51.100.77"))
+        path = self.root / "samples.jsonl"
+        rows = [json.loads(x) for x in path.read_text().splitlines()]
+        next(r for r in rows if "uplink" in r).pop("uplink")
+        path.write_text("".join(json.dumps(x) + "\n" for x in rows))
+        self.assertIn("public_ip_unchanged", self.judge()["verdict_reasons"])
+
+    def test_the_tries_are_5_s_apart_and_none_starts_after_30_s(self):
+        self.assertEqual((collect.CHECK_TRIES, collect.CHECK_GAP, collect.CHECK_BUDGET), (3, 5, 30))
+        c, _ = self.round1_run()
+        for spent, want in ((0, [0, 5, 10]), (21, [21, 26]), (26, [26])):  # by the machine's address, before this
+            start = self.clock.clock()
+            self.clock.t += spent
+            self.assertEqual([self.clock.clock() - start for _ in c.tries(start)], want)
+
+    def test_settings_share_the_30_s_with_what_came_before(self):
+        api = FakeAPI()
+
+        def down(method, url, body, cookie):
+            return (500, {}, b"") if "/insights/events" in url else api(method, url, body, cookie)
+        asked = []
+
+        def slow(url):  # the launch and bring-up at once, then 21 s at each check
+            asked.append(1)
+            self.clock.t += 21 if len(asked) > 2 else 0
+            return PUBLIC_IP
+        self.round1_run(api=down, own=slow)
+        self.assertEqual([r["api"]["tries"] for r in self.rows() if r.get("boundary")], [2, 2, 2])
+
     def test_a_machine_address_that_stays_unreadable_fails_the_check_as_before(self):
         self.round1_run(own=self.own_address(PUBLIC_IP, PUBLIC_IP, PUBLIC_IP, PUBLIC_IP, OSError("down")))
         final = [r for r in self.rows() if 2 in (r.get("boundary") or [])][0]

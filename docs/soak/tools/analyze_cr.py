@@ -653,16 +653,18 @@ def analyze_segment(root, winners=None, declaration=None):
     # the exit's (X-cr-qual-collect). A change of it is then recorded and doesn't void the window,
     # as long as the exit stayed the same and was never the address read at the same check. Evidence
     # without that record is judged as it always was.
-    paired = exit_pairs(span) if declaration is not None else None
-    passing = ("unchanged",) if paired is None else ("unchanged", "changed")
-    if paired is not None:
-        own = {u for _, u in paired}
-        report["uplink_changes"] = max(0, len(own) - 1)
-        checks.add("6.5", "exit_never_the_uplink", all(exit_ != uplink for exit_, uplink in paired))
-        changed = changed and len({exit_ for exit_, _ in paired}) != 1
+    looks, recorded = exit_looks(span)
+    read_at = [r["e"] for r in ip_rows if r["row"]["public_ip"] == "unchanged"]
+    if declaration is not None and recorded:
+        own = [u for _, _, u in looks if u]
+        report["uplink_changes"] = sum(a != b for a, b in zip(own, own[1:]))
+        checks.add("6.5", "exit_never_the_uplink",
+                   not exit_is_the_uplink(looks, (run.get("network_identity") or {}).get("uplink_hash")))
+        changed = changed and len({exit_ for _, exit_, _ in looks if exit_}) != 1
+        read_at += [r["e"] for r in ip_rows if r["row"]["public_ip"] == "changed"]
+        read_at += [span[0]["e"] + (t - span[0]["utc"]).total_seconds() for t, _, u in looks if t is not None and u]
     unchecked = [k for k in range(len(bounds)) if not any(
-        r["row"]["public_ip"] in passing and ws + k * hour_s <= r["e"] <= ws + k * hour_s + BOUNDARY_LATE
-        for r in ip_rows)]
+        ws + k * hour_s <= e <= ws + k * hour_s + BOUNDARY_LATE for e in read_at)]
     checks.add("6.5", "public_ip_unchanged", not changed)
     checks.add("6.5", "public_ip_checked_each_boundary", has_reference and not unchecked, "missing",
                {"unchecked_hours": unchecked} if unchecked else None)
@@ -832,14 +834,25 @@ def fresh_store(rows):
     return first["values"]["torrents"] == 0
 
 
-def exit_pairs(rows):
-    """(exit hash, the machine's own hash read at the same check) for every check that read both;
-    None when any exit was read without a record of the machine's own address beside it."""
-    checks = [(r["row"]["egress"], r["row"].get("uplink")) for r in rows if isinstance(r["row"].get("egress"), dict)]
-    checks += [(x, x.get("uplink")) for r in rows for x in r["row"].get("egress_retries") or [] if isinstance(x, dict)]
-    if not checks or not all(isinstance(uplink, dict) for _, uplink in checks):
-        return None
-    return [(e.get("hash"), u.get("hash")) for e, u in checks if e.get("read") == "ok" and u.get("read") == "ok"]
+def exit_looks(rows):
+    """Every look at the exit, as (when, its hash, the hash of the machine's own address read
+    beside it), with None for a hash that couldn't be read; and whether the collector recorded the
+    machine's own address at every look (X-cr-qual-collect)."""
+    looks = [(r["utc"], r["row"]["egress"], r["row"].get("uplink")) for r in rows if isinstance(r["row"].get("egress"), dict)]
+    looks += [(utc(x.get("utc")), x, x.get("uplink")) for r in rows for x in r["row"].get("egress_retries") or []
+              if isinstance(x, dict)]
+
+    def hashed(x):
+        got = x.get("hash") if isinstance(x, dict) and x.get("read") == "ok" else None
+        return got if isinstance(got, str) and got else None
+    return [(t, hashed(e), hashed(u)) for t, e, u in looks], bool(looks) and all(isinstance(u, dict) for _, _, u in looks)
+
+
+def exit_is_the_uplink(looks, start):
+    """Whether an exit was the machine's own address: the one read beside it. Where that one
+    couldn't be read, any the machine is known to have had, `start` (the launch's) included."""
+    known = {start, *(u for _, _, u in looks)} - {None}
+    return any(e == u if u else e in known for _, e, u in looks if e)
 
 
 def binding(run, result):

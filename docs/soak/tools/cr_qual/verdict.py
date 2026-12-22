@@ -466,31 +466,24 @@ def mismatched(evidence, rows):
 def exit_problems(rows, uplink):
     """The exit's salted hash: one value through the run, read within 90 s of every hour
     boundary, and never the machine's own. Where the collector recorded the machine's address at
-    each check, an exit is compared with that one only, and a check that couldn't read it has
-    failed; older evidence has the one address read at the start."""
-    reads, bounds = [], []
-    paired = analyze_cr.exit_pairs(rows) is not None
-    for r in rows:
-        row = r["row"]
-        tries = [(r["utc"], row.get("egress"), row.get("uplink"))]
-        tries += [(utc(x.get("utc")), x, x.get("uplink")) for x in row.get("egress_retries") or [] if isinstance(x, dict)]
-        for t, x, own in tries:
-            if t is None or not isinstance(x, dict) or x.get("read") != "ok" or not isinstance(x.get("hash"), str):
-                continue
-            own = (own.get("hash") if own.get("read") == "ok" else None) if paired else uplink
-            if isinstance(own, str) and own:
-                reads.append((t, x["hash"], own))
-        if row.get("boundary"):
-            bounds.append(r["utc"])
-    out = []
+    each look, an exit is compared with that one, and a look that couldn't read it doesn't count
+    as an hour's check; older evidence has the one address read at the start. An exit that was
+    read is never set aside: it still has to be the one exit, and no address of the machine's."""
+    looks, recorded = analyze_cr.exit_looks(rows)
+    uplink = uplink if isinstance(uplink, str) and uplink else None
+    if not recorded:
+        looks = [(t, exit_, uplink) for t, exit_, _ in looks]
+    bounds = [r["utc"] for r in rows if r["row"].get("boundary")]
     late = timedelta(seconds=analyze_cr.BOUNDARY_LATE)
-    if not bounds or not all(any(timedelta(0) <= t - b <= late for t, _, _ in reads) for b in bounds):
-        out.append("exit_not_checked")
-    if len({h for _, h, _ in reads}) > 1:
-        out.append("exit_changed")
-    if any(h == own for _, h, own in reads):
-        out.append("exit_is_the_uplink")
-    return sorted(set(out))
+    out = set()
+    if not bounds or not all(any(t is not None and exit_ and own and timedelta(0) <= t - b <= late for t, exit_, own in looks)
+                             for b in bounds):
+        out.add("exit_not_checked")
+    if len({exit_ for _, exit_, _ in looks if exit_}) > 1:
+        out.add("exit_changed")
+    if analyze_cr.exit_is_the_uplink(looks, uplink):
+        out.add("exit_is_the_uplink")
+    return sorted(out)
 
 
 def arm_entry(preset, digest):

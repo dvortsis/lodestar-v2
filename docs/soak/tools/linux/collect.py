@@ -2447,20 +2447,21 @@ class Collector:
                     if self.egress is not None and (self.sample == 0 or egress_retry is not None):
                         self.check_public_ip(row, elapsed + started)  # the machine's own address, at the same check
                         row["egress"] = self.egress.check(self.instance.process_id)  # bring-up, or a retry
-                        if row["egress"]["read"] == "ok" or (egress_retry is not None and elapsed > egress_retry):
+                        if self.exit_checked(row) or (egress_retry is not None and elapsed > egress_retry):
                             egress_retry = None
                     if passed:  # rule 1.4's boundary scrape: public IP, imports, settings
                         row["boundary"] = passed
                         self.check_public_ip(row, elapsed + started)
                         ip_retry = (baseline_at + passed[-1] * hour_seconds + BOUNDARY_SECONDS
                                     if row["public_ip"] == "failed" else None)
+                        if self.egress is not None and "egress" not in row:  # §5.2 item 4: every boundary, inside
+                            # the namespace; straight after the machine's own address, which it's compared with
+                            row["egress"] = self.egress.check(self.instance.process_id)
                         if self.kind != "comparator":
                             row["api"] = self.api_checks(values["start_time_seconds"], stamp, elapsed + started)
-                        if self.egress is not None:  # §5.2 item 4: every boundary, inside the namespace
-                            if "egress" not in row:
-                                row["egress"] = self.egress.check(self.instance.process_id)
-                            egress_retry = (baseline_at + passed[-1] * hour_seconds + BOUNDARY_SECONDS
-                                            if row["egress"]["read"] == "failed" else None)
+                        if self.egress is not None:
+                            egress_retry = (None if self.exit_checked(row) else
+                                            baseline_at + passed[-1] * hour_seconds + BOUNDARY_SECONDS)
                             if egress_retry is not None and a.baseline_hours in passed:
                                 # The final boundary: no later scrape will retry, so retry here,
                                 # each reading stamped with its own time, inside rule 1.4's 90 s.
@@ -2584,20 +2585,25 @@ class Collector:
         if self.egress is not None:
             row["uplink"] = self.uplink_reading()
 
+    def exit_checked(self, row):
+        """An exit counts as checked only with the machine's own address read beside it."""
+        return row["egress"]["read"] == "ok" and row["uplink"]["read"] == "ok"
+
     def final_egress_retries(self, boundary_elapsed, started):
         """Up to FINAL_EGRESS_TRIES more egress reads, FINAL_EGRESS_GAP s apart, each starting
         within BOUNDARY_SECONDS of the final boundary and stamped with its start (a read can
-        take a while; when it began is what the ± 90 s rule judges); stops at the first that reads."""
+        take a while; when it began is what the ± 90 s rule judges). The machine's own address is
+        read again just before each; stops at the first that reads both."""
         out = []
         for _ in range(FINAL_EGRESS_TRIES):
             if self.clock() - started + FINAL_EGRESS_GAP > boundary_elapsed + BOUNDARY_SECONDS:
                 break
             self.sleep(FINAL_EGRESS_GAP)
-            stamp = iso(self.now())
             self.ip.check()
+            stamp = iso(self.now())
             reading = dict(self.egress.check(self.instance.process_id), utc=stamp, uplink=self.uplink_reading())
             out.append(reading)
-            if reading["read"] == "ok":
+            if self.exit_checked({"egress": reading, "uplink": reading["uplink"]}):
                 break
         return out
 

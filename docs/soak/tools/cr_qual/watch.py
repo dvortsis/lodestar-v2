@@ -268,8 +268,8 @@ class Watch:
                 if self.exit not in (None, egress.get("hash")):
                     raise Stop("exit_changed")
                 self.exit = egress.get("hash")
-                own = row.get("uplink")  # read at the same check; older collectors read it once, at the start
-                if isinstance(own, dict):
+                own = row.get("uplink")  # read at the same check; else the last one known, or the launch's
+                if isinstance(own, dict) and own.get("read") == "ok":
                     self.uplink = own.get("hash")
                 else:
                     self.uplink = self.uplink or self.sys.uplink()

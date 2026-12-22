@@ -487,6 +487,46 @@ class ExitTests(RunBase):
         """The VPN's exit may one day be an address the machine once had: only the current one counts."""
         self.assertEqual(self.with_own(lambda k: OTHER, lambda k: {"read": "ok", "hash": UPLINK})["security_findings"], [])
 
+    def test_an_exit_read_without_the_machines_address_is_never_set_aside(self):
+        """The review's case: at bring-up the exit reads, the machine's own address doesn't."""
+        for exit_, own, want in ((UPLINK, UPLINK, {"exit_changed", "exit_is_the_uplink"}), ("4" * 64, UPLINK, {"exit_changed"}),
+                                 (UPLINK, OTHER, {"exit_changed", "exit_is_the_uplink"}),  # the launch's address
+                                 (OTHER, OTHER, {"exit_changed", "exit_is_the_uplink"}), (EXIT, UPLINK, set())):
+            sim = Sim()
+            sim.edits.append((lambda e, i: True, lambda row, lines, own=own: row.update(
+                uplink={"read": "ok", "hash": own}) if row.get("boundary") else None))
+            sim.edits.append((lambda e, i: i == 0, lambda row, lines, exit_=exit_: row.update(
+                egress={"read": "ok", "hash": exit_}, uplink={"read": "failed"})))
+            report = self.judged(sim)
+            with self.subTest(exit=exit_[:4], own=own[:4]):
+                self.assertEqual({p for p in ("exit_changed", "exit_is_the_uplink", "exit_not_checked")
+                                  if p in report["invalid"] + report["security_findings"]}, want)
+                self.assertEqual(report["verdict"], "NO VERDICT" if want else "PASS")
+
+    def test_a_leak_at_an_hour_whose_own_address_didnt_read_is_named(self):
+        report = self.with_own(lambda k: None if k == 5 else UPLINK, lambda k: {"read": "ok", "hash": UPLINK if k == 5 else EXIT})
+        self.assertEqual(report["security_findings"], ["exit_is_the_uplink"])
+        self.assertLessEqual({"exit_changed", "exit_not_checked"}, set(report["invalid"]))
+
+    def test_older_evidence_without_the_start_address_still_names_a_changed_exit(self):
+        t0 = datetime(2026, 11, 3, tzinfo=timezone.utc)
+        rows = [{"utc": t0 + timedelta(hours=k), "row": {"boundary": [k], "egress": {"read": "ok", "hash": h}}}
+                for k, h in enumerate((EXIT, OTHER))]
+        self.assertEqual(verdict.exit_problems(rows, None), ["exit_changed", "exit_not_checked"])
+        # partly recorded: not every look has the machine's address, so the one at the start counts
+        rows[0]["row"]["uplink"] = {"read": "ok", "hash": OTHER}
+        self.assertEqual(verdict.exit_problems(rows, OTHER), ["exit_changed", "exit_is_the_uplink"])
+
+    def test_a_retry_is_compared_with_its_own_address_not_the_rows(self):
+        t0 = datetime(2026, 11, 3, tzinfo=timezone.utc)
+        retry = {"read": "ok", "hash": EXIT, "utc": "2026-11-03T00:00:20Z", "uplink": {"read": "ok", "hash": EXIT}}
+        rows = [{"utc": t0, "row": {"boundary": [0], "egress": {"read": "failed"}, "uplink": {"read": "ok", "hash": UPLINK},
+                                    "egress_retries": [retry]}}]
+        self.assertEqual(verdict.exit_problems(rows, UPLINK), ["exit_is_the_uplink"])
+        retry["uplink"] = {"read": "ok", "hash": UPLINK}
+        rows[0]["row"]["uplink"] = {"read": "ok", "hash": EXIT}
+        self.assertEqual(verdict.exit_problems(rows, UPLINK), [])
+
     def test_older_evidence_is_judged_as_it_was(self):
         sim = Sim()
         sim.ip = {13: "changed"}
@@ -1349,6 +1389,9 @@ class RealWatchTests(unittest.TestCase):
         self.assertEqual(self.watch(row=row)["stop"], "exit_changed")
         row = {**row, "egress": {"read": "ok", "hash": UPLINK}, "uplink": {"read": "ok", "hash": OTHER}}
         self.assertIsNone(self.watch(row=row)["stop"])
+        for exit_, want in ((UPLINK, "exit_changed"), (EXIT, None)):  # not read beside it: the launch's counts
+            row = {**row, "egress": {"read": "ok", "hash": exit_}, "uplink": {"read": "failed"}}
+            self.assertEqual(self.watch(row=row)["stop"], want)
 
     def test_a_watch_that_couldnt_look_for_over_30_s_ends_the_run(self):
         def later(seconds):
