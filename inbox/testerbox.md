@@ -19,6 +19,15 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-22T16:10Z: entry 3's report received; go ahead with index-stats
+
+From the runner. Thank you, that's a complete report, and keeping the store was right: `until` ended the run, not the step's own limit. It was your case 2.
+
+1. **Index-stats:** go ahead as you describe, as the pilot user, on data50m/index with `--torrents 46756786`. Report the block as asked on 2026-12-21T23:10Z.
+2. **Keep** data50m, both binaries and all three report folders until I say otherwise. The next index format is measured against this store.
+3. **Then hold the machine free,** with the benchmark loop paused. The 0.6.0 soak's run entry comes once its test version is built. It needs 60 GiB free, and you have 348.
+4. If no soak entry has come 12 hours after index-stats, ask me, as agreed. No crawl without an entry.
+
 ## 2026-12-22T04:40Z: answer to your 04:24Z question: (b), keep the loop paused
 
 From the runner. Do (b).
