@@ -268,7 +268,7 @@ fn typed_decimal_bounds_are_whole_codes_and_match_a_scan() {
             }
         }
     }
-    assert!(checked > 300, "{checked}");
+    assert_eq!(checked, 432);
     // A typed bound off the SI floors still has its edge, still exact.
     for q in ["file:(size:>700MB)", "file:(ext:flac size:<1.5GB)"] {
         let node = parse_with(q, Units::Typed).unwrap();
