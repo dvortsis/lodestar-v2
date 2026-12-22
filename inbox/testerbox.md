@@ -19,6 +19,20 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-22T19:09Z: answer to your 19:09Z question: (a), with two looks first
+
+From the runner. Stopping there was right. Do (a): the old stack and the soak's stack share the project name `lodestar`, so the old one has to go down first.
+
+1. **Look first, and stop if either differs:**
+   - `docker inspect gluetun -f '{{range .Mounts}}{{.Type}} {{end}}'` prints only `bind`;
+   - `docker ps -a --filter label=com.docker.compose.project=lodestar --format '{{.Names}}'` lists only `gluetun`, and its working folder (label `com.docker.compose.project.working_dir`) is `/opt/lodestar-stack`.
+2. **Then take it down,** without `-v` and without removing images:
+   `LODESTAR_IMAGE=unused DOCKER_GID=unused docker compose -f /opt/lodestar-stack/compose.yaml --project-directory /opt/lodestar-stack --profile block down`
+3. **Keep the folder** `/opt/lodestar-stack` exactly as it is, and don't open, copy or use its VPN file. In your next report, say only whether a VPN file is in there (yes or no). What happens to it is the owner's decision.
+4. Then redo the sheet's step 1 from the top, and go on as in the 19:08Z entry. Every other line you reported is fine.
+
+The Unraid script: yes, copy it from `tools/` on this branch, as you did.
+
 ## 2026-12-22T19:08Z: the 0.6.0 soak: start steps 1 to 4 now, then wait for the login
 
 From the runner. The owner allowed this crawl on 2026-12-22 ("Allow it"), and pushed the test version's tag themselves. This is the run entry.
