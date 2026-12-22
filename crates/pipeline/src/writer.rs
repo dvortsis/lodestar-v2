@@ -4932,6 +4932,60 @@ mod tests {
         assert_ne!(stored_type(&r), ContentType::Adult);
     }
 
+    /// What a waiting batch's result was held for stays at least as firm
+    /// when the rules change: an adult hold stays one with the rule that
+    /// made it adult gone, or with one of yours holding it alike.
+    #[test]
+    fn judging_a_waiting_batch_again_keeps_the_firmer_hold() {
+        let held = |e: &Engine, before: &Engine| {
+            let mut r = results();
+            let v = rejudge(before, &mut r, 0, 1000);
+            let source = SourceId::new(1).unwrap();
+            let mut all = [Committing {
+                results: r,
+                lease: Lease {
+                    holder: WorkerId::LOCAL,
+                    token: Token(1),
+                    cohort: 0,
+                    source,
+                    sources: bit(source),
+                    strategy: 0,
+                    discovered_at: 0,
+                    finder: None,
+                },
+                leased: true,
+                verdict: v.decision,
+                shadow: v.shadow,
+                sealed: None,
+                publisher: None,
+            }];
+            judge_again(e, None, &mut all);
+            let [hold] = &commit_holds(&all, &[])[..] else {
+                panic!("held once");
+            };
+            (hold.rule.clone(), hold.adult_hold)
+        };
+        let adult = (CoreRule::Cs5a.id().to_owned(), true);
+        let mut made = engine();
+        made.load_class_rules(&[(1, "studiox".into(), true)]);
+        let mut yours = engine();
+        yours.load_rules(&lodestar_store::RuleSet {
+            rules: vec![lodestar_store::RuleRow {
+                id: 1,
+                query: "studiox".into(),
+                action: Action::Quarantine.code(),
+                enabled: true,
+                shadow_until: None,
+                unless_query: None,
+            }],
+            ..Default::default()
+        });
+        assert_eq!(held(&yours, &yours), ("U-1".to_owned(), false));
+        assert_eq!(held(&engine(), &made), adult);
+        assert_eq!(held(&yours, &made), adult);
+        assert_eq!(held(&made, &yours), adult);
+    }
+
     #[test]
     fn rejudging_applies_an_is_adult_rule_and_the_adult_only_core() {
         let mut r = results();

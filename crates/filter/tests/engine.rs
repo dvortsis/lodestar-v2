@@ -468,6 +468,29 @@ fn the_stricter_verdict_wins_and_the_newest_class_rule_decides() {
     assert_eq!(classified(&e, "Other Holiday Film", 900 << 20).1, None);
 }
 
+/// Two judgments that hold a torrent alike by the action keep the hold
+/// that lasts: your rule holds it as found, and the Adult-only core as
+/// Adult.
+#[test]
+fn a_tie_keeps_the_hold_that_lasts() {
+    let mut e = engine();
+    e.packs = PackSwitches::default();
+    e.rules = vec![UserRule {
+        id: 1,
+        query: parse("studiox").unwrap(),
+        action: Action::Quarantine,
+        enabled: true,
+        shadow_until: None,
+        unless: None,
+    }]
+    .into();
+    let name = format!("Studiox {SPREAD}");
+    let by = |e: &Engine| classified(e, &name, 900 << 20).0.decision.map(|d| d.rule);
+    assert_eq!(by(&e), Some(RuleRef::User(1)));
+    e.load_class_rules(&[(1, "studiox".into(), true)]);
+    assert_eq!(by(&e), Some(RuleRef::Core(CoreRule::Cs5a)));
+}
+
 /// Held by a pack rule under this name ([`spam_rule`]).
 const SPAM: &str = "www.example-site.com - Some Movie 2019";
 

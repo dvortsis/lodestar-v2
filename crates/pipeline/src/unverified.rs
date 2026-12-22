@@ -1751,6 +1751,46 @@ mod tests {
         assert_eq!(segments("//"), vec!["//"]);
     }
 
+    /// Claims from an always-adult source: the hold that lasts stands,
+    /// whichever text gives it, and a text too large to judge never stands
+    /// for a hit another text has.
+    #[test]
+    fn the_firmest_hold_of_a_claims_texts_stands() {
+        use lodestar_filter::{Core, CsList, Lists, Switches, TermSet};
+        let engine = Engine::new(Core::new(
+            Lists {
+                sexual: TermSet::of(&["lexa"]),
+                child_roles: TermSet::of(&["rolea"]),
+                codes: TermSet::of(&["codex"]),
+            },
+            CsList::default(),
+            Switches::default(),
+        ));
+        let held = |name: &str, description: &str| {
+            let c = Claims {
+                name: Some(name.into()),
+                description: Some(description.into()),
+                ..Default::default()
+            };
+            let h = judge(&engine, [3; 20], &c, None, true, 1_700_000_000).expect("held");
+            (h.rule, h.adult_hold)
+        };
+        let near = "rolea lexa";
+        let spread = "rolea one two three four five six seven eight nine lexa";
+        let vast = "plain ".repeat(2_000_000);
+        for (a, b, rule, lasts) in [
+            (near, "plain", "CS-4a", false),
+            (spread, "plain", "CS-5a", true),
+            (near, spread, "CS-5a", true),
+            (vast.as_str(), "plain", "CS-0a", false),
+            (vast.as_str(), near, "CS-4a", false),
+        ] {
+            for (name, description) in [(a, b), (b, a)] {
+                assert_eq!(held(name, description), (rule.to_owned(), lasts));
+            }
+        }
+    }
+
     /// An exception by payload on claimed files.
     #[test]
     fn exception_scope_on_claims() {

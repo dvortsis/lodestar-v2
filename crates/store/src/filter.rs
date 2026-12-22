@@ -2993,6 +2993,73 @@ mod tests {
         assert_eq!(rule(&s), (floor.to_owned(), 60), "the floor stays");
     }
 
+    /// A later quarantine that ends never replaces an adult hold.
+    #[test]
+    fn a_later_quarantine_leaves_an_adult_hold() {
+        let mut s = Store::open_in_memory(StoreConfig::default()).unwrap();
+        for (rule, adult_hold) in [("CS-5a", true), ("U-1", false)] {
+            let row = Filtered {
+                hashes: &[[1; 20]],
+                rule,
+                action: 4,
+                held: Some(Held::Quarantine),
+                sealed: None,
+                evidence: &[],
+                at: 10,
+                expires_at: 20,
+                adult_hold,
+            };
+            let tx = s.conn.transaction().unwrap();
+            write(&tx, &[row]).unwrap();
+            tx.commit().unwrap();
+            assert!(s.adult_hold(&[1; 20]).unwrap(), "{rule}");
+        }
+    }
+
+    /// A later tombstone keeps the rule of one that held more firmly, so a
+    /// release of the later rule never frees the hash. A worker's floor
+    /// report gives way to any.
+    #[test]
+    fn a_later_tombstone_keeps_the_firmer_rule() {
+        let adult = held_rule("CS-5a", true);
+        let floor = FLOOR_RULES[0];
+        for (before, after, stands) in [
+            (adult.as_str(), "U-1", adult.as_str()),
+            (adult.as_str(), floor, floor),
+            (floor, "U-1", floor),
+            (floor, adult.as_str(), floor),
+            ("U-1", "U-2", "U-2"),
+            ("U-1", adult.as_str(), adult.as_str()),
+            ("worker-floor:7", "U-1", "U-1"),
+        ] {
+            let mut s = Store::open_in_memory(StoreConfig::default()).unwrap();
+            for (rule, at) in [(before, 10), (after, 20)] {
+                let (rule, adult_hold) = split_rule(rule.to_owned());
+                let row = Filtered {
+                    hashes: &[[1; 20]],
+                    rule: &rule,
+                    action: 5,
+                    held: Some(Held::Tombstone),
+                    sealed: None,
+                    evidence: &[],
+                    at,
+                    expires_at: 0,
+                    adult_hold,
+                };
+                let tx = s.conn.transaction().unwrap();
+                write(&tx, &[row]).unwrap();
+                tx.commit().unwrap();
+            }
+            let row: (String, i64) = s
+                .conn
+                .query_row("SELECT rule, at FROM tombstones", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .unwrap();
+            assert_eq!(row, (stands.to_owned(), 20), "{before} {after}");
+        }
+    }
+
     /// The adult-hold mark is a suffix on the stored rule id; reads strip
     /// it. Pinned because no migration records it (§20.7).
     #[test]
