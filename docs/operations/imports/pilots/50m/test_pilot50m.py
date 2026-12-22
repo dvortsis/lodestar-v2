@@ -14,6 +14,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -106,13 +107,17 @@ class Configure(Saved):
 
     def test_the_disk_watch_stops_the_run_under_the_floor(self):
         pilot50m.FREE_SEEN[:] = [("drain A", 200 * GIB)]
-        frees = iter([100 * GIB, 70 * GIB, 60 * GIB])
-        trips = []
+        frees = iter([100 * GIB, 70 * GIB])  # no sample is taken after the trip
+        trips, again = [], threading.Event()
+
+        def on_trip():
+            trips.append(1)
+            if len(trips) == 3:
+                again.set()
         w = pilot50m.DiskWatch("/", every=0.01, free=lambda p: next(frees),
-                               on_trip=lambda: trips.append(1))
-        w.t.join(10)  # it ends after tripping
-        self.assertFalse(w.t.is_alive())
-        self.assertEqual(trips, [1], "tripped once")
+                               on_trip=on_trip)
+        self.addCleanup(w.stop)
+        self.assertTrue(again.wait(10), "it signals at every tick until stopped: %r" % trips)
         self.assertEqual(w.tripped, "STOP: free space under 75 GiB during drain A")
         self.assertEqual([round(f / GIB) for _, f in pilot50m.FREE_SEEN], [200, 100, 70])
         saved = list(pilot50m.WATCH)
@@ -1003,10 +1008,23 @@ class AfterATrip(Saved, Tmp):
             self.addCleanup(p.stop)
 
     def test_no_server_command_or_read_begins(self):
-        for begin in (self.ls.start, lambda: self.ls.cli("backup"),
+        for begin in (lambda: self.ls.popen("serve", stdout=None, stderr=None),
+                      lambda: self.ls.cli("backup"),
                       lambda: self.ls.as_user("du", "x")):
             with self.assertRaisesRegex(pilot.Stop, "under 75 GiB"):
                 begin()
+
+    def test_a_trip_during_the_start_probe_launches_nothing(self):
+        w = pilot50m.WATCH[0]
+        line, w.tripped = w.tripped, None
+
+        def probe(*a, **k):
+            w.tripped = line
+            raise urllib.error.URLError("refused")
+        with mock.patch.object(pilot.urllib.request, "urlopen", probe), \
+                self.assertRaisesRegex(pilot.Stop, "under 75 GiB"):
+            self.ls.start()
+        pilot.subprocess.Popen.assert_not_called()
 
     def test_the_merged_source_searches_stop(self):
         ls = mock.Mock()
@@ -1203,6 +1221,11 @@ class Cold(Saved):
                 ("stats", [{"stored_torrents": None}], [{"hits": []}])):
             with self.assertRaisesRegex(pilot.Stop, r"server exited in the cold step \(log 04\)"):
                 pilot50m.cold_start(Exits(when, stats, searches))
+
+    def test_a_401_or_403_is_a_stop(self):
+        for status in (401, 403):
+            with self.assertRaisesRegex(pilot.Stop, "HTTP %d: the login is broken" % status):
+                pilot50m.cold_start(ColdFake([READY], [http_error(status, b"{}")]))
 
     def test_a_tripped_disk_watch_is_the_stop(self):
         w = mock.Mock(tripped="STOP: free space under 75 GiB during cold")

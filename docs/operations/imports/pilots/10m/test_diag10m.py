@@ -334,8 +334,54 @@ class Prelude(unittest.TestCase):
             self.assertEqual(r["errors"], [{"index": 3, "status": None, "code": "no_answer"}])
 
     def test_a_server_that_has_exited_is_a_stop(self):
-        with self.assertRaisesRegex(pilot.Stop, "server exited during a prelude"):
+        with self.assertRaisesRegex(pilot.Stop, "server exited during the prelude"):
             diag10m.prelude(self.silent(ConnectionResetError(), 1), QS)
+
+    def test_a_cold_search_with_no_answer_is_recorded_or_a_stop_if_the_server_exited(self):
+        for exc in (TimeoutError(), urllib.error.URLError("reset"),
+                    http.client.IncompleteRead(b"")):
+            _, err = diag10m.cold_search(self.silent(exc, None), "q3")
+            self.assertEqual(err, {"status": None, "code": "no_answer"})
+            with self.assertRaisesRegex(pilot.Stop, "exited during the cold step"):
+                diag10m.cold_search(self.silent(exc, 1), "q3")
+
+    def test_a_401_or_403_in_the_cold_step_is_a_stop(self):
+        for status in (401, 403):
+            with self.assertRaisesRegex(pilot.Stop, "HTTP %d: the login is broken" % status):
+                diag10m.cold_search(Failing([3], status=status), "q3")
+
+    def test_an_answer_that_isnt_json_is_other(self):
+        r = diag10m.prelude(self.silent(ValueError("no JSON"), None), QS)
+        self.assertEqual(r["errors"], [{"index": 3, "status": 200, "code": "other"}])
+
+    def test_refusals_past_the_deadline_stop_the_prelude(self):
+        left = [100]
+
+        class Ls(Failing):
+            def search(self, q):
+                if q == "q3":
+                    left[0] = 0
+                super().search(q)
+        ls = Ls(range(3, 80))
+        self.addCleanup(pilot.PARTIAL.pop, "prelude_at_stop", None)
+        with mock.patch.object(pilot, "remaining", lambda: left[0]), \
+                self.assertRaisesRegex(pilot.Stop, "time ran out"):
+            diag10m.prelude(ls, QS)
+        self.assertEqual(len(ls.ran), 4)
+
+    def test_time_running_out_in_the_start_probe_launches_nothing(self):
+        d, left = tempfile.mkdtemp(), [100]
+        self.addCleanup(shutil.rmtree, d)
+
+        def probe(*a, **k):
+            left[0] = 0
+            raise urllib.error.URLError("refused")
+        with mock.patch.object(pilot, "remaining", lambda: left[0]), \
+                mock.patch.object(pilot.urllib.request, "urlopen", probe), \
+                mock.patch.object(pilot.subprocess, "Popen") as popen, \
+                self.assertRaisesRegex(pilot.Stop, "time ran out"):
+            diag10m.DiagPilot("b", d, d, 1, 1, d).start()
+        popen.assert_not_called()
 
     def test_no_answer_once_the_run_must_end_is_a_stop(self):
         ls = self.silent(ConnectionResetError(), None)
@@ -554,6 +600,19 @@ class Warmup(unittest.TestCase):
                 diag10m.warmup(Ls(), 42, [("keyword", "q")] * 250, 1.0)
         self.assertEqual((len(seen), stops), (100, [0]))
 
+    def test_a_broken_login_or_an_exited_server_stops_it(self):
+        for exc, why in ((http_error(401, {}), "login is broken"),
+                         (http_error(403, {}), "login is broken"),
+                         (ConnectionResetError(), "exited during the warm-up")):
+            stops, ls = [], mock.Mock()
+            ls.search.side_effect = exc
+            ls.proc.poll.return_value = 1
+            with mock.patch.object(diag10m, "Diag", self.fake_diag(stops)), \
+                    mock.patch.object(pilot, "remaining", lambda: 100), \
+                    self.assertRaisesRegex(pilot.Stop, why):
+                diag10m.warmup(ls, 42, [("keyword", "q")] * 5, 1.0)
+            self.assertEqual((ls.search.call_count, stops), (1, [0]))
+
     def test_a_failed_query_past_the_deadline_stops_it_at_once(self):
         stops, seen, left = [], [], [100]
 
@@ -770,7 +829,7 @@ class Main(State):
             mock.patch.object(pilot, "preflight", lambda a: (1, 1, "/w", "/w/run", ["--x"])),
             mock.patch.object(diag10m.subprocess, "run",
                               lambda *a, **k: types.SimpleNamespace(returncode=0)),
-            mock.patch.object(diag10m.pilot10m, "Pilot10", Ls),
+            mock.patch.object(diag10m, "DiagPilot", Ls),
             mock.patch.object(pilot, "write_legs", lambda *a: log.append("write") or dict(imp)),
             mock.patch.object(pilot, "forget_password", lambda: None),
             mock.patch.object(pilot, "drain", lambda *a: (log.append("drain") or 5.0,

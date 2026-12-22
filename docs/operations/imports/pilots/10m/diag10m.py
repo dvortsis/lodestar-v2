@@ -302,25 +302,32 @@ def error_label(e):
     return code
 
 
-def check_server(ls):
+def check_login(e, step):
+    """A 401 or 403 is a stop: the login is broken, so every query after it
+    would fail too."""
+    if e.code in (401, 403):
+        raise Stop("STOP: the %s got HTTP %d: the login is broken" % (step, e.code))
+
+
+def check_server(ls, step="prelude"):
     """After a query with no answer: a stop if the run must end or the
     server's process has exited. `pilot.check_deadline` says whether the run
     must end: past `--until` here, and in the 50M driver also once its disk
     watch has tripped (`pilot50m.check_deadline`), since the server it
     signalled can refuse queries for a while before it exits. Otherwise it
     returns, and the query is a finding."""
-    pilot.check_deadline("prelude")
+    pilot.check_deadline(step)
     proc = getattr(ls, "proc", None)
     poll = getattr(proc, "poll", None)
     if poll is not None and poll() is not None:
-        raise Stop("STOP: the server exited during a prelude")
+        raise Stop("STOP: the server exited during the %s" % step)
 
 
 def prelude(ls, qs):
     """Runs the mix's first PRELUDE_N queries. An HTTP error is recorded by
     status, code and the query's index in the mix (never its text), and so
     is no answer (a timeout or reset) from a server still running
-    (`no_answer`); the next query runs. Counts `by_code` use the code, or
+    (`no_answer`) and a 200 that isn't JSON (`other`); the next query runs. Counts `by_code` use the code, or
     `http_<status>` when the answer named none. `failed` when more than
     PRELUDE_MAX_ERRORS of the queries errored. A 401 or 403 (the login is
     broken) or a server that has exited is a stop; whatever stops the
@@ -330,19 +337,22 @@ def prelude(ls, qs):
     try:
         for i, (_, q) in enumerate(ran):
             pilot.check_deadline("prelude")
+            refused = None
             try:
                 ls.search(q)
                 continue
             except urllib.error.HTTPError as e:
-                status, code = e.code, error_label(e)
+                refused, status, code = e, e.code, error_label(e)
             except (OSError, http.client.HTTPException):
                 check_server(ls)
                 status, code = None, "no_answer"
+            except ValueError:
+                status, code = 200, "other"
             errors.append({"index": i, "status": status, "code": code})
             key = code or "http_%d" % status
             by_code[key] = by_code.get(key, 0) + 1
-            if status in (401, 403):
-                raise Stop("STOP: the prelude got HTTP %d: the login is broken" % status)
+            if refused is not None:
+                check_login(refused, "prelude")
     except BaseException:
         pilot.PARTIAL["prelude_at_stop"] = {"queries": len(ran), "index": i,
                                             "errors": errors, "by_code": by_code}
@@ -353,13 +363,30 @@ def prelude(ls, qs):
 
 def cold_search(ls, q):
     """One of the cold step's searches: (ms, None), or (ms, the status and
-    code) when the server refused it, which doesn't end the run."""
+    code) when the server refused it, or gave no answer (`no_answer`) while
+    still running, which doesn't end the run. A broken login, a server that
+    has exited or the run's end does."""
     t = now()
     try:
         dt, _ = ls.search(q)
     except urllib.error.HTTPError as e:
-        return round((now() - t) * 1000, 1), {"status": e.code, "code": error_label(e)}
+        ms = round((now() - t) * 1000, 1)
+        check_login(e, "cold step")
+        return ms, {"status": e.code, "code": error_label(e)}
+    except (OSError, http.client.HTTPException):
+        ms = round((now() - t) * 1000, 1)
+        check_server(ls, "cold step")
+        return ms, {"status": None, "code": "no_answer"}
     return round(dt * 1000, 1), None
+
+
+class DiagPilot(pilot10m.Pilot10):
+    """The 10M driver's Pilot, which launches nothing once the run must end:
+    the check is the last thing before the process, after `start`'s probe."""
+
+    def popen(self, *args, **kw):
+        pilot.check_deadline("launch")
+        return super().popen(*args, **kw)
 
 
 def restart(ls, qs, drop):
@@ -406,7 +433,8 @@ def phase(ls, server_pid, qs, secs, interval, nice=0, **kw):
 def warmup(ls, server_pid, qs, interval):
     """One pass over the whole query mix, in order, one client. A failed
     query is counted, not raised, so whether the run must end is checked
-    after each one, and every 100 queries."""
+    after each one, and every 100 queries. A 401 or 403, or no answer from a
+    server that has exited, is a stop."""
     d = Diag(server_pid, interval)
     t = now()
     errors = 0
@@ -416,9 +444,13 @@ def warmup(ls, server_pid, qs, interval):
                 pilot.check_deadline("warm-up")
             try:
                 ls.search(q)
-            except Exception:
+            except urllib.error.HTTPError as e:
+                check_login(e, "warm-up")
                 errors += 1
                 pilot.check_deadline("warm-up")
+            except Exception:
+                errors += 1
+                check_server(ls, "warm-up")
     except BaseException:
         d.stop(0)
         raise
@@ -604,7 +636,7 @@ def main(argv=None):
     logs = os.path.join(work, "logs")
     data = os.path.join(run, "data")
     db = os.path.join(data, "lodestar.db")
-    ls = pilot10m.Pilot10(a.bin, data, logs, uid, gid, run)
+    ls = DiagPilot(a.bin, data, logs, uid, gid, run)
 
     # init, as R3
     ls.start()

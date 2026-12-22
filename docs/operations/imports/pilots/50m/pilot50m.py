@@ -166,8 +166,10 @@ class DiskWatch:
     **It also enforces the floor inside long steps** (runner's review): a
     sample under MIN_FREE (read at each sample) sets `tripped` to the stop
     line and calls `on_trip`, which by default SIGTERMs every process group
-    the driver started and every process the pilot user runs. The step in
-    progress then fails, and `run()` reports `tripped` as the stop."""
+    the driver started and every process the pilot user runs, and again at
+    each tick until `stop()`: a command launched just as it tripped may not
+    have been the pilot user's yet. The step in progress then fails, and
+    `run()` reports `tripped` as the stop."""
 
     def __init__(self, path, every=5.0, free=None, on_trip=None):
         self.path, self.every = path, every
@@ -180,16 +182,18 @@ class DiskWatch:
 
     def run(self):
         while not self.done.wait(self.every):
+            if self.tripped:
+                self.on_trip()
+                continue
             try:
                 f = self.free(self.path)
             except OSError:
                 continue
             step = (FREE_SEEN[-1][0] if FREE_SEEN else "start").replace("during ", "")
             FREE_SEEN.append(("during " + step, f))
-            if f < MIN_FREE and self.tripped is None:
+            if f < MIN_FREE:
                 self.tripped = "STOP: free space under %d GiB during %s" % (MIN_FREE // GIB, step)
                 self.on_trip()
-                return
 
     def stop(self):
         self.done.set()
@@ -580,13 +584,9 @@ OPS = dict(pilot10m.OPS, c_access=op_c_access, file_mix=op_file_mix, snapshot=op
            candidates=op_candidates, removal_check=op_removal_check, rmtree=op_rmtree)
 
 
-class Pilot50(pilot10m.Pilot10):
+class Pilot50(diag10m.DiagPilot):
     """The 10M driver's Pilot, with `--as-user` reads run through this file,
-    and no server started once the run must end."""
-
-    def start(self):
-        pilot.check_deadline("server start")
-        return super().start()
+    and no server started once the run must end (`DiagPilot`)."""
 
     def as_user(self, op, *args, limit=None):
         lim = pilot.capped(limit or pilot.LIMITS["cli"])
@@ -726,13 +726,15 @@ def cold_search(ls, q):
     error label or None, the body or None). A refusal (a 503, any HTTP
     error), a 200 whose body isn't a JSON object (`other`), or no answer
     from a server still running, is recorded, not a stop. A server that
-    has gone is a stop, checked before the search and on no answer."""
+    has gone is a stop, checked before the search and on no answer, and so
+    is a 401 or 403."""
     check_server(ls)
     t = now()
     try:
         _, body = ls.search(q)
     except urllib.error.HTTPError as e:
         ms = round((now() - t) * 1000, 1)
+        diag10m.check_login(e, "cold step")
         return e.code, ms, error_code(e), None
     except OSError:  # no answer: refused, reset or the client's timeout
         ms = round((now() - t) * 1000, 1)
