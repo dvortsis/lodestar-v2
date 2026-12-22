@@ -13,16 +13,44 @@ use crate::population::Generations;
 
 const NOW: i64 = 1_700_000_100;
 
-/// Torrent `id`'s group in the fixtures: every 11th has no key (a group
-/// of its own); the rest fall into `groups` groups, unevenly (a group's
-/// members spread over the whole id range, so over segments too).
-fn group_of(id: u64, groups: u64) -> Option<u64> {
+/// Torrent `id`'s group number in the fixtures: every 11th has none (a
+/// group of its own); the rest fall into `groups` groups, unevenly (a
+/// group's members spread over the whole id range, so over segments
+/// too).
+fn group_number(id: u64, groups: u64) -> Option<u64> {
     if id.is_multiple_of(11) {
         None
     } else {
         // Squared, so low groups are big and high ones small.
-        let g = (id * 7919 % (groups * groups)).isqrt();
-        Some(0xfeed_0000 + g)
+        Some((id * 7919 % (groups * groups)).isqrt())
+    }
+}
+
+/// Group `g`'s key. Each odd group's key shares its 32-bit index term
+/// with the even group before it (v10, [`crate::schema::narrow`]), so
+/// every fixture runs on forced collisions: a group's term also holds
+/// another group's members, which must neither count nor show.
+fn group_key(g: u64) -> u64 {
+    const COLLIDE: u64 = 0x5a5a_0f0f_5a5a_0f0f;
+    if g % 2 == 1 {
+        group_key(g - 1) ^ COLLIDE
+    } else {
+        0xfeed_0000 + g
+    }
+}
+
+/// Torrent `id`'s group key in the fixtures ([`group_number`]).
+fn group_of(id: u64, groups: u64) -> Option<u64> {
+    group_number(id, groups).map(group_key)
+}
+
+#[test]
+fn the_fixture_groups_collide_in_pairs() {
+    use crate::schema::narrow;
+    for g in [0u64, 2, 10] {
+        assert_ne!(group_key(g), group_key(g + 1));
+        assert_eq!(narrow(group_key(g)), narrow(group_key(g + 1)));
+        assert_ne!(narrow(group_key(g)), narrow(group_key(g + 2)));
     }
 }
 
@@ -31,7 +59,7 @@ fn group_of(id: u64, groups: u64) -> Option<u64> {
 fn name_of(id: u64, groups: u64) -> String {
     let mut words = vec![format!(
         "Show{}",
-        group_of(id, groups).map_or(0, |g| g & 0xffff)
+        group_number(id, groups).map_or(0, |g| g + 1)
     )];
     words.push("Common".into());
     for extra in 0..(id % 4) {
@@ -49,7 +77,11 @@ fn name_of(id: u64, groups: u64) -> String {
 fn append(index: &SearchIndex, ids: std::ops::Range<u64>, groups: u64) {
     let f = *index.fields();
     let (raw, reader) = index.raw();
-    let mut w: tantivy::IndexWriter = raw.writer_with_num_threads(1, 15 << 20).unwrap();
+    // Room for one segment an append, as the fixtures say: where Tantivy
+    // splits a segment on a full heap moves with any change to what a
+    // document holds (v10's unstored id moved it), and the estimate's
+    // slices with it.
+    let mut w: tantivy::IndexWriter = raw.writer_with_num_threads(1, 64 << 20).unwrap();
     w.set_merge_policy(Box::new(NoMergePolicy));
     for id in ids {
         let name = name_of(id, groups);
@@ -66,7 +98,7 @@ fn append(index: &SearchIndex, ids: std::ops::Range<u64>, groups: u64) {
         d.add_i64(f.discovered, 1_700_000_000 + id as i64);
         if let Some(g) = group_of(id, groups) {
             d.add_u64(f.group_key, g);
-            d.add_u64(f.title_identity, g);
+            d.add_u64(f.title_identity, f.key_term(g));
         }
         w.add_document(d).unwrap();
     }

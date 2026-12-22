@@ -446,6 +446,7 @@ mod payload_ref_tests {
             d.add_u64(f.id, id);
             d.add_bytes(f.hash, &hash);
             d.add_u64(f.payload_sig, SIG);
+            d.add_u64(f.payload_sig_key, f.key_term(SIG));
             d.add_u64(f.size, 1000 + id);
             d.add_i64(f.discovered, 1_700_000_000 + id as i64);
             w.add_document(d).unwrap();

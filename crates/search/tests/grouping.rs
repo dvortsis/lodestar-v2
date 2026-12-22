@@ -178,13 +178,15 @@ fn raw(dir: &Path) -> tantivy::Index {
     index
 }
 
-/// Documents with `value` in the u64 field `field`, on the index's
-/// latest commit.
+/// Documents with the key `value` in the u64 key field `field`, on the
+/// index's latest commit: v10 indexes a key as its 32-bit term
+/// (`schema::narrow`), which these few keys don't share.
 fn with_term(dir: &Path, field: &str, value: u64) -> usize {
     let index = raw(dir);
     let f = index.schema().get_field(field).unwrap();
     let searcher = index.reader().unwrap().searcher();
-    let q = TermQuery::new(Term::from_field_u64(f, value), IndexRecordOption::Basic);
+    let term = Term::from_field_u64(f, lodestar_search::schema::narrow(value));
+    let q = TermQuery::new(term, IndexRecordOption::Basic);
     searcher.search(&q, &Count).unwrap()
 }
 

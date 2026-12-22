@@ -368,6 +368,7 @@ fn resolve_fields(f: &Fields, r: &Resolver<'_>) -> Fields {
         source: m(f.source),
         network: m(f.network),
         payload_sig: m(f.payload_sig),
+        payload_sig_key: m(f.payload_sig_key),
         payload_sig_flags: m(f.payload_sig_flags),
         group_key: m(f.group_key),
         group_minhash: m(f.group_minhash),
@@ -375,7 +376,18 @@ fn resolve_fields(f: &Fields, r: &Resolver<'_>) -> Fields {
         file_bucket: m(f.file_bucket),
         file_ext_bucket: m(f.file_ext_bucket),
         title_identity: m(f.title_identity),
+        // Decided by the caller from the index's own schema
+        // ([`narrow_keys`]).
+        narrow_keys: f.narrow_keys,
     }
+}
+
+/// Whether an index with `schema` holds v10's 32-bit key terms: whether
+/// it has `payload_sig_key`. Before v10 `payload_sig`, `title_identity`
+/// and `group_minhash` hold full 64-bit terms, and `payload_sig` is its
+/// own term.
+fn narrow_keys(schema: &Schema) -> bool {
+    schema.get_field("payload_sig_key").is_ok()
 }
 
 fn resolve_file_fields(f: &FileFields, r: &Resolver<'_>) -> FileFields {
@@ -806,7 +818,10 @@ impl SearchIndex {
         std::fs::create_dir_all(&files_dir).map_err(Error::Io)?;
         let (schema, fields) = schema::build();
         let (main, file) = (MmapDirectory::open(dir)?, MmapDirectory::open(&files_dir)?);
-        let index = Index::open_or_create(wrap(main.clone(), dir), schema)?;
+        let index = Index::builder()
+            .schema(schema)
+            .settings(schema::settings())
+            .open_or_create(wrap(main.clone(), dir))?;
         let (file_schema, file_fields) = files::schema();
         let file_index = Index::builder()
             .schema(file_schema)
@@ -851,14 +866,19 @@ impl SearchIndex {
             to: &old,
             absent: Default::default(),
         };
-        let fields = resolve_fields(&fields, &r);
+        let mut fields = resolve_fields(&fields, &r);
+        fields.narrow_keys = narrow_keys(&old);
         let fr = Resolver {
             from: &file_schema,
             to: &old_files,
             absent: Default::default(),
         };
         let file_fields = resolve_file_fields(&file_fields, &fr);
-        let absent = r.absent.into_inner();
+        let mut absent = r.absent.into_inner();
+        // v10's term field is never reported on its own: an older index's
+        // `payload_sig` is its own term, which `sig:` reads there, and an
+        // index without `payload_sig` already reports that.
+        absent.retain(|n| n != "payload_sig_key");
         let file_absent = fr.absent.into_inner();
         if absent.iter().any(|n| REQUIRED.contains(&n.as_str()))
             || file_absent
@@ -918,7 +938,10 @@ impl SearchIndex {
         let (schema, fields) = schema::build();
         let (file_schema, file_fields) = files::schema();
         SearchIndex::wrap(
-            Index::create_in_ram(schema),
+            Index::builder()
+                .schema(schema)
+                .settings(schema::settings())
+                .create_in_ram()?,
             fields,
             Index::builder()
                 .schema(file_schema)
@@ -1540,11 +1563,9 @@ impl SearchIndex {
         if self.fields.title_identity == compile::ABSENT {
             return Ok(None);
         }
+        // v10: the 32-bit term, each match checked against `group_key`.
         let term: Box<dyn Query> = Box::new(tantivy::query::ConstScoreQuery::new(
-            Box::new(TermQuery::new(
-                Term::from_field_u64(self.fields.title_identity, key),
-                IndexRecordOption::Basic,
-            )),
+            crate::key::KeyQuery::identity(&self.fields, key),
             0.0,
         ));
         let Some(term) = self.prefilter("title_identity", &self.searcher(), term) else {
@@ -1574,17 +1595,11 @@ impl SearchIndex {
         now: i64,
         cancel: &crate::CancelToken,
     ) -> Result<Compiled> {
-        let term: Box<dyn Query> = if self.fields.payload_sig == compile::ABSENT {
-            Box::new(tantivy::query::EmptyQuery)
-        } else {
-            Box::new(tantivy::query::ConstScoreQuery::new(
-                Box::new(TermQuery::new(
-                    Term::from_field_u64(self.fields.payload_sig, sig),
-                    IndexRecordOption::Basic,
-                )),
-                0.0,
-            ))
-        };
+        // v10: the 32-bit term, each match checked against the column.
+        let term: Box<dyn Query> = Box::new(tantivy::query::ConstScoreQuery::new(
+            crate::key::KeyQuery::sig(&self.fields, sig),
+            0.0,
+        ));
         let mut compiled = self.compile_cancelled(node, now, 0, false, cancel)?;
         let query = std::mem::replace(&mut compiled.query, Box::new(tantivy::query::EmptyQuery));
         compiled.query = Box::new(BooleanQuery::new(vec![
@@ -2363,10 +2378,15 @@ impl SearchIndex {
         if bands.is_empty() || field == compile::ABSENT {
             return Ok((Vec::new(), false));
         }
+        // v10's 32-bit terms: two bands can share one, which only adds a
+        // candidate the caller's check on the stored sizes turns down.
         let any: Vec<(Occur, Box<dyn Query>)> = bands
             .iter()
             .map(|&band| {
-                let q = TermQuery::new(Term::from_field_u64(field, band), IndexRecordOption::Basic);
+                let q = TermQuery::new(
+                    crate::key::band_term(self.fields(), band),
+                    IndexRecordOption::Basic,
+                );
                 (Occur::Should, Box::new(q) as Box<dyn Query>)
             })
             .collect();
@@ -2381,16 +2401,14 @@ impl SearchIndex {
         // The caller's identical clones share its bands but are never
         // "similar": leave them out before the limit, so they don't take
         // places in the window.
-        let sig_field = self.fields().payload_sig;
+        // Exactly those: the 32-bit term checked against the column, so
+        // a torrent whose signature only shares its term stays in.
         if let Some(sig) = except_sig
-            && sig_field != compile::ABSENT
+            && self.fields().sig_terms() != compile::ABSENT
         {
             clauses.push((
                 Occur::MustNot,
-                Box::new(TermQuery::new(
-                    Term::from_field_u64(sig_field, sig),
-                    IndexRecordOption::Basic,
-                )) as Box<dyn Query>,
+                crate::key::KeyQuery::sig(self.fields(), sig),
             ));
         }
         let both = BooleanQuery::new(clauses);

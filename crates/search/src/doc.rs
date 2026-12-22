@@ -559,7 +559,8 @@ impl TorrentDoc {
             }
         }
         if let Some(id) = e.title_identity {
-            d.add_u64(f.title_identity, id);
+            // v10: a 32-bit term, checked against `group_key` (`key`).
+            d.add_u64(f.title_identity, f.key_term(id));
             // GS-2b: the same value in the column collapse reads (plan
             // Q8: one identity rule).
             d.add_u64(f.group_key, id);
@@ -597,12 +598,21 @@ impl TorrentDoc {
         }
         if let Some(sig) = self.payload_sig {
             d.add_u64(f.payload_sig, sig);
+            // v10: its 32-bit term, checked against the column (`key`).
+            // An older index's `payload_sig` is its own term.
+            if f.narrow_keys {
+                d.add_u64(f.payload_sig_key, f.key_term(sig));
+            }
         }
+        // Full width: a rare field with no column to check a narrow
+        // term against.
         if let Some(sig) = self.payload_sig_flags {
             d.add_u64(f.payload_sig_flags, sig);
         }
+        // v10: 32-bit terms; a band match is a candidate the caller
+        // confirms on the stored sizes.
         for band in &self.group_minhash {
-            d.add_u64(f.group_minhash, *band);
+            d.add_u64(f.group_minhash, f.key_term(*band));
         }
         if trigrams && let Some(grams) = trigram_tokens(&self.name) {
             d.add_pre_tokenized_text(f.name_trigram, grams);

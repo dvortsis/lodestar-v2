@@ -17,6 +17,7 @@ use tantivy::schema::{Field, IndexRecordOption};
 
 use crate::files::{IdSet, IdsQuery};
 use crate::filter::{CheckQuery, FastRange};
+use crate::key::KeyQuery;
 use crate::prefix::PrefixQuery;
 use crate::query::{
     DateField, MAX_PHRASE_POSITIONS, MAX_QUERY_PHRASE_POSITIONS, Network, Node, NumField, ShareBy,
@@ -1423,7 +1424,7 @@ fn compile_in(node: &Node, f: &Cx<'_>, now: i64, scope: &[ScopeItem]) -> Option<
             _ => Box::new(EmptyQuery),
         },
         Node::Sig { sig } => match (hex16(sig), hex20(sig)) {
-            (Some(sig), _) => sig_term(f.payload_sig, f.payload_sig_flags, sig),
+            (Some(sig), _) => sig_term(f.fields, true, sig),
             (None, Some(hash)) if f.hash != ABSENT => {
                 let kept = f.refs.iter().find(|r| r.hash == hash);
                 debug_assert!(kept.is_some(), "sig:<info hash> not in the query's refs");
@@ -1445,19 +1446,24 @@ fn compile_in(node: &Node, f: &Cx<'_>, now: i64, scope: &[ScopeItem]) -> Option<
 /// ([`Node::population_fields`]). Each term scores a constant,
 /// [`SIG_OWN_SCORE`] above [`SIG_FLAGS_SCORE`], so torrents that hold
 /// `sig` as their own rank above those that hold it only as their flags'
-/// variant, however rare either is.
-fn sig_term(field: Field, flags_field: Field, sig: u64) -> Q {
-    let mut terms: Vec<(Occur, Q)> = [(field, SIG_OWN_SCORE), (flags_field, SIG_FLAGS_SCORE)]
+/// variant, however rare either is. Its own signature is a 32-bit term
+/// checked against the 64-bit column in v10 ([`KeyQuery::sig`]); the
+/// flags' variant, without a column, stays a 64-bit term. `with_flags`
+/// false leaves the flags' variant out.
+fn sig_term(f: &Fields, with_flags: bool, sig: u64) -> Q {
+    let own = (f.sig_terms() != ABSENT).then(|| (KeyQuery::sig(f, sig), SIG_OWN_SCORE));
+    let flags = (with_flags && f.payload_sig_flags != ABSENT).then(|| {
+        let q: Q = Box::new(TermQuery::new(
+            Term::from_field_u64(f.payload_sig_flags, sig),
+            IndexRecordOption::Basic,
+        ));
+        (q, SIG_FLAGS_SCORE)
+    });
+    let mut terms: Vec<(Occur, Q)> = own
         .into_iter()
-        .filter(|(f, _)| *f != ABSENT)
-        .map(|(f, score)| {
-            let q: Q = Box::new(ConstScoreQuery::new(
-                Box::new(TermQuery::new(
-                    Term::from_field_u64(f, sig),
-                    IndexRecordOption::Basic,
-                )),
-                score,
-            ));
+        .chain(flags)
+        .map(|(q, score)| {
+            let q: Q = Box::new(ConstScoreQuery::new(q, score));
             (Occur::Should, q)
         })
         .collect();
@@ -1492,7 +1498,8 @@ const SIG_FLAGS_SCORE: f32 = 0.5;
 pub(crate) struct SamePayload {
     hash: [u8; 20],
     hash_field: Field,
-    sig_field: Field,
+    /// The index's fields: `payload_sig`'s column and its terms.
+    fields: Fields,
     visible: Arc<Vec<Q>>,
     /// The last resolution and the snapshot it was made on, shared by
     /// every clone: the segment cache's key and the weight of one search
@@ -1581,7 +1588,7 @@ impl SamePayload {
         SamePayload {
             hash,
             hash_field: f.hash,
-            sig_field: f.payload_sig,
+            fields: *f,
             visible: Arc::new(visible.iter().map(|q| q.box_clone()).collect()),
             memo: Arc::default(),
             #[cfg(test)]
@@ -1638,7 +1645,7 @@ impl SamePayload {
     /// The signature of the torrent with this hash in `searcher`'s
     /// snapshot, if it's indexed and its document carries one.
     fn resolve(&self, searcher: &Searcher) -> tantivy::Result<Option<u64>> {
-        if self.sig_field == ABSENT {
+        if self.fields.payload_sig == ABSENT {
             return Ok(None);
         }
         let own: Q = Box::new(TermQuery::new(
@@ -1651,7 +1658,7 @@ impl SamePayload {
                 .map(|q| (Occur::Must, q))
                 .collect(),
         );
-        let name = searcher.schema().get_field_name(self.sig_field);
+        let name = searcher.schema().get_field_name(self.fields.payload_sig);
         // One torrent per hash: at most one live document matches.
         let found = searcher.search(&reference, &tantivy::collector::DocSetCollector)?;
         let Some(addr) = found.into_iter().min() else {
@@ -1677,7 +1684,7 @@ impl Query for SamePayload {
         let q: Q = match self.resolved(searcher)? {
             Some(sig) => Box::new(BooleanQuery::new(vec![
                 (Occur::Should, own),
-                (Occur::Should, sig_term(self.sig_field, ABSENT, sig)),
+                (Occur::Should, sig_term(&self.fields, false, sig)),
             ])),
             None => own,
         };
