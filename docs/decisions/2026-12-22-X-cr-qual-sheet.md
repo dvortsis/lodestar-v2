@@ -4,7 +4,7 @@ The rules that turn G-cr-qual's 24 h run into PASS, FAIL or NO VERDICT, fixed be
 
 The slice lands in two parts:
 - **Part 1 (this file's first version):** the verdict tool, `docs/soak/tools/cr_qual/verdict.py`, and its tests, `docs/soak/tools/test_cr_qual.py`.
-- **Part 2:** the run's script, its watch and the sheet.
+- **Part 2:** the run's script (`qual.sh`), its watch (`watch.py`), the change list (`crawl_changes.py`) and the sheet, `docs/operations/crawler-qual/README.md`.
 
 ## What is judged
 - **The settings are round 1's candidate set:** 11 of the 12 crawler switches on, `route_backoff` off, `safe_restart` on, at Balanced (CR-SPEC-round1 §2). The program isn't round 1's: with coordinated admission on, `main` now serves first lookups newest first (X-latency-searchable).
@@ -85,3 +85,20 @@ The third row also covers a run that misses both the mean and memory, which step
 ## What may leave the machine
 - **An allowlist, not a scrubber.** Every text in the report comes from a fixed list in the tool, or is one of the analyzer's own check names. The commit, the image id and the window's two times must match their exact form. A report that holds any other text, or a number of a billion or more, isn't written: the tool prints how many places it found, never the text.
 - **Exit codes:** 0 PASS, 3 FAIL, 4 NO VERDICT, 5 withheld. 1 and 2 are the tool's own errors, never a verdict.
+
+## How the run works (part 2)
+- **One script, two commands.** `qual.sh --check` is the dry run, before the owner's login: the same image and settings on a scratch folder, on a Docker network with no way out. `qual.sh` is the whole run. `--end` does the second leak test and the verdict alone, for a run that was cut off.
+- **The fleet's stack, leak test and guard are used as they are.** The script refuses files that differ from its own clone's, and a clone with any local change.
+- **Every crawler setting is explicit,** from `verdict.py`'s one list, and no `LODESTAR_` variable of the calling shell reaches Lodestar.
+- **The Legal Notice** is accepted only at the version the run entry names, as `start-block.sh` does. Any other version stops the run.
+- **What ends first.** On a VPN or machine stop, Lodestar stops at once, then the collector. On a symptom or a stop on purpose, the collector ends first, so taking the stack down can't look like a hang. On Lodestar's own failure, the collector gets up to 4 minutes to record it.
+- **The watch reads the VPN and the machine before Lodestar,** so the cause is what gets recorded.
+  - A pause is a crawl's worth of bytes going out (at least 1,000 in 2 s) with none coming back. It's recorded from 10 s. What WireGuard and gluetun send by themselves is far less, so a Lodestar that hangs isn't read as a pause.
+  - gluetun rebuilds `wg0` when it reconnects, so a reconnect shows as byte counts going down.
+  - After a failed reading, it asks Lodestar for up to 3 minutes. An answer makes it a missed reading, and 2 minutes without one makes it a hang.
+- **Lodestar counts as stopped only when Docker says so.** If Docker doesn't answer, the script tries to stop and then kill it for 2.5 minutes. If it still can't tell, it says `fail lodestar_stopped`, stops gluetun if it can, keeps the guard on, and gives no verdict.
+- **A cut-off second leak test is run again by `--end`,** with its log kept, unless a check in it had already failed.
+- **No tunnel watcher.** A lost VPN key ends the run (runner, 2026-12-22): the owner chose not to keep a login on the machine.
+- **Automatic updates are off during the run,** because one could restart Docker. The sheet brings them back.
+- **`crawl_changes.py` is a tripwire.** Its path list is wider than step 0's: it adds the parsers, the filters and the image's build files. The runner judges each change it lists.
+- **Tested on stand-ins, never on a live network.** The tests replace Docker, the firewall and the VPN. The dry run on testerbox is the first time the script meets a real Docker, and it tries every reader the watch uses except the tunnel's. The leak test, the guard and the tunnel's counters first meet the real ones in the run itself.
