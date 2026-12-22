@@ -255,6 +255,40 @@ class Builder(unittest.TestCase):
                 r = subprocess.run([sys.executable, um.__file__, "check-version", bad], capture_output=True)
                 self.assertNotEqual(r.returncode, 0)
 
+    def test_a_tag_needs_its_releases_metadata_file(self):
+        def check(tag):
+            return self.run_cli("check-metadata", "--dir", self.tmp, "--", tag)
+        for tag in ["v0.6.0", "v0.6.0-rc.1"]:
+            with self.subTest(missing=tag):
+                code, out = check(tag)
+                self.assertEqual(code, 1)
+                self.assertIn("v0.6.0.update.json", out)
+        self.write("v0.6.0.update.json", json.dumps(um.CONSERVATIVE).encode())
+        for tag in ["v0.6.0", "v0.6.0-rc.1"]:
+            self.assertEqual(check(tag)[0], 0, tag)
+        for tag in ["v0.6.1", "0.6.0", "v0.6", "v../v0.6.0"]:
+            with self.subTest(refused=tag):
+                self.assertEqual(check(tag)[0], 1)
+
+    def test_a_wrong_metadata_file_is_refused(self):
+        for change in [{"level": "minor"}, {"security": "yes"}, {"min_from": "v0.5.1"}, {"reindex_bytes": -1},
+                       {"surprise": 1}, {"level": "feature", "manual_steps": True}]:
+            with self.subTest(change=change):
+                self.write("v0.6.0.update.json", json.dumps({**um.CONSERVATIVE, **change}).encode())
+                self.assertEqual(self.run_cli("check-metadata", "--dir", self.tmp, "--", "v0.6.0")[0], 1)
+        partial = {k: v for k, v in um.CONSERVATIVE.items() if k != "security"}
+        self.write("v0.6.0.update.json", json.dumps(partial).encode())
+        self.assertEqual(self.run_cli("check-metadata", "--dir", self.tmp, "--", "v0.6.0")[0], 1)
+
+    def test_the_repositorys_metadata_files_are_valid(self):
+        releases = Path(um.__file__).resolve().parents[2] / "docs/releases"
+        files = sorted(releases.glob("*.update.json"))
+        self.assertTrue(files)
+        for f in files:
+            with self.subTest(file=f.name):
+                code, out = self.run_cli("check-metadata", "--dir", releases, "--", f.name.removesuffix(".update.json"))
+                self.assertEqual(code, 0, out)
+
     def test_a_previous_manifest_of_another_channel_is_refused(self):
         prev = self.previous(["0.5.2"], channel="beta")
         self.assertEqual(self.build("--previous", prev)[0], 1)

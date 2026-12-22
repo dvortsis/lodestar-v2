@@ -737,6 +737,14 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         run: python3 packaging/unraid/validate.py --release "$GITHUB_REF_NAME"
 
+      # The update manifest's metadata file (level, manual steps, ...) must be on
+      # the tagged commit. The manifest job runs last, after the owner has
+      # published, and a re-run reads the same commit: missing there, it could
+      # never be added. A candidate's tag is checked for its release's file.
+      - name: The release's update metadata is on this commit
+        if: startsWith(github.ref, 'refs/tags/')
+        run: python3 -I .github/scripts/update_manifest.py check-metadata --dir docs/releases -- "$GITHUB_REF_NAME"
+
       # The scripts this workflow runs, and that a pull request changing one
       # runs this workflow.
       - name: Release script tests

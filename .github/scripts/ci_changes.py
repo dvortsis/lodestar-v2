@@ -161,7 +161,8 @@ INFRA = re.compile(
 # The update manifest's builder, the workflow that signs with it, and the
 # verifier it round-trips through.
 UPDATE_MANIFEST = re.compile(
-    r"^(\.github/scripts/(test_)?update_manifest\.py$|\.github/workflows/release\.yml$|crates/update/)"
+    r"^(\.github/scripts/(test_)?update_manifest\.py$|\.github/workflows/release\.yml$|crates/update/"
+    r"|docs/releases/[^/]+\.update\.json$)"
 )
 
 # The pin tool (CMP-13), and what its tests read: the committed catalogue's
