@@ -813,7 +813,9 @@ async fn a_pasted_password_belongs_to_its_address() {
     let plan = g.plan(id(), None).await.unwrap();
 
     // Another address: nothing of it is left, and no step signs in.
+    assert!(g.planned.lock().unwrap().is_some());
     g.set_target(id(), url(second)).await.unwrap();
+    assert!(g.planned.lock().unwrap().is_none(), "the plan went too");
     assert_eq!(f.credential(), None);
     assert_eq!(f.provenance(), None);
     assert_eq!(f.row(&pasted_for), None);
@@ -1239,6 +1241,81 @@ async fn a_dropped_step_keeps_the_lock_until_its_writes_land() {
         let target = f.row(&guided::target_key(&qbt()));
         assert_eq!(target.is_some(), step != "forget", "{step}");
     }
+}
+
+/// A confirmation keeps the lock until each of its writes is done, even
+/// when the request is dropped part way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dropped_confirmation_keeps_the_lock_until_its_writes_land() {
+    let id = || "qbittorrent".to_owned();
+    for restoring in [false, true] {
+        let (addr, q) = qbittorrent(TEMPORARY).await;
+        let f = fixture();
+        f.guided.set_target(id(), url(addr)).await.unwrap();
+        f.guided.paste(id(), TEMPORARY.into()).await.unwrap();
+        let plan = f.guided.plan(id(), None).await.unwrap();
+        let hold = || {
+            let (here, reached) = std::sync::mpsc::channel();
+            let (go_on, told) = std::sync::mpsc::channel();
+            *f.guided.parked.lock().unwrap() = Some((here, told));
+            (reached, go_on)
+        };
+        let began = |reached: std::sync::mpsc::Receiver<()>| async move {
+            tokio::task::spawn_blocking(move || reached.recv_timeout(Duration::from_secs(10)))
+                .await
+                .unwrap()
+                .expect("the write never began");
+        };
+        q.lock().unwrap().banned = restoring;
+        let (reached, mut go_on) = hold();
+        let g = f.guided.clone();
+        let request = tokio::spawn(async move { g.confirm(id(), plan).await.map(drop) });
+        began(reached).await;
+        if restoring {
+            let (reached, next) = hold();
+            go_on.send(()).unwrap();
+            began(reached).await;
+            go_on = next;
+        }
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+        let other = f.guided.paste(id(), "another-password".into()).await;
+        assert_eq!(refused(other.unwrap_err()), "busy", "{restoring}");
+        go_on.send(()).unwrap();
+        let free = tokio::time::timeout(Duration::from_secs(10), f.guided.changing.lock());
+        drop(free.await.expect("the lock was never let go"));
+        let want = if restoring { "pasted" } else { "generated" };
+        assert_eq!(f.provenance().as_deref(), Some(want));
+        assert_eq!(f.credential().as_deref() == Some(TEMPORARY), restoring);
+    }
+}
+
+/// A paste clears the address the last one was for before it changes the
+/// password: one that stops part way leaves a password that isn't used.
+#[tokio::test]
+async fn a_paste_that_stops_part_way_leaves_no_address() {
+    let (addr, q) = qbittorrent(TEMPORARY).await;
+    let f = fixture();
+    let id = || "qbittorrent".to_owned();
+    f.guided.set_target(id(), url(addr)).await.unwrap();
+    f.guided.paste(id(), TEMPORARY.into()).await.unwrap();
+    let sql = |sql: &str| {
+        let s = f.store.lock().unwrap();
+        s.connection().execute_batch(sql).unwrap();
+    };
+    sql(&format!(
+        "CREATE TEMP TRIGGER refuse BEFORE INSERT ON main.settings
+         WHEN NEW.key = '{}' BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        key().row_key()
+    ));
+    assert!(f.guided.paste(id(), "another".into()).await.is_err());
+    sql("DROP TRIGGER refuse");
+    assert_eq!(f.credential().as_deref(), Some(TEMPORARY));
+    assert_eq!(f.row(&guided::pasted_for_key(&qbt())), None);
+    f.a_minute_passes();
+    let plan = f.guided.plan(id(), None).await;
+    assert_eq!(refused(plan.unwrap_err()), "no_temporary_password");
+    assert_eq!(q.lock().unwrap().logins, 0);
 }
 
 /// Once the apply has started the generated password stays, marked
