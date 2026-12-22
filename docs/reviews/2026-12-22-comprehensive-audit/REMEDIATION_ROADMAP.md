@@ -38,7 +38,7 @@ The crawler run is the longest pole and the only step with an unknown outcome. E
 | 0.2 | Does the 50M import gate 1.0? | F-112 | **Answered: no.** User-visible fixes still land first | G-v1's note and the dashboard gate corrected |
 | 0.3 | Are Prowlarr and Jackett sources in 1.0? | F-113 | **Answered: yes.** State whether the torrent cache and identification come with them | The two consent-gate slices are dependencies of R-v1-cut |
 | 0.4 | Bitmagnet scorecard: the three live-crawl rows | F-111 | **Answered:** published, not gating | D13 B's text and the run sheet updated |
-| 0.5 | The owner's sitting for the security release: branch and tag, version, 24 h soak, draft advisories (items 20, 38, 54), items 64 and 71, the owner-only part of F-131 | F-103, F-131 | **Open.** Runner is preparing it | One owner-queue item; each step an `ext:` condition |
+| 0.5 | The owner's sitting for the security release: branch and tag, version, 24 h soak, draft advisories (items 20, 38, 54), items 64 and 71 | F-103 | **Open.** Runner is preparing it | One owner-queue item; each step an `ext:` condition |
 | 0.6 | Confirm or revisit §2.38 (no qualified legal review) for 1.0 | F-122 | **Open.** Not yet asked | A dated owner entry |
 | 0.7 | Windows soak host named | F-116 | **Open** | An `ext:` condition with a host |
 
@@ -141,4 +141,4 @@ The low-resource mode, scheduled backups, the off and all file-index modes, the 
 
 ## Prior-audit findings still open
 
-F-010 has a slice (X-aud-read-pool) and F-025 has one (X-coldstart-walk). F-012 is 1.1 work. F-026 to F-032 have no slice; this audit proposes none for 1.0. F-003 is owner-only and goes into the sitting in WP-0.5.
+F-010 has a slice (X-aud-read-pool) and F-025 has one (X-coldstart-walk). F-012 is 1.1 work. F-026 to F-032 have no slice; this audit proposes none for 1.0. F-003 is held.

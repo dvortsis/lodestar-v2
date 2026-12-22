@@ -32,7 +32,7 @@ Status as of `main` at `6d182769` (2026-12-22T03:27Z). This is a snapshot and go
 | **v0.7 / M7** | Everything kept for 1.0 is merged | The tails moved to 1.1 (§2.93) |
 | **v0.8** | The five parser slices are merged and ship switched off | The rest is in 1.1 (§2.93) |
 | **M8 hardening** | 21 of 32 | M8-CI, M8-DR, M8-PERF-2, M8-CHAOS-2 to -4 with X-funnel-crash-reconcile, M8-DOC-3a, -3b and -4 |
-| **Held security fixes** | Every blocking one R-sec-cut lists is merged | Six important ones to build: X-filter12-fix-c, X-filter16-fix, X-filter06-07-09-fix, X-filter04-08-fix, X-store02-pipe02-fix and X-cluster06-fix |
+| **Held security fixes** | Every blocking one R-sec-cut lists is merged | Eight slices for important ones: X-filter12-fix-c, X-filter16-fix, X-filter06-07-09-fix, X-filter04-08-fix, X-store02-pipe02-fix, X-cluster06-fix, X-sec-PURGE-H4 and X-sec-S6-01-09 |
 | **1.0 release candidate and gates** | Not cut; none of its gates has run | §0.9 |
 
 **Code facts:** the store is at **V26** and search at `SCHEMA_VERSION` **9** (`crates/search/src/schema.rs`), so a v0.5.1 user's index is rebuilt once. The workspace has 27 crates and 58 fuzz targets. The workspace version in `Cargo.toml` on `main` is still `0.5.0`: each release branch sets its own version, and `release.yml` checks the tag against it.
@@ -241,7 +241,7 @@ What only the owner can do, ordered by what each unblocks. The live list, with t
 | 11 | Provide a code-signing certificate (`ext:owner-signing-cert`) | Signed Windows artifacts |
 | 12 | Tag the 1.0 release candidate, then v1.0.0 (`ext:owner-v1-rc`, `ext:v1-tagged`) | The release |
 
-**Any time:** replace the published v0.5.1 release text; set `OWNER_USER_ID` and `OPERATOR_STOP=false` so operator-apply can run (§2.67); say whether a whole-index Wikidata backfill counts as "bulk" (`docs/decisions/2026-11-12-runner-notes.md`, ENR-14); the runner calls open to a veto (§2.19) listed in the dashboard's owner queue.
+**Any time:** replace the published v0.5.1 release text; say whether a whole-index Wikidata backfill counts as "bulk" (`docs/decisions/2026-11-12-runner-notes.md`, ENR-14); the runner calls open to a veto (§2.19) listed in the dashboard's owner queue.
 
 **Only if the Nightly channel is offered:** the nightly signing key (§2.52). The host for nightly update manifests is approved (§2.69; `ext:owner-pk-nightly-host` holds).
 
@@ -515,7 +515,7 @@ flowchart LR
 As of 2026-12-22 (runner records r63 and r64). No two with overlapping `owns`; fill work waits behind these.
 1. **A check that tells the truth, and a green `main`:** X-ci-ok-allowlist, X-flake-snapshot-clock, X-flake-pacer-clock. Each cut takes a commit whose CI is fully green.
 2. **The security release** (R-sec-cut), in the next free slot. It starts with a private check of which findings reach v0.5.1. The owner's steps are gathered into one sitting.
-3. **The held important fixes,** one slot until they're done: the four filter fixes one at a time, then X-store02-pipe02-fix and X-cluster06-fix.
+3. **The held important fixes,** one slot until they're done: the four filter fixes one at a time, then X-store02-pipe02-fix, X-sec-PURGE-H4, X-cluster06-fix and X-sec-S6-01-09.
 4. **The 1.0 cut's other dependencies:** M8-DR first, because it can add new ones; M8-CI and X-aud-soak-screen-main early, because each needs time to run; then M8-CHAOS-2 to -4, M8-PERF-2, M8-DOC-3a and -3b, and X-consent-gate-lift-account.
 5. **testerbox, one run at a time:** G-import-50M's second full run, then the import recovery run and G-cr-qual (one VPN login each, or one for both), then one full 10M bench as a rehearsal. CR-COMB follows G-cr-qual.
 6. **Seven green real-backend E2E nights in a row** (`ext:e2e-green-nights`).

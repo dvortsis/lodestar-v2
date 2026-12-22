@@ -175,7 +175,7 @@ The full matrix, with evidence ids and remaining verification per area, is `AUDI
 
 #### F-107 (P2): `ci-ok` passes when a test shard fails
 - **Areas:** 31; 10, 48, 40. **Checked by the parent.**
-- **Observed:** both steps of the `ci-ok` job fail only on the words "failure" or "cancelled" in the needed jobs' results. When a shard failed and another leg of the matrix never got a runner, GitHub reported the `test` result as "abandoned", and `ci-ok` succeeded. Runs on `main`: 50908190588 (macOS lib shard failed) and 50921062231 (Windows lib shard failed), `ci-ok` success on both. The pull-request step has the same list; no case was found in 120 failed pull-request runs sampled.
+- **Observed:** both steps of the `ci-ok` job fail only on the words "failure" or "cancelled" in the needed jobs' results. When a shard failed and another leg of the matrix never got a runner, GitHub reported the `test` result as "abandoned", and `ci-ok` succeeded. Two runs on `main` show it (one macOS and one Windows lib shard failed), with `ci-ok` success on both. The pull-request step has the same list; no case was found in 120 failed pull-request runs sampled.
 - **Impact:** the signal the runner uses to stop merging into red code didn't fire while tests failed. On a pull request, GitHub's auto-merge would not apply the runner's separate "every check green" rule.
 - **Remedy:** accept only "success" and "skipped" per needed job and treat every other word as a failure, keeping the replaced-heavy-job exception. Do the same at `e2e.yml:295`.
 - **Acceptance:** a dry run with results "success" and "abandoned" exits 1.
@@ -187,7 +187,7 @@ The full matrix, with evidence ids and remaining verification per area, is `AUDI
 
 #### F-109 (P2): the full 10M bench has never run
 - **Continues:** F-005. **Areas:** 19; 18, 40. **Checked by the parent.**
-- **Observed:** the only successful Bench 10M run (49721648742) skipped its `size-report (10M)` and `search-bench (10M)` steps. The scheduled run of 2026-12-21 was still queued. The dashboard reads the benchmark runner as "met" on that smoke run. The import pilot's 10M corpus has no file list for 82 % of torrents, while architecture §3's dataset is 10M torrents and 300M files. Rows with no 10M measurement anywhere: typeahead, facets, regex, new-to-searchable, the Insights page, ingest overhead, rollup storage and the worker rows.
+- **Observed:** the only successful Bench 10M run skipped its `size-report (10M)` and `search-bench (10M)` steps. The scheduled run of 2026-12-21 was still queued. The dashboard reads the benchmark runner as "met" on that smoke run. The import pilot's 10M corpus has no file list for 82 % of torrents, while architecture §3's dataset is 10M torrents and 300M files. Rows with no 10M measurement anywhere: typeahead, facets, regex, new-to-searchable, the Insights page, ingest overhead, rollup storage and the worker rows.
 - **What is sound:** the pilots' method (dataset, hardware, cache state, concurrency and repetitions are all recorded).
 - **Remedy:** one full bench dispatch on `main` in a window between pilot entries, filed as a rehearsal. Correct the dashboard text.
 
@@ -256,13 +256,13 @@ The full matrix, with evidence ids and remaining verification per area, is `AUDI
 | Closed by the owner's deferral to 1.1 | 1 | F-009 |
 | Partly fixed | 7 | F-004 (→ F-110), F-005 (→ F-109, F-111), F-013, F-014 (→ F-115, F-124), F-015, F-020 (→ F-118), F-023 (→ F-127) |
 | Regressed | 1 | F-017 (→ F-108) |
-| Open | 6 | F-001 (→ F-101, F-102), F-002 (→ F-103), F-003 (owner-only), F-010 (X-aud-read-pool), F-012 (1.1), F-025 (X-coldstart-walk) |
+| Open | 6 | F-001 (→ F-101, F-102), F-002 (→ F-103), F-003, F-010 (X-aud-read-pool), F-012 (1.1), F-025 (X-coldstart-walk) |
 | Open, no slice | 7 | F-026 to F-032 |
 
 Notes:
 - **F-007:** the backups row and the restore drill are fixed; scheduled backups moved to 1.1 by the owner. F-130 is the residue.
 - **F-016:** delivered by #1534 under another slice id; X-aud-fuzz-corpus still reads "ready" (F-116).
-- **F-003 (held, P1):** open and owner-only. It was first asked 39 days before this audit.
+- **F-003 (held, P1):** open.
 - **F-012:** has grown. `actor.rs` is now in 40 slices' `owns`, and the switch set is on the 1.0 path through F-101.
 
 ### 5.4 F-115, itemised
@@ -457,7 +457,7 @@ The findings went to the build runner as numbered steps at about 02:50Z. This is
 | F-108 (rest), F-109, F-110, F-114, F-118 | Accepted. The full 10M bench runs when the test machine is free |
 | F-115, F-116, F-117 | Accepted into records PR r63, in preparation at 03:00Z |
 | F-119 to F-121, F-123 to F-130 | Accepted as small slices or docs, after the cuts' dependencies |
-| F-131, F-132 | Accepted. Parts were acted on at once; the rest joins the owner's sitting for the security release |
+| F-131, F-132 | Accepted |
 | F-122 | To be raised with the owner once this report is final |
 | F-133 to F-137 | No response yet |
 
@@ -471,7 +471,7 @@ The runner put four of these to the owner at 02:57Z with its recommendations. It
 | 2 | Does the 50M import gate 1.0? | **Answered: no.** Anything a user would notice still gets fixed first | F-112 |
 | 3 | Are Prowlarr and Jackett sources in 1.0? | **Answered: yes.** The two slices start as slots free | F-113 |
 | 4 | Bitmagnet scorecard: what happens to the three live-crawl rows? | **Answered:** published, and 1.0 doesn't depend on them | F-111 |
-| 5 | Your steps for the security release: branch and tag, version, the 24 h soak, the draft advisories (items 20, 38, 54), items 64 and 71, and the owner-only part of F-131 | **Open.** The runner is preparing one sitting | F-103, F-131 |
+| 5 | Your steps for the security release: branch and tag, version, the 24 h soak, the draft advisories (items 20, 38, 54), and items 64 and 71 | **Open.** The runner is preparing one sitting | F-103 |
 | 6 | Confirm or revisit §2.38 (no qualified legal review) for 1.0 | **Open.** Not yet asked | F-122 |
 | 7 | The runner's request of 02:57Z to pass a note to Duet, so it can get the held detail for the six important fixes | **Open.** Those fixes can't start without the detail | F-105 |
 
@@ -494,7 +494,7 @@ The runner put four of these to the owner at 02:57Z with its recommendations. It
 - **Checked by the runner as well:** F-101, F-103, F-105, F-107 and F-113 (section 11.1).
 - **No separate reciprocal round was run.** Every P1 and most P2 findings were reached independently by two or three reviewers, and the parent's re-check stood in for the round. It found one reviewer error (the dependency count in F-106), corrected here.
 - **Duplicates removed:** 48 reviewer findings became 37.
-- **Remaining P1:** F-101 and F-103, plus the prior audit's F-003 (held, owner-only).
+- **Remaining P1:** F-101 and F-103, plus the prior audit's F-003 (held).
 - **Audit coverage:** complete, with 16 partial reviews disclosed.
 - **Project state:** pre-release; the 1.0 cut waits on 14 unstarted slices and one unproven gate.
 - **Release assessment:** 1.0 not ready, as expected. The security release can be prepared now.

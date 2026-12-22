@@ -10,7 +10,7 @@ Covers the owner's answer on the add-ons (`docs/owner-decisions.md` §2.123, ite
   - **AnimeTosho isn't one of them.** The runner dropped it on 2026-11-04, and had told the owner otherwise.
 
 ## The audit's report
-- **It is in [`docs/reviews/2026-12-22-comprehensive-audit/`](../reviews/2026-12-22-comprehensive-audit/FINAL_AUDIT_REPORT.md),** from the audit's branch, with one change: the runner took the exact cloud spend out of the coverage table. It holds the report, the findings (F-101 to F-137), the 58-area coverage, the evidence index and the roadmap. Like [the first audit's](../reviews/2026-12-12-comprehensive-audit/FINAL_AUDIT_REPORT.md), it is a review record, not a plan.
+- **It is in [`docs/reviews/2026-12-22-comprehensive-audit/`](../reviews/2026-12-22-comprehensive-audit/FINAL_AUDIT_REPORT.md),** from the audit's branch, with these changes by the runner: the exact cloud spend, CI run numbers, and wording about held findings beyond id, severity, surface and status are taken out. It holds the report, the findings (F-101 to F-137), the 58-area coverage, the evidence index and the roadmap. Like [the first audit's](../reviews/2026-12-12-comprehensive-audit/FINAL_AUDIT_REPORT.md), it is a review record, not a plan.
 - **Accepted:** every finding but the part of F-105 below. r63 has the plan changes.
   - **F-102 with one change:** the 24 h run goes on testerbox, a physical machine, so its step 1 (the CPU steal screen) isn't needed.
   - **F-131 and F-132 (both P3, held)** are named by id, severity and surface only.
@@ -32,9 +32,8 @@ Covers the owner's answer on the add-ons (`docs/owner-decisions.md` §2.123, ite
   - **Owner queue items 75 to 77 are new:** the Windows test machine, the Linux test machine, and the release branch with its first candidate tag. Items 78 and 79 carry the two open questions below.
   - **`ext:import-host` waits on the runner, not the owner:** the runner posts each run to testerbox.
 - **F-117:** 95 rows in the eight tables of `docs/security/v1/` go from `held` to `fixed on main, held`, the README's own wording. Each fix is a merged PR that names the finding, or, for S8-33, a merged record that says it is closed on `main`.
-  - **Twelve rows stay `held`:**
-    - S5-05 to S5-09 and S8-42: their fixes merged, but steps or decisions only the owner can take are still open;
-    - S6-01, S6-04 to S6-07 and S6-09: no fix the runner can confirm (r59). These are the audit's six ids that name no slice.
+  - **Twelve rows stay `held`:** S5-05 to S5-09, S6-01, S6-04 to S6-07, S6-09 and S8-42.
+  - **Two new slices, both on R-v1-cut and G-v1-security,** for important held findings that no slice named: X-sec-S6-01-09 (S6-01, S6-04 to S6-07 and S6-09), which fixes each one or shows the merged fix, and X-sec-PURGE-H4 (PURGE-H4). Detail is held.
 - **From r63's reviewers:**
   - G-v1-crawler's note drops the second round on the better arm (§2.123).
   - The bitmagnet gate's target names memory under search load.

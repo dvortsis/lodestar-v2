@@ -1283,6 +1283,8 @@ placement:
   - X-admission-wait-gauge
   - X-sec-S6-11
   - X-sec-PURGE-H1-H5
+  - X-sec-PURGE-H4
+  - X-sec-S6-01-09
   - X-coldstart-walk
   - X-cr-latency-regimes
   - X-search-load-10m
@@ -2422,7 +2424,7 @@ owner_queue:
   when: Before you tag v1.0.0
 - n: 79
   type: action
-  action: In the repository's Settings, under General, turn on "Automatically delete head branches", so merged branches no longer need deleting by hand. Then say what to do with three old pull requests, #632, #920 and #1231
+  action: 'In the repository''s Settings, under General, turn on "Automatically delete head branches", so merged branches no longer need deleting by hand. Then say what to do with three old pull requests: #632, #920 and #1231'
   unblocks: A tidy repository (audit F-135)
   when: When convenient
 gates:
