@@ -300,13 +300,20 @@ jobs:
       # The workspace's test build no longer fits the Linux runner's free
       # disk (os error 28 on #432 and #434, 2026-11-04). Remove preinstalled
       # SDKs Lodestar never uses; nothing it builds or tests changes.
+      # Only when it's short: removing them takes about 1.6 minutes, and the
+      # images now start with 86 GB free against a 25 GB target/ (X-ci-trim).
+      # If df can't be read, they go.
       - name: free disk space
         if: runner.os == 'Linux'
         run: |
-          df -h /
+          df -h / || true
+          free=$(df --output=avail -BG / | tail -1 | tr -dc '0-9' || true)
+          if [ "${free:-0}" -ge 60 ]; then
+            echo "${free} GB free: nothing to remove"; exit 0
+          fi
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
             /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost
-          df -h /
+          df -h / || true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
@@ -361,6 +368,65 @@ jobs:
             END { printf "%s %s: %d passed, %d failed, %d ignored in %d test binaries\n", os, shard, p, f, i, b }' \
             shard-test.log | tee -a "$GITHUB_STEP_SUMMARY"
           exit "$rc"
+      # The tests' temp folders go on D:, the runner's fast disk: on C:, the
+      # ones that write whole stores ran 8 to 12 times slower than on Linux
+      # (X-ci-trim). Tests see where they are, so the folder has to be like the
+      # default one: NTFS, the same access rules (the privacy tests make their
+      # folders inside it) and a short 8.3 spelling when the default has one
+      # (`RUNNER~1`, which the path tests meet only here). If any of that can't
+      # be had, the tests stay on C:, slower, with a warning. GitHub has tried
+      # ReFS on D: (actions/runner-images#15315); it has no short names, so the
+      # warning is then right and the NTFS check stays.
+      - name: temp folder on the D drive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Get-Rules($path) {
+            (Get-Acl -LiteralPath $path).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+          }
+          function Format-Rules($path) {
+            (Get-Rules $path | ForEach-Object {
+              "$($_.AccessControlType) $($_.IdentityReference) $([int]$_.FileSystemRights) $([int]$_.InheritanceFlags) $([int]$_.PropagationFlags)"
+            } | Sort-Object) -join '; '
+          }
+          # As the tests read it; .NET's GetTempPath would spell the short name out.
+          $old = $env:TMP
+          try {
+            $volume = Get-Volume -DriveLetter D
+            $format = $volume.FileSystemType
+            if ($format -ne 'NTFS') { throw "D: is $format, not NTFS" }
+            # target/ (25 GB on Linux) is still to be built on D: too.
+            $free = [math]::Floor($volume.SizeRemaining / 1GB)
+            if ($free -lt 40) { throw "D: has $free GB free" }
+            $short = $old.Contains('~')
+            if ($short) {
+              # D: makes no short names by default; C: does.
+              fsutil 8dot3name set D: 0
+              if ($LASTEXITCODE -ne 0) { throw "fsutil exited $LASTEXITCODE" }
+            }
+            $new = 'D:\lodestar-test-temp'
+            if (Test-Path -LiteralPath $new) { throw "$new is already there" }
+            $acl = [Security.AccessControl.DirectorySecurity]::new()
+            $acl.SetAccessRuleProtection($true, $false)
+            foreach ($r in Get-Rules $old) {
+              $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+                $r.IdentityReference, $r.FileSystemRights, $r.InheritanceFlags, $r.PropagationFlags, $r.AccessControlType))
+            }
+            [IO.FileSystemAclExtensions]::Create([IO.DirectoryInfo]::new($new), $acl)
+            $want = Format-Rules $old
+            $got = Format-Rules $new
+            if (-not $want -or $got -cne $want) { throw "access rules differ: '$got', not '$want'" }
+            if ($short) {
+              $new = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($new).ShortPath
+              if (-not $new.Contains('~')) { throw "no short name for $new" }
+            }
+            "TEMP=$new", "TMP=$new" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Output "Temp folder: $new (was $old), $free GB free, access rules: $got"
+          } catch {
+            Write-Output "::warning::the tests' temp folder stays at ${old}: $_"
+          }
+          exit 0
       # The same on Windows, in pwsh as before, never Git bash: MSYS makes the
       # user, not Administrators, the default owner of what a process
       # creates, and the ACL tests (acl.rs, the updater's staging folder, the
