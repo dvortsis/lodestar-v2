@@ -1098,9 +1098,29 @@ impl SearchIndex {
     /// the latest, which a search without a lease reads). An older index
     /// serving during the rebuild lacks them, and a backfill of them
     /// isn't complete until it is, in that snapshot: either way the file
-    /// index answers.
+    /// index answers. The terms are [`crate::files::size_code`]s, which a
+    /// generation numbers differently from another, so they answer only
+    /// where the index records this build's generation of both: an older
+    /// index serving read-only during a rebuild reports its own
+    /// generation's terms as complete, never reconciled
+    /// (X-files-si-floors).
     pub(crate) fn bucket_terms_ready(&self, snapshot: Option<u64>) -> bool {
-        ["file_bucket", "file_ext_bucket"]
+        const FIELDS: [&str; 2] = ["file_bucket", "file_ext_bucket"];
+        let ours = {
+            let population = self
+                .population
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            FIELDS.iter().all(|f| {
+                let recorded = population
+                    .states
+                    .iter()
+                    .find_map(|s| s.get(f))
+                    .map(|r| r.generation);
+                recorded.is_some() && recorded == self.generations.get(f)
+            })
+        };
+        ours && FIELDS
             .iter()
             .all(|f| self.availability_at(f, snapshot) == Availability::Ready)
     }
@@ -4037,6 +4057,41 @@ mod population_tests {
         want.retain(|&id| id != 8);
         assert_eq!(ids(&index), want);
         assert!(format!("{:?}", index.query(&node, 0)).contains("RegexQuery"));
+    }
+
+    /// An older index serving read-only during a rebuild reports what it
+    /// recorded: bucket terms of another generation of the size codes
+    /// read `Ready` there, yet number sizes differently. A query on it
+    /// never reads them, and the file index answers (X-files-si-floors).
+    #[test]
+    fn a_read_only_index_of_other_size_codes_never_reads_their_terms() {
+        let mut s = store(20);
+        let gens = Generations::current();
+        let older = gens.get("file_bucket").unwrap() - 1;
+        let mut index = SearchIndex::in_memory()
+            .unwrap()
+            .with_generations(
+                gens.clone()
+                    .with("file_bucket", older)
+                    .with("file_ext_bucket", older),
+            )
+            .unwrap();
+        let mut w = index.writer(HEAP).unwrap();
+        while w.catch_up(&mut s, 100).unwrap() > 0 {}
+        w.commit().unwrap();
+        drop(w);
+        // Built to its own generation, it reads them.
+        assert!(index.bucket_terms_ready(None));
+        index.read_only = true;
+        let index = index.with_generations(gens).unwrap();
+        for f in ["file_bucket", "file_ext_bucket"] {
+            assert_eq!(index.availability(f), Availability::Ready, "{f}");
+        }
+        assert!(!index.bucket_terms_ready(None));
+        let node = crate::parse("file:(size:>1MB)").unwrap();
+        let cancel = crate::CancelToken::new();
+        let q = index.compile_at(&node, 0, 0, false, &cancel, None).unwrap();
+        assert!(!q.key.contains("@buckets"), "{}", q.key);
     }
 
     /// The bucket terms answer a query only when they're complete in the

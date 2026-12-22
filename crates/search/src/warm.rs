@@ -8,9 +8,12 @@
 //! has an edge the file index answers: every file of the extension (or
 //! of the edge's size bucket) has its size checked in the file index's
 //! `size` column, and each match's torrent read from its `torrent`
-//! column. A typed bound in decimal units (`size:>50MB`, 50,000,000
-//! bytes) is never on a floor, so the first such search reads most of
-//! the `size` column, spread over every file segment. With the page
+//! column. So the first such search reads most of the `size` column,
+//! spread over every file segment. A bound between floors
+//! (`size:>700MB`) has an edge; so did every bound typed in decimal
+//! units until X-files-si-floors. While an existing index is backfilled
+//! with new size codes, the file index answers every size clause, on a
+//! floor or not, so the warm-up runs then too. With the page
 //! cache empty that's one disk read per few pages touched; at 800,000
 //! synthetic torrents it was 21.2 MB of the file index's 25.6 MB of fast
 //! fields, two thirds of everything the search read (the decisions
