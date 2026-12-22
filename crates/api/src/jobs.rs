@@ -128,7 +128,7 @@ pub(crate) struct Job {
     purge: Mutex<Option<PurgeJob>>,
     worker_purge: Mutex<Option<WorkerPurgeJob>>,
     /// The outcome, the instant it was reached and its Unix time.
-    finished: Mutex<Option<(Outcome, Instant, i64)>>,
+    finished: Mutex<Option<(Outcome, tokio::time::Instant, i64)>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -251,11 +251,11 @@ impl Job {
         let mut f = lock(&self.finished);
         if f.is_none() {
             self.stop_clock();
-            *f = Some((outcome, Instant::now(), crate::unix_now()));
+            *f = Some((outcome, tokio::time::Instant::now(), crate::unix_now()));
         }
     }
 
-    fn finished_at(&self) -> Option<Instant> {
+    fn finished_at(&self) -> Option<tokio::time::Instant> {
         lock(&self.finished).as_ref().map(|(_, at, _)| *at)
     }
 
@@ -683,17 +683,17 @@ mod tests {
         assert!(jobs.start(BackgroundJobKind::Export).is_ok());
     }
 
-    #[test]
-    fn finished_jobs_expire_and_are_capped() {
+    /// On tokio's paused clock, moved on by hand: a time in the past can't
+    /// be made on a machine that hasn't been up that long.
+    #[tokio::test(start_paused = true)]
+    async fn finished_jobs_expire_and_are_capped() {
         let jobs = Jobs::default();
         let job = jobs.start(BackgroundJobKind::Export).unwrap();
         job.finish_done();
+        tokio::time::advance(KEEP - Duration::from_millis(1)).await;
         assert!(jobs.get(job.id()).is_ok());
         // Ten minutes on, it's gone on read.
-        let old = Instant::now()
-            .checked_sub(KEEP + Duration::from_secs(1))
-            .unwrap();
-        lock(&job.finished).as_mut().unwrap().1 = old;
+        tokio::time::advance(Duration::from_millis(1)).await;
         let err = jobs.get(job.id()).unwrap_err();
         assert_eq!(
             (err.status(), err.code()),
