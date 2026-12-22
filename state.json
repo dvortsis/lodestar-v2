@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-22T13:43:08Z",
+  "updated_at": "2026-12-22T15:38:29Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 34,
-  "last_heartbeat": "2026-12-22T12:41:54Z",
+  "last_heartbeat": "2026-12-22T15:38:29Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11932,14 +11932,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-22T13:43:08Z",
+    "updated": "2026-12-22T15:38:29Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-filter16-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "Private content-filter fixes: the first is finished and going to GitHub, the next is being built",
+        "doing": "Private content-filter fixes: the first is merged, two more are nearly ready",
         "since": "2026-12-22T09:40:21Z",
         "status": "active",
         "owner": "runner",
@@ -11961,7 +11961,7 @@
         "slice": "R-sec-cut",
         "role": "build",
         "agent": "claude",
-        "doing": "Security release 0.6.0: tested and ready for the owner's steps",
+        "doing": "Security release 0.6.0: the release branch is up; the test version waits for the owner's tag",
         "since": "2026-12-22T04:15:32Z",
         "status": "active",
         "owner": "runner",
@@ -11969,21 +11969,21 @@
       },
       {
         "slot": 4,
-        "slice": "X-flake-timing-3",
+        "slice": "X-cr-qual-sheet",
         "role": "build",
         "agent": "claude",
-        "doing": "Fixing three tests that sometimes fail when a test machine is slow",
+        "doing": "Writing the plan for the 24-hour test that decides 1.0's default crawl settings",
         "status": "active",
         "owner": "runner",
-        "session": "session_01MMjhnAvNgzmE63uiz4Gpo2",
-        "since": "2026-12-22T12:51:14Z"
+        "session": "",
+        "since": "2026-12-22T15:38:29Z"
       },
       {
         "slot": 5,
         "slice": "M8-CHAOS-2",
         "role": "build",
         "agent": "claude",
-        "doing": "Crash and network-failure tests: finished, going through GitHub's tests",
+        "doing": "Crash and network-failure tests: the first set is merged, the second is being finished",
         "since": "2026-12-22T02:39:22Z",
         "status": "active",
         "owner": "runner",
@@ -12133,7 +12133,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-12-22T12:41:54Z",
+  "heartbeat": "2026-12-22T15:38:29Z",
   "updated": "2026-12-11T01:29Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
