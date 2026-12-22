@@ -3,6 +3,9 @@ readers, a phase's cost, the sampler, the quiet check, the restarts, the
 nice variant, the warm-up pass, the limits, main()'s sequence and the
 decision rule.
 Run from this folder: python3 -m unittest test_diag10m"""
+import http.client
+import io
+import json
 import os
 import shutil
 import tempfile
@@ -10,6 +13,7 @@ import threading
 import time
 import types
 import unittest
+import urllib.error
 from unittest import mock
 
 import diag10m
@@ -238,6 +242,270 @@ class Restart(unittest.TestCase):
             self.assertEqual(log[:3], ["stop", "start", "login"])
 
 
+def http_error(status, body):
+    return urllib.error.HTTPError("http://127.0.0.1/api/v1/search", status, "refused", {},
+                                  io.BytesIO(body if isinstance(body, bytes) else
+                                             json.dumps(body).encode()))
+
+
+class Failing:
+    """A server whose searches fail at the given indexes of the mix."""
+    proc = type("P", (), {"pid": 7})
+
+    def __init__(self, at, status=503, body=None):
+        self.at, self.status, self.ran = set(at), status, []
+        self.body = {"error": {"code": "search_busy", "message": "q3 secret"}} \
+            if body is None else body
+
+    def stop(self):
+        pass
+
+    def start(self):
+        return 0.5
+
+    def login(self):
+        pass
+
+    def search(self, q):
+        self.ran.append(q)
+        if int(q[1:]) in self.at:
+            raise http_error(self.status, self.body)
+
+
+QS = [("keyword", "q%d" % i) for i in range(80)]
+
+
+class Prelude(unittest.TestCase):
+    def test_a_503_on_query_3_is_counted_and_the_run_goes_on(self):
+        ls = Failing([3])
+        r = diag10m.prelude(ls, QS)
+        self.assertEqual(ls.ran, ["q%d" % i for i in range(50)])
+        self.assertEqual(r, {"queries": 50, "by_code": {"search_busy": 1}, "failed": False,
+                             "errors": [{"index": 3, "status": 503, "code": "search_busy"}]})
+        self.assertNotIn("secret", json.dumps(r))
+
+    def test_only_more_than_a_tenth_fails_it(self):
+        self.assertFalse(diag10m.prelude(Failing(range(5)), QS)["failed"])
+        r = diag10m.prelude(Failing(range(6)), QS)
+        self.assertTrue(r["failed"])
+        self.assertEqual(r["by_code"], {"search_busy": 6})
+
+    def test_only_lodestars_own_error_shape_gives_a_code(self):
+        own = {"error": {"code": "rate_limited", "message": "m"}}
+        for body, code in ((own, "rate_limited"),
+                           ({"error": "matrix"}, "other"),
+                           (b"error=ubuntu&q=x", "other"),
+                           ({"error": {"code": "matrix"}}, "other"),
+                           ({"error": {"code": "two words", "message": "m"}}, "other"),
+                           (b"<html>unavailable</html>", None),
+                           ([1], None), ({}, None)):
+            self.assertEqual(diag10m.error_label(http_error(503, body)), code, body)
+        for body in (b"error=ubuntu", {"error": "matrix"}):
+            r = diag10m.prelude(Failing([0], body=body), QS)
+            self.assertEqual((r["by_code"], r["errors"][0]["code"]), ({"other": 1}, "other"))
+            self.assertEqual(pilot.scrub(r, {"ubuntu", "matrix"}), (r, 0))
+        r = diag10m.prelude(Failing([0], status=502, body=b"gateway"), QS)
+        self.assertEqual(r["by_code"], {"http_502": 1})
+
+    def test_the_scrub_leaves_the_codes_and_the_failure_label(self):
+        pilot.ENUMS.discard("internal")  # another test may have read this code
+        ls = Failing(range(6), status=500, body={"error": {"code": "internal", "message": "m"}})
+        out = {"failed": "prelude", "prelude": diag10m.prelude(ls, QS)}
+        self.assertEqual(out["prelude"]["by_code"], {"internal": 6})
+        clean, withheld = pilot.scrub(out, {"Prelude", "iNTERNAL", "q3"})
+        self.assertEqual((clean, withheld), (out, 0))
+
+    def test_a_refused_cold_search_is_recorded_not_raised(self):
+        ms, err = diag10m.cold_search(Failing([3]), "q3")
+        self.assertEqual(err, {"status": 503, "code": "search_busy"})
+        self.assertGreaterEqual(ms, 0)
+
+    def silent(self, exc, exited):
+        class Silent(Failing):
+            def search(self, q):
+                if q == "q3":
+                    raise exc
+        ls = Silent([])
+        ls.proc = type("P", (), {"pid": 7, "poll": lambda self: exited})()
+        return ls
+
+    def test_no_answer_from_a_running_server_is_recorded_and_the_run_goes_on(self):
+        for exc in (TimeoutError(), ConnectionResetError(), urllib.error.URLError("reset"),
+                    http.client.IncompleteRead(b"")):
+            r = diag10m.prelude(self.silent(exc, None), QS)
+            self.assertEqual(r["errors"], [{"index": 3, "status": None, "code": "no_answer"}])
+
+    def test_a_server_that_has_exited_is_a_stop(self):
+        with self.assertRaisesRegex(pilot.Stop, "server exited during the prelude"):
+            diag10m.prelude(self.silent(ConnectionResetError(), 1), QS)
+
+    def test_a_cold_search_with_no_answer_is_recorded_or_a_stop_if_the_server_exited(self):
+        for exc in (TimeoutError(), urllib.error.URLError("reset"),
+                    http.client.IncompleteRead(b"")):
+            _, err = diag10m.cold_search(self.silent(exc, None), "q3")
+            self.assertEqual(err, {"status": None, "code": "no_answer"})
+            with self.assertRaisesRegex(pilot.Stop, "exited during the cold step"):
+                diag10m.cold_search(self.silent(exc, 1), "q3")
+
+    def test_a_401_or_403_in_the_cold_step_is_a_stop(self):
+        for status in (401, 403):
+            with self.assertRaisesRegex(pilot.Stop, "HTTP %d: the login is broken" % status):
+                diag10m.cold_search(Failing([3], status=status), "q3")
+
+    def test_an_answer_that_isnt_json_is_other(self):
+        r = diag10m.prelude(self.silent(ValueError("no JSON"), None), QS)
+        self.assertEqual(r["errors"], [{"index": 3, "status": 200, "code": "other"}])
+
+    def test_refusals_past_the_deadline_stop_the_prelude(self):
+        left = [100]
+
+        class Ls(Failing):
+            def search(self, q):
+                if q == "q3":
+                    left[0] = 0
+                super().search(q)
+        ls = Ls(range(3, 80))
+        self.addCleanup(pilot.PARTIAL.pop, "prelude_at_stop", None)
+        with mock.patch.object(pilot, "remaining", lambda: left[0]), \
+                self.assertRaisesRegex(pilot.Stop, "time ran out"):
+            diag10m.prelude(ls, QS)
+        self.assertEqual(len(ls.ran), 4)
+
+    def test_time_running_out_in_the_start_probe_launches_nothing(self):
+        d, left = tempfile.mkdtemp(), [100]
+        self.addCleanup(shutil.rmtree, d)
+
+        def probe(*a, **k):
+            left[0] = 0
+            raise urllib.error.URLError("refused")
+        with mock.patch.object(pilot, "remaining", lambda: left[0]), \
+                mock.patch.object(pilot.urllib.request, "urlopen", probe), \
+                mock.patch.object(pilot.subprocess, "Popen") as popen, \
+                self.assertRaisesRegex(pilot.Stop, "time ran out"):
+            diag10m.DiagPilot("b", d, d, 1, 1, d).start()
+        popen.assert_not_called()
+
+    def test_no_answer_once_the_run_must_end_is_a_stop(self):
+        ls = self.silent(ConnectionResetError(), None)
+        diag10m.check_server(ls)  # time left, the server running: no stop
+        with mock.patch.object(pilot, "remaining", lambda: 0), \
+                self.assertRaisesRegex(pilot.Stop, "time ran out"):
+            diag10m.check_server(ls)
+
+    def run_one_phase(self, ls, left, quiet_wait, phase):
+        """run_phases over one warm phase, with `left[0]` s of the run left."""
+        plan = [p for p in diag10m.PLAN if p[0] == "warm_phases"][:1]
+        with mock.patch.object(diag10m, "PLAN", plan), \
+                mock.patch.object(diag10m, "phase", phase), \
+                mock.patch.object(diag10m, "quiet_wait", quiet_wait), \
+                mock.patch.object(diag10m.pilot10m, "child_of", lambda pid: 9), \
+                mock.patch.object(pilot, "remaining", lambda: left[0]), \
+                self.assertRaisesRegex(pilot.Stop, "time ran out"):
+            diag10m.run_phases(ls, QS, {}, load_secs=20, interval=1.0)
+
+    def test_time_running_out_in_the_stop_starts_no_server(self):
+        left, started = [100], []
+
+        class Ls(Failing):
+            def stop(self):
+                left[0] = 0
+
+            def start(self):
+                started.append(1)
+                return 0.5
+        self.run_one_phase(Ls([]), left, None, None)
+        self.assertEqual(started, [])
+
+    def test_time_running_out_in_the_quiet_wait_starts_no_load(self):
+        left, loads = [100], []
+
+        def quiet_wait(pid):
+            left[0] = 0
+            return {"quiet": False}
+        self.run_one_phase(Failing([]), left, quiet_wait, lambda *a, **k: loads.append(1) or {})
+        self.assertEqual(loads, [])
+
+    def test_a_401_or_403_stops_at_once_and_keeps_what_was_recorded(self):
+        for status in (401, 403):
+            pilot.PARTIAL.clear()
+            self.addCleanup(pilot.PARTIAL.clear)
+            ls = Failing(range(80), status=status,
+                         body={"error": {"code": "unauthorized", "message": "m"}})
+            with self.assertRaisesRegex(pilot.Stop, "HTTP %d: the login is broken" % status):
+                diag10m.prelude(ls, QS)
+            self.assertEqual(ls.ran, ["q0"])
+            self.assertEqual(pilot.PARTIAL["prelude_at_stop"]["errors"],
+                             [{"index": 0, "status": status, "code": "unauthorized"}])
+
+    def run_driver(self, ls):
+        """run() over a main() that is just the cold phases against `ls`;
+        returns the written report and what it raised."""
+        plan = [p for p in diag10m.PLAN if p[0] == "cold_phases"]
+        out = io.StringIO()
+
+        def main(argv):
+            pilot.PARTIAL.clear()
+            diag10m.run_phases(ls, QS, pilot.PARTIAL, load_secs=20, interval=1.0)
+            return pilot.PARTIAL
+        self.addCleanup(pilot.PARTIAL.clear)
+        with mock.patch.object(diag10m, "PLAN", plan), \
+                mock.patch.object(diag10m, "main", main), \
+                mock.patch.object(diag10m.smoke, "drop_caches", lambda: True), \
+                mock.patch.object(diag10m.pilot10m, "child_of", lambda pid: 9), \
+                mock.patch.object(pilot, "cleanup", lambda: None):
+            with self.assertRaises(SystemExit) as caught:
+                diag10m.run([], out)
+        return json.loads(out.getvalue()), caught.exception
+
+    def test_a_401_on_every_search_stops_the_run_non_zero(self):
+        ls = Failing(range(80), status=401)
+        report, e = self.run_driver(ls)
+        self.assertIn("login is broken", report["stopped"])
+        self.assertIn("login is broken", str(e))
+        self.assertEqual(len(report["prelude_at_stop"]["errors"]), 1)
+
+    def test_every_prelude_failing_writes_the_report_and_exits_non_zero(self):
+        report, e = self.run_driver(Failing(range(80)))
+        self.assertEqual(report["result"], "failed")
+        self.assertEqual(report["failed_phases"], ["cold_phases load_1client", "cold_phases load",
+                                                   "cold_phases load_insights_1s"])
+        self.assertEqual(set(report["classification"]), set(diag10m.LINES_MS))
+        self.assertNotIn("stopped", report)
+        self.assertTrue(str(e).startswith("FAILED"))
+
+    def test_a_failed_prelude_is_in_the_phases_result_and_the_next_phase_runs(self):
+        measured = []
+        plan = [p for p in diag10m.PLAN if p[0] == "cold_phases"][:2]
+        servers = iter([Failing(range(6)), Failing([3])])
+
+        class Ls(Failing):
+            def start(self):
+                self.now = next(servers)
+                return 0.5
+
+            def search(self, q):
+                self.now.search(q)
+
+        def phase(ls, pid, qs, secs, interval, nice=0, **kw):
+            measured.append(kw)
+            return {}
+        R = {}
+        with mock.patch.object(diag10m, "PLAN", plan), \
+                mock.patch.object(diag10m, "phase", phase), \
+                mock.patch.object(diag10m, "quiet_wait", lambda pid: {"quiet": True}), \
+                mock.patch.object(diag10m.smoke, "drop_caches", lambda: True), \
+                mock.patch.object(diag10m.pilot10m, "child_of", lambda pid: 9), \
+                mock.patch.object(pilot, "check_deadline", lambda step: None):
+            ran = diag10m.run_phases(Ls([]), QS, R, load_secs=20, interval=1.0)
+        first, second = R["cold_phases"]["load_1client"], R["cold_phases"]["load"]
+        self.assertEqual(first["failed"], "prelude")
+        self.assertEqual(first["prelude"]["by_code"], {"search_busy": 6})
+        self.assertEqual(second["prelude"]["by_code"], {"search_busy": 1})
+        self.assertNotIn("failed", second)
+        self.assertEqual((measured, ran), ([{}], [("cold_phases", "load")]))
+        self.assertEqual(R["classification"]["keyword_1"]["verdict"], "unsettled")
+
+
 class Nice(unittest.TestCase):
     def test_threads_started_after_set_nice_inherit_it(self):
         seen = {}
@@ -333,6 +601,34 @@ class Warmup(unittest.TestCase):
             with self.assertRaisesRegex(pilot.Stop, "warm-up"):
                 diag10m.warmup(Ls(), 42, [("keyword", "q")] * 250, 1.0)
         self.assertEqual((len(seen), stops), (100, [0]))
+
+    def test_a_broken_login_or_an_exited_server_stops_it(self):
+        for exc, why in ((http_error(401, {}), "login is broken"),
+                         (http_error(403, {}), "login is broken"),
+                         (ConnectionResetError(), "exited during the warm-up")):
+            stops, ls = [], mock.Mock()
+            ls.search.side_effect = exc
+            ls.proc.poll.return_value = 1
+            with mock.patch.object(diag10m, "Diag", self.fake_diag(stops)), \
+                    mock.patch.object(pilot, "remaining", lambda: 100), \
+                    self.assertRaisesRegex(pilot.Stop, why):
+                diag10m.warmup(ls, 42, [("keyword", "q")] * 5, 1.0)
+            self.assertEqual((ls.search.call_count, stops), (1, [0]))
+
+    def test_a_failed_query_past_the_deadline_stops_it_at_once(self):
+        stops, seen, left = [], [], [100]
+
+        class Ls:
+            def search(self, q):
+                seen.append(q)
+                if len(seen) == 3:
+                    left[0] = 0
+                    raise OSError("refused")
+        with mock.patch.object(diag10m, "Diag", self.fake_diag(stops)), \
+                mock.patch.object(pilot, "remaining", lambda: left[0]):
+            with self.assertRaisesRegex(pilot.Stop, "warm-up"):
+                diag10m.warmup(Ls(), 42, [("keyword", "q")] * 50, 1.0)
+        self.assertEqual((len(seen), stops), (3, [0]))
 
 
 def ph(p95s, diag, quiet=True):
@@ -470,7 +766,7 @@ class Limits(State):
         diag10m.configure()
         self.assertEqual(pilot.LIMITS["run"], 2 * 3600 + 900)
         self.assertLess(max(pilot.LIMITS.values()), int(2.5 * 3600))
-        self.assertEqual(pilot.DEADLINE[0], pilot.STARTED + 2 * 3600 + 900)
+        self.assertEqual(pilot.DEADLINE[0], pilot.STARTED + (2 * 3600 + 900))
         self.assertIs(pilot.check_free, diag10m.pilot10m.check_free)
 
     def test_the_worst_case_fits_the_driver_limit(self):
@@ -535,7 +831,7 @@ class Main(State):
             mock.patch.object(pilot, "preflight", lambda a: (1, 1, "/w", "/w/run", ["--x"])),
             mock.patch.object(diag10m.subprocess, "run",
                               lambda *a, **k: types.SimpleNamespace(returncode=0)),
-            mock.patch.object(diag10m.pilot10m, "Pilot10", Ls),
+            mock.patch.object(diag10m, "DiagPilot", Ls),
             mock.patch.object(pilot, "write_legs", lambda *a: log.append("write") or dict(imp)),
             mock.patch.object(pilot, "forget_password", lambda: None),
             mock.patch.object(pilot, "drain", lambda *a: (log.append("drain") or 5.0,

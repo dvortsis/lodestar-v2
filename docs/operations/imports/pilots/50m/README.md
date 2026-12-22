@@ -412,7 +412,7 @@ Stops or findings:                     <none | what, in counts and times only>
 - **About 430 GiB is free after entry 1,** with C's copy (108 GB), A's cluster (about 185 GiB) and B's in place. Nothing is dropped.
 - **The low point:** from about 430 GiB after entry 1, about 127 GiB at the budgets' ceiling. **A run that starts at the 380 GiB floor would reach about 77 GiB,** just over the stop. If the floor trips, the driver stops cleanly at that check.
 - **The driver records the low point** (`free_low`): every check's figure, and a sample every 5 seconds through the run by a thread of root's (`statvfs` on the file system only), so the peaks inside a drain's merges or with the restore copy beside the backup are seen too. The fallback order (runner): the restore copy and backup go first, as the driver already does; then a re-run without leg B (the smallest gain).
-- **The 75 GiB stop** is checked before the backup, before each leg's write and drain and after its drain, before the second backup and the restore, at the restore's peak (the copy reindexed beside the backup, before both are deleted), and before the removal. **Inside long steps the disk watch enforces it too** (runner's review): a 5-second sample under 75 GiB sends SIGTERM to every process the driver started and every process the pilot user runs, the step in progress fails, and the report's `stopped` is `STOP: free space under 75 GiB during <step>`.
+- **The 75 GiB stop** is checked before the backup, before each leg's write and drain and after its drain, before the second backup and the restore, at the restore's peak (the copy reindexed beside the backup, before both are deleted), and before the removal. **Inside long steps the disk watch enforces it too** (runner's review): a 5-second sample under 75 GiB sends SIGTERM to every process the driver started and every process the pilot user runs, again every 5 seconds until the driver ends, the step in progress fails, no server, command or load phase starts after that, and the report's `stopped` is `STOP: free space under 75 GiB during <step>`.
 - PostgreSQL only reads, and C is read in place: no source copy is made.
 
 ## Stop rules
@@ -603,6 +603,10 @@ The defaults are `--legs C,A,B`, `--load-secs 20`, `--idle-at 60,180,600`, `--na
 | 9 | Backup and restore | `lodestar backup`, then a restore into a new folder: copy as the user, `reindex`, start, drain, with the RSS split sampled. **Then the restore copy and that backup are deleted, as the user,** before the removal. |
 | 10 | Removal by job | Below. |
 
+**The drain series** (`drain-samples.jsonl` in `work`, beside `logs`, not in the report): every `--interval` seconds through each leg's drain and the restore's, and once at its end, one JSON line with `drain` (`C`, `A`, `B` or `restore`), `utc`, `t_s` (since the server's launch), `cpu_s` (user and system CPU seconds of the server's process tree, from `/proc/<pid>/stat`), and `stored`, `searchable`, `lag_s` and `per_s` from `/api/v1/stats` (no table is counted). A slowdown shows as fewer rows made searchable per CPU-second. `cpu_s` is null, or the progress fields are missing, when they couldn't be read. It holds numbers, times and the drain's name only. Step 6 copies it to `$R` before it removes `work`. In the report, each `drain.samples` (and `restore.samples`) gives the file's name, the lines written and the reads that failed (`errors`).
+
+**The prelude** before each load phase records HTTP errors and goes on (`../10m/README.md`, R3b): each phase's `prelude`, and `failed: "prelude"` for a phase with more than 10 % in error. Once the disk watch has tripped, the run stops instead, before the next query.
+
 **The RSS split** is 10M's (`../10m/README.md`, "What the driver does"), with the shared memory added for the 1 GB line (the G-rebuild-10M ruling): `sup_shmem`, `total_shmem`, and **`line`, the supervisor's and child's anonymous plus shared memory.** `total_file`, the file-backed part, is reported beside it.
 
 **The fields** (`fields`): the server's own report (`GET /api/v1/search/state`), with field names and numbers only:
@@ -636,6 +640,10 @@ Every field SB-6 tracks has a producer at this commit (`crates/search/src/popula
   - each leg's `ended` `done`; `legs.C.counters.read` 29,015,903, `legs.A` 45,627,931 and `legs.B` 12,403,806, less any the adapters count as invalid;
   - new plus merged plus quarantined, filtered, candidates and invalid equal to read, in each leg;
   - each leg's `drain.stored` equal to its `drain.searchable`;
+  - each `drain.samples.errors` 0 or near it, and each measured phase's `prelude.errors` empty (anything else is a finding);
+  - `cold.immediate_error`, `cold.first_file_search_error` and `cold.second_same_error` null, and `warmup.errors` 0 (anything else is a finding: none of them ends the run or changes its exit code);
+  - no `errors_<status>` key in any load phase: a phase's p95 covers only its successful queries, so with one there, its p95 can't be read as the row's figure;
+  - no phase has `failed`, and there's no `result` or `failed_phases` key (a run with a failed phase finishes and then exits non-zero);
   - `legs.B.drain.stored` about 46.85M, less what the filters held back (R3 held back about 0.1 %);
   - `rss_idle.at_s` of at least 600;
   - `fields.unpopulated` and `fields.unavailable` empty;
@@ -697,6 +705,7 @@ if cmp -s "$R/acl-before" "$R/acl-after"; then echo "acl: same"
 elif cmp -s <(grep -v '^mask::' "$R/acl-before") <(grep -v '^mask::' "$R/acl-after"); then echo "acl: same but a mask line"
 else echo "acl: DIFFERENT"; fi                                # acl: same
 find /tmp /var/tmp /dev/shm -xdev -user lodestar-pilot -delete
+cp "$BASE/work/drain-samples.jsonl" "$R/" || echo "no drain samples"   # numbers only; keep it
 rm -rf "${BASE:?}/work"                                      # data, backups, restore, logs, snapshot
 rm -f "${R:?}/run.err"
 git -C "$REPO" worktree remove --force "${BASE:?}/src50m"
@@ -714,7 +723,7 @@ date -u +%FT%TZ > "$R/resumed"
 
 ## Report template
 
-**Send this to the runner, filled in:** numbers only, every time in UTC, sizes in GiB (or MB for memory, as at 10M). **Attach** `run.json`, after checking that `withheld` is 0; if it isn't, say so and don't send it.
+**Send this to the runner, filled in:** numbers only, every time in UTC, sizes in GiB (or MB for memory, as at 10M). **Attach** `drain-samples.jsonl` (numbers, times and drain names only), and `run.json`, after checking that `withheld` is 0; if it isn't, say so and don't send it.
 
 ```text
 G-import-50M report, testerbox
@@ -726,6 +735,8 @@ Machine:                              <nproc> cores, <CPU model>, <RAM GiB>; SAT
 Checkers before / after:              A pass / pass, torrents <n>; B pass / pass, torrents <n>; samples same|CHANGED; C same|CHANGED
 C's access:                           ACL on the file + <n> folders; after clean-up: acl same|same but a mask line|DIFFERENT (<n> lines)
 Driver tests (50M / 10M / 1M):        <n> OK / <n> OK / <n> OK
+Drain samples (lines / failed reads): <n> / <n>
+Prelude errors, by code:              <none|phase: code n>; phases failed: <none|the names>
 Run:                                  exit <n>; withheld <n>; stopped: <none|the line>; legs done <C,A,B>
   leg C (magnetico): read / new / merged / write s / drain s / end to end per s:   <n> / <n> / <n> / <s> / <s> / <n>
   leg A (Bitmagnet): read / new / merged / write s / drain s / end to end per s:   <n> / <n> / <n> / <s> / <s> / <n>
@@ -806,6 +817,6 @@ The sandbox's numbers aren't reported: its disk and data aren't testerbox's.
 ## Files
 
 - **`pilot50m.py`:** the driver. It imports `../10m/pilot10m.py` (and through it `../1m/pilot.py` and `../smoke/smoke.py`) and `../10m/diag10m.py`, and reuses their safety and measuring parts unchanged. It sets the 50M limits, floors and RSS split on those modules, and adds its own preflight for three sources, the legs, the fields, the file-list mix, the removal by any other job, the deletion of the restore copy and the GiB rule for 12-digit numbers. Its `--as-user` reads run through this file.
-- **`test_pilot50m.py`:** its tests. They cover the limits, floors and their record; the split's shared memory and line, also through the 10M sampler; C's checks (rollback, WAL, `-wal`, `-journal`, a link, not SQLite) and the access rule; a leg with a fake server (order of calls, the password deleted, rates, the last leg left running, a leg not `done`, the time check first); the leg loop (a stop in a later leg keeps the finished legs, in the partial report too; the stored count carried from leg to leg); the three-source preflight (every bind and password copy before the handover, C's user check before its bind, mode 600 copies, a stop on C's check before any bind); the disk watch's samples between checks, its stop under the floor (tripped once, with the step named) and that stop reported over whatever failed after it, and what it signals; the driver's commit; the merged-rows sample and its search counts; the totals (stored and read a second), fields and percentiles; the GiB rule, through `run`; the file-list mix, the snapshot, candidates and the check after an exact removal and after collateral; the deletion not following links; `--as-user` reads through a real child; the arguments; and `main` stopping before anything when the time is past, when not root, and at the 380 GiB floor. Run them with `python3 -m unittest test_pilot50m`.
+- **`test_pilot50m.py`:** its tests. They cover the limits, floors and their record; the split's shared memory and line, also through the 10M sampler; C's checks (rollback, WAL, `-wal`, `-journal`, a link, not SQLite) and the access rule; a leg with a fake server (order of calls, the password deleted, rates, the last leg left running, a leg not `done`, the time check first); the leg loop (a stop in a later leg keeps the finished legs, in the partial report too; the stored count carried from leg to leg); the three-source preflight (every bind and password copy before the handover, C's user check before its bind, mode 600 copies, a stop on C's check before any bind); the disk watch's samples between checks, its stop under the floor (signalled at every tick, with the step named) and that stop reported over whatever failed after it, what it signals, and that no server starts after it (or after `--until` or a SIGINT) in a prelude or the warm-up; the driver's commit; the merged-rows sample and its search counts; the totals (stored and read a second), fields and percentiles; the GiB rule, through `run`; the file-list mix, the snapshot, candidates and the check after an exact removal and after collateral; the deletion not following links; `--as-user` reads through a real child; the arguments; the drain sampler (the process tree's CPU from a fake `/proc`, one line a sample, a failed read, a drain that stops); and `main` stopping before anything when the time is past, when not root, and at the 380 GiB floor. Run them with `python3 -m unittest test_pilot50m`.
 - **`dumpcheck.py`:** entry 1's check of A's dump straight from its zip, and its unpacking. **`test_dumpcheck.py`:** each verdict, the `actions` key, the early end of a data-only dump with no migrations, a compression it can't read (Deflate64), and the extract. Run with `python3 -m unittest test_dumpcheck`.
 - **`results/`:** the results PR adds the run's aggregates and record.
