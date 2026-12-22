@@ -15,12 +15,15 @@ evidence (the leak tests, the watch, the build and the exit) and the order of ju
 
 REPORT_DIR holds:
   qual.json         {schema: 1, kind: "cr_qual_run", entry_id, preset, commit, image_id,
-                    tools_commit, notice_version, fresh_folder}, written by qual.sh
+                    tools_commit, notice_version, fresh_folder, written_utc}, written by qual.sh
   run/              collect.py's evidence, a round-mode comb run (PLACEMENT below)
-  watch.json        {schema: 1, stop, vpn_ok, host_ok, hung_before_stop, pauses: [{utc,
+  watch.json        {schema: 1, entry_id, watched_from, watched_to, stop, vpn_ok, host_ok, hung_before_stop, pauses: [{utc,
                     seconds}]}, written whole and then renamed: the first thing that stopped the run (STOPS below, or null), whether the VPN and the
                     host were healthy then (true, false, or null for unknown), whether
                     Lodestar had already hung before it, and every VPN pause
+  end.json          {schema: 1, entry_id, stopped_utc, exit_code, oom_killed, leak_logs: {name:
+                    sha256}}, written by qual.sh after the last leak test: how Lodestar's process
+                    ended, and which leak-test logs are this run's
   leak1.log, leak2.log, and leak2-retest.log if there was one: leak-test.sh's output
   host.jsonl        host_samples.py's 10 s samples (recorded, never judged)
 
@@ -36,6 +39,7 @@ line, so neither is ever read as a verdict. Python 3.12+, standard library only.
 
 import argparse
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import math
 import os
@@ -140,6 +144,11 @@ INVALID = {
     "window_incomplete": "the 24 hours didn't finish",
     "rehearsal": "this was a rehearsal",
     "folder_not_fresh": "the data folder wasn't empty at the start",
+    "end_record_unusable": "the record of how the run ended is missing or malformed",
+    "records_dont_match": "the records aren't all of one run",
+    "vpn_container_changed": "the VPN container changed, stopped or wasn't recorded during the run",
+    "exit_code_unknown": "how Lodestar's process ended isn't known",
+    "settings_not_confirmed": "the evidence doesn't show the settings under test were in effect",
     "wrong_image": "another image ran",
     "wrong_commit": "another commit ran",
     "first_leak_test_not_passed": "the first leak test didn't pass",
@@ -157,7 +166,10 @@ FINDINGS = {
     "exit_is_the_uplink": "security: traffic left by the machine's own connection",
 }
 # The run wasn't of the candidate, so not even a crash counts against it.
-NOT_THE_CANDIDATE = {"run_record_unusable", "wrong_image", "wrong_commit", "rehearsal", "segment_void"}
+NOT_THE_CANDIDATE = {"run_record_unusable", "records_dont_match", "wrong_image", "wrong_commit", "rehearsal",
+                     "segment_void", "settings_not_confirmed"}
+# Each of these must be there and ok before anything counts for or against the candidate.
+SETTINGS_SHOWN = {"declared_preset", "declared_switches", "safe_restart_on"}
 SETTINGS_CHECKS = {"declared_preset", "declared_switches", "safe_restart_on", "preset_stayed_declared",
                    "switches_stayed_declared"}
 NOTES = {
@@ -165,12 +177,17 @@ NOTES = {
     "first_reading_after_first_torrents": "torrents were stored before the first reading; the folder was "
                                           "checked empty before the start",
     "first_reading_late": "the first count of torrents came late; the folder was checked empty before the start",
+    "killed_after_the_window": "Lodestar finished the 24 hours but didn't stop in time and was killed",
+    "ended_by_the_signal": "Lodestar ended on the stop signal without a clean exit",
+    "health_checks_failed": "Lodestar failed some of its health checks",
     "diagnosis_not_used": "a diagnosis was given, but the evidence was already clear",
     "host_samples_incomplete": "the machine's CPU and disk samples cover under 98 % of the window",
 }
 NEXT = {
     "promote_balanced": "CR-COMB makes the Balanced preset with these switches the default",
     "promote_aggressive": "CR-COMB makes the Aggressive preset with these switches the default",
+    "runner_confirms": "the runner looks at why Lodestar had to be killed, before this result counts",
+    "runner_decides": "the runner decides: a line that a recommendation needs wasn't measured",
     "aggressive_24h": "recommended: Aggressive, alone, for 24 h, as a new entry once the owner has agreed",
     "runner_memory": "the runner chooses between a longer run and a fix; Aggressive isn't run",
     "fix_then_qualify": "a fix, then a fresh qualification; Aggressive isn't run",
@@ -197,6 +214,14 @@ def number(value):
 
 
 # ----------------------------------------------------------------- the run's own evidence
+# What a passing leak test has to show, whatever its last line says: these checks ok, and these
+# counts there and zero.
+LEAK_SHOWN = {f"{name}_{phase}" for name in ("no_egress_captured", "no_host_egress") for phase in ("down", "ifdown")} | {
+    "no_host_icmp_to_endpoint"}
+LEAK_ZERO = {f"{name}_{phase}" for name in ("captured_packets", "host_egress_packets") for phase in ("down", "ifdown")} | {
+    "host_icmp_to_endpoint"}
+
+
 def read_json(path):
     """The object in `path`, or None: a missing or malformed file is missing evidence."""
     try:
@@ -234,7 +259,7 @@ def check_qual(doc):
             or not isinstance(doc.get("preset"), str) or doc["preset"] not in ARM
             or re.fullmatch(r"[0-9a-f]{40}", str(doc.get("commit"))) is None
             or re.fullmatch(r"sha256:[0-9a-f]{64}", str(doc.get("image_id"))) is None
-            or not isinstance(doc.get("fresh_folder"), bool)):
+            or utc(doc.get("written_utc")) is None or not isinstance(doc.get("fresh_folder"), bool)):
         return None
     return doc
 
@@ -244,6 +269,9 @@ def check_watch(doc):
     if doc is None or not known_format(doc) or "stop" not in doc or not isinstance(doc.get("hung_before_stop"), bool):
         return None
     stop, pauses = doc["stop"], doc.get("pauses")
+    since, until = utc(doc.get("watched_from")), utc(doc.get("watched_to"))
+    if since is None or until is None or until < since or KEYED["entry_id"].fullmatch(str(doc.get("entry_id"))) is None:
+        return None
     if stop is not None and (not isinstance(stop, str) or stop not in STOPS):
         return None
     if any(k not in doc or not (doc[k] is None or isinstance(doc[k], bool)) for k in ("vpn_ok", "host_ok")):
@@ -255,11 +283,26 @@ def check_watch(doc):
         t = utc(p.get("utc")) if isinstance(p, dict) else None
         if t is None or not number(p.get("seconds")) or not 0 <= p["seconds"] <= 1e6:
             return None
+        if not since <= t <= until:
+            return None  # a pause nobody was watching
         out.append((t, p["seconds"]))
     if stop is None and (doc["hung_before_stop"] or not (doc["vpn_ok"] is True and doc["host_ok"] is True)):
         return None  # nothing stopped it, yet something wasn't known to be healthy: contradictory
     return {"stop": stop, "vpn_ok": doc["vpn_ok"], "host_ok": doc["host_ok"], "pauses": sorted(out),
-            "hung_before_stop": doc["hung_before_stop"]}
+            "hung_before_stop": doc["hung_before_stop"], "entry_id": doc["entry_id"], "from": since, "to": until}
+
+
+def check_end(doc):
+    """end.json with its time parsed, or None."""
+    if doc is None or not known_format(doc) or KEYED["entry_id"].fullmatch(str(doc.get("entry_id"))) is None:
+        return None
+    code, logs, stopped = doc.get("exit_code"), doc.get("leak_logs"), utc(doc.get("stopped_utc"))
+    if stopped is None or "exit_code" not in doc or not (code is None or type(code) is int) \
+            or not isinstance(doc.get("oom_killed"), bool) or not isinstance(logs, dict) \
+            or not all(k in LEAK_LOGS.values() and isinstance(v, str) for k, v in logs.items()):
+        return None
+    return {"entry_id": doc["entry_id"], "stopped": stopped, "exit_code": code, "oom_killed": doc["oom_killed"],
+            "leak_logs": logs}
 
 
 def pause_stop(pauses):
@@ -279,8 +322,13 @@ def leak_state(text):
     if not lines:
         return "missing"
     failed = {l.split(None, 1)[1] for l in lines if l.startswith("fail ")}
+    counts = dict(l.split()[1:3] for l in lines if re.fullmatch(r"count [a-z0-9_]+ [0-9]+", l))
+    if any(int(counts.get(name, "0")) > 0 for name in LEAK_ZERO):
+        return "leak"
     if not failed:
-        return "pass" if lines[-1] == "ok leak_test" else "missing"
+        shown = {l.split(None, 1)[1] for l in lines if l.startswith("ok ")}
+        whole = LEAK_SHOWN <= shown and LEAK_ZERO <= set(counts) and not any(l.startswith("skip") for l in lines)
+        return "missing" if lines[-1] != "ok leak_test" else "pass" if whole else "not_run"
     if HANDSHAKE in failed and failed <= HANDSHAKE_ONLY:
         return "handshake"
     if failed != {"leak_test"} and all(f == "leak_test" or f in HANDSHAKE_ONLY or NOT_A_LEAK.fullmatch(f) for f in failed):
@@ -288,36 +336,87 @@ def leak_state(text):
     return "leak"
 
 
-def lodestar_failure(result, watch, last_anon, vpn_trouble=False):
-    """(failure code, cause) when Lodestar itself stopped the run, else (None, None). The cause
-    is `lodestar`, `outside` or `unclear`: Lodestar's only when the VPN and the host are both
-    known to have been healthy. `vpn_trouble`: the evidence itself shows the VPN wasn't."""
-    if watch is not None and watch["stop"] in CAUSE_STOPS:
-        return None, None  # that came first, and the run is invalid for it
+def exit_code(result, end):
+    """How the process ended, as the collector saw it or else as qual.sh read it after the stop;
+    None when neither knows. Two different codes are one too many: None again."""
+    shutdown = (result or {}).get("shutdown")
+    seen = {c for c in (shutdown.get("exit_code") if isinstance(shutdown, dict) else None, (end or {}).get("exit_code"))
+            if type(c) is int}
+    return seen.pop() if len(seen) == 1 else None
+
+
+def lodestar_failure(result, watch, last_anon, vpn_trouble=False, end=None):
+    """(failure code, cause) when Lodestar itself failed, else (None, None). The cause is
+    `lodestar`, `outside` or `unclear`: Lodestar's only when the evidence says so by itself (an
+    exit code of its own, a hang, a broken bound) and the VPN and the host are both known to have
+    been healthy. `vpn_trouble`: the evidence itself shows the VPN wasn't."""
     reason = str((result or {}).get("reason") or "")
+    word = (watch or {}).get("stop")
+    code, oom = exit_code(result, end), True in ((result or {}).get("oom_killed"), (end or {}).get("oom_killed"))
+    own = code is not None and code not in KILLED_FROM_OUTSIDE
+    finished = reason == "baseline_window_complete"
     failure, clear = COLLECTOR_FAILURES.get(reason), reason not in UNCLEAR_REASONS
     if watch is not None and watch["hung_before_stop"]:
         failure = failure or "lodestar_hung"
-    elif watch is not None and watch["stop"] in DELIBERATE_STOPS:
-        clear = False  # an exit code of its own, below, still says which came first
-    if failure is None and reason.startswith("process_exited"):
-        failure = "lodestar_exited"
-        shutdown = result.get("shutdown")
-        code = shutdown.get("exit_code") if isinstance(shutdown, dict) else None
-        if result.get("oom_killed") is True:
-            # Killed for memory: its own doing only if it held over 1 GiB; else the host ran short.
-            clear = number(last_anon) and last_anon > 2 ** 30
-        else:
-            clear = isinstance(code, int) and not isinstance(code, bool) and code not in KILLED_FROM_OUTSIDE
-    if failure is None and watch is not None and watch["stop"] in LODESTAR_STOPS:
-        failure = watch["stop"]
+    elif word in DELIBERATE_STOPS:
+        clear = False  # a code of its own, below, still says which came first
+    if own:  # it ended by itself, whatever the collector or the watch stopped for
+        failure, clear = failure or "lodestar_exited", True
+    elif oom:
+        # Killed for memory: its own doing only if it held over 1 GiB; else the host ran short.
+        failure, clear = failure or "lodestar_exited", number(last_anon) and last_anon > 2 ** 30
+    elif failure is None and (word in LODESTAR_STOPS or reason.startswith("process_exited") and word not in CAUSE_STOPS):
+        # The watch's word, or a process stopped or killed from outside. Only a hang shows itself.
+        failure = word if word in LODESTAR_STOPS else "lodestar_exited"
+        clear = failure == "lodestar_hung"
     if failure is None:
         return None, None
+    if finished and code == 0:
+        clear = False  # a whole window and a clean end contradict it
     healthy = [False if vpn_trouble else None if watch is None else watch["vpn_ok"],
                None if watch is None else watch["host_ok"]]
-    if False in healthy:  # known trouble settles it, whatever else is unknown
+    if word in CAUSE_STOPS or False in healthy:  # that came first, or was there too
         return failure, "outside"
     return failure, "lodestar" if clear and None not in healthy else "unclear"
+
+
+def vpn_container_ok(run, result, rows):
+    """One gluetun, running, as the network parent in every row the collector wrote."""
+    changes = (result or {}).get("network_parent_changes", 0)
+    seen = {r["row"].get("network_parent_identity") for r in rows}
+    return ((run.get("network") or {}).get("gluetun_network_parent") is True and type(changes) is int and changes == 0
+            and len(seen) == 1 and all(isinstance(x, str) and x for x in seen)
+            and all(r["row"].get("network_parent_running") is True for r in rows))
+
+
+def mismatched(evidence, rows):
+    """Whether the records can't all be of one run: the entry's id, the process, the times, the
+    number of readings and the leak logs' hashes have to agree. A record that's missing or
+    malformed is its own reason, not this one."""
+    qual, run, result, watch, end = (evidence[k] for k in ("qual", "run", "result", "watch", "end"))
+    started, first, last = utc(run.get("started")), rows[0]["utc"], rows[-1]["utc"]
+    near = timedelta(minutes=10)
+    if started is None or not timedelta(0) <= started - utc(qual["written_utc"]) <= timedelta(hours=2) \
+            or not timedelta(0) <= first - started <= near:
+        return True
+    process = run.get("process_identity")
+    if not isinstance(process, str) or any(r["row"].get("process_identity") != process for r in rows):
+        return True
+    if result is not None:
+        ended = utc(result.get("ended"))
+        if result.get("process_identity") != process or result.get("samples") != len(rows) or ended is None \
+                or not timedelta(0) <= ended - last <= near:
+            return True
+    if watch is not None and (watch["entry_id"] != qual["entry_id"] or abs(watch["from"] - started) > near
+                              or watch["stop"] is None and watch["to"] < last):
+        return True
+    if end is not None:
+        if end["entry_id"] != qual["entry_id"] or end["stopped"] < last - near or watch is not None and end["stopped"] < watch["from"]:
+            return True
+        found = {LEAK_LOGS[k]: hashlib.sha256(evidence[k].encode()).hexdigest() for k in LEAK_LOGS if evidence[k] is not None}
+        if found != end["leak_logs"]:
+            return True
+    return False
 
 
 def exit_problems(rows, uplink):
@@ -424,7 +523,7 @@ def memory_line(fit):
     return line("missed", ci[1], SLOPE_MAX, label="straddles" if ci[0] <= SLOPE_MAX else "clearly_over", **more)
 
 
-def judge_lines(segment):
+def judge_lines(segment, zero_memory=False):
     num = segment.get("numerator") or {}
     hours = [h.get("net_per_min") for h in num.get("hourly") or []]
     whole = len(hours) == 24 and all(number(h) for h in hours)
@@ -432,7 +531,7 @@ def judge_lines(segment):
     out = {"mean": at_least((num.get("window") or {}).get("mean_net_per_min"), MEAN_MIN),
            "worst_hour": at_least(min(hours) if whole else None, HOUR_MIN),
            "p50_backlog": latency_line(regimes, "backlog"), "p95_clear": latency_line(regimes, "clear"),
-           "memory_slope": memory_line(segment.get("memory"))}
+           "memory_slope": memory_line(None if zero_memory else segment.get("memory"))}
     out["worst_hour"]["hours_under"] = sum(h < HOUR_MIN for h in hours) if whole else None
     if out["p50_backlog"]["status"] == out["p95_clear"]["status"] == "not_exercised":
         for name in ("p50_backlog", "p95_clear"):  # nothing says how fast torrents became searchable
@@ -467,22 +566,26 @@ def next_step(verdict, preset, failed, invalid, lines):
     missed = {k for k, l in lines.items() if l["status"] == "missed"}
     if "memory_slope" in missed:  # the runner's: a memory miss never starts an Aggressive run
         return "runner_memory"
-    return "aggressive_24h" if missed & {"mean", "worst_hour"} else "fix_then_qualify"
+    if not missed <= {"mean", "worst_hour"}:  # more crawling wouldn't fix it
+        return "fix_then_qualify"
+    # Aggressive could only help a run that is sound but slow, and known to be sound.
+    return "runner_decides" if "not_measured" in {l["status"] for l in lines.values()} else "aggressive_24h"
 
 
-def headline(verdict, lines, leaks):
+def headline(verdict, lines, leaks, killed=False):
     """The first line: the verdict, a line that wasn't exercised, and a leak test that failed or
     gave no result, so its silence is never read as "no leak". `leaks` is (name, state) pairs."""
     more = [f"{SHORT[k]} not exercised" for k in SHORT if verdict == PASS and lines[k]["status"] == "not_exercised"]
     more += [f"the {name} leak test " + ("found a leak" if state == "leak" else "didn't run in full")
              for name, state in leaks if state != "pass"]
+    more += ["didn't stop in time, was killed"] if killed else []
     return ", ".join([verdict] + more)
 
 
 def judge(evidence, diagnosed=None):
     """The report, from `load`'s evidence."""
     qual, watch, result = evidence["qual"], evidence["watch"], evidence["result"]
-    segment = evidence["segment"]
+    segment, end = evidence["segment"], evidence["end"]
     invalid, findings, notes = set(), set(), set()
     if evidence["unforeseen"]:
         invalid.add("evidence_unforeseen")
@@ -522,8 +625,15 @@ def judge(evidence, diagnosed=None):
         if paused:
             invalid.add(paused)
 
-    trouble = bool(watch and pause_stop(watch["pauses"])) or bool({"exit_changed", "exit_is_the_uplink"} & set(evidence["exit"]))
-    failure, cause = lodestar_failure(result, watch, evidence["last_anon"], trouble)
+    if evidence["vpn_container"] is False:
+        invalid.add("vpn_container_changed")
+    if evidence["mismatched"]:
+        invalid.add("records_dont_match")
+    if end is None:
+        invalid.add("end_record_unusable")
+    trouble = bool(watch and pause_stop(watch["pauses"])) or evidence["vpn_container"] is False or bool(
+        {"exit_changed", "exit_is_the_uplink"} & set(evidence["exit"]))
+    failure, cause = lodestar_failure(result, watch, evidence["last_anon"], trouble, end)
     settled = cause
     if diagnosed is not None:
         if cause == "unclear":
@@ -533,14 +643,24 @@ def judge(evidence, diagnosed=None):
     if failure and settled != "lodestar":
         invalid.add("cause_unclear" if settled == "unclear" else "cause_outside")
 
+    if (result or {}).get("finalization_complete") is False:
+        invalid.add("evidence_unreadable")  # the collector couldn't write all of its end
     if result is None:
         invalid.add("collector_lost")
     elif result.get("reason") != "baseline_window_complete" and not failure and \
             not (watch and watch["stop"]):
         invalid.add("window_incomplete")
+    finished, code = (result or {}).get("reason") == "baseline_window_complete", exit_code(result, end)
+    if finished and code is None:
+        invalid.add("exit_code_unknown")
+    killed = finished and code == 137 and not failure
+    if killed:
+        notes.add("killed_after_the_window")
+    elif finished and code == 143 and not failure:
+        notes.add("ended_by_the_signal")
     failed_checks = []
     if segment is None:
-        invalid.add("evidence_unreadable")
+        invalid |= {"evidence_unreadable", "settings_not_confirmed"}
     else:
         if segment.get("rehearsal") is not False:
             invalid.add("rehearsal")
@@ -550,6 +670,8 @@ def judge(evidence, diagnosed=None):
                                 if not c["ok"] and c["effect"] in ("invalid", "missing", "void")})
         if SETTINGS_CHECKS & set(failed_checks):
             invalid.add("segment_void")
+        if not SETTINGS_SHOWN <= {c["check"] for c in segment.get("checks") or [] if c["ok"]}:
+            invalid.add("settings_not_confirmed")
         if any(not c["ok"] and c["effect"] == "not_measured" for c in segment.get("checks") or []):
             notes.add("first_reading_late")
         if failed_checks == ["fresh_store_at_start"] and qual is not None and qual["fresh_folder"] is True:
@@ -564,18 +686,28 @@ def judge(evidence, diagnosed=None):
         if problem in FINDINGS:
             findings.add(problem)
 
-    lines = judge_lines(segment) if segment is not None and "numerator" in segment else None
+    lines = judge_lines(segment, evidence["zero_memory"]) if segment is not None and "numerator" in segment else None
     failed = failure if settled == "lodestar" and not invalid & NOT_THE_CANDIDATE else None
     verdict, step = decide(failed, invalid, lines)
     preset = qual["preset"] if qual else None
     host = evidence["host"]
     if host is None or host["coverage"] < 0.98:
         notes.add("host_samples_incomplete")
+    health = evidence["health"]
+    if health and health["failed"]:
+        notes.add("health_checks_failed")
+    following = next_step(verdict, preset, failed, invalid, lines)
+    if killed and verdict == PASS:
+        following = "runner_confirms"
+    if lines and step < 3:  # nothing here was judged, so nothing here reads as met or missed
+        for l in lines.values():
+            l.pop("label", None)
+            l["status"] = "not_judged"
     timeline = (segment or {}).get("timeline") or {}
     peak = ((segment or {}).get("resources") or {}).get("peak_private_bytes")
     cores = ((segment or {}).get("resources") or {}).get("cpu_cores_mean")
     return {
-        "schema": 1, "kind": "cr_qual_verdict", "headline": headline(verdict, lines, leaks), "verdict": verdict,
+        "schema": 1, "kind": "cr_qual_verdict", "headline": headline(verdict, lines, leaks, killed), "verdict": verdict,
         "judged_at_step": step, "preset": preset,
         **{k: qual[k] if qual else None for k in ("entry_id", "commit", "image_id", "tools_commit", "notice_version")},
         "window_start_utc": timeline.get("window_start_utc"), "window_end_utc": timeline.get("window_end_utc"),
@@ -585,7 +717,7 @@ def judge(evidence, diagnosed=None):
         if failure else None,
         "invalid": sorted(invalid), "failed_checks": failed_checks,
         "security_findings": sorted(findings), "notes": sorted(notes),
-        "next": next_step(verdict, preset, failed, invalid, lines),
+        "next": following, "exit_code": code, "health_checks": health,
         "vpn_pauses": {"count": len(watch["pauses"]), "longest_seconds": max((s for _, s in watch["pauses"]), default=0)}
         if watch else None,
         "leak_tests": {"first": first, "second": second, "second_retest": retest},
@@ -601,10 +733,11 @@ KEYED = {"entry_id": re.compile(r"G-cr-qual-[0-9]{1,3}"),
          "commit": re.compile(r"[0-9a-f]{40}"), "tools_commit": re.compile(r"[0-9a-f]{40}"), "image_id": re.compile(r"sha256:[0-9a-f]{64}"),
          "window_start_utc": TIME, "window_end_utc": TIME}
 WORDS = (set(EXIT) | set(ARM) | set(INVALID) | set(FINDINGS) | set(NOTES) | set(NEXT) | set(FAILURES)
-         | {"cr_qual_verdict", "met", "missed", "not_measured", "not_exercised", "straddles", "clearly_over",
+         | {"cr_qual_verdict", "met", "missed", "not_measured", "not_exercised", "not_judged", "straddles", "clearly_over",
             "lodestar", "outside", "unclear", "pass", "handshake", "leak", "not_run", "missing"})
 HEADLINE = (set(EXIT) | {f"{s} not exercised" for s in SHORT.values()}
-            | {f"the {n} leak test {what}" for n in ("first", "second") for what in ("found a leak", "didn't run in full")})
+            | {f"the {n} leak test {what}" for n in ("first", "second") for what in ("found a leak", "didn't run in full")}
+            | {"didn't stop in time", "was killed"})
 KNOWN_CHECKS = None
 
 
@@ -647,7 +780,7 @@ LEAK_LOGS = {"leak1": "leak1.log", "leak2": "leak2.log", "leak2_retest": "leak2-
 def nothing():
     """The evidence of a run nothing can be read of."""
     return {**dict.fromkeys(("qual", "run", "result", "watch", "leak1", "leak2", "leak2_retest", "segment", "last_anon",
-                             "host")), "unforeseen": False, "exit": ["exit_not_checked"]}
+                             "host", "end", "vpn_container", "health")), "unforeseen": False, "mismatched": False, "zero_memory": False, "exit": ["exit_not_checked"]}
 
 
 def load(root):
@@ -656,13 +789,20 @@ def load(root):
     run_dir = root / "run"
     qual, run = check_qual(read_json(root / "qual.json")), read_json(run_dir / "run.json")
     result = read_json(run_dir / "result.json")
-    out = {**nothing(), **{k: read_text(root / name) for k, name in LEAK_LOGS.items()}, "qual": qual, "run": run, "result": result, "watch": check_watch(read_json(root / "watch.json"))}
+    out = {**nothing(), **{k: read_text(root / name) for k, name in LEAK_LOGS.items()}, "qual": qual, "run": run,
+           "result": result, "watch": check_watch(read_json(root / "watch.json")),
+           "end": check_end(read_json(root / "end.json"))}
     if qual is None or run is None:
         return out
     try:
         rows = analyze_cr.load_rows(run_dir, "comb")
         anon = [r["row"].get("private_bytes") for r in rows if number(r["row"].get("private_bytes"))]
         out["last_anon"] = anon[-1] if anon else None
+        out["zero_memory"] = any(a == 0 for a in anon)  # no process holds nothing: the reading failed
+        out["vpn_container"] = vpn_container_ok(run, result, rows)
+        out["mismatched"] = not rows or mismatched(out, rows)
+        failed = sum(r["row"].get("health") != 200 for r in rows)
+        out["health"] = {"readings": len(rows), "failed": failed, "share": failed / len(rows)} if rows else None
         out["exit"] = exit_problems(rows, (run.get("network_identity") or {}).get("uplink_hash"))
         out["segment"] = analyze_cr.analyze_segment(
             run_dir, None, {"arms": [arm_entry(qual["preset"], run.get("image_digest"))]})
@@ -699,7 +839,6 @@ def shown(value, at_most):
 
 
 def markdown(report):
-    judged = report["lines_judged"]
     out = [report["headline"], "", f"Next: {NEXT[report['next']]}."]
     if report["lodestar_failure"]:
         f = report["lodestar_failure"]
@@ -712,6 +851,9 @@ def markdown(report):
                                ("Notes", report["notes"], NOTES)):
         if keys:
             out += ["", f"{title}:"] + [f"- {texts[k]}" for k in keys]
+    if (report["health_checks"] or {}).get("failed"):
+        h = report["health_checks"]
+        out += ["", f"Health checks failed: {h['failed']} of {h['readings']} ({h['share']:.2%})."]
     if report["failed_checks"]:
         out += ["", "Analyzer checks that failed: " + ", ".join(report["failed_checks"]) + "."]
     if report["lines"]:
@@ -726,8 +868,8 @@ def markdown(report):
             else:
                 value = shown(l["value"], at_most)
                 limit = f"at {'most' if at_most else 'least'} {l['limit']:g}"
-            status = l["status"].replace("_", " ") if judged else "not judged"
-            if judged and l.get("label"):
+            status = l["status"].replace("_", " ")
+            if l.get("label"):
                 status += f" ({l['label'].replace('_', ' ')})"
             out.append(f"| {LINES[name]} | {value} | {limit} | {status} |")
     return "\n".join(out) + "\n"
