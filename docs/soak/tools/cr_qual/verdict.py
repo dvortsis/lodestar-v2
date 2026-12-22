@@ -21,7 +21,7 @@ REPORT_DIR holds:
                     seconds}]}, written whole and then renamed: the first thing that stopped the run (STOPS below, or null), whether the VPN and the
                     host were healthy then (true, false, or null for unknown), whether
                     Lodestar had already hung before it, and every VPN pause
-  end.json          {schema: 1, entry_id, stopped_utc, exit_code, oom_killed, leak_logs: {name:
+  end.json          {schema: 1, entry_id, process_identity, stopped_utc, exit_code, oom_killed, leak_logs: {name:
                     sha256}}, written by qual.sh after the last leak test: how Lodestar's process
                     ended, and which leak-test logs are this run's
   leak1.log, leak2.log, and leak2-retest.log if there was one: leak-test.sh's output
@@ -119,15 +119,17 @@ COLLECTOR_FAILURES = {
 UNCLEAR_REASONS = {"process_exited_identity_changed", "rss_over_1GiB_for_five_samples"}
 FAILURES = {**LODESTAR_STOPS,
             "design_bound_broken": "Lodestar went over one of its own design bounds",
-            "memory_over_1gib": "Lodestar held over 1 GiB for five readings"}
-# Exit codes that say something outside asked the process to stop, or killed it.
-KILLED_FROM_OUTSIDE = {0, 137, 143}
+            "memory_over_1gib": "Lodestar held over 1 GiB for five readings",
+            "network_taken": "the network Lodestar shares was taken away"}
+# Exit codes that say something outside asked the process to stop, or killed it. Docker gives 255
+# to a container that was running when Docker or the machine died.
+KILLED_FROM_OUTSIDE = {0, 137, 143, 255}
 # Lodestar's own code for "my network was taken away" (crates/lodestar/src/net_watch.rs): gluetun
 # stopped or was replaced, whatever anything else recorded.
 NETWORK_TAKEN = 75
 # Notes of these on the machine, near the end, leave the cause of a failure open.
 OUTAGES = {"link_outage", "router_outage", "public_ip_change", "power_event", "host_reboot"}
-FIRST_TORRENTS_MAX = 1000  # stored before the first reading, which comes within 3 minutes of the start
+FIRST_TORRENTS_MAX = 1000  # in the first count, which comes within minutes of the start
 
 # leak-test.sh's failures when the handshake never completed and nothing leaked.
 HANDSHAKE = "wireguard_handshake_never_completed"
@@ -155,6 +157,7 @@ INVALID = {
     "vpn_container_changed": "the VPN container changed, stopped or wasn't recorded during the run",
     "exit_code_unknown": "how Lodestar's process ended isn't known",
     "settings_not_confirmed": "the evidence doesn't show the settings under test were in effect",
+    "store_not_shown_fresh": "the first count of torrents is missing, or too high for a new library",
     "wrong_image": "another image ran",
     "wrong_commit": "another commit ran",
     "first_leak_test_not_passed": "the first leak test didn't pass",
@@ -185,6 +188,7 @@ NOTES = {
     "first_reading_late": "the first count of torrents came late; the folder was checked empty before the start",
     "killed_after_the_window": "Lodestar finished the 24 hours but didn't stop in time and was killed",
     "ended_by_the_signal": "Lodestar ended on the stop signal without a clean exit",
+    "network_counts_missing": "the collector couldn't read the network's byte counts, so a silent VPN shows only in the watch",
     "health_checks_failed": "Lodestar failed some of its health checks",
     "diagnosis_not_used": "a diagnosis was given, but the evidence was already clear",
     "host_samples_incomplete": "the machine's CPU and disk samples cover under 98 % of the window",
@@ -305,10 +309,11 @@ def check_end(doc):
     code, logs, stopped = doc.get("exit_code"), doc.get("leak_logs"), utc(doc.get("stopped_utc"))
     if stopped is None or "exit_code" not in doc or not (code is None or type(code) is int) \
             or not isinstance(doc.get("oom_killed"), bool) or not isinstance(logs, dict) \
+            or not isinstance(doc.get("process_identity"), str if code is not None else (str, type(None))) \
             or not all(k in LEAK_LOGS.values() and isinstance(v, str) for k, v in logs.items()):
         return None
     return {"entry_id": doc["entry_id"], "stopped": stopped, "exit_code": code, "oom_killed": doc["oom_killed"],
-            "leak_logs": logs}
+            "leak_logs": logs, "process_identity": doc.get("process_identity")}
 
 
 def pause_stop(pauses):
@@ -328,12 +333,12 @@ def leak_state(text):
     if not lines:
         return "missing"
     failed = {l.split(None, 1)[1] for l in lines if l.startswith("fail ")}
-    counts = dict(l.split()[1:3] for l in lines if re.fullmatch(r"count [a-z0-9_]+ [0-9]+", l))
-    if any(int(counts.get(name, "0")) > 0 for name in LEAK_ZERO):
+    counts = [l.split()[1:3] for l in lines if re.fullmatch(r"count [a-z0-9_]+ [0-9]+", l)]
+    if any(name in LEAK_ZERO and n.strip("0") for name, n in counts):  # whatever a later line says
         return "leak"
     if not failed:
         shown = {l.split(None, 1)[1] for l in lines if l.startswith("ok ")}
-        whole = LEAK_SHOWN <= shown and LEAK_ZERO <= set(counts) and not any(l.startswith("skip") for l in lines)
+        whole = LEAK_SHOWN <= shown and LEAK_ZERO <= {name for name, _ in counts} and not any(l.startswith("skip") for l in lines)
         return "missing" if lines[-1] != "ok leak_test" else "pass" if whole else "not_run"
     if HANDSHAKE in failed and failed <= HANDSHAKE_ONLY:
         return "handshake"
@@ -367,6 +372,8 @@ def lodestar_failure(result, watch, last_anon, vpn_trouble=False, end=None, outa
         failure = failure or "lodestar_hung"
     elif word in DELIBERATE_STOPS:
         clear = False  # a code of its own, below, still says which came first
+    if code == NETWORK_TAKEN:
+        return "network_taken", "outside"
     if own:  # it ended by itself, whatever the collector or the watch stopped for
         failure, clear = failure or "lodestar_exited", True
     elif oom:
@@ -384,7 +391,7 @@ def lodestar_failure(result, watch, last_anon, vpn_trouble=False, end=None, outa
         clear = False
     healthy = [False if vpn_trouble else None if watch is None else watch["vpn_ok"],
                None if watch is None else watch["host_ok"]]
-    if code == NETWORK_TAKEN or word in CAUSE_STOPS or False in healthy:  # that came first, or was there too
+    if word in CAUSE_STOPS or False in healthy:  # that came first, or was there too
         return failure, "outside"
     return failure, "lodestar" if clear and None not in healthy else "unclear"
 
@@ -406,9 +413,13 @@ def received_nothing(rows):
 
 
 def outage_noted(run_dir, rows):
-    """An outage someone noted in the last 10 minutes of the readings, or after them."""
-    since = rows[-1]["e"] - 600 if rows else 0
-    return any(a.get("category") in OUTAGES and a["elapsed_seconds"] >= since for a in analyze_cr.load_activity(run_dir))
+    """An outage someone noted in the last 10 minutes of the readings, or after them, by UTC: the
+    elapsed time starts again when the machine does. One noted after a restart, or without a
+    time, always counts."""
+    def near(a):
+        t = utc(a.get("time"))
+        return a.get("same_boot") is not True or t is None or not rows or t >= rows[-1]["utc"] - timedelta(minutes=10)
+    return any(a.get("category") in OUTAGES and near(a) for a in analyze_cr.load_activity(run_dir))
 
 
 def settings_as_declared(run, preset):
@@ -441,7 +452,10 @@ def mismatched(evidence, rows):
         return True
     if end is not None:
         whole = (result or {}).get("reason") == "baseline_window_complete"
-        if end["entry_id"] != qual["entry_id"] or end["stopped"] < last - (timedelta(0) if whole else near) or watch is not None and end["stopped"] < watch["from"]:
+        ended = utc((result or {}).get("ended")) or last
+        if (end["entry_id"] != qual["entry_id"] or end["process_identity"] not in (None, process)
+                or not last - (timedelta(0) if whole else near) <= end["stopped"] <= ended + timedelta(minutes=15)
+                or watch is not None and end["stopped"] < watch["from"]):
             return True
         found = {LEAK_LOGS[k]: hashlib.sha256(evidence[k].encode()).hexdigest() for k in LEAK_LOGS if evidence[k] is not None}
         if found != end["leak_logs"]:
@@ -602,12 +616,13 @@ def next_step(verdict, preset, failed, invalid, lines):
     return "runner_decides" if "not_measured" in {l["status"] for l in lines.values()} else "aggressive_24h"
 
 
-def headline(verdict, lines, leaks, killed=False):
+def headline(verdict, lines, leaks, killed=False, uplink=False):
     """The first line: the verdict, a line that wasn't exercised, and a leak test that failed or
     gave no result, so its silence is never read as "no leak". `leaks` is (name, state) pairs."""
     more = [f"{SHORT[k]} not exercised" for k in SHORT if verdict == PASS and lines[k]["status"] == "not_exercised"]
     more += [f"the {name} leak test " + ("found a leak" if state == "leak" else "didn't run in full")
              for name, state in leaks if state != "pass"]
+    more += ["traffic left by the machine's own connection"] if uplink else []
     more += ["didn't stop in time, was killed"] if killed else []
     return ", ".join([verdict] + more)
 
@@ -708,8 +723,11 @@ def judge(evidence, diagnosed=None):
             invalid.add("settings_not_confirmed")
         if any(not c["ok"] and c["effect"] == "not_measured" for c in segment.get("checks") or []):
             notes.add("first_reading_late")
-        if failed_checks == ["fresh_store_at_start"] and qual is not None and qual["fresh_folder"] is True \
-                and number(evidence["first_torrents"]) and evidence["first_torrents"] <= FIRST_TORRENTS_MAX:
+        # However late it came: a big old library takes longest to count.
+        fresh = number(evidence["first_torrents"]) and 0 <= evidence["first_torrents"] <= FIRST_TORRENTS_MAX
+        if not fresh:
+            invalid.add("store_not_shown_fresh")
+        if failed_checks == ["fresh_store_at_start"] and qual is not None and qual["fresh_folder"] is True and fresh:
             # qual.sh saw the folder empty before the start, which is the stronger evidence. The
             # check only says the first torrents beat the first reading.
             notes.add("first_reading_after_first_torrents")
@@ -728,6 +746,8 @@ def judge(evidence, diagnosed=None):
     host = evidence["host"]
     if host is None or host["coverage"] < 0.98:
         notes.add("host_samples_incomplete")
+    if evidence["network_counts"] is False:
+        notes.add("network_counts_missing")
     health = evidence["health"]
     if health and health["failed"]:
         notes.add("health_checks_failed")
@@ -742,7 +762,7 @@ def judge(evidence, diagnosed=None):
     peak = ((segment or {}).get("resources") or {}).get("peak_private_bytes")
     cores = ((segment or {}).get("resources") or {}).get("cpu_cores_mean")
     return {
-        "schema": 1, "kind": "cr_qual_verdict", "headline": headline(verdict, lines, leaks, killed), "verdict": verdict,
+        "schema": 1, "kind": "cr_qual_verdict", "headline": headline(verdict, lines, leaks, killed, "exit_is_the_uplink" in findings), "verdict": verdict,
         "judged_at_step": step, "preset": preset,
         **{k: qual[k] if qual else None for k in ("entry_id", "commit", "image_id", "tools_commit", "notice_version")},
         "window_start_utc": timeline.get("window_start_utc"), "window_end_utc": timeline.get("window_end_utc"),
@@ -772,7 +792,7 @@ WORDS = (set(EXIT) | set(ARM) | set(INVALID) | set(FINDINGS) | set(NOTES) | set(
             "lodestar", "outside", "unclear", "pass", "handshake", "leak", "not_run", "missing"})
 HEADLINE = (set(EXIT) | {f"{s} not exercised" for s in SHORT.values()}
             | {f"the {n} leak test {what}" for n in ("first", "second") for what in ("found a leak", "didn't run in full")}
-            | {"didn't stop in time", "was killed"})
+            | {"didn't stop in time", "was killed", "traffic left by the machine's own connection"})
 KNOWN_CHECKS = None
 
 
@@ -815,7 +835,7 @@ LEAK_LOGS = {"leak1": "leak1.log", "leak2": "leak2.log", "leak2_retest": "leak2-
 def nothing():
     """The evidence of a run nothing can be read of."""
     return {**dict.fromkeys(("qual", "run", "result", "watch", "leak1", "leak2", "leak2_retest", "segment", "last_anon",
-                             "host", "end", "vpn_container", "health", "settings_as_declared", "first_torrents")), "unforeseen": False,
+                             "host", "end", "vpn_container", "health", "settings_as_declared", "first_torrents", "network_counts")), "unforeseen": False,
             "received_nothing": False, "outage_noted": False, "mismatched": False, "zero_memory": False, "exit": ["exit_not_checked"]}
 
 
@@ -837,6 +857,7 @@ def load(root):
         out["zero_memory"] = any(a == 0 for a in anon)  # no process holds nothing: the reading failed
         out["vpn_container"] = vpn_container_ok(run, result, rows)
         out["received_nothing"], out["outage_noted"] = received_nothing(rows), outage_noted(run_dir, rows)
+        out["network_counts"] = any(isinstance(r["row"].get("net"), dict) for r in rows)
         out["settings_as_declared"] = settings_as_declared(run, qual["preset"])
         out["first_torrents"] = next((r["values"]["torrents"] for r in rows if number(r["values"].get("torrents"))), None)
         out["mismatched"] = not rows or mismatched(out, rows)

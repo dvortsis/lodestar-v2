@@ -208,6 +208,8 @@ cat "$R/qual.log"      # ok preflight, ok leak1, ok guard_held, ok lodestar_heal
 - **To stop early:** `touch "$R/run/stop.request"`. The end still runs, and the result is NO VERDICT.
 - **When it ends,** `cat "$R/qual.log"`: `ok lodestar_stopped`, `ok guard_released`, `ok leak2`, then the verdict.
 
+- **Read the verdict's own words, not the exit code:** the first line of `verdict.md` and `next` in `verdict.json`. A PASS can still wait for the runner: `next` is then `runner_confirms`, for example when Lodestar had to be killed at the end.
+
 **If it ended without a verdict** (it was cut off, or the backstop fired), check that nothing crawls, then run the end alone. It does the second leak test and the verdict:
 
 ```sh

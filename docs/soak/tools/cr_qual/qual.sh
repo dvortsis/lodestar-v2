@@ -217,15 +217,18 @@ set_aside() { [[ ! -e $1 ]] || mv -- "$1" "$1.cut-$(date +%s)"; }
 
 # How Lodestar's process ended, in Docker's own words, and which leak-test logs are this run's.
 write_end() {
-  local code="" oom="" at="" logs="" f
-  IFS='|' read -r code oom at < <(docker inspect --type container -f '{{.State.ExitCode}}|{{.State.OOMKilled}}|{{.State.FinishedAt}}' lodestar)
-  [[ $code =~ ^[0-9]{1,3}$ && $oom =~ ^(true|false)$ && $at =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]{8,18}Z$ ]] ||
-    { code=null oom=false at=$(date -u +%FT%TZ); echo "fail exit_code_read"; }
+  local code="" oom="" at="" process="" logs="" f
+  IFS='|' read -r code oom at process < <(docker inspect --type container \
+    -f '{{.State.ExitCode}}|{{.State.OOMKilled}}|{{.State.FinishedAt}}|{{.Id}}:{{.State.StartedAt}}' lodestar)
+  [[ $code =~ ^[0-9]{1,3}$ && $oom =~ ^(true|false)$ && $at =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]{8,18}Z$ &&
+    $process =~ ^[0-9a-f]{64}:[0-9T:.Z-]{20,30}$ ]] ||
+    { code=null oom=false at=$(date -u +%FT%TZ) process=""; echo "fail exit_code_read"; }
+  process=${process:+\"$process\"}
   for f in leak1.log leak2.log leak2-retest.log; do
     [[ ! -e $REPORT/$f ]] || logs+=${logs:+,}\"$f\":\"$(sha256sum <"$REPORT/$f" | cut -d' ' -f1)\"
   done
-  printf '{"schema":1,"entry_id":"%s","stopped_utc":"%s","exit_code":%s,"oom_killed":%s,"leak_logs":{%s}}\n' \
-    "$ENTRY" "$at" "$code" "$oom" "$logs" >"$REPORT/end.json.part" && mv -- "$REPORT/end.json.part" "$REPORT/end.json"
+  printf '{"schema":1,"entry_id":"%s","process_identity":%s,"stopped_utc":"%s","exit_code":%s,"oom_killed":%s,"leak_logs":{%s}}\n' \
+    "$ENTRY" "${process:-null}" "$at" "$code" "$oom" "$logs" >"$REPORT/end.json.part" && mv -- "$REPORT/end.json.part" "$REPORT/end.json"
 }
 
 the_end() {  # the second leak test, straight after the stop, then the verdict
@@ -285,7 +288,8 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 143' HUP INT TERM
 
-[[ ! -e $STACK/data && ! -e $STACK/witness && ! -e $REPORT/run && ! -e $REPORT/qual.json && ! -e $REPORT/leak1.log ]] || die run_fresh
+[[ ! -e $STACK/data && ! -e $STACK/witness && ! -e $REPORT/run && ! -e $REPORT/qual.json && ! -e $REPORT/end.json &&
+  ! -e $REPORT/leak1.log && ! -e $REPORT/leak2.log && ! -e $REPORT/leak2-retest.log ]] || die run_fresh
 [[ $(tail -n 1 "$REPORT/check.log") == "ok check" ]] || die check_passed
 preflight
 [[ $(stat -c '%U %a' "$STACK/secrets/wg0.conf") == "root 600" && -s $STACK/secrets/wg0.conf ]] || die vpn_file

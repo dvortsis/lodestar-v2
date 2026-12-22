@@ -101,8 +101,11 @@ def write_run(root, sim=None, watch=None, qual=None, leak1=LEAK_OK, leak2=LEAK_O
     logs = {n: t for n, t in (("leak1.log", leak1), ("leak2.log", leak2), ("leak2-retest.log", retest)) if t is not None}
     for name, text in logs.items():
         (root / name).write_text(text)
+    last = json.loads((root / "run/samples.jsonl").read_text().splitlines()[-1])["time"]
+    stopped = (datetime.fromisoformat(last.replace("Z", "+00:00")) + timedelta(minutes=2)).isoformat()
     (root / "end.json").write_text(json.dumps({
-        "schema": 1, "entry_id": "G-cr-qual-1", "stopped_utc": END, "exit_code": 0, "oom_killed": False,
+        "schema": 1, "entry_id": "G-cr-qual-1", "stopped_utc": stopped, "exit_code": 0,
+        "process_identity": "c:2026-11-03T06:00:00Z", "oom_killed": False,
         "leak_logs": {n: hashlib.sha256(t.encode()).hexdigest() for n, t in logs.items()}, **(end or {})}))
     if host:
         t0, lines = cr.T0 + timedelta(minutes=50), [{"kind": "header", "vcpus": 4}]
@@ -237,8 +240,26 @@ class WholeRunTests(RunBase):
     def test_a_late_first_count_is_noted(self):
         sim = Sim()
         sim.edits.append((lambda e, i: i == 0, lambda row, lines: row["values"].pop("torrents")))
+        sim.edits.append((lambda e, i: i == 3, lambda row, lines: row["values"].update(torrents=900)))
         report = self.judged(sim)
         self.assertEqual((report["verdict"], report["notes"]), ("PASS", ["first_reading_late"]))
+
+    def test_a_first_count_that_is_late_and_high_or_never_comes_gives_no_verdict(self):
+        def sim(late, count):
+            s = Sim()
+
+            def torrents(row, lines):
+                n = row["sequence"]
+                row["values"].pop("torrents", None)
+                if count is not None and n >= late:
+                    row["values"]["torrents"] = count
+            s.edits.append((lambda e, i: True, torrents))
+            return s
+        for late, count, want in ((3, 5_000_000, []), (3, None, []), (3, 1001, []), (3, 1000, None)):
+            with self.subTest(count=count):
+                report = self.judged(sim(late, count))
+                self.assertEqual((report["verdict"], report["invalid"]),
+                                 ("PASS", []) if want is None else ("NO VERDICT", ["store_not_shown_fresh"]))
 
     def test_the_fresh_store_exemption_covers_no_other_failed_check(self):
         sim = Sim()
@@ -348,6 +369,8 @@ class OneRunTests(RunBase):
                 ("watch.json", lambda d: d.update(watched_to="2026-11-03T20:00:00Z")),
                 ("end.json", lambda d: d.update(entry_id="G-cr-qual-2")),
                 ("end.json", lambda d: d.update(stopped_utc="2026-11-03T20:00:00Z")),
+                ("end.json", lambda d: d.update(stopped_utc="2026-11-04T07:30:00Z")),  # long after the collector's end
+                ("end.json", lambda d: d.update(process_identity="c:2026-11-04T07:04:00Z")),  # started again since
                 ("end.json", lambda d: d["leak_logs"].update({"leak2.log": "0" * 64})),
                 ("end.json", lambda d: d["leak_logs"].pop("leak1.log")),
                 ("end.json", lambda d: d["leak_logs"].update({"leak2-retest.log": "0" * 64}))):
@@ -375,12 +398,17 @@ class OneRunTests(RunBase):
     def test_an_outage_note_is_read_with_its_time(self):
         rows = verdict.analyze_cr.load_rows(self.clean / "run", "comb")
         for ago, category, want in ((300, "link_outage", True), (900, "link_outage", False), (300, "import", False)):
-            (self.tmp / "activity.jsonl").write_text(json.dumps({"category": category, "elapsed_seconds": rows[-1]["e"] - ago}))
+            note = {"category": category, "elapsed_seconds": 5.0, "same_boot": True,
+                    "time": (rows[-1]["utc"] - timedelta(seconds=ago)).isoformat()}
+            (self.tmp / "activity.jsonl").write_text(json.dumps(note))
             self.assertEqual(verdict.outage_noted(self.tmp, rows), want)
+            (self.tmp / "activity.jsonl").write_text(json.dumps({**note, "same_boot": False}))  # after a restart
+            self.assertEqual(verdict.outage_noted(self.tmp, rows), category in verdict.OUTAGES)
 
     def test_a_malformed_end_record_is_unusable(self):
         for change in ({"schema": 2}, {"exit_code": "0"}, {"exit_code": True}, {"oom_killed": None}, {"leak_logs": []},
-                       {"leak_logs": {"other.log": "0"}}, {"stopped_utc": "now"}):
+                       {"leak_logs": {"other.log": "0"}}, {"stopped_utc": "now"},
+                       {"process_identity": None}):
             with self.subTest(change=change):
                 self.assertIn("end_record_unusable", self.changed("end.json", lambda d, c=change: d.update(c))["invalid"])
 
@@ -389,6 +417,10 @@ class OneRunTests(RunBase):
         self.assertEqual((report["verdict"], report["notes"][0], report["health_checks"]["failed"]),
                          ("PASS", "health_checks_failed", 2))
         self.assertIn(f"Health checks failed: 2 of {report['health_checks']['readings']} (0.1", verdict.markdown(report))
+
+    def test_missing_network_counts_are_noted(self):
+        report = self.changed("run/samples.jsonl", lambda rows: [x.pop("net") for x in rows])
+        self.assertEqual((report["verdict"], "network_counts_missing" in report["notes"]), ("PASS", True))
 
     def test_memory_that_reads_zero_is_seen(self):
         report = self.changed("run/samples.jsonl", lambda rows: [x.update(private_bytes=0) for x in rows])
@@ -405,9 +437,13 @@ class OneRunTests(RunBase):
         fields = set(re.findall(r'\b(?:row|run|result|extra)\["([a-z0-9_]+)"\]', source))
         for block in (r"\n        run = \{(.*?)\n        \}", r"\n                row = \{(.*?)\}\n", r"\n        result = \{(.*?)\n        \}"):
             fields |= set(re.findall(r'"([a-z0-9_]+)":', re.search(block, source, re.S)[1]))
-        self.assertGreater(len(fields), 50)
+        fields |= set(re.findall(r'\b(?:identity|config|settings|info)\["([a-z0-9_]+)"\]', source))  # nested ones
+        for block in (r"\n        settings = \{(.*?)\n        \}\n", r"\n    out = \{\"switches\"(.*?)\}\n"):
+            fields |= set(re.findall(r'"([a-z0-9_]+)":', re.search(block, source, re.S)[1]))
+        fields |= set(re.findall(r"([a-z_]+)=", re.search(r"settings\.update\((.*?)\)\n", source, re.S)[1]))
+        self.assertGreater(len(fields), 80)
         table = (HERE.parents[2] / "docs/decisions/2026-12-22-X-cr-qual-sheet.md").read_text()
-        self.assertEqual({f for f in fields if f"`{f}`" not in table}, set())
+        self.assertEqual({f for f in fields if f"`{f}`" not in table and f".{f}`" not in table}, set())
 
 
 class ExitTests(RunBase):
@@ -421,6 +457,7 @@ class ExitTests(RunBase):
         sim.egress = lambda k: {"read": "ok", "hash": UPLINK}
         report = self.judged(sim)
         self.assertEqual((report["verdict"], report["security_findings"]), ("NO VERDICT", ["exit_is_the_uplink"]))
+        self.assertEqual(report["headline"], "NO VERDICT, traffic left by the machine's own connection")
 
     def test_an_hour_without_a_reading_gives_no_verdict_and_a_retry_counts(self):
         sim = Sim()
@@ -707,6 +744,11 @@ class LodestarFailureTests(RuleBase):
         for problem in ("exit_changed", "exit_is_the_uplink"):
             self.ev["exit"] = [problem]
             self.assertEqual(self.judge()["lodestar_failure"]["cause"], "outside")
+        self.ev["exit"] = []
+        self.assertEqual(self.judge()["lodestar_failure"]["cause"], "lodestar")
+        for field, value in (("received_nothing", True), ("vpn_container", False)):
+            with self.subTest(field=field), mock.patch.dict(self.ev, {field: value}):
+                self.assertEqual((self.judge()["verdict"], self.judge()["lodestar_failure"]["cause"]), ("NO VERDICT", "outside"))
 
     def test_a_container_someone_restarted_or_removed_is_unclear(self):
         for reason, what in (("process_exited_identity_changed", "lodestar_restarted"),
@@ -736,6 +778,7 @@ class LodestarFailureTests(RuleBase):
         self.end("process_exited_75", shutdown={"exit_code": 75})
         self.watch(stop="lodestar_exited")
         self.assertEqual((self.judge()["verdict"], self.judge()["lodestar_failure"]["cause"]), ("NO VERDICT", "outside"))
+        self.assertIn("the network Lodestar shares was taken away (cause: outside)", verdict.markdown(self.judge()))
         self.assertEqual(self.whole(75)["verdict"], "NO VERDICT")
 
     def test_an_outage_noted_near_the_end_leaves_the_cause_open(self):
@@ -821,7 +864,7 @@ class LodestarFailureTests(RuleBase):
             self.ev = copy.deepcopy(self.clean)
             self.end(f"process_exited_{code}", shutdown={"exit_code": code})
             self.watch(stop="lodestar_exited")
-        for code in (0, 137, 143, None):
+        for code in (0, 137, 143, 255, None):
             killed(code)
             report = self.judge()
             self.assertEqual((report["verdict"], report["next"]), ("NO VERDICT", "runner_diagnosis"))
@@ -876,6 +919,7 @@ class LeakTestTests(RuleBase):
                            *((LEAK_OK.replace(f"ok {n}\n", ""), "not_run") for n in verdict.LEAK_SHOWN),
                            *((LEAK_OK.replace(f"count {n} 0\n", ""), "not_run") for n in verdict.LEAK_ZERO),
                            *((LEAK_OK.replace(f"count {n} 0\n", f"count {n} 1\n"), "leak") for n in verdict.LEAK_ZERO),
+                           ("count captured_packets_down 7\n" + LEAK_OK, "leak"),  # a later 0 doesn't undo it
                            ("skip dns_up\n" + LEAK_OK, "not_run"), ("ok leak_test\n", "not_run"),
                            (NO_HANDSHAKE + "fail no_host_egress_down\n", "leak"),
                            (NO_HANDSHAKE + "fail a_check_added_later\n", "leak"), ("fail leak_test\n", "leak"),
@@ -1464,7 +1508,7 @@ case "$*" in
   *"{{.Id}} {{.State.Health.Status}}"*) [ -e "$S/up" ] && echo "${GLUETUN_AFTER:-gid} healthy" || echo "gid ${GLUETUN:-healthy}" ;;
   "run -d"*) echo "$*" | grep -o 'LODESTAR_[A-Z_]*=[a-z:0-9]*' | sort >"$S/env"; : >"$S/up" ;;
   *IPAddress*) echo 192.0.2.77 ;;
-  *ExitCode*OOMKilled*) echo "${ENDED:-0|false|2026-11-04T07:05:00.123456789Z}" ;;
+  *ExitCode*OOMKilled*) echo "${ENDED:-0|false|2026-11-04T07:05:00.123456789Z|$(printf 'a%.0s' {1..64}):2026-11-03T06:00:00.5Z}" ;;
   *ExitCode*) echo 0 ;;
   *"{{.State.Running}}"*) [ -e "$S/up" ] && echo true || echo false ;;
   *"{{.State.Pid}}"*) echo 7 ;;
@@ -1752,9 +1796,10 @@ class ScriptTests(unittest.TestCase):
         end = json.loads((self.report / "end.json").read_text())
         self.assertIsNotNone(verdict.check_end(end))
         self.assertEqual((end["exit_code"], end["oom_killed"], end["entry_id"]), (0, False, "G-cr-qual-1"))
+        self.assertEqual(end["process_identity"], "a" * 64 + ":2026-11-03T06:00:00.5Z")
         self.assertEqual(end["leak_logs"], {n: hashlib.sha256((self.report / n).read_bytes()).hexdigest()
                                             for n in ("leak1.log", "leak2.log", "leak2-retest.log")})
-        for said, want in (("137|true|2026-11-04T07:05:00Z", (137, True)), ("nonsense", (None, False))):
+        for said, want in (("137|true|2026-11-04T07:05:00Z|" + "b" * 64 + ":2026-11-03T06:00:00Z", (137, True)), ("nonsense", (None, False))):
             self.setUp()
             _, out = self.run_it(ENDED=said)
             end = verdict.check_end(json.loads((self.report / "end.json").read_text()))
@@ -1800,6 +1845,9 @@ class ScriptTests(unittest.TestCase):
                  ({}, lambda: (self.report / "check.log").write_text("fail check\n"), "check_passed"),
                  ({}, lambda: (self.report / "backstop-fired").write_text(""), "backstop_not_fired"),
                  ({}, lambda: (self.stack / "data").mkdir(), "run_fresh"),
+                 ({}, lambda: (self.report / "leak2.log").write_text(LEAK_OK), "run_fresh"),
+                 ({}, lambda: (self.report / "leak2-retest.log").write_text(LEAK_OK), "run_fresh"),
+                 ({}, lambda: (self.report / "end.json").write_text("{}"), "run_fresh"),
                  ({}, lambda: (self.stack / "leak-test.sh").write_text("exit 0"), "same_leak-test"),
                  ({}, lambda: (self.root / "docs/soak/tools/linux/collect.py").write_text(""), "tools_unchanged"),
                  ({}, lambda: (self.s / "up").write_text(""), "nothing_crawls"))
