@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-22T06:40:08Z",
+  "updated_at": "2026-12-22T07:02:31Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-22T06:40:08Z",
+    "updated": "2026-12-22T07:02:31Z",
     "items": [
       {
         "slot": 1,
@@ -11991,14 +11991,14 @@
       },
       {
         "slot": 6,
-        "slice": "X-ci-ok-allowlist",
+        "slice": "",
         "role": "build",
         "agent": "claude",
-        "doing": "The merge-check fix is reviewed and has one test job left",
-        "status": "active",
+        "doing": "Kept free so the security release gets through testing faster",
+        "status": "idle",
         "owner": "runner",
-        "session": "session_01MMjhnCe6xmPs4VpbdiS8Zp",
-        "since": "2026-12-22T02:57:15Z"
+        "session": "",
+        "since": "2026-12-22T07:02:31Z"
       }
     ]
   },
