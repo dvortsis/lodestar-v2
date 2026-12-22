@@ -13,9 +13,9 @@
 //! will compress somewhat better than a real crawl. M1 re-measures sizes on
 //! real data.
 //!
-//! **Open vocabulary** ([`Generator::open_vocab`], opt-in). Every word above
-//! comes from a closed list, so the index's term dictionaries stop growing
-//! early and the sizes can't show what rare file-name words cost. The open
+//! **Open vocabulary** ([`Generator::open_vocab`], opt-in). The title words
+//! above come from closed lists, so rare words are under-represented and the
+//! sizes can't show what rare file-name words cost. The open
 //! profile replaces [`OPEN_LIST_SHARE`] of the rows with a torrent carrying a
 //! full file list ([`Kind::OpenList`]) whose torrent, folder and file names
 //! draw from a very large Zipf-like word space, mixed with episode codes,
@@ -28,8 +28,9 @@
 //! - **Calibrated**, not measured: [`OPEN_ZIPF`] and [`OPEN_TITLED_SHARE`]
 //!   were picked so the torrent index at 200,000 torrents grows over the
 //!   default corpus by about what step 0 found the real one holds over the
-//!   synthetic projection (about 140 B a torrent). The gap shrinks as the
-//!   corpus grows, and it compares different scales.
+//!   synthetic projection (about 140 B a torrent). It measured 146 B at
+//!   50,000 and 148 B at 200,000; beyond that is unknown, and the real
+//!   figure compares a different scale.
 //! - **Assumed**: the file count's log-normal shape and spread
 //!   ([`OPEN_FILES_SIGMA`], cap [`OPEN_FILES_MAX`]); the word space
 //!   ([`OPEN_WORDS`]); how names, folders and tokens are laid out; and that

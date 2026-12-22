@@ -175,6 +175,9 @@ fn parse_args() -> Result<Args, String> {
     if args.dataset.is_some() && args.open_vocab {
         return Err("--dataset is built with the default corpus: no --vocab open".to_owned());
     }
+    if args.gate && args.open_vocab {
+        return Err("--vocab open has no budgets of its own yet: no --gate".to_owned());
+    }
     if args.low_resource && args.dataset.is_none() {
         return Err("--low-resource needs --dataset".to_owned());
     }
@@ -301,14 +304,9 @@ impl Report {
 
     fn markdown(&self) -> String {
         let mut md = format!(
-            "### Size budget (§3{}): {}\n\n{} synthetic torrents{}, bytes per torrent.\n\n\
+            "### {}\n\n{} synthetic torrents{}, bytes per torrent.\n\n\
              | Part | Measured | Budget | Result |\n|---|---:|---:|---|\n",
-            if self.open_vocab {
-                ", open vocabulary, not the gate"
-            } else {
-                ""
-            },
-            if self.passed() { "pass" } else { "FAIL" },
+            heading(self.open_vocab, self.passed()),
             group(self.torrents as u64),
             if self.share > 0 {
                 format!(
@@ -322,6 +320,7 @@ impl Report {
         for c in &self.checks {
             let result = match c.verdict() {
                 Verdict::Pass => "pass",
+                Verdict::Over if self.open_vocab => "over (not enforced)",
                 Verdict::Over => "**FAIL: over budget**",
                 Verdict::Unmeasured => "**FAIL: not measured**",
             };
@@ -336,6 +335,32 @@ impl Report {
         }
         md
     }
+}
+
+/// The summary's heading. The open corpus isn't gated, so it says neither
+/// pass nor fail.
+fn heading(open_vocab: bool, passed: bool) -> &'static str {
+    match (open_vocab, passed) {
+        (true, _) => "Size, open-vocabulary corpus (not the gate)",
+        (false, true) => "Size budget (§3): pass",
+        (false, false) => "Size budget (§3): FAIL",
+    }
+}
+
+/// The `--json` report's mode: only figures of one mode compare.
+fn mode_name(low_resource: bool, open_vocab: bool, share: u32) -> String {
+    if low_resource {
+        return "low-resource".to_owned();
+    }
+    let mut mode = "default".to_owned();
+    if open_vocab {
+        mode.push_str("+open-vocab");
+    }
+    // An identified run's figures aren't the 0 % gate's.
+    if share > 0 {
+        let _ = write!(mode, "+identified-{share}");
+    }
+    mode
 }
 
 /// Appends `text` to the summary file, if one was asked for. A failure here
@@ -994,13 +1019,9 @@ fn main() -> ExitCode {
             Ok(report) => report.markdown(),
             Err(e) => {
                 eprintln!("error: {e}");
-                let label = if args.open_vocab {
-                    ", open vocabulary, not the gate"
-                } else {
-                    ""
-                };
                 format!(
-                    "### Size budget (§3{label}): FAIL\n\n**FAIL: size-report could not measure.** {e}"
+                    "### {}\n\n**FAIL: size-report could not measure.** {e}",
+                    heading(args.open_vocab, false)
                 )
             }
         })
@@ -1031,12 +1052,7 @@ fn main() -> ExitCode {
                 Status::Unmeasured(format!("size-report could not measure: {e}")),
             )],
         };
-        let mode = match (args.low_resource, args.identified[0]) {
-            (true, _) => "low-resource".to_owned(),
-            (false, 0) => "default".to_owned(),
-            // An identified run's figures aren't the 0 % gate's.
-            (false, share) => format!("default+identified-{share}"),
-        };
+        let mode = mode_name(args.low_resource, args.open_vocab, args.identified[0]);
         let report = dataset::report(
             "size-report",
             &mode,
@@ -1250,15 +1266,28 @@ mod tests {
 
     #[test]
     fn the_summary_says_when_the_corpus_is_the_open_one() {
-        let mut r = report(391.0, vec![]);
-        assert!(r.markdown().starts_with("### Size budget (§3): pass"));
+        let mut r = report(600.0, vec![]);
+        assert!(r.markdown().starts_with("### Size budget (§3): FAIL"));
         r.open_vocab = true;
+        let md = r.markdown();
         assert!(
-            r.markdown()
-                .starts_with("### Size budget (§3, open vocabulary, not the gate): pass"),
-            "{}",
-            r.markdown()
+            md.starts_with("### Size, open-vocabulary corpus (not the gate)"),
+            "{md}"
         );
+        assert!(md.contains("| over (not enforced) |"), "{md}");
+        assert!(!md.contains("FAIL"), "{md}");
+    }
+
+    #[test]
+    fn the_report_mode_names_the_corpus() {
+        assert_eq!(mode_name(false, false, 0), "default");
+        assert_eq!(mode_name(false, false, 60), "default+identified-60");
+        assert_eq!(mode_name(false, true, 0), "default+open-vocab");
+        assert_eq!(
+            mode_name(false, true, 60),
+            "default+open-vocab+identified-60"
+        );
+        assert_eq!(mode_name(true, false, 0), "low-resource");
     }
 
     #[test]
