@@ -1,0 +1,9 @@
+# X-va-legal-summary decisions
+
+- **The Legal Notice step shows a summary, with the full text one click away** (owner, 2026-12-22T04:49Z: "Show a summary"; visual audit VA-037; refines `docs/owner-decisions.md` §2.38 and §2.40). The notice itself doesn't change, so `NOTICE_VERSION` stays 6 and nobody is asked again because of this change. What's confirmed and stored is still the notice's version.
+- **The owner approved the summary's wording** (2026-12-22, to the runner: "Approve the wording"). The approved words are `crates/api/src/legal/summary.md`, the sentence "This is a short summary. The full Legal Notice is what counts, and what you confirm you have read.", the link "Read the full Legal Notice" and the unchanged checkbox "I have read the Legal Notice". **Any later change to them goes back to the owner.**
+  - The owner was told that the summary leaves out the notice's licence, reporting, changes and closing sections (1, 9, 10 and 11).
+  - The step says "confirm", not "accept", because the notice says "You don't have to accept anything to run it" (its section 1).
+- **The summary is in English only, like the notice** (runner; the owner was told). The sentence, link and checkbox around it are in both languages.
+- **The summary can't outlive the notice it describes.** `crates/api/src/legal.rs` holds the approved version and the fingerprints of both texts, and a test fails when any of them changes. Its message says to read the summary against the notice and get the owner's approval, not to update the values. The sections each point comes from are listed beside it, in the tests, and aren't shown to the reader.
+- **`GET /legal/notice` gains `summary`.** One answer carries the version, the summary and the full text, so a page can't show a summary beside a different notice.

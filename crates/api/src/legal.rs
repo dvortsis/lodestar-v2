@@ -12,6 +12,11 @@
 //! - **The text** is `docs/legal/legal-notice.md` on this branch, copied
 //!   here so the crate builds without the docs folder (the Docker build
 //!   copies only `crates/`). A test keeps the two the same.
+//! - **The summary** (`legal/summary.md`, VA-037) is what the two steps show
+//!   first, with the full text one click away. Its wording is the owner's.
+//!   What's accepted and stored is still the notice's version. The tests tie
+//!   the summary to the exact notice it was written for, by version and by
+//!   fingerprint, so a changed notice can't keep an old summary.
 
 use axum::extract::State;
 use axum::http::HeaderMap;
@@ -28,6 +33,10 @@ pub const NOTICE_VERSION: u32 = 6;
 /// The Legal Notice, as Markdown.
 pub const NOTICE: &str = include_str!("legal/notice.md");
 
+/// The summary of [`NOTICE`], as a Markdown list. The sections each point
+/// comes from are in the tests, not on the screen.
+pub const SUMMARY: &str = include_str!("legal/summary.md");
+
 /// The Legal Notice this build shows, for the setup screen, the sign-in
 /// gate and Settings → About. Open: it's shown before there's a session.
 #[utoipa::path(
@@ -40,6 +49,7 @@ pub const NOTICE: &str = include_str!("legal/notice.md");
 pub(crate) async fn get_notice(State(s): State<ApiState>) -> axum::Json<LegalNotice> {
     axum::Json(LegalNotice {
         version: s.auth.notice_version(),
+        summary: SUMMARY.to_string(),
         text: NOTICE.to_string(),
     })
 }
@@ -78,7 +88,77 @@ pub(crate) async fn accept_notice(
 
 #[cfg(test)]
 mod tests {
+    use sha2::{Digest, Sha256};
+
     use super::*;
+
+    /// What the owner approved together (2026-12-22): the notice's version,
+    /// then the SHA-256 of the notice and of [`SUMMARY`], with LF endings.
+    const APPROVED: (u32, &str, &str) = (
+        6,
+        "811e0d6dba5a80332aacb70f20c07cca5675628c29a9940177a970ef60447af6",
+        "adf58ab7594a108c93731708bfb488103e5d6926befddbb9186a89781766ee6a",
+    );
+
+    /// The notice's sections each point of [`SUMMARY`] comes from, in order.
+    const SECTIONS: [(&str, &[u32]); 6] = [
+        ("What it does.", &[2]),
+        ("Your address is visible.", &[2, 4]),
+        ("Results are unchecked.", &[3]),
+        ("You are responsible.", &[4, 6]),
+        ("Your data.", &[5]),
+        ("No warranty.", &[7, 8]),
+    ];
+
+    fn fingerprint(text: &str) -> String {
+        Sha256::digest(text.replace("\r\n", "\n"))
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    /// A changed notice can't keep an old summary, and the summary's words
+    /// don't change without the owner. The fingerprints also catch an edit
+    /// that leaves the version alone.
+    #[test]
+    fn the_summary_was_approved_for_this_notice() {
+        assert_eq!(
+            (
+                NOTICE_VERSION,
+                fingerprint(NOTICE).as_str(),
+                fingerprint(SUMMARY).as_str()
+            ),
+            APPROVED,
+            "the Legal Notice or its summary changed since the owner approved the summary. Don't \
+             just update APPROVED: read crates/api/src/legal/summary.md against the notice, point \
+             by point, and get the owner's approval of the summary (reworded or as it is). Only \
+             then set APPROVED to the new values."
+        );
+    }
+
+    /// Each point is listed in [`SECTIONS`], which names only sections the
+    /// notice has.
+    #[test]
+    fn the_summary_comes_from_sections_the_notice_has() {
+        let leads: Vec<&str> = SUMMARY
+            .lines()
+            .map(|l| {
+                l.strip_prefix("- **")
+                    .and_then(|l| l.split_once("** "))
+                    .unwrap_or_else(|| panic!("not a point: {l}"))
+                    .0
+            })
+            .collect();
+        assert_eq!(leads, SECTIONS.map(|(lead, _)| lead));
+        for (lead, sections) in SECTIONS {
+            for n in sections {
+                assert!(
+                    NOTICE.lines().any(|l| l.starts_with(&format!("## {n}. "))),
+                    "the notice has no section {n}: {lead}"
+                );
+            }
+        }
+    }
 
     /// The heading's "Version N" is the constant: the screen and the API
     /// never disagree about which notice was accepted.
@@ -116,7 +196,7 @@ mod tests {
     /// or numbered lists, which it would show as text.
     #[test]
     fn the_text_uses_only_what_the_screen_renders() {
-        for line in NOTICE.lines() {
+        for line in NOTICE.lines().chain(SUMMARY.lines()) {
             let t = line.trim_start();
             assert!(!t.starts_with('<'), "raw HTML: {line}");
             assert!(!t.starts_with('|'), "a table: {line}");

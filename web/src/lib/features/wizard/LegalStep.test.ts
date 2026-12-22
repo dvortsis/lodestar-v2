@@ -7,6 +7,7 @@ import LegalStep from './LegalStep.svelte';
 
 const NOTICE = {
 	version: 2,
+	summary: '- **A point.** In short.',
 	text: [
 		'# Lodestar Legal Notice',
 		'',
