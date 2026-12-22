@@ -86,6 +86,21 @@ def references(node, key=None):
         yield node
 
 
+def parse(text):
+    """The SBOM in text. Raises Problem when it isn't a JSON object whose
+    metadata and metadata.component, where it has them, are objects too."""
+    bom = json.loads(text)
+    if not isinstance(bom, dict):
+        raise Problem("not a JSON object")
+    metadata = bom.get("metadata")
+    if metadata is not None and not isinstance(metadata, dict):
+        raise Problem("metadata is not an object")
+    top = (metadata or {}).get("component")
+    if top is not None and not isinstance(top, dict):
+        raise Problem("metadata.component is not an object")
+    return bom
+
+
 def set_version(bom, version):
     """The BOM with its own component at version. Raises Problem when it
     isn't the shape this expects."""
@@ -173,7 +188,7 @@ def main(argv):
         try:
             with open(path, encoding="utf-8") as f:
                 text = f.read()
-            bom = json.loads(text)
+            bom = parse(text)
             if mode == "set":
                 out = dump(set_version(bom, version), text.endswith("\n")).encode("utf-8")
                 # Written beside it and moved over it, so a failure leaves the file as it was.
@@ -194,6 +209,10 @@ def main(argv):
                     print(f"{path}: names {version}")
         except (OSError, ValueError, Problem) as e:
             problems.append(f"{path}: {e}")
+        except RecursionError:
+            problems.append(f"{path}: nests too deeply")
+        except (AttributeError, TypeError):
+            problems.append(f"{path}: not the shape of an SBOM")
     for p in problems:
         print(p)
     return 1 if problems else 0
