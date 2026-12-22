@@ -13,6 +13,31 @@
 //! will compress somewhat better than a real crawl. M1 re-measures sizes on
 //! real data.
 //!
+//! **Open vocabulary** ([`Generator::open_vocab`], opt-in). The title words
+//! above come from closed lists, so rare words are under-represented and the
+//! sizes can't show what rare file-name words cost. The open profile has its
+//! own rows: [`OPEN_LIST_SHARE`] of them carry a full file list
+//! ([`Kind::OpenList`]), the rest a short one ([`Kind::OpenShort`]), and
+//! torrent, folder and file names draw from a very large Zipf-like word
+//! space, mixed with episode codes, years, resolutions, codecs and
+//! extensions.
+//!
+//! Where the defaults come from:
+//! - [`OPEN_LIST_SHARE`] (62 %), [`OPEN_FILES_MEAN`] (about 37 files) and
+//!   [`OPEN_SHORT_MEAN`] (about 6): measured on the real 47M-torrent store
+//!   (X-index-bytes step 0).
+//! - **Calibrated**, not measured: [`OPEN_ZIPF`], [`OPEN_TITLED_SHARE`],
+//!   [`OPEN_TAIL_SHARE`] and the name lengths were picked so that three
+//!   sizes at 200,000 torrents come within 15 % of that run's (bytes per
+//!   torrent; torrent index 658.6, file index 625.3, SQLite 721.4). The
+//!   match says nothing about the profile's accuracy elsewhere, sizes move
+//!   with scale, and the run is at 47M.
+//! - **Assumed**: the full lists' log-normal shape and spread
+//!   ([`OPEN_FILES_SIGMA`], cap [`OPEN_FILES_MAX`]); the short rows' shape
+//!   ([`OPEN_SINGLE_SHARE`]); the word space ([`OPEN_WORDS`]); and how
+//!   names, folders and tokens are laid out. A real run is needed to check
+//!   them.
+//!
 //! The stream depends only on the seed: [`rand_chacha`] is portable and
 //! nothing here reads the clock or the environment.
 
@@ -42,7 +67,42 @@ pub enum Kind {
     MegaPack,
     CjkSeason,
     HybridV2,
+    /// A full file list with open-vocabulary names (the opt-in profile).
+    OpenList,
+    /// The open profile's other rows: a few files, often one.
+    OpenShort,
 }
+
+/// The share of rows the open profile gives a full file list: about 62 % of
+/// the real store's rows come from the source that has them (X-index-bytes
+/// step 0).
+pub const OPEN_LIST_SHARE: f64 = 0.62;
+/// Those lists' mean file count (X-index-bytes step 0).
+pub const OPEN_FILES_MEAN: f64 = 37.0;
+/// Assumed: the log-normal file count's σ, a heavy tail with a median of
+/// about 12 files.
+pub const OPEN_FILES_SIGMA: f64 = 1.5;
+/// The other rows' mean file count: the real store's other sources average
+/// about 6 files a torrent (X-index-bytes step 0).
+pub const OPEN_SHORT_MEAN: f64 = 6.0;
+/// Assumed: the share of those rows with one file.
+pub const OPEN_SINGLE_SHARE: f64 = 0.5;
+/// Assumed: the longest list, which takes under 1 % off the mean.
+pub const OPEN_FILES_MAX: u32 = 5000;
+/// Assumed: the number of distinct word ranks.
+pub const OPEN_WORDS: f64 = 1e8;
+/// Calibrated: the Zipf exponent; rank `r` is drawn about ∝ `r^-s`.
+pub const OPEN_ZIPF: f64 = 1.17;
+/// Calibrated: the share of an open list's files that have title words of
+/// their own; the rest repeat the torrent's stem and a number.
+pub const OPEN_TITLED_SHARE: f64 = 0.2;
+/// Calibrated: the share of series whose file names repeat the release tail.
+pub const OPEN_TAIL_SHARE: f64 = 0.1;
+
+/// `mix` streams of the open profile, clear of the swarm and answer ones.
+const OPEN_PICK_STREAM: u64 = 32;
+const OPEN_ROW_STREAM: u64 = 33;
+const OPEN_WORD_STREAM: u64 = 34;
 
 /// Relative frequencies, in tenths of a percent.
 const MIX: &[(Kind, u32)] = &[
@@ -86,6 +146,15 @@ pub const EPOCH: i64 = 1_767_225_600; // 2026-01-01T00:00:00Z
 pub struct Generator {
     rng: ChaCha8Rng,
     total_weight: u32,
+    /// Set for the open profile.
+    open: Option<Open>,
+}
+
+#[derive(Debug)]
+struct Open {
+    seed: u64,
+    /// The position of the next row.
+    row: u64,
 }
 
 struct FileSpec {
@@ -100,6 +169,15 @@ impl Generator {
         Generator {
             rng: ChaCha8Rng::seed_from_u64(seed),
             total_weight: MIX.iter().map(|(_, w)| w).sum(),
+            open: None,
+        }
+    }
+
+    /// The open-vocabulary profile (module docs).
+    pub fn open_vocab(seed: u64) -> Generator {
+        Generator {
+            open: Some(Open { seed, row: 0 }),
+            ..Generator::new(seed)
         }
     }
 
@@ -118,7 +196,10 @@ impl Generator {
             .map(|(k, _)| *k)
             .expect("weights cover the range");
         let discovered_at = EPOCH - self.rng.random_range(0..365 * 86_400);
-        let info = self.build(kind);
+        let (kind, info) = match self.open_row() {
+            Some(row) => row,
+            None => (kind, self.build(kind)),
+        };
         SynthTorrent {
             kind,
             info,
@@ -167,7 +248,153 @@ impl Generator {
             Kind::MegaPack => self.mega_pack(),
             Kind::CjkSeason => self.cjk_season(),
             Kind::HybridV2 => self.hybrid(),
+            Kind::OpenList | Kind::OpenShort => unreachable!("not in the mix"),
         }
+    }
+
+    // ---- open vocabulary --------------------------------------------------
+
+    /// The open profile's row, `None` for the default one: a full file list
+    /// for [`OPEN_LIST_SHARE`] of them, a short one for the rest. It draws
+    /// from a generator of its own.
+    fn open_row(&mut self) -> Option<(Kind, Vec<u8>)> {
+        let open = self.open.as_mut()?;
+        let (seed, row) = (open.seed, open.row);
+        open.row += 1;
+        let full = unit(seed, row, OPEN_PICK_STREAM) < OPEN_LIST_SHARE;
+        let own = ChaCha8Rng::seed_from_u64(mix(seed, row, OPEN_ROW_STREAM));
+        let stream = std::mem::replace(&mut self.rng, own);
+        let built = if full {
+            let n = self.open_file_count();
+            (Kind::OpenList, self.open_torrent(seed, n))
+        } else {
+            let n = self.open_short_count();
+            (Kind::OpenShort, self.open_torrent(seed, n))
+        };
+        self.rng = stream;
+        Some(built)
+    }
+
+    /// One file for [`OPEN_SINGLE_SHARE`] of the short rows, else two plus
+    /// an exponential tail: a mean of about [`OPEN_SHORT_MEAN`].
+    fn open_short_count(&mut self) -> u32 {
+        if self.rng.random_bool(OPEN_SINGLE_SHARE) {
+            return 1;
+        }
+        // Flooring takes about half a file off the exponential's mean.
+        let mean = (OPEN_SHORT_MEAN - OPEN_SINGLE_SHARE) / (1.0 - OPEN_SINGLE_SHARE) - 1.5;
+        let u: f64 = self.rng.random();
+        2 + (-(1.0 - u).ln() * mean) as u32
+    }
+
+    /// One word from the open vocabulary, capitalized.
+    fn open_word(&mut self, seed: u64) -> String {
+        // The inverse CDF of the continuous power law on [1, OPEN_WORDS].
+        let a = 1.0 - OPEN_ZIPF;
+        let u: f64 = self.rng.random();
+        let rank = (u * (OPEN_WORDS.powf(a) - 1.0) + 1.0).powf(1.0 / a) as u64;
+        capitalize(&spell(seed, rank))
+    }
+
+    fn open_words(&mut self, seed: u64, n: std::ops::Range<usize>, sep: &str) -> String {
+        let n = self.rng.random_range(n);
+        (0..n)
+            .map(|_| self.open_word(seed))
+            .collect::<Vec<_>>()
+            .join(sep)
+    }
+
+    /// Log-normal with mean about [`OPEN_FILES_MEAN`] (Box–Muller).
+    fn open_file_count(&mut self) -> u32 {
+        let (u, v): (f64, f64) = (self.rng.random(), self.rng.random());
+        let z = (-2.0 * (1.0 - u).ln()).sqrt() * (std::f64::consts::TAU * v).cos();
+        let mu = OPEN_FILES_MEAN.ln() - OPEN_FILES_SIGMA * OPEN_FILES_SIGMA / 2.0;
+        ((mu + OPEN_FILES_SIGMA * z).exp().round() as u32).clamp(1, OPEN_FILES_MAX)
+    }
+
+    /// A full file list: a series (a shared stem and episode codes) or a
+    /// collection (numbered files with their own titles), in folders when
+    /// long.
+    fn open_torrent(&mut self, seed: u64, n: u32) -> Vec<u8> {
+        let sep = *[".", " ", "_"].choose(&mut self.rng).unwrap();
+        let stem = self.open_words(seed, 1..4, sep);
+        let year = self.rng.random_range(1950..2026);
+        let tail = self.release_tail();
+        let series = self.rng.random_bool(0.5);
+        let file_tail = if self.rng.random_bool(OPEN_TAIL_SHARE) {
+            format!("{sep}{tail}")
+        } else {
+            String::new()
+        };
+        let name = format!("{stem}{sep}{year}{sep}{tail}");
+        if n == 1 {
+            let ext = if series { "mkv" } else { "zip" };
+            let size = self.size(10 << 10, 2 << 30);
+            return self.single(format!("{name}.{ext}"), size);
+        }
+        let dirs: Vec<String> = (0..n / 20)
+            .map(|_| self.open_words(seed, 1..4, sep))
+            .collect();
+        let exts: &[(&str, u32)] = if series {
+            &[("mkv", 60), ("mp4", 20), ("srt", 15), ("nfo", 5)]
+        } else {
+            &[
+                ("jpg", 20),
+                ("mp3", 20),
+                ("flac", 8),
+                ("mp4", 10),
+                ("pdf", 8),
+                ("epub", 5),
+                ("txt", 8),
+                ("png", 6),
+                ("zip", 4),
+                ("rar", 4),
+                ("exe", 3),
+                ("dll", 4),
+            ]
+        };
+        let files = (1..=n)
+            .map(|i| {
+                let has_title = self.rng.random_bool(OPEN_TITLED_SHARE);
+                let ext = *pick(&mut self.rng, exts);
+                let fname = if series {
+                    let (season, ep) = (1 + (i - 1) / 24, 1 + (i - 1) % 24);
+                    let title = if has_title {
+                        self.open_words(seed, 1..4, sep)
+                    } else {
+                        String::new()
+                    };
+                    let title = if title.is_empty() {
+                        title
+                    } else {
+                        format!("{title}{sep}")
+                    };
+                    let title = title.strip_suffix(sep).unwrap_or(&title);
+                    let title = if title.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{sep}{title}")
+                    };
+                    format!("{stem}{sep}S{season:02}E{ep:02}{title}{file_tail}.{ext}")
+                } else if !has_title {
+                    format!("{stem}{sep}{i:02}.{ext}")
+                } else {
+                    let title = self.open_words(seed, 1..4, sep);
+                    if self.rng.random_bool(0.2) {
+                        let year = self.rng.random_range(1950..2026);
+                        format!("{i:02}{sep}{title}{sep}({year}).{ext}")
+                    } else {
+                        format!("{i:02}{sep}{title}.{ext}")
+                    }
+                };
+                let size = self.size(10 << 10, 2 << 30);
+                match dirs.choose(&mut self.rng) {
+                    Some(dir) => file(&[dir, &fname], size),
+                    None => file(&[&fname], size),
+                }
+            })
+            .collect();
+        self.multi(name, files)
     }
 
     // ---- name parts -------------------------------------------------------
@@ -774,6 +1001,33 @@ pub fn swarm(seed: u64, id: u64) -> Option<lodestar_store::SwarmHot> {
 /// the year before [`EPOCH`], deterministic in `(seed, id)`.
 pub fn last_seen(seed: u64, id: u64) -> u32 {
     (EPOCH - (unit(seed, id, 5) * 365.0 * 86_400.0) as i64) as u32
+}
+
+/// The word at `rank` in `seed`'s open vocabulary: pronounceable syllables,
+/// more of them the rarer the word.
+fn spell(seed: u64, rank: u64) -> String {
+    const ONSETS: &[u8] = b"bcdfghjklmnprstvwz";
+    const VOWELS: &[u8] = b"aeiou";
+    const CODAS: &[&str] = &["", "n", "r", "s"];
+    let syllables = match rank {
+        0..100 => 1,
+        100..10_000 => 2,
+        10_000..1_000_000 => 3,
+        _ => 4,
+    };
+    let mut h = mix(seed, rank, OPEN_WORD_STREAM);
+    let mut word = String::new();
+    for _ in 0..syllables {
+        let mut take = |n: usize| {
+            let i = (h % n as u64) as usize;
+            h /= n as u64;
+            i
+        };
+        word.push(char::from(ONSETS[take(ONSETS.len())]));
+        word.push(char::from(VOWELS[take(VOWELS.len())]));
+        word.push_str(CODAS[take(CODAS.len())]);
+    }
+    word
 }
 
 /// Picks from weighted options.
