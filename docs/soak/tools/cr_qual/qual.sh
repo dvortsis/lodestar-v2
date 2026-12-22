@@ -33,6 +33,7 @@ ROOT=$(cd "$TOOLS/../../.." && pwd)
 PAUSED=${QUAL_PAUSED:-/etc/lodestar-bench/paused}  # the tests pass their own
 API_URL=http://127.0.0.1:8090
 MIN_FREE_GIB=60
+START_LIMIT=${QUAL_START_LIMIT:-150}  # from Lodestar's start to the collector's: the analyzer allows 180 s to the first reading
 PY=(python3 -I)
 # No setting from this shell reaches Lodestar.
 while IFS= read -r name; do unset "$name"; done < <(compgen -e LODESTAR_)
@@ -43,6 +44,10 @@ BLOCK=$REPORT/block  # block-lib.sh's folder; nothing called here uses it
 exec 2>>"$REPORT/errors.log"
 
 die() { echo "fail $1"; exit 1; }
+# One at a time: --end would take the guard off under a second leak test that still runs. The
+# leak test keeps the lock, so it holds even if this script is killed over it.
+exec 9>"$REPORT/lock"
+flock -n 9 || die already_running
 settings=()
 mapfile -t settings < <("${PY[@]}" "$HERE/watch.py" env "$PRESET")
 ((${#settings[@]} >= 13)) || die settings
@@ -66,6 +71,7 @@ preflight() {
   for timer in apt-daily.timer apt-daily-upgrade.timer; do
     [[ $(systemctl is-active "$timer") != active ]] || die updates_paused
   done
+  [[ $(systemctl is-active cr-qual-backstop.timer) == active ]] || die backstop_set
   [[ $(timedatectl show -p NTPSynchronized --value) == yes ]] || die clock_synchronized
   free=$(free_gib "$STACK")
   [[ $free =~ ^[0-9]+$ ]] && ((free >= MIN_FREE_GIB)) || die disk_free
@@ -119,6 +125,24 @@ collect_args() {  # root url password-file salt-file
 GOOD_START='.network.gluetun_network_parent == true and .clock.ntp_start.synchronized == true
   and (.clock.ntp_start.offset_seconds | type) == "number" and (.config.unknown_switch_env // []) == []
   and .config.config_file == "absent"'
+# What the dry run tested, for the run to compare: another image, preset or entry needs its own.
+CHECKED="$ENTRY $PRESET $IMAGE_ID $COMMIT $NOTICE $tools_commit"
+
+# The run's own Compose step, up to creating the containers: under another project and other
+# names, on empty folders, and never started. It shows that Compose takes a local image by its id.
+compose_check() {  # name folder
+  local c=(timeout 240 docker compose -p "$1" -f "$STACK/compose.yaml" --project-directory "$2" --profile block) rc=0
+  mkdir -p "$2/secrets" && : >"$2/secrets/wg0.conf" || return 1
+  (
+    export "${settings[@]}" LODESTAR_IMAGE="$IMAGE_ID" DOCKER_GID=unused LODESTAR_GLUETUN_RESTART=no LODESTAR_ARM_SUFFIX=-check
+    "${c[@]}" up --no-start gluetun && "${c[@]}" up --no-start --pull never --no-deps lodestar &&
+      [[ $(docker inspect --type container -f '{{.Image}} {{.HostConfig.NetworkMode}}' lodestar-check) == \
+        "$IMAGE_ID container:$(docker inspect --type container -f '{{.Id}}' gluetun-check)" ]]
+  ) >/dev/null || rc=1
+  LODESTAR_IMAGE=unused DOCKER_GID=unused LODESTAR_ARM_SUFFIX=-check "${c[@]}" down >/dev/null || rc=1
+  return "$rc"
+}
+
 # ---------------------------------------------------------------- the dry run
 CHECK_VERDICT='(.invalid | index("rehearsal")) and .lines != null and (.invalid - ["run_record_unusable", "wrong_image",
   "wrong_commit", "records_dont_match", "settings_not_confirmed", "evidence_unreadable", "evidence_unforeseen"] == .invalid) and (.failed_checks - ["declared_preset",
@@ -127,7 +151,7 @@ CHECK_VERDICT='(.invalid | index("rehearsal")) and .lines != null and (.invalid 
   "ntp_synchronized", "required_series_present"] == .failed_checks)'
 if [[ $mode == check ]]; then
   scratch=$REPORT/check
-  [[ ! -e $scratch ]] || die check_fresh
+  [[ ! -e $scratch && ! -e $REPORT/checked ]] || die check_fresh
   preflight
   for f in endpoint_read host_guard_rule host_guard_hold host_guard_held host_guard_release data_dirs_ready \
     stop_lodestar running network_parent_ok same_netns; do
@@ -140,16 +164,18 @@ if [[ $mode == check ]]; then
   name=cr-qual-check-$$
   # shellcheck disable=SC2329 # run by the trap
   clean() {
-    docker rm -f "$name" >/dev/null
-    docker network rm "$name" >/dev/null
-    rm -rf -- "${scratch:?}/data" "${scratch:?}/witness" "${scratch:?}/secrets"
+    docker rm -f "$name" lodestar-check gluetun-check >/dev/null
+    docker network rm "$name" "$name-compose_default" >/dev/null
+    rm -rf -- "${scratch:?}/data" "${scratch:?}/witness" "${scratch:?}/secrets" "${scratch:?}/compose"
   }
   trap clean EXIT
   trap 'exit 143' HUP INT TERM
   mkdir -p "$scratch/secrets" && install -d -o "$LODESTAR_UID" -g "$LODESTAR_UID" -m 0755 "$scratch/data" "$scratch/witness" || die check_folders
   od -An -tx1 -N32 /dev/urandom | tr -dc '0-9a-f' >"$scratch/secrets/salt"
   write_qual "$scratch/qual.json" || die check_folders
-  envs=()
+  compose_check "$name-compose" "$scratch/compose" || die check_compose
+  echo "ok check_compose"
+  envs=() began=$SECONDS
   for s in "${settings[@]}"; do envs+=(-e "$s"); done
   before=$(date +%s)
   docker network create --internal "$name" >/dev/null &&
@@ -157,7 +183,7 @@ if [[ $mode == check ]]; then
       -v "$scratch/data:/data" -v "$scratch/witness:/var/lib/lodestar-witness" "$IMAGE_ID" >/dev/null || die check_started
   url=http://$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name"):8090
   until healthz "$url"; do
-    running "$name" && ((SECONDS < 240)) || die check_healthy
+    running "$name" && ((SECONDS - began < START_LIMIT)) || die check_healthy
     sleep 2
   done
   echo "ok check_healthy"
@@ -174,6 +200,7 @@ if [[ $mode == check ]]; then
   jq -e "$CHECK_VERDICT" "$scratch/verdict/verdict.json" >/dev/null || die check_verdict
   echo "ok check_verdict"
   docker stop -t 60 "$name" >/dev/null && [[ $(docker inspect -f '{{.State.ExitCode}}' "$name") == 0 ]] || die check_clean_stop
+  echo "$CHECKED" >"$REPORT/checked"
   echo "ok check"
   exit 0
 fi
@@ -267,6 +294,17 @@ fi
 
 # ---------------------------------------------------------------- the run
 held="" started="" collector="" sampler="" watch=""
+ends() {  # pid seconds
+  local until=$((SECONDS + $2))
+  while kill -0 "$1"; do
+    ((SECONDS < until)) || return 1
+    sleep 1
+  done
+}
+finish() {  # pid: asked, then made to, so a hung helper never holds up the end
+  ends "$1" 0 || { kill "$1"; ends "$1" "${QUAL_TERM_WAIT:-30}"; } || kill -KILL "$1"
+  wait "$1"
+}
 # shellcheck disable=SC2329 # run by the trap
 cleanup() {
   trap '' HUP INT TERM
@@ -284,13 +322,15 @@ cleanup() {
     fi
   fi
   [[ -z $held ]] || release_guard
+  [[ -z $collector ]] || finish "$collector"
+  [[ -z $sampler ]] || finish "$sampler"
 }
 trap cleanup EXIT
 trap 'exit 143' HUP INT TERM
 
 [[ ! -e $STACK/data && ! -e $STACK/witness && ! -e $REPORT/run && ! -e $REPORT/qual.json && ! -e $REPORT/end.json &&
   ! -e $REPORT/leak1.log && ! -e $REPORT/leak2.log && ! -e $REPORT/leak2-retest.log ]] || die run_fresh
-[[ $(tail -n 1 "$REPORT/check.log") == "ok check" ]] || die check_passed
+[[ -e $REPORT/checked && $(<"$REPORT/checked") == "$CHECKED" ]] || die check_passed
 preflight
 [[ $(stat -c '%U %a' "$STACK/secrets/wg0.conf") == "root 600" && -s $STACK/secrets/wg0.conf ]] || die vpn_file
 ! running lodestar || die nothing_crawls
@@ -318,20 +358,19 @@ started=1 up_at=$SECONDS
 [[ $(docker inspect --type container -f '{{.Id}} {{.State.Health.Status}}' gluetun) == "$g0" ]] || die gluetun_kept
 network_parent_ok && same_netns || die network_parent
 until healthz "$API_URL"; do
-  running lodestar && ((SECONDS < 3600)) || die lodestar_healthy
+  running lodestar && ((SECONDS - up_at < START_LIMIT)) || die lodestar_healthy
   sleep 2
 done
 echo "ok lodestar_healthy"
 first_setup lodestar "$API_URL" "$STACK/secrets/password" || exit 1
 
-# The analyzer allows 180 s from Lodestar's start to the first reading.
-((SECONDS - up_at < 150)) || die started_in_time
+((SECONDS - up_at < START_LIMIT)) || die started_in_time
 collect_args "$REPORT/run" "$API_URL" "$STACK/secrets/password" "$STACK/secrets/salt"
-"${PY[@]}" "${COLLECT[@]}" --container lodestar >"$REPORT/collector.log" 2>&1 &
+"${PY[@]}" "${COLLECT[@]}" --container lodestar >"$REPORT/collector.log" 2>&1 9>&- &
 collector=$!
-"${PY[@]}" "$TOOLS/linux/host_samples.py" run --out "$REPORT/host.jsonl" --device "$DEVICE" --uplink "$uplink" &
+"${PY[@]}" "$TOOLS/linux/host_samples.py" run --out "$REPORT/host.jsonl" --device "$DEVICE" --uplink "$uplink" 9>&- &
 sampler=$!
-"${PY[@]}" "$HERE/watch.py" run --entry "$ENTRY" --run "$REPORT/run" --out "$REPORT" --data "$STACK/data" --collector-pid "$collector" &
+"${PY[@]}" "$HERE/watch.py" run --entry "$ENTRY" --run "$REPORT/run" --out "$REPORT" --data "$STACK/data" --collector-pid "$collector" 9>&- &
 watch=$!
 # What would void the run at the end is looked for now, after the first reading, not in 25 hours.
 until [[ -s $REPORT/run/samples.jsonl ]]; do
@@ -343,27 +382,21 @@ echo "ok crawling"
 wait "$watch"; watch=""
 stop=$(jq -r '.stop // "none"' "$REPORT/watch.json")
 
-collector_ends() {  # seconds
-  local until=$((SECONDS + $1))
-  while kill -0 "$collector"; do
-    ((SECONDS < until)) || return 1
-    sleep 1
-  done
-}
+collector_ends() { ends "$collector" "$1"; }
 case $stop in
   none) ;;
   # Lodestar's own failure: the collector sees it too, and records how it ended.
   lodestar_*) collector_ends 240 ;;
   # A symptom, or a stop on purpose: the collector ends before anything is taken down.
-  scrape_*|collector_lost|watch_error|backstop|stopped_by_hand) : >"$REPORT/run/stop.request"; collector_ends 120 ;;
+  scrape_*|collector_lost|watch_error|backstop|stopped_by_hand) : >"$REPORT/run/stop.request"; collector_ends "${QUAL_COLLECTOR_WAIT:-120}" ;;
   # The VPN or the machine: the crawl stops first.
   *) stop_lodestar ;;
 esac
 [[ $stop == none ]] || : >"$REPORT/run/stop.request"
-collector_ends 120 || kill "$collector"
-wait "$collector"; collector=""
-lodestar_down || exit 1  # the trap tries once more, and says so
+collector_ends "${QUAL_COLLECTOR_WAIT:-120}"
+lodestar_down || exit 1  # before a hung collector is dealt with; the trap tries once more, and says so
+finish "$collector"; collector=""
 echo "ok lodestar_stopped"; started=""
-kill "$sampler"; wait "$sampler"; sampler=""
+kill "$sampler"; finish "$sampler"; sampler=""
 release_guard; held=""
 the_end

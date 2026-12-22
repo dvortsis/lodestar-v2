@@ -20,8 +20,8 @@ import sys
 # from. Too wide is safe here: a line too many costs a sentence, a missing one a wrong release.
 PATHS = ("crates/dht", "crates/peer-wire", "crates/utp", "crates/pipeline", "crates/store", "crates/search",
          "crates/bencode", "crates/metainfo", "crates/network-policy", "crates/filter", "crates/classify",
-         "crates/release-parser", "crates/sources", "crates/sources-plugins", "crates/tracker-scrape", "crates/log",
-         "crates/cluster", "crates/companions", "crates/integrations", "crates/lodestar", "Cargo.toml", "Cargo.lock", "packaging/docker")
+         "crates/release-parser", "crates/sources", "crates/sources-plugins", "crates/sources-feeds", "crates/update",
+         "crates/tracker-scrape", "crates/log", "crates/cluster", "crates/companions", "crates/integrations", "crates/lodestar", "Cargo.toml", "Cargo.lock", "packaging/docker")
 # Tests and benches run in no release.
 EXCLUDE = (":(exclude)crates/*/tests/**", ":(exclude)crates/*/benches/**")
 

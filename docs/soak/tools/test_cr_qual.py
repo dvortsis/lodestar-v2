@@ -9,6 +9,7 @@ network (`ScriptTests`), so nothing here crawls, sleeps for long or needs root.
 
 import contextlib
 import copy
+import fcntl
 import hashlib
 import io
 import http.server
@@ -1122,7 +1123,7 @@ class Machine:
     change of the machine, made once when the clock passes it."""
 
     def __init__(self, end=600, at=None):
-        self.t, self.end, self.at = 0.0, end, sorted((at or {}).items())
+        self.t, self.end, self.at, self.corrected = 0.0, end, sorted((at or {}).items()), 0
         self.boxes = {n: {"id": n, "started": "s", "running": True, "restarts": "0", "health": h, "pid": "7"}
                       for n, h in (("gluetun", "healthy"), ("lodestar", ""))}
         self.happened, self.daemon, self.space, self.healthy = [], "1", 2 ** 40, True
@@ -1133,7 +1134,10 @@ class Machine:
         self.reason, self.sampled = "baseline_window_complete", 0.0
 
     def now(self):
-        return self.t + cr.T0.timestamp()
+        return self.t + cr.T0.timestamp() + self.corrected
+
+    def clock(self):
+        return self.t
 
     def sleep(self, seconds):
         self.t += seconds
@@ -1305,6 +1309,47 @@ class RealWatchTests(unittest.TestCase):
         row = {"metrics_ok": True, "health": 200, "egress": {"read": "ok", "hash": UPLINK}}
         self.assertEqual(self.watch(row=row)["stop"], "exit_changed")
         self.assertLess(self.machine.t, 70)
+
+    def test_a_watch_that_couldnt_look_for_over_30_s_ends_the_run(self):
+        def later(seconds):
+            def change(m):
+                m.t += seconds
+            return change
+        self.assertEqual(self.watch(at={100: later(110)})["stop"], "watch_error")  # frozen
+        self.assertIsNone(self.watch(at={100: later(25)})["stop"])
+        for calls, seconds in ((2, 20), (3, 11)):  # failed Docker reads, or slow ones, that hide a silence
+            machine = Machine(at={100: self.set(receiving=False)})
+            w, left, real = watching.Watch(machine, "G-cr-qual-1"), [calls], machine.container
+
+            def slow(name, m=machine, left=left, real=real, calls=calls, seconds=seconds):
+                if m.t >= 100 and left[0]:
+                    left[0] -= 1
+                    m.t += seconds
+                    if calls == 2:
+                        raise watching.Unreadable
+                return real(name)
+            machine.container = slow
+            with self.subTest(calls=calls):
+                self.assertIn(w.loop(), ("watch_error", "vpn_silent"))
+                self.assertLess(machine.t, 160)
+
+    def test_a_corrected_time_of_day_changes_no_span(self):
+        doc = self.watch(at={100: self.set(corrected=3600)})
+        self.assertEqual((doc["stop"], doc["pauses"]), (None, []))
+
+    def test_an_unread_docker_ends_the_run_at_the_third_try(self):
+        self.assertEqual(watching.DOCKER_TRIES, 3)
+        for failures, want in ((2, None), (3, "watch_error")):
+            machine = Machine()
+            left, real = [failures], machine.container
+
+            def container(name, m=machine, left=left, real=real):
+                if m.t >= 100 and left[0]:
+                    left[0] -= 1
+                    raise watching.Unreadable
+                return real(name)
+            machine.container = container
+            self.assertEqual(watching.Watch(machine, "G-cr-qual-1").loop(), want)
 
     def test_the_disk_limit(self):
         self.assertEqual(self.watch(space=10 * 2 ** 30 - 1)["stop"], "disk_low")
@@ -1488,10 +1533,14 @@ class ChangeListTests(unittest.TestCase):
 
     def test_every_crate_the_crawl_path_is_built_from_is_listed(self):
         crates = {p.name for p in (HERE.parents[2] / "crates").iterdir()}
-        for crate in ("dht", "peer-wire", "utp", "pipeline", "store", "search"):
-            text = (HERE.parents[2] / "crates" / crate / "Cargo.toml").read_text().split("[dev-dependencies]")[0]
-            used = {n for n in re.findall(r"^(?:lodestar-)?([a-z-]+)(?:\.workspace)? *=", text, re.M)} & crates
-            self.assertLessEqual({"crates/" + n for n in used | {crate}}, set(crawl_changes.PATHS), crate)
+        found, left = set(), {"dht", "peer-wire", "utp", "pipeline", "store", "search"}
+        while left:  # what they use, and what that uses
+            crate = left.pop()
+            found.add(crate)
+            text = (HERE.parents[2] / "crates" / crate / "Cargo.toml").read_text().split("\n[dev-dependencies]")[0]
+            left |= ({n for n in re.findall(r"^(?:lodestar-)?([a-z-]+)(?:\.workspace)? *=", text, re.M)} & crates) - found
+        self.assertIn("sources-feeds", found)
+        self.assertEqual({"crates/" + n for n in found} - set(crawl_changes.PATHS), set())
 
     def test_every_listed_path_exists(self):
         for path in crawl_changes.PATHS:
@@ -1512,8 +1561,10 @@ case "$*" in
   *ExitCode*) echo 0 ;;
   *"{{.State.Running}}"*) [ -e "$S/up" ] && echo true || echo false ;;
   *"{{.State.Pid}}"*) echo 7 ;;
+  *"{{.Image}} {{.HostConfig.NetworkMode}}"*) echo "${COMPOSED:-$IMAGE} container:gid" ;;
   *NetworkMode*) echo "container:${PARENT:-gid}" ;;
   *"{{.Id}}"*) echo gid ;;
+  *"--no-start"*) [ -z "$NO_COMPOSE" ] ;exit ;;
   compose*up*) env | grep '^LODESTAR_' | sort >"$S/env"; ls -A "$STACK/data" >"$S/data-at-start"; : >"$S/up" ;;
   "stop -t"*lodestar) [ -n "$WONT_STOP" ] || rm -f "$S/up" ;;
   "kill lodestar") [ -n "$WONT_DIE" ] || rm -f "$S/up" ;;
@@ -1526,16 +1577,16 @@ f=$S/ipt-$t-$2; touch "$f"; op=$1; chain=$2; shift 2
 case $op in
   -S) sed "s/^/-A $chain /" "$f" ;;
   -I) shift; { echo "$*"; cat "$f"; } >"$f.n"; mv "$f.n" "$f"; echo "guard on" >>"$S/log" ;;
-  -C) grep -Fxq -- "$*" "$f" ;;
+  -C) [ -z "$GUARD_LOST" ] && grep -Fxq -- "$*" "$f" ;;
   -D) [ -n "$GUARD_STUCK" ] && [ -e "$S/collect-args" ] && exit 1; n=$(grep -Fxn -- "$*" "$f" | head -n 1 | cut -d: -f1); [ -n "$n" ] && sed -i "${n}d" "$f"; echo "guard off" >>"$S/log" ;;
 esac""",
     "curl": r"""
 case "$*" in
-  *healthz*) [ -e "$S/up" ] && printf 200 || printf 000 ;;
-  *legal/notice*) printf '{"version":%s}' "${SERVED:-3}" ;;
+  *healthz*) [ -z "$NEVER_WELL" ] && [ -e "$S/up" ] && printf 200 || printf 000 ;;
+  *legal/notice*) sleep "${SLOW_SETUP:-0}"; printf '{"version":%s}' "${SERVED:-3}" ;;
   *api/v1/setup*) cat >"$S/setup"; echo setup >>"$S/log"; printf 200 ;;
 esac""",
-    "systemctl": 'echo "${TIMERS:-inactive}"', "timedatectl": 'echo "${CLOCK:-yes}"',
+    "systemctl": 'case "$*" in *cr-qual-backstop*) echo "${BACKSTOP:-active}" ;; *) echo "${TIMERS:-inactive}" ;; esac', "timedatectl": 'echo "${CLOCK:-yes}"',
     "ip": 'echo "1.1.1.1 via 192.0.2.1 dev eth9 src 192.0.2.2 uid 0"',
     "df": 'case "$*" in *avail*) printf "Avail\n%sG\n" "${FREE:-500}" ;; *) printf "Filesystem\n/dev/sdz1\n" ;; esac',
     "stat": 'case "$*" in *"%U %a"*) echo "root ${WG_MODE:-600}" ;; *) exec "$REAL_STAT" "$@" ;; esac',
@@ -1555,6 +1606,10 @@ json.dump({"network": {"gluetun_network_parent": os.environ.get("PARENTED", "yes
            "clock": {"ntp_start": {"synchronized": True, "offset_seconds": 0.01}}}, open(root + "/run.json", "w"))
 open(root + "/samples.jsonl", "w").write("{}\n")
 open(s + "/log", "a").write("collector\n")
+if os.environ.get("HUNG_COLLECTOR"):
+    import signal
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    time.sleep(100)
 end = time.monotonic() + 60
 while time.monotonic() < end and not os.path.exists(root + "/stop.request") and os.environ.get("STOP", "none") != "none" \
         and not (os.environ["STOP"].startswith("lodestar") or not os.path.exists(s + "/up")):
@@ -1630,18 +1685,23 @@ class ScriptTests(unittest.TestCase):
             (self.tmp / "bin" / name).write_text("#!/usr/bin/env bash\n" + body + "\n")
             (self.tmp / "bin" / name).chmod(0o755)
         (self.tmp / "paused").write_text("")
-        (self.report / "check.log").write_text("ok check\n")
+        tools = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        self.checked = f"G-cr-qual-1 balanced sha256:{IMAGE} {SHA} 3 {tools}\n"
+        (self.report / "checked").write_text(self.checked)
 
     def environment(self, env):
         return {"PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}", "HOME": str(self.tmp), "S": str(self.s), "SHA": SHA,
                 "STACK": str(self.stack), "REAL_STAT": shutil.which("stat"), "DATA_UID": str(os.getuid()),
                 "PROC_ROOT": str(self.tmp / "proc"), "QUAL_PAUSED": str(self.tmp / "paused"), "REAL": str(HERE / "cr_qual"),
-                "PYTHONDONTWRITEBYTECODE": "1", "QUAL_STOP_WAIT": "4", "LODESTAR_DHT_UTP": "false", **env}
+                "PYTHONDONTWRITEBYTECODE": "1", "QUAL_STOP_WAIT": "4",
+                "QUAL_TERM_WAIT": "1", "QUAL_COLLECTOR_WAIT": "2", "IMAGE": "sha256:" + IMAGE, "LODESTAR_DHT_UTP": "false", **env}
 
     def argv(self, *mode, entry="G-cr-qual-1", preset="balanced"):
         return ["bash", str(self.script), *mode, str(self.stack), str(self.report), entry, preset, "sha256:" + IMAGE, SHA, "3"]
 
     def run_it(self, *mode, entry="G-cr-qual-1", preset="balanced", **env):
+        if preset == "aggressive":
+            (self.report / "checked").write_text(self.checked.replace("balanced", preset))
         done = subprocess.run(self.argv(*mode, entry=entry, preset=preset), env=self.environment(env), capture_output=True,
                               text=True, timeout=100)
         self.log = (self.s / "log").read_text().splitlines() if (self.s / "log").exists() else []
@@ -1764,6 +1824,54 @@ class ScriptTests(unittest.TestCase):
             at[path[-1]] = value
             self.assertFalse(good(changed), path)
 
+    def test_a_hung_collector_never_keeps_lodestar_crawling(self):
+        code, _ = self.run_it(HUNG_COLLECTOR="1", STOP="collector_lost", VERDICT="4")
+        self.assertEqual(code, 4)
+        self.order("docker stop -t 60 lodestar", "leak test 2", "verdict")
+        self.assertNotIn("collector ended", " ".join(self.log))
+        self.assertCleanedUp()
+
+    def test_the_end_and_the_run_never_work_at_once(self):
+        (self.report / "qual.json").write_text("{}")
+        with (self.report / "lock").open("w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            for mode in ("--end", "--check"):
+                self.assertEqual(self.run_it(mode), (1, ["fail already_running"]))
+            self.assertEqual(self.run_it(), (1, ["fail already_running"]))
+        self.assertEqual(self.log, [])
+
+    def test_the_end_alone_needs_a_run(self):
+        self.assertEqual(self.run_it("--end"), (1, ["fail run_started"]))
+
+    def test_a_guard_that_doesnt_hold_stops_it_before_the_crawl(self):
+        code, out = self.run_it(GUARD_LOST="1")
+        self.assertEqual((code, "fail guard_held" in out), (1, True))
+        self.assertFalse(any("up -d" in l for l in self.log))
+        self.assertCleanedUp()
+
+    def test_a_folder_that_isnt_empty_when_its_made_stops_it(self):
+        lib = self.root / "infra/fleet/steps/vm/block-lib.sh"
+        lib.write_text(lib.read_text() + '\ndata_dirs_ready() { mkdir -p "$STACK/data" "$STACK/witness" && : >"$STACK/data/old.db"; }\n')
+        shutil.copy(lib, self.stack / "block-lib.sh")
+        subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit",
+                        "-qa", "--no-gpg-sign", "-m", "t"], check=True)
+        tools = subprocess.run(["git", "-C", str(self.root), "rev-parse", "HEAD"], capture_output=True, text=True, check=True)
+        (self.report / "checked").write_text(self.checked.rsplit(" ", 1)[0] + " " + tools.stdout)
+        code, out = self.run_it()
+        self.assertEqual((code, "fail folder_empty" in out), (1, True), out)
+        self.assertFalse(any("up -d" in l for l in self.log))
+        self.assertCleanedUp()
+
+    def test_a_start_too_slow_for_the_first_reading_ends_the_run(self):
+        code, out = self.run_it(QUAL_START_LIMIT="2", SLOW_SETUP="3")
+        self.assertEqual((code, "fail started_in_time" in out), (1, True), out)
+        self.assertNotIn("collector", self.log)
+        self.assertCleanedUp()
+        self.setUp()
+        code, out = self.run_it(QUAL_START_LIMIT="3", NEVER_WELL="1")
+        self.assertEqual((code, "fail lodestar_healthy" in out), (1, True), out)
+        self.assertCleanedUp()
+
     def test_a_guard_left_on_is_reported(self):
         _, out = self.run_it(GUARD_STUCK="1")
         self.assertIn("fail guard_released", out)
@@ -1842,7 +1950,12 @@ class ScriptTests(unittest.TestCase):
         cases = (({"FREE": "59"}, None, "disk_free"), ({"LABEL": "b" * 40}, None, "image_commit"),
                  ({"TIMERS": "active"}, None, "updates_paused"), ({"CLOCK": "no"}, None, "clock_synchronized"),
                  ({}, lambda: (self.tmp / "paused").unlink(), "bench_paused"),
-                 ({}, lambda: (self.report / "check.log").write_text("fail check\n"), "check_passed"),
+                 ({"BACKSTOP": "inactive"}, None, "backstop_set"),
+                 ({}, lambda: (self.report / "checked").unlink(), "check_passed"),
+                 ({}, lambda: (self.report / "checked").write_text(self.checked.replace("fff", "eee")), "check_passed"),
+                 ({}, lambda: (self.report / "checked").write_text(self.checked.replace("balanced", "aggressive")), "check_passed"),
+                 ({}, lambda: (self.report / "checked").write_text(self.checked.replace("qual-1", "qual-2")), "check_passed"),
+                 ({}, lambda: (self.report / "leak1.log").write_text(LEAK_OK), "run_fresh"),
                  ({}, lambda: (self.report / "backstop-fired").write_text(""), "backstop_not_fired"),
                  ({}, lambda: (self.stack / "data").mkdir(), "run_fresh"),
                  ({}, lambda: (self.report / "leak2.log").write_text(LEAK_OK), "run_fresh"),
@@ -1863,13 +1976,18 @@ class ScriptTests(unittest.TestCase):
     REPORTED = {"invalid": ["rehearsal", "segment_void"], "failed_checks": ["utp_evidence"], "lines": {}}
 
     def check(self, reported=None, **env):
-        (self.report / "check.log").unlink()
+        (self.report / "checked").unlink()
         return self.run_it("--check", VERDICT="4", REPORTED=json.dumps(reported or self.REPORTED), **env)
 
     def test_the_dry_run_touches_no_vpn_no_guard_and_no_stack_data_and_cleans_up(self):
         code, out = self.check()
         self.assertEqual((code, out[-1]), (0, "ok check"), (self.report / "errors.log").read_text())
-        self.assertFalse(any("leak test" in l or "guard on" in l or "compose" in l and " up " in l for l in self.log))
+        self.assertFalse(any("leak test" in l or "guard on" in l for l in self.log))
+        self.assertEqual((self.report / "checked").read_text(), self.checked)
+        ups = [l for l in self.log if "compose" in l and " up " in l]
+        self.assertEqual([l.split(" up ")[1] for l in ups], ["--no-start gluetun", "--no-start --pull never --no-deps lodestar"])
+        self.assertTrue(all("-p cr-qual-check-" in l and str(self.report / "check/compose") in l for l in ups))
+        self.assertTrue(any(l.endswith(" down") for l in self.log))
         self.assertFalse((self.stack / "data").exists() or (self.report / "qual.json").exists())
         self.assertTrue(any("network create --internal" in l for l in self.log))
         self.assertTrue(any(l.startswith("docker rm -f cr-qual-check-") for l in self.log))
@@ -1888,8 +2006,11 @@ class ScriptTests(unittest.TestCase):
                 self.assertEqual(self.check({**self.REPORTED, **change})[1][-1], "fail check_verdict")
         self.setUp()
         self.assertEqual(self.check(SERVED="4")[0], 1)
-        self.setUp()
-        self.assertEqual(self.check(PROBE="1")[1][-1], "fail check_watch")
+        for env, want in (({"PROBE": "1"}, "check_watch"), ({"NO_COMPOSE": "1"}, "check_compose"),
+                          ({"COMPOSED": "sha256:other"}, "check_compose")):
+            self.setUp()
+            self.assertEqual(self.check(**env)[1][-1], "fail " + want)
+            self.assertFalse((self.report / "checked").exists())
 
     def test_the_dry_runs_question_fits_a_real_rehearsals_verdict(self):
         """With no network nothing is found or sent, and every setting still shows as in effect."""

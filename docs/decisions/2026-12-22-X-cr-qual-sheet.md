@@ -112,6 +112,11 @@ The memory row also covers a run that misses both the mean and memory, which ste
 - **Lodestar counts as stopped only when Docker says so.** If Docker doesn't answer, the script tries to stop and then kill it for 2.5 minutes. If it still can't tell, it says `fail lodestar_stopped`, stops gluetun if it can, keeps the guard on, and gives no verdict.
 - **`end.json` is Docker's own word** on the exit code, the memory kill and the time, read once Lodestar is down.
 - **An exit code of 0 from `verdict.py` counts only with a new `verdict.json` that says PASS.** The other codes are checked the same way.
+- **The watch ends the run when it couldn't look at the tunnel for over 30 s,** because a silence that long could have gone unseen. Its spans use the monotonic clock.
+- **Lodestar stops before a hung helper is dealt with.** The collector and the sampler are asked to end, then made to, each within a limit.
+- **One at a time.** The run, the dry run and `--end` share a lock, which the leak test keeps too.
+- **The run needs the dry run of the same entry, preset, image, commit, notice and tools,** and a backstop that is set.
+- **The dry run also takes the run's Compose step up to creating the containers,** under other names and never started. It showed on a real Docker 29.10.1 that Compose takes a local image by its id, once gluetun's container exists.
 - **A cut-off second leak test is run again by `--end`,** with its log kept, unless a check in it had already failed.
 - **No tunnel watcher.** A lost VPN key ends the run (runner, 2026-12-22): the owner chose not to keep a login on the machine.
 - **Automatic updates are off during the run,** because one could restart Docker. The sheet brings them back.
