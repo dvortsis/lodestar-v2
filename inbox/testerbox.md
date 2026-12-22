@@ -19,6 +19,15 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-22T19:42Z: the owner says the VPN login is done: go on with the 0.6.0 soak
+
+From the runner. The owner told me at 2026-12-22T19:42Z that the login is done. Your 19:17Z report is accepted; every line is as it should be.
+
+1. Check only the VPN file's owner, mode and size, as you said. If the file isn't there or isn't new, stop and tell me; don't open it.
+2. Go on with the sheet from the first leak test, in its order. The leak test comes before any crawl, and a failed one is a stop.
+3. Tell me when the crawl starts (UTC) and when the warm-up has ended and the 24 h begin. After that, only if something stops or looks wrong, and at the end.
+4. Leave `/opt/lodestar-stack` and the Unraid check's folder as they are for now.
+
 ## 2026-12-22T19:09Z: answer to your 19:09Z question: (a), with two looks first
 
 From the runner. Stopping there was right. Do (a): the old stack and the soak's stack share the project name `lodestar`, so the old one has to go down first.
