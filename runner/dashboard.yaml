@@ -681,6 +681,12 @@ placement:
   - X-cleanup-fits-quota
   - X-release-dead-code
   - X-index-bytes-1m
+  - X-regex-tie-order
+  - X-flake-snapshot-clock
+  - X-flake-pacer-clock
+  - X-bench-open-vocab
+  - X-ci-ok-allowlist
+  - X-release-paths
   - X-store-migrate-race
   - X-flake-store-migrate-race
   - X-store-wal-nits
@@ -788,6 +794,8 @@ placement:
 - ws: ws-cr-tune
   match:
   - CR-5
+  - X-cr-qual-sheet
+  - G-cr-qual
   - CR-COMB
   - G-v06-crawler
 - ws: ws-src-core
@@ -956,6 +964,9 @@ placement:
   - X-search-files-6
   - G-import-*
   - X-pilot-diag
+  - X-smoke-no-answer
+  - X-files-si-floors
+  - X-index-bytes
   - CR-3
   - G-rebuild-10M
 - ws: ws-companions
@@ -1047,6 +1058,7 @@ placement:
 - ws: ws-m8-chaos
   match:
   - M8-CHAOS-*
+  - X-funnel-crash-reconcile
 - ws: ws-m8-review
   match:
   - M8-SEC-*
@@ -1341,6 +1353,8 @@ state_override:
   G-v07: closed  # no separate v0.7 gate: its safety checks fold into G-v1-audits on the 1.0 RC (D1, owner-decisions §2.93; runner records r24)
   X-tokio-1541-v052: closed  # no public v0.5.2 (owner-decisions §2.93), so release/v0.5.2 is never tagged (runner records r24)
   X-filter-budget-flood-commit: closed  # stopped at step 0 with no PR: the engine pass measured only 2 to 3 % back, below the 5 % floor; 51.4 and 50.9 µs read as runner noise (runner records r43)
+  CR-R1: closed  # ended at its verdict, not judged (owner-decisions §2.112; runner records r63); G-cr-qual qualifies the 1.0 defaults instead (§2.123)
+  X-sec-cr-cmp06: done  # its fix merged in #1276, under X-vpn-companions' title (runner records r63)
   CR-AB-COMP: done  # cr-ab-comp-2, owner-run on lodestar-host, 2026-11-27T17:00:06Z to 2026-11-28T18:00:52Z; the analyzer marked its report valid (runner records r24)
 conditions:
   owner-cr-spec:
@@ -1443,7 +1457,7 @@ conditions:
   import-host:
     met: false
     who: you
-    label: Each import pilot runs on testerbox, your dedicated testing machine, from a run entry the runner posts, with the Bitmagnet dump restored there (§2.116)
+    label: 'Each import pilot, and the crawler''s 24-hour qualification (G-cr-qual), runs on testerbox, your dedicated testing machine, from a run entry the runner posts. Pilots also need the Bitmagnet dump restored there (§2.116, §2.123)'
   owner-50m-approval:
     met: false
     who: you
@@ -1754,23 +1768,26 @@ roadmap:
     - X-leaktest-vpn-held-down
   - id: crreh
     label: Rehearsal on the box
-    plain: 'After the comparator''s window ended (2026-11-28T18:00:52Z): each arm''s leak test, the switch gauge check and the drop-C rule, over a 3 h window with a 30 min warm-up and a 4 h cap (CR-SPEC-R1 §6). It decides whether the all-off control runs.'
+    plain: 'Over, with round 1: the round ended on 2026-12-15 (§2.112), so no rehearsal is left to run on lodestar-host.'
     col: 5
     row: 0
     members: []
+    override: closed
   - id: crr1
-    label: Round 1 (two days)
-    plain: 'Round 1 stopped at its verdict on 2026-12-15: not judged, because the VM''s CPU steal stayed over its limit (§2.112). All-on Balanced, Aggressive and an all-off control ran (plan §6). The crawler is re-measured on the 1.0 release candidate (G-v1-crawler).'
+    label: Round 1 (ended, not judged)
+    plain: 'Round 1 stopped at its verdict on 2026-12-15: not judged, because the VM''s CPU steal stayed over its limit (§2.112). All-on Balanced, Aggressive and an all-off control ran (plan §6). It isn''t repeated. The faster settings are qualified on testerbox next (§2.123).'
     col: 6
     row: 0
     members:
     - CR-R1
   - id: crtune
-    label: New defaults (CR-COMB)
-    plain: 'The qualified candidate''s settings become the defaults, with no other change, checked on a fresh start (plan §6.5). Round 1''s two days are the acceptance.'
+    label: Qualify, then new defaults (CR-COMB)
+    plain: 'By your answer of 2026-12-22 (§2.123): the faster settings, everything on at Balanced, run for 24 hours on testerbox through the VPN, after the 50M import run there. You log in to the VPN once. The settings that qualify become the defaults, with no other change, before you cut 1.0. The release candidate is still measured again (G-v1-crawler).'
     col: 7
     row: 0
     members:
+    - X-cr-qual-sheet
+    - G-cr-qual
     - CR-COMB
   - id: g06c
     label: Crawler gate (100/min)
@@ -1877,7 +1894,7 @@ roadmap:
     - SB-6
   - id: i50
     label: Import 50M gate (1.0.x)
-    plain: 'Numbers come to you before the full library. Moved to 1.0.x by your D5 (§2.85), unless the host has spare time in weeks 2 to 4; if the import runs then, it gates 1.0 again.'
+    plain: 'Numbers come to you before the full library. It doesn''t gate 1.0 (your answer of 2026-12-22, §2.123): its full-size goals stay in 1.0.x, and problems you would notice are still fixed before the cut.'
     col: 3
     row: 8
     members:
@@ -2044,8 +2061,10 @@ roadmap:
     - M8-NET-E2E
     - M8-CHAOS-1
     - M8-CHAOS-2
+    - M8-CHAOS-2b
     - M8-CHAOS-3
     - M8-CHAOS-4
+    - X-funnel-crash-reconcile
     - M8-POL
     - M8-PURGE
     - M8-THEME
@@ -2247,6 +2266,8 @@ roadmap:
     - crtune
   - - crtune
     - g06c
+  - - crtune
+    - v1
   - - g06c
     - cr11
   - - g06c
@@ -2400,7 +2421,7 @@ gates:
   where: docs/decisions/2026-11-07-SRC-G.md
 - id: G-import
   name: Import scale (1M, 10M, 50M)
-  plain: Lodestar holds big libraries within its speed and size budgets. The 50M step moves to 1.0.x (your D5, §2.85) unless the host has spare time in weeks 2 to 4.
+  plain: Lodestar holds big libraries within its speed and size budgets. The 50M step is 1.0.x work and doesn't gate 1.0 (§2.85, §2.123).
   slice: G-import-50M
   measure: '1M passed on testerbox (2026-12-16, #1509): 2,785/s end to end and 895.7 B per torrent all in, on SATA. 10M passed (2026-12-17, R3 and R3c): 3,129/s, 893.7 B, 413 MB idle, cold file search p95 40.6 ms at 4 clients. 50M to come'
   target: Import >= 2,000/s offline; about 2.3 KB per torrent all-in; cold file search p95 <= 150 ms at 10M
@@ -2449,7 +2470,7 @@ gates:
   where: architecture 20.8
 - id: G-v1
   name: 1.0 gates
-  plain: Every 1.0 gate below green on the release candidate, then you tag v1.0.0. The 50M import moves to 1.0.x (your D5, §2.85), unless the host has spare time in weeks 2 to 4 and it runs then, when its approved numbers gate 1.0 again.
+  plain: Every 1.0 gate below green on the release candidate, then you tag v1.0.0. The 50M import doesn't gate 1.0 (your answer of 2026-12-22, §2.123).
   slice: G-v1
   measure: ''
   target: architecture 17
@@ -2533,10 +2554,10 @@ gates:
   where: docs/plan/2026-11-06-m8-hardening.md
 - id: G-v1-vs-bitmagnet
   name: '1.0: better than bitmagnet'
-  plain: 'Search, storage, memory and latency beat bitmagnet, measured side by side on lodestar-host in the same hours (your D13 B, §2.85). Crawl-rate parity is the 1.1 target.'
+  plain: 'Search and storage beat bitmagnet, measured side by side on lodestar-host in the same hours (your D13 B, §2.85). The three measures that depend on crawl speed (worst hour, discovery to searchable, memory and CPU per stored torrent) are published but don''t gate 1.0 (§2.123). Crawl-rate parity is the 1.1 target.'
   slice: G-v1-vs-bitmagnet
   measure: ''
-  target: Every row of the §4.8 scorecard except crawl rate better than bitmagnet's
+  target: Every row of the §4.8 scorecard better than bitmagnet's, except crawl rate and the three published rows (§2.123)
   where: docs/plan/2026-11-26-fastest-1.0-proposal.md 4.8
 crawler:
 - label: CR-0, 24 h on Linux
@@ -2581,12 +2602,14 @@ soak:
   start: '2026-11-06T13:12:25Z'
   end: '2026-11-06T13:12:25Z'
 notes:
-  updated: '2026-12-12T07:30Z'
+  updated: '2026-12-22T03:05Z'
   now:
+  - label: The audit and your four answers (2026-12-22, §2.123)
+    text: 'A second full audit of the project ran. The runner checked it and accepted most of it. You said "Go with all four" to its four questions. (1) 1.0 ships the faster crawler settings, once they pass a 24-hour run on testerbox through the VPN; you log in to the VPN once, after the 50M import run there. (2) The 50M import doesn''t hold up 1.0. (3) Prowlarr and Jackett are in 1.0. (4) The bitmagnet comparison''s three crawl-speed measures are published but don''t hold up 1.0. The audit also found that the security release for v0.5.1 users has been ready to start since 2026-12-17, so it takes the next free slot (R-sec-cut).'
+  - label: All six slots are back with the runner (2026-12-22, §2.121)
+    text: 'Duet handed back the queue, all six build slots and three open pull requests at 2026-12-22T01:49Z. Only the runner merges again. New slices now start on the newest model version in their family (§2.122).'
   - label: Your answers (2026-12-12, §2.107)
     text: 'You took the runner''s recommendation on items 66 to 71. The 1.0 cut no longer waits on round 1; the crawler is re-measured on the release candidate and must still pass. A short security notice is in the README and the guide, and one security release cut from main comes before 1.0 (R-sec-cut), once the open blocking fixes merge. Alerts ship in 1.0 only if their delivery lands before the cut. Scheduled backups, the low-resource mode and the file-index modes move to 1.1. Still yours: the branch deletions and the advisories (item 20), the benchmark runner (item 52) and the rulesets (item 71).'
-  - label: Duet builds; the runner keeps round 1 (your call, 2026-12-08)
-    text: 'Claude Duet''s builder runs up to four build slots and merges their pull requests (§2.106). The runner keeps round 1 on lodestar-host, main''s health checks and the held security detail. Round 1: day 1 counts (its second repeat, 2026-12-09 to 12-10); day 2 started 2026-12-11T15:13Z and ends about 2026-12-12T16:20Z.'
   - label: An audit of main (2026-12-12)
     text: 'You had the audit''s report passed to the runner. It found 32 items: no new P0 and no new blocking security flaw. The runner placed 15 fix slices (the X-aud-* ids, most of them before the 1.0 cut) and put six questions to you (items 66 to 71, answered on 2026-12-12, §2.107). The rest is recorded in docs/decisions/2026-12-12-runner-records-r50.md.'
   - label: No start wait (§2.77)
@@ -2594,7 +2617,7 @@ notes:
   - label: The runner decides the owner queue, except the filters (§2.69)
     text: 'On 2026-11-13 you gave the runner owner-queue items 4, 10, 14, 16 to 19, 21 and 22. Its answers are in docs/decisions/2026-11-13-runner-owner-queue.md, open to your veto. You chose FILTER-01 and FILTER-03 (§2.70). Crawler tests on the Unraid box need no booking now (§2.68). The API credit now funds the owner-run build lane, whose enrichment PRs are landing (seven combined in #971), and the operator is unfunded (§2.75).'
   - label: B1 and B2 first (§2.66)
-    text: By your decision, the first-run wizard's raw labels and the missing Sign out went ahead of the larger queue (X-wizard-labels-signout, merged as #811). The Sources restructure is next, then the UI guards.
+    text: 'By your decision, the first-run wizard''s raw labels and the missing Sign out went ahead of the larger queue (X-wizard-labels-signout, merged as #811). The Sources restructure is next, then the UI guards.'
   - label: 'Review fixes: Tracks Q and U, held findings named by id only'
     text: The code review (Track Q) and the UI review (Track U) are sliced beside the ladder. Security and content-safety findings are named only by id, severity and surface until a release with the fix is out (§2.47); their fix slices are added by id later. Track Q's blocking and important findings must be closed, or held, for the 1.0 security gate.
   - label: Cloud testing is optional now

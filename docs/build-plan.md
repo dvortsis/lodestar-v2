@@ -539,7 +539,7 @@ In ladder order, as slots allow (§0.2; no two with overlapping `owns`):
 
 ### 1.1 Who does what (CLAUDE.md policy, made operational)
 
-**Main session (Opus 5.5, high effort): the integrator.** It owns:
+**Main session (Opus, high effort): the integrator.** It owns:
 - **Rust: search.** Leases, rebuild, facets, suggest, percolator, regex prefilter.
 - **Rust: store.** Migrations and on-disk formats.
 - **Rust: API.** Contracts, auth and keys, SSE, insights queries.
