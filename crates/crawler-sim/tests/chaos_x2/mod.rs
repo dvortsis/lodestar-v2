@@ -847,6 +847,9 @@ impl Driver {
         if let Some(during) = c.work {
             if during == During::Settled {
                 self.send(w).await?;
+                // The commits first: until then, the counts still match
+                // the rows there are.
+                self.wait_commits().await?;
                 self.wait_counted().await?;
             } else {
                 self.send_until_read(w).await?;
