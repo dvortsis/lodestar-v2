@@ -283,6 +283,7 @@ class Fake:
 
     def __init__(self, ended="done"):
         self.calls, self.ended, self.data = [], ended, "/nowhere"
+        self.launched = pilot.now()
 
     def cli(self, *args, check=True, limit=None):
         self.calls.append(("cli",) + args[:2])
@@ -306,6 +307,77 @@ class Fake:
 
     def stop(self):
         self.calls.append(("stop",))
+
+
+def fake_proc(d, procs):
+    """A /proc with `procs`: (pid, ppid, utime ticks, stime ticks)."""
+    for pid, ppid, utime, stime in procs:
+        os.makedirs(os.path.join(d, str(pid)), exist_ok=True)
+        with open(os.path.join(d, str(pid), "stat"), "w") as f:
+            f.write("%d (lode star) x) S %d 1 1 0 -1 0 0 0 0 0 %d %d 20 0 1 0\n"
+                    % (pid, ppid, utime, stime))
+
+
+class Progressing:
+    """A server for the drain sampler: `/api/v1/stats` answers in turn."""
+    proc = type("P", (), {"pid": 10})
+
+    def __init__(self, stats):
+        self.stats = list(stats)
+        self.launched = pilot.now()
+
+    def req(self, path, body=None, timeout=60):
+        v = self.stats.pop(0) if len(self.stats) > 1 else self.stats[0]
+        if isinstance(v, BaseException):
+            raise v
+        return io.BytesIO(json.dumps(v).encode())
+
+
+def stats(searchable):
+    return {"stored_torrents": 1000, "searchable_torrents": searchable, "index_lag_s": 2}
+
+
+class Drain(Tmp):
+    def lines(self):
+        with open(os.path.join(self.d, pilot50m.DRAIN_SAMPLES)) as f:
+            return [json.loads(x) for x in f]
+
+    def test_the_tree_is_the_server_and_everything_under_it(self):
+        proc = os.path.join(self.d, "proc")
+        fake_proc(proc, [(10, 1, 100, 20), (11, 10, 300, 40), (12, 11, 5, 0), (13, 1, 999, 9)])
+        self.assertEqual(pilot50m.tree_cpu_s(10, proc), 465 / pilot50m.diag10m.CLK_TCK)
+        with self.assertRaises(OSError):
+            pilot50m.tree_cpu_s(99, proc)
+
+    def test_each_sample_records_cpu_and_progress_on_its_own_line(self):
+        proc = os.path.join(self.d, "proc")
+        path = os.path.join(self.d, pilot50m.DRAIN_SAMPLES)
+        fake_proc(proc, [(10, 1, 100, 0), (11, 10, 100, 0)])
+        s = pilot50m.DrainSampler(Progressing([stats(100), OSError(), stats(400)]), "A", path,
+                                  1.0, proc)
+        s.sample()
+        fake_proc(proc, [(11, 10, 300, 0)])
+        s.sample()
+        s.sample()
+        a, b, c = self.lines()
+        tck = pilot50m.diag10m.CLK_TCK
+        self.assertEqual((a["drain"], a["cpu_s"], a["searchable"], a["stored"], a["lag_s"]),
+                         ("A", round(200 / tck, 2), 100, 1000, 2))
+        self.assertRegex(a["utc"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertEqual(b["cpu_s"], round(400 / tck, 2))  # stats failed: CPU still kept
+        self.assertNotIn("searchable", b)
+        self.assertEqual((c["searchable"], s.errors, s.samples), (400, 1, 3))
+
+    def test_the_series_keeps_the_end_of_a_drain_that_stops(self):
+        ls = Progressing([stats(100)])
+        ls.proc = None  # the server gone: progress is still written
+
+        def stop():
+            raise pilot.Stop("STOP: the index didn't drain")
+        with self.assertRaises(pilot.Stop):
+            pilot50m.sampled_drain(ls, "A", self.d, 1.0, stop)
+        last = self.lines()[-1]
+        self.assertEqual((last["cpu_s"], last["searchable"]), (None, 100))
 
 
 class Legs(Tmp):
@@ -347,6 +419,8 @@ class Legs(Tmp):
         self.assertEqual(leg["end_to_end_per_s"], 7.5)
         self.assertEqual(leg["new_end_to_end_per_s"], 2.5)
         self.assertEqual(self.checks, ["write A", "drain A", "after drain A"])
+        self.assertEqual(leg["drain"]["samples"]["file"], pilot50m.DRAIN_SAMPLES)
+        self.assertGreaterEqual(leg["drain"]["samples"]["samples"], 1)
 
     def test_the_last_leg_leaves_the_server_running(self):
         ls = Fake()
@@ -370,9 +444,9 @@ class Legs(Tmp):
         calls = []
         real = pilot50m.run_leg
 
-        def leg(ls, name, src, work, last, stored):
+        def leg(ls, name, src, work, last, stored, interval):
             calls.append((name, last, stored))
-            return real(next(legs), name, src, work, last, stored)
+            return real(next(legs), name, src, work, last, stored, interval)
         R = {"legs_done": []}
         with mock.patch.object(pilot50m, "run_leg", leg), \
                 mock.patch.object(pilot, "free_bytes", lambda p: 300 * GIB), \

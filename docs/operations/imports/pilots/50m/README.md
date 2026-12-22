@@ -603,6 +603,10 @@ The defaults are `--legs C,A,B`, `--load-secs 20`, `--idle-at 60,180,600`, `--na
 | 9 | Backup and restore | `lodestar backup`, then a restore into a new folder: copy as the user, `reindex`, start, drain, with the RSS split sampled. **Then the restore copy and that backup are deleted, as the user,** before the removal. |
 | 10 | Removal by job | Below. |
 
+**The drain series** (`drain-samples.jsonl` in `work`, beside `logs`, not in the report): every `--interval` seconds through each leg's drain and the restore's, and once at its end, one JSON line with `drain` (`C`, `A`, `B` or `restore`), `utc`, `t_s` (since the server's launch), `cpu_s` (user and system CPU seconds of the server's process tree, from `/proc/<pid>/stat`), and `stored`, `searchable`, `lag_s` and `per_s` from `/api/v1/stats` (no table is counted). A slowdown shows as fewer rows made searchable per CPU-second. `cpu_s` is null, or the progress fields are missing, when they couldn't be read. It holds numbers, times and the drain's name only. Step 6 copies it to `$R` before it removes `work`. In the report, each `drain.samples` (and `restore.samples`) gives the file's name, the lines written and the reads that failed (`errors`).
+
+**The prelude** before each load phase records HTTP errors and goes on (`../10m/README.md`, R3b): each phase's `prelude`, and `failed: "prelude"` for a phase with more than 10 % in error.
+
 **The RSS split** is 10M's (`../10m/README.md`, "What the driver does"), with the shared memory added for the 1 GB line (the G-rebuild-10M ruling): `sup_shmem`, `total_shmem`, and **`line`, the supervisor's and child's anonymous plus shared memory.** `total_file`, the file-backed part, is reported beside it.
 
 **The fields** (`fields`): the server's own report (`GET /api/v1/search/state`), with field names and numbers only:
@@ -636,6 +640,7 @@ Every field SB-6 tracks has a producer at this commit (`crates/search/src/popula
   - each leg's `ended` `done`; `legs.C.counters.read` 29,015,903, `legs.A` 45,627,931 and `legs.B` 12,403,806, less any the adapters count as invalid;
   - new plus merged plus quarantined, filtered, candidates and invalid equal to read, in each leg;
   - each leg's `drain.stored` equal to its `drain.searchable`;
+  - each `drain.samples.errors` 0 or near it, and each measured phase's `prelude.errors` empty (anything else is a finding);
   - `legs.B.drain.stored` about 46.85M, less what the filters held back (R3 held back about 0.1 %);
   - `rss_idle.at_s` of at least 600;
   - `fields.unpopulated` and `fields.unavailable` empty;
@@ -697,6 +702,7 @@ if cmp -s "$R/acl-before" "$R/acl-after"; then echo "acl: same"
 elif cmp -s <(grep -v '^mask::' "$R/acl-before") <(grep -v '^mask::' "$R/acl-after"); then echo "acl: same but a mask line"
 else echo "acl: DIFFERENT"; fi                                # acl: same
 find /tmp /var/tmp /dev/shm -xdev -user lodestar-pilot -delete
+cp "$BASE/work/drain-samples.jsonl" "$R/" || echo "no drain samples"   # numbers only; keep it
 rm -rf "${BASE:?}/work"                                      # data, backups, restore, logs, snapshot
 rm -f "${R:?}/run.err"
 git -C "$REPO" worktree remove --force "${BASE:?}/src50m"

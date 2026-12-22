@@ -35,12 +35,15 @@ Run it as root inside new network and mount namespaces (README R3b step 4):
       --pg-socket SOCKDIR --pg-password-file PWFILE
 """
 import argparse
+import json
 import os
 import random
+import re
 import subprocess
 import sys
 import threading
 import time
+import urllib.error
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -89,6 +92,18 @@ QUIET_DEADLINE_S = 600
 # The nice variant runs only if this much of the run is left: its quiet
 # wait's deadline, its restart and its phase, with room to spare.
 NICE_NEEDS_S = QUIET_DEADLINE_S + 180
+
+
+# The prelude: the mix's first PRELUDE_N queries after each restart. An HTTP
+# error is recorded and the next query runs; the phase fails only when more
+# than PRELUDE_MAX_ERRORS of them errored.
+PRELUDE_N = 50
+PRELUDE_MAX_ERRORS = 0.10
+# An error code is reported only when it is a short identifier, so no query,
+# name or message can reach the report.
+CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+# The labels the scrub must not take for a query token.
+pilot.ENUMS.update({"other", "search_busy", "search_timeout"})
 
 
 # ------------------------------------------------------------------- /proc
@@ -257,22 +272,66 @@ def set_nice(n):
     os.setpriority(os.PRIO_PROCESS, 0, n)
 
 
+def error_label(e):
+    """The server's error code from an HTTP error: the JSON `error.code`
+    (or a string `error`), or an `error=` value in a body that isn't JSON.
+    None if the body names none; "other" if what it names isn't an
+    identifier. The message is never returned."""
+    try:
+        body = e.read().decode("utf-8", "replace")
+    except Exception:
+        return None
+    try:
+        v = json.loads(body)
+    except ValueError:
+        m = re.search(r"(?:^|[?&;\s])error=([^&;\s]*)", body)
+        if not m:
+            return None
+        v = {"error": m.group(1)}
+    v = v.get("error") if isinstance(v, dict) else None
+    if isinstance(v, dict):
+        v = v.get("code")
+    if v is None:
+        return None
+    return v if isinstance(v, str) and CODE.fullmatch(v) else "other"
+
+
+def prelude(ls, qs):
+    """Runs the mix's first PRELUDE_N queries. An HTTP error is recorded by
+    status, code and the query's index in the mix (never its text), and the
+    next query runs. Counts `by_code` use the code, or `http_<status>` when
+    the answer named none. `failed` when more than PRELUDE_MAX_ERRORS of
+    the queries errored. A server that has gone (no HTTP answer) still
+    raises."""
+    errors, by_code, ran = [], {}, qs[:PRELUDE_N]
+    for i, (_, q) in enumerate(ran):
+        try:
+            ls.search(q)
+        except urllib.error.HTTPError as e:
+            code = error_label(e)
+            errors.append({"index": i, "status": e.code, "code": code})
+            key = code or "http_%d" % e.code
+            by_code[key] = by_code.get(key, 0) + 1
+    return {"queries": len(ran), "errors": errors, "by_code": by_code,
+            "failed": len(errors) > PRELUDE_MAX_ERRORS * len(ran)}
+
+
 def restart(ls, qs, drop):
     """Before each measured phase: stop the server and start it again, so
     the phase starts with empty in-process caches (the result cache, the
     file clauses' id sets, the index readers); `drop` also drops the page
     cache first (cold phases only). Then the prelude, as R3's: login and the
-    mix's first 50 queries. Returns the new server pid and what it cost."""
+    mix's first 50 queries (`prelude`). Returns the new server pid, what it
+    cost and the prelude's result."""
     t = now()
     ls.stop()
     dropped = smoke.drop_caches() if drop else None
     start_s = ls.start()
     ls.login()
     server = pilot10m.child_of(ls.proc.pid)
-    for _, q in qs[:50]:
-        ls.search(q)
+    pre = prelude(ls, qs)
     return server, {"page_cache_dropped": dropped, "start_s": round(start_s, 3),
-                    "s": round(now() - t, 1)}
+                    "s": round(now() - t, 1), "prelude": pre}
 
 
 def phase(ls, server_pid, qs, secs, interval, nice=0, **kw):
@@ -398,7 +457,8 @@ def classify(cold, warm):
 
 def run_phases(ls, qs, R, load_secs, interval):
     """PLAN's phases in order, each (but the warm-up) on a restarted server
-    after its quiet check; results into R. The classification is settled
+    after its quiet check; results into R. A phase whose prelude failed is
+    recorded as `failed` and not measured; the run goes on. The classification is settled
     before the nice variant, which runs only if NICE_NEEDS_S of the run are
     left. Returns the (block, name) of each measured phase run."""
     ran = []
@@ -416,9 +476,15 @@ def run_phases(ls, qs, R, load_secs, interval):
             R["warmup"] = warmup(ls, server, qs, interval)
             continue
         server, re_ = restart(ls, qs, drop)
+        pre = re_.pop("prelude")
+        if pre["failed"]:
+            # Not measured: the rule reads its rows as unsettled.
+            R.setdefault(block, {})[name] = {"failed": "prelude", "prelude": pre,
+                                             "restart": re_}
+            continue
         q = quiet_wait(server)
         res = phase(ls, server, qs, load_secs, interval, nice, **kw)
-        res["restart"], res["quiet"] = re_, q
+        res["restart"], res["quiet"], res["prelude"] = re_, q, pre
         R.setdefault(block, {})[name] = res
         ran.append((block, name))
     if "classification" not in R:

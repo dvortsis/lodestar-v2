@@ -3,6 +3,8 @@ readers, a phase's cost, the sampler, the quiet check, the restarts, the
 nice variant, the warm-up pass, the limits, main()'s sequence and the
 decision rule.
 Run from this folder: python3 -m unittest test_diag10m"""
+import io
+import json
 import os
 import shutil
 import tempfile
@@ -10,6 +12,7 @@ import threading
 import time
 import types
 import unittest
+import urllib.error
 from unittest import mock
 
 import diag10m
@@ -236,6 +239,105 @@ class Restart(unittest.TestCase):
             log.clear()
             diag10m.restart(Ls(), qs, drop=False)
             self.assertEqual(log[:3], ["stop", "start", "login"])
+
+
+def http_error(status, body):
+    return urllib.error.HTTPError("http://127.0.0.1/api/v1/search", status, "refused", {},
+                                  io.BytesIO(body if isinstance(body, bytes) else
+                                             json.dumps(body).encode()))
+
+
+class Failing:
+    """A server whose searches fail at the given indexes of the mix."""
+    proc = type("P", (), {"pid": 7})
+
+    def __init__(self, at, status=503, body=None):
+        self.at, self.status, self.ran = set(at), status, []
+        self.body = {"error": {"code": "search_busy", "message": "q3 secret"}} \
+            if body is None else body
+
+    def stop(self):
+        pass
+
+    def start(self):
+        return 0.5
+
+    def login(self):
+        pass
+
+    def search(self, q):
+        self.ran.append(q)
+        if int(q[1:]) in self.at:
+            raise http_error(self.status, self.body)
+
+
+QS = [("keyword", "q%d" % i) for i in range(80)]
+
+
+class Prelude(unittest.TestCase):
+    def test_a_503_on_query_3_is_counted_and_the_run_goes_on(self):
+        ls = Failing([3])
+        r = diag10m.prelude(ls, QS)
+        self.assertEqual(ls.ran, ["q%d" % i for i in range(50)])
+        self.assertEqual(r, {"queries": 50, "by_code": {"search_busy": 1}, "failed": False,
+                             "errors": [{"index": 3, "status": 503, "code": "search_busy"}]})
+        self.assertNotIn("secret", json.dumps(r))
+
+    def test_only_more_than_a_tenth_fails_it(self):
+        self.assertFalse(diag10m.prelude(Failing(range(5)), QS)["failed"])
+        r = diag10m.prelude(Failing(range(6)), QS)
+        self.assertTrue(r["failed"])
+        self.assertEqual(r["by_code"], {"search_busy": 6})
+
+    def test_the_code_is_an_identifier_or_nothing(self):
+        for body, code in (({"error": "rate_limited"}, "rate_limited"),
+                           (b"error=busy&q=x", "busy"),
+                           ({"error": {"code": "two words"}}, "other"),
+                           (b"error=Some.Name", "other"),
+                           (b"<html>unavailable</html>", None),
+                           ([1], None), ({}, None)):
+            self.assertEqual(diag10m.error_label(http_error(503, body)), code, body)
+        r = diag10m.prelude(Failing([0], status=502, body=b"gateway"), QS)
+        self.assertEqual(r["by_code"], {"http_502": 1})
+
+    def test_a_server_that_gives_no_answer_still_stops_the_run(self):
+        class Gone(Failing):
+            def search(self, q):
+                raise urllib.error.URLError("refused")
+        with self.assertRaises(urllib.error.URLError):
+            diag10m.prelude(Gone([]), QS)
+
+    def test_a_failed_prelude_is_in_the_phases_result_and_the_next_phase_runs(self):
+        measured = []
+        plan = [p for p in diag10m.PLAN if p[0] == "cold_phases"][:2]
+        servers = iter([Failing(range(6)), Failing([3])])
+
+        class Ls(Failing):
+            def start(self):
+                self.now = next(servers)
+                return 0.5
+
+            def search(self, q):
+                self.now.search(q)
+
+        def phase(ls, pid, qs, secs, interval, nice=0, **kw):
+            measured.append(kw)
+            return {}
+        R = {}
+        with mock.patch.object(diag10m, "PLAN", plan), \
+                mock.patch.object(diag10m, "phase", phase), \
+                mock.patch.object(diag10m, "quiet_wait", lambda pid: {"quiet": True}), \
+                mock.patch.object(diag10m.smoke, "drop_caches", lambda: True), \
+                mock.patch.object(diag10m.pilot10m, "child_of", lambda pid: 9), \
+                mock.patch.object(pilot, "check_deadline", lambda step: None):
+            ran = diag10m.run_phases(Ls([]), QS, R, load_secs=20, interval=1.0)
+        first, second = R["cold_phases"]["load_1client"], R["cold_phases"]["load"]
+        self.assertEqual(first["failed"], "prelude")
+        self.assertEqual(first["prelude"]["by_code"], {"search_busy": 6})
+        self.assertEqual(second["prelude"]["by_code"], {"search_busy": 1})
+        self.assertNotIn("failed", second)
+        self.assertEqual((measured, ran), ([{}], [("cold_phases", "load")]))
+        self.assertEqual(R["classification"]["keyword_1"]["verdict"], "unsettled")
 
 
 class Nice(unittest.TestCase):
@@ -470,7 +572,7 @@ class Limits(State):
         diag10m.configure()
         self.assertEqual(pilot.LIMITS["run"], 2 * 3600 + 900)
         self.assertLess(max(pilot.LIMITS.values()), int(2.5 * 3600))
-        self.assertEqual(pilot.DEADLINE[0], pilot.STARTED + 2 * 3600 + 900)
+        self.assertEqual(pilot.DEADLINE[0], pilot.STARTED + (2 * 3600 + 900))
         self.assertIs(pilot.check_free, diag10m.pilot10m.check_free)
 
     def test_the_worst_case_fits_the_driver_limit(self):
