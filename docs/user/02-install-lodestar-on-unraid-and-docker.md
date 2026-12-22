@@ -6,7 +6,9 @@ This chapter installs Lodestar from the Unraid template or with Docker Compose, 
 > This guide covers v0.6.0. Use image `ghcr.io/dvortsis/lodestar-v2:0.6.0` to stay on this release. The `latest` tag follows stable releases; `nightly` follows development.
 
 > [!WARNING]
-> **Update to v0.6.0 (2026-12-22):** v0.5.1 has known security problems, and v0.6.0 fixes them. [Back up first](03-keep-lodestar-safe.md#37-back-up-and-restore): v0.5.1 can't open your library after the update. The [release notes](../releases/v0.6.0.md) have the steps.
+> **Update to v0.6.0 (2026-12-22):** v0.6.0 fixes security problems in v0.5.1. [Back up first](03-keep-lodestar-safe.md#37-back-up-and-restore): v0.5.1 can't open your library after the update. The [release notes](../releases/v0.6.0.md) have the steps.
+>
+> Keep Lodestar's web page (port 8090 by default) on your home network, also after the update: don't forward that port on your router or open it to the internet. To reach Lodestar away from home, use a [VPN](glossary.md#vpn) to your home network, such as WireGuard or Tailscale ([how](03-keep-lodestar-safe.md#31-keep-the-web-ui-off-the-internet)).
 
 > [!NOTE]
 > **What you will learn**
