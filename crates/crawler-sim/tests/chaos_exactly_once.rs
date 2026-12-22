@@ -30,7 +30,7 @@ fn line(seed: u64, r: &Report) -> String {
     format!(
         "seed {seed:#x}: CRASHES {} UNSAVED {} ENDED_SINCE {} UNCOUNTED_ROWS {} \
          UNCOUNTED_LOSSES {} UNCOUNTED_FINDS {} STRANDED {} REPLAYED {} SEGMENTS {} SKIPPED {} \
-         AT_END {} STALE {} STALE_AT_END {} kills {:?} ends {:?} in {:?}",
+         AT_END {} STALE {} STALE_AT_END {} STALE_SKIPPED {} kills {:?} ends {:?} in {:?}",
         r.crashes,
         r.unsaved,
         r.ended_since,
@@ -44,6 +44,7 @@ fn line(seed: u64, r: &Report) -> String {
         r.segments_at_end,
         r.stale_sent,
         r.stale_at_end,
+        r.stale_skipped,
         r.kills,
         r.ends,
         r.elapsed,

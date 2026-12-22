@@ -96,6 +96,7 @@ pub struct Report {
     /// Stale messages sent, by the plan's steps and after the drain.
     pub stale_sent: u64,
     pub stale_at_end: u64,
+    pub stale_skipped: u64,
     /// Kills that interrupted at least one batch, by point.
     pub kills: HashMap<&'static str, u64>,
     /// Batches sent again from the spool after a kill.
@@ -135,6 +136,8 @@ pub struct Driver {
     heard: HashMap<WorkerId, i64>,
     /// Leases accepted before the coordinator's last start, by worker.
     accepted_before: Vec<usize>,
+    /// Leases accepted before a crash, whose results it may have lost.
+    lost_accepted: HashSet<(Hash, u64)>,
     /// Keys found so far, and what the store should count: finds that were
     /// harvests, and losses.
     found: BTreeSet<usize>,
@@ -211,6 +214,7 @@ impl Driver {
             ledger: Ledger::default(),
             heard: HashMap::new(),
             accepted_before: vec![0; n],
+            lost_accepted: HashSet::new(),
             found: BTreeSet::new(),
             finds: 0,
             losses: 0,
@@ -860,6 +864,9 @@ impl Driver {
         (self.run.take().expect("a running coordinator"))
             .crash()
             .await?;
+        for w in &self.workers {
+            (self.lost_accepted).extend(w.w.state().accepted_leases.iter().copied());
+        }
         let view = self.crash_view(&in_flight)?;
         let key = |k: usize| self.keys[k].hash;
         let settled = c.work == Some(During::Settled);
@@ -968,6 +975,8 @@ impl Driver {
                 if self.reachable().contains(&worker) {
                     self.ensure_connected(worker).await?;
                     self.report.stale_sent += self.stale(worker).await?;
+                } else {
+                    self.report.stale_skipped += 1;
                 }
             }
             Base::Kill { worker } => self.workers[worker].kill(),
@@ -1071,30 +1080,22 @@ impl Driver {
         Err("still in flight after 8 rounds of work and expiry".into())
     }
 
-    /// Leases whose holder isn't working on them. Only a crash that lost an
-    /// accepted result may leave one.
+    /// Every lease reaches its holder, but for those a crash left with a
+    /// worker that's done with them. A re-grant reaches the worker's own
+    /// queue a moment after its session has it, so this waits for it.
     async fn stranded(&mut self) -> Result<(), String> {
-        // Whatever was granted meanwhile has arrived after this.
-        for w in 0..self.workers.len() {
-            self.heartbeat(w).await;
-        }
-        self.observe(&Cause::Nothing)?;
-        for (i, w) in self.workers.iter().enumerate() {
-            let s = w.w.state();
-            let before = &s.accepted_leases[..self.accepted_before[i]];
-            for (key, &(holder, token)) in self.ledger.table() {
-                if holder != w.w.id || s.held.get(key) == Some(&token) {
-                    continue;
-                }
-                if !before.contains(&(*key, token)) {
-                    return Err(format!(
-                        "exactly-once: worker {i} never got lease {token:#x} of {key:02x?}"
-                    ));
-                }
-                self.report.stranded += 1;
+        let left = wait_until("every lease to reach its holder", DEADLINE, || {
+            let mut held = HashSet::new();
+            for w in &self.workers {
+                let s = w.w.state();
+                held.extend(s.held.iter().map(|(&k, &t)| (w.w.id, k, t)));
             }
-        }
-        Ok(())
+            let left = ledger::stranded(&self.table(), &held, &self.lost_accepted);
+            (left.is_ok(), left)
+        })
+        .await?;
+        self.report.stranded += left.unwrap_or_default();
+        self.observe(&Cause::Nothing).map(drop)
     }
 
     /// Waits for the commits under way: leases whose results this run of

@@ -190,6 +190,8 @@ impl Ledger {
         }
         for (&key, &(holder, token)) in &now {
             self.issue(key, holder, token)?;
+            // A lease back from the saved queue is live: it ends anew.
+            self.ends.remove(&token);
         }
         self.table = now;
         Ok(ended)
@@ -277,6 +279,26 @@ impl CrashView {
             ));
         }
         Ok(())
+    }
+}
+
+/// Leases whose holder doesn't have them: `held` is what each worker holds.
+/// Only one whose results were accepted before a crash (`lost`) may be
+/// left so; those are counted, and any other is returned as the error.
+pub fn stranded(
+    table: &Table,
+    held: &HashSet<(WorkerId, Hash, u64)>,
+    lost: &HashSet<(Hash, u64)>,
+) -> Result<usize, Vec<(Hash, u64)>> {
+    let missing: Vec<(Hash, u64)> = (table.iter())
+        .filter(|&(k, &(w, t))| w != WorkerId::LOCAL && !held.contains(&(w, *k, t)))
+        .map(|(&k, &(_, t))| (k, t))
+        .collect();
+    let (left, never): (Vec<_>, Vec<_>) = missing.into_iter().partition(|l| lost.contains(l));
+    if never.is_empty() {
+        Ok(left.len())
+    } else {
+        Err(never)
     }
 }
 
@@ -499,6 +521,36 @@ mod tests {
             ..v.clone()
         };
         assert!(older.explained_by(&since).is_err(), "one not lost since");
+    }
+
+    #[test]
+    fn a_lease_its_holder_never_got_fails() {
+        let table = leased(A, 1);
+        let (none, no_loss) = (HashSet::new(), HashSet::new());
+        let lost = HashSet::from([(K, 1)]);
+        assert_eq!(
+            stranded(&table, &HashSet::from([(A, K, 1)]), &no_loss),
+            Ok(0)
+        );
+        assert_eq!(stranded(&table, &none, &lost), Ok(1));
+        assert!(stranded(&table, &none, &no_loss).is_err());
+        let others = HashSet::from([(B, K, 1), (A, K, 2)]);
+        assert!(stranded(&table, &others, &no_loss).is_err());
+    }
+
+    #[test]
+    fn a_lease_that_came_back_ends_anew() {
+        let (none, key) = (HashSet::new(), HashSet::from([K]));
+        let lease = HashSet::from([(K, 1)]);
+        let (mut l, _) = after(Table::new(), false, &Cause::Losses(&lease)).expect("a loss");
+        assert_eq!(l.why(1), Some(Why::Lost));
+        let back = Cause::Restart {
+            forgotten: &none,
+            revived: &key,
+        };
+        l.observe(leased(A, 1), |_| false, &back, 0)
+            .expect("a restart");
+        assert_eq!(l.why(1), None);
     }
 
     #[test]
