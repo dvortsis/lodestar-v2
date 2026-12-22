@@ -663,7 +663,7 @@ The child-safety core of the content filters is always on. A change that would w
 
 The five optional packs cover malware, lures, fakes, spam and scams. They are on by default in a new install, with the unauthorised-copy pack. An install updated from v0.5.1 keeps its packs as they were.
 
-API keys, which let other apps such as [Torznab](glossary.md#torznab) clients talk to Lodestar, are : see [section 7.2](07-connect-other-apps.md#72-create-a-torznab-key). Create one key per app and regenerate any key that leaks. Never use the admin password as a key.
+API keys let other apps, such as [Torznab](glossary.md#torznab) clients, talk to Lodestar: see [section 7.2](07-connect-other-apps.md#72-create-a-torznab-key). Create one key per app and regenerate any key that leaks. Never use the admin password as a key.
 
 ## 3.7 Back up and restore
 <!-- index: backup; restore; seal.key; data folder -->
